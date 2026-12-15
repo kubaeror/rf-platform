@@ -27,6 +27,8 @@ export type SheetContentSize = NonNullable<
 
 export type SheetSide = "left" | "right" | "bottom"
 
+const SheetCloseButtonContext = React.createContext(true)
+
 const sheetSideClasses: Record<SheetSide, string> = {
   right:
     "inset-y-0 right-0 h-dvh max-h-dvh border-l data-open:animate-in data-open:fade-in-0 data-open:slide-in-from-right-10 data-closed:animate-out data-closed:fade-out-0 data-closed:slide-out-to-right-10",
@@ -128,39 +130,44 @@ function SheetContent({
         {...props}
         onCloseAutoFocus={handleCloseAutoFocus}
       >
-        <div
-          data-slot="sheet-body"
-          className={cn(
-            "flex min-h-0 flex-col gap-4 overflow-y-auto",
-            !isBottom && "flex-1"
+        <SheetCloseButtonContext.Provider value={showCloseButton}>
+          <div
+            data-slot="sheet-body"
+            className={cn(
+              "flex min-h-0 flex-col gap-4 overflow-y-auto",
+              !isBottom && "flex-1"
+            )}
+          >
+            {children}
+          </div>
+          {showCloseButton && (
+            <SheetPrimitive.Close data-slot="sheet-close" asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="absolute top-3 right-3 z-20"
+              >
+                <XIcon aria-hidden="true" />
+                <span className="sr-only">Zamknij</span>
+              </Button>
+            </SheetPrimitive.Close>
           )}
-        >
-          {children}
-        </div>
-        {showCloseButton && (
-          <SheetPrimitive.Close data-slot="sheet-close" asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="absolute top-3 right-3 z-20"
-            >
-              <XIcon aria-hidden="true" />
-              <span className="sr-only">Zamknij</span>
-            </Button>
-          </SheetPrimitive.Close>
-        )}
+        </SheetCloseButtonContext.Provider>
       </SheetPrimitive.Content>
     </SheetPortal>
   )
 }
 
 function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
+  const showCloseButton = React.useContext(SheetCloseButtonContext)
+
   return (
     <div
       data-slot="sheet-header"
       className={cn(
-        "sticky top-0 z-10 flex shrink-0 flex-col gap-0.5 border-b border-border bg-popover pt-4 pr-12 pb-4 pl-4",
+        "sticky top-0 z-10 flex shrink-0 flex-col gap-0.5 border-b border-border bg-popover pt-4 pb-4 pl-4",
+        showCloseButton ? "pr-12" : "pr-4",
         className
       )}
       {...props}

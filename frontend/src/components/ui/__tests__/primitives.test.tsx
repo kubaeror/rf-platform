@@ -16,6 +16,7 @@ import { Checkbox } from '../checkbox'
 import { Field } from '../field'
 import { Input } from '../input'
 import { Skeleton } from '../skeleton'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../tabs'
 
 describe('Button', () => {
   it('activates with click and keyboard and exposes its accessible name', async () => {
@@ -144,6 +145,8 @@ describe('Field', () => {
     const input = screen.getByRole('textbox', { name: 'E-mail' })
     expect(input).toHaveAttribute('id', 'email')
     expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect(input).toHaveAttribute('aria-required', 'true')
+    expect(input).toBeRequired()
     expect(input).toHaveAccessibleDescription(
       'Podaj adres e-mail Nieprawidłowy adres',
     )
@@ -170,6 +173,8 @@ describe('Field', () => {
 
     const input = screen.getByRole('textbox', { name: 'Nazwa' })
     expect(input).not.toHaveAttribute('aria-invalid')
+    expect(input).not.toHaveAttribute('aria-required')
+    expect(input).not.toBeRequired()
     expect(input).toHaveAccessibleDescription('Widoczna na mapie')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
@@ -184,6 +189,61 @@ describe('Field', () => {
     const input = screen.getByRole('textbox', { name: 'Proste pole' })
     expect(input).not.toHaveAttribute('aria-invalid')
     expect(input).not.toHaveAttribute('aria-describedby')
+    expect(input).not.toHaveAttribute('aria-required')
+  })
+})
+
+describe('Tabs', () => {
+  it('merges caller classes and keeps the list wrapping with coarse touch targets', async () => {
+    const user = userEvent.setup()
+
+    render(
+      <Tabs defaultValue="one" className="custom-tabs">
+        <TabsList variant="line" className="custom-list">
+          <TabsTrigger value="one" className="custom-trigger">
+            Pierwsza
+          </TabsTrigger>
+          <TabsTrigger value="two">Druga</TabsTrigger>
+        </TabsList>
+        <TabsContent value="one" className="custom-content">
+          Treść pierwsza
+        </TabsContent>
+        <TabsContent value="two">Treść druga</TabsContent>
+      </Tabs>,
+    )
+
+    const root = document.querySelector('[data-slot="tabs"]') as HTMLElement
+    expect(root).toHaveClass('custom-tabs', 'group/tabs', 'flex', 'gap-2')
+    expect(root).toHaveAttribute('data-orientation', 'horizontal')
+
+    const list = screen.getByRole('tablist')
+    expect(list).toHaveClass(
+      'custom-list',
+      'flex-wrap',
+      'max-w-full',
+      'pointer-coarse:min-h-11',
+    )
+    expect(list).toHaveAttribute('data-variant', 'line')
+
+    const first = screen.getByRole('tab', { name: 'Pierwsza' })
+    expect(first).toHaveClass(
+      'custom-trigger',
+      'inline-flex',
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:min-w-11',
+    )
+    expect(screen.getByRole('tab', { name: 'Druga' })).toHaveClass(
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:min-w-11',
+    )
+
+    const content = screen.getByRole('tabpanel', { name: 'Pierwsza' })
+    expect(content).toHaveClass('custom-content', 'flex-1', 'text-sm')
+
+    await user.click(screen.getByRole('tab', { name: 'Druga' }))
+    expect(
+      screen.getByRole('tabpanel', { name: 'Druga' }),
+    ).toHaveTextContent('Treść druga')
   })
 })
 

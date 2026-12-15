@@ -160,12 +160,69 @@ describe('Dialog', () => {
       within(dialog)
         .getByText('Testowy dialog')
         .closest('[data-slot="dialog-header"]'),
-    ).toHaveClass('sticky', 'top-0', 'bg-popover')
+    ).toHaveClass('sticky', 'top-0', 'bg-popover', 'pr-12')
     expect(
       within(dialog)
         .getByText('Zapisz')
         .closest('[data-slot="dialog-footer"]'),
     ).toHaveClass('sticky', 'bottom-0', 'bg-muted')
+  })
+
+  it('omits the close-button right padding from DialogHeader when showCloseButton is false', () => {
+    render(
+      <Dialog open>
+        <DialogContent showCloseButton={false}>
+          <DialogHeader>
+            <DialogTitle>Bez zamknięcia</DialogTitle>
+            <DialogDescription>Opis bez przycisku zamknięcia.</DialogDescription>
+          </DialogHeader>
+        </DialogContent>
+      </Dialog>,
+    )
+
+    const dialog = screen.getByRole('dialog')
+    const header = dialog.querySelector(
+      '[data-slot="dialog-header"]',
+    ) as HTMLElement
+    expect(header).toHaveClass('pr-4')
+    expect(header).not.toHaveClass('pr-12')
+    expect(
+      within(dialog).queryByRole('button', { name: 'Zamknij' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('merges caller classNames on DialogContent, Header, Footer, Title and Description', () => {
+    render(
+      <Dialog open>
+        <DialogContent className="custom-dialog-content">
+          <DialogHeader className="custom-dialog-header">
+            <DialogTitle className="custom-dialog-title">Tytuł</DialogTitle>
+            <DialogDescription className="custom-dialog-description">
+              Opis
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="custom-dialog-footer">
+            <Button>Zapisz</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>,
+    )
+
+    const dialog = screen.getByRole('dialog')
+    expect(dialog).toHaveClass('custom-dialog-content', 'fixed', 'z-50')
+    expect(
+      dialog.querySelector('[data-slot="dialog-header"]'),
+    ).toHaveClass('custom-dialog-header', 'sticky', 'pr-12')
+    expect(
+      dialog.querySelector('[data-slot="dialog-footer"]'),
+    ).toHaveClass('custom-dialog-footer', 'sticky')
+    expect(dialog.querySelector('[data-slot="dialog-title"]')).toHaveClass(
+      'custom-dialog-title',
+      'font-heading',
+    )
+    expect(
+      dialog.querySelector('[data-slot="dialog-description"]'),
+    ).toHaveClass('custom-dialog-description', 'text-muted-foreground')
   })
 
   it.each([
@@ -294,12 +351,35 @@ describe('Sheet', () => {
       within(sheet)
         .getByText('Testowy panel')
         .closest('[data-slot="sheet-header"]'),
-    ).toHaveClass('sticky', 'top-0', 'bg-popover')
+    ).toHaveClass('sticky', 'top-0', 'bg-popover', 'pr-12')
     expect(
       within(sheet)
         .getByText('Zapisz')
         .closest('[data-slot="sheet-footer"]'),
     ).toHaveClass('sticky', 'bottom-0', 'bg-popover')
+  })
+
+  it('omits the close-button right padding from SheetHeader when showCloseButton is false', () => {
+    render(
+      <Sheet open>
+        <SheetContent showCloseButton={false}>
+          <SheetHeader>
+            <SheetTitle>Panel bez zamknięcia</SheetTitle>
+            <SheetDescription>Opis bez przycisku.</SheetDescription>
+          </SheetHeader>
+        </SheetContent>
+      </Sheet>,
+    )
+
+    const sheet = screen.getByRole('dialog')
+    const header = sheet.querySelector(
+      '[data-slot="sheet-header"]',
+    ) as HTMLElement
+    expect(header).toHaveClass('pr-4')
+    expect(header).not.toHaveClass('pr-12')
+    expect(
+      within(sheet).queryByRole('button', { name: 'Zamknij' }),
+    ).not.toBeInTheDocument()
   })
 
   it.each([

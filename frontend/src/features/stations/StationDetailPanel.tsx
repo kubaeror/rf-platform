@@ -205,7 +205,7 @@ function NearbyGroupList({ group }: { group: NearbyGroup }) {
                   href={sourceUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="text-xs break-all text-primary underline-offset-4 hover:underline"
+                  className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center text-xs break-all text-primary underline-offset-4 hover:underline"
                 >
                   {item.source_url}
                 </a>
@@ -606,7 +606,7 @@ export function StationDetailPanel({
                       href={sourceUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="text-xs break-all text-primary underline-offset-4 hover:underline"
+                      className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center text-xs break-all text-primary underline-offset-4 hover:underline"
                     >
                       {source.source_url}
                     </a>

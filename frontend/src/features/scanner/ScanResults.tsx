@@ -106,6 +106,8 @@ export function ScanResults({
   })
   const [activeRowIndex, setActiveRowIndex] = useState(0)
   const rowRefs = useRef(new Map<number, HTMLDivElement>())
+  const programmaticFocusRef = useRef(false)
+  const pendingFocusIndexRef = useRef<number | null>(null)
 
   const scrollRef = useRef<HTMLDivElement>(null)
 
@@ -190,6 +192,17 @@ export function ScanResults({
     overscan: 8,
   })
 
+  function focusElement(element: HTMLElement) {
+    // Focus can be moved programmatically to a fallback row while the logical
+    // active row is still off-screen. That must not overwrite the active index.
+    programmaticFocusRef.current = true
+    try {
+      element.focus()
+    } finally {
+      programmaticFocusRef.current = false
+    }
+  }
+
   function focusRow(index: number) {
     if (items.length === 0) {
       return
@@ -197,15 +210,20 @@ export function ScanResults({
 
     const clamped = Math.min(Math.max(index, 0), items.length - 1)
     setActiveRowIndex(clamped)
+    virtualizer.scrollToIndex(clamped, { align: 'auto' })
 
     const direct = rowRefs.current.get(clamped)
     if (direct) {
-      direct.focus()
+      pendingFocusIndexRef.current = null
+      focusElement(direct)
       return
     }
 
-    // In a virtualized list the target row may not be mounted yet. Focus the
-    // nearest rendered row instead of losing keyboard focus.
+    // In a virtualized list the target row may not be mounted yet. Keep the
+    // logical active index on the target, remember it for once it mounts, and
+    // focus the nearest rendered row so keyboard focus is not dropped.
+    pendingFocusIndexRef.current = clamped
+
     const rendered = [...rowRefs.current.keys()].sort(
       (left, right) => left - right,
     )
@@ -215,9 +233,29 @@ export function ScanResults({
         : rendered[0]
 
     if (fallback !== undefined) {
-      rowRefs.current.get(fallback)?.focus()
+      const fallbackElement = rowRefs.current.get(fallback)
+      if (fallbackElement) {
+        focusElement(fallbackElement)
+      }
     }
   }
+
+  // Move focus to the target row once scrollToIndex brings it into the
+  // virtual window.
+  useEffect(() => {
+    const pending = pendingFocusIndexRef.current
+    if (pending === null) {
+      return
+    }
+
+    const target = rowRefs.current.get(pending)
+    if (!target) {
+      return
+    }
+
+    pendingFocusIndexRef.current = null
+    focusElement(target)
+  })
 
   if (filters === null) {
     return (
@@ -229,6 +267,16 @@ export function ScanResults({
     items.length === 0
       ? -1
       : Math.min(Math.max(activeRowIndex, 0), items.length - 1)
+  const virtualItems = virtualizer.getVirtualItems()
+  const renderedIndices = virtualItems
+    .map((virtualRow) => virtualRow.index)
+    .filter((index) => index >= 0 && index < items.length)
+  const tabStopIndex =
+    renderedIndices.length === 0
+      ? -1
+      : renderedIndices.includes(safeActiveIndex)
+        ? safeActiveIndex
+        : renderedIndices[0]!
   const queryPending = isPending || (isPlaceholderData && items.length === 0)
   const queryEmpty =
     !isPending &&
@@ -295,7 +343,7 @@ export function ScanResults({
                     className="relative w-full"
                     style={{ height: virtualizer.getTotalSize() }}
                   >
-                    {virtualizer.getVirtualItems().map((virtualRow) => {
+                    {virtualItems.map((virtualRow) => {
                       const item = items[virtualRow.index]
                       const rowIndex = virtualRow.index
 
@@ -317,10 +365,13 @@ export function ScanResults({
                           aria-rowindex={rowIndex + 2}
                           data-testid="scan-row"
                           data-index={rowIndex}
-                          tabIndex={
-                            rowIndex === safeActiveIndex ? 0 : -1
-                          }
-                          onFocus={() => setActiveRowIndex(rowIndex)}
+                          tabIndex={rowIndex === tabStopIndex ? 0 : -1}
+                          onFocus={() => {
+                            if (programmaticFocusRef.current) {
+                              return
+                            }
+                            setActiveRowIndex(rowIndex)
+                          }}
                           onClick={() =>
                             onSelectStation(item.station.id)
                           }

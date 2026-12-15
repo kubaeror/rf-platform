@@ -10,6 +10,7 @@ import {
   BTS_UKE_LICENSE,
 } from '@/features/bts/bts'
 import { BtsReviewQueuePage as AdminBtsReviewQueuePage } from '@/features/admin/bts/BtsReviewQueuePage'
+import { expectHeadingHierarchy } from '@/test/accessibility'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import type {
@@ -179,6 +180,23 @@ describe('AdminBtsReviewQueuePage', () => {
 
     const rows = await screen.findAllByTestId('ambiguous-cell-row')
     expect(rows).toHaveLength(2)
+
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Do weryfikacji' }),
+    ).toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', {
+        level: 2,
+        name: 'Aktywne nadpisania',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      within(rows[0]!).getByRole('heading', {
+        level: 3,
+        name: 'Komórka 42',
+      }),
+    ).toBeInTheDocument()
+    expectHeadingHierarchy()
 
     const first = rows[0]
     expect(within(first).getByText('Wymaga weryfikacji')).toBeInTheDocument()

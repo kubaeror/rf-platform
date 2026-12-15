@@ -123,7 +123,7 @@ function AttributionLink({
       href={href}
       target="_blank"
       rel="noreferrer"
-      className="underline underline-offset-4 hover:text-foreground"
+      className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center break-words underline underline-offset-4 hover:text-foreground"
     >
       {children}
     </a>

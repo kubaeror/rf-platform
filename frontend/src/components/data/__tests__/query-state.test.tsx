@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -93,6 +93,61 @@ describe('ErrorState', () => {
 
     rerender(<ErrorState message="Błąd" />)
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it('disables the retry button while an async retry is pending and prevents double clicks', async () => {
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const onRetry = vi.fn(() => pending)
+    const user = userEvent.setup()
+
+    render(<ErrorState message="Błąd" onRetry={onRetry} />)
+
+    const retry = screen.getByRole('button', { name: 'Spróbuj ponownie' })
+    await user.click(retry)
+
+    expect(onRetry).toHaveBeenCalledTimes(1)
+    expect(retry).toBeDisabled()
+    expect(retry).toHaveAttribute('aria-busy', 'true')
+    await user.click(retry)
+    expect(onRetry).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      release()
+    })
+
+    await waitFor(() => expect(retry).toBeEnabled())
+    expect(retry).not.toHaveAttribute('aria-busy')
+  })
+
+  it('catches a rejected retry promise, shows a Polish fallback and re-enables retry', async () => {
+    const onRetry = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error('internal retry failure'))
+      .mockResolvedValueOnce(undefined)
+    const user = userEvent.setup()
+
+    render(<ErrorState message="Błąd" onRetry={onRetry} />)
+
+    const retry = screen.getByRole('button', { name: 'Spróbuj ponownie' })
+    await user.click(retry)
+
+    await waitFor(() => expect(retry).toBeEnabled())
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Nie udało się ponowić próby. Spróbuj ponownie.',
+    )
+    expect(screen.getByRole('alert')).not.toHaveTextContent(
+      'internal retry failure',
+    )
+
+    await user.click(retry)
+    await waitFor(() => expect(retry).toBeEnabled())
+    expect(onRetry).toHaveBeenCalledTimes(2)
+    expect(
+      screen.queryByText('Nie udało się ponowić próby. Spróbuj ponownie.'),
+    ).not.toBeInTheDocument()
   })
 })
 

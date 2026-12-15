@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '@/App'
 import { formatDateTime } from '@/lib/format'
 import { BtsQualityPage } from '@/features/admin/bts/BtsQualityPage'
+import { expectHeadingHierarchy } from '@/test/accessibility'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import type { BtsQualityResponse } from '@/types/api'
@@ -147,6 +148,36 @@ describe('BtsQualityPage', () => {
     const canonical = within(totals).getByTestId(
       'bts-quality-card-canonical',
     )
+    expect(
+      within(canonical).getByRole('heading', {
+        level: 2,
+        name: 'Zespoły BTS',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      within(
+        within(totals).getByTestId('bts-quality-card-matched'),
+      ).getByRole('heading', { level: 2, name: 'Dopasowane' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', {
+        level: 2,
+        name: 'Rozkład pewności dopasowań',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', {
+        level: 2,
+        name: 'Różnice położenia UKE–OpenCelliD',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', {
+        level: 2,
+        name: 'Ostatnie uruchomienia dopasowywania BTS',
+      }),
+    ).toBeInTheDocument()
+    expectHeadingHierarchy()
     expect(within(canonical).getByText('Zespoły BTS')).toBeInTheDocument()
     expect(within(canonical).getByText('10')).toBeInTheDocument()
 

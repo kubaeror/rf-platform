@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient } from '@tanstack/react-query'
 import { render, type RenderOptions } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import {
@@ -14,9 +14,9 @@ import {
 } from 'react-router-dom'
 
 import App, { type AppProps } from '@/App'
+import { AppProviders } from '@/app/AppProviders'
 import { RootErrorBoundary } from '@/app/RootErrorBoundary'
 import { appRoutes } from '@/app/router'
-import { TooltipProvider } from '@/components/ui/tooltip'
 import { AuthProvider } from '@/features/auth/AuthProvider'
 import {
   MapUiProvider,
@@ -24,7 +24,6 @@ import {
   type MapUiContextValue,
   type MapUiInitialState,
 } from '@/features/map/MapUiProvider'
-import { ThemeProvider } from '@/theme/ThemeProvider'
 import type { AuthUser } from '@/types/api'
 import { server } from './msw'
 
@@ -125,31 +124,23 @@ export function renderWithProviders(
     if (rendersRouteTree) {
       return (
         <RootErrorBoundary>
-          <QueryClientProvider client={queryClient}>
-            <ThemeProvider>
-              <TooltipProvider>{children}</TooltipProvider>
-            </ThemeProvider>
-          </QueryClientProvider>
+          <AppProviders queryClient={queryClient}>{children}</AppProviders>
         </RootErrorBoundary>
       )
     }
 
     return (
       <RootErrorBoundary>
-        <QueryClientProvider client={queryClient}>
-          <ThemeProvider>
-            <TooltipProvider>
-              <MemoryRouter initialEntries={[route]}>
-                <AuthProvider>
-                  <MapUiProvider initialState={mapUiInitial}>
-                    <MapUiTestProbe />
-                    {children}
-                  </MapUiProvider>
-                </AuthProvider>
-              </MemoryRouter>
-            </TooltipProvider>
-          </ThemeProvider>
-        </QueryClientProvider>
+        <AppProviders queryClient={queryClient}>
+          <MemoryRouter initialEntries={[route]}>
+            <AuthProvider>
+              <MapUiProvider initialState={mapUiInitial}>
+                <MapUiTestProbe />
+                {children}
+              </MapUiProvider>
+            </AuthProvider>
+          </MemoryRouter>
+        </AppProviders>
       </RootErrorBoundary>
     )
   }

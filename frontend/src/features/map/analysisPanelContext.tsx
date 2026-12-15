@@ -7,7 +7,9 @@ export const AnalysisPanelCloseContext = createContext<
   (() => void) | null
 >(null)
 
-export const MOBILE_SHEET_QUERY = '(max-width: 767px)'
+// Matches Tailwind's `sm` breakpoint (640px): below it the analysis panel is a
+// full-width mobile sheet, from 640px up it is the 400px desktop panel.
+export const MOBILE_SHEET_QUERY = '(max-width: 639px)'
 
 export function useAnalysisPanelClose(
   fallback: () => void,
@@ -25,7 +27,7 @@ export function useMobileSheet(): boolean {
     typeof window !== 'undefined' &&
     typeof window.matchMedia !== 'function'
   ) {
-    return window.innerWidth <= 767
+    return window.innerWidth < 640
   }
 
   return mediaMobile

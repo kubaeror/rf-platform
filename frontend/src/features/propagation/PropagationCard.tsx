@@ -75,9 +75,9 @@ export function PropagationCard({
     >
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex flex-col gap-1">
-          <h3 id={titleId} className="text-sm font-semibold">
+          <h2 id={titleId} className="text-sm font-semibold">
             {title}
-          </h3>
+          </h2>
           {description ? (
             <p className="text-xs text-muted-foreground">{description}</p>
           ) : null}

@@ -4,21 +4,33 @@ import type { ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
-export interface FilterBarProps {
+export type FilterBarProps = {
   children: ReactNode
-  onClear?: () => void
-  hasActiveFilters?: boolean
   className?: string
-}
+} & (
+  | {
+      onClear: () => void
+      /** Required when `onClear` is provided: only true shows the clear action. */
+      hasActiveFilters: boolean
+    }
+  | {
+      onClear?: undefined
+      hasActiveFilters?: undefined
+    }
+)
 
-/** Responsive wrapping filter toolbar with an optional Polish clear action. */
+/**
+ * Responsive wrapping filter toolbar with an optional Polish clear action.
+ * Clear is only shown when the caller explicitly states filters are active;
+ * omitting `hasActiveFilters` hides it rather than guessing.
+ */
 export function FilterBar({
   children,
   onClear,
   hasActiveFilters,
   className,
 }: FilterBarProps) {
-  const showClear = Boolean(onClear) && hasActiveFilters !== false
+  const showClear = Boolean(onClear) && hasActiveFilters === true
 
   return (
     <div

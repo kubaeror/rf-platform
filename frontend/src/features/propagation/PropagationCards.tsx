@@ -120,9 +120,9 @@ export function HfConditionsHero({
     >
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex flex-col gap-1">
-          <h3 id="hf-conditions-hero-title" className="text-sm font-semibold">
+          <h2 id="hf-conditions-hero-title" className="text-sm font-semibold">
             Warunki HF teraz
-          </h3>
+          </h2>
           <p className="text-sm text-muted-foreground">{condition}</p>
         </div>
         <CardAsOf asOf={asOf} stale={stale} />
@@ -548,9 +548,9 @@ export function DrapCard({
       )}
 
       <div className="flex flex-col gap-2">
-        <h4 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+        <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
           {DRAP_HAF_LEGEND_LABEL}
-        </h4>
+        </h3>
         <ul className="grid grid-cols-1 gap-x-3 gap-y-1 @sm:grid-cols-2 @2xl:grid-cols-3">
           {DRAP_LEGEND.map((entry) => (
             <li key={entry.label} className="flex items-center gap-1.5 text-xs">

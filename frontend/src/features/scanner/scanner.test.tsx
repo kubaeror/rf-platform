@@ -37,13 +37,14 @@ const virtualizer = vi.hoisted(() => ({
     size: number
     key: number
   }>,
+  scrollToIndex: vi.fn(),
 }))
 
 // jsdom has no layout engine, so the real TanStack Virtual cannot measure rows
-// or maintain a scroll window here. The mock below renders every row, which
-// means a "real virtualizer" smoke test would only exercise the mock. The
-// scroll-reset test therefore covers the component's own scroll container
-// behaviour instead of virtualizer internals.
+// or maintain a scroll window here. The mock below renders every row unless a
+// test supplies an explicit window via `virtualizer.items`; the scroll-reset
+// test therefore covers the component's own scroll container behaviour, while
+// roving-focus tests exercise both mounted and unmounted active rows.
 vi.mock('@tanstack/react-virtual', () => ({
   useVirtualizer: (options: { count: number }) => ({
     getTotalSize: () => options.count * 64,
@@ -56,6 +57,7 @@ vi.mock('@tanstack/react-virtual', () => ({
         key: index,
       })),
     measureElement: () => {},
+    scrollToIndex: virtualizer.scrollToIndex,
   }),
 }))
 
@@ -234,6 +236,7 @@ async function chooseOption(
 beforeEach(() => {
   resetRenderedMapUi()
   virtualizer.items = null
+  virtualizer.scrollToIndex.mockClear()
   mapProps.current = null
   vi.mocked(toast.success).mockClear()
   vi.mocked(toast.error).mockClear()
@@ -466,6 +469,9 @@ describe('ScannerPanel', () => {
 
     rows[0]!.focus()
     await user.keyboard('{ArrowDown}')
+    expect(virtualizer.scrollToIndex).toHaveBeenLastCalledWith(1, {
+      align: 'auto',
+    })
     expect(rows[1]).toHaveFocus()
     expect(rows[1]).toHaveAttribute('tabindex', '0')
     expect(rows[0]).toHaveAttribute('tabindex', '-1')
@@ -475,6 +481,97 @@ describe('ScannerPanel', () => {
       selectedStationId: 'station-2',
       panel: 'stations',
     })
+  })
+
+  it('scrolls Home/End through virtualized rows and keeps a rendered fallback tab stop', async () => {
+    const items = Array.from({ length: 30 }, (_, index) =>
+      makeScanItem({
+        station: makeStation({
+          id: `station-${index}`,
+          station_name: `Station ${index}`,
+        }),
+        channel: makeChannel({ channel_key: `chan-${index}` }),
+      }),
+    )
+    server.use(scanHandler(() => page(items)))
+    seedRenderedMapUi({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
+
+    const user = userEvent.setup()
+    const view = renderScanner()
+    await user.click(screen.getByRole('button', { name: 'Skanuj' }))
+    expect(await screen.findByText('Station 0')).toBeInTheDocument()
+
+    // Simulate the virtual window scrolling past the active row (index 0):
+    // the first rendered row must become the fallback tab stop.
+    virtualizer.items = Array.from({ length: 5 }, (_, offset) => {
+      const index = offset + 10
+      return { index, start: index * 64, size: 64, key: index }
+    })
+    view.rerender(<ScannerPanel />)
+
+    let rows = screen.getAllByTestId('scan-row')
+    expect(rows.map((row) => row.getAttribute('data-index'))).toEqual([
+      '10',
+      '11',
+      '12',
+      '13',
+      '14',
+    ])
+    expect(rows[0]).toHaveAttribute('tabindex', '0')
+    expect(rows[1]).toHaveAttribute('tabindex', '-1')
+
+    // End from a rendered row scrolls to the last item even while it is not
+    // mounted; the logical active index stays on item 29.
+    rows[0]!.focus()
+    await user.keyboard('{End}')
+    expect(virtualizer.scrollToIndex).toHaveBeenLastCalledWith(29, {
+      align: 'auto',
+    })
+
+    rows = screen.getAllByTestId('scan-row')
+    expect(rows[0]).toHaveAttribute('tabindex', '0')
+
+    // Once the window brings the active row into view it owns the tab stop.
+    virtualizer.items = Array.from({ length: 5 }, (_, offset) => {
+      const index = offset + 25
+      return { index, start: index * 64, size: 64, key: index }
+    })
+    view.rerender(<ScannerPanel />)
+
+    rows = screen.getAllByTestId('scan-row')
+    expect(rows.at(-1)).toHaveAttribute('data-index', '29')
+    expect(rows.at(-1)).toHaveAttribute('tabindex', '0')
+    expect(rows[0]).toHaveAttribute('tabindex', '-1')
+
+    rows.at(-1)!.focus()
+    await user.keyboard('{Home}')
+    expect(virtualizer.scrollToIndex).toHaveBeenLastCalledWith(0, {
+      align: 'auto',
+    })
+
+    virtualizer.items = Array.from({ length: 5 }, (_, offset) => ({
+      index: offset,
+      start: offset * 64,
+      size: 64,
+      key: offset,
+    }))
+    view.rerender(<ScannerPanel />)
+
+    rows = screen.getAllByTestId('scan-row')
+    expect(rows[0]).toHaveAttribute('data-index', '0')
+    expect(rows[0]).toHaveAttribute('tabindex', '0')
+    expect(rows[1]).toHaveAttribute('tabindex', '-1')
+
+    rows[0]!.focus()
+    await user.keyboard('{Enter}')
+    expect(getRenderedMapUi().selectedStationId).toBe('station-0')
+
+    await user.keyboard('{ArrowDown}')
+    expect(virtualizer.scrollToIndex).toHaveBeenLastCalledWith(1, {
+      align: 'auto',
+    })
+    await user.keyboard(' ')
+    expect(getRenderedMapUi().selectedStationId).toBe('station-1')
   })
 
   it('shows the empty state when nothing is audible', async () => {

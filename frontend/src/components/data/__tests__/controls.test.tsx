@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { formatCount } from '@/lib/format'
 
-import { FilterBar } from '../filter-bar'
+import { FilterBar, type FilterBarProps } from '../filter-bar'
 import { MetricList } from '../metric-list'
 import { Pagination } from '../pagination'
 import { SearchField } from '../search-field'
@@ -145,6 +145,15 @@ describe('FilterBar', () => {
 
     rerender(
       <FilterBar onClear={onClear} hasActiveFilters={false}>
+        <input aria-label="Szukaj" />
+      </FilterBar>,
+    )
+    expect(screen.queryByRole('button', { name: 'Wyczyść filtry' })).not.toBeInTheDocument()
+
+    // Runtime safety net: a caller that bypasses the typed API and omits
+    // hasActiveFilters must not get a misleading clear button.
+    rerender(
+      <FilterBar {...({ onClear } as unknown as FilterBarProps)}>
         <input aria-label="Szukaj" />
       </FilterBar>,
     )

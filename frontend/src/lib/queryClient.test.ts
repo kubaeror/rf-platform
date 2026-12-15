@@ -22,6 +22,34 @@ describe('query client retry policy', () => {
     },
   )
 
+  it('never retries aborts, including plain Error objects named AbortError', () => {
+    const plainAbort = new Error('request aborted')
+    plainAbort.name = 'AbortError'
+
+    expect(shouldRetryQuery(0, plainAbort)).toBe(false)
+    expect(
+      shouldRetryQuery(0, new DOMException('aborted', 'AbortError')),
+    ).toBe(false)
+    expect(
+      shouldRetryQuery(0, new DOMException('timed out', 'TimeoutError')),
+    ).toBe(false)
+  })
+
+  it('does not retry arbitrary programmer errors or non-network TypeErrors', () => {
+    expect(shouldRetryQuery(0, new Error('unexpected null'))).toBe(false)
+    expect(
+      shouldRetryQuery(0, new TypeError('cannot read properties of undefined')),
+    ).toBe(false)
+    expect(shouldRetryQuery(0, 'raw failure')).toBe(false)
+    expect(shouldRetryQuery(0, { status: 500 })).toBe(false)
+  })
+
+  it('retries network fetch TypeErrors once', () => {
+    expect(shouldRetryQuery(0, new TypeError('Failed to fetch'))).toBe(true)
+    expect(shouldRetryQuery(0, new TypeError('fetch failed'))).toBe(true)
+    expect(shouldRetryQuery(1, new TypeError('Failed to fetch'))).toBe(false)
+  })
+
   it('configures query defaults with the transient retry policy', () => {
     const client = createQueryClient()
     const defaults = client.getDefaultOptions()

@@ -95,7 +95,10 @@ function OverviewCard({
   return (
     <Card data-testid={testId} className="min-w-0 gap-3 py-4">
       <CardHeader className="px-4">
-        <CardTitle className="text-sm font-medium break-words text-muted-foreground">
+        <CardTitle
+          as="h2"
+          className="text-sm font-medium break-words text-muted-foreground"
+        >
           {title}
         </CardTitle>
       </CardHeader>

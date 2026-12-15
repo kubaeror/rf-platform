@@ -1,7 +1,6 @@
 import { useMemo } from 'react'
 import { RouterProvider, type RouterProviderProps } from 'react-router-dom'
 
-import { RootErrorBoundary } from '@/app/RootErrorBoundary'
 import { createAppRouter } from '@/app/router'
 
 export interface AppProps {
@@ -18,11 +17,7 @@ function getBrowserRouter(): RouterProviderProps['router'] {
 function App({ router }: AppProps = {}) {
   const activeRouter = useMemo(() => router ?? getBrowserRouter(), [router])
 
-  return (
-    <RootErrorBoundary>
-      <RouterProvider router={activeRouter} />
-    </RootErrorBoundary>
-  )
+  return <RouterProvider router={activeRouter} />
 }
 
 export default App

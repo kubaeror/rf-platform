@@ -13,6 +13,8 @@ export interface AuthContextValue {
   user: AuthUser | null
   isLoading: boolean
   isError: boolean
+  /** True while the session query (including a retry) is in flight. */
+  isFetching: boolean
   refetch: () => Promise<void>
   login: (username: string, password: string) => Promise<void>
   logout: () => Promise<void>
@@ -44,6 +46,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     queryFn: () => apiFetch<MeResponse>('/api/v1/auth/me'),
     retry: false,
   })
+
+  // TanStack Query clears `error` and flips status back to pending while a
+  // failed query refetches. Track an explicit retry so the auth error UI (and
+  // its pending retry state) stays mounted instead of flashing the skeleton.
+  const [isRetrying, setIsRetrying] = useState(false)
 
   /**
    * Drop every cached payload from the previous session while keeping the
@@ -131,16 +138,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refetchMe = meQuery.refetch
 
   const refetch = useCallback(async () => {
-    await refetchMe()
-  }, [refetchMe])
+    if (meQuery.isError && !isUnauthorizedError(meQuery.error)) {
+      setIsRetrying(true)
+    }
 
-  const isError = meQuery.isError && !isUnauthorizedError(meQuery.error)
+    try {
+      await refetchMe()
+    } finally {
+      setIsRetrying(false)
+    }
+  }, [meQuery.error, meQuery.isError, refetchMe])
+
+  const unauthorized =
+    meQuery.isError && isUnauthorizedError(meQuery.error)
+  const isError =
+    !unauthorized && (meQuery.isError || isRetrying)
+  // While retrying a failed session check keep the error screen visible
+  // instead of flashing the initial loading skeleton.
+  const isLoading = meQuery.isPending && !isError
 
   const value = useMemo<AuthContextValue>(
     () => ({
       user: meQuery.data?.user ?? null,
-      isLoading: meQuery.isPending,
+      isLoading,
       isError,
+      isFetching: meQuery.isFetching || isRetrying,
       refetch,
       login,
       logout,
@@ -148,10 +170,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }),
     [
       isError,
+      isLoading,
+      isRetrying,
       login,
       logout,
       meQuery.data?.user,
-      meQuery.isPending,
+      meQuery.isFetching,
       refetch,
       sessionEnded,
     ],

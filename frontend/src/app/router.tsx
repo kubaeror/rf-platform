@@ -310,7 +310,7 @@ export const appRoutes: RouteObject[] = [
                   ...OPEN_DATA_SECTIONS.map((section) => ({
                     path: section.id,
                     element: lazyRoute(section.element),
-                    errorElement: <RouteErrorPage />,
+                    errorElement: <RouteErrorPage headingLevel={2} />,
                     handle: {
                       title: section.label,
                       breadcrumb: section.label,
@@ -319,7 +319,7 @@ export const appRoutes: RouteObject[] = [
                   {
                     path: '*',
                     element: <NotFound headingLevel={2} />,
-                    errorElement: <RouteErrorPage />,
+                    errorElement: <RouteErrorPage headingLevel={2} />,
                     handle: {
                       title: 'Nie znaleziono strony',
                       breadcrumb: 'Nie znaleziono strony',

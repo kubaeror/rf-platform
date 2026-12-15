@@ -7,6 +7,8 @@ interface FieldControlProps {
   id: string
   "aria-invalid"?: true
   "aria-describedby"?: string
+  "aria-required"?: true
+  required?: true
 }
 
 interface FieldProps {
@@ -36,18 +38,23 @@ function Field({
     id,
     ...(error ? { "aria-invalid": true as const } : {}),
     ...(describedBy ? { "aria-describedby": describedBy } : {}),
+    ...(required
+      ? { "aria-required": true as const, required: true as const }
+      : {}),
   }
 
   return (
     <div data-slot="field" className={cn("grid gap-2", className)}>
-      <Label htmlFor={id} className="gap-1">
-        <span>{label}</span>
+      <div className="flex items-center gap-1">
+        <Label htmlFor={id} className="gap-1">
+          <span>{label}</span>
+        </Label>
         {required ? (
           <span aria-hidden="true" className="text-destructive">
             *
           </span>
         ) : null}
-      </Label>
+      </div>
       {children(controlProps)}
       {hint ? (
         <p

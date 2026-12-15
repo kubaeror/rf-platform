@@ -179,7 +179,12 @@ describe('Station nearby panel', () => {
     expect(link).toHaveAttribute('href', 'https://example.test/dab-site-1')
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noreferrer')
-    expect(link).toHaveClass('break-all')
+    expect(link).toHaveClass(
+      'break-all',
+      'pointer-coarse:inline-flex',
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:items-center',
+    )
   })
 
   it('shows a loading state while the nearby request is pending', async () => {

@@ -1,13 +1,12 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient } from '@tanstack/react-query'
 import { render } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { createMemoryRouter, Outlet, RouterProvider, type RouteObject } from 'react-router-dom'
 
+import { AppProviders } from '@/app/AppProviders'
 import { RootErrorBoundary } from '@/app/RootErrorBoundary'
-import { TooltipProvider } from '@/components/ui/tooltip'
 import { AuthProvider } from '@/features/auth/AuthProvider'
 import { server } from '@/test/msw'
-import { ThemeProvider } from '@/theme/ThemeProvider'
 import type { AuthUser, Role } from '@/types/api'
 
 export const ADMIN_USER: AuthUser = {
@@ -73,13 +72,9 @@ export function renderWithDataRouter(
 
   const result = render(
     <RootErrorBoundary>
-      <QueryClientProvider client={queryClient}>
-        <ThemeProvider>
-          <TooltipProvider>
-            <RouterProvider router={router} />
-          </TooltipProvider>
-        </ThemeProvider>
-      </QueryClientProvider>
+      <AppProviders queryClient={queryClient}>
+        <RouterProvider router={router} />
+      </AppProviders>
     </RootErrorBoundary>,
   )
 

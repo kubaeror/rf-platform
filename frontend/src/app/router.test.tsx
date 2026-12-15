@@ -1,16 +1,26 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { QueryClient, useQueryClient } from '@tanstack/react-query'
 import { http, HttpResponse } from 'msw'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { AppProviders } from '@/app/AppProviders'
 import { RouteErrorPage } from '@/app/RouteErrorPage'
 import { RootErrorBoundary } from '@/app/RootErrorBoundary'
+import { expectHeadingHierarchy } from '@/test/accessibility'
 import { server } from '@/test/msw'
 import { renderApp, renderWithProviders } from '@/test/render'
+import { useTheme } from '@/theme/ThemeProvider'
 import type { AuthUser } from '@/types/api'
 
 vi.mock('@/features/propagation/PropagationPage', () => ({
   PropagationPage: () => {
     throw new Error('wewnętrzny błąd renderowania')
+  },
+}))
+
+vi.mock('@/features/open-data/sections/OperatorsTab', () => ({
+  OperatorsTab: () => {
+    throw new Error('sekcja danych otwartych eksplodowała')
   },
 }))
 
@@ -33,11 +43,18 @@ afterEach(() => {
 })
 
 function ThrowingChild({ shouldThrow }: { shouldThrow: boolean }) {
+  const { theme } = useTheme()
+  const queryClient = useQueryClient()
+
   if (shouldThrow) {
     throw new Error('sekretny błąd providera')
   }
 
-  return <div data-testid="recovered">Odzyskano widok</div>
+  return (
+    <div data-testid="recovered">
+      Odzyskano widok ({theme}, {queryClient ? 'query' : 'no-query'})
+    </div>
+  )
 }
 
 describe('app router guards', () => {
@@ -135,6 +152,58 @@ describe('app router auth failure', () => {
     })
     expect(await screen.findByTestId('map-shell')).toBeInTheDocument()
   })
+
+  it('disables the auth retry with a pending label while refetching', async () => {
+    let calls = 0
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+
+    server.use(
+      http.get('/api/v1/auth/me', async () => {
+        calls += 1
+
+        if (calls === 1) {
+          return HttpResponse.json(
+            {
+              error: {
+                code: 'internal_error',
+                message: 'server exploded',
+              },
+            },
+            { status: 500 },
+          )
+        }
+
+        await pending
+        return HttpResponse.json({ user: ADMIN })
+      }),
+    )
+
+    renderApp({ route: '/map' })
+
+    const errorState = await screen.findByTestId('auth-error')
+    fireEvent.click(
+      within(errorState).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
+
+    await waitFor(() => expect(calls).toBe(2))
+    const pendingButton = within(errorState).getByRole('button', {
+      name: 'Ponawianie…',
+    })
+    expect(pendingButton).toBeDisabled()
+    expect(pendingButton).toHaveAttribute('aria-busy', 'true')
+
+    fireEvent.click(pendingButton)
+    expect(calls).toBe(2)
+
+    await act(async () => {
+      release()
+    })
+
+    expect(await screen.findByTestId('map-shell')).toBeInTheDocument()
+  })
 })
 
 describe('app router error handling', () => {
@@ -164,6 +233,7 @@ describe('app router error handling', () => {
     renderWithProviders(<RouteErrorPage />)
 
     const errorPage = screen.getByTestId('route-error')
+    expect(errorPage).toHaveAttribute('role', 'alert')
     expect(screen.getAllByRole('main')).toHaveLength(1)
     expect(screen.getByRole('main')).toContainElement(errorPage)
     expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
@@ -173,16 +243,71 @@ describe('app router error handling', () => {
         name: 'Nie udało się załadować strony',
       }),
     ).toBeInTheDocument()
+    expectHeadingHierarchy()
+  })
+
+  it('supports a nested h2 route error without adding another h1', () => {
+    renderWithProviders(<RouteErrorPage headingLevel={2} />)
+
+    const errorPage = screen.getByTestId('route-error')
+    expect(
+      within(errorPage).getByRole('heading', {
+        level: 2,
+        name: 'Nie udało się załadować strony',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      within(errorPage).queryByRole('heading', { level: 1 }),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument()
+  })
+
+  it('renders an open-data child route error as h2 under the layout h1', async () => {
+    const consoleError = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+
+    try {
+      renderApp({ route: '/open-data/operators', user: ADMIN })
+
+      const errorPage = await screen.findByTestId('route-error')
+      expect(errorPage).not.toHaveTextContent(
+        'sekcja danych otwartych eksplodowała',
+      )
+      expect(
+        within(errorPage).getByRole('heading', {
+          level: 2,
+          name: 'Nie udało się załadować strony',
+        }),
+      ).toBeInTheDocument()
+      expect(
+        within(errorPage).queryByRole('heading', { level: 1 }),
+      ).not.toBeInTheDocument()
+      expect(screen.getByTestId('open-data-page')).toBeInTheDocument()
+      expect(
+        screen.getByRole('heading', { level: 1, name: 'Dane otwarte' }),
+      ).toBeInTheDocument()
+      expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
+      expect(screen.getAllByRole('main')).toHaveLength(1)
+      expectHeadingHierarchy()
+    } finally {
+      consoleError.mockRestore()
+    }
   })
 
   it('RootErrorBoundary catches provider/render errors and can reset', () => {
     const consoleError = vi
       .spyOn(console, 'error')
       .mockImplementation(() => {})
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    })
 
     const { rerender } = render(
       <RootErrorBoundary>
-        <ThrowingChild shouldThrow />
+        <AppProviders queryClient={queryClient}>
+          <ThrowingChild shouldThrow />
+        </AppProviders>
       </RootErrorBoundary>,
     )
 
@@ -198,7 +323,9 @@ describe('app router error handling', () => {
 
     rerender(
       <RootErrorBoundary>
-        <ThrowingChild shouldThrow={false} />
+        <AppProviders queryClient={queryClient}>
+          <ThrowingChild shouldThrow={false} />
+        </AppProviders>
       </RootErrorBoundary>,
     )
     fireEvent.click(

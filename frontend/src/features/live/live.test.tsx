@@ -1216,9 +1216,15 @@ describe('LiveDetailPopover', () => {
     expect(await screen.findByText('SP1ABC')).toBeInTheDocument()
     expect(screen.getByText('Przemiennik testowy')).toBeInTheDocument()
     expect(screen.getByText(/439,000 MHz/)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'BrandMeister' })).toHaveAttribute(
+    const attribution = screen.getByRole('link', { name: 'BrandMeister' })
+    expect(attribution).toHaveAttribute(
       'href',
       'https://brandmeister.network',
+    )
+    expect(attribution).toHaveClass(
+      'pointer-coarse:inline-flex',
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:items-center',
     )
     expect(
       screen.getByRole('link', { name: 'https://repeater.example.com' }),
@@ -1261,9 +1267,12 @@ describe('LiveDetailPopover', () => {
     expect(await screen.findByText(/Punkty trasy: 2/)).toBeInTheDocument()
     expect(screen.getByText('S1234567')).toBeInTheDocument()
     expect(screen.getByText(/CC BY-SA 2.0/)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'SondeHub' })).toHaveAttribute(
-      'href',
-      'https://sondehub.org',
+    const attribution = screen.getByRole('link', { name: 'SondeHub' })
+    expect(attribution).toHaveAttribute('href', 'https://sondehub.org')
+    expect(attribution).toHaveClass(
+      'pointer-coarse:inline-flex',
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:items-center',
     )
   })
 

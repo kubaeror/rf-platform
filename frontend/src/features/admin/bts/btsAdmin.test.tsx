@@ -4,6 +4,7 @@ import { delay, http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { BtsAdminPage as AdminBtsPage } from '@/features/admin/bts/BtsAdminPage'
+import { expectHeadingHierarchy } from '@/test/accessibility'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import type { BtsOverviewResponse } from '@/types/api'
@@ -90,6 +91,37 @@ describe('AdminBtsPage', () => {
     }
 
     const sourceCard = await screen.findByTestId('bts-overview-source-card')
+    expect(
+      within(sourceCard).getByRole('heading', {
+        level: 2,
+        name: 'Źródło dopasowania BTS',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      within(screen.getByTestId('bts-overview-worker-card')).getByRole(
+        'heading',
+        { level: 2, name: 'Dopasowywanie BTS' },
+      ),
+    ).toBeInTheDocument()
+    expect(
+      within(screen.getByTestId('bts-overview-runs-card')).getByRole(
+        'heading',
+        { level: 2, name: 'Uruchomienia dopasowywania BTS' },
+      ),
+    ).toBeInTheDocument()
+    expect(
+      within(screen.getByTestId('bts-overview-counts-card')).getByRole(
+        'heading',
+        { level: 2, name: 'Warstwa BTS' },
+      ),
+    ).toBeInTheDocument()
+    expect(
+      within(screen.getByTestId('bts-overview-admin-card')).getByRole(
+        'heading',
+        { level: 2, name: 'Decyzje administratora' },
+      ),
+    ).toBeInTheDocument()
+    expectHeadingHierarchy()
     expect(within(sourceCard).getByText('Włączone')).toBeInTheDocument()
     expect(within(sourceCard).getByText(/Zatwierdzona/)).toBeInTheDocument()
     expect(within(sourceCard).getByText('Dopasowanie BTS')).toBeInTheDocument()

@@ -138,7 +138,7 @@ export function LoginPage() {
                 aria-label="Formularz logowania"
                 onSubmit={handleSubmit}
               >
-                <Field id="login-username" label="Nazwa użytkownika">
+                <Field id="login-username" label="Nazwa użytkownika" required>
                   {({ id, ...controlProps }) => (
                     <Input
                       {...controlProps}
@@ -148,12 +148,11 @@ export function LoginPage() {
                       value={username}
                       onChange={(event) => setUsername(event.target.value)}
                       disabled={isSubmitting}
-                      required
                     />
                   )}
                 </Field>
 
-                <Field id="login-password" label="Hasło">
+                <Field id="login-password" label="Hasło" required>
                   {({ id, ...controlProps }) => (
                     <div className="relative min-w-0">
                       <Input
@@ -166,7 +165,6 @@ export function LoginPage() {
                         value={password}
                         onChange={(event) => setPassword(event.target.value)}
                         disabled={isSubmitting}
-                        required
                       />
                       <Button
                         type="button"

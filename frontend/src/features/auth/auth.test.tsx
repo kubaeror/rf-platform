@@ -143,6 +143,7 @@ describe('route guards', () => {
             user: null,
             isLoading: false,
             isError: false,
+            isFetching: false,
             refetch: noop,
             login: noop,
             logout: noop,
@@ -662,6 +663,56 @@ describe('ChangePasswordDialog', () => {
     } finally {
       window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
     }
+  })
+
+  it('maps a 400 change-password failure to the new-password field and focuses it', async () => {
+    server.use(
+      http.post('/api/v1/auth/change-password', () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: 'weak_password',
+              message: 'new password does not meet requirements',
+            },
+          },
+          { status: 400 },
+        ),
+      ),
+    )
+
+    renderWithProviders(<ChangePasswordDialog />)
+    const user = userEvent.setup()
+
+    await user.click(screen.getByRole('button', { name: 'Zmień hasło' }))
+    await user.type(screen.getByLabelText('Obecne hasło'), 'old-pass')
+    await user.type(screen.getByLabelText('Nowe hasło'), 'new-pass')
+    await user.type(screen.getByLabelText('Potwierdź nowe hasło'), 'new-pass')
+    await user.click(
+      screen.getByRole('button', { name: 'Zapisz nowe hasło' }),
+    )
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Nowe hasło nie spełnia wymagań')
+    expect(alert).not.toHaveTextContent(
+      'new password does not meet requirements',
+    )
+
+    const next = screen.getByLabelText('Nowe hasło')
+    const confirm = screen.getByLabelText('Potwierdź nowe hasło')
+    const current = screen.getByLabelText('Obecne hasło')
+    expect(next).toHaveAttribute('aria-invalid', 'true')
+    expect(next).toHaveAttribute('aria-required', 'true')
+    expect(next).toHaveAttribute(
+      'aria-describedby',
+      'change-new-password-error',
+    )
+    expect(current).not.toHaveAttribute('aria-invalid')
+    expect(confirm).not.toHaveAttribute('aria-invalid')
+    expect(screen.queryByText(/Obecne hasło jest nieprawidłowe/)).not.toBeInTheDocument()
+    await waitFor(() => {
+      expect(next).toHaveFocus()
+    })
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 
   it('maps a 500 change-password failure to Polish without raw backend English', async () => {

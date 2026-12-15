@@ -1,13 +1,10 @@
-import { readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-
 import { render, screen, waitFor, within } from '@testing-library/react'
+import { QueryClient } from '@tanstack/react-query'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { renderWithProviders } from '@/test/render'
+import { AppProviders } from '@/app/AppProviders'
 
 import { Button } from '../button'
 import {
@@ -248,17 +245,22 @@ describe('DropdownMenu', () => {
   })
 })
 
-describe('TooltipProvider', () => {
-  it('shows a tooltip through the root provider mounted by the test harness', async () => {
+describe('AppProviders', () => {
+  it('provides the Radix tooltip context so a tooltip can open', async () => {
     const user = userEvent.setup()
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    })
 
-    renderWithProviders(
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button>Pomoc</Button>
-        </TooltipTrigger>
-        <TooltipContent>Krótka podpowiedź</TooltipContent>
-      </Tooltip>,
+    render(
+      <AppProviders queryClient={queryClient}>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button>Pomoc</Button>
+          </TooltipTrigger>
+          <TooltipContent>Krótka podpowiedź</TooltipContent>
+        </Tooltip>
+      </AppProviders>,
     )
 
     const trigger = screen.getByRole('button', { name: 'Pomoc' })
@@ -267,18 +269,5 @@ describe('TooltipProvider', () => {
     expect(await screen.findByRole('tooltip')).toHaveTextContent(
       'Krótka podpowiedź',
     )
-  })
-
-  it('is mounted once at the application root in main.tsx', () => {
-    const mainSource = readFileSync(
-      resolve(
-        dirname(fileURLToPath(import.meta.url)),
-        '../../../main.tsx',
-      ),
-      'utf8',
-    )
-
-    expect(mainSource).toContain('TooltipProvider')
-    expect(mainSource.match(/<TooltipProvider\b/g)).toHaveLength(1)
   })
 })

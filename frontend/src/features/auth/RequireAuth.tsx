@@ -6,7 +6,8 @@ import { stripMapSessionParams } from '@/features/map/mapSearch'
 import { useAuth } from './useAuth'
 
 export function RequireAuth() {
-  const { user, isLoading, isError, refetch, sessionEnded } = useAuth()
+  const { user, isLoading, isError, isFetching, refetch, sessionEnded } =
+    useAuth()
   const location = useLocation()
 
   if (isLoading) {
@@ -40,8 +41,15 @@ export function RequireAuth() {
           <p className="max-w-md text-sm text-muted-foreground">
             Wystąpił błąd podczas weryfikacji zalogowania. Spróbuj ponownie.
           </p>
-          <Button type="button" onClick={() => void refetch()}>
-            Spróbuj ponownie
+          <Button
+            type="button"
+            disabled={isFetching}
+            aria-busy={isFetching || undefined}
+            onClick={() => {
+              void Promise.resolve(refetch()).catch(() => {})
+            }}
+          >
+            {isFetching ? 'Ponawianie…' : 'Spróbuj ponownie'}
           </Button>
         </section>
       </main>

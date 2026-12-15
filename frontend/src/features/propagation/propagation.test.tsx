@@ -14,6 +14,7 @@ import { LayerManager } from '@/features/map/LayerManager'
 import { defaultMapLayersWith } from '@/features/map/mapSearch'
 import { createDefaultMapFilters } from '@/features/map/mapUiState'
 import { server } from '@/test/msw'
+import { expectHeadingHierarchy } from '@/test/accessibility'
 import { getRenderedMapUi, renderWithProviders } from '@/test/render'
 import { getChartPalette } from '@/theme/chartPalette'
 import { ThemeToggle } from '@/theme/ThemeToggle'
@@ -26,6 +27,7 @@ import App from '@/App'
 import { PropagationPage } from './PropagationPage'
 import {
   DRAP_HAF_COLOR,
+  DRAP_HAF_LEGEND_LABEL,
   DRAP_LEGEND,
   buildDrapGridUrl,
   drapColorForHaf,
@@ -601,6 +603,41 @@ describe('Propagation page', () => {
     expect(
       screen.queryByRole('heading', { level: 2, name: 'Propagacja' }),
     ).not.toBeInTheDocument()
+  })
+
+  it('uses h2 card headings under the page h1 and h3 for the D-RAP legend', async () => {
+    installHandlers(makeSummary())
+    renderWithProviders(<PropagationPage />)
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Propagacja' }),
+    ).toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', {
+        level: 2,
+        name: 'Warunki HF teraz',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Pole geomagnetyczne' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Wiatr słoneczny' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', {
+        level: 2,
+        name: 'Absorpcja D-RAP nad Polską',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', {
+        level: 3,
+        name: DRAP_HAF_LEGEND_LABEL,
+      }),
+    ).toBeInTheDocument()
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
+    expectHeadingHierarchy()
   })
 
   it('shows an inline error and retries only the failed series query', async () => {

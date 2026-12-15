@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { OperatorAliasesPage as AdminBtsOperatorAliasesPage } from '@/features/admin/bts/OperatorAliasesPage'
+import { expectHeadingHierarchy } from '@/test/accessibility'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import type { BtsOperatorAlias } from '@/types/api'
@@ -123,6 +124,8 @@ describe('AdminBtsOperatorAliasesPage', () => {
 
     const table = await screen.findByTestId('operator-aliases-table')
     expect(table).toBeInTheDocument()
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
+    expectHeadingHierarchy()
     for (const column of [
       'MCC',
       'MNC',

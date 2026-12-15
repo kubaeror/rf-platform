@@ -26,6 +26,7 @@ beforeAll(async () => {
     'min-h-0',
     'pointer-coarse:min-h-11',
     'pointer-coarse:min-w-11',
+    'pointer-coarse:inline-flex',
   ])
 })
 
@@ -58,5 +59,14 @@ describe('coarse-pointer touch-target CSS precedence', () => {
     expect(minWidthIndex).toBeGreaterThan(mediaIndex)
     expect(compiledCss).toContain('min-height: calc(var(--spacing) * 11)')
     expect(compiledCss).toContain('min-width: calc(var(--spacing) * 11)')
+  })
+
+  it('emits the coarse inline-flex utility for prose link touch targets', () => {
+    const mediaIndex = compiledCss.indexOf('@media (pointer: coarse)')
+    const inlineFlexIndex = ruleIndex('.pointer-coarse\\:inline-flex')
+
+    expect(mediaIndex).toBeGreaterThanOrEqual(0)
+    expect(inlineFlexIndex).toBeGreaterThan(mediaIndex)
+    expect(compiledCss).toContain('display: inline-flex')
   })
 })

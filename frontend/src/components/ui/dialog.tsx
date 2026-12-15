@@ -28,6 +28,8 @@ export type DialogContentSize = NonNullable<
   VariantProps<typeof dialogContentVariants>["size"]
 >
 
+const DialogCloseButtonContext = React.createContext(true)
+
 function Dialog({
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Root>) {
@@ -113,36 +115,41 @@ function DialogContent({
         {...props}
         onCloseAutoFocus={handleCloseAutoFocus}
       >
-        <div
-          data-slot="dialog-body"
-          className="flex min-h-0 flex-col gap-4 overflow-y-auto p-4"
-        >
-          {children}
-        </div>
-        {showCloseButton && (
-          <DialogPrimitive.Close data-slot="dialog-close" asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="absolute top-2 right-2 z-20"
-            >
-              <XIcon aria-hidden="true" />
-              <span className="sr-only">Zamknij</span>
-            </Button>
-          </DialogPrimitive.Close>
-        )}
+        <DialogCloseButtonContext.Provider value={showCloseButton}>
+          <div
+            data-slot="dialog-body"
+            className="flex min-h-0 flex-col gap-4 overflow-y-auto p-4"
+          >
+            {children}
+          </div>
+          {showCloseButton && (
+            <DialogPrimitive.Close data-slot="dialog-close" asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="absolute top-2 right-2 z-20"
+              >
+                <XIcon aria-hidden="true" />
+                <span className="sr-only">Zamknij</span>
+              </Button>
+            </DialogPrimitive.Close>
+          )}
+        </DialogCloseButtonContext.Provider>
       </DialogPrimitive.Content>
     </DialogPortal>
   )
 }
 
 function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
+  const showCloseButton = React.useContext(DialogCloseButtonContext)
+
   return (
     <div
       data-slot="dialog-header"
       className={cn(
-        "sticky top-0 z-10 -mx-4 -mt-4 flex shrink-0 flex-col gap-2 rounded-t-xl bg-popover pt-4 pr-12 pl-4",
+        "sticky top-0 z-10 -mx-4 -mt-4 flex shrink-0 flex-col gap-2 rounded-t-xl bg-popover pt-4 pl-4",
+        showCloseButton ? "pr-12" : "pr-4",
         className
       )}
       {...props}

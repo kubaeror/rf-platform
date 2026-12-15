@@ -39,6 +39,7 @@ import type {
 } from '@/types/api'
 
 import { exportChirp } from '../chirp/exportChirp'
+import { AnalysisPanel } from '../map/AnalysisPanel'
 import { StationPanel } from './StationPanel'
 
 const virtualizer = vi.hoisted(() => ({
@@ -232,6 +233,25 @@ function renderStationPanel(onFlyTo = vi.fn()) {
     onFlyTo,
     ...renderWithProviders(<StationPanel onFlyTo={onFlyTo} />),
   }
+}
+
+function stubViewportWidth(width: number) {
+  const matchMedia = vi.fn((query: string) => {
+    const match = /max-width:\s*(\d+)px/.exec(query)
+
+    return {
+      matches: match ? width <= Number(match[1]) : false,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }
+  })
+  vi.stubGlobal('matchMedia', matchMedia)
+  return matchMedia
 }
 
 async function chooseOption(
@@ -762,19 +782,7 @@ describe('StationDetailPanel', () => {
   })
 
   it('uses DataTable cards for channels on narrow panels and keeps LOS accessible', async () => {
-    vi.stubGlobal(
-      'matchMedia',
-      vi.fn((query: string) => ({
-        matches: query === '(max-width: 767px)',
-        media: query,
-        onchange: null,
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-        addListener: vi.fn(),
-        removeListener: vi.fn(),
-        dispatchEvent: vi.fn(),
-      })),
-    )
+    const matchMedia = stubViewportWidth(390)
     server.use(
       stationDetailHandler(() => makeDetail()),
       stationHistoryHandler(() => page([])),
@@ -787,6 +795,7 @@ describe('StationDetailPanel', () => {
       expect(
         await screen.findByRole('heading', { name: 'Alpha FM' }),
       ).toBeInTheDocument()
+      expect(matchMedia).toHaveBeenCalledWith('(max-width: 639px)')
       const table = document.querySelector(
         '[data-slot="data-table"]',
       ) as HTMLElement | null
@@ -840,7 +849,7 @@ describe('StationDetailPanel', () => {
         await screen.findByRole('heading', { name: 'Alpha FM' }),
       ).toBeInTheDocument()
       expect(matchMedia).toHaveBeenCalledWith('(max-width: 767px)')
-      expect(matchMedia.mock.results[0]?.value.matches).toBe(false)
+      expect(matchMedia).toHaveBeenCalledWith('(max-width: 639px)')
 
       const wrapper = document.querySelector(
         '[data-slot="data-table"]',
@@ -890,7 +899,12 @@ describe('StationDetailPanel', () => {
     renderStationPanel()
 
     const link = await screen.findByRole('link', { name: longUrl })
-    expect(link).toHaveClass('break-all')
+    expect(link).toHaveClass(
+      'break-all',
+      'pointer-coarse:inline-flex',
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:items-center',
+    )
   })
 
   it('city_precision_is_labelled_as_an_approximate_centroid', async () => {
@@ -1662,19 +1676,7 @@ describe('StationHistory readable diffs', () => {
 
 describe('StationList mobile sheet', () => {
   it('closes the mobile sheet and flies to the station before showing detail', async () => {
-    vi.stubGlobal(
-      'matchMedia',
-      vi.fn((query: string) => ({
-        matches: query === '(max-width: 767px)',
-        media: query,
-        onchange: null,
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-        addListener: vi.fn(),
-        removeListener: vi.fn(),
-        dispatchEvent: vi.fn(),
-      })),
-    )
+    stubViewportWidth(390)
     server.use(
       stationListHandler(() => page([makeStation()])),
       stationDetailHandler(() => makeDetail()),
@@ -1700,4 +1702,75 @@ describe('StationList mobile sheet', () => {
       vi.unstubAllGlobals()
     }
   })
+
+  it('closes the real mobile AnalysisPanel sheet from Pokaż na mapie', async () => {
+    stubViewportWidth(390)
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => page([])),
+    )
+    seedRenderedMapUi({
+      panel: 'stations',
+      panelOpen: true,
+      selectedStationId: 'station-1',
+      asOf: null,
+    })
+
+    try {
+      const user = userEvent.setup()
+      renderWithProviders(<AnalysisPanel />)
+
+      expect(
+        await screen.findByRole('heading', { name: 'Alpha FM' }),
+      ).toBeInTheDocument()
+      expect(screen.getByTestId('analysis-panel')).toBeInTheDocument()
+
+      await user.click(
+        screen.getByRole('button', { name: 'Pokaż na mapie' }),
+      )
+
+      expect(getRenderedMapUi().panelOpen).toBe(false)
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId('analysis-panel'),
+        ).not.toBeInTheDocument()
+      })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it.each([640, 641])(
+    'keeps the analysis panel open when Pokaż na mapie is clicked at %ipx',
+    async (width) => {
+      stubViewportWidth(width)
+      server.use(
+        stationDetailHandler(() => makeDetail()),
+        stationHistoryHandler(() => page([])),
+      )
+      seedRenderedMapUi({
+        panelOpen: true,
+        selectedStationId: 'station-1',
+        asOf: null,
+      })
+
+      try {
+        const user = userEvent.setup()
+        const { onFlyTo } = renderStationPanel()
+
+        await screen.findByRole('heading', { name: 'Alpha FM' })
+        await user.click(
+          screen.getByRole('button', { name: 'Pokaż na mapie' }),
+        )
+
+        expect(onFlyTo).toHaveBeenCalledWith({
+          lat: 52.2297,
+          lon: 21.0122,
+        })
+        expect(getRenderedMapUi().panelOpen).toBe(true)
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    },
+  )
 })

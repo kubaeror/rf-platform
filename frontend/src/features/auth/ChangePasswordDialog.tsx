@@ -225,6 +225,7 @@ export function ChangePasswordDialog({
             id="change-current-password"
             label="Obecne hasło"
             error={fieldErrors.current}
+            required
           >
             {({ id, ...controlProps }) => (
               <Input
@@ -240,7 +241,6 @@ export function ChangePasswordDialog({
                   clearFieldError('current')
                 }}
                 disabled={isSubmitting}
-                required
               />
             )}
           </Field>
@@ -249,6 +249,7 @@ export function ChangePasswordDialog({
             id="change-new-password"
             label="Nowe hasło"
             error={fieldErrors.new}
+            required
           >
             {({ id, ...controlProps }) => (
               <Input
@@ -264,7 +265,6 @@ export function ChangePasswordDialog({
                   clearFieldError('new')
                 }}
                 disabled={isSubmitting}
-                required
               />
             )}
           </Field>
@@ -273,6 +273,7 @@ export function ChangePasswordDialog({
             id="change-confirm-password"
             label="Potwierdź nowe hasło"
             error={fieldErrors.confirm}
+            required
           >
             {({ id, ...controlProps }) => (
               <Input
@@ -288,7 +289,6 @@ export function ChangePasswordDialog({
                   clearFieldError('confirm')
                 }}
                 disabled={isSubmitting}
-                required
               />
             )}
           </Field>

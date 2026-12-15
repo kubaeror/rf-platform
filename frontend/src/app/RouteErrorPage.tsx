@@ -3,13 +3,22 @@ import { Link } from 'react-router-dom'
 import { useInsideShellMain } from '@/components/layout/shell-main-context'
 import { Button } from '@/components/ui/button'
 
+export interface RouteErrorPageProps {
+  /**
+   * Nested routes inside a layout that already owns the page h1 (for example
+   * `/open-data/*` children) render the error heading as h2 to keep one h1.
+   */
+  headingLevel?: 1 | 2
+}
+
 /**
  * Route-level error UI for lazy chunk failures and render errors. The raw
  * router error stays out of the DOM; the user gets a Polish explanation and a
  * way to retry or return to the map.
  */
-export function RouteErrorPage() {
+export function RouteErrorPage({ headingLevel = 1 }: RouteErrorPageProps) {
   const insideShellMain = useInsideShellMain()
+  const Heading = headingLevel === 2 ? 'h2' : 'h1'
 
   const content = (
     <section
@@ -19,7 +28,9 @@ export function RouteErrorPage() {
         insideShellMain ? 'min-h-[60dvh]' : 'min-h-dvh'
       }`}
     >
-      <h1 className="text-lg font-semibold">Nie udało się załadować strony</h1>
+      <Heading className="text-lg font-semibold">
+        Nie udało się załadować strony
+      </Heading>
       <p className="max-w-md text-sm text-muted-foreground">
         Wystąpił błąd podczas ładowania widoku. Odśwież stronę lub wróć do
         mapy.
