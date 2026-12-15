@@ -126,9 +126,13 @@ export function sourceAuthModeLabel(authMode: string): string {
   return labelOf('sourceAuthMode', authMode)
 }
 
+function normalizeLicenseStatus(status: string): string {
+  return status.trim().toLowerCase()
+}
+
 /** Polish label for a license status. */
 export function sourceLicenseLabel(status: string): string {
-  return labelOf('licenseStatus', status)
+  return labelOf('licenseStatus', normalizeLicenseStatus(status))
 }
 
 /** Polish label for a freshness tier. */
@@ -161,7 +165,7 @@ export function SourceAcquisitionBadge({
 
 /** Semantic tone for a license status. */
 export function sourceLicenseTone(status: string): StatusTone {
-  const normalized = status.toLowerCase()
+  const normalized = normalizeLicenseStatus(status)
 
   if (normalized === 'approved') {
     return 'success'
@@ -176,11 +180,13 @@ export function sourceLicenseTone(status: string): StatusTone {
 
 /** Badge variant for a license status. */
 export function sourceLicenseVariant(status: string) {
-  if (status.toLowerCase() === 'approved') {
+  const normalized = normalizeLicenseStatus(status)
+
+  if (normalized === 'approved') {
     return 'success' as const
   }
 
-  if (status.toLowerCase() === 'rejected') {
+  if (normalized === 'rejected') {
     return 'destructive' as const
   }
 
@@ -256,17 +262,18 @@ export function SourceEnabledBadge({ enabled }: { enabled: boolean }) {
 
 /** License status badge. */
 export function SourceLicenseBadge({ status }: { status: string }) {
-  const known =
-    isKnownLabel('licenseStatus', status) ||
-    isKnownLabel('licenseStatus', status.toLowerCase())
+  const normalized = normalizeLicenseStatus(status)
+  const trimmed = status.trim()
+  const known = isKnownLabel('licenseStatus', normalized)
+  const showRawCode = trimmed !== '' && (!known || trimmed !== normalized)
 
   return (
     <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
       <StatusBadge tone={sourceLicenseTone(status)}>
         {sourceLicenseLabel(status)}
       </StatusBadge>
-      {!known ? (
-        <code className="font-mono text-xs break-all text-muted-foreground">
+      {showRawCode ? (
+        <code className="min-w-0 font-mono text-xs break-all text-muted-foreground select-all">
           {status}
         </code>
       ) : null}

@@ -38,6 +38,7 @@ import { labelOf } from '@/lib/labels'
 import type { ManualImportSummary, SourceStatus } from '@/types/api'
 
 import {
+  RawCode,
   SourceIdentifier,
   isKnownSourceIdentifier,
   sourceIdentifierLabel,
@@ -75,6 +76,21 @@ function manualSourceOptionLabel(source: SourceStatus): string {
   }
 
   return source.name.trim() || sourceIdentifierLabel(source.key)
+}
+
+function SourceOptionLabel({
+  value,
+  label,
+}: {
+  value: string
+  label: string
+}) {
+  return (
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
+      <span className="min-w-0 break-words">{label}</span>
+      {!isKnownSourceIdentifier(value) ? <RawCode>{value}</RawCode> : null}
+    </span>
+  )
 }
 
 export function ManualImportsPage() {
@@ -362,12 +378,18 @@ export function ManualImportsPage() {
                 <SelectItem value={ALL}>Wszystkie źródła</SelectItem>
                 {value.source && !hasSelectedSourceOption ? (
                   <SelectItem value={value.source}>
-                    {sourceIdentifierLabel(value.source)}
+                    <SourceOptionLabel
+                      value={value.source}
+                      label={sourceIdentifierLabel(value.source)}
+                    />
                   </SelectItem>
                 ) : null}
                 {manualSources.map((candidate) => (
                   <SelectItem key={candidate.key} value={candidate.key}>
-                    {manualSourceOptionLabel(candidate)}
+                    <SourceOptionLabel
+                      value={candidate.key}
+                      label={manualSourceOptionLabel(candidate)}
+                    />
                   </SelectItem>
                 ))}
               </SelectContent>

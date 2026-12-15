@@ -237,6 +237,38 @@ describe('AdminManualImportsPage', () => {
     })
   })
 
+  it('keeps an unknown deep-linked source filter visible with its raw key and query', async () => {
+    const user = userEvent.setup()
+    server.use(sourcesHandler(), importsHandler(() => []))
+
+    renderPage('/admin/manual-imports?source=LEGACY_SOURCE')
+
+    const filter = await screen.findByRole('combobox', {
+      name: 'Filtr źródła',
+    })
+    await waitFor(() => {
+      expect(listRequests.at(-1)?.searchParams.get('source')).toBe(
+        'LEGACY_SOURCE',
+      )
+    })
+    expect(within(filter).getByText('Nieznana wartość')).toBeInTheDocument()
+    const rawCode = within(filter).getByText('LEGACY_SOURCE')
+    expect(rawCode.tagName).toBe('CODE')
+
+    await user.click(filter)
+    const option = await screen.findByRole('option', {
+      name: /LEGACY_SOURCE/,
+    })
+    expect(within(option).getByText('Nieznana wartość')).toBeInTheDocument()
+    expect(within(option).getByText('LEGACY_SOURCE').tagName).toBe('CODE')
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(listRequests.at(-1)?.searchParams.get('source')).toBe(
+        'LEGACY_SOURCE',
+      )
+    })
+  })
+
   it('uploads a file with license confirmation', async () => {
     const user = userEvent.setup()
     server.use(sourcesHandler(), importsHandler(() => []))
@@ -504,6 +536,42 @@ describe('AdminManualImportsPage', () => {
       await within(dialog).findByText(/Plik jest za duży/),
     ).toBeInTheDocument()
     expect(fileInput).toHaveAttribute('aria-invalid', 'true')
+    await waitFor(() => expect(fileInput).toHaveFocus())
+    expect(apiUploadMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects an extensionless filename with a linked field error', async () => {
+    const user = userEvent.setup()
+    server.use(sourcesHandler(), importsHandler(() => []))
+    apiUploadMock.mockResolvedValue(makeImport())
+
+    renderPage()
+    const dialog = await openUploadDialog(user)
+    await chooseOption(user, dialog, 'Źródło importu', 'RepeaterBook')
+    const fileInput = within(dialog).getByLabelText('Plik importu')
+    await user.upload(
+      fileInput,
+      new File(['callsign,frequency\nSQ1ABC,145.500\n'], 'repeaters', {
+        type: 'text/plain',
+      }),
+    )
+    await user.click(
+      within(dialog).getByRole('checkbox', {
+        name: 'Potwierdzam prawo do użycia pliku',
+      }),
+    )
+    await user.click(within(dialog).getByRole('button', { name: 'Wgraj' }))
+
+    expect(
+      await within(dialog).findByText(
+        'Niedozwolony typ pliku. Dozwolone rozszerzenia: csv, json, zip.',
+      ),
+    ).toBeInTheDocument()
+    expect(fileInput).toHaveAttribute('aria-invalid', 'true')
+    expect(fileInput).toHaveAttribute(
+      'aria-describedby',
+      expect.stringContaining('manual-import-file-error'),
+    )
     await waitFor(() => expect(fileInput).toHaveFocus())
     expect(apiUploadMock).not.toHaveBeenCalled()
   })

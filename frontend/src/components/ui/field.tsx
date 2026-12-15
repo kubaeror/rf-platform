@@ -16,6 +16,8 @@ interface FieldProps {
   label: React.ReactNode
   hint?: React.ReactNode
   error?: React.ReactNode
+  /** Optional explicit error id for preserving legacy field associations. */
+  errorId?: string
   required?: boolean
   className?: string
   children: (props: FieldControlProps) => React.ReactNode
@@ -26,12 +28,13 @@ function Field({
   label,
   hint,
   error,
+  errorId: errorIdProp,
   required = false,
   className,
   children,
 }: FieldProps) {
   const hintId = hint ? `${id}-hint` : undefined
-  const errorId = error ? `${id}-error` : undefined
+  const errorId = error ? (errorIdProp ?? `${id}-error`) : undefined
   const describedBy = [hintId, errorId].filter(Boolean).join(" ") || undefined
 
   const controlProps: FieldControlProps = {

@@ -1,7 +1,3 @@
-import { readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
@@ -646,16 +642,149 @@ describe('WatchdogsPage', () => {
     expect(screen.getByRole('dialog', { name: 'Nowy watchdog' })).toBeInTheDocument()
   })
 
-  it('uses shared field and checkbox primitives in the watchdog dialog', () => {
-    const directory = dirname(fileURLToPath(import.meta.url))
-    const source = readFileSync(resolve(directory, 'WatchdogDialog.tsx'), 'utf8')
+  it('uses shared field and checkbox primitives with linked, labelled controls', async () => {
+    server.use(watchdogsHandler([]), eventsHandler([]))
 
-    expect(source).not.toContain('function FieldError')
-    expect(source).not.toContain('function CheckboxField')
-    expect(source).not.toMatch(/SELECT_CLASS/)
-    expect(source).toContain("from '@/components/ui/field'")
-    expect(source).toContain("from '@/components/ui/checkbox'")
-    expect(source).toContain("from '@/lib/apiErrors'")
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Nowy watchdog' })
+
+    const nameField = within(dialog).getByLabelText('Nazwa')
+    expect(nameField.closest('[data-slot="field"]')).not.toBeNull()
+
+    const areaCheckbox = within(dialog).getByRole('checkbox', {
+      name: 'Obszar',
+    })
+    expect(areaCheckbox).toHaveAttribute('data-slot', 'checkbox')
+    expect(areaCheckbox.closest('[data-slot="checkbox-field"]')).not.toBeNull()
+    await user.click(within(dialog).getByText('Obszar'))
+    expect(areaCheckbox).toBeChecked()
+    await user.click(within(dialog).getByText('Obszar'))
+    expect(areaCheckbox).not.toBeChecked()
+
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Utwórz watchdoga' }),
+    )
+    const alert = await within(dialog).findByRole('alert')
+    expect(alert).toHaveAttribute('data-slot', 'field-error')
+    expect(alert).toHaveAttribute('id', 'watchdog-name-error')
+    expect(nameField).toHaveAccessibleDescription(
+      WATCHDOG_VALIDATION_MESSAGES.nameRequired,
+    )
+  })
+
+  it('restores legacy control IDs while preserving latitude, longitude and TERYT error associations', async () => {
+    server.use(watchdogsHandler([]), eventsHandler([]))
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    await user.type(screen.getByLabelText('Nazwa'), 'Watchdog')
+    await user.type(screen.getByLabelText('Adres docelowy'), DISCORD_WEBHOOK)
+    await user.click(screen.getByRole('checkbox', { name: 'Obszar' }))
+
+    const latitude = screen.getByLabelText('Szerokość geograficzna')
+    const longitude = screen.getByLabelText('Długość geograficzna')
+    expect(latitude).toHaveAttribute('id', 'watchdog-lat')
+    expect(longitude).toHaveAttribute('id', 'watchdog-lon')
+
+    await user.type(latitude, 'abc')
+    await user.type(longitude, '21.0')
+    await user.click(screen.getByRole('button', { name: 'Utwórz watchdoga' }))
+
+    expect(
+      await screen.findByText(WATCHDOG_VALIDATION_MESSAGES.latitudeInvalid),
+    ).toBeInTheDocument()
+    expect(latitude).toHaveAttribute('id', 'watchdog-lat')
+    expect(latitude).toHaveAttribute(
+      'aria-describedby',
+      'watchdog-latitude-error',
+    )
+    expect(
+      document.getElementById('watchdog-latitude-error'),
+    ).toHaveTextContent(WATCHDOG_VALIDATION_MESSAGES.latitudeInvalid)
+
+    await user.clear(latitude)
+    await user.type(latitude, '52.2')
+    await user.clear(longitude)
+    await user.type(longitude, '999')
+    await user.click(screen.getByRole('button', { name: 'Utwórz watchdoga' }))
+
+    expect(
+      await screen.findByText(WATCHDOG_VALIDATION_MESSAGES.longitudeInvalid),
+    ).toBeInTheDocument()
+    expect(longitude).toHaveAttribute('id', 'watchdog-lon')
+    expect(longitude).toHaveAttribute(
+      'aria-describedby',
+      'watchdog-longitude-error',
+    )
+    expect(
+      document.getElementById('watchdog-longitude-error'),
+    ).toHaveTextContent(WATCHDOG_VALIDATION_MESSAGES.longitudeInvalid)
+
+    await user.clear(longitude)
+    await user.type(longitude, '21.0')
+    const terytCheckbox = screen.getByRole('checkbox', { name: 'TERYT' })
+    expect(terytCheckbox).toHaveAttribute('id', 'watchdog-teryt')
+    await user.click(terytCheckbox)
+    const terytCode = screen.getByLabelText('Kod TERYT')
+    expect(terytCode).toHaveAttribute('id', 'watchdog-teryt-code')
+    await user.type(terytCode, '1')
+    await user.click(screen.getByRole('button', { name: 'Utwórz watchdoga' }))
+
+    expect(
+      await screen.findByText(WATCHDOG_VALIDATION_MESSAGES.terytInvalid),
+    ).toBeInTheDocument()
+    expect(terytCode).toHaveAttribute(
+      'aria-describedby',
+      'watchdog-teryt-error',
+    )
+    expect(document.getElementById('watchdog-teryt-error')).toHaveTextContent(
+      WATCHDOG_VALIDATION_MESSAGES.terytInvalid,
+    )
+    expect(screen.getByRole('checkbox', { name: 'Obszar' })).toHaveAttribute(
+      'id',
+      'watchdog-area',
+    )
+  })
+
+  it('renders Polish fallbacks for prototype-named channel, event, and status codes', async () => {
+    server.use(
+      watchdogsHandler([
+        makeWatchdog({
+          channel_type: 'constructor',
+          event_types: ['toString'],
+        }),
+      ]),
+      eventsHandler([
+        makeEvent({
+          event_type: '__proto__',
+          status: 'hasOwnProperty',
+        }),
+      ]),
+    )
+
+    renderPage('user')
+
+    expect(await screen.findByTestId('watchdogs-table')).toBeInTheDocument()
+    expect(await screen.findByTestId('watchdog-events-table')).toBeInTheDocument()
+
+    expect(screen.queryByText('constructor')).not.toBeInTheDocument()
+    expect(screen.queryByText('toString')).not.toBeInTheDocument()
+    expect(screen.queryByText('__proto__')).not.toBeInTheDocument()
+    expect(screen.queryByText('hasOwnProperty')).not.toBeInTheDocument()
+    expect(
+      screen.getAllByText('Nieznana wartość').length,
+    ).toBeGreaterThanOrEqual(4)
   })
 
   it('validates Telegram targets and submits a Telegram watchdog', async () => {

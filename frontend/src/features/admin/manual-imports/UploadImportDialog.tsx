@@ -139,12 +139,14 @@ export function UploadImportDialog({
       return `Plik jest za duży. Maksymalny rozmiar to ${formatImportBytes(maxBytes)}.`
     }
 
-    const extension = candidate.name.includes('.')
-      ? candidate.name.split('.').pop()?.toLowerCase() ?? ''
-      : ''
+    const lastDot = candidate.name.lastIndexOf('.')
+    const extension =
+      lastDot > 0 && lastDot < candidate.name.length - 1
+        ? candidate.name.slice(lastDot + 1).toLowerCase()
+        : ''
 
     if (
-      extension &&
+      !extension ||
       !allowedTypes.some((type) => type.toLowerCase() === extension)
     ) {
       return `Niedozwolony typ pliku. Dozwolone rozszerzenia: ${allowed}.`

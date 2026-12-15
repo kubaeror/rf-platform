@@ -729,9 +729,10 @@ export function WatchdogDialog({
               <div className="flex min-w-0 flex-col gap-3 pl-6">
                 <div className="grid min-w-0 gap-3 sm:grid-cols-2">
                   <Field
-                    id="watchdog-latitude"
+                    id="watchdog-lat"
                     label="Szerokość geograficzna"
                     error={fieldErrors.latitude}
+                    errorId="watchdog-latitude-error"
                   >
                     {({ id, ...controlProps }) => (
                       <Input
@@ -760,9 +761,10 @@ export function WatchdogDialog({
                     )}
                   </Field>
                   <Field
-                    id="watchdog-longitude"
+                    id="watchdog-lon"
                     label="Długość geograficzna"
                     error={fieldErrors.longitude}
+                    errorId="watchdog-longitude-error"
                   >
                     {({ id, ...controlProps }) => (
                       <Input
@@ -829,7 +831,7 @@ export function WatchdogDialog({
             ) : null}
 
             <Checkbox
-              id="watchdog-teryt-enabled"
+              id="watchdog-teryt"
               label="TERYT"
               checked={terytEnabled}
               onCheckedChange={(checked) => {
@@ -840,9 +842,10 @@ export function WatchdogDialog({
             {terytEnabled ? (
               <div className="flex min-w-0 flex-col gap-1.5 pl-6">
                 <Field
-                  id="watchdog-teryt"
+                  id="watchdog-teryt-code"
                   label="Kod TERYT"
                   error={fieldErrors.teryt}
+                  errorId="watchdog-teryt-error"
                 >
                   {({ id, ...controlProps }) => (
                     <>

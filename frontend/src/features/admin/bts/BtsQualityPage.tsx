@@ -28,6 +28,7 @@ import {
 import type { BtsQualityRun } from '@/types/api'
 
 import { AdminEnumBadge } from '../adminLabels'
+import { isApprovedLicenseStatus } from './btsOverview'
 import { useBtsQuality } from './btsQuality'
 
 function formatDuration(durationMs: number | null): string {
@@ -103,7 +104,8 @@ export function BtsQualityPage() {
   const isEmpty = totals !== undefined && totals.canonical_sites === 0
   const isSourceGated =
     data !== undefined &&
-    (!data.source.enabled || data.source.license_status !== 'approved')
+    (!data.source.enabled ||
+      !isApprovedLicenseStatus(data.source.license_status))
 
   const confidenceBuckets =
     data !== undefined

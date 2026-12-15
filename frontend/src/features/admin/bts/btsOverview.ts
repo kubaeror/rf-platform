@@ -16,6 +16,13 @@ export function useBtsOverview() {
   })
 }
 
+/** License statuses are compared case-insensitively across BTS admin views. */
+export function isApprovedLicenseStatus(
+  status: string | null | undefined,
+): boolean {
+  return typeof status === 'string' && status.trim().toLowerCase() === 'approved'
+}
+
 /**
  * `true` when the BTS layer is not gated-visible: the source is disabled or
  * its licence is not approved. The ambiguous API intentionally returns `[]`
@@ -24,7 +31,7 @@ export function useBtsOverview() {
 export function isBtsSourceGated(
   source: BtsOverviewResponse['source'],
 ): boolean {
-  return !source.enabled || source.license_status !== 'approved'
+  return !source.enabled || !isApprovedLicenseStatus(source.license_status)
 }
 
 /**
@@ -35,7 +42,7 @@ export function isBtsSourceGated(
 export function isOpenCellIdSourceGated(
   source: BtsOverviewResponse['opencellid_source'],
 ): boolean {
-  return !source.enabled || source.license_status !== 'approved'
+  return !source.enabled || !isApprovedLicenseStatus(source.license_status)
 }
 
 /**

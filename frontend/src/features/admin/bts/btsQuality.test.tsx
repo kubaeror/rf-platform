@@ -420,6 +420,30 @@ describe('BtsQualityPage', () => {
     expect(within(totals).getByText('10')).toBeInTheDocument()
   })
 
+  it('treats approved license statuses case-insensitively', async () => {
+    server.use(
+      qualityHandler(
+        makeQuality({
+          source: {
+            key: 'BTS_MATCH',
+            enabled: true,
+            license_status: 'APPROVED',
+          },
+        }),
+      ),
+    )
+
+    renderPage()
+
+    expect(await screen.findByTestId('bts-quality-totals')).toBeInTheDocument()
+    expect(
+      screen.queryByText(
+        'Źródło dopasowania BTS jest wyłączone lub niezatwierdzone — widok pokazuje ostatnią warstwę pochodną.',
+      ),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('BTS_MATCH')).not.toBeInTheDocument()
+  })
+
   it('shows the shared loading skeleton', async () => {
     server.use(
       http.get(QUALITY_URI, async () => {

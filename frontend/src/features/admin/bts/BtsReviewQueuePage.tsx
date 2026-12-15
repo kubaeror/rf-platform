@@ -174,6 +174,9 @@ function DecisionDialog({
       return
     }
 
+    setError(null)
+    setReasonError(null)
+
     if (isMatch && !decision.target) {
       setError('Wybierz BTS, z którym chcesz połączyć komórkę.')
       return
@@ -353,7 +356,10 @@ function CandidateCard({
           {operatorLabel(candidate.operator_key)}
         </span>
         {!operatorKnown ? (
-          <RawCode>{candidate.operator_key}</RawCode>
+          <span className="inline-flex min-w-0 flex-wrap items-baseline gap-1 text-xs text-muted-foreground">
+            <span>Kod operatora:</span>
+            <RawCode>{candidate.operator_key}</RawCode>
+          </span>
         ) : null}
         <StatusBadge tone="info">{candidate.distance_m} m</StatusBadge>
         {candidate.network_types.length > 0 ? (
@@ -369,19 +375,30 @@ function CandidateCard({
         )}
       </div>
 
-      <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
-        <RawCode>{candidate.site_key}</RawCode>
-        {candidate.permit_number || candidate.site_ref ? (
-          <p className="min-w-0 break-words">
-            Pozwolenie / oznaczenie UKE:{' '}
-            <RawCode>
-              {[candidate.permit_number, candidate.site_ref]
-                .filter(Boolean)
-                .join(' · ')}
-            </RawCode>
-          </p>
+      <dl className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-1">
+          <dt>Identyfikator BTS:</dt>
+          <dd className="min-w-0">
+            <RawCode>{candidate.site_key}</RawCode>
+          </dd>
+        </div>
+        {candidate.permit_number ? (
+          <div className="flex min-w-0 flex-wrap items-baseline gap-1">
+            <dt>Pozwolenie UKE:</dt>
+            <dd className="min-w-0">
+              <RawCode>{candidate.permit_number}</RawCode>
+            </dd>
+          </div>
         ) : null}
-      </div>
+        {candidate.site_ref ? (
+          <div className="flex min-w-0 flex-wrap items-baseline gap-1">
+            <dt>Oznaczenie UKE:</dt>
+            <dd className="min-w-0">
+              <RawCode>{candidate.site_ref}</RawCode>
+            </dd>
+          </div>
+        ) : null}
+      </dl>
 
       <div className="flex min-w-0 flex-wrap gap-2">
         <Button
@@ -471,6 +488,7 @@ function QueueNotice({
       className="flex min-w-0 flex-col gap-2"
     >
       <EmptyState
+        role={alert ? 'none' : 'status'}
         title={title}
         description={description}
         action={
@@ -486,6 +504,7 @@ function QueueNotice({
 
 function ActiveOverridesSection({
   overrides,
+  hasData,
   isPending,
   isError,
   error,
@@ -493,12 +512,18 @@ function ActiveOverridesSection({
   onRevoke,
 }: {
   overrides: BtsMatchOverride[]
+  hasData: boolean
   isPending: boolean
   isError: boolean
   error: unknown
   onRetry: () => void
   onRevoke: (override: BtsMatchOverride) => void
 }) {
+  const queryError = isError && !hasData
+  const queryPending = isPending && !hasData
+  const queryEmpty =
+    !isPending && !queryError && !isError && overrides.length === 0
+
   return (
     <section
       data-testid="active-overrides-section"
@@ -520,56 +545,64 @@ function ActiveOverridesSection({
       </div>
 
       <QueryState
-        isPending={isPending}
-        isError={isError}
+        isPending={queryPending}
+        isError={queryError}
         error={error}
         onRetry={onRetry}
         errorFallback="Nie udało się pobrać aktywnych nadpisań BTS."
-        isEmpty={!isPending && !isError && overrides.length === 0}
+        isEmpty={queryEmpty}
         loading={<LoadingState variant="table" />}
         empty={<EmptyState title="Brak aktywnych nadpisań BTS." />}
       >
-        <ul className="flex min-w-0 flex-col gap-2">
-          {overrides.map((override) => (
-            <li
-              key={override.id}
-              data-testid="active-overrides-row"
-              className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-3"
-            >
-              <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-                <StatusBadge
-                  tone={override.action === 'MATCH' ? 'info' : 'neutral'}
-                >
-                  {override.action === 'MATCH' ? 'Połącz' : 'OpenCelliD'}
-                </StatusBadge>
-                <span className="text-sm font-medium">
-                  Komórka {override.cell_site_id}
-                </span>
-                {override.action === 'MATCH' &&
-                override.target_site_key ? (
-                  <RawCode>{override.target_site_key}</RawCode>
-                ) : null}
-                <span className="text-xs text-muted-foreground">
-                  {formatDateTime(override.created_at)}
-                </span>
-              </div>
-              <p className="min-w-0 text-sm break-words text-muted-foreground">
-                Uzasadnienie: {override.reason}
-              </p>
-              <div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  aria-label={`Cofnij nadpisanie BTS ${override.id}`}
-                  onClick={() => onRevoke(override)}
-                >
-                  Cofnij nadpisanie
-                </Button>
-              </div>
-            </li>
-          ))}
-        </ul>
+        {isError ? (
+          <ErrorState
+            message="Nie udało się odświeżyć aktywnych nadpisań BTS. Pokazuję ostatnie znane dane."
+            onRetry={onRetry}
+          />
+        ) : null}
+        {overrides.length > 0 ? (
+          <ul className="flex min-w-0 flex-col gap-2">
+            {overrides.map((override) => (
+              <li
+                key={override.id}
+                data-testid="active-overrides-row"
+                className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-3"
+              >
+                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+                  <StatusBadge
+                    tone={override.action === 'MATCH' ? 'info' : 'neutral'}
+                  >
+                    {override.action === 'MATCH' ? 'Połącz' : 'OpenCelliD'}
+                  </StatusBadge>
+                  <span className="text-sm font-medium">
+                    Komórka {override.cell_site_id}
+                  </span>
+                  {override.action === 'MATCH' &&
+                  override.target_site_key ? (
+                    <RawCode>{override.target_site_key}</RawCode>
+                  ) : null}
+                  <span className="text-xs text-muted-foreground">
+                    {formatDateTime(override.created_at)}
+                  </span>
+                </div>
+                <p className="min-w-0 text-sm break-words text-muted-foreground">
+                  Uzasadnienie: {override.reason}
+                </p>
+                <div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-label={`Cofnij nadpisanie BTS ${override.id}`}
+                    onClick={() => onRevoke(override)}
+                  >
+                    Cofnij nadpisanie
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : null}
       </QueryState>
     </section>
   )
@@ -905,6 +938,7 @@ export function BtsReviewQueuePage() {
 
       <ActiveOverridesSection
         overrides={activeOverrides}
+        hasData={overridesData !== undefined}
         isPending={overridesPending}
         isError={overridesError}
         error={overridesQueryError}

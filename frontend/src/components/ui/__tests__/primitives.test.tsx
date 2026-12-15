@@ -164,6 +164,31 @@ describe('Field', () => {
     )
   })
 
+  it('supports a legacy error id while keeping the control id separate', () => {
+    render(
+      <Field
+        id="legacy-lat"
+        errorId="legacy-latitude-error"
+        label="Szerokość geograficzna"
+        error="Nieprawidłowa szerokość"
+      >
+        {(control) => <Input {...control} />}
+      </Field>,
+    )
+
+    const input = screen.getByRole('textbox', {
+      name: 'Szerokość geograficzna',
+    })
+    expect(input).toHaveAttribute('id', 'legacy-lat')
+    expect(input).toHaveAttribute(
+      'aria-describedby',
+      'legacy-latitude-error',
+    )
+    const error = screen.getByRole('alert')
+    expect(error).toHaveAttribute('id', 'legacy-latitude-error')
+    expect(error).toHaveTextContent('Nieprawidłowa szerokość')
+  })
+
   it('links only the hint and omits aria-invalid when there is no error', () => {
     render(
       <Field id="name" label="Nazwa" hint="Widoczna na mapie">

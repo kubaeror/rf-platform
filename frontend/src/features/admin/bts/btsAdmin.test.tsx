@@ -4,6 +4,10 @@ import { delay, http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { BtsAdminPage as AdminBtsPage } from '@/features/admin/bts/BtsAdminPage'
+import {
+  isBtsSourceGated,
+  isOpenCellIdSourceGated,
+} from '@/features/admin/bts/btsOverview'
 import { expectHeadingHierarchy } from '@/test/accessibility'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
@@ -58,6 +62,51 @@ function renderPage() {
     route: '/admin/bts',
   })
 }
+
+describe('BTS license gating', () => {
+  it('treats approved license statuses case-insensitively', () => {
+    for (const status of ['approved', 'Approved', 'APPROVED', ' approved ']) {
+      expect(
+        isBtsSourceGated({
+          key: 'BTS_MATCH',
+          enabled: true,
+          license_status: status,
+        }),
+      ).toBe(false)
+      expect(
+        isOpenCellIdSourceGated({
+          key: 'OPENCELLID',
+          enabled: true,
+          license_status: status,
+        }),
+      ).toBe(false)
+    }
+  })
+
+  it('keeps disabled or non-approved sources gated', () => {
+    expect(
+      isBtsSourceGated({
+        key: 'BTS_MATCH',
+        enabled: false,
+        license_status: 'approved',
+      }),
+    ).toBe(true)
+    expect(
+      isBtsSourceGated({
+        key: 'BTS_MATCH',
+        enabled: true,
+        license_status: 'pending',
+      }),
+    ).toBe(true)
+    expect(
+      isOpenCellIdSourceGated({
+        key: 'OPENCELLID',
+        enabled: true,
+        license_status: 'rejected',
+      }),
+    ).toBe(true)
+  })
+})
 
 describe('AdminBtsPage', () => {
   it('shows source, worker, run, and count cards with Polish labels and secondary raw keys', async () => {

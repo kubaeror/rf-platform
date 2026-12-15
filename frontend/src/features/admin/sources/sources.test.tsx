@@ -583,6 +583,52 @@ describe('AdminSourcesPage', () => {
     expect(calls).toBe(2)
   })
 
+  it('normalizes license status case for labels and keeps raw codes for mixed or unknown values', async () => {
+    server.use(
+      sourcesHandler(() => [
+        makeSource({
+          key: 'RRL',
+          name: 'Mixed-case license',
+          license_status: 'Approved',
+        }),
+        makeSource({
+          key: 'PZK',
+          name: 'Unknown license',
+          license_status: 'mystery-license',
+        }),
+        makeSource({
+          key: 'BRANDMEISTER',
+          name: 'Canonical license',
+          license_status: 'approved',
+        }),
+      ]),
+    )
+
+    renderPage()
+    await screen.findAllByTestId('source-row')
+
+    const rowFor = (key: string) => {
+      const row = screen
+        .getAllByTestId('source-row')
+        .find((candidate) => candidate.getAttribute('data-source') === key)
+      expect(row, `source row ${key}`).toBeDefined()
+      return row as HTMLElement
+    }
+
+    const mixed = rowFor('RRL')
+    expect(within(mixed).getByText('Zatwierdzona')).toBeInTheDocument()
+    expect(within(mixed).queryByText('Nieznana wartość')).not.toBeInTheDocument()
+    expect(within(mixed).getByText('Approved').tagName).toBe('CODE')
+
+    const unknown = rowFor('PZK')
+    expect(within(unknown).getByText('Nieznana wartość')).toBeInTheDocument()
+    expect(within(unknown).getByText('mystery-license').tagName).toBe('CODE')
+
+    const canonical = rowFor('BRANDMEISTER')
+    expect(within(canonical).getByText('Zatwierdzona')).toBeInTheDocument()
+    expect(within(canonical).queryByText('approved')).not.toBeInTheDocument()
+  })
+
   it('keeps the last known catalog when a background refresh fails', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     let calls = 0

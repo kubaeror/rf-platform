@@ -58,6 +58,13 @@ describe('EmptyState', () => {
     await user.click(screen.getByRole('button', { name: 'Wyczyść' }))
     expect(onClick).toHaveBeenCalledTimes(1)
   })
+
+  it('can omit its live-region role when an outer alert already announces it', () => {
+    render(<EmptyState role="none" title="Brak wyników" />)
+
+    expect(screen.getByText('Brak wyników')).toBeInTheDocument()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
 })
 
 describe('ErrorState', () => {

@@ -209,7 +209,6 @@ function WatchdogTable({
               type="button"
               variant="ghost"
               size="icon-sm"
-              className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
               aria-label={`Akcje dla ${watchdog.name}`}
             >
               <Ellipsis aria-hidden="true" />

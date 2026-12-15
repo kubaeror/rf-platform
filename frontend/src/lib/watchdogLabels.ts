@@ -106,7 +106,11 @@ function lookupWatchdogLabel(
     return UNKNOWN_WATCHDOG_LABEL
   }
 
-  return labels[normalized] ?? UNKNOWN_WATCHDOG_LABEL
+  if (!Object.prototype.hasOwnProperty.call(labels, normalized)) {
+    return UNKNOWN_WATCHDOG_LABEL
+  }
+
+  return labels[normalized] as string
 }
 
 export function watchdogEventLabel(eventType: string): string {

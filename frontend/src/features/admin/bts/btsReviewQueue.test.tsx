@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { toast } from 'sonner'
@@ -9,7 +9,10 @@ import {
   BTS_UKE_ATTRIBUTION,
   BTS_UKE_LICENSE,
 } from '@/features/bts/bts'
-import { BtsReviewQueuePage as AdminBtsReviewQueuePage } from '@/features/admin/bts/BtsReviewQueuePage'
+import {
+  BTS_ACTIVE_OVERRIDES_QUERY_KEY,
+  BtsReviewQueuePage as AdminBtsReviewQueuePage,
+} from '@/features/admin/bts/BtsReviewQueuePage'
 import { expectHeadingHierarchy } from '@/test/accessibility'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
@@ -210,13 +213,18 @@ describe('AdminBtsReviewQueuePage', () => {
     const candidates = within(first).getAllByTestId('ambiguous-candidate')
     expect(candidates).toHaveLength(2)
     expect(within(candidates[0]).getByText('Play')).toBeInTheDocument()
+    expect(within(candidates[0]).getByText('Identyfikator BTS:')).toBeInTheDocument()
     expect(
       within(candidates[0]).getByText('uke:aaaaaaaaaaaaaaaa').tagName,
     ).toBe('CODE')
+    expect(within(candidates[0]).getByText('Pozwolenie UKE:')).toBeInTheDocument()
+    expect(within(candidates[0]).getByText('PERMIT-A').tagName).toBe('CODE')
+    expect(within(candidates[0]).getByText('Oznaczenie UKE:')).toBeInTheDocument()
+    expect(within(candidates[0]).getByText('SITE-A').tagName).toBe('CODE')
     expect(within(candidates[0]).getByText('25 m')).toBeInTheDocument()
     expect(
-      within(candidates[0]).getByText('PERMIT-A · SITE-A').tagName,
-    ).toBe('CODE')
+      within(candidates[0]).queryByText('PERMIT-A · SITE-A'),
+    ).not.toBeInTheDocument()
 
     expect(
       within(rows[1]).getByText(/Brak kompatybilnych kandydatów UKE/i),
@@ -423,6 +431,17 @@ describe('AdminBtsReviewQueuePage', () => {
     )
     expect(alert).not.toHaveTextContent('raw override failure')
     expect(dialog).toBeInTheDocument()
+
+    await user.clear(within(dialog).getByLabelText('Uzasadnienie (wymagane)'))
+    fireEvent.submit(within(dialog).getByRole('button', { name: 'Połącz z tym BTS' }).closest('form')!)
+    expect(
+      await within(dialog).findByText('Podaj krótkie uzasadnienie.'),
+    ).toBeInTheDocument()
+    expect(
+      within(dialog).queryByText(
+        'Wystąpił błąd serwera. Spróbuj ponownie później.',
+      ),
+    ).not.toBeInTheDocument()
   })
 
   it('creates a LEAVE_CELL_ONLY override for a cell', async () => {
@@ -584,6 +603,56 @@ describe('AdminBtsReviewQueuePage', () => {
       expect(screen.queryByTestId('active-overrides-row')).not.toBeInTheDocument()
     })
     expect(toast.success).toHaveBeenCalled()
+  })
+
+  it('keeps active overrides visible with an inline stale error when refresh fails', async () => {
+    let failOverrides = false
+    server.use(
+      http.get(AMBIGUOUS_URI, () => HttpResponse.json({ cells: [] })),
+      http.get(OVERRIDES_URI, () => {
+        if (failOverrides) {
+          return HttpResponse.json(
+            { error: { code: 'internal', message: 'overrides down raw' } },
+            { status: 500 },
+          )
+        }
+        return HttpResponse.json({ overrides: [makeOverride({ id: 9 })] })
+      }),
+      http.get(OVERVIEW_URI, () => HttpResponse.json(makeOverview())),
+    )
+
+    const { queryClient } = renderPage()
+    const row = await screen.findByTestId('active-overrides-row')
+    expect(within(row).getByText('Komórka 42')).toBeInTheDocument()
+
+    failOverrides = true
+    await act(async () => {
+      await queryClient.refetchQueries({
+        queryKey: BTS_ACTIVE_OVERRIDES_QUERY_KEY,
+      })
+    })
+
+    const section = screen.getByTestId('active-overrides-section')
+    const staleError = await within(section).findByRole('alert')
+    expect(staleError).toHaveTextContent(
+      'Nie udało się odświeżyć aktywnych nadpisań BTS. Pokazuję ostatnie znane dane.',
+    )
+    expect(section).not.toHaveTextContent('overrides down raw')
+    expect(within(section).getByTestId('active-overrides-row')).toBeInTheDocument()
+    expect(within(section).getByText(/korekta po przeglądzie/)).toBeInTheDocument()
+
+    failOverrides = false
+    await userEvent.setup().click(
+      within(staleError).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
+    await waitFor(() => {
+      expect(
+        within(section).queryByText(
+          'Nie udało się odświeżyć aktywnych nadpisań BTS. Pokazuję ostatnie znane dane.',
+        ),
+      ).not.toBeInTheDocument()
+    })
+    expect(within(section).getByTestId('active-overrides-row')).toBeInTheDocument()
   })
 
   it('wraps long identifiers and reasons and keeps touch targets on action links', async () => {
@@ -760,6 +829,8 @@ describe('AdminBtsReviewQueuePage', () => {
       'bts-review-queue-matcher-failed',
     )
     expect(notice).toHaveTextContent(/zakończył się niepowodzeniem/i)
+    expect(notice).toHaveAttribute('role', 'alert')
+    expect(notice.querySelector('[role="status"]')).toBeNull()
     const errorText = within(notice).getByText(/matcher boom/)
     expect(errorText).toHaveClass('break-words')
     expect(errorText.closest('details')).not.toBeNull()
@@ -768,6 +839,40 @@ describe('AdminBtsReviewQueuePage', () => {
     ).toHaveAttribute('href', '/admin/bts')
     expect(
       screen.queryByText(/Brak niejednoznacznych komórek/i),
+    ).not.toBeInTheDocument()
+  })
+
+  it('treats an approved source license case-insensitively in the queue gate', async () => {
+    server.use(
+      http.get(AMBIGUOUS_URI, () => HttpResponse.json({ cells: [] })),
+      http.get(OVERVIEW_URI, () =>
+        HttpResponse.json(
+          makeOverview({
+            source: {
+              key: 'BTS_MATCH',
+              enabled: true,
+              license_status: 'Approved',
+            },
+            opencellid_source: {
+              key: 'OPENCELLID',
+              enabled: true,
+              license_status: 'APPROVED',
+            },
+          }),
+        ),
+      ),
+    )
+
+    renderPage()
+
+    expect(
+      await screen.findByText(/Brak niejednoznacznych komórek/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByTestId('bts-review-queue-gated'),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByTestId('bts-review-queue-opencellid-gated'),
     ).not.toBeInTheDocument()
   })
 

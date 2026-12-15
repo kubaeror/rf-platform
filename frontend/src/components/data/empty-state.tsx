@@ -7,6 +7,8 @@ export interface EmptyStateProps {
   description?: ReactNode
   action?: ReactNode
   className?: string
+  /** Override the live-region role when a caller already owns the alert. */
+  role?: 'status' | 'alert' | 'none'
 }
 
 /** Shared empty-result placeholder for lists, tables, and panels. */
@@ -15,10 +17,13 @@ export function EmptyState({
   description,
   action,
   className,
+  role = 'status',
 }: EmptyStateProps) {
+  const resolvedRole = role === 'none' ? undefined : role
+
   return (
     <div
-      role="status"
+      role={resolvedRole}
       data-slot="empty-state"
       className={cn(
         'flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-muted/30 px-4 py-8 text-center',
