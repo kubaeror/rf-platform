@@ -1,7 +1,13 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 
-import { Badge } from '@/components/ui/badge'
+import { EmptyState } from '@/components/data/empty-state'
+import { ErrorState } from '@/components/data/error-state'
+import { LoadingState } from '@/components/data/loading-state'
+import { MetricList } from '@/components/data/metric-list'
+import { QueryState } from '@/components/data/query-state'
+import { StatusBadge, type StatusTone } from '@/components/data/status-badge'
+import { PageHeader } from '@/components/layout/page-header'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -9,22 +15,47 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
-import { workerStatusLabel } from '@/features/admin/workers/useWorkers'
+import {
+  workerStatusTone,
+} from '@/features/admin/workers/useWorkers'
+import { apiErrorMessage } from '@/lib/apiErrors'
 import { EMPTY_VALUE, formatCount, formatDateTime } from '@/lib/format'
 
+import { AdminEnumBadge, RawCode, SourceIdentifier } from '../adminLabels'
 import { useBtsOverview } from './btsOverview'
 
-const LICENSE_LABELS: Record<string, string> = {
-  approved: 'Zatwierdzona',
-  pending: 'Oczekująca',
-  rejected: 'Odrzucona',
+function normalizeLicenseStatus(status: string | null): string | null {
+  return status ? status.toLowerCase() : null
 }
 
-function licenseLabel(status: string | null): string {
-  if (!status) {
-    return EMPTY_VALUE
+function licenseTone(status: string | null): StatusTone {
+  const normalized = normalizeLicenseStatus(status)
+  if (normalized === 'approved') {
+    return 'success'
   }
-  return LICENSE_LABELS[status] ?? status
+  if (normalized === 'pending') {
+    return 'warning'
+  }
+  if (normalized === 'rejected') {
+    return 'danger'
+  }
+  return 'neutral'
+}
+
+function sourceTone(
+  enabled: boolean,
+  licenseStatus: string | null,
+): StatusTone {
+  if (!enabled) {
+    return 'neutral'
+  }
+  if (normalizeLicenseStatus(licenseStatus) === 'approved') {
+    return 'success'
+  }
+  if (normalizeLicenseStatus(licenseStatus) === 'rejected') {
+    return 'danger'
+  }
+  return 'warning'
 }
 
 /**
@@ -36,16 +67,17 @@ function sourceBadgeLabel(
   enabled: boolean,
   licenseStatus: string | null,
 ): string {
+  const normalized = normalizeLicenseStatus(licenseStatus)
   if (!enabled) {
     return 'Wyłączone'
   }
-  if (licenseStatus === 'approved') {
+  if (normalized === 'approved') {
     return 'Włączone'
   }
-  if (licenseStatus === 'pending') {
+  if (normalized === 'pending') {
     return 'Włączone, oczekuje na licencję'
   }
-  if (licenseStatus === 'rejected') {
+  if (normalized === 'rejected') {
     return 'Włączone, licencja odrzucona'
   }
   return 'Włączone, licencja niezatwierdzona'
@@ -61,30 +93,21 @@ function OverviewCard({
   children: ReactNode
 }) {
   return (
-    <Card data-testid={testId}>
-      <CardHeader className="gap-1">
-        <CardTitle className="text-sm font-medium text-muted-foreground">
+    <Card data-testid={testId} className="min-w-0 gap-3 py-4">
+      <CardHeader className="px-4">
+        <CardTitle className="text-sm font-medium break-words text-muted-foreground">
           {title}
         </CardTitle>
       </CardHeader>
-      <CardContent className="flex flex-col gap-1.5 text-sm">
+      <CardContent className="flex min-w-0 flex-col gap-3 px-4 text-sm">
         {children}
       </CardContent>
     </Card>
   )
 }
 
-function DetailLine({ label, value }: { label: string; value: string }) {
-  return (
-    <p>
-      <span className="text-muted-foreground">{label}: </span>
-      <span>{value}</span>
-    </p>
-  )
-}
-
 export function BtsAdminPage() {
-  const { data, isPending, isError, refetch } = useBtsOverview()
+  const { data, isPending, isError, error, refetch } = useBtsOverview()
 
   const counts = data?.counts
   const worker = data?.worker
@@ -98,175 +121,228 @@ export function BtsAdminPage() {
     counts.bts_ambiguous_sites === 0 &&
     counts.opencellid_cells === 0
 
+  const queryPending = isPending && !data
+  const queryError = isError && !data
+
   return (
     <section
       data-testid="admin-bts-overview-page"
-      aria-labelledby="admin-bts-overview-title"
-      className="flex h-full flex-col gap-4 overflow-y-auto p-6"
+      aria-label="Przegląd BTS"
+      className="@container flex min-w-0 flex-col gap-4"
     >
-      <div className="flex flex-col gap-1">
-        <h2 id="admin-bts-overview-title" className="text-lg font-semibold">
-          Przegląd BTS
-        </h2>
-        <p className="max-w-2xl text-sm text-muted-foreground">
-          Źródło BTS_MATCH, worker matchera BTS oraz liczba zweryfikowanych
-          zespołów BTS. Strona pokazuje wyłącznie podsumowanie — bez surowych
-          danych źródłowych.
-        </p>
-      </div>
+      <PageHeader
+        title="Przegląd BTS"
+        description="Źródło dopasowania BTS, usługa dopasowywania BTS oraz liczba zweryfikowanych zespołów BTS. Strona pokazuje wyłącznie podsumowanie — bez surowych danych źródłowych."
+        actions={
+          <>
+            <Button asChild variant="outline">
+              <Link to="/admin/bts/operator-aliases">Aliasy operatorów</Link>
+            </Button>
+            <Button asChild variant="outline">
+              <Link to="/admin/bts/review-queue">Kolejka przeglądu</Link>
+            </Button>
+            <Button asChild variant="outline">
+              <Link to="/admin/bts/quality">Jakość dopasowań</Link>
+            </Button>
+          </>
+        }
+      />
 
-      <div className="flex flex-wrap gap-2">
-        <Button asChild variant="outline" size="sm">
-          <Link to="/admin/bts/operator-aliases">Aliasy operatorów</Link>
-        </Button>
-        <Button asChild variant="outline" size="sm">
-          <Link to="/admin/bts/review-queue">Kolejka przeglądu</Link>
-        </Button>
-        <Button asChild variant="outline" size="sm">
-          <Link to="/admin/bts/quality">Jakość dopasowań</Link>
-        </Button>
-      </div>
-
-      {isError ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
-        >
-          <p>Nie udało się pobrać przeglądu BTS.</p>
-          <button
-            type="button"
-            className="mt-2 min-h-8 underline underline-offset-4"
-            onClick={() => void refetch()}
-          >
-            Spróbuj ponownie
-          </button>
-        </div>
-      ) : null}
-
-      {isPending ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie przeglądu BTS…
-        </p>
-      ) : null}
-
-      {isEmpty ? (
-        <p
-          role="status"
-          data-testid="bts-overview-empty"
-          className="text-sm text-muted-foreground"
-        >
-          Matcher BTS jeszcze nie wykonał żadnego uruchomienia — warstwa BTS
-          jest pusta. Pierwsze dane pojawią się po pierwszym przebiegu
-          matchera.
-        </p>
-      ) : null}
-
-      {data ? (
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          <OverviewCard testId="bts-overview-source-card" title="Źródło BTS_MATCH">
-            <p>
-              <Badge
-                variant={
-                  data.source.enabled &&
-                  data.source.license_status === 'approved'
-                    ? 'secondary'
-                    : 'outline'
-                }
-              >
-                {sourceBadgeLabel(
-                  data.source.enabled,
-                  data.source.license_status,
+      <QueryState
+        isPending={queryPending}
+        isError={queryError}
+        error={error}
+        onRetry={() => void refetch()}
+        errorFallback="Nie udało się pobrać przeglądu BTS."
+        isEmpty={!isPending && !isError && isEmpty}
+        loading={<LoadingState variant="cards" />}
+        empty={
+          <div data-testid="bts-overview-empty">
+            <EmptyState
+              title="Dopasowywanie BTS nie wykonało jeszcze żadnego przebiegu"
+              description="Warstwa BTS jest pusta. Pierwsze dane pojawią się po pierwszym uruchomieniu dopasowywania BTS."
+            />
+          </div>
+        }
+      >
+        {data && worker && counts ? (
+          <div className="flex min-w-0 flex-col gap-3">
+            {isError ? (
+              <ErrorState
+                message={apiErrorMessage(
+                  error,
+                  'Nie udało się odświeżyć przeglądu BTS. Pokazuję ostatnie znane dane.',
                 )}
-              </Badge>
-            </p>
-            <DetailLine
-              label="Licencja"
-              value={licenseLabel(data.source.license_status)}
-            />
-          </OverviewCard>
+                onRetry={() => void refetch()}
+              />
+            ) : null}
 
-          <OverviewCard
-            testId="bts-overview-worker-card"
-            title="Matcher BTS (bts-matcher)"
-          >
-            <p>
-              <Badge
-                variant={worker?.status === 'FAILED' ? 'destructive' : 'secondary'}
+            <div className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              <OverviewCard
+                testId="bts-overview-source-card"
+                title="Źródło dopasowania BTS"
               >
-                {worker ? workerStatusLabel(worker.status) : EMPTY_VALUE}
-              </Badge>
-            </p>
-            <DetailLine
-              label="Worker"
-              value={worker?.enabled ? 'Włączony' : 'Wyłączony'}
-            />
-          </OverviewCard>
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusBadge
+                    tone={sourceTone(
+                      data.source.enabled,
+                      data.source.license_status,
+                    )}
+                  >
+                    {sourceBadgeLabel(
+                      data.source.enabled,
+                      data.source.license_status,
+                    )}
+                  </StatusBadge>
+                </div>
+                <MetricList
+                  columns={1}
+                  items={[
+                    {
+                      label: 'Klucz źródła',
+                      value: <SourceIdentifier value={data.source.key} />,
+                    },
+                    {
+                      label: 'Licencja',
+                      value: (
+                        <AdminEnumBadge
+                          group="licenseStatus"
+                          value={data.source.license_status}
+                          tone={licenseTone(data.source.license_status)}
+                        />
+                      ),
+                    },
+                  ]}
+                />
+              </OverviewCard>
 
-          <OverviewCard
-            testId="bts-overview-runs-card"
-            title="Uruchomienia matchera"
-          >
-            <DetailLine
-              label="Ostatnie uruchomienie"
-              value={formatDateTime(
-                worker?.last_finished_at ?? worker?.last_started_at,
-              )}
-            />
-            <DetailLine
-              label="Ostatni sukces matchera"
-              value={formatDateTime(data.last_matcher_success_at)}
-            />
-            <DetailLine
-              label="Ostatnia awaria matchera"
-              value={formatDateTime(data.last_matcher_failure_at)}
-            />
-            <DetailLine
-              label="Ostatni błąd matchera"
-              value={worker?.last_error ?? EMPTY_VALUE}
-            />
-          </OverviewCard>
+              <OverviewCard
+                testId="bts-overview-worker-card"
+                title="Dopasowywanie BTS"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <AdminEnumBadge
+                    group="workerStatus"
+                    value={worker.status}
+                    tone={workerStatusTone(worker.status)}
+                  />
+                </div>
+                <MetricList
+                  columns={1}
+                  items={[
+                    {
+                      label: 'Proces',
+                      value: worker.enabled ? 'Włączony' : 'Wyłączony',
+                      hint: (
+                        <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
+                          Identyfikator techniczny:
+                          <RawCode>{worker.worker}</RawCode>
+                        </span>
+                      ),
+                    },
+                  ]}
+                />
+              </OverviewCard>
 
-          <OverviewCard testId="bts-overview-counts-card" title="Warstwa BTS">
-            <p className="text-2xl font-semibold">
-              {formatCount(counts?.bts_canonical_sites)}
-            </p>
-            <DetailLine
-              label="Dopasowane"
-              value={formatCount(counts?.bts_matched_sites)}
-            />
-            <DetailLine
-              label="Wymagają weryfikacji"
-              value={formatCount(counts?.bts_ambiguous_sites)}
-            />
-            <DetailLine
-              label="Komórki OpenCelliD"
-              value={formatCount(counts?.opencellid_cells)}
-            />
-          </OverviewCard>
+              <OverviewCard
+                testId="bts-overview-runs-card"
+                title="Uruchomienia dopasowywania BTS"
+              >
+                <MetricList
+                  columns={1}
+                  items={[
+                    {
+                      label: 'Ostatnie uruchomienie',
+                      value: formatDateTime(
+                        worker.last_finished_at ?? worker.last_started_at,
+                      ),
+                    },
+                    {
+                      label: 'Ostatni sukces dopasowywania BTS',
+                      value: formatDateTime(data.last_matcher_success_at),
+                    },
+                    {
+                      label: 'Ostatnia awaria dopasowywania BTS',
+                      value: formatDateTime(data.last_matcher_failure_at),
+                    },
+                  ]}
+                />
+                {worker.last_error ? (
+                  <details
+                    data-testid="bts-overview-last-error"
+                    className="min-w-0 rounded-lg border border-destructive/30 bg-destructive/5 p-3"
+                  >
+                    <summary className="pointer-coarse:min-h-11 cursor-pointer text-sm font-medium text-destructive">
+                      Ostatni błąd dopasowywania BTS (szczegóły)
+                    </summary>
+                    <p className="mt-2 min-w-0 text-xs break-words text-muted-foreground">
+                      {worker.last_error}
+                    </p>
+                  </details>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    Brak ostatniego błędu dopasowywania BTS.
+                  </p>
+                )}
+              </OverviewCard>
 
-          <OverviewCard
-            testId="bts-overview-admin-card"
-            title="Decyzje administratora"
-          >
-            <DetailLine
-              label="Aktywne nadpisania"
-              value={formatCount(data.active_overrides)}
-            />
-            <DetailLine
-              label="Aktywne aliasy (MCC 260)"
-              value={formatCount(data.active_operator_aliases)}
-            />
-            <div className="mt-1 flex flex-wrap gap-2">
-              <Button asChild variant="ghost" size="sm">
-                <Link to="/admin/bts/review-queue">Kolejka przeglądu</Link>
-              </Button>
-              <Button asChild variant="ghost" size="sm">
-                <Link to="/admin/bts/operator-aliases">Aliasy operatorów</Link>
-              </Button>
+              <OverviewCard testId="bts-overview-counts-card" title="Warstwa BTS">
+                <p className="text-2xl font-semibold">
+                  {formatCount(counts.bts_canonical_sites)}
+                </p>
+                <MetricList
+                  columns={1}
+                  items={[
+                    {
+                      label: 'Dopasowane',
+                      value: formatCount(counts.bts_matched_sites),
+                    },
+                    {
+                      label: 'Wymagają weryfikacji',
+                      value: formatCount(counts.bts_ambiguous_sites),
+                    },
+                    {
+                      label: 'Komórki OpenCelliD',
+                      value: formatCount(counts.opencellid_cells),
+                    },
+                  ]}
+                />
+              </OverviewCard>
+
+              <OverviewCard
+                testId="bts-overview-admin-card"
+                title="Decyzje administratora"
+              >
+                <MetricList
+                  columns={1}
+                  items={[
+                    {
+                      label: 'Aktywne nadpisania',
+                      value: formatCount(data.active_overrides),
+                    },
+                    {
+                      label: 'Aktywne aliasy (MCC 260)',
+                      value: formatCount(data.active_operator_aliases),
+                    },
+                  ]}
+                />
+                <div className="flex min-w-0 flex-wrap gap-2">
+                  <Button asChild variant="ghost" size="sm">
+                    <Link to="/admin/bts/review-queue">Kolejka przeglądu</Link>
+                  </Button>
+                  <Button asChild variant="ghost" size="sm">
+                    <Link to="/admin/bts/operator-aliases">
+                      Aliasy operatorów
+                    </Link>
+                  </Button>
+                </div>
+              </OverviewCard>
             </div>
-          </OverviewCard>
-        </div>
-      ) : null}
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground">{EMPTY_VALUE}</p>
+        )}
+      </QueryState>
     </section>
   )
 }

@@ -59,18 +59,20 @@ function renderPage() {
 }
 
 describe('AdminBtsPage', () => {
-  it('shows source, worker, run, and count cards with links to aliases and the review queue', async () => {
+  it('shows source, worker, run, and count cards with Polish labels and secondary raw keys', async () => {
     server.use(
       http.get(OVERVIEW_URI, () => HttpResponse.json(makeOverview())),
     )
 
     renderPage()
 
-    expect(
-      await screen.findByRole('heading', { name: 'Przegląd BTS' }),
-    ).toBeInTheDocument()
+    const headings = await screen.findAllByRole('heading', {
+      name: 'Przegląd BTS',
+    })
+    expect(headings).toHaveLength(1)
+    expect(headings[0]).toHaveProperty('tagName', 'H1')
 
-    // Links to the operator-alias and review-queue admin pages.
+    // Links to the operator-alias, review-queue, and quality admin pages.
     for (const link of screen.getAllByRole('link', {
       name: 'Aliasy operatorów',
     })) {
@@ -90,17 +92,30 @@ describe('AdminBtsPage', () => {
     const sourceCard = await screen.findByTestId('bts-overview-source-card')
     expect(within(sourceCard).getByText('Włączone')).toBeInTheDocument()
     expect(within(sourceCard).getByText(/Zatwierdzona/)).toBeInTheDocument()
+    expect(within(sourceCard).getByText('Dopasowanie BTS')).toBeInTheDocument()
+    const sourceCode = within(sourceCard).getByText('BTS_MATCH')
+    expect(sourceCode.tagName).toBe('CODE')
 
     const workerCard = screen.getByTestId('bts-overview-worker-card')
+    expect(
+      within(workerCard).getByText('Dopasowywanie BTS'),
+    ).toBeInTheDocument()
     expect(within(workerCard).getByText('Nieudany')).toBeInTheDocument()
+    const workerCode = within(workerCard).getByText('bts-matcher')
+    expect(workerCode.tagName).toBe('CODE')
+    expect(
+      screen.queryByText('Matcher BTS (bts-matcher)'),
+    ).not.toBeInTheDocument()
 
     const runsCard = screen.getByTestId('bts-overview-runs-card')
-    expect(within(runsCard).getByText(/matcher boom/)).toBeInTheDocument()
+    const lastError = within(runsCard).getByText(/matcher boom/)
+    expect(lastError).toHaveClass('break-words')
+    expect(lastError.closest('details')).not.toBeNull()
     expect(
-      within(runsCard).getByText(/Ostatnia awaria matchera/),
+      within(runsCard).getByText(/Ostatnia awaria dopasowywania BTS/),
     ).toBeInTheDocument()
     expect(
-      within(runsCard).getByText(/Ostatni sukces matchera/),
+      within(runsCard).getByText(/Ostatni sukces dopasowywania BTS/),
     ).toBeInTheDocument()
 
     const countsCard = screen.getByTestId('bts-overview-counts-card')
@@ -121,7 +136,8 @@ describe('AdminBtsPage', () => {
       within(adminCard).getByText(/Aktywne aliasy \(MCC 260\)/),
     ).toBeInTheDocument()
 
-    expect(screen.queryByText(/raw/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/matcher BTS/i)).not.toBeInTheDocument()
+    expect(screen.queryByText('AMBIGUOUS')).not.toBeInTheDocument()
   })
 
   it('does not show a plain enabled badge when the licence is pending', async () => {
@@ -171,9 +187,41 @@ describe('AdminBtsPage', () => {
       within(sourceCard).getByText('Włączone, licencja odrzucona'),
     ).toBeInTheDocument()
     expect(within(sourceCard).queryByText('Włączone')).not.toBeInTheDocument()
+    expect(within(sourceCard).getByText(/Odrzucona/)).toBeInTheDocument()
   })
 
-  it('shows the loading state while the overview is fetched', async () => {
+  it('shows unknown enum codes only as secondary raw detail', async () => {
+    server.use(
+      http.get(OVERVIEW_URI, () =>
+        HttpResponse.json(
+          makeOverview({
+            source: {
+              key: 'BTS_MATCH',
+              enabled: true,
+              license_status: 'mystery-license',
+            },
+            worker: {
+              ...makeOverview().worker,
+              status: 'MYSTERY_STATUS',
+            },
+          }),
+        ),
+      ),
+    )
+
+    renderPage()
+
+    const sourceCard = await screen.findByTestId('bts-overview-source-card')
+    expect(within(sourceCard).getAllByText('Nieznana wartość')).toHaveLength(1)
+    expect(within(sourceCard).getByText('mystery-license').tagName).toBe(
+      'CODE',
+    )
+
+    const workerCard = screen.getByTestId('bts-overview-worker-card')
+    expect(within(workerCard).getByText('MYSTERY_STATUS').tagName).toBe('CODE')
+  })
+
+  it('shows the shared loading skeleton while the overview is fetched', async () => {
     server.use(
       http.get(OVERVIEW_URI, async () => {
         await delay(100)
@@ -184,14 +232,17 @@ describe('AdminBtsPage', () => {
     renderPage()
 
     expect(
-      await screen.findByText('Ładowanie przeglądu BTS…'),
-    ).toBeInTheDocument()
+      await screen.findByRole('status', { name: 'Ładowanie…' }),
+    ).toHaveAttribute('data-slot', 'loading-state')
+    expect(
+      screen.queryByTestId('bts-overview-counts-card'),
+    ).not.toBeInTheDocument()
     expect(
       await screen.findByTestId('bts-overview-counts-card'),
     ).toBeInTheDocument()
   })
 
-  it('shows the empty state when the matcher has never run and every count is zero', async () => {
+  it('shows only the empty state (never zero cards) when the matcher has never run', async () => {
     server.use(
       http.get(OVERVIEW_URI, () =>
         HttpResponse.json(
@@ -223,25 +274,34 @@ describe('AdminBtsPage', () => {
 
     renderPage()
 
-    expect(
-      await screen.findByTestId('bts-overview-empty'),
-    ).toBeInTheDocument()
+    const empty = await screen.findByTestId('bts-overview-empty')
+    expect(empty).toHaveTextContent(
+      /Dopasowywanie BTS nie wykonało jeszcze żadnego przebiegu/i,
+    )
+    expect(within(empty).getByText(/Warstwa BTS jest pusta/i)).toBeInTheDocument()
     expect(
       screen.getAllByRole('link', { name: 'Kolejka przeglądu' }).length,
     ).toBeGreaterThan(0)
-    expect(
-      screen.getByTestId('bts-overview-counts-card'),
-    ).toBeInTheDocument()
+
+    for (const testId of [
+      'bts-overview-source-card',
+      'bts-overview-worker-card',
+      'bts-overview-runs-card',
+      'bts-overview-counts-card',
+      'bts-overview-admin-card',
+    ]) {
+      expect(screen.queryByTestId(testId)).not.toBeInTheDocument()
+    }
   })
 
-  it('shows an error state and recovers on retry', async () => {
+  it('shows a mapped error state without empty state and recovers on retry', async () => {
     let calls = 0
     server.use(
       http.get(OVERVIEW_URI, () => {
         calls += 1
         if (calls === 1) {
           return HttpResponse.json(
-            { error: { code: 'internal', message: 'boom' } },
+            { error: { code: 'internal', message: 'boom raw backend' } },
             { status: 500 },
           )
         }
@@ -252,15 +312,44 @@ describe('AdminBtsPage', () => {
     const user = userEvent.setup()
     renderPage()
 
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
+    )
+    expect(alert).not.toHaveTextContent('boom raw backend')
+    expect(screen.queryByTestId('bts-overview-empty')).not.toBeInTheDocument()
     expect(
-      await screen.findByText('Nie udało się pobrać przeglądu BTS.'),
-    ).toBeInTheDocument()
+      screen.queryByTestId('bts-overview-counts-card'),
+    ).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
+    await user.click(
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
 
     await waitFor(() => {
       expect(screen.getByTestId('bts-overview-counts-card')).toBeInTheDocument()
     })
     expect(calls).toBeGreaterThan(1)
+  })
+
+  it('wraps long error details in a collapsible secondary section', async () => {
+    const longError = `Błąd-${'x'.repeat(240)}`
+    server.use(
+      http.get(OVERVIEW_URI, () =>
+        HttpResponse.json(
+          makeOverview({
+            worker: { ...makeOverview().worker, last_error: longError },
+          }),
+        ),
+      ),
+    )
+
+    renderPage()
+
+    const runsCard = await screen.findByTestId('bts-overview-runs-card')
+    const errorText = within(runsCard).getByText(longError)
+    expect(errorText).toHaveClass('break-words')
+    expect(errorText.closest('details')).not.toBeNull()
+    expect(within(runsCard).getByText(/szczegóły/i)).toBeInTheDocument()
   })
 })
