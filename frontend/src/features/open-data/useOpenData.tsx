@@ -1,8 +1,10 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 
+import type { StatusTone } from '@/components/data/status-badge'
 import { apiFetch } from '@/lib/api'
 import { EMPTY_VALUE } from '@/lib/format'
+import { labelOf } from '@/lib/labels'
 import type {
   EquipmentDetail,
   EquipmentResponse,
@@ -88,44 +90,46 @@ export const EQUIPMENT_SOURCE_LABEL =
 export const NUMBERING_SOURCE_LABEL =
   'UKE — tablice zagospodarowania numeracji'
 
-const OPERATOR_STATUS_LABELS: Record<string, string> = {
-  active: 'Aktywny',
-  removed: 'Usunięty',
-}
-
 /** Polish label for a telecom-operator status. */
 export function operatorStatusLabel(status: string | null): string {
-  if (!status) {
-    return EMPTY_VALUE
-  }
-
-  return OPERATOR_STATUS_LABELS[status] ?? status
+  return labelOf('operatorStatus', status)
 }
 
-/** Badge variant for a telecom-operator status. */
+/** Semantic badge tone for a telecom-operator status. */
+export function operatorStatusTone(status: string | null): StatusTone {
+  return status === 'active' ? 'success' : 'neutral'
+}
+
+/** Badge variant kept for callers using the shared Badge directly. */
 export function operatorStatusVariant(status: string | null) {
-  if (status === 'active') {
-    return 'success' as const
-  }
-
-  return status === 'removed' ? ('secondary' as const) : ('outline' as const)
-}
-
-const SATELLITE_STATUS_LABELS: Record<string, string> = {
-  IN_ORBIT: 'Na orbicie',
-  FUTURE: 'Przyszły',
-  RE_ENTERED: 'Wrócił do atmosfery',
-  LAUNCH_FAILED: 'Nieudany start',
-  UNKNOWN: 'Nieznany',
+  return status === 'active'
+    ? ('success' as const)
+    : status === 'removed'
+      ? ('secondary' as const)
+      : ('outline' as const)
 }
 
 /** Polish label for a satellite catalog status. */
 export function satelliteStatusLabel(status: string | null): string {
-  if (!status) {
-    return EMPTY_VALUE
+  return labelOf('satelliteStatus', status)
+}
+
+/** Polish label for a CelesTrak satellite category. */
+export function satelliteCategoryLabel(category: string | null): string {
+  return labelOf('satelliteCategory', category)
+}
+
+/** Semantic badge tone for a satellite catalog status. */
+export function satelliteStatusTone(status: string | null): StatusTone {
+  if (status === 'IN_ORBIT') {
+    return 'success'
   }
 
-  return SATELLITE_STATUS_LABELS[status] ?? status
+  if (status === 'RE_ENTERED' || status === 'LAUNCH_FAILED') {
+    return 'danger'
+  }
+
+  return status === 'FUTURE' ? 'info' : 'neutral'
 }
 
 /** Badge variant for a satellite catalog status. */
@@ -139,17 +143,14 @@ export function satelliteStatusVariant(status: string | null) {
     : ('outline' as const)
 }
 
-const EQUIPMENT_STATUS_LABELS: Record<string, string> = {
-  aktualny: 'Aktualny',
-}
-
 /** Polish label for an equipment-register status. */
 export function equipmentStatusLabel(status: string | null): string {
-  if (!status) {
-    return EMPTY_VALUE
-  }
+  return labelOf('equipmentStatus', status)
+}
 
-  return EQUIPMENT_STATUS_LABELS[status] ?? status
+/** Semantic badge tone for an equipment-register status. */
+export function equipmentStatusTone(status: string | null): StatusTone {
+  return status === 'aktualny' ? 'success' : 'neutral'
 }
 
 /** Badge variant for an equipment-register status. */
@@ -157,45 +158,12 @@ export function equipmentStatusVariant(status: string | null) {
   return status === 'aktualny' ? ('success' as const) : ('outline' as const)
 }
 
-function primitiveLabel(value: unknown): string | null {
-  if (typeof value === 'string') {
-    return value
-  }
-
-  if (typeof value === 'number' || typeof value === 'boolean') {
-    return String(value)
-  }
-
-  return null
-}
-
-/**
- * Render an opaque JSONB value from the operator register without assuming a
- * schema. Arrays of primitives become a compact comma-separated list; other
- * structures keep their JSON text so no source data is silently dropped.
- */
-export function formatJsonSummary(value: unknown): string {
-  if (value === null || value === undefined) {
-    return EMPTY_VALUE
-  }
-
-  const primitive = primitiveLabel(value)
-  if (primitive !== null) {
-    return primitive || EMPTY_VALUE
-  }
-
-  if (Array.isArray(value)) {
-    const parts = value
-      .map((entry) => primitiveLabel(entry) ?? JSON.stringify(entry) ?? '')
-      .filter((entry) => entry.length > 0)
-
-    return parts.length > 0 ? parts.join(', ') : EMPTY_VALUE
-  }
-
-  const serialized = JSON.stringify(value)
-
-  return serialized && serialized !== '{}' ? serialized : EMPTY_VALUE
-}
+export {
+  formatJsonSummary,
+  formatLegalForm,
+  formatNumberingService,
+  formatNumberingZone,
+} from './openDataFormat'
 
 /** Render an optional numeric detail (ERP or coordinate) without rounding. */
 export function formatNumber(value: number | null | undefined): string {

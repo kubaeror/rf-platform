@@ -430,6 +430,49 @@ const equipmentStatusLabels = {
   aktualny: 'Aktualny',
 } as const
 
+const numberingCategoryLabels = {
+  PSTN: 'Telefonia stacjonarna',
+  PLMN: 'Telefonia komórkowa',
+  MNC: 'Kody sieci komórkowej',
+  NDSI: 'Usługi transmisji danych',
+  AUS: 'Usługi dostępu',
+  HESC: 'Usługi hurtowe',
+  NDIN: 'Usługi transmisji danych (NDIN)',
+  NDS: 'Usługi danych',
+  ISPC: 'Dostęp do internetu',
+  NSPC: 'Usługi specjalne',
+  VOIP: 'Telefonia internetowa',
+  NRNP: 'Numery niegeograficzne',
+  M2M: 'Komunikacja maszynowa',
+  ORVC: 'Usługi głosowe',
+} as const
+
+const numberingServiceLabels = {
+  S1: 'Usługa telefoniczna',
+  S2: 'Usługa transmisji danych',
+  S3: 'Usługa dostępu do internetu',
+  S4: 'Usługa VoIP',
+} as const
+
+const numberingZoneLabels = {
+  '1': 'Strefa 1',
+  '2': 'Strefa 2',
+  '3': 'Strefa 3',
+  '4': 'Strefa 4',
+  '5': 'Strefa 5',
+  '6': 'Strefa 6',
+  '7': 'Strefa 7',
+  '8': 'Strefa 8',
+  '9': 'Strefa 9',
+} as const
+
+const openDataSourceLabels = {
+  UKE_TELECOM_OPERATORS:
+    'UKE — rejestr przedsiębiorców telekomunikacyjnych',
+  UKE_UNLICENSED_EQUIPMENT: 'UKE — rejestr urządzeń niezlicencjonowanych',
+  UKE_NUMBERING: 'UKE — tablice zagospodarowania numeracji',
+} as const
+
 export const LABEL_GROUPS = {
   stationStatus: stationStatusLabels,
   stationKind: stationKindLabels,
@@ -480,6 +523,10 @@ export const LABEL_GROUPS = {
   satelliteCategory: satelliteCategoryLabels,
   operatorStatus: operatorStatusLabels,
   equipmentStatus: equipmentStatusLabels,
+  numberingCategory: numberingCategoryLabels,
+  numberingService: numberingServiceLabels,
+  numberingZone: numberingZoneLabels,
+  openDataSource: openDataSourceLabels,
 } as const satisfies Record<string, Readonly<Record<string, string>>>
 
 export type LabelGroup = keyof typeof LABEL_GROUPS

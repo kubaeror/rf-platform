@@ -1,7 +1,8 @@
 /**
- * Static link-out inventory for sources that are deliberately not ingested.
- * Nothing in this module performs a request; the page only opens the original
- * service in a new tab so the status and licence position stay visible.
+ * Static external-link inventory for sources that are deliberately not
+ * ingested. Nothing in this module performs a request; the page only opens the
+ * original service in a new tab so the status and licence position stay
+ * visible.
  */
 export type ExternalSourceStatus =
   | 'pending'
@@ -94,7 +95,7 @@ export const EXTERNAL_SOURCES: readonly ExternalSource[] = [
     description:
       'Katalog IXP i facility; w Polsce 17 IXP i 81 facility, część bez współrzędnych.',
     reason:
-      'AUP wymaga uprzedniej zgody na reprodukcję i transmisję danych; obecnie tylko link-out.',
+      'AUP wymaga uprzedniej zgody na reprodukcję i transmisję danych; obecnie tylko odnośnik zewnętrzny.',
     url: 'https://www.peeringdb.com',
   },
   {

@@ -13,6 +13,10 @@ import { AuthProvider } from '@/features/auth/AuthProvider'
 import { LoginPage } from '@/features/auth/LoginPage'
 import { RequireAdmin } from '@/features/auth/RequireAdmin'
 import { RequireAuth } from '@/features/auth/RequireAuth'
+import {
+  OPEN_DATA_DEFAULT_SECTION_ID,
+  OPEN_DATA_SECTIONS,
+} from '@/features/open-data/sections'
 import { NotFound } from '@/routes/NotFound'
 
 export const APP_NAME = 'RF Platform'
@@ -47,9 +51,9 @@ const AnalyticsPage = lazy(() =>
     default: module.AnalyticsPage,
   })),
 )
-const OpenDataPage = lazy(() =>
-  import('@/features/open-data/OpenDataPage').then((module) => ({
-    default: module.OpenDataPage,
+const OpenDataLayout = lazy(() =>
+  import('@/features/open-data/OpenDataLayout').then((module) => ({
+    default: module.OpenDataLayout,
   })),
 )
 const BtsPage = lazy(() =>
@@ -285,10 +289,44 @@ export const appRoutes: RouteObject[] = [
                 title: 'Watchdogi',
                 breadcrumb: 'Watchdogi',
               }),
-              pageRoute('/open-data', <OpenDataPage />, {
-                title: 'Dane otwarte',
-                breadcrumb: 'Dane otwarte',
-              }),
+              {
+                path: '/open-data',
+                element: lazyRoute(<OpenDataLayout />),
+                errorElement: <RouteErrorPage />,
+                handle: {
+                  title: 'Dane otwarte',
+                  breadcrumb: 'Dane otwarte',
+                } satisfies RouteHandle,
+                children: [
+                  {
+                    index: true,
+                    element: (
+                      <Navigate
+                        to={`/open-data/${OPEN_DATA_DEFAULT_SECTION_ID}`}
+                        replace
+                      />
+                    ),
+                  },
+                  ...OPEN_DATA_SECTIONS.map((section) => ({
+                    path: section.id,
+                    element: lazyRoute(section.element),
+                    errorElement: <RouteErrorPage />,
+                    handle: {
+                      title: section.label,
+                      breadcrumb: section.label,
+                    } satisfies RouteHandle,
+                  })),
+                  {
+                    path: '*',
+                    element: <NotFound />,
+                    errorElement: <RouteErrorPage />,
+                    handle: {
+                      title: 'Nie znaleziono strony',
+                      breadcrumb: 'Nie znaleziono strony',
+                    } satisfies RouteHandle,
+                  },
+                ],
+              },
               pageRoute('/bts', <BtsPage />, {
                 title: 'BTS — stacje bazowe',
                 breadcrumb: 'BTS',

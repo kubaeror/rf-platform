@@ -91,7 +91,7 @@ test('admin can log in, inspect the map, scan, and export CHIRP', async ({
   expect(download.suggestedFilename()).toMatch(/^rf-chirp-\d{8}\.csv$/)
 })
 
-test('open-data shows the static Link-outy inventory', async ({ page }) => {
+test('open-data shows the static external links inventory', async ({ page }) => {
   const credentials = readAdminCredentials()
 
   await page.goto('/login')
@@ -101,11 +101,10 @@ test('open-data shows the static Link-outy inventory', async ({ page }) => {
   await page.getByRole('button', { name: 'Zaloguj się' }).click()
   await expect(page).toHaveURL(/\/map$/)
 
-  await page.goto('/open-data')
-  await page.getByRole('tab', { name: 'Link-outy' }).click()
+  await page.goto('/open-data/external')
 
   await expect(
-    page.getByRole('heading', { name: 'Link-outy do źródeł' }),
+    page.getByRole('heading', { name: 'Linki zewnętrzne' }),
   ).toBeVisible()
   await expect(page.getByTestId('external-source-card')).toHaveCount(11)
 

@@ -120,6 +120,15 @@ describe('labelOf', () => {
     ['satelliteCategory', 'weather', 'Pogodowy'],
     ['operatorStatus', 'active', 'Aktywny'],
     ['equipmentStatus', 'aktualny', 'Aktualny'],
+    ['numberingCategory', 'PSTN', 'Telefonia stacjonarna'],
+    ['numberingCategory', 'MNC', 'Kody sieci komórkowej'],
+    ['numberingService', 'S1', 'Usługa telefoniczna'],
+    ['numberingZone', '2', 'Strefa 2'],
+    [
+      'openDataSource',
+      'UKE_UNLICENSED_EQUIPMENT',
+      'UKE — rejestr urządzeń niezlicencjonowanych',
+    ],
   ])('maps %s %s to Polish', (group, value, expected) => {
     expect(labelOf(group, value)).toBe(expected)
     expect(isKnownLabel(group, value)).toBe(true)

@@ -7,6 +7,8 @@ import { cn } from '@/lib/utils'
 
 export interface SearchFieldProps {
   label: string
+  /** Optional accessible name that overrides the visible label. */
+  ariaLabel?: string
   value: string
   onChange: (value: string) => void
   placeholder?: string
@@ -21,6 +23,7 @@ export interface SearchFieldProps {
  */
 export function SearchField({
   label,
+  ariaLabel,
   value,
   onChange,
   placeholder,
@@ -47,6 +50,7 @@ export function SearchField({
         <Input
           id={inputId}
           type="search"
+          aria-label={ariaLabel}
           value={value}
           placeholder={placeholder}
           onChange={(event) => onChange(event.target.value)}

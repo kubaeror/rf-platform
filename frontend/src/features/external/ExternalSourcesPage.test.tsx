@@ -5,14 +5,15 @@ import { ExternalSourcesPage } from './ExternalSourcesPage'
 import { EXTERNAL_SOURCES } from './externalSources'
 
 describe('ExternalSourcesPage', () => {
-  it('lists every link-out source with its status and scope', () => {
+  it('lists all 11 external link sources with their status and scope', () => {
     render(<ExternalSourcesPage />)
 
     expect(
-      screen.getByRole('heading', { name: 'Link-outy do źródeł' }),
+      screen.getByRole('heading', { name: 'Linki zewnętrzne' }),
     ).toBeInTheDocument()
 
     const cards = screen.getAllByTestId('external-source-card')
+    expect(cards).toHaveLength(11)
     expect(cards).toHaveLength(EXTERNAL_SOURCES.length)
 
     for (const source of EXTERNAL_SOURCES) {
