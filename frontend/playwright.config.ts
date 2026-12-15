@@ -86,9 +86,7 @@ export default defineConfig({
     colorScheme: 'light',
     reducedMotion: 'reduce',
   },
-  projects: realBackendRequested
-    ? [...fixtureProjects, realBackendProject]
-    : fixtureProjects,
+  projects: realBackendRequested ? [realBackendProject] : fixtureProjects,
   webServer: realBackendRequested
     ? {
         command: 'npm run build && npm run preview -- --port 4173',

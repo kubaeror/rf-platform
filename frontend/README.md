@@ -56,8 +56,9 @@ API at `http://127.0.0.1:8080`.
   `npx playwright test e2e/app/visual.spec.ts --update-snapshots`).
 - Real-backend specs remain `e2e/smoke.spec.ts`, `e2e/live.spec.ts`, and
   `e2e/watchdogs.spec.ts`. Run them with `make frontend-e2e` from the
-  repository root (or `PW_REAL_BACKEND=1 npx playwright test --project=real-chromium`);
-  that mode starts `vite preview` on port 4173 proxying to the API at 8080 and
+  repository root (or `PW_REAL_BACKEND=1 npx playwright test --project=real-chromium`,
+  or `PW_REAL_BACKEND=1 npx playwright test` which selects only the
+  real-backend project); that mode starts `vite preview` on port 4173 proxying to the API at 8080 and
   reads credentials as documented in the root `README.md`.
 
 The fixture server injects runtime MapLibre style overrides

@@ -417,8 +417,9 @@ test helper handles. The fixture suite needs no Rust API, database, or network.
 `make frontend-e2e` runs `frontend/e2e/smoke.spec.ts`,
 `frontend/e2e/live.spec.ts`, and `frontend/e2e/watchdogs.spec.ts` with
 Playwright against the real API and a production preview build. It invokes
-`PW_REAL_BACKEND=1 npx playwright test --project=real-chromium`; the fixture
-app projects stay available for `npx playwright test`. The target:
+`PW_REAL_BACKEND=1 npx playwright test --project=real-chromium` (or simply
+`PW_REAL_BACKEND=1 npx playwright test`, which selects only the real-backend
+project); the fixture app projects stay available for `npx playwright test`. The target:
 
 1. applies migrations and builds `api-server`, then starts it on
    `127.0.0.1:8080` (or reuses a healthy API already listening there);
