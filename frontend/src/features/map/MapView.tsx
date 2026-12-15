@@ -24,68 +24,26 @@ import { Button } from '@/components/ui/button'
 import { useTheme } from '@/theme/ThemeProvider'
 
 import { drapPopupHtml } from '@/features/propagation/drapLayer'
-import { SPACE_WEATHER_ATTRIBUTION } from '@/features/propagation/format'
 import {
-  AIR_QUALITY_ATTRIBUTION,
-  AIR_QUALITY_LICENSE,
   airQualityPopupHtml,
   fetchAirQualityStationDetail,
 } from '@/features/environment/airQuality'
 import {
-  DAB_ATTRIBUTION,
-  DAB_LAYER_LABEL,
-  DAB_SCOPE_LEGEND,
   dabSitePopupHtml,
   fetchDabSiteDetail,
 } from '@/features/broadcast/dab'
 import {
-  DVB_ATTRIBUTION,
-  DVB_LAYER_LABEL,
-  DVB_SCOPE_LEGEND,
   dvbSitePopupHtml,
   fetchDvbSiteDetail,
 } from '@/features/broadcast/dvb'
 import {
-  AMATEUR_LAYER_LABEL,
-  AMATEUR_PZK_ATTRIBUTION,
-  AMATEUR_STATUS_LEGEND,
   amateurNodePopupHtml,
   fetchAmateurNodeDetail,
 } from '@/features/amateur/amateur'
+import { atlasProbePopupHtml } from '@/features/atlas/atlas'
+import { cellSitePopupHtml } from '@/features/cells/cells'
+import { satellitePositionPopupHtml } from '@/features/satellites/satellitePositions'
 import {
-  ATLAS_APPROXIMATE_NOTE,
-  ATLAS_ATTRIBUTION,
-  ATLAS_LAYER_LABEL,
-  ATLAS_STATUS_LEGEND,
-  atlasProbePopupHtml,
-} from '@/features/atlas/atlas'
-import { BTS_OPENCELLID_ATTRIBUTION } from '@/features/bts/bts'
-import {
-  CELLS_APPROXIMATE_NOTE,
-  CELLS_ATTRIBUTION,
-  CELLS_LAYER_LABEL,
-  CELLS_SCOPE_NOTE,
-  CELLS_ZOOM_NOTE,
-  CELL_RADIO_LEGEND,
-  cellSitePopupHtml,
-} from '@/features/cells/cells'
-import {
-  CELESTRAK_ATTRIBUTION,
-  SATELLITE_POSITIONS_LAYER_LABEL,
-  SATELLITE_POSITIONS_NOTE,
-  satellitePositionPopupHtml,
-} from '@/features/satellites/satellitePositions'
-import {
-  MARITIME_BATHYMETRY_ATTRIBUTION,
-  MARITIME_BATHYMETRY_WARNING,
-  MARITIME_DEPTH_LEGEND,
-  MARITIME_EUNIS_LEVEL2_LEGEND,
-  MARITIME_HABITATS_ATTRIBUTION,
-  MARITIME_HABITATS_MODELLED,
-  MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION,
-  MARITIME_RESTRICTION_LEGEND,
-  MARITIME_SIPAM_ATTRIBUTION,
-  MARITIME_WIND_STATUS_LEGEND,
   bathymetryPopupHtml,
   habitatPopupHtml,
   maritimeFeaturePopupHtml,
@@ -103,8 +61,10 @@ import type {
   StationDetail,
 } from '@/types/api'
 
-import { LayerToggles } from './LayerToggles'
 import { MapControls } from './MapControls'
+import { MapLayersButton } from './LayerManager'
+import { MapFeatureObjectsButton } from './MapFeaturePanel'
+import { canonicalFeatureLayerId } from './layerCatalog'
 import {
   getMapStyleUrl,
   MAP_MAX_ZOOM,
@@ -169,8 +129,9 @@ export interface MapViewProps {
   onMapPoint: (point: GeoPoint) => void
   onViewChange: (view: MapViewState) => void
   /**
-   * Render the legacy left-side MapControls/LayerToggles inside MapView.
-   * MapPage turns this off because MapShellControls owns that floating chrome.
+   * Render the built-in floating MapControls, layer chip/manager and feature
+   * list trigger inside MapView. MapPage turns this off because
+   * MapShellControls owns that floating chrome.
    */
   showBuiltInControls?: boolean
 }
@@ -303,6 +264,15 @@ const MARITIME_BATHYMETRY_LAYERS = new Set<string>([
 const MARITIME_HABITAT_LAYERS = new Set<string>([
   LAYER_IDS.seabedHabitatFill,
   LAYER_IDS.seabedHabitatLines,
+])
+
+const OVERLAY_LAYER_IDS = new Set<string>([
+  LAYER_IDS.selectedHalo,
+  LAYER_IDS.scanCircle,
+  LAYER_IDS.sondeTrackLine,
+  LAYER_IDS.sondeHalo,
+  LAYER_IDS.losLine,
+  LAYER_IDS.losTarget,
 ])
 
 const HOVER_THROTTLE_MS = 50
@@ -501,7 +471,6 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   // MapLibre fires `moveend` for every drag/zoom step; collapse them into one
   // view update so the station-list query does not refetch on every step.
   const moveEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const layersOpen = useUiStore((state) => state.layersOpen)
   const clearMapViewRequest = useUiStore(
     (state) => state.clearMapViewRequest,
   )
@@ -569,11 +538,21 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
 
   const queryVisibleFeatures = useCallback((): MapFeatureSummary[] => {
     const map = mapRef.current
-    if (!map) {
+    if (!map || !styleReadyRef.current) {
+      return []
+    }
+
+    const isStyleLoaded = (
+      map as unknown as { isStyleLoaded?: () => boolean }
+    ).isStyleLoaded
+    if (typeof isStyleLoaded === 'function' && !isStyleLoaded.call(map)) {
       return []
     }
 
     const availableLayers = LAYER_ORDER.filter((layerId) => {
+      if (OVERLAY_LAYER_IDS.has(layerId)) {
+        return false
+      }
       return typeof map.getLayer === 'function' ? Boolean(map.getLayer(layerId)) : true
     })
     if (availableLayers.length === 0) {
@@ -587,7 +566,8 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
     const seen = new Set<string>()
 
     for (const feature of features) {
-      const layerId = feature.layer?.id ?? 'unknown'
+      const rawLayerId = feature.layer?.id ?? 'unknown'
+      const layerId = canonicalFeatureLayerId(rawLayerId)
       const properties = (feature.properties ?? {}) as Record<string, unknown>
       const lngLat = featureLngLat(feature)
       if (!lngLat) {
@@ -1751,12 +1731,13 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       ) : null}
 
       {showBuiltInControls ? (
-        <div className="pointer-events-none absolute top-3 left-3 z-10 flex max-h-[calc(100%-1.5rem)] flex-col gap-2 overflow-y-auto">
-          <div className="pointer-events-auto">
-            <MapControls />
+        <div className="pointer-events-none absolute top-3 left-3 z-10 flex max-h-[calc(100%-1.5rem)] max-w-[calc(100%-1.5rem)] flex-col gap-2 overflow-y-auto">
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+            <MapLayersButton legendFilters={filters} legendAsOf={asOf} />
+            <MapFeatureObjectsButton />
           </div>
-          <div className="pointer-events-auto" hidden={!layersOpen}>
-            <LayerToggles />
+          <div className="pointer-events-auto w-fit">
+            <MapControls />
           </div>
         </div>
       ) : null}
@@ -1816,365 +1797,6 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
             </Button>
           </div>
 
-          <div
-            data-testid="map-bottom-legends"
-            className="pointer-events-none absolute bottom-12 left-3 z-10 flex max-w-sm flex-col gap-2"
-          >
-        {asOf === null &&
-        (filters.showMaritimeZones ||
-          filters.showMaritimePorts ||
-          filters.showMaritimeFeatures ||
-          filters.showMaritimeBathymetry ||
-          filters.showSeabedHabitats ||
-          filters.showHumanActivities) ? (
-          <div
-            data-testid="maritime-map-attribution"
-            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
-          >
-            {filters.showMaritimeZones ||
-            filters.showMaritimePorts ||
-            filters.showMaritimeFeatures ? (
-              <p>{MARITIME_SIPAM_ATTRIBUTION}</p>
-            ) : null}
-            {filters.showMaritimeBathymetry ? (
-              <p>{MARITIME_BATHYMETRY_ATTRIBUTION}</p>
-            ) : null}
-            {filters.showSeabedHabitats ? (
-              <p>{MARITIME_HABITATS_ATTRIBUTION}</p>
-            ) : null}
-            {filters.showHumanActivities ? (
-              <p>{MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION}</p>
-            ) : null}
-          </div>
-        ) : null}
-
-        {filters.showMaritimeBathymetry && asOf === null ? (
-          <div
-            data-testid="maritime-bathymetry-legend"
-            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
-          >
-            <p className="mb-1 font-semibold text-foreground">Batymetria</p>
-            <ul className="flex flex-wrap gap-x-3 gap-y-1">
-              {MARITIME_DEPTH_LEGEND.map((entry) => {
-                const swatch =
-                  palette.maritime.depth[
-                    entry.key as keyof MapPalette['maritime']['depth']
-                  ] ?? entry.color
-                return (
-                <li key={entry.key} className="flex items-center gap-1">
-                  <span
-                    aria-hidden="true"
-                    className="inline-block h-0.5 w-4"
-                    style={{ backgroundColor: swatch }}
-                  />
-                  {entry.label}
-                </li>
-                )
-              })}
-            </ul>
-            <p className="mt-1">{MARITIME_BATHYMETRY_WARNING}</p>
-          </div>
-        ) : null}
-
-        {filters.showSeabedHabitats && asOf === null ? (
-          <div
-            data-testid="maritime-habitats-legend"
-            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
-          >
-            <p className="mb-1 font-semibold text-foreground">
-              Siedliska denne (EUNIS)
-            </p>
-            <ul className="flex flex-wrap gap-x-3 gap-y-1">
-              {MARITIME_EUNIS_LEVEL2_LEGEND.map((entry) => {
-                const swatch =
-                  palette.maritime.habitats[
-                    entry.code as keyof MapPalette['maritime']['habitats']
-                  ] ?? entry.color
-                return (
-                <li key={entry.code} className="flex items-center gap-1">
-                  <span
-                    aria-hidden="true"
-                    className="inline-block size-2 rounded-sm"
-                    style={{ backgroundColor: swatch }}
-                  />
-                  {entry.label}
-                </li>
-                )
-              })}
-            </ul>
-            <p className="mt-1">{MARITIME_HABITATS_MODELLED}</p>
-          </div>
-        ) : null}
-
-        {filters.showMaritimeFeatures && asOf === null ? (
-          <div
-            data-testid="maritime-restrictions-legend"
-            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
-          >
-            <p className="mb-1 font-semibold text-foreground">
-              Bezpieczeństwo i infrastruktura
-            </p>
-            <ul className="flex flex-wrap gap-x-3 gap-y-1">
-              {MARITIME_RESTRICTION_LEGEND.map((entry) => {
-                const swatch =
-                  palette.maritime.restrictions[
-                    entry.type as keyof MapPalette['maritime']['restrictions']
-                  ] ?? entry.color
-                return (
-                <li key={entry.type} className="flex items-center gap-1">
-                  <span
-                    aria-hidden="true"
-                    className="inline-block size-2 rounded-full"
-                    style={{ backgroundColor: swatch }}
-                  />
-                  {entry.label}
-                </li>
-                )
-              })}
-            </ul>
-          </div>
-        ) : null}
-
-        {filters.showHumanActivities && asOf === null ? (
-          <div
-            data-testid="maritime-wind-legend"
-            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
-          >
-            <p className="mb-1 font-semibold text-foreground">
-              Aktywność człowieka (EMODnet)
-            </p>
-            <ul className="flex flex-wrap gap-x-3 gap-y-1">
-              {MARITIME_WIND_STATUS_LEGEND.map((entry) => {
-                const swatch =
-                  palette.maritime.windStatus[
-                    entry.status as keyof MapPalette['maritime']['windStatus']
-                  ] ?? entry.color
-                return (
-                <li key={entry.status} className="flex items-center gap-1">
-                  <span
-                    aria-hidden="true"
-                    className="inline-block size-2 rounded-full"
-                    style={{ backgroundColor: swatch }}
-                  />
-                  {entry.label}
-                </li>
-                )
-              })}
-            </ul>
-          </div>
-        ) : null}
-
-        {filters.showAmateurNodes && asOf === null ? (
-          <div
-            data-testid="amateur-map-legend"
-            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
-          >
-            <p className="mb-1 font-semibold text-foreground">
-              {AMATEUR_LAYER_LABEL}
-            </p>
-            <ul className="flex flex-wrap gap-x-3 gap-y-1">
-              {AMATEUR_STATUS_LEGEND.map((entry) => {
-                const key = (
-                  {
-                    on_air: 'onAir',
-                    off_air: 'offAir',
-                    testing: 'testing',
-                    building: 'building',
-                    planned: 'planned',
-                    unknown: 'unknown',
-                  } as const
-                )[entry.status as 'on_air' | 'off_air' | 'testing' | 'building' | 'planned' | 'unknown']
-                const swatch = palette.amateurStatus[key] ?? entry.color
-                return (
-                <li key={entry.status} className="flex items-center gap-1">
-                  <span
-                    aria-hidden="true"
-                    className="inline-block size-2 rounded-full"
-                    style={{ backgroundColor: swatch }}
-                  />
-                  {entry.label}
-                </li>
-                )
-              })}
-            </ul>
-            <p className="mt-1">{AMATEUR_PZK_ATTRIBUTION}</p>
-          </div>
-        ) : null}
-
-        {filters.showAtlasProbes && asOf === null ? (
-          <div
-            data-testid="atlas-map-legend"
-            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
-          >
-            <p className="mb-1 font-semibold text-foreground">
-              {ATLAS_LAYER_LABEL}
-            </p>
-            <ul className="flex flex-wrap gap-x-3 gap-y-1">
-              {ATLAS_STATUS_LEGEND.map((entry) => {
-                const key = (
-                  {
-                    connected: 'connected',
-                    disconnected: 'disconnected',
-                    abandoned: 'abandoned',
-                    never_connected: 'neverConnected',
-                    written_off: 'writtenOff',
-                    other: 'other',
-                  } as const
-                )[entry.status as 'connected' | 'disconnected' | 'abandoned' | 'never_connected' | 'written_off' | 'other']
-                const swatch = palette.atlasStatus[key] ?? entry.color
-                return (
-                <li key={entry.status} className="flex items-center gap-1">
-                  <span
-                    aria-hidden="true"
-                    className="inline-block size-2 rounded-full"
-                    style={{ backgroundColor: swatch }}
-                  />
-                  {entry.label}
-                </li>
-                )
-              })}
-            </ul>
-            <p className="mt-1">{ATLAS_APPROXIMATE_NOTE}</p>
-            <p>{ATLAS_ATTRIBUTION}</p>
-          </div>
-        ) : null}
-
-        {filters.showCellSites && asOf === null ? (
-          <div
-            data-testid="cells-map-legend"
-            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
-          >
-            <p className="mb-1 font-semibold text-foreground">
-              {CELLS_LAYER_LABEL}
-            </p>
-            <ul className="flex flex-wrap gap-x-3 gap-y-1">
-              {CELL_RADIO_LEGEND.map((entry) => {
-                const swatch = palette.cellRadio[entry.radio] ?? entry.color
-                return (
-                <li key={entry.radio} className="flex items-center gap-1">
-                  <span
-                    aria-hidden="true"
-                    className="inline-block size-2 rounded-full"
-                    style={{ backgroundColor: swatch }}
-                  />
-                  {entry.label}
-                </li>
-                )
-              })}
-            </ul>
-            <p className="mt-1">{CELLS_ZOOM_NOTE}</p>
-            <p>{CELLS_APPROXIMATE_NOTE}</p>
-            <p>{CELLS_SCOPE_NOTE}</p>
-            <p>{CELLS_ATTRIBUTION}</p>
-          </div>
-        ) : null}
-
-        {filters.showBtsSites && asOf === null ? (
-          <div
-            data-testid="bts-map-legend"
-            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
-          >
-            <p className="mb-1 font-semibold text-foreground">
-              BTS (połączone)
-            </p>
-            <p>{BTS_OPENCELLID_ATTRIBUTION}</p>
-          </div>
-        ) : null}
-
-        {filters.showSatellitePositions && asOf === null ? (
-          <div
-            data-testid="satellite-positions-legend"
-            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
-          >
-            <p className="mb-1 font-semibold text-foreground">
-              {SATELLITE_POSITIONS_LAYER_LABEL}
-            </p>
-            <p>{SATELLITE_POSITIONS_NOTE}</p>
-            <p>{CELESTRAK_ATTRIBUTION}</p>
-          </div>
-        ) : null}
-
-        {filters.showBroadcastDvbSites && asOf === null ? (
-          <div
-            data-testid="dvb-map-legend"
-            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
-          >
-            <p className="mb-1 font-semibold text-foreground">
-              {DVB_LAYER_LABEL}
-            </p>
-            <ul className="flex flex-wrap gap-x-3 gap-y-1">
-              {DVB_SCOPE_LEGEND.map((entry) => {
-                const key = (
-                  {
-                    national: 'national',
-                    local: 'local',
-                    experimental: 'experimental',
-                    cross_border: 'crossBorder',
-                    unknown: 'unknown',
-                  } as const
-                )[entry.scope]
-                const swatch = palette.dvbScope[key] ?? entry.color
-                return (
-                <li key={entry.scope} className="flex items-center gap-1">
-                  <span
-                    aria-hidden="true"
-                    className="inline-block size-2 rounded-full"
-                    style={{ backgroundColor: swatch }}
-                  />
-                  {entry.label}
-                </li>
-                )
-              })}
-            </ul>
-            <p className="mt-1">{DVB_ATTRIBUTION}</p>
-          </div>
-        ) : null}
-
-        {filters.showBroadcastSites && asOf === null ? (
-          <div
-            data-testid="dab-map-legend"
-            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
-          >
-            <p className="mb-1 font-semibold text-foreground">
-              {DAB_LAYER_LABEL}
-            </p>
-            <ul className="flex flex-wrap gap-x-3 gap-y-1">
-              {DAB_SCOPE_LEGEND.map((entry) => {
-                const swatch = palette.dabScope[entry.scope] ?? entry.color
-                return (
-                <li key={entry.scope} className="flex items-center gap-1">
-                  <span
-                    aria-hidden="true"
-                    className="inline-block size-2 rounded-full"
-                    style={{ backgroundColor: swatch }}
-                  />
-                  {entry.label}
-                </li>
-                )
-              })}
-            </ul>
-            <p className="mt-1">{DAB_ATTRIBUTION}</p>
-          </div>
-        ) : null}
-
-        {filters.showAirQuality && asOf === null ? (
-          <p
-            data-testid="air-quality-map-attribution"
-            className="pointer-events-none max-w-xs rounded-md border border-border bg-card/95 px-2 py-1 text-[11px] text-muted-foreground"
-          >
-            {`${AIR_QUALITY_ATTRIBUTION} · ${AIR_QUALITY_LICENSE} · dane przetworzone i zagregowane`}
-          </p>
-        ) : null}
-
-        {filters.showDrapHaf && asOf === null ? (
-          <p
-            data-testid="drap-map-attribution"
-            className="pointer-events-none max-w-xs rounded-md border border-border bg-card/95 px-2 py-1 text-[11px] text-muted-foreground"
-          >
-            {SPACE_WEATHER_ATTRIBUTION}
-          </p>
-        ) : null}
-          </div>
         </>
       ) : null}
     </div>

@@ -130,14 +130,18 @@ test('satellite positions layer toggles with CelesTrak attribution', async ({
   await expect(page).toHaveURL(/\/map$/)
   await expect(page.getByTestId('map-canvas')).toBeVisible()
 
-  const toggle = page.getByRole('checkbox', {
+  await page.getByRole('button', { name: /Warstwy \(aktywne:/ }).click()
+  const manager = page.getByRole('dialog', { name: 'Menedżer warstw' })
+  await expect(manager).toBeVisible()
+
+  const toggle = manager.getByRole('checkbox', {
     name: 'Pozycje satelitów (SGP4)',
   })
   await expect(toggle).not.toBeChecked()
   await toggle.check()
   await expect(toggle).toBeChecked()
 
-  const legend = page.getByTestId('satellite-positions-legend')
+  const legend = manager.getByTestId('satellite-positions-legend')
   await expect(legend).toBeVisible()
   await expect(legend).toContainText('SGP4')
   await expect(legend).toContainText('CelesTrak / Dr. T.S. Kelso')

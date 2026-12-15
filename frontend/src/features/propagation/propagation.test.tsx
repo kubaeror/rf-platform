@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { useState } from 'react'
 import { Route, Routes } from 'react-router-dom'
 
-import { LayerToggles } from '@/features/map/LayerToggles'
+import { LayerManager } from '@/features/map/LayerManager'
 import { useUiStore } from '@/stores/ui'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
@@ -508,7 +508,7 @@ describe('Propagation formatting', () => {
 
 describe('D-RAP map layer', () => {  it('keeps the toggle off by default and turns it on', async () => {
     const user = userEvent.setup()
-    render(<LayerToggles />)
+    renderWithProviders(<LayerManager open onOpenChange={() => {}} />)
 
     const toggle = screen.getByRole('checkbox', { name: 'D-RAP HAF' })
     expect(toggle).not.toBeChecked()

@@ -111,10 +111,12 @@ describe('buildFeatureDetail', () => {
     expect(details.Pewność).toBe('0.90')
   })
 
-  it('falls back to raw property rows for unknown layers', () => {
+  it('falls back to humanized rows with the raw key kept secondary', () => {
     expect(
       buildFeatureDetail('unknown-layer', { custom_key: '<b>x</b>' }),
-    ).toEqual([{ label: 'custom_key', value: '<b>x</b>' }])
+    ).toEqual([
+      { label: 'Custom key', value: '<b>x</b>', rawKey: 'custom_key' },
+    ])
   })
 })
 

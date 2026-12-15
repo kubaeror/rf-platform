@@ -19,6 +19,8 @@ import { LAYER_IDS } from './mapLayers'
 export interface FeatureDetail {
   label: string
   value: string
+  /** Original tile key, exposed only as secondary copy for raw fallback rows. */
+  rawKey?: string
 }
 
 /** Options for the HTML popup renderer. */
@@ -440,6 +442,19 @@ function rowsForLayer(
   return []
 }
 
+/** Turn a raw tile key into a human-readable, non-raw primary label. */
+export function humanizePropertyKey(key: string): string {
+  const words = key
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!words) {
+    return EMPTY_VALUE
+  }
+
+  return words.charAt(0).toLocaleUpperCase('pl') + words.slice(1)
+}
+
 function rawFallbackRows(
   properties: Record<string, unknown>,
 ): FeatureDetail[] {
@@ -456,7 +471,13 @@ function rawFallbackRows(
       return []
     }
 
-    return [{ label: key, value: valueOrEmpty(value) }]
+    return [
+      {
+        label: humanizePropertyKey(key),
+        value: valueOrEmpty(value),
+        rawKey: key,
+      },
+    ]
   })
 }
 

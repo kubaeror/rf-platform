@@ -20,11 +20,42 @@ export interface MapHandle {
 }
 
 let activeHandle: Partial<MapHandle> | null = null
+let detachViewportBridge: (() => void) | null = null
+
+/**
+ * Module-level listeners let panels subscribe before the map handle exists
+ * (e.g. a freshly mounted route). The registry stays live across handle
+ * replacement instead of snapshotting the handle at subscription time.
+ */
+const viewportListeners = new Set<() => void>()
+
+function notifyViewportListeners(): void {
+  for (const listener of [...viewportListeners]) {
+    listener()
+  }
+}
+
+function bridgeViewportSubscription(): void {
+  detachViewportBridge?.()
+  detachViewportBridge = null
+
+  if (
+    activeHandle?.subscribeViewport &&
+    viewportListeners.size > 0
+  ) {
+    detachViewportBridge =
+      activeHandle.subscribeViewport(notifyViewportListeners) ?? null
+  }
+}
 
 export function registerMapHandle(
   handle: Partial<MapHandle> | null,
 ): void {
   activeHandle = handle
+  bridgeViewportSubscription()
+  if (handle) {
+    notifyViewportListeners()
+  }
 }
 
 export function flyTo(point: GeoPoint, zoom = 12): void {
@@ -53,9 +84,16 @@ export function queryVisibleFeatures(): MapFeatureSummary[] {
 
 /** Notify the listener when the viewport or rendered sources settle. */
 export function subscribeViewport(listener: () => void): () => void {
-  if (!activeHandle?.subscribeViewport) {
-    return () => {}
+  viewportListeners.add(listener)
+  if (viewportListeners.size === 1) {
+    bridgeViewportSubscription()
   }
 
-  return activeHandle.subscribeViewport(listener)
+  return () => {
+    viewportListeners.delete(listener)
+    if (viewportListeners.size === 0) {
+      detachViewportBridge?.()
+      detachViewportBridge = null
+    }
+  }
 }

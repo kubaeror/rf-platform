@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import type { ForwardedRef } from 'react'
@@ -124,12 +124,21 @@ describe('MapPage URL as source of truth', () => {
       expect(filters.showLinks).toBe(false)
     })
     expect(screen.getByTestId('active-layer-count')).toHaveTextContent('2')
-    expect(
-      screen.getByRole('checkbox', { name: 'BTS (połączone)' }),
-    ).toBeChecked()
-    expect(screen.getByRole('checkbox', { name: 'Łącza' })).not.toBeChecked()
 
-    await user.click(screen.getByRole('checkbox', { name: 'APRS' }))
+    await user.click(
+      screen.getByRole('button', { name: /Warstwy \(aktywne: 2\)/ }),
+    )
+    const manager = await screen.findByRole('dialog', {
+      name: 'Menedżer warstw',
+    })
+    expect(
+      within(manager).getByRole('checkbox', { name: 'BTS (połączone)' }),
+    ).toBeChecked()
+    expect(
+      within(manager).getByRole('checkbox', { name: 'Łącza' }),
+    ).not.toBeChecked()
+
+    await user.click(within(manager).getByRole('checkbox', { name: 'APRS' }))
 
     await waitFor(() => {
       expect(mapParams(router).get('layers')).toContain('aprs')
@@ -460,22 +469,86 @@ describe('MapPage URL as source of truth', () => {
     const layers = screen.getByRole('button', {
       name: /Warstwy \(aktywne: 13\)/,
     })
-    expect(layers).toHaveAttribute('aria-expanded', 'true')
+    expect(layers).toHaveAttribute('aria-expanded', 'false')
     expect(layers).toHaveAttribute('aria-controls', 'map-layer-toggles')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(
-      screen.getByRole('checkbox', { name: 'Etykiety' }),
-    ).toBeVisible()
+      screen.queryByRole('checkbox', { name: 'Etykiety' }),
+    ).not.toBeInTheDocument()
 
     await user.click(layers)
+    expect(layers).toHaveAttribute('aria-expanded', 'true')
+    const manager = await screen.findByRole('dialog', {
+      name: 'Menedżer warstw',
+    })
+    expect(
+      within(manager).getByRole('checkbox', { name: 'Etykiety' }),
+    ).toBeVisible()
+
+    await user.click(
+      within(manager).getByRole('button', { name: 'Zamknij' }),
+    )
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('dialog', { name: 'Menedżer warstw' }),
+      ).not.toBeInTheDocument()
+    })
     expect(layers).toHaveAttribute('aria-expanded', 'false')
     expect(
-      screen.getByRole('checkbox', { name: 'Etykiety', hidden: true }),
-    ).not.toBeVisible()
-    await user.click(layers)
-    expect(layers).toHaveAttribute('aria-expanded', 'true')
+      screen.queryByRole('checkbox', { name: 'Etykiety' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('round-trips active layers through URL replacement and reload', async () => {
+    const first = renderApp({ route: '/map?layers=stations,airports' })
+    const user = userEvent.setup()
+    const { router } = first
+
+    expect(await screen.findByTestId('map-page')).toBeInTheDocument()
+    await waitFor(() => {
+      const filters = useUiStore.getState().filters
+      expect(filters.showStations).toBe(true)
+      expect(filters.showAirports).toBe(true)
+      expect(filters.showLinks).toBe(false)
+    })
+
+    await user.click(
+      screen.getByRole('button', { name: /Warstwy \(aktywne: 2\)/ }),
+    )
+    const manager = await screen.findByRole('dialog', {
+      name: 'Menedżer warstw',
+    })
+    await user.click(within(manager).getByRole('checkbox', { name: 'APRS' }))
+
+    await waitFor(() => {
+      expect(mapParams(router).get('layers')).toBe('stations,aprs,airports')
+    })
+    const finalSearch = router.state.location.search
+
+    first.unmount()
+    useUiStore.setState(useUiStore.getInitialState(), true)
+    renderApp({ route: `/map${finalSearch}` })
+
+    expect(await screen.findByTestId('map-page')).toBeInTheDocument()
+    await waitFor(() => {
+      const filters = useUiStore.getState().filters
+      expect(filters.showStations).toBe(true)
+      expect(filters.showAirports).toBe(true)
+      expect(filters.showAprs).toBe(true)
+      expect(filters.showLinks).toBe(false)
+    })
+    await user.click(
+      screen.getByRole('button', { name: /Warstwy \(aktywne: 3\)/ }),
+    )
+    const reloadedManager = await screen.findByRole('dialog', {
+      name: 'Menedżer warstw',
+    })
     expect(
-      screen.getByRole('checkbox', { name: 'Etykiety', hidden: true }),
-    ).toBeVisible()
+      within(reloadedManager).getByRole('checkbox', { name: 'APRS' }),
+    ).toBeChecked()
+    expect(
+      within(reloadedManager).getByRole('checkbox', { name: 'Łącza' }),
+    ).not.toBeChecked()
   })
 
   it('keeps BTS selection current-only and drops as_of from the URL', async () => {

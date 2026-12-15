@@ -1,0 +1,165 @@
+import { useId, useMemo, useState } from 'react'
+import { MapPin } from 'lucide-react'
+
+import { Button } from '@/components/ui/button'
+import { Label } from '@/components/ui/label'
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet'
+import { inputVariants } from '@/components/ui/input'
+import { cn } from '@/lib/utils'
+import { useUiStore, type MapFilters } from '@/stores/ui'
+
+import { MapFeatureDetails } from './MapFeatureDetails'
+import { MapFeatureList } from './MapFeatureList'
+import {
+  LAYER_CATALOG,
+  LAYER_CATEGORIES,
+  type LayerDefinition,
+} from './layerCatalog'
+import type { MapFeatureSummary } from './mapFeatureDetails'
+import { layersFromFilters, type MapLayerKey } from './mapSearch'
+
+export interface MapFeaturePanelProps {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}
+
+function activeLayers(filters: MapFilters): LayerDefinition[] {
+  const active = new Set<MapLayerKey>(layersFromFilters(filters))
+  return LAYER_CATALOG.filter((layer) => active.has(layer.key))
+}
+
+/**
+ * Accessible DOM alternative to pointer-only map inspection: lists rendered
+ * features for active layers, flies to a selected feature and expands its
+ * translated details.
+ */
+export function MapFeaturePanel({ open, onOpenChange }: MapFeaturePanelProps) {
+  const selectId = useId()
+  const filters = useUiStore((state) => state.filters)
+  const [layerFilter, setLayerFilter] = useState<string>('all')
+  const [selectedFeature, setSelectedFeature] =
+    useState<MapFeatureSummary | null>(null)
+
+  const active = useMemo(() => activeLayers(filters), [filters])
+  const activeKeys = useMemo(
+    () => new Set(active.map((layer) => layer.key)),
+    [active],
+  )
+  const effectiveLayerFilter =
+    layerFilter === 'all' || activeKeys.has(layerFilter as MapLayerKey)
+      ? layerFilter
+      : 'all'
+
+  const grouped = LAYER_CATEGORIES.map((category) => ({
+    category,
+    layers: active.filter((layer) => layer.category === category.id),
+  })).filter((group) => group.layers.length > 0)
+
+  function handleOpenChange(next: boolean) {
+    if (!next) {
+      setSelectedFeature(null)
+    }
+    onOpenChange(next)
+  }
+
+  return (
+    <Sheet open={open} onOpenChange={handleOpenChange}>
+      <SheetContent
+        id="map-feature-panel"
+        side="left"
+        size="md"
+        data-testid="map-feature-panel"
+        className="w-full max-w-none gap-0 p-0 sm:max-w-md [&>[data-slot=sheet-body]]:overflow-x-hidden"
+      >
+        <SheetHeader className="pr-12">
+          <SheetTitle>Obiekty mapy</SheetTitle>
+          <SheetDescription>
+            Obiekty widoczne w obszarze mapy. Wybierz obiekt, aby przenieść
+            mapę i zobaczyć szczegóły.
+          </SheetDescription>
+        </SheetHeader>
+
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 p-4">
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <Label htmlFor={selectId}>Warstwa</Label>
+            <select
+              id={selectId}
+              value={effectiveLayerFilter}
+              onChange={(event) => {
+                setLayerFilter(event.target.value)
+                setSelectedFeature(null)
+              }}
+              className={cn(inputVariants({ size: 'md' }), 'pr-3')}
+            >
+              <option value="all">Wszystkie aktywne warstwy</option>
+              {grouped.map(({ category, layers }) => (
+                <optgroup key={category.id} label={category.label}>
+                  {layers.map((layer) => (
+                    <option key={layer.key} value={layer.key}>
+                      {layer.label}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          </div>
+
+          <MapFeatureList
+            layerId={effectiveLayerFilter === 'all' ? null : effectiveLayerFilter}
+            selectedId={
+              selectedFeature
+                ? `${selectedFeature.layerId}:${selectedFeature.id}`
+                : null
+            }
+            onSelect={setSelectedFeature}
+          />
+
+          {selectedFeature ? (
+            <MapFeatureDetails
+              feature={selectedFeature}
+              onClose={() => setSelectedFeature(null)}
+            />
+          ) : null}
+        </div>
+      </SheetContent>
+    </Sheet>
+  )
+}
+
+/** Floating "Obiekty mapy" trigger with its on-demand panel. */
+export function MapFeatureObjectsButton({
+  className,
+}: {
+  className?: string
+}) {
+  const [open, setOpen] = useState(false)
+
+  return (
+    <>
+      <Button
+        type="button"
+        variant="secondary"
+        size="sm"
+        className={cn(
+          'pointer-events-auto h-9 gap-1.5 rounded-full shadow-sm pointer-coarse:min-h-11',
+          className,
+        )}
+        aria-label="Obiekty mapy"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls="map-feature-panel"
+        onClick={() => setOpen(true)}
+      >
+        <MapPin aria-hidden="true" />
+        <span className="hidden sm:inline">Obiekty mapy</span>
+      </Button>
+      <MapFeaturePanel open={open} onOpenChange={setOpen} />
+    </>
+  )
+}

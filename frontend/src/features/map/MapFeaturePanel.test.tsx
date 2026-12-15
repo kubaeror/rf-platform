@@ -1,0 +1,292 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { useUiStore } from '@/stores/ui'
+
+import { MapFeatureDetails } from './MapFeatureDetails'
+import { MapFeatureList } from './MapFeatureList'
+import { MapFeaturePanel } from './MapFeaturePanel'
+import { LAYER_IDS } from './mapLayers'
+import {
+  registerMapHandle,
+  subscribeViewport,
+  type MapHandle,
+  type MapFeatureSummary,
+} from './mapHandle'
+
+const STATION: MapFeatureSummary = {
+  id: 'st-1',
+  layerId: LAYER_IDS.stationCircles,
+  title: 'Stacja A',
+  subtitle: 'Aktywna',
+  properties: {
+    id: 'st-1',
+    station_name: 'Stacja A',
+    callsign: 'SP1ABC',
+    status: 'ACTIVE',
+  },
+  lngLat: [21.0, 52.0],
+}
+
+const BTS: MapFeatureSummary = {
+  id: 'bts-1',
+  layerId: LAYER_IDS.btsSiteCircles,
+  title: 'BTS-1',
+  properties: {
+    site_key: 'bts-1',
+    operator_key: 'OP',
+    status: 'ACTIVE',
+  },
+  lngLat: [19.0, 50.0],
+}
+
+function mockHandle(features: MapFeatureSummary[] = [STATION, BTS]) {
+  const viewportListeners = new Set<() => void>()
+  const queryVisibleFeatures = vi.fn(() => features)
+  const flyTo = vi.fn()
+  const handle: Partial<MapHandle> = {
+    queryVisibleFeatures,
+    flyTo,
+    subscribeViewport(listener) {
+      viewportListeners.add(listener)
+      return () => viewportListeners.delete(listener)
+    },
+  }
+
+  return { handle, queryVisibleFeatures, flyTo, viewportListeners }
+}
+
+beforeEach(() => {
+  useUiStore.setState(useUiStore.getInitialState(), true)
+})
+
+afterEach(() => {
+  registerMapHandle(null)
+})
+
+describe('MapFeatureList', () => {
+  it('renders visible features filtered by layer key with a live count', async () => {
+    const { handle } = mockHandle()
+    registerMapHandle(handle)
+    const onSelect = vi.fn()
+
+    render(<MapFeatureList layerId="stations" onSelect={onSelect} />)
+
+    const count = await screen.findByTestId('map-feature-count')
+    expect(count).toHaveAttribute('aria-live', 'polite')
+    expect(count).toHaveTextContent('Widoczne obiekty: 1')
+    const row = screen.getByRole('button', { name: /Stacja A/ })
+    expect(row).toHaveTextContent('Aktywna')
+    expect(screen.queryByRole('button', { name: /BTS-1/ })).not.toBeInTheDocument()
+  })
+
+  it('activates rows with the keyboard and flies to the selected feature', async () => {
+    const user = userEvent.setup()
+    const { handle, flyTo } = mockHandle()
+    registerMapHandle(handle)
+    const onSelect = vi.fn()
+
+    render(<MapFeatureList layerId={LAYER_IDS.stationCircles} onSelect={onSelect} />)
+
+    const row = await screen.findByRole('button', { name: /Stacja A/ })
+    expect(row).toHaveAttribute('tabindex', '0')
+
+    row.focus()
+    await user.keyboard('{Enter}')
+
+    expect(onSelect).toHaveBeenCalledTimes(1)
+    expect(onSelect).toHaveBeenCalledWith(STATION)
+    expect(flyTo).toHaveBeenCalledWith({ lat: 52.0, lon: 21.0 }, 12)
+
+    onSelect.mockClear()
+    flyTo.mockClear()
+    fireEvent.keyDown(row, { key: ' ' })
+
+    expect(onSelect).toHaveBeenCalledTimes(1)
+    expect(flyTo).toHaveBeenCalledWith({ lat: 52.0, lon: 21.0 }, 12)
+  })
+
+  it('refreshes features when the map viewport settles', async () => {
+    const initial = mockHandle([STATION])
+    registerMapHandle(initial.handle)
+
+    render(<MapFeatureList layerId="stations" onSelect={() => {}} />)
+    expect(
+      await screen.findByRole('button', { name: /Stacja A/ }),
+    ).toBeInTheDocument()
+
+    const next = mockHandle([
+      STATION,
+      {
+        ...STATION,
+        id: 'st-2',
+        title: 'Stacja B',
+        properties: { ...STATION.properties, id: 'st-2', station_name: 'Stacja B' },
+      },
+    ])
+    registerMapHandle(next.handle)
+
+    await act(async () => {
+      next.viewportListeners.forEach((listener) => listener())
+    })
+
+    expect(await screen.findByText('Stacja B')).toBeInTheDocument()
+    expect(screen.getByTestId('map-feature-count')).toHaveTextContent(
+      'Widoczne obiekty: 2',
+    )
+  })
+
+  it('subscribes through the module wrapper before a handle is registered', async () => {
+    const listener = vi.fn()
+    const unsubscribe = subscribeViewport(listener)
+    const { handle, viewportListeners } = mockHandle()
+    registerMapHandle(handle)
+
+    expect(viewportListeners.size).toBe(1)
+    expect(listener).toHaveBeenCalledTimes(1)
+    viewportListeners.forEach((notify) => notify())
+    expect(listener).toHaveBeenCalledTimes(2)
+
+    unsubscribe()
+    expect(viewportListeners.size).toBe(0)
+  })
+
+  it('shows an empty state when there are no visible features', async () => {
+    const { handle } = mockHandle([])
+    registerMapHandle(handle)
+
+    render(<MapFeatureList layerId="stations" onSelect={() => {}} />)
+
+    expect(await screen.findByText('Brak widocznych obiektów')).toBeInTheDocument()
+    expect(screen.getByTestId('map-feature-count')).toHaveTextContent(
+      'Widoczne obiekty: 0',
+    )
+  })
+})
+
+describe('MapFeatureDetails', () => {
+  it('renders translated rows for a known layer', () => {
+    render(<MapFeatureDetails feature={STATION} />)
+
+    const details = screen.getByTestId('map-feature-details')
+    expect(details).toHaveTextContent('Stacja A')
+    expect(details).toHaveTextContent('Nazwa')
+    expect(details).toHaveTextContent('SP1ABC')
+    expect(details).toHaveTextContent('Status')
+    expect(details).toHaveTextContent('Aktywna')
+  })
+
+  it('humanizes raw fallback keys and keeps the raw key as secondary code', () => {
+    render(
+      <MapFeatureDetails
+        feature={{
+          id: 'raw-1',
+          layerId: 'unknown-layer',
+          title: 'Obiekt',
+          properties: { custom_key: 'wartość' },
+          lngLat: [19, 52],
+        }}
+      />,
+    )
+
+    const details = screen.getByTestId('map-feature-details')
+    expect(within(details).getByText('Custom key')).toBeInTheDocument()
+    expect(within(details).getByText('custom_key').tagName).toBe('CODE')
+    expect(details).toHaveTextContent('wartość')
+  })
+
+  it('renders nothing without a feature', () => {
+    render(<MapFeatureDetails feature={null} />)
+    expect(screen.queryByTestId('map-feature-details')).not.toBeInTheDocument()
+  })
+})
+
+describe('MapFeaturePanel', () => {
+  it('opens details by row activation, flies to the feature and closes details', async () => {
+    const user = userEvent.setup()
+    const { handle, flyTo } = mockHandle()
+    registerMapHandle(handle)
+    const onOpenChange = vi.fn()
+
+    render(<MapFeaturePanel open onOpenChange={onOpenChange} />)
+
+    const dialog = await screen.findByRole('dialog', { name: 'Obiekty mapy' })
+    expect(
+      within(dialog).getByRole('combobox', { name: 'Warstwa' }),
+    ).toBeInTheDocument()
+
+    const row = within(dialog).getByRole('button', { name: /Stacja A/ })
+    await user.click(row)
+
+    expect(flyTo).toHaveBeenCalledWith({ lat: 52.0, lon: 21.0 }, 12)
+    expect(within(dialog).getByTestId('map-feature-details')).toHaveTextContent(
+      'SP1ABC',
+    )
+
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Zamknij szczegóły' }),
+    )
+    expect(
+      within(dialog).queryByTestId('map-feature-details'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('filters the feature list by active layer category', async () => {
+    const user = userEvent.setup()
+    useUiStore.getState().setFilters({ showBtsSites: true })
+    const { handle } = mockHandle()
+    registerMapHandle(handle)
+
+    render(<MapFeaturePanel open onOpenChange={() => {}} />)
+
+    const dialog = await screen.findByRole('dialog', { name: 'Obiekty mapy' })
+    const select = within(dialog).getByRole('combobox', { name: 'Warstwa' })
+
+    expect(
+      within(select).getByRole('option', { name: 'Wszystkie aktywne warstwy' }),
+    ).toBeInTheDocument()
+    expect(
+      within(select).getByRole('group', { name: 'Stacje i łączność' }),
+    ).toBeInTheDocument()
+
+    await user.selectOptions(select, 'bts')
+
+    expect(
+      within(dialog).queryByRole('button', { name: /Stacja A/ }),
+    ).not.toBeInTheDocument()
+    expect(
+      within(dialog).getByRole('button', { name: /BTS-1/ }),
+    ).toBeInTheDocument()
+  })
+
+  it('calls onOpenChange(false) on the panel close button', async () => {
+    const user = userEvent.setup()
+    const { handle } = mockHandle()
+    registerMapHandle(handle)
+    const onOpenChange = vi.fn()
+
+    render(<MapFeaturePanel open onOpenChange={onOpenChange} />)
+
+    await user.click(
+      await within(
+        await screen.findByRole('dialog', { name: 'Obiekty mapy' }),
+      ).getByRole('button', { name: 'Zamknij' }),
+    )
+
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('closes on Escape', async () => {
+    const user = userEvent.setup()
+    const { handle } = mockHandle()
+    registerMapHandle(handle)
+    const onOpenChange = vi.fn()
+
+    render(<MapFeaturePanel open onOpenChange={onOpenChange} />)
+    await screen.findByRole('dialog', { name: 'Obiekty mapy' })
+    await user.keyboard('{Escape}')
+
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+})

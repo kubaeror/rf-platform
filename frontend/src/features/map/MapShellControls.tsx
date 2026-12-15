@@ -1,18 +1,18 @@
-import { CalendarClock, Layers, Search } from 'lucide-react'
+import { CalendarClock, Search } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { TimeTravelControl } from '@/features/time/TimeTravelControl'
 import { formatAsOfLabel } from '@/features/time/date'
 import { useUiStore } from '@/stores/ui'
 
-import { LayerToggles } from './LayerToggles'
+import { MapLayersButton } from './LayerManager'
 import { MapControls } from './MapControls'
-import { layersFromFilters } from './mapSearch'
+import { MapFeatureObjectsButton } from './MapFeaturePanel'
 
 /**
  * Floating controls layered over the full-area map inside MapShell:
- * - top-left status chips (time state + active layer count) and the
- *   collapsible legacy layer toggles/tools (replaced by LayerManager in Task 9);
+ * - top-left status chips (time state, on-demand layer manager chip with the
+ *   active layer count, and the map feature list trigger);
  * - top-right search/filter pill opening the analysis panel on Stacje;
  * - bottom-centered floating time-travel pill, visible at every width and
  *   kept clear of the mobile bottom navigation.
@@ -22,9 +22,6 @@ import { layersFromFilters } from './mapSearch'
 export function MapShellControls() {
   const asOf = useUiStore((state) => state.asOf)
   const setAsOf = useUiStore((state) => state.setAsOf)
-  const filters = useUiStore((state) => state.filters)
-  const layersOpen = useUiStore((state) => state.layersOpen)
-  const toggleLayers = useUiStore((state) => state.toggleLayers)
   const setPanel = useUiStore((state) => state.setPanel)
   const setPanelOpen = useUiStore((state) => state.setPanelOpen)
   const setSelectedStationId = useUiStore(
@@ -33,8 +30,6 @@ export function MapShellControls() {
   const requestSearchFocus = useUiStore(
     (state) => state.requestSearchFocus,
   )
-
-  const activeLayerCount = layersFromFilters(filters).length
 
   function handleSearch() {
     setPanel('stations')
@@ -58,37 +53,13 @@ export function MapShellControls() {
             {asOf ? formatAsOfLabel(asOf) : 'Teraz'}
           </span>
 
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            className="pointer-events-auto h-9 gap-1.5 rounded-full shadow-sm"
-            aria-label={`Warstwy (aktywne: ${activeLayerCount})`}
-            aria-expanded={layersOpen}
-            aria-controls="map-layer-toggles"
-            onClick={toggleLayers}
-          >
-            <Layers aria-hidden="true" />
-            <span>Warstwy</span>
-            <span
-              data-testid="active-layer-count"
-              className="rounded-full bg-background px-1.5 font-mono text-[11px] tabular-nums"
-            >
-              {activeLayerCount}
-            </span>
-          </Button>
+          <MapLayersButton />
+          <MapFeatureObjectsButton />
         </div>
 
         <div className="pointer-events-auto flex max-h-[min(60dvh,calc(100dvh-8rem))] w-fit max-w-full flex-col gap-2 overflow-y-auto">
           <div className="w-fit rounded-lg border border-border bg-card/95 p-1 shadow-sm">
             <MapControls />
-          </div>
-          <div
-            className="w-fit"
-            hidden={!layersOpen}
-            data-testid="map-layer-toggles-region"
-          >
-            <LayerToggles />
           </div>
         </div>
       </div>

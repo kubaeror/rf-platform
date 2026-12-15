@@ -14,7 +14,7 @@ import { useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import App from '@/App'
-import { LayerToggles } from '@/features/map/LayerToggles'
+import { LayerManager } from '@/features/map/LayerManager'
 import { registerMapHandle } from '@/features/map/mapHandle'
 import { sondeTrackGeoJson } from '@/features/map/mapLayers'
 import { AnalysisPanel } from '@/features/map/AnalysisPanel'
@@ -1679,11 +1679,11 @@ describe('live deep links', () => {
   })
 })
 
-describe('LayerToggles live layers', () => {
+describe('LayerManager live layers', () => {
   it('mesh children are disabled until the parent toggle is on', async () => {
     const user = userEvent.setup()
 
-    renderWithProviders(<LayerToggles />)
+    renderWithProviders(<LayerManager open onOpenChange={() => {}} />)
 
     const mesh = screen.getByRole('checkbox', { name: 'Mesh' })
     const meshtastic = screen.getByRole('checkbox', { name: 'Meshtastic' })
@@ -1705,7 +1705,7 @@ describe('LayerToggles live layers', () => {
   it('toggles the live repeater, sonde, and WebSDR layers', async () => {
     const user = userEvent.setup()
 
-    renderWithProviders(<LayerToggles />)
+    renderWithProviders(<LayerManager open onOpenChange={() => {}} />)
 
     expect(
       screen.getByRole('checkbox', { name: 'Przemienniki' }),

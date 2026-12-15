@@ -550,7 +550,7 @@ describe('AuthProvider session cache', () => {
       },
       mapTool: 'los',
       searchFocusNonce: 4,
-      layersOpen: false,
+      layersOpen: true,
     })
   }
 
@@ -572,7 +572,7 @@ describe('AuthProvider session cache', () => {
       losLine: null,
       mapTool: 'none',
       searchFocusNonce: 0,
-      layersOpen: true,
+      layersOpen: false,
     })
     expect(state.filters).toEqual(DEFAULT_FILTERS)
     expect(state.mapView).toEqual(DEFAULT_MAP_VIEW)

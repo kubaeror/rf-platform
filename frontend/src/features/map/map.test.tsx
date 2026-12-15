@@ -403,6 +403,13 @@ async function waitForMap() {
   })
 }
 
+async function openLayerManager() {
+  fireEvent.click(
+    screen.getByRole('button', { name: /Warstwy \(aktywne:/ }),
+  )
+  return await screen.findByRole('dialog', { name: 'Menedżer warstw' })
+}
+
 function addedLayers(): {
   id?: string
   paint?: Record<string, unknown>
@@ -1135,6 +1142,7 @@ describe('MapView', () => {
     )
 
     await waitForMap()
+    await openLayerManager()
 
     expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
       LAYER_IDS.drapHaf,
@@ -1278,6 +1286,7 @@ describe('MapView', () => {
       />,
     )
     await waitForMap()
+    await openLayerManager()
 
     expect(screen.queryByTestId('air-quality-map-attribution')).toBeNull()
 
@@ -1306,6 +1315,7 @@ describe('MapView', () => {
       />,
     )
     await waitForMap()
+    await openLayerManager()
 
     expect(screen.queryByTestId('dab-map-legend')).toBeNull()
 
@@ -1328,6 +1338,7 @@ describe('MapView', () => {
   it('toggles the DAB+ layer from the layer controls', async () => {
     const { rerender } = render(<MapView {...makeProps()} />)
     await waitForMap()
+    await openLayerManager()
 
     const toggle = screen.getByRole('checkbox', {
       name: 'Radiofonia DAB+',
@@ -1390,6 +1401,7 @@ describe('MapView', () => {
       />,
     )
     await waitForMap()
+    await openLayerManager()
 
     expect(screen.queryByTestId('dvb-map-legend')).toBeNull()
 
@@ -1412,6 +1424,7 @@ describe('MapView', () => {
   it('toggles the DVB-T layer from the layer controls', async () => {
     const { rerender } = render(<MapView {...makeProps()} />)
     await waitForMap()
+    await openLayerManager()
 
     const toggle = screen.getByRole('checkbox', {
       name: 'Telewizja DVB-T',
@@ -1473,6 +1486,7 @@ describe('MapView', () => {
       />,
     )
     await waitForMap()
+    await openLayerManager()
 
     expect(screen.queryByTestId('amateur-map-legend')).toBeNull()
 
@@ -1504,6 +1518,7 @@ describe('MapView', () => {
       />,
     )
     await waitForMap()
+    await openLayerManager()
 
     const container = screen.getByTestId('map-bottom-legends')
     const dvb = screen.getByTestId('dvb-map-legend')
@@ -1525,12 +1540,13 @@ describe('MapView', () => {
   it('toggles the PZK repeater layer from the layer controls', async () => {
     const { rerender } = render(<MapView {...makeProps()} />)
     await waitForMap()
+    await openLayerManager()
 
     const toggle = screen.getByRole('checkbox', {
       name: 'Repeatery społecznościowe',
     })
     expect(toggle).not.toBeChecked()
-    expect(toggle.closest('label')?.getAttribute('title')).toContain(
+    expect(toggle.getAttribute('title')).toContain(
       AMATEUR_PZK_ATTRIBUTION,
     )
 
@@ -1665,6 +1681,7 @@ describe('MapView', () => {
   it('toggles the air-quality layer from the layer controls', async () => {
     const { rerender } = render(<MapView {...makeProps()} />)
     await waitForMap()
+    await openLayerManager()
 
     const toggle = screen.getByRole('checkbox', {
       name: 'Jakość powietrza',
@@ -2830,6 +2847,7 @@ describe('MapView', () => {
   it('labels the raw network-site layer toggle as UKE-only BTS', async () => {
     render(<MapView {...makeProps()} />)
     await waitForMap()
+    await openLayerManager()
 
     expect(
       screen.getByRole('checkbox', {
@@ -2847,6 +2865,7 @@ describe('MapView', () => {
   it('labels the current-only layer toggles', async () => {
     render(<MapView {...makeProps()} />)
     await waitForMap()
+    await openLayerManager()
 
     expect(
       screen.getByRole('checkbox', { name: 'Hotspoty JST' }),
@@ -2858,7 +2877,7 @@ describe('MapView', () => {
       screen.getByRole('checkbox', { name: 'SIIS 2020 (archiwalne)' }),
     ).toBeChecked()
     expect(screen.getByRole('checkbox', { name: 'Lotniska' })).toBeChecked()
-    expect(screen.getByRole('checkbox', { name: 'Navaidy' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Nawaidy' })).toBeChecked()
     expect(
       screen.getByRole('checkbox', { name: 'Przestrzeń powietrzna' }),
     ).not.toBeChecked()
@@ -3492,6 +3511,7 @@ describe('maritime layers', () => {
     }
     const { rerender } = render(<MapView {...makeProps({ filters: hidden })} />)
     await waitForMap()
+    await openLayerManager()
 
     expect(screen.queryByTestId('maritime-map-attribution')).toBeNull()
     expect(screen.queryByTestId('maritime-bathymetry-legend')).toBeNull()
@@ -3666,6 +3686,7 @@ describe('maritime layers', () => {
   it('renders the six maritime sub-toggles in a Morze group, default off', async () => {
     const { rerender } = render(<MapView {...makeProps()} />)
     await waitForMap()
+    await openLayerManager()
 
     const group = screen.getByRole('group', { name: 'Morze' })
     const zones = within(group).getByRole('checkbox', {
@@ -4266,12 +4287,13 @@ describe('atlas layer', () => {
   it('toggles the RIPE Atlas probes layer from the layer controls', async () => {
     const { rerender } = render(<MapView {...makeProps()} />)
     await waitForMap()
+    await openLayerManager()
 
     const toggle = screen.getByRole('checkbox', {
       name: 'RIPE Atlas probes',
     })
     expect(toggle).not.toBeChecked()
-    expect(toggle.closest('label')?.getAttribute('title')).toContain(
+    expect(toggle.getAttribute('title')).toContain(
       ATLAS_ATTRIBUTION,
     )
 
@@ -4303,6 +4325,7 @@ describe('atlas layer', () => {
       />,
     )
     await waitForMap()
+    await openLayerManager()
 
     expect(screen.queryByTestId('atlas-map-legend')).toBeNull()
 
@@ -4486,15 +4509,16 @@ describe('Satellite position layer', () => {
   it('toggles the SGP4 layer from the Kosmos controls with CelesTrak attribution', async () => {
     const { rerender } = render(<MapView {...makeProps()} />)
     await waitForMap()
+    await openLayerManager()
 
     const toggle = screen.getByRole('checkbox', {
       name: SATELLITE_POSITIONS_LAYER_LABEL,
     })
     expect(toggle).not.toBeChecked()
-    expect(toggle.closest('label')?.getAttribute('title')).toContain(
+    expect(toggle.getAttribute('title')).toContain(
       'CelesTrak',
     )
-    expect(toggle.closest('label')?.getAttribute('title')).toContain(
+    expect(toggle.getAttribute('title')).toContain(
       `poziomu zbliżenia ${SATELLITE_POSITIONS_MIN_ZOOM}`,
     )
 
@@ -4525,6 +4549,7 @@ describe('Satellite position layer', () => {
       />,
     )
     await waitForMap()
+    await openLayerManager()
 
     expect(screen.queryByTestId('satellite-positions-legend')).toBeNull()
 
@@ -4691,15 +4716,16 @@ describe('OpenCelliD cell layer', () => {
   it('toggles the OpenCelliD (surowe) layer from the layer controls', async () => {
     const { rerender } = render(<MapView {...makeProps()} />)
     await waitForMap()
+    await openLayerManager()
 
     const toggle = screen.getByRole('checkbox', {
       name: 'OpenCelliD (surowe)',
     })
     expect(toggle).not.toBeChecked()
-    expect(toggle.closest('label')?.getAttribute('title')).toContain(
+    expect(toggle.getAttribute('title')).toContain(
       'OpenCellID',
     )
-    expect(toggle.closest('label')?.getAttribute('title')).toContain(
+    expect(toggle.getAttribute('title')).toContain(
       'CC BY-SA 4.0',
     )
 
@@ -4731,6 +4757,7 @@ describe('OpenCelliD cell layer', () => {
       />,
     )
     await waitForMap()
+    await openLayerManager()
 
     expect(screen.queryByTestId('cells-map-legend')).toBeNull()
 
@@ -4765,6 +4792,7 @@ describe('OpenCelliD cell layer', () => {
       />,
     )
     await waitForMap()
+    await openLayerManager()
 
     expect(screen.queryByTestId('bts-map-legend')).toBeNull()
 
@@ -5110,15 +5138,16 @@ describe('BTS unified layer', () => {
   it('labels the unified and raw BTS toggles explicitly', async () => {
     render(<MapView {...makeProps()} />)
     await waitForMap()
+    await openLayerManager()
 
     const unified = screen.getByRole('checkbox', {
       name: 'BTS (połączone)',
     })
     expect(unified).not.toBeChecked()
-    expect(unified.closest('label')?.getAttribute('title')).toContain(
+    expect(unified.getAttribute('title')).toContain(
       'CC BY-SA 4.0',
     )
-    expect(unified.closest('label')?.getAttribute('title')).toContain(
+    expect(unified.getAttribute('title')).toContain(
       BTS_OPENCELLID_ATTRIBUTION,
     )
 
@@ -5868,6 +5897,63 @@ describe('MapView theme, palette, controls, accessibility and failures', () => {
       mocks.handlers.idle({})
     })
     expect(listener).toHaveBeenCalledTimes(3)
+  })
+
+  it('guards visible feature queries until the style is ready', async () => {
+    const ref = createRef<MapHandle>()
+    render(<MapView {...makeProps()} ref={ref} />)
+
+    await waitFor(() => {
+      expect(mocks.handlers['style.load']).toBeTypeOf('function')
+    })
+    mocks.map.queryRenderedFeatures.mockClear()
+
+    expect(ref.current?.queryVisibleFeatures()).toEqual([])
+    expect(mocks.map.queryRenderedFeatures).not.toHaveBeenCalled()
+
+    mocks.emitStyleLoad()
+    await waitFor(() => {
+      expect(mocks.map.addSource).toHaveBeenCalled()
+    })
+    expect(ref.current?.queryVisibleFeatures()).toEqual([])
+    expect(mocks.map.queryRenderedFeatures).toHaveBeenCalled()
+  })
+
+  it('dedupes visible features rendered by paired layers', async () => {
+    const ref = createRef<MapHandle>()
+    render(<MapView {...makeProps()} ref={ref} />)
+    await waitForMap()
+
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { id: 'st-1', station_name: 'Stacja A', callsign: 'SP1' },
+        layer: { id: LAYER_IDS.stationCircles },
+        geometry: { type: 'Point', coordinates: [21.0, 52.0] },
+      },
+      {
+        properties: { id: 'st-1', station_name: 'Stacja A', callsign: 'SP1' },
+        layer: { id: LAYER_IDS.stationLabels },
+        geometry: { type: 'Point', coordinates: [21.0, 52.0] },
+      },
+      {
+        properties: { ident: 'EPWA', name: 'Okęcie' },
+        layer: { id: LAYER_IDS.airportCircles },
+        geometry: { type: 'Point', coordinates: [20.96, 52.16] },
+      },
+      {
+        properties: { ident: 'EPWA', name: 'Okęcie' },
+        layer: { id: LAYER_IDS.airportLabels },
+        geometry: { type: 'Point', coordinates: [20.96, 52.16] },
+      },
+    ])
+
+    const features = ref.current?.queryVisibleFeatures() ?? []
+
+    expect(features).toHaveLength(2)
+    expect(features.map((feature) => feature.layerId)).toEqual([
+      LAYER_IDS.stationCircles,
+      LAYER_IDS.airportCircles,
+    ])
   })
 
   it('uses a theme token for the wrapper background and never a dark-only slate class', async () => {

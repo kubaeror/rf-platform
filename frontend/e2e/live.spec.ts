@@ -121,15 +121,25 @@ test('admin can inspect live feeds and toggle a live layer', async ({
 
   // The layer toggles are on by default. Hide every layer that can share the
   // seeded point, then click the map centre: the live repeater must be gone.
-  const repeaterLayerToggle = page.getByRole('checkbox', {
+  const layersButton = page.getByRole('button', { name: /Warstwy \(aktywne:/ })
+  await layersButton.click()
+  const manager = page.getByRole('dialog', { name: 'Menedżer warstw' })
+  await expect(manager).toBeVisible()
+
+  const repeaterLayerToggle = manager.getByRole('checkbox', {
     name: 'Przemienniki',
     exact: true,
   })
   await expect(repeaterLayerToggle).toBeChecked({ timeout: 20_000 })
 
   for (const name of ['Przemienniki', 'Sondy', 'WebSDR', 'Stacje']) {
-    await page.getByRole('checkbox', { name, exact: true }).uncheck()
+    await manager
+      .getByRole('checkbox', { name, exact: true })
+      .uncheck()
   }
+
+  await manager.getByRole('button', { name: 'Zamknij' }).click()
+  await expect(manager).toBeHidden()
 
   await page.waitForTimeout(1_000)
 
@@ -145,7 +155,13 @@ test('admin can inspect live feeds and toggle a live layer', async ({
 
   // Turning the repeater layer back on must make the same map click select the
   // feature and open its popover again.
-  await repeaterLayerToggle.check()
+  await layersButton.click()
+  await expect(manager).toBeVisible()
+  await manager
+    .getByRole('checkbox', { name: 'Przemienniki', exact: true })
+    .check()
+  await manager.getByRole('button', { name: 'Zamknij' }).click()
+  await expect(manager).toBeHidden()
   await page.waitForTimeout(1_000)
 
   if (box) {

@@ -166,6 +166,7 @@ export interface UiState {
   setLosLine: (line: LosLine | null) => void
   setMapTool: (tool: MapTool) => void
   requestSearchFocus: () => void
+  setLayersOpen: (open: boolean) => void
   toggleLayers: () => void
 }
 
@@ -224,7 +225,7 @@ const initialUiState = {
   losLine: null,
   mapTool: 'none',
   searchFocusNonce: 0,
-  layersOpen: true,
+  layersOpen: false,
 } satisfies Omit<
   UiState,
   | 'resetUiState'
@@ -246,6 +247,7 @@ const initialUiState = {
   | 'setLosLine'
   | 'setMapTool'
   | 'requestSearchFocus'
+  | 'setLayersOpen'
   | 'toggleLayers'
 >
 
@@ -348,5 +350,6 @@ export const useUiStore = create<UiState>()((set) => ({
   setMapTool: (mapTool) => set({ mapTool }),
   requestSearchFocus: () =>
     set((state) => ({ searchFocusNonce: state.searchFocusNonce + 1 })),
+  setLayersOpen: (layersOpen) => set({ layersOpen }),
   toggleLayers: () => set((state) => ({ layersOpen: !state.layersOpen })),
 }))
