@@ -525,7 +525,7 @@ export function MapAttributionsButton({
                               href={href}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="pointer-coarse:inline-flex pointer-coarse:min-h-11 items-center break-all text-primary underline underline-offset-4 hover:text-foreground"
+                              className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center max-w-full break-all text-primary underline underline-offset-4 hover:text-foreground"
                             >
                               {link.label}
                             </a>

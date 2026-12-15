@@ -67,6 +67,54 @@ describe('MapAttributionsButton', () => {
     ).toHaveAttribute('href', 'https://www.uke.gov.pl/')
   })
 
+  it('gives every attribution link coarse touch targets and wrapping-safe classes', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<MapAttributionsButton />)
+
+    await user.click(screen.getByRole('button', { name: 'Atrybucje' }))
+    const panel = screen.getByTestId('map-attributions-panel')
+    act(() => {
+      getRenderedMapUi().setFilters({
+        showBtsSites: true,
+        showBroadcastSites: true,
+        showSatellitePositions: true,
+        showAtlasProbes: true,
+      })
+    })
+    await waitFor(() => {
+      expect(panel).toHaveTextContent(DAB_ATTRIBUTION)
+    })
+
+    const links = within(panel).getAllByRole('link')
+    expect(links.length).toBeGreaterThan(0)
+    for (const link of links) {
+      expect(link).toHaveClass(
+        'pointer-coarse:inline-flex',
+        'pointer-coarse:min-h-11',
+        'pointer-coarse:min-w-11',
+        'pointer-coarse:items-center',
+        'max-w-full',
+        'break-all',
+      )
+    }
+
+    expect(
+      within(panel).getByRole('link', { name: DAB_SOURCE_LINK_LABEL }),
+    ).toHaveClass('break-all')
+
+    const entries = Array.from(
+      panel.querySelectorAll<HTMLElement>(
+        '[data-testid^="map-attribution-"]',
+      ),
+    )
+    expect(entries.length).toBeGreaterThan(0)
+    for (const entry of entries) {
+      expect(entry).toHaveClass('min-w-0')
+      const text = entry.querySelector('p')
+      expect(text).toHaveClass('break-words', '[overflow-wrap:anywhere]')
+    }
+  })
+
   it('follows active layers, legal links and historical visibility', async () => {
     const user = userEvent.setup()
     renderWithProviders(<MapAttributionsButton />)

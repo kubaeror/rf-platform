@@ -338,6 +338,18 @@ export function ScanResults({
                   ref={scrollRef}
                   data-testid="scan-results-scroll"
                   className="h-[min(60dvh,34rem)] overflow-y-auto overscroll-contain"
+                  onPointerDown={() => {
+                    pendingFocusIndexRef.current = null
+                  }}
+                  onBlur={(event) => {
+                    const next = event.relatedTarget
+                    if (
+                      !(next instanceof Node) ||
+                      !event.currentTarget.contains(next)
+                    ) {
+                      pendingFocusIndexRef.current = null
+                    }
+                  }}
                 >
                   <div
                     className="relative w-full"

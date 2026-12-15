@@ -901,8 +901,10 @@ describe('StationDetailPanel', () => {
     const link = await screen.findByRole('link', { name: longUrl })
     expect(link).toHaveClass(
       'break-all',
+      'max-w-full',
       'pointer-coarse:inline-flex',
       'pointer-coarse:min-h-11',
+      'pointer-coarse:min-w-11',
       'pointer-coarse:items-center',
     )
   })

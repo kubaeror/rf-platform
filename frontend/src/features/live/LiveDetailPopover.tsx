@@ -123,7 +123,7 @@ function AttributionLink({
       href={href}
       target="_blank"
       rel="noreferrer"
-      className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center break-words underline underline-offset-4 hover:text-foreground"
+      className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center max-w-full break-words [overflow-wrap:anywhere] underline underline-offset-4 hover:text-foreground"
     >
       {children}
     </a>
@@ -213,7 +213,7 @@ function RepeaterBody({ repeater }: { repeater: LiveRepeaterDetail }) {
           href={website}
           target="_blank"
           rel="noreferrer"
-          className="text-xs break-all text-primary underline-offset-4 hover:underline"
+          className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center max-w-full text-xs break-all text-primary underline-offset-4 hover:underline"
         >
           {website}
         </a>
@@ -432,7 +432,7 @@ function AprsBody({ station }: { station: LiveAprsDetail }) {
         href={aprsFi}
         target="_blank"
         rel="noreferrer noopener"
-        className="text-xs text-primary underline-offset-4 hover:underline"
+        className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center max-w-full text-xs break-words [overflow-wrap:anywhere] text-primary underline-offset-4 hover:underline"
       >
         Zobacz w aprs.fi
       </a>
@@ -487,7 +487,7 @@ function WebSdrBody({ receiver }: { receiver: WebSdrSummary }) {
           href={url}
           target="_blank"
           rel="noreferrer"
-          className="text-sm text-primary underline-offset-4 hover:underline"
+          className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center max-w-full text-sm break-words [overflow-wrap:anywhere] text-primary underline-offset-4 hover:underline"
         >
           Otwórz odbiornik
         </a>

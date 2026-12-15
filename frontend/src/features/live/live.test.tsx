@@ -1202,6 +1202,16 @@ describe('LivePanel', () => {
   })
 })
 
+function expectCoarseLink(link: HTMLElement) {
+  expect(link).toHaveClass(
+    'pointer-coarse:inline-flex',
+    'pointer-coarse:min-h-11',
+    'pointer-coarse:min-w-11',
+    'pointer-coarse:items-center',
+    'max-w-full',
+  )
+}
+
 describe('LiveDetailPopover', () => {
   it('shows repeater detail fields and BrandMeister attribution', async () => {
     installLiveHandlers()
@@ -1221,14 +1231,23 @@ describe('LiveDetailPopover', () => {
       'href',
       'https://brandmeister.network',
     )
+    expectCoarseLink(attribution)
     expect(attribution).toHaveClass(
-      'pointer-coarse:inline-flex',
-      'pointer-coarse:min-h-11',
-      'pointer-coarse:items-center',
+      'break-words',
+      '[overflow-wrap:anywhere]',
     )
-    expect(
-      screen.getByRole('link', { name: 'https://repeater.example.com' }),
-    ).toHaveAttribute('href', 'https://repeater.example.com')
+    const website = screen.getByRole('link', {
+      name: 'https://repeater.example.com',
+    })
+    expect(website).toHaveAttribute(
+      'href',
+      'https://repeater.example.com',
+    )
+    expectCoarseLink(website)
+    expect(website).toHaveClass('break-all')
+    for (const link of screen.getAllByRole('link')) {
+      expectCoarseLink(link)
+    }
   })
 
   it('attributes FM Poland repeaters to FM Poland', async () => {
@@ -1269,10 +1288,10 @@ describe('LiveDetailPopover', () => {
     expect(screen.getByText(/CC BY-SA 2.0/)).toBeInTheDocument()
     const attribution = screen.getByRole('link', { name: 'SondeHub' })
     expect(attribution).toHaveAttribute('href', 'https://sondehub.org')
+    expectCoarseLink(attribution)
     expect(attribution).toHaveClass(
-      'pointer-coarse:inline-flex',
-      'pointer-coarse:min-h-11',
-      'pointer-coarse:items-center',
+      'break-words',
+      '[overflow-wrap:anywhere]',
     )
   })
 
@@ -1292,17 +1311,74 @@ describe('LiveDetailPopover', () => {
     expect(screen.getByText('0.6 °C')).toBeInTheDocument()
     expect(screen.getByText('Telemetria')).toBeInTheDocument()
     expect(screen.getByText(/Kanały: 75/)).toBeInTheDocument()
-    expect(
-      screen.getByRole('link', { name: 'APRS-IS / T2POLAND' }),
-    ).toBeInTheDocument()
+    const aprsAttribution = screen.getByRole('link', {
+      name: 'APRS-IS / T2POLAND',
+    })
+    expect(aprsAttribution).toBeInTheDocument()
+    expectCoarseLink(aprsAttribution)
+    expect(aprsAttribution).toHaveClass(
+      'break-words',
+      '[overflow-wrap:anywhere]',
+    )
     expect(
       screen.getByText('Amateur radio public data / APRS-IS'),
     ).toBeInTheDocument()
-    expect(
-      screen.getByRole('link', { name: 'Zobacz w aprs.fi' }),
-    ).toHaveAttribute(
+    const aprsFiLink = screen.getByRole('link', {
+      name: 'Zobacz w aprs.fi',
+    })
+    expect(aprsFiLink).toHaveAttribute(
       'href',
       `https://aprs.fi/#!call=a%2F${encodeURIComponent('SQ9IAB-13')}`,
+    )
+    expectCoarseLink(aprsFiLink)
+    expect(aprsFiLink).toHaveClass(
+      'break-words',
+      '[overflow-wrap:anywhere]',
+    )
+    for (const link of screen.getAllByRole('link')) {
+      expectCoarseLink(link)
+    }
+  })
+
+  it('wraps long source URLs and attribution labels in the popover', async () => {
+    const longUrl = `https://repeater.example.com/${'segment/'.repeat(30)}end`
+    const longAttribution = `APRS-IS-${'verylongattribution'.repeat(12)}`
+    server.use(
+      http.get('/api/v1/live/repeaters/:id', () =>
+        HttpResponse.json({ ...repeaterDetail, website: longUrl }),
+      ),
+      http.get('/api/v1/live/aprs/:callsign', () =>
+        HttpResponse.json({ ...aprsDetail, attribution: longAttribution }),
+      ),
+    )
+
+    const { unmount } = renderWithProviders(
+      <LiveDetailPopover
+        selection={{ kind: 'repeater', id: 'repeater-1' }}
+        onClose={vi.fn()}
+      />,
+    )
+
+    const website = await screen.findByRole('link', { name: longUrl })
+    expect(website).toHaveAttribute('href', longUrl)
+    expectCoarseLink(website)
+    expect(website).toHaveClass('break-all')
+    unmount()
+
+    renderWithProviders(
+      <LiveDetailPopover
+        selection={{ kind: 'aprs', callsign: 'SQ9IAB-13' }}
+        onClose={vi.fn()}
+      />,
+    )
+
+    const attribution = await screen.findByRole('link', {
+      name: longAttribution,
+    })
+    expectCoarseLink(attribution)
+    expect(attribution).toHaveClass(
+      'break-words',
+      '[overflow-wrap:anywhere]',
     )
   })
 
@@ -1317,12 +1393,26 @@ describe('LiveDetailPopover', () => {
     )
 
     expect(await screen.findByText('WebSDR Warszawa')).toBeInTheDocument()
-    expect(
-      screen.getByRole('link', { name: 'Otwórz odbiornik' }),
-    ).toHaveAttribute('href', 'https://websdr.example.com')
-    expect(
-      screen.getByRole('link', { name: 'WebSDR / operator' }),
-    ).toHaveAttribute('href', 'https://websdr.example.com')
+    const openReceiver = screen.getByRole('link', {
+      name: 'Otwórz odbiornik',
+    })
+    expect(openReceiver).toHaveAttribute(
+      'href',
+      'https://websdr.example.com',
+    )
+    expectCoarseLink(openReceiver)
+    expect(openReceiver).toHaveClass(
+      'break-words',
+      '[overflow-wrap:anywhere]',
+    )
+    const operator = screen.getByRole('link', {
+      name: 'WebSDR / operator',
+    })
+    expect(operator).toHaveAttribute('href', 'https://websdr.example.com')
+    expectCoarseLink(operator)
+    for (const link of screen.getAllByRole('link')) {
+      expectCoarseLink(link)
+    }
     expect(screen.getByText('Odbiornik: WebSDR Warszawa')).toBeInTheDocument()
     expect(screen.getByText('Tylko web')).toBeInTheDocument()
     expect(screen.getByText('3 / 20')).toBeInTheDocument()
