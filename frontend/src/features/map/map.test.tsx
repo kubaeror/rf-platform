@@ -2877,7 +2877,7 @@ describe('MapView', () => {
       screen.getByRole('checkbox', { name: 'SIIS 2020 (archiwalne)' }),
     ).toBeChecked()
     expect(screen.getByRole('checkbox', { name: 'Lotniska' })).toBeChecked()
-    expect(screen.getByRole('checkbox', { name: 'Nawaidy' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Navaidy' })).toBeChecked()
     expect(
       screen.getByRole('checkbox', { name: 'Przestrzeń powietrzna' }),
     ).not.toBeChecked()

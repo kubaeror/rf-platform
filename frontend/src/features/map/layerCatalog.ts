@@ -187,7 +187,7 @@ export const LAYER_CATALOG: readonly LayerDefinition[] = [
   {
     key: 'navaids',
     filter: 'showNavaids',
-    label: 'Nawaidy',
+    label: 'Navaidy',
     category: 'aviation-space',
     styleLayers: [LAYER_IDS.navaidCircles, LAYER_IDS.navaidLabels],
   },

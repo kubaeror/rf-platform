@@ -47,6 +47,9 @@ describe('LayerManager', () => {
       screen.getByRole('checkbox', { name: 'Pozycje satelitów (SGP4)' }),
     ).not.toBeChecked()
     expect(
+      screen.getByRole('checkbox', { name: 'Navaidy' }),
+    ).toBeChecked()
+    expect(
       screen.getByRole('checkbox', {
         name: 'BTS UKE (surowe / historyczne)',
       }),
