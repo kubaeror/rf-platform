@@ -1,5 +1,10 @@
 import { Ellipsis } from 'lucide-react'
 
+import {
+  DataTable,
+  type DataTableColumn,
+} from '@/components/data/data-table'
+import { StatusBadge } from '@/components/data/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -9,15 +14,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
 import { EMPTY_VALUE, formatDate, formatDateTime } from '@/lib/format'
+import { isKnownLabel } from '@/lib/labels'
 import type { UserSummary } from '@/types/api'
 
 import { roleLabel } from './useAdminUsers'
@@ -33,68 +31,109 @@ export function UserTable({
   onEdit,
   onResetPassword,
 }: UserTableProps) {
+  const columns: DataTableColumn<UserSummary>[] = [
+    {
+      id: 'username',
+      header: 'Nazwa użytkownika',
+      mobile: 'title',
+      cell: (user) => (
+        <span className="font-medium break-words">{user.username}</span>
+      ),
+    },
+    {
+      id: 'role',
+      header: 'Rola',
+      mobile: 'meta',
+      cell: (user) => {
+        const knownRole = isKnownLabel('userRole', user.role)
+
+        return (
+          <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
+            <Badge variant={user.role === 'admin' ? 'default' : 'secondary'}>
+              {roleLabel(user.role)}
+            </Badge>
+            {!knownRole && user.role.trim() ? (
+              <span className="text-xs break-all text-muted-foreground">
+                {user.role}
+              </span>
+            ) : null}
+          </span>
+        )
+      },
+    },
+    {
+      id: 'status',
+      header: 'Status',
+      mobile: 'meta',
+      cell: (user) => (
+        <StatusBadge tone={user.is_active ? 'success' : 'danger'}>
+          {user.is_active ? 'Aktywny' : 'Nieaktywny'}
+        </StatusBadge>
+      ),
+    },
+    {
+      id: 'lastLogin',
+      header: 'Ostatnie logowanie',
+      mobile: 'body',
+      cell: (user) => (
+        <span className="text-muted-foreground">
+          {user.last_login_at
+            ? formatDateTime(user.last_login_at)
+            : EMPTY_VALUE}
+        </span>
+      ),
+    },
+    {
+      id: 'createdAt',
+      header: 'Utworzono',
+      mobile: 'body',
+      cell: (user) => (
+        <span className="text-muted-foreground">
+          {formatDate(user.created_at)}
+        </span>
+      ),
+    },
+    {
+      id: 'actions',
+      header: 'Akcje',
+      align: 'right',
+      mobile: 'actions',
+      cell: (user) => (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+              aria-label={`Akcje dla ${user.username}`}
+            >
+              <Ellipsis aria-hidden="true" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onSelect={() => onEdit(user)}>
+              Edytuj
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => onResetPassword(user)}>
+              Zresetuj hasło
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ),
+    },
+  ]
+
   return (
-    <Table data-testid="user-table">
-      <TableHeader>
-        <TableRow>
-          <TableHead>Nazwa użytkownika</TableHead>
-          <TableHead>Rola</TableHead>
-          <TableHead>Status</TableHead>
-          <TableHead>Ostatnie logowanie</TableHead>
-          <TableHead>Utworzono</TableHead>
-          <TableHead className="text-right">Akcje</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {users.map((user) => (
-          <TableRow key={user.id} data-testid="user-row">
-            <TableCell className="font-medium">{user.username}</TableCell>
-            <TableCell>
-              <Badge variant={user.role === 'admin' ? 'default' : 'secondary'}>
-                {roleLabel(user.role)}
-              </Badge>
-            </TableCell>
-            <TableCell>
-              <Badge variant={user.is_active ? 'secondary' : 'destructive'}>
-                {user.is_active ? 'Aktywny' : 'Nieaktywny'}
-              </Badge>
-            </TableCell>
-            <TableCell className="text-muted-foreground">
-              {user.last_login_at
-                ? formatDateTime(user.last_login_at)
-                : EMPTY_VALUE}
-            </TableCell>
-            <TableCell className="text-muted-foreground">
-              {formatDate(user.created_at)}
-            </TableCell>
-            <TableCell className="text-right">
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={`Akcje dla ${user.username}`}
-                  >
-                    <Ellipsis aria-hidden="true" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onSelect={() => onEdit(user)}>
-                    Edytuj
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    onSelect={() => onResetPassword(user)}
-                  >
-                    Zresetuj hasło
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+    <div data-testid="user-table" className="min-w-0">
+      <DataTable
+        rows={users}
+        columns={columns}
+        rowKey={(user) => user.id}
+        rowTestId={() => 'user-row'}
+        ariaLabel="Użytkownicy"
+      />
+    </div>
   )
 }

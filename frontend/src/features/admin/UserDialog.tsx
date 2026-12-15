@@ -4,6 +4,7 @@ import { Copy } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -12,8 +13,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import {
   Select,
   SelectContent,
@@ -21,7 +22,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { ApiError } from '@/lib/api'
+import { apiErrorMessage } from '@/lib/apiErrors'
+import { isKnownLabel } from '@/lib/labels'
 import type { Role, UserSummary } from '@/types/api'
 
 import {
@@ -36,6 +38,11 @@ const ROLES: Role[] = ['admin', 'user']
 
 const PASSWORD_BYTES = 24
 
+export const USER_DIALOG_VALIDATION_MESSAGES = {
+  usernameRequired: 'Nazwa użytkownika jest wymagana.',
+  passwordRequired: 'Hasło jest wymagane.',
+} as const
+
 /**
  * Generate a hex password from `byteLength` cryptographically random bytes.
  * The default 24 bytes render as 48 hex characters.
@@ -49,9 +56,8 @@ export function generatePassword(byteLength = PASSWORD_BYTES): string {
   )
 }
 
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof ApiError ? error.message : fallback
-}
+type UserField = 'username' | 'password' | 'resetPassword'
+type UserFieldErrors = Partial<Record<UserField, string>>
 
 export interface UserDialogProps {
   open: boolean
@@ -81,13 +87,16 @@ export function UserDialog({
   const [active, setActive] = useState(true)
   const [confirming, setConfirming] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const cancelDeactivateRef = useRef<HTMLButtonElement>(null)
+  const [fieldErrors, setFieldErrors] = useState<UserFieldErrors>({})
 
-  useEffect(() => {
-    if (confirming) {
-      cancelDeactivateRef.current?.focus()
-    }
-  }, [confirming])
+  const usernameRef = useRef<HTMLInputElement>(null)
+  const passwordRef = useRef<HTMLInputElement>(null)
+  const resetInputRef = useRef<HTMLInputElement>(null)
+  const submitEditRef = useRef<HTMLButtonElement>(null)
+  const cancelDeactivateRef = useRef<HTMLButtonElement>(null)
+  const returnFocusRef = useRef<HTMLElement | null>(null)
+  const wasConfirmingRef = useRef(false)
+  const errorRef = useRef<HTMLParagraphElement>(null)
 
   const [previousSync, setPreviousSync] = useState<{
     mode: UserDialogMode
@@ -105,6 +114,7 @@ export function UserDialog({
   ) {
     setPreviousSync({ mode, open, user })
     setError(null)
+    setFieldErrors({})
     setConfirming(false)
 
     if (open && mode === 'create') {
@@ -117,13 +127,87 @@ export function UserDialog({
     }
   }
 
+  useEffect(() => {
+    if (confirming) {
+      wasConfirmingRef.current = true
+      cancelDeactivateRef.current?.focus()
+      return
+    }
+
+    const wasConfirming = wasConfirmingRef.current
+    wasConfirmingRef.current = false
+
+    if (!open) {
+      returnFocusRef.current = null
+      return
+    }
+
+    if (wasConfirming) {
+      const previous = returnFocusRef.current
+      if (previous && previous.isConnected) {
+        previous.focus()
+      } else {
+        submitEditRef.current?.focus()
+      }
+      returnFocusRef.current = null
+    }
+  }, [confirming, open])
+
+  useEffect(() => {
+    if (!error) {
+      return
+    }
+
+    errorRef.current?.focus()
+    errorRef.current?.scrollIntoView?.({ block: 'center' })
+  }, [error])
+
+  function clearFieldError(field: UserField) {
+    setError(null)
+    setFieldErrors((previous) => {
+      if (!previous[field]) {
+        return previous
+      }
+
+      const next = { ...previous }
+      delete next[field]
+      return next
+    })
+  }
+
+  function handleDialogOpenChange(nextOpen: boolean) {
+    if (!nextOpen && confirming) {
+      setConfirming(false)
+      return
+    }
+
+    onOpenChange(nextOpen)
+  }
+
   async function submitCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setError(null)
+    setFieldErrors({})
 
     const trimmedUsername = username.trim()
-    if (!trimmedUsername || !password) {
-      setError('Nazwa użytkownika i hasło są wymagane.')
+    const errors: UserFieldErrors = {}
+
+    if (!trimmedUsername) {
+      errors.username = USER_DIALOG_VALIDATION_MESSAGES.usernameRequired
+    }
+    if (!password) {
+      errors.password = USER_DIALOG_VALIDATION_MESSAGES.passwordRequired
+    }
+
+    if (errors.username || errors.password) {
+      setFieldErrors(errors)
+      if (errors.username) {
+        usernameRef.current?.focus()
+        usernameRef.current?.scrollIntoView?.({ block: 'center' })
+      } else {
+        passwordRef.current?.focus()
+        passwordRef.current?.scrollIntoView?.({ block: 'center' })
+      }
       return
     }
 
@@ -136,7 +220,12 @@ export function UserDialog({
       toast.success('Użytkownik został utworzony.')
       onOpenChange(false)
     } catch (submitError) {
-      setError(errorMessage(submitError, 'Nie udało się utworzyć użytkownika.'))
+      setError(
+        apiErrorMessage(
+          submitError,
+          'Nie udało się utworzyć użytkownika.',
+        ),
+      )
     }
   }
 
@@ -153,17 +242,27 @@ export function UserDialog({
         input: { role, is_active: active },
       })
       toast.success('Zmiany zostały zapisane.')
+      setConfirming(false)
       onOpenChange(false)
     } catch (submitError) {
       setConfirming(false)
-      setError(errorMessage(submitError, 'Nie udało się zapisać zmian.'))
+      setError(
+        apiErrorMessage(submitError, 'Nie udało się zapisać zmian.'),
+      )
     }
   }
 
   function submitEdit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    setError(null)
+    setFieldErrors({})
 
     if (user?.is_active && !active) {
+      returnFocusRef.current =
+        typeof document !== 'undefined' &&
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : submitEditRef.current
       setConfirming(true)
       return
     }
@@ -171,12 +270,15 @@ export function UserDialog({
     void submitUpdate()
   }
 
-  async function submitReset() {
+  async function submitReset(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+
     if (!user || !generatedPassword) {
       return
     }
 
     setError(null)
+    setFieldErrors({})
 
     try {
       await updateUser.mutateAsync({
@@ -186,7 +288,13 @@ export function UserDialog({
       toast.success('Hasło zostało zresetowane.')
       onOpenChange(false)
     } catch (submitError) {
-      setError(errorMessage(submitError, 'Nie udało się zresetować hasła.'))
+      setFieldErrors({
+        resetPassword: apiErrorMessage(
+          submitError,
+          'Nie udało się zresetować hasła.',
+        ),
+      })
+      resetInputRef.current?.focus()
     }
   }
 
@@ -206,229 +314,292 @@ export function UserDialog({
         ? 'Edytuj użytkownika'
         : 'Resetuj hasło'
 
+  const description =
+    mode === 'create'
+      ? 'Utwórz konto i przypisz mu rolę.'
+      : mode === 'edit' && user
+        ? `Konto ${user.username}.`
+        : mode === 'reset' && user
+          ? `Konto ${user.username}. Wygeneruj nowe hasło i przekaż je użytkownikowi.`
+          : 'Wygeneruj nowe hasło i przekaż je użytkownikowi.'
+
+  const showingDeactivateConfirm =
+    confirming && mode === 'edit' && user !== null && user !== undefined
+  const roleOptions: Role[] = isKnownLabel('userRole', role)
+    ? ROLES
+    : [role, ...ROLES.filter((option) => option !== role)]
+
+  function renderRoleOptions() {
+    return roleOptions.map((option) => (
+      <SelectItem key={option} value={option}>
+        {isKnownLabel('userRole', option) ? (
+          roleLabel(option)
+        ) : (
+          <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
+            <span>{roleLabel(option)}</span>
+            <span className="text-xs text-muted-foreground">{option}</span>
+          </span>
+        )}
+      </SelectItem>
+    ))
+  }
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>
-            {mode === 'create'
-              ? 'Utwórz konto i przypisz mu rolę.'
-              : mode === 'edit' && user
-                ? `Konto ${user.username}.`
-                : mode === 'reset' && user
-                  ? `Konto ${user.username}. Wygeneruj nowe hasło i przekaż je użytkownikowi.`
-                  : 'Wygeneruj nowe hasło i przekaż je użytkownikowi.'}
-          </DialogDescription>
-        </DialogHeader>
-
-        {error ? (
-          <p
-            role="alert"
-            className="rounded-lg border border-destructive/40 p-2 text-sm text-destructive"
-          >
-            {error}
-          </p>
-        ) : null}
-
-        {mode === 'create' ? (
-          <form className="flex flex-col gap-3" onSubmit={submitCreate}>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="user-username">Nazwa użytkownika</Label>
-              <Input
-                id="user-username"
-                autoComplete="off"
-                value={username}
-                onChange={(event) => setUsername(event.target.value)}
-              />
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="user-password">Hasło</Label>
-              <Input
-                id="user-password"
-                type="password"
-                autoComplete="new-password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-              />
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <Label id="user-role-label">Rola</Label>
-              <Select
-                value={role}
-                onValueChange={(value) => setRole(value as Role)}
-              >
-                <SelectTrigger
-                  aria-labelledby="user-role-label"
-                  className="w-full"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {ROLES.map((option) => (
-                    <SelectItem key={option} value={option}>
-                      {roleLabel(option)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => onOpenChange(false)}
-              >
-                Anuluj
-              </Button>
-              <Button type="submit" disabled={createUser.isPending}>
-                Utwórz użytkownika
-              </Button>
-            </DialogFooter>
-          </form>
-        ) : null}
-
-        {mode === 'edit' && user ? (
-          confirming ? (
-            <div
-              role="alertdialog"
-              aria-modal="true"
-              aria-labelledby="deactivate-confirm-title"
-              aria-describedby="deactivate-confirm-description"
-              className="flex flex-col gap-3"
-            >
-              <h3
-                id="deactivate-confirm-title"
-                className="text-sm font-medium"
-              >
-                Potwierdź dezaktywację
-              </h3>
-              <p
-                id="deactivate-confirm-description"
-                className="text-sm"
-              >
+    <Dialog open={open} onOpenChange={handleDialogOpenChange}>
+      <DialogContent aria-modal="true">
+        {showingDeactivateConfirm ? (
+          <>
+            <DialogHeader>
+              <DialogTitle>Potwierdź dezaktywację</DialogTitle>
+              <DialogDescription>
                 Czy na pewno zdezaktywować konto {user.username}? Użytkownik
                 natychmiast straci dostęp.
-              </p>
-              <DialogFooter>
-                <Button
-                  ref={cancelDeactivateRef}
-                  type="button"
-                  variant="outline"
-                  onClick={() => setConfirming(false)}
-                >
-                  Anuluj
-                </Button>
-                <Button
-                  type="button"
-                  variant="destructive"
-                  disabled={updateUser.isPending}
-                  onClick={() => void submitUpdate()}
-                >
-                  Dezaktywuj
-                </Button>
-              </DialogFooter>
-            </div>
-          ) : (
-            <form className="flex flex-col gap-3" onSubmit={submitEdit}>
-              <div className="flex flex-col gap-1.5">
-                <Label id="user-role-label">Rola</Label>
-                <Select
-                  value={role}
-                  onValueChange={(value) => setRole(value as Role)}
-                >
-                  <SelectTrigger
-                    aria-labelledby="user-role-label"
-                    className="w-full"
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {ROLES.map((option) => (
-                      <SelectItem key={option} value={option}>
-                        {roleLabel(option)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <input
-                  id="user-active"
-                  type="checkbox"
-                  className="size-4 rounded border-input accent-primary"
-                  checked={active}
-                  onChange={(event) => setActive(event.target.checked)}
-                />
-                <Label htmlFor="user-active">Konto aktywne</Label>
-              </div>
-
-              <DialogFooter>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => onOpenChange(false)}
-                >
-                  Anuluj
-                </Button>
-                <Button type="submit" disabled={updateUser.isPending}>
-                  Zapisz zmiany
-                </Button>
-              </DialogFooter>
-            </form>
-          )
-        ) : null}
-
-        {mode === 'reset' ? (
-          <div className="flex flex-col gap-3">
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="reset-password">Nowe hasło</Label>
-              <div className="flex gap-2">
-                <Input
-                  id="reset-password"
-                  readOnly
-                  value={generatedPassword}
-                  className="font-mono"
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={!generatedPassword}
-                  onClick={() => void copyPassword()}
-                >
-                  <Copy aria-hidden="true" />
-                  Kopiuj hasło
-                </Button>
-              </div>
-            </div>
-
-            <p className="text-xs text-muted-foreground">
-              Hasło zostanie wyświetlone tylko raz. Skopiuj je teraz i przekaż
-              użytkownikowi.
-            </p>
+              </DialogDescription>
+            </DialogHeader>
 
             <DialogFooter>
               <Button
+                ref={cancelDeactivateRef}
                 type="button"
                 variant="outline"
-                onClick={() => onOpenChange(false)}
+                disabled={updateUser.isPending}
+                onClick={() => setConfirming(false)}
               >
                 Anuluj
               </Button>
               <Button
                 type="button"
-                disabled={updateUser.isPending || !generatedPassword}
-                onClick={() => void submitReset()}
+                variant="destructive"
+                disabled={updateUser.isPending}
+                onClick={() => void submitUpdate()}
               >
-                Zresetuj hasło
+                Dezaktywuj
               </Button>
             </DialogFooter>
-          </div>
-        ) : null}
+          </>
+        ) : (
+          <>
+            <DialogHeader>
+              <DialogTitle>{title}</DialogTitle>
+              <DialogDescription>{description}</DialogDescription>
+            </DialogHeader>
+
+            {error ? (
+              <p
+                ref={errorRef}
+                tabIndex={-1}
+                role="alert"
+                className="rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-sm break-words text-destructive outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              >
+                {error}
+              </p>
+            ) : null}
+
+            {mode === 'create' ? (
+              <form
+                className="flex min-w-0 flex-col gap-3"
+                noValidate
+                onSubmit={submitCreate}
+              >
+                <Field
+                  id="user-username"
+                  label="Nazwa użytkownika"
+                  error={fieldErrors.username}
+                >
+                  {({ id, ...controlProps }) => (
+                    <Input
+                      ref={usernameRef}
+                      {...controlProps}
+                      id={id}
+                      autoComplete="off"
+                      value={username}
+                      onChange={(event) => {
+                        setUsername(event.target.value)
+                        clearFieldError('username')
+                      }}
+                      disabled={createUser.isPending}
+                      required
+                    />
+                  )}
+                </Field>
+
+                <Field
+                  id="user-password"
+                  label="Hasło"
+                  error={fieldErrors.password}
+                >
+                  {({ id, ...controlProps }) => (
+                    <Input
+                      ref={passwordRef}
+                      {...controlProps}
+                      id={id}
+                      type="password"
+                      autoComplete="new-password"
+                      value={password}
+                      onChange={(event) => {
+                        setPassword(event.target.value)
+                        clearFieldError('password')
+                      }}
+                      disabled={createUser.isPending}
+                      required
+                    />
+                  )}
+                </Field>
+
+                <Field id="user-role" label="Rola">
+                  {({ id, ...controlProps }) => (
+                    <Select
+                      value={role}
+                      onValueChange={(value) => setRole(value as Role)}
+                    >
+                      <SelectTrigger
+                        id={id}
+                        {...controlProps}
+                        aria-label="Rola"
+                        className="w-full min-w-0"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {renderRoleOptions()}
+                      </SelectContent>
+                    </Select>
+                  )}
+                </Field>
+
+                <DialogFooter>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => onOpenChange(false)}
+                  >
+                    Anuluj
+                  </Button>
+                  <Button
+                    type="submit"
+                    disabled={createUser.isPending}
+                  >
+                    Utwórz użytkownika
+                  </Button>
+                </DialogFooter>
+              </form>
+            ) : null}
+
+            {mode === 'edit' && user ? (
+              <form
+                className="flex min-w-0 flex-col gap-3"
+                onSubmit={submitEdit}
+              >
+                <Field id="user-role" label="Rola">
+                  {({ id, ...controlProps }) => (
+                    <Select
+                      value={role}
+                      onValueChange={(value) => setRole(value as Role)}
+                    >
+                      <SelectTrigger
+                        id={id}
+                        {...controlProps}
+                        aria-label="Rola"
+                        className="w-full min-w-0"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {renderRoleOptions()}
+                      </SelectContent>
+                    </Select>
+                  )}
+                </Field>
+
+                <Checkbox
+                  id="user-active"
+                  label="Konto aktywne"
+                  checked={active}
+                  onCheckedChange={setActive}
+                />
+
+                <DialogFooter>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => onOpenChange(false)}
+                  >
+                    Anuluj
+                  </Button>
+                  <Button
+                    ref={submitEditRef}
+                    type="submit"
+                    disabled={updateUser.isPending}
+                  >
+                    Zapisz zmiany
+                  </Button>
+                </DialogFooter>
+              </form>
+            ) : null}
+
+            {mode === 'reset' ? (
+              <form
+                className="flex min-w-0 flex-col gap-3"
+                noValidate
+                onSubmit={submitReset}
+              >
+                <Field
+                  id="reset-password"
+                  label="Nowe hasło"
+                  error={fieldErrors.resetPassword}
+                >
+                  {({ id, ...controlProps }) => (
+                    <>
+                      <div className="flex min-w-0 gap-2">
+                        <Input
+                          ref={resetInputRef}
+                          {...controlProps}
+                          id={id}
+                          readOnly
+                          value={generatedPassword}
+                          className="min-w-0 flex-1 font-mono"
+                        />
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="shrink-0"
+                          disabled={
+                            !generatedPassword || updateUser.isPending
+                          }
+                          onClick={() => void copyPassword()}
+                        >
+                          <Copy aria-hidden="true" />
+                          Kopiuj hasło
+                        </Button>
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        Hasło zostanie wyświetlone tylko raz. Skopiuj je teraz
+                        i przekaż użytkownikowi.
+                      </p>
+                    </>
+                  )}
+                </Field>
+
+                <DialogFooter>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={updateUser.isPending}
+                    onClick={() => onOpenChange(false)}
+                  >
+                    Anuluj
+                  </Button>
+                  <Button
+                    type="submit"
+                    disabled={updateUser.isPending || !generatedPassword}
+                  >
+                    Zresetuj hasło
+                  </Button>
+                </DialogFooter>
+              </form>
+            ) : null}
+          </>
+        )}
       </DialogContent>
     </Dialog>
   )

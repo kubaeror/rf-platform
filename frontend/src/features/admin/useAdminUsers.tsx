@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { apiFetch, type ApiError } from '@/lib/api'
+import { labelOf } from '@/lib/labels'
 import type { Role, UserResponse, UsersResponse } from '@/types/api'
 
 export interface AdminUsersParams {
@@ -28,8 +29,8 @@ export const ROLE_LABELS: Record<Role, string> = {
   user: 'Użytkownik',
 }
 
-export function roleLabel(role: Role): string {
-  return ROLE_LABELS[role] ?? role
+export function roleLabel(role: Role | string | null | undefined): string {
+  return labelOf('userRole', role)
 }
 
 /** List users for the admin table. The key includes every query parameter. */

@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
@@ -88,6 +88,7 @@ async function submitLogin(username: string, password: string) {
 
 afterEach(() => {
   document.cookie = 'rf_csrf=; Max-Age=0; path=/'
+  window.localStorage.removeItem('ui-theme')
   window.history.replaceState(null, '', '/')
 })
 
@@ -261,17 +262,175 @@ describe('LoginPage', () => {
     )
   })
 
-  it('toggles password visibility', async () => {
+  it('shows a mapped Polish message on 500 and never leaks backend English', async () => {
+    server.use(
+      unauthorizedHandler(),
+      http.post('/api/v1/auth/login', () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: 'internal_error',
+              message: 'database connection exploded',
+            },
+          },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    renderApp('/login')
+    await submitLogin('anna', 'secret')
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
+    )
+    expect(alert).not.toHaveTextContent('database connection exploded')
+  })
+
+  it('shows a Polish network message instead of a raw fetch error', async () => {
+    server.use(
+      unauthorizedHandler(),
+      http.post('/api/v1/auth/login', () => HttpResponse.error()),
+    )
+
+    renderApp('/login')
+    await submitLogin('anna', 'secret')
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Brak połączenia z serwerem')
+    expect(alert).not.toHaveTextContent('Failed to fetch')
+  })
+
+  it('submits with Enter from the password field', async () => {
+    let authenticated = false
+
+    server.use(
+      http.get('/api/v1/auth/me', () =>
+        authenticated
+          ? HttpResponse.json({
+              user: { id: 'user-1', username: 'anna', role: 'admin' },
+            })
+          : HttpResponse.json(
+              {
+                error: {
+                  code: 'unauthorized',
+                  message: 'authentication required',
+                },
+              },
+              { status: 401 },
+            ),
+      ),
+      http.post('/api/v1/auth/login', () => {
+        authenticated = true
+        return HttpResponse.json({
+          user: { username: 'anna', role: 'admin' },
+        })
+      }),
+    )
+
+    renderApp('/login')
+    const user = userEvent.setup()
+
+    await user.type(screen.getByLabelText('Nazwa użytkownika'), 'anna')
+    await user.type(screen.getByLabelText('Hasło'), 'secret')
+    await user.keyboard('{Enter}')
+
+    expect(await screen.findByText('Mapa')).toBeInTheDocument()
+  })
+
+  it('shows a loading submit button and disables the form while login is pending', async () => {
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+
+    server.use(
+      unauthorizedHandler(),
+      http.post('/api/v1/auth/login', async () => {
+        await pending
+        return HttpResponse.json(
+          {
+            error: {
+              code: 'unauthorized',
+              message: 'invalid username or password',
+            },
+          },
+          { status: 401 },
+        )
+      }),
+    )
+
+    renderApp('/login')
+    const user = userEvent.setup()
+
+    await user.type(screen.getByLabelText('Nazwa użytkownika'), 'anna')
+    await user.type(screen.getByLabelText('Hasło'), 'wrong')
+    await user.click(screen.getByRole('button', { name: 'Zaloguj się' }))
+
+    const loadingButton = await screen.findByRole('button', {
+      name: 'Logowanie…',
+    })
+    expect(loadingButton).toBeDisabled()
+    expect(screen.getByLabelText('Nazwa użytkownika')).toBeDisabled()
+    expect(screen.getByLabelText('Hasło')).toBeDisabled()
+
+    await act(async () => {
+      release()
+    })
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Nieprawidłowa nazwa użytkownika lub hasło',
+    )
+  })
+
+  it('renders a single main landmark, brand card, and accessible theme toggle', async () => {
+    server.use(unauthorizedHandler())
+
+    renderApp('/login')
+    const user = userEvent.setup()
+
+    const main = await screen.findByRole('main')
+    expect(main).toHaveAttribute('data-testid', 'login-page')
+    expect(
+      within(main).getByRole('heading', { level: 1, name: 'Zaloguj się' }),
+    ).toBeInTheDocument()
+    expect(within(main).getAllByRole('heading', { level: 1 })).toHaveLength(1)
+    expect(within(main).getByText('RF Platform')).toBeInTheDocument()
+
+    const toggle = within(main).getByRole('button', {
+      name: /Przełącz na (ciemny|jasny) motyw/,
+    })
+    expect(toggle).toBeVisible()
+    await user.click(toggle)
+    expect(
+      within(main).getByRole('button', {
+        name: /Przełącz na (ciemny|jasny) motyw/,
+      }),
+    ).toBeVisible()
+  })
+
+  it('toggles password visibility with a coarse-pointer 44px button', async () => {
     server.use(unauthorizedHandler())
 
     renderApp('/login')
     const user = userEvent.setup()
     const password = screen.getByLabelText('Hasło')
+    const showButton = screen.getByRole('button', { name: 'Pokaż hasło' })
 
     expect(password).toHaveAttribute('type', 'password')
-    await user.click(screen.getByRole('button', { name: 'Pokaż hasło' }))
+    expect(showButton).toHaveClass(
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:min-w-11',
+    )
+    await user.click(showButton)
     expect(password).toHaveAttribute('type', 'text')
-    await user.click(screen.getByRole('button', { name: 'Ukryj hasło' }))
+    const hideButton = screen.getByRole('button', { name: 'Ukryj hasło' })
+    expect(hideButton).toHaveClass(
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:min-w-11',
+    )
+    await user.click(hideButton)
     expect(password).toHaveAttribute('type', 'password')
   })
 
@@ -340,7 +499,7 @@ describe('ChangePasswordDialog', () => {
     })
   })
 
-  it('does not submit when the new passwords differ', async () => {
+  it('does not submit when the new passwords differ and links the field error', async () => {
     let requestCount = 0
 
     server.use(
@@ -364,7 +523,89 @@ describe('ChangePasswordDialog', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Nowe hasła nie są takie same',
     )
+    const confirm = screen.getByLabelText('Potwierdź nowe hasło')
+    expect(confirm).toHaveAttribute('aria-invalid', 'true')
+    expect(confirm).toHaveAttribute(
+      'aria-describedby',
+      'change-confirm-password-error',
+    )
+    await waitFor(() => {
+      expect(confirm).toHaveFocus()
+    })
     expect(requestCount).toBe(0)
+  })
+
+  it('shows field-level errors and focuses the first missing password field', async () => {
+    renderWithProviders(<ChangePasswordDialog />)
+    const user = userEvent.setup()
+
+    await user.click(screen.getByRole('button', { name: 'Zmień hasło' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Zapisz nowe hasło' }),
+    )
+
+    const current = screen.getByLabelText('Obecne hasło')
+    const next = screen.getByLabelText('Nowe hasło')
+    const confirm = screen.getByLabelText('Potwierdź nowe hasło')
+    expect(current).toHaveAttribute('aria-invalid', 'true')
+    expect(next).toHaveAttribute('aria-invalid', 'true')
+    expect(confirm).toHaveAttribute('aria-invalid', 'true')
+    expect(current).toHaveAttribute(
+      'aria-describedby',
+      'change-current-password-error',
+    )
+    expect(screen.getByText('Podaj obecne hasło.')).toBeInTheDocument()
+    expect(screen.getByText('Podaj nowe hasło.')).toBeInTheDocument()
+    expect(screen.getByText('Potwierdź nowe hasło.')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(current).toHaveFocus()
+    })
+  })
+
+  it('submits with Enter and shows a loading state while saving', async () => {
+    let captured: Request | null = null
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+
+    server.use(
+      http.post('/api/v1/auth/change-password', async ({ request }) => {
+        captured = request.clone()
+        await pending
+        return new HttpResponse(null, { status: 204 })
+      }),
+    )
+
+    renderWithProviders(<ChangePasswordDialog />)
+    const user = userEvent.setup()
+
+    await user.click(screen.getByRole('button', { name: 'Zmień hasło' }))
+    await user.type(screen.getByLabelText('Obecne hasło'), 'old-pass')
+    await user.type(screen.getByLabelText('Nowe hasło'), 'new-pass')
+    await user.type(screen.getByLabelText('Potwierdź nowe hasło'), 'new-pass')
+    await user.keyboard('{Enter}')
+
+    const loading = await screen.findByRole('button', {
+      name: 'Zapisywanie…',
+    })
+    expect(loading).toBeDisabled()
+    expect(screen.getByLabelText('Obecne hasło')).toBeDisabled()
+    await waitFor(() => {
+      expect(captured).not.toBeNull()
+    })
+
+    await act(async () => {
+      release()
+    })
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    expect(await captured!.json()).toEqual({
+      current_password: 'old-pass',
+      new_password: 'new-pass',
+    })
   })
 
   it('shows the current-password error and stays open when the API returns 422', async () => {
@@ -403,11 +644,55 @@ describe('ChangePasswordDialog', () => {
       expect(await screen.findByRole('alert')).toHaveTextContent(
         'Obecne hasło jest nieprawidłowe',
       )
+      const current = screen.getByLabelText('Obecne hasło')
+      expect(current).toHaveAttribute('aria-invalid', 'true')
+      expect(current).toHaveAttribute(
+        'aria-describedby',
+        'change-current-password-error',
+      )
+      await waitFor(() => {
+        expect(current).toHaveFocus()
+      })
+      expect(screen.queryByText('current password is incorrect')).not.toBeInTheDocument()
       expect(unauthorizedEvents).toBe(0)
       expect(screen.getByRole('dialog')).toBeInTheDocument()
     } finally {
       window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
     }
+  })
+
+  it('maps a 500 change-password failure to Polish without raw backend English', async () => {
+    server.use(
+      http.post('/api/v1/auth/change-password', () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: 'internal_error',
+              message: 'password backend exploded',
+            },
+          },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    renderWithProviders(<ChangePasswordDialog />)
+    const user = userEvent.setup()
+
+    await user.click(screen.getByRole('button', { name: 'Zmień hasło' }))
+    await user.type(screen.getByLabelText('Obecne hasło'), 'old-pass')
+    await user.type(screen.getByLabelText('Nowe hasło'), 'new-pass')
+    await user.type(screen.getByLabelText('Potwierdź nowe hasło'), 'new-pass')
+    await user.click(
+      screen.getByRole('button', { name: 'Zapisz nowe hasło' }),
+    )
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
+    )
+    expect(alert).not.toHaveTextContent('password backend exploded')
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 })
 

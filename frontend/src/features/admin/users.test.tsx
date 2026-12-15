@@ -1,15 +1,12 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { StrictMode } from 'react'
-import { Route, Routes } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { RequireAdmin } from '@/features/auth/RequireAdmin'
-import { RequireAuth } from '@/features/auth/RequireAuth'
 import { AdminUsersPage } from '@/routes/AdminUsersPage'
 import { server } from '@/test/msw'
-import { renderWithProviders } from '@/test/render'
+import { renderApp, renderWithProviders } from '@/test/render'
 import type { Role, UserSummary } from '@/types/api'
 
 import { UserDialog } from './UserDialog'
@@ -32,8 +29,25 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
+
+function installMobileMatchMedia() {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn((query: string) => ({
+      matches: query === '(max-width: 767px)',
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(() => false),
+    })),
+  )
+}
 
 function makeUser(overrides: Partial<UserSummary> = {}): UserSummary {
   return {
@@ -63,17 +77,8 @@ function usersHandler(users: UserSummary[], total = users.length) {
   })
 }
 
-function renderPage() {
-  return renderWithProviders(
-    <Routes>
-      <Route element={<RequireAuth />}>
-        <Route element={<RequireAdmin />}>
-          <Route path="*" element={<AdminUsersPage />} />
-        </Route>
-      </Route>
-    </Routes>,
-    { route: '/admin/users' },
-  )
+function renderPage(route = '/admin/users') {
+  return renderApp({ route })
 }
 
 async function openUserAction(
@@ -113,6 +118,12 @@ describe('AdminUsersPage', () => {
     expect(screen.getAllByText('Aktywny')).toHaveLength(2)
     expect(screen.getByRole('columnheader', { name: 'Ostatnie logowanie' })).toBeInTheDocument()
     expect(screen.getByRole('columnheader', { name: 'Utworzono' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Użytkownicy' }),
+    ).toBeInTheDocument()
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
+    expect(screen.getByRole('group', { name: 'Filtry' })).toBeInTheDocument()
+    expect(screen.getByTestId('user-table')).toBeInTheDocument()
   })
 
   it('shows access denied to a normal user', async () => {
@@ -280,10 +291,12 @@ describe('AdminUsersPage', () => {
     ).toBeInTheDocument()
     expect(patchCount).toBe(0)
 
-    const confirmation = screen.getByRole('alertdialog', {
+    const confirmation = screen.getByRole('dialog', {
       name: 'Potwierdź dezaktywację',
     })
     expect(confirmation).toHaveAttribute('aria-modal', 'true')
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     expect(
       within(confirmation).getByText(/Czy na pewno zdezaktywować konto bob/),
     ).toBeInTheDocument()
@@ -292,11 +305,64 @@ describe('AdminUsersPage', () => {
         within(confirmation).getByRole('button', { name: 'Anuluj' }),
       ).toHaveFocus()
     })
+    expect(
+      within(confirmation).getByRole('button', { name: 'Dezaktywuj' }),
+    ).toHaveAttribute('data-variant', 'destructive')
 
-    await user.click(screen.getByRole('button', { name: 'Dezaktywuj' }))
+    await user.click(
+      within(confirmation).getByRole('button', { name: 'Dezaktywuj' }),
+    )
 
     await waitFor(() => {
       expect(patched).toEqual({ role: 'user', is_active: false })
+    })
+  })
+
+  it('cancelling deactivation keeps the edit dialog open and does not patch', async () => {
+    let patchCount = 0
+
+    server.use(
+      usersHandler([
+        makeUser({ id: 'user-2', username: 'bob', role: 'user' }),
+      ]),
+      http.patch('/api/v1/admin/users/:id', () => {
+        patchCount += 1
+        return HttpResponse.json({
+          user: makeUser({
+            id: 'user-2',
+            username: 'bob',
+            role: 'user',
+            is_active: false,
+          }),
+        })
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('bob')
+
+    await openUserAction(user, 'bob', 'Edytuj')
+    const active = screen.getByLabelText('Konto aktywne')
+    await user.click(active)
+    const submit = screen.getByRole('button', { name: 'Zapisz zmiany' })
+    await user.click(submit)
+
+    const confirmation = await screen.findByRole('dialog', {
+      name: 'Potwierdź dezaktywację',
+    })
+    await user.click(
+      within(confirmation).getByRole('button', { name: 'Anuluj' }),
+    )
+
+    expect(patchCount).toBe(0)
+    expect(
+      screen.getByRole('dialog', { name: 'Edytuj użytkownika' }),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Czy na pewno zdezaktywować/)).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Konto aktywne')).not.toBeChecked()
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Zapisz zmiany' })).toHaveFocus()
     })
   })
 
@@ -448,7 +514,7 @@ describe('AdminUsersPage', () => {
       },
     },
   ])(
-    'shows the API error for self-$name',
+    'maps the self-$name API error to Polish and keeps the dialog open',
     async ({ message, apply }) => {
       server.use(
         usersHandler([makeUser()]),
@@ -467,12 +533,17 @@ describe('AdminUsersPage', () => {
       await openUserAction(user, 'anna', 'Edytuj')
       await apply(user)
 
-      expect(await screen.findByRole('alert')).toHaveTextContent(message)
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent(
+        'Nieprawidłowe dane. Popraw zaznaczone pola.',
+      )
+      expect(alert).not.toHaveTextContent(message)
+      expect(screen.queryByText(message)).not.toBeInTheDocument()
       expect(screen.getByRole('dialog')).toBeInTheDocument()
     },
   )
 
-  it('shows the duplicate username conflict from the API', async () => {
+  it('maps the duplicate username conflict to Polish without raw backend text', async () => {
     server.use(
       usersHandler([makeUser()]),
       http.post('/api/v1/admin/users', () =>
@@ -494,9 +565,350 @@ describe('AdminUsersPage', () => {
       screen.getByRole('button', { name: 'Utwórz użytkownika' }),
     )
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'username already exists',
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Operacja nie może zostać wykonana z powodu konfliktu danych.',
     )
+    expect(alert).not.toHaveTextContent('username already exists')
     expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('validates create fields, links errors, and focuses the first invalid field', async () => {
+    server.use(usersHandler([makeUser()]))
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('anna')
+
+    await user.click(screen.getByRole('button', { name: 'Nowy użytkownik' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Utwórz użytkownika' }),
+    )
+
+    const username = screen.getByLabelText('Nazwa użytkownika')
+    const password = screen.getByLabelText('Hasło')
+    expect(username).toHaveAttribute('aria-invalid', 'true')
+    expect(username).toHaveAttribute('aria-describedby', 'user-username-error')
+    expect(password).toHaveAttribute('aria-invalid', 'true')
+    expect(password).toHaveAttribute('aria-describedby', 'user-password-error')
+    expect(screen.getByText('Nazwa użytkownika jest wymagana.')).toBeInTheDocument()
+    expect(screen.getByText('Hasło jest wymagane.')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(username).toHaveFocus()
+    })
+
+    await user.type(username, 'nowy')
+    await user.click(
+      screen.getByRole('button', { name: 'Utwórz użytkownika' }),
+    )
+    await waitFor(() => {
+      expect(password).toHaveFocus()
+    })
+    expect(username).not.toHaveAttribute('aria-invalid', 'true')
+  })
+
+  it('submits the create form with Enter', async () => {
+    let posted: unknown = null
+
+    server.use(
+      usersHandler([makeUser()]),
+      http.post('/api/v1/admin/users', async ({ request }) => {
+        posted = await request.json()
+        return HttpResponse.json(
+          { user: makeUser({ id: 'user-2', username: 'nowy', role: 'user' }) },
+          { status: 201 },
+        )
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('anna')
+
+    await user.click(screen.getByRole('button', { name: 'Nowy użytkownik' }))
+    await user.type(screen.getByLabelText('Nazwa użytkownika'), 'nowy')
+    await user.type(screen.getByLabelText('Hasło'), 'tajne-haslo')
+    await user.keyboard('{Enter}')
+
+    await waitFor(() => {
+      expect(posted).toEqual({
+        username: 'nowy',
+        password: 'tajne-haslo',
+        role: 'user',
+      })
+    })
+  })
+
+  it('shows reset password API failures as mapped Polish field errors', async () => {
+    server.use(
+      usersHandler([
+        makeUser({ id: 'user-2', username: 'bob', role: 'user' }),
+      ]),
+      http.patch('/api/v1/admin/users/:id', () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: 'internal_error',
+              message: 'reset backend exploded',
+            },
+          },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('bob')
+
+    await openUserAction(user, 'bob', 'Zresetuj hasło')
+    const field = await screen.findByLabelText('Nowe hasło')
+    await user.click(screen.getByRole('button', { name: 'Zresetuj hasło' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
+    )
+    expect(screen.queryByText('reset backend exploded')).not.toBeInTheDocument()
+    expect(field).toHaveAttribute('aria-invalid', 'true')
+    expect(field).toHaveAttribute('aria-describedby', 'reset-password-error')
+    await waitFor(() => {
+      expect(field).toHaveFocus()
+    })
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('renders users as mobile cards with touch-friendly actions', async () => {
+    installMobileMatchMedia()
+    server.use(
+      usersHandler([
+        makeUser(),
+        makeUser({ id: 'user-2', username: 'bob', role: 'user' }),
+      ]),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+
+    expect(await screen.findByText('anna')).toBeInTheDocument()
+    const table = screen.getByTestId('user-table')
+    expect(
+      table.querySelector('[data-slot="data-table"]'),
+    ).toHaveAttribute('data-mode', 'cards')
+    expect(
+      screen.queryByRole('table', { name: 'Użytkownicy' }),
+    ).not.toBeInTheDocument()
+
+    const list = screen.getByRole('list', { name: 'Użytkownicy' })
+    expect(within(list).getByText('anna')).toBeInTheDocument()
+    expect(within(list).getByText('Administrator')).toBeInTheDocument()
+    expect(within(list).getAllByText('Aktywny')).toHaveLength(2)
+
+    const trigger = within(list).getByRole('button', {
+      name: 'Akcje dla anna',
+    })
+    expect(trigger).toHaveClass(
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:min-w-11',
+    )
+    await user.click(trigger)
+    const menuItem = await screen.findByRole('menuitem', { name: 'Edytuj' })
+    expect(menuItem).toHaveClass(
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:min-w-11',
+    )
+  })
+
+  it('renders Polish role and status labels and keeps unknown role codes secondary', async () => {
+    server.use(
+      usersHandler([
+        makeUser({ id: 'user-1', username: 'anna', role: 'admin' }),
+        makeUser({
+          id: 'user-2',
+          username: 'bob',
+          role: 'user',
+          is_active: false,
+        }),
+        makeUser({
+          id: 'user-3',
+          username: 'cara',
+          role: 'auditor' as unknown as Role,
+        }),
+      ]),
+    )
+
+    renderPage()
+
+    expect(await screen.findByText('anna')).toBeInTheDocument()
+    expect(screen.getByText('Administrator')).toBeInTheDocument()
+    expect(screen.getByText('Użytkownik')).toBeInTheDocument()
+    expect(screen.getAllByText('Aktywny')).toHaveLength(2)
+    expect(screen.getByText('Nieaktywny')).toBeInTheDocument()
+    expect(screen.getByText('Nieznana wartość')).toBeInTheDocument()
+    const rawRole = screen.getByText('auditor')
+    expect(rawRole).toHaveClass('text-muted-foreground')
+  })
+
+  it('restores search and page from the URL, resets page on search, and follows back navigation', async () => {
+    const user = userEvent.setup()
+    server.use(usersHandler([makeUser()], 45))
+
+    const first = renderPage('/admin/users?q=ali&page=2')
+    const searchbox = await screen.findByRole('searchbox', {
+      name: 'Szukaj użytkownika',
+    })
+    expect(searchbox).toHaveValue('ali')
+    expect(await screen.findByText('anna')).toBeInTheDocument()
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('q')).toBe('ali')
+      expect(last?.searchParams.get('offset')).toBe('20')
+      expect(last?.searchParams.get('limit')).toBe(String(USER_PAGE_SIZE))
+    })
+    expect(await screen.findByText('Strona 2 z 3')).toBeInTheDocument()
+
+    const address = `${first.router.state.location.pathname}${first.router.state.location.search}`
+    first.unmount()
+    requests.length = 0
+
+    const { router } = renderPage(address)
+    expect(
+      await screen.findByRole('searchbox', { name: 'Szukaj użytkownika' }),
+    ).toHaveValue('ali')
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('q')).toBe('ali')
+      expect(last?.searchParams.get('offset')).toBe('20')
+    })
+
+    const restoredSearch = screen.getByRole('searchbox', {
+      name: 'Szukaj użytkownika',
+    })
+    await user.clear(restoredSearch)
+    await user.type(restoredSearch, 'bob')
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('?q=bob')
+    })
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('q')).toBe('bob')
+      expect(last?.searchParams.get('offset')).toBe('0')
+    })
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('?q=ali&page=2')
+    })
+    await waitFor(() => {
+      expect(
+        screen.getByRole('searchbox', { name: 'Szukaj użytkownika' }),
+      ).toHaveValue('ali')
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('q')).toBe('ali')
+      expect(last?.searchParams.get('offset')).toBe('20')
+    })
+  })
+
+  it('keeps spaces while typing and debounces the trimmed URL query', async () => {
+    server.use(usersHandler([makeUser()]))
+    const { router } = renderPage()
+    await screen.findByText('anna')
+    const requestCount = requests.length
+    const searchbox = screen.getByRole('searchbox', {
+      name: 'Szukaj użytkownika',
+    })
+
+    fireEvent.change(searchbox, { target: { value: 'anna ' } })
+
+    expect(searchbox).toHaveValue('anna ')
+    expect(router.state.location.search).toBe('')
+    expect(requests.length).toBe(requestCount)
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('?q=anna')
+    })
+    await waitFor(() => {
+      expect(requests.at(-1)?.searchParams.get('q')).toBe('anna')
+      expect(requests.at(-1)?.searchParams.get('offset')).toBe('0')
+    })
+    expect(searchbox).toHaveValue('anna ')
+  })
+
+  it('drops invalid params and canonicalizes defaults with replace', async () => {
+    server.use(usersHandler([makeUser()]))
+    const { router } = renderPage('/admin/users?q=%20&page=0&extra=1')
+
+    expect(await screen.findByText('anna')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('')
+    })
+    expect(
+      screen.getByRole('searchbox', { name: 'Szukaj użytkownika' }),
+    ).toHaveValue('')
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('q')).toBeNull()
+      expect(last?.searchParams.get('offset')).toBe('0')
+    })
+  })
+
+  it('shows an exclusive Polish error state with retry and hides empty or table content', async () => {
+    let calls = 0
+
+    server.use(
+      http.get('/api/v1/admin/users', () => {
+        calls += 1
+        if (calls === 1) {
+          return HttpResponse.json(
+            {
+              error: {
+                code: 'internal_error',
+                message: 'users list exploded',
+              },
+            },
+            { status: 500 },
+          )
+        }
+        return HttpResponse.json({ users: [makeUser()], total: 1 })
+      }),
+    )
+
+    const user = userEvent.setup()
+    const { router } = renderPage()
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
+    )
+    expect(alert).not.toHaveTextContent('users list exploded')
+    expect(screen.queryByTestId('user-table')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Brak użytkowników/)).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('navigation', { name: 'Paginacja' }),
+    ).not.toBeInTheDocument()
+    expect(router.state.location.search).toBe('')
+
+    await user.click(
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
+
+    expect(await screen.findByText('anna')).toBeInTheDocument()
+    expect(calls).toBe(2)
+  })
+
+  it('shows a Polish empty state without pagination when there are no users', async () => {
+    server.use(usersHandler([], 0))
+    renderPage()
+
+    expect(
+      await screen.findByText('Brak użytkowników do wyświetlenia.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('user-table')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('navigation', { name: 'Paginacja' }),
+    ).not.toBeInTheDocument()
   })
 })
