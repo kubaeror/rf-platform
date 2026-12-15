@@ -12,6 +12,7 @@ import {
   formatChannelDiff,
   formatHistoryChange,
   historyActionLabel,
+  isIngestBookkeepingField,
   isKnownHistoryAction,
   isKnownHistoryField,
 } from './historyFormat'
@@ -88,7 +89,8 @@ function ChannelList({
 function DiffView({ item }: { item: HistoryItem }) {
   const channels = channelDiffFrom(item.diff)
   const fields = Object.entries(item.diff).filter(
-    ([field]) => field !== 'channels',
+    ([field]) =>
+      field !== 'channels' && !isIngestBookkeepingField(field),
   )
 
   const hasChannels =

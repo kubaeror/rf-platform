@@ -6,6 +6,8 @@ import {
   historyActionLabel,
   historyFieldLabel,
   isKnownHistoryAction,
+  isKnownHistoryField,
+  isIngestBookkeepingField,
 } from './historyFormat'
 
 describe('history labels', () => {
@@ -22,6 +24,77 @@ describe('history labels', () => {
     expect(historyFieldLabel('station_name')).toBe('Nazwa stacji')
     expect(historyFieldLabel('freq_tx_hz')).toBe('Częstotliwość TX')
     expect(historyFieldLabel('operator_note')).toBe('Inne pole')
+  })
+
+  it('covers every persisted StationState and ChannelState field', () => {
+    const persistedFields = [
+      'business_key',
+      'source_type',
+      'source_record_id',
+      'permit_number',
+      'permit_status',
+      'operator_name',
+      'station_name',
+      'station_kind',
+      'network_type',
+      'location',
+      'location_name',
+      'location_precision',
+      'teryt_code',
+      'coverage_radius_km',
+      'point_b_location',
+      'link_group_key',
+      'link_length_km',
+      'link_bearing_deg',
+      'callsign',
+      'status',
+      'valid_from',
+      'valid_to',
+      'first_seen_snapshot',
+      'last_seen_snapshot',
+      'last_confirmed_at',
+      'data_quality',
+      'occurrence_count',
+      'source_dataset',
+      'source_file',
+      'source_url',
+      'source_license',
+      'retrieved_at',
+      'channel_key',
+      'freq_tx_hz',
+      'freq_rx_hz',
+      'bandwidth_hz',
+      'emission_code',
+      'modulation',
+      'is_digital',
+      'modulation_source',
+      'erp_dbw',
+      'erp_watts',
+      'eirp_dbm',
+      'antenna_height_agl',
+      'azimuth_deg',
+      'elevation_deg',
+      'antenna_gain_db',
+      'polarization',
+      'channel_role',
+    ]
+
+    for (const field of persistedFields) {
+      expect(isKnownHistoryField(field), field).toBe(true)
+      expect(historyFieldLabel(field), field).not.toBe('Inne pole')
+    }
+
+    expect(historyFieldLabel('source_url')).toBe('Adres źródłowy')
+    expect(historyFieldLabel('retrieved_at')).toBe('Data pobrania')
+    expect(historyFieldLabel('last_confirmed_at')).toBe(
+      'Ostatnie potwierdzenie',
+    )
+    expect(historyFieldLabel('modulation_source')).toBe(
+      'Źródło modulacji',
+    )
+    expect(isIngestBookkeepingField('retrieved_at')).toBe(true)
+    expect(isIngestBookkeepingField('last_confirmed_at')).toBe(true)
+    expect(isIngestBookkeepingField('station_name')).toBe(false)
   })
 })
 
@@ -102,6 +175,51 @@ describe('formatHistoryChange', () => {
     const unknown = formatHistoryChange('custom_code', 'a', 'b')
     expect(unknown).toBe('Inne pole: a → b')
     expect(unknown).not.toContain('custom_code')
+  })
+
+  it('formats persisted ingest metadata fields with Polish labels', () => {
+    expect(
+      formatHistoryChange(
+        'retrieved_at',
+        undefined,
+        '2026-10-05T08:30:00',
+      ),
+    ).toBe('Data pobrania: 05.10.2026 08:30')
+    expect(
+      formatHistoryChange(
+        'last_confirmed_at',
+        undefined,
+        '2026-10-05T08:30:00',
+      ),
+    ).toBe('Ostatnie potwierdzenie: 05.10.2026 08:30')
+    expect(formatHistoryChange('occurrence_count', undefined, 2)).toBe(
+      'Liczba wystąpień: 2',
+    )
+    expect(
+      formatHistoryChange('business_key', undefined, 'RRL:1070:ABC'),
+    ).toBe('Klucz biznesowy: RRL:1070:ABC')
+    expect(
+      formatHistoryChange('source_record_id', undefined, 'RRL/1'),
+    ).toBe('Identyfikator rekordu źródłowego: RRL/1')
+    expect(
+      formatHistoryChange('source_dataset', undefined, '1070'),
+    ).toBe('Zestaw danych źródłowych: 1070')
+    expect(
+      formatHistoryChange('source_file', undefined, 'rrl.xlsx'),
+    ).toBe('Plik źródłowy: rrl.xlsx')
+    expect(
+      formatHistoryChange(
+        'source_url',
+        undefined,
+        'https://example.test/rrl.xlsx',
+      ),
+    ).toBe('Adres źródłowy: https://example.test/rrl.xlsx')
+    expect(
+      formatHistoryChange('source_license', undefined, 'CC BY 4.0'),
+    ).toBe('Licencja źródłowa: CC BY 4.0')
+    expect(
+      formatHistoryChange('modulation_source', undefined, 'INFERRED'),
+    ).toBe('Źródło modulacji: Wnioskowana')
   })
 
   it('delegates channel diffs for the channels field', () => {

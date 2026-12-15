@@ -48,12 +48,22 @@ export const HISTORY_FIELD_LABELS = {
   link_bearing_deg: 'Azymut łącza',
   first_seen_snapshot: 'Pierwszy snapshot',
   last_seen_snapshot: 'Ostatni snapshot',
+  last_confirmed_at: 'Ostatnie potwierdzenie',
+  occurrence_count: 'Liczba wystąpień',
+  business_key: 'Klucz biznesowy',
+  source_record_id: 'Identyfikator rekordu źródłowego',
+  source_dataset: 'Zestaw danych źródłowych',
+  source_file: 'Plik źródłowy',
+  source_url: 'Adres źródłowy',
+  source_license: 'Licencja źródłowa',
+  retrieved_at: 'Data pobrania',
   channel_key: 'Klucz kanału',
   freq_tx_hz: 'Częstotliwość TX',
   freq_rx_hz: 'Częstotliwość RX',
   bandwidth_hz: 'Szerokość pasma',
   emission_code: 'Kod emisji',
   modulation: 'Modulacja',
+  modulation_source: 'Źródło modulacji',
   is_digital: 'Kanał cyfrowy',
   erp_dbw: 'ERP',
   erp_watts: 'ERP',
@@ -80,6 +90,7 @@ const FIELD_ENUM_GROUPS: Readonly<Record<string, LabelGroup>> = {
   data_quality: 'dataQuality',
   location_precision: 'locationPrecision',
   modulation: 'modulation',
+  modulation_source: 'modulationSource',
   channel_role: 'channelRole',
   polarization: 'polarization',
   audibility: 'audibility',
@@ -91,7 +102,22 @@ const CHANNEL_SUMMARY_FIELDS = [
   'modulation',
   'channel_role',
   'status',
+  'modulation_source',
 ] as const
+
+/**
+ * Pure ingest bookkeeping timestamps that change on every update and add no
+ * useful information to the user-facing station timeline.
+ */
+export const INGEST_BOOKKEEPING_FIELDS: ReadonlySet<string> = new Set([
+  'retrieved_at',
+  'last_confirmed_at',
+])
+
+/** Whether a history field should be hidden as ingest bookkeeping noise. */
+export function isIngestBookkeepingField(field: string): boolean {
+  return INGEST_BOOKKEEPING_FIELDS.has(field.trim())
+}
 
 /** Whether an action code has a dedicated Polish label. */
 export function isKnownHistoryAction(action: string): boolean {

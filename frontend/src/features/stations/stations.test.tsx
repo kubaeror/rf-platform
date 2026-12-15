@@ -1419,6 +1419,118 @@ describe('StationHistory readable diffs', () => {
     expect(history.textContent).not.toContain('"status"')
   })
 
+  it('renders a realistic ingestor metadata diff without raw codes or Inne pole rows', async () => {
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() =>
+        page([
+          makeHistory({
+            id: 9,
+            action: 'MODIFIED',
+            diff: {
+              station_name: 'Alpha FM',
+              data_quality: 'HIGH',
+              last_confirmed_at: '2026-10-05T08:30:00Z',
+              retrieved_at: '2026-10-05T08:30:00Z',
+              occurrence_count: 2,
+              business_key: 'RRL:1070:ABC',
+              source_record_id: 'RRL/1',
+              source_dataset: '1070',
+              source_file: 'rrl.xlsx',
+              source_url: 'https://example.test/rrl.xlsx',
+              source_license: 'CC BY 4.0',
+              channels: {
+                added: [],
+                removed: [],
+                changed: ['chan-a'],
+              },
+            },
+          }),
+        ]),
+      ),
+    )
+    useUiStore.setState({ selectedStationId: 'station-1' })
+
+    renderStationPanel()
+
+    const history = await screen.findByTestId('station-history')
+    expect(
+      await within(history).findByText('Nazwa stacji: Alpha FM'),
+    ).toBeInTheDocument()
+    expect(
+      within(history).getByText('Jakość danych: Wysoka'),
+    ).toBeInTheDocument()
+    expect(
+      within(history).getByText('Liczba wystąpień: 2'),
+    ).toBeInTheDocument()
+    expect(
+      within(history).getByText('Klucz biznesowy: RRL:1070:ABC'),
+    ).toBeInTheDocument()
+    expect(
+      within(history).getByText(
+        'Identyfikator rekordu źródłowego: RRL/1',
+      ),
+    ).toBeInTheDocument()
+    expect(
+      within(history).getByText('Zestaw danych źródłowych: 1070'),
+    ).toBeInTheDocument()
+    expect(
+      within(history).getByText('Plik źródłowy: rrl.xlsx'),
+    ).toBeInTheDocument()
+    expect(
+      within(history).getByText(
+        'Adres źródłowy: https://example.test/rrl.xlsx',
+      ),
+    ).toBeInTheDocument()
+    expect(
+      within(history).getByText('Licencja źródłowa: CC BY 4.0'),
+    ).toBeInTheDocument()
+
+    expect(within(history).queryByText(/Inne pole/)).not.toBeInTheDocument()
+    expect(history.querySelectorAll('code')).toHaveLength(0)
+    for (const rawKey of [
+      'retrieved_at',
+      'last_confirmed_at',
+      'occurrence_count',
+      'business_key',
+      'source_record_id',
+      'source_dataset',
+      'source_file',
+      'source_url',
+      'source_license',
+    ]) {
+      expect(history.textContent, rawKey).not.toContain(rawKey)
+    }
+    expect(history.textContent).not.toContain('Data pobrania')
+    expect(history.textContent).not.toContain('Ostatnie potwierdzenie')
+  })
+
+  it('shows Brak zmian for a diff containing only ingest bookkeeping metadata', async () => {
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() =>
+        page([
+          makeHistory({
+            id: 10,
+            action: 'MODIFIED',
+            diff: {
+              retrieved_at: '2026-10-05T08:30:00Z',
+              last_confirmed_at: '2026-10-05T08:30:00Z',
+            },
+          }),
+        ]),
+      ),
+    )
+    useUiStore.setState({ selectedStationId: 'station-1' })
+
+    renderStationPanel()
+
+    const history = await screen.findByTestId('station-history')
+    expect(await within(history).findByText('Brak zmian.')).toBeInTheDocument()
+    expect(within(history).queryByText(/Inne pole/)).not.toBeInTheDocument()
+    expect(within(history).queryByText(/Data pobrania/)).not.toBeInTheDocument()
+  })
+
   it('formats channel diff objects without leaking raw field names', async () => {
     server.use(
       stationDetailHandler(() => makeDetail()),
