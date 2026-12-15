@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
+import { UNKNOWN_LABEL } from '@/lib/labels'
+
 import {
   MARITIME_BATHYMETRY_ATTRIBUTION,
   MARITIME_BATHYMETRY_LICENSE,
@@ -19,10 +21,15 @@ import {
   formatMaritimeNumber,
   habitatPopupHtml,
   maritimeAttribution,
+  maritimeBiozoneLabel,
+  maritimeConfidenceLabel,
   maritimeDimensionsSummary,
   maritimeFeaturePopupHtml,
   maritimeFeatureTypeLabel,
   maritimeLicense,
+  maritimeSourceLabel,
+  maritimeStatusLabel,
+  maritimeSubstrateLabel,
 } from './maritime'
 
 describe('maritime attribution strings', () => {
@@ -91,7 +98,25 @@ describe('maritime feature formatting', () => {
       'Farma wiatrowa (punkt)',
     )
     expect(maritimeFeatureTypeLabel(null)).toBe('—')
-    expect(maritimeFeatureTypeLabel('UNKNOWN_CODE')).toBe('UNKNOWN_CODE')
+    expect(maritimeFeatureTypeLabel('UNKNOWN_CODE')).toBe(UNKNOWN_LABEL)
+  })
+
+  it('translates maritime status, substrate, biozone, confidence and source codes', () => {
+    expect(maritimeStatusLabel('Operational')).toBe('Eksploatowana')
+    expect(maritimeStatusLabel('Construction')).toBe('W budowie')
+    expect(maritimeStatusLabel('Planned')).toBe('Planowana')
+    expect(maritimeStatusLabel('Approved')).toBe('Zatwierdzona')
+    expect(maritimeStatusLabel('Active')).toBe('Aktywna')
+    expect(maritimeStatusLabel('obowiązujący')).toBe('Obowiązujący')
+    expect(maritimeStatusLabel('nieznany-kod')).toBe(UNKNOWN_LABEL)
+    expect(maritimeSubstrateLabel('Coarse substrate')).toBe('Grube osady')
+    expect(maritimeBiozoneLabel('Infralittoral')).toBe('Infralitoral')
+    expect(maritimeConfidenceLabel('MEDIUM')).toBe('Średnia')
+    expect(maritimeConfidenceLabel('LOW')).toBe('Niska')
+    expect(maritimeSourceLabel('EMODNET_HA')).toBe(
+      'EMODnet Aktywność człowieka',
+    )
+    expect(maritimeSourceLabel('SIPAM')).toBe('SIPAM')
   })
 
   it('parses string numerics and formats Polish decimals', () => {
@@ -170,7 +195,7 @@ describe('maritime popups', () => {
     expect(html).toContain('<dt>Nazwa</dt><dd>Wrak testowy</dd>')
     expect(html).toContain('<dt>Nazwa skrócona</dt><dd>W-1</dd>')
     expect(html).toContain('<dt>Typ</dt><dd>Wrak</dd>')
-    expect(html).toContain('<dt>Status</dt><dd>obowiązujący</dd>')
+    expect(html).toContain('<dt>Status</dt><dd>Obowiązujący</dd>')
     expect(html).toContain('<dt>Głębokość</dt><dd>42,5 m</dd>')
     expect(html).toContain('<dt>Długość</dt><dd>120 m</dd>')
     expect(html).toContain('<dt>Szerokość</dt><dd>15 m</dd>')
@@ -198,6 +223,8 @@ describe('maritime popups', () => {
     })
 
     expect(html).toContain('<dt>Typ</dt><dd>Farma wiatrowa (punkt)</dd>')
+    expect(html).toContain('<dt>Status</dt><dd>Eksploatowana</dd>')
+    expect(html).not.toContain('<dd>Operational</dd>')
     expect(html).toContain('<dt>Moc</dt><dd>21 MW</dd>')
     expect(html).toContain('<dt>Turbiny</dt><dd>7</dd>')
     expect(html).toContain('<dt>Powierzchnia (km²)</dt><dd>3,5 km²</dd>')
@@ -252,15 +279,19 @@ describe('maritime popups', () => {
     expect(html).toContain(
       '<dt>Poziom 2</dt><dd>MB3: Infralittoral coarse sediment</dd>',
     )
-    expect(html).toContain('<dt>Substrat</dt><dd>Coarse substrate</dd>')
-    expect(html).toContain('<dt>Biozona</dt><dd>Infralittoral</dd>')
+    expect(html).toContain('<dt>Substrat</dt><dd>Grube osady</dd>')
+    expect(html).toContain('<dt>Biozona</dt><dd>Infralitoral</dd>')
     expect(html).toContain('<dt>Klasa energii</dt><dd>Moderate</dd>')
     expect(html).toContain('<dt>Zasolenie</dt><dd>Brackish</dd>')
     expect(html).toContain('<dt>Tlen</dt><dd>Well oxygenated</dd>')
     expect(html).toContain(
       '<dt>MSFD BBHT</dt><dd>Infralittoral coarse sediment</dd>',
     )
-    expect(html).toContain('<dt>Pewność</dt><dd>MEDIUM</dd>')
+    expect(html).toContain('<dt>Pewność</dt><dd>Średnia</dd>')
+    expect(html).toContain('<dt>Źródło</dt><dd>EMODnet Siedliska</dd>')
+    expect(html).not.toContain('<dd>Coarse substrate</dd>')
+    expect(html).not.toContain('<dd>Infralittoral</dd>')
+    expect(html).not.toContain('<dd>MEDIUM</dd>')
     expect(html).toContain('modelowane')
     expect(html).toContain(MARITIME_HABITATS_ATTRIBUTION)
   })

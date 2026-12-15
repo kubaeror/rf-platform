@@ -1,10 +1,17 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { UNKNOWN_LABEL } from '@/lib/labels'
 import { server } from '@/test/msw'
-import { renderWithProviders } from '@/test/render'
+import { renderApp, renderWithProviders } from '@/test/render'
 import type {
   AmateurNetwork,
   AmateurNode,
@@ -43,6 +50,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   document.cookie = 'rf_csrf=; Max-Age=0; path=/'
 })
 
@@ -268,6 +276,26 @@ function renderPage() {
   return renderWithProviders(<AmateurPage />, { route: '/open-data' })
 }
 
+function renderSection(route = '/open-data/amateur') {
+  return renderApp({ route })
+}
+
+function installMobileMatchMedia() {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn((query: string) => ({
+      matches: query === '(max-width: 767px)',
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  )
+}
+
 async function selectOption(
   user: ReturnType<typeof userEvent.setup>,
   combobox: string,
@@ -291,14 +319,14 @@ describe('AmateurPage', () => {
     renderPage()
 
     expect(
-      screen.getByRole('button', { name: 'Talkgrupy' }),
-    ).toHaveAttribute('aria-pressed', 'true')
+      screen.getByRole('radio', { name: 'Talkgrupy' }),
+    ).toHaveAttribute('aria-checked', 'true')
     expect(
-      screen.getByRole('button', { name: 'Węzły' }),
-    ).toHaveAttribute('aria-pressed', 'false')
+      screen.getByRole('radio', { name: 'Węzły' }),
+    ).toHaveAttribute('aria-checked', 'false')
     expect(
-      screen.getByRole('button', { name: 'Reflektory' }),
-    ).toHaveAttribute('aria-pressed', 'false')
+      screen.getByRole('radio', { name: 'Reflektory' }),
+    ).toHaveAttribute('aria-checked', 'false')
 
     const table = await screen.findByTestId('amateur-talkgroups-table')
     expect(within(table).getByText('BrandMeister')).toBeInTheDocument()
@@ -320,7 +348,7 @@ describe('AmateurPage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    await user.click(screen.getByRole('button', { name: 'Węzły' }))
+    await user.click(screen.getByRole('radio', { name: 'Węzły' }))
     await screen.findByTestId('amateur-nodes-table')
 
     expect(nodeRequests.at(-1)?.searchParams.get('country')).toBe('PL')
@@ -328,7 +356,7 @@ describe('AmateurPage', () => {
     expect(attribution).toHaveTextContent(AMATEUR_PZK_ATTRIBUTION)
     expect(attribution).toHaveTextContent(AMATEUR_ALLSTAR_ATTRIBUTION)
 
-    await user.click(screen.getByRole('button', { name: 'Reflektory' }))
+    await user.click(screen.getByRole('radio', { name: 'Reflektory' }))
     await screen.findByTestId('amateur-reflectors-table')
 
     expect(reflectorRequests.at(-1)?.searchParams.get('country')).toBe('PL')
@@ -338,7 +366,7 @@ describe('AmateurPage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    await user.click(screen.getByRole('button', { name: 'Węzły' }))
+    await user.click(screen.getByRole('radio', { name: 'Węzły' }))
     expect(await screen.findByText('SR5PZK')).toBeInTheDocument()
 
     await selectOption(user, 'Filtr sieci amatorskiej', 'PZK repeater map')
@@ -391,7 +419,7 @@ describe('AmateurPage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    await user.click(screen.getByRole('button', { name: 'Węzły' }))
+    await user.click(screen.getByRole('radio', { name: 'Węzły' }))
 
     const table = await screen.findByTestId('amateur-nodes-table')
     expect(within(table).getByText('SR5PZK')).toBeInTheDocument()
@@ -399,13 +427,15 @@ describe('AmateurPage', () => {
     expect(within(table).getByText('431,800 MHz')).toBeInTheDocument()
     expect(within(table).getAllByText('Nieznane').length).toBeGreaterThan(0)
     expect(within(table).getByText('AllStarLink')).toBeInTheDocument()
+    expect(within(table).getByText('Na powietrzu')).toBeInTheDocument()
+    expect(within(table).queryByText('on_air')).not.toBeInTheDocument()
   })
 
   it('shows reflectors with modules and the exact M17 attribution', async () => {
     const user = userEvent.setup()
     renderPage()
 
-    await user.click(screen.getByRole('button', { name: 'Reflektory' }))
+    await user.click(screen.getByRole('radio', { name: 'Reflektory' }))
 
     const table = await screen.findByTestId('amateur-reflectors-table')
     expect(within(table).getByText('M17-PL1')).toBeInTheDocument()
@@ -429,7 +459,7 @@ describe('AmateurPage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    await user.click(screen.getByRole('button', { name: 'Węzły' }))
+    await user.click(screen.getByRole('radio', { name: 'Węzły' }))
     await screen.findByTestId('amateur-nodes-table')
     expect(nodeRequests.at(-1)?.searchParams.get('offset')).toBe('0')
 
@@ -451,5 +481,201 @@ describe('AmateurPage', () => {
     expect(
       screen.getByTestId('amateur-pending-networks'),
     ).toHaveTextContent(AMATEUR_DVREF_PENDING)
+  })
+
+  it('translates unknown node statuses instead of showing raw codes', async () => {
+    server.use(nodesHandler([makeNode({ status: 'mystery_status' })]))
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(screen.getByRole('radio', { name: 'Węzły' }))
+    const table = await screen.findByTestId('amateur-nodes-table')
+
+    expect(within(table).getByText(UNKNOWN_LABEL)).toBeInTheDocument()
+    expect(
+      within(table).queryByText('mystery_status'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('restores nodes filters and page from the URL and follows back navigation', async () => {
+    const user = userEvent.setup()
+    server.use(nodesHandler([makeNode()], 120))
+    const { router } = renderSection(
+      '/open-data/amateur?segment=nodes&q=SP5&network=PZK&mode=DMR&country=all&status=on_air&page=2',
+    )
+
+    expect(
+      await screen.findByRole('searchbox', { name: 'Szukaj węzłów' }),
+    ).toHaveValue('SP5')
+    expect(await screen.findByText('Strona 2 z 3')).toBeInTheDocument()
+    await waitFor(() => {
+      const url = nodeRequests.at(-1)
+      expect(url?.searchParams.get('q')).toBe('SP5')
+      expect(url?.searchParams.get('network')).toBe('PZK')
+      expect(url?.searchParams.get('mode')).toBe('DMR')
+      expect(url?.searchParams.get('country')).toBe('all')
+      expect(url?.searchParams.get('status')).toBe('on_air')
+      expect(url?.searchParams.get('offset')).toBe('50')
+    })
+
+    await user.click(
+      screen.getByRole('button', { name: 'Wyczyść filtry' }),
+    )
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('?segment=nodes')
+      const url = nodeRequests.at(-1)
+      expect(url?.searchParams.get('q')).toBeNull()
+      expect(url?.searchParams.get('country')).toBe('PL')
+      expect(url?.searchParams.get('offset')).toBe('0')
+    })
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+    await waitFor(() => {
+      expect(router.state.location.search).toBe(
+        '?segment=nodes&q=SP5&network=PZK&mode=DMR&country=all&status=on_air&page=2',
+      )
+    })
+    expect(
+      await screen.findByRole('searchbox', { name: 'Szukaj węzłów' }),
+    ).toHaveValue('SP5')
+    expect(await screen.findByText('Strona 2 z 3')).toBeInTheDocument()
+  })
+
+  it('keeps the search draft while typing and commits after debounce', async () => {
+    server.use(nodesHandler([makeNode()]))
+    const { router } = renderSection('/open-data/amateur?segment=nodes')
+
+    await screen.findByTestId('amateur-nodes-table')
+    const searchbox = screen.getByRole('searchbox', {
+      name: 'Szukaj węzłów',
+    })
+    const requestCount = nodeRequests.length
+
+    fireEvent.change(searchbox, { target: { value: 'SP5 ' } })
+
+    expect(searchbox).toHaveValue('SP5 ')
+    expect(router.state.location.search).toBe('?segment=nodes')
+    expect(nodeRequests.length).toBe(requestCount)
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe(
+        '?segment=nodes&q=SP5',
+      )
+    })
+    expect(searchbox).toHaveValue('SP5 ')
+    await waitFor(() => {
+      expect(nodeRequests.at(-1)?.searchParams.get('q')).toBe('SP5')
+    })
+  })
+
+  it('shows an exclusive retryable error without empty state or pagination', async () => {
+    server.use(
+      networksHandler(),
+      http.get('/api/v1/amateur/nodes', () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'boom' } },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    renderSection('/open-data/amateur?segment=nodes')
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/błąd serwera/i)
+    expect(
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText(/worker nie uruchomił się jeszcze/i),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('navigation', { name: 'Paginacja' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByTestId('amateur-nodes-table'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('reports a secondary networks failure while keeping rows visible', async () => {
+    server.use(
+      http.get('/api/v1/amateur/networks', () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'boom' } },
+          { status: 500 },
+        ),
+      ),
+      talkgroupsHandler(),
+    )
+
+    renderSection()
+
+    expect(
+      await screen.findByTestId('amateur-talkgroups-table'),
+    ).toBeInTheDocument()
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Nie udało się pobrać katalogu sieci amatorskich. Filtry sieci mogą być niepełne.',
+    )
+    expect(
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
+    ).toBeInTheDocument()
+  })
+
+  it('shows a loading state instead of a blank list while data is pending', async () => {
+    let resolveRequest: (() => void) | undefined
+    const pending = new Promise<void>((resolve) => {
+      resolveRequest = resolve
+    })
+    server.use(
+      networksHandler(),
+      http.get('/api/v1/amateur/talkgroups', async () => {
+        await pending
+        return HttpResponse.json({
+          items: [makeTalkgroup()],
+          total: 1,
+          limit: 50,
+          offset: 0,
+        })
+      }),
+    )
+
+    renderSection()
+
+    expect(await screen.findByTestId('open-data-amateur')).toBeInTheDocument()
+    expect(
+      document.querySelector(
+        '[data-slot="loading-state"][data-variant="table"]',
+      ),
+    ).not.toBeNull()
+    expect(
+      screen.queryByText(/worker nie uruchomił się jeszcze/i),
+    ).not.toBeInTheDocument()
+
+    await act(async () => {
+      resolveRequest?.()
+    })
+    expect(
+      await screen.findByTestId('amateur-talkgroups-table'),
+    ).toBeInTheDocument()
+  })
+
+  it('wraps long reflector identifiers and renders mobile cards', async () => {
+    installMobileMatchMedia()
+    const longId = `M17-${'x'.repeat(180)}`
+    server.use(
+      networksHandler(),
+      reflectorsHandler([makeReflector({ designator: longId, external_id: longId })]),
+    )
+
+    renderSection('/open-data/amateur?segment=reflectors')
+
+    expect(await screen.findByText(longId)).toHaveClass('break-all')
+    expect(
+      document.querySelector('[data-slot="data-table-cards"]'),
+    ).not.toBeNull()
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
   })
 })

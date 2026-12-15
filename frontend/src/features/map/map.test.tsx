@@ -72,7 +72,10 @@ import {
   MARITIME_WIND_STATUS_LEGEND,
 } from '@/features/maritime/maritime'
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
-import { LORAWAN_ATTRIBUTION } from '@/lib/lorawan'
+import {
+  LORAWAN_ATTRIBUTION,
+  LORAWAN_PENDING_TITLE,
+} from '@/lib/lorawan'
 import { formatDateTime } from '@/lib/format'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
@@ -2678,7 +2681,8 @@ describe('MapView', () => {
     expect(html).toContain('2')
     expect(html).toContain('0 m (zgłoszone 0 — prawdopodobnie nieznane)')
     expect(html).toContain('EU_863_870')
-    expect(html).toContain('inferred_pl')
+    expect(html).toContain('Wnioskowany z bbox PL')
+    expect(html).not.toContain('inferred_pl')
     expect(html).toContain('Aktualizacja źródła')
     expect(html).toContain('2025')
     expect(html).toContain(LORAWAN_ATTRIBUTION)
@@ -2887,10 +2891,8 @@ describe('MapView', () => {
       'aria-describedby',
       'lorawan-toggle-pending',
     )
-    expect(screen.getByTitle('Pending data-reuse permission')).toBeVisible()
-    expect(
-      screen.getByText('Pending data-reuse permission'),
-    ).toBeVisible()
+    expect(screen.getByTitle(LORAWAN_PENDING_TITLE)).toBeVisible()
+    expect(screen.getByText(LORAWAN_PENDING_TITLE)).toBeVisible()
   })
 
   it('updates the source tile templates when asOf changes', async () => {

@@ -1,10 +1,16 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { server } from '@/test/msw'
-import { renderWithProviders } from '@/test/render'
+import { renderApp, renderWithProviders } from '@/test/render'
 import { formatDateTime } from '@/lib/format'
 import type { AtlasProbe, InfraSource } from '@/types/api'
 
@@ -108,6 +114,26 @@ function renderPage() {
   return renderWithProviders(<AtlasPage />)
 }
 
+function renderSection(route = '/open-data/atlas') {
+  return renderApp({ route })
+}
+
+function installMobileMatchMedia() {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn((query: string) => ({
+      matches: query === '(max-width: 767px)',
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  )
+}
+
 async function selectOption(
   user: ReturnType<typeof userEvent.setup>,
   combobox: string,
@@ -131,6 +157,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 describe('AtlasPage', () => {
@@ -352,12 +379,152 @@ describe('AtlasPage', () => {
     renderPage()
 
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('Nie udało się pobrać próbników RIPE Atlas')
+    expect(alert).toHaveTextContent(/błąd serwera/i)
     expect(
       within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
     ).toBeInTheDocument()
+    expect(
+      screen.queryByText(/worker nie uruchomił się jeszcze/i),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('navigation', { name: 'Paginacja' }),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByTestId('atlas-probes-table')).not.toBeInTheDocument()
     expect(screen.getByTestId('atlas-attribution')).toHaveTextContent(
       ATLAS_ATTRIBUTION,
     )
+  })
+
+  it('restores status, search and page from the URL and follows back navigation', async () => {
+    const user = userEvent.setup()
+    server.use(
+      sourcesHandler(),
+      http.get('/api/infra/v1/probes', ({ request }) => {
+        const url = new URL(request.url)
+        requests.probes.push(url)
+        return HttpResponse.json({
+          items: [makeProbe()],
+          total: 120,
+          limit: 50,
+          offset: Number(url.searchParams.get('offset') ?? 0),
+        })
+      }),
+    )
+    const { router } = renderSection(
+      '/open-data/atlas?status=all&q=1001&page=2',
+    )
+
+    expect(
+      await screen.findByRole('searchbox', {
+        name: 'Szukaj próbnika RIPE Atlas',
+      }),
+    ).toHaveValue('1001')
+    expect(await screen.findByText('Strona 2 z 3')).toBeInTheDocument()
+    await waitFor(() => {
+      const url = requests.probes.at(-1)
+      expect(url?.searchParams.get('status')).toBe('all')
+      expect(url?.searchParams.get('country')).toBe('PL')
+      expect(url?.searchParams.get('q')).toBe('1001')
+      expect(url?.searchParams.get('offset')).toBe('50')
+    })
+
+    await user.click(
+      screen.getByRole('button', { name: 'Wyczyść filtry' }),
+    )
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('')
+      const url = requests.probes.at(-1)
+      expect(url?.searchParams.get('status')).toBe('connected')
+      expect(url?.searchParams.get('q')).toBeNull()
+      expect(url?.searchParams.get('offset')).toBe('0')
+    })
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+    await waitFor(() => {
+      expect(router.state.location.search).toBe(
+        '?status=all&q=1001&page=2',
+      )
+    })
+    expect(
+      await screen.findByRole('searchbox', {
+        name: 'Szukaj próbnika RIPE Atlas',
+      }),
+    ).toHaveValue('1001')
+    expect(await screen.findByText('Strona 2 z 3')).toBeInTheDocument()
+  })
+
+  it('keeps the search draft while typing and commits after debounce', async () => {
+    server.use(sourcesHandler(), probesHandler())
+    const { router } = renderSection()
+
+    await screen.findByTestId('atlas-probes-table')
+    const searchbox = screen.getByRole('searchbox', {
+      name: 'Szukaj próbnika RIPE Atlas',
+    })
+    const requestCount = requests.probes.length
+
+    fireEvent.change(searchbox, { target: { value: '1001 ' } })
+
+    expect(searchbox).toHaveValue('1001 ')
+    expect(router.state.location.search).toBe('')
+    expect(requests.probes.length).toBe(requestCount)
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('?q=1001')
+    })
+    expect(searchbox).toHaveValue('1001 ')
+    await waitFor(() => {
+      expect(requests.probes.at(-1)?.searchParams.get('q')).toBe('1001')
+    })
+  })
+
+  it('shows a loading state instead of a blank list while data is pending', async () => {
+    let resolveRequest: (() => void) | undefined
+    const pending = new Promise<void>((resolve) => {
+      resolveRequest = resolve
+    })
+    server.use(
+      sourcesHandler(),
+      http.get('/api/infra/v1/probes', async () => {
+        await pending
+        return HttpResponse.json(page([makeProbe()], 1))
+      }),
+    )
+
+    renderSection()
+
+    expect(await screen.findByTestId('open-data-atlas')).toBeInTheDocument()
+    expect(
+      document.querySelector(
+        '[data-slot="loading-state"][data-variant="table"]',
+      ),
+    ).not.toBeNull()
+    expect(
+      screen.queryByText(/worker nie uruchomił się jeszcze/i),
+    ).not.toBeInTheDocument()
+
+    await act(async () => {
+      resolveRequest?.()
+    })
+    expect(await screen.findByTestId('atlas-probes-table')).toBeInTheDocument()
+  })
+
+  it('wraps long probe tags and renders mobile cards', async () => {
+    installMobileMatchMedia()
+    const longTag = `tag-${'x'.repeat(180)}`
+    server.use(
+      sourcesHandler(),
+      probesHandler(() => [makeProbe({ tags: [longTag] })]),
+    )
+
+    renderSection()
+
+    expect(await screen.findByText(longTag)).toHaveClass('break-all')
+    expect(
+      document.querySelector('[data-slot="data-table-cards"]'),
+    ).not.toBeNull()
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
   })
 })

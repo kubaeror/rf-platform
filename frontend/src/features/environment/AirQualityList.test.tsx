@@ -1,4 +1,10 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import {
@@ -12,7 +18,7 @@ import {
 } from 'vitest'
 
 import { server } from '@/test/msw'
-import { renderWithProviders } from '@/test/render'
+import { renderApp, renderWithProviders } from '@/test/render'
 import type {
   AirQualityStation,
   AirQualitySummary,
@@ -39,6 +45,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 function makeSource(overrides: Partial<EnvironmentSource> = {}): EnvironmentSource {
@@ -135,6 +142,26 @@ function stationsHandler(
 
 function renderList() {
   return renderWithProviders(<AirQualityList />, { route: '/open-data' })
+}
+
+function renderSection(route = '/open-data/air-quality') {
+  return renderApp({ route })
+}
+
+function installMobileMatchMedia() {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn((query: string) => ({
+      matches: query === '(max-width: 767px)',
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  )
 }
 
 async function selectOption(
@@ -295,5 +322,188 @@ describe('AirQualityList', () => {
     expect(
       await screen.findByText(/worker nie uruchomił się jeszcze/i),
     ).toBeInTheDocument()
+  })
+
+  it('restores filters and page from the URL and follows back navigation', async () => {
+    const user = userEvent.setup()
+    server.use(
+      summaryHandler(),
+      http.get(
+        '/api/v1/environment/air-quality/stations',
+        ({ request }) => {
+          const url = new URL(request.url)
+          listRequests.push(url)
+          return HttpResponse.json({
+            items: [makeStation()],
+            total: 120,
+            limit: 50,
+            offset: Number(url.searchParams.get('offset') ?? 0),
+          })
+        },
+      ),
+    )
+    const { router } = renderSection(
+      '/open-data/air-quality?q=Warszawa&aqi=3&page=2',
+    )
+
+    expect(
+      await screen.findByRole('searchbox', {
+        name: 'Szukaj stacji jakości powietrza',
+      }),
+    ).toHaveValue('Warszawa')
+    expect(await screen.findByText('Strona 2 z 3')).toBeInTheDocument()
+    await waitFor(() => {
+      const url = listRequests.at(-1)
+      expect(url?.searchParams.get('q')).toBe('Warszawa')
+      expect(url?.searchParams.get('aqi')).toBe('3')
+      expect(url?.searchParams.get('offset')).toBe('50')
+    })
+
+    await user.click(
+      screen.getByRole('button', { name: 'Wyczyść filtry' }),
+    )
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('')
+      expect(listRequests.at(-1)?.searchParams.get('aqi')).toBeNull()
+      expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('0')
+    })
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+    await waitFor(() => {
+      expect(router.state.location.search).toBe(
+        '?q=Warszawa&aqi=3&page=2',
+      )
+    })
+    expect(
+      await screen.findByRole('searchbox', {
+        name: 'Szukaj stacji jakości powietrza',
+      }),
+    ).toHaveValue('Warszawa')
+    expect(await screen.findByText('Strona 2 z 3')).toBeInTheDocument()
+  })
+
+  it('keeps the search draft while typing and commits after debounce', async () => {
+    server.use(summaryHandler(), stationsHandler(() => [makeStation()]))
+    const { router } = renderSection()
+
+    const searchbox = await screen.findByRole('searchbox', {
+      name: 'Szukaj stacji jakości powietrza',
+    })
+    const requestCount = listRequests.length
+
+    fireEvent.change(searchbox, { target: { value: 'Warszawa ' } })
+
+    expect(searchbox).toHaveValue('Warszawa ')
+    expect(router.state.location.search).toBe('')
+    expect(listRequests.length).toBe(requestCount)
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('?q=Warszawa')
+    })
+    expect(searchbox).toHaveValue('Warszawa ')
+    await waitFor(() => {
+      expect(listRequests.at(-1)?.searchParams.get('q')).toBe('Warszawa')
+    })
+  })
+
+  it('shows an exclusive retryable error without empty state or pagination', async () => {
+    server.use(
+      summaryHandler(),
+      http.get('/api/v1/environment/air-quality/stations', () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'boom' } },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    renderSection()
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/błąd serwera/i)
+    expect(
+      screen.queryByText(/worker nie uruchomił się jeszcze/i),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('navigation', { name: 'Paginacja' }),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByTestId('air-quality-row')).not.toBeInTheDocument()
+  })
+
+  it('keeps stations visible and reports a secondary summary failure', async () => {
+    server.use(
+      http.get(
+        '/api/v1/environment/air-quality/summary',
+        () =>
+          HttpResponse.json(
+            { error: { code: 'internal', message: 'boom' } },
+            { status: 500 },
+          ),
+      ),
+      stationsHandler(() => [makeStation()]),
+    )
+
+    renderSection()
+
+    expect(await screen.findByTestId('air-quality-row')).toBeInTheDocument()
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Nie udało się pobrać podsumowania jakości powietrza.',
+    )
+    expect(
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('air-quality-summary')).not.toBeInTheDocument()
+  })
+
+  it('shows a loading state instead of a blank list while data is pending', async () => {
+    let resolveRequest: (() => void) | undefined
+    const pending = new Promise<void>((resolve) => {
+      resolveRequest = resolve
+    })
+    server.use(
+      summaryHandler(),
+      http.get(
+        '/api/v1/environment/air-quality/stations',
+        async () => {
+          await pending
+          return HttpResponse.json(page([makeStation()]))
+        },
+      ),
+    )
+
+    renderSection()
+
+    expect(await screen.findByTestId('open-data-air-quality')).toBeInTheDocument()
+    expect(
+      document.querySelector('[data-slot="loading-state"]'),
+    ).not.toBeNull()
+    expect(
+      screen.queryByText(/worker nie uruchomił się jeszcze/i),
+    ).not.toBeInTheDocument()
+
+    await act(async () => {
+      resolveRequest?.()
+    })
+    expect(await screen.findByTestId('air-quality-row')).toBeInTheDocument()
+  })
+
+  it('wraps long station identifiers and renders mobile cards', async () => {
+    installMobileMatchMedia()
+    const longId = `station-${'x'.repeat(180)}`
+    server.use(
+      summaryHandler(),
+      stationsHandler(() => [makeStation({ external_id: longId })]),
+    )
+
+    renderList()
+
+    expect(await screen.findByText(longId)).toHaveClass('break-all')
+    expect(
+      document.querySelector('[data-slot="data-table-cards"]'),
+    ).not.toBeNull()
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
   })
 })

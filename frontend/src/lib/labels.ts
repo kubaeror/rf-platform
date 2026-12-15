@@ -473,6 +473,104 @@ const openDataSourceLabels = {
   UKE_NUMBERING: 'UKE — tablice zagospodarowania numeracji',
 } as const
 
+const lorawanPlacementLabels = {
+  OUTDOOR: 'Zewnętrzna',
+  INDOOR: 'Wewnętrzna',
+} as const
+
+const lorawanFrequencyPlanSourceLabels = {
+  inferred_pl: 'Wnioskowany z bbox PL',
+  unknown: 'Nieznany',
+} as const
+
+const dabScopeLabels = {
+  national: 'Krajowa',
+  regional: 'Regionalna',
+  local: 'Lokalna',
+  experimental: 'Eksperymentalna',
+  unknown: 'Inna',
+} as const
+
+const dvbScopeLabels = {
+  national: 'Krajowa',
+  local: 'Lokalna',
+  experimental: 'Eksperymentalna',
+  cross_border: 'Przygraniczna',
+  unknown: 'Inna',
+} as const
+
+const maritimeFeatureTypeLabels = {
+  EEZ: 'Wyłączna strefa ekonomiczna',
+  TERRITORIAL_SEA: 'Morze terytorialne',
+  CONTIGUOUS_ZONE: 'Strefa przyległa',
+  BASELINE: 'Linia podstawowa',
+  COASTLINE: 'Linia brzegowa',
+  PORT: 'Port',
+  ROADSTEAD: 'Reda',
+  MARINA: 'Marina',
+  WRECK: 'Wrak',
+  RESTRICTED_ZONE: 'Strefa ograniczeń',
+  TRAFFIC_ROUTE: 'Szlak żeglugowy',
+  CABLE_PIPELINE: 'Kabel/rurociąg',
+  SAFETY_ZONE: 'Strefa bezpieczeństwa',
+  WIND_FARM: 'Morska farma wiatrowa',
+  INVESTMENT_PERMIT: 'Pozwolenie inwestycyjne',
+  WIND_FARM_POINT: 'Farma wiatrowa (punkt)',
+  WIND_FARM_AREA: 'Farma wiatrowa (obszar)',
+  PIPELINE: 'Rurociąg',
+  PORT_POINT: 'Port (punkt)',
+} as const
+
+const maritimeStatusLabels = {
+  operational: 'Eksploatowana',
+  construction: 'W budowie',
+  planned: 'Planowana',
+  approved: 'Zatwierdzona',
+  active: 'Aktywna',
+  decommissioned: 'Wyłączona',
+  'in use': 'Eksploatowana',
+  obowiązujący: 'Obowiązujący',
+  obowiązująca: 'Obowiązująca',
+  obowiązujące: 'Obowiązujące',
+  planowany: 'Planowany',
+  planowana: 'Planowana',
+  planowane: 'Planowane',
+  uchylony: 'Uchylony',
+  uchylona: 'Uchylona',
+  wykreślony: 'Wykreślony',
+  wykreślona: 'Wykreślona',
+} as const
+
+const maritimeSubstrateLabels = {
+  'coarse substrate': 'Grube osady',
+  'mixed sediment': 'Osady mieszane',
+  'fine sediment': 'Drobne osady',
+  'hard substrate': 'Twarde dno',
+  'soft substrate': 'Miękkie dno',
+  mud: 'Muły',
+  sand: 'Piaski',
+  gravel: 'Żwir',
+  rock: 'Twarde dno',
+} as const
+
+const maritimeBiozoneLabels = {
+  infralittoral: 'Infralitoral',
+  circalittoral: 'Cyrkalitoral',
+  'offshore circalittoral': 'Cyrkalitoral głęboki',
+  supralittoral: 'Supralitoral',
+  mediolittoral: 'Mediolitoral',
+  bathyal: 'Batial',
+  abyssal: 'Abysal',
+} as const
+
+const maritimeSourceLabels = {
+  sipam: 'SIPAM',
+  emodnet_bathy: 'EMODnet Batymetria',
+  emodnet_habitats: 'EMODnet Siedliska',
+  emodnet_ha: 'EMODnet Aktywność człowieka',
+  emodnet: 'EMODnet',
+} as const
+
 export const LABEL_GROUPS = {
   stationStatus: stationStatusLabels,
   stationKind: stationKindLabels,
@@ -519,6 +617,15 @@ export const LABEL_GROUPS = {
   btsOperator: btsOperatorLabels,
   amateurStatus: amateurStatusLabels,
   atlasStatus: atlasStatusLabels,
+  lorawanPlacement: lorawanPlacementLabels,
+  lorawanFrequencyPlanSource: lorawanFrequencyPlanSourceLabels,
+  dabScope: dabScopeLabels,
+  dvbScope: dvbScopeLabels,
+  maritimeFeatureType: maritimeFeatureTypeLabels,
+  maritimeStatus: maritimeStatusLabels,
+  maritimeSubstrate: maritimeSubstrateLabels,
+  maritimeBiozone: maritimeBiozoneLabels,
+  maritimeSource: maritimeSourceLabels,
   satelliteStatus: satelliteStatusLabels,
   satelliteCategory: satelliteCategoryLabels,
   operatorStatus: operatorStatusLabels,

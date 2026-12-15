@@ -1,6 +1,8 @@
 import type { ExpressionSpecification } from '@maplibre/maplibre-gl-style-spec'
 
+import type { StatusTone } from '@/components/data/status-badge'
 import { EMPTY_VALUE, formatDateTime } from '@/lib/format'
+import { labelOf } from '@/lib/labels'
 
 /**
  * Exact Phase C13a attribution. RIPE Atlas data is published by RIPE NCC for
@@ -31,22 +33,13 @@ export const ATLAS_STATUS_COLORS = {
 
 export type AtlasStatus = keyof typeof ATLAS_STATUS_COLORS
 
-const ATLAS_STATUS_LABELS: Record<AtlasStatus, string> = {
-  connected: 'Połączony',
-  disconnected: 'Rozłączony',
-  abandoned: 'Porzucony',
-  never_connected: 'Nigdy niepołączony',
-  written_off: 'Wycofany',
-  other: 'Inny',
-}
-
 export const ATLAS_STATUS_LEGEND: readonly {
   status: AtlasStatus
   label: string
   color: string
 }[] = (Object.keys(ATLAS_STATUS_COLORS) as AtlasStatus[]).map((status) => ({
   status,
-  label: ATLAS_STATUS_LABELS[status],
+  label: labelOf('atlasStatus', status),
   color: ATLAS_STATUS_COLORS[status],
 }))
 
@@ -72,7 +65,23 @@ export function normalizeAtlasStatus(value: unknown): AtlasStatus {
 
 /** Polish label for a probe status. */
 export function atlasStatusLabel(value: unknown): string {
-  return ATLAS_STATUS_LABELS[normalizeAtlasStatus(value)]
+  return labelOf('atlasStatus', normalizeAtlasStatus(value))
+}
+
+/** Semantic badge tone for a probe status. */
+export function atlasStatusTone(value: unknown): StatusTone {
+  switch (normalizeAtlasStatus(value)) {
+    case 'connected':
+      return 'success'
+    case 'disconnected':
+      return 'warning'
+    case 'never_connected':
+      return 'danger'
+    case 'written_off':
+      return 'info'
+    default:
+      return 'neutral'
+  }
 }
 
 /** Badge variant for a probe status. */

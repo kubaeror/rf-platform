@@ -1,4 +1,10 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import {
@@ -12,9 +18,9 @@ import {
   vi,
 } from 'vitest'
 
-import { LORAWAN_ATTRIBUTION } from '@/lib/lorawan'
+import { LORAWAN_ATTRIBUTION, LORAWAN_PENDING_TITLE } from '@/lib/lorawan'
 import { server } from '@/test/msw'
-import { renderWithProviders } from '@/test/render'
+import { renderApp, renderWithProviders } from '@/test/render'
 import type { LorawanGatewayGroup } from '@/types/api'
 
 import { LorawanList } from './LorawanList'
@@ -35,6 +41,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 afterAll(() => {
@@ -97,6 +104,26 @@ function renderList() {
   return renderWithProviders(<LorawanList />, { route: '/open-data' })
 }
 
+function renderSection(route = '/open-data/lorawan') {
+  return renderApp({ route })
+}
+
+function installMobileMatchMedia() {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn((query: string) => ({
+      matches: query === '(max-width: 767px)',
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  )
+}
+
 async function selectOption(
   user: ReturnType<typeof userEvent.setup>,
   combobox: string,
@@ -123,7 +150,12 @@ describe('LorawanList', () => {
     expect(within(row).getByText('000013 / ttn')).toBeInTheDocument()
     expect(within(row).getByText('00:00:00:00:00:00:00:01')).toBeInTheDocument()
     expect(within(row).getByText('Online')).toBeInTheDocument()
-    expect(within(row).getByText('OUTDOOR')).toBeInTheDocument()
+    expect(within(row).getByText('Zewnętrzna')).toBeInTheDocument()
+    expect(within(row).queryByText('OUTDOOR')).not.toBeInTheDocument()
+    expect(
+      within(row).getByText('Wnioskowany z bbox PL'),
+    ).toBeInTheDocument()
+    expect(within(row).queryByText(/inferred_pl/)).not.toBeInTheDocument()
     expect(within(row).getByText('110 m')).toBeInTheDocument()
     expect(within(row).getByText('12 min temu')).toBeInTheDocument()
     const provenance = screen.getByTestId('lorawan-provenance')
@@ -217,7 +249,7 @@ describe('LorawanList', () => {
     await selectOption(
       user,
       'Filtr umiejscowienia anteny LoRaWAN',
-      'OUTDOOR',
+      'Zewnętrzna',
     )
     await waitFor(() => {
       expect(gatewayRequests.at(-1)?.searchParams.get('placement')).toBe(
@@ -234,7 +266,8 @@ describe('LorawanList', () => {
 
     const banner = await screen.findByTestId('lorawan-pending-banner')
     expect(banner).toHaveTextContent(/oczekuje na pisemną zgodę/i)
-    expect(banner).toHaveTextContent('Pending data-reuse permission')
+    expect(banner).toHaveTextContent(LORAWAN_PENDING_TITLE)
+    expect(banner).not.toHaveTextContent('Pending data-reuse permission')
     expect(banner).toHaveTextContent(/lista pozostaje dostępna/i)
     expect(banner).not.toHaveTextContent(/lista pozostaje wyłączona/i)
 
@@ -262,5 +295,172 @@ describe('LorawanList', () => {
     await waitFor(() => {
       expect(gatewayRequests.at(-1)?.searchParams.get('offset')).toBe('50')
     })
+  })
+
+  it('restores filters and page from the URL and follows back navigation', async () => {
+    const user = userEvent.setup()
+    server.use(gatewayHandler(() => [makeGateway()], 120))
+    const { router } = renderSection(
+      '/open-data/lorawan?q=gateway&online=ONLINE&tenant=ttn&placement=OUTDOOR&page=2',
+    )
+
+    expect(
+      await screen.findByRole('searchbox', {
+        name: 'Szukaj bramki LoRaWAN',
+      }),
+    ).toHaveValue('gateway')
+    expect(await screen.findByText('Strona 2 z 3')).toBeInTheDocument()
+    await waitFor(() => {
+      const url = gatewayRequests.at(-1)
+      expect(url?.searchParams.get('q')).toBe('gateway')
+      expect(url?.searchParams.get('online')).toBe('true')
+      expect(url?.searchParams.get('tenant')).toBe('ttn')
+      expect(url?.searchParams.get('placement')).toBe('OUTDOOR')
+      expect(url?.searchParams.get('offset')).toBe('50')
+    })
+
+    await user.click(
+      screen.getByRole('button', { name: 'Wyczyść filtry' }),
+    )
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('')
+      expect(gatewayRequests.at(-1)?.searchParams.get('offset')).toBe('0')
+    })
+    expect(
+      screen.getByRole('searchbox', { name: 'Szukaj bramki LoRaWAN' }),
+    ).toHaveValue('')
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe(
+        '?q=gateway&online=ONLINE&tenant=ttn&placement=OUTDOOR&page=2',
+      )
+    })
+    expect(
+      await screen.findByRole('searchbox', {
+        name: 'Szukaj bramki LoRaWAN',
+      }),
+    ).toHaveValue('gateway')
+    expect(await screen.findByText('Strona 2 z 3')).toBeInTheDocument()
+  })
+
+  it('keeps the search draft while typing and commits after debounce', async () => {
+    server.use(gatewayHandler(() => [makeGateway()]))
+    const { router } = renderSection()
+
+    const searchbox = await screen.findByRole('searchbox', {
+      name: 'Szukaj bramki LoRaWAN',
+    })
+    const requestCount = gatewayRequests.length
+
+    fireEvent.change(searchbox, { target: { value: 'gateway ' } })
+
+    expect(searchbox).toHaveValue('gateway ')
+    expect(router.state.location.search).toBe('')
+    expect(gatewayRequests.length).toBe(requestCount)
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('?q=gateway')
+    })
+    expect(searchbox).toHaveValue('gateway ')
+    await waitFor(() => {
+      expect(gatewayRequests.at(-1)?.searchParams.get('q')).toBe('gateway')
+    })
+  })
+
+  it('shows an exclusive retryable error without empty state or pagination', async () => {
+    server.use(
+      http.get('/api/v1/lorawan/gateways', () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'boom' } },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    renderSection()
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/błąd serwera/i)
+    expect(
+      screen.queryByText(/worker nie uruchomił się jeszcze/i),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('navigation', { name: 'Paginacja' }),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByTestId('lorawan-row')).not.toBeInTheDocument()
+    expect(screen.getByTestId('lorawan-pending-banner')).toBeVisible()
+  })
+
+  it('shows a loading state instead of a blank list while data is pending', async () => {
+    let resolveRequest: (() => void) | undefined
+    const pending = new Promise<void>((resolve) => {
+      resolveRequest = resolve
+    })
+    server.use(
+      http.get('/api/v1/lorawan/gateways', async () => {
+        await pending
+        return HttpResponse.json({
+          items: [makeGateway()],
+          total: 1,
+          limit: 50,
+          offset: 0,
+        })
+      }),
+    )
+
+    renderSection()
+
+    expect(await screen.findByTestId('open-data-lorawan')).toBeInTheDocument()
+    expect(
+      screen.getByTestId('lorawan-pending-banner'),
+    ).toBeInTheDocument()
+    expect(
+      document.querySelector('[data-slot="loading-state"]'),
+    ).not.toBeNull()
+    expect(
+      screen.queryByText(/worker nie uruchomił się jeszcze/i),
+    ).not.toBeInTheDocument()
+
+    await act(async () => {
+      resolveRequest?.()
+    })
+    expect(await screen.findByTestId('lorawan-row')).toBeInTheDocument()
+  })
+
+  it('wraps long gateway identifiers without fixed widths', async () => {
+    const longId = `pb:000013:ttn:${'x'.repeat(180)}`
+    server.use(
+      gatewayHandler(() => [
+        makeGateway({
+          external_id: longId,
+          registration_ids: [longId],
+        }),
+      ]),
+    )
+
+    renderList()
+
+    const externalId = await screen.findByText(longId)
+    expect(externalId).toHaveClass('break-all')
+    expect(screen.getByTestId('lorawan-registrations')).toHaveClass(
+      'break-all',
+    )
+  })
+
+  it('renders gateway rows as mobile cards below 768px', async () => {
+    installMobileMatchMedia()
+    server.use(gatewayHandler(() => [makeGateway()]))
+
+    renderList()
+
+    expect(await screen.findByText('gateway-1')).toBeInTheDocument()
+    expect(
+      document.querySelector('[data-slot="data-table-cards"]'),
+    ).not.toBeNull()
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
   })
 })

@@ -1,12 +1,48 @@
 import type { ExpressionSpecification } from '@maplibre/maplibre-gl-style-spec'
 
+import type { StatusTone } from '@/components/data/status-badge'
 import { apiFetch } from '@/lib/api'
 import {
   EMPTY_VALUE,
   formatDateTime,
   formatFrequencyHz,
 } from '@/lib/format'
+import { labelOf } from '@/lib/labels'
 import type { AmateurNode } from '@/types/api'
+
+/** Default country scope for amateur nodes and reflectors (Poland-first). */
+export const AMATEUR_COUNTRY_DEFAULT = 'PL'
+export const AMATEUR_COUNTRY_ALL = 'all'
+
+/** Modes decoded from the PZK mode bitmask and exposed by the summary API. */
+export const AMATEUR_MODES = [
+  'FM',
+  'D-STAR',
+  'ATV',
+  'DMR',
+  'P25',
+  'C4FM',
+  'TETRA',
+  'M17',
+  'AllStar',
+] as const
+
+export const AMATEUR_STATUSES = [
+  'on_air',
+  'off_air',
+  'unknown',
+  'testing',
+  'building',
+  'planned',
+] as const
+
+export const AMATEUR_SEGMENTS = [
+  'talkgroups',
+  'nodes',
+  'reflectors',
+] as const
+
+export type AmateurSegment = (typeof AMATEUR_SEGMENTS)[number]
 
 /**
  * Exact Phase C8a source attributions. PZK is private/non-commercial only;
@@ -93,11 +129,26 @@ export const AMATEUR_STATUS_COLOR_EXPRESSION: ExpressionSpecification = [
 
 /** Polish label for a decoded PZK status. */
 export function amateurStatusLabel(status: string | null | undefined): string {
-  if (!status) {
-    return EMPTY_VALUE
+  return labelOf('amateurStatus', status)
+}
+
+/** Semantic badge tone for a decoded PZK status. */
+export function amateurStatusTone(
+  status: string | null | undefined,
+): StatusTone {
+  if (status === 'on_air') {
+    return 'success'
   }
 
-  return AMATEUR_STATUS_LABELS[status as AmateurStatus] ?? status
+  if (status === 'building' || status === 'testing') {
+    return 'warning'
+  }
+
+  if (status === 'planned') {
+    return 'info'
+  }
+
+  return 'neutral'
 }
 
 /** Badge variant for a decoded PZK status. */

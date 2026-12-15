@@ -2,6 +2,7 @@ import type { ExpressionSpecification } from '@maplibre/maplibre-gl-style-spec'
 
 import { apiFetch } from '@/lib/api'
 import { EMPTY_VALUE, formatFrequencyHz } from '@/lib/format'
+import { labelOf } from '@/lib/labels'
 import type { BroadcastSiteDetail } from '@/types/api'
 
 import {
@@ -33,14 +34,6 @@ export const DVB_SCOPE_COLORS = {
 } as const
 
 export type DvbScope = keyof typeof DVB_SCOPE_COLORS
-
-const DVB_SCOPE_LABELS: Record<DvbScope, string> = {
-  national: 'Krajowa',
-  local: 'Lokalna',
-  experimental: 'Eksperymentalna',
-  cross_border: 'Przygraniczna',
-  unknown: 'Inna',
-}
 
 /**
  * Legend entries. The map contract has no scope property, so UKE network
@@ -108,10 +101,10 @@ export function dvbNetworkScope(
 /** Polish label for a DVB scope, used by the list and its filters. */
 export function dvbScopeLabel(scope: string | null | undefined): string {
   if (!scope) {
-    return DVB_SCOPE_LABELS.unknown
+    return labelOf('dvbScope', 'unknown')
   }
 
-  return DVB_SCOPE_LABELS[scope as DvbScope] ?? scope
+  return labelOf('dvbScope', scope)
 }
 
 function networkContains(token: string): unknown[] {

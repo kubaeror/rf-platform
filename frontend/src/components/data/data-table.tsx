@@ -32,6 +32,8 @@ export interface DataTableProps<T> {
   rows: readonly T[]
   columns: readonly DataTableColumn<T>[]
   rowKey: (row: T, index: number) => string | number
+  /** Optional stable `data-testid` applied to each row/card. */
+  rowTestId?: (row: T, index: number) => string
   ariaLabel: string
   /** `cards` (default) swaps to a card list below 768px; `table` keeps the table. */
   mobileMode?: DataTableMobileMode
@@ -155,6 +157,7 @@ export function DataTable<T>({
   rows,
   columns,
   rowKey,
+  rowTestId,
   ariaLabel,
   mobileMode = 'cards',
   caption,
@@ -256,6 +259,7 @@ export function DataTable<T>({
             return (
               <li
                 key={rowKey(row, index)}
+                data-testid={rowTestId?.(row, index)}
                 data-slot="data-table-card"
                 className="min-w-0 rounded-xl border border-border bg-card p-3 text-sm text-card-foreground"
               >
@@ -338,6 +342,7 @@ export function DataTable<T>({
               return (
                 <tr
                   key={rowKey(row, index)}
+                  data-testid={rowTestId?.(row, index)}
                   data-slot="data-table-row"
                   {...(interactive
                     ? {

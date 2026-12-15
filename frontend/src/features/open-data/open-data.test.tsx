@@ -28,6 +28,7 @@ import type {
 } from '@/types/api'
 import { DAB_ATTRIBUTION } from '@/features/broadcast/dab'
 import { DVB_ATTRIBUTION } from '@/features/broadcast/dvb'
+import { LORAWAN_PENDING_TITLE } from '@/lib/lorawan'
 import {
   AMATEUR_BRANDMEISTER_ATTRIBUTION,
   AMATEUR_DVREF_PENDING,
@@ -867,7 +868,16 @@ describe('OpenDataPage', () => {
     expect(
       await screen.findByText(/oczekuje na pisemną zgodę/i),
     ).toBeInTheDocument()
-    expect(screen.getByText('Pending data-reuse permission')).toBeInTheDocument()
+    expect(screen.getByText(LORAWAN_PENDING_TITLE)).toBeInTheDocument()
+    expect(
+      screen.queryByText('Pending data-reuse permission'),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getAllByRole('heading', { level: 2 }),
+    ).toHaveLength(1)
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'LoRaWAN' }),
+    ).toBeInTheDocument()
   })
 
   it('opens the air-quality section with GIOŚ attribution and stations', async () => {
@@ -885,6 +895,13 @@ describe('OpenDataPage', () => {
     expect(screen.getByTestId('air-quality-provenance')).toHaveTextContent(
       'CC BY 4.0',
     )
+    expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1)
+    expect(
+      screen.getByRole('heading', {
+        level: 2,
+        name: 'Jakość powietrza',
+      }),
+    ).toBeInTheDocument()
   })
 
   it('opens the Radiofonia DAB+ section with UKE sites and attribution', async () => {
@@ -899,6 +916,13 @@ describe('OpenDataPage', () => {
       DAB_ATTRIBUTION,
     )
     expect(screen.getByTestId('dab-summary')).toHaveTextContent('Stacje: 99')
+    expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1)
+    expect(
+      screen.getByRole('heading', {
+        level: 2,
+        name: 'Radiofonia DAB+',
+      }),
+    ).toBeInTheDocument()
   })
 
   it('opens the Telewizja DVB-T section with UKE sites and attribution', async () => {
@@ -916,6 +940,13 @@ describe('OpenDataPage', () => {
     )
     expect(screen.getByTestId('dvb-summary')).toHaveTextContent('Stacje: 629')
     expect(screen.queryByText(/5G/)).not.toBeInTheDocument()
+    expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1)
+    expect(
+      screen.getByRole('heading', {
+        level: 2,
+        name: 'Telewizja DVB-T',
+      }),
+    ).toBeInTheDocument()
   })
 
   it('opens the Sieci amatorskie section with its three sections', async () => {
@@ -930,17 +961,24 @@ describe('OpenDataPage', () => {
     renderPage('/open-data/amateur')
 
     expect(
-      await screen.findByRole('button', { name: 'Talkgrupy' }),
-    ).toHaveAttribute('aria-pressed', 'true')
+      await screen.findByRole('radio', { name: 'Talkgrupy' }),
+    ).toHaveAttribute('aria-checked', 'true')
     expect(await screen.findByText('Poland')).toBeInTheDocument()
     expect(screen.getByTestId('amateur-attribution')).toHaveTextContent(
       AMATEUR_BRANDMEISTER_ATTRIBUTION,
     )
+    expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1)
+    expect(
+      screen.getByRole('heading', {
+        level: 2,
+        name: 'Sieci amatorskie',
+      }),
+    ).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Węzły' }))
+    await user.click(screen.getByRole('radio', { name: 'Węzły' }))
     expect(await screen.findByText('SR5PZK')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Reflektory' }))
+    await user.click(screen.getByRole('radio', { name: 'Reflektory' }))
     expect(await screen.findByText('M17-PL1')).toBeInTheDocument()
     expect(screen.getByTestId('amateur-attribution')).toHaveTextContent(
       AMATEUR_M17_ATTRIBUTION,
@@ -956,6 +994,15 @@ describe('OpenDataPage', () => {
     renderPage('/open-data/atlas')
 
     expect(await screen.findByTestId('open-data-atlas')).toBeInTheDocument()
+    expect(
+      screen.getAllByRole('heading', { level: 2 }),
+    ).toHaveLength(1)
+    expect(
+      screen.getByRole('heading', {
+        level: 2,
+        name: 'Infrastruktura sieci',
+      }),
+    ).toBeInTheDocument()
     expect(await screen.findByTestId('atlas-probes-table')).toBeInTheDocument()
     expect(screen.getByText('1001')).toBeInTheDocument()
     expect(screen.getByText('Połączony')).toBeInTheDocument()
@@ -1031,8 +1078,8 @@ describe('OpenDataPage', () => {
 
     expect(await screen.findByTestId('open-data-maritime')).toBeInTheDocument()
     expect(
-      screen.getByRole('button', { name: 'Strefy i porty' }),
-    ).toHaveAttribute('aria-pressed', 'true')
+      screen.getByRole('radio', { name: 'Strefy i porty' }),
+    ).toHaveAttribute('aria-checked', 'true')
     expect(
       await screen.findByText('Polska strefa ekonomiczna'),
     ).toBeInTheDocument()
@@ -1040,11 +1087,15 @@ describe('OpenDataPage', () => {
     expect(screen.getByTestId('maritime-attribution')).toHaveTextContent(
       MARITIME_SIPAM_ATTRIBUTION,
     )
+    expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1)
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Morze' }),
+    ).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Bezpieczeństwo' }))
+    await user.click(screen.getByRole('radio', { name: 'Bezpieczeństwo' }))
     expect(await screen.findByText('Wrak testowy')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Dno morskie' }))
+    await user.click(screen.getByRole('radio', { name: 'Dno morskie' }))
     expect(
       await screen.findByTestId('maritime-bathymetry-warning'),
     ).toHaveTextContent('nie do nawigacji')

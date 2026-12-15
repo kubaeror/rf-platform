@@ -1,18 +1,45 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  AIR_QUALITY_SEARCH_PARAM_KEYS,
+  AMATEUR_SEARCH_PARAM_KEYS,
+  ATLAS_SEARCH_PARAM_KEYS,
+  DAB_SEARCH_PARAM_KEYS,
+  DVB_SEARCH_PARAM_KEYS,
+  LORAWAN_SEARCH_PARAM_KEYS,
+  buildAirQualitySearch,
+  buildAmateurSearch,
+  buildAtlasSearch,
+  buildDabSearch,
+  buildDvbSearch,
   buildEquipmentSearch,
+  buildLorawanSearch,
+  buildMaritimeSearch,
   buildNumberingSearch,
   buildOperatorsSearch,
   buildSatellitesSearch,
+  emptyAirQualitySearch,
+  emptyAmateurSearch,
+  emptyAtlasSearch,
+  emptyDabSearch,
+  emptyDvbSearch,
   emptyEquipmentSearch,
+  emptyLorawanSearch,
+  emptyMaritimeSearch,
   emptyNumberingSearch,
   emptyOperatorsSearch,
   emptySatellitesSearch,
   EQUIPMENT_SEARCH_PARAM_KEYS,
   NUMBERING_SEARCH_PARAM_KEYS,
   OPERATORS_SEARCH_PARAM_KEYS,
+  parseAirQualitySearch,
+  parseAmateurSearch,
+  parseAtlasSearch,
+  parseDabSearch,
+  parseDvbSearch,
   parseEquipmentSearch,
+  parseLorawanSearch,
+  parseMaritimeSearch,
   parseNumberingSearch,
   parseOperatorsSearch,
   parseSatellitesSearch,
@@ -199,6 +226,311 @@ describe('openDataSearch parsers/builders', () => {
           page: Number.NaN,
         }).toString(),
       ).toBe('q=ISS')
+    })
+  })
+
+  describe('lorawan', () => {
+    it('round-trips search, online, tenant, placement and page', () => {
+      const value = {
+        q: 'gateway-1',
+        online: 'ONLINE',
+        tenant: 'ttn',
+        placement: 'OUTDOOR',
+        page: 2,
+      }
+      const params = buildLorawanSearch(value)
+
+      expect(Array.from(params.keys())).toEqual([
+        ...LORAWAN_SEARCH_PARAM_KEYS,
+      ])
+      expect(parseLorawanSearch(`?${params.toString()}`)).toEqual({
+        value,
+        invalidKeys: [],
+      })
+    })
+
+    it('drops invalid enums, blank text and malformed pages', () => {
+      const parsed = parseLorawanSearch(
+        '?online=MAYBE&placement=ROOF&tenant=%20&page=0&q=%20',
+      )
+
+      expect(parsed.value).toEqual(emptyLorawanSearch())
+      expect(parsed.invalidKeys).toEqual([
+        'q',
+        'online',
+        'tenant',
+        'placement',
+        'page',
+      ])
+      expect(buildLorawanSearch(emptyLorawanSearch()).toString()).toBe('')
+    })
+  })
+
+  describe('air quality', () => {
+    it('round-trips search, aqi and page', () => {
+      const value = { q: 'Warszawa', aqi: '3', page: 2 }
+      const params = buildAirQualitySearch(value)
+
+      expect(Array.from(params.keys())).toEqual([
+        ...AIR_QUALITY_SEARCH_PARAM_KEYS,
+      ])
+      expect(parseAirQualitySearch(`?${params.toString()}`)).toEqual({
+        value,
+        invalidKeys: [],
+      })
+    })
+
+    it('accepts only 0-5 aqi values and drops invalid ones', () => {
+      expect(parseAirQualitySearch('').value).toEqual(emptyAirQualitySearch())
+      expect(parseAirQualitySearch('?aqi=6').value.aqi).toBe('all')
+      expect(parseAirQualitySearch('?aqi=6').invalidKeys).toEqual(['aqi'])
+      expect(parseAirQualitySearch('?aqi=0').value.aqi).toBe('0')
+      expect(
+        buildAirQualitySearch({ q: ' ', aqi: 'all', page: 1 }).toString(),
+      ).toBe('')
+    })
+  })
+
+  describe('DAB and DVB', () => {
+    it('round-trips filters in canonical order for both broadcast services', () => {
+      const dab = {
+        q: 'RTCN',
+        voivodeship: 'MAZOWIECKIE',
+        network: 'dab:muxr3',
+        scope: 'national',
+        page: 2,
+      }
+      const dvb = { ...dab, network: 'dvb:mux3', scope: 'cross_border' }
+
+      expect(Array.from(buildDabSearch(dab).keys())).toEqual([
+        ...DAB_SEARCH_PARAM_KEYS,
+      ])
+      expect(parseDabSearch(`?${buildDabSearch(dab).toString()}`)).toEqual({
+        value: dab,
+        invalidKeys: [],
+      })
+      expect(Array.from(buildDvbSearch(dvb).keys())).toEqual([
+        ...DVB_SEARCH_PARAM_KEYS,
+      ])
+      expect(parseDvbSearch(`?${buildDvbSearch(dvb).toString()}`)).toEqual({
+        value: dvb,
+        invalidKeys: [],
+      })
+    })
+
+    it('drops unknown voivodeships, scopes and malformed pages', () => {
+      expect(
+        parseDabSearch('?voivodeship=ATLANTYDA&scope=galactic&page=abc'),
+      ).toEqual({
+        value: emptyDabSearch(),
+        invalidKeys: ['voivodeship', 'scope', 'page'],
+      })
+      expect(
+        parseDvbSearch('?voivodeship=ATLANTYDA&scope=galactic&page=abc'),
+      ).toEqual({
+        value: emptyDvbSearch(),
+        invalidKeys: ['voivodeship', 'scope', 'page'],
+      })
+      expect(
+        buildDabSearch({ ...emptyDabSearch(), network: ' dab:x ' }).toString(),
+      ).toBe('network=dab%3Ax')
+    })
+  })
+
+  describe('amateur', () => {
+    it('round-trips the nodes segment with all filters', () => {
+      const value = {
+        segment: 'nodes' as const,
+        q: 'SP5',
+        network: 'PZK',
+        mode: 'DMR',
+        country: 'all',
+        status: 'on_air',
+        page: 2,
+      }
+      const params = buildAmateurSearch(value)
+
+      expect(Array.from(params.keys())).toEqual([
+        ...AMATEUR_SEARCH_PARAM_KEYS,
+      ])
+      expect(parseAmateurSearch(`?${params.toString()}`)).toEqual({
+        value,
+        invalidKeys: [],
+      })
+    })
+
+    it('omits defaults and ignores segment-irrelevant filters on build', () => {
+      expect(buildAmateurSearch(emptyAmateurSearch()).toString()).toBe('')
+      expect(
+        buildAmateurSearch({
+          ...emptyAmateurSearch(),
+          segment: 'reflectors',
+          country: 'all',
+        }).toString(),
+      ).toBe('segment=reflectors&country=all')
+      expect(
+        buildAmateurSearch({
+          ...emptyAmateurSearch(),
+          segment: 'talkgroups',
+          country: 'all',
+          mode: 'DMR',
+          status: 'on_air',
+        }).toString(),
+      ).toBe('')
+    })
+
+    it('drops unknown segment, mode, country, status and bad page', () => {
+      const parsed = parseAmateurSearch(
+        '?segment=unknown&mode=XYZ&country=DE&status=bogus&page=0',
+      )
+
+      expect(parsed).toEqual({
+        value: emptyAmateurSearch(),
+        invalidKeys: ['segment', 'mode', 'country', 'status', 'page'],
+      })
+    })
+  })
+
+  describe('maritime', () => {
+    it('round-trips zones/ports search and page', () => {
+      const params = buildMaritimeSearch({
+        ...emptyMaritimeSearch(),
+        q: 'Gdańsk',
+        page: 2,
+      })
+
+      expect(Array.from(params.keys())).toEqual(['q', 'page'])
+      expect(parseMaritimeSearch(`?${params.toString()}`)).toEqual({
+        value: { ...emptyMaritimeSearch(), q: 'Gdańsk', page: 2 },
+        invalidKeys: [],
+      })
+    })
+
+    it('round-trips feature section type/status/page with section-specific allowlists', () => {
+      const safety = {
+        ...emptyMaritimeSearch(),
+        section: 'safety' as const,
+        q: 'wrak',
+        type: 'WRECK',
+        page: 2,
+      }
+      expect(Array.from(buildMaritimeSearch(safety).keys())).toEqual([
+        'section',
+        'q',
+        'type',
+        'page',
+      ])
+      expect(
+        parseMaritimeSearch(`?${buildMaritimeSearch(safety).toString()}`),
+      ).toEqual({ value: safety, invalidKeys: [] })
+
+      const human = {
+        ...emptyMaritimeSearch(),
+        section: 'human-activity' as const,
+        q: 'farma',
+        type: 'wind_farm',
+        status: 'Operational',
+        page: 2,
+      }
+      expect(
+        parseMaritimeSearch(`?${buildMaritimeSearch(human).toString()}`),
+      ).toEqual({ value: human, invalidKeys: [] })
+
+      expect(
+        parseMaritimeSearch('?section=safety&type=wind_farm&status=Active'),
+      ).toEqual({
+        value: { ...emptyMaritimeSearch(), section: 'safety' },
+        invalidKeys: ['type', 'status'],
+      })
+    })
+
+    it('round-trips seabed elevation/habitat filters and independent pages', () => {
+      const seabed = {
+        ...emptyMaritimeSearch(),
+        section: 'seabed' as const,
+        minElevation: -100,
+        maxElevation: 0,
+        bathymetryPage: 2,
+        eunis: 'MB33',
+        substrate: 'Coarse substrate',
+        habitatPage: 3,
+      }
+      const params = buildMaritimeSearch(seabed)
+
+      expect(Array.from(params.keys())).toEqual([
+        'section',
+        'min_elevation_m',
+        'max_elevation_m',
+        'bathymetry_page',
+        'eunis',
+        'substrate',
+        'habitat_page',
+      ])
+      expect(parseMaritimeSearch(`?${params.toString()}`)).toEqual({
+        value: seabed,
+        invalidKeys: [],
+      })
+    })
+
+    it('drops invalid section, type, status, elevation and pages', () => {
+      const parsed = parseMaritimeSearch(
+        '?section=atlantis&type=WRECK&min_elevation_m=abc&bathymetry_page=0&page=-1',
+      )
+
+      expect(parsed.value).toEqual(emptyMaritimeSearch())
+      expect(parsed.invalidKeys).toEqual([
+        'section',
+        'type',
+        'min_elevation_m',
+        'bathymetry_page',
+        'page',
+      ])
+      expect(
+        buildMaritimeSearch(emptyMaritimeSearch()).toString(),
+      ).toBe('')
+    })
+
+    it('canonical build drops irrelevant keys for the active section', () => {
+      const built = buildMaritimeSearch({
+        ...emptyMaritimeSearch(),
+        q: 'x',
+        type: 'WRECK',
+        status: 'Active',
+        minElevation: 5,
+        eunis: 'MB1',
+        page: 2,
+      })
+
+      expect(built.toString()).toBe('q=x&page=2')
+    })
+  })
+
+  describe('atlas', () => {
+    it('round-trips status, search and page with connected as default', () => {
+      const value = { status: 'all' as const, q: '1001', page: 2 }
+      const params = buildAtlasSearch(value)
+
+      expect(Array.from(params.keys())).toEqual([
+        ...ATLAS_SEARCH_PARAM_KEYS,
+      ])
+      expect(parseAtlasSearch(`?${params.toString()}`)).toEqual({
+        value,
+        invalidKeys: [],
+      })
+      expect(buildAtlasSearch(emptyAtlasSearch()).toString()).toBe('')
+      expect(parseAtlasSearch('?status=connected&page=1')).toEqual({
+        value: emptyAtlasSearch(),
+        invalidKeys: [],
+      })
+    })
+
+    it('drops unknown status, blank search and malformed page', () => {
+      const parsed = parseAtlasSearch(
+        '?status=maintenance&q=%20&page=0',
+      )
+
+      expect(parsed.value).toEqual(emptyAtlasSearch())
+      expect(parsed.invalidKeys).toEqual(['status', 'q', 'page'])
     })
   })
 })

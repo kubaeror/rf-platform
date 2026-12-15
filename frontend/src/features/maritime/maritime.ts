@@ -1,6 +1,8 @@
 import type { ExpressionSpecification } from '@maplibre/maplibre-gl-style-spec'
 
+import type { StatusTone } from '@/components/data/status-badge'
 import { EMPTY_VALUE } from '@/lib/format'
+import { labelOf } from '@/lib/labels'
 
 /**
  * Exact Phase C12a attribution strings. The SIPAM free-text fields are
@@ -87,29 +89,23 @@ export const MARITIME_HUMAN_ACTIVITY_TYPES = [
   'PORT_POINT',
 ] as const
 
-const FEATURE_TYPE_LABELS: Record<string, string> = {
-  EEZ: 'Wyłączna strefa ekonomiczna',
-  TERRITORIAL_SEA: 'Morze terytorialne',
-  CONTIGUOUS_ZONE: 'Strefa przyległa',
-  BASELINE: 'Linia podstawowa',
-  COASTLINE: 'Linia brzegowa',
-  PORT: 'Port',
-  ROADSTEAD: 'Reda',
-  MARINA: 'Marina',
-  WRECK: 'Wrak',
-  RESTRICTED_ZONE: 'Strefa ograniczeń',
-  TRAFFIC_ROUTE: 'Szlak żeglugowy',
-  CABLE_PIPELINE: 'Kabel/rurociąg',
-  SAFETY_ZONE: 'Strefa bezpieczeństwa',
-  WIND_FARM: 'Morska farma wiatrowa',
-  INVESTMENT_PERMIT: 'Pozwolenie inwestycyjne',
-  WIND_FARM_POINT: 'Farma wiatrowa (punkt)',
-  WIND_FARM_AREA: 'Farma wiatrowa (obszar)',
-  PIPELINE: 'Rurociąg',
-  PORT_POINT: 'Port (punkt)',
-}
+/** Human-activities filter values accepted by the API. */
+export const MARITIME_HUMAN_ACTIVITY_FILTERS = [
+  { value: 'wind_farm', label: 'Farma wiatrowa' },
+  { value: 'pipeline', label: 'Rurociąg' },
+  { value: 'port', label: 'Port' },
+] as const
 
-/** Polish label for a stored feature-type code; unknown codes stay verbatim. */
+/** EMODnet Human Activities statuses exposed by the status filter. */
+export const MARITIME_HUMAN_ACTIVITY_STATUSES = [
+  'Operational',
+  'Construction',
+  'Planned',
+  'Approved',
+  'Active',
+] as const
+
+/** Polish label for a stored feature-type code; unknown codes stay labelled. */
 export function maritimeFeatureTypeLabel(value: unknown): string {
   const code = text(value)
 
@@ -117,7 +113,84 @@ export function maritimeFeatureTypeLabel(value: unknown): string {
     return EMPTY_VALUE
   }
 
-  return FEATURE_TYPE_LABELS[code] ?? code
+  return labelOf('maritimeFeatureType', code)
+}
+
+function normalizedCode(value: unknown): string | null {
+  const raw = text(value)
+
+  return raw ? raw.toLowerCase() : null
+}
+
+/** Polish label for a SIPAM or EMODnet status value. */
+export function maritimeStatusLabel(value: unknown): string {
+  const code = normalizedCode(value)
+
+  if (!code) {
+    return EMPTY_VALUE
+  }
+
+  return labelOf('maritimeStatus', code)
+}
+
+/** Semantic badge tone for a maritime status. */
+export function maritimeStatusTone(value: unknown): StatusTone {
+  switch (normalizedCode(value)) {
+    case 'operational':
+    case 'active':
+    case 'obowiązujący':
+    case 'obowiązująca':
+    case 'obowiązujące':
+      return 'success'
+    case 'construction':
+    case 'planned':
+    case 'planowany':
+    case 'planowana':
+    case 'planowane':
+      return 'warning'
+    case 'approved':
+      return 'info'
+    default:
+      return 'neutral'
+  }
+}
+
+/** Polish label for an EUSeaMap substrate code. */
+export function maritimeSubstrateLabel(value: unknown): string {
+  const code = normalizedCode(value)
+
+  if (!code) {
+    return EMPTY_VALUE
+  }
+
+  return labelOf('maritimeSubstrate', code)
+}
+
+/** Polish label for an EUSeaMap biozone code. */
+export function maritimeBiozoneLabel(value: unknown): string {
+  const code = normalizedCode(value)
+
+  if (!code) {
+    return EMPTY_VALUE
+  }
+
+  return labelOf('maritimeBiozone', code)
+}
+
+/** Polish label for a record confidence code. */
+export function maritimeConfidenceLabel(value: unknown): string {
+  return labelOf('dataQuality', text(value))
+}
+
+/** Polish label for a maritime source code. */
+export function maritimeSourceLabel(value: unknown): string {
+  const code = normalizedCode(value)
+
+  if (!code) {
+    return EMPTY_VALUE
+  }
+
+  return labelOf('maritimeSource', code)
 }
 
 /** Attribution for a source key; EFIS/GFW deliberately have none. */
@@ -293,7 +366,7 @@ function sourceRows(properties: Record<string, unknown>): [string, unknown][] {
   const source = text(properties.source)
 
   return [
-    ['Źródło', source],
+    ['Źródło', maritimeSourceLabel(source)],
     [
       'Licencja',
       text(properties.license) ?? maritimeLicense(source) ?? EMPTY_VALUE,
@@ -320,7 +393,7 @@ export function maritimeFeaturePopupHtml(
     ['Nazwa', properties.name],
     ['Nazwa skrócona', properties.name_short],
     ['Typ', maritimeFeatureTypeLabel(properties.feature_type)],
-    ['Status', properties.status],
+    ['Status', maritimeStatusLabel(properties.status)],
     ['Kod typu portu', properties.port_type_code],
     [
       'Głębokość',
@@ -397,13 +470,13 @@ export function habitatPopupHtml(
   const rows: [string, unknown][] = [
     ['Kod EUNIS', properties.eunis2019_code],
     ['Poziom 2', properties.eunis_level2],
-    ['Substrat', properties.substrate],
-    ['Biozona', properties.biozone],
+    ['Substrat', maritimeSubstrateLabel(properties.substrate)],
+    ['Biozona', maritimeBiozoneLabel(properties.biozone)],
     ['Klasa energii', properties.energy_class],
     ['Zasolenie', properties.salinity],
     ['Tlen', properties.oxygen],
     ['MSFD BBHT', properties.msfd_bbht],
-    ['Pewność', properties.confidence],
+    ['Pewność', maritimeConfidenceLabel(properties.confidence)],
     ...sourceRows(properties),
   ]
 

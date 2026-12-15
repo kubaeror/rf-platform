@@ -1,32 +1,53 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 
+import {
+  DataTable,
+  type DataTableColumn,
+} from '@/components/data/data-table'
+import { ErrorState } from '@/components/data/error-state'
+import { FilterBar } from '@/components/data/filter-bar'
+import { LoadingState } from '@/components/data/loading-state'
+import { Pagination } from '@/components/data/pagination'
+import { QueryState } from '@/components/data/query-state'
+import { SearchField } from '@/components/data/search-field'
+import { StatusBadge } from '@/components/data/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { SelectItem } from '@/components/ui/select'
+import { SegmentedControl } from '@/components/ui/segmented-control'
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { EMPTY_VALUE, formatCount } from '@/lib/format'
 import type {
   MaritimeContour,
   MaritimeFeature,
   MaritimeHabitat,
 } from '@/types/api'
+
 import {
-  FilterSelect,
-  Pagination,
-  SearchField,
-} from '@/features/broadcast/BroadcastListParts'
+  OpenDataAttribution,
+  OpenDataEmptyState,
+  OpenDataNote,
+} from '@/features/open-data/OpenDataParts'
 import {
-  OPEN_DATA_PAGE_SIZE,
-  useDebouncedValue,
-} from '@/features/open-data/useOpenData'
+  buildMaritimeSearch,
+  emptyMaritimeSearch,
+  OPEN_DATA_ALL,
+  parseMaritimeSearch,
+  type MaritimeSearch,
+} from '@/features/open-data/openDataSearch'
+import { OPEN_DATA_PAGE_SIZE } from '@/features/open-data/useOpenData'
+import {
+  useDebouncedUrlField,
+  useSectionSearch,
+  type SectionSearchController,
+} from '@/features/open-data/useOpenDataSearch'
 
 import {
   MARITIME_BATHYMETRY_ATTRIBUTION,
@@ -34,14 +55,22 @@ import {
   MARITIME_HABITATS_ATTRIBUTION,
   MARITIME_HABITATS_MODELLED,
   MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION,
+  MARITIME_HUMAN_ACTIVITY_FILTERS,
+  MARITIME_HUMAN_ACTIVITY_STATUSES,
   MARITIME_INFRASTRUCTURE_TYPES,
   MARITIME_PENDING_NOTE,
   MARITIME_SAFETY_TYPES,
   MARITIME_SECTIONS,
   MARITIME_SIPAM_ATTRIBUTION,
   formatMaritimeNumber,
+  maritimeBiozoneLabel,
+  maritimeConfidenceLabel,
   maritimeDimensionsSummary,
   maritimeFeatureTypeLabel,
+  maritimeSourceLabel,
+  maritimeStatusLabel,
+  maritimeStatusTone,
+  maritimeSubstrateLabel,
   type MaritimeSection,
 } from './maritime'
 import {
@@ -54,44 +83,37 @@ import {
   type MaritimeFeatureQueryType,
 } from './useMaritime'
 
-const ALL = 'ALL'
-
 function metricCell(value: unknown, unit: string): string {
   const formatted = formatMaritimeNumber(value)
 
   return formatted === EMPTY_VALUE ? EMPTY_VALUE : `${formatted} ${unit}`
 }
 
-function SectionSwitch({
-  section,
-  onChange,
-}: {
-  section: MaritimeSection
-  onChange: (section: MaritimeSection) => void
-}) {
-  return (
-    <div
-      role="group"
-      aria-label="Rodzaj danych morskich"
-      className="grid w-fit grid-cols-5 gap-1 rounded-lg bg-muted p-1 max-lg:grid-cols-2"
-    >
-      {MARITIME_SECTIONS.map(({ key, label }) => (
-        <button
-          key={key}
-          type="button"
-          aria-pressed={section === key}
-          onClick={() => onChange(key)}
-          className={`rounded-md px-3 py-1 text-sm transition-colors max-lg:min-h-11 ${
-            section === key
-              ? 'bg-background font-medium text-foreground shadow-sm'
-              : 'text-muted-foreground hover:text-foreground'
-          }`}
-        >
-          {label}
-        </button>
-      ))}
-    </div>
-  )
+function normalizeSignedInteger(value: string): string | null {
+  const trimmed = value.trim()
+  if (!trimmed) {
+    return ''
+  }
+
+  if (!/^-?\d+$/.test(trimmed)) {
+    return null
+  }
+
+  const parsed = Number(trimmed)
+  return Number.isSafeInteger(parsed) ? String(parsed) : null
+}
+
+function confidenceTone(value: string): 'success' | 'warning' | 'danger' | 'neutral' {
+  switch (value.toUpperCase()) {
+    case 'HIGH':
+      return 'success'
+    case 'MEDIUM':
+      return 'warning'
+    case 'LOW':
+      return 'danger'
+    default:
+      return 'neutral'
+  }
 }
 
 function SectionAttribution({ section }: { section: MaritimeSection }) {
@@ -103,230 +125,380 @@ function SectionAttribution({ section }: { section: MaritimeSection }) {
         : [MARITIME_SIPAM_ATTRIBUTION]
 
   return (
-    <div
-      data-testid="maritime-attribution"
-      className="flex flex-col gap-0.5 text-xs text-muted-foreground"
-    >
+    <OpenDataAttribution testId="maritime-attribution">
       {lines.map((line) => (
-        <p key={line}>{line}</p>
-      ))}
-    </div>
-  )
-}
-
-function PanelFeedback({
-  label,
-  isPending,
-  isError,
-  isFetching,
-  hasRows,
-  hasActiveFilters,
-  onRetry,
-}: {
-  label: string
-  isPending: boolean
-  isError: boolean
-  isFetching: boolean
-  hasRows: boolean
-  hasActiveFilters: boolean
-  onRetry: () => void
-}) {
-  if (isError) {
-    return (
-      <div
-        role="alert"
-        className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
-      >
-        <p>
-          {hasRows
-            ? `Nie udało się odświeżyć ${label}. Pokazuję ostatnie znane dane.`
-            : `Nie udało się pobrać ${label}.`}
+        <p key={line} className="break-words">
+          {line}
         </p>
-        <button
-          type="button"
-          className="mt-2 min-h-8 underline underline-offset-4"
-          onClick={onRetry}
-        >
-          Spróbuj ponownie
-        </button>
-      </div>
-    )
-  }
-
-  if (isPending) {
-    return (
-      <p role="status" className="text-sm text-muted-foreground">
-        {`Ładowanie ${label}…`}
-      </p>
-    )
-  }
-
-  if (!isFetching && !hasRows) {
-    return (
-      <p role="status" className="text-sm text-muted-foreground">
-        {hasActiveFilters
-          ? 'Brak wyników spełniających wybrane filtry.'
-          : 'Brak danych — worker nie uruchomił się jeszcze.'}
-      </p>
-    )
-  }
-
-  return null
+      ))}
+    </OpenDataAttribution>
+  )
 }
 
-function ZonesTable({ zones }: { zones: MaritimeFeature[] }) {
+function FeatureName({
+  name,
+  nameShort,
+  externalId,
+}: {
+  name: string | null
+  nameShort: string | null
+  externalId: string
+}) {
   return (
-    <div className="rounded-lg border border-border">
-      <Table data-testid="maritime-zones-table">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Strefa</TableHead>
-            <TableHead>Typ</TableHead>
-            <TableHead>Status</TableHead>
-            <TableHead className="text-right">Powierzchnia</TableHead>
-            <TableHead>Źródło</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {zones.map((zone) => (
-            <TableRow key={zone.id} data-testid="maritime-zone-row">
-              <TableCell>
-                <div className="flex max-w-80 flex-col gap-0.5 whitespace-normal">
-                  <span className="font-medium">
-                    {zone.name ?? zone.name_short ?? EMPTY_VALUE}
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    {zone.external_id}
-                  </span>
-                </div>
-              </TableCell>
-              <TableCell>{maritimeFeatureTypeLabel(zone.feature_type)}</TableCell>
-              <TableCell>{zone.status ?? EMPTY_VALUE}</TableCell>
-              <TableCell className="text-right">
-                {metricCell(zone.properties.area_official, 'km²')}
-              </TableCell>
-              <TableCell>{zone.source}</TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+    <div className="flex min-w-0 flex-col gap-0.5 whitespace-normal">
+      <span className="font-medium break-words">
+        {name ?? nameShort ?? EMPTY_VALUE}
+      </span>
+      <span className="text-xs break-all text-muted-foreground">
+        {externalId}
+      </span>
     </div>
   )
 }
 
-function PortsTable({ ports }: { ports: MaritimeFeature[] }) {
+function StatusCell({ status }: { status: string | null }) {
+  if (!status) {
+    return <>{EMPTY_VALUE}</>
+  }
+
   return (
-    <div className="rounded-lg border border-border">
-      <Table data-testid="maritime-ports-table">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Nazwa</TableHead>
-            <TableHead>Typ</TableHead>
-            <TableHead>Kod</TableHead>
-            <TableHead>Status</TableHead>
-            <TableHead>Źródło</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {ports.map((port) => (
-            <TableRow key={port.id} data-testid="maritime-port-row">
-              <TableCell>
-                <div className="flex max-w-80 flex-col gap-0.5 whitespace-normal">
-                  <span className="font-medium">
-                    {port.name ?? port.name_short ?? EMPTY_VALUE}
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    {port.external_id}
-                  </span>
-                </div>
-              </TableCell>
-              <TableCell>{maritimeFeatureTypeLabel(port.feature_type)}</TableCell>
-              <TableCell>
-                {String(port.properties.port_type_code ?? EMPTY_VALUE)}
-              </TableCell>
-              <TableCell>{port.status ?? EMPTY_VALUE}</TableCell>
-              <TableCell>{port.source}</TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
+    <StatusBadge tone={maritimeStatusTone(status)}>
+      {maritimeStatusLabel(status)}
+    </StatusBadge>
   )
 }
 
-function ZonesPortsPanel() {
-  const [search, setSearch] = useState('')
-  const [offset, setOffset] = useState(0)
-  const query = useDebouncedValue(search).trim()
+const zoneColumns: DataTableColumn<MaritimeFeature>[] = [
+  {
+    id: 'zone',
+    header: 'Strefa',
+    mobile: 'title',
+    cell: (zone) => (
+      <FeatureName
+        name={zone.name}
+        nameShort={zone.name_short}
+        externalId={zone.external_id}
+      />
+    ),
+  },
+  {
+    id: 'type',
+    header: 'Typ',
+    mobile: 'meta',
+    cell: (zone) => maritimeFeatureTypeLabel(zone.feature_type),
+  },
+  {
+    id: 'status',
+    header: 'Status',
+    mobile: 'meta',
+    cell: (zone) => <StatusCell status={zone.status} />,
+  },
+  {
+    id: 'area',
+    header: 'Powierzchnia',
+    align: 'right',
+    mobile: 'body',
+    cell: (zone) => metricCell(zone.properties.area_official, 'km²'),
+  },
+  {
+    id: 'source',
+    header: 'Źródło',
+    mobile: 'body',
+    cell: (zone) => maritimeSourceLabel(zone.source),
+  },
+]
+
+const portColumns: DataTableColumn<MaritimeFeature>[] = [
+  {
+    id: 'port',
+    header: 'Nazwa',
+    mobile: 'title',
+    cell: (port) => (
+      <FeatureName
+        name={port.name}
+        nameShort={port.name_short}
+        externalId={port.external_id}
+      />
+    ),
+  },
+  {
+    id: 'type',
+    header: 'Typ',
+    mobile: 'meta',
+    cell: (port) => maritimeFeatureTypeLabel(port.feature_type),
+  },
+  {
+    id: 'code',
+    header: 'Kod',
+    mobile: 'meta',
+    cell: (port) => String(port.properties.port_type_code ?? EMPTY_VALUE),
+  },
+  {
+    id: 'status',
+    header: 'Status',
+    mobile: 'meta',
+    cell: (port) => <StatusCell status={port.status} />,
+  },
+  {
+    id: 'source',
+    header: 'Źródło',
+    mobile: 'body',
+    cell: (port) => maritimeSourceLabel(port.source),
+  },
+]
+
+const featureColumns: DataTableColumn<MaritimeFeature>[] = [
+  {
+    id: 'feature',
+    header: 'Nazwa',
+    mobile: 'title',
+    cell: (feature) => (
+      <FeatureName
+        name={feature.name}
+        nameShort={feature.name_short}
+        externalId={feature.external_id}
+      />
+    ),
+  },
+  {
+    id: 'type',
+    header: 'Typ',
+    mobile: 'meta',
+    cell: (feature) => maritimeFeatureTypeLabel(feature.feature_type),
+  },
+  {
+    id: 'status',
+    header: 'Status',
+    mobile: 'meta',
+    cell: (feature) => <StatusCell status={feature.status} />,
+  },
+  {
+    id: 'dimensions',
+    header: 'Wymiary',
+    mobile: 'body',
+    cell: (feature) => (
+      <span className="break-words">
+        {maritimeDimensionsSummary(feature.properties)}
+      </span>
+    ),
+  },
+  {
+    id: 'source',
+    header: 'Źródło',
+    mobile: 'body',
+    cell: (feature) => maritimeSourceLabel(feature.source),
+  },
+]
+
+const bathymetryColumns: DataTableColumn<MaritimeContour>[] = [
+  {
+    id: 'contour',
+    header: 'Kontur',
+    mobile: 'title',
+    cell: (contour) => (
+      <code className="font-mono text-sm break-all">
+        {contour.external_id}
+      </code>
+    ),
+  },
+  {
+    id: 'elevation',
+    header: 'Wysokość',
+    align: 'right',
+    mobile: 'meta',
+    cell: (contour) =>
+      `${formatMaritimeNumber(contour.elevation_m, 0)} m`,
+  },
+  {
+    id: 'source',
+    header: 'Źródło',
+    mobile: 'body',
+    cell: (contour) => maritimeSourceLabel(contour.source),
+  },
+]
+
+const habitatColumns: DataTableColumn<MaritimeHabitat>[] = [
+  {
+    id: 'eunis',
+    header: 'Kod EUNIS',
+    mobile: 'title',
+    cell: (habitat) => (
+      <Badge variant="outline" className="break-all">
+        {habitat.eunis2019_code ?? EMPTY_VALUE}
+      </Badge>
+    ),
+  },
+  {
+    id: 'level2',
+    header: 'Poziom 2',
+    mobile: 'body',
+    cell: (habitat) => (
+      <span className="break-words">
+        {habitat.eunis_level2 ?? EMPTY_VALUE}
+      </span>
+    ),
+  },
+  {
+    id: 'substrate',
+    header: 'Substrat',
+    mobile: 'body',
+    cell: (habitat) => maritimeSubstrateLabel(habitat.substrate),
+  },
+  {
+    id: 'biozone',
+    header: 'Biozona',
+    mobile: 'body',
+    cell: (habitat) => maritimeBiozoneLabel(habitat.biozone),
+  },
+  {
+    id: 'confidence',
+    header: 'Pewność',
+    mobile: 'meta',
+    cell: (habitat) => (
+      <StatusBadge tone={confidenceTone(habitat.confidence)}>
+        {maritimeConfidenceLabel(habitat.confidence)}
+      </StatusBadge>
+    ),
+  },
+]
+
+interface PanelProps {
+  value: MaritimeSearch
+  writeSearch: SectionSearchController<MaritimeSearch>['writeSearch']
+}
+
+function ZonesPortsPanel({ value, writeSearch }: PanelProps) {
+  const searchField = useDebouncedUrlField({
+    urlValue: value.q,
+    onCommit: (next) => writeSearch({ ...value, q: next, page: 1 }),
+  })
 
   const zonesQuery = useMaritimeZones({ limit: OPEN_DATA_PAGE_SIZE })
   const portsQuery = useMaritimePorts({
-    q: query || undefined,
+    q: value.q || undefined,
     limit: OPEN_DATA_PAGE_SIZE,
-    offset,
+    offset: (value.page - 1) * OPEN_DATA_PAGE_SIZE,
   })
   const zones = zonesQuery.data?.items ?? []
   const ports = portsQuery.data?.items ?? []
-  const hasPortFilters = search.trim() !== ''
+  const hasPortFilters = searchField.value.trim() !== ''
+  const zonesPending =
+    !zonesQuery.isError &&
+    (zonesQuery.isPending ||
+      (zonesQuery.isPlaceholderData && zones.length === 0))
+  const zonesEmpty = !zonesQuery.isError && !zonesPending && zones.length === 0
+  const portsPending =
+    !portsQuery.isError &&
+    (portsQuery.isPending ||
+      (portsQuery.isPlaceholderData && ports.length === 0))
+  const portsEmpty = !portsQuery.isError && !portsPending && ports.length === 0
+
+  function clearPortFilters() {
+    searchField.reset('')
+    writeSearch({ ...emptyMaritimeSearch(), section: 'zones-ports' })
+  }
 
   return (
-    <div className="flex flex-col gap-4" data-testid="maritime-zones-ports">
-      <section className="flex flex-col gap-2">
+    <div
+      className="flex min-w-0 flex-col gap-4"
+      data-testid="maritime-zones-ports"
+    >
+      <section className="flex min-w-0 flex-col gap-2">
         <h3 className="text-sm font-semibold">Strefy morskie</h3>
-        <PanelFeedback
-          label="stref morskich"
-          isPending={zonesQuery.isPending}
-          isError={zonesQuery.isError}
-          isFetching={zonesQuery.isFetching}
-          hasRows={zones.length > 0}
-          hasActiveFilters={false}
+        <QueryState
+          isPending={zonesPending}
+          isError={zonesQuery.isError && zones.length === 0}
+          error={zonesQuery.error}
           onRetry={() => void zonesQuery.refetch()}
-        />
-        {zones.length > 0 ? <ZonesTable zones={zones} /> : null}
+          errorFallback="Nie udało się pobrać stref morskich."
+          isEmpty={zonesEmpty}
+          loading={<LoadingState variant="table" />}
+          empty={<OpenDataEmptyState hasActiveFilters={false} />}
+        >
+          <div className="flex min-w-0 flex-col gap-3">
+            {zonesQuery.isError && zones.length > 0 ? (
+              <ErrorState
+                message="Nie udało się odświeżyć stref morskich. Pokazuję ostatnie znane dane."
+                onRetry={() => void zonesQuery.refetch()}
+              />
+            ) : null}
+            {zones.length > 0 ? (
+              <div data-testid="maritime-zones-table" className="min-w-0">
+                <DataTable
+                  rows={zones}
+                  columns={zoneColumns}
+                  rowKey={(zone) => zone.id}
+                  rowTestId={() => 'maritime-zone-row'}
+                  ariaLabel="Strefy morskie"
+                />
+              </div>
+            ) : null}
+          </div>
+        </QueryState>
       </section>
 
-      <section className="flex flex-col gap-2">
+      <section className="flex min-w-0 flex-col gap-2">
         <h3 className="text-sm font-semibold">Porty, redy i mariny</h3>
-        <div className="flex flex-wrap items-end gap-3">
+        <FilterBar
+          onClear={clearPortFilters}
+          hasActiveFilters={hasPortFilters}
+        >
           <SearchField
+            label="Szukaj"
             ariaLabel="Szukaj portu"
             placeholder="nazwa portu"
-            value={search}
-            onChange={(value) => {
-              setOffset(0)
-              setSearch(value)
-            }}
+            value={searchField.value}
+            onChange={searchField.onChange}
+            className="min-w-0 flex-1 basis-full sm:basis-64"
           />
-          {hasPortFilters ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                setSearch('')
-                setOffset(0)
-              }}
-            >
-              Wyczyść filtry
-            </Button>
-          ) : null}
-        </div>
-        <PanelFeedback
-          label="portów"
-          isPending={portsQuery.isPending}
-          isError={portsQuery.isError}
-          isFetching={portsQuery.isFetching}
-          hasRows={ports.length > 0}
-          hasActiveFilters={hasPortFilters}
+        </FilterBar>
+        <QueryState
+          isPending={portsPending}
+          isError={portsQuery.isError && ports.length === 0}
+          error={portsQuery.error}
           onRetry={() => void portsQuery.refetch()}
-        />
-        {ports.length > 0 ? <PortsTable ports={ports} /> : null}
-        <Pagination
-          total={portsQuery.data?.total ?? 0}
-          offset={offset}
-          isFetching={portsQuery.isFetching}
-          onOffsetChange={setOffset}
-        />
+          errorFallback="Nie udało się pobrać portów."
+          isEmpty={portsEmpty}
+          loading={<LoadingState variant="table" />}
+          empty={
+            <OpenDataEmptyState hasActiveFilters={hasPortFilters} />
+          }
+        >
+          <div className="flex min-w-0 flex-col gap-3">
+            {portsQuery.isError && ports.length > 0 ? (
+              <ErrorState
+                message="Nie udało się odświeżyć portów. Pokazuję ostatnie znane dane."
+                onRetry={() => void portsQuery.refetch()}
+              />
+            ) : null}
+            {ports.length > 0 ? (
+              <div data-testid="maritime-ports-table" className="min-w-0">
+                <DataTable
+                  rows={ports}
+                  columns={portColumns}
+                  rowKey={(port) => port.id}
+                  rowTestId={() => 'maritime-port-row'}
+                  ariaLabel="Porty, redy i mariny"
+                />
+              </div>
+            ) : null}
+            {!portsQuery.isError &&
+            portsQuery.data &&
+            portsQuery.data.total > 0 &&
+            ports.length > 0 ? (
+              <Pagination
+                page={value.page}
+                pageCount={Math.max(
+                  1,
+                  Math.ceil(portsQuery.data.total / OPEN_DATA_PAGE_SIZE),
+                )}
+                total={portsQuery.data.total}
+                onPageChange={(page) => writeSearch({ ...value, page })}
+                disabled={portsQuery.isFetching}
+              />
+            ) : null}
+          </div>
+        </QueryState>
       </section>
     </div>
   )
@@ -353,67 +525,27 @@ function featureQueryTypes(
   )
 }
 
-function FeaturesTable({ features }: { features: MaritimeFeature[] }) {
-  return (
-    <div className="rounded-lg border border-border">
-      <Table data-testid="maritime-features-table">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Nazwa</TableHead>
-            <TableHead>Typ</TableHead>
-            <TableHead>Status</TableHead>
-            <TableHead>Wymiary</TableHead>
-            <TableHead>Źródło</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {features.map((feature) => (
-            <TableRow key={feature.id} data-testid="maritime-feature-row">
-              <TableCell>
-                <div className="flex max-w-80 flex-col gap-0.5 whitespace-normal">
-                  <span className="font-medium">
-                    {feature.name ?? feature.name_short ?? EMPTY_VALUE}
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    {feature.external_id}
-                  </span>
-                </div>
-              </TableCell>
-              <TableCell>
-                {maritimeFeatureTypeLabel(feature.feature_type)}
-              </TableCell>
-              <TableCell>{feature.status ?? EMPTY_VALUE}</TableCell>
-              <TableCell className="whitespace-normal">
-                {maritimeDimensionsSummary(feature.properties)}
-              </TableCell>
-              <TableCell>{feature.source}</TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
-  )
-}
-
 function FeaturePanel({
   allowedTypes,
   typeAriaLabel,
   label,
   testId,
-}: {
+  value,
+  writeSearch,
+}: PanelProps & {
   allowedTypes: readonly string[]
   typeAriaLabel: string
   label: string
   testId: string
 }) {
-  const [type, setType] = useState(ALL)
-  const [search, setSearch] = useState('')
-  const [page, setPage] = useState(0)
-  const query = useDebouncedValue(search).trim()
+  const searchField = useDebouncedUrlField({
+    urlValue: value.q,
+    onCommit: (next) => writeSearch({ ...value, q: next, page: 1 }),
+  })
   const groups = useMaritimeFeatureGroups(featureQueryTypes(allowedTypes), {
-    selectedType: type === ALL ? undefined : type,
-    q: query || undefined,
-    page,
+    selectedType: value.type === OPEN_DATA_ALL ? undefined : value.type,
+    q: value.q || undefined,
+    page: value.page - 1,
   })
 
   // Deduplicate by id in case a page boundary overlaps while offset paging is
@@ -421,7 +553,9 @@ function FeaturePanel({
   const items = Array.from(
     new Map(
       groups
-        .flatMap((group) => group.pages.flatMap((result) => result.data?.items ?? []))
+        .flatMap((group) =>
+          group.pages.flatMap((result) => result.data?.items ?? []),
+        )
         .map((item) => [item.id, item]),
     ).values(),
   )
@@ -431,20 +565,28 @@ function FeaturePanel({
   )
   const isPending =
     groups.length > 0 &&
-    groups.every((group) => group.pages.every((result) => result.isPending))
+    groups.every((group) =>
+      group.pages.every((result) => result.isPending),
+    )
+  const firstError = groups
+    .flatMap((group) => group.pages)
+    .find((result) => result.isError)?.error
   const isError = groups.some((group) =>
     group.pages.some((result) => result.isError),
   )
   const isFetching = groups.some((group) =>
     group.pages.some((result) => result.isFetching),
   )
-  const hasActiveFilters = type !== ALL || search.trim() !== ''
+  const hasActiveFilters =
+    value.type !== OPEN_DATA_ALL || searchField.value.trim() !== ''
+  const queryPending =
+    !isError && (isPending || (isFetching && items.length === 0))
+  const queryEmpty = !isError && !queryPending && items.length === 0
   const hasMore = items.length < total
 
   function clearFilters() {
-    setType(ALL)
-    setSearch('')
-    setPage(0)
+    searchField.reset('')
+    writeSearch({ ...emptyMaritimeSearch(), section: value.section })
   }
 
   function refetch() {
@@ -456,489 +598,565 @@ function FeaturePanel({
   }
 
   return (
-    <div className="flex flex-col gap-4" data-testid={testId}>
-      <div className="flex flex-wrap items-end gap-3">
+    <div className="flex min-w-0 flex-col gap-4" data-testid={testId}>
+      <FilterBar onClear={clearFilters} hasActiveFilters={hasActiveFilters}>
         <SearchField
+          label="Szukaj"
           ariaLabel={`Szukaj: ${label}`}
           placeholder="nazwa obiektu"
-          value={search}
-          onChange={(value) => {
-            setPage(0)
-            setSearch(value)
-          }}
+          value={searchField.value}
+          onChange={searchField.onChange}
+          className="min-w-0 flex-1 basis-full sm:basis-64"
         />
-        <FilterSelect
+        <Field
+          id={`open-data-${testId}-type`}
           label="Typ"
-          ariaLabel={typeAriaLabel}
-          value={type}
-          onChange={(value) => {
-            setPage(0)
-            setType(value)
-          }}
+          className="min-w-0 flex-1 basis-full sm:basis-48"
         >
-          <SelectItem value={ALL}>Wszystkie typy</SelectItem>
-          {allowedTypes.map((featureType) => (
-            <SelectItem key={featureType} value={featureType}>
-              {maritimeFeatureTypeLabel(featureType)}
-            </SelectItem>
-          ))}
-        </FilterSelect>
-        {hasActiveFilters ? (
-          <Button type="button" variant="ghost" size="sm" onClick={clearFilters}>
-            Wyczyść filtry
-          </Button>
-        ) : null}
-      </div>
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.type}
+              onValueChange={(next) =>
+                writeSearch({ ...value, type: next, page: 1 })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label={typeAriaLabel}
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={OPEN_DATA_ALL}>
+                  Wszystkie typy
+                </SelectItem>
+                {allowedTypes.map((featureType) => (
+                  <SelectItem key={featureType} value={featureType}>
+                    {maritimeFeatureTypeLabel(featureType)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+      </FilterBar>
 
-      <PanelFeedback
-        label={label}
-        isPending={isPending}
-        isError={isError}
-        isFetching={isFetching}
-        hasRows={items.length > 0}
-        hasActiveFilters={hasActiveFilters}
+      <QueryState
+        isPending={queryPending}
+        isError={isError && items.length === 0}
+        error={firstError}
         onRetry={refetch}
-      />
+        errorFallback={`Nie udało się pobrać ${label}.`}
+        isEmpty={queryEmpty}
+        loading={<LoadingState variant="table" />}
+        empty={<OpenDataEmptyState hasActiveFilters={hasActiveFilters} />}
+      >
+        <div className="flex min-w-0 flex-col gap-3">
+          {isError && items.length > 0 ? (
+            <ErrorState
+              message={`Nie udało się odświeżyć ${label}. Pokazuję ostatnie znane dane.`}
+              onRetry={refetch}
+            />
+          ) : null}
 
-      {items.length > 0 ? <FeaturesTable features={items} /> : null}
+          {items.length > 0 ? (
+            <div data-testid="maritime-features-table" className="min-w-0">
+              <DataTable
+                rows={items}
+                columns={featureColumns}
+                rowKey={(feature) => feature.id}
+                rowTestId={() => 'maritime-feature-row'}
+                ariaLabel={`Obiekty: ${label}`}
+              />
+            </div>
+          ) : null}
 
-      <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-        <span>{`Wyświetlono ${formatCount(items.length)} z ${formatCount(total)}`}</span>
-        {hasMore ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={isFetching}
-            onClick={() => setPage((current) => current + 1)}
-          >
-            {isFetching ? 'Ładowanie…' : 'Pokaż więcej'}
-          </Button>
-        ) : null}
-      </div>
+          {items.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+              <span>{`Wyświetlono ${formatCount(items.length)} z ${formatCount(total)}`}</span>
+              {hasMore ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isFetching}
+                  onClick={() =>
+                    writeSearch({ ...value, page: value.page + 1 })
+                  }
+                >
+                  {isFetching ? 'Ładowanie…' : 'Pokaż więcej'}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      </QueryState>
     </div>
   )
 }
 
-function SafetyPanel() {
-  return (
-    <FeaturePanel
-      allowedTypes={MARITIME_SAFETY_TYPES}
-      typeAriaLabel="Filtr typu danych morskich"
-      label="obiektów bezpieczeństwa"
-      testId="maritime-safety"
-    />
-  )
-}
-
-function InfrastructurePanel() {
-  return (
-    <FeaturePanel
-      allowedTypes={MARITIME_INFRASTRUCTURE_TYPES}
-      typeAriaLabel="Filtr typu danych morskich"
-      label="obiektów infrastruktury"
-      testId="maritime-infrastructure"
-    />
-  )
-}
-
-function BathymetryTable({ contours }: { contours: MaritimeContour[] }) {
-  return (
-    <div className="rounded-lg border border-border">
-      <Table data-testid="maritime-bathymetry-table">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Kontur</TableHead>
-            <TableHead className="text-right">Wysokość</TableHead>
-            <TableHead>Źródło</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {contours.map((contour) => (
-            <TableRow key={contour.id} data-testid="maritime-bathymetry-row">
-              <TableCell>
-                <code className="font-mono text-sm">{contour.external_id}</code>
-              </TableCell>
-              <TableCell className="text-right">
-                {`${formatMaritimeNumber(contour.elevation_m, 0)} m`}
-              </TableCell>
-              <TableCell>{contour.source}</TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
-  )
-}
-
-function HabitatsTable({ habitats }: { habitats: MaritimeHabitat[] }) {
-  return (
-    <div className="rounded-lg border border-border">
-      <Table data-testid="maritime-habitats-table">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Kod EUNIS</TableHead>
-            <TableHead>Poziom 2</TableHead>
-            <TableHead>Substrat</TableHead>
-            <TableHead>Biozona</TableHead>
-            <TableHead>Pewność</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {habitats.map((habitat) => (
-            <TableRow key={habitat.id} data-testid="maritime-habitat-row">
-              <TableCell>
-                <Badge variant="outline">
-                  {habitat.eunis2019_code ?? EMPTY_VALUE}
-                </Badge>
-              </TableCell>
-              <TableCell className="max-w-80 whitespace-normal">
-                {habitat.eunis_level2 ?? EMPTY_VALUE}
-              </TableCell>
-              <TableCell>{habitat.substrate ?? EMPTY_VALUE}</TableCell>
-              <TableCell>{habitat.biozone ?? EMPTY_VALUE}</TableCell>
-              <TableCell>{habitat.confidence}</TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
-  )
-}
-
-function SeabedPanel() {
-  const [minElevation, setMinElevation] = useState('')
-  const [maxElevation, setMaxElevation] = useState('')
-  const [eunis, setEunis] = useState('')
-  const [substrate, setSubstrate] = useState('')
-  const [bathymetryOffset, setBathymetryOffset] = useState(0)
-  const [habitatOffset, setHabitatOffset] = useState(0)
-  const query = useDebouncedValue(eunis).trim()
-  const substrateQuery = useDebouncedValue(substrate).trim()
-
-  const minValue =
-    minElevation.trim() === '' ? undefined : Number(minElevation)
-  const maxValue =
-    maxElevation.trim() === '' ? undefined : Number(maxElevation)
+function SeabedPanel({ value, writeSearch }: PanelProps) {
+  const minField = useDebouncedUrlField({
+    urlValue: value.minElevation === null ? '' : String(value.minElevation),
+    normalize: normalizeSignedInteger,
+    onCommit: (next) =>
+      writeSearch({
+        ...value,
+        minElevation: next === '' ? null : Number(next),
+        bathymetryPage: 1,
+      }),
+  })
+  const maxField = useDebouncedUrlField({
+    urlValue: value.maxElevation === null ? '' : String(value.maxElevation),
+    normalize: normalizeSignedInteger,
+    onCommit: (next) =>
+      writeSearch({
+        ...value,
+        maxElevation: next === '' ? null : Number(next),
+        bathymetryPage: 1,
+      }),
+  })
+  const eunisField = useDebouncedUrlField({
+    urlValue: value.eunis,
+    onCommit: (next) =>
+      writeSearch({ ...value, eunis: next, habitatPage: 1 }),
+  })
+  const substrateField = useDebouncedUrlField({
+    urlValue: value.substrate,
+    onCommit: (next) =>
+      writeSearch({ ...value, substrate: next, habitatPage: 1 }),
+  })
 
   const bathymetryParams = useMemo(
     () => ({
-      min_elevation_m:
-        minValue !== undefined && Number.isFinite(minValue)
-          ? Math.trunc(minValue)
-          : undefined,
-      max_elevation_m:
-        maxValue !== undefined && Number.isFinite(maxValue)
-          ? Math.trunc(maxValue)
-          : undefined,
+      min_elevation_m: value.minElevation ?? undefined,
+      max_elevation_m: value.maxElevation ?? undefined,
       limit: OPEN_DATA_PAGE_SIZE,
-      offset: bathymetryOffset,
+      offset: (value.bathymetryPage - 1) * OPEN_DATA_PAGE_SIZE,
     }),
-    [bathymetryOffset, maxValue, minValue],
+    [value.bathymetryPage, value.maxElevation, value.minElevation],
   )
   const habitatParams = useMemo(
     () => ({
-      eunis2019: query || undefined,
-      substrate: substrateQuery || undefined,
+      eunis2019: value.eunis || undefined,
+      substrate: value.substrate || undefined,
       limit: OPEN_DATA_PAGE_SIZE,
-      offset: habitatOffset,
+      offset: (value.habitatPage - 1) * OPEN_DATA_PAGE_SIZE,
     }),
-    [habitatOffset, query, substrateQuery],
+    [value.eunis, value.habitatPage, value.substrate],
   )
 
   const bathymetryQuery = useMaritimeBathymetry(bathymetryParams)
   const habitatsQuery = useMaritimeHabitats(habitatParams)
   const contours = bathymetryQuery.data?.items ?? []
   const habitats = habitatsQuery.data?.items ?? []
+  const hasBathymetryFilters = minField.value.trim() !== '' || maxField.value.trim() !== ''
+  const hasHabitatFilters =
+    eunisField.value.trim() !== '' || substrateField.value.trim() !== ''
+  const bathymetryPending =
+    !bathymetryQuery.isError &&
+    (bathymetryQuery.isPending ||
+      (bathymetryQuery.isPlaceholderData && contours.length === 0))
+  const bathymetryEmpty =
+    !bathymetryQuery.isError &&
+    !bathymetryPending &&
+    contours.length === 0
+  const habitatsPending =
+    !habitatsQuery.isError &&
+    (habitatsQuery.isPending ||
+      (habitatsQuery.isPlaceholderData && habitats.length === 0))
+  const habitatsEmpty =
+    !habitatsQuery.isError && !habitatsPending && habitats.length === 0
+
+  function clearBathymetryFilters() {
+    minField.reset('')
+    maxField.reset('')
+    writeSearch({
+      ...value,
+      minElevation: null,
+      maxElevation: null,
+      bathymetryPage: 1,
+    })
+  }
+
+  function clearHabitatFilters() {
+    eunisField.reset('')
+    substrateField.reset('')
+    writeSearch({
+      ...value,
+      eunis: '',
+      substrate: '',
+      habitatPage: 1,
+    })
+  }
 
   return (
-    <div className="flex flex-col gap-4" data-testid="maritime-seabed">
-      <section className="flex flex-col gap-2">
+    <div
+      className="flex min-w-0 flex-col gap-4"
+      data-testid="maritime-seabed"
+    >
+      <section className="flex min-w-0 flex-col gap-2">
         <h3 className="text-sm font-semibold">Batymetria</h3>
-        <p
-          data-testid="maritime-bathymetry-warning"
-          className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
-        >
+        <OpenDataNote tone="warning" testId="maritime-bathymetry-warning">
           {`${MARITIME_BATHYMETRY_WARNING} ${
             bathymetryQuery.data?.notice ??
             'Dane EMODnet DTM 2024 nie są przeznaczone do nawigacji.'
           }`}
-        </p>
-        <div className="flex flex-wrap items-end gap-3">
-          <div className="flex flex-col gap-1">
-            <span className="text-xs text-muted-foreground">
-              Minimalna wysokość
-            </span>
-            <Input
-              type="number"
-              aria-label="Minimalna wysokość konturu"
-              placeholder="np. -100"
-              value={minElevation}
-              onChange={(event) => {
-                setBathymetryOffset(0)
-                setMinElevation(event.target.value)
-              }}
-              className="w-40"
-            />
-          </div>
-          <div className="flex flex-col gap-1">
-            <span className="text-xs text-muted-foreground">
-              Maksymalna wysokość
-            </span>
-            <Input
-              type="number"
-              aria-label="Maksymalna wysokość konturu"
-              placeholder="np. 0"
-              value={maxElevation}
-              onChange={(event) => {
-                setBathymetryOffset(0)
-                setMaxElevation(event.target.value)
-              }}
-              className="w-40"
-            />
-          </div>
-        </div>
-
-        <PanelFeedback
-          label="konturów batymetrycznych"
-          isPending={bathymetryQuery.isPending}
-          isError={bathymetryQuery.isError}
-          isFetching={bathymetryQuery.isFetching}
-          hasRows={contours.length > 0}
-          hasActiveFilters={
-            minElevation.trim() !== '' || maxElevation.trim() !== ''
-          }
-          onRetry={() => void bathymetryQuery.refetch()}
-        />
-        {contours.length > 0 ? (
-          <BathymetryTable contours={contours} />
-        ) : null}
-        <p
-          data-testid="maritime-bathymetry-attribution"
-          className="text-xs text-muted-foreground"
+        </OpenDataNote>
+        <FilterBar
+          onClear={clearBathymetryFilters}
+          hasActiveFilters={hasBathymetryFilters}
         >
-          {MARITIME_BATHYMETRY_ATTRIBUTION}
-        </p>
-        <Pagination
-          total={bathymetryQuery.data?.total ?? 0}
-          offset={bathymetryOffset}
-          isFetching={bathymetryQuery.isFetching}
-          onOffsetChange={setBathymetryOffset}
-        />
+          <Field
+            id="open-data-maritime-bathymetry-min"
+            label="Minimalna wysokość"
+            className="min-w-0 flex-1 basis-full sm:basis-48"
+          >
+            {({ id, ...controlProps }) => (
+              <Input
+                id={id}
+                {...controlProps}
+                type="number"
+                step={1}
+                aria-label="Minimalna wysokość konturu"
+                placeholder="np. -100"
+                value={minField.value}
+                onChange={(event) => minField.onChange(event.target.value)}
+                className="w-full min-w-0"
+              />
+            )}
+          </Field>
+          <Field
+            id="open-data-maritime-bathymetry-max"
+            label="Maksymalna wysokość"
+            className="min-w-0 flex-1 basis-full sm:basis-48"
+          >
+            {({ id, ...controlProps }) => (
+              <Input
+                id={id}
+                {...controlProps}
+                type="number"
+                step={1}
+                aria-label="Maksymalna wysokość konturu"
+                placeholder="np. 0"
+                value={maxField.value}
+                onChange={(event) => maxField.onChange(event.target.value)}
+                className="w-full min-w-0"
+              />
+            )}
+          </Field>
+        </FilterBar>
+
+        <QueryState
+          isPending={bathymetryPending}
+          isError={bathymetryQuery.isError && contours.length === 0}
+          error={bathymetryQuery.error}
+          onRetry={() => void bathymetryQuery.refetch()}
+          errorFallback="Nie udało się pobrać konturów batymetrycznych."
+          isEmpty={bathymetryEmpty}
+          loading={<LoadingState variant="table" />}
+          empty={
+            <OpenDataEmptyState hasActiveFilters={hasBathymetryFilters} />
+          }
+        >
+          <div className="flex min-w-0 flex-col gap-3">
+            {bathymetryQuery.isError && contours.length > 0 ? (
+              <ErrorState
+                message="Nie udało się odświeżyć konturów batymetrycznych. Pokazuję ostatnie znane dane."
+                onRetry={() => void bathymetryQuery.refetch()}
+              />
+            ) : null}
+            {contours.length > 0 ? (
+              <div
+                data-testid="maritime-bathymetry-table"
+                className="min-w-0"
+              >
+                <DataTable
+                  rows={contours}
+                  columns={bathymetryColumns}
+                  rowKey={(contour) => contour.id}
+                  rowTestId={() => 'maritime-bathymetry-row'}
+                  ariaLabel="Kontury batymetryczne"
+                />
+              </div>
+            ) : null}
+            <OpenDataAttribution testId="maritime-bathymetry-attribution">
+              <p className="break-words">{MARITIME_BATHYMETRY_ATTRIBUTION}</p>
+            </OpenDataAttribution>
+            {!bathymetryQuery.isError &&
+            bathymetryQuery.data &&
+            bathymetryQuery.data.total > 0 &&
+            contours.length > 0 ? (
+              <Pagination
+                page={value.bathymetryPage}
+                pageCount={Math.max(
+                  1,
+                  Math.ceil(
+                    bathymetryQuery.data.total / OPEN_DATA_PAGE_SIZE,
+                  ),
+                )}
+                total={bathymetryQuery.data.total}
+                onPageChange={(bathymetryPage) =>
+                  writeSearch({ ...value, bathymetryPage })
+                }
+                disabled={bathymetryQuery.isFetching}
+              />
+            ) : null}
+          </div>
+        </QueryState>
       </section>
 
-      <section className="flex flex-col gap-2">
+      <section className="flex min-w-0 flex-col gap-2">
         <h3 className="text-sm font-semibold">Siedliska denne</h3>
-        <p
-          data-testid="maritime-habitats-modelled"
-          className="rounded-lg border border-border bg-card/60 px-3 py-2 text-xs text-muted-foreground"
-        >
+        <OpenDataNote testId="maritime-habitats-modelled">
           {MARITIME_HABITATS_MODELLED}
-        </p>
-        <div className="flex flex-wrap items-end gap-3">
+        </OpenDataNote>
+        <FilterBar
+          onClear={clearHabitatFilters}
+          hasActiveFilters={hasHabitatFilters}
+        >
           <SearchField
+            label="Kod EUNIS"
             ariaLabel="Filtr kodu EUNIS"
             placeholder="np. MB33"
-            value={eunis}
-            onChange={(value) => {
-              setHabitatOffset(0)
-              setEunis(value)
-            }}
+            value={eunisField.value}
+            onChange={eunisField.onChange}
+            className="min-w-0 flex-1 basis-full sm:basis-56"
           />
           <SearchField
+            label="Substrat"
             ariaLabel="Filtr substratu"
-            placeholder="np. Coarse substrate"
-            value={substrate}
-            onChange={(value) => {
-              setHabitatOffset(0)
-              setSubstrate(value)
-            }}
+            placeholder="np. Grube osady (Coarse substrate)"
+            value={substrateField.value}
+            onChange={substrateField.onChange}
+            className="min-w-0 flex-1 basis-full sm:basis-56"
           />
-        </div>
+        </FilterBar>
 
-        <PanelFeedback
-          label="siedlisk dennych"
-          isPending={habitatsQuery.isPending}
-          isError={habitatsQuery.isError}
-          isFetching={habitatsQuery.isFetching}
-          hasRows={habitats.length > 0}
-          hasActiveFilters={
-            eunis.trim() !== '' || substrate.trim() !== ''
-          }
+        <QueryState
+          isPending={habitatsPending}
+          isError={habitatsQuery.isError && habitats.length === 0}
+          error={habitatsQuery.error}
           onRetry={() => void habitatsQuery.refetch()}
-        />
-        {habitats.length > 0 ? <HabitatsTable habitats={habitats} /> : null}
-        <p
-          data-testid="maritime-habitats-attribution"
-          className="text-xs text-muted-foreground"
+          errorFallback="Nie udało się pobrać siedlisk dennych."
+          isEmpty={habitatsEmpty}
+          loading={<LoadingState variant="table" />}
+          empty={<OpenDataEmptyState hasActiveFilters={hasHabitatFilters} />}
         >
-          {MARITIME_HABITATS_ATTRIBUTION}
-        </p>
-        <Pagination
-          total={habitatsQuery.data?.total ?? 0}
-          offset={habitatOffset}
-          isFetching={habitatsQuery.isFetching}
-          onOffsetChange={setHabitatOffset}
-        />
+          <div className="flex min-w-0 flex-col gap-3">
+            {habitatsQuery.isError && habitats.length > 0 ? (
+              <ErrorState
+                message="Nie udało się odświeżyć siedlisk dennych. Pokazuję ostatnie znane dane."
+                onRetry={() => void habitatsQuery.refetch()}
+              />
+            ) : null}
+            {habitats.length > 0 ? (
+              <div data-testid="maritime-habitats-table" className="min-w-0">
+                <DataTable
+                  rows={habitats}
+                  columns={habitatColumns}
+                  rowKey={(habitat) => habitat.id}
+                  rowTestId={() => 'maritime-habitat-row'}
+                  ariaLabel="Siedliska denne"
+                />
+              </div>
+            ) : null}
+            <OpenDataAttribution testId="maritime-habitats-attribution">
+              <p className="break-words">{MARITIME_HABITATS_ATTRIBUTION}</p>
+            </OpenDataAttribution>
+            {!habitatsQuery.isError &&
+            habitatsQuery.data &&
+            habitatsQuery.data.total > 0 &&
+            habitats.length > 0 ? (
+              <Pagination
+                page={value.habitatPage}
+                pageCount={Math.max(
+                  1,
+                  Math.ceil(habitatsQuery.data.total / OPEN_DATA_PAGE_SIZE),
+                )}
+                total={habitatsQuery.data.total}
+                onPageChange={(habitatPage) =>
+                  writeSearch({ ...value, habitatPage })
+                }
+                disabled={habitatsQuery.isFetching}
+              />
+            ) : null}
+          </div>
+        </QueryState>
       </section>
     </div>
   )
 }
 
-const HUMAN_ACTIVITY_FILTERS = [
-  { value: 'wind_farm', label: 'Farma wiatrowa' },
-  { value: 'pipeline', label: 'Rurociąg' },
-  { value: 'port', label: 'Port' },
-] as const
-
-function HumanActivitiesTable({
-  activities,
-}: {
-  activities: MaritimeFeature[]
-}) {
-  return (
-    <div className="rounded-lg border border-border">
-      <Table data-testid="maritime-human-activities-table">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Nazwa</TableHead>
-            <TableHead>Typ</TableHead>
-            <TableHead>Status</TableHead>
-            <TableHead>Wymiary</TableHead>
-            <TableHead>Źródło</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {activities.map((activity) => (
-            <TableRow key={activity.id} data-testid="maritime-activity-row">
-              <TableCell>
-                <div className="flex max-w-80 flex-col gap-0.5 whitespace-normal">
-                  <span className="font-medium">
-                    {activity.name ?? activity.name_short ?? EMPTY_VALUE}
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    {activity.external_id}
-                  </span>
-                </div>
-              </TableCell>
-              <TableCell>
-                {maritimeFeatureTypeLabel(activity.feature_type)}
-              </TableCell>
-              <TableCell>{activity.status ?? EMPTY_VALUE}</TableCell>
-              <TableCell className="whitespace-normal">
-                {maritimeDimensionsSummary(activity.properties)}
-              </TableCell>
-              <TableCell>{activity.source}</TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
-  )
-}
-
-function HumanActivityPanel() {
-  const [type, setType] = useState(ALL)
-  const [status, setStatus] = useState(ALL)
-  const [search, setSearch] = useState('')
-  const [offset, setOffset] = useState(0)
-  const query = useDebouncedValue(search).trim()
-
+function HumanActivityPanel({ value, writeSearch }: PanelProps) {
+  const searchField = useDebouncedUrlField({
+    urlValue: value.q,
+    onCommit: (next) => writeSearch({ ...value, q: next, page: 1 }),
+  })
   const params = useMemo(
     () => ({
-      type: type === ALL ? undefined : type,
-      status: status === ALL ? undefined : status,
-      q: query || undefined,
+      type: value.type === OPEN_DATA_ALL ? undefined : value.type,
+      status: value.status === OPEN_DATA_ALL ? undefined : value.status,
+      q: value.q || undefined,
       limit: OPEN_DATA_PAGE_SIZE,
-      offset,
+      offset: (value.page - 1) * OPEN_DATA_PAGE_SIZE,
     }),
-    [offset, query, status, type],
+    [value.page, value.q, value.status, value.type],
   )
-
-  const { data, isPending, isError, isFetching, refetch } =
-    useMaritimeHumanActivities(params)
+  const {
+    data,
+    isPending,
+    isError,
+    isFetching,
+    isPlaceholderData,
+    error,
+    refetch,
+  } = useMaritimeHumanActivities(params)
   const activities = data?.items ?? []
   const hasActiveFilters =
-    type !== ALL || status !== ALL || search.trim() !== ''
+    value.type !== OPEN_DATA_ALL ||
+    value.status !== OPEN_DATA_ALL ||
+    searchField.value.trim() !== ''
+  const queryPending =
+    !isError &&
+    (isPending || (isPlaceholderData && activities.length === 0))
+  const queryEmpty =
+    !isError && !queryPending && activities.length === 0
 
   function clearFilters() {
-    setType(ALL)
-    setStatus(ALL)
-    setSearch('')
-    setOffset(0)
+    searchField.reset('')
+    writeSearch({ ...emptyMaritimeSearch(), section: 'human-activity' })
   }
 
   return (
-    <div className="flex flex-col gap-4" data-testid="maritime-human-activity">
-      <div className="flex flex-wrap items-end gap-3">
+    <div
+      className="flex min-w-0 flex-col gap-4"
+      data-testid="maritime-human-activity"
+    >
+      <FilterBar onClear={clearFilters} hasActiveFilters={hasActiveFilters}>
         <SearchField
+          label="Szukaj"
           ariaLabel="Szukaj aktywności człowieka"
           placeholder="nazwa farmy, rurociągu lub portu"
-          value={search}
-          onChange={(value) => {
-            setOffset(0)
-            setSearch(value)
-          }}
+          value={searchField.value}
+          onChange={searchField.onChange}
+          className="min-w-0 flex-1 basis-full sm:basis-64"
         />
-        <FilterSelect
+        <Field
+          id="open-data-maritime-human-type"
           label="Typ"
-          ariaLabel="Filtr typu aktywności człowieka"
-          value={type}
-          onChange={(value) => {
-            setOffset(0)
-            setType(value)
-          }}
+          className="min-w-0 flex-1 basis-full sm:basis-48"
         >
-          <SelectItem value={ALL}>Wszystkie typy</SelectItem>
-          {HUMAN_ACTIVITY_FILTERS.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </FilterSelect>
-        <FilterSelect
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.type}
+              onValueChange={(next) =>
+                writeSearch({ ...value, type: next, page: 1 })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr typu aktywności człowieka"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={OPEN_DATA_ALL}>
+                  Wszystkie typy
+                </SelectItem>
+                {MARITIME_HUMAN_ACTIVITY_FILTERS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+        <Field
+          id="open-data-maritime-human-status"
           label="Status"
-          ariaLabel="Filtr statusu aktywności człowieka"
-          value={status}
-          onChange={(value) => {
-            setOffset(0)
-            setStatus(value)
-          }}
+          className="min-w-0 flex-1 basis-full sm:basis-48"
         >
-          <SelectItem value={ALL}>Wszystkie statusy</SelectItem>
-          <SelectItem value="Operational">Eksploatowana</SelectItem>
-          <SelectItem value="Construction">W budowie</SelectItem>
-          <SelectItem value="Planned">Planowana</SelectItem>
-          <SelectItem value="Approved">Zatwierdzona</SelectItem>
-          <SelectItem value="Active">Aktywna</SelectItem>
-        </FilterSelect>
-        {hasActiveFilters ? (
-          <Button type="button" variant="ghost" size="sm" onClick={clearFilters}>
-            Wyczyść filtry
-          </Button>
-        ) : null}
-      </div>
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.status}
+              onValueChange={(next) =>
+                writeSearch({ ...value, status: next, page: 1 })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr statusu aktywności człowieka"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={OPEN_DATA_ALL}>
+                  Wszystkie statusy
+                </SelectItem>
+                {MARITIME_HUMAN_ACTIVITY_STATUSES.map((status) => (
+                  <SelectItem key={status} value={status}>
+                    {maritimeStatusLabel(status)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+      </FilterBar>
 
-      <PanelFeedback
-        label="aktywności człowieka"
-        isPending={isPending}
-        isError={isError}
-        isFetching={isFetching}
-        hasRows={activities.length > 0}
-        hasActiveFilters={hasActiveFilters}
+      <QueryState
+        isPending={queryPending}
+        isError={isError && activities.length === 0}
+        error={error}
         onRetry={() => void refetch()}
-      />
-
-      {activities.length > 0 ? (
-        <HumanActivitiesTable activities={activities} />
-      ) : null}
-
-      <Pagination
-        total={data?.total ?? 0}
-        offset={offset}
-        isFetching={isFetching}
-        onOffsetChange={setOffset}
-      />
+        errorFallback="Nie udało się pobrać aktywności człowieka."
+        isEmpty={queryEmpty}
+        loading={<LoadingState variant="table" />}
+        empty={<OpenDataEmptyState hasActiveFilters={hasActiveFilters} />}
+      >
+        <div className="flex min-w-0 flex-col gap-3">
+          {isError && activities.length > 0 ? (
+            <ErrorState
+              message="Nie udało się odświeżyć aktywności człowieka. Pokazuję ostatnie znane dane."
+              onRetry={() => void refetch()}
+            />
+          ) : null}
+          {activities.length > 0 ? (
+            <div
+              data-testid="maritime-human-activities-table"
+              className="min-w-0"
+            >
+              <DataTable
+                rows={activities}
+                columns={featureColumns}
+                rowKey={(activity) => activity.id}
+                rowTestId={() => 'maritime-activity-row'}
+                ariaLabel="Aktywność człowieka na morzu"
+              />
+            </div>
+          ) : null}
+          {!isError && data && data.total > 0 && activities.length > 0 ? (
+            <Pagination
+              page={value.page}
+              pageCount={Math.max(
+                1,
+                Math.ceil(data.total / OPEN_DATA_PAGE_SIZE),
+              )}
+              total={data.total}
+              onPageChange={(page) => writeSearch({ ...value, page })}
+              disabled={isFetching}
+            />
+          ) : null}
+        </div>
+      </QueryState>
     </div>
   )
 }
@@ -949,30 +1167,64 @@ function HumanActivityPanel() {
  * tables and provenance strings; EFIS and GFW appear only as pending notes.
  */
 export function MaritimePage() {
-  const [section, setSection] = useState<MaritimeSection>('zones-ports')
+  const { value, writeSearch } = useSectionSearch({
+    parse: parseMaritimeSearch,
+    build: buildMaritimeSearch,
+  })
+
+  function changeSection(next: MaritimeSection) {
+    if (next === value.section) {
+      return
+    }
+
+    writeSearch({ ...emptyMaritimeSearch(), section: next })
+  }
 
   return (
-    <div data-testid="open-data-maritime" className="flex flex-col gap-4">
-      <SectionSwitch section={section} onChange={setSection} />
-      <SectionAttribution section={section} />
+    <div
+      data-testid="open-data-maritime"
+      className="flex min-w-0 flex-col gap-4"
+    >
+      <SegmentedControl
+        value={value.section}
+        onValueChange={changeSection}
+        options={MARITIME_SECTIONS.map(({ key, label }) => ({
+          value: key,
+          label,
+        }))}
+        ariaLabel="Rodzaj danych morskich"
+        className="w-fit max-w-full"
+      />
+      <SectionAttribution section={value.section} />
 
-      <p
-        data-testid="maritime-pending-sources"
-        className="rounded-lg border border-border bg-card/60 px-3 py-2 text-xs text-muted-foreground"
-      >
+      <OpenDataNote testId="maritime-pending-sources">
         {MARITIME_PENDING_NOTE}
-      </p>
+      </OpenDataNote>
 
-      {section === 'zones-ports' ? (
-        <ZonesPortsPanel />
-      ) : section === 'safety' ? (
-        <SafetyPanel />
-      ) : section === 'infrastructure' ? (
-        <InfrastructurePanel />
-      ) : section === 'seabed' ? (
-        <SeabedPanel />
+      {value.section === 'zones-ports' ? (
+        <ZonesPortsPanel value={value} writeSearch={writeSearch} />
+      ) : value.section === 'safety' ? (
+        <FeaturePanel
+          value={value}
+          writeSearch={writeSearch}
+          allowedTypes={MARITIME_SAFETY_TYPES}
+          typeAriaLabel="Filtr typu danych morskich"
+          label="obiektów bezpieczeństwa"
+          testId="maritime-safety"
+        />
+      ) : value.section === 'infrastructure' ? (
+        <FeaturePanel
+          value={value}
+          writeSearch={writeSearch}
+          allowedTypes={MARITIME_INFRASTRUCTURE_TYPES}
+          typeAriaLabel="Filtr typu danych morskich"
+          label="obiektów infrastruktury"
+          testId="maritime-infrastructure"
+        />
+      ) : value.section === 'seabed' ? (
+        <SeabedPanel value={value} writeSearch={writeSearch} />
       ) : (
-        <HumanActivityPanel />
+        <HumanActivityPanel value={value} writeSearch={writeSearch} />
       )}
     </div>
   )

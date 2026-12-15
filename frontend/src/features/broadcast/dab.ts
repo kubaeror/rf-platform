@@ -2,6 +2,7 @@ import type { ExpressionSpecification } from '@maplibre/maplibre-gl-style-spec'
 
 import { apiFetch } from '@/lib/api'
 import { EMPTY_VALUE, formatDate, formatFrequencyHz } from '@/lib/format'
+import { labelOf } from '@/lib/labels'
 import type { BroadcastSiteDetail, BroadcastTransmitter } from '@/types/api'
 
 /**
@@ -27,14 +28,6 @@ export const DAB_SCOPE_COLORS = {
 } as const
 
 export type DabScope = keyof typeof DAB_SCOPE_COLORS
-
-const DAB_SCOPE_LABELS: Record<DabScope, string> = {
-  national: 'Krajowa',
-  regional: 'Regionalna',
-  local: 'Lokalna',
-  experimental: 'Eksperymentalna',
-  unknown: 'Inna',
-}
 
 /**
  * Legend entries. The map contract has no scope property, so UKE network
@@ -101,10 +94,10 @@ export function dabNetworkScope(
 /** Polish label for a DAB scope, used by the list and its filters. */
 export function dabScopeLabel(scope: string | null | undefined): string {
   if (!scope) {
-    return DAB_SCOPE_LABELS.unknown
+    return labelOf('dabScope', 'unknown')
   }
 
-  return DAB_SCOPE_LABELS[scope as DabScope] ?? scope
+  return labelOf('dabScope', scope)
 }
 
 function networkTokenCase(token: string): unknown[] {
