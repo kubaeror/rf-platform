@@ -11,7 +11,7 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { useState, type ForwardedRef, type ReactNode } from 'react'
 import { useLocation } from 'react-router-dom'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import App from '@/App'
 import { LayerManager } from '@/features/map/LayerManager'
@@ -353,6 +353,13 @@ function createWrapper() {
   }
 }
 
+beforeAll(() => {
+  Element.prototype.hasPointerCapture = () => false
+  Element.prototype.setPointerCapture = () => {}
+  Element.prototype.releasePointerCapture = () => {}
+  Element.prototype.scrollIntoView = () => {}
+})
+
 beforeEach(() => {
   requests.length = 0
   useUiStore.setState(useUiStore.getInitialState(), true)
@@ -688,8 +695,12 @@ describe('LivePanel', () => {
 
     expect(screen.getByRole('tab', { name: 'Live' })).toBeInTheDocument()
     expect(
-      screen.getByRole('button', { name: 'Przemienniki' }),
-    ).toHaveAttribute('aria-pressed', 'true')
+      screen.getByRole('radio', { name: 'Przemienniki' }),
+    ).toBeChecked()
+    expect(screen.getByRole('radiogroup', { name: 'Sekcje live' })).toHaveClass(
+      'flex-wrap',
+      'max-w-full',
+    )
     expect(await screen.findByText('SP1ABC')).toBeInTheDocument()
   })
 
@@ -701,10 +712,7 @@ describe('LivePanel', () => {
 
     renderWithProviders(<LivePanel />)
 
-    expect(screen.getByRole('button', { name: 'Sondy' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    )
+    expect(screen.getByRole('radio', { name: 'Sondy' })).toBeChecked()
     expect(await screen.findByText('S1234567')).toBeInTheDocument()
   })
 
@@ -903,6 +911,70 @@ describe('LivePanel', () => {
     })
   })
 
+  it('debounces APRS and mesh search queries', async () => {
+    installLiveHandlers()
+    const user = userEvent.setup()
+
+    renderWithProviders(<LivePanel />)
+    await screen.findByText('SP1ABC')
+
+    await user.click(screen.getByRole('radio', { name: 'APRS' }))
+    await screen.findByText('SQ9IAB-13')
+    requests.length = 0
+
+    fireEvent.change(
+      screen.getByRole('searchbox', { name: 'Szukaj stacji APRS' }),
+      { target: { value: 'SQ9' } },
+    )
+    expect(
+      requests.some(
+        (url) =>
+          url.pathname === '/api/v1/live/aprs' &&
+          url.searchParams.get('q') === 'SQ9',
+      ),
+    ).toBe(false)
+    await waitFor(
+      () => {
+        expect(
+          requests.some(
+            (url) =>
+              url.pathname === '/api/v1/live/aprs' &&
+              url.searchParams.get('q') === 'SQ9',
+          ),
+        ).toBe(true)
+      },
+      { timeout: 1500 },
+    )
+
+    await user.click(screen.getByRole('radio', { name: 'Mesh' }))
+    await screen.findByText('W7FED SANDIA')
+    requests.length = 0
+
+    fireEvent.change(
+      screen.getByRole('searchbox', { name: 'Szukaj węzłów mesh' }),
+      { target: { value: 'W7FED' } },
+    )
+    expect(
+      requests.some(
+        (url) =>
+          url.pathname === '/api/v1/live/mesh-nodes' &&
+          url.searchParams.get('q') === 'W7FED',
+      ),
+    ).toBe(false)
+    await waitFor(
+      () => {
+        expect(
+          requests.some(
+            (url) =>
+              url.pathname === '/api/v1/live/mesh-nodes' &&
+              url.searchParams.get('q') === 'W7FED',
+          ),
+        ).toBe(true)
+      },
+      { timeout: 1500 },
+    )
+  })
+
   it('hides Wczytaj więcej when a duplicate second page reaches total', async () => {
     const firstPage = Array.from({ length: 50 }, (_, index) => ({
       ...repeater,
@@ -1005,6 +1077,25 @@ describe('LivePanel', () => {
     })
   })
 
+  it('closes a controlled analysis panel before selecting a live item', async () => {
+    installLiveHandlers()
+    useUiStore.setState({ panel: 'live' })
+    const onOpenChange = vi.fn()
+    const user = userEvent.setup()
+
+    renderWithProviders(
+      <AnalysisPanel open onOpenChange={onOpenChange} />,
+    )
+
+    await user.click(await screen.findByRole('button', { name: /SP1ABC/ }))
+
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+    expect(useUiStore.getState().liveSelection).toEqual({
+      kind: 'repeater',
+      id: 'repeater-1',
+    })
+  })
+
   it('lists sondes and WebSDR receivers in their sections', async () => {
     installLiveHandlers()
     const user = userEvent.setup()
@@ -1013,20 +1104,23 @@ describe('LivePanel', () => {
 
     await screen.findByText('SP1ABC')
 
-    await user.click(screen.getByRole('button', { name: 'Sondy' }))
+    await user.click(screen.getByRole('radio', { name: 'Sondy' }))
     expect(await screen.findByText('S1234567')).toBeInTheDocument()
     expect(screen.getByText('402,500 MHz')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'APRS' }))
+    await user.click(screen.getByRole('radio', { name: 'APRS' }))
     expect(await screen.findByText('SQ9IAB-13')).toBeInTheDocument()
     expect(screen.getByText('op. Rafal QRV SR9OA')).toBeInTheDocument()
+    expect(screen.getByText('Pogoda')).toBeInTheDocument()
+    expect(screen.getByText('Wysoka')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Mesh' }))
+    await user.click(screen.getByRole('radio', { name: 'Mesh' }))
     expect(await screen.findByText('W7FED SANDIA')).toBeInTheDocument()
     expect(screen.getByText(/!010b5c24/)).toBeInTheDocument()
+    expect(screen.getByText('Router')).toBeInTheDocument()
     expect(screen.getByText(/Meshtastic MQTT via MeshMap.net/)).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'WebSDR' }))
+    await user.click(screen.getByRole('radio', { name: 'WebSDR' }))
     expect(await screen.findByText('WebSDR Warszawa')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Otwórz' })).toHaveAttribute(
       'href',
@@ -1051,27 +1145,35 @@ describe('LivePanel', () => {
       await screen.findByText('Brak przemienników w tym obszarze.'),
     ).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Sondy' }))
+    await user.click(screen.getByRole('radio', { name: 'Sondy' }))
     expect(await screen.findByText('Brak aktywnych sond.')).toBeInTheDocument()
 
-    await user.selectOptions(
+    await user.click(
       screen.getByRole('combobox', { name: 'Status sondy' }),
-      'LANDED',
     )
+    await user.click(
+      await screen.findByRole('option', { name: 'Wylądowana' }),
+    )
+    await waitFor(() => {
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    })
     expect(
       await screen.findByText('Brak wylądowanych sond.'),
     ).toBeInTheDocument()
 
-    await user.selectOptions(
+    await user.click(
       screen.getByRole('combobox', { name: 'Status sondy' }),
-      '',
     )
+    await user.click(await screen.findByRole('option', { name: 'Wszystkie' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    })
     expect(await screen.findByText('Brak sond.')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'APRS' }))
+    await user.click(screen.getByRole('radio', { name: 'APRS' }))
     expect(await screen.findByText('Brak stacji APRS.')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'WebSDR' }))
+    await user.click(screen.getByRole('radio', { name: 'WebSDR' }))
     expect(
       await screen.findByText('Brak skonfigurowanych odbiorników WebSDR.'),
     ).toBeInTheDocument()
@@ -1091,7 +1193,7 @@ describe('LivePanel', () => {
       screen.getByText('Dane live są dostępne tylko dla teraz.'),
     ).toBeInTheDocument()
     expect(
-      screen.queryByRole('button', { name: 'Przemienniki' }),
+      screen.queryByRole('radio', { name: 'Przemienniki' }),
     ).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Wróć do teraz' }))
@@ -1177,7 +1279,7 @@ describe('LiveDetailPopover', () => {
       />,
     )
 
-    expect(await screen.findByText('Pogoda')).toBeInTheDocument()
+    expect((await screen.findAllByText('Pogoda')).length).toBeGreaterThan(0)
     expect(screen.getByText('SQ9IAB-13')).toBeInTheDocument()
     expect(screen.getByText('op. Rafal QRV SR9OA')).toBeInTheDocument()
     expect(screen.getByText('0.6 °C')).toBeInTheDocument()
@@ -1345,7 +1447,7 @@ describe('LiveDetailPopover', () => {
     )
 
     expect(
-      await screen.findByText('LOCAL_LIST (brak linku)'),
+      await screen.findByText('Lista lokalna (brak linku)'),
     ).toBeInTheDocument()
     expect(
       screen.queryByRole('link', { name: 'FM Poland' }),
@@ -1509,8 +1611,8 @@ describe('live deep links', () => {
       })
     })
     expect(
-      await screen.findByRole('button', { name: 'Przemienniki' }),
-    ).toHaveAttribute('aria-pressed', 'true')
+      await screen.findByRole('radio', { name: 'Przemienniki' }),
+    ).toBeChecked()
     await waitFor(() => {
       expect(mapFlyTo).toHaveBeenCalledWith({ lat: 52.2297, lon: 21.0122 }, 12)
     })

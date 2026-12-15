@@ -1,17 +1,18 @@
 import { ArrowLeft, Download, MapPin } from 'lucide-react'
 import type { ReactNode } from 'react'
 
+import { DataTable, type DataTableColumn } from '@/components/data/data-table'
+import { EmptyState } from '@/components/data/empty-state'
+import { ErrorState } from '@/components/data/error-state'
+import { LoadingState } from '@/components/data/loading-state'
+import { StatusBadge, type StatusTone } from '@/components/data/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
 import { exportChirp } from '@/features/chirp/exportChirp'
+import {
+  useAnalysisPanelClose,
+  useMobileSheet,
+} from '@/features/map/analysisPanelContext'
 import { ApiError } from '@/lib/api'
 import {
   EMPTY_VALUE,
@@ -21,10 +22,13 @@ import {
   formatDbm,
   formatFrequencyHz,
   formatKm,
-  kindLabel,
   safeExternalUrl,
-  statusLabel,
 } from '@/lib/format'
+import {
+  isKnownLabel,
+  labelOf,
+  type LabelGroup,
+} from '@/lib/labels'
 import { useUiStore } from '@/stores/ui'
 import type {
   ChannelSummary,
@@ -41,17 +45,6 @@ import {
 } from './nearby'
 import { useNearby, useStationDetail } from './useStations'
 
-const LOCATION_PRECISION_LABELS: Record<string, string> = {
-  EXACT: 'Dokładna',
-  PACKED_DMS: 'DMS',
-  CITY: 'Centroid miejscowości',
-  UNKNOWN: 'Nieznana',
-}
-
-function locationPrecisionLabel(precision: string): string {
-  return LOCATION_PRECISION_LABELS[precision] ?? precision
-}
-
 export interface StationDetailPanelProps {
   stationId: string
   asOf: string | null
@@ -62,6 +55,60 @@ function stationName(station: StationDetail): string {
   return station.station_name ?? station.callsign ?? station.id
 }
 
+function stationStatusTone(status: string): StatusTone {
+  if (status === 'ACTIVE') {
+    return 'success'
+  }
+
+  if (status === 'EXPIRED') {
+    return 'warning'
+  }
+
+  if (status === 'CONFIRMED_DEAD') {
+    return 'danger'
+  }
+
+  return 'neutral'
+}
+
+function channelStatusTone(status: string): StatusTone {
+  if (status === 'ACTIVE') {
+    return 'success'
+  }
+
+  if (status === 'EXPIRED') {
+    return 'warning'
+  }
+
+  if (status === 'CONFIRMED_DEAD') {
+    return 'danger'
+  }
+
+  return 'neutral'
+}
+
+function EnumValue({
+  group,
+  value,
+}: {
+  group: LabelGroup
+  value: string | null | undefined
+}) {
+  const label = labelOf(group, value)
+  const raw = value?.trim() ?? ''
+
+  return (
+    <span className="inline-flex min-w-0 flex-wrap items-baseline gap-1">
+      <span>{label}</span>
+      {raw && !isKnownLabel(group, raw) ? (
+        <code className="font-mono text-[10px] text-muted-foreground">
+          {raw}
+        </code>
+      ) : null}
+    </span>
+  )
+}
+
 function Fact({
   label,
   children,
@@ -70,11 +117,11 @@ function Fact({
   children: ReactNode
 }) {
   return (
-    <div className="flex flex-col gap-0.5">
+    <div className="flex min-w-0 flex-col gap-0.5">
       <dt className="text-[0.7rem] tracking-wide text-muted-foreground uppercase">
         {label}
       </dt>
-      <dd className="text-sm break-words">{children}</dd>
+      <dd className="min-w-0 text-sm break-words">{children}</dd>
     </div>
   )
 }
@@ -96,12 +143,14 @@ function NearbyGroupList({ group }: { group: NearbyGroup }) {
   return (
     <div
       data-testid={`nearby-group-${group.source}`}
-      className="flex flex-col gap-2 rounded-lg border border-border p-2"
+      className="flex min-w-0 flex-col gap-2 rounded-lg border border-border p-2"
     >
-      <div className="flex flex-col gap-0.5">
+      <div className="flex min-w-0 flex-col gap-0.5">
         <div className="flex flex-wrap items-baseline gap-2">
           <h4 className="text-sm font-semibold">{nearbyKindLabel(group.kind)}</h4>
-          <span className="text-xs text-muted-foreground">{group.source}</span>
+          <span className="text-xs break-all text-muted-foreground">
+            {group.source}
+          </span>
         </div>
         <p className="text-xs text-muted-foreground">
           Liczba: {formatCount(group.count)}
@@ -112,12 +161,12 @@ function NearbyGroupList({ group }: { group: NearbyGroup }) {
             {formatCount(group.count)}
           </p>
         ) : null}
-        <p className="text-xs text-muted-foreground">
+        <p className="text-xs break-words text-muted-foreground">
           {group.license} · {group.attribution}
         </p>
       </div>
 
-      <ul className="flex flex-col gap-2">
+      <ul className="flex min-w-0 flex-col gap-2">
         {group.items.map((item) => {
           const sourceUrl = safeExternalUrl(item.source_url)
           const license = item.license ?? group.license
@@ -127,13 +176,13 @@ function NearbyGroupList({ group }: { group: NearbyGroup }) {
             <li
               key={item.id}
               data-testid="nearby-item"
-              className="flex flex-col gap-0.5 border-t border-border pt-2 text-sm first:border-t-0 first:pt-0"
+              className="flex min-w-0 flex-col gap-0.5 border-t border-border pt-2 text-sm first:border-t-0 first:pt-0"
             >
               <p className="font-medium break-words">{item.name ?? item.id}</p>
               <p className="text-xs text-muted-foreground">
                 {formatNearbyDistance(item.distance_m)}
               </p>
-              <p className="text-xs text-muted-foreground">
+              <p className="text-xs break-words text-muted-foreground">
                 Licencja: {license} · {attribution}
               </p>
               {item.precision === 'estimated' ? (
@@ -156,7 +205,7 @@ function NearbyGroupList({ group }: { group: NearbyGroup }) {
                   href={sourceUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="text-xs text-primary underline-offset-4 hover:underline"
+                  className="text-xs break-all text-primary underline-offset-4 hover:underline"
                 >
                   {item.source_url}
                 </a>
@@ -182,50 +231,33 @@ function NearbySection({
   )
 
   return (
-    <section className="flex flex-col gap-2">
+    <section className="flex min-w-0 flex-col gap-2">
       <h3 className="text-sm font-semibold">W pobliżu</h3>
 
       {asOf ? (
-        <p className="text-sm text-muted-foreground">
-          Dane bieżące niedostępne dla snapshotu
-        </p>
+        <EmptyState title="Dane bieżące niedostępne dla snapshotu" />
       ) : null}
 
-      {!asOf && isPending ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie danych w pobliżu…
-        </p>
-      ) : null}
+      {!asOf && isPending ? <LoadingState variant="default" /> : null}
 
       {!asOf && isError ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
-        >
-          <p>Nie udało się pobrać danych w pobliżu.</p>
-          <button
-            type="button"
-            className="mt-2 min-h-8 underline underline-offset-4"
-            onClick={() => void refetch()}
-          >
-            Spróbuj ponownie
-          </button>
-        </div>
+        <ErrorState
+          message="Nie udało się pobrać danych w pobliżu."
+          onRetry={() => void refetch()}
+        />
       ) : null}
 
       {!asOf && data && data.station_location === null ? (
-        <p className="text-sm text-muted-foreground">
-          Stacja nie ma współrzędnych
-        </p>
+        <EmptyState title="Stacja nie ma współrzędnych" />
       ) : null}
 
       {!asOf &&
       data &&
       data.station_location !== null &&
       data.groups.length === 0 ? (
-        <p className="text-sm text-muted-foreground">
-          Brak danych w promieniu {formatNearbyRadius(data.radius_m)}
-        </p>
+        <EmptyState
+          title={`Brak danych w promieniu ${formatNearbyRadius(data.radius_m)}`}
+        />
       ) : null}
 
       {!asOf && data
@@ -248,11 +280,17 @@ export function StationDetailPanel({
   const setPanel = useUiStore((state) => state.setPanel)
   const setLosStationId = useUiStore((state) => state.setLosStationId)
   const setLosChannelKey = useUiStore((state) => state.setLosChannelKey)
+  const setPanelOpen = useUiStore((state) => state.setPanelOpen)
+  const mobileSheet = useMobileSheet()
+  const closePanel = useAnalysisPanelClose(() => setPanelOpen(false))
 
-  const { data: station, isPending, isError, error } = useStationDetail(
-    stationId,
-    asOf,
-  )
+  const {
+    data: station,
+    isPending,
+    isError,
+    error,
+    refetch,
+  } = useStationDetail(stationId, asOf)
 
   function handleLos(channelKey: string) {
     setLosStationId(stationId)
@@ -267,11 +305,25 @@ export function StationDetailPanel({
     })
   }
 
+  const backButton = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="w-fit"
+      onClick={() => setSelectedStationId(null)}
+    >
+      <ArrowLeft aria-hidden="true" />
+      Wróć do listy
+    </Button>
+  )
+
   if (isPending) {
     return (
-      <p role="status" className="text-sm text-muted-foreground">
-        Ładowanie stacji…
-      </p>
+      <div className="flex min-w-0 flex-col gap-4">
+        {backButton}
+        <LoadingState variant="detail" />
+      </div>
     )
   }
 
@@ -279,64 +331,153 @@ export function StationDetailPanel({
     const notFound = error instanceof ApiError && error.status === 404
 
     return (
-      <div className="flex flex-col gap-3">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="w-fit max-lg:min-h-11"
-          onClick={() => setSelectedStationId(null)}
-        >
-          <ArrowLeft aria-hidden="true" />
-          Wróć do listy
-        </Button>
+      <div className="flex min-w-0 flex-col gap-3">
+        {backButton}
 
         {notFound ? (
-          <div role="alert" className="rounded-lg border border-border p-3">
-            <h2 className="text-sm font-semibold">Stacja nie znaleziona</h2>
-            {asOf ? (
-              <p className="mt-1 text-sm text-muted-foreground">
-                Stacja nieobecna w dacie {formatDate(asOf)}.
-              </p>
-            ) : null}
-          </div>
+          <EmptyState
+            title={
+              <span
+                role="heading"
+                aria-level={2}
+                className="text-sm font-semibold"
+              >
+                Stacja nie znaleziona
+              </span>
+            }
+            description={
+              asOf
+                ? `Stacja nieobecna w dacie ${formatDate(asOf)}.`
+                : undefined
+            }
+          />
         ) : (
-          <p role="alert" className="text-sm text-destructive">
-            Nie udało się pobrać stacji.
-          </p>
+          <ErrorState
+            message="Nie udało się pobrać stacji."
+            onRetry={() => void refetch()}
+          />
         )}
       </div>
     )
   }
 
-  return (
-    <div className="flex flex-col gap-4">
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        className="w-fit max-lg:min-h-11"
-        onClick={() => setSelectedStationId(null)}
-      >
-        <ArrowLeft aria-hidden="true" />
-        Wróć do listy
-      </Button>
-
-      <header className="flex flex-col gap-2">
-        <h2 className="text-base font-semibold">{stationName(station)}</h2>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Badge variant={station.status === 'ACTIVE' ? 'default' : 'secondary'}>
-            {statusLabel(station.status)}
-          </Badge>
-          <Badge variant="outline">{kindLabel(station.station_kind)}</Badge>
-          <Badge variant="outline">{station.source_type}</Badge>
-          <Badge variant="outline">{station.data_quality}</Badge>
+  const channelColumns: DataTableColumn<ChannelSummary>[] = [
+    {
+      id: 'channel',
+      header: 'Kanał',
+      mobile: 'title',
+      cell: (channel) => (
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <span className="font-mono text-xs break-all">
+            {channel.channel_key}
+          </span>
+          <span className="text-sm break-words">
+            {channelFrequency(channel)}
+          </span>
+          {channel.emission_code ? (
+            <span className="text-xs break-words text-muted-foreground">
+              {channel.emission_code}
+            </span>
+          ) : null}
         </div>
-        {station.callsign ? (
-          <p className="font-mono text-xs text-muted-foreground">
-            {station.callsign}
-          </p>
-        ) : null}
+      ),
+    },
+    {
+      id: 'parameters',
+      header: 'Parametry',
+      mobile: 'body',
+      cell: (channel) => (
+        <dl className="grid min-w-0 grid-cols-1 gap-1 text-xs">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-1">
+            <dt className="text-muted-foreground">Modulacja:</dt>
+            <dd className="min-w-0 break-words">
+              <EnumValue group="modulation" value={channel.modulation} />
+            </dd>
+          </div>
+          <div className="flex min-w-0 flex-wrap items-baseline gap-1">
+            <dt className="text-muted-foreground">Rola:</dt>
+            <dd className="min-w-0 break-words">
+              <EnumValue group="channelRole" value={channel.channel_role} />
+            </dd>
+          </div>
+          <div className="flex min-w-0 flex-wrap items-baseline gap-1">
+            <dt className="text-muted-foreground">EIRP:</dt>
+            <dd className="min-w-0 break-words">
+              {formatDbm(channel.eirp_dbm)}
+            </dd>
+          </div>
+        </dl>
+      ),
+    },
+    {
+      id: 'status',
+      header: 'Status',
+      mobile: 'meta',
+      cell: (channel) => (
+        <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
+          <StatusBadge tone={channelStatusTone(channel.status)}>
+            {labelOf('channelStatus', channel.status)}
+          </StatusBadge>
+          {channel.status && !isKnownLabel('channelStatus', channel.status) ? (
+            <code className="font-mono text-[10px] text-muted-foreground">
+              {channel.status}
+            </code>
+          ) : null}
+        </span>
+      ),
+    },
+    {
+      id: 'actions',
+      header: 'Akcje',
+      mobile: 'actions',
+      cell: (channel) => (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          aria-label={`LOS dla ${channel.channel_key}`}
+          onClick={() => handleLos(channel.channel_key)}
+        >
+          LOS
+        </Button>
+      ),
+    },
+  ]
+
+  return (
+    <div className="flex min-w-0 flex-col gap-4">
+      {backButton}
+
+      <header className="flex min-w-0 flex-col gap-2">
+        <h2 className="text-base font-semibold break-words">
+          {stationName(station)}
+        </h2>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <StatusBadge tone={stationStatusTone(station.status)}>
+            {labelOf('stationStatus', station.status)}
+          </StatusBadge>
+          <Badge variant="outline">
+            {labelOf('stationKind', station.station_kind)}
+          </Badge>
+          <Badge variant="outline">
+            {labelOf('sourceType', station.source_type)}
+          </Badge>
+          <Badge variant="outline">
+            {labelOf('dataQuality', station.data_quality)}
+          </Badge>
+        </div>
+        <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-xs text-muted-foreground">
+          {station.callsign ? (
+            <span className="break-all">{station.callsign}</span>
+          ) : null}
+          <span className="break-all" title="Kod źródła danych">
+            {station.source_type}
+          </span>
+          {station.data_quality &&
+          !isKnownLabel('dataQuality', station.data_quality) ? (
+            <span className="break-all">{station.data_quality}</span>
+          ) : null}
+        </p>
       </header>
 
       <div className="flex flex-wrap gap-2">
@@ -344,10 +485,12 @@ export function StationDetailPanel({
           type="button"
           size="sm"
           variant="outline"
-          className="max-lg:min-h-11"
           disabled={!station.location}
           onClick={() => {
             if (station.location) {
+              if (mobileSheet) {
+                closePanel()
+              }
               onFlyTo(station.location)
             }
           }}
@@ -359,7 +502,6 @@ export function StationDetailPanel({
           type="button"
           size="sm"
           variant="outline"
-          className="max-lg:min-h-11"
           onClick={handleExport}
         >
           <Download aria-hidden="true" />
@@ -367,7 +509,7 @@ export function StationDetailPanel({
         </Button>
       </div>
 
-      <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-lg border border-border p-3">
+      <dl className="grid min-w-0 grid-cols-1 gap-x-3 gap-y-2 rounded-lg border border-border p-3 sm:grid-cols-2">
         <Fact label="Operator">{station.operator_name ?? EMPTY_VALUE}</Fact>
         <Fact label="Pozwolenie">
           {station.permit_number ?? EMPTY_VALUE}
@@ -375,9 +517,12 @@ export function StationDetailPanel({
         </Fact>
         <Fact label="Sieć">{station.network_type ?? EMPTY_VALUE}</Fact>
         <Fact label="Precyzja lokalizacji">
-          {locationPrecisionLabel(station.location_precision)}
+          <EnumValue
+            group="locationPrecision"
+            value={station.location_precision}
+          />
           {station.location_precision === 'CITY' ? (
-            <span className="block text-xs text-muted-foreground">
+            <span className="mt-0.5 block text-xs text-muted-foreground">
               Lokalizacja przybliżona — centroid miejscowości.
             </span>
           ) : null}
@@ -410,68 +555,23 @@ export function StationDetailPanel({
         </Fact>
       </dl>
 
-      <section className="flex flex-col gap-2">
+      <section className="flex min-w-0 flex-col gap-2">
         <h3 className="text-sm font-semibold">Kanały</h3>
-        {station.channels.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Brak kanałów.</p>
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Kanał</TableHead>
-                <TableHead>Częstotliwość</TableHead>
-                <TableHead>Modulacja</TableHead>
-                <TableHead>Rola</TableHead>
-                <TableHead>EIRP</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Akcje</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {station.channels.map((channel) => (
-                <TableRow key={channel.channel_key}>
-                  <TableCell className="font-mono text-xs">
-                    {channel.channel_key}
-                  </TableCell>
-                  <TableCell>
-                    <span className="block">
-                      {channelFrequency(channel)}
-                    </span>
-                    {channel.emission_code ? (
-                      <span className="block text-xs text-muted-foreground">
-                        {channel.emission_code}
-                      </span>
-                    ) : null}
-                  </TableCell>
-                  <TableCell>{channel.modulation}</TableCell>
-                  <TableCell>{channel.channel_role}</TableCell>
-                  <TableCell>{formatDbm(channel.eirp_dbm)}</TableCell>
-                  <TableCell>{statusLabel(channel.status)}</TableCell>
-                  <TableCell>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      aria-label={`LOS dla ${channel.channel_key}`}
-                      className="max-lg:min-h-11"
-                      onClick={() => handleLos(channel.channel_key)}
-                    >
-                      LOS
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
+        <DataTable
+          rows={station.channels}
+          columns={channelColumns}
+          rowKey={(channel) => channel.channel_key}
+          ariaLabel="Kanały stacji"
+          empty={<EmptyState title="Brak kanałów." />}
+        />
       </section>
 
-      <section className="flex flex-col gap-2">
+      <section className="flex min-w-0 flex-col gap-2">
         <h3 className="text-sm font-semibold">Źródła danych</h3>
         {station.sources.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Brak źródeł.</p>
+          <EmptyState title="Brak źródeł." />
         ) : (
-          <ul className="flex flex-col gap-2">
+          <ul className="flex min-w-0 flex-col gap-2">
             {station.sources.map((source, index) => {
               const rawSourceUrl = source.source_url?.trim()
               const sourceUrl = safeExternalUrl(source.source_url)
@@ -479,20 +579,25 @@ export function StationDetailPanel({
               return (
                 <li
                   key={`${source.source_type}-${source.source_record_id ?? index}`}
-                  className="rounded-lg border border-border p-2 text-sm"
+                  className="min-w-0 rounded-lg border border-border p-2 text-sm"
                 >
-                  <p className="font-medium">{source.source_type}</p>
-                  <p className="text-xs text-muted-foreground">
+                  <p className="flex min-w-0 flex-wrap items-baseline gap-1 font-medium">
+                    <span>{labelOf('sourceType', source.source_type)}</span>
+                    <code className="font-mono text-[10px] text-muted-foreground">
+                      {source.source_type}
+                    </code>
+                  </p>
+                  <p className="text-xs break-words text-muted-foreground">
                     {[source.source_dataset, source.source_file]
                       .filter(Boolean)
                       .join(' · ') || EMPTY_VALUE}
                   </p>
                   {source.source_record_id ? (
-                    <p className="text-xs text-muted-foreground">
+                    <p className="text-xs break-all text-muted-foreground">
                       Rekord: {source.source_record_id}
                     </p>
                   ) : null}
-                  <p className="text-xs text-muted-foreground">
+                  <p className="text-xs break-words text-muted-foreground">
                     Licencja: {source.source_license ?? EMPTY_VALUE} · Pobrano:{' '}
                     {formatDateTime(source.retrieved_at)}
                   </p>
@@ -501,12 +606,12 @@ export function StationDetailPanel({
                       href={sourceUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="text-xs text-primary underline-offset-4 hover:underline"
+                      className="text-xs break-all text-primary underline-offset-4 hover:underline"
                     >
                       {source.source_url}
                     </a>
                   ) : rawSourceUrl ? (
-                    <span className="text-xs text-muted-foreground">
+                    <span className="text-xs break-all text-muted-foreground">
                       {rawSourceUrl}
                     </span>
                   ) : null}

@@ -31,6 +31,9 @@ export const LIVE_TILE_REFRESH_MS = 30_000
 /** Live list page size, matching the station list contract. */
 export const LIVE_PAGE_SIZE = 50
 
+/** Shared debounce for live list search inputs. */
+export const LIVE_SEARCH_DEBOUNCE_MS = 250
+
 /** Live repeater rows change relatively slowly; poll once a minute. */
 export const LIVE_REPEATER_REFRESH_MS = 60_000
 

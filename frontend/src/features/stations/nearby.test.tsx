@@ -176,6 +176,7 @@ describe('Station nearby panel', () => {
     expect(link).toHaveAttribute('href', 'https://example.test/dab-site-1')
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noreferrer')
+    expect(link).toHaveClass('break-all')
   })
 
   it('shows a loading state while the nearby request is pending', async () => {
@@ -190,8 +191,12 @@ describe('Station nearby panel', () => {
 
     renderPanel()
 
+    const heading = await screen.findByRole('heading', {
+      name: 'W pobliżu',
+    })
+    const section = heading.closest('section') as HTMLElement
     expect(
-      await screen.findByText('Ładowanie danych w pobliżu…'),
+      await within(section).findByRole('status', { name: 'Ładowanie…' }),
     ).toBeInTheDocument()
   })
 

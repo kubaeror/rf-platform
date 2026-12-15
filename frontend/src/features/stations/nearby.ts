@@ -25,7 +25,7 @@ export const NEARBY_LIMIT = 50
 
 /** Map a nearby group kind to its Polish section label. */
 export function nearbyKindLabel(kind: string): string {
-  return KIND_LABELS[kind] ?? kind
+  return KIND_LABELS[kind] ?? 'Inne źródło'
 }
 
 /**

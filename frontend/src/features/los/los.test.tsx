@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   LOS_BLOCKED_COLOR,
@@ -194,6 +194,13 @@ async function submitLos() {
   return user
 }
 
+beforeAll(() => {
+  Element.prototype.hasPointerCapture = () => false
+  Element.prototype.setPointerCapture = () => {}
+  Element.prototype.releasePointerCapture = () => {}
+  Element.prototype.scrollIntoView = () => {}
+})
+
 beforeEach(() => {
   useUiStore.setState(useUiStore.getInitialState(), true)
   mapProps.current = null
@@ -308,6 +315,7 @@ describe('LosPanel', () => {
     expect(
       screen.queryByText('Obliczanie LOS…'),
     ).not.toBeInTheDocument()
+    expect(screen.queryByRole('status', { name: 'Ładowanie…' })).not.toBeInTheDocument()
 
     await submitLos()
 
@@ -318,6 +326,47 @@ describe('LosPanel', () => {
     expect(
       screen.queryByText('Obliczanie LOS…'),
     ).not.toBeInTheDocument()
+  })
+
+  it('submits with Enter and focuses the first invalid field', async () => {
+    const requests: URL[] = []
+    server.use(
+      stationDetailHandler(makeDetail()),
+      losHandler(() => LOS_RESPONSE, requests),
+    )
+    useUiStore.setState({
+      losStationId: 'station-1',
+      losChannelKey: 'chan-a',
+      losTarget: { lat: 52.1, lon: 21.3 },
+    })
+
+    const user = userEvent.setup()
+    renderPanel()
+    await waitFor(() => {
+      expect(screen.getByLabelText('Kanał')).toHaveTextContent('chan-a')
+    })
+
+    const height = screen.getByLabelText('Wysokość docelowa (m)')
+    fireEvent.change(height, { target: { value: '-1' } })
+    height.focus()
+    await user.keyboard('{Enter}')
+
+    expect(
+      await screen.findByText(
+        'Wysokość docelowa musi być liczbą nieujemną.',
+      ),
+    ).toBeInTheDocument()
+    expect(height).toHaveFocus()
+    expect(height).toHaveAttribute('aria-invalid', 'true')
+    expect(requests).toHaveLength(0)
+  })
+
+  it('focuses the station search when station is the first invalid field', async () => {
+    renderPanel()
+
+    await submitLos()
+
+    expect(screen.getByLabelText('Szukaj stacji')).toHaveFocus()
   })
 
   it('searches stations and loads the chosen station channels', async () => {
@@ -351,14 +400,23 @@ describe('LosPanel', () => {
     expect(useUiStore.getState().losStationId).toBe('station-1')
     expect(await screen.findByText('Alpha FM')).toBeInTheDocument()
     await waitFor(() => {
-      expect(screen.getByLabelText('Kanał')).toHaveValue('chan-a')
+      expect(screen.getByLabelText('Kanał')).toHaveTextContent('chan-a')
     })
 
     // Only TX/LINK/BROADCAST channels are offered.
-    const options = screen.getAllByRole('option')
-    expect(options.map((item) => item.textContent)).not.toContain(
-      'chan-rx',
-    )
+    await user.click(screen.getByLabelText('Kanał'))
+    const options = await screen.findAllByRole('option')
+    const optionTexts = options.map((item) => item.textContent ?? '')
+    expect(optionTexts.some((text) => text.includes('chan-rx'))).toBe(false)
+    expect(
+      optionTexts.some(
+        (text) => text.includes('chan-a') && text.includes('Nadawcza'),
+      ),
+    ).toBe(true)
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    })
   })
 
   it('reads the station and channel chosen in the station detail', async () => {
@@ -373,7 +431,7 @@ describe('LosPanel', () => {
 
     expect(await screen.findByText('Alpha FM')).toBeInTheDocument()
     await waitFor(() => {
-      expect(screen.getByLabelText('Kanał')).toHaveValue('chan-a')
+      expect(screen.getByLabelText('Kanał')).toHaveTextContent('chan-a')
     })
   })
 
@@ -392,7 +450,7 @@ describe('LosPanel', () => {
 
     renderPanel()
     await waitFor(() => {
-      expect(screen.getByLabelText('Kanał')).toHaveValue('chan-a')
+      expect(screen.getByLabelText('Kanał')).toHaveTextContent('chan-a')
     })
 
     fireEvent.change(screen.getByLabelText('Wysokość docelowa (m)'), {
@@ -439,13 +497,13 @@ describe('LosPanel', () => {
 
     renderPanel()
     await waitFor(() => {
-      expect(screen.getByLabelText('Kanał')).toHaveValue('chan-a')
+      expect(screen.getByLabelText('Kanał')).toHaveTextContent('chan-a')
     })
 
     await submitLos()
 
     expect(await screen.findByText('LOS: czysty')).toBeInTheDocument()
-    expect(screen.getByText('AUDIBLE')).toBeInTheDocument()
+    expect(screen.getByText('W zasięgu')).toBeInTheDocument()
     expect(screen.getByText('12,3 km')).toBeInTheDocument()
     expect(screen.getByText('45,0°')).toBeInTheDocument()
     expect(screen.getByText('20,0 dBm')).toBeInTheDocument()
@@ -468,7 +526,7 @@ describe('LosPanel', () => {
 
     renderPanel()
     await waitFor(() => {
-      expect(screen.getByLabelText('Kanał')).toHaveValue('chan-a')
+      expect(screen.getByLabelText('Kanał')).toHaveTextContent('chan-a')
     })
 
     await submitLos()
@@ -478,7 +536,7 @@ describe('LosPanel', () => {
     ).toBeInTheDocument()
   })
 
-  it('shows the API message when the station has no location', async () => {
+  it('shows a translated error when the station has no location', async () => {
     server.use(
       stationDetailHandler(makeDetail()),
       losErrorHandler(422, 'unprocessable', 'station has no location'),
@@ -491,17 +549,22 @@ describe('LosPanel', () => {
 
     renderPanel()
     await waitFor(() => {
-      expect(screen.getByLabelText('Kanał')).toHaveValue('chan-a')
+      expect(screen.getByLabelText('Kanał')).toHaveTextContent('chan-a')
     })
 
     await submitLos()
 
     expect(
-      await screen.findByText('station has no location'),
+      await screen.findByText(
+        'Nieprawidłowe dane. Popraw zaznaczone pola.',
+      ),
     ).toBeInTheDocument()
+    expect(
+      screen.queryByText('station has no location'),
+    ).not.toBeInTheDocument()
   })
 
-  it('shows the API message when the channel has no transmit power', async () => {
+  it('shows a translated error when the channel has no transmit power', async () => {
     server.use(
       stationDetailHandler(makeDetail()),
       losErrorHandler(
@@ -518,14 +581,19 @@ describe('LosPanel', () => {
 
     renderPanel()
     await waitFor(() => {
-      expect(screen.getByLabelText('Kanał')).toHaveValue('chan-a')
+      expect(screen.getByLabelText('Kanał')).toHaveTextContent('chan-a')
     })
 
     await submitLos()
 
     expect(
-      await screen.findByText('channel has no transmit power'),
+      await screen.findByText(
+        'Nieprawidłowe dane. Popraw zaznaczone pola.',
+      ),
     ).toBeInTheDocument()
+    expect(
+      screen.queryByText('channel has no transmit power'),
+    ).not.toBeInTheDocument()
   })
 
   it('shows a not-found message for an unknown station or channel', async () => {
@@ -541,7 +609,7 @@ describe('LosPanel', () => {
 
     renderPanel()
     await waitFor(() => {
-      expect(screen.getByLabelText('Kanał')).toHaveValue('chan-a')
+      expect(screen.getByLabelText('Kanał')).toHaveTextContent('chan-a')
     })
 
     await submitLos()
@@ -549,6 +617,70 @@ describe('LosPanel', () => {
     expect(
       await screen.findByText('Nie znaleziono stacji lub kanału.'),
     ).toBeInTheDocument()
+  })
+
+  it('accepts keyboard target coordinates as an alternative to map picking', async () => {
+    const requests: URL[] = []
+    server.use(
+      stationDetailHandler(makeDetail()),
+      losHandler(() => LOS_RESPONSE, requests),
+    )
+    useUiStore.setState({
+      losStationId: 'station-1',
+      losChannelKey: 'chan-a',
+      losTarget: { lat: 50.1, lon: 19.9 },
+    })
+
+    renderPanel()
+    await waitFor(() => {
+      expect(screen.getByLabelText('Kanał')).toHaveTextContent('chan-a')
+    })
+
+    fireEvent.change(screen.getByLabelText('Szerokość docelowa'), {
+      target: { value: '51.25' },
+    })
+    fireEvent.change(screen.getByLabelText('Długość docelowa'), {
+      target: { value: '20.75' },
+    })
+    expect(screen.getByText('51.2500, 20.7500')).toBeInTheDocument()
+
+    await submitLos()
+    await waitFor(() => {
+      expect(requests).toHaveLength(1)
+    })
+    expect(requests[0]!.searchParams.get('lat')).toBe('51.25')
+    expect(requests[0]!.searchParams.get('lon')).toBe('20.75')
+  })
+
+  it('focuses the latitude field when target coordinates are invalid', async () => {
+    const requests: URL[] = []
+    server.use(
+      stationDetailHandler(makeDetail()),
+      losHandler(() => LOS_RESPONSE, requests),
+    )
+    useUiStore.setState({
+      losStationId: 'station-1',
+      losChannelKey: 'chan-a',
+      losTarget: { lat: 50.1, lon: 19.9 },
+    })
+
+    const user = userEvent.setup()
+    renderPanel()
+    await waitFor(() => {
+      expect(screen.getByLabelText('Kanał')).toHaveTextContent('chan-a')
+    })
+
+    const latInput = screen.getByLabelText('Szerokość docelowa')
+    fireEvent.change(latInput, { target: { value: '' } })
+    latInput.focus()
+    await user.keyboard('{Enter}')
+
+    expect(
+      await screen.findByText('Wskaż punkt docelowy na mapie.'),
+    ).toBeInTheDocument()
+    expect(latInput).toHaveFocus()
+    expect(latInput).toHaveAttribute('aria-invalid', 'true')
+    expect(requests).toHaveLength(0)
   })
 
   it('arms the LOS tool and submits the point picked on the map', async () => {
@@ -566,7 +698,7 @@ describe('LosPanel', () => {
     const user = userEvent.setup()
     renderPanel()
     await waitFor(() => {
-      expect(screen.getByLabelText('Kanał')).toHaveValue('chan-a')
+      expect(screen.getByLabelText('Kanał')).toHaveTextContent('chan-a')
     })
 
     expect(screen.getByText('50.1000, 19.9000')).toBeInTheDocument()
@@ -649,7 +781,7 @@ describe('LOS map overlay', () => {
     )
 
     await waitFor(() => {
-      expect(screen.getByLabelText('Kanał')).toHaveValue('chan-a')
+      expect(screen.getByLabelText('Kanał')).toHaveTextContent('chan-a')
     })
 
     await user.click(screen.getByRole('button', { name: 'Oblicz LOS' }))

@@ -92,7 +92,7 @@ test('admin can inspect live feeds and toggle a live layer', async ({
       url.pathname === '/api/v1/live/sondes'
     )
   })
-  await page.getByRole('button', { name: 'Sondy', exact: true }).click()
+  await page.getByRole('radio', { name: 'Sondy', exact: true }).click()
   expect((await sondesResponse).status()).toBe(200)
 
   await expect(
@@ -110,7 +110,7 @@ test('admin can inspect live feeds and toggle a live layer', async ({
       url.pathname === '/api/v1/live/web-sdrs'
     )
   })
-  await page.getByRole('button', { name: 'WebSDR', exact: true }).click()
+  await page.getByRole('radio', { name: 'WebSDR', exact: true }).click()
   expect((await webSdrsResponse).status()).toBe(200)
 
   await expect(

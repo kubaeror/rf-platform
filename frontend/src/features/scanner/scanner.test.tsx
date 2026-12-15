@@ -8,7 +8,7 @@ import {
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { toast } from 'sonner'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { AnalysisPanel } from '@/features/map/AnalysisPanel'
 import { MapPage } from '@/routes/MapPage'
@@ -206,6 +206,25 @@ async function runScan() {
   return user
 }
 
+beforeAll(() => {
+  Element.prototype.hasPointerCapture = () => false
+  Element.prototype.setPointerCapture = () => {}
+  Element.prototype.releasePointerCapture = () => {}
+  Element.prototype.scrollIntoView = () => {}
+})
+
+async function chooseOption(
+  user: ReturnType<typeof userEvent.setup>,
+  label: string,
+  option: string,
+) {
+  await user.click(screen.getByRole('combobox', { name: label }))
+  await user.click(await screen.findByRole('option', { name: option }))
+  await waitFor(() => {
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+  })
+}
+
 beforeEach(() => {
   useUiStore.setState(useUiStore.getInitialState(), true)
   virtualizer.items = null
@@ -268,6 +287,27 @@ describe('ScanFilters validation', () => {
 
     expect(requests).toHaveLength(0)
   })
+
+  it('submits with Enter and focuses the first invalid field', async () => {
+    const requests: URL[] = []
+    server.use(scanHandler(() => page([]), requests))
+    useUiStore.setState({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
+
+    const user = userEvent.setup()
+    renderScanner()
+
+    const radius = screen.getByLabelText('Promień (km)')
+    fireEvent.change(radius, { target: { value: '0' } })
+    radius.focus()
+    await user.keyboard('{Enter}')
+
+    expect(
+      await screen.findByText('Promień musi być liczbą od 1 do 500 km.'),
+    ).toBeInTheDocument()
+    expect(radius).toHaveFocus()
+    expect(radius).toHaveAttribute('aria-invalid', 'true')
+    expect(requests).toHaveLength(0)
+  })
 })
 
 describe('ScannerPanel', () => {
@@ -280,21 +320,18 @@ describe('ScannerPanel', () => {
     })
 
     renderScanner()
+    const user = userEvent.setup()
 
     setValue('Częstotliwość od (MHz)', '430')
     setValue('Częstotliwość do (MHz)', '440')
     setValue('Modulacja', 'FM')
-    fireEvent.change(screen.getByLabelText('Status kanału'), {
-      target: { value: 'ACTIVE' },
-    })
-    fireEvent.change(screen.getByLabelText('Źródło'), {
-      target: { value: 'RRL' },
-    })
+    await chooseOption(user, 'Status kanału', 'Aktywna')
+    await chooseOption(user, 'Źródło', 'Rejestr RRL (UKE)')
     setValue('Czułość (dBm)', '-95')
     setValue('Zysk (dBi)', '2.5')
     setValue('Straty (dB)', '1.5')
 
-    await runScan()
+    await user.click(screen.getByRole('button', { name: 'Skanuj' }))
 
     await waitFor(() => {
       expect(requests).toHaveLength(1)
@@ -368,9 +405,9 @@ describe('ScannerPanel', () => {
     expect(screen.getByText('Beta FM')).toBeInTheDocument()
     expect(screen.getByText('Gamma FM')).toBeInTheDocument()
 
-    expect(screen.getByText('AUDIBLE')).toBeInTheDocument()
-    expect(screen.getByText('MARGINAL')).toBeInTheDocument()
-    expect(screen.getByText('OUT_OF_RANGE')).toBeInTheDocument()
+    expect(screen.getByText('W zasięgu')).toBeInTheDocument()
+    expect(screen.getByText('Na granicy zasięgu')).toBeInTheDocument()
+    expect(screen.getByText('Poza zasięgiem')).toBeInTheDocument()
 
     expect(screen.getByText('145,500 MHz')).toBeInTheDocument()
     expect(screen.getByText('12,3 km')).toBeInTheDocument()
@@ -387,6 +424,49 @@ describe('ScannerPanel', () => {
     expect(useUiStore.getState()).toMatchObject({
       selectedStationId: 'station-1',
       panelOpen: true,
+      panel: 'stations',
+    })
+  })
+
+  it('uses roving tabindex and keyboard activation on result rows', async () => {
+    server.use(
+      scanHandler(() =>
+        page([
+          makeScanItem({
+            station: makeStation({
+              id: 'station-1',
+              station_name: 'Alpha FM',
+            }),
+          }),
+          makeScanItem({
+            station: makeStation({
+              id: 'station-2',
+              station_name: 'Beta FM',
+            }),
+          }),
+        ]),
+      ),
+    )
+    useUiStore.setState({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
+
+    const user = userEvent.setup()
+    renderScanner()
+    await user.click(screen.getByRole('button', { name: 'Skanuj' }))
+
+    const rows = await screen.findAllByTestId('scan-row')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toHaveAttribute('tabindex', '0')
+    expect(rows[1]).toHaveAttribute('tabindex', '-1')
+
+    rows[0]!.focus()
+    await user.keyboard('{ArrowDown}')
+    expect(rows[1]).toHaveFocus()
+    expect(rows[1]).toHaveAttribute('tabindex', '0')
+    expect(rows[0]).toHaveAttribute('tabindex', '-1')
+
+    await user.keyboard('{Enter}')
+    expect(useUiStore.getState()).toMatchObject({
+      selectedStationId: 'station-2',
       panel: 'stations',
     })
   })
@@ -677,12 +757,8 @@ describe('ScannerPanel', () => {
     setValue('Częstotliwość od (MHz)', '430')
     setValue('Częstotliwość do (MHz)', '440')
     setValue('Modulacja', 'FM')
-    fireEvent.change(screen.getByLabelText('Status kanału'), {
-      target: { value: 'ACTIVE' },
-    })
-    fireEvent.change(screen.getByLabelText('Źródło'), {
-      target: { value: 'RRL' },
-    })
+    await chooseOption(user, 'Status kanału', 'Aktywna')
+    await chooseOption(user, 'Źródło', 'Rejestr RRL (UKE)')
 
     await user.click(screen.getByRole('button', { name: 'Skanuj' }))
     await screen.findByText('Alpha FM')

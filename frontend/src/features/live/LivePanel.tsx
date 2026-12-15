@@ -1,6 +1,8 @@
 import { useState } from 'react'
 
+import { EmptyState } from '@/components/data/empty-state'
 import { Button } from '@/components/ui/button'
+import { SegmentedControl } from '@/components/ui/segmented-control'
 import { useUiStore, type LiveSelection } from '@/stores/ui'
 
 import { LiveAprsList } from './LiveAprsList'
@@ -65,13 +67,12 @@ export function LivePanel() {
     return (
       <div
         data-testid="live-panel"
-        className="flex flex-col items-start gap-3 rounded-lg border border-border p-3 text-sm"
+        className="flex min-w-0 flex-col items-start gap-3"
       >
-        <p role="status">Dane live są dostępne tylko dla teraz.</p>
+        <EmptyState title="Dane live są dostępne tylko dla teraz." />
         <Button
           type="button"
           size="sm"
-          className="max-lg:min-h-11"
           onClick={() => setAsOf(null)}
         >
           Wróć do teraz
@@ -81,28 +82,20 @@ export function LivePanel() {
   }
 
   return (
-    <div data-testid="live-panel" className="flex min-h-0 flex-col gap-3">
-      <div
-        role="group"
-        aria-label="Sekcje live"
-        className="grid grid-cols-5 gap-1 rounded-lg bg-muted p-1"
-      >
-        {LIVE_SECTIONS.map(({ key, label }) => (
-          <button
-            key={key}
-            type="button"
-            aria-pressed={section === key}
-            onClick={() => setSection(key)}
-            className={`rounded-md px-2 py-1 text-sm transition-colors max-lg:min-h-11 ${
-              section === key
-                ? 'bg-background font-medium text-foreground shadow-sm'
-                : 'text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+    <div
+      data-testid="live-panel"
+      className="flex min-h-0 min-w-0 flex-col gap-3"
+    >
+      <SegmentedControl
+        value={section}
+        onValueChange={setSection}
+        options={LIVE_SECTIONS.map(({ key, label }) => ({
+          value: key,
+          label,
+        }))}
+        ariaLabel="Sekcje live"
+        className="w-full"
+      />
 
       {section === 'repeaters' ? (
         <LiveRepeaterList />

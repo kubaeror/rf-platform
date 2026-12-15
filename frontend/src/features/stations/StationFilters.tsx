@@ -1,4 +1,12 @@
-import type { ChangeEvent, ReactNode } from 'react'
+import { Field } from '@/components/ui/field'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { labelOf } from '@/lib/labels'
 
 /** Station-kind codes exposed by the UKE registry. */
 export const STATION_KINDS = [
@@ -37,6 +45,8 @@ export const SOURCE_TYPES = [
   'MANUAL',
 ] as const
 
+const ALL_VALUE = '__all__'
+
 export interface StationFilterValues {
   kind: string
   status: string
@@ -48,79 +58,104 @@ export interface StationFiltersProps {
   onChange: (next: Partial<StationFilterValues>) => void
 }
 
-const SELECT_CLASS =
-  'h-8 w-full rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30 max-lg:min-h-11'
-
-function FilterSelect({
-  id,
-  label,
-  value,
-  onChange,
-  children,
-}: {
-  id: string
-  label: string
-  value: string
-  onChange: (event: ChangeEvent<HTMLSelectElement>) => void
-  children: ReactNode
-}) {
-  return (
-    <select
-      id={id}
-      aria-label={label}
-      value={value}
-      onChange={onChange}
-      className={SELECT_CLASS}
-    >
-      {children}
-    </select>
-  )
-}
-
 export function StationFilters({ value, onChange }: StationFiltersProps) {
   return (
-    <div className="grid grid-cols-3 gap-2">
-      <FilterSelect
+    <div className="flex min-w-0 flex-wrap gap-2">
+      <Field
         id="station-kind"
         label="Rodzaj stacji"
-        value={value.kind}
-        onChange={(event) => onChange({ kind: event.target.value })}
+        className="min-w-0 flex-1 basis-56"
       >
-        <option value="">Rodzaj: wszystkie</option>
-        {STATION_KINDS.map((kind) => (
-          <option key={kind} value={kind}>
-            {kind}
-          </option>
-        ))}
-      </FilterSelect>
+        {({ id, ...controlProps }) => (
+          <Select
+            value={value.kind || ALL_VALUE}
+            onValueChange={(next) =>
+              onChange({ kind: next === ALL_VALUE ? '' : next })
+            }
+          >
+            <SelectTrigger
+              id={id}
+              {...controlProps}
+              aria-label="Rodzaj stacji"
+              className="w-full min-w-0"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_VALUE}>Wszystkie rodzaje</SelectItem>
+              {STATION_KINDS.map((kind) => (
+                <SelectItem key={kind} value={kind}>
+                  {labelOf('stationKind', kind)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+      </Field>
 
-      <FilterSelect
+      <Field
         id="station-status"
         label="Status"
-        value={value.status}
-        onChange={(event) => onChange({ status: event.target.value })}
+        className="min-w-0 flex-1 basis-56"
       >
-        <option value="">Status: wszystkie</option>
-        {STATION_STATUSES.map((status) => (
-          <option key={status.value} value={status.value}>
-            {status.label}
-          </option>
-        ))}
-      </FilterSelect>
+        {({ id, ...controlProps }) => (
+          <Select
+            value={value.status || ALL_VALUE}
+            onValueChange={(next) =>
+              onChange({ status: next === ALL_VALUE ? '' : next })
+            }
+          >
+            <SelectTrigger
+              id={id}
+              {...controlProps}
+              aria-label="Status"
+              className="w-full min-w-0"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_VALUE}>Wszystkie statusy</SelectItem>
+              {STATION_STATUSES.map((status) => (
+                <SelectItem key={status.value} value={status.value}>
+                  {status.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+      </Field>
 
-      <FilterSelect
+      <Field
         id="station-source"
         label="Źródło"
-        value={value.sourceType}
-        onChange={(event) => onChange({ sourceType: event.target.value })}
+        className="min-w-0 flex-1 basis-56"
       >
-        <option value="">Źródło: wszystkie</option>
-        {SOURCE_TYPES.map((sourceType) => (
-          <option key={sourceType} value={sourceType}>
-            {sourceType}
-          </option>
-        ))}
-      </FilterSelect>
+        {({ id, ...controlProps }) => (
+          <Select
+            value={value.sourceType || ALL_VALUE}
+            onValueChange={(next) =>
+              onChange({ sourceType: next === ALL_VALUE ? '' : next })
+            }
+          >
+            <SelectTrigger
+              id={id}
+              {...controlProps}
+              aria-label="Źródło"
+              className="w-full min-w-0"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_VALUE}>Wszystkie źródła</SelectItem>
+              {SOURCE_TYPES.map((sourceType) => (
+                <SelectItem key={sourceType} value={sourceType}>
+                  {labelOf('sourceType', sourceType)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+      </Field>
     </div>
   )
 }

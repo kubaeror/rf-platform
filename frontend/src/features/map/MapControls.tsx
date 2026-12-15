@@ -23,7 +23,7 @@ export function MapControls() {
         size="sm"
         variant={tool === 'scan' ? 'default' : 'secondary'}
         aria-pressed={tool === 'scan'}
-        className="justify-start max-lg:min-h-11"
+        className="pointer-coarse:min-h-11 justify-start"
         onClick={() => toggleTool('scan', 'scanner')}
       >
         <Crosshair aria-hidden="true" />
@@ -35,7 +35,7 @@ export function MapControls() {
         size="sm"
         variant={tool === 'los' ? 'default' : 'secondary'}
         aria-pressed={tool === 'los'}
-        className="justify-start max-lg:min-h-11"
+        className="pointer-coarse:min-h-11 justify-start"
         onClick={() => toggleTool('los', 'los')}
       >
         <Radio aria-hidden="true" />

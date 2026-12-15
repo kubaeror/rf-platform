@@ -1,8 +1,17 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { Search } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import { Input } from '@/components/ui/input'
+import { EmptyState } from '@/components/data/empty-state'
+import { QueryState } from '@/components/data/query-state'
+import { SearchField } from '@/components/data/search-field'
+import { StatusBadge, type StatusTone } from '@/components/data/status-badge'
+import { LoadingState } from '@/components/data/loading-state'
+import { Button } from '@/components/ui/button'
+import { Field } from '@/components/ui/field'
+import {
+  useAnalysisPanelClose,
+  useMobileSheet,
+} from '@/features/map/analysisPanelContext'
 import {
   Select,
   SelectContent,
@@ -10,9 +19,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { formatCount, formatDate, kindLabel, statusLabel } from '@/lib/format'
+import { formatCount, formatDate } from '@/lib/format'
+import { isKnownLabel, labelOf } from '@/lib/labels'
+import { useDebouncedValue } from '@/lib/useDebouncedValue'
 import { useUiStore } from '@/stores/ui'
 import type {
+  GeoPoint,
   Page,
   StationListParams,
   StationSort,
@@ -52,21 +64,32 @@ interface PagesState {
   pages: Page<StationSummary>[]
 }
 
-const STATUS_CLASS: Record<string, string> = {
-  ACTIVE: 'text-emerald-400',
-  EXPIRED: 'text-amber-400',
-  CONFIRMED_DEAD: 'text-slate-400',
+function statusTone(status: string): StatusTone {
+  if (status === 'ACTIVE') {
+    return 'success'
+  }
+
+  if (status === 'EXPIRED') {
+    return 'warning'
+  }
+
+  if (status === 'CONFIRMED_DEAD') {
+    return 'neutral'
+  }
+
+  return 'neutral'
 }
 
 export interface StationListProps {
   asOf: string | null
+  onFlyTo?: (point: GeoPoint) => void
 }
 
 function stationName(station: StationSummary): string {
   return station.station_name ?? station.callsign ?? station.id
 }
 
-export function StationList({ asOf }: StationListProps) {
+export function StationList({ asOf, onFlyTo }: StationListProps) {
   const bbox = useUiStore((state) => state.mapView.bbox)
   const selectedStationId = useUiStore((state) => state.selectedStationId)
   const setSelectedStationId = useUiStore(
@@ -74,9 +97,11 @@ export function StationList({ asOf }: StationListProps) {
   )
   const setPanelOpen = useUiStore((state) => state.setPanelOpen)
   const searchFocusNonce = useUiStore((state) => state.searchFocusNonce)
+  const mobileSheet = useMobileSheet()
+  const closePanel = useAnalysisPanelClose(() => setPanelOpen(false))
 
   const [search, setSearch] = useState('')
-  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const debouncedSearch = useDebouncedValue(search, SEARCH_DEBOUNCE_MS)
   const [filters, setFilters] = useState<StationFilterValues>(EMPTY_FILTERS)
   const [sort, setSort] = useState<StationSort>(DEFAULT_STATION_SORT)
   const [offset, setOffset] = useState(0)
@@ -96,19 +121,6 @@ export function StationList({ asOf }: StationListProps) {
 
     document.getElementById('station-search')?.focus()
   }, [searchFocusNonce])
-
-  useEffect(() => {
-    if (search === debouncedSearch) {
-      return
-    }
-
-    const timer = setTimeout(() => {
-      setDebouncedSearch(search)
-      setOffset(0)
-    }, SEARCH_DEBOUNCE_MS)
-
-    return () => clearTimeout(timer)
-  }, [debouncedSearch, search])
 
   const trimmedQuery = debouncedSearch.trim()
 
@@ -167,6 +179,7 @@ export function StationList({ asOf }: StationListProps) {
     data,
     isPending,
     isError,
+    error,
     isFetching,
     isPlaceholderData,
     refetch,
@@ -231,53 +244,73 @@ export function StationList({ asOf }: StationListProps) {
     setOffset(0)
   }
 
-  function selectStation(stationId: string) {
-    setSelectedStationId(stationId)
+  function selectStation(station: StationSummary) {
+    setSelectedStationId(station.id)
+
+    if (mobileSheet) {
+      // On a phone the analysis sheet covers the map; close it before moving
+      // the camera so the selected station and its surroundings are visible.
+      closePanel()
+      if (station.location) {
+        onFlyTo?.(station.location)
+      }
+      return
+    }
+
     setPanelOpen(true)
   }
 
+  const queryPending = isPending || (isPlaceholderData && items.length === 0)
+  const queryEmpty =
+    !isPending &&
+    !isError &&
+    !isPlaceholderData &&
+    items.length === 0
+
   return (
-    <div className="flex min-h-0 flex-col gap-3">
-      <div className="relative">
-        <Search
-          aria-hidden="true"
-          className="pointer-events-none absolute top-1/2 left-2 size-4 -translate-y-1/2 text-muted-foreground"
-        />
-        <Input
-          id="station-search"
-          type="search"
-          aria-label="Szukaj stacji"
-          placeholder="Szukaj po nazwie, sygnale lub id"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          className="pl-8 max-lg:min-h-11"
-        />
-      </div>
+    <div className="flex min-h-0 min-w-0 flex-col gap-3">
+      <SearchField
+        id="station-search"
+        label="Szukaj stacji"
+        placeholder="Szukaj po nazwie, sygnale lub id"
+        value={search}
+        onChange={setSearch}
+      />
 
       <StationFilters value={filters} onChange={updateFilters} />
 
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs text-muted-foreground">Sortuj według</span>
-        <Select value={sort} onValueChange={updateSort}>
-          <SelectTrigger
-            aria-label="Sortowanie stacji"
-            size="sm"
-            className="w-40 max-lg:min-h-11"
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {STATION_SORT_OPTIONS.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {option.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+      <div className="flex min-w-0 flex-wrap items-end justify-between gap-2">
+        <Field
+          id="station-sort"
+          label="Sortuj według"
+          className="min-w-0 flex-1 basis-48"
+        >
+          {({ id, ...controlProps }) => (
+            <Select value={sort} onValueChange={updateSort}>
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Sortowanie stacji"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {STATION_SORT_OPTIONS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
       </div>
 
-      <div className="flex items-center justify-between text-xs text-muted-foreground">
-        <span>{isFetching ? 'Ładowanie…' : `Znaleziono: ${formatCount(total)}`}</span>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span>
+          {isFetching ? 'Ładowanie…' : `Znaleziono: ${formatCount(total)}`}
+        </span>
         {trimmedQuery ? (
           <span>Wyniki wyszukiwania</span>
         ) : bbox ? (
@@ -285,127 +318,129 @@ export function StationList({ asOf }: StationListProps) {
         ) : null}
       </div>
 
-      {isError ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
-        >
-          <p>Nie udało się pobrać listy stacji.</p>
-          <button
-            type="button"
-            className="mt-2 min-h-8 underline underline-offset-4"
-            onClick={() => void refetch()}
-          >
-            Spróbuj ponownie
-          </button>
-        </div>
-      ) : null}
-
-      {isPending || (isPlaceholderData && items.length === 0) ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie stacji…
-        </p>
-      ) : null}
-
-      {!isPending &&
-      !isError &&
-      !isPlaceholderData &&
-      items.length === 0 ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Brak stacji do wyświetlenia.
-        </p>
-      ) : null}
-
-      {items.length > 0 ? (
-        <div
-          ref={scrollRef}
-          data-testid="station-list-scroll"
-          className="h-[min(60dvh,34rem)] overflow-y-auto overscroll-contain rounded-lg border border-border"
-        >
+      <QueryState
+        isPending={queryPending}
+        isError={isError}
+        error={error}
+        onRetry={() => void refetch()}
+        errorFallback="Nie udało się pobrać listy stacji."
+        loading={<LoadingState variant="table" />}
+        isEmpty={queryEmpty}
+        empty={<EmptyState title="Brak stacji do wyświetlenia." />}
+      >
+        {items.length > 0 ? (
           <div
-            className="relative w-full"
-            style={{ height: virtualizer.getTotalSize() }}
+            ref={scrollRef}
+            data-testid="station-list-scroll"
+            className="h-[min(60dvh,34rem)] overflow-y-auto overscroll-contain rounded-lg border border-border"
           >
-            {virtualizer.getVirtualItems().map((virtualRow) => {
-              const station = items[virtualRow.index]
+            <div
+              className="relative w-full"
+              style={{ height: virtualizer.getTotalSize() }}
+            >
+              {virtualizer.getVirtualItems().map((virtualRow) => {
+                const station = items[virtualRow.index]
 
-              if (!station) {
-                return null
-              }
+                if (!station) {
+                  return null
+                }
 
-              const selected = station.id === selectedStationId
+                const selected = station.id === selectedStationId
+                const sourceLabel = labelOf(
+                  'sourceType',
+                  station.source_type,
+                )
 
-              return (
-                <div
-                  key={station.id}
-                  className="absolute top-0 left-0 w-full px-1 py-0.5"
-                  style={{
-                    height: virtualRow.size,
-                    transform: `translateY(${virtualRow.start}px)`,
-                  }}
-                >
-                  <button
-                    type="button"
-                    data-testid="station-row"
-                    aria-current={selected ? 'true' : undefined}
-                    onClick={() => selectStation(station.id)}
-                    className={`flex h-full w-full flex-col justify-center gap-0.5 rounded-md border px-2 text-left transition-colors max-lg:min-h-11 ${
-                      selected
-                        ? 'border-primary bg-primary/10'
-                        : 'border-transparent hover:bg-muted/60'
-                    }`}
+                return (
+                  <div
+                    key={station.id}
+                    className="absolute top-0 left-0 w-full px-1 py-0.5"
+                    style={{
+                      height: virtualRow.size,
+                      transform: `translateY(${virtualRow.start}px)`,
+                    }}
                   >
-                    <span className="flex w-full items-center justify-between gap-2">
-                      <span className="truncate text-sm font-medium">
-                        {stationName(station)}
+                    <button
+                      type="button"
+                      data-testid="station-row"
+                      aria-current={selected ? 'true' : undefined}
+                      onClick={() => selectStation(station)}
+                      className={`pointer-coarse:min-h-11 flex h-full w-full flex-col justify-center gap-0.5 rounded-md border px-2 text-left transition-colors ${
+                        selected
+                          ? 'border-primary bg-primary/10'
+                          : 'border-transparent hover:bg-muted/60'
+                      }`}
+                    >
+                      <span className="flex w-full items-center justify-between gap-2">
+                        <span className="truncate text-sm font-medium">
+                          {stationName(station)}
+                        </span>
+                        <StatusBadge
+                          tone={statusTone(station.status)}
+                          className="shrink-0"
+                        >
+                          {labelOf('stationStatus', station.status)}
+                          {!isKnownLabel('stationStatus', station.status) &&
+                          station.status ? (
+                            <code className="ml-1 font-mono text-[10px] opacity-70">
+                              {station.status}
+                            </code>
+                          ) : null}
+                        </StatusBadge>
                       </span>
-                      <span
-                        className={`shrink-0 text-xs ${
-                          STATUS_CLASS[station.status] ??
-                          'text-muted-foreground'
-                        }`}
-                      >
-                        {statusLabel(station.status)}
+                      <span className="flex w-full items-center gap-2 truncate text-xs text-muted-foreground">
+                        <span>
+                          {labelOf('stationKind', station.station_kind)}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {sourceLabel}
+                          {!isKnownLabel(
+                            'sourceType',
+                            station.source_type,
+                          ) && station.source_type ? (
+                            <code className="ml-1 font-mono text-[10px]">
+                              {station.source_type}
+                            </code>
+                          ) : null}
+                        </span>
+                        {station.location_name ? (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate">
+                              {station.location_name}
+                            </span>
+                          </>
+                        ) : null}
+                        {station.valid_to ? (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="shrink-0">
+                              do {formatDate(station.valid_to)}
+                            </span>
+                          </>
+                        ) : null}
                       </span>
-                    </span>
-                    <span className="flex w-full items-center gap-2 truncate text-xs text-muted-foreground">
-                      <span>{kindLabel(station.station_kind)}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{station.source_type}</span>
-                      {station.location_name ? (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="truncate">
-                            {station.location_name}
-                          </span>
-                        </>
-                      ) : null}
-                      {station.valid_to ? (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="shrink-0">
-                            do {formatDate(station.valid_to)}
-                          </span>
-                        </>
-                      ) : null}
-                    </span>
-                  </button>
-                </div>
-              )
-            })}
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
           </div>
-        </div>
-      ) : null}
+        ) : null}
+      </QueryState>
 
       {hasMore ? (
-        <button
+        <Button
           type="button"
-          className="min-h-9 rounded-lg border border-border text-sm hover:bg-muted disabled:opacity-50 max-lg:min-h-11"
+          variant="outline"
+          size="sm"
+          className="w-full"
           disabled={isFetching}
           onClick={() => setOffset(offset + STATION_PAGE_SIZE)}
         >
           Wczytaj więcej
-        </button>
+        </Button>
       ) : null}
     </div>
   )

@@ -1,6 +1,9 @@
 import { X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 
+import { EmptyState } from '@/components/data/empty-state'
+import { ErrorState } from '@/components/data/error-state'
+import { LoadingState } from '@/components/data/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -12,9 +15,9 @@ import {
   formatHz,
   formatMeters,
   formatSpeedMps,
-  liveStatusLabel,
   safeExternalUrl,
 } from '@/lib/format'
+import { isKnownLabel, labelOf } from '@/lib/labels'
 import type { LiveSelection } from '@/stores/ui'
 import type {
   LiveAprsDetail,
@@ -69,7 +72,26 @@ function repeaterAttribution(
 function sourceLabel(sourceType: string): string {
   return (
     repeaterAttribution(sourceType)?.label ??
-    (sourceType || 'Nieznane źródło')
+    labelOf('liveSource', sourceType)
+  )
+}
+
+function EnumText({
+  group,
+  value,
+}: {
+  group: Parameters<typeof labelOf>[0]
+  value: string | null | undefined
+}) {
+  const raw = value?.trim() ?? ''
+
+  return (
+    <>
+      {labelOf(group, raw)}
+      {raw && !isKnownLabel(group, raw) ? (
+        <code className="font-mono text-[10px] opacity-70">{raw}</code>
+      ) : null}
+    </>
   )
 }
 
@@ -113,7 +135,13 @@ function RepeaterAttribution({ sourceType }: { sourceType: string }) {
           {attribution.label}
         </AttributionLink>
       ) : (
-        <span>{sourceType || 'Nieznane źródło'} (brak linku)</span>
+        <span>
+          {labelOf('liveSource', sourceType)}
+          {sourceType && !isKnownLabel('liveSource', sourceType) ? (
+            <code className="ml-1 font-mono text-[10px]">{sourceType}</code>
+          ) : null}{' '}
+          (brak linku)
+        </span>
       )}
     </p>
   )
@@ -126,10 +154,12 @@ function RepeaterBody({ repeater }: { repeater: LiveRepeaterDetail }) {
     <>
       <div className="flex flex-wrap items-center gap-1.5">
         <Badge variant={statusVariant(repeater.status)}>
-          {liveStatusLabel(repeater.status)}
+          <EnumText group="liveStatus" value={repeater.status} />
         </Badge>
         <Badge variant="outline">{sourceLabel(repeater.source_type)}</Badge>
-        <Badge variant="outline">{repeater.repeater_kind}</Badge>
+        <Badge variant="outline">
+          <EnumText group="repeaterKind" value={repeater.repeater_kind} />
+        </Badge>
       </div>
 
       <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-lg border border-border p-3">
@@ -193,7 +223,7 @@ function SondeBody({ sonde }: { sonde: LiveSondeDetail }) {
     <>
       <div className="flex flex-wrap items-center gap-1.5">
         <Badge variant={statusVariant(sonde.status)}>
-          {liveStatusLabel(sonde.status)}
+          <EnumText group="liveStatus" value={sonde.status} />
         </Badge>
         {sonde.sonde_type ? (
           <Badge variant="outline">{sonde.sonde_type}</Badge>
@@ -256,8 +286,16 @@ function AprsBody({ station }: { station: LiveAprsDetail }) {
   return (
     <>
       <div className="flex flex-wrap items-center gap-1.5">
-        <Badge variant={statusVariant(station.packet_type === 'WEATHER' ? 'ACTIVE' : 'UNKNOWN')}>
-          {station.packet_type}
+        <Badge
+          variant={
+            station.packet_type === 'WEATHER'
+              ? 'default'
+              : station.packet_type === 'TELEMETRY'
+                ? 'secondary'
+                : 'outline'
+          }
+        >
+          <EnumText group="aprsPacketType" value={station.packet_type} />
         </Badge>
         <Badge
           variant={
@@ -268,7 +306,7 @@ function AprsBody({ station }: { station: LiveAprsDetail }) {
                 : 'default'
           }
         >
-          {station.confidence}
+          <EnumText group="dataQuality" value={station.confidence} />
         </Badge>
         {station.symbol ? (
           <Badge variant="outline">
@@ -398,16 +436,6 @@ function AprsBody({ station }: { station: LiveAprsDetail }) {
 
 function WebSdrBody({ receiver }: { receiver: WebSdrSummary }) {
   const url = safeExternalUrl(receiver.url)
-  const typeLabel =
-    receiver.sdr_type === 'KIWISDR'
-      ? 'KiwiSDR'
-      : receiver.sdr_type === 'OPENWEBRX'
-        ? 'OpenWebRX'
-        : receiver.sdr_type === 'PHANTOM'
-          ? 'PhantomSDR'
-          : receiver.sdr_type === 'WEBSDR'
-            ? 'WebSDR'
-            : receiver.sdr_type
   const apiLabel =
     receiver.ext_api === null
       ? null
@@ -421,9 +449,11 @@ function WebSdrBody({ receiver }: { receiver: WebSdrSummary }) {
     <>
       <div className="flex flex-wrap items-center gap-1.5">
         <Badge variant={statusVariant(receiver.status)}>
-          {liveStatusLabel(receiver.status)}
+          <EnumText group="liveStatus" value={receiver.status} />
         </Badge>
-        <Badge variant="outline">{typeLabel}</Badge>
+        <Badge variant="outline">
+          <EnumText group="webSdrType" value={receiver.sdr_type} />
+        </Badge>
         {apiLabel ? <Badge variant="secondary">{apiLabel}</Badge> : null}
         {receiver.stale ? <Badge variant="outline">Nieaktualne</Badge> : null}
       </div>
@@ -606,16 +636,13 @@ export function LiveDetailPopover({
       'Przemiennik'
 
     if (repeaterQuery.isPending) {
-      body = (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie szczegółów…
-        </p>
-      )
+      body = <LoadingState variant="inline" />
     } else if (repeaterQuery.isError || !repeaterQuery.data) {
       body = (
-        <p role="alert" className="text-sm text-destructive">
-          Nie udało się pobrać szczegółów.
-        </p>
+        <ErrorState
+          message="Nie udało się pobrać szczegółów."
+          onRetry={() => void repeaterQuery.refetch()}
+        />
       )
     } else {
       body = <RepeaterBody repeater={repeaterQuery.data} />
@@ -624,16 +651,13 @@ export function LiveDetailPopover({
     title = selection.serial
 
     if (sondeQuery.isPending) {
-      body = (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie szczegółów…
-        </p>
-      )
+      body = <LoadingState variant="inline" />
     } else if (sondeQuery.isError || !sondeQuery.data) {
       body = (
-        <p role="alert" className="text-sm text-destructive">
-          Nie udało się pobrać szczegółów.
-        </p>
+        <ErrorState
+          message="Nie udało się pobrać szczegółów."
+          onRetry={() => void sondeQuery.refetch()}
+        />
       )
     } else {
       body = <SondeBody sonde={sondeQuery.data} />
@@ -642,16 +666,13 @@ export function LiveDetailPopover({
     title = selection.callsign
 
     if (aprsQuery.isPending) {
-      body = (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie szczegółów…
-        </p>
-      )
+      body = <LoadingState variant="inline" />
     } else if (aprsQuery.isError || !aprsQuery.data) {
       body = (
-        <p role="alert" className="text-sm text-destructive">
-          Nie udało się pobrać szczegółów stacji APRS.
-        </p>
+        <ErrorState
+          message="Nie udało się pobrać szczegółów stacji APRS."
+          onRetry={() => void aprsQuery.refetch()}
+        />
       )
     } else {
       body = <AprsBody station={aprsQuery.data} />
@@ -663,24 +684,23 @@ export function LiveDetailPopover({
     title = receiver?.name ?? 'WebSDR'
 
     if (webSdrQuery.isPending) {
-      body = (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie szczegółów…
-        </p>
-      )
+      body = <LoadingState variant="inline" />
     } else if (webSdrQuery.isError) {
       body = (
-        <p role="alert" className="text-sm text-destructive">
-          Nie udało się pobrać szczegółów.
-        </p>
+        <ErrorState
+          message="Nie udało się pobrać szczegółów."
+          onRetry={() => void webSdrQuery.refetch()}
+        />
       )
     } else if (!receiver) {
       body = (
-        <p role="status" className="text-sm text-muted-foreground">
-          {lookup?.complete === false
-            ? 'Nie znaleziono odbiornika w bieżącej liście.'
-            : 'Nie znaleziono odbiornika na liście.'}
-        </p>
+        <EmptyState
+          title={
+            lookup?.complete === false
+              ? 'Nie znaleziono odbiornika w bieżącej liście.'
+              : 'Nie znaleziono odbiornika na liście.'
+          }
+        />
       )
     } else {
       body = <WebSdrBody receiver={receiver} />
@@ -710,7 +730,7 @@ export function LiveDetailPopover({
           type="button"
           variant="ghost"
           size="icon-sm"
-          className="max-lg:min-h-11 max-lg:min-w-11"
+          className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
           aria-label="Zamknij szczegóły"
           onClick={onClose}
         >

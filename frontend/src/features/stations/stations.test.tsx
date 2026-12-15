@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse, delay } from 'msw'
 import { flushSync } from 'react-dom'
@@ -230,6 +230,18 @@ function renderStationPanel(onFlyTo = vi.fn()) {
   }
 }
 
+async function chooseOption(
+  user: ReturnType<typeof userEvent.setup>,
+  label: string,
+  option: string,
+) {
+  await user.click(screen.getByRole('combobox', { name: label }))
+  await user.click(await screen.findByRole('option', { name: option }))
+  await waitFor(() => {
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+  })
+}
+
 /**
  * Records DOM insertions of a specific text so tests can prove an empty
  * state was never painted, even for a single frame.
@@ -383,15 +395,10 @@ describe('StationList', () => {
       expect(last?.searchParams.get('offset')).toBe('0')
     })
 
-    fireEvent.change(screen.getByLabelText('Rodzaj stacji'), {
-      target: { value: 'FB' },
-    })
-    fireEvent.change(screen.getByLabelText('Status'), {
-      target: { value: 'ACTIVE' },
-    })
-    fireEvent.change(screen.getByLabelText('Źródło'), {
-      target: { value: 'RRL' },
-    })
+    const user = userEvent.setup()
+    await chooseOption(user, 'Rodzaj stacji', 'Stacja bazowa')
+    await chooseOption(user, 'Status', 'Aktywna')
+    await chooseOption(user, 'Źródło', 'Rejestr RRL (UKE)')
 
     await waitFor(() => {
       const last = requests.at(-1)
@@ -719,6 +726,95 @@ describe('StationDetailPanel', () => {
     expect(screen.queryByText(/raw/)).not.toBeInTheDocument()
   })
 
+  it('translates station and channel enums and keeps raw IDs secondary', async () => {
+    server.use(
+      stationDetailHandler(() =>
+        makeDetail({
+          channels: [
+            makeChannel({
+              channel_role: 'RX',
+              status: 'EXPIRED',
+            }),
+          ],
+        }),
+      ),
+      stationHistoryHandler(() => page([])),
+    )
+    useUiStore.setState({ selectedStationId: 'station-1' })
+
+    renderStationPanel()
+
+    expect(
+      await screen.findByRole('heading', { name: 'Alpha FM' }),
+    ).toBeInTheDocument()
+    expect(screen.getAllByText('Rejestr RRL (UKE)').length).toBeGreaterThan(
+      0,
+    )
+    expect(screen.getByText('Wysoka')).toBeInTheDocument()
+    expect(screen.getByText('Odbiorcza')).toBeInTheDocument()
+    expect(screen.getByText('Wygasła')).toBeInTheDocument()
+    expect(screen.getAllByText('RRL').length).toBeGreaterThan(0)
+  })
+
+  it('uses DataTable cards for channels on narrow panels and keeps LOS accessible', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: query === '(max-width: 767px)',
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    )
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => page([])),
+    )
+    useUiStore.setState({ selectedStationId: 'station-1' })
+
+    try {
+      renderStationPanel()
+
+      expect(
+        await screen.findByRole('heading', { name: 'Alpha FM' }),
+      ).toBeInTheDocument()
+      const table = document.querySelector(
+        '[data-slot="data-table"]',
+      ) as HTMLElement | null
+      expect(table).not.toBeNull()
+      expect(table).toHaveAttribute('data-mode', 'cards')
+      expect(screen.getByText('Modulacja:')).toBeInTheDocument()
+      expect(screen.getByText('Rola:')).toBeInTheDocument()
+      expect(
+        screen.getByRole('button', { name: 'LOS dla chan-a' }),
+      ).toBeInTheDocument()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps long source URLs wrapping inside the panel', async () => {
+    const longUrl = `https://example.test/${'segment/'.repeat(40)}rrl.xlsx`
+    server.use(
+      stationDetailHandler(() =>
+        makeDetail({
+          sources: [makeSource({ source_url: longUrl })],
+        }),
+      ),
+      stationHistoryHandler(() => page([])),
+    )
+    useUiStore.setState({ selectedStationId: 'station-1' })
+
+    renderStationPanel()
+
+    const link = await screen.findByRole('link', { name: longUrl })
+    expect(link).toHaveClass('break-all')
+  })
+
   it('city_precision_is_labelled_as_an_approximate_centroid', async () => {
     server.use(
       stationDetailHandler(() =>
@@ -1035,10 +1131,10 @@ describe('StationHistory', () => {
 
     const history = await screen.findByTestId('station-history')
     expect(
-      await within(history).findByText(/status: "EXPIRED"/),
+      await within(history).findByText('Status: Wygasła'),
     ).toBeInTheDocument()
     expect(
-      within(history).getByText(/station_name: "Alpha FM"/),
+      within(history).getByText('Nazwa stacji: Alpha FM'),
     ).toBeInTheDocument()
     expect(within(history).getByText('Dodane kanały')).toBeInTheDocument()
     expect(within(history).getByText('chan-c')).toBeInTheDocument()
@@ -1067,7 +1163,7 @@ describe('StationHistory', () => {
     try {
       renderStationPanel()
       expect(
-        await screen.findByText(/note: "alpha-history"/),
+        await screen.findByText('Inne pole: alpha-history'),
       ).toBeInTheDocument()
     } finally {
       watcher.stop()
@@ -1102,7 +1198,7 @@ describe('StationHistory', () => {
       await screen.findByRole('heading', { name: 'Alpha FM' }),
     ).toBeInTheDocument()
     expect(
-      await screen.findByText(/note: "alpha-history"/),
+      await screen.findByText('Inne pole: alpha-history'),
     ).toBeInTheDocument()
 
     act(() => {
@@ -1112,7 +1208,7 @@ describe('StationHistory', () => {
       await screen.findByRole('heading', { name: 'Beta FM' }),
     ).toBeInTheDocument()
     expect(
-      await screen.findByText(/note: "beta-history"/),
+      await screen.findByText('Inne pole: beta-history'),
     ).toBeInTheDocument()
 
     // Both details and histories are now cached; switch back and forth and
@@ -1121,7 +1217,7 @@ describe('StationHistory', () => {
       useUiStore.getState().setSelectedStationId('station-a')
     })
     await screen.findByRole('heading', { name: 'Alpha FM' })
-    await screen.findByText(/note: "alpha-history"/)
+    await screen.findByText('Inne pole: alpha-history')
 
     const watcher = watchForCombination('Beta FM', 'alpha-history')
 
@@ -1133,10 +1229,10 @@ describe('StationHistory', () => {
         screen.getByRole('heading', { name: 'Beta FM' }),
       ).toBeInTheDocument()
       expect(
-        screen.queryByText(/note: "alpha-history"/),
+        screen.queryByText(/alpha-history/),
       ).not.toBeInTheDocument()
       expect(
-        await screen.findByText(/note: "beta-history"/),
+        await screen.findByText('Inne pole: beta-history'),
       ).toBeInTheDocument()
     } finally {
       watcher.stop()
@@ -1144,7 +1240,7 @@ describe('StationHistory', () => {
 
     expect(watcher.matches).toHaveLength(0)
     expect(
-      screen.queryByText(/note: "alpha-history"/),
+      screen.queryByText(/alpha-history/),
     ).not.toBeInTheDocument()
   })
 
@@ -1186,7 +1282,7 @@ describe('StationHistory', () => {
 
     const history = await screen.findByTestId('station-history')
     expect(
-      await within(history).findByText(/status: "EXPIRED"/),
+      await within(history).findByText('Status: Wygasła'),
     ).toBeInTheDocument()
 
     await user.click(
@@ -1197,7 +1293,7 @@ describe('StationHistory', () => {
 
     await waitFor(() => {
       expect(
-        within(history).getByText(/station_name: "Alpha FM"/),
+        within(history).getByText('Nazwa stacji: Alpha FM'),
       ).toBeInTheDocument()
     })
     expect(
@@ -1271,7 +1367,7 @@ describe('exportChirp', () => {
 })
 
 describe('tablet layout', () => {
-  it('keeps the station panel usable at 820x1180', async () => {
+  it('keeps the station panel usable at 820x1180 with coarse touch targets', async () => {
     window.innerWidth = 820
     window.innerHeight = 1180
 
@@ -1280,14 +1376,137 @@ describe('tablet layout', () => {
     renderStationPanel()
 
     const search = await screen.findByLabelText('Szukaj stacji')
-    expect(search).toHaveClass('max-lg:min-h-11')
+    expect(search).toHaveClass('pointer-coarse:min-h-11')
     expect(screen.getByLabelText('Rodzaj stacji')).toHaveClass(
-      'max-lg:min-h-11',
+      'pointer-coarse:min-h-11',
     )
-    expect(screen.getByLabelText('Status')).toHaveClass('max-lg:min-h-11')
-    expect(screen.getByLabelText('Źródło')).toHaveClass('max-lg:min-h-11')
+    expect(screen.getByLabelText('Status')).toHaveClass(
+      'pointer-coarse:min-h-11',
+    )
+    expect(screen.getByLabelText('Źródło')).toHaveClass(
+      'pointer-coarse:min-h-11',
+    )
 
     const row = await screen.findByTestId('station-row')
-    expect(row).toHaveClass('max-lg:min-h-11')
+    expect(row).toHaveClass('pointer-coarse:min-h-11')
+  })
+})
+
+describe('StationHistory readable diffs', () => {
+  it('shows unknown actions with a Polish fallback and secondary raw code', async () => {
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() =>
+        page([
+          makeHistory({
+            id: 7,
+            action: 'SPLIT',
+            diff: { status: 'ACTIVE', operator_name: null },
+          }),
+        ]),
+      ),
+    )
+    useUiStore.setState({ selectedStationId: 'station-1' })
+
+    renderStationPanel()
+
+    const history = await screen.findByTestId('station-history')
+    expect(await within(history).findByText('Inna zmiana')).toBeInTheDocument()
+    expect(within(history).getByText('SPLIT')).toBeInTheDocument()
+    expect(within(history).getByText('Status: Aktywna')).toBeInTheDocument()
+    expect(within(history).getByText('Operator: brak')).toBeInTheDocument()
+    expect(history.textContent).not.toContain('[object Object]')
+    expect(history.textContent).not.toContain('"status"')
+  })
+
+  it('formats channel diff objects without leaking raw field names', async () => {
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() =>
+        page([
+          makeHistory({
+            id: 8,
+            diff: {
+              channels: {
+                added: [
+                  {
+                    channel_key: 'chan-new',
+                    freq_tx_hz: 145_500_000,
+                    channel_role: 'TX',
+                    status: 'ACTIVE',
+                  },
+                ],
+                removed: ['chan-old'],
+                changed: [
+                  {
+                    channel_key: 'chan-x',
+                    before: { status: 'ACTIVE' },
+                    after: { status: 'EXPIRED' },
+                  },
+                ],
+              },
+            },
+          }),
+        ]),
+      ),
+    )
+    useUiStore.setState({ selectedStationId: 'station-1' })
+
+    renderStationPanel()
+
+    const history = await screen.findByTestId('station-history')
+    expect(
+      await within(history).findByText(
+        'chan-new (145,500 MHz, Nadawcza, Aktywna)',
+      ),
+    ).toBeInTheDocument()
+    expect(within(history).getByText('chan-old')).toBeInTheDocument()
+    expect(
+      within(history).getByText('chan-x: Status: Aktywna → Wygasła'),
+    ).toBeInTheDocument()
+    expect(history.textContent).not.toContain('freq_tx_hz')
+    expect(history.textContent).not.toContain('[object Object]')
+  })
+})
+
+describe('StationList mobile sheet', () => {
+  it('closes the mobile sheet and flies to the station before showing detail', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: query === '(max-width: 767px)',
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    )
+    server.use(
+      stationListHandler(() => page([makeStation()])),
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => page([])),
+    )
+    useUiStore.setState({ panelOpen: true })
+
+    try {
+      const user = userEvent.setup()
+      const { onFlyTo } = renderStationPanel()
+
+      await user.click(
+        await screen.findByRole('button', { name: /Alpha FM/ }),
+      )
+
+      expect(useUiStore.getState().selectedStationId).toBe('station-1')
+      expect(useUiStore.getState().panelOpen).toBe(false)
+      expect(onFlyTo).toHaveBeenCalledWith({
+        lat: 52.2297,
+        lon: 21.0122,
+      })
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

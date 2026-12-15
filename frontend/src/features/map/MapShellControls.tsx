@@ -69,7 +69,7 @@ export function MapShellControls() {
           type="button"
           variant="secondary"
           size="sm"
-          className="pointer-events-auto h-10 gap-2 rounded-full px-3 shadow-lg max-lg:min-h-11"
+          className="pointer-coarse:min-h-11 pointer-events-auto h-10 gap-2 rounded-full px-3 shadow-lg"
           aria-label="Szukaj i filtruj"
           onClick={handleSearch}
         >

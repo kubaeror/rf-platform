@@ -7,7 +7,11 @@ import {
   useState,
 } from 'react'
 
-import { Badge } from '@/components/ui/badge'
+import { EmptyState } from '@/components/data/empty-state'
+import { LoadingState } from '@/components/data/loading-state'
+import { QueryState } from '@/components/data/query-state'
+import { StatusBadge, type StatusTone } from '@/components/data/status-badge'
+import { Button } from '@/components/ui/button'
 import {
   formatBearing,
   formatCount,
@@ -16,6 +20,7 @@ import {
   formatFrequencyHz,
   formatKm,
 } from '@/lib/format'
+import { isKnownLabel, labelOf } from '@/lib/labels'
 import type { Audibility, Page, ScanItem, ScanParams } from '@/types/api'
 
 import { useScan } from './useScan'
@@ -27,11 +32,10 @@ const ROW_HEIGHT = 64
 const GRID_CLASS =
   'grid grid-cols-[6.5rem_minmax(9rem,1fr)_7.5rem_5.5rem_4.5rem_6rem_6rem_6rem] items-center gap-2'
 
-const AUDIBILITY_CLASS: Record<Audibility, string> = {
-  AUDIBLE:
-    'border-emerald-500/40 bg-emerald-500/15 text-emerald-400',
-  MARGINAL: 'border-amber-500/40 bg-amber-500/15 text-amber-400',
-  OUT_OF_RANGE: 'border-slate-500/40 bg-slate-500/15 text-slate-400',
+const AUDIBILITY_TONE: Record<Audibility, StatusTone> = {
+  AUDIBLE: 'success',
+  MARGINAL: 'warning',
+  OUT_OF_RANGE: 'danger',
 }
 
 const COLUMNS = [
@@ -62,6 +66,18 @@ function columnId(index: number): string {
   return `scan-col-${index + 1}`
 }
 
+function audibilityTone(audibility: string): StatusTone {
+  if (
+    audibility === 'AUDIBLE' ||
+    audibility === 'MARGINAL' ||
+    audibility === 'OUT_OF_RANGE'
+  ) {
+    return AUDIBILITY_TONE[audibility]
+  }
+
+  return 'neutral'
+}
+
 export interface ScanResultsProps {
   /** Validated scanner filters, or null before the first scan. */
   filters: ScanParams | null
@@ -74,7 +90,9 @@ export interface ScanResultsProps {
  *
  * The grid uses ARIA table semantics: column headers carry stable ids and
  * every cell's `aria-colindex` matches its header, so screen readers can
- * associate each link-budget value with its column.
+ * associate each link-budget value with its column. Rows use a roving
+ * tabindex so only one result is in the tab order at a time; arrow keys move
+ * between rows and Enter/Space selects the station.
  */
 export function ScanResults({
   filters,
@@ -86,6 +104,8 @@ export function ScanResults({
     key: filterKey,
     pages: [],
   })
+  const [activeRowIndex, setActiveRowIndex] = useState(0)
+  const rowRefs = useRef(new Map<number, HTMLDivElement>())
 
   const scrollRef = useRef<HTMLDivElement>(null)
 
@@ -118,6 +138,7 @@ export function ScanResults({
     data,
     isPending,
     isError,
+    error,
     isFetching,
     isPlaceholderData,
     refetch,
@@ -169,210 +190,267 @@ export function ScanResults({
     overscan: 8,
   })
 
+  function focusRow(index: number) {
+    if (items.length === 0) {
+      return
+    }
+
+    const clamped = Math.min(Math.max(index, 0), items.length - 1)
+    setActiveRowIndex(clamped)
+
+    const direct = rowRefs.current.get(clamped)
+    if (direct) {
+      direct.focus()
+      return
+    }
+
+    // In a virtualized list the target row may not be mounted yet. Focus the
+    // nearest rendered row instead of losing keyboard focus.
+    const rendered = [...rowRefs.current.keys()].sort(
+      (left, right) => left - right,
+    )
+    const fallback =
+      clamped > activeRowIndex
+        ? rendered[rendered.length - 1]
+        : rendered[0]
+
+    if (fallback !== undefined) {
+      rowRefs.current.get(fallback)?.focus()
+    }
+  }
+
   if (filters === null) {
     return (
-      <p role="status" className="text-sm text-muted-foreground">
-        Ustaw punkt i filtry, a następnie uruchom skanowanie.
-      </p>
+      <EmptyState title="Ustaw punkt i filtry, a następnie uruchom skanowanie." />
     )
   }
 
+  const safeActiveIndex =
+    items.length === 0
+      ? -1
+      : Math.min(Math.max(activeRowIndex, 0), items.length - 1)
+  const queryPending = isPending || (isPlaceholderData && items.length === 0)
+  const queryEmpty =
+    !isPending &&
+    !isError &&
+    !isPlaceholderData &&
+    items.length === 0
+
   return (
-    <div className="flex min-h-0 flex-col gap-2">
+    <div className="flex min-h-0 min-w-0 flex-col gap-2">
       <div className="flex items-center justify-between text-xs text-muted-foreground">
         <span>
           {isFetching ? 'Ładowanie…' : `Znaleziono: ${formatCount(total)}`}
         </span>
       </div>
 
-      {isError ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
-        >
-          <p>Nie udało się uruchomić skanowania.</p>
-          <button
-            type="button"
-            className="mt-2 min-h-8 underline underline-offset-4"
-            onClick={() => void refetch()}
-          >
-            Spróbuj ponownie
-          </button>
-        </div>
-      ) : null}
-
-      {isPending || (isPlaceholderData && items.length === 0) ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Skanowanie…
-        </p>
-      ) : null}
-
-      {!isPending && !isError && items.length === 0 ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Brak kanałów w tym obszarze
-        </p>
-      ) : null}
-
-      {items.length > 0 ? (
-        <div className="overflow-hidden rounded-lg border border-border">
-          <div className="overflow-x-auto">
-            <div
-              role="grid"
-              aria-label="Wyniki skanowania"
-              aria-colcount={COLUMNS.length}
-              aria-rowcount={items.length + 1}
-              className="min-w-[46rem]"
-            >
+      <QueryState
+        isPending={queryPending}
+        isError={isError}
+        error={error}
+        onRetry={() => void refetch()}
+        errorFallback="Nie udało się uruchomić skanowania."
+        loading={<LoadingState variant="table" />}
+        isEmpty={queryEmpty}
+        empty={<EmptyState title="Brak kanałów w tym obszarze" />}
+      >
+        {items.length > 0 ? (
+          <div className="overflow-hidden rounded-lg border border-border">
+            <div className="overflow-x-auto">
               <div
-                role="row"
-                aria-rowindex={1}
-                className={`${GRID_CLASS} border-b border-border bg-muted/40 px-2 py-1 text-[0.7rem] tracking-wide text-muted-foreground uppercase`}
-              >
-                {COLUMNS.map((column, index) => (
-                  <span
-                    key={column}
-                    id={columnId(index)}
-                    role="columnheader"
-                    aria-colindex={index + 1}
-                  >
-                    {column}
-                  </span>
-                ))}
-              </div>
-
-              <div
-                ref={scrollRef}
-                data-testid="scan-results-scroll"
-                className="h-[min(60dvh,34rem)] overflow-y-auto overscroll-contain"
+                role="grid"
+                aria-label="Wyniki skanowania"
+                aria-colcount={COLUMNS.length}
+                aria-rowcount={items.length + 1}
+                className="min-w-[46rem]"
               >
                 <div
-                  className="relative w-full"
-                  style={{ height: virtualizer.getTotalSize() }}
+                  role="row"
+                  aria-rowindex={1}
+                  className={`${GRID_CLASS} border-b border-border bg-muted/40 px-2 py-1 text-[0.7rem] tracking-wide text-muted-foreground uppercase`}
                 >
-                  {virtualizer.getVirtualItems().map((virtualRow) => {
-                    const item = items[virtualRow.index]
+                  {COLUMNS.map((column, index) => (
+                    <span
+                      key={column}
+                      id={columnId(index)}
+                      role="columnheader"
+                      aria-colindex={index + 1}
+                    >
+                      {column}
+                    </span>
+                  ))}
+                </div>
 
-                    if (!item) {
-                      return null
-                    }
+                <div
+                  ref={scrollRef}
+                  data-testid="scan-results-scroll"
+                  className="h-[min(60dvh,34rem)] overflow-y-auto overscroll-contain"
+                >
+                  <div
+                    className="relative w-full"
+                    style={{ height: virtualizer.getTotalSize() }}
+                  >
+                    {virtualizer.getVirtualItems().map((virtualRow) => {
+                      const item = items[virtualRow.index]
+                      const rowIndex = virtualRow.index
 
-                    return (
-                      <div
-                        key={`${item.station.id}-${item.channel.channel_key}`}
-                        role="row"
-                        aria-rowindex={virtualRow.index + 2}
-                        tabIndex={0}
-                        data-testid="scan-row"
-                        onClick={() =>
-                          onSelectStation(item.station.id)
-                        }
-                        onKeyDown={(event) => {
-                          if (
-                            event.key === 'Enter' ||
-                            event.key === ' '
-                          ) {
-                            event.preventDefault()
+                      if (!item) {
+                        return null
+                      }
+
+                      return (
+                        <div
+                          key={`${item.station.id}-${item.channel.channel_key}`}
+                          ref={(element) => {
+                            if (element) {
+                              rowRefs.current.set(rowIndex, element)
+                            } else {
+                              rowRefs.current.delete(rowIndex)
+                            }
+                          }}
+                          role="row"
+                          aria-rowindex={rowIndex + 2}
+                          data-testid="scan-row"
+                          data-index={rowIndex}
+                          tabIndex={
+                            rowIndex === safeActiveIndex ? 0 : -1
+                          }
+                          onFocus={() => setActiveRowIndex(rowIndex)}
+                          onClick={() =>
                             onSelectStation(item.station.id)
                           }
-                        }}
-                        className={`${GRID_CLASS} absolute top-0 left-0 w-full cursor-pointer rounded-md border border-transparent px-2 text-left transition-colors hover:bg-muted/60 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 max-lg:min-h-11`}
-                        style={{
-                          height: virtualRow.size,
-                          transform: `translateY(${virtualRow.start}px)`,
-                        }}
-                      >
-                        <span
-                          role="gridcell"
-                          aria-colindex={1}
-                          aria-describedby={columnId(0)}
+                          onKeyDown={(event) => {
+                            if (
+                              event.key === 'Enter' ||
+                              event.key === ' '
+                            ) {
+                              event.preventDefault()
+                              onSelectStation(item.station.id)
+                              return
+                            }
+
+                            if (event.key === 'ArrowDown') {
+                              event.preventDefault()
+                              focusRow(rowIndex + 1)
+                            } else if (event.key === 'ArrowUp') {
+                              event.preventDefault()
+                              focusRow(rowIndex - 1)
+                            } else if (event.key === 'Home') {
+                              event.preventDefault()
+                              focusRow(0)
+                            } else if (event.key === 'End') {
+                              event.preventDefault()
+                              focusRow(items.length - 1)
+                            }
+                          }}
+                          className={`${GRID_CLASS} pointer-coarse:min-h-11 absolute top-0 left-0 w-full cursor-pointer rounded-md border border-transparent px-2 text-left transition-colors hover:bg-muted/60 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50`}
+                          style={{
+                            height: virtualRow.size,
+                            transform: `translateY(${virtualRow.start}px)`,
+                          }}
                         >
-                          <Badge
-                            variant="outline"
-                            className={AUDIBILITY_CLASS[item.audibility]}
+                          <span
+                            role="gridcell"
+                            aria-colindex={1}
+                            aria-describedby={columnId(0)}
                           >
-                            {item.audibility}
-                          </Badge>
-                        </span>
-                        <span
-                          role="gridcell"
-                          aria-colindex={2}
-                          aria-describedby={columnId(1)}
-                          className="flex min-w-0 flex-col"
-                        >
-                          <span className="truncate text-sm font-medium">
-                            {stationName(item)}
+                            <StatusBadge
+                              tone={audibilityTone(item.audibility)}
+                            >
+                              {labelOf('audibility', item.audibility)}
+                              {!isKnownLabel(
+                                'audibility',
+                                item.audibility,
+                              ) ? (
+                                <code className="font-mono text-[10px] opacity-70">
+                                  {item.audibility}
+                                </code>
+                              ) : null}
+                            </StatusBadge>
                           </span>
-                          <span className="truncate text-xs text-muted-foreground">
-                            {item.channel.channel_key}
+                          <span
+                            role="gridcell"
+                            aria-colindex={2}
+                            aria-describedby={columnId(1)}
+                            className="flex min-w-0 flex-col"
+                          >
+                            <span className="truncate text-sm font-medium">
+                              {stationName(item)}
+                            </span>
+                            <span className="truncate text-xs text-muted-foreground">
+                              {item.channel.channel_key}
+                            </span>
                           </span>
-                        </span>
-                        <span
-                          role="gridcell"
-                          aria-colindex={3}
-                          aria-describedby={columnId(2)}
-                          className="text-xs"
-                        >
-                          {formatFrequencyHz(item.channel.freq_tx_hz)}
-                        </span>
-                        <span
-                          role="gridcell"
-                          aria-colindex={4}
-                          aria-describedby={columnId(3)}
-                          className="text-xs"
-                        >
-                          {formatKm(item.distance_km)}
-                        </span>
-                        <span
-                          role="gridcell"
-                          aria-colindex={5}
-                          aria-describedby={columnId(4)}
-                          className="text-xs"
-                        >
-                          {formatBearing(item.bearing_deg)}
-                        </span>
-                        <span
-                          role="gridcell"
-                          aria-colindex={6}
-                          aria-describedby={columnId(5)}
-                          className="text-xs"
-                        >
-                          {formatDbm(item.eirp_dbm)}
-                        </span>
-                        <span
-                          role="gridcell"
-                          aria-colindex={7}
-                          aria-describedby={columnId(6)}
-                          className="text-xs"
-                        >
-                          {formatDb(item.path_loss_db)}
-                        </span>
-                        <span
-                          role="gridcell"
-                          aria-colindex={8}
-                          aria-describedby={columnId(7)}
-                          className="text-xs"
-                        >
-                          {formatDbm(item.received_power_dbm)}
-                        </span>
-                      </div>
-                    )
-                  })}
+                          <span
+                            role="gridcell"
+                            aria-colindex={3}
+                            aria-describedby={columnId(2)}
+                            className="text-xs"
+                          >
+                            {formatFrequencyHz(item.channel.freq_tx_hz)}
+                          </span>
+                          <span
+                            role="gridcell"
+                            aria-colindex={4}
+                            aria-describedby={columnId(3)}
+                            className="text-xs"
+                          >
+                            {formatKm(item.distance_km)}
+                          </span>
+                          <span
+                            role="gridcell"
+                            aria-colindex={5}
+                            aria-describedby={columnId(4)}
+                            className="text-xs"
+                          >
+                            {formatBearing(item.bearing_deg)}
+                          </span>
+                          <span
+                            role="gridcell"
+                            aria-colindex={6}
+                            aria-describedby={columnId(5)}
+                            className="text-xs"
+                          >
+                            {formatDbm(item.eirp_dbm)}
+                          </span>
+                          <span
+                            role="gridcell"
+                            aria-colindex={7}
+                            aria-describedby={columnId(6)}
+                            className="text-xs"
+                          >
+                            {formatDb(item.path_loss_db)}
+                          </span>
+                          <span
+                            role="gridcell"
+                            aria-colindex={8}
+                            aria-describedby={columnId(7)}
+                            className="text-xs"
+                          >
+                            {formatDbm(item.received_power_dbm)}
+                          </span>
+                        </div>
+                      )
+                    })}
+                  </div>
                 </div>
               </div>
             </div>
           </div>
-        </div>
-      ) : null}
+        ) : null}
+      </QueryState>
 
       {hasMore ? (
-        <button
+        <Button
           type="button"
-          className="min-h-9 rounded-lg border border-border text-sm hover:bg-muted disabled:opacity-50 max-lg:min-h-11"
+          variant="outline"
+          size="sm"
+          className="w-full"
           disabled={isFetching}
           onClick={() => setOffset(offset + SCAN_PAGE_SIZE)}
         >
           Wczytaj więcej
-        </button>
+        </Button>
       ) : null}
     </div>
   )

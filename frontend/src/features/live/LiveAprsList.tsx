@@ -1,29 +1,44 @@
 import { useMemo, useState } from 'react'
 
+import { EmptyState } from '@/components/data/empty-state'
+import { LoadingState } from '@/components/data/loading-state'
+import { QueryState } from '@/components/data/query-state'
+import { SearchField } from '@/components/data/search-field'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Field } from '@/components/ui/field'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { useAnalysisPanelClose } from '@/features/map/analysisPanelContext'
 import { flyTo } from '@/features/map/mapHandle'
 import { formatDateTime } from '@/lib/format'
+import { isKnownLabel, labelOf } from '@/lib/labels'
+import { useDebouncedValue } from '@/lib/useDebouncedValue'
 import { useUiStore } from '@/stores/ui'
 import type { LiveAprsParams, LiveAprsSummary } from '@/types/api'
 
 import {
   LIVE_PAGE_SIZE,
+  LIVE_SEARCH_DEBOUNCE_MS,
   useLiveAprs,
   useLivePagedList,
   usePagedOffset,
 } from './useLive'
 import { LiveListStatus } from './LiveListStatus'
 
-const SELECT_CLASS =
-  'h-8 w-full rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30 max-lg:min-h-11'
+const ALL_VALUE = '__all__'
 
-const PACKET_TYPE_OPTIONS = [
-  { value: '', label: 'Wszystkie typy' },
-  { value: 'POSITION', label: 'Pozycja' },
-  { value: 'WEATHER', label: 'Pogoda' },
-  { value: 'TELEMETRY', label: 'Telemetria' },
-  { value: 'STATUS', label: 'Status' },
-]
+const PACKET_TYPE_VALUES = [
+  'POSITION',
+  'WEATHER',
+  'TELEMETRY',
+  'STATUS',
+] as const
 
 function packetTypeVariant(
   packetType: string,
@@ -54,29 +69,33 @@ export function LiveAprsList() {
   const liveSelection = useUiStore((state) => state.liveSelection)
   const setLiveSelection = useUiStore((state) => state.setLiveSelection)
   const setPanelOpen = useUiStore((state) => state.setPanelOpen)
+  const closePanel = useAnalysisPanelClose(() => setPanelOpen(false))
 
   const [q, setQ] = useState('')
+  const debouncedQ = useDebouncedValue(q, LIVE_SEARCH_DEBOUNCE_MS)
   const [packetType, setPacketType] = useState('')
-  const filterKey = JSON.stringify({ bbox, q: q.trim(), packetType })
+  const trimmedQ = debouncedQ.trim()
+  const filterKey = JSON.stringify({ bbox, q: trimmedQ, packetType })
 
   const [offset, setOffset] = usePagedOffset(filterKey)
 
   const params = useMemo<LiveAprsParams>(
     () => ({
       bbox: bbox || undefined,
-      q: q.trim() || undefined,
+      q: trimmedQ || undefined,
       packet_type: packetType || undefined,
       since: 24,
       limit: LIVE_PAGE_SIZE,
       offset,
     }),
-    [bbox, offset, packetType, q],
+    [bbox, offset, packetType, trimmedQ],
   )
 
   const {
     data,
     isPending,
     isError,
+    error,
     isFetching,
     isPlaceholderData,
     refetch,
@@ -89,42 +108,56 @@ export function LiveAprsList() {
   )
 
   function selectStation(station: LiveAprsSummary) {
-    setPanelOpen(false)
+    closePanel()
     setLiveSelection({ kind: 'aprs', callsign: station.callsign })
     if (station.position) {
       flyTo(station.position, 11)
     }
   }
 
+  const queryPending = isPending || (isPlaceholderData && items.length === 0)
+  const queryEmpty =
+    !isPending &&
+    !isError &&
+    !isPlaceholderData &&
+    items.length === 0
+
   return (
-    <div className="flex min-h-0 flex-col gap-3">
-      <input
-        type="search"
-        value={q}
+    <div className="flex min-h-0 min-w-0 flex-col gap-3">
+      <SearchField
+        label="Szukaj stacji APRS"
         placeholder="Szukaj po znaku wywoławczym"
-        aria-label="Szukaj stacji APRS"
-        onChange={(event) => {
-          setOffset(0)
-          setQ(event.target.value)
-        }}
-        className="h-8 w-full rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30 max-lg:min-h-11"
+        value={q}
+        onChange={setQ}
       />
 
-      <select
-        aria-label="Typ pakietu APRS"
-        value={packetType}
-        onChange={(event) => {
-          setOffset(0)
-          setPacketType(event.target.value)
-        }}
-        className={SELECT_CLASS}
-      >
-        {PACKET_TYPE_OPTIONS.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </select>
+      <Field id="live-aprs-type" label="Typ pakietu APRS" className="min-w-0">
+        {({ id, ...controlProps }) => (
+          <Select
+            value={packetType || ALL_VALUE}
+            onValueChange={(next) =>
+              setPacketType(next === ALL_VALUE ? '' : next)
+            }
+          >
+            <SelectTrigger
+              id={id}
+              {...controlProps}
+              aria-label="Typ pakietu APRS"
+              className="w-full min-w-0"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_VALUE}>Wszystkie typy</SelectItem>
+              {PACKET_TYPE_VALUES.map((value) => (
+                <SelectItem key={value} value={value}>
+                  {labelOf('aprsPacketType', value)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+      </Field>
 
       <LiveListStatus
         total={total}
@@ -133,94 +166,98 @@ export function LiveAprsList() {
         hasBbox={Boolean(bbox)}
       />
 
-      {isError ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
-        >
-          <p>Nie udało się pobrać listy stacji APRS.</p>
-          <button
-            type="button"
-            className="mt-2 min-h-8 underline underline-offset-4"
-            onClick={() => void refetch()}
+      <QueryState
+        isPending={queryPending}
+        isError={isError}
+        error={error}
+        onRetry={() => void refetch()}
+        errorFallback="Nie udało się pobrać listy stacji APRS."
+        loading={<LoadingState variant="table" />}
+        isEmpty={queryEmpty}
+        empty={<EmptyState title={emptyCopy(packetType)} />}
+      >
+        {items.length > 0 ? (
+          <ul
+            aria-label="Stacje APRS"
+            className="max-h-[min(60dvh,34rem)] overflow-y-auto overscroll-contain rounded-lg border border-border"
           >
-            Spróbuj ponownie
-          </button>
-        </div>
-      ) : null}
+            {items.map((station) => {
+              const selected =
+                liveSelection?.kind === 'aprs' &&
+                liveSelection.callsign === station.callsign
 
-      {isPending || (isPlaceholderData && items.length === 0) ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie stacji APRS…
-        </p>
-      ) : null}
-
-      {!isPending &&
-      !isError &&
-      !isPlaceholderData &&
-      items.length === 0 ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          {emptyCopy(packetType)}
-        </p>
-      ) : null}
-
-      {items.length > 0 ? (
-        <ul
-          aria-label="Stacje APRS"
-          className="max-h-[min(60dvh,34rem)] overflow-y-auto overscroll-contain rounded-lg border border-border"
-        >
-          {items.map((station) => {
-            const selected =
-              liveSelection?.kind === 'aprs' &&
-              liveSelection.callsign === station.callsign
-
-            return (
-              <li key={station.callsign}>
-                <button
-                  type="button"
-                  aria-current={selected ? 'true' : undefined}
-                  onClick={() => selectStation(station)}
-                  className={`flex w-full flex-col gap-0.5 border px-2 py-1.5 text-left transition-colors max-lg:min-h-11 ${
-                    selected
-                      ? 'border-primary bg-primary/10'
-                      : 'border-transparent hover:bg-muted/60'
-                  }`}
-                >
-                  <span className="flex w-full items-center justify-between gap-2">
-                    <span className="truncate font-mono text-sm font-medium">
-                      {station.callsign}
+              return (
+                <li key={station.callsign}>
+                  <button
+                    type="button"
+                    aria-current={selected ? 'true' : undefined}
+                    onClick={() => selectStation(station)}
+                    className={`pointer-coarse:min-h-11 flex w-full flex-col gap-0.5 border px-2 py-1.5 text-left transition-colors ${
+                      selected
+                        ? 'border-primary bg-primary/10'
+                        : 'border-transparent hover:bg-muted/60'
+                    }`}
+                  >
+                    <span className="flex w-full items-center justify-between gap-2">
+                      <span className="truncate font-mono text-sm font-medium">
+                        {station.callsign}
+                      </span>
+                      <span className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                        <Badge
+                          variant={packetTypeVariant(station.packet_type)}
+                        >
+                          {labelOf(
+                            'aprsPacketType',
+                            station.packet_type,
+                          )}
+                          {station.packet_type &&
+                          !isKnownLabel(
+                            'aprsPacketType',
+                            station.packet_type,
+                          ) ? (
+                            <code className="font-mono text-[10px] opacity-70">
+                              {station.packet_type}
+                            </code>
+                          ) : null}
+                        </Badge>
+                        <Badge
+                          variant={confidenceVariant(station.confidence)}
+                        >
+                          {labelOf('dataQuality', station.confidence)}
+                          {station.confidence &&
+                          !isKnownLabel('dataQuality', station.confidence) ? (
+                            <code className="font-mono text-[10px] opacity-70">
+                              {station.confidence}
+                            </code>
+                          ) : null}
+                        </Badge>
+                      </span>
                     </span>
-                    <span className="flex shrink-0 items-center gap-1">
-                      <Badge variant={packetTypeVariant(station.packet_type)}>
-                        {station.packet_type}
-                      </Badge>
-                      <Badge variant={confidenceVariant(station.confidence)}>
-                        {station.confidence}
-                      </Badge>
+                    <span className="line-clamp-2 text-xs break-words text-muted-foreground">
+                      {station.comment ?? 'Brak komentarza'}
                     </span>
-                  </span>
-                  <span className="line-clamp-2 text-xs text-muted-foreground">
-                    {station.comment ?? 'Brak komentarza'}
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    {formatDateTime(station.last_seen_at)}
-                  </span>
-                </button>
-              </li>
-            )
-          })}
-        </ul>
-      ) : null}
+                    <span className="text-xs text-muted-foreground">
+                      {formatDateTime(station.last_seen_at)}
+                    </span>
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        ) : null}
+      </QueryState>
 
       {hasMore ? (
-        <button
+        <Button
           type="button"
-          className="min-h-9 rounded-lg border border-border text-sm hover:bg-muted disabled:opacity-50 max-lg:min-h-11"
+          variant="outline"
+          size="sm"
+          className="w-full"
           disabled={isFetching}
           onClick={() => setOffset(offset + LIVE_PAGE_SIZE)}
         >
           Wczytaj więcej
-        </button>
+        </Button>
       ) : null}
 
       <p className="text-xs text-muted-foreground">

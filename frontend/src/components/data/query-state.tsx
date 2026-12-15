@@ -12,7 +12,10 @@ export interface QueryStateProps {
   isError: boolean
   error: unknown
   onRetry?: () => void | Promise<void>
+  /** Polish fallback used when the error has no mapped API message. */
+  errorFallback?: string
   isEmpty?: boolean
+
   empty?: ReactNode
   loading?: ReactNode
   children: ReactNode
@@ -31,6 +34,7 @@ export function QueryState({
   isError,
   error,
   onRetry,
+  errorFallback,
   isEmpty = false,
   empty,
   loading,
@@ -57,7 +61,10 @@ export function QueryState({
         className={cn('min-w-0', className)}
       >
         <ErrorState
-          message={apiErrorMessage(error, QUERY_ERROR_FALLBACK)}
+          message={apiErrorMessage(
+            error,
+            errorFallback ?? QUERY_ERROR_FALLBACK,
+          )}
           onRetry={onRetry}
         />
       </div>
