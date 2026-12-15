@@ -1668,6 +1668,11 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       className="relative h-full w-full overflow-hidden bg-background"
       style={{ backgroundColor: palette.background }}
     >
+      {/* The map viewport is intentionally a focusable labelled region with
+          arrow/zoom shortcuts; it avoids role="application" so assistive tech
+          keeps browse semantics, which is why the two interaction rules are
+          scoped off for this single element. */}
+      {/* eslint-disable jsx-a11y/no-noninteractive-element-interactions */}
       <div
         ref={containerRef}
         data-testid="map-canvas"
@@ -1678,6 +1683,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
         onKeyDown={handleKeyboard}
         className="absolute! inset-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
       />
+      {/* eslint-enable jsx-a11y/no-noninteractive-element-interactions */}
       <p id="map-keyboard-instructions" className="sr-only">
         {MAP_KEYBOARD_INSTRUCTIONS}
       </p>

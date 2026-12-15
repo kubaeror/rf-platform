@@ -496,7 +496,7 @@ describe('Propagation page', () => {
 
     await user.click(
       within(screen.getByTestId('drap-card')).getByRole('button', {
-        name: 'Pokaż warstwę D-RAP na mapie',
+        name: 'Pokaż na mapie warstwę D-RAP',
       }),
     )
 

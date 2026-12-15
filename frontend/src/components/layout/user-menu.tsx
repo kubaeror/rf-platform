@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ChevronDown, KeyRound, LogOut, UserRound } from 'lucide-react'
 
@@ -20,6 +20,7 @@ export function UserMenu() {
   const navigate = useNavigate()
   const location = useLocation()
   const [passwordOpen, setPasswordOpen] = useState(false)
+  const userMenuTriggerRef = useRef<HTMLButtonElement>(null)
 
   if (!user) {
     return null
@@ -36,9 +37,10 @@ export function UserMenu() {
 
   return (
     <>
-      <DropdownMenu key={menuKey}>
+      <DropdownMenu key={menuKey} modal={false}>
         <DropdownMenuTrigger asChild>
           <Button
+            ref={userMenuTriggerRef}
             type="button"
             variant="ghost"
             size="sm"
@@ -91,6 +93,10 @@ export function UserMenu() {
       <ChangePasswordDialog
         open={passwordOpen}
         onOpenChange={setPasswordOpen}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault()
+          userMenuTriggerRef.current?.focus({ preventScroll: true })
+        }}
       />
     </>
   )

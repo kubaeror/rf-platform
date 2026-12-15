@@ -73,19 +73,45 @@ function DialogContent({
   children,
   size = "md",
   showCloseButton = true,
+  onCloseAutoFocus,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   size?: DialogContentSize
   showCloseButton?: boolean
 }) {
+  // Controlled dialogs do not always mount a DialogTrigger, so Radix has no
+  // trigger ref to restore focus to. Capture the element focused before the
+  // content mounts and return focus there on close.
+  const returnFocusRef = React.useRef<HTMLElement | null>(null)
+  const captureReturnFocus = React.useCallback((node: HTMLDivElement | null) => {
+    if (!node || typeof document === "undefined") return
+    const active = document.activeElement
+    returnFocusRef.current =
+      active instanceof HTMLElement && active !== document.body ? active : null
+  }, [])
+  const handleCloseAutoFocus = React.useCallback(
+    (event: Event) => {
+      onCloseAutoFocus?.(event)
+      if (event.defaultPrevented) return
+      const target = returnFocusRef.current
+      if (target && target.isConnected) {
+        event.preventDefault()
+        target.focus({ preventScroll: true })
+      }
+    },
+    [onCloseAutoFocus]
+  )
+
   return (
     <DialogPortal>
       <DialogOverlay />
       <DialogPrimitive.Content
+        ref={captureReturnFocus}
         data-slot="dialog-content"
         data-size={size}
         className={cn(dialogContentVariants({ size }), className)}
         {...props}
+        onCloseAutoFocus={handleCloseAutoFocus}
       >
         <div
           data-slot="dialog-body"

@@ -74,7 +74,7 @@ function HeroTile({
         {value}
       </span>
       <span className="text-xs text-muted-foreground">{detail}</span>
-      <span className="text-[11px] text-muted-foreground/80">{note}</span>
+      <span className="text-[11px] text-muted-foreground">{note}</span>
     </div>
   )
 }
@@ -525,7 +525,7 @@ export function DrapCard({
           type="button"
           variant="outline"
           size="sm"
-          aria-label="Pokaż warstwę D-RAP na mapie"
+          aria-label="Pokaż na mapie warstwę D-RAP"
           onClick={onShowOnMap}
         >
           Pokaż na mapie

@@ -328,7 +328,6 @@ export function DataTable<T>({
             ? visibleGroups.map((group) => (
                 <Fragment key={group.key}>
                   <li
-                    role="presentation"
                     data-testid={group.testId}
                     {...(group.attributes ?? {})}
                     className="list-none"
@@ -417,7 +416,12 @@ export function DataTable<T>({
       data-mode="table"
       className={cn('w-full min-w-0 max-w-full', className)}
     >
-      <div className="w-full max-w-full overflow-x-auto">
+      <div
+        role="region"
+        aria-label={`${ariaLabel} — obszar przewijania tabeli`}
+        tabIndex={0}
+        className="w-full max-w-full overflow-x-auto outline-none focus-visible:ring-3 focus-visible:ring-ring/50 rounded-sm"
+      >
         <table
           aria-label={ariaLabel}
           data-slot="data-table-table"

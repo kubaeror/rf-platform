@@ -34,6 +34,10 @@ test('admin can inspect live feeds and toggle a live layer', async ({
 
   expect((await liveTileResponse).status()).toBe(200)
 
+  await page.getByRole('button', { name: 'Szukaj i filtruj' }).click()
+  await expect(
+    page.getByRole('dialog', { name: 'Panel analizy' }),
+  ).toBeVisible()
   await page.getByRole('tab', { name: 'Live' }).click()
   await expect(page.getByTestId('live-panel')).toBeVisible()
 

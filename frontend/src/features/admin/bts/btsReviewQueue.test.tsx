@@ -429,7 +429,7 @@ describe('AdminBtsReviewQueuePage', () => {
     const row = await screen.findByTestId('ambiguous-cell-row')
     await user.click(
       within(row).getByRole('button', {
-        name: 'Zostaw komórkę 42 jako OpenCelliD',
+        name: 'Zostaw jako OpenCelliD (komórka 42)',
       }),
     )
 
@@ -488,7 +488,7 @@ describe('AdminBtsReviewQueuePage', () => {
     ).not.toBeInTheDocument()
     expect(
       within(row).queryByRole('button', {
-        name: 'Zostaw komórkę 42 jako OpenCelliD',
+        name: 'Zostaw jako OpenCelliD (komórka 42)',
       }),
     ).not.toBeInTheDocument()
     expect(
@@ -515,7 +515,7 @@ describe('AdminBtsReviewQueuePage', () => {
     ).toBeGreaterThan(0)
     expect(
       screen.getByRole('button', {
-        name: 'Zostaw komórkę 42 jako OpenCelliD',
+        name: 'Zostaw jako OpenCelliD (komórka 42)',
       }),
     ).toBeInTheDocument()
     expect(

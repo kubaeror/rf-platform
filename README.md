@@ -181,8 +181,8 @@ runner labels are required. The jobs are:
 | Job | What it enforces |
 | --- | --- |
 | `test` | Rust formatting, clippy with `-D warnings`, workspace tests, build, `scripts/check-docs.sh`, and `scripts/backup-s3-verify-smoke.sh`. |
-| `frontend` | `npm ci`, lint, type-check, unit tests, production build, and bundle budgets. |
-| `lighthouse` | Production build, Playwright Chromium, and Lighthouse CI performance/accessibility budgets for the login page (three runs, median assertions). |
+| `frontend` | `npm ci`, lint (including jsx-a11y and colour rules), type-check, unit tests, production build, bundle budgets, and the fixture Playwright/axe suite (desktop, tablet, mobile). |
+| `lighthouse` | Fixture build/server, Playwright Chromium, and Lighthouse CI performance/accessibility budgets for `/login`, `/map`, and `/bts` in desktop and mobile profiles (three runs, median assertions). |
 | `migrations` | Migrations, schema and constraint checks, least-privilege role bootstrap and smokes, and the ignored DB suites. |
 | `docker` | Builds the API, frontend, ingestor, live workers, and watchdog images; asserts the API runs as uid 10001 and validates the frontend nginx configuration. |
 | `e2e` | PostGIS and Redis services, migrations, Playwright Chromium, and `make frontend-e2e`. |
@@ -194,9 +194,15 @@ pull request and push to `Master` but is not part of the required
 branch-protection set.
 
 The `lighthouse` job runs on every pull request and push to `Master` and uploads
-`frontend/lighthouse-report`. It is not a required check yet: promote it to
-the branch-protection set only after two green runs. It collects three runs per
-URL and asserts on the median score, so one noisy run cannot fail the budget.
+`frontend/lighthouse-report` (desktop and mobile subdirectories). The
+`images` and `promote` jobs require `lighthouse` in `needs`, so the staging and
+production deploy jobs behind them cannot publish images without green
+Lighthouse budgets. It collects three runs per URL and asserts on the median
+score, so one noisy run cannot fail the budget; accessibility audits
+(`color-contrast`, `label`, `button-name`, `link-name`, `heading-order`,
+`landmark-one-main`, `label-content-name-mismatch`, `target-size`) must score
+1. The fixture server mocks `/api/v1/...` and map styles, so no live backend or
+external tile host is required.
 
 The `docker` job is capped at 45 minutes. It keeps BuildKit enabled so the five
 image builds reuse layers from the shared backend context, prunes stale build
@@ -222,8 +228,8 @@ bumped together manually. Rust toolchain updates are also manual because they
 must move with `rust-toolchain.toml`, the `dtolnay/rust-toolchain` action, and
 all four backend Dockerfiles.
 
-Protect `Master` so a pull request cannot merge unless the six required checks
-(`test`, `frontend`, `migrations`, `docker`, `e2e`, `audit`) pass
+Protect `Master` so a pull request cannot merge unless the required checks
+(`test`, `frontend`, `lighthouse`, `migrations`, `docker`, `e2e`, `audit`) pass
 on an up-to-date branch, force pushes and deletions are blocked, and
 administrators keep an emergency override:
 
@@ -377,18 +383,42 @@ still renders but API requests return `502`.
 | `make test-db-guard` | Regression tests for the local-database guard (no database connection). |
 | `cd frontend && npm run lint` | ESLint. |
 | `cd frontend && npm run typecheck` | `tsc --noEmit`. |
-| `cd frontend && npm run lighthouse` | Lighthouse CI against the built login page. |
+| `cd frontend && npm run lighthouse` | Lighthouse CI against fixture `/login`, `/map`, and `/bts` in desktop and mobile profiles. |
 
 `make frontend-size` needs a fresh `make frontend-build` because it reads
-`frontend/dist/.vite/manifest.json`. `npm run lighthouse` needs a
-Chrome/Chromium binary; if none is found, install Playwright's Chromium
-(`npx playwright install chromium`) and point `CHROME_PATH` at it.
+`frontend/dist/.vite/manifest.json`; budgets cover entry JS (180 KB gzip),
+MapLibre chunk + worker (500 KB), CSS (60 KB), latin/latin-ext WOFF2 fonts
+(60 KB), and total JS + worker (1100 KB). `npm run lighthouse` starts the
+deterministic fixture server after building, audits `/login`, `/map`, and `/bts`
+for desktop and mobile (three runs, median assertions), and falls back to
+Playwright's Chromium when `CHROME_PATH` is unset; install it with
+`npx playwright install chromium` or point `CHROME_PATH` at a system Chrome.
 
-### End-to-end browser test
+### End-to-end browser tests
+
+#### Deterministic fixture suite (default)
+
+`cd frontend && npx playwright test` runs `frontend/e2e/app/*.spec.ts` in three
+viewport projects (`app-desktop` 1440x900, `app-tablet` 768x1024,
+`app-mobile` 390x844) against the built SPA served by
+`frontend/scripts/fixtures/fixture-server.mjs`. The server provides stable
+JSON/MVT responses for every route, injects local MapLibre styles (no external
+tile requests), and supports fixture auth: `/login` is anonymous while protected
+routes use the `rf_fixture_auth=admin` cookie (the login form also sets it).
+The suite covers smoke/no-overflow and axe scans on every route, light/dark
+theme toggles, keyboard navigation and focus restoration in dialogs/sheets,
+map keyboard controls, time-travel controls, and visual baselines in
+`frontend/e2e/app/visual.spec.ts-snapshots/` (desktop + mobile; regenerate with
+`--update-snapshots`). Visual baselines require animations disabled, which the
+test helper handles. The fixture suite needs no Rust API, database, or network.
+
+#### Real-backend flows (`make frontend-e2e`)
 
 `make frontend-e2e` runs `frontend/e2e/smoke.spec.ts`,
 `frontend/e2e/live.spec.ts`, and `frontend/e2e/watchdogs.spec.ts` with
-Playwright against the real API and a production preview build. The target:
+Playwright against the real API and a production preview build. It invokes
+`PW_REAL_BACKEND=1 npx playwright test --project=real-chromium`; the fixture
+app projects stay available for `npx playwright test`. The target:
 
 1. applies migrations and builds `api-server`, then starts it on
    `127.0.0.1:8080` (or reuses a healthy API already listening there);

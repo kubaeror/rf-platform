@@ -34,6 +34,13 @@ test('admin can log in, inspect the map, scan, and export CHIRP', async ({
 
   expect((await tileResponse).status()).toBe(200)
 
+  // The analysis panel is closed by default on the map-first route; open it
+  // from the floating search pill before using the station search field.
+  await page.getByRole('button', { name: 'Szukaj i filtruj' }).click()
+  await expect(
+    page.getByRole('dialog', { name: 'Panel analizy' }),
+  ).toBeVisible()
+
   // Search by the unique station name, then prove the search request and its
   // single result replaced the initial map-bounds list before opening it.
   const searchResponsePromise = page.waitForResponse((response) => {

@@ -22,6 +22,7 @@ export interface ChangePasswordDialogProps {
   open?: boolean
   onOpenChange?: (open: boolean) => void
   trigger?: ReactNode
+  onCloseAutoFocus?: (event: Event) => void
 }
 
 type PasswordField = 'current' | 'new' | 'confirm'
@@ -42,6 +43,7 @@ export function ChangePasswordDialog({
   open,
   onOpenChange,
   trigger,
+  onCloseAutoFocus,
 }: ChangePasswordDialogProps = {}) {
   const isControlled = open !== undefined
   const [internalOpen, setInternalOpen] = useState(false)
@@ -206,7 +208,7 @@ export function ChangePasswordDialog({
         </DialogTrigger>
       )}
 
-      <DialogContent>
+      <DialogContent onCloseAutoFocus={onCloseAutoFocus}>
         <DialogHeader>
           <DialogTitle>Zmiana hasła</DialogTitle>
           <DialogDescription>

@@ -80,6 +80,7 @@ function SheetContent({
   side = "right",
   size = "md",
   showCloseButton = true,
+  onCloseAutoFocus,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
   side?: SheetSide
@@ -87,11 +88,34 @@ function SheetContent({
   showCloseButton?: boolean
 }) {
   const isBottom = side === "bottom"
+  // Controlled sheets (layer manager, analysis panel, mobile "More") have no
+  // SheetTrigger ref, so remember the previously focused element on mount and
+  // restore it when Radix closes the sheet.
+  const returnFocusRef = React.useRef<HTMLElement | null>(null)
+  const captureReturnFocus = React.useCallback((node: HTMLDivElement | null) => {
+    if (!node || typeof document === "undefined") return
+    const active = document.activeElement
+    returnFocusRef.current =
+      active instanceof HTMLElement && active !== document.body ? active : null
+  }, [])
+  const handleCloseAutoFocus = React.useCallback(
+    (event: Event) => {
+      onCloseAutoFocus?.(event)
+      if (event.defaultPrevented) return
+      const target = returnFocusRef.current
+      if (target && target.isConnected) {
+        event.preventDefault()
+        target.focus({ preventScroll: true })
+      }
+    },
+    [onCloseAutoFocus]
+  )
 
   return (
     <SheetPortal>
       <SheetOverlay />
       <SheetPrimitive.Content
+        ref={captureReturnFocus}
         data-slot="sheet-content"
         data-side={side}
         data-size={size}
@@ -102,6 +126,7 @@ function SheetContent({
           className
         )}
         {...props}
+        onCloseAutoFocus={handleCloseAutoFocus}
       >
         <div
           data-slot="sheet-body"

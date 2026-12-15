@@ -1,0 +1,366 @@
+import { expect, test } from '@playwright/test'
+
+import {
+  expectNoHorizontalOverflow,
+  expectNoSeriousAxeViolations,
+  gotoFixture,
+  isDesktopViewport,
+  isMobileViewport,
+  prepareFixturePage,
+  waitForRouteReady,
+  watchPageIssues,
+} from './helpers'
+
+test.describe('keyboard navigation and focus management', () => {
+  test('skip link and primary navigation work from the keyboard', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/bts')
+    await waitForRouteReady(page, { heading: 'BTS — stacje bazowe' })
+
+    await page.keyboard.press('Tab')
+    const skipLink = page.getByRole('link', {
+      name: 'Przejdź do treści',
+      exact: true,
+    })
+    await expect(skipLink).toBeFocused()
+    await expect(skipLink).toBeVisible()
+    await page.keyboard.press('Enter')
+    await expect(page).toHaveURL(/#main-content$/)
+    await expect(page.locator('#main-content')).toBeFocused()
+
+    if (isDesktopViewport(page)) {
+      const sidebar = page.getByRole('navigation', {
+        name: 'Menu główne',
+        exact: true,
+      })
+      await expect(sidebar).toBeVisible()
+      await expect(
+        sidebar.getByRole('link', { name: 'BTS', exact: true }),
+      ).toHaveAttribute('aria-current', 'page')
+
+      const mapLink = sidebar.getByRole('link', { name: 'Mapa', exact: true })
+      await mapLink.focus()
+      await expect(mapLink).toBeFocused()
+      await page.keyboard.press('Enter')
+    } else {
+      const bottomNav = page.getByRole('navigation', {
+        name: 'Nawigacja mobilna',
+        exact: true,
+      })
+      await expect(bottomNav).toBeVisible()
+      await expect(
+        bottomNav.getByRole('link', { name: 'BTS', exact: true }),
+      ).toHaveAttribute('aria-current', 'page')
+
+      const mapLink = bottomNav.getByRole('link', {
+        name: 'Mapa',
+        exact: true,
+      })
+      await mapLink.focus()
+      await expect(mapLink).toBeFocused()
+      await page.keyboard.press('Enter')
+    }
+
+    await expect(page).toHaveURL(/\/map$/)
+    await waitForRouteReady(page, { region: 'Mapa stacji' })
+    await expectNoHorizontalOverflow(page)
+    issues.expectClean()
+  })
+
+  test('map layer manager searches, supports touch, closes with Escape and Polish Zamknij, and restores focus', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/map')
+    await waitForRouteReady(page, { region: 'Mapa stacji' })
+
+    const trigger = page.getByRole('button', {
+      name: /Warstwy \(aktywne:/,
+    })
+    await trigger.click()
+
+    const dialog = page.getByRole('dialog', { name: 'Menedżer warstw' })
+    await expect(dialog).toBeVisible()
+    await expect(
+      dialog.getByRole('button', { name: 'Zamknij', exact: true }),
+    ).toBeVisible()
+    await expect(page.getByText('Close', { exact: true })).toHaveCount(0)
+
+    const search = dialog.getByRole('searchbox', { name: 'Szukaj warstw' })
+    await expect(search).toBeVisible()
+    await search.fill('satelit')
+
+    const toggle = dialog.getByRole('checkbox', {
+      name: 'Pozycje satelitów (SGP4)',
+    })
+    await expect(toggle).toBeVisible()
+    if (isMobileViewport(page)) {
+      await toggle.tap()
+    } else {
+      await toggle.click()
+    }
+    await expect(toggle).toBeChecked()
+    await expect(dialog.getByTestId('satellite-positions-legend')).toBeVisible()
+
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(trigger).toBeFocused()
+
+    await trigger.click()
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole('button', { name: 'Zamknij', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(trigger).toBeFocused()
+
+    issues.expectClean()
+  })
+
+  test('analysis panel opens from the map, exposes Polish close, closes on Escape, and restores focus', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/map')
+    await waitForRouteReady(page, { region: 'Mapa stacji' })
+
+    const trigger = page.getByRole('button', { name: 'Szukaj i filtruj' })
+    await trigger.click()
+
+    const dialog = page.getByRole('dialog', { name: 'Panel analizy' })
+    await expect(dialog).toBeVisible()
+    for (const tab of ['Stacje', 'Live', 'Skaner', 'LOS']) {
+      await expect(dialog.getByRole('tab', { name: tab })).toBeVisible()
+    }
+    await expect(
+      dialog.getByRole('button', { name: 'Zamknij panel' }),
+    ).toBeVisible()
+    await expect(page.getByText('Close', { exact: true })).toHaveCount(0)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(trigger).toBeFocused()
+
+    await trigger.click()
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole('button', { name: 'Zamknij panel' }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(trigger).toBeFocused()
+
+    issues.expectClean()
+  })
+
+  test('user menu and change-password dialog close with Escape and restore focus', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/bts')
+    await waitForRouteReady(page, { heading: 'BTS — stacje bazowe' })
+
+    const menuTrigger = page.getByRole('button', {
+      name: 'Menu użytkownika: anna, Administrator',
+    })
+    await menuTrigger.click()
+    const menu = page.getByRole('menu')
+    await expect(menu).toBeVisible()
+    await expect(menu.getByText('anna', { exact: true })).toBeVisible()
+    await expect(menu.getByText('Administrator', { exact: true })).toBeVisible()
+    await expect(
+      menu.getByRole('menuitem', { name: 'Zmień hasło' }),
+    ).toBeVisible()
+    await expect(menu.getByRole('menuitem', { name: 'Wyloguj' })).toBeVisible()
+    await expectNoSeriousAxeViolations(page)
+
+    await page.keyboard.press('Escape')
+    await expect(menu).toHaveCount(0)
+    await expect(menuTrigger).toBeFocused()
+
+    await menuTrigger.click()
+    await menu.getByRole('menuitem', { name: 'Zmień hasło' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Zmiana hasła' })
+    await expect(dialog).toBeVisible()
+    await expect(
+      dialog.getByRole('button', { name: 'Zamknij', exact: true }),
+    ).toBeVisible()
+    await expect(page.getByText('Close', { exact: true })).toHaveCount(0)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(menuTrigger).toBeFocused()
+
+    await menuTrigger.click()
+    await menu.getByRole('menuitem', { name: 'Zmień hasło' }).click()
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole('button', { name: 'Zamknij', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(menuTrigger).toBeFocused()
+
+    issues.expectClean()
+  })
+
+  test('mobile More sheet traps focus, exposes Polish Zamknij, closes with Escape, and restores focus', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name === 'app-desktop',
+      'Mobile bottom navigation is hidden on desktop.',
+    )
+
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/bts')
+    await waitForRouteReady(page, { heading: 'BTS — stacje bazowe' })
+
+    const trigger = page.getByRole('button', { name: 'Więcej' })
+    await trigger.click()
+
+    const sheet = page.getByRole('dialog', { name: 'Więcej' })
+    await expect(sheet).toBeVisible()
+    await expect(
+      sheet.getByRole('navigation', { name: 'Wszystkie strony' }),
+    ).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: 'Zamknij', exact: true }),
+    ).toBeVisible()
+    await expect(page.getByText('Close', { exact: true })).toHaveCount(0)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.keyboard.press('Escape')
+    await expect(sheet).toHaveCount(0)
+    await expect(trigger).toBeFocused()
+
+    await trigger.click()
+    await expect(sheet).toBeVisible()
+    await sheet.getByRole('button', { name: 'Zamknij', exact: true }).click()
+    await expect(sheet).toHaveCount(0)
+    await expect(trigger).toBeFocused()
+
+    issues.expectClean()
+  })
+
+  test('watchdog dialog uses Polish close, closes with Escape, and restores focus', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/watchdogs')
+    await waitForRouteReady(page, { heading: 'Watchdogi' })
+
+    const trigger = page.getByRole('button', { name: 'Nowy watchdog' })
+    await trigger.click()
+
+    const dialog = page.getByRole('dialog', { name: 'Nowy watchdog' })
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByLabel('Nazwa', { exact: true })).toBeVisible()
+    await expect(
+      dialog.getByRole('button', { name: 'Zamknij', exact: true }),
+    ).toBeVisible()
+    await expect(page.getByText('Close', { exact: true })).toHaveCount(0)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(trigger).toBeFocused()
+
+    await trigger.click()
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole('button', { name: 'Zamknij', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(trigger).toBeFocused()
+
+    issues.expectClean()
+  })
+
+  test('map region supports keyboard pan/zoom and time travel controls work', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/map')
+    await waitForRouteReady(page, { region: 'Mapa stacji' })
+
+    const mapRegion = page.getByRole('region', { name: 'Mapa stacji' })
+    await expect(mapRegion).toHaveAttribute('tabindex', '0')
+    await expect(mapRegion).toHaveAttribute(
+      'aria-describedby',
+      'map-keyboard-instructions',
+    )
+    await expect(
+      page.getByText(/Użyj strzałek, aby przesuwać mapę/),
+    ).toBeAttached()
+
+    await mapRegion.focus()
+    await expect(mapRegion).toBeFocused()
+
+    const initialUrl = page.url()
+    await mapRegion.press('ArrowRight')
+    await expect.poll(() => page.url(), { timeout: 5_000 }).not.toBe(initialUrl)
+
+    const afterPanUrl = page.url()
+    await mapRegion.press('+')
+    await expect
+      .poll(() => page.url(), { timeout: 5_000 })
+      .not.toBe(afterPanUrl)
+
+    const zoomIn = page.getByRole('button', { name: 'Przybliż mapę' })
+    const zoomOut = page.getByRole('button', { name: 'Oddal mapę' })
+    const north = page.getByRole('button', { name: 'Ustaw północ' })
+    await expect(zoomIn).toBeVisible()
+    await expect(zoomOut).toBeVisible()
+    await expect(north).toBeVisible()
+
+    const beforeButtonsUrl = page.url()
+    await zoomIn.click()
+    await expect
+      .poll(() => page.url(), { timeout: 5_000 })
+      .not.toBe(beforeButtonsUrl)
+    await zoomOut.click()
+    await north.click()
+
+    const timeTravel = page.getByRole('group', { name: 'Podróż w czasie' })
+    await expect(timeTravel).toBeVisible()
+    const dateInput = page.getByLabel('Wybierz datę')
+    await expect(dateInput).toHaveValue('2026-12-14')
+    const badge = page.getByTestId('time-badge')
+    await expect(badge).toHaveText('Teraz')
+    const nowButton = page.getByRole('button', { name: 'Teraz', exact: true })
+    await expect(nowButton).toHaveAttribute('aria-pressed', 'true')
+
+    await dateInput.fill('2026-12-10')
+    await expect(dateInput).toHaveValue('2026-12-10')
+    await expect(badge).not.toHaveText('Teraz')
+    await expect(nowButton).toHaveAttribute('aria-pressed', 'false')
+
+    await page.getByRole('button', { name: 'Poprzedni dzień' }).click()
+    await expect(dateInput).toHaveValue('2026-12-09')
+    await page.getByRole('button', { name: 'Następny dzień' }).click()
+    await expect(dateInput).toHaveValue('2026-12-10')
+
+    await nowButton.click()
+    await expect(dateInput).toHaveValue('2026-12-14')
+    await expect(badge).toHaveText('Teraz')
+    await expect(nowButton).toHaveAttribute('aria-pressed', 'true')
+
+    await expectNoHorizontalOverflow(page)
+    issues.expectClean()
+  })
+})

@@ -6,13 +6,34 @@ const DEFAULT_LIGHT_STYLE_URL =
   'https://tiles.openfreemap.org/styles/positron'
 const DEFAULT_DARK_STYLE_URL = 'https://tiles.openfreemap.org/styles/dark'
 
+/**
+ * Runtime overrides injected by the deterministic fixture server
+ * (`scripts/fixtures/fixture-server.mjs`) so Playwright/Lighthouse exercise
+ * the map without external tile requests. Production builds leave this unset
+ * and use the build-time Vite variables below.
+ */
+interface RuntimeMapStyleConfig {
+  __RF_MAP_STYLE_LIGHT_URL__?: string
+  __RF_MAP_STYLE_DARK_URL__?: string
+}
+
 /** Resolve the MapLibre style for the active UI theme. */
 export function getMapStyleUrl(theme: Theme): string {
+  const runtime = globalThis as typeof globalThis & RuntimeMapStyleConfig
+
   if (theme === 'dark') {
-    return import.meta.env.VITE_MAP_STYLE_DARK_URL ?? DEFAULT_DARK_STYLE_URL
+    return (
+      runtime.__RF_MAP_STYLE_DARK_URL__ ??
+      import.meta.env.VITE_MAP_STYLE_DARK_URL ??
+      DEFAULT_DARK_STYLE_URL
+    )
   }
 
-  return import.meta.env.VITE_MAP_STYLE_LIGHT_URL ?? DEFAULT_LIGHT_STYLE_URL
+  return (
+    runtime.__RF_MAP_STYLE_LIGHT_URL__ ??
+    import.meta.env.VITE_MAP_STYLE_LIGHT_URL ??
+    DEFAULT_LIGHT_STYLE_URL
+  )
 }
 
 /**

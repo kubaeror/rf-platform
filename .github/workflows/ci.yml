@@ -82,7 +82,7 @@ jobs:
     name: frontend
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: frontend
@@ -114,6 +114,12 @@ jobs:
 
       - name: Check bundle budgets
         run: npm run size
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run fixture app Playwright and axe suite
+        run: npx playwright test
 
   lighthouse:
     name: lighthouse
@@ -687,7 +693,7 @@ jobs:
       github.ref_type == 'branch' &&
       (github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'push' && github.ref == 'refs/heads/Master'))
-    needs: [test, frontend, migrations, backup-restore, docker, e2e]
+    needs: [test, frontend, lighthouse, migrations, backup-restore, docker, e2e]
     runs-on: ubuntu-24.04
     # Seven cold Rust/frontend builds plus Trivy scans. Five images share the
     # backend context, so the GHA cache keeps repeat runs shorter.
@@ -868,7 +874,7 @@ jobs:
     # passed, this job's Trivy rescan passes, and the SHA digest matches the
     # successful Master run's artifact. It never rebuilds.
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, frontend, migrations, backup-restore, docker, e2e]
+    needs: [test, frontend, lighthouse, migrations, backup-restore, docker, e2e]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

@@ -16,26 +16,55 @@ npm ci
 npm run dev        # Vite dev server on http://localhost:5173
 npm run build      # type-check and produce static assets in dist/
 npm run preview    # serve the production build
-npm run size       # enforce gzip bundle budgets from the Vite manifest
-npm run lighthouse # Lighthouse CI against the built /login page
-npm run lint       # ESLint
+npm run size       # enforce gzip bundle budgets (entry, map+worker, CSS, fonts, total)
+npm run lighthouse # Lighthouse CI on fixture /login, /map, /bts (desktop + mobile)
+npm run lint       # ESLint + jsx-a11y + colour-token restrictions
 npm run typecheck  # tsc --noEmit
 npm test -- --run  # Vitest once
+npx playwright test # fixture app/axe/visual suite (desktop, tablet, mobile)
 ```
 
 `npm run size` requires a fresh `npm run build` (it reads
-`dist/.vite/manifest.json`). `npm run lighthouse` needs a Chrome/Chromium
-binary; if Lighthouse cannot find one, install Playwright's Chromium
-(`npx playwright install chromium`) and point `CHROME_PATH` at it.
+`dist/.vite/manifest.json` and emitted `dist/assets/`). It counts the MapLibre
+`maplibre-gl-worker-*.js` asset and the two WOFF2 fonts, fails if an unexpected
+font subset is emitted, and enforces gzip budgets: entry JS <= 180 KB, MapLibre
+chunk + worker <= 500 KB, CSS <= 60 KB, fonts <= 60 KB, total JS + worker <=
+1100 KB (baseline ~873 KB including the worker; see the script comments).
+
+`npm run lighthouse` builds the frontend and starts the deterministic fixture
+server, then audits `/login`, `/map`, and `/bts` in both desktop and mobile
+profiles (three runs per URL, median assertions) with accessibility audits
+required to score 1. It uses `CHROME_PATH` when set and otherwise falls back to
+Playwright's bundled Chromium (`npx playwright install chromium`); reports are
+written to `lighthouse-report/desktop/` and `lighthouse-report/mobile/`.
+`npm run lighthouse` needs no live backend or external tile host.
 
 The dev and preview servers proxy `/api`, `/health`, and `/ready` to the Rust
 API at `http://127.0.0.1:8080`.
 
-End-to-end Playwright specs live in `e2e/` (`smoke.spec.ts`, `live.spec.ts`,
-`watchdogs.spec.ts`). They target the real API and seeded data, and are run
-from the repository root with `make frontend-e2e`; see the root `README.md`
-for prerequisites, seeding, and credential handling. `playwright.config.ts`
-builds the app and starts `vite preview` on port 4173 when run directly.
+`playwright.config.ts` has two modes:
+
+- Default `npx playwright test` runs `e2e/app/*.spec.ts` in `app-desktop`
+  (1440x900), `app-tablet` (768x1024, touch), and `app-mobile` (390x844,
+  touch) against `scripts/fixtures/fixture-server.mjs`, which serves
+  `dist/` with SPA fallback, mocked `/api/v1/...` JSON/MVT responses, local
+  MapLibre styles, and fixture auth (`rf_fixture_auth=admin`; `/login` stays
+  anonymous). It covers every route smoke/axe, no horizontal overflow, both
+  themes, keyboard navigation, dialogs/sheets with Polish close and focus
+  restore, map keyboard/time-travel controls, and visual baselines in
+  `e2e/app/visual.spec.ts-snapshots/` (desktop + mobile; update with
+  `npx playwright test e2e/app/visual.spec.ts --update-snapshots`).
+- Real-backend specs remain `e2e/smoke.spec.ts`, `e2e/live.spec.ts`, and
+  `e2e/watchdogs.spec.ts`. Run them with `make frontend-e2e` from the
+  repository root (or `PW_REAL_BACKEND=1 npx playwright test --project=real-chromium`);
+  that mode starts `vite preview` on port 4173 proxying to the API at 8080 and
+  reads credentials as documented in the root `README.md`.
+
+The fixture server injects runtime MapLibre style overrides
+(`window.__RF_MAP_STYLE_*_URL__`) into `index.html`; production builds are
+unaffected and still use the `VITE_MAP_STYLE_*` values. `frontend/.npmrc` sets
+`legacy-peer-deps=true` because `eslint-plugin-jsx-a11y` 6.10.2 declares an
+ESLint <=9 peer range while the project uses ESLint 10 flat config.
 
 ## Environment
 
@@ -80,6 +109,13 @@ Use `renderWithProviders` for UI wrapped in the query client, theme, tooltip
 provider, router, and auth context, or `renderApp` for the full router with
 optional `/auth/me` overrides from `src/test/render.tsx`.
 
+ESLint enables the `jsx-a11y` recommended flat config and rejects hardcoded
+Tailwind palette utilities and raw hex colour literals outside the approved
+palette/domain modules (`src/theme/chartPalette.ts`,
+`src/features/map/mapPalette.ts`, and the feature colour modules listed in
+`eslint.config.js`) and tests. Use semantic token utilities from
+`src/index.css` in components.
+
 ## Structure
 
 ```text
@@ -99,4 +135,16 @@ src/
 ├── App.tsx          # RouterProvider mount
 ├── index.css        # Tailwind entry, tokens, font faces
 └── main.tsx         # browser entry and root providers
+```
+
+```text
+e2e/
+├── app/             # fixture smoke/axe/theme/keyboard/visual specs + routes/helpers
+├── smoke.spec.ts    # real-backend smoke flow (make frontend-e2e)
+├── live.spec.ts     # real-backend live flow
+└── watchdogs.spec.ts
+scripts/
+├── fixtures/        # deterministic API data, fixture-server.mjs, LHCI auth script
+├── check-frontend-size.mjs
+└── run-lighthouse.mjs
 ```

@@ -145,7 +145,6 @@ export function LoginPage() {
                       id={id}
                       name="username"
                       autoComplete="username"
-                      autoFocus
                       value={username}
                       onChange={(event) => setUsername(event.target.value)}
                       disabled={isSubmitting}

@@ -4,6 +4,18 @@ import { getMapStyleUrl, POLISH_MAP_LOCALE } from './mapConfig'
 
 afterEach(() => {
   vi.unstubAllEnvs()
+  delete (
+    globalThis as typeof globalThis & {
+      __RF_MAP_STYLE_LIGHT_URL__?: string
+      __RF_MAP_STYLE_DARK_URL__?: string
+    }
+  ).__RF_MAP_STYLE_LIGHT_URL__
+  delete (
+    globalThis as typeof globalThis & {
+      __RF_MAP_STYLE_LIGHT_URL__?: string
+      __RF_MAP_STYLE_DARK_URL__?: string
+    }
+  ).__RF_MAP_STYLE_DARK_URL__
 })
 
 describe('getMapStyleUrl', () => {
@@ -22,6 +34,18 @@ describe('getMapStyleUrl', () => {
 
     expect(getMapStyleUrl('light')).toBe('https://styles.example.test/light')
     expect(getMapStyleUrl('dark')).toBe('https://styles.example.test/dark')
+  })
+
+  it('prefers runtime fixture style overrides when injected', () => {
+    const runtime = globalThis as typeof globalThis & {
+      __RF_MAP_STYLE_LIGHT_URL__?: string
+      __RF_MAP_STYLE_DARK_URL__?: string
+    }
+    runtime.__RF_MAP_STYLE_LIGHT_URL__ = 'http://127.0.0.1:4173/light.json'
+    runtime.__RF_MAP_STYLE_DARK_URL__ = 'http://127.0.0.1:4173/dark.json'
+
+    expect(getMapStyleUrl('light')).toBe('http://127.0.0.1:4173/light.json')
+    expect(getMapStyleUrl('dark')).toBe('http://127.0.0.1:4173/dark.json')
   })
 
   it('provides Polish MapLibre control and popup locale strings', () => {

@@ -657,7 +657,7 @@ function CellCard({
                 type="button"
                 variant="outline"
                 size="sm"
-                aria-label={`Zostaw komórkę ${cell.cell_site_id} jako OpenCelliD`}
+                aria-label={`Zostaw jako OpenCelliD (komórka ${cell.cell_site_id})`}
                 onClick={() =>
                   onDecision({ cell, action: 'LEAVE_CELL_ONLY', target: null })
                 }

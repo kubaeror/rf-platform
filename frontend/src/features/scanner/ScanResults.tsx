@@ -256,7 +256,12 @@ export function ScanResults({
       >
         {items.length > 0 ? (
           <div className="overflow-hidden rounded-lg border border-border">
-            <div className="overflow-x-auto">
+            <div
+              role="region"
+              aria-label="Wyniki skanowania — obszar przewijania"
+              tabIndex={0}
+              className="overflow-x-auto outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
               <div
                 role="grid"
                 aria-label="Wyniki skanowania"

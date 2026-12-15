@@ -370,7 +370,6 @@ export function MapLayersButton({
           'pointer-events-auto h-9 gap-1.5 rounded-full shadow-sm pointer-coarse:min-h-11',
           className,
         )}
-        aria-label={`Warstwy (aktywne: ${activeLayerCount})`}
         aria-expanded={layersOpen}
         aria-haspopup="dialog"
         aria-controls="map-layer-toggles"
@@ -380,10 +379,13 @@ export function MapLayersButton({
         <span>Warstwy</span>
         <span
           data-testid="active-layer-count"
+          aria-hidden="true"
           className="rounded-full bg-background px-1.5 font-mono text-[11px] tabular-nums"
         >
           {activeLayerCount}
         </span>
+        {' '}
+        <span className="sr-only">(aktywne: {activeLayerCount})</span>
       </Button>
       <LayerManager
         open={layersOpen}
