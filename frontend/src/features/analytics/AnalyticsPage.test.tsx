@@ -104,11 +104,19 @@ describe('AnalyticsPage', () => {
     renderPage()
 
     expect(
-      await screen.findByRole('heading', { name: 'Pokrycie' }),
+      await screen.findByRole('heading', {
+        level: 1,
+        name: 'Pokrycie',
+      }),
     ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('heading', { level: 2, name: 'Pokrycie' }),
+    ).not.toBeInTheDocument()
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
     expect(coverageRequests).toHaveLength(1)
 
     const stations = await screen.findByTestId('analytics-card-stations')
+    expect(stations).toHaveAttribute('data-slot', 'card')
     expect(within(stations).getByText('Stacje')).toBeInTheDocument()
     expect(within(stations).getByText('12')).toBeInTheDocument()
 
@@ -146,10 +154,117 @@ describe('AnalyticsPage', () => {
     expect(within(regions).getByText('Nieprzypisane')).toBeInTheDocument()
 
     const freshness = screen.getByTestId('analytics-freshness')
-    expect(within(freshness).getByText('OPENCELLID')).toBeInTheDocument()
-    expect(within(freshness).getByText('OSM')).toBeInTheDocument()
+    expect(within(freshness).getByText('OpenCelliD')).toBeInTheDocument()
+    expect(within(freshness).getByText('OpenStreetMap')).toBeInTheDocument()
+    expect(within(freshness).getByText('Dzienna')).toBeInTheDocument()
+    expect(within(freshness).getByText('Tygodniowa')).toBeInTheDocument()
     expect(within(freshness).getByText('Nieaktualne')).toBeInTheDocument()
     expect(within(freshness).getByText('Aktualne')).toBeInTheDocument()
+    expect(within(freshness).queryByText('OPENCELLID')).not.toBeInTheDocument()
+    expect(within(freshness).queryByText('OSM')).not.toBeInTheDocument()
+    expect(within(freshness).queryByText('DAILY')).not.toBeInTheDocument()
+    expect(within(freshness).queryByText('WEEKLY')).not.toBeInTheDocument()
+  })
+
+  it('translates freshness source keys and levels and never renders raw codes', async () => {
+    server.use(
+      coverageHandler(() =>
+        makeCoverage({
+          freshness: [
+            {
+              source: 'UKE',
+              data_freshness: 'ARCHIVAL',
+              last_success_at: '2026-12-01T09:00:00Z',
+              stale: true,
+            },
+            {
+              source: 'RRL',
+              data_freshness: 'DAILY',
+              last_success_at: '2026-12-09T09:00:00Z',
+              stale: false,
+            },
+            {
+              source: 'RADIOLINK',
+              data_freshness: 'LIVE',
+              last_success_at: '2026-12-09T09:30:00Z',
+              stale: false,
+            },
+            {
+              source: 'FETCH',
+              data_freshness: 'HOURLY',
+              last_success_at: '2026-12-09T09:15:00Z',
+              stale: false,
+            },
+            {
+              source: 'INTERNAL_SOURCE_CODE',
+              data_freshness: 'UNKNOWN',
+              last_success_at: null,
+              stale: true,
+            },
+          ],
+        }),
+      ),
+    )
+
+    renderPage()
+
+    const freshness = await screen.findByTestId('analytics-freshness')
+    expect(within(freshness).getByText('Dane UKE')).toBeInTheDocument()
+    expect(within(freshness).getByText('Rejestr RRL (UKE)')).toBeInTheDocument()
+    expect(
+      within(freshness).getByText('Łącza radiolinkowe (UKE)'),
+    ).toBeInTheDocument()
+    expect(within(freshness).getByText('Pobieranie danych')).toBeInTheDocument()
+    expect(within(freshness).getByText('Archiwalna')).toBeInTheDocument()
+    expect(within(freshness).getByText('Na żywo')).toBeInTheDocument()
+    expect(within(freshness).getByText('Godzinowa')).toBeInTheDocument()
+    expect(
+      within(freshness).getAllByText('Nieznana wartość').length,
+    ).toBeGreaterThan(0)
+
+    for (const raw of [
+      'FETCH',
+      'ARCHIVAL',
+      'HOURLY',
+      'LIVE',
+      'INTERNAL_SOURCE_CODE',
+      'UNKNOWN',
+    ]) {
+      expect(within(freshness).queryByText(raw)).not.toBeInTheDocument()
+    }
+    expect(freshness).not.toHaveTextContent('FETCH')
+    expect(freshness).not.toHaveTextContent('INTERNAL_SOURCE_CODE')
+  })
+
+  it('shows a proper empty state for the freshness table', async () => {
+    server.use(coverageHandler(() => makeCoverage({ freshness: [] })))
+    renderPage()
+
+    expect(
+      await screen.findByText(
+        'Brak źródeł workerów z zapisanym przebiegiem.',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('analytics-freshness')).not.toBeInTheDocument()
+  })
+
+  it('uses container-aware layout for the summary cards and tables', async () => {
+    server.use(coverageHandler())
+    renderPage()
+
+    const page = await screen.findByTestId('analytics-page')
+    expect(page).toHaveClass('@container')
+    const cardGrid = (await screen.findByTestId('analytics-card-stations'))
+      .parentElement
+    expect(cardGrid).toHaveClass(
+      'grid-cols-2',
+      '@2xl:grid-cols-3',
+      '@6xl:grid-cols-6',
+    )
+    expect(cardGrid?.className).not.toMatch(/(^|\s)xl:grid-cols-6(\s|$)/)
+    const bands = await screen.findByTestId('analytics-bands')
+    const tablesGrid = bands.closest('.grid')
+    expect(tablesGrid?.className).toContain('@5xl:grid-cols-2')
   })
 
   it('shows the empty state based on zero stations even when regions exist', async () => {
@@ -196,9 +311,11 @@ describe('AnalyticsPage', () => {
 
     renderPage()
 
-    expect(
-      await screen.findByRole('alert'),
-    ).toHaveTextContent('Nie udało się pobrać analizy pokrycia.')
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
+    )
+    expect(alert).not.toHaveTextContent('failed')
     expect(
       screen.getByRole('button', { name: 'Spróbuj ponownie' }),
     ).toBeInTheDocument()

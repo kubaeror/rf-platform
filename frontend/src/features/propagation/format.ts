@@ -1,4 +1,9 @@
 import type { PropagationSeriesResponse } from '@/types/api'
+import {
+  LIGHT_CHART_PALETTE,
+  kpBandColour,
+  type ChartPalette,
+} from '@/theme/chartPalette'
 
 /** Mandated attribution line; never add a NOAA/NWS logo or endorsement. */
 export const SPACE_WEATHER_ATTRIBUTION =
@@ -187,25 +192,12 @@ export function scaleBadge(
   return scale === null || scale === undefined ? `${prefix}—` : `${prefix}${scale}`
 }
 
-/** Colour the Kp gauge by geomagnetic-storm severity. */
-export function kpColour(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) {
-    return '#64748b'
-  }
-  if (value < 4) {
-    return '#22c55e'
-  }
-  if (value < 5) {
-    return '#facc15'
-  }
-  if (value < 6) {
-    return '#fb923c'
-  }
-  if (value < 7) {
-    return '#f97316'
-  }
-
-  return '#ef4444'
+/** Colour the Kp gauge by geomagnetic-storm severity in the active palette. */
+export function kpColour(
+  value: number | null | undefined,
+  palette: ChartPalette = LIGHT_CHART_PALETTE,
+): string {
+  return kpBandColour(value, palette)
 }
 
 /** One plain-language HF summary for the hero strip. */

@@ -1,6 +1,7 @@
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { useChartPalette } from '@/theme/chartPalette'
 import type {
   PropagationAlertsCard,
   PropagationDrapCard,
@@ -21,7 +22,7 @@ import {
   MiniTrend,
   PropagationCard,
 } from './PropagationCard'
-import { Sparkline } from './Sparkline'
+import { Sparkline, type SeriesChartState } from './Sparkline'
 import {
   DRAP_HAF_LEGEND_LABEL,
   DRAP_LEGEND,
@@ -69,7 +70,7 @@ function HeroTile({
       <span className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
         {label}
       </span>
-      <span className={cn('truncate text-2xl font-semibold', accent)}>
+      <span className={cn('text-2xl font-semibold break-words', accent)}>
         {value}
       </span>
       <span className="text-xs text-muted-foreground">{detail}</span>
@@ -106,16 +107,16 @@ export function HfConditionsHero({
   })
   const accent =
     (scales.s_scale ?? 0) >= 1 || (scales.r_scale ?? 0) >= 1
-      ? 'text-rose-300'
+      ? 'text-destructive'
       : (scales.g_scale ?? 0) >= 1
-        ? 'text-amber-300'
+        ? 'text-warning'
         : 'text-foreground'
 
   return (
     <section
       data-testid="hf-conditions-hero"
       aria-labelledby="hf-conditions-hero-title"
-      className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5 shadow-sm"
+      className="@container flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-card p-5 shadow-sm"
     >
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex flex-col gap-1">
@@ -127,7 +128,7 @@ export function HfConditionsHero({
         <CardAsOf asOf={asOf} stale={stale} />
       </header>
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid min-w-0 gap-3 @lg:grid-cols-2 @4xl:grid-cols-4">
         <HeroTile
           label="Kp / G"
           value={`Kp ${formatKp(kpValue)}`}
@@ -164,7 +165,13 @@ export function HfConditionsHero({
   )
 }
 
-function KpGauge({ value }: { value: number | null }) {
+function KpGauge({
+  value,
+  palette,
+}: {
+  value: number | null
+  palette: ReturnType<typeof useChartPalette>
+}) {
   const bounded = Math.min(Math.max(value ?? 0, 0), 9)
   const fraction = bounded / 9
   const label = value === null ? 'Kp —' : `Kp ${formatKp(value)}`
@@ -174,14 +181,14 @@ function KpGauge({ value }: { value: number | null }) {
       data-testid="kp-gauge"
       role="img"
       aria-label={`${label} w skali 0–9`}
-      className="flex w-36 shrink-0 flex-col items-center gap-1"
+      className="flex w-full max-w-36 shrink-0 flex-col items-center gap-1 self-center @md:w-36 @md:self-auto"
     >
-      <svg viewBox="0 0 120 72" className="w-36">
+      <svg viewBox="0 0 120 72" className="w-full max-w-36">
         <path
           d="M10 62 A50 50 0 0 1 110 62"
           pathLength={100}
           fill="none"
-          stroke="#334155"
+          stroke={palette.gaugeTrack}
           strokeWidth={10}
           strokeLinecap="round"
         />
@@ -189,7 +196,7 @@ function KpGauge({ value }: { value: number | null }) {
           d="M10 62 A50 50 0 0 1 110 62"
           pathLength={100}
           fill="none"
-          stroke={kpColour(value)}
+          stroke={kpColour(value, palette)}
           strokeWidth={10}
           strokeLinecap="round"
           strokeDasharray={`${fraction * 100} 100`}
@@ -207,11 +214,14 @@ export function GeomagneticCard({
   card,
   scales,
   series,
+  seriesState,
 }: {
   card: PropagationGeomagneticCard
   scales: PropagationScalesCard
   series: PropagationSeriesResponse | undefined
+  seriesState?: SeriesChartState
 }) {
+  const palette = useChartPalette()
   const values = seriesValues(series)
   const gaugeValue = card.kp_3h ?? card.kp_estimated
   const hasData = hasValue(card.kp_3h) || hasValue(card.kp_estimated)
@@ -227,9 +237,9 @@ export function GeomagneticCard({
       stale={stale}
     >
       {hasData ? (
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
-          <KpGauge value={gaugeValue} />
-          <dl className="grid flex-1 gap-1 sm:grid-cols-2">
+        <div className="flex min-w-0 flex-col gap-4 @md:flex-row @md:items-start">
+          <KpGauge value={gaugeValue} palette={palette} />
+          <dl className="grid min-w-0 flex-1 gap-1 @sm:grid-cols-2">
             <Metric
               label="Kp 3h (oficjalny)"
               value={formatKp(card.kp_3h)}
@@ -256,8 +266,9 @@ export function GeomagneticCard({
         values={values}
         unit="Kp"
         windowLabel="72 h"
-        colour={kpColour(gaugeValue)}
+        colour={kpColour(gaugeValue, palette)}
         testId="kp-sparkline"
+        state={seriesState}
       />
     </PropagationCard>
   )
@@ -269,13 +280,22 @@ export function SolarWindCard({
   densitySeries,
   btSeries,
   bzSeries,
+  speedState,
+  densityState,
+  btState,
+  bzState,
 }: {
   card: PropagationSolarWindCard
   speedSeries: PropagationSeriesResponse | undefined
   densitySeries: PropagationSeriesResponse | undefined
   btSeries: PropagationSeriesResponse | undefined
   bzSeries: PropagationSeriesResponse | undefined
+  speedState?: SeriesChartState
+  densityState?: SeriesChartState
+  btState?: SeriesChartState
+  bzState?: SeriesChartState
 }) {
+  const palette = useChartPalette()
   const hasData =
     hasValue(card.speed_kms) ||
     hasValue(card.density_pcm3) ||
@@ -293,7 +313,7 @@ export function SolarWindCard({
       stale={card.stale}
     >
       {hasData ? (
-        <dl className="grid grid-cols-2 gap-1">
+        <dl className="grid min-w-0 gap-1 @sm:grid-cols-2">
           <Metric label="Prędkość" value={formatSpeed(card.speed_kms)} />
           <Metric label="Gęstość" value={formatDensity(card.density_pcm3)} />
           <Metric label="Bt" value={formatNt(card.bt_nt)} />
@@ -314,28 +334,31 @@ export function SolarWindCard({
         <EmptyData />
       )}
 
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid min-w-0 gap-3 @sm:grid-cols-2">
         <MiniTrend
           label="Prędkość"
           values={seriesValues(speedSeries)}
           unit="km/s"
           windowLabel="24 h"
-          colour="#22d3ee"
+          colour={palette.series.speed}
           digits={0}
+          state={speedState}
         />
         <MiniTrend
           label="Gęstość"
           values={seriesValues(densitySeries)}
           unit="cm⁻³"
           windowLabel="24 h"
-          colour="#34d399"
+          colour={palette.series.density}
+          state={densityState}
         />
         <MiniTrend
           label="Bt"
           values={seriesValues(btSeries)}
           unit="nT"
           windowLabel="24 h"
-          colour="#a78bfa"
+          colour={palette.series.bt}
+          state={btState}
         />
         <MiniTrend
           label="Bz"
@@ -344,10 +367,11 @@ export function SolarWindCard({
           windowLabel="24 h"
           colour={
             bzValues.length > 0 && bzValues[bzValues.length - 1] < 0
-              ? '#fb7185'
-              : '#94a3b8'
+              ? palette.series.bzSouth
+              : palette.series.bzNorth
           }
           zeroLine
+          state={bzState}
         />
       </div>
     </PropagationCard>
@@ -358,11 +382,14 @@ export function XrayCard({
   card,
   scales,
   series,
+  seriesState,
 }: {
   card: PropagationXrayCard
   scales: PropagationScalesCard
   series: PropagationSeriesResponse | undefined
+  seriesState?: SeriesChartState
 }) {
+  const palette = useChartPalette()
   const xrayClass = card.class ?? xrayClassFromFlux(card.flux_wm2)
   const hasData = xrayClass !== null || hasValue(card.flux_wm2)
   const logValues = seriesValues(series)
@@ -408,8 +435,9 @@ export function XrayCard({
         <Sparkline
           values={logValues}
           label="Strumień rentgenowski, ostatnie 24 godziny, skala logarytmiczna"
-          colour="#fbbf24"
+          colour={palette.series.xray}
           testId="xray-sparkline"
+          {...(seriesState ?? {})}
         />
       </div>
     </PropagationCard>
@@ -420,11 +448,14 @@ export function ProtonCard({
   card,
   scales,
   series,
+  seriesState,
 }: {
   card: PropagationProtonCard
   scales: PropagationScalesCard
   series: PropagationSeriesResponse | undefined
+  seriesState?: SeriesChartState
 }) {
+  const palette = useChartPalette()
   const asOf = latestTimestamp([card.as_of, scales.as_of])
   const stale = card.stale || scales.stale
 
@@ -462,9 +493,10 @@ export function ProtonCard({
         values={seriesValues(series)}
         unit="pfu"
         windowLabel="24 h"
-        colour="#fb7185"
+        colour={palette.series.proton}
         digits={2}
         testId="proton-sparkline"
+        state={seriesState}
       />
     </PropagationCard>
   )
@@ -501,7 +533,7 @@ export function DrapCard({
       }
     >
       {hasData ? (
-        <dl className="grid grid-cols-2 gap-1">
+        <dl className="grid min-w-0 gap-1 @sm:grid-cols-2">
           <Metric
             label="Maksimum HAF"
             value={formatHafMhz(card.poland_haf_max_mhz)}
@@ -519,7 +551,7 @@ export function DrapCard({
         <h4 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
           {DRAP_HAF_LEGEND_LABEL}
         </h4>
-        <ul className="grid grid-cols-2 gap-x-3 gap-y-1 sm:grid-cols-3">
+        <ul className="grid grid-cols-1 gap-x-3 gap-y-1 @sm:grid-cols-2 @2xl:grid-cols-3">
           {DRAP_LEGEND.map((entry) => (
             <li key={entry.label} className="flex items-center gap-1.5 text-xs">
               <span
@@ -545,11 +577,16 @@ export function SolarCycleCard({
   card,
   f107Series,
   ssnSeries,
+  f107State,
+  ssnState,
 }: {
   card: PropagationF107Card
   f107Series: PropagationSeriesResponse | undefined
   ssnSeries: PropagationSeriesResponse | undefined
+  f107State?: SeriesChartState
+  ssnState?: SeriesChartState
 }) {
+  const palette = useChartPalette()
   const f107Values = seriesValues(f107Series)
   const ssnValues = seriesValues(ssnSeries)
   const ssn = latestSeriesValue(ssnSeries)
@@ -572,7 +609,7 @@ export function SolarCycleCard({
       stale={stale}
     >
       {hasData ? (
-        <dl className="grid grid-cols-2 gap-1">
+        <dl className="grid min-w-0 gap-1 @sm:grid-cols-2">
           <Metric label="F10.7" value={formatSfu(card.sfu)} />
           <Metric
             label="SSN (wygładzony)"
@@ -583,22 +620,24 @@ export function SolarCycleCard({
         <EmptyData />
       )}
 
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid min-w-0 gap-3 @sm:grid-cols-2">
         <MiniTrend
           label="F10.7"
           values={f107Values}
           unit="sfu"
           windowLabel="30 dni"
-          colour="#fbbf24"
+          colour={palette.series.f107}
           digits={0}
+          state={f107State}
         />
         <MiniTrend
           label="SSN"
           values={ssnValues}
           unit="SSN"
           windowLabel="12 miesięcy"
-          colour="#a3e635"
+          colour={palette.series.ssn}
           digits={0}
+          state={ssnState}
         />
       </div>
     </PropagationCard>

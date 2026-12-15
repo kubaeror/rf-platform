@@ -1,15 +1,28 @@
 import type { ReactNode } from 'react'
 
-import { Badge } from '@/components/ui/badge'
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
-import { formatCount, formatDateTime } from '@/lib/format'
+  DataTable,
+  type DataTableColumn,
+} from '@/components/data/data-table'
+import { EmptyState } from '@/components/data/empty-state'
+import { ErrorState } from '@/components/data/error-state'
+import { LoadingState } from '@/components/data/loading-state'
+import {
+  MetricList,
+  type MetricListItem,
+} from '@/components/data/metric-list'
+import { QueryState } from '@/components/data/query-state'
+import { StatusBadge } from '@/components/data/status-badge'
+import { PageHeader } from '@/components/layout/page-header'
+import {
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
+import { EMPTY_VALUE, formatCount, formatDateTime } from '@/lib/format'
+import { UNKNOWN_LABEL, labelOf } from '@/lib/labels'
+import { cn } from '@/lib/utils'
 import type {
   BandCoverage,
   CoverageResponse,
@@ -21,7 +34,25 @@ import type {
 import { coverageBarPercent, formatCoveragePercent } from './analytics'
 import { useCoverage } from './useAnalytics'
 
-function StatCard({
+function freshnessSourceLabel(value: string): string {
+  const direct = labelOf('freshnessSource', value)
+  if (direct !== UNKNOWN_LABEL) {
+    return direct
+  }
+
+  return labelOf('freshnessSource', value.trim().toUpperCase())
+}
+
+function freshnessLevelLabel(value: string): string {
+  const direct = labelOf('dataFreshness', value)
+  if (direct !== UNKNOWN_LABEL) {
+    return direct
+  }
+
+  return labelOf('dataFreshness', value.trim().toUpperCase())
+}
+
+function SummaryCard({
   label,
   value,
   hint,
@@ -35,26 +66,26 @@ function StatCard({
   warn?: boolean
 }) {
   return (
-    <div
-      data-testid={testId}
-      className="flex flex-col gap-1 rounded-lg border border-border bg-card p-3"
-    >
-      <span className="text-xs tracking-wide text-muted-foreground uppercase">
-        {label}
-      </span>
-      <span
-        className={
-          warn
-            ? 'text-2xl font-semibold text-destructive'
-            : 'text-2xl font-semibold'
-        }
-      >
-        {value}
-      </span>
-      {hint ? (
-        <span className="text-xs text-muted-foreground">{hint}</span>
-      ) : null}
-    </div>
+    <Card data-testid={testId} className="min-w-0 gap-2 py-4">
+      <CardHeader className="px-4">
+        <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase break-words">
+          {label}
+        </p>
+      </CardHeader>
+      <CardContent className="flex min-w-0 flex-col gap-1 px-4">
+        <p
+          className={cn(
+            'text-2xl font-semibold break-words tabular-nums',
+            warn ? 'text-destructive' : '',
+          )}
+        >
+          {value}
+        </p>
+        {hint ? (
+          <p className="text-xs break-words text-muted-foreground">{hint}</p>
+        ) : null}
+      </CardContent>
+    </Card>
   )
 }
 
@@ -62,7 +93,7 @@ function Bar({ percent }: { percent: number }) {
   return (
     <span
       aria-hidden="true"
-      className="block h-1.5 min-w-24 overflow-hidden rounded-full bg-muted"
+      className="block h-1.5 min-w-16 overflow-hidden rounded-full bg-muted"
     >
       <span
         className="block h-full rounded-full bg-primary"
@@ -79,137 +110,191 @@ function BandsTable({
   rows: BandCoverage[]
   totalChannels: number
 }) {
+  const columns: DataTableColumn<BandCoverage>[] = [
+    {
+      id: 'band',
+      header: 'Pasmo',
+      mobile: 'title',
+      cell: (row) => <span className="font-medium">{row.band}</span>,
+    },
+    {
+      id: 'stations',
+      header: 'Stacje',
+      align: 'right',
+      mobile: 'meta',
+      cell: (row) => formatCount(row.stations),
+    },
+    {
+      id: 'channels',
+      header: 'Kanały',
+      align: 'right',
+      mobile: 'meta',
+      cell: (row) => formatCount(row.channels),
+    },
+    {
+      id: 'share',
+      header: 'Udział kanałów',
+      mobile: 'body',
+      className: 'w-40',
+      cell: (row) => (
+        <div className="flex min-w-0 items-center gap-2">
+          <Bar percent={coverageBarPercent(row.channels, totalChannels)} />
+          <span className="w-12 shrink-0 text-right text-xs text-muted-foreground">
+            {formatCoveragePercent(row.channels, totalChannels)}
+          </span>
+        </div>
+      ),
+    },
+  ]
+
   return (
-    <Table data-testid="analytics-bands">
-      <TableHeader>
-        <TableRow>
-          <TableHead>Pasmo</TableHead>
-          <TableHead className="text-right">Stacje</TableHead>
-          <TableHead className="text-right">Kanały</TableHead>
-          <TableHead className="w-40">Udział kanałów</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {rows.map((row) => (
-          <TableRow key={row.band} data-testid="analytics-band-row">
-            <TableCell className="font-medium">{row.band}</TableCell>
-            <TableCell className="text-right">
-              {formatCount(row.stations)}
-            </TableCell>
-            <TableCell className="text-right">
-              {formatCount(row.channels)}
-            </TableCell>
-            <TableCell>
-              <div className="flex items-center gap-2">
-                <Bar
-                  percent={coverageBarPercent(row.channels, totalChannels)}
-                />
-                <span className="w-12 text-right text-xs text-muted-foreground">
-                  {formatCoveragePercent(row.channels, totalChannels)}
-                </span>
-              </div>
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+    <div data-testid="analytics-bands" className="min-w-0">
+      <DataTable
+        rows={rows}
+        columns={columns}
+        rowKey={(row) => row.band}
+        rowTestId={() => 'analytics-band-row'}
+        ariaLabel="Pokrycie pasm częstotliwości"
+      />
+    </div>
   )
 }
+
+const operatorColumns: DataTableColumn<OperatorCoverage>[] = [
+  {
+    id: 'operator',
+    header: 'Operator',
+    mobile: 'title',
+    cell: (row) => <span className="font-medium break-words">{row.operator}</span>,
+  },
+  {
+    id: 'stations',
+    header: 'Stacje',
+    align: 'right',
+    mobile: 'meta',
+    cell: (row) => formatCount(row.stations),
+  },
+  {
+    id: 'channels',
+    header: 'Kanały',
+    align: 'right',
+    mobile: 'meta',
+    cell: (row) => formatCount(row.channels),
+  },
+]
 
 function OperatorsTable({ rows }: { rows: OperatorCoverage[] }) {
   return (
-    <Table data-testid="analytics-operators">
-      <TableHeader>
-        <TableRow>
-          <TableHead>Operator</TableHead>
-          <TableHead className="text-right">Stacje</TableHead>
-          <TableHead className="text-right">Kanały</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {rows.map((row) => (
-          <TableRow key={row.operator}>
-            <TableCell className="font-medium">{row.operator}</TableCell>
-            <TableCell className="text-right">
-              {formatCount(row.stations)}
-            </TableCell>
-            <TableCell className="text-right">
-              {formatCount(row.channels)}
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+    <div data-testid="analytics-operators" className="min-w-0">
+      <DataTable
+        rows={rows}
+        columns={operatorColumns}
+        rowKey={(row) => row.operator}
+        ariaLabel="Pokrycie operatorów"
+      />
+    </div>
   )
 }
 
+const regionColumns: DataTableColumn<RegionCoverage>[] = [
+  {
+    id: 'teryt',
+    header: 'TERYT',
+    mobile: 'meta',
+    cell: (row) => (
+      <span className="font-mono text-xs">{row.teryt_code ?? EMPTY_VALUE}</span>
+    ),
+  },
+  {
+    id: 'name',
+    header: 'Województwo',
+    mobile: 'title',
+    cell: (row) => <span className="font-medium break-words">{row.name}</span>,
+  },
+  {
+    id: 'stations',
+    header: 'Stacje',
+    align: 'right',
+    mobile: 'meta',
+    cell: (row) => formatCount(row.stations),
+  },
+  {
+    id: 'geolocated',
+    header: 'Geolokalizacja',
+    align: 'right',
+    mobile: 'body',
+    cell: (row) => formatCoveragePercent(row.geolocated, row.stations),
+  },
+]
+
 function RegionsTable({ rows }: { rows: RegionCoverage[] }) {
   return (
-    <Table data-testid="analytics-regions">
-      <TableHeader>
-        <TableRow>
-          <TableHead>TERYT</TableHead>
-          <TableHead>Województwo</TableHead>
-          <TableHead className="text-right">Stacje</TableHead>
-          <TableHead className="text-right">Geolokalizacja</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {rows.map((row) => (
-          <TableRow key={row.teryt_code ?? 'unassigned'}>
-            <TableCell className="font-mono text-xs">
-              {row.teryt_code ?? '—'}
-            </TableCell>
-            <TableCell className="font-medium">{row.name}</TableCell>
-            <TableCell className="text-right">
-              {formatCount(row.stations)}
-            </TableCell>
-            <TableCell className="text-right">
-              {formatCoveragePercent(row.geolocated, row.stations)}
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+    <div data-testid="analytics-regions" className="min-w-0">
+      <DataTable
+        rows={rows}
+        columns={regionColumns}
+        rowKey={(row) => row.teryt_code ?? 'unassigned'}
+        ariaLabel="Pokrycie regionów"
+      />
+    </div>
   )
 }
+
+const freshnessColumns: DataTableColumn<SourceFreshness>[] = [
+  {
+    id: 'source',
+    header: 'Źródło',
+    mobile: 'title',
+    cell: (row) => (
+      <span className="font-medium break-words">
+        {freshnessSourceLabel(row.source)}
+      </span>
+    ),
+  },
+  {
+    id: 'freshness',
+    header: 'Świeżość',
+    mobile: 'meta',
+    cell: (row) => freshnessLevelLabel(row.data_freshness),
+  },
+  {
+    id: 'last-success',
+    header: 'Ostatni sukces',
+    mobile: 'body',
+    cell: (row) => (
+      <span className="text-muted-foreground">
+        {formatDateTime(row.last_success_at)}
+      </span>
+    ),
+  },
+  {
+    id: 'status',
+    header: 'Status',
+    mobile: 'actions',
+    cell: (row) => (
+      <StatusBadge tone={row.stale ? 'danger' : 'success'}>
+        {row.stale ? 'Nieaktualne' : 'Aktualne'}
+      </StatusBadge>
+    ),
+  },
+]
 
 function FreshnessTable({ rows }: { rows: SourceFreshness[] }) {
   if (rows.length === 0) {
     return (
-      <p role="status" className="text-sm text-muted-foreground">
-        Brak źródeł workerów z zapisanym przebiegiem.
-      </p>
+      <EmptyState title="Brak źródeł workerów z zapisanym przebiegiem." />
     )
   }
 
   return (
-    <Table data-testid="analytics-freshness">
-      <TableHeader>
-        <TableRow>
-          <TableHead>Źródło</TableHead>
-          <TableHead>Świeżość</TableHead>
-          <TableHead>Ostatni sukces</TableHead>
-          <TableHead>Status</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {rows.map((row) => (
-          <TableRow key={row.source}>
-            <TableCell className="font-medium">{row.source}</TableCell>
-            <TableCell>{row.data_freshness}</TableCell>
-            <TableCell className="text-muted-foreground">
-              {formatDateTime(row.last_success_at)}
-            </TableCell>
-            <TableCell>
-              <Badge variant={row.stale ? 'destructive' : 'secondary'}>
-                {row.stale ? 'Nieaktualne' : 'Aktualne'}
-              </Badge>
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+    <div data-testid="analytics-freshness" className="min-w-0">
+      <DataTable
+        rows={rows}
+        columns={freshnessColumns}
+        rowKey={(row) => row.source}
+        ariaLabel="Świeżość źródeł workerów"
+      />
+    </div>
   )
 }
 
@@ -223,29 +308,49 @@ function Section({
   children: ReactNode
 }) {
   return (
-    <section className="flex flex-col gap-2">
-      <div className="flex flex-col gap-0.5">
-        <h3 className="text-sm font-semibold">{title}</h3>
+    <Card className="min-w-0 gap-3 py-4">
+      <CardHeader className="gap-1 px-4">
+        <CardTitle as="h2" className="text-sm font-semibold">
+          {title}
+        </CardTitle>
         {description ? (
           <p className="text-xs text-muted-foreground">{description}</p>
         ) : null}
-      </div>
-      {children}
-    </section>
+      </CardHeader>
+      <CardContent className="min-w-0 px-4">{children}</CardContent>
+    </Card>
   )
 }
 
 function CoverageContent({ coverage }: { coverage: CoverageResponse }) {
+  const qualityItems: MetricListItem[] = [
+    {
+      label: 'Stacje bez lokalizacji',
+      value: formatCount(coverage.quality.missing_location),
+      hint: 'Aktywne stacje bez współrzędnych',
+    },
+    {
+      label: 'Stacje bez operatora',
+      value: formatCount(coverage.quality.missing_operator),
+      hint: 'Aktywne stacje bez przypisanego operatora',
+    },
+    {
+      label: 'Nieznana jakość danych',
+      value: formatCount(coverage.quality.unknown_quality),
+      hint: 'Aktywne stacje o nieznanej jakości',
+    },
+  ]
+
   return (
     <>
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
-        <StatCard
+      <div className="grid min-w-0 grid-cols-2 gap-3 @2xl:grid-cols-3 @6xl:grid-cols-6">
+        <SummaryCard
           testId="analytics-card-stations"
           label="Stacje"
           value={formatCount(coverage.totals.stations)}
           hint="Aktywne stacje UKE"
         />
-        <StatCard
+        <SummaryCard
           testId="analytics-card-geolocated"
           label="Z geolokalizacją"
           value={formatCoveragePercent(
@@ -256,25 +361,25 @@ function CoverageContent({ coverage }: { coverage: CoverageResponse }) {
             coverage.totals.stations,
           )}`}
         />
-        <StatCard
+        <SummaryCard
           testId="analytics-card-channels"
           label="Kanały"
           value={formatCount(coverage.totals.channels)}
           hint="Aktywne kanały stacji"
         />
-        <StatCard
+        <SummaryCard
           testId="analytics-card-operators"
           label="Operatorzy"
           value={formatCount(coverage.totals.operators)}
           hint="Unikalni operatorzy"
         />
-        <StatCard
+        <SummaryCard
           testId="analytics-card-sources"
           label="Źródła UKE"
           value={formatCount(coverage.totals.sources)}
           hint="Typy źródeł stacji"
         />
-        <StatCard
+        <SummaryCard
           testId="analytics-card-stale-sources"
           label="Nieaktualne źródła"
           value={formatCount(coverage.quality.stale_sources)}
@@ -283,7 +388,7 @@ function CoverageContent({ coverage }: { coverage: CoverageResponse }) {
         />
       </div>
 
-      <div className="grid gap-4 xl:grid-cols-2">
+      <div className="grid min-w-0 gap-4 @5xl:grid-cols-2">
         <Section
           title="Pasma"
           description="Aktywne stacje i kanały według pasma częstotliwości."
@@ -316,6 +421,13 @@ function CoverageContent({ coverage }: { coverage: CoverageResponse }) {
         </Section>
       </div>
 
+      <Section
+        title="Luki jakości danych"
+        description="Braki w atrybutach aktywnych stacji UKE."
+      >
+        <MetricList items={qualityItems} columns={3} />
+      </Section>
+
       <p className="text-xs text-muted-foreground">
         Wygenerowano: {formatDateTime(coverage.generated_at)}
       </p>
@@ -329,55 +441,48 @@ function CoverageContent({ coverage }: { coverage: CoverageResponse }) {
  * rows, so an empty catalog cannot hide behind sixteen zero rows.
  */
 export function AnalyticsPage() {
-  const { data, isPending, isError, refetch } = useCoverage()
+  const { data, isPending, isError, error, refetch } = useCoverage()
 
   return (
     <section
       data-testid="analytics-page"
-      aria-labelledby="analytics-title"
-      className="flex h-full flex-col gap-4 overflow-y-auto p-6"
+      aria-label="Pokrycie"
+      className="@container flex min-w-0 flex-col gap-4"
     >
-      <div className="flex flex-col gap-1">
-        <h2 id="analytics-title" className="text-lg font-semibold">
-          Pokrycie
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          Bieżące pokrycie stacji UKE: pasma, operatorzy, regiony i świeżość
-          źródeł workerów. Dane tylko do odczytu, bez warstwy zewnętrznej.
-        </p>
-      </div>
+      <PageHeader
+        title="Pokrycie"
+        description="Bieżące pokrycie stacji UKE: pasma, operatorzy, regiony i świeżość źródeł workerów. Dane tylko do odczytu, bez warstwy zewnętrznej."
+      />
 
-      {isPending ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie analizy pokrycia…
-        </p>
-      ) : null}
-
-      {isError ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
-        >
-          <p>Nie udało się pobrać analizy pokrycia.</p>
-          <button
-            type="button"
-            className="mt-2 min-h-8 underline underline-offset-4"
-            onClick={() => void refetch()}
-          >
-            Spróbuj ponownie
-          </button>
-        </div>
-      ) : null}
-
-      {data && data.totals.stations === 0 ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Brak danych do analizy
-        </p>
-      ) : null}
-
-      {data && data.totals.stations > 0 ? (
-        <CoverageContent coverage={data} />
-      ) : null}
+      <QueryState
+        isPending={isPending && !data}
+        isError={isError && !data}
+        error={error}
+        onRetry={() => void refetch()}
+        errorFallback="Nie udało się pobrać analizy pokrycia."
+        isEmpty={!isError && data !== undefined && data.totals.stations === 0}
+        loading={<LoadingState variant="cards" />}
+        empty={
+          <EmptyState
+            title="Brak danych do analizy"
+            description="Brak aktywnych stacji UKE w bieżącym katalogu."
+          />
+        }
+      >
+        {data ? (
+          <>
+            {isError ? (
+              <ErrorState
+                message="Nie udało się odświeżyć analizy pokrycia. Pokazuję ostatnie znane dane."
+                onRetry={() => void refetch()}
+              />
+            ) : null}
+            {data.totals.stations > 0 ? (
+              <CoverageContent coverage={data} />
+            ) : null}
+          </>
+        ) : null}
+      </QueryState>
     </section>
   )
 }

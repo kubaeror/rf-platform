@@ -1,7 +1,11 @@
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useState } from 'react'
 import { Route, Routes } from 'react-router-dom'
 
@@ -9,6 +13,8 @@ import { LayerManager } from '@/features/map/LayerManager'
 import { useUiStore } from '@/stores/ui'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
+import { getChartPalette } from '@/theme/chartPalette'
+import { ThemeToggle } from '@/theme/ThemeToggle'
 import type {
   PropagationSeriesResponse,
   PropagationSummary,
@@ -24,7 +30,7 @@ import {
   drapPopupHtml,
 } from './drapLayer'
 import { useDrapGrid } from './usePropagation'
-import { formatPfu, xrayClassFromFlux } from './format'
+import { formatPfu, kpColour, xrayClassFromFlux } from './format'
 import { Sparkline } from './Sparkline'
 
 const AS_OF = '2026-12-04T09:20:00Z'
@@ -162,24 +168,38 @@ function makeSeries(
   }
 }
 
+type SeriesFactory = (
+  product: string,
+  hours: number,
+) => PropagationSeriesResponse
+
+const defaultSeriesFactory: SeriesFactory = (product, hours) => {
+  const definition = DEFAULT_SERIES[product]
+  return definition
+    ? makeSeries(product, definition.values, {
+        component: definition.component,
+        hours,
+      })
+    : makeSeries(product, [], { hours })
+}
+
 function installHandlers(
   summary: PropagationSummary,
-  seriesFactory: (
-    product: string,
-    hours: number,
-  ) => PropagationSeriesResponse = (product, hours) => {
-    const definition = DEFAULT_SERIES[product]
-    return definition
-      ? makeSeries(product, definition.values, {
-          component: definition.component,
-          hours,
-        })
-      : makeSeries(product, [], { hours })
-  },
+  seriesFactory: SeriesFactory = defaultSeriesFactory,
+  options: {
+    failSummary?: () => boolean
+    failSeries?: (product: string) => boolean
+  } = {},
 ) {
   server.use(
     http.get('/api/v1/propagation/summary', ({ request }) => {
       summaryRequests.push(new URL(request.url))
+      if (options.failSummary?.()) {
+        return HttpResponse.json(
+          { error: { code: 'internal', message: 'summary failed' } },
+          { status: 500 },
+        )
+      }
       return HttpResponse.json(summary)
     }),
     http.get('/api/v1/propagation/observations', ({ request }) => {
@@ -187,6 +207,12 @@ function installHandlers(
       seriesRequests.push(url)
       const product = url.searchParams.get('product') ?? ''
       const hours = Number(url.searchParams.get('hours') ?? 24)
+      if (options.failSeries?.(product)) {
+        return HttpResponse.json(
+          { error: { code: 'internal', message: `${product} failed` } },
+          { status: 500 },
+        )
+      }
       return HttpResponse.json(seriesFactory(product, hours))
     }),
   )
@@ -197,6 +223,13 @@ beforeEach(() => {
   seriesRequests.length = 0
   gridRequests.length = 0
   useUiStore.setState(useUiStore.getInitialState(), true)
+  window.localStorage.clear()
+  document.documentElement.className = ''
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 function DrapGridProbe() {
@@ -477,8 +510,148 @@ describe('Propagation page', () => {
     renderWithProviders(<App />, { route: '/propagation' })
 
     expect(
-      await screen.findByRole('heading', { name: 'Propagacja' }),
+      await screen.findByRole('heading', { level: 1, name: 'Propagacja' }),
     ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('heading', { level: 2, name: 'Propagacja' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('shows an inline error and retries only the failed series query', async () => {
+    let failKp = true
+    installHandlers(makeSummary(), defaultSeriesFactory, {
+      failSeries: (product) => product === 'kp_3h' && failKp,
+    })
+    const user = userEvent.setup()
+
+    renderWithProviders(<PropagationPage />)
+
+    const geomagnetic = await screen.findByTestId('geomagnetic-card')
+    const alert = await within(geomagnetic).findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
+    )
+    expect(alert).not.toHaveTextContent('kp_3h failed')
+    expect(
+      within(geomagnetic).queryByText('Brak danych do wykresu.'),
+    ).not.toBeInTheDocument()
+
+    const solarWind = screen.getByTestId('solar-wind-card')
+    await waitFor(() => {
+      expect(within(solarWind).getAllByRole('img').length).toBeGreaterThan(0)
+    })
+    expect(screen.getByTestId('xray-sparkline')).toBeInTheDocument()
+    expect(screen.getByTestId('proton-sparkline')).toBeInTheDocument()
+
+    const speedRequestsBefore = seriesRequests.filter(
+      (url) => url.searchParams.get('product') === 'solar_wind_speed',
+    ).length
+    const kpRequestsBefore = seriesRequests.filter(
+      (url) => url.searchParams.get('product') === 'kp_3h',
+    ).length
+
+    failKp = false
+    await user.click(
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
+
+    await waitFor(() => {
+      const chart = within(geomagnetic).getByTestId('kp-sparkline')
+      expect(chart.querySelector('polyline')).not.toBeNull()
+    })
+    expect(
+      seriesRequests.filter(
+        (url) => url.searchParams.get('product') === 'kp_3h',
+      ).length,
+    ).toBe(kpRequestsBefore + 1)
+    expect(
+      seriesRequests.filter(
+        (url) => url.searchParams.get('product') === 'solar_wind_speed',
+      ).length,
+    ).toBe(speedRequestsBefore)
+  })
+
+  it('shows the summary error with retry and hides raw error text', async () => {
+    let failSummary = true
+    installHandlers(makeSummary(), defaultSeriesFactory, {
+      failSummary: () => failSummary,
+    })
+    const user = userEvent.setup()
+
+    renderWithProviders(<PropagationPage />)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
+    )
+    expect(alert).not.toHaveTextContent('summary failed')
+    expect(screen.queryByTestId('hf-conditions-hero')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('kp-sparkline')).not.toBeInTheDocument()
+
+    failSummary = false
+    await user.click(
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
+
+    expect(await screen.findByTestId('hf-conditions-hero')).toBeInTheDocument()
+    expect(
+      await screen.findByTestId('geomagnetic-card'),
+    ).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getByTestId('kp-sparkline')).toBeInTheDocument()
+    })
+  })
+
+  it('repaints gauges and sparklines when the theme changes', async () => {
+    installHandlers(makeSummary())
+    const user = userEvent.setup()
+
+    renderWithProviders(
+      <>
+        <PropagationPage />
+        <ThemeToggle />
+      </>,
+    )
+
+    const geomagnetic = await screen.findByTestId('geomagnetic-card')
+    const sparkline = await within(geomagnetic).findByTestId('kp-sparkline')
+    const line = sparkline.querySelector('polyline')
+    expect(line).not.toBeNull()
+    const lightSeriesStroke = line?.getAttribute('stroke')
+    const gauge = screen.getByTestId('kp-gauge')
+    const gaugePaths = gauge.querySelectorAll('path')
+    const lightGaugeValueStroke = gaugePaths[1]?.getAttribute('stroke')
+    const lightGaugeTrackStroke = gaugePaths[0]?.getAttribute('stroke')
+
+    await user.click(
+      screen.getByRole('button', { name: 'Przełącz na ciemny motyw' }),
+    )
+
+    expect(
+      await screen.findByRole('button', { name: 'Przełącz na jasny motyw' }),
+    ).toBeInTheDocument()
+    expect(line?.getAttribute('stroke')).not.toBe(lightSeriesStroke)
+    expect(gaugePaths[1]?.getAttribute('stroke')).not.toBe(
+      lightGaugeValueStroke,
+    )
+    expect(gaugePaths[0]?.getAttribute('stroke')).not.toBe(
+      lightGaugeTrackStroke,
+    )
+  })
+
+  it('uses container-aware card layout and a wrapping Kp gauge', async () => {
+    installHandlers(makeSummary())
+    renderWithProviders(<PropagationPage />)
+
+    const page = await screen.findByTestId('propagation-page')
+    expect(page).toHaveClass('@container')
+    const cardGrid = (await screen.findByTestId('geomagnetic-card'))
+      .parentElement
+    expect(cardGrid).toHaveClass('@5xl:grid-cols-2')
+    expect(cardGrid?.className).not.toMatch(/(^|\s)lg:grid-cols-2(\s|$)/)
+    const gauge = screen.getByTestId('kp-gauge')
+    expect(gauge).toHaveClass('max-w-36', '@md:w-36')
+    expect(gauge).not.toHaveClass('w-36')
   })
 })
 
@@ -503,6 +676,63 @@ describe('Propagation formatting', () => {
     expect(chart).toHaveAttribute('width', '100%')
     expect(chart).toHaveAttribute('height', '40')
     expect(chart).toHaveClass('w-full')
+  })
+
+  it('keeps the sparkline static under reduced motion and preserves its accessible label', () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: query === '(prefers-reduced-motion: reduce)',
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(() => false),
+      })),
+    )
+
+    render(
+      <Sparkline values={[1, 2, 3]} label="Testowy wykres" height={40} />,
+    )
+
+    const chart = screen.getByRole('img', { name: 'Testowy wykres' })
+    const line = chart.querySelector('polyline')
+    expect(line).not.toBeNull()
+    expect(line?.getAttribute('style') ?? '').not.toMatch(/animation/i)
+  })
+
+  it('takes Kp band colours from the active chart palette', () => {
+    const light = getChartPalette('light')
+    const dark = getChartPalette('dark')
+
+    expect(kpColour(3, light)).toBe(light.kp.quiet)
+    expect(kpColour(4.5, light)).toBe(light.kp.unsettled)
+    expect(kpColour(5.5, light)).toBe(light.kp.active)
+    expect(kpColour(6.5, light)).toBe(light.kp.storm)
+    expect(kpColour(7, light)).toBe(light.kp.severe)
+    expect(kpColour(null, light)).toBe(light.kp.missing)
+    expect(kpColour(4.5, light)).not.toBe(kpColour(4.5, dark))
+  })
+})
+
+describe('Propagation source hygiene', () => {
+  it('keeps hardcoded hex colours out of analytics and propagation sources', () => {
+    const directory = dirname(fileURLToPath(import.meta.url))
+    const files = [
+      'PropagationPage.tsx',
+      'PropagationCards.tsx',
+      'PropagationCard.tsx',
+      'Sparkline.tsx',
+      'format.ts',
+      '../analytics/AnalyticsPage.tsx',
+    ]
+
+    for (const file of files) {
+      const source = readFileSync(resolve(directory, file), 'utf8')
+      expect(source, file).not.toMatch(/#[0-9a-f]{3,8}\b/i)
+    }
   })
 })
 
