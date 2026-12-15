@@ -341,6 +341,7 @@ const workerKindLabels = {
   LIVE_POLL: 'Odpytywanie na żywo',
   DERIVED: 'Pochodny',
   EXPORT: 'Eksport',
+  UNKNOWN: 'Nieznany',
 } as const
 
 const workerDataCategoryLabels = {
@@ -375,6 +376,7 @@ const workerFetchModeLabels = {
   HTTP_XLSX: 'HTTP (XLSX)',
   HTTP_ZIP: 'HTTP (ZIP)',
   HTTP_POST: 'HTTP (POST)',
+  HTTP_PAGE: 'HTTP (strona)',
   FILE: 'Plik',
   S3: 'S3',
   MQTT: 'MQTT',
@@ -384,16 +386,19 @@ const workerFetchModeLabels = {
   DATABASE: 'Baza danych',
   COMPUTE: 'Obliczenia',
   MANUAL: 'Ręczny',
+  UNKNOWN: 'Nieznany',
 } as const
 
 const workerDeploymentKindLabels = {
   scheduled_task: 'Zadanie cykliczne',
   service: 'Usługa',
+  UNKNOWN: 'Nieznany',
 } as const
 
 const workerHealthModeLabels = {
   interval: 'Interwał',
   stream: 'Strumień',
+  UNKNOWN: 'Nieznany',
 } as const
 
 const manualImportStatusLabels = {

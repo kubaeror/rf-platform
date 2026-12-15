@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -11,9 +12,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { ApiError } from '@/lib/api'
+import { apiErrorMessage } from '@/lib/apiErrors'
 import type { AdminWebSdrSummary } from '@/types/api'
 
 import {
@@ -28,9 +29,13 @@ export interface WebSdrDialogProps {
   onOpenChange: (open: boolean) => void
 }
 
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof ApiError ? error.message : fallback
-}
+type WebSdrField = 'name' | 'url' | 'lat' | 'lon'
+type WebSdrFieldErrors = Partial<Record<WebSdrField, string>>
+
+export const WEB_SDR_VALIDATION_MESSAGES = {
+  nameRequired: 'Nazwa odbiornika jest wymagana.',
+  coordinatesPaired: 'Podaj szerokość i długość geograficzną razem.',
+} as const
 
 function parseCoordinate(
   raw: string,
@@ -68,6 +73,13 @@ export function WebSdrDialog({
   const [notes, setNotes] = useState('')
   const [active, setActive] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [fieldErrors, setFieldErrors] = useState<WebSdrFieldErrors>({})
+
+  const nameRef = useRef<HTMLInputElement>(null)
+  const urlRef = useRef<HTMLInputElement>(null)
+  const latRef = useRef<HTMLInputElement>(null)
+  const lonRef = useRef<HTMLInputElement>(null)
+  const errorRef = useRef<HTMLParagraphElement>(null)
 
   const isEdit = receiver !== null && receiver !== undefined
   const pending = createReceiver.isPending || updateReceiver.isPending
@@ -86,6 +98,7 @@ export function WebSdrDialog({
   ) {
     setPreviousSync({ open, receiver })
     setError(null)
+    setFieldErrors({})
 
     if (open) {
       if (receiver) {
@@ -110,38 +123,86 @@ export function WebSdrDialog({
     }
   }
 
+  useEffect(() => {
+    if (!error) {
+      return
+    }
+
+    errorRef.current?.focus()
+    errorRef.current?.scrollIntoView?.({ block: 'center' })
+  }, [error])
+
+  function clearFieldError(field: WebSdrField) {
+    setError(null)
+    setFieldErrors((previous) => {
+      if (!previous[field]) {
+        return previous
+      }
+
+      const next = { ...previous }
+      delete next[field]
+      return next
+    })
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setError(null)
 
+    const errors: WebSdrFieldErrors = {}
     const trimmedName = name.trim()
     if (!trimmedName) {
-      setError('Nazwa odbiornika jest wymagana.')
-      return
+      errors.name = WEB_SDR_VALIDATION_MESSAGES.nameRequired
     }
 
     const urlError = validateWebSdrUrl(url)
     if (urlError) {
-      setError(urlError)
-      return
+      errors.url = urlError
     }
 
     const latValue = parseCoordinate(lat, 'Szerokość geograficzna', -90, 90)
     if (typeof latValue === 'string') {
-      setError(latValue)
-      return
+      errors.lat = latValue
     }
 
     const lonValue = parseCoordinate(lon, 'Długość geograficzna', -180, 180)
     if (typeof lonValue === 'string') {
-      setError(lonValue)
+      errors.lon = lonValue
+    }
+
+    if (
+      !errors.lat &&
+      !errors.lon &&
+      typeof latValue !== 'string' &&
+      typeof lonValue !== 'string' &&
+      (latValue === null) !== (lonValue === null)
+    ) {
+      if (latValue === null) {
+        errors.lat = WEB_SDR_VALIDATION_MESSAGES.coordinatesPaired
+      } else {
+        errors.lon = WEB_SDR_VALIDATION_MESSAGES.coordinatesPaired
+      }
+    }
+
+    if (errors.name || errors.url || errors.lat || errors.lon) {
+      setFieldErrors(errors)
+
+      if (errors.name) {
+        nameRef.current?.focus()
+      } else if (errors.url) {
+        urlRef.current?.focus()
+      } else if (errors.lat) {
+        latRef.current?.focus()
+      } else {
+        lonRef.current?.focus()
+      }
       return
     }
 
-    if ((latValue === null) !== (lonValue === null)) {
-      setError('Podaj szerokość i długość geograficzną razem.')
-      return
-    }
+    const latitude =
+      typeof latValue === 'number' ? latValue : null
+    const longitude =
+      typeof lonValue === 'number' ? lonValue : null
 
     try {
       if (receiver) {
@@ -150,8 +211,8 @@ export function WebSdrDialog({
           input: {
             name: trimmedName,
             url: url.trim(),
-            lat: latValue,
-            lon: lonValue,
+            lat: latitude,
+            lon: longitude,
             location_name: locationName.trim() || null,
             bands: bands.trim() || null,
             notes: notes.trim() || null,
@@ -163,8 +224,8 @@ export function WebSdrDialog({
         await createReceiver.mutateAsync({
           name: trimmedName,
           url: url.trim(),
-          ...(latValue !== null && lonValue !== null
-            ? { lat: latValue, lon: lonValue }
+          ...(latitude !== null && longitude !== null
+            ? { lat: latitude, lon: longitude }
             : {}),
           ...(locationName.trim()
             ? { location_name: locationName.trim() }
@@ -178,7 +239,7 @@ export function WebSdrDialog({
       onOpenChange(false)
     } catch (submitError) {
       setError(
-        errorMessage(
+        apiErrorMessage(
           submitError,
           isEdit
             ? 'Nie udało się zapisać zmian.'
@@ -204,107 +265,162 @@ export function WebSdrDialog({
 
         {error ? (
           <p
+            ref={errorRef}
+            tabIndex={-1}
             role="alert"
-            className="rounded-lg border border-destructive/40 p-2 text-sm text-destructive"
+            className="rounded-lg border border-destructive/40 p-2 text-sm break-words text-destructive outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           >
             {error}
           </p>
         ) : null}
 
-        <form className="flex flex-col gap-3" onSubmit={submit}>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="web-sdr-name">Nazwa</Label>
-            <Input
-              id="web-sdr-name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              autoComplete="off"
-            />
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="web-sdr-url">URL</Label>
-            <Input
-              id="web-sdr-url"
-              type="url"
-              value={url}
-              onChange={(event) => setUrl(event.target.value)}
-              placeholder="https://sdr.example.com/"
-              autoComplete="off"
-            />
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="web-sdr-lat">Szerokość geograficzna</Label>
+        <form
+          className="flex min-w-0 flex-col gap-3"
+          noValidate
+          onSubmit={submit}
+        >
+          <Field
+            id="web-sdr-name"
+            label="Nazwa"
+            error={fieldErrors.name}
+          >
+            {({ id, ...controlProps }) => (
               <Input
-                id="web-sdr-lat"
-                inputMode="decimal"
-                value={lat}
-                onChange={(event) => setLat(event.target.value)}
+                ref={nameRef}
+                {...controlProps}
+                id={id}
+                value={name}
+                onChange={(event) => {
+                  setName(event.target.value)
+                  clearFieldError('name')
+                }}
                 autoComplete="off"
+                disabled={pending}
               />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="web-sdr-lon">Długość geograficzna</Label>
+            )}
+          </Field>
+
+          <Field id="web-sdr-url" label="URL" error={fieldErrors.url}>
+            {({ id, ...controlProps }) => (
               <Input
-                id="web-sdr-lon"
-                inputMode="decimal"
-                value={lon}
-                onChange={(event) => setLon(event.target.value)}
+                ref={urlRef}
+                {...controlProps}
+                id={id}
+                type="url"
+                value={url}
+                onChange={(event) => {
+                  setUrl(event.target.value)
+                  clearFieldError('url')
+                }}
+                placeholder="https://sdr.example.com/"
                 autoComplete="off"
+                disabled={pending}
               />
-            </div>
+            )}
+          </Field>
+
+          <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+            <Field
+              id="web-sdr-lat"
+              label="Szerokość geograficzna"
+              error={fieldErrors.lat}
+              className="min-w-0"
+            >
+              {({ id, ...controlProps }) => (
+                <Input
+                  ref={latRef}
+                  {...controlProps}
+                  id={id}
+                  inputMode="decimal"
+                  value={lat}
+                  onChange={(event) => {
+                    setLat(event.target.value)
+                    clearFieldError('lat')
+                  }}
+                  autoComplete="off"
+                  disabled={pending}
+                />
+              )}
+            </Field>
+            <Field
+              id="web-sdr-lon"
+              label="Długość geograficzna"
+              error={fieldErrors.lon}
+              className="min-w-0"
+            >
+              {({ id, ...controlProps }) => (
+                <Input
+                  ref={lonRef}
+                  {...controlProps}
+                  id={id}
+                  inputMode="decimal"
+                  value={lon}
+                  onChange={(event) => {
+                    setLon(event.target.value)
+                    clearFieldError('lon')
+                  }}
+                  autoComplete="off"
+                  disabled={pending}
+                />
+              )}
+            </Field>
           </div>
 
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="web-sdr-location">Nazwa lokalizacji</Label>
-            <Input
-              id="web-sdr-location"
-              value={locationName}
-              onChange={(event) => setLocationName(event.target.value)}
-              autoComplete="off"
-            />
-          </div>
+          <Field id="web-sdr-location" label="Nazwa lokalizacji">
+            {({ id, ...controlProps }) => (
+              <Input
+                {...controlProps}
+                id={id}
+                value={locationName}
+                onChange={(event) => setLocationName(event.target.value)}
+                autoComplete="off"
+                disabled={pending}
+              />
+            )}
+          </Field>
 
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="web-sdr-bands">Pasma</Label>
-            <Input
-              id="web-sdr-bands"
-              value={bands}
-              onChange={(event) => setBands(event.target.value)}
-              placeholder="80m, 40m, 20m"
-              autoComplete="off"
-            />
-          </div>
+          <Field id="web-sdr-bands" label="Pasma">
+            {({ id, ...controlProps }) => (
+              <Input
+                {...controlProps}
+                id={id}
+                value={bands}
+                onChange={(event) => setBands(event.target.value)}
+                placeholder="80m, 40m, 20m"
+                autoComplete="off"
+                disabled={pending}
+              />
+            )}
+          </Field>
 
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="web-sdr-notes">Notatki</Label>
-            <Input
-              id="web-sdr-notes"
-              value={notes}
-              onChange={(event) => setNotes(event.target.value)}
-              autoComplete="off"
-            />
-          </div>
+          <Field id="web-sdr-notes" label="Notatki">
+            {({ id, ...controlProps }) => (
+              <Input
+                {...controlProps}
+                id={id}
+                value={notes}
+                onChange={(event) => setNotes(event.target.value)}
+                autoComplete="off"
+                disabled={pending}
+              />
+            )}
+          </Field>
 
           {isEdit ? (
-            <div className="flex items-center gap-2">
-              <input
-                id="web-sdr-active"
-                type="checkbox"
-                className="size-4 rounded border-input accent-primary"
-                checked={active}
-                onChange={(event) => setActive(event.target.checked)}
-              />
-              <Label htmlFor="web-sdr-active">Odbiornik aktywny</Label>
-            </div>
+            <Checkbox
+              id="web-sdr-active"
+              label="Odbiornik aktywny"
+              checked={active}
+              onCheckedChange={setActive}
+              disabled={pending}
+            />
           ) : null}
 
           <DialogFooter>
             <Button
               type="button"
               variant="outline"
+              disabled={pending}
               onClick={() => onOpenChange(false)}
             >
               Anuluj

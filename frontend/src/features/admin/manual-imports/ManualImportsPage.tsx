@@ -1,16 +1,30 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 
-import { Button } from '@/components/ui/button'
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
+  DataTable,
+  type DataTableColumn,
+} from '@/components/data/data-table'
+import { EmptyState } from '@/components/data/empty-state'
+import { ErrorState } from '@/components/data/error-state'
+import { FilterBar } from '@/components/data/filter-bar'
+import { LoadingState } from '@/components/data/loading-state'
+import { Pagination } from '@/components/data/pagination'
+import { QueryState } from '@/components/data/query-state'
+import { SearchField } from '@/components/data/search-field'
+import { PageHeader } from '@/components/layout/page-header'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { Button } from '@/components/ui/button'
+import { Field } from '@/components/ui/field'
 import {
   Select,
   SelectContent,
@@ -18,26 +32,34 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
-import { ApiError } from '@/lib/api'
+import { apiErrorMessage } from '@/lib/apiErrors'
 import { formatDateTime } from '@/lib/format'
-import type { ManualImportSummary } from '@/types/api'
+import { labelOf } from '@/lib/labels'
+import type { ManualImportSummary, SourceStatus } from '@/types/api'
 
+import {
+  SourceIdentifier,
+  isKnownSourceIdentifier,
+  sourceIdentifierLabel,
+} from '../adminLabels'
+import {
+  useAdminSearchState,
+  useDebouncedAdminField,
+} from '../adminUrlState'
 import { useSources } from '../sources/useSources'
 import { UploadImportDialog } from './UploadImportDialog'
 import {
+  buildManualImportsSearch,
+  emptyManualImportsSearch,
+  parseManualImportsSearch,
+} from './manualImportsSearch'
+import {
   downloadManualImport,
   formatImportBytes,
-  ManualImportStatusBadge,
+  MANUAL_IMPORTS_PAGE_SIZE,
   MANUAL_IMPORTS_SEARCH_DEBOUNCE_MS,
   MANUAL_IMPORT_STATUSES,
+  ManualImportStatusBadge,
   shortSha,
   useDeleteManualImport,
   useManualImports,
@@ -46,35 +68,39 @@ import {
 
 const ALL = 'ALL'
 
+function manualSourceOptionLabel(source: SourceStatus): string {
+  if (isKnownSourceIdentifier(source.key)) {
+    return sourceIdentifierLabel(source.key)
+  }
+
+  return source.name.trim() || sourceIdentifierLabel(source.key)
+}
+
 export function ManualImportsPage() {
-  const [source, setSource] = useState(ALL)
-  const [status, setStatus] = useState(ALL)
-  const [search, setSearch] = useState('')
-  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const { value, writeSearch } = useAdminSearchState({
+    parse: parseManualImportsSearch,
+    build: buildManualImportsSearch,
+  })
+  const searchField = useDebouncedAdminField({
+    urlValue: value.q,
+    onCommit: (next) => writeSearch({ ...value, q: next, page: 1 }),
+    delayMs: MANUAL_IMPORTS_SEARCH_DEBOUNCE_MS,
+  })
   const [uploadOpen, setUploadOpen] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<ManualImportSummary | null>(
     null,
   )
   const [deleteError, setDeleteError] = useState<string | null>(null)
 
-  useEffect(() => {
-    if (search === debouncedSearch) {
-      return
-    }
-    const timer = setTimeout(() => {
-      setDebouncedSearch(search)
-    }, MANUAL_IMPORTS_SEARCH_DEBOUNCE_MS)
-    return () => clearTimeout(timer)
-  }, [debouncedSearch, search])
-
-  const query = debouncedSearch.trim()
   const params = useMemo(
     () => ({
-      source: source === ALL ? undefined : source,
-      status: status === ALL ? undefined : status,
-      q: query || undefined,
+      source: value.source || undefined,
+      status: value.status || undefined,
+      q: value.q || undefined,
+      limit: MANUAL_IMPORTS_PAGE_SIZE,
+      offset: (value.page - 1) * MANUAL_IMPORTS_PAGE_SIZE,
     }),
-    [query, source, status],
+    [value.page, value.q, value.source, value.status],
   )
 
   const sources = useSources()
@@ -87,6 +113,21 @@ export function ManualImportsPage() {
       candidate.acquisition_mode === 'SEMI_MANUAL' ||
       candidate.acquisition_mode === 'MANUAL_ONLY',
   )
+  const hasSelectedSourceOption = manualSources.some(
+    (source) => source.key === value.source,
+  )
+
+  const rows = imports.data?.imports ?? []
+  const total = imports.data?.total ?? 0
+  const pageCount = Math.max(
+    1,
+    Math.ceil(total / MANUAL_IMPORTS_PAGE_SIZE),
+  )
+  const hasActiveFilters =
+    value.source !== '' ||
+    value.status !== '' ||
+    value.q !== '' ||
+    searchField.value.trim() !== ''
 
   async function handleRetry(row: ManualImportSummary) {
     try {
@@ -94,9 +135,7 @@ export function ManualImportsPage() {
       toast.success('Import wrócił do kolejki.')
     } catch (caught) {
       toast.error(
-        caught instanceof ApiError
-          ? caught.message
-          : 'Nie udało się ponowić importu.',
+        apiErrorMessage(caught, 'Nie udało się ponowić importu.'),
       )
     }
   }
@@ -112,9 +151,7 @@ export function ManualImportsPage() {
       setDeleteTarget(null)
     } catch (caught) {
       setDeleteError(
-        caught instanceof ApiError
-          ? caught.message
-          : 'Nie udało się usunąć importu.',
+        apiErrorMessage(caught, 'Nie udało się usunąć importu.'),
       )
     }
   }
@@ -130,203 +167,281 @@ export function ManualImportsPage() {
       URL.revokeObjectURL(url)
     } catch (caught) {
       toast.error(
-        caught instanceof ApiError
-          ? caught.message
-          : 'Nie udało się pobrać importu.',
+        apiErrorMessage(caught, 'Nie udało się pobrać importu.'),
       )
     }
   }
 
-  return (
-    <section
-      data-testid="admin-manual-imports-page"
-      aria-labelledby="admin-manual-imports-title"
-      className="flex h-full flex-col gap-4 overflow-y-auto p-6"
-    >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex flex-col gap-1">
-          <h2 id="admin-manual-imports-title" className="text-lg font-semibold">
-            Importy ręczne
-          </h2>
-          <p className="text-sm text-muted-foreground">
-            Pliki oczekujące na przetworzenie przez źródła manualne i archiwalne.
-          </p>
-        </div>
-        <Button type="button" onClick={() => setUploadOpen(true)}>
-          Wgraj plik
-        </Button>
-      </div>
+  function clearFilters() {
+    searchField.reset('')
+    writeSearch(emptyManualImportsSearch())
+  }
 
-      <div className="flex flex-wrap items-end gap-3">
-        <div className="flex flex-col gap-1">
-          <span className="text-xs text-muted-foreground">Szukaj</span>
-          <Input
-            type="search"
-            aria-label="Szukaj pliku importu"
-            placeholder="np. repeaters"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            className="w-56"
-          />
+  const columns: DataTableColumn<ManualImportSummary>[] = [
+    {
+      id: 'filename',
+      header: 'Plik',
+      mobile: 'title',
+      cell: (row) => (
+        <span className="font-medium break-words">{row.filename}</span>
+      ),
+    },
+    {
+      id: 'status',
+      header: 'Status',
+      mobile: 'meta',
+      cell: (row) => (
+        <div className="flex min-w-0 flex-col gap-1">
+          <ManualImportStatusBadge status={row.status} />
+          {row.error ? (
+            <p className="max-w-full min-w-0 text-xs break-words text-destructive">
+              {row.error}
+            </p>
+          ) : null}
         </div>
-
-        <div className="flex flex-col gap-1">
-          <span className="text-xs text-muted-foreground">Źródło</span>
-          <Select value={source} onValueChange={setSource}>
-            <SelectTrigger aria-label="Filtr źródła" className="w-56">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>Wszystkie źródła</SelectItem>
-              {manualSources.map((candidate) => (
-                <SelectItem key={candidate.key} value={candidate.key}>
-                  {candidate.key}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-
-        <div className="flex flex-col gap-1">
-          <span className="text-xs text-muted-foreground">Status</span>
-          <Select value={status} onValueChange={setStatus}>
-            <SelectTrigger aria-label="Filtr statusu" className="w-48">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>Wszystkie statusy</SelectItem>
-              {MANUAL_IMPORT_STATUSES.map((candidate) => (
-                <SelectItem key={candidate} value={candidate}>
-                  {candidate}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-
-        {source !== ALL || status !== ALL || query ? (
+      ),
+    },
+    {
+      id: 'source',
+      header: 'Źródło',
+      mobile: 'meta',
+      cell: (row) => <SourceIdentifier value={row.source_key} />,
+    },
+    {
+      id: 'size',
+      header: 'Rozmiar',
+      align: 'right',
+      mobile: 'meta',
+      cell: (row) => formatImportBytes(row.bytes),
+    },
+    {
+      id: 'sha',
+      header: 'Suma kontrolna SHA-256',
+      mobile: 'body',
+      cell: (row) => (
+        <code
+          className="font-mono text-xs break-all text-muted-foreground select-all"
+          title={row.content_sha256}
+        >
+          {shortSha(row.content_sha256)}
+        </code>
+      ),
+    },
+    {
+      id: 'uploadedBy',
+      header: 'Wgrane przez',
+      mobile: 'body',
+      cell: (row) => row.uploaded_by_username,
+    },
+    {
+      id: 'uploadedAt',
+      header: 'Data',
+      mobile: 'meta',
+      cell: (row) => (
+        <span className="text-muted-foreground">
+          {formatDateTime(row.uploaded_at)}
+        </span>
+      ),
+    },
+    {
+      id: 'actions',
+      header: 'Akcje',
+      align: 'right',
+      mobile: 'actions',
+      cell: (row) => (
+        <div className="flex min-w-0 flex-wrap justify-end gap-1">
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            onClick={() => {
-              setSource(ALL)
-              setStatus(ALL)
-              setSearch('')
-              setDebouncedSearch('')
-            }}
+            aria-label={`Pobierz import ${row.id}`}
+            onClick={() => void handleDownload(row)}
           >
-            Wyczyść filtry
+            Pobierz
           </Button>
-        ) : null}
-      </div>
+          {row.status === 'FAILED' ? (
+            <>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label={`Ponów import ${row.id}`}
+                disabled={retry.isPending}
+                onClick={() => void handleRetry(row)}
+              >
+                Ponów
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label={`Usuń import ${row.id}`}
+                onClick={() => {
+                  setDeleteError(null)
+                  setDeleteTarget(row)
+                }}
+              >
+                Usuń
+              </Button>
+            </>
+          ) : null}
+        </div>
+      ),
+    },
+  ]
 
-      {imports.isError ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
+  const queryPending = imports.isPending && !imports.data
+  const queryError = imports.isError && rows.length === 0
+  const queryEmpty = !imports.isPending && !imports.isError && rows.length === 0
+
+  return (
+    <section
+      data-testid="admin-manual-imports-page"
+      aria-label="Importy ręczne"
+      className="@container flex min-w-0 flex-col gap-4"
+    >
+      <PageHeader
+        title="Importy ręczne"
+        description="Pliki oczekujące na przetworzenie przez źródła manualne i archiwalne."
+        actions={
+          <Button type="button" onClick={() => setUploadOpen(true)}>
+            Wgraj plik
+          </Button>
+        }
+      />
+
+      <FilterBar onClear={clearFilters} hasActiveFilters={hasActiveFilters}>
+        <SearchField
+          label="Szukaj"
+          ariaLabel="Szukaj pliku importu"
+          placeholder="np. repeaters"
+          value={searchField.value}
+          onChange={searchField.onChange}
+          className="min-w-0 flex-1 basis-full sm:basis-64"
+        />
+
+        <Field
+          id="manual-source-filter"
+          label="Źródło"
+          className="min-w-0 flex-1 basis-full sm:basis-48"
         >
-          Nie udało się pobrać historii importów.
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.source || ALL}
+              onValueChange={(next) =>
+                writeSearch({
+                  ...value,
+                  source: next === ALL ? '' : next,
+                  page: 1,
+                })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr źródła"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>Wszystkie źródła</SelectItem>
+                {value.source && !hasSelectedSourceOption ? (
+                  <SelectItem value={value.source}>
+                    {sourceIdentifierLabel(value.source)}
+                  </SelectItem>
+                ) : null}
+                {manualSources.map((candidate) => (
+                  <SelectItem key={candidate.key} value={candidate.key}>
+                    {manualSourceOptionLabel(candidate)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+
+        <Field
+          id="manual-status-filter"
+          label="Status"
+          className="min-w-0 flex-1 basis-full sm:basis-48"
+        >
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.status || ALL}
+              onValueChange={(next) =>
+                writeSearch({
+                  ...value,
+                  status: next === ALL ? '' : next,
+                  page: 1,
+                })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr statusu"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>Wszystkie statusy</SelectItem>
+                {MANUAL_IMPORT_STATUSES.map((candidate) => (
+                  <SelectItem key={candidate} value={candidate}>
+                    {labelOf('manualImportStatus', candidate)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+      </FilterBar>
+
+      <QueryState
+        isPending={queryPending}
+        isError={queryError}
+        error={imports.error}
+        onRetry={() => void imports.refetch()}
+        errorFallback="Nie udało się pobrać importów ręcznych."
+        isEmpty={queryEmpty}
+        loading={<LoadingState variant="table" />}
+        empty={
+          <EmptyState title="Brak plików w kolejce. Dodaj pierwszy plik przez „Wgraj plik”." />
+        }
+      >
+        <div className="flex min-w-0 flex-col gap-3">
+          {imports.isError ? (
+            <ErrorState
+              message="Nie udało się odświeżyć importów ręcznych. Pokazuję ostatnie znane dane."
+              onRetry={() => void imports.refetch()}
+            />
+          ) : null}
+
+          {rows.length > 0 ? (
+            <div data-testid="manual-imports-table" className="min-w-0">
+              <DataTable
+                rows={rows}
+                columns={columns}
+                rowKey={(row) => row.id}
+                rowTestId={() => 'manual-import-row'}
+                rowAttributes={(row) => ({ 'data-import-id': String(row.id) })}
+                ariaLabel="Importy ręczne"
+              />
+            </div>
+          ) : null}
+
+          {!imports.isError && imports.data && imports.data.total > 0 ? (
+            <Pagination
+              page={value.page}
+              pageCount={pageCount}
+              total={imports.data.total}
+              onPageChange={(page) => writeSearch({ ...value, page })}
+              disabled={imports.isFetching}
+            />
+          ) : null}
         </div>
-      ) : null}
-
-      {imports.isPending ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie importów…
-        </p>
-      ) : null}
-
-      {!imports.isPending && (imports.data?.imports.length ?? 0) === 0 ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Brak plików w kolejce. Dodaj pierwszy plik przez „Wgraj plik”.
-        </p>
-      ) : null}
-
-      {(imports.data?.imports.length ?? 0) > 0 ? (
-        <div className="rounded-lg border border-border">
-          <Table data-testid="manual-imports-table">
-            <TableHeader>
-              <TableRow>
-                <TableHead>Źródło</TableHead>
-                <TableHead>Plik</TableHead>
-                <TableHead className="text-right">Rozmiar</TableHead>
-                <TableHead>SHA-256</TableHead>
-                <TableHead>Wgrane przez</TableHead>
-                <TableHead>Data</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead className="text-right">Akcje</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {imports.data?.imports.map((row) => (
-                <TableRow key={row.id} data-testid="manual-import-row">
-                  <TableCell className="font-medium">{row.source_key}</TableCell>
-                  <TableCell className="max-w-64 whitespace-normal">
-                    {row.filename}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    {formatImportBytes(row.bytes)}
-                  </TableCell>
-                  <TableCell>
-                    <code className="text-xs">{shortSha(row.content_sha256)}</code>
-                  </TableCell>
-                  <TableCell>{row.uploaded_by_username}</TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {formatDateTime(row.uploaded_at)}
-                  </TableCell>
-                  <TableCell>
-                    <ManualImportStatusBadge status={row.status} />
-                    {row.error ? (
-                      <p className="mt-1 max-w-56 whitespace-normal text-xs text-destructive">
-                        {row.error}
-                      </p>
-                    ) : null}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <div className="flex justify-end gap-1">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        aria-label={`Pobierz import ${row.id}`}
-                        onClick={() => void handleDownload(row)}
-                      >
-                        Pobierz
-                      </Button>
-                      {row.status === 'FAILED' ? (
-                        <>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            aria-label={`Ponów import ${row.id}`}
-                            disabled={retry.isPending}
-                            onClick={() => void handleRetry(row)}
-                          >
-                            Ponów
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            aria-label={`Usuń import ${row.id}`}
-                            onClick={() => {
-                              setDeleteError(null)
-                              setDeleteTarget(row)
-                            }}
-                          >
-                            Usuń
-                          </Button>
-                        </>
-                      ) : null}
-                    </div>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
-      ) : null}
+      </QueryState>
 
       <UploadImportDialog
         open={uploadOpen}
@@ -334,7 +449,7 @@ export function ManualImportsPage() {
         onOpenChange={setUploadOpen}
       />
 
-      <Dialog
+      <AlertDialog
         open={deleteTarget !== null}
         onOpenChange={(open) => {
           if (!open) {
@@ -343,42 +458,46 @@ export function ManualImportsPage() {
           }
         }}
       >
-        <DialogContent data-testid="manual-delete-confirm">
-          <DialogHeader>
-            <DialogTitle>Usunąć import?</DialogTitle>
-            <DialogDescription>
+        <AlertDialogContent data-testid="manual-delete-confirm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Usunąć import?</AlertDialogTitle>
+            <AlertDialogDescription>
               {deleteTarget
                 ? `Plik ${deleteTarget.filename} i jego archiwum zostaną trwale usunięte.`
-                : ''}
-            </DialogDescription>
-          </DialogHeader>
+                : 'Tej operacji nie można cofnąć.'}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
           {deleteError ? (
             <p
               role="alert"
-              className="rounded-lg border border-destructive/40 p-2 text-sm text-destructive"
+              className="rounded-lg border border-destructive/40 p-2 text-sm break-words text-destructive"
             >
               {deleteError}
             </p>
           ) : null}
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
+          <AlertDialogFooter>
+            <AlertDialogCancel
               disabled={remove.isPending}
-              onClick={() => setDeleteTarget(null)}
+              onClick={() => {
+                setDeleteTarget(null)
+                setDeleteError(null)
+              }}
             >
               Anuluj
-            </Button>
-            <Button
-              type="button"
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
               disabled={remove.isPending}
-              onClick={() => void handleDelete()}
+              onClick={(event) => {
+                event.preventDefault()
+                void handleDelete()
+              }}
             >
               {remove.isPending ? 'Usuwanie…' : 'Usuń import'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </section>
   )
 }

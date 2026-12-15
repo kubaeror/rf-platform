@@ -1,4 +1,4 @@
-import type { AriaRole, ReactNode } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
@@ -16,24 +16,23 @@ const TONE_VARIANT: Record<
   info: 'info',
 }
 
-export interface StatusBadgeProps {
+export interface StatusBadgeProps
+  extends Omit<ComponentProps<typeof Badge>, 'variant' | 'children'> {
   tone?: StatusTone
   children: ReactNode
-  role?: AriaRole
-  className?: string
 }
 
 /** Status badge wrapper mapping semantic tones to shared Badge variants. */
 export function StatusBadge({
   tone = 'neutral',
   children,
-  role,
   className,
+  ...props
 }: StatusBadgeProps) {
   return (
     <Badge
+      {...props}
       variant={TONE_VARIANT[tone]}
-      role={role}
       className={cn(className)}
     >
       {children}

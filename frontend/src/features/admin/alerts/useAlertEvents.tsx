@@ -1,10 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 
 import { apiFetch } from '@/lib/api'
-import {
-  ALERT_EVENT_STATUS_LABELS,
-  WATCHDOG_EVENT_LABELS,
-} from '@/lib/watchdogLabels'
+import { labelOf } from '@/lib/labels'
 import type { AlertEventsResponse } from '@/types/api'
 
 export interface AlertEventsParams {
@@ -18,12 +15,12 @@ export const ALERT_EVENTS_REFETCH_INTERVAL_MS = 15_000
 
 /** Map an `alert_events.status` value to its Polish label. */
 export function alertEventStatusLabel(status: string): string {
-  return ALERT_EVENT_STATUS_LABELS[status] ?? status
+  return labelOf('alertEventStatus', status)
 }
 
 /** Map an `alert_events.event_type` value to its Polish label. */
 export function alertEventTypeLabel(eventType: string): string {
-  return WATCHDOG_EVENT_LABELS[eventType] ?? eventType
+  return labelOf('watchdogEvent', eventType)
 }
 
 /**

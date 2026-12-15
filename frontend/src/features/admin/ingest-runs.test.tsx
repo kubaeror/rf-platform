@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse, type JsonBodyType } from 'msw'
 import { Route, Routes } from 'react-router-dom'
@@ -8,7 +8,7 @@ import { RequireAdmin } from '@/features/auth/RequireAdmin'
 import { RequireAuth } from '@/features/auth/RequireAuth'
 import { AdminIngestRunsPage } from '@/routes/AdminIngestRunsPage'
 import { server } from '@/test/msw'
-import { renderWithProviders } from '@/test/render'
+import { renderApp, renderWithProviders } from '@/test/render'
 import type { IngestRunSummary, Role } from '@/types/api'
 
 const INGEST_RUNS_PAGE_SIZE = 20
@@ -31,6 +31,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 function makeRun(overrides: Partial<IngestRunSummary> = {}): IngestRunSummary {
@@ -82,7 +83,7 @@ function ingestHandler(payload: () => JsonBodyType) {
   })
 }
 
-function renderPage() {
+function renderPage(route = '/admin/ingest-runs') {
   return renderWithProviders(
     <Routes>
       <Route element={<RequireAuth />}>
@@ -91,8 +92,22 @@ function renderPage() {
         </Route>
       </Route>
     </Routes>,
-    { route: '/admin/ingest-runs' },
+    { route },
   )
+}
+
+function installMobileMatchMedia() {
+  const mediaQuery = {
+    matches: true,
+    media: '(max-width: 767px)',
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(() => false),
+  }
+  vi.stubGlobal('matchMedia', vi.fn(() => mediaQuery))
 }
 
 async function chooseStatus(
@@ -162,6 +177,15 @@ describe('AdminIngestRunsPage', () => {
     expect(
       screen.getByRole('columnheader', { name: 'Scalone' }),
     ).toBeInTheDocument()
+    expect(
+      screen.getByRole('columnheader', { name: 'Zbiór danych' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('columnheader', { name: 'Migawka' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('columnheader', { name: 'Dataset' }),
+    ).not.toBeInTheDocument()
 
     const rows = screen.getAllByTestId('ingest-run-row')
     expect(rows).toHaveLength(3)
@@ -639,11 +663,18 @@ describe('AdminIngestRunsPage', () => {
 
     renderPage()
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Nie udało się pobrać historii importów.',
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
     )
+    expect(alert).not.toHaveTextContent('baza danych niedostępna')
+    expect(screen.queryByTestId('ingest-runs-table')).not.toBeInTheDocument()
+    expect(screen.queryByText('Brak importów do wyświetlenia.')).not.toBeInTheDocument()
     expect(
-      screen.getByRole('button', { name: 'Spróbuj ponownie' }),
+      screen.queryByRole('navigation', { name: 'Paginacja' }),
+    ).not.toBeInTheDocument()
+    expect(
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
     ).toBeInTheDocument()
   })
 
@@ -707,5 +738,220 @@ describe('AdminIngestRunsPage', () => {
       screen.queryByRole('columnheader', { name: /resource|sha/i }),
     ).not.toBeInTheDocument()
     expect(screen.queryByText(/resource_url|file_sha256/)).not.toBeInTheDocument()
+  })
+
+  it('restores status, source, sort and page from the URL and follows back navigation', async () => {
+    const runs = Array.from({ length: INGEST_RUNS_PAGE_SIZE }, (_, index) =>
+      makeRun({ id: index + 1, dataset_id: `dataset-${index}` }),
+    )
+    server.use(ingestHandler(() => pagePayload(runs, 45)))
+
+    const user = userEvent.setup()
+    const { router } = renderApp({
+      route: '/admin/ingest-runs?status=FAILED&source_type=osm&sort=status&order=asc&page=2',
+    })
+
+    expect(
+      await screen.findByRole('searchbox', { name: 'Źródło danych' }),
+    ).toHaveValue('osm')
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('status')).toBe('FAILED')
+      expect(last?.searchParams.get('source_type')).toBe('osm')
+      expect(last?.searchParams.get('sort')).toBe('status')
+      expect(last?.searchParams.get('order')).toBe('asc')
+      expect(last?.searchParams.get('offset')).toBe(
+        String(INGEST_RUNS_PAGE_SIZE),
+      )
+    })
+    expect(await screen.findByText('Strona 2 z 3')).toBeInTheDocument()
+
+    await chooseStatus(user, 'Zakończony')
+
+    await waitFor(() => {
+      expect(router.state.location.search).toContain('status=SUCCEEDED')
+      expect(router.state.location.search).not.toContain('page=')
+    })
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('status')).toBe('SUCCEEDED')
+      expect(last?.searchParams.get('offset')).toBe('0')
+    })
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe(
+        '?status=FAILED&source_type=osm&sort=status&order=asc&page=2',
+      )
+    })
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('status')).toBe('FAILED')
+      expect(last?.searchParams.get('source_type')).toBe('osm')
+      expect(last?.searchParams.get('offset')).toBe(
+        String(INGEST_RUNS_PAGE_SIZE),
+      )
+    })
+  })
+
+  it('keeps spaces while typing and debounces the trimmed source filter', async () => {
+    server.use(ingestHandler(() => pagePayload([makeRun()])))
+    const { router } = renderApp({ route: '/admin/ingest-runs' })
+    await screen.findByTestId('ingest-runs-table')
+    const requestCount = requests.length
+    const searchbox = screen.getByRole('searchbox', { name: 'Źródło danych' })
+
+    fireEvent.change(searchbox, { target: { value: 'osm ' } })
+
+    expect(searchbox).toHaveValue('osm ')
+    expect(router.state.location.search).toBe('')
+    expect(requests.length).toBe(requestCount)
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('?source_type=osm')
+    })
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('source_type')).toBe('osm')
+      expect(last?.searchParams.get('offset')).toBe('0')
+    })
+    expect(searchbox).toHaveValue('osm ')
+  })
+
+  it('drops invalid params, omits defaults with replace, and clears filters', async () => {
+    server.use(ingestHandler(() => pagePayload([makeRun()])))
+    const user = userEvent.setup()
+    const { router } = renderApp({
+      route: '/admin/ingest-runs?status=NOPE&sort=bad&order=up&page=0&extra=1',
+    })
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('')
+    })
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('status')).toBeNull()
+      expect(last?.searchParams.get('sort')).toBe('started_at')
+      expect(last?.searchParams.get('order')).toBe('desc')
+      expect(last?.searchParams.get('offset')).toBe('0')
+    })
+
+    const statusCombo = screen.getByRole('combobox', { name: 'Status' })
+    await user.click(statusCombo)
+    await user.click(await screen.findByRole('option', { name: 'Nieudany' }))
+    await waitFor(() =>
+      expect(router.state.location.search).toBe('?status=FAILED'),
+    )
+
+    fireEvent.change(
+      screen.getByRole('searchbox', { name: 'Źródło danych' }),
+      { target: { value: 'osm ' } },
+    )
+    await waitFor(() =>
+      expect(router.state.location.search).toContain('source_type=osm'),
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Wyczyść filtry' }))
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('')
+    })
+    expect(
+      screen.getByRole('searchbox', { name: 'Źródło danych' }),
+    ).toHaveValue('')
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('status')).toBeNull()
+      expect(last?.searchParams.get('source_type')).toBeNull()
+      expect(last?.searchParams.get('offset')).toBe('0')
+    })
+  })
+
+  it('renders ingest runs as mobile cards with priority fields and error details', async () => {
+    installMobileMatchMedia()
+    server.use(
+      ingestHandler(() =>
+        pagePayload([
+          makeRun({
+            id: 7,
+            status: 'FAILED',
+            phase: 'WRITE',
+            error: 'download failed',
+            started_at: '2026-03-02T10:00:00Z',
+          }),
+        ]),
+      ),
+    )
+
+    const user = userEvent.setup()
+    renderPage('/admin/ingest-runs?source_type=wykaz')
+
+    const wrapper = await screen.findByTestId('ingest-runs-table')
+    expect(
+      wrapper.querySelector('[data-slot="data-table"]'),
+    ).toHaveAttribute('data-mode', 'cards')
+    expect(
+      screen.queryByRole('table', { name: 'Historia importów' }),
+    ).not.toBeInTheDocument()
+
+    const card = await screen.findByTestId('ingest-run-row')
+    expect(within(card).getByText('Nieudany')).toBeInTheDocument()
+    expect(within(card).getByText('Zapis')).toBeInTheDocument()
+    expect(within(card).getByText('Nieznana wartość')).toBeInTheDocument()
+    expect(within(card).getByText('wykaz')).toBeInTheDocument()
+
+    await user.click(within(card).getByRole('button', { name: 'Pokaż błąd' }))
+    expect(
+      within(card).getByTestId('ingest-run-error-details'),
+    ).toHaveTextContent('download failed')
+  })
+
+  it('keeps the last known table when a background refetch fails', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    let calls = 0
+
+    server.use(
+      http.get('/api/v1/admin/ingest-runs', ({ request }) => {
+        requests.push(new URL(request.url))
+        calls += 1
+        if (calls === 1) {
+          return HttpResponse.json({
+            ...pagePayload([
+              makeRun({
+                id: 1,
+                status: 'RUNNING',
+                phase: 'WRITE',
+                finished_at: null,
+              }),
+            ]),
+          })
+        }
+        return HttpResponse.json(
+          { error: { code: 'internal', message: 'baza danych niedostępna' } },
+          { status: 500 },
+        )
+      }),
+    )
+
+    renderPage()
+    expect(await screen.findByTestId('ingest-runs-table')).toBeInTheDocument()
+    expect(screen.getAllByText('W toku').length).toBeGreaterThan(0)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+
+    expect(
+      await screen.findByText(
+        'Nie udało się odświeżyć historii importów. Pokazuję ostatnie znane dane.',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('ingest-runs-table')).toBeInTheDocument()
+    expect(
+      screen.queryByRole('navigation', { name: 'Paginacja' }),
+    ).not.toBeInTheDocument()
   })
 })

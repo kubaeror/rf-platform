@@ -64,12 +64,12 @@ export function DataStatusSummaryCards({ counts }: { counts: DataStatusCounts })
       </SummaryCard>
       <SummaryCard title="Rejestr" value={counts.registry_entries} testId="summary-registry" />
       <SummaryCard
-        title="Referencja"
+        title="Kanały referencyjne"
         value={counts.reference_channels}
         testId="summary-reference"
       />
       <SummaryCard
-        title="Live"
+        title="Na żywo"
         value={
           counts.live_repeaters + counts.live_sondes + counts.web_sdrs
         }

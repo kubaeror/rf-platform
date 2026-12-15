@@ -1,16 +1,21 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
-import { Badge } from '@/components/ui/badge'
+import { StatusBadge, type StatusTone } from '@/components/data/status-badge'
 import { apiDownload, apiFetch, apiUpload, type ApiError } from '@/lib/api'
-import { formatCount } from '@/lib/format'
+import { EMPTY_VALUE, formatCount } from '@/lib/format'
+import { isKnownLabel, labelOf } from '@/lib/labels'
 import type {
   ManualImportStatus,
   ManualImportSummary,
   ManualImportsResponse,
 } from '@/types/api'
 
+import { RawCode } from '../adminLabels'
+import { formatByteSize } from '../data-status/useDataStatus'
+
 export const MANUAL_IMPORTS_REFETCH_INTERVAL_MS = 15_000
 export const MANUAL_IMPORTS_SEARCH_DEBOUNCE_MS = 250
+export const MANUAL_IMPORTS_PAGE_SIZE = 20
 
 export const MANUAL_IMPORT_STATUSES: ManualImportStatus[] = [
   'UPLOADED',
@@ -19,15 +24,21 @@ export const MANUAL_IMPORT_STATUSES: ManualImportStatus[] = [
   'FAILED',
 ]
 
-const STATUS_LABELS: Record<string, string> = {
-  UPLOADED: 'W kolejce',
-  PARSING: 'Przetwarzanie',
-  SUCCEEDED: 'Sukces',
-  FAILED: 'Nieudany',
+export function manualImportStatusLabel(status: string): string {
+  return labelOf('manualImportStatus', status)
 }
 
-export function manualImportStatusLabel(status: string): string {
-  return STATUS_LABELS[status] ?? status
+export function manualImportStatusTone(status: string): StatusTone {
+  if (status === 'FAILED') {
+    return 'danger'
+  }
+  if (status === 'SUCCEEDED') {
+    return 'success'
+  }
+  if (status === 'PARSING') {
+    return 'info'
+  }
+  return 'warning'
 }
 
 export function manualImportStatusVariant(status: string) {
@@ -44,24 +55,24 @@ export function manualImportStatusVariant(status: string) {
 }
 
 export function ManualImportStatusBadge({ status }: { status: string }) {
+  const known = isKnownLabel('manualImportStatus', status)
+
   return (
-    <Badge variant={manualImportStatusVariant(status)} title={manualImportStatusLabel(status)}>
-      {status}
-    </Badge>
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
+      <StatusBadge tone={manualImportStatusTone(status)}>
+        {manualImportStatusLabel(status)}
+      </StatusBadge>
+      {!known ? <RawCode>{status}</RawCode> : null}
+    </span>
   )
 }
 
 export function formatImportBytes(bytes: number | null | undefined): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) {
-    return '—'
+    return EMPTY_VALUE
   }
-  if (bytes < 1024) {
-    return `${bytes} B`
-  }
-  if (bytes < 1024 * 1024) {
-    return `${(bytes / 1024).toFixed(1)} KiB`
-  }
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
+
+  return formatByteSize(bytes)
 }
 
 export function shortSha(sha: string): string {

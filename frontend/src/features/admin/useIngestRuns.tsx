@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 
 import { apiFetch } from '@/lib/api'
+import { labelOf } from '@/lib/labels'
 import type {
   IngestPhase,
   IngestRunSort,
@@ -32,25 +33,14 @@ export const INGEST_STATUSES = [
   { value: 'FAILED', label: 'Nieudany' },
 ] as const
 
-const STATUS_LABELS: Record<string, string> = Object.fromEntries(
-  INGEST_STATUSES.map((status) => [status.value, status.label]),
-)
-
-const PHASE_LABELS: Record<string, string> = {
-  DOWNLOAD: 'Pobieranie',
-  PARSE: 'Parsowanie',
-  WRITE: 'Zapis',
-  DONE: 'Zakończono',
-}
-
 /** Map an `ingest_runs.status` value to its Polish label. */
 export function ingestStatusLabel(status: string): string {
-  return STATUS_LABELS[status] ?? status
+  return labelOf('ingestStatus', status)
 }
 
 /** Map an `ingest_runs.phase` value to its Polish label. */
 export function ingestPhaseLabel(phase: IngestPhase): string {
-  return PHASE_LABELS[phase] ?? phase
+  return labelOf('ingestPhase', phase)
 }
 
 type IngestProgressRun = Pick<

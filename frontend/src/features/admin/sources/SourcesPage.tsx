@@ -1,18 +1,20 @@
-import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
+  DataTable,
+  type DataTableColumn,
+} from '@/components/data/data-table'
+import { EmptyState } from '@/components/data/empty-state'
+import { ErrorState } from '@/components/data/error-state'
+import { FilterBar } from '@/components/data/filter-bar'
+import { LoadingState } from '@/components/data/loading-state'
+import { QueryState } from '@/components/data/query-state'
+import { SearchField } from '@/components/data/search-field'
+import { StatusBadge } from '@/components/data/status-badge'
+import { PageHeader } from '@/components/layout/page-header'
+import { Button } from '@/components/ui/button'
+import { Field } from '@/components/ui/field'
 import {
   Select,
   SelectContent,
@@ -27,17 +29,22 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
+import { apiErrorMessage } from '@/lib/apiErrors'
 import { EMPTY_VALUE, formatDateTime } from '@/lib/format'
+import { labelOf } from '@/lib/labels'
 import type { SortDirection, SourceSort, SourceStatus } from '@/types/api'
 
+import { RawCode, SourceIdentifier } from '../adminLabels'
+import {
+  useAdminSearchState,
+  useDebouncedAdminField,
+} from '../adminUrlState'
+import { SortableHeader, sortAriaValue } from '../adminTable'
+import {
+  buildSourcesSearch,
+  emptySourcesSearch,
+  parseSourcesSearch,
+} from './sourcesSearch'
 import {
   formatSourceBudget,
   groupSourcesByCategory,
@@ -49,8 +56,7 @@ import {
   SourceStaleBadge,
   sourceAuthModeLabel,
   sourceFreshnessLabel,
-  sourceFreshnessVariant,
-  sourceLicenseLabel,
+  sourceFreshnessTone,
   useSources,
   sourceAcquisitionModeLabel,
   useUpdateSourceEnabled,
@@ -58,208 +64,25 @@ import {
   SOURCE_AUTH_MODES,
   SOURCE_CATEGORIES,
   SOURCE_LICENSE_STATUSES,
+  SOURCES_SEARCH_DEBOUNCE_MS,
   type SourcesParams,
 } from './useSources'
 
 const ALL = 'ALL'
 
-interface SourceSorting {
-  sort: SourceSort | null
-  order: SortDirection
-}
-
-const DEFAULT_SORTING: SourceSorting = { sort: null, order: 'asc' }
-
-const INITIAL_ORDER: Record<SourceSort, SortDirection> = {
-  key: 'asc',
-  name: 'asc',
-  category: 'asc',
-  data_freshness: 'asc',
-  last_success_at: 'desc',
-  enabled: 'asc',
-  updated_at: 'desc',
-}
-
-const SOURCE_COLUMN_COUNT = 11
-
-interface SortableHeadProps {
-  field: SourceSort
-  label: string
-  sorting: SourceSorting
+interface SourcesTableProps {
+  sources: SourceStatus[]
+  sorting: { sort: SourceSort | null; order: SortDirection }
   onSort: (sort: SourceSort) => void
-}
-
-function SortableHead({ field, label, sorting, onSort }: SortableHeadProps) {
-  const active = sorting.sort === field
-  const ariaSort = active
-    ? sorting.order === 'asc'
-      ? 'ascending'
-      : 'descending'
-    : 'none'
-
-  return (
-    <TableHead aria-sort={ariaSort}>
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        aria-label={`${label} — sortuj`}
-        onClick={() => onSort(field)}
-      >
-        {label}
-        {active ? (
-          sorting.order === 'asc' ? (
-            <ArrowUp aria-hidden="true" />
-          ) : (
-            <ArrowDown aria-hidden="true" />
-          )
-        ) : (
-          <ArrowUpDown aria-hidden="true" className="text-muted-foreground" />
-        )}
-      </Button>
-    </TableHead>
-  )
-}
-
-function SourceTableHeader({
-  sorting,
-  onSort,
-}: {
-  sorting: SourceSorting
-  onSort: (sort: SourceSort) => void
-}) {
-  return (
-    <TableHeader>
-      <TableRow>
-        <SortableHead
-          field="key"
-          label="Źródło"
-          sorting={sorting}
-          onSort={onSort}
-        />
-        <SortableHead
-          field="name"
-          label="Nazwa"
-          sorting={sorting}
-          onSort={onSort}
-        />
-        <SortableHead
-          field="category"
-          label="Kategoria"
-          sorting={sorting}
-          onSort={onSort}
-        />
-        <TableHead>Pozyskiwanie</TableHead>
-        <TableHead>Dostęp</TableHead>
-        <TableHead>Licencja</TableHead>
-        <SortableHead
-          field="data_freshness"
-          label="Świeżość"
-          sorting={sorting}
-          onSort={onSort}
-        />
-        <SortableHead
-          field="last_success_at"
-          label="Ostatni sukces"
-          sorting={sorting}
-          onSort={onSort}
-        />
-        <TableHead>Budżet</TableHead>
-        <SortableHead
-          field="enabled"
-          label="Flaga"
-          sorting={sorting}
-          onSort={onSort}
-        />
-        <TableHead className="text-right">Akcje</TableHead>
-      </TableRow>
-    </TableHeader>
-  )
-}
-
-function SourceRow({
-  source,
-  onOpenDetails,
-}: {
-  source: SourceStatus
   onOpenDetails: (source: SourceStatus) => void
-}) {
-  return (
-    <TableRow data-testid="source-row" data-source={source.key}>
-      <TableCell>
-        <div className="flex max-w-72 flex-col gap-1 whitespace-normal">
-          <span className="font-medium">{source.key}</span>
-          <div className="flex flex-wrap gap-1">
-            <SourceKeyBadge keyFree={source.key_free} />
-            {source.stale ? <SourceStaleBadge /> : null}
-          </div>
-        </div>
-      </TableCell>
-      <TableCell className="whitespace-normal">{source.name}</TableCell>
-      <TableCell>
-        <SourceCategoryBadge category={source.category} />
-      </TableCell>
-      <TableCell>
-        <SourceAcquisitionBadge
-          acquisitionMode={source.acquisition_mode}
-        />
-      </TableCell>
-      <TableCell>
-        <div className="flex flex-col gap-1">
-          <span>{sourceAuthModeLabel(source.auth_mode)}</span>
-          <span className="text-xs text-muted-foreground">
-            {source.key_free ? 'Bez opłat' : 'Wymaga płatnego klucza'}
-          </span>
-        </div>
-      </TableCell>
-      <TableCell>
-        <SourceLicenseBadge status={source.license_status} />
-      </TableCell>
-      <TableCell>
-        <Badge variant={sourceFreshnessVariant(source.data_freshness)}>
-          {sourceFreshnessLabel(source.data_freshness)}
-        </Badge>
-      </TableCell>
-      <TableCell className="text-muted-foreground">
-        {source.last_success_at
-          ? formatDateTime(source.last_success_at)
-          : 'Brak sukcesu'}
-      </TableCell>
-      <TableCell className="text-muted-foreground">
-        {formatSourceBudget(
-          source.budget_used_today,
-          source.budget_daily_limit,
-        )}
-      </TableCell>
-      <TableCell>
-        <SourceEnabledBadge enabled={source.enabled} />
-      </TableCell>
-      <TableCell className="text-right">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          aria-label={`Szczegóły źródła ${source.key}`}
-          onClick={() => onOpenDetails(source)}
-        >
-          Szczegóły
-        </Button>
-      </TableCell>
-    </TableRow>
-  )
 }
 
-function SourcesTable({
+function SourceGroupTable({
   sources,
   sorting,
   onSort,
   onOpenDetails,
-}: {
-  sources: SourceStatus[]
-  sorting: SourceSorting
-  onSort: (sort: SourceSort) => void
-  onOpenDetails: (source: SourceStatus) => void
-}) {
+}: SourcesTableProps) {
   const groups = useMemo(
     () =>
       groupSourcesByCategory(
@@ -269,42 +92,169 @@ function SourcesTable({
     [sorting.order, sorting.sort, sources],
   )
 
+  const sortHeader = (field: SourceSort, label: string) => (
+    <SortableHeader
+      field={field}
+      label={label}
+      activeField={sorting.sort}
+      order={sorting.order}
+      onSort={(next) => onSort(next as SourceSort)}
+    />
+  )
+
+  const columns: DataTableColumn<SourceStatus>[] = [
+    {
+      id: 'key',
+      header: sortHeader('key', 'Źródło'),
+      mobile: 'title',
+      ariaSort: sortAriaValue(sorting.sort, sorting.order, 'key'),
+      cell: (source) => (
+        <div className="flex min-w-0 flex-col gap-1">
+          <SourceIdentifier value={source.key} />
+          <div className="flex flex-wrap gap-1">
+            <SourceKeyBadge keyFree={source.key_free} />
+            {source.stale ? <SourceStaleBadge /> : null}
+          </div>
+        </div>
+      ),
+    },
+    {
+      id: 'name',
+      header: sortHeader('name', 'Nazwa'),
+      mobile: 'meta',
+      ariaSort: sortAriaValue(sorting.sort, sorting.order, 'name'),
+      cell: (source) => (
+        <span className="min-w-0 break-words">{source.name}</span>
+      ),
+    },
+    {
+      id: 'category',
+      header: sortHeader('category', 'Kategoria'),
+      mobile: 'meta',
+      ariaSort: sortAriaValue(sorting.sort, sorting.order, 'category'),
+      cell: (source) => <SourceCategoryBadge category={source.category} />,
+    },
+    {
+      id: 'acquisition',
+      header: 'Pozyskiwanie',
+      mobile: 'body',
+      cell: (source) => (
+        <SourceAcquisitionBadge acquisitionMode={source.acquisition_mode} />
+      ),
+    },
+    {
+      id: 'authMode',
+      header: 'Dostęp',
+      mobile: 'body',
+      cell: (source) => (
+        <div className="flex min-w-0 flex-col gap-1">
+          <span className="break-words">
+            {sourceAuthModeLabel(source.auth_mode)}
+          </span>
+          <span className="text-xs text-muted-foreground">
+            {source.key_free ? 'Bez opłat' : 'Wymaga płatnego klucza'}
+          </span>
+        </div>
+      ),
+    },
+    {
+      id: 'license',
+      header: 'Licencja',
+      mobile: 'body',
+      cell: (source) => (
+        <SourceLicenseBadge status={source.license_status} />
+      ),
+    },
+    {
+      id: 'freshness',
+      header: sortHeader('data_freshness', 'Świeżość'),
+      mobile: 'meta',
+      ariaSort: sortAriaValue(sorting.sort, sorting.order, 'data_freshness'),
+      cell: (source) => (
+        <StatusBadge tone={sourceFreshnessTone(source.data_freshness)}>
+          {sourceFreshnessLabel(source.data_freshness)}
+        </StatusBadge>
+      ),
+    },
+    {
+      id: 'lastSuccess',
+      header: sortHeader('last_success_at', 'Ostatni sukces'),
+      mobile: 'body',
+      ariaSort: sortAriaValue(sorting.sort, sorting.order, 'last_success_at'),
+      cell: (source) => (
+        <span className="text-muted-foreground">
+          {source.last_success_at
+            ? formatDateTime(source.last_success_at)
+            : 'Brak sukcesu'}
+        </span>
+      ),
+    },
+    {
+      id: 'budget',
+      header: 'Budżet',
+      mobile: 'body',
+      cell: (source) => (
+        <span className="text-muted-foreground">
+          {formatSourceBudget(
+            source.budget_used_today,
+            source.budget_daily_limit,
+          )}
+        </span>
+      ),
+    },
+    {
+      id: 'enabled',
+      header: sortHeader('enabled', 'Flaga'),
+      mobile: 'meta',
+      ariaSort: sortAriaValue(sorting.sort, sorting.order, 'enabled'),
+      cell: (source) => <SourceEnabledBadge enabled={source.enabled} />,
+    },
+    {
+      id: 'actions',
+      header: 'Akcje',
+      align: 'right',
+      mobile: 'actions',
+      cell: (source) => (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-label={`Szczegóły źródła ${source.key}`}
+          onClick={() => onOpenDetails(source)}
+        >
+          Szczegóły
+        </Button>
+      ),
+    },
+  ]
+
   return (
-    <div className="rounded-lg border border-border">
-      <Table data-testid="sources-table">
-        <SourceTableHeader sorting={sorting} onSort={onSort} />
-        {groups.map((group) => (
-          <TableBody
-            key={group.category}
-            data-testid="source-category-group"
-            data-category={group.category}
-          >
-            <TableRow className="bg-muted/40 hover:bg-muted/40">
-              <TableHead
-                scope="colgroup"
-                colSpan={SOURCE_COLUMN_COUNT}
-                data-testid="source-category-heading"
-                data-category={group.category}
-                className="py-2"
-              >
-                <div className="flex items-center gap-2">
-                  <SourceCategoryBadge category={group.category} />
-                  <span className="text-xs font-normal text-muted-foreground">
-                    {group.sources.length}
-                  </span>
-                </div>
-              </TableHead>
-            </TableRow>
-            {group.sources.map((source) => (
-              <SourceRow
-                key={source.key}
-                source={source}
-                onOpenDetails={onOpenDetails}
-              />
-            ))}
-          </TableBody>
-        ))}
-      </Table>
+    <div data-testid="sources-table" className="min-w-0">
+      <DataTable
+        rows={sources}
+        columns={columns}
+        groups={groups.map((group) => ({
+          key: group.category,
+          rows: group.sources,
+          testId: 'source-category-group',
+          headingTestId: 'source-category-heading',
+          attributes: { 'data-category': group.category },
+          label: (
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-semibold">
+                {labelOf('sourceCategory', group.category)}
+              </h2>
+              <span className="text-xs font-normal text-muted-foreground">
+                {group.sources.length}
+              </span>
+            </div>
+          ),
+        }))}
+        rowKey={(source) => source.key}
+        rowTestId={() => 'source-row'}
+        rowAttributes={(source) => ({ 'data-source': source.key })}
+        ariaLabel="Źródła"
+      />
     </div>
   )
 }
@@ -319,9 +269,9 @@ function DetailItem({
   className?: string
 }) {
   return (
-    <div className={`flex flex-col gap-0.5 ${className ?? ''}`}>
+    <div className={`flex min-w-0 flex-col gap-0.5 ${className ?? ''}`}>
       <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="break-words text-sm">{children}</dd>
+      <dd className="min-w-0 text-sm break-words">{children}</dd>
     </div>
   )
 }
@@ -338,6 +288,22 @@ function SourceDetailDrawer({
   const updateSource = useUpdateSourceEnabled()
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [confirmError, setConfirmError] = useState<string | null>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const cancelRef = useRef<HTMLButtonElement>(null)
+  const wasConfirmingRef = useRef(false)
+
+  useEffect(() => {
+    if (confirmOpen) {
+      wasConfirmingRef.current = true
+      cancelRef.current?.focus()
+      return
+    }
+
+    if (wasConfirmingRef.current) {
+      wasConfirmingRef.current = false
+      triggerRef.current?.focus()
+    }
+  }, [confirmOpen])
 
   async function confirmToggle() {
     setConfirmError(null)
@@ -349,26 +315,34 @@ function SourceDetailDrawer({
       })
       onUpdated(updated)
       setConfirmOpen(false)
-    } catch {
+    } catch (error) {
       setConfirmError(
-        'Źródło nie ma zatwierdzonej licencji lub nie jest darmowe.',
+        apiErrorMessage(error, 'Nie udało się zmienić flagi źródła.'),
       )
     }
+  }
+
+  function cancelConfirm() {
+    setConfirmError(null)
+    setConfirmOpen(false)
   }
 
   return (
     <Sheet open onOpenChange={(open) => (!open ? onClose() : undefined)}>
       <SheetContent
         side="right"
-        className="w-full overflow-y-auto sm:max-w-xl"
+        size="xl"
+        className="w-full overflow-x-hidden"
         data-testid="source-detail-drawer"
       >
         <SheetHeader>
-          <SheetTitle>{source.key}</SheetTitle>
-          <SheetDescription>{source.name}</SheetDescription>
+          <SheetTitle>{source.name || source.key}</SheetTitle>
+          <SheetDescription>
+            <SourceIdentifier value={source.key} />
+          </SheetDescription>
         </SheetHeader>
 
-        <div className="flex flex-col gap-4 px-4 pb-6">
+        <div className="flex min-w-0 flex-col gap-4 px-4 pb-6">
           <div className="flex flex-wrap items-center gap-2">
             <SourceEnabledBadge enabled={source.enabled} />
             <SourceCategoryBadge category={source.category} />
@@ -376,9 +350,9 @@ function SourceDetailDrawer({
             {source.stale ? <SourceStaleBadge /> : null}
           </div>
 
-          <dl className="grid gap-3 sm:grid-cols-2">
+          <dl className="grid min-w-0 gap-3 sm:grid-cols-2">
             <DetailItem label="Kategoria">
-              {source.category}
+              <SourceCategoryBadge category={source.category} />
             </DetailItem>
             <DetailItem label="Dostęp">
               {sourceAuthModeLabel(source.auth_mode)}
@@ -388,20 +362,21 @@ function SourceDetailDrawer({
             </DetailItem>
             <DetailItem label="Status licencji">
               <SourceLicenseBadge status={source.license_status} />
-              <span className="ml-2 text-xs text-muted-foreground">
-                {sourceLicenseLabel(source.license_status)}
-              </span>
             </DetailItem>
             <DetailItem label="Atrybucja">
               {source.attribution ?? EMPTY_VALUE}
             </DetailItem>
             <DetailItem label="Świeżość">
-              {sourceFreshnessLabel(source.data_freshness)}
+              <StatusBadge tone={sourceFreshnessTone(source.data_freshness)}>
+                {sourceFreshnessLabel(source.data_freshness)}
+              </StatusBadge>
             </DetailItem>
             <DetailItem label="Zmienna klucza (nazwa)">
-              <code className="break-all text-xs">
-                {source.api_key_env ?? EMPTY_VALUE}
-              </code>
+              {source.api_key_env ? (
+                <RawCode>{source.api_key_env}</RawCode>
+              ) : (
+                EMPTY_VALUE
+              )}
             </DetailItem>
             <DetailItem label="Interwał odświeżania">
               {source.refresh_interval_secs
@@ -430,9 +405,11 @@ function SourceDetailDrawer({
                 : EMPTY_VALUE}
             </DetailItem>
             <DetailItem label="Ostatni snapshot" className="sm:col-span-2">
-              <code className="break-all text-xs">
-                {source.last_snapshot_key ?? EMPTY_VALUE}
-              </code>
+              {source.last_snapshot_key ? (
+                <RawCode>{source.last_snapshot_key}</RawCode>
+              ) : (
+                EMPTY_VALUE
+              )}
             </DetailItem>
             <DetailItem label="Zasady / licencja (URL)" className="sm:col-span-2">
               {source.terms_url ? (
@@ -450,7 +427,10 @@ function SourceDetailDrawer({
             </DetailItem>
             <DetailItem label="Ostatni błąd" className="sm:col-span-2">
               {source.last_error ? (
-                <span role="alert" className="text-destructive">
+                <span
+                  role="alert"
+                  className="block max-w-full break-words text-destructive"
+                >
                   {source.last_error}
                 </span>
               ) : (
@@ -459,366 +439,444 @@ function SourceDetailDrawer({
             </DetailItem>
           </dl>
 
-          <div className="flex flex-col gap-2 rounded-lg border border-border p-3">
+          <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-border p-3">
             <div className="flex flex-wrap items-start justify-between gap-2">
-              <div className="flex flex-col gap-1">
+              <div className="flex min-w-0 flex-col gap-1">
                 <span className="text-sm font-medium">Flaga katalogowa</span>
                 <span className="max-w-96 text-xs text-muted-foreground">
                   Włączenie wymaga zatwierdzonej licencji i darmowego dostępu.
                 </span>
               </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={updateSource.isPending}
-                onClick={() => {
-                  setConfirmError(null)
-                  setConfirmOpen(true)
-                }}
-              >
-                Zmień flagę
-              </Button>
+              {!confirmOpen ? (
+                <Button
+                  ref={triggerRef}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={updateSource.isPending}
+                  onClick={() => {
+                    setConfirmError(null)
+                    setConfirmOpen(true)
+                  }}
+                >
+                  Zmień flagę
+                </Button>
+              ) : null}
             </div>
+
+            {confirmOpen ? (
+              <div
+                data-testid="source-flag-confirm"
+                role="group"
+                aria-label="Potwierdzenie zmiany flagi źródła"
+                className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-muted/30 p-3"
+              >
+                <h3 className="text-sm font-medium">Zmienić flagę źródła?</h3>
+                <p className="text-sm break-words text-muted-foreground">
+                  {source.enabled
+                    ? `Wyłączyć źródło ${source.key}?`
+                    : `Włączyć źródło ${source.key}?`}
+                </p>
+
+                {confirmError ? (
+                  <p
+                    role="alert"
+                    className="rounded-lg border border-destructive/40 p-2 text-sm break-words text-destructive"
+                  >
+                    {confirmError}
+                  </p>
+                ) : null}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    ref={cancelRef}
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={updateSource.isPending}
+                    onClick={cancelConfirm}
+                  >
+                    Anuluj
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={updateSource.isPending}
+                    onClick={() => void confirmToggle()}
+                  >
+                    {updateSource.isPending ? 'Zapisywanie…' : 'Zapisz flagę'}
+                  </Button>
+                </div>
+              </div>
+            ) : null}
           </div>
         </div>
-
-        <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-          <DialogContent data-testid="source-flag-confirm">
-            <DialogHeader>
-              <DialogTitle>Zmienić flagę źródła?</DialogTitle>
-              <DialogDescription>
-                {source.enabled
-                  ? `Wyłączyć źródło ${source.key}?`
-                  : `Włączyć źródło ${source.key}?`}
-              </DialogDescription>
-            </DialogHeader>
-
-            {confirmError ? (
-              <p
-                role="alert"
-                className="rounded-lg border border-destructive/40 p-2 text-sm text-destructive"
-              >
-                {confirmError}
-              </p>
-            ) : null}
-
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={updateSource.isPending}
-                onClick={() => setConfirmOpen(false)}
-              >
-                Anuluj
-              </Button>
-              <Button
-                type="button"
-                disabled={updateSource.isPending}
-                onClick={() => void confirmToggle()}
-              >
-                {updateSource.isPending ? 'Zapisywanie…' : 'Zapisz flagę'}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
       </SheetContent>
     </Sheet>
   )
 }
 
-function FilterSelect({
-  label,
-  ariaLabel,
-  value,
-  onChange,
-  children,
-}: {
-  label: string
-  ariaLabel: string
-  value: string
-  onChange: (value: string) => void
-  children: ReactNode
-}) {
-  return (
-    <div className="flex flex-col gap-1">
-      <span className="text-xs text-muted-foreground">{label}</span>
-      <Select value={value} onValueChange={onChange}>
-        <SelectTrigger aria-label={ariaLabel} className="w-48">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>{children}</SelectContent>
-      </Select>
-    </div>
-  )
-}
-
 export function SourcesPage() {
-  const [category, setCategory] = useState<string>(ALL)
-  const [authMode, setAuthMode] = useState<string>(ALL)
-  const [acquisitionMode, setAcquisitionMode] = useState<string>(ALL)
-  const [keyFree, setKeyFree] = useState<string>(ALL)
-  const [licenseStatus, setLicenseStatus] = useState<string>(ALL)
-  const [enabled, setEnabled] = useState<string>(ALL)
-  const [stale, setStale] = useState<string>(ALL)
-  const [sorting, setSorting] = useState<SourceSorting>(DEFAULT_SORTING)
-  const [search, setSearch] = useState('')
-  const [debouncedSearch, setDebouncedSearch] = useState('')
-  const [selectedSource, setSelectedSource] = useState<SourceStatus | null>(null)
-
-  useEffect(() => {
-    if (search === debouncedSearch) {
-      return
-    }
-
-    const timer = setTimeout(() => {
-      setDebouncedSearch(search)
-    }, 250)
-
-    return () => clearTimeout(timer)
-  }, [debouncedSearch, search])
-
-  const query = debouncedSearch.trim()
+  const { value, writeSearch } = useAdminSearchState({
+    parse: parseSourcesSearch,
+    build: buildSourcesSearch,
+  })
+  const searchField = useDebouncedAdminField({
+    urlValue: value.q,
+    onCommit: (next) => writeSearch({ ...value, q: next }),
+    delayMs: SOURCES_SEARCH_DEBOUNCE_MS,
+  })
+  const [selectedSource, setSelectedSource] = useState<SourceStatus | null>(
+    null,
+  )
 
   const params = useMemo<SourcesParams>(
     () => ({
-      category: category === ALL ? undefined : category,
-      auth_mode: authMode === ALL ? undefined : authMode,
+      category: value.category === ALL ? undefined : value.category,
+      auth_mode: value.auth_mode === ALL ? undefined : value.auth_mode,
       acquisition_mode:
-        acquisitionMode === ALL ? undefined : acquisitionMode,
-      key_free: keyFree === ALL ? undefined : keyFree === 'true',
-      license_status: licenseStatus === ALL ? undefined : licenseStatus,
-      enabled: enabled === ALL ? undefined : enabled === 'true',
-      stale: stale === ALL ? undefined : stale === 'true',
-      q: query || undefined,
-      sort: sorting.sort ?? undefined,
-      order: sorting.sort ? sorting.order : undefined,
+        value.acquisition_mode === ALL ? undefined : value.acquisition_mode,
+      key_free:
+        value.key_free === ALL ? undefined : value.key_free === 'true',
+      license_status:
+        value.license_status === ALL ? undefined : value.license_status,
+      enabled: value.enabled === ALL ? undefined : value.enabled === 'true',
+      stale: value.stale === ALL ? undefined : value.stale === 'true',
+      q: value.q || undefined,
+      sort: value.sort ?? undefined,
+      order: value.sort ? value.order : undefined,
     }),
     [
-      acquisitionMode,
-      authMode,
-      category,
-      enabled,
-      keyFree,
-      licenseStatus,
-      query,
-      sorting.order,
-      sorting.sort,
-      stale,
+      value.acquisition_mode,
+      value.auth_mode,
+      value.category,
+      value.enabled,
+      value.key_free,
+      value.license_status,
+      value.order,
+      value.q,
+      value.sort,
+      value.stale,
     ],
   )
 
-  const { data, isPending, isError, refetch } = useSources(params)
+  const { data, isPending, isError, error, refetch } = useSources(params)
   const sources = data?.sources ?? []
-
   const hasActiveFilters =
-    category !== ALL ||
-    authMode !== ALL ||
-    acquisitionMode !== ALL ||
-    keyFree !== ALL ||
-    licenseStatus !== ALL ||
-    enabled !== ALL ||
-    stale !== ALL ||
-    search.trim() !== ''
+    value.category !== ALL ||
+    value.auth_mode !== ALL ||
+    value.acquisition_mode !== ALL ||
+    value.key_free !== ALL ||
+    value.license_status !== ALL ||
+    value.enabled !== ALL ||
+    value.stale !== ALL ||
+    value.q !== '' ||
+    searchField.value.trim() !== ''
 
   function changeSort(nextSort: SourceSort) {
-    setSorting((current) =>
-      current.sort === nextSort
-        ? {
-            sort: current.sort,
-            order: current.order === 'asc' ? 'desc' : 'asc',
-          }
-        : { sort: nextSort, order: INITIAL_ORDER[nextSort] },
-    )
+    const nextOrder: SortDirection =
+      value.sort === nextSort
+        ? value.order === 'asc'
+          ? 'desc'
+          : 'asc'
+        : nextSort === 'last_success_at' || nextSort === 'updated_at'
+          ? 'desc'
+          : 'asc'
+
+    writeSearch({ ...value, sort: nextSort, order: nextOrder })
   }
 
   function clearFilters() {
-    setCategory(ALL)
-    setAuthMode(ALL)
-    setAcquisitionMode(ALL)
-    setKeyFree(ALL)
-    setLicenseStatus(ALL)
-    setEnabled(ALL)
-    setStale(ALL)
-    setSearch('')
-    setDebouncedSearch('')
+    searchField.reset('')
+    writeSearch({
+      ...emptySourcesSearch(),
+      sort: value.sort,
+      order: value.order,
+    })
   }
+
+  const queryPending = isPending && !data
+  const queryError = isError && sources.length === 0
+  const queryEmpty = !isPending && !isError && sources.length === 0
 
   return (
     <section
       data-testid="admin-sources-page"
-      aria-labelledby="admin-sources-title"
-      className="flex h-full flex-col gap-4 overflow-y-auto p-6"
+      aria-label="Źródła"
+      className="@container flex min-w-0 flex-col gap-4"
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex flex-col gap-1">
-          <h2 id="admin-sources-title" className="text-lg font-semibold">
-            Źródła
-          </h2>
-          <p className="text-sm text-muted-foreground">
-            Katalog źródeł, licencje, świeżość i budżety pobierania. Widok
-            odświeża się co 30 sekund.
-          </p>
-        </div>
-        <Link
-          to="/admin/manual-imports"
-          className="inline-flex h-8 items-center rounded-lg border border-border px-3 text-sm underline-offset-4 hover:underline"
-        >
-          Importy ręczne
-        </Link>
-      </div>
-
-      <div className="flex flex-wrap items-end gap-3">
-        <div className="flex flex-col gap-1">
-          <span className="text-xs text-muted-foreground">Szukaj</span>
-          <Input
-            type="search"
-            aria-label="Szukaj źródła"
-            placeholder="np. RRL"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            className="w-56"
-          />
-        </div>
-
-        <FilterSelect
-          label="Kategoria"
-          ariaLabel="Filtr kategorii"
-          value={category}
-          onChange={setCategory}
-        >
-          <SelectItem value={ALL}>Wszystkie kategorie</SelectItem>
-          {SOURCE_CATEGORIES.map((option) => (
-            <SelectItem key={option} value={option}>
-              {option}
-            </SelectItem>
-          ))}
-        </FilterSelect>
-
-        <FilterSelect
-          label="Dostęp"
-          ariaLabel="Filtr dostępu"
-          value={authMode}
-          onChange={setAuthMode}
-        >
-          <SelectItem value={ALL}>Wszystkie tryby</SelectItem>
-          {SOURCE_AUTH_MODES.map((option) => (
-            <SelectItem key={option} value={option}>
-              {sourceAuthModeLabel(option)}
-            </SelectItem>
-          ))}
-        </FilterSelect>
-
-        <FilterSelect
-          label="Pozyskiwanie"
-          ariaLabel="Filtr pozyskiwania"
-          value={acquisitionMode}
-          onChange={setAcquisitionMode}
-        >
-          <SelectItem value={ALL}>Wszystkie tryby</SelectItem>
-          {SOURCE_ACQUISITION_MODES.map((option) => (
-            <SelectItem key={option} value={option}>
-              {sourceAcquisitionModeLabel(option)}
-            </SelectItem>
-          ))}
-        </FilterSelect>
-
-        <FilterSelect
-          label="Klucz"
-          ariaLabel="Filtr klucza"
-          value={keyFree}
-          onChange={setKeyFree}
-        >
-          <SelectItem value={ALL}>Wszystkie</SelectItem>
-          <SelectItem value="true">Darmowy</SelectItem>
-          <SelectItem value="false">Płatny</SelectItem>
-        </FilterSelect>
-
-        <FilterSelect
-          label="Licencja"
-          ariaLabel="Filtr licencji"
-          value={licenseStatus}
-          onChange={setLicenseStatus}
-        >
-          <SelectItem value={ALL}>Wszystkie statusy</SelectItem>
-          {SOURCE_LICENSE_STATUSES.map((option) => (
-            <SelectItem key={option} value={option}>
-              {option}
-            </SelectItem>
-          ))}
-        </FilterSelect>
-
-        <FilterSelect
-          label="Flaga"
-          ariaLabel="Filtr flagi"
-          value={enabled}
-          onChange={setEnabled}
-        >
-          <SelectItem value={ALL}>Wszystkie flagi</SelectItem>
-          <SelectItem value="true">Włączone</SelectItem>
-          <SelectItem value="false">Wyłączone</SelectItem>
-        </FilterSelect>
-
-        <FilterSelect
-          label="Świeżość"
-          ariaLabel="Filtr świeżości"
-          value={stale}
-          onChange={setStale}
-        >
-          <SelectItem value={ALL}>Wszystkie</SelectItem>
-          <SelectItem value="true">Nieświeże</SelectItem>
-          <SelectItem value="false">Świeże</SelectItem>
-        </FilterSelect>
-
-        {hasActiveFilters ? (
-          <Button type="button" variant="ghost" size="sm" onClick={clearFilters}>
-            Wyczyść filtry
+      <PageHeader
+        title="Źródła"
+        description="Katalog źródeł, licencje, świeżość i budżety pobierania. Widok odświeża się co 30 sekund."
+        actions={
+          <Button asChild variant="outline">
+            <Link to="/admin/manual-imports">Importy ręczne</Link>
           </Button>
-        ) : null}
-      </div>
+        }
+      />
 
-      {isError ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
-        >
-          <p>
-            {sources.length > 0
-              ? 'Nie udało się odświeżyć katalogu źródeł. Pokazuję ostatnie znane dane.'
-              : 'Nie udało się pobrać katalogu źródeł.'}
-          </p>
-          <button
-            type="button"
-            className="mt-2 min-h-8 underline underline-offset-4"
-            onClick={() => void refetch()}
-          >
-            Spróbuj ponownie
-          </button>
-        </div>
-      ) : null}
-
-      {isPending ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie katalogu źródeł…
-        </p>
-      ) : null}
-
-      {!isPending && !isError && sources.length === 0 ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          {hasActiveFilters
-            ? 'Brak źródeł spełniających wybrane filtry.'
-            : 'Katalog źródeł jest pusty.'}
-        </p>
-      ) : null}
-
-      {sources.length > 0 ? (
-        <SourcesTable
-          sources={sources}
-          sorting={sorting}
-          onSort={changeSort}
-          onOpenDetails={setSelectedSource}
+      <FilterBar onClear={clearFilters} hasActiveFilters={hasActiveFilters}>
+        <SearchField
+          label="Szukaj"
+          ariaLabel="Szukaj źródła"
+          placeholder="np. RRL"
+          value={searchField.value}
+          onChange={searchField.onChange}
+          className="min-w-0 flex-1 basis-full sm:basis-64"
         />
-      ) : null}
+
+        <Field
+          id="sources-category-filter"
+          label="Kategoria"
+          className="min-w-0 flex-1 basis-full sm:basis-48"
+        >
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.category}
+              onValueChange={(next) =>
+                writeSearch({ ...value, category: next })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr kategorii"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>Wszystkie kategorie</SelectItem>
+                {SOURCE_CATEGORIES.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {labelOf('sourceCategory', option)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+
+        <Field
+          id="sources-auth-filter"
+          label="Dostęp"
+          className="min-w-0 flex-1 basis-full sm:basis-48"
+        >
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.auth_mode}
+              onValueChange={(next) =>
+                writeSearch({ ...value, auth_mode: next })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr dostępu"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>Wszystkie tryby</SelectItem>
+                {SOURCE_AUTH_MODES.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {sourceAuthModeLabel(option)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+
+        <Field
+          id="sources-acquisition-filter"
+          label="Pozyskiwanie"
+          className="min-w-0 flex-1 basis-full sm:basis-48"
+        >
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.acquisition_mode}
+              onValueChange={(next) =>
+                writeSearch({ ...value, acquisition_mode: next })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr pozyskiwania"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>Wszystkie tryby</SelectItem>
+                {SOURCE_ACQUISITION_MODES.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {sourceAcquisitionModeLabel(option)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+
+        <Field
+          id="sources-key-filter"
+          label="Klucz"
+          className="min-w-0 flex-1 basis-full sm:basis-40"
+        >
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.key_free}
+              onValueChange={(next) =>
+                writeSearch({ ...value, key_free: next as typeof value.key_free })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr klucza"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>Wszystkie</SelectItem>
+                <SelectItem value="true">Darmowy</SelectItem>
+                <SelectItem value="false">Płatny</SelectItem>
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+
+        <Field
+          id="sources-license-filter"
+          label="Licencja"
+          className="min-w-0 flex-1 basis-full sm:basis-48"
+        >
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.license_status}
+              onValueChange={(next) =>
+                writeSearch({ ...value, license_status: next })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr licencji"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>Wszystkie statusy</SelectItem>
+                {SOURCE_LICENSE_STATUSES.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {labelOf('licenseStatus', option)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+
+        <Field
+          id="sources-enabled-filter"
+          label="Flaga"
+          className="min-w-0 flex-1 basis-full sm:basis-40"
+        >
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.enabled}
+              onValueChange={(next) =>
+                writeSearch({ ...value, enabled: next as typeof value.enabled })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr flagi"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>Wszystkie flagi</SelectItem>
+                <SelectItem value="true">Włączone</SelectItem>
+                <SelectItem value="false">Wyłączone</SelectItem>
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+
+        <Field
+          id="sources-stale-filter"
+          label="Świeżość"
+          className="min-w-0 flex-1 basis-full sm:basis-40"
+        >
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.stale}
+              onValueChange={(next) =>
+                writeSearch({ ...value, stale: next as typeof value.stale })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr świeżości"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>Wszystkie</SelectItem>
+                <SelectItem value="true">Nieświeże</SelectItem>
+                <SelectItem value="false">Świeże</SelectItem>
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+      </FilterBar>
+
+      <QueryState
+        isPending={queryPending}
+        isError={queryError}
+        error={error}
+        onRetry={() => void refetch()}
+        errorFallback="Nie udało się pobrać katalogu źródeł."
+        isEmpty={queryEmpty}
+        loading={<LoadingState variant="table" />}
+        empty={
+          <EmptyState
+            title={
+              hasActiveFilters
+                ? 'Brak źródeł spełniających wybrane filtry.'
+                : 'Katalog źródeł jest pusty.'
+            }
+          />
+        }
+      >
+        <div className="flex min-w-0 flex-col gap-3">
+          {isError ? (
+            <ErrorState
+              message="Nie udało się odświeżyć katalogu źródeł. Pokazuję ostatnie znane dane."
+              onRetry={() => void refetch()}
+            />
+          ) : null}
+
+          {sources.length > 0 ? (
+            <SourceGroupTable
+              sources={sources}
+              sorting={{ sort: value.sort, order: value.order }}
+              onSort={changeSort}
+              onOpenDetails={setSelectedSource}
+            />
+          ) : null}
+        </div>
+      </QueryState>
 
       {selectedSource ? (
         <SourceDetailDrawer

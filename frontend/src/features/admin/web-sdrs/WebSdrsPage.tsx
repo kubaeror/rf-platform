@@ -2,16 +2,27 @@ import { useState } from 'react'
 import { Ellipsis } from 'lucide-react'
 import { toast } from 'sonner'
 
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+  DataTable,
+  type DataTableColumn,
+} from '@/components/data/data-table'
+import { EmptyState } from '@/components/data/empty-state'
+import { ErrorState } from '@/components/data/error-state'
+import { LoadingState } from '@/components/data/loading-state'
+import { QueryState } from '@/components/data/query-state'
+import { StatusBadge, type StatusTone } from '@/components/data/status-badge'
+import { PageHeader } from '@/components/layout/page-header'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -19,30 +30,25 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
-import { EMPTY_VALUE, formatDateTime, liveStatusLabel } from '@/lib/format'
+import { apiErrorMessage } from '@/lib/apiErrors'
+import { EMPTY_VALUE, formatDateTime } from '@/lib/format'
+import { isKnownLabel, labelOf } from '@/lib/labels'
 import type { AdminWebSdrSummary } from '@/types/api'
 
+import { RawCode } from '../adminLabels'
 import { WebSdrDialog } from './WebSdrDialog'
 import { useDeleteWebSdr, useUpdateWebSdr, useWebSdrs } from './useWebSdrs'
 
-function statusVariant(status: string) {
+function statusTone(status: string): StatusTone {
   if (status === 'ONLINE') {
-    return 'secondary' as const
+    return 'success'
   }
 
   if (status === 'OFFLINE') {
-    return 'destructive' as const
+    return 'danger'
   }
 
-  return 'outline' as const
+  return 'neutral'
 }
 
 function safeHttpUrl(value: string): string | null {
@@ -79,101 +85,142 @@ function ReceiverTable({
   onToggleActive: (receiver: AdminWebSdrSummary) => void
   onDelete: (receiver: AdminWebSdrSummary) => void
 }) {
-  return (
-    <Table data-testid="web-sdrs-table">
-      <TableHeader>
-        <TableRow>
-          <TableHead>Nazwa</TableHead>
-          <TableHead>URL</TableHead>
-          <TableHead>Lokalizacja</TableHead>
-          <TableHead>Pasma</TableHead>
-          <TableHead>Status</TableHead>
-          <TableHead>Ostatnie sprawdzenie</TableHead>
-          <TableHead>Aktywny</TableHead>
-          <TableHead className="text-right">Akcje</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {receivers.map((receiver) => {
-          const href = safeHttpUrl(receiver.url)
+  const columns: DataTableColumn<AdminWebSdrSummary>[] = [
+    {
+      id: 'name',
+      header: 'Nazwa',
+      mobile: 'title',
+      cell: (receiver) => (
+        <span className="font-medium break-words">{receiver.name}</span>
+      ),
+    },
+    {
+      id: 'url',
+      header: 'URL',
+      mobile: 'body',
+      cell: (receiver) => {
+        const href = safeHttpUrl(receiver.url)
+        return href ? (
+          <a
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="break-all underline underline-offset-4"
+          >
+            {receiver.url}
+          </a>
+        ) : (
+          <span className="break-all">{receiver.url}</span>
+        )
+      },
+    },
+    {
+      id: 'location',
+      header: 'Lokalizacja',
+      mobile: 'meta',
+      cell: (receiver) => (
+        <span className="text-muted-foreground">{locationLabel(receiver)}</span>
+      ),
+    },
+    {
+      id: 'bands',
+      header: 'Pasma',
+      mobile: 'meta',
+      cell: (receiver) => (
+        <span className="text-muted-foreground">
+          {receiver.bands ?? EMPTY_VALUE}
+        </span>
+      ),
+    },
+    {
+      id: 'status',
+      header: 'Status',
+      mobile: 'meta',
+      cell: (receiver) => (
+        <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
+          <StatusBadge tone={statusTone(receiver.status)}>
+            {labelOf('liveStatus', receiver.status)}
+          </StatusBadge>
+          {!isKnownLabel('liveStatus', receiver.status) ? (
+            <RawCode>{receiver.status}</RawCode>
+          ) : null}
+        </span>
+      ),
+    },
+    {
+      id: 'lastChecked',
+      header: 'Ostatnie sprawdzenie',
+      mobile: 'body',
+      cell: (receiver) => (
+        <span className="text-muted-foreground">
+          {formatDateTime(receiver.last_checked_at)}
+        </span>
+      ),
+    },
+    {
+      id: 'active',
+      header: 'Aktywny',
+      mobile: 'meta',
+      cell: (receiver) => (
+        <StatusBadge tone={receiver.is_active ? 'success' : 'neutral'}>
+          {receiver.is_active ? 'Aktywny' : 'Nieaktywny'}
+        </StatusBadge>
+      ),
+    },
+    {
+      id: 'actions',
+      header: 'Akcje',
+      align: 'right',
+      mobile: 'actions',
+      cell: (receiver) => (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+              aria-label={`Akcje dla ${receiver.name}`}
+            >
+              <Ellipsis aria-hidden="true" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onSelect={() => onEdit(receiver)}>
+              Edytuj
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => onToggleActive(receiver)}>
+              {receiver.is_active ? 'Dezaktywuj' : 'Aktywuj'}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              variant="destructive"
+              onSelect={() => onDelete(receiver)}
+            >
+              Usuń
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ),
+    },
+  ]
 
-          return (
-            <TableRow key={receiver.id} data-testid="web-sdr-row">
-              <TableCell className="font-medium">{receiver.name}</TableCell>
-              <TableCell className="max-w-72 truncate">
-                {href ? (
-                  <a
-                    href={href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="underline underline-offset-4"
-                  >
-                    {receiver.url}
-                  </a>
-                ) : (
-                  receiver.url
-                )}
-              </TableCell>
-              <TableCell className="text-muted-foreground">
-                {locationLabel(receiver)}
-              </TableCell>
-              <TableCell className="text-muted-foreground">
-                {receiver.bands ?? EMPTY_VALUE}
-              </TableCell>
-              <TableCell>
-                <Badge variant={statusVariant(receiver.status)}>
-                  {liveStatusLabel(receiver.status)}
-                </Badge>
-              </TableCell>
-              <TableCell className="text-muted-foreground">
-                {formatDateTime(receiver.last_checked_at)}
-              </TableCell>
-              <TableCell>
-                <Badge variant={receiver.is_active ? 'secondary' : 'outline'}>
-                  {receiver.is_active ? 'Aktywny' : 'Nieaktywny'}
-                </Badge>
-              </TableCell>
-              <TableCell className="text-right">
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`Akcje dla ${receiver.name}`}
-                    >
-                      <Ellipsis aria-hidden="true" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem onSelect={() => onEdit(receiver)}>
-                      Edytuj
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onSelect={() => onToggleActive(receiver)}
-                    >
-                      {receiver.is_active ? 'Dezaktywuj' : 'Aktywuj'}
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      variant="destructive"
-                      onSelect={() => onDelete(receiver)}
-                    >
-                      Usuń
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </TableCell>
-            </TableRow>
-          )
-        })}
-      </TableBody>
-    </Table>
+  return (
+    <div data-testid="web-sdrs-table" className="min-w-0">
+      <DataTable
+        rows={receivers}
+        columns={columns}
+        rowKey={(receiver) => receiver.id}
+        rowTestId={() => 'web-sdr-row'}
+        rowAttributes={(receiver) => ({ 'data-web-sdr': receiver.id })}
+        ariaLabel="Odbiorniki WebSDR"
+      />
+    </div>
   )
 }
 
 export function WebSdrsPage() {
-  const { data, isPending, isError, refetch } = useWebSdrs()
+  const { data, isPending, isError, error, refetch } = useWebSdrs()
   const updateReceiver = useUpdateWebSdr()
   const deleteReceiver = useDeleteWebSdr()
 
@@ -206,8 +253,13 @@ export function WebSdrsPage() {
           ? 'Odbiornik został dezaktywowany.'
           : 'Odbiornik został aktywowany.',
       )
-    } catch {
-      toast.error('Nie udało się zmienić aktywności odbiornika.')
+    } catch (caught) {
+      toast.error(
+        apiErrorMessage(
+          caught,
+          'Nie udało się zmienić aktywności odbiornika.',
+        ),
+      )
     }
   }
 
@@ -222,73 +274,66 @@ export function WebSdrsPage() {
       await deleteReceiver.mutateAsync(deleteTarget.id)
       toast.success('Odbiornik został usunięty.')
       setDeleteTarget(null)
-    } catch {
-      setDeleteError('Nie udało się usunąć odbiornika.')
+    } catch (caught) {
+      setDeleteError(
+        apiErrorMessage(caught, 'Nie udało się usunąć odbiornika.'),
+      )
     }
   }
+
+  const queryPending = isPending && !data
+  const queryError = isError && receivers.length === 0
+  const queryEmpty = !isPending && !isError && receivers.length === 0
 
   return (
     <section
       data-testid="admin-web-sdrs-page"
-      aria-labelledby="admin-web-sdrs-title"
-      className="flex h-full flex-col gap-4 overflow-y-auto p-6"
+      aria-label="WebSDR"
+      className="@container flex min-w-0 flex-col gap-4"
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex flex-col gap-1">
-          <h2 id="admin-web-sdrs-title" className="text-lg font-semibold">
-            WebSDR
-          </h2>
-          <p className="text-sm text-muted-foreground">
-            Zarządzaj kuratorowaną listą odbiorników WebSDR. Odbiorniki są
-            sprawdzane co 5 minut.
-          </p>
+      <PageHeader
+        title="WebSDR"
+        description="Zarządzaj kuratorowaną listą odbiorników WebSDR. Odbiorniki są sprawdzane co 5 minut."
+        actions={
+          <Button type="button" onClick={openCreate}>
+            Nowy odbiornik
+          </Button>
+        }
+      />
+
+      <QueryState
+        isPending={queryPending}
+        isError={queryError}
+        error={error}
+        onRetry={() => void refetch()}
+        errorFallback="Nie udało się pobrać listy odbiorników WebSDR."
+        isEmpty={queryEmpty}
+        loading={<LoadingState variant="table" />}
+        empty={
+          <EmptyState title="Brak skonfigurowanych odbiorników WebSDR." />
+        }
+      >
+        <div className="flex min-w-0 flex-col gap-3">
+          {isError ? (
+            <ErrorState
+              message="Nie udało się odświeżyć listy odbiorników WebSDR. Pokazuję ostatnie znane dane."
+              onRetry={() => void refetch()}
+            />
+          ) : null}
+
+          {receivers.length > 0 ? (
+            <ReceiverTable
+              receivers={receivers}
+              onEdit={openEdit}
+              onToggleActive={(receiver) => void toggleActive(receiver)}
+              onDelete={(receiver) => {
+                setDeleteError(null)
+                setDeleteTarget(receiver)
+              }}
+            />
+          ) : null}
         </div>
-        <Button type="button" onClick={openCreate}>
-          Nowy odbiornik
-        </Button>
-      </div>
-
-      {isError ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
-        >
-          <p>Nie udało się pobrać listy odbiorników WebSDR.</p>
-          <button
-            type="button"
-            className="mt-2 min-h-8 underline underline-offset-4"
-            onClick={() => void refetch()}
-          >
-            Spróbuj ponownie
-          </button>
-        </div>
-      ) : null}
-
-      {isPending ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie odbiorników WebSDR…
-        </p>
-      ) : null}
-
-      {!isPending && !isError && receivers.length === 0 ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Brak skonfigurowanych odbiorników WebSDR.
-        </p>
-      ) : null}
-
-      {!isError && receivers.length > 0 ? (
-        <div className="rounded-lg border border-border">
-          <ReceiverTable
-            receivers={receivers}
-            onEdit={openEdit}
-            onToggleActive={(receiver) => void toggleActive(receiver)}
-            onDelete={(receiver) => {
-              setDeleteError(null)
-              setDeleteTarget(receiver)
-            }}
-          />
-        </div>
-      ) : null}
+      </QueryState>
 
       <WebSdrDialog
         open={dialogOpen}
@@ -301,7 +346,7 @@ export function WebSdrsPage() {
         }}
       />
 
-      <Dialog
+      <AlertDialog
         open={deleteTarget !== null}
         onOpenChange={(open) => {
           if (!open) {
@@ -310,44 +355,48 @@ export function WebSdrsPage() {
           }
         }}
       >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Usuń odbiornik WebSDR</DialogTitle>
-            <DialogDescription>
+        <AlertDialogContent data-testid="web-sdr-delete-confirm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Usuń odbiornik WebSDR</AlertDialogTitle>
+            <AlertDialogDescription>
               {deleteTarget
                 ? `Czy na pewno usunąć odbiornik ${deleteTarget.name}? Tej operacji nie można cofnąć.`
                 : 'Tej operacji nie można cofnąć.'}
-            </DialogDescription>
-          </DialogHeader>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
 
           {deleteError ? (
             <p
               role="alert"
-              className="rounded-lg border border-destructive/40 p-2 text-sm text-destructive"
+              className="rounded-lg border border-destructive/40 p-2 text-sm break-words text-destructive"
             >
               {deleteError}
             </p>
           ) : null}
 
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setDeleteTarget(null)}
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              disabled={deleteReceiver.isPending}
+              onClick={() => {
+                setDeleteTarget(null)
+                setDeleteError(null)
+              }}
             >
               Anuluj
-            </Button>
-            <Button
-              type="button"
+            </AlertDialogCancel>
+            <AlertDialogAction
               variant="destructive"
               disabled={deleteReceiver.isPending}
-              onClick={() => void confirmDelete()}
+              onClick={(event) => {
+                event.preventDefault()
+                void confirmDelete()
+              }}
             >
               Usuń odbiornik
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </section>
   )
 }

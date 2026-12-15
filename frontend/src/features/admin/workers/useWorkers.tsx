@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
-import { Badge } from '@/components/ui/badge'
+import { StatusBadge, type StatusTone } from '@/components/data/status-badge'
 import { apiFetch, type ApiError } from '@/lib/api'
 import { EMPTY_VALUE, formatCount } from '@/lib/format'
+import { isKnownLabel, labelOf } from '@/lib/labels'
 import type {
   SortDirection,
   WorkerDetailResponse,
@@ -144,17 +145,26 @@ export function groupWorkersByCategory(
   return groups
 }
 
-const STATUS_LABELS: Record<string, string> = {
-  RUNNING: 'W toku',
-  OK: 'Działa',
-  DEGRADED: 'Ograniczony',
-  FAILED: 'Nieudany',
-  UNKNOWN: 'Nieznany',
-}
-
 /** Map a `worker_heartbeats.status` value to its Polish label. */
 export function workerStatusLabel(status: string): string {
-  return STATUS_LABELS[status] ?? status
+  return labelOf('workerStatus', status)
+}
+
+/** Semantic tone for a worker heartbeat status. */
+export function workerStatusTone(status: string): StatusTone {
+  if (status === 'FAILED') {
+    return 'danger'
+  }
+
+  if (status === 'OK') {
+    return 'success'
+  }
+
+  if (status === 'RUNNING') {
+    return 'info'
+  }
+
+  return 'neutral'
 }
 
 /** Badge variant for a worker heartbeat status. */
@@ -179,6 +189,15 @@ export function workerHealthLabel(healthy: boolean | null): string {
   return healthy ? 'Zdrowy' : 'Niesprawny'
 }
 
+/** Semantic tone for a worker's derived health flag. */
+export function workerHealthTone(healthy: boolean | null): StatusTone {
+  if (healthy === null) {
+    return 'neutral'
+  }
+
+  return healthy ? 'success' : 'danger'
+}
+
 /** Badge variant for a worker's derived health flag. */
 export function workerHealthVariant(healthy: boolean | null) {
   if (healthy === null) {
@@ -188,38 +207,14 @@ export function workerHealthVariant(healthy: boolean | null) {
   return healthy ? ('success' as const) : ('destructive' as const)
 }
 
-/** A fetcher is everything that is not explicitly marked as derived or unknown. */
-export function workerKindBadgeLabel(
-  workerKind: string,
-): 'FETCH' | 'DERIVED' | 'UNKNOWN' {
-  if (workerKind === 'DERIVED') {
-    return 'DERIVED'
-  }
-
-  if (workerKind === 'UNKNOWN') {
-    return 'UNKNOWN'
-  }
-
-  return 'FETCH'
+/** Polish label for a worker kind; unknown codes fall back to a Polish notice. */
+export function workerKindBadgeLabel(workerKind: string): string {
+  return labelOf('workerKind', workerKind)
 }
 
-const FETCH_MODE_LABELS: Record<string, string> = {
-  WEBSOCKET: 'WS',
-  MQTT: 'MQTT',
-  DATABASE: 'DB',
-  COMPUTE: 'COMPUTE',
-  FILE: 'FILE',
-  S3: 'S3',
-  MANUAL: 'UPLOAD',
-}
-
-/** Compact fetch-mode label used in the worker tables. */
+/** Polish label for a worker fetch mode. */
 export function workerFetchModeLabel(fetchMode: string): string {
-  if (fetchMode.startsWith('HTTP')) {
-    return 'HTTP'
-  }
-
-  return FETCH_MODE_LABELS[fetchMode] ?? fetchMode
+  return labelOf('workerFetchMode', fetchMode)
 }
 
 /** Polish label for a catalog worker's enabled flag. */
@@ -229,36 +224,55 @@ export function workerEnabledLabel(enabled: boolean): string {
 
 /** Category badge shared by the Workers page and the data-status table. */
 export function WorkerCategoryBadge({ category }: { category: string }) {
+  const known = isKnownLabel('workerCategory', category)
+
   return (
-    <Badge variant="outline" data-category={category}>
-      {category}
-    </Badge>
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
+      <StatusBadge tone="neutral">
+        {labelOf('workerCategory', category)}
+      </StatusBadge>
+      {!known ? (
+        <code className="font-mono text-xs break-all text-muted-foreground">
+          {category}
+        </code>
+      ) : null}
+    </span>
   )
 }
 
-/** FETCH, DERIVED, or UNKNOWN badge derived from `worker_kind`. */
+/** Polish worker-kind badge derived from `worker_kind`. */
 export function WorkerKindBadge({ workerKind }: { workerKind: string }) {
-  const label = workerKindBadgeLabel(workerKind)
-  const variant =
-    label === 'DERIVED'
-      ? 'secondary'
-      : label === 'UNKNOWN'
-        ? 'outline'
-        : 'default'
+  const known = isKnownLabel('workerKind', workerKind)
 
   return (
-    <Badge variant={variant} title={workerKind}>
-      {label}
-    </Badge>
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
+      <StatusBadge tone="neutral">
+        {workerKindBadgeLabel(workerKind)}
+      </StatusBadge>
+      {!known ? (
+        <code className="font-mono text-xs break-all text-muted-foreground">
+          {workerKind}
+        </code>
+      ) : null}
+    </span>
   )
 }
 
-/** Compact fetch-mode badge. */
+/** Polish fetch-mode badge. */
 export function WorkerFetchModeBadge({ fetchMode }: { fetchMode: string }) {
+  const known = isKnownLabel('workerFetchMode', fetchMode)
+
   return (
-    <Badge variant="outline" title={fetchMode}>
-      {workerFetchModeLabel(fetchMode)}
-    </Badge>
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
+      <StatusBadge tone="neutral">
+        {workerFetchModeLabel(fetchMode)}
+      </StatusBadge>
+      {!known ? (
+        <code className="font-mono text-xs break-all text-muted-foreground">
+          {fetchMode}
+        </code>
+      ) : null}
+    </span>
   )
 }
 
@@ -272,26 +286,22 @@ export function WorkerEnabledBadge({
 }) {
   if (!hasCatalog) {
     return (
-      <Badge
-        variant="outline"
-        title="Brak wpisu w katalogu workerów"
-        data-catalog-entry="missing"
-      >
+      <StatusBadge tone="neutral" data-catalog-entry="missing">
         Brak wpisu w katalogu
-      </Badge>
+      </StatusBadge>
     )
   }
 
   return (
-    <Badge variant={enabled ? 'success' : 'secondary'}>
+    <StatusBadge tone={enabled ? 'success' : 'neutral'}>
       {workerEnabledLabel(enabled)}
-    </Badge>
+    </StatusBadge>
   )
 }
 
 /** Catalogue rows that have never written a heartbeat stay visible. */
 export function WorkerNotRunBadge() {
-  return <Badge variant="outline">Jeszcze nie uruchomiono</Badge>
+  return <StatusBadge tone="warning">Jeszcze nie uruchomiono</StatusBadge>
 }
 
 /**
