@@ -12,7 +12,7 @@ import {
   WEB_SDR_URL_SCHEME_MESSAGE,
   validateWebSdrUrl,
 } from '@/features/admin/web-sdrs/useWebSdrs'
-import { AdminWebSdrsPage } from '@/routes/AdminWebSdrsPage'
+import { WebSdrsPage as AdminWebSdrsPage } from '@/features/admin/web-sdrs/WebSdrsPage'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import type { AdminWebSdrSummary, Role } from '@/types/api'

@@ -4,7 +4,7 @@ import { http, HttpResponse } from 'msw'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { SOURCE_CATEGORIES } from '@/features/admin/sources/useSources'
-import { AdminSourcesPage } from '@/routes/AdminSourcesPage'
+import { SourcesPage as AdminSourcesPage } from '@/features/admin/sources/SourcesPage'
 import { server } from '@/test/msw'
 import { renderApp, renderWithProviders } from '@/test/render'
 import type { SourceStatus } from '@/types/api'

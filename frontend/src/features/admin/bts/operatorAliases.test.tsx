@@ -4,7 +4,7 @@ import { delay, http, HttpResponse } from 'msw'
 import { toast } from 'sonner'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { AdminBtsOperatorAliasesPage } from '@/routes/AdminBtsOperatorAliasesPage'
+import { OperatorAliasesPage as AdminBtsOperatorAliasesPage } from '@/features/admin/bts/OperatorAliasesPage'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import type { BtsOperatorAlias } from '@/types/api'

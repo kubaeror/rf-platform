@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { delay, http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { AdminBtsPage } from '@/routes/AdminBtsPage'
+import { BtsAdminPage as AdminBtsPage } from '@/features/admin/bts/BtsAdminPage'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import type { BtsOverviewResponse } from '@/types/api'

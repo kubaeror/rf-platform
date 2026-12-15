@@ -15,7 +15,7 @@ import {
 import { WATCHDOG_VALIDATION_MESSAGES } from '@/features/watchdogs/WatchdogDialog'
 import { WATCHDOG_EVENT_GROUPS } from '@/lib/watchdogLabels'
 import App from '@/App'
-import { WatchdogsPage } from '@/routes/WatchdogsPage'
+import { WatchdogsPage } from '@/features/watchdogs/WatchdogsPage'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import type {

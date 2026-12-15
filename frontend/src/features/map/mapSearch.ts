@@ -62,7 +62,7 @@ export type MapLayerKey = (
 /**
  * URL layer keys mapped to the boolean map filter fields. The URL is the
  * durable source of truth; the filter store remains the temporary bridge
- * consumed by MapView and the legacy layer toggles until Task 9.
+ * consumed by MapView and the layer manager.
  */
 export const LAYER_FILTERS = [
   { key: 'stations', filter: 'showStations' },

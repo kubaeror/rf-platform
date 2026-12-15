@@ -4,7 +4,7 @@ import { http, HttpResponse } from 'msw'
 import { StrictMode } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { AdminUsersPage } from '@/routes/AdminUsersPage'
+import { UsersPage as AdminUsersPage } from '@/features/admin/UsersPage'
 import { server } from '@/test/msw'
 import { renderApp, renderWithProviders } from '@/test/render'
 import type { Role, UserSummary } from '@/types/api'

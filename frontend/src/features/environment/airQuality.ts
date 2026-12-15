@@ -39,6 +39,9 @@ export const AIR_QUALITY_COLORS = [
 /** A station without an overall AQI stays grey, never green/zero. */
 export const AIR_QUALITY_MISSING_COLOR = '#94a3b8'
 
+/** Dark ink used on the bright AQI swatches in both themes. */
+export const AIR_QUALITY_BADGE_TEXT_COLOR = '#0f172a'
+
 export const AIR_QUALITY_COLOR_EXPRESSION: ExpressionSpecification = [
   'match',
   ['get', 'aqi'],

@@ -1354,14 +1354,15 @@ describe('exportChirp', () => {
     expect(toast.success).toHaveBeenCalled()
   })
 
-  it('surfaces an ApiError as an error toast', async () => {
+  it('maps an ApiError to a Polish error toast', async () => {
     server.use(
       http.get('/api/v1/export/chirp', () => notFound()),
     )
 
     await exportChirp({ station_ids: 'missing' })
 
-    expect(toast.error).toHaveBeenCalledWith('station not found')
+    expect(toast.error).toHaveBeenCalledWith('Nie znaleziono zasobu.')
+    expect(toast.error).not.toHaveBeenCalledWith('station not found')
     expect(URL.createObjectURL).not.toHaveBeenCalled()
   })
 })

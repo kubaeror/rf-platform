@@ -4,7 +4,7 @@ import { http, HttpResponse } from 'msw'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError } from '@/lib/api'
-import { AdminManualImportsPage } from '@/routes/AdminManualImportsPage'
+import { ManualImportsPage as AdminManualImportsPage } from '@/features/admin/manual-imports/ManualImportsPage'
 import { server } from '@/test/msw'
 import { renderApp, renderWithProviders } from '@/test/render'
 import type { ManualImportSummary, SourceStatus } from '@/types/api'

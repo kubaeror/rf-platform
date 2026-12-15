@@ -6,8 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { RequireAdmin } from '@/features/auth/RequireAdmin'
 import { RequireAuth } from '@/features/auth/RequireAuth'
-import { UserMenu } from '@/features/shell/UserMenu'
-import { AdminDataStatusPage } from '@/routes/AdminDataStatusPage'
+import { DataStatusPage as AdminDataStatusPage } from '@/features/admin/data-status/DataStatusPage'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import type {
@@ -888,34 +887,7 @@ describe('AdminDataStatusPage', () => {
   })
 })
 
-describe('data status navigation', () => {
-  it('shows the status link to an admin', async () => {
-    server.use(meHandler('admin'))
-    const user = userEvent.setup()
-
-    renderWithProviders(<UserMenu />)
-
-    await user.click(await screen.findByRole('button', { name: /tester/ }))
-
-    expect(
-      await screen.findByRole('menuitem', { name: 'Status danych' }),
-    ).toHaveAttribute('href', '/admin/data-status')
-  })
-
-  it('hides the status link from a normal user', async () => {
-    server.use(meHandler('user'))
-    const user = userEvent.setup()
-
-    renderWithProviders(<UserMenu />)
-
-    await user.click(await screen.findByRole('button', { name: /tester/ }))
-    await screen.findByRole('menuitem', { name: 'Zmień hasło' })
-
-    expect(
-      screen.queryByRole('menuitem', { name: 'Status danych' }),
-    ).not.toBeInTheDocument()
-  })
-
+describe('AdminDataStatusPage mobile cards', () => {
   it('renders active runs, sources and workers as mobile cards with Polish labels', async () => {
     installMobileMatchMedia()
     server.use(

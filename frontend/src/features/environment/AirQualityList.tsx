@@ -45,6 +45,7 @@ import {
 } from '../open-data/useOpenDataSearch'
 import {
   AIR_QUALITY_ATTRIBUTION,
+  AIR_QUALITY_BADGE_TEXT_COLOR,
   AIR_QUALITY_CATEGORIES,
   AIR_QUALITY_LICENSE,
   AIR_QUALITY_MISSING_COLOR,
@@ -88,7 +89,7 @@ function AqiBadge({ station }: { station: AirQualityStation }) {
       data-testid="aqi-badge"
       data-aqi={station.aqi}
       variant="outline"
-      style={{ backgroundColor: color, color: '#0f172a' }}
+      style={{ backgroundColor: color, color: AIR_QUALITY_BADGE_TEXT_COLOR }}
     >
       {airQualityCategoryLabel(station.category, station.aqi)} ·{' '}
       {station.aqi}

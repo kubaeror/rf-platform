@@ -2,6 +2,15 @@ import { create } from 'zustand'
 
 import type { GeoPoint } from '@/types/api'
 
+/**
+ * Transitional UI state bridge shared by the map and feature panels.
+ *
+ * `/map` mirrors selection, panel, filter, and camera state with React Router
+ * search params, while remaining feature panels still read this store. It is
+ * intentionally kept for now; replacing the remaining store consumers with
+ * local/URL state is a follow-up cleanup rather than part of the UI rebuild.
+ */
+
 export type PanelTab = 'stations' | 'live' | 'scanner' | 'los'
 export type MapTool = 'none' | 'scan' | 'los'
 
@@ -142,7 +151,7 @@ export interface UiState {
   losChannelKey: string | null
   losLine: LosLine | null
   mapTool: MapTool
-  /** Bumped by the top-bar search trigger so the station list can focus. */
+  /** Bumped by the map search trigger so the station list can focus. */
   searchFocusNonce: number
   /** Whether the map's layer toggles are expanded. */
   layersOpen: boolean

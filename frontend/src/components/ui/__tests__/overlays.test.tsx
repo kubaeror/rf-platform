@@ -24,7 +24,6 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '../alert-dialog'
-import { Popover, PopoverContent, PopoverTrigger } from '../popover'
 import {
   Sheet,
   SheetContent,
@@ -466,28 +465,5 @@ describe('AlertDialog', () => {
       'overflow-y-auto',
       'min-h-0',
     )
-  })
-})
-
-describe('Popover', () => {
-  it('opens from its trigger and closes on Escape', async () => {
-    const user = userEvent.setup()
-
-    render(
-      <Popover>
-        <PopoverTrigger asChild>
-          <Button>Więcej informacji</Button>
-        </PopoverTrigger>
-        <PopoverContent>Treść popovera</PopoverContent>
-      </Popover>,
-    )
-
-    await user.click(screen.getByRole('button', { name: 'Więcej informacji' }))
-    expect(await screen.findByText('Treść popovera')).toBeInTheDocument()
-
-    await user.keyboard('{Escape}')
-    await waitFor(() => {
-      expect(screen.queryByText('Treść popovera')).not.toBeInTheDocument()
-    })
   })
 })

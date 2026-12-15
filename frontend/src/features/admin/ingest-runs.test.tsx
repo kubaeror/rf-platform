@@ -6,7 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { RequireAdmin } from '@/features/auth/RequireAdmin'
 import { RequireAuth } from '@/features/auth/RequireAuth'
-import { AdminIngestRunsPage } from '@/routes/AdminIngestRunsPage'
+import { IngestRunsPage as AdminIngestRunsPage } from '@/features/admin/IngestRunsPage'
 import { server } from '@/test/msw'
 import { renderApp, renderWithProviders } from '@/test/render'
 import type { IngestRunSummary, Role } from '@/types/api'

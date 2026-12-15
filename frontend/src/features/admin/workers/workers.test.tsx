@@ -17,7 +17,7 @@ import {
   WORKER_CATEGORY_ORDER,
   WORKER_DATA_CATEGORIES,
 } from '@/features/admin/workers/useWorkers'
-import { AdminWorkersPage } from '@/routes/AdminWorkersPage'
+import { WorkersPage as AdminWorkersPage } from '@/features/admin/workers/WorkersPage'
 import { server } from '@/test/msw'
 import { renderApp, renderWithProviders } from '@/test/render'
 import type {

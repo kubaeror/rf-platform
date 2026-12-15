@@ -51,9 +51,6 @@ export const POLISH_MAP_LOCALE: Record<string, string> = {
     'Użyj dwóch palców, aby przesunąć mapę',
 }
 
-/** Default style URL (kept for callers that need a non-reactive light default). */
-export const MAP_STYLE_URL = getMapStyleUrl('light')
-
 /** MVT sources stop at this zoom; MapLibre overzooms beyond it. */
 export const MAX_ZOOM = 14
 

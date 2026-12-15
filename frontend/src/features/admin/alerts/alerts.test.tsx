@@ -6,7 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { RequireAdmin } from '@/features/auth/RequireAdmin'
 import { RequireAuth } from '@/features/auth/RequireAuth'
-import { AdminAlertEventsPage } from '@/routes/AdminAlertEventsPage'
+import { AlertEventsPage as AdminAlertEventsPage } from '@/features/admin/alerts/AlertEventsPage'
 import { server } from '@/test/msw'
 import { renderApp, renderWithProviders } from '@/test/render'
 import type { AlertEventSummary, Role } from '@/types/api'

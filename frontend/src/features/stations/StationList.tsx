@@ -112,7 +112,7 @@ export function StationList({ asOf, onFlyTo }: StationListProps) {
 
   const scrollRef = useRef<HTMLDivElement>(null)
 
-  // The top-bar search trigger bumps the nonce; focus after this list mounts
+  // The map search trigger bumps the nonce; focus after this list mounts
   // (for example when switching from another panel or opening the sheet).
   useEffect(() => {
     if (searchFocusNonce === 0) {

@@ -9,7 +9,7 @@ import {
   BTS_UKE_ATTRIBUTION,
   BTS_UKE_LICENSE,
 } from '@/features/bts/bts'
-import { AdminBtsReviewQueuePage } from '@/routes/AdminBtsReviewQueuePage'
+import { BtsReviewQueuePage as AdminBtsReviewQueuePage } from '@/features/admin/bts/BtsReviewQueuePage'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import type {

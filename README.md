@@ -437,7 +437,8 @@ Git and must never be committed.
 
 ### Architecture
 
-- `src/App.tsx` defines the routes and lazy-loads the map and admin pages.
+- `src/app/router.tsx` defines the lazy-loaded route tree; `src/App.tsx` mounts
+  the router provider and `src/features/` holds the feature pages and views.
 - `src/features/` holds the map, station, scanner, line-of-sight, export, and
   propagation views. `src/components/ui/` contains the shadcn/ui primitives.
 - The `/propagation` page (`src/features/propagation/`) renders the NOAA SWPC
@@ -513,9 +514,11 @@ Git and must never be committed.
   fetches for a historical snapshot. The API is
   `GET /api/v1/stations/{id}/nearby`; see
   [`docs/phase-d-closure.md`](docs/phase-d-closure.md).
-- The map is MapLibre GL with the OpenFreeMap dark style from
-  `VITE_MAP_STYLE_URL`. The style, glyph, sprite, and tile requests go to
-  `tiles.openfreemap.org`; MapLibre workers are created from blob URLs.
+- The map is MapLibre GL with theme-specific OpenFreeMap styles from
+  `VITE_MAP_STYLE_LIGHT_URL` (default `positron`) and
+  `VITE_MAP_STYLE_DARK_URL` (default `dark`). The style, glyph, sprite, and tile
+  requests go to `tiles.openfreemap.org`; MapLibre workers are created from
+  blob URLs.
 - Auth uses the API's `rf_session` and `rf_csrf` cookies. State-changing
   requests echo the CSRF cookie in the `x-csrf-token` header.
 - `vite.config.ts` splits MapLibre and the React vendor code into separate
@@ -571,10 +574,10 @@ exactly `nginx=1.30.6-r0`, so the module cannot be installed at that pin
 either. Gzip remains the supported compression; brotli is an accepted risk to
 revisit when Alpine publishes a module for a usable base image.
 
-If you point `VITE_MAP_STYLE_URL` at a different map host, add that host to the
-`connect-src`, `img-src`, and `style-src` directives in
-`frontend/nginx.conf.template`; otherwise the browser blocks the style and
-tiles.
+If you point `VITE_MAP_STYLE_LIGHT_URL` or `VITE_MAP_STYLE_DARK_URL` at a
+different map host, add that host to the `connect-src`, `img-src`, and
+`style-src` directives in `frontend/nginx.conf.template`; otherwise the browser
+blocks the style and tiles.
 
 Build and syntax-check the image locally:
 
@@ -593,7 +596,7 @@ internal so cookies and CSRF stay on one origin; see
 Copy `.env.example` to `.env` and adjust values. Secrets in `.env.example` are
 throwaway local development values and must never be reused in production.
 The frontend reads `frontend/.env` (see `frontend/.env.example`) for
-`VITE_MAP_STYLE_URL` at build time.
+`VITE_MAP_STYLE_LIGHT_URL` and `VITE_MAP_STYLE_DARK_URL` at build time.
 
 | Key | Purpose |
 | --- | --- |
@@ -639,7 +642,8 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `SESSION_TTL_DAYS` | Session and CSRF cookie lifetime in days, default `30`. |
 | `LOGIN_MAX_ATTEMPTS` | Failed login attempts allowed per username/IP in the window, default `5`. |
 | `LOGIN_WINDOW_SECS` | Login rate-limit window in seconds, default `900`. |
-| `VITE_MAP_STYLE_URL` | Build-time map style URL for the frontend (`frontend/.env`); defaults to the OpenFreeMap dark style. |
+| `VITE_MAP_STYLE_LIGHT_URL` | Build-time light-theme map style URL for the frontend (`frontend/.env`); defaults to the OpenFreeMap positron style. |
+| `VITE_MAP_STYLE_DARK_URL` | Build-time dark-theme map style URL for the frontend (`frontend/.env`); defaults to the OpenFreeMap dark style. |
 | `API_UPSTREAM` | Nginx runtime upstream for `/api`, `/health`, and `/ready` in the frontend image; default `http://api:8080`. |
 | `APRS_ENABLED` | Enable the receive-only APRS-IS stream, default `false`; requires `APRS_CALLSIGN`. See the live-worker table below. |
 | `LIVE_MESHTASTIC_ENABLED` | Enable the Meshtastic MeshMap.net poller, default `true`. |
