@@ -802,6 +802,79 @@ describe('StationDetailPanel', () => {
     }
   })
 
+  it('uses DataTable cards for channels in a narrow desktop analysis panel', async () => {
+    const matchMedia = vi.fn((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }))
+    vi.stubGlobal('matchMedia', matchMedia)
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue({
+        x: 0,
+        y: 0,
+        top: 0,
+        left: 0,
+        right: 368,
+        bottom: 400,
+        width: 368,
+        height: 400,
+        toJSON: () => ({}),
+      } as DOMRect)
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => page([])),
+    )
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
+
+    try {
+      renderStationPanel()
+
+      expect(
+        await screen.findByRole('heading', { name: 'Alpha FM' }),
+      ).toBeInTheDocument()
+      expect(matchMedia).toHaveBeenCalledWith('(max-width: 767px)')
+      expect(matchMedia.mock.results[0]?.value.matches).toBe(false)
+
+      const wrapper = document.querySelector(
+        '[data-slot="data-table"]',
+      ) as HTMLElement | null
+      expect(wrapper).not.toBeNull()
+      expect(wrapper).toHaveAttribute('data-mode', 'cards')
+      expect(wrapper).toHaveClass('min-w-0', 'max-w-full')
+      expect(screen.queryByRole('table')).not.toBeInTheDocument()
+
+      const list = screen.getByRole('list', { name: 'Kanały stacji' })
+      const card = within(list).getByRole('listitem')
+      expect(card).toHaveClass('min-w-0')
+      expect(
+        card.querySelector('[data-slot="data-table-card-title"]'),
+      ).toHaveTextContent('chan-a')
+      expect(
+        card.querySelector('[data-slot="data-table-card-title"]'),
+      ).toHaveTextContent('448,6875 MHz')
+      expect(
+        card.querySelector('[data-slot="data-table-card-title"]'),
+      ).toHaveTextContent('11K0F3E')
+      expect(within(card).getByText('Aktywna')).toBeInTheDocument()
+      expect(within(card).getByText('Modulacja:')).toBeInTheDocument()
+      expect(within(card).getByText('Rola:')).toBeInTheDocument()
+      expect(within(card).getByText('EIRP:')).toBeInTheDocument()
+      expect(
+        within(card).getByRole('button', { name: 'LOS dla chan-a' }),
+      ).toBeInTheDocument()
+    } finally {
+      rectSpy.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('keeps long source URLs wrapping inside the panel', async () => {
     const longUrl = `https://example.test/${'segment/'.repeat(40)}rrl.xlsx`
     server.use(

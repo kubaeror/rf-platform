@@ -1,6 +1,11 @@
 import {
   Fragment,
   useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
   useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
@@ -54,8 +59,17 @@ export interface DataTableProps<T> {
   /** Optional row groups with headings; keeps one shared table header. */
   groups?: readonly DataTableGroup<T>[]
   ariaLabel: string
-  /** `cards` (default) swaps to a card list below 768px; `table` keeps the table. */
+  /**
+   * `cards` (default) swaps to a card list when the table's container is
+   * narrower than `breakpoint`; `table` always keeps the table.
+   */
   mobileMode?: DataTableMobileMode
+  /**
+   * Container width in px below which rows render as cards. Defaults to 768.
+   * When `ResizeObserver` is unavailable this falls back to the 767px viewport
+   * media query. Ignored when `mobileMode` is `table`.
+   */
+  breakpoint?: number
   caption?: ReactNode
   onRowClick?: (row: T) => void
   empty?: ReactNode
@@ -63,6 +77,10 @@ export interface DataTableProps<T> {
 }
 
 const MOBILE_QUERY = '(max-width: 767px)'
+const DEFAULT_CARD_BREAKPOINT = 768
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect
 
 const ALIGN_CLASS: Record<DataTableAlign, string> = {
   left: 'text-left',
@@ -135,6 +153,65 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
   )
 }
 
+function isCardActionTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    target.closest('[data-slot="data-table-card-actions"]') !== null
+  )
+}
+
+/**
+ * Track the rendered width of an element with ResizeObserver. Returns `null`
+ * until a positive width is measured so callers can fall back to the viewport
+ * media query (SSR, jsdom, or a hidden container).
+ */
+function useContainerWidth<T extends HTMLElement>() {
+  const ref = useRef<T>(null)
+  const [width, setWidth] = useState<number | null>(null)
+  const hasResizeObserver = typeof ResizeObserver === 'function'
+
+  useIsomorphicLayoutEffect(() => {
+    if (!hasResizeObserver) {
+      return
+    }
+
+    const element = ref.current
+    if (!element) {
+      return
+    }
+
+    const applyWidth = (nextWidth: number) => {
+      if (!Number.isFinite(nextWidth) || nextWidth <= 0) {
+        return
+      }
+
+      setWidth((current) => (current === nextWidth ? current : nextWidth))
+    }
+
+    const rectWidth = element.getBoundingClientRect().width
+    applyWidth(rectWidth > 0 ? rectWidth : element.clientWidth)
+
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[entries.length - 1]
+      if (!entry) {
+        return
+      }
+
+      const nextWidth =
+        entry.contentRect?.width ?? element.getBoundingClientRect().width
+      applyWidth(nextWidth)
+    })
+
+    observer.observe(element)
+
+    return () => {
+      observer.disconnect()
+    }
+  }, [hasResizeObserver])
+
+  return { ref, width }
+}
+
 interface ResolvedMobileColumn<T> {
   column: DataTableColumn<T>
   priority: Exclude<DataTableMobilePriority, 'hidden'>
@@ -169,8 +246,9 @@ function resolveMobileColumns<T>(
 }
 
 /**
- * Generic data table with semantic table markup on desktop and card lists
- * below 768px. Columns map their mobile priority to title/meta/body/actions.
+ * Generic data table with semantic table markup on wide containers and card
+ * lists below the configured container breakpoint (default 768px). Columns
+ * map their mobile priority to title/meta/body/actions.
  */
 export function DataTable<T>({
   rows,
@@ -181,13 +259,21 @@ export function DataTable<T>({
   groups,
   ariaLabel,
   mobileMode = 'cards',
+  breakpoint = DEFAULT_CARD_BREAKPOINT,
   caption,
   onRowClick,
   empty,
   className,
 }: DataTableProps<T>) {
+  const { ref: containerRef, width: containerWidth } =
+    useContainerWidth<HTMLDivElement>()
   const isMobileViewport = useMediaQuery(MOBILE_QUERY)
-  const renderCards = mobileMode === 'cards' && isMobileViewport
+  const idPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, '') || 'data-table'
+  const cardsBelowContainerWidth =
+    containerWidth !== null
+      ? containerWidth < breakpoint
+      : isMobileViewport
+  const renderCards = mobileMode === 'cards' && cardsBelowContainerWidth
 
   const grouped = groups !== undefined && groups.length > 0
   const visibleGroups = grouped
@@ -200,6 +286,7 @@ export function DataTable<T>({
   if (totalRows === 0) {
     return (
       <div
+        ref={containerRef}
         data-slot="data-table"
         data-mode="empty"
         className={cn('w-full min-w-0 max-w-full', className)}
@@ -223,15 +310,21 @@ export function DataTable<T>({
     const actionColumns = mobileColumns.filter(
       (entry) => entry.priority === 'actions',
     )
+    let cardPosition = 0
 
-    function renderCard(row: T, index: number) {
-      const cardContent = (
+    function renderCard(row: T, index: number, position: number) {
+      const titleIds = titleColumns.map(
+        (_entry, columnIndex) =>
+          `${idPrefix}-card-${position}-title-${columnIndex}`,
+      )
+      const cardBody = (
         <div className="flex min-w-0 flex-col gap-2">
           {titleColumns.length > 0 ? (
             <div className="flex min-w-0 flex-col gap-0.5">
-              {titleColumns.map(({ column }) => (
+              {titleColumns.map(({ column }, columnIndex) => (
                 <div
                   key={column.id}
+                  id={titleIds[columnIndex]}
                   data-slot="data-table-card-title"
                   className="min-w-0 font-medium break-words"
                 >
@@ -274,28 +367,71 @@ export function DataTable<T>({
         </div>
       )
 
+      const hintId = `${idPrefix}-card-${position}-hint`
+      const triggerLabelledBy =
+        titleIds.length > 0 ? [hintId, ...titleIds].join(' ') : undefined
+
       return (
         <li
           key={rowKey(row, index)}
           {...(rowAttributes?.(row, index) ?? {})}
           data-testid={rowTestId?.(row, index)}
           data-slot="data-table-card"
-          className="min-w-0 rounded-xl border border-border bg-card p-3 text-sm text-card-foreground"
+          data-clickable={onRowClick ? 'true' : undefined}
+          {...(onRowClick
+            ? {
+                onClick: (event: ReactMouseEvent<HTMLLIElement>) => {
+                  if (
+                    event.defaultPrevented ||
+                    isInteractiveTarget(event.target) ||
+                    isCardActionTarget(event.target)
+                  ) {
+                    return
+                  }
+
+                  onRowClick(row)
+                },
+              }
+            : {})}
+          className={cn(
+            'relative min-w-0 rounded-xl border border-border bg-card p-3 text-sm text-card-foreground',
+            onRowClick && 'cursor-pointer hover:bg-muted/50',
+          )}
         >
           {onRowClick ? (
             <button
               type="button"
+              data-slot="data-table-card-trigger"
+              aria-labelledby={triggerLabelledBy}
+              aria-label={
+                triggerLabelledBy
+                  ? undefined
+                  : `Otwórz szczegóły: ${ariaLabel} — wiersz ${position + 1}`
+              }
               onClick={() => onRowClick(row)}
-              className="pointer-coarse:min-h-11 flex w-full min-w-0 flex-col rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              className="pointer-coarse:min-h-11 absolute inset-0 z-10 w-full cursor-pointer rounded-xl bg-transparent outline-none hover:bg-muted/20 focus-visible:ring-3 focus-visible:ring-ring/50"
             >
-              {cardContent}
+              <span id={hintId} className="sr-only">
+                Otwórz szczegóły:{' '}
+              </span>
             </button>
-          ) : (
-            cardContent
-          )}
+          ) : null}
+
+          <div
+            className={cn(
+              'flex min-w-0 flex-col gap-2',
+              onRowClick &&
+                'pointer-events-none [&_a]:pointer-events-auto [&_a]:relative [&_a]:z-20 [&_button]:pointer-events-auto [&_button]:relative [&_button]:z-20 [&_input]:pointer-events-auto [&_input]:relative [&_input]:z-20 [&_label]:pointer-events-auto [&_label]:relative [&_label]:z-20 [&_select]:pointer-events-auto [&_select]:relative [&_select]:z-20 [&_summary]:pointer-events-auto [&_summary]:relative [&_summary]:z-20 [&_textarea]:pointer-events-auto [&_textarea]:relative [&_textarea]:z-20',
+            )}
+          >
+            {cardBody}
+          </div>
 
           {actionColumns.length > 0 ? (
-            <div className="mt-3 flex min-w-0 flex-wrap items-center gap-2 border-t border-border pt-3">
+            <div
+              data-slot="data-table-card-actions"
+              className="relative z-20 mt-3 flex min-w-0 flex-wrap items-center gap-2 border-t border-border pt-3"
+            >
               {actionColumns.map(({ column }) => (
                 <div
                   key={column.id}
@@ -315,6 +451,7 @@ export function DataTable<T>({
 
     return (
       <div
+        ref={containerRef}
         data-slot="data-table"
         data-mode="cards"
         className={cn('w-full min-w-0 max-w-full', className)}
@@ -340,10 +477,18 @@ export function DataTable<T>({
                       {group.label}
                     </div>
                   </li>
-                  {group.rows.map((row, index) => renderCard(row, index))}
+                  {group.rows.map((row, index) => {
+                    const position = cardPosition
+                    cardPosition += 1
+                    return renderCard(row, index, position)
+                  })}
                 </Fragment>
               ))
-            : rows.map((row, index) => renderCard(row, index))}
+            : rows.map((row, index) => {
+                const position = cardPosition
+                cardPosition += 1
+                return renderCard(row, index, position)
+              })}
         </ul>
       </div>
     )
@@ -412,6 +557,7 @@ export function DataTable<T>({
 
   return (
     <div
+      ref={containerRef}
       data-slot="data-table"
       data-mode="table"
       className={cn('w-full min-w-0 max-w-full', className)}

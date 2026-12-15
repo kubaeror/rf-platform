@@ -62,6 +62,88 @@ function makeColumns(
   ]
 }
 
+function makeRect(width: number): DOMRect {
+  return {
+    x: 0,
+    y: 0,
+    top: 0,
+    left: 0,
+    right: width,
+    bottom: 300,
+    width,
+    height: 300,
+    toJSON: () => ({}),
+  } as DOMRect
+}
+
+function installContainerWidth(initialWidth: number) {
+  let currentWidth = initialWidth
+  const observers = new Set<{
+    callback: ResizeObserverCallback
+    targets: Set<Element>
+  }>()
+
+  const getBoundingClientRect = vi
+    .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+    .mockImplementation(() => makeRect(currentWidth))
+
+  class ResizeObserverMock {
+    private readonly entry: {
+      callback: ResizeObserverCallback
+      targets: Set<Element>
+    }
+
+    constructor(callback: ResizeObserverCallback) {
+      this.entry = { callback, targets: new Set() }
+      observers.add(this.entry)
+    }
+
+    observe(target: Element) {
+      this.entry.targets.add(target)
+    }
+
+    unobserve(target: Element) {
+      this.entry.targets.delete(target)
+    }
+
+    disconnect() {
+      this.entry.targets.clear()
+      observers.delete(this.entry)
+    }
+  }
+
+  vi.stubGlobal('ResizeObserver', ResizeObserverMock)
+
+  return {
+    getBoundingClientRect,
+    setWidth(nextWidth: number) {
+      currentWidth = nextWidth
+      act(() => {
+        for (const observer of [...observers]) {
+          const entries = [...observer.targets].map(
+            (target) =>
+              ({
+                target,
+                contentRect: makeRect(nextWidth),
+                borderBoxSize: [],
+                contentBoxSize: [],
+                devicePixelContentBoxSize: [],
+              }) as unknown as ResizeObserverEntry,
+          )
+          if (entries.length > 0) {
+            observer.callback(entries, {} as ResizeObserver)
+          }
+        }
+      })
+    },
+  }
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
 function installMatchMedia(initialMobile: boolean) {
   const listeners = new Set<(event: MediaQueryListEvent) => void>()
   const mediaQuery = {
@@ -99,11 +181,6 @@ function installMatchMedia(initialMobile: boolean) {
     },
   }
 }
-
-afterEach(() => {
-  vi.unstubAllGlobals()
-  vi.restoreAllMocks()
-})
 
 describe('DataTable desktop', () => {
   it('renders a semantic table with caption, column scopes, alignment, and wrapping cells', () => {
@@ -236,6 +313,180 @@ describe('DataTable desktop', () => {
   })
 })
 
+describe('DataTable container width', () => {
+  it('renders cards for a narrow container even when the viewport is desktop', () => {
+    installMatchMedia(false)
+    installContainerWidth(400)
+
+    render(
+      <DataTable
+        rows={ROWS}
+        columns={makeColumns()}
+        rowKey={(row) => row.id}
+        ariaLabel="Lista stacji"
+        caption="Stacje testowe"
+        rowTestId={(row) => `card-${row.id}`}
+        rowAttributes={(row) => ({ 'data-row-id': row.id })}
+      />,
+    )
+
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+    const wrapper = document.querySelector('[data-slot="data-table"]')
+    expect(wrapper).toHaveAttribute('data-mode', 'cards')
+
+    const list = screen.getByRole('list', { name: 'Lista stacji' })
+    const first = within(list).getAllByRole('listitem')[0] as HTMLElement
+    expect(first).toHaveAttribute('data-testid', 'card-1')
+    expect(first).toHaveAttribute('data-row-id', '1')
+    expect(within(first).getByText('Alpha')).toBeInTheDocument()
+    expect(within(first).getByText('Bazowa')).toBeInTheDocument()
+    expect(within(first).queryByText('Warszawa')).not.toBeInTheDocument()
+  })
+
+  it('keeps the table for a wide container and preserves grouping, ariaSort and row attributes', () => {
+    installMatchMedia(false)
+    installContainerWidth(1200)
+    const columns: DataTableColumn<Row>[] = makeColumns().map((column) =>
+      column.id === 'name' ? { ...column, ariaSort: 'ascending' } : column,
+    )
+
+    render(
+      <DataTable
+        rows={[]}
+        groups={[
+          {
+            key: 'active',
+            label: 'Aktywne',
+            rows: [ROWS[0]],
+            testId: 'group-active',
+            headingTestId: 'group-active-heading',
+            attributes: { 'data-group': 'active' },
+          },
+        ]}
+        columns={columns}
+        rowKey={(row) => row.id}
+        ariaLabel="Lista stacji"
+        caption="Stacje testowe"
+        rowTestId={(row) => `row-${row.id}`}
+        rowAttributes={(row) => ({ 'data-row-id': row.id })}
+      />,
+    )
+
+    const table = screen.getByRole('table', { name: 'Lista stacji' })
+    expect(table.querySelector('caption')).toHaveTextContent('Stacje testowe')
+    expect(screen.getByRole('columnheader', { name: 'Nazwa' })).toHaveAttribute(
+      'aria-sort',
+      'ascending',
+    )
+    expect(screen.getByTestId('group-active')).toHaveAttribute(
+      'data-group',
+      'active',
+    )
+    expect(screen.getByTestId('group-active-heading')).toHaveTextContent(
+      'Aktywne',
+    )
+    const row = screen.getByTestId('row-1')
+    expect(row).toHaveAttribute('data-row-id', '1')
+    expect(screen.queryByRole('list')).not.toBeInTheDocument()
+  })
+
+  it('switches between table and cards when the container width changes', () => {
+    installMatchMedia(false)
+    const container = installContainerWidth(900)
+
+    render(
+      <DataTable
+        rows={ROWS}
+        columns={makeColumns()}
+        rowKey={(row) => row.id}
+        ariaLabel="Lista stacji"
+      />,
+    )
+    expect(screen.getByRole('table', { name: 'Lista stacji' })).toBeInTheDocument()
+
+    container.setWidth(400)
+    expect(screen.getByRole('list', { name: 'Lista stacji' })).toBeInTheDocument()
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+
+    container.setWidth(900)
+    expect(screen.getByRole('table', { name: 'Lista stacji' })).toBeInTheDocument()
+    expect(screen.queryByRole('list')).not.toBeInTheDocument()
+  })
+
+  it('honors a custom container breakpoint', () => {
+    installMatchMedia(false)
+    installContainerWidth(600)
+
+    const { rerender } = render(
+      <DataTable
+        rows={ROWS}
+        columns={makeColumns()}
+        rowKey={(row) => row.id}
+        ariaLabel="Lista stacji"
+        breakpoint={500}
+      />,
+    )
+    expect(screen.getByRole('table', { name: 'Lista stacji' })).toBeInTheDocument()
+
+    rerender(
+      <DataTable
+        rows={ROWS}
+        columns={makeColumns()}
+        rowKey={(row) => row.id}
+        ariaLabel="Lista stacji"
+        breakpoint={700}
+      />,
+    )
+    expect(screen.getByRole('list', { name: 'Lista stacji' })).toBeInTheDocument()
+  })
+
+  it('falls back to the viewport media query when ResizeObserver is unavailable', () => {
+    vi.stubGlobal('ResizeObserver', undefined)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+      makeRect(400),
+    )
+    const media = installMatchMedia(false)
+
+    render(
+      <DataTable
+        rows={ROWS}
+        columns={makeColumns()}
+        rowKey={(row) => row.id}
+        ariaLabel="Lista stacji"
+      />,
+    )
+    expect(screen.getByRole('table', { name: 'Lista stacji' })).toBeInTheDocument()
+
+    act(() => {
+      media.setMobile(true)
+    })
+    expect(screen.getByRole('list', { name: 'Lista stacji' })).toBeInTheDocument()
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+
+    act(() => {
+      media.setMobile(false)
+    })
+    expect(screen.getByRole('table', { name: 'Lista stacji' })).toBeInTheDocument()
+  })
+
+  it('defaults to the desktop table when both ResizeObserver and matchMedia are unavailable', () => {
+    vi.stubGlobal('ResizeObserver', undefined)
+    vi.stubGlobal('matchMedia', undefined)
+
+    render(
+      <DataTable
+        rows={ROWS}
+        columns={makeColumns()}
+        rowKey={(row) => row.id}
+        ariaLabel="Lista stacji"
+      />,
+    )
+
+    expect(screen.getByRole('table', { name: 'Lista stacji' })).toBeInTheDocument()
+    expect(screen.queryByRole('list')).not.toBeInTheDocument()
+  })
+})
+
 describe('DataTable mobile', () => {
   it('uses matchMedia, renders cards with priorities, and hides hidden columns', () => {
     const media = installMatchMedia(true)
@@ -275,8 +526,9 @@ describe('DataTable mobile', () => {
     )
   })
 
-  it('makes cards keyboard operable via a real button and avoids nested action double-firing', async () => {
-    installMatchMedia(true)
+  it('uses a semantic card action button without nesting block content in buttons', async () => {
+    installMatchMedia(false)
+    installContainerWidth(400)
     const user = userEvent.setup()
     const onRowClick = vi.fn()
     const onAction = vi.fn()
@@ -291,23 +543,81 @@ describe('DataTable mobile', () => {
       />,
     )
 
-    const cardButton = screen.getByText('Alpha').closest('button')
-    expect(cardButton).not.toBeNull()
-    expect(cardButton).toHaveClass('pointer-coarse:min-h-11')
+    const list = screen.getByRole('list', { name: 'Lista stacji' })
+    const first = within(list).getAllByRole('listitem')[0] as HTMLElement
+    const trigger = within(first).getByRole('button', {
+      name: 'Otwórz szczegóły: Alpha',
+    })
 
-    await user.click(cardButton as HTMLButtonElement)
+    expect(trigger.tagName).toBe('BUTTON')
+    expect(trigger).toHaveAttribute('type', 'button')
+    expect(trigger).toHaveClass(
+      'pointer-coarse:min-h-11',
+      'focus-visible:ring-3',
+    )
+    expect(trigger.querySelector('div, dl, p, ul, li')).toBeNull()
+    expect(first.querySelector('dl')?.closest('button')).toBeNull()
+    expect(screen.getByText('Alpha').closest('button')).toBeNull()
+    for (const button of screen.getAllByRole('button')) {
+      expect(button.querySelector('div, dl')).toBeNull()
+    }
+    const labelledBy = trigger.getAttribute('aria-labelledby')
+    expect(labelledBy).toBeTruthy()
+    for (const id of labelledBy?.split(' ') ?? []) {
+      expect(document.getElementById(id)).not.toBeNull()
+    }
+
+    await user.click(trigger)
     expect(onRowClick).toHaveBeenCalledTimes(1)
     expect(onRowClick).toHaveBeenLastCalledWith(ROWS[0])
 
-    cardButton?.focus()
-    await user.keyboard('{Enter}')
+    // Pointer clicks on the card body still work via the card click fallback.
+    await user.click(within(first).getByText('Alpha'))
     expect(onRowClick).toHaveBeenCalledTimes(2)
-    await user.keyboard(' ')
-    expect(onRowClick).toHaveBeenCalledTimes(3)
 
-    await user.click(screen.getByRole('button', { name: 'Otwórz Alpha' }))
-    expect(onAction).toHaveBeenCalledTimes(1)
+    trigger.focus()
+    await user.keyboard('{Enter}')
     expect(onRowClick).toHaveBeenCalledTimes(3)
+    await user.keyboard(' ')
+    expect(onRowClick).toHaveBeenCalledTimes(4)
+
+    const action = within(first).getByRole('button', { name: 'Otwórz Alpha' })
+    await user.click(action)
+    expect(onAction).toHaveBeenCalledTimes(1)
+    expect(onRowClick).toHaveBeenCalledTimes(4)
+
+    action.focus()
+    await user.keyboard('{Enter}')
+    expect(onAction).toHaveBeenCalledTimes(2)
+    expect(onRowClick).toHaveBeenCalledTimes(4)
+  })
+
+  it('gives clickable cards a fallback accessible name when no title column exists', () => {
+    installMatchMedia(false)
+    installContainerWidth(400)
+
+    render(
+      <DataTable
+        rows={ROWS}
+        columns={[
+          { id: 'city', header: 'Miasto', cell: (row) => row.city, mobile: 'meta' },
+        ]}
+        rowKey={(row) => row.id}
+        ariaLabel="Lista stacji"
+        onRowClick={() => {}}
+      />,
+    )
+
+    expect(
+      screen.getByRole('button', {
+        name: 'Otwórz szczegóły: Lista stacji — wiersz 1',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', {
+        name: 'Otwórz szczegóły: Lista stacji — wiersz 2',
+      }),
+    ).toBeInTheDocument()
   })
 
   it('switches between table and cards when the media query changes', () => {
@@ -336,7 +646,8 @@ describe('DataTable mobile', () => {
   })
 
   it('keeps the table when mobileMode is explicitly set to table', () => {
-    installMatchMedia(true)
+    installMatchMedia(false)
+    installContainerWidth(400)
 
     render(
       <DataTable
