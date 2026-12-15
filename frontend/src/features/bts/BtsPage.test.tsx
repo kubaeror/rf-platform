@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -9,7 +9,7 @@ import { BtsDetailDrawer } from '@/features/bts/BtsDetailDrawer'
 import { CELLS_ATTRIBUTION, CELLS_LICENSE } from '@/features/cells/cells'
 import { POLAND_BOUNDS } from '@/features/map/mapConfig'
 import { useUiStore } from '@/stores/ui'
-import { renderWithProviders } from '@/test/render'
+import { renderApp, renderWithProviders } from '@/test/render'
 import { server } from '@/test/msw'
 import type {
   BtsCellMember,
@@ -425,17 +425,16 @@ describe('BtsPage', () => {
     await user.click(within(row).getByRole('button', { name: 'Szczegóły' }))
 
     const drawer = await screen.findByTestId('bts-detail-drawer')
-    expect(new URLSearchParams(window.location.search).get('site')).toBe(
-      ORANGE_KEY,
-    )
+    expect(
+      new URLSearchParams(
+        screen.getByTestId('location').textContent?.split('?')[1] ?? '',
+      ).get('site'),
+    ).toBe(ORANGE_KEY)
 
     await user.click(within(drawer).getByRole('button', { name: 'Zamknij' }))
     await waitFor(() => {
-      expect(new URLSearchParams(window.location.search).has('site')).toBe(
-        false,
-      )
+      expect(screen.getByTestId('location').textContent).toBe('/bts')
     })
-    expect(window.location.pathname).toBe('/bts')
   })
 
   it('shows UKE attribution only for a UKE-only site', async () => {
@@ -732,24 +731,36 @@ describe('BtsPage', () => {
       }),
     )
 
-    renderPage()
-
+    const { router } = renderApp({ route: '/bts' })
     await screen.findAllByTestId('bts-row')
     expect(detailRequests).toHaveLength(0)
 
-    window.history.replaceState(
-      null,
-      '',
-      `/bts?site=${encodeURIComponent(PLUS_KEY)}`,
-    )
-    fireEvent(window, new PopStateEvent('popstate'))
-
-    const drawer = await screen.findByTestId('bts-detail-drawer')
+    await act(async () => {
+      await router.navigate(`/bts?site=${encodeURIComponent(PLUS_KEY)}`)
+    })
+    let drawer = await screen.findByTestId('bts-detail-drawer')
     expect(
       await within(drawer).findByRole('heading', { name: 'Plus' }),
     ).toBeInTheDocument()
     expect(detailRequests).toContain(PLUS_KEY)
     expect(detailRequests).not.toContain(ORANGE_KEY)
+
+    await act(async () => {
+      await router.navigate('/bts')
+    })
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId('bts-detail-drawer'),
+      ).not.toBeInTheDocument()
+    })
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+    drawer = await screen.findByTestId('bts-detail-drawer')
+    expect(
+      await within(drawer).findByRole('heading', { name: 'Plus' }),
+    ).toBeInTheDocument()
   })
 
   it('never paints the previous site body while a new site loads', async () => {

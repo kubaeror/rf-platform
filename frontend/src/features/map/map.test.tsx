@@ -9,11 +9,11 @@ import {
 import { createExpression } from '@maplibre/maplibre-gl-style-spec'
 import { http, HttpResponse } from 'msw'
 import { createRef } from 'react'
+import { useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { BtsMapPopover } from '@/features/bts/BtsMapPopover'
 import { BTS_OPENCELLID_ATTRIBUTION } from '@/features/bts/bts'
-import { useDeepLink } from '@/features/time/useDeepLink'
 import { MapPage } from '@/routes/MapPage'
 
 import {
@@ -4931,10 +4931,20 @@ function makeBtsDetail(
   }
 }
 
-function DeepLinkProbe() {
-  useDeepLink()
+function LocationProbe() {
+  const location = useLocation()
 
-  return <div data-testid="deep-link-probe" />
+  return (
+    <div data-testid="location-probe">
+      {location.pathname + location.search}
+    </div>
+  )
+}
+
+function currentSearch(): string {
+  const text = screen.getByTestId('location-probe').textContent ?? ''
+  const index = text.indexOf('?')
+  return index === -1 ? '' : text.slice(index)
 }
 
 describe('BTS unified layer', () => {
@@ -5415,12 +5425,10 @@ describe('BTS map deep link', () => {
   const btsRoute = `/map?bts=${encodeURIComponent(BTS_SITE_KEY)}`
 
   function renderMapPage(route: string) {
-    window.history.replaceState(null, '', route)
-
     return renderWithProviders(
       <>
         <MapPage />
-        <DeepLinkProbe />
+        <LocationProbe />
       </>,
       { route },
     )
@@ -5452,9 +5460,9 @@ describe('BTS map deep link', () => {
     })
     const popover = await screen.findByTestId('bts-map-popover')
     expect(within(popover).getByText('Orange')).toBeInTheDocument()
-    expect(
-      new URLSearchParams(window.location.search).get('bts'),
-    ).toBe(BTS_SITE_KEY)
+    expect(new URLSearchParams(currentSearch()).get('bts')).toBe(
+      BTS_SITE_KEY,
+    )
   })
 
   it('clears a historical view to live before showing the popover', async () => {
@@ -5481,9 +5489,7 @@ describe('BTS map deep link', () => {
     })
     expect(useUiStore.getState().selectedBtsSiteKey).toBeNull()
     await waitFor(() => {
-      expect(new URLSearchParams(window.location.search).has('bts')).toBe(
-        false,
-      )
+      expect(new URLSearchParams(currentSearch()).has('bts')).toBe(false)
     })
   })
 
@@ -5511,9 +5517,7 @@ describe('BTS map deep link', () => {
     expect(useUiStore.getState().selectedBtsSiteKey).toBeNull()
     expect(useUiStore.getState().filters.showBtsSites).toBe(false)
     await waitFor(() => {
-      expect(new URLSearchParams(window.location.search).has('bts')).toBe(
-        false,
-      )
+      expect(new URLSearchParams(currentSearch()).has('bts')).toBe(false)
     })
   })
 
@@ -5530,7 +5534,7 @@ describe('BTS map deep link', () => {
     })
 
     await waitFor(() => {
-      const params = new URLSearchParams(window.location.search)
+      const params = new URLSearchParams(currentSearch())
       expect(params.get('bts')).toBe(BTS_SITE_KEY)
       expect(params.has('station')).toBe(false)
     })
@@ -5551,9 +5555,7 @@ describe('BTS map deep link', () => {
     })
 
     await waitFor(() => {
-      expect(
-        new URLSearchParams(window.location.search).has('bts'),
-      ).toBe(false)
+      expect(new URLSearchParams(currentSearch()).has('bts')).toBe(false)
     })
   })
 })

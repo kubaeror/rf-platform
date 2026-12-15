@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 
 import { BtsMapPopover } from '@/features/bts/BtsMapPopover'
 import { useBtsDetail } from '@/features/bts/useBts'
@@ -9,19 +10,123 @@ import {
   useLiveWebSdrDetail,
   useSondeDetail,
 } from '@/features/live/useLive'
+import { AnalysisPanel } from '@/features/map/AnalysisPanel'
+import { MapShellControls } from '@/features/map/MapShellControls'
 import { registerMapHandle } from '@/features/map/mapHandle'
+import {
+  buildMapSearch,
+  emptyMapSearch,
+  filtersFromLayers,
+  LAYER_FILTERS,
+  layersFromFilters,
+  parseMapSearch,
+  type MapLayerKey,
+  type MapSearch,
+} from '@/features/map/mapSearch'
 import { MapView, type MapHandle } from '@/features/map/MapView'
 import { useDrapGrid } from '@/features/propagation/usePropagation'
 import { useStationDetail } from '@/features/stations/useStations'
-import { useUiStore, type LiveSelection } from '@/stores/ui'
+import {
+  DEFAULT_MAP_VIEW,
+  sameLiveSelection,
+  useUiStore,
+  type LiveSelection,
+  type MapFilters,
+  type PanelTab,
+  type UiState,
+} from '@/stores/ui'
 import type { GeoPoint, PropagationDrapFeatureCollection } from '@/types/api'
 
+interface CameraView {
+  lat: number
+  lon: number
+  zoom: number
+}
+
+interface DurableSnapshot {
+  asOf: string | null
+  station: string | null
+  live: LiveSelection | null
+  bts: string | null
+  panel: PanelTab
+  panelOpen: boolean
+  layers: MapLayerKey[] | null
+}
+
+const INITIAL_FILTERS = useUiStore.getInitialState().filters
+const DEFAULT_LAYERS = layersFromFilters(INITIAL_FILTERS)
+
+function layersParamKey(layers: MapLayerKey[] | null): string {
+  return layers === null ? 'null' : layers.join(',')
+}
+
+function urlLayersFromFilters(filters: MapFilters): MapLayerKey[] | null {
+  const active = layersFromFilters(filters)
+
+  if (
+    active.length === DEFAULT_LAYERS.length &&
+    active.every((key, index) => key === DEFAULT_LAYERS[index])
+  ) {
+    return null
+  }
+
+  return active
+}
+
+function captureDurable(state: UiState): DurableSnapshot {
+  return {
+    asOf: state.asOf,
+    station: state.selectedStationId,
+    live: state.liveSelection,
+    bts: state.selectedBtsSiteKey,
+    panel: state.panel,
+    panelOpen: state.panelOpen,
+    layers: urlLayersFromFilters(state.filters),
+  }
+}
+
+function cameraFromMapView(view: {
+  lat: number
+  lon: number
+  zoom: number
+}): CameraView {
+  return { lat: view.lat, lon: view.lon, zoom: view.zoom }
+}
+
+function sameCamera(left: CameraView, right: CameraView): boolean {
+  return (
+    left.lat === right.lat &&
+    left.lon === right.lon &&
+    left.zoom === right.zoom
+  )
+}
+
+function stripQuestion(search: string): string {
+  return search.startsWith('?') ? search.slice(1) : search
+}
+
+function layerBooleans(filters: MapFilters): Partial<MapFilters> {
+  const patch: Record<string, boolean> = {}
+
+  for (const entry of LAYER_FILTERS) {
+    patch[entry.filter] = filters[entry.filter] as boolean
+  }
+
+  return patch as Partial<MapFilters>
+}
+
+function sameLayerBooleans(left: MapFilters, right: MapFilters): boolean {
+  return LAYER_FILTERS.every(
+    (entry) => left[entry.filter] === right[entry.filter],
+  )
+}
+
 export function MapPage() {
+  const location = useLocation()
+  const navigate = useNavigate()
   const asOf = useUiStore((state) => state.asOf)
   const filters = useUiStore((state) => state.filters)
   const mapTool = useUiStore((state) => state.mapTool)
-  const mapViewFromUrl = useUiStore((state) => state.mapViewFromUrl)
-  const mapViewRequest = useUiStore((state) => state.mapViewRequest)
   const scanPoint = useUiStore((state) => state.scanPoint)
   const scanRadiusKm = useUiStore((state) => state.scanRadiusKm)
   const losLine = useUiStore((state) => state.losLine)
@@ -30,7 +135,9 @@ export function MapPage() {
   const selectedBtsSiteKey = useUiStore(
     (state) => state.selectedBtsSiteKey,
   )
-  const deepLinkLiveFocus = useUiStore((state) => state.deepLinkLiveFocus)
+  const panel = useUiStore((state) => state.panel)
+  const panelOpen = useUiStore((state) => state.panelOpen)
+  const mapViewRequest = useUiStore((state) => state.mapViewRequest)
   const setAsOf = useUiStore((state) => state.setAsOf)
   const setMapView = useUiStore((state) => state.setMapView)
   const setSelectedStationId = useUiStore(
@@ -40,25 +147,377 @@ export function MapPage() {
   const setSelectedBtsSiteKey = useUiStore(
     (state) => state.setSelectedBtsSiteKey,
   )
-  const setDeepLinkLiveFocus = useUiStore(
-    (state) => state.setDeepLinkLiveFocus,
-  )
   const setScanPoint = useUiStore((state) => state.setScanPoint)
   const setLosTarget = useUiStore((state) => state.setLosTarget)
   const setMapTool = useUiStore((state) => state.setMapTool)
 
   const mapRef = useRef<MapHandle>(null)
-  // Capture the URL camera once. Subscribing to `mapView` would re-render the
-  // page on every pan just to hand MapView a value it only reads at mount.
-  const initialView = useMemo(() => {
-    if (!mapViewFromUrl) {
+  const navigateRef = useRef(navigate)
+  const locationRef = useRef(location)
+
+  // The URL camera is only used to construct the map on mount. Later camera
+  // moves are driven by explicit `requestMapView` calls.
+  const [initialView] = useState<CameraView | undefined>(() => {
+    const parsed = parseMapSearch(location.search).value
+    if (parsed.lat === null || parsed.lon === null || parsed.z === null) {
       return undefined
     }
 
-    const { lat, lon, zoom } = useUiStore.getState().mapView
+    return { lat: parsed.lat, lon: parsed.lon, zoom: parsed.z }
+  })
 
-    return { lat, lon, zoom }
-  }, [mapViewFromUrl])
+  /**
+   * Transitional URL <-> store bridge.
+   *
+   * React Router search params are the source of truth for durable map state
+   * (as_of, station/live/bts selection, panel, camera, active layers). The
+   * existing panels still read/write the Zustand store, so MapPage mirrors
+   * URL -> store on mount/back/forward and store -> router on user changes.
+   * Camera/time/layer changes use `replace`; selection/panel changes push so
+   * back/forward restores them. Tasks 10/19 remove the remaining store bridge.
+   */
+  const currentUrlValueRef = useRef<MapSearch>(emptyMapSearch())
+  const pendingSearchesRef = useRef<Set<string>>(new Set())
+  const applyingUrlRef = useRef(false)
+  const hasAppliedUrlRef = useRef(false)
+  const prevDurableRef = useRef<DurableSnapshot | null>(null)
+  const lastSyncedCameraRef = useRef<CameraView | null>(null)
+  const suppressedCamerasRef = useRef<CameraView[] | null>(null)
+  const [pendingLiveFocus, setPendingLiveFocus] =
+    useState<LiveSelection | null>(null)
+  const clearPendingLiveFocus = useCallback(() => {
+    // Defer the state clear out of the effect commit; a deep-link focus is
+    // consumed exactly once and there is nothing to fly to on later polls.
+    queueMicrotask(() => setPendingLiveFocus(null))
+  }, [])
+
+  const writeSearch = useCallback((value: MapSearch, replace: boolean) => {
+    const params = buildMapSearch(value)
+    const targetRaw = params.toString()
+    const currentRaw = stripQuestion(locationRef.current.search)
+
+    currentUrlValueRef.current = value
+
+    if (
+      targetRaw === currentRaw &&
+      pendingSearchesRef.current.size === 0
+    ) {
+      return
+    }
+
+    pendingSearchesRef.current.add(targetRaw)
+    navigateRef.current(
+      {
+        pathname: locationRef.current.pathname,
+        search: targetRaw ? `?${targetRaw}` : '',
+        hash: locationRef.current.hash,
+      },
+      { replace },
+    )
+  }, [])
+
+  const applySearch = useCallback(
+    (search: string) => {
+      const parsed = parseMapSearch(search)
+      const value = parsed.value
+      const firstApplication = !hasAppliedUrlRef.current
+      hasAppliedUrlRef.current = true
+
+      applyingUrlRef.current = true
+      try {
+        const initial = useUiStore.getState()
+
+        // Layers are applied as a complete boolean set; invalid/absent layers
+        // fall back to defaults. A BTS deep link still reveals its canonical
+        // site layer so the selected popover is anchored to a visible marker.
+        const baseLayers =
+          value.layers !== null
+            ? filtersFromLayers(initial.filters, value.layers)
+            : filtersFromLayers(initial.filters, DEFAULT_LAYERS)
+        const nextFilters =
+          value.bts && !baseLayers.showBtsSites
+            ? { ...baseLayers, showBtsSites: true }
+            : baseLayers
+
+        if (!sameLayerBooleans(initial.filters, nextFilters)) {
+          initial.setFilters(layerBooleans(nextFilters))
+        }
+
+        const beforeAsOf = useUiStore.getState()
+        if (beforeAsOf.asOf !== value.asOf) {
+          beforeAsOf.setAsOf(value.asOf)
+        }
+
+        // Apply low-precedence selections first; store setters clear lower
+        // precedence selections, so the final store matches parse precedence.
+        let state = useUiStore.getState()
+        if (state.selectedBtsSiteKey !== value.bts) {
+          state.setSelectedBtsSiteKey(value.bts)
+        }
+
+        state = useUiStore.getState()
+        if (state.selectedStationId !== value.station) {
+          state.setSelectedStationId(value.station)
+        }
+
+        state = useUiStore.getState()
+        if (!sameLiveSelection(state.liveSelection, value.live)) {
+          state.setLiveSelection(value.live)
+        }
+
+        state = useUiStore.getState()
+        const desiredPanel: PanelTab = value.live
+          ? 'live'
+          : value.station
+            ? 'stations'
+            : value.panel ?? 'stations'
+        if (state.panel !== desiredPanel) {
+          state.setPanel(desiredPanel)
+        }
+
+        const desiredOpen = Boolean(
+          value.live || value.station || value.panel,
+        )
+        if (state.panelOpen !== desiredOpen) {
+          state.setPanelOpen(desiredOpen)
+        }
+
+        const cameraState = useUiStore.getState()
+        const defaultView: CameraView = {
+          lat: DEFAULT_MAP_VIEW.lat,
+          lon: DEFAULT_MAP_VIEW.lon,
+          zoom: DEFAULT_MAP_VIEW.zoom,
+        }
+
+        if (
+          value.lat !== null &&
+          value.lon !== null &&
+          value.z !== null
+        ) {
+          const view: CameraView = {
+            lat: value.lat,
+            lon: value.lon,
+            zoom: value.z,
+          }
+          suppressedCamerasRef.current = [
+            cameraFromMapView(cameraState.mapView),
+          ]
+          lastSyncedCameraRef.current = view
+          cameraState.setMapView({
+            ...view,
+            bbox: cameraState.mapView.bbox,
+          })
+          cameraState.requestMapView(view)
+        } else if (!firstApplication) {
+          suppressedCamerasRef.current = [
+            defaultView,
+            cameraFromMapView(cameraState.mapView),
+          ]
+          lastSyncedCameraRef.current = defaultView
+          cameraState.setMapView({
+            ...DEFAULT_MAP_VIEW,
+            bbox: cameraState.mapView.bbox,
+          })
+          cameraState.requestMapView(defaultView)
+        } else {
+          lastSyncedCameraRef.current = defaultView
+          if (
+            cameraState.mapView.bbox ||
+            !sameCamera(cameraFromMapView(cameraState.mapView), defaultView)
+          ) {
+            suppressedCamerasRef.current = [defaultView]
+            cameraState.setMapView({ ...DEFAULT_MAP_VIEW, bbox: '' })
+          }
+        }
+      } finally {
+        applyingUrlRef.current = false
+      }
+
+      setPendingLiveFocus(value.live)
+
+      // Drop invalid/conflicting params and canonicalize the URL once.
+      const canonical = buildMapSearch(value).toString()
+      const currentCanonical = new URLSearchParams(search).toString()
+      currentUrlValueRef.current = value
+
+      if (canonical !== currentCanonical) {
+        pendingSearchesRef.current.add(canonical)
+        navigateRef.current(
+          {
+            pathname: locationRef.current.pathname,
+            search: canonical ? `?${canonical}` : '',
+            hash: locationRef.current.hash,
+          },
+          { replace: true },
+        )
+      }
+
+      prevDurableRef.current = captureDurable(useUiStore.getState())
+    },
+    [setPendingLiveFocus],
+  )
+
+  // Keep the latest router primitives available to stable callbacks and the
+  // external store subscription without reading them during render.
+  useEffect(() => {
+    navigateRef.current = navigate
+    locationRef.current = location
+  }, [location, navigate])
+
+  // URL -> store on mount and every external navigation (back/forward, links).
+  useEffect(() => {
+    const raw = stripQuestion(location.search)
+
+    if (pendingSearchesRef.current.has(raw)) {
+      pendingSearchesRef.current.delete(raw)
+      return
+    }
+
+    pendingSearchesRef.current.clear()
+    applySearch(location.search)
+  }, [applySearch, location.search])
+
+  // Store -> URL for durable fields. Changes are batched through React, so
+  // multi-setter actions (e.g. select + open panel) produce one navigation.
+  useEffect(() => {
+    if (applyingUrlRef.current) {
+      return
+    }
+
+    const state = useUiStore.getState()
+    const previous = prevDurableRef.current
+    const current = captureDurable(state)
+
+    if (previous === null) {
+      prevDurableRef.current = current
+      return
+    }
+
+    const next: MapSearch = { ...currentUrlValueRef.current }
+    let changed = false
+    let push = false
+    let asOfChanged = false
+
+    if (state.asOf !== previous.asOf) {
+      next.asOf = state.asOf
+      changed = true
+      asOfChanged = true
+    }
+
+    if (
+      layersParamKey(current.layers) !== layersParamKey(previous.layers)
+    ) {
+      next.layers = current.layers
+      changed = true
+    }
+
+    const selectionChanged =
+      state.selectedStationId !== previous.station ||
+      !sameLiveSelection(state.liveSelection, previous.live) ||
+      state.selectedBtsSiteKey !== previous.bts
+
+    if (selectionChanged) {
+      let station = state.selectedStationId
+      const live = state.liveSelection
+      let bts = state.selectedBtsSiteKey
+
+      if (live) {
+        station = null
+        bts = null
+      } else if (station) {
+        bts = null
+      }
+
+      next.station = station
+      next.live = live
+      next.bts = bts
+      if (station || live) {
+        next.panel = null
+      }
+      changed = true
+      push = true
+    }
+
+    const panelChanged =
+      state.panel !== previous.panel ||
+      state.panelOpen !== previous.panelOpen
+
+    if (selectionChanged || panelChanged) {
+      const desiredPanel =
+        next.station || next.live
+          ? null
+          : state.panelOpen
+            ? state.panel
+            : null
+      if (next.panel !== desiredPanel) {
+        next.panel = desiredPanel
+        changed = true
+      }
+      if (panelChanged) {
+        push = true
+      }
+    }
+
+    prevDurableRef.current = current
+
+    if (!changed) {
+      return
+    }
+
+    if (next.station || next.live) {
+      next.panel = null
+    }
+
+    writeSearch(next, asOfChanged ? true : !push)
+  }, [
+    asOf,
+    filters,
+    liveSelection,
+    panel,
+    panelOpen,
+    selectedBtsSiteKey,
+    selectedStationId,
+    writeSearch,
+  ])
+
+  // Camera updates come from the map itself on pan/zoom (potentially many
+  // times); subscribe outside React so MapPage does not re-render for each
+  // one and write them with replace so history is not polluted.
+  useEffect(() => {
+    return useUiStore.subscribe((state, previousState) => {
+      if (state.mapView === previousState.mapView) {
+        return
+      }
+      if (applyingUrlRef.current) {
+        return
+      }
+      if (!state.mapView.bbox) {
+        return
+      }
+
+      const view = cameraFromMapView(state.mapView)
+      const last = lastSyncedCameraRef.current
+      if (last && sameCamera(view, last)) {
+        return
+      }
+
+      const suppressed = suppressedCamerasRef.current
+      if (suppressed?.some((candidate) => sameCamera(candidate, view))) {
+        return
+      }
+
+      suppressedCamerasRef.current = null
+      lastSyncedCameraRef.current = view
+      const next: MapSearch = {
+        ...currentUrlValueRef.current,
+        lat: view.lat,
+        lon: view.lon,
+        z: view.zoom,
+      }
+      writeSearch(next, true)
+    })
+  }, [writeSearch])
+
   const liveTileVersion = useLiveTileVersion()
   const { data: selectedStation } = useStationDetail(
     selectedStationId,
@@ -89,9 +548,9 @@ export function MapPage() {
   )
 
   const deepLinkRepeaterId =
-    deepLinkLiveFocus?.kind === 'repeater' ? deepLinkLiveFocus.id : null
+    pendingLiveFocus?.kind === 'repeater' ? pendingLiveFocus.id : null
   const deepLinkWebSdrId =
-    deepLinkLiveFocus?.kind === 'websdr' ? deepLinkLiveFocus.id : null
+    pendingLiveFocus?.kind === 'websdr' ? pendingLiveFocus.id : null
   const { data: deepLinkRepeater } =
     useLiveRepeaterDetail(deepLinkRepeaterId)
   const { data: deepLinkWebSdr } = useLiveWebSdrDetail(deepLinkWebSdrId)
@@ -107,6 +566,8 @@ export function MapPage() {
   function handleSelectStation(stationId: string) {
     setLiveSelection(null)
     setSelectedStationId(stationId)
+    useUiStore.getState().setPanel('stations')
+    useUiStore.getState().setPanelOpen(true)
   }
 
   function handleSelectLive(selection: LiveSelection) {
@@ -160,28 +621,28 @@ export function MapPage() {
   // detail is available, then clear the pending focus so polling never
   // re-centres the map.
   useEffect(() => {
-    if (!deepLinkLiveFocus) {
+    if (!pendingLiveFocus) {
       return
     }
 
     if (!liveSelection) {
-      setDeepLinkLiveFocus(null)
+      clearPendingLiveFocus()
       return
     }
 
     const matches =
-      (deepLinkLiveFocus.kind === 'repeater' &&
+      (pendingLiveFocus.kind === 'repeater' &&
         liveSelection.kind === 'repeater' &&
-        deepLinkLiveFocus.id === liveSelection.id) ||
-      (deepLinkLiveFocus.kind === 'sonde' &&
+        pendingLiveFocus.id === liveSelection.id) ||
+      (pendingLiveFocus.kind === 'sonde' &&
         liveSelection.kind === 'sonde' &&
-        deepLinkLiveFocus.serial === liveSelection.serial) ||
-      (deepLinkLiveFocus.kind === 'websdr' &&
+        pendingLiveFocus.serial === liveSelection.serial) ||
+      (pendingLiveFocus.kind === 'websdr' &&
         liveSelection.kind === 'websdr' &&
-        deepLinkLiveFocus.id === liveSelection.id)
+        pendingLiveFocus.id === liveSelection.id)
 
     if (!matches) {
-      setDeepLinkLiveFocus(null)
+      clearPendingLiveFocus()
       return
     }
 
@@ -190,21 +651,21 @@ export function MapPage() {
     let zoom = 12
 
     if (
-      deepLinkLiveFocus.kind === 'repeater' &&
-      deepLinkRepeater?.id === deepLinkLiveFocus.id
+      pendingLiveFocus.kind === 'repeater' &&
+      deepLinkRepeater?.id === pendingLiveFocus.id
     ) {
       resolved = true
       point = deepLinkRepeater.location
     } else if (
-      deepLinkLiveFocus.kind === 'sonde' &&
-      selectedSonde?.serial === deepLinkLiveFocus.serial
+      pendingLiveFocus.kind === 'sonde' &&
+      selectedSonde?.serial === pendingLiveFocus.serial
     ) {
       resolved = true
       point = selectedSonde.latest_position
       zoom = 11
     } else if (
-      deepLinkLiveFocus.kind === 'websdr' &&
-      deepLinkWebSdr?.receiver?.id === deepLinkLiveFocus.id
+      pendingLiveFocus.kind === 'websdr' &&
+      deepLinkWebSdr?.receiver?.id === pendingLiveFocus.id
     ) {
       resolved = true
       point = deepLinkWebSdr.receiver.location
@@ -218,19 +679,19 @@ export function MapPage() {
     // Clear the pending focus even when the item has no coordinates; there is
     // nothing to fly to and polling must not keep retrying.
     if (!point) {
-      setDeepLinkLiveFocus(null)
+      clearPendingLiveFocus()
       return
     }
 
     mapRef.current?.flyTo(point, zoom)
-    setDeepLinkLiveFocus(null)
+    clearPendingLiveFocus()
   }, [
-    deepLinkLiveFocus,
+    clearPendingLiveFocus,
     deepLinkRepeater,
     deepLinkWebSdr,
     liveSelection,
+    pendingLiveFocus,
     selectedSonde,
-    setDeepLinkLiveFocus,
   ])
 
   useEffect(() => {
@@ -245,7 +706,7 @@ export function MapPage() {
     <section
       data-testid="map-page"
       aria-label="Mapa"
-      className="relative h-full w-full"
+      className="relative h-full w-full overflow-hidden"
     >
       <MapView
         ref={mapRef}
@@ -279,7 +740,11 @@ export function MapPage() {
           }
         }}
         onViewChange={setMapView}
+        showBuiltInControls={false}
       />
+
+      <MapShellControls />
+      <AnalysisPanel />
 
       {asOf === null && liveSelection ? (
         <LiveDetailPopover

@@ -10,14 +10,15 @@ import {
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { useState, type ForwardedRef, type ReactNode } from 'react'
+import { useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import App from '@/App'
 import { LayerToggles } from '@/features/map/LayerToggles'
 import { registerMapHandle } from '@/features/map/mapHandle'
 import { sondeTrackGeoJson } from '@/features/map/mapLayers'
-import { SidePanel } from '@/features/shell/SidePanel'
-import { parseLiveParam, useDeepLink } from '@/features/time/useDeepLink'
+import { AnalysisPanel } from '@/features/map/AnalysisPanel'
+import { parseLiveParam } from '@/features/map/mapSearch'
 import { MapPage } from '@/routes/MapPage'
 import { useUiStore, type LiveSelection } from '@/stores/ui'
 import { server } from '@/test/msw'
@@ -68,10 +69,20 @@ vi.mock('@/features/map/MapView', async () => {
   }
 })
 
-function DeepLinkProbe() {
-  useDeepLink()
+function LocationProbe() {
+  const location = useLocation()
 
-  return <div data-testid="deep-link-probe" />
+  return (
+    <div data-testid="location-probe">
+      {location.pathname + location.search}
+    </div>
+  )
+}
+
+function currentSearch(): string {
+  const text = screen.getByTestId('location-probe').textContent ?? ''
+  const index = text.indexOf('?')
+  return index === -1 ? '' : text.slice(index)
 }
 
 function LivePopoverHarness() {
@@ -673,7 +684,7 @@ describe('LivePanel', () => {
     installLiveHandlers()
     useUiStore.setState({ panel: 'live' })
 
-    renderWithProviders(<SidePanel />)
+    renderWithProviders(<AnalysisPanel open onOpenChange={() => {}} />)
 
     expect(screen.getByRole('tab', { name: 'Live' })).toBeInTheDocument()
     expect(
@@ -1488,8 +1499,6 @@ describe('live deep links', () => {
   })
 
   it('opens the live panel and selects a repeater from ?live=', async () => {
-    window.history.replaceState(null, '', '/map?live=repeater:repeater-1')
-
     renderWithProviders(<App />, { route: '/map?live=repeater:repeater-1' })
 
     await waitFor(() => {
@@ -1507,12 +1516,14 @@ describe('live deep links', () => {
     })
   })
 
-  it('selects a sonde from ?live=sonde:', async () => {
-    window.history.replaceState(null, '', '/map?live=sonde:S1234567')
-
-    renderWithProviders(<DeepLinkProbe />, {
-      route: '/map?live=sonde:S1234567',
-    })
+  it('selects a sonde and flies once its detail loads from ?live=sonde:', async () => {
+    renderWithProviders(
+      <>
+        <MapPage />
+        <LocationProbe />
+      </>,
+      { route: '/map?live=sonde:S1234567' },
+    )
 
     await waitFor(() => {
       expect(useUiStore.getState().panel).toBe('live')
@@ -1520,19 +1531,23 @@ describe('live deep links', () => {
         kind: 'sonde',
         serial: 'S1234567',
       })
-      expect(useUiStore.getState().deepLinkLiveFocus).toEqual({
-        kind: 'sonde',
-        serial: 'S1234567',
-      })
     })
+    await waitFor(() => {
+      expect(mapFlyTo).toHaveBeenCalledWith({ lat: 52.1, lon: 20.9 }, 11)
+    })
+    expect(new URLSearchParams(currentSearch()).get('live')).toBe(
+      'sonde:S1234567',
+    )
   })
 
-  it('selects a WebSDR receiver from ?live=websdr:', async () => {
-    window.history.replaceState(null, '', '/map?live=websdr:web-sdr-1')
-
-    renderWithProviders(<DeepLinkProbe />, {
-      route: '/map?live=websdr:web-sdr-1',
-    })
+  it('selects a WebSDR receiver and flies from ?live=websdr:', async () => {
+    renderWithProviders(
+      <>
+        <MapPage />
+        <LocationProbe />
+      </>,
+      { route: '/map?live=websdr:web-sdr-1' },
+    )
 
     await waitFor(() => {
       expect(useUiStore.getState().panel).toBe('live')
@@ -1540,97 +1555,52 @@ describe('live deep links', () => {
         kind: 'websdr',
         id: 'web-sdr-1',
       })
-      expect(useUiStore.getState().deepLinkLiveFocus).toEqual({
-        kind: 'websdr',
-        id: 'web-sdr-1',
-      })
+    })
+    await waitFor(() => {
+      expect(mapFlyTo).toHaveBeenCalledWith({ lat: 52.2, lon: 21.0 }, 11)
     })
   })
 
   it('flies to a deep-linked sonde once its track loads', async () => {
-    useUiStore.setState({
-      panel: 'live',
-      liveSelection: { kind: 'sonde', serial: 'S1234567' },
-      deepLinkLiveFocus: { kind: 'sonde', serial: 'S1234567' },
-    })
-
-    renderWithProviders(<MapPage />, { route: '/map' })
+    renderWithProviders(<MapPage />, { route: '/map?live=sonde:S1234567' })
 
     await waitFor(() => {
       expect(mapFlyTo).toHaveBeenCalledWith({ lat: 52.1, lon: 20.9 }, 11)
     })
-    expect(useUiStore.getState().deepLinkLiveFocus).toBeNull()
   })
 
   it('flies to a deep-linked WebSDR receiver once it loads', async () => {
-    useUiStore.setState({
-      panel: 'live',
-      liveSelection: { kind: 'websdr', id: 'web-sdr-1' },
-      deepLinkLiveFocus: { kind: 'websdr', id: 'web-sdr-1' },
-    })
-
-    renderWithProviders(<MapPage />, { route: '/map' })
+    renderWithProviders(<MapPage />, { route: '/map?live=websdr:web-sdr-1' })
 
     await waitFor(() => {
       expect(mapFlyTo).toHaveBeenCalledWith({ lat: 52.2, lon: 21.0 }, 11)
     })
-    expect(useUiStore.getState().deepLinkLiveFocus).toBeNull()
   })
 
-  it('writes ?live= after a station deep link changes through popstate', async () => {
-    window.history.replaceState(null, '', '/map?station=station-1')
-
-    renderWithProviders(<DeepLinkProbe />, {
-      route: '/map?station=station-1',
-    })
+  it('replaces ?station= with ?live= when a live item is selected', async () => {
+    renderWithProviders(
+      <>
+        <MapPage />
+        <LocationProbe />
+      </>,
+      { route: '/map?station=station-1' },
+    )
 
     await waitFor(() => {
       expect(useUiStore.getState().selectedStationId).toBe('station-1')
     })
 
     act(() => {
-      window.history.replaceState(null, '', '/map?station=station-2')
-      window.dispatchEvent(new PopStateEvent('popstate'))
-    })
-
-    await waitFor(() => {
-      expect(useUiStore.getState().selectedStationId).toBe('station-2')
-    })
-
-    act(() => {
       useUiStore
         .getState()
         .setLiveSelection({ kind: 'repeater', id: 'repeater-1' })
     })
 
     await waitFor(() => {
-      expect(new URLSearchParams(window.location.search).get('live')).toBe(
-        'repeater:repeater-1',
-      )
+      const params = new URLSearchParams(currentSearch())
+      expect(params.get('live')).toBe('repeater:repeater-1')
+      expect(params.has('station')).toBe(false)
     })
-  })
-
-  it('clears a pending deep-link focus when a different item is selected', () => {
-    useUiStore.setState({
-      liveSelection: { kind: 'repeater', id: 'repeater-1' },
-      deepLinkLiveFocus: { kind: 'repeater', id: 'repeater-1' },
-    })
-
-    act(() => {
-      useUiStore
-        .getState()
-        .setLiveSelection({ kind: 'repeater', id: 'repeater-2' })
-    })
-
-    expect(useUiStore.getState().deepLinkLiveFocus).toBeNull()
-
-    act(() => {
-      useUiStore
-        .getState()
-        .setLiveSelection({ kind: 'repeater', id: 'repeater-1' })
-    })
-
-    expect(useUiStore.getState().deepLinkLiveFocus).toBeNull()
   })
 
   it('does not fly to a superseded deep-link item', async () => {
@@ -1648,12 +1618,7 @@ describe('live deep links', () => {
       }),
     )
 
-    useUiStore.setState({
-      liveSelection: { kind: 'repeater', id: 'repeater-1' },
-      deepLinkLiveFocus: { kind: 'repeater', id: 'repeater-1' },
-    })
-
-    renderWithProviders(<MapPage />, { route: '/map' })
+    renderWithProviders(<MapPage />, { route: '/map?live=repeater:repeater-1' })
 
     await waitFor(() => {
       expect(requested).toBe(true)
@@ -1665,8 +1630,6 @@ describe('live deep links', () => {
         .setLiveSelection({ kind: 'repeater', id: 'repeater-2' })
     })
 
-    expect(useUiStore.getState().deepLinkLiveFocus).toBeNull()
-
     act(() => release())
 
     await waitFor(() => {
@@ -1675,27 +1638,29 @@ describe('live deep links', () => {
   })
 
   it('ignores an invalid ?live= value and removes the param', async () => {
-    window.history.replaceState(null, '', '/map?live=unknown:value')
-
-    renderWithProviders(<DeepLinkProbe />, {
-      route: '/map?live=unknown:value',
-    })
+    renderWithProviders(
+      <>
+        <MapPage />
+        <LocationProbe />
+      </>,
+      { route: '/map?live=unknown:value' },
+    )
 
     await waitFor(() => {
-      expect(new URLSearchParams(window.location.search).has('live')).toBe(
-        false,
-      )
+      expect(currentSearch()).toBe('')
     })
     expect(useUiStore.getState().liveSelection).toBeNull()
     expect(useUiStore.getState().panel).toBe('stations')
   })
 
   it('removes ?live= when the selection clears', async () => {
-    window.history.replaceState(null, '', '/map?live=repeater:repeater-1')
-
-    renderWithProviders(<DeepLinkProbe />, {
-      route: '/map?live=repeater:repeater-1',
-    })
+    renderWithProviders(
+      <>
+        <MapPage />
+        <LocationProbe />
+      </>,
+      { route: '/map?live=repeater:repeater-1' },
+    )
 
     await waitFor(() => {
       expect(useUiStore.getState().liveSelection).toEqual({
@@ -1709,9 +1674,7 @@ describe('live deep links', () => {
     })
 
     await waitFor(() => {
-      expect(new URLSearchParams(window.location.search).has('live')).toBe(
-        false,
-      )
+      expect(new URLSearchParams(currentSearch()).has('live')).toBe(false)
     })
   })
 })

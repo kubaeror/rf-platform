@@ -347,19 +347,20 @@ describe('AppShell router integration', () => {
     ).toHaveTextContent('Użytkownicy')
   })
 
-  it('keeps /map on the legacy map shell with the persistent station panel', async () => {
+  it('renders /map inside the map shell and non-map routes in the content shell', async () => {
     const { router } = renderApp({ route: '/map', user: REGULAR_USER })
 
-    expect(await screen.findByTestId('side-panel')).toBeInTheDocument()
+    expect(await screen.findByTestId('map-shell')).toBeInTheDocument()
+    expect(screen.queryByTestId('side-panel')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('app-shell')).not.toBeInTheDocument()
 
     await act(async () => {
       await router.navigate('/admin/users')
     })
 
     expect(await screen.findByTestId('access-denied')).toBeInTheDocument()
-    await waitFor(() => {
-      expect(screen.queryByTestId('side-panel')).not.toBeInTheDocument()
-    })
+    expect(await screen.findByTestId('app-shell')).toBeInTheDocument()
+    expect(screen.queryByTestId('map-shell')).not.toBeInTheDocument()
     expect(screen.getByRole('main')).toHaveAttribute('id', 'main-content')
   })
 })

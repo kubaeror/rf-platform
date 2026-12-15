@@ -2,11 +2,9 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
-import { useAsOfUrl } from '@/features/time/useAsOfUrl'
-import { useDeepLink } from '@/features/time/useDeepLink'
 import { useUiStore } from '@/stores/ui'
 import { server } from '../../test/msw'
 import { renderWithProviders } from '../../test/render'
@@ -38,23 +36,6 @@ function AuthProbe() {
   )
 }
 
-/**
- * Exercises the real deep-link hook while authenticated so a logout can be
- * followed by a fresh login without leaving the old selection in place.
- */
-function SessionProbe() {
-  useDeepLink()
-
-  return <AuthProbe />
-}
-
-/** Adds the time-travel URL hook so cleanup can be checked against `as_of`. */
-function FullSessionProbe() {
-  useDeepLink()
-  useAsOfUrl()
-
-  return <AuthProbe />
-}
 
 function meHandler(role: 'admin' | 'user') {
   return http.get('/api/v1/auth/me', () =>
@@ -145,8 +126,9 @@ describe('route guards', () => {
     expect(screen.queryByText('Panel administratora')).not.toBeInTheDocument()
   })
 
-  it('builds returnTo from the live url when the router snapshot is stale', async () => {
-    // Live URL is clean; only the MemoryRouter snapshot still has params.
+  it('builds returnTo from the router location, not window.location', async () => {
+    // The router is the single URL owner; a stale browser address bar must not
+    // drop the deep link from the login return target.
     window.history.replaceState(null, '', '/map')
     const noop = async () => {}
 
@@ -174,7 +156,7 @@ describe('route guards', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('location').textContent).toBe(
-        '/login?returnTo=%2Fmap',
+        '/login?returnTo=%2Fmap%3Fas_of%3D2026-09-30%26station%3Dstale',
       )
     })
   })
@@ -554,7 +536,6 @@ describe('AuthProvider session cache', () => {
       selectedStationId: 'station-selected',
       liveSelection: { kind: 'repeater', id: 'repeater-1' },
       selectedBtsSiteKey: 'uke:63003583b7e061f6',
-      deepLinkLiveFocus: { kind: 'sonde', serial: 'S1234567' },
       filters: SEEDED_FILTERS,
       mapView: SEEDED_MAP_VIEW,
       scanPoint: { lat: 52.2297, lon: 21.0122 },
@@ -583,7 +564,6 @@ describe('AuthProvider session cache', () => {
       selectedStationId: null,
       liveSelection: null,
       selectedBtsSiteKey: null,
-      deepLinkLiveFocus: null,
       scanPoint: null,
       scanRadiusKm: 50,
       losTarget: null,
@@ -671,7 +651,6 @@ describe('AuthProvider session cache', () => {
     expect(state.panelOpen).toBe(seeded.panelOpen)
     expect(state.selectedStationId).toBe(seeded.selectedStationId)
     expect(state.liveSelection).toBe(seeded.liveSelection)
-    expect(state.deepLinkLiveFocus).toBe(seeded.deepLinkLiveFocus)
     expect(state.filters).toBe(seeded.filters)
     expect(state.mapView).toBe(seeded.mapView)
     expect(state.scanPoint).toBe(seeded.scanPoint)
@@ -706,14 +685,14 @@ describe('AuthProvider session cache', () => {
   it('logout_clears_deep_link_params_and_login_does_not_restore_them', async () => {
     server.use(meHandler('admin'))
     const route =
-      '/map?as_of=2026-09-30&station=station-1&bts=uke%3A63003583b7e061f6&site=cell%3A123&panel=los&lat=50.1&lon=19.9&z=9'
+      '/map?as_of=2026-09-30&station=station-1&bts=uke%3A63003583b7e061f6&site=cell%3A123&panel=los&lat=50.1&lon=19.9&z=9&layers=stations&keep=1'
 
     renderWithProviders(
       <>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
           <Route element={<RequireAuth />}>
-            <Route path="/map" element={<SessionProbe />} />
+            <Route path="/map" element={<AuthProbe />} />
           </Route>
         </Routes>
         <LocationDisplay />
@@ -722,9 +701,6 @@ describe('AuthProvider session cache', () => {
     )
 
     expect(await screen.findByText('anna')).toBeInTheDocument()
-    await waitFor(() => {
-      expect(useUiStore.getState().selectedStationId).toBe('station-1')
-    })
 
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'Test logout' }))
@@ -750,10 +726,12 @@ describe('AuthProvider session cache', () => {
       'lat',
       'lon',
       'z',
+      'layers',
     ]) {
       expect(returnToParams.has(key)).toBe(false)
     }
     expect(returnToParams.get('as_of')).toBe('2026-09-30')
+    expect(returnToParams.get('keep')).toBe('1')
 
     await submitLogin('anna', 'secret')
 
@@ -773,131 +751,12 @@ describe('AuthProvider session cache', () => {
     })
   })
 
-  it('logout_reads_direct_replaceState_writes_for_url_cleanup', async () => {
+  it('logout_uses_the_router_location_without_writing_window_history', async () => {
     server.use(meHandler('admin'))
-    const route =
-      '/map?as_of=2026-09-30&station=station-1&lat=50.1&lon=19.9&z=9'
-    // MemoryRouter does not touch the address bar, so mirror the route there
-    // to exercise the BrowserRouter-style live-location path.
+    const route = '/map?as_of=2026-09-30&station=station-1&lat=50.1&lon=19.9&z=9&layers=stations'
     window.history.replaceState(null, '', route)
 
-    renderWithProviders(
-      <>
-        <Routes>
-          <Route path="/login" element={<LoginPage />} />
-          <Route element={<RequireAuth />}>
-            <Route path="/map" element={<FullSessionProbe />} />
-          </Route>
-        </Routes>
-        <LocationDisplay />
-      </>,
-      { route },
-    )
-
-    expect(await screen.findByText('anna')).toBeInTheDocument()
-    await waitFor(() => {
-      expect(useUiStore.getState().asOf).toBe('2026-09-30')
-      expect(useUiStore.getState().selectedStationId).toBe('station-1')
-    })
-
-    // Simulate useAsOfUrl returning to live: a direct replaceState removes
-    // `as_of` from the address bar without notifying React Router.
-    window.history.replaceState(
-      null,
-      '',
-      '/map?station=station-1&lat=50.1&lon=19.9&z=9',
-    )
-
-    const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: 'Test logout' }))
-
-    await waitFor(() => {
-      expect(screen.getByTestId('location').textContent).toMatch(
-        /^\/login\?returnTo=/,
-      )
-    })
-
-    const locationText = screen.getByTestId('location').textContent ?? ''
-    const returnTo = decodeURIComponent(
-      new URLSearchParams(locationText.split('?')[1]).get('returnTo') ?? '',
-    )
-    const returnToParams = new URLSearchParams(returnTo.split('?')[1] ?? '')
-
-    expect(returnToParams.has('as_of')).toBe(false)
-    for (const key of ['station', 'live', 'panel', 'lat', 'lon', 'z']) {
-      expect(returnToParams.has(key)).toBe(false)
-    }
-
-    await submitLogin('anna', 'secret')
-
-    await waitFor(() => {
-      const text = screen.getByTestId('location').textContent ?? ''
-      expect(text).not.toContain('/login')
-      expect(text).not.toContain('as_of=')
-    })
-
-    await waitFor(() => {
-      const state = useUiStore.getState()
-      expect(state.asOf).toBeNull()
-      expect(state.selectedStationId).toBeNull()
-      expect(state.mapView).toMatchObject({ lat: 52.0, lon: 19.0, zoom: 5 })
-    })
-  })
-
-  it('resyncs_a_stale_router_snapshot_after_a_direct_clean_write', async () => {
-    server.use(meHandler('admin'))
-    const route =
-      '/map?as_of=2026-09-30&station=station-1&lat=50.1&lon=19.9&z=9'
-    window.history.replaceState(null, '', route)
-
-    renderWithProviders(
-      <>
-        <Routes>
-          <Route path="/login" element={<LoginPage />} />
-          <Route element={<RequireAuth />}>
-            <Route path="/map" element={<FullSessionProbe />} />
-          </Route>
-        </Routes>
-        <LocationDisplay />
-      </>,
-      { route },
-    )
-
-    expect(await screen.findByText('anna')).toBeInTheDocument()
-    await waitFor(() => {
-      expect(useUiStore.getState().asOf).toBe('2026-09-30')
-      expect(useUiStore.getState().selectedStationId).toBe('station-1')
-    })
-
-    // The live URL is already the intended logout target; the router still
-    // holds the old search with `as_of` and `station`.
-    window.history.replaceState(null, '', '/map')
-
-    const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: 'Test logout' }))
-
-    await waitFor(() => {
-      expect(screen.getByTestId('location').textContent).toMatch(
-        /^\/login\?returnTo=/,
-      )
-    })
-
-    const locationText = screen.getByTestId('location').textContent ?? ''
-    const returnTo = decodeURIComponent(
-      new URLSearchParams(locationText.split('?')[1]).get('returnTo') ?? '',
-    )
-    const returnToParams = new URLSearchParams(returnTo.split('?')[1] ?? '')
-
-    expect(returnTo).toBe('/map')
-    expect(returnToParams.has('as_of')).toBe(false)
-    for (const key of ['station', 'live', 'panel', 'lat', 'lon', 'z']) {
-      expect(returnToParams.has(key)).toBe(false)
-    }
-  })
-
-  it('clears_live_only_deep_link_params_when_the_router_is_already_clean', async () => {
-    server.use(meHandler('admin'))
-    window.history.replaceState(null, '', '/map')
+    const replaceSpy = vi.spyOn(window.history, 'replaceState')
 
     renderWithProviders(
       <>
@@ -909,18 +768,10 @@ describe('AuthProvider session cache', () => {
         </Routes>
         <LocationDisplay />
       </>,
-      { route: '/map' },
+      { route },
     )
 
     expect(await screen.findByText('anna')).toBeInTheDocument()
-
-    // The live URL still has the previous session's selection and camera while
-    // the MemoryRouter snapshot is already the bare route.
-    window.history.replaceState(
-      null,
-      '',
-      '/map?station=station-1&panel=los&lat=50.1&lon=19.9&z=9',
-    )
 
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'Test logout' }))
@@ -935,26 +786,25 @@ describe('AuthProvider session cache', () => {
     const returnTo = decodeURIComponent(
       new URLSearchParams(locationText.split('?')[1]).get('returnTo') ?? '',
     )
+    const returnToParams = new URLSearchParams(returnTo.split('?')[1] ?? '')
 
-    expect(returnTo).toBe('/map')
-
-    const liveParams = new URLSearchParams(window.location.search)
-    for (const key of ['station', 'panel', 'lat', 'lon', 'z']) {
-      expect(liveParams.has(key)).toBe(false)
+    expect(returnToParams.get('as_of')).toBe('2026-09-30')
+    for (const key of ['station', 'live', 'panel', 'lat', 'lon', 'z', 'layers']) {
+      expect(returnToParams.has(key)).toBe(false)
     }
+    expect(replaceSpy).not.toHaveBeenCalled()
   })
 
-  it('preserves_as_of_when_a_direct_write_adds_it_to_the_live_url', async () => {
+  it('preserves_as_of_when_only_time_is_in_the_router_url', async () => {
     server.use(meHandler('admin'))
-    const route = '/map'
-    window.history.replaceState(null, '', route)
+    const route = '/map?as_of=2026-09-30'
 
     renderWithProviders(
       <>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
           <Route element={<RequireAuth />}>
-            <Route path="/map" element={<FullSessionProbe />} />
+            <Route path="/map" element={<AuthProbe />} />
           </Route>
         </Routes>
         <LocationDisplay />
@@ -963,10 +813,6 @@ describe('AuthProvider session cache', () => {
     )
 
     expect(await screen.findByText('anna')).toBeInTheDocument()
-
-    // Simulate useAsOfUrl writing historical mode directly; the router still
-    // sees a bare `/map`.
-    window.history.replaceState(null, '', '/map?as_of=2026-09-30')
 
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'Test logout' }))

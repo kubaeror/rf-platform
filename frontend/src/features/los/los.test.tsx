@@ -9,7 +9,7 @@ import {
   losLineGeoJson,
   losLineLayer,
 } from '@/features/map/mapLayers'
-import { SidePanel } from '@/features/shell/SidePanel'
+import { AnalysisPanel } from '@/features/map/AnalysisPanel'
 import { MapPage } from '@/routes/MapPage'
 import { useUiStore } from '@/stores/ui'
 import { server } from '@/test/msw'
@@ -369,7 +369,7 @@ describe('LosPanel', () => {
       losChannelKey: 'chan-a',
     })
 
-    renderWithProviders(<SidePanel />)
+    renderWithProviders(<AnalysisPanel open onOpenChange={() => {}} />)
 
     expect(await screen.findByText('Alpha FM')).toBeInTheDocument()
     await waitFor(() => {

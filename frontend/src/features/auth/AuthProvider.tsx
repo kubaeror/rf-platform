@@ -1,11 +1,10 @@
-import { createContext, useCallback, useEffect, useMemo, useRef } from 'react'
+import { createContext, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
 
 import { ApiError, apiFetch, UNAUTHORIZED_EVENT } from '@/lib/api'
-import { effectiveLocation } from '@/lib/url'
-import { stripDeepLinkParams } from '@/features/time/useDeepLink'
+import { stripMapSessionParams } from '@/features/map/mapSearch'
 import { useUiStore } from '@/stores/ui'
 import type { AuthUser, LoginResponse, MeResponse } from '@/types/api'
 
@@ -18,6 +17,8 @@ export interface AuthContextValue {
   refetch: () => Promise<void>
   login: (username: string, password: string) => Promise<void>
   logout: () => Promise<void>
+  /** True after an authenticated session ended and map params were cleared. */
+  sessionEnded?: boolean
 }
 
 function isUnauthorizedError(error: unknown): boolean {
@@ -33,6 +34,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Keep the latest router location without making the stable cleanup callback
   // depend on it (and without reading a stale closure from a logout handler).
   const locationRef = useRef(location)
+  const [sessionEnded, setSessionEnded] = useState(false)
 
   useEffect(() => {
     locationRef.current = location
@@ -58,62 +60,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       queryClient.removeQueries({
         predicate: (query) => query.queryKey[0] !== ME_QUERY_KEY[0],
       })
-      queryClient.setQueryData(ME_QUERY_KEY, null)
       useUiStore.getState().resetUiState()
+      if (clearDeepLink) {
+        setSessionEnded(true)
+      }
+      queryClient.setQueryData(ME_QUERY_KEY, null)
 
       if (!clearDeepLink) {
         return
       }
 
-      // Drop the previous session's selection and camera from the URL as well,
-      // otherwise the login redirect's `returnTo` would reopen them. `as_of` is
-      // owned by its own hook and is left untouched.
-      //
-      // `useAsOfUrl` and `useDeepLink` write through `window.history`, which
-      // React Router does not observe. Read the live address bar whenever it
-      // still describes the current route so those direct writes are not
-      // resurrected (or lost) from the router's stale snapshot. MemoryRouter
-      // tests do not sync `window.location`, so fall back to the router there.
+      // Drop the previous session's selection and camera from the router URL
+      // as well, otherwise the login redirect's `returnTo` would reopen them.
+      // `as_of` is a shared time preference and is left untouched. React Router
+      // is the single URL owner, so a replace navigation is the only cleanup
+      // needed; no direct window.history writes or live-URL shadowing.
       const routerLocation = locationRef.current
-      const liveLocation =
-        typeof window === 'undefined' ? null : window.location
-      const liveIsAuthoritative =
-        liveLocation !== null &&
-        liveLocation.pathname === routerLocation.pathname
-      const { pathname, search, hash } = effectiveLocation(routerLocation)
-
-      const nextSearch = stripDeepLinkParams(search)
-      const nextLocation = `${pathname}${
+      const nextSearch = stripMapSessionParams(routerLocation.search)
+      const nextLocation = `${routerLocation.pathname}${
         nextSearch ? `?${nextSearch}` : ''
-      }${hash}`
+      }${routerLocation.hash}`
 
-      // Compare against the router's snapshot, not the live URL: a direct
-      // `replaceState` may already have cleaned (or extended) `window.location`
-      // while React Router still holds the old entry. `returnTo` is built from
-      // the router location, so the two must be resynchronized even when the
-      // live URL is already the intended target.
-      const routerLocationHref = `${routerLocation.pathname}${routerLocation.search}${routerLocation.hash}`
-      const liveHref =
-        liveIsAuthoritative && liveLocation !== null
-          ? `${liveLocation.pathname}${liveLocation.search}${liveLocation.hash}`
-          : null
-      const needsLiveCleanup = liveHref !== null && liveHref !== nextLocation
-      const needsRouterResync = nextLocation !== routerLocationHref
-      const needsCleanup = needsLiveCleanup || needsRouterResync
-
-      // Clean the address bar synchronously before navigating. The auth-null
-      // redirect can render before a router navigation flushes, and
-      // `RequireAuth` builds `returnTo` from `effectiveLocation`, which
-      // prefers the live URL. This must not depend on the live pathname
-      // matching the router: MemoryRouter tests leave `window.location` on a
-      // different path, and gating the write on that match left the stale URL
-      // in place for the redirect to pick up. In production this is the same
-      // clean; when there is no window there is nothing to synchronize.
-      if (needsCleanup && typeof window !== 'undefined') {
-        window.history.replaceState(window.history.state, '', nextLocation)
-      }
-
-      if (needsCleanup) {
+      if (nextSearch !== routerLocation.search.replace(/^\?/, '')) {
         navigate(nextLocation, { replace: true })
       }
     },
@@ -146,6 +114,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         method: 'POST',
         body: { username, password },
       })
+      setSessionEnded(false)
       await queryClient.invalidateQueries({ queryKey: ME_QUERY_KEY })
     },
     [queryClient],
@@ -177,6 +146,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       refetch,
       login,
       logout,
+      sessionEnded,
     }),
     [
       isError,
@@ -185,6 +155,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       meQuery.data?.user,
       meQuery.isPending,
       refetch,
+      sessionEnded,
     ],
   )
 

@@ -1,0 +1,350 @@
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
+import type { ForwardedRef } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { useUiStore } from '@/stores/ui'
+import { server } from '@/test/msw'
+import { renderApp } from '@/test/render'
+
+const mapProps = vi.hoisted(() => ({
+  current: null as Record<string, unknown> | null,
+  flyTo: vi.fn(),
+}))
+
+vi.mock('@/features/map/MapView', async () => {
+  const React = await import('react')
+
+  return {
+    MapView: React.forwardRef(function MockMapView(
+      props: Record<string, unknown>,
+      ref: ForwardedRef<{ flyTo: typeof mapProps.flyTo }>,
+    ) {
+      mapProps.current = props
+      React.useImperativeHandle(ref, () => ({ flyTo: mapProps.flyTo }), [])
+
+      return React.createElement('div', { 'data-testid': 'map-view' })
+    }),
+  }
+})
+
+function mapParams(router: ReturnType<typeof renderApp>['router']) {
+  return new URLSearchParams(router.state.location.search)
+}
+
+async function waitForSearch(
+  router: ReturnType<typeof renderApp>['router'],
+  expected: string,
+) {
+  await waitFor(() => {
+    expect(router.state.location.search).toBe(expected)
+  })
+}
+
+beforeEach(() => {
+  mapProps.current = null
+  mapProps.flyTo.mockClear()
+  useUiStore.setState(useUiStore.getInitialState(), true)
+  server.use(
+    http.get('/api/v1/stations/:id', () =>
+      HttpResponse.json(
+        { error: { code: 'not_found', message: 'station not found' } },
+        { status: 404 },
+      ),
+    ),
+    http.get('/api/v1/bts/:siteKey', () =>
+      HttpResponse.json(
+        { error: { code: 'not_found', message: 'bts not found' } },
+        { status: 404 },
+      ),
+    ),
+  )
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('MapPage URL as source of truth', () => {
+  it('maps a station deep link to the panel/detail state without rewriting the URL', async () => {
+    const { router } = renderApp({
+      route: '/map?station=station-1',
+    })
+
+    expect(await screen.findByTestId('map-page')).toBeInTheDocument()
+
+    await waitFor(() => {
+      const state = useUiStore.getState()
+      expect(state.selectedStationId).toBe('station-1')
+      expect(state.panel).toBe('stations')
+      expect(state.panelOpen).toBe(true)
+    })
+
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toBeInTheDocument()
+    expect(
+      screen.getByRole('tab', { name: 'Stacje' }),
+    ).toHaveAttribute('aria-selected', 'true')
+    expect(router.state.location.search).toBe('?station=station-1')
+    expect(
+      await screen.findByRole('heading', { name: 'Stacja nie znaleziona' }),
+    ).toBeInTheDocument()
+  })
+
+  it('drops invalid params and canonicalizes the remaining state', async () => {
+    const { router } = renderApp({
+      route:
+        '/map?panel=bogus&lat=95&lon=19.9&z=9&as_of=garbage&layers=bogus&station=%20%20',
+    })
+
+    expect(await screen.findByTestId('map-page')).toBeInTheDocument()
+
+    await waitForSearch(router, '')
+
+    const state = useUiStore.getState()
+    expect(state.asOf).toBeNull()
+    expect(state.panel).toBe('stations')
+    expect(state.panelOpen).toBe(false)
+    expect(state.selectedStationId).toBeNull()
+    expect(state.mapView).toMatchObject({ lat: 52, lon: 19, zoom: 5 })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('applies URL layers on mount and writes layer toggles with replace', async () => {
+    const { router } = renderApp({ route: '/map?layers=stations,bts' })
+    const user = userEvent.setup()
+
+    expect(await screen.findByTestId('map-page')).toBeInTheDocument()
+
+    await waitFor(() => {
+      const filters = useUiStore.getState().filters
+      expect(filters.showStations).toBe(true)
+      expect(filters.showBtsSites).toBe(true)
+      expect(filters.showLinks).toBe(false)
+    })
+    expect(screen.getByTestId('active-layer-count')).toHaveTextContent('2')
+    expect(
+      screen.getByRole('checkbox', { name: 'BTS (połączone)' }),
+    ).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Łącza' })).not.toBeChecked()
+
+    await user.click(screen.getByRole('checkbox', { name: 'APRS' }))
+
+    await waitFor(() => {
+      expect(mapParams(router).get('layers')).toContain('aprs')
+    })
+    expect(useUiStore.getState().filters.showAprs).toBe(true)
+    expect(screen.getByTestId('active-layer-count')).toHaveTextContent('3')
+  })
+
+  it('pushes selection/panel changes and replaces camera/time/layers, with back/forward restoring state', async () => {
+    const { router } = renderApp({
+      route: '/map?panel=stations&lat=50.1&lon=19.9&z=9',
+    })
+
+    expect(await screen.findByTestId('map-page')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(useUiStore.getState().panelOpen).toBe(true)
+      expect(useUiStore.getState().mapView).toMatchObject({
+        lat: 50.1,
+        lon: 19.9,
+        zoom: 9,
+      })
+    })
+
+    // Selection change pushes a new history entry.
+    act(() => {
+      useUiStore.getState().setSelectedStationId('station-1')
+    })
+    await waitForSearch(
+      router,
+      '?station=station-1&lat=50.1&lon=19.9&z=9',
+    )
+
+    // Camera, time travel and layer changes all replace the current entry.
+    act(() => {
+      useUiStore.getState().setMapView({
+        lat: 51.2,
+        lon: 20.3,
+        zoom: 7,
+        bbox: '14,49,24,55',
+      })
+    })
+    await waitFor(() => {
+      const params = mapParams(router)
+      expect(params.get('lat')).toBe('51.2')
+      expect(params.get('lon')).toBe('20.3')
+      expect(params.get('z')).toBe('7')
+    })
+
+    act(() => {
+      useUiStore.getState().setAsOf('2026-09-30')
+    })
+    await waitFor(() => {
+      expect(mapParams(router).get('as_of')).toBe('2026-09-30')
+    })
+
+    act(() => {
+      useUiStore.getState().setFilters({ showAprs: true })
+    })
+    await waitFor(() => {
+      expect(mapParams(router).get('layers')).toContain('aprs')
+    })
+    const finalSearch = router.state.location.search
+    expect(mapParams(router).get('station')).toBe('station-1')
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+
+    await waitForSearch(
+      router,
+      '?panel=stations&lat=50.1&lon=19.9&z=9',
+    )
+    await waitFor(() => {
+      const state = useUiStore.getState()
+      expect(state.asOf).toBeNull()
+      expect(state.selectedStationId).toBeNull()
+      expect(state.panel).toBe('stations')
+      expect(state.panelOpen).toBe(true)
+      expect(state.filters.showAprs).toBe(false)
+      expect(state.mapView).toMatchObject({ lat: 50.1, lon: 19.9, zoom: 9 })
+    })
+
+    await act(async () => {
+      await router.navigate(1)
+    })
+
+    await waitForSearch(router, finalSearch)
+    await waitFor(() => {
+      const state = useUiStore.getState()
+      expect(state.asOf).toBe('2026-09-30')
+      expect(state.selectedStationId).toBe('station-1')
+      expect(state.filters.showAprs).toBe(true)
+      expect(state.mapView).toMatchObject({ lat: 51.2, lon: 20.3, zoom: 7 })
+    })
+  })
+
+  it('opens the analysis panel from the search pill, pushes panel history and closes it again', async () => {
+    const { router } = renderApp({ route: '/map' })
+    const user = userEvent.setup()
+
+    expect(await screen.findByTestId('map-page')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Szukaj i filtruj' }),
+    )
+
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toBeInTheDocument()
+    expect(mapParams(router).get('panel')).toBe('stations')
+    expect(useUiStore.getState().panelOpen).toBe(true)
+    await waitFor(() => {
+      expect(
+        screen.getByRole('searchbox', { name: 'Szukaj stacji' }),
+      ).toHaveFocus()
+    })
+
+    await user.click(
+      screen.getByRole('button', { name: 'Zamknij panel' }),
+    )
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    await waitForSearch(router, '')
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    expect(mapParams(router).get('panel')).toBe('stations')
+    expect(useUiStore.getState().panelOpen).toBe(true)
+  })
+
+  it('updates as_of through router replace from the floating time travel controls', async () => {
+    const { router } = renderApp({ route: '/map' })
+
+    expect(await screen.findByTestId('map-page')).toBeInTheDocument()
+
+    const dateInput = screen.getByLabelText('Wybierz datę')
+    expect(screen.getByTestId('time-travel-control')).toBeVisible()
+    expect(
+      screen.getByRole('slider', { name: 'Data historyczna' }),
+    ).toBeVisible()
+
+    fireEvent.change(dateInput, { target: { value: '2026-03-15' } })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().asOf).toBe('2026-03-15')
+      expect(mapParams(router).get('as_of')).toBe('2026-03-15')
+    })
+    expect(screen.getByTestId('map-date-chip')).toHaveTextContent('15.03.2026')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Następny dzień' }))
+
+    await waitFor(() => {
+      expect(useUiStore.getState().asOf).toBe('2026-03-16')
+      expect(mapParams(router).get('as_of')).toBe('2026-03-16')
+    })
+  })
+
+  it('renders full-area map with floating controls and no persistent side panel', async () => {
+    const { router } = renderApp({ route: '/map' })
+    const user = userEvent.setup()
+
+    expect(await screen.findByTestId('map-shell')).toBeInTheDocument()
+    expect(await screen.findByTestId('map-page')).toHaveClass(
+      'h-full',
+      'w-full',
+    )
+    expect(screen.queryByTestId('side-panel')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('app-shell')).not.toBeInTheDocument()
+
+    expect(screen.getByTestId('map-date-chip')).toHaveTextContent('Teraz')
+    expect(screen.getByTestId('time-travel-control')).toHaveClass('max-w-full')
+    expect(
+      screen.getByRole('button', { name: 'Szukaj i filtruj' }),
+    ).toBeVisible()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(router.state.location.search).toBe('')
+
+    const layers = screen.getByRole('button', {
+      name: /Warstwy \(aktywne: 13\)/,
+    })
+    expect(layers).toHaveAttribute('aria-expanded', 'true')
+    expect(layers).toHaveAttribute('aria-controls', 'map-layer-toggles')
+    expect(
+      screen.getByRole('checkbox', { name: 'Etykiety' }),
+    ).toBeVisible()
+
+    await user.click(layers)
+    expect(layers).toHaveAttribute('aria-expanded', 'false')
+    expect(
+      screen.getByRole('checkbox', { name: 'Etykiety', hidden: true }),
+    ).not.toBeVisible()
+    await user.click(layers)
+    expect(layers).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      screen.getByRole('checkbox', { name: 'Etykiety', hidden: true }),
+    ).toBeVisible()
+  })
+
+  it('keeps BTS selection current-only and drops as_of from the URL', async () => {
+    const { router } = renderApp({
+      route: '/map?as_of=2026-09-30&bts=site-1',
+    })
+
+    expect(await screen.findByTestId('map-page')).toBeInTheDocument()
+
+    await waitFor(() => {
+      const state = useUiStore.getState()
+      expect(state.asOf).toBeNull()
+      expect(state.selectedBtsSiteKey).toBe('site-1')
+      expect(state.filters.showBtsSites).toBe(true)
+    })
+    await waitForSearch(router, '?bts=site-1')
+  })
+})

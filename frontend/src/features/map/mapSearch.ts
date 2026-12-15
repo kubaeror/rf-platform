@@ -1,0 +1,468 @@
+import { normalizeAsOf } from '@/features/time/date'
+import type { LiveSelection, MapFilters, PanelTab } from '@/stores/ui'
+
+import { MAP_MAX_ZOOM } from './mapConfig'
+
+export const AS_OF_PARAM = 'as_of'
+export const PANEL_PARAM = 'panel'
+export const STATION_PARAM = 'station'
+export const LIVE_PARAM = 'live'
+export const BTS_PARAM = 'bts'
+export const LAT_PARAM = 'lat'
+export const LON_PARAM = 'lon'
+export const ZOOM_PARAM = 'z'
+export const LAYERS_PARAM = 'layers'
+/** The BTS page detail selection; stripped on logout like the map params. */
+export const BTS_SITE_PARAM = 'site'
+
+export const PANEL_TABS: readonly PanelTab[] = [
+  'stations',
+  'live',
+  'scanner',
+  'los',
+]
+
+export const MAP_SEARCH_PARAM_KEYS = [
+  AS_OF_PARAM,
+  PANEL_PARAM,
+  STATION_PARAM,
+  LIVE_PARAM,
+  BTS_PARAM,
+  LAT_PARAM,
+  LON_PARAM,
+  ZOOM_PARAM,
+  LAYERS_PARAM,
+] as const
+
+/**
+ * Parameters owned by the signed-in map selection/camera. `as_of` is
+ * intentionally not included: historical time is a shared view preference,
+ * while selections/camera belong to a session and are cleared on logout.
+ */
+export const MAP_SESSION_PARAM_KEYS = [
+  STATION_PARAM,
+  LIVE_PARAM,
+  BTS_PARAM,
+  PANEL_PARAM,
+  LAT_PARAM,
+  LON_PARAM,
+  ZOOM_PARAM,
+  LAYERS_PARAM,
+  BTS_SITE_PARAM,
+] as const
+
+export type MapLayerKey = (
+  typeof LAYER_FILTERS
+)[number]['key']
+
+/**
+ * URL layer keys mapped to the boolean map filter fields. The URL is the
+ * durable source of truth; the filter store remains the temporary bridge
+ * consumed by MapView and the legacy layer toggles until Task 9.
+ */
+export const LAYER_FILTERS = [
+  { key: 'stations', filter: 'showStations' },
+  { key: 'links', filter: 'showLinks' },
+  { key: 'bts', filter: 'showBtsSites' },
+  { key: 'network-sites', filter: 'showNetworkSites' },
+  { key: 'repeaters', filter: 'showLiveRepeaters' },
+  { key: 'sondes', filter: 'showSondes' },
+  { key: 'aprs', filter: 'showAprs' },
+  { key: 'mesh', filter: 'showMesh' },
+  { key: 'meshtastic', filter: 'showMeshtastic' },
+  { key: 'meshcore', filter: 'showMeshcore' },
+  { key: 'websdrs', filter: 'showWebSdrs' },
+  { key: 'hotspots', filter: 'showHotspots' },
+  { key: 'broadband', filter: 'showBroadband' },
+  { key: 'osm', filter: 'showOsm' },
+  { key: 'airports', filter: 'showAirports' },
+  { key: 'navaids', filter: 'showNavaids' },
+  { key: 'airspaces', filter: 'showAirspaces' },
+  { key: 'lorawan', filter: 'showLorawanGateways' },
+  { key: 'drap-haf', filter: 'showDrapHaf' },
+  { key: 'air-quality', filter: 'showAirQuality' },
+  { key: 'broadcast-dab', filter: 'showBroadcastSites' },
+  { key: 'broadcast-dvb', filter: 'showBroadcastDvbSites' },
+  { key: 'amateur-nodes', filter: 'showAmateurNodes' },
+  { key: 'maritime-zones', filter: 'showMaritimeZones' },
+  { key: 'maritime-ports', filter: 'showMaritimePorts' },
+  { key: 'maritime-features', filter: 'showMaritimeFeatures' },
+  { key: 'maritime-bathymetry', filter: 'showMaritimeBathymetry' },
+  { key: 'seabed-habitats', filter: 'showSeabedHabitats' },
+  { key: 'human-activities', filter: 'showHumanActivities' },
+  { key: 'atlas-probes', filter: 'showAtlasProbes' },
+  { key: 'cell-sites', filter: 'showCellSites' },
+  { key: 'satellite-positions', filter: 'showSatellitePositions' },
+  { key: 'labels', filter: 'showLabels' },
+] as const satisfies ReadonlyArray<{
+  key: string
+  filter: keyof MapFilters
+}>
+
+const LAYER_KEY_SET = new Set<string>(
+  LAYER_FILTERS.map((entry) => entry.key),
+)
+
+export interface MapSearch {
+  asOf: string | null
+  panel: PanelTab | null
+  station: string | null
+  live: LiveSelection | null
+  bts: string | null
+  lat: number | null
+  lon: number | null
+  z: number | null
+  layers: string[] | null
+}
+
+export interface ParsedMapSearch {
+  value: MapSearch
+  invalidKeys: string[]
+}
+
+export function emptyMapSearch(): MapSearch {
+  return {
+    asOf: null,
+    panel: null,
+    station: null,
+    live: null,
+    bts: null,
+    lat: null,
+    lon: null,
+    z: null,
+    layers: null,
+  }
+}
+
+export function isPanelTab(value: string | null): value is PanelTab {
+  return value !== null && (PANEL_TABS as readonly string[]).includes(value)
+}
+
+export function isMapLayerKey(value: string): value is MapLayerKey {
+  return LAYER_KEY_SET.has(value)
+}
+
+/** Return layer keys in canonical order without duplicates/unknown keys. */
+export function normalizeLayerKeys(values: readonly string[]): MapLayerKey[] {
+  const selected = new Set(values.map((value) => value.trim()))
+  return LAYER_FILTERS.map((entry) => entry.key).filter((key) =>
+    selected.has(key),
+  ) as MapLayerKey[]
+}
+
+export function layersFromFilters(filters: MapFilters): MapLayerKey[] {
+  return LAYER_FILTERS.filter(
+    (entry) => filters[entry.filter as keyof MapFilters] === true,
+  ).map((entry) => entry.key) as MapLayerKey[]
+}
+
+/**
+ * Build a filter patch from a URL layer list. Every layer boolean is set from
+ * membership, so omitted keys explicitly turn their layer off.
+ */
+export function filtersFromLayers(
+  base: MapFilters,
+  layers: readonly string[],
+): MapFilters {
+  const active = new Set(normalizeLayerKeys(layers))
+  const next = { ...base }
+
+  for (const entry of LAYER_FILTERS) {
+    ;(next as Record<string, unknown>)[entry.filter] = active.has(entry.key)
+  }
+
+  return next
+}
+
+/**
+ * Parse the `live` query parameter. The format is `repeater:<id>`,
+ * `sonde:<serial>`, `aprs:<callsign>`, or `websdr:<id>`; anything else is
+ * ignored. Values are trimmed and IDs may not contain another separator.
+ */
+export function parseLiveParam(value: string | null): LiveSelection | null {
+  if (!value) {
+    return null
+  }
+
+  const trimmed = value.trim()
+  if (!trimmed) {
+    return null
+  }
+
+  const separator = trimmed.indexOf(':')
+  if (separator <= 0 || separator === trimmed.length - 1) {
+    return null
+  }
+
+  const kind = trimmed.slice(0, separator)
+  const id = trimmed.slice(separator + 1).trim()
+  if (!id || id.includes(':')) {
+    return null
+  }
+
+  switch (kind) {
+    case 'repeater':
+      return { kind: 'repeater', id }
+    case 'sonde':
+      return { kind: 'sonde', serial: id }
+    case 'aprs':
+      return { kind: 'aprs', callsign: id }
+    case 'websdr':
+      return { kind: 'websdr', id }
+    default:
+      return null
+  }
+}
+
+/** Serialize a live selection back into the `live` query parameter format. */
+export function formatLiveParam(selection: LiveSelection): string {
+  switch (selection.kind) {
+    case 'repeater':
+      return `repeater:${selection.id}`
+    case 'sonde':
+      return `sonde:${selection.serial}`
+    case 'aprs':
+      return `aprs:${selection.callsign}`
+    case 'websdr':
+      return `websdr:${selection.id}`
+  }
+}
+
+function parseNumberParam(value: string | null): number | null {
+  if (value === null) {
+    return null
+  }
+
+  const trimmed = value.trim()
+  if (!trimmed) {
+    return null
+  }
+
+  const parsed = Number(trimmed)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+function formatNumber(value: number): string {
+  return String(Number(value.toFixed(6)))
+}
+
+function isValidLatitude(value: number): boolean {
+  return value >= -90 && value <= 90
+}
+
+function isValidLongitude(value: number): boolean {
+  return value >= -180 && value <= 180
+}
+
+function isValidZoom(value: number): boolean {
+  return value >= 0 && value <= MAP_MAX_ZOOM
+}
+
+/**
+ * Parse the map query string into canonical state. Existing parameter names
+ * and formats are preserved. Keys that are malformed or conflict with a
+ * higher-precedence selection are reported in `invalidKeys` and dropped from
+ * `value`; the page rewrites the URL once with the canonical form.
+ */
+export function parseMapSearch(search: string): ParsedMapSearch {
+  const params = new URLSearchParams(search)
+  const value = emptyMapSearch()
+  const invalid = new Set<string>()
+
+  if (params.has(AS_OF_PARAM)) {
+    const raw = params.get(AS_OF_PARAM) ?? ''
+    const normalized = normalizeAsOf(raw.trim())
+    if (normalized === null) {
+      invalid.add(AS_OF_PARAM)
+    } else {
+      value.asOf = normalized
+    }
+  }
+
+  if (params.has(PANEL_PARAM)) {
+    const raw = params.get(PANEL_PARAM)
+    if (isPanelTab(raw)) {
+      value.panel = raw
+    } else {
+      invalid.add(PANEL_PARAM)
+    }
+  }
+
+  if (params.has(STATION_PARAM)) {
+    const raw = params.get(STATION_PARAM)?.trim() ?? ''
+    if (raw) {
+      value.station = raw
+    } else {
+      invalid.add(STATION_PARAM)
+    }
+  }
+
+  if (params.has(LIVE_PARAM)) {
+    const parsed = parseLiveParam(params.get(LIVE_PARAM))
+    if (parsed) {
+      value.live = parsed
+    } else {
+      invalid.add(LIVE_PARAM)
+    }
+  }
+
+  if (params.has(BTS_PARAM)) {
+    const raw = params.get(BTS_PARAM)?.trim() ?? ''
+    if (raw) {
+      value.bts = raw
+    } else {
+      invalid.add(BTS_PARAM)
+    }
+  }
+
+  // The URL carries at most one selection. Precedence is stable: `live` beats
+  // `station`, which beats the unified-BTS `bts` key. A station/live selection
+  // also owns the visible panel tab, so a conflicting `panel` is dropped.
+  if (value.live) {
+    if (params.has(STATION_PARAM)) {
+      invalid.add(STATION_PARAM)
+    }
+    if (params.has(BTS_PARAM)) {
+      invalid.add(BTS_PARAM)
+    }
+    if (params.has(PANEL_PARAM)) {
+      invalid.add(PANEL_PARAM)
+    }
+    value.station = null
+    value.bts = null
+    value.panel = null
+  } else if (value.station) {
+    if (params.has(BTS_PARAM)) {
+      invalid.add(BTS_PARAM)
+    }
+    if (params.has(PANEL_PARAM)) {
+      invalid.add(PANEL_PARAM)
+    }
+    value.bts = null
+    value.panel = null
+  }
+
+  const hasLat = params.has(LAT_PARAM)
+  const hasLon = params.has(LON_PARAM)
+  const hasZoom = params.has(ZOOM_PARAM)
+
+  if (hasLat || hasLon || hasZoom) {
+    const lat = parseNumberParam(params.get(LAT_PARAM))
+    const lon = parseNumberParam(params.get(LON_PARAM))
+    const zoom = parseNumberParam(params.get(ZOOM_PARAM))
+
+    if (
+      lat === null ||
+      lon === null ||
+      zoom === null ||
+      !isValidLatitude(lat) ||
+      !isValidLongitude(lon) ||
+      !isValidZoom(zoom)
+    ) {
+      if (hasLat) invalid.add(LAT_PARAM)
+      if (hasLon) invalid.add(LON_PARAM)
+      if (hasZoom) invalid.add(ZOOM_PARAM)
+    } else {
+      value.lat = lat
+      value.lon = lon
+      value.z = zoom
+    }
+  }
+
+  if (params.has(LAYERS_PARAM)) {
+    const raw = params.get(LAYERS_PARAM) ?? ''
+    if (raw.trim() === '') {
+      value.layers = []
+    } else {
+      const parts = raw.split(',')
+      const tokens = parts.map((part) => part.trim())
+      if (
+        parts.some((part) => part.trim() === '') ||
+        tokens.some((token) => !isMapLayerKey(token))
+      ) {
+        invalid.add(LAYERS_PARAM)
+      } else {
+        value.layers = normalizeLayerKeys(tokens)
+      }
+    }
+  }
+
+  return {
+    value,
+    invalidKeys: MAP_SEARCH_PARAM_KEYS.filter((key) => invalid.has(key)),
+  }
+}
+
+/**
+ * Serialize canonical map state, omitting unset/default fields. Unknown or
+ * malformed values are omitted instead of producing an unparseable URL.
+ */
+export function buildMapSearch(state: MapSearch): URLSearchParams {
+  const params = new URLSearchParams()
+  const asOf = normalizeAsOf(state.asOf)
+
+  if (asOf !== null) {
+    params.set(AS_OF_PARAM, asOf)
+  }
+
+  if (isPanelTab(state.panel)) {
+    params.set(PANEL_PARAM, state.panel)
+  }
+
+  const station = state.station?.trim()
+  if (station) {
+    params.set(STATION_PARAM, station)
+  }
+
+  if (state.live) {
+    const formatted = formatLiveParam(state.live)
+    if (parseLiveParam(formatted)) {
+      params.set(LIVE_PARAM, formatted)
+    }
+  }
+
+  const bts = state.bts?.trim()
+  if (bts) {
+    params.set(BTS_PARAM, bts)
+  }
+
+  if (
+    state.lat !== null &&
+    state.lon !== null &&
+    state.z !== null &&
+    Number.isFinite(state.lat) &&
+    Number.isFinite(state.lon) &&
+    Number.isFinite(state.z) &&
+    isValidLatitude(state.lat) &&
+    isValidLongitude(state.lon) &&
+    isValidZoom(state.z)
+  ) {
+    params.set(LAT_PARAM, formatNumber(state.lat))
+    params.set(LON_PARAM, formatNumber(state.lon))
+    params.set(ZOOM_PARAM, formatNumber(state.z))
+  }
+
+  if (state.layers !== null) {
+    const layers = normalizeLayerKeys(state.layers)
+    if (layers.length > 0) {
+      params.set(LAYERS_PARAM, layers.join(','))
+    } else if (state.layers.length === 0) {
+      // An explicit empty list means every layer is off; preserve it so it is
+      // distinguishable from an absent param (which means the defaults).
+      params.set(LAYERS_PARAM, '')
+    }
+  }
+
+  return params
+}
+
+/** Remove session-owned map/BTS selection params while preserving others. */
+export function stripMapSessionParams(search: string): string {
+  const params = new URLSearchParams(search)
+
+  for (const key of MAP_SESSION_PARAM_KEYS) {
+    params.delete(key)
+  }
+
+  return params.toString()
+}

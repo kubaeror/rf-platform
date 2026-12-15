@@ -131,16 +131,10 @@ export interface UiState {
   liveSelection: LiveSelection | null
   /** The unified-BTS site whose map popover is open; current-only. */
   selectedBtsSiteKey: string | null
-  /** A deep-linked live item that still needs a fly-to once its data loads. */
-  deepLinkLiveFocus: LiveSelection | null
   filters: MapFilters
   mapView: MapView
-  /** True when the first map view came from a valid `lat`/`lon`/`z` URL. */
-  mapViewFromUrl: boolean
   /** The latest imperative camera request, distinguished by `seq`. */
   mapViewRequest: MapViewRequest | null
-  /** Bumped on every UI reset so URL-sync hooks can drop stale bookkeeping. */
-  resetNonce: number
   scanPoint: GeoPoint | null
   scanRadiusKm: number
   losTarget: GeoPoint | null
@@ -160,10 +154,8 @@ export interface UiState {
   setSelectedStationId: (stationId: string | null) => void
   setLiveSelection: (selection: LiveSelection | null) => void
   setSelectedBtsSiteKey: (siteKey: string | null) => void
-  setDeepLinkLiveFocus: (selection: LiveSelection | null) => void
   setFilters: (filters: Partial<MapFilters>) => void
   setMapView: (mapView: MapView) => void
-  setMapViewFromUrl: (mapViewFromUrl: boolean) => void
   requestMapView: (view: { lat: number; lon: number; zoom: number }) => void
   clearMapViewRequest: (seq: number) => void
   setScanPoint: (point: GeoPoint | null) => void
@@ -184,7 +176,6 @@ const initialUiState = {
   selectedStationId: null,
   liveSelection: null,
   selectedBtsSiteKey: null,
-  deepLinkLiveFocus: null,
   filters: {
     kinds: [],
     statuses: [],
@@ -224,9 +215,7 @@ const initialUiState = {
     showLabels: true,
   },
   mapView: DEFAULT_MAP_VIEW,
-  mapViewFromUrl: false,
   mapViewRequest: null,
-  resetNonce: 0,
   scanPoint: null,
   scanRadiusKm: 50,
   losTarget: null,
@@ -245,10 +234,8 @@ const initialUiState = {
   | 'setSelectedStationId'
   | 'setLiveSelection'
   | 'setSelectedBtsSiteKey'
-  | 'setDeepLinkLiveFocus'
   | 'setFilters'
   | 'setMapView'
-  | 'setMapViewFromUrl'
   | 'requestMapView'
   | 'clearMapViewRequest'
   | 'setScanPoint'
@@ -275,13 +262,17 @@ function createInitialUiState(): typeof initialUiState {
 // component remounts, so an old map instance can never clear a newer request.
 let nextMapViewRequestSeq = 0
 
+/**
+ * Transitional UI state bridge. The React Router URL is the source of truth
+ * for durable map state (`as_of`, panel/selection/camera/layers); MapPage
+ * mirrors it here so the existing panels, lists, scan and LOS forms keep
+ * working. Ephemeral UI state (tool, drawing points, open layer drawer) stays
+ * local to this store. Later panel tasks (10/19) remove the remaining
+ * durable-field coupling.
+ */
 export const useUiStore = create<UiState>()((set) => ({
   ...createInitialUiState(),
-  resetUiState: () =>
-    set((state) => ({
-      ...createInitialUiState(),
-      resetNonce: state.resetNonce + 1,
-    })),
+  resetUiState: () => set(createInitialUiState()),
   // Live and unified-BTS data have no historical view, so travelling in time
   // drops the live/BTS selection (and with them their popovers and tracks).
   setAsOf: (asOf) =>
@@ -290,21 +281,17 @@ export const useUiStore = create<UiState>()((set) => ({
       liveSelection: asOf === null ? state.liveSelection : null,
       selectedBtsSiteKey:
         asOf === null ? state.selectedBtsSiteKey : null,
-      deepLinkLiveFocus: asOf === null ? state.deepLinkLiveFocus : null,
     })),
   setPanel: (panel) => set({ panel }),
   setPanelOpen: (panelOpen) => set({ panelOpen }),
   // The URL carries at most one selection, so choosing a station clears the
-  // live and unified-BTS selections (and vice versa). Either change also
-  // cancels a deep-link fly that is still waiting for its detail query.
+  // live and unified-BTS selections (and vice versa).
   setSelectedStationId: (selectedStationId) =>
     set((state) => ({
       selectedStationId,
       liveSelection: selectedStationId === null ? state.liveSelection : null,
       selectedBtsSiteKey:
         selectedStationId === null ? state.selectedBtsSiteKey : null,
-      deepLinkLiveFocus:
-        selectedStationId === null ? state.deepLinkLiveFocus : null,
     })),
   setLiveSelection: (liveSelection) =>
     set((state) => ({
@@ -313,15 +300,9 @@ export const useUiStore = create<UiState>()((set) => ({
         liveSelection === null ? state.selectedStationId : null,
       selectedBtsSiteKey:
         liveSelection === null ? state.selectedBtsSiteKey : null,
-      deepLinkLiveFocus:
-        state.deepLinkLiveFocus &&
-        sameLiveSelection(state.deepLinkLiveFocus, liveSelection)
-          ? state.deepLinkLiveFocus
-          : null,
     })),
   // Selecting a unified-BTS site owns the popover: it clears the station and
-  // live selections (and any pending deep-link fly) so the URL can never hold
-  // two selections at once.
+  // live selections so the URL can never hold two selections at once.
   setSelectedBtsSiteKey: (selectedBtsSiteKey) =>
     set((state) => ({
       selectedBtsSiteKey,
@@ -329,14 +310,10 @@ export const useUiStore = create<UiState>()((set) => ({
         selectedBtsSiteKey === null ? state.selectedStationId : null,
       liveSelection:
         selectedBtsSiteKey === null ? state.liveSelection : null,
-      deepLinkLiveFocus:
-        selectedBtsSiteKey === null ? state.deepLinkLiveFocus : null,
     })),
-  setDeepLinkLiveFocus: (deepLinkLiveFocus) => set({ deepLinkLiveFocus }),
   setFilters: (filters) =>
     set((state) => ({ filters: { ...state.filters, ...filters } })),
   setMapView: (mapView) => set({ mapView }),
-  setMapViewFromUrl: (mapViewFromUrl) => set({ mapViewFromUrl }),
   requestMapView: (view) =>
     set((state) => {
       const current = state.mapViewRequest

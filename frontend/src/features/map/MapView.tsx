@@ -168,6 +168,11 @@ export interface MapViewProps {
   onSelectBts: (siteKey: string) => void
   onMapPoint: (point: GeoPoint) => void
   onViewChange: (view: MapViewState) => void
+  /**
+   * Render the legacy left-side MapControls/LayerToggles inside MapView.
+   * MapPage turns this off because MapShellControls owns that floating chrome.
+   */
+  showBuiltInControls?: boolean
 }
 
 export type { MapHandle } from './mapHandle'
@@ -459,6 +464,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
     onSelectBts,
     onMapPoint,
     onViewChange,
+    showBuiltInControls = true,
   },
   ref,
 ) {
@@ -1744,21 +1750,23 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
         </div>
       ) : null}
 
-      <div className="pointer-events-none absolute top-3 left-3 z-10 flex max-h-[calc(100%-1.5rem)] flex-col gap-2 overflow-y-auto">
-        <div className="pointer-events-auto">
-          <MapControls />
+      {showBuiltInControls ? (
+        <div className="pointer-events-none absolute top-3 left-3 z-10 flex max-h-[calc(100%-1.5rem)] flex-col gap-2 overflow-y-auto">
+          <div className="pointer-events-auto">
+            <MapControls />
+          </div>
+          <div className="pointer-events-auto" hidden={!layersOpen}>
+            <LayerToggles />
+          </div>
         </div>
-        <div className="pointer-events-auto" hidden={!layersOpen}>
-          <LayerToggles />
-        </div>
-      </div>
+      ) : null}
 
       {ready && !error ? (
         <>
           <div
             role="group"
             aria-label="Sterowanie mapą"
-            className="pointer-events-auto absolute top-3 right-3 z-10 flex flex-col gap-2"
+            className="pointer-events-auto absolute top-1/2 right-3 z-10 flex -translate-y-1/2 flex-col gap-2"
           >
             <Button
               type="button"

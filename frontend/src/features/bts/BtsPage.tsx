@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 
 import { Button } from '@/components/ui/button'
@@ -9,6 +9,7 @@ import {
   SearchField,
 } from '@/features/broadcast/BroadcastListParts'
 import { POLAND_BOUNDS } from '@/features/map/mapConfig'
+import { mapHref } from '@/features/map/mapLinks'
 import {
   OPEN_DATA_PAGE_SIZE,
   useDebouncedValue,
@@ -34,32 +35,11 @@ import { useBtsDetail, useBtsList } from './useBts'
 
 const ALL = 'all'
 
-/** Read the current-only `site` parameter once, on mount. */
+/** Read the current-only `site` parameter from the router URL. */
 function readSiteParam(search: string): string | null {
   const value = new URLSearchParams(search).get('site')?.trim()
 
   return value ? value : null
-}
-
-/** Keep the address bar in sync without adding a history entry. */
-function writeSiteParam(siteKey: string | null): void {
-  if (typeof window === 'undefined') {
-    return
-  }
-
-  const url = new URL(window.location.href)
-
-  if (siteKey) {
-    url.searchParams.set('site', siteKey)
-  } else {
-    url.searchParams.delete('site')
-  }
-
-  window.history.replaceState(
-    window.history.state,
-    '',
-    `${url.pathname}${url.search}${url.hash}`,
-  )
 }
 
 function EmptyState({
@@ -158,21 +138,7 @@ export function BtsPage() {
   const [networkType, setNetworkType] = useState<string>(ALL)
   const [status, setStatus] = useState<string>(ALL)
   const [offset, setOffset] = useState(0)
-  const [selectedSiteKey, setSelectedSiteKey] = useState<string | null>(() =>
-    readSiteParam(location.search),
-  )
-
-  // Opening/closing the drawer uses `replaceState`, so the selected key never
-  // follows browser back/forward on its own. Re-read the `site` parameter on
-  // every history navigation while the page stays mounted.
-  useEffect(() => {
-    const handlePopState = () => {
-      setSelectedSiteKey(readSiteParam(window.location.search))
-    }
-
-    window.addEventListener('popstate', handlePopState)
-    return () => window.removeEventListener('popstate', handlePopState)
-  }, [])
+  const selectedSiteKey = readSiteParam(location.search)
 
   const debouncedSearch = useDebouncedValue(search)
   const query = debouncedSearch.trim()
@@ -211,13 +177,29 @@ export function BtsPage() {
     setOffset(0)
   }
 
+  function writeSiteParam(siteKey: string | null) {
+    const params = new URLSearchParams(location.search)
+    if (siteKey) {
+      params.set('site', siteKey)
+    } else {
+      params.delete('site')
+    }
+    const search = params.toString()
+    navigate(
+      {
+        pathname: location.pathname,
+        search: search ? `?${search}` : '',
+        hash: location.hash,
+      },
+      { replace: true },
+    )
+  }
+
   function openDetails(siteKey: string) {
-    setSelectedSiteKey(siteKey)
     writeSiteParam(siteKey)
   }
 
   function closeDetails() {
-    setSelectedSiteKey(null)
     writeSiteParam(null)
   }
 
@@ -230,7 +212,7 @@ export function BtsPage() {
     // `as_of` onto the map (or this catalog); the map link is always live.
     setAsOf(null)
     setFilters({ showBtsSites: true })
-    navigate(`/map?bts=${encodeURIComponent(site.site_key)}`)
+    navigate(mapHref({ bts: site.site_key }))
   }
 
   return (

@@ -2,11 +2,11 @@ import { Navigate, Outlet, useLocation } from 'react-router-dom'
 
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { effectiveLocation } from '@/lib/url'
+import { stripMapSessionParams } from '@/features/map/mapSearch'
 import { useAuth } from './useAuth'
 
 export function RequireAuth() {
-  const { user, isLoading, isError, refetch } = useAuth()
+  const { user, isLoading, isError, refetch, sessionEnded } = useAuth()
   const location = useLocation()
 
   if (isLoading) {
@@ -45,11 +45,16 @@ export function RequireAuth() {
   }
 
   if (!user) {
-    // The router snapshot can lag behind direct `replaceState` writes made by
-    // the URL hooks. Build the login return target from the effective URL so
-    // the redirect cannot carry stale params.
-    const effective = effectiveLocation(location)
-    const returnTo = encodeURIComponent(effective.pathname + effective.search)
+    // React Router search params are authoritative for URL state, so the
+    // login return target is built directly from the router location. After an
+    // authenticated session ends, strip session-owned map params from the
+    // return target even if the cleanup navigation has not committed yet.
+    const search = sessionEnded
+      ? stripMapSessionParams(location.search)
+      : location.search.replace(/^\?/, '')
+    const returnTo = encodeURIComponent(
+      `${location.pathname}${search ? `?${search}` : ''}`,
+    )
 
     return <Navigate to={`/login?returnTo=${returnTo}`} replace />
   }

@@ -80,14 +80,8 @@ beforeEach(() => {
 
 describe('MapPage D-RAP grid fetching', () => {
   it('does not request the grid in historical mode', async () => {
-    const initialFilters = useUiStore.getInitialState().filters
-    useUiStore.setState({
-      asOf: '2026-09-30',
-      filters: { ...initialFilters, showDrapHaf: true },
-    })
-
     const { queryClient } = renderWithProviders(<MapPage />, {
-      route: '/map',
+      route: '/map?as_of=2026-09-30&layers=drap-haf',
     })
 
     // The companion test proves the enabled toggle fetches in current mode.
@@ -110,12 +104,7 @@ describe('MapPage D-RAP grid fetching', () => {
   })
 
   it('requests the current grid when the D-RAP layer is enabled', async () => {
-    const initialFilters = useUiStore.getInitialState().filters
-    useUiStore.setState({
-      filters: { ...initialFilters, showDrapHaf: true },
-    })
-
-    renderWithProviders(<MapPage />, { route: '/map' })
+    renderWithProviders(<MapPage />, { route: '/map?layers=drap-haf' })
 
     await waitFor(() => {
       expect(gridRequests).toHaveLength(1)

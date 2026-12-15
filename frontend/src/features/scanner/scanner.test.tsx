@@ -10,7 +10,7 @@ import { http, HttpResponse } from 'msw'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { SidePanel } from '@/features/shell/SidePanel'
+import { AnalysisPanel } from '@/features/map/AnalysisPanel'
 import { MapPage } from '@/routes/MapPage'
 import { useUiStore } from '@/stores/ui'
 import { server } from '@/test/msw'
@@ -539,9 +539,6 @@ describe('ScannerPanel', () => {
 
   it('draws the scan area for a default-centre scan and a manual point edit', async () => {
     server.use(scanHandler(() => page([])))
-    useUiStore.setState({
-      mapView: { lat: 50.1, lon: 19.9, zoom: 6, bbox: '' },
-    })
 
     const user = userEvent.setup()
     renderWithProviders(
@@ -549,6 +546,7 @@ describe('ScannerPanel', () => {
         <MapPage />
         <ScannerPanel />
       </>,
+      { route: '/map?lat=50.1&lon=19.9&z=6' },
     )
 
     expect(mapProps.current?.scanArea).toBeNull()
@@ -593,7 +591,7 @@ describe('ScannerPanel', () => {
     })
 
     const user = userEvent.setup()
-    renderWithProviders(<SidePanel />)
+    renderWithProviders(<AnalysisPanel open onOpenChange={() => {}} />)
 
     setValue('Częstotliwość od (MHz)', '430')
     await user.click(screen.getByRole('button', { name: 'Skanuj' }))

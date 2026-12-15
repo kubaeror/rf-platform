@@ -100,3 +100,8 @@ export function formatAsOfLabel(asOf: string | null): string {
 export function addMonthsAsOf(asOf: string | null, amount: number): string {
   return dateToAsOf(addMonths(asOfToDate(asOf), amount))
 }
+
+/** Move an `as_of` value by whole days, clamped to the supported range. */
+export function addDaysAsOf(asOf: string | null, amount: number): string {
+  return dateToAsOf(addDays(asOfToDate(asOf), amount))
+}

@@ -125,7 +125,7 @@ describe('app router auth failure', () => {
     await waitFor(() => {
       expect(calls).toBe(2)
     })
-    expect(await screen.findByTestId('app-shell')).toBeInTheDocument()
+    expect(await screen.findByTestId('map-shell')).toBeInTheDocument()
   })
 })
 
