@@ -60,10 +60,20 @@ export function MapFeaturePanel({ open, onOpenChange }: MapFeaturePanelProps) {
     () => new Set(active.map((layer) => layer.key)),
     [active],
   )
-  const effectiveLayerFilter =
+  const layerFilterIsActive =
     layerFilter === 'all' || activeKeys.has(layerFilter as MapLayerKey)
-      ? layerFilter
-      : 'all'
+  const effectiveLayerFilter = layerFilterIsActive ? layerFilter : 'all'
+
+  // Adjust state during render (not in an effect) so a closed panel or a
+  // hidden layer cannot resurrect a stale filter when reopened/reenabled.
+  if (!open || !layerFilterIsActive) {
+    if (layerFilter !== 'all') {
+      setLayerFilter('all')
+    }
+    if (selectedFeature !== null) {
+      setSelectedFeature(null)
+    }
+  }
 
   const grouped = LAYER_CATEGORIES.map((category) => ({
     category,
@@ -73,6 +83,7 @@ export function MapFeaturePanel({ open, onOpenChange }: MapFeaturePanelProps) {
   function handleOpenChange(next: boolean) {
     if (!next) {
       setSelectedFeature(null)
+      setLayerFilter('all')
     }
     onOpenChange(next)
   }

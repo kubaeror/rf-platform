@@ -173,8 +173,9 @@ describe('AtlasPage', () => {
     expect(screen.getByText('Publiczny')).toBeInTheDocument()
     expect(screen.getAllByText('Tak').length).toBeGreaterThanOrEqual(2)
     const row = screen.getByTestId('atlas-probe-row')
-    expect(within(row).getByText('Anchor')).toBeInTheDocument()
+    expect(within(row).getByText('Kotwica')).toBeInTheDocument()
     expect(within(row).getByText('IPv4')).toBeInTheDocument()
+    expect(within(row).queryByText('Anchor')).not.toBeInTheDocument()
     expect(
       screen.getAllByText(formatDateTime('2015-01-01T00:00:00Z')).length,
     ).toBeGreaterThan(0)

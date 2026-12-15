@@ -68,8 +68,10 @@ const perfectAudit = ['error', { minScore: 1, ...median }]
 module.exports = {
   ci: {
     collect: {
+      // Fixture builds opt into the runtime MapLibre style overrides injected
+      // by fixture-server.mjs; production/Docker builds leave the flag unset.
       startServerCommand:
-        'npm run build && node scripts/fixtures/fixture-server.mjs --port 4173',
+        'VITE_FIXTURE_MODE=true npm run build && node scripts/fixtures/fixture-server.mjs --port 4173',
       startServerReadyPattern: 'Fixture server ready',
       startServerReadyTimeout: 120_000,
       url: [

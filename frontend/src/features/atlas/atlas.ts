@@ -2,7 +2,7 @@ import type { ExpressionSpecification } from '@maplibre/maplibre-gl-style-spec'
 
 import type { StatusTone } from '@/components/data/status-badge'
 import { EMPTY_VALUE, formatDateTime } from '@/lib/format'
-import { labelOf } from '@/lib/labels'
+import { isKnownLabel, labelOf } from '@/lib/labels'
 
 /**
  * Exact Phase C13a attribution. RIPE Atlas data is published by RIPE NCC for
@@ -10,6 +10,7 @@ import { labelOf } from '@/lib/labels'
  */
 export const ATLAS_ATTRIBUTION = 'RIPE Atlas, RIPE NCC'
 export const ATLAS_LAYER_LABEL = 'RIPE Atlas probes'
+export const ATLAS_ANCHOR_LABEL = 'Kotwica'
 export const ATLAS_TERMS_URL =
   'https://www.ripe.net/about-us/legal/ripe-atlas-service-terms-and-conditions/'
 export const ATLAS_EXTERNAL_URL_PREFIX = 'https://atlas.ripe.net/probes/'
@@ -165,10 +166,26 @@ function booleanOrNull(value: unknown): boolean | null {
   return null
 }
 
+/** Polish label for a known RIPE Atlas source tag; free-form tags stay intact. */
+export function atlasTagLabel(value: unknown): string {
+  const raw = text(value)
+
+  if (raw === null) {
+    return EMPTY_VALUE
+  }
+
+  const normalized = raw.toLowerCase()
+
+  return isKnownLabel('atlasTag', normalized)
+    ? labelOf('atlasTag', normalized)
+    : raw
+}
+
 /**
  * Join public tag names. The JSON API returns an array, while the MVT flattens
- * the same values into a comma-joined string; duplicates are removed so a
- * slug/name pair cannot appear twice.
+ * the same values into a comma-joined string; known source tags are
+ * translated, and duplicates are removed so a slug/name pair cannot appear
+ * twice.
  */
 export function formatAtlasTags(value: unknown): string {
   const values = Array.isArray(value)
@@ -181,7 +198,8 @@ export function formatAtlasTags(value: unknown): string {
     ...new Set(
       values
         .map((tag) => text(tag))
-        .filter((tag): tag is string => tag !== null),
+        .filter((tag): tag is string => tag !== null)
+        .map((tag) => atlasTagLabel(tag)),
     ),
   ]
 
@@ -309,7 +327,7 @@ export function atlasProbeDetailRows(
     rows.push(['ASN', String(asn)])
   }
   if (anchor !== null) {
-    rows.push(['Anchor', anchor ? 'Tak' : 'Nie'])
+    rows.push([ATLAS_ANCHOR_LABEL, anchor ? 'Tak' : 'Nie'])
   }
   if (tags !== EMPTY_VALUE) {
     rows.push(['Tagi', tags])

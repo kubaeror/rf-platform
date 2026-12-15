@@ -3,14 +3,16 @@ import {
   fireEvent,
   render as rtlRender,
   screen,
+  waitFor,
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { MapUiInitialState } from '@/features/map/MapUiProvider'
 import {
+  getRenderedMapUi,
   MapUiTestProvider,
   resetRenderedMapUi,
 } from '@/test/render'
@@ -352,6 +354,75 @@ describe('MapFeaturePanel', () => {
     )
 
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('resets the layer filter when closed and reopened', async () => {
+    const user = userEvent.setup()
+    mapUiInitial = { filters: { showBtsSites: true } }
+    const { handle } = mockHandle()
+    registerMapHandle(handle)
+
+    function PanelHarness() {
+      const [open, setOpen] = useState(true)
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Otwórz panel
+          </button>
+          <MapFeaturePanel open={open} onOpenChange={setOpen} />
+        </>
+      )
+    }
+
+    render(<PanelHarness />)
+
+    const dialog = await screen.findByRole('dialog', { name: 'Obiekty mapy' })
+    const select = within(dialog).getByRole('combobox', { name: 'Warstwa' })
+    await user.click(select)
+    await user.click(
+      await screen.findByRole('option', { name: 'BTS (połączone)' }),
+    )
+    expect(select).toHaveTextContent('BTS (połączone)')
+
+    await user.click(within(dialog).getByRole('button', { name: 'Zamknij' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Otwórz panel' }))
+    const reopened = await screen.findByRole('dialog', {
+      name: 'Obiekty mapy',
+    })
+    expect(
+      within(reopened).getByRole('combobox', { name: 'Warstwa' }),
+    ).toHaveTextContent('Wszystkie aktywne warstwy')
+  })
+
+  it('resets the layer filter when the selected layer becomes inactive', async () => {
+    const user = userEvent.setup()
+    mapUiInitial = { filters: { showBtsSites: true } }
+    const { handle } = mockHandle()
+    registerMapHandle(handle)
+
+    render(<MapFeaturePanel open onOpenChange={() => {}} />)
+
+    const dialog = await screen.findByRole('dialog', { name: 'Obiekty mapy' })
+    const select = within(dialog).getByRole('combobox', { name: 'Warstwa' })
+    await user.click(select)
+    await user.click(
+      await screen.findByRole('option', { name: 'BTS (połączone)' }),
+    )
+    expect(select).toHaveTextContent('BTS (połączone)')
+
+    act(() => {
+      getRenderedMapUi().setFilters({ showBtsSites: false })
+    })
+    await waitFor(() => {
+      expect(select).toHaveTextContent('Wszystkie aktywne warstwy')
+    })
+
+    act(() => {
+      getRenderedMapUi().setFilters({ showBtsSites: true })
+    })
+    expect(select).toHaveTextContent('Wszystkie aktywne warstwy')
   })
 
   it('closes on Escape', async () => {

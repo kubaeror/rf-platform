@@ -26,6 +26,9 @@ import {
   maritimeDimensionsSummary,
   maritimeFeaturePopupHtml,
   maritimeFeatureTypeLabel,
+  maritimeHabitatEnergyLabel,
+  maritimeHabitatOxygenLabel,
+  maritimeHabitatSalinityLabel,
   maritimeLicense,
   maritimeSourceLabel,
   maritimeStatusLabel,
@@ -117,6 +120,27 @@ describe('maritime feature formatting', () => {
       'EMODnet Aktywność człowieka',
     )
     expect(maritimeSourceLabel('SIPAM')).toBe('SIPAM')
+  })
+
+  it('translates EMODnet habitat energy, salinity and oxygen classes', () => {
+    expect(maritimeHabitatEnergyLabel('Moderate')).toBe('Umiarkowana')
+    expect(maritimeHabitatEnergyLabel('High')).toBe('Wysoka')
+    expect(maritimeHabitatEnergyLabel('Low')).toBe('Niska')
+    expect(maritimeHabitatSalinityLabel('Brackish')).toBe('Słonawe')
+    expect(maritimeHabitatSalinityLabel('Marine')).toBe('Morskie')
+    expect(maritimeHabitatSalinityLabel('Freshwater')).toBe('Słodkie')
+    expect(maritimeHabitatOxygenLabel('Well oxygenated')).toBe(
+      'Dobrze natleniona',
+    )
+    expect(maritimeHabitatOxygenLabel('Poorly oxygenated')).toBe(
+      'Słabo natleniona',
+    )
+    expect(maritimeHabitatEnergyLabel('UNKNOWN_CLASS')).toBe(UNKNOWN_LABEL)
+    expect(maritimeHabitatSalinityLabel('UNKNOWN_CLASS')).toBe(UNKNOWN_LABEL)
+    expect(maritimeHabitatOxygenLabel('UNKNOWN_CLASS')).toBe(UNKNOWN_LABEL)
+    expect(maritimeHabitatEnergyLabel(null)).toBe('—')
+    expect(maritimeHabitatSalinityLabel('')).toBe('—')
+    expect(maritimeHabitatOxygenLabel(undefined)).toBe('—')
   })
 
   it('parses string numerics and formats Polish decimals', () => {
@@ -281,9 +305,9 @@ describe('maritime popups', () => {
     )
     expect(html).toContain('<dt>Substrat</dt><dd>Grube osady</dd>')
     expect(html).toContain('<dt>Biozona</dt><dd>Infralitoral</dd>')
-    expect(html).toContain('<dt>Klasa energii</dt><dd>Moderate</dd>')
-    expect(html).toContain('<dt>Zasolenie</dt><dd>Brackish</dd>')
-    expect(html).toContain('<dt>Tlen</dt><dd>Well oxygenated</dd>')
+    expect(html).toContain('<dt>Klasa energii</dt><dd>Umiarkowana</dd>')
+    expect(html).toContain('<dt>Zasolenie</dt><dd>Słonawe</dd>')
+    expect(html).toContain('<dt>Tlen</dt><dd>Dobrze natleniona</dd>')
     expect(html).toContain(
       '<dt>MSFD BBHT</dt><dd>Infralittoral coarse sediment</dd>',
     )
@@ -291,6 +315,9 @@ describe('maritime popups', () => {
     expect(html).toContain('<dt>Źródło</dt><dd>EMODnet Siedliska</dd>')
     expect(html).not.toContain('<dd>Coarse substrate</dd>')
     expect(html).not.toContain('<dd>Infralittoral</dd>')
+    expect(html).not.toContain('<dd>Moderate</dd>')
+    expect(html).not.toContain('<dd>Brackish</dd>')
+    expect(html).not.toContain('<dd>Well oxygenated</dd>')
     expect(html).not.toContain('<dd>MEDIUM</dd>')
     expect(html).toContain('modelowane')
     expect(html).toContain(MARITIME_HABITATS_ATTRIBUTION)

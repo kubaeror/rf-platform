@@ -15,7 +15,11 @@ for (const formFactor of ['desktop', 'mobile']) {
   const result = spawnSync(process.execPath, [CLI, 'autorun'], {
     cwd: ROOT,
     stdio: 'inherit',
-    env: { ...process.env, LHCI_FORM_FACTOR: formFactor },
+    env: {
+      ...process.env,
+      LHCI_FORM_FACTOR: formFactor,
+      VITE_FIXTURE_MODE: 'true',
+    },
   })
 
   if (result.error) {

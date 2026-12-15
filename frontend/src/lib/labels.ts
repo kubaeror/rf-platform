@@ -638,6 +638,45 @@ const maritimeSourceLabels = {
   emodnet: 'EMODnet',
 } as const
 
+const habitatEnergyClassLabels = {
+  'very high': 'Bardzo wysoka',
+  high: 'Wysoka',
+  moderate: 'Umiarkowana',
+  low: 'Niska',
+  'very low': 'Bardzo niska',
+} as const
+
+const habitatSalinityLabels = {
+  freshwater: 'Słodkie',
+  oligohaline: 'Olihoaliczne',
+  mesohaline: 'Mezohaliczne',
+  polyhaline: 'Polihaliczne',
+  euhaline: 'Euhaliczne',
+  marine: 'Morskie',
+  brackish: 'Słonawe',
+  hypersaline: 'Hiperhaliczne',
+} as const
+
+const habitatOxygenLabels = {
+  'well oxygenated': 'Dobrze natleniona',
+  'moderately oxygenated': 'Umiarkowanie natleniona',
+  'poorly oxygenated': 'Słabo natleniona',
+  oxic: 'Tlenowa',
+  hypoxic: 'Hipoksyczna',
+  anoxic: 'Beztlenowa',
+} as const
+
+const atlasTagLabels = {
+  anchor: 'Kotwica',
+  'system:anchor': 'Kotwica systemowa',
+  ipv4: 'IPv4',
+  ipv6: 'IPv6',
+  'system:ipv4': 'IPv4',
+  'system:ipv6': 'IPv6',
+  builtin: 'Wbudowana',
+  system: 'Systemowa',
+} as const
+
 export const LABEL_GROUPS = {
   stationStatus: stationStatusLabels,
   stationKind: stationKindLabels,
@@ -694,6 +733,10 @@ export const LABEL_GROUPS = {
   maritimeSubstrate: maritimeSubstrateLabels,
   maritimeBiozone: maritimeBiozoneLabels,
   maritimeSource: maritimeSourceLabels,
+  habitatEnergyClass: habitatEnergyClassLabels,
+  habitatSalinity: habitatSalinityLabels,
+  habitatOxygen: habitatOxygenLabels,
+  atlasTag: atlasTagLabels,
   satelliteStatus: satelliteStatusLabels,
   satelliteCategory: satelliteCategoryLabels,
   operatorStatus: operatorStatusLabels,

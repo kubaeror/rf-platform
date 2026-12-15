@@ -46,6 +46,7 @@ import {
 } from '@/features/open-data/useOpenDataSearch'
 
 import {
+  ATLAS_ANCHOR_LABEL,
   ATLAS_APPROXIMATE_NOTE,
   ATLAS_ATTRIBUTION,
   ATLAS_NON_COMMERCIAL_NOTE,
@@ -53,6 +54,7 @@ import {
   ATLAS_TERMS_URL,
   atlasStatusLabel,
   atlasStatusTone,
+  atlasTagLabel,
   formatAtlasLocation,
 } from './atlas'
 import {
@@ -102,7 +104,7 @@ const probeColumns: DataTableColumn<AtlasProbe>[] = [
   },
   {
     id: 'anchor',
-    header: 'Anchor',
+    header: ATLAS_ANCHOR_LABEL,
     mobile: 'meta',
     cell: (probe) =>
       probe.is_anchor === null ? EMPTY_VALUE : probe.is_anchor ? 'Tak' : 'Nie',
@@ -123,7 +125,7 @@ const probeColumns: DataTableColumn<AtlasProbe>[] = [
         {probe.tags.length > 0
           ? probe.tags.map((tag) => (
               <Badge key={tag} variant="outline" className="break-all">
-                {tag}
+                {atlasTagLabel(tag)}
               </Badge>
             ))
           : EMPTY_VALUE}

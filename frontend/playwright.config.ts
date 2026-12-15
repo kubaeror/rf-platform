@@ -120,7 +120,10 @@ export default defineConfig({
         timeout: 120_000,
       }
     : {
-        command: 'npm run build && node scripts/fixtures/fixture-server.mjs --port 4173',
+        // The fixture server injects local MapLibre style URLs; the client
+        // honors those runtime overrides only in explicit fixture builds.
+        command:
+          'VITE_FIXTURE_MODE=true npm run build && node scripts/fixtures/fixture-server.mjs --port 4173',
         port: 4173,
         reuseExistingServer: !process.env.CI,
         timeout: 120_000,

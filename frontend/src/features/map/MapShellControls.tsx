@@ -6,6 +6,7 @@ import { formatAsOfLabel } from '@/features/time/date'
 
 import { MapLayersButton } from './LayerManager'
 import { useMapUi } from './MapUiProvider'
+import { MapAttributionsButton } from './MapAttributions'
 import { MapControls } from './MapControls'
 import { MapFeatureObjectsButton } from './MapFeaturePanel'
 
@@ -56,6 +57,7 @@ export function MapShellControls() {
 
           <MapLayersButton />
           <MapFeatureObjectsButton />
+          <MapAttributionsButton />
         </div>
 
         <div className="pointer-events-auto flex max-h-[min(60dvh,calc(100dvh-8rem))] w-fit max-w-full flex-col gap-2 overflow-y-auto">

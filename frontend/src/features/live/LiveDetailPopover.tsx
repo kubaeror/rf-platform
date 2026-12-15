@@ -1,5 +1,5 @@
 import { X } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 
 import { EmptyState } from '@/components/data/empty-state'
 import { ErrorState } from '@/components/data/error-state'
@@ -10,6 +10,7 @@ import {
   MAP_POPOVER_BODY_CLASS,
   MAP_POPOVER_PANEL_CLASS,
   MAP_POPOVER_SAFE_AREA_CLASS,
+  useMapPopoverBehavior,
 } from '@/features/map/mapPopover'
 import {
   EMPTY_VALUE,
@@ -542,16 +543,6 @@ export function LiveDetailPopover({
   const sondeQuery = useSondeDetail(sondeSerial)
   const webSdrQuery = useLiveWebSdrDetail(webSdrId)
   const aprsQuery = useLiveAprsDetail(aprsCallsign)
-  const closeButtonRef = useRef<HTMLButtonElement>(null)
-  const popoverRef = useRef<HTMLDivElement>(null)
-  const previousFocusRef = useRef<HTMLElement | null>(null)
-  const onCloseRef = useRef(onClose)
-
-  // Sync before paint so the document Escape listener (installed in a later
-  // effect) always calls the callback from the most recent render.
-  useLayoutEffect(() => {
-    onCloseRef.current = onClose
-  }, [onClose])
 
   const selectionKey =
     selection === null
@@ -564,68 +555,10 @@ export function LiveDetailPopover({
             ? `aprs:${selection.callsign}`
             : `websdr:${selection.id}`
 
-  // Restore focus only when the popover unmounts. The most recent selection
-  // update refreshes the trigger ref below, so switching rows does not send
-  // focus back to the first row that opened the popover.
-  useEffect(() => {
-    return () => {
-      const previous = previousFocusRef.current
-      if (previous?.isConnected) {
-        previous.focus()
-      }
-    }
-  }, [])
-
-  useEffect(() => {
-    if (!selectionKey) {
-      return
-    }
-
-    const active = document.activeElement
-    if (
-      active instanceof HTMLElement &&
-      !popoverRef.current?.contains(active)
-    ) {
-      previousFocusRef.current = active
-    }
-
-    // A mobile side Sheet is a modal dialog. Do not pull focus out of it while
-    // it is still open; the list closes the Sheet when selecting an item.
-    if (
-      !document.querySelector(
-        '[data-slot="sheet-content"][data-state="open"]',
-      )
-    ) {
-      closeButtonRef.current?.focus()
-    }
-  }, [selectionKey])
-
-  useEffect(() => {
-    if (!selectionKey) {
-      return
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) {
-        return
-      }
-
-      // Let an open modal Sheet consume its own Escape first.
-      if (
-        document.querySelector(
-          '[data-slot="sheet-content"][data-state="open"]',
-        )
-      ) {
-        return
-      }
-
-      event.preventDefault()
-      onCloseRef.current()
-    }
-
-    document.addEventListener('keydown', handleKeyDown)
-    return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [selectionKey])
+  const { popoverRef, closeButtonRef } = useMapPopoverBehavior({
+    activeKey: selectionKey,
+    onClose,
+  })
 
   if (!selection) {
     return null

@@ -233,6 +233,9 @@ describe('buildFeatureDetail', () => {
       eunis2019_code: 'MB33',
       substrate: 'Coarse substrate',
       biozone: 'Infralittoral',
+      energy_class: 'Moderate',
+      salinity: 'Brackish',
+      oxygen: 'Well oxygenated',
       confidence: 'MEDIUM',
       source: 'EMODNET_HABITATS',
     })
@@ -240,8 +243,14 @@ describe('buildFeatureDetail', () => {
       'Kod EUNIS': 'MB33',
       Substrat: 'Grube osady',
       Biozona: 'Infralitoral',
+      'Klasa energii': 'Umiarkowana',
+      Zasolenie: 'Słonawe',
+      Tlen: 'Dobrze natleniona',
       Pewność: 'Średnia',
     })
+    expect(Object.values(habitat)).not.toContain('Moderate')
+    expect(Object.values(habitat)).not.toContain('Brackish')
+    expect(Object.values(habitat)).not.toContain('Well oxygenated')
 
     const atlas = detailMap(LAYER_IDS.atlasProbeCircles, {
       probe_id: 1001,
@@ -256,9 +265,11 @@ describe('buildFeatureDetail', () => {
       ID: '1001',
       Status: 'Połączony',
       ASN: '5617',
-      Anchor: 'Tak',
+      Kotwica: 'Tak',
+      Tagi: 'Kotwica, IPv4',
       Kraj: 'PL',
     })
+    expect(atlas).not.toHaveProperty('Anchor')
 
     const cell = detailMap(LAYER_IDS.cellSiteCircles, {
       cell_id: 123456,

@@ -1,10 +1,5 @@
 import { X } from 'lucide-react'
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  type ReactNode,
-} from 'react'
+import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 
 import { ErrorState } from '@/components/data/error-state'
@@ -16,6 +11,7 @@ import {
   MAP_POPOVER_BODY_CLASS,
   MAP_POPOVER_PANEL_CLASS,
   MAP_POPOVER_SAFE_AREA_CLASS,
+  useMapPopoverBehavior,
 } from '@/features/map/mapPopover'
 import { apiErrorMessage } from '@/lib/apiErrors'
 import { EMPTY_VALUE, formatDateTime } from '@/lib/format'
@@ -101,68 +97,10 @@ function SourceLicences({ detail }: { detail: BtsSiteDetail }) {
  */
 export function BtsMapPopover({ siteKey, onClose }: BtsMapPopoverProps) {
   const query = useBtsDetail(siteKey)
-  const closeButtonRef = useRef<HTMLButtonElement>(null)
-  const popoverRef = useRef<HTMLDivElement>(null)
-  const previousFocusRef = useRef<HTMLElement | null>(null)
-  const onCloseRef = useRef(onClose)
-
-  useLayoutEffect(() => {
-    onCloseRef.current = onClose
-  }, [onClose])
-
-  // Restore focus only when the popover unmounts. Switching the selected site
-  // updates the trigger ref below, so it does not send focus back to the
-  // first site that opened the popover.
-  useEffect(() => {
-    return () => {
-      const previous = previousFocusRef.current
-      if (previous?.isConnected) {
-        previous.focus()
-      }
-    }
-  }, [])
-
-  useEffect(() => {
-    const active = document.activeElement
-    if (
-      active instanceof HTMLElement &&
-      !popoverRef.current?.contains(active)
-    ) {
-      previousFocusRef.current = active
-    }
-
-    // Do not pull focus out of a modal Sheet while it is still open.
-    if (
-      !document.querySelector(
-        '[data-slot="sheet-content"][data-state="open"]',
-      )
-    ) {
-      closeButtonRef.current?.focus()
-    }
-  }, [siteKey])
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) {
-        return
-      }
-
-      // Let an open modal Sheet consume its own Escape first.
-      if (
-        document.querySelector(
-          '[data-slot="sheet-content"][data-state="open"]',
-        )
-      ) {
-        return
-      }
-
-      event.preventDefault()
-      onCloseRef.current()
-    }
-
-    document.addEventListener('keydown', handleKeyDown)
-    return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [])
+  const { popoverRef, closeButtonRef } = useMapPopoverBehavior({
+    activeKey: siteKey,
+    onClose,
+  })
 
   // `keepPreviousData` can briefly hand over the previous site's detail.
   const detail =

@@ -1,3 +1,5 @@
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
+
 /**
  * Shared safe-area layout for map detail popovers.
  *
@@ -24,3 +26,106 @@ export const MAP_POPOVER_PANEL_CLASS =
 /** Scroll region for the popover body below its fixed header. */
 export const MAP_POPOVER_BODY_CLASS =
   'flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-x-hidden overflow-y-auto'
+
+const OPEN_SHEET_SELECTOR =
+  '[data-slot="sheet-content"][data-state="open"]'
+
+export interface MapPopoverBehaviorOptions {
+  /**
+   * Changes when the popover target changes. `null` keeps the behavior
+   * inactive (no Escape listener and no focus handling).
+   */
+  activeKey: string | null
+  onClose: () => void
+}
+
+export interface MapPopoverBehavior {
+  popoverRef: RefObject<HTMLDivElement | null>
+  closeButtonRef: RefObject<HTMLButtonElement | null>
+}
+
+/**
+ * Shared focus, Escape, focus-restore and latest-callback behavior for the BTS
+ * and live detail popovers.
+ *
+ * - Focus moves to the close button whenever the popover becomes active,
+ *   unless a modal Sheet is still open (the Sheet owns focus until it closes).
+ * - Switching the active target refreshes the remembered trigger only when
+ *   focus is outside the popover, so restoring focus returns to the most
+ *   recent trigger instead of the first target that opened it.
+ * - Escape closes the popover using the latest `onClose`, but never steals
+ *   Escape from an open modal Sheet or an already-handled event.
+ * - Unmount restores focus to the remembered trigger when it is still
+ *   connected.
+ */
+export function useMapPopoverBehavior({
+  activeKey,
+  onClose,
+}: MapPopoverBehaviorOptions): MapPopoverBehavior {
+  const popoverRef = useRef<HTMLDivElement>(null)
+  const closeButtonRef = useRef<HTMLButtonElement>(null)
+  const previousFocusRef = useRef<HTMLElement | null>(null)
+  const onCloseRef = useRef(onClose)
+
+  // Sync before paint so the document Escape listener (installed in a later
+  // effect) always calls the callback from the most recent render.
+  useLayoutEffect(() => {
+    onCloseRef.current = onClose
+  }, [onClose])
+
+  // Restore focus only when the popover unmounts. Switching the selected
+  // target updates the trigger ref below, so it does not send focus back to
+  // the first target that opened the popover.
+  useEffect(() => {
+    return () => {
+      const previous = previousFocusRef.current
+      if (previous?.isConnected) {
+        previous.focus()
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (activeKey === null) {
+      return
+    }
+
+    const active = document.activeElement
+    if (
+      active instanceof HTMLElement &&
+      !popoverRef.current?.contains(active)
+    ) {
+      previousFocusRef.current = active
+    }
+
+    // Do not pull focus out of a modal Sheet while it is still open.
+    if (!document.querySelector(OPEN_SHEET_SELECTOR)) {
+      closeButtonRef.current?.focus()
+    }
+  }, [activeKey])
+
+  useEffect(() => {
+    if (activeKey === null) {
+      return
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) {
+        return
+      }
+
+      // Let an open modal Sheet consume its own Escape first.
+      if (document.querySelector(OPEN_SHEET_SELECTOR)) {
+        return
+      }
+
+      event.preventDefault()
+      onCloseRef.current()
+    }
+
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [activeKey])
+
+  return { popoverRef, closeButtonRef }
+}

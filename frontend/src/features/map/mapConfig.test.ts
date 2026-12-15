@@ -36,7 +36,29 @@ describe('getMapStyleUrl', () => {
     expect(getMapStyleUrl('dark')).toBe('https://styles.example.test/dark')
   })
 
-  it('prefers runtime fixture style overrides when injected', () => {
+  it('ignores runtime fixture style overrides in production builds', () => {
+    const runtime = globalThis as typeof globalThis & {
+      __RF_MAP_STYLE_LIGHT_URL__?: string
+      __RF_MAP_STYLE_DARK_URL__?: string
+    }
+    runtime.__RF_MAP_STYLE_LIGHT_URL__ = 'http://127.0.0.1:4173/light.json'
+    runtime.__RF_MAP_STYLE_DARK_URL__ = 'http://127.0.0.1:4173/dark.json'
+
+    expect(getMapStyleUrl('light')).toBe(
+      'https://tiles.openfreemap.org/styles/positron',
+    )
+    expect(getMapStyleUrl('dark')).toBe(
+      'https://tiles.openfreemap.org/styles/dark',
+    )
+
+    vi.stubEnv('VITE_MAP_STYLE_LIGHT_URL', 'https://styles.example.test/light')
+    vi.stubEnv('VITE_MAP_STYLE_DARK_URL', 'https://styles.example.test/dark')
+    expect(getMapStyleUrl('light')).toBe('https://styles.example.test/light')
+    expect(getMapStyleUrl('dark')).toBe('https://styles.example.test/dark')
+  })
+
+  it('honors runtime fixture style overrides only in explicit fixture builds', () => {
+    vi.stubEnv('VITE_FIXTURE_MODE', 'true')
     const runtime = globalThis as typeof globalThis & {
       __RF_MAP_STYLE_LIGHT_URL__?: string
       __RF_MAP_STYLE_DARK_URL__?: string
@@ -46,6 +68,15 @@ describe('getMapStyleUrl', () => {
 
     expect(getMapStyleUrl('light')).toBe('http://127.0.0.1:4173/light.json')
     expect(getMapStyleUrl('dark')).toBe('http://127.0.0.1:4173/dark.json')
+  })
+
+  it('falls back to configured styles when fixture mode omits runtime overrides', () => {
+    vi.stubEnv('VITE_FIXTURE_MODE', 'true')
+    vi.stubEnv('VITE_MAP_STYLE_LIGHT_URL', 'https://styles.example.test/light')
+    vi.stubEnv('VITE_MAP_STYLE_DARK_URL', 'https://styles.example.test/dark')
+
+    expect(getMapStyleUrl('light')).toBe('https://styles.example.test/light')
+    expect(getMapStyleUrl('dark')).toBe('https://styles.example.test/dark')
   })
 
   it('provides Polish MapLibre control and popup locale strings', () => {

@@ -9,8 +9,10 @@ const DEFAULT_DARK_STYLE_URL = 'https://tiles.openfreemap.org/styles/dark'
 /**
  * Runtime overrides injected by the deterministic fixture server
  * (`scripts/fixtures/fixture-server.mjs`) so Playwright/Lighthouse exercise
- * the map without external tile requests. Production builds leave this unset
- * and use the build-time Vite variables below.
+ * the map without external tile requests. They are honored only when the
+ * bundle is built with `VITE_FIXTURE_MODE=true` (the fixture Playwright and
+ * Lighthouse builds set it); production and Docker builds leave the flag unset
+ * and ignore any injected globals in favor of the build-time Vite variables.
  */
 interface RuntimeMapStyleConfig {
   __RF_MAP_STYLE_LIGHT_URL__?: string
@@ -20,17 +22,28 @@ interface RuntimeMapStyleConfig {
 /** Resolve the MapLibre style for the active UI theme. */
 export function getMapStyleUrl(theme: Theme): string {
   const runtime = globalThis as typeof globalThis & RuntimeMapStyleConfig
+  // Vite folds this to a constant at build time so production bundles drop
+  // the runtime override branch entirely.
+  const useFixtureOverrides = import.meta.env.VITE_FIXTURE_MODE === 'true'
 
   if (theme === 'dark') {
+    const fixtureUrl = useFixtureOverrides
+      ? runtime.__RF_MAP_STYLE_DARK_URL__
+      : undefined
+
     return (
-      runtime.__RF_MAP_STYLE_DARK_URL__ ??
+      fixtureUrl ??
       import.meta.env.VITE_MAP_STYLE_DARK_URL ??
       DEFAULT_DARK_STYLE_URL
     )
   }
 
+  const fixtureUrl = useFixtureOverrides
+    ? runtime.__RF_MAP_STYLE_LIGHT_URL__
+    : undefined
+
   return (
-    runtime.__RF_MAP_STYLE_LIGHT_URL__ ??
+    fixtureUrl ??
     import.meta.env.VITE_MAP_STYLE_LIGHT_URL ??
     DEFAULT_LIGHT_STYLE_URL
   )

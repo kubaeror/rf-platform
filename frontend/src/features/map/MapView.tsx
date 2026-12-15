@@ -57,6 +57,7 @@ import type {
 
 import { MapControls } from './MapControls'
 import { MapLayersButton } from './LayerManager'
+import { MapAttributionsButton } from './MapAttributions'
 import { MapFeatureObjectsButton } from './MapFeaturePanel'
 import { canonicalFeatureLayerId } from './layerCatalog'
 import { useMapUiActions } from './MapUiProvider'
@@ -292,6 +293,212 @@ function isWebglFailure(error: unknown): boolean {
   )
 }
 
+type LinearRing = readonly (readonly number[])[]
+
+function finitePoint(point: readonly number[]): [number, number] | null {
+  const lng = point[0]
+  const lat = point[1]
+  if (
+    typeof lng !== 'number' ||
+    typeof lat !== 'number' ||
+    !Number.isFinite(lng) ||
+    !Number.isFinite(lat)
+  ) {
+    return null
+  }
+
+  return [lng, lat]
+}
+
+function normalizedRing(ring: LinearRing): [number, number][] {
+  const points: [number, number][] = []
+  for (const point of ring) {
+    const finite = finitePoint(point)
+    if (finite) {
+      points.push(finite)
+    }
+  }
+
+  return points
+}
+
+function pointInRing(
+  x: number,
+  y: number,
+  ring: readonly [number, number][],
+): boolean {
+  let inside = false
+  for (
+    let index = 0, previous = ring.length - 1;
+    index < ring.length;
+    previous = index++
+  ) {
+    const [xi, yi] = ring[index]!
+    const [xj, yj] = ring[previous]!
+    if ((yi > y) !== (yj > y)) {
+      const intersectionX = ((xj - xi) * (y - yi)) / (yj - yi) + xi
+      if (x < intersectionX) {
+        inside = !inside
+      }
+    }
+  }
+
+  return inside
+}
+
+function pointOnRingBoundary(
+  x: number,
+  y: number,
+  ring: readonly [number, number][],
+): boolean {
+  for (let index = 0; index < ring.length; index++) {
+    const [ax, ay] = ring[index]!
+    const [bx, by] = ring[(index + 1) % ring.length]!
+    const cross = (x - ax) * (by - ay) - (y - ay) * (bx - ax)
+    if (Math.abs(cross) > 1e-12) {
+      continue
+    }
+
+    if (
+      x >= Math.min(ax, bx) - 1e-12 &&
+      x <= Math.max(ax, bx) + 1e-12 &&
+      y >= Math.min(ay, by) - 1e-12 &&
+      y <= Math.max(ay, by) + 1e-12
+    ) {
+      return true
+    }
+  }
+
+  return false
+}
+
+function pointInPolygon(
+  x: number,
+  y: number,
+  outer: readonly [number, number][],
+  holes: readonly (readonly [number, number][])[],
+): boolean {
+  if (!pointInRing(x, y, outer) || pointOnRingBoundary(x, y, outer)) {
+    return false
+  }
+
+  for (const hole of holes) {
+    if (pointInRing(x, y, hole) || pointOnRingBoundary(x, y, hole)) {
+      return false
+    }
+  }
+
+  return true
+}
+
+function ringCentroid(
+  ring: readonly [number, number][],
+): [number, number] | null {
+  if (ring.length < 3) {
+    return null
+  }
+
+  let twiceArea = 0
+  let sumX = 0
+  let sumY = 0
+  for (let index = 0; index < ring.length; index++) {
+    const [x1, y1] = ring[index]!
+    const [x2, y2] = ring[(index + 1) % ring.length]!
+    const cross = x1 * y2 - x2 * y1
+    twiceArea += cross
+    sumX += (x1 + x2) * cross
+    sumY += (y1 + y2) * cross
+  }
+
+  if (Math.abs(twiceArea) < 1e-12) {
+    return null
+  }
+
+  const x = sumX / (3 * twiceArea)
+  const y = sumY / (3 * twiceArea)
+  return Number.isFinite(x) && Number.isFinite(y) ? [x, y] : null
+}
+
+/**
+ * Find an interior point for a possibly concave polygon by scanning horizontal
+ * lines between distinct vertex latitudes. Unlike a vertex average, every
+ * chosen midpoint is validated against the outer ring and all holes.
+ */
+function scanlineInteriorPoint(
+  outer: readonly [number, number][],
+  holes: readonly (readonly [number, number][])[],
+): [number, number] | null {
+  const rings = [outer, ...holes].filter((ring) => ring.length >= 3)
+  const latitudes = [
+    ...new Set(rings.flatMap((ring) => ring.map(([, lat]) => lat))),
+  ].sort((a, b) => a - b)
+
+  let best: [number, number] | null = null
+  let bestWidth = -1
+
+  for (let index = 0; index < latitudes.length - 1; index++) {
+    const y = (latitudes[index]! + latitudes[index + 1]!) / 2
+    if (y <= latitudes[index]! || y >= latitudes[index + 1]!) {
+      continue
+    }
+
+    const intersections: number[] = []
+    for (const ring of rings) {
+      for (let edge = 0; edge < ring.length; edge++) {
+        const [x1, y1] = ring[edge]!
+        const [x2, y2] = ring[(edge + 1) % ring.length]!
+        if ((y1 > y) === (y2 > y)) {
+          continue
+        }
+
+        const x = x1 + ((y - y1) * (x2 - x1)) / (y2 - y1)
+        if (Number.isFinite(x)) {
+          intersections.push(x)
+        }
+      }
+    }
+
+    intersections.sort((a, b) => a - b)
+    for (let edge = 0; edge < intersections.length - 1; edge++) {
+      const width = intersections[edge + 1]! - intersections[edge]!
+      if (width <= bestWidth) {
+        continue
+      }
+
+      const x = (intersections[edge]! + intersections[edge + 1]!) / 2
+      if (pointInPolygon(x, y, outer, holes)) {
+        best = [x, y]
+        bestWidth = width
+      }
+    }
+  }
+
+  return best
+}
+
+function polygonInteriorPoint(
+  rings: readonly LinearRing[],
+): [number, number] | null {
+  const outer = normalizedRing(rings[0] ?? [])
+  if (outer.length === 0) {
+    return null
+  }
+  if (outer.length < 3) {
+    return outer[0]!
+  }
+
+  const holes = rings
+    .slice(1)
+    .map(normalizedRing)
+    .filter((ring) => ring.length >= 3)
+  const centroid = ringCentroid(outer)
+  if (centroid && pointInPolygon(centroid[0], centroid[1], outer, holes)) {
+    return centroid
+  }
+
+  return scanlineInteriorPoint(outer, holes) ?? outer[0]!
+}
+
 function featureLngLat(feature: MapGeoJSONFeature): [number, number] | null {
   const candidate = feature as unknown as {
     lngLat?: { lng?: number; lat?: number } | [number, number]
@@ -342,25 +549,17 @@ function featureLngLat(feature: MapGeoJSONFeature): [number, number] | null {
   }
 
   if (geometry.type === 'Polygon' && geometry.coordinates.length > 0) {
-    const ring = geometry.coordinates[0]!
-    if (ring.length === 0) {
-      return null
-    }
-    let sumLng = 0
-    let sumLat = 0
-    for (const [lng, lat] of ring) {
-      sumLng += lng
-      sumLat += lat
-    }
-    return [sumLng / ring.length, sumLat / ring.length]
+    return polygonInteriorPoint(geometry.coordinates)
   }
 
   if (geometry.type === 'MultiPolygon' && geometry.coordinates.length > 0) {
-    const ring = geometry.coordinates[0]?.[0] ?? []
-    if (ring.length === 0) {
-      return null
+    for (const polygon of geometry.coordinates) {
+      const point = polygonInteriorPoint(polygon)
+      if (point) {
+        return point
+      }
     }
-    return [ring[0]![0], ring[0]![1]]
+    return null
   }
 
   return null
@@ -476,6 +675,8 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   const [error, setError] = useState<'load' | 'webgl' | null>(null)
   const [retryNonce, setRetryNonce] = useState(0)
   const [satelliteTileVersion, setSatelliteTileVersion] = useState(0)
+  const satelliteTileVersionRef = useRef(satelliteTileVersion)
+  satelliteTileVersionRef.current = satelliteTileVersion
 
   // The imperative map handlers read the latest props without re-binding.
   const asOfRef = useRef(asOf)
@@ -600,6 +801,10 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
           target.isContentEditable ||
           target.closest('[contenteditable="true"]'))
       ) {
+        return
+      }
+
+      if (event.ctrlKey || event.metaKey || event.altKey) {
         return
       }
 
@@ -819,6 +1024,16 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               liveTileVersionRef.current,
             )
             appliedLiveTileVersionRef.current = liveTileVersionRef.current
+            // A theme style switch recreates every source. Restore the
+            // current SGP4 polling version so the first tick after the switch
+            // is the only request that changes it.
+            if (satelliteTileVersionRef.current > 0) {
+              syncSatelliteSourceTiles(
+                instance,
+                satelliteTileVersionRef.current,
+                activePalette,
+              )
+            }
             addLayers(instance, activePalette)
             applyFilters(instance, filtersRef.current)
             applyVisibility(instance, filtersRef.current, asOfRef.current)
@@ -1739,6 +1954,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
           <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
             <MapLayersButton legendFilters={filters} legendAsOf={asOf} />
             <MapFeatureObjectsButton />
+            <MapAttributionsButton filters={filters} asOf={asOf} />
           </div>
           <div className="pointer-events-auto w-fit">
             <MapControls />

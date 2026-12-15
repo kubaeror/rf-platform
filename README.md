@@ -675,6 +675,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `LOGIN_WINDOW_SECS` | Login rate-limit window in seconds, default `900`. |
 | `VITE_MAP_STYLE_LIGHT_URL` | Build-time light-theme map style URL for the frontend (`frontend/.env`); defaults to the OpenFreeMap positron style. |
 | `VITE_MAP_STYLE_DARK_URL` | Build-time dark-theme map style URL for the frontend (`frontend/.env`); defaults to the OpenFreeMap dark style. |
+| `VITE_FIXTURE_MODE` | Set to `true` only for fixture/Playwright/Lighthouse frontend builds so the client honors the fixture server's runtime `window.__RF_MAP_STYLE_*_URL__` overrides; leave unset in production and Docker builds. |
 | `API_UPSTREAM` | Nginx runtime upstream for `/api`, `/health`, and `/ready` in the frontend image; default `http://api:8080`. |
 | `APRS_ENABLED` | Enable the receive-only APRS-IS stream, default `false`; requires `APRS_CALLSIGN`. See the live-worker table below. |
 | `LIVE_MESHTASTIC_ENABLED` | Enable the Meshtastic MeshMap.net poller, default `true`. |

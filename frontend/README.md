@@ -62,9 +62,12 @@ API at `http://127.0.0.1:8080`.
   reads credentials as documented in the root `README.md`.
 
 The fixture server injects runtime MapLibre style overrides
-(`window.__RF_MAP_STYLE_*_URL__`) into `index.html`; production builds are
-unaffected and still use the `VITE_MAP_STYLE_*` values. `frontend/.npmrc` sets
-`legacy-peer-deps=true` because `eslint-plugin-jsx-a11y` 6.10.2 declares an
+(`window.__RF_MAP_STYLE_*_URL__`) into `index.html`. `getMapStyleUrl()` honors
+those globals only when the bundle is built with `VITE_FIXTURE_MODE=true`; the
+Playwright and Lighthouse fixture commands set that flag for their fixture
+builds, while production and Docker builds leave it unset and still use the
+build-time `VITE_MAP_STYLE_*` values (defaults: positron/dark). `frontend/.npmrc`
+sets `legacy-peer-deps=true` because `eslint-plugin-jsx-a11y` 6.10.2 declares an
 ESLint <=9 peer range while the project uses ESLint 10 flat config.
 
 ## Environment
@@ -77,7 +80,10 @@ VITE_MAP_STYLE_DARK_URL=https://tiles.openfreemap.org/styles/dark
 ```
 
 Both values are build-time settings baked into the bundle; `frontend/Dockerfile`
-exposes matching build arguments with the same defaults. `getMapStyleUrl(theme)`
+exposes matching build arguments with the same defaults. `VITE_FIXTURE_MODE=true`
+is only for fixture/Playwright/Lighthouse builds and enables the runtime
+`window.__RF_MAP_STYLE_*_URL__` overrides injected by the fixture server;
+leave it unset in production and Docker builds. `getMapStyleUrl(theme)`
 in `src/features/map/mapConfig.ts` selects the light or dark style. The map
 style, glyph, sprite, and tile requests go to `tiles.openfreemap.org` by
 default. `API_UPSTREAM` is a runtime-only variable for the Nginx container

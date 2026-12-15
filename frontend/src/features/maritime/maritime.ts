@@ -193,6 +193,39 @@ export function maritimeSourceLabel(value: unknown): string {
   return labelOf('maritimeSource', code)
 }
 
+/** Polish label for an EMODnet/EUSeaMap energy class. */
+export function maritimeHabitatEnergyLabel(value: unknown): string {
+  const code = normalizedCode(value)
+
+  if (!code) {
+    return EMPTY_VALUE
+  }
+
+  return labelOf('habitatEnergyClass', code)
+}
+
+/** Polish label for an EMODnet/EUSeaMap salinity class. */
+export function maritimeHabitatSalinityLabel(value: unknown): string {
+  const code = normalizedCode(value)
+
+  if (!code) {
+    return EMPTY_VALUE
+  }
+
+  return labelOf('habitatSalinity', code)
+}
+
+/** Polish label for an EMODnet/EUSeaMap oxygen class. */
+export function maritimeHabitatOxygenLabel(value: unknown): string {
+  const code = normalizedCode(value)
+
+  if (!code) {
+    return EMPTY_VALUE
+  }
+
+  return labelOf('habitatOxygen', code)
+}
+
 /** Attribution for a source key; EFIS/GFW deliberately have none. */
 export function maritimeAttribution(source: unknown): string | null {
   switch (text(source)?.toUpperCase()) {
@@ -488,9 +521,9 @@ export function habitatDetailRows(
     ['Poziom 2', rowText(properties.eunis_level2)],
     ['Substrat', maritimeSubstrateLabel(properties.substrate)],
     ['Biozona', maritimeBiozoneLabel(properties.biozone)],
-    ['Klasa energii', rowText(properties.energy_class)],
-    ['Zasolenie', rowText(properties.salinity)],
-    ['Tlen', rowText(properties.oxygen)],
+    ['Klasa energii', maritimeHabitatEnergyLabel(properties.energy_class)],
+    ['Zasolenie', maritimeHabitatSalinityLabel(properties.salinity)],
+    ['Tlen', maritimeHabitatOxygenLabel(properties.oxygen)],
     ['MSFD BBHT', rowText(properties.msfd_bbht)],
     ['Pewność', maritimeConfidenceLabel(properties.confidence)],
     ...sourceRows(properties),

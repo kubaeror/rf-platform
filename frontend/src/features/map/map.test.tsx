@@ -36,6 +36,8 @@ import {
   DAB_LICENSE,
   DAB_SCOPE_COLORS,
   DAB_SCOPE_LEGEND,
+  DAB_SOURCE_LINK_LABEL,
+  DAB_SOURCE_URL,
 } from '@/features/broadcast/dab'
 import {
   DVB_ATTRIBUTION,
@@ -3684,9 +3686,12 @@ describe('maritime layers', () => {
 
     const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
     expect(html).toContain('<dt>Kod EUNIS</dt><dd>MB33</dd>')
-    expect(html).toContain('<dt>Klasa energii</dt><dd>Moderate</dd>')
-    expect(html).toContain('<dt>Zasolenie</dt><dd>Brackish</dd>')
-    expect(html).toContain('<dt>Tlen</dt><dd>Well oxygenated</dd>')
+    expect(html).toContain('<dt>Klasa energii</dt><dd>Umiarkowana</dd>')
+    expect(html).toContain('<dt>Zasolenie</dt><dd>Słonawe</dd>')
+    expect(html).toContain('<dt>Tlen</dt><dd>Dobrze natleniona</dd>')
+    expect(html).not.toContain('<dd>Moderate</dd>')
+    expect(html).not.toContain('<dd>Brackish</dd>')
+    expect(html).not.toContain('<dd>Well oxygenated</dd>')
     expect(html).toContain('modelowane')
     expect(html).toContain(MARITIME_HABITATS_ATTRIBUTION)
   })
@@ -4425,8 +4430,9 @@ describe('atlas layer', () => {
     expect(html).toContain('<dt>ID</dt><dd>1001</dd>')
     expect(html).toContain('<dt>Status</dt><dd>Połączony</dd>')
     expect(html).toContain('<dt>ASN</dt><dd>5617</dd>')
-    expect(html).toContain('<dt>Anchor</dt><dd>Tak</dd>')
-    expect(html).toContain('<dt>Tagi</dt><dd>Anchor, IPv4</dd>')
+    expect(html).toContain('<dt>Kotwica</dt><dd>Tak</dd>')
+    expect(html).toContain('<dt>Tagi</dt><dd>Kotwica, IPv4</dd>')
+    expect(html).not.toContain('<dt>Anchor')
     expect(html).toContain('<dt>Kraj</dt><dd>PL</dd>')
     expect(html).toContain(
       `<dt>Pierwsze połączenie</dt><dd>${formatDateTime(
@@ -4476,7 +4482,7 @@ describe('atlas layer', () => {
     expect(html).toContain('<dt>ID</dt><dd>1002</dd>')
     expect(html).toContain('<dt>Status</dt><dd>Porzucony</dd>')
     expect(html).not.toContain('<dt>ASN')
-    expect(html).not.toContain('<dt>Anchor')
+    expect(html).not.toContain('<dt>Kotwica')
     expect(html).not.toContain('<dt>Tagi')
     expect(html).not.toContain('<dt>Kraj')
     expect(html).not.toContain('<dt>Pierwsze połączenie')
@@ -4621,6 +4627,60 @@ describe('Satellite position layer', () => {
 
     await waitFor(() => {
       expect(interval).toHaveBeenCalledWith(expect.any(Function), 10_000)
+    })
+    interval.mockRestore()
+  })
+
+  it('preserves the satellite tile version across a theme style switch until the next tick', async () => {
+    const interval = vi.spyOn(window, 'setInterval')
+    const url = buildCurrentTileUrl('satellite_positions')
+
+    render(
+      <>
+        <MapView
+          {...makeProps({
+            filters: { ...EMPTY_FILTERS, showSatellitePositions: true },
+          })}
+        />
+        <ThemeSwitchButton />
+      </>,
+    )
+    await waitForMap()
+
+    const source = mocks.sources[SOURCE_IDS.satellitePositions]!
+    await waitFor(() => {
+      expect(source.setTiles).toHaveBeenCalledWith([`${url}?v=0`])
+    })
+    const tick = interval.mock.calls.find(([, delay]) => delay === 10_000)?.[0]
+    expect(tick).toBeTypeOf('function')
+
+    act(() => {
+      ;(tick as () => void)()
+    })
+    await waitFor(() => {
+      expect(source.setTiles).toHaveBeenCalledWith([`${url}?v=1`])
+    })
+
+    source.setTiles.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: /Motyw: light/ }))
+    await waitFor(() => {
+      expect(mocks.map.setStyle).toHaveBeenCalledWith(getMapStyleUrl('dark'))
+    })
+    act(() => {
+      mocks.emitStyleLoad()
+    })
+
+    await waitFor(() => {
+      expect(source.setTiles).toHaveBeenCalledWith([`${url}?v=1`])
+    })
+    expect(source.setTiles).not.toHaveBeenCalledWith([`${url}?v=0`])
+
+    source.setTiles.mockClear()
+    act(() => {
+      ;(tick as () => void)()
+    })
+    await waitFor(() => {
+      expect(source.setTiles).toHaveBeenCalledWith([`${url}?v=2`])
     })
     interval.mockRestore()
   })
@@ -5846,6 +5906,32 @@ describe('MapView theme, palette, controls, accessibility and failures', () => {
     expect(labels?.paint?.['text-halo-color']).toBe(dark.labelHalo)
   })
 
+  it('renders the persistent Atrybucje control with active-layer legal links', async () => {
+    render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showBroadcastSites: true },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    const button = screen.getByRole('button', { name: 'Atrybucje' })
+    expect(button).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(button)
+    expect(button).toHaveAttribute('aria-expanded', 'true')
+
+    const panel = await screen.findByTestId('map-attributions-panel')
+    expect(panel).toHaveTextContent(DAB_ATTRIBUTION)
+    expect(panel).toHaveTextContent(DAB_LICENSE)
+    expect(
+      within(panel).getByRole('link', { name: DAB_SOURCE_LINK_LABEL }),
+    ).toHaveAttribute('href', DAB_SOURCE_URL)
+    expect(
+      screen.queryByRole('dialog', { name: 'Menedżer warstw' }),
+    ).not.toBeInTheDocument()
+  })
+
   it('renders localized zoom and north controls with coarse touch targets', async () => {
     render(<MapView {...makeProps()} />)
     await waitForMap()
@@ -5909,6 +5995,41 @@ describe('MapView theme, palette, controls, accessibility and failures', () => {
     fireEvent.keyDown(input, { key: 'ArrowRight' })
     expect(mocks.map.panBy).not.toHaveBeenCalled()
     input.remove()
+  })
+
+  it('ignores map keyboard shortcuts while Ctrl, Meta or Alt is held', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const region = screen.getByRole('region', { name: 'Mapa stacji' })
+    mocks.map.panBy.mockClear()
+    mocks.map.zoomIn.mockClear()
+    mocks.map.zoomOut.mockClear()
+    mocks.map.resetNorth.mockClear()
+
+    for (const modifier of [
+      { ctrlKey: true },
+      { metaKey: true },
+      { altKey: true },
+    ]) {
+      expect(
+        fireEvent.keyDown(region, { key: 'ArrowRight', ...modifier }),
+      ).toBe(true)
+      expect(
+        fireEvent.keyDown(region, { key: '-', ...modifier }),
+      ).toBe(true)
+      expect(
+        fireEvent.keyDown(region, { key: 'Home', ...modifier }),
+      ).toBe(true)
+    }
+
+    expect(mocks.map.panBy).not.toHaveBeenCalled()
+    expect(mocks.map.zoomIn).not.toHaveBeenCalled()
+    expect(mocks.map.zoomOut).not.toHaveBeenCalled()
+    expect(mocks.map.resetNorth).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(region, { key: '+', shiftKey: true })
+    expect(mocks.map.zoomIn).toHaveBeenCalledTimes(1)
   })
 
   it('shows a loading overlay until the style loads and hides controls while loading', async () => {
@@ -6088,6 +6209,41 @@ describe('MapView theme, palette, controls, accessibility and failures', () => {
     })
     expect(ref.current?.queryVisibleFeatures()).toEqual([])
     expect(mocks.map.queryRenderedFeatures).toHaveBeenCalled()
+  })
+
+  it('uses a validated interior point for a concave polygon feature', async () => {
+    const ref = createRef<MapHandle>()
+    render(<MapView {...makeProps()} ref={ref} />)
+    await waitForMap()
+
+    // L-shaped concave polygon: both the naive vertex average (10/7, 10/7)
+    // and the area centroid lie outside the missing top-right quadrant.
+    const ring = [
+      [0, 0],
+      [4, 0],
+      [4, 1],
+      [1, 1],
+      [1, 4],
+      [0, 4],
+      [0, 0],
+    ]
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { id: 'wreck-1', name: 'Wrak' },
+        layer: { id: LAYER_IDS.maritimeFeatureWreckCircles },
+        geometry: { type: 'Polygon', coordinates: [ring] },
+      },
+    ])
+
+    const features = ref.current?.queryVisibleFeatures() ?? []
+    expect(features).toHaveLength(1)
+    const [lng, lat] = features[0]!.lngLat
+
+    // Point-in-polygon check for the L shape.
+    const inside = lng >= 0 && lng <= 4 && lat >= 0 && lat <= 4 &&
+      (lng <= 1 || lat <= 1)
+    expect(inside).toBe(true)
+    expect([lng, lat]).not.toEqual([10 / 7, 10 / 7])
   })
 
   it('dedupes visible features rendered by paired layers', async () => {
