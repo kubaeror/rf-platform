@@ -1,48 +1,54 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 
-import { Button } from '@/components/ui/button'
-import { SelectItem } from '@/components/ui/select'
+import { EmptyState } from '@/components/data/empty-state'
+import { FilterBar } from '@/components/data/filter-bar'
+import { LoadingState } from '@/components/data/loading-state'
+import { Pagination } from '@/components/data/pagination'
+import { QueryState } from '@/components/data/query-state'
+import { SearchField } from '@/components/data/search-field'
+import { PageHeader } from '@/components/layout/page-header'
+import { Field } from '@/components/ui/field'
 import {
-  FilterSelect,
-  Pagination,
-  SearchField,
-} from '@/features/broadcast/BroadcastListParts'
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { POLAND_BOUNDS } from '@/features/map/mapConfig'
 import { mapHref } from '@/features/map/mapLinks'
-import {
-  OPEN_DATA_PAGE_SIZE,
-  useDebouncedValue,
-} from '@/features/open-data/useOpenData'
+import { OPEN_DATA_PAGE_SIZE } from '@/features/open-data/useOpenData'
+import { useDebouncedValue } from '@/lib/useDebouncedValue'
 import { useUiStore } from '@/stores/ui'
 import type { BtsListParams, BtsSiteSummary } from '@/types/api'
 
 import { BtsDetailDrawer } from './BtsDetailDrawer'
 import { BtsTable } from './BtsTable'
 import {
+  BTS_ALL,
   BTS_NETWORK_TYPES,
   BTS_OPENCELLID_ATTRIBUTION,
   BTS_OPENCELLID_LICENSE,
-  BTS_SOURCE_OPTIONS,
   BTS_OPERATORS,
+  BTS_SOURCE_OPTIONS,
   BTS_STATUSES,
   BTS_UKE_LICENSE,
   btsNetworkTypeLabel,
   btsOperatorLabel,
   btsStatusLabel,
 } from './bts'
+import {
+  buildBtsSearch,
+  emptyBtsSearch,
+  parseBtsSearch,
+  type BtsSearch,
+} from './btsSearch'
 import { useBtsDetail, useBtsList } from './useBts'
 
-const ALL = 'all'
+const SEARCH_DEBOUNCE_MS = 250
 
-/** Read the current-only `site` parameter from the router URL. */
-function readSiteParam(search: string): string | null {
-  const value = new URLSearchParams(search).get('site')?.trim()
-
-  return value ? value : null
-}
-
-function EmptyState({
+function BtsEmptyState({
   sourceEnabled,
   refreshedAt,
   hasActiveFilters,
@@ -53,67 +59,40 @@ function EmptyState({
 }) {
   if (sourceEnabled === false) {
     return (
-      <p
-        role="status"
-        data-testid="bts-empty-disabled"
-        className="text-sm text-muted-foreground"
-      >
-        Katalog BTS jest wyłączony — źródło BTS_MATCH nie jest aktywne.
-      </p>
+      <div data-testid="bts-empty-disabled">
+        <EmptyState
+          title="Katalog BTS jest wyłączony"
+          description="Źródło połączonego katalogu stacji bazowych nie jest obecnie aktywne. Spróbuj ponownie później lub skontaktuj się z administratorem."
+        />
+      </div>
     )
   }
 
   if (!refreshedAt) {
     return (
-      <p
-        role="status"
-        data-testid="bts-empty-no-matcher"
-        className="text-sm text-muted-foreground"
-      >
-        Matcher BTS nie uruchomił się jeszcze — brak danych katalogowych.
-      </p>
+      <div data-testid="bts-empty-no-matcher">
+        <EmptyState
+          title="Dane katalogowe nie są jeszcze dostępne"
+          description="Połączony katalog stacji bazowych nie został jeszcze przygotowany. Spróbuj ponownie za chwilę."
+        />
+      </div>
     )
   }
 
   return (
-    <p
-      role="status"
-      data-testid="bts-empty-no-results"
-      className="text-sm text-muted-foreground"
-    >
-      {hasActiveFilters
-        ? 'Brak wyników spełniających wybrane filtry.'
-        : 'Brak stacji bazowych w tym obszarze.'}
-    </p>
-  )
-}
-
-function QueryError({
-  hasData,
-  onRetry,
-}: {
-  hasData: boolean
-  onRetry: () => void
-}) {
-  return (
-    <div
-      role="alert"
-      className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
-    >
-      <p>
-        {hasData
-          ? 'Nie udało się odświeżyć katalogu BTS. Pokazuję ostatnie znane dane.'
-          : 'Nie udało się pobrać katalogu BTS.'}
-      </p>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        className="mt-2 underline underline-offset-4"
-        onClick={onRetry}
-      >
-        Spróbuj ponownie
-      </Button>
+    <div data-testid="bts-empty-no-results">
+      <EmptyState
+        title={
+          hasActiveFilters
+            ? 'Brak wyników spełniających wybrane filtry.'
+            : 'Brak stacji bazowych w tym obszarze.'
+        }
+        description={
+          hasActiveFilters
+            ? 'Zmień filtry lub rozszerz obszar mapy.'
+            : 'Przesuń lub oddal mapę, aby zmienić obszar wyszukiwania.'
+        }
+      />
     </div>
   )
 }
@@ -132,59 +111,46 @@ export function BtsPage() {
   const setAsOf = useUiStore((state) => state.setAsOf)
   const setFilters = useUiStore((state) => state.setFilters)
 
-  const [source, setSource] = useState<string>(ALL)
-  const [search, setSearch] = useState('')
-  const [operator, setOperator] = useState<string>(ALL)
-  const [networkType, setNetworkType] = useState<string>(ALL)
-  const [status, setStatus] = useState<string>(ALL)
-  const [offset, setOffset] = useState(0)
-  const selectedSiteKey = readSiteParam(location.search)
-
-  const debouncedSearch = useDebouncedValue(search)
-  const query = debouncedSearch.trim()
+  const parsed = useMemo(
+    () => parseBtsSearch(location.search),
+    [location.search],
+  )
+  const value = parsed.value
+  const debouncedQ = useDebouncedValue(value.q, SEARCH_DEBOUNCE_MS).trim()
+  const activeQ = value.q.trim() === '' ? '' : debouncedQ
   const bbox = mapBbox.trim() || POLAND_BOUNDS.join(',')
 
-  const params = useMemo<BtsListParams>(
-    () => ({
-      bbox,
-      source: source === ALL ? undefined : source,
-      q: query || undefined,
-      operator: operator === ALL ? undefined : operator,
-      network_type: networkType === ALL ? undefined : networkType,
-      status: status === ALL ? undefined : status,
-      limit: OPEN_DATA_PAGE_SIZE,
-      offset,
-    }),
-    [bbox, networkType, offset, operator, query, source, status],
-  )
+  // Keep the URL canonical: drop unknown/invalid params and omitted defaults
+  // once, without pushing extra browser history entries.
+  useEffect(() => {
+    const canonical = buildBtsSearch(value).toString()
+    const current = location.search.startsWith('?')
+      ? location.search.slice(1)
+      : location.search
 
-  const { data, isPending, isError, isFetching, refetch } = useBtsList(params)
-  const detailQuery = useBtsDetail(selectedSiteKey)
-  const sites = data?.items ?? []
-  const hasActiveFilters =
-    source !== ALL ||
-    search.trim() !== '' ||
-    operator !== ALL ||
-    networkType !== ALL ||
-    status !== ALL
-
-  function clearFilters() {
-    setSource(ALL)
-    setSearch('')
-    setOperator(ALL)
-    setNetworkType(ALL)
-    setStatus(ALL)
-    setOffset(0)
-  }
-
-  function writeSiteParam(siteKey: string | null) {
-    const params = new URLSearchParams(location.search)
-    if (siteKey) {
-      params.set('site', siteKey)
-    } else {
-      params.delete('site')
+    if (canonical === current && parsed.invalidKeys.length === 0) {
+      return
     }
-    const search = params.toString()
+
+    navigate(
+      {
+        pathname: location.pathname,
+        search: canonical ? `?${canonical}` : '',
+        hash: location.hash,
+      },
+      { replace: true },
+    )
+  }, [
+    location.hash,
+    location.pathname,
+    location.search,
+    navigate,
+    parsed.invalidKeys,
+    value,
+  ])
+
+  function writeSearch(next: BtsSearch) {
+    const search = buildBtsSearch(next).toString()
     navigate(
       {
         pathname: location.pathname,
@@ -195,12 +161,27 @@ export function BtsPage() {
     )
   }
 
+  function updateListSearch(patch: Partial<BtsSearch>) {
+    writeSearch({
+      ...value,
+      ...patch,
+      page: patch.page ?? 1,
+    })
+  }
+
+  function clearFilters() {
+    writeSearch({
+      ...emptyBtsSearch(),
+      site: value.site,
+    })
+  }
+
   function openDetails(siteKey: string) {
-    writeSiteParam(siteKey)
+    writeSearch({ ...value, site: siteKey })
   }
 
   function closeDetails() {
-    writeSiteParam(null)
+    writeSearch({ ...value, site: null })
   }
 
   function showOnMap(site: BtsSiteSummary) {
@@ -215,166 +196,276 @@ export function BtsPage() {
     navigate(mapHref({ bts: site.site_key }))
   }
 
+  const params = useMemo<BtsListParams>(
+    () => ({
+      bbox,
+      source: value.source === BTS_ALL ? undefined : value.source,
+      q: activeQ || undefined,
+      operator: value.operator === BTS_ALL ? undefined : value.operator,
+      network_type: value.network === BTS_ALL ? undefined : value.network,
+      status: value.status === BTS_ALL ? undefined : value.status,
+      limit: OPEN_DATA_PAGE_SIZE,
+      offset: (value.page - 1) * OPEN_DATA_PAGE_SIZE,
+    }),
+    [
+      activeQ,
+      bbox,
+      value.network,
+      value.operator,
+      value.page,
+      value.source,
+      value.status,
+    ],
+  )
+
+  const {
+    data,
+    isPending,
+    isError,
+    isPlaceholderData,
+    isFetching,
+    error,
+    refetch,
+  } = useBtsList(params)
+  const detailQuery = useBtsDetail(value.site)
+  const sites = data?.items ?? []
+  const hasActiveFilters =
+    value.source !== BTS_ALL ||
+    value.q.trim() !== '' ||
+    value.operator !== BTS_ALL ||
+    value.network !== BTS_ALL ||
+    value.status !== BTS_ALL
+
+  const queryPending =
+    !isError && (isPending || (isPlaceholderData && sites.length === 0))
+  const queryEmpty =
+    !isError &&
+    !isPending &&
+    !isPlaceholderData &&
+    sites.length === 0 &&
+    (data?.total ?? 0) === 0
+
   return (
     <section
       data-testid="bts-page"
-      aria-labelledby="bts-title"
-      className="flex h-full flex-col gap-4 overflow-y-auto p-6"
+      aria-label="BTS — stacje bazowe"
+      className="flex min-w-0 flex-col gap-4"
     >
-      <div className="flex flex-col gap-1">
-        <h2 id="bts-title" className="text-lg font-semibold">
-          BTS — stacje bazowe
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          Zunifikowany katalog stacji bazowych: pozwolenia UKE i obserwacje
-          OpenCelliD połączone w jeden wpis na stację. Wyszukiwanie obejmuje
-          bieżący obszar mapy, nie cały kraj.
-        </p>
-      </div>
+      <PageHeader
+        title="BTS — stacje bazowe"
+        description="Połączony katalog stacji bazowych z pozwoleń UKE i obserwacji OpenCelliD — jeden wpis na stację. Wyniki obejmują bieżący obszar mapy."
+      />
 
       {asOf !== null ? (
         <p
           role="status"
           data-testid="bts-current-only"
-          className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-200"
+          className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm break-words text-warning"
         >
-          BTS jest dostępny tylko dla teraz; widok historyczny dotyczy UKE.
+          BTS jest dostępny tylko dla teraz — widok historyczny dotyczy
+          wyłącznie UKE.
         </p>
       ) : null}
 
-      <div className="flex flex-wrap items-end gap-3">
+      <FilterBar
+        onClear={clearFilters}
+        hasActiveFilters={hasActiveFilters}
+      >
         <SearchField
-          ariaLabel="Szukaj stacji bazowych"
-          placeholder="operator, pozwolenie, site_ref lub CID"
-          value={search}
-          onChange={(value) => {
-            setOffset(0)
-            setSearch(value)
-          }}
+          label="Szukaj stacji bazowych"
+          placeholder="operator, pozwolenie, identyfikator stacji lub CID"
+          value={value.q}
+          onChange={(next) => updateListSearch({ q: next })}
+          className="min-w-0 flex-1 basis-64"
         />
 
-        <FilterSelect
+        <Field
+          id="bts-source-filter"
           label="Źródło"
-          ariaLabel="Filtr źródła BTS"
-          value={source}
-          onChange={(value) => {
-            setOffset(0)
-            setSource(value)
-          }}
+          className="min-w-0 flex-1 basis-40"
         >
-          {BTS_SOURCE_OPTIONS.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </FilterSelect>
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.source}
+              onValueChange={(next) => updateListSearch({ source: next })}
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Źródło"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {BTS_SOURCE_OPTIONS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
 
-        <FilterSelect
+        <Field
+          id="bts-operator-filter"
           label="Operator"
-          ariaLabel="Filtr operatora BTS"
-          value={operator}
-          onChange={(value) => {
-            setOffset(0)
-            setOperator(value)
-          }}
+          className="min-w-0 flex-1 basis-40"
         >
-          <SelectItem value={ALL}>Wszyscy operatorzy</SelectItem>
-          {BTS_OPERATORS.map((option) => (
-            <SelectItem key={option} value={option}>
-              {btsOperatorLabel(option)}
-            </SelectItem>
-          ))}
-        </FilterSelect>
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.operator}
+              onValueChange={(next) => updateListSearch({ operator: next })}
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Operator"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={BTS_ALL}>Wszyscy operatorzy</SelectItem>
+                {BTS_OPERATORS.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {btsOperatorLabel(option)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
 
-        <FilterSelect
+        <Field
+          id="bts-network-filter"
           label="Technologia"
-          ariaLabel="Filtr technologii BTS"
-          value={networkType}
-          onChange={(value) => {
-            setOffset(0)
-            setNetworkType(value)
-          }}
+          className="min-w-0 flex-1 basis-40"
         >
-          <SelectItem value={ALL}>Wszystkie technologie</SelectItem>
-          {BTS_NETWORK_TYPES.map((option) => (
-            <SelectItem key={option} value={option}>
-              {btsNetworkTypeLabel(option)}
-            </SelectItem>
-          ))}
-        </FilterSelect>
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.network}
+              onValueChange={(next) => updateListSearch({ network: next })}
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Technologia"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={BTS_ALL}>
+                  Wszystkie technologie
+                </SelectItem>
+                {BTS_NETWORK_TYPES.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {btsNetworkTypeLabel(option)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
 
-        <FilterSelect
+        <Field
+          id="bts-status-filter"
           label="Status"
-          ariaLabel="Filtr statusu BTS"
-          value={status}
-          onChange={(value) => {
-            setOffset(0)
-            setStatus(value)
-          }}
+          className="min-w-0 flex-1 basis-40"
         >
-          <SelectItem value={ALL}>Wszystkie statusy</SelectItem>
-          {BTS_STATUSES.map((option) => (
-            <SelectItem key={option} value={option}>
-              {btsStatusLabel(option)}
-            </SelectItem>
-          ))}
-        </FilterSelect>
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.status}
+              onValueChange={(next) => updateListSearch({ status: next })}
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Status"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={BTS_ALL}>Wszystkie statusy</SelectItem>
+                {BTS_STATUSES.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {btsStatusLabel(option)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+      </FilterBar>
 
-        {hasActiveFilters ? (
-          <Button type="button" variant="ghost" size="sm" onClick={clearFilters}>
-            Wyczyść filtry
-          </Button>
-        ) : null}
-      </div>
-
-      <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-        <p data-testid="bts-bbox">
+      <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
+        <p data-testid="bts-bbox" className="break-words">
           {mapBbox.trim()
             ? `Obszar: bieżący widok mapy (${bbox}).`
             : 'Obszar: Polska (domyślny — bieżący widok mapy nie został jeszcze zgłoszony).'}
         </p>
-        <p>
+        <p className="break-words">
           Wyszukiwanie jest ograniczone do obszaru mapy — szeroki zakres kraju
           może zwrócić tylko pierwsze strony wyników.
         </p>
       </div>
 
-      {isError ? (
-        <QueryError hasData={sites.length > 0} onRetry={() => void refetch()} />
-      ) : null}
-
-      {isPending ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie stacji bazowych…
+      {isFetching && !queryPending && !isError ? (
+        <p
+          role="status"
+          data-testid="bts-refreshing"
+          className="text-xs text-muted-foreground"
+        >
+          Aktualizowanie wyników…
         </p>
       ) : null}
 
-      {!isPending && !isError && sites.length === 0 ? (
-        <EmptyState
-          sourceEnabled={data?.source_enabled}
-          refreshedAt={data?.refreshed_at}
-          hasActiveFilters={hasActiveFilters}
-        />
-      ) : null}
+      <QueryState
+        isPending={queryPending}
+        isError={isError}
+        error={error}
+        onRetry={() => void refetch()}
+        errorFallback="Nie udało się pobrać katalogu BTS."
+        isEmpty={queryEmpty}
+        loading={<LoadingState variant="table" />}
+        empty={
+          <BtsEmptyState
+            sourceEnabled={data?.source_enabled}
+            refreshedAt={data?.refreshed_at}
+            hasActiveFilters={hasActiveFilters}
+          />
+        }
+      >
+        <div className="flex min-w-0 flex-col gap-3">
+          {sites.length > 0 ? (
+            <BtsTable
+              sites={sites}
+              onOpenDetails={openDetails}
+              onShowOnMap={showOnMap}
+            />
+          ) : null}
 
-      {sites.length > 0 ? (
-        <BtsTable
-          sites={sites}
-          onOpenDetails={openDetails}
-          onShowOnMap={showOnMap}
-        />
-      ) : null}
-
-      <Pagination
-        total={data?.total ?? 0}
-        offset={offset}
-        isFetching={isFetching}
-        onOffsetChange={setOffset}
-      />
+          {!isError && data && data.total > 0 ? (
+            <Pagination
+              page={value.page}
+              pageCount={Math.max(
+                1,
+                Math.ceil(data.total / OPEN_DATA_PAGE_SIZE),
+              )}
+              total={data.total}
+              onPageChange={(page) => updateListSearch({ page })}
+              disabled={isFetching}
+            />
+          ) : null}
+        </div>
+      </QueryState>
 
       <div
         data-testid="bts-attribution"
-        className="flex flex-col gap-0.5 text-xs text-muted-foreground"
+        className="flex min-w-0 flex-col gap-0.5 text-xs break-words text-muted-foreground"
       >
         <p>
           {`Źródła: UKE — pozwolenia (${BTS_UKE_LICENSE}) · OpenCelliD — obserwacje (${BTS_OPENCELLID_LICENSE}).`}
@@ -419,7 +510,7 @@ export function BtsPage() {
       </div>
 
       <BtsDetailDrawer
-        siteKey={selectedSiteKey}
+        siteKey={value.site}
         detail={detailQuery.data}
         isPending={detailQuery.isPending}
         isError={detailQuery.isError}

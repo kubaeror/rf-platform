@@ -8,7 +8,8 @@ import {
 } from '@testing-library/react'
 import { createExpression } from '@maplibre/maplibre-gl-style-spec'
 import { http, HttpResponse } from 'msw'
-import { createRef } from 'react'
+import { createRef, useState } from 'react'
+import userEvent from '@testing-library/user-event'
 import { useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -4969,6 +4970,24 @@ function LocationProbe() {
   )
 }
 
+function BtsPopoverFocusHarness() {
+  const [open, setOpen] = useState(false)
+
+  return (
+    <div>
+      <button type="button" onClick={() => setOpen(true)}>
+        Otwórz BTS
+      </button>
+      {open ? (
+        <BtsMapPopover
+          siteKey={BTS_SITE_KEY}
+          onClose={() => setOpen(false)}
+        />
+      ) : null}
+    </div>
+  )
+}
+
 function currentSearch(): string {
   const text = screen.getByTestId('location-probe').textContent ?? ''
   const index = text.indexOf('?')
@@ -5294,7 +5313,7 @@ describe('BTS unified layer', () => {
     )
   })
 
-  it('shows the explicit error state when the detail request fails', async () => {
+  it('shows the explicit error state with a retry when the detail request fails', async () => {
     server.use(
       http.get('/api/v1/bts/:siteKey', () =>
         HttpResponse.json(
@@ -5308,9 +5327,95 @@ describe('BTS unified layer', () => {
       <BtsMapPopover siteKey={BTS_SITE_KEY} onClose={vi.fn()} />,
     )
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Nie udało się pobrać szczegółów BTS.',
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
     )
+    expect(alert).not.toHaveTextContent('boom')
+    expect(
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
+    ).toBeInTheDocument()
+  })
+
+  it('uses an accessible dialog with focus, Escape and Polish close label', async () => {
+    server.use(btsDetailHandler(makeBtsDetail()))
+    const onClose = vi.fn()
+    const user = userEvent.setup()
+
+    renderWithProviders(
+      <BtsMapPopover siteKey={BTS_SITE_KEY} onClose={onClose} />,
+    )
+
+    const popover = await screen.findByTestId('bts-map-popover')
+    await within(popover).findByText('Orange')
+    expect(popover).toHaveAttribute('role', 'dialog')
+
+    const titleId = popover.getAttribute('aria-labelledby')
+    const descriptionId = popover.getAttribute('aria-describedby')
+    expect(titleId).toBeTruthy()
+    expect(descriptionId).toBeTruthy()
+    expect(document.getElementById(titleId as string)).toHaveTextContent(
+      'Orange',
+    )
+    expect(
+      document.getElementById(descriptionId as string),
+    ).toHaveTextContent('Szczegóły wybranej stacji bazowej BTS.')
+
+    const closeButton = within(popover).getByRole('button', {
+      name: 'Zamknij szczegóły BTS',
+    })
+    expect(closeButton).toHaveFocus()
+    expect(
+      within(popover).queryByRole('button', { name: /close/i }),
+    ).not.toBeInTheDocument()
+
+    await user.keyboard('{Escape}')
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes on Escape with the latest onClose callback', async () => {
+    server.use(btsDetailHandler(makeBtsDetail()))
+    const firstOnClose = vi.fn()
+    const secondOnClose = vi.fn()
+    const user = userEvent.setup()
+
+    const { rerender } = renderWithProviders(
+      <BtsMapPopover siteKey={BTS_SITE_KEY} onClose={firstOnClose} />,
+    )
+
+    await screen.findByText('Orange')
+    rerender(
+      <BtsMapPopover siteKey={BTS_SITE_KEY} onClose={secondOnClose} />,
+    )
+    await user.keyboard('{Escape}')
+
+    expect(firstOnClose).not.toHaveBeenCalled()
+    expect(secondOnClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('restores focus to the previously focused trigger when closed', async () => {
+    server.use(btsDetailHandler(makeBtsDetail()))
+    const user = userEvent.setup()
+
+    renderWithProviders(<BtsPopoverFocusHarness />)
+
+    const trigger = screen.getByRole('button', { name: 'Otwórz BTS' })
+    await user.click(trigger)
+
+    const popover = await screen.findByTestId('bts-map-popover')
+    const closeButton = within(popover).getByRole('button', {
+      name: 'Zamknij szczegóły BTS',
+    })
+    await waitFor(() => {
+      expect(closeButton).toHaveFocus()
+    })
+
+    await user.keyboard('{Escape}')
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('bts-map-popover')).not.toBeInTheDocument()
+      expect(trigger).toHaveFocus()
+    })
   })
 
   it('omits OpenCelliD attribution for a UKE-only site', async () => {

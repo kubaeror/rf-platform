@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Route, Routes, useLocation } from 'react-router-dom'
 
 import { BtsPage } from '@/features/bts/BtsPage'
@@ -45,6 +45,22 @@ beforeEach(() => {
   useUiStore.getState().resetUiState()
   window.history.replaceState(null, '', '/bts')
 })
+
+function installMobileMatchMedia() {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn((query: string) => ({
+      matches: query === '(max-width: 767px)',
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  )
+}
 
 function ukeLicense() {
   return {
@@ -220,6 +236,18 @@ function renderPage(route = '/bts') {
   )
 }
 
+/** Find the semantic table row or mobile card containing the site key. */
+async function findRow(siteKey: string): Promise<HTMLElement> {
+  const key = await screen.findByText(siteKey)
+  const row = key.closest('tr, li')
+
+  if (!row) {
+    throw new Error(`No table row or card found for ${siteKey}`)
+  }
+
+  return row as HTMLElement
+}
+
 async function selectOption(
   user: ReturnType<typeof userEvent.setup>,
   combobox: string,
@@ -230,12 +258,27 @@ async function selectOption(
 }
 
 describe('BtsPage', () => {
-  it('renders the grouped UKE site with both source badges', async () => {
+  it('renders the grouped UKE site with Polish header, filters and source badges', async () => {
     server.use(btsListHandler(makeList([makeSite()])))
 
     renderPage()
 
-    const row = await screen.findByTestId('bts-row')
+    const row = await findRow(ORANGE_KEY)
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'BTS — stacje bazowe' }),
+    ).toBeInTheDocument()
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
+    expect(screen.getByRole('group', { name: 'Filtry' })).toBeInTheDocument()
+
+    const search = screen.getByRole('searchbox', {
+      name: 'Szukaj stacji bazowych',
+    })
+    expect(search).toHaveAttribute(
+      'placeholder',
+      'operator, pozwolenie, identyfikator stacji lub CID',
+    )
+    expect(search.getAttribute('placeholder')).not.toContain('site_ref')
+
     expect(within(row).getByText('Orange')).toBeInTheDocument()
     expect(within(row).getByText('LTE')).toBeInTheDocument()
     expect(within(row).getByText('5G NR')).toBeInTheDocument()
@@ -247,6 +290,11 @@ describe('BtsPage', () => {
     expect(within(row).getByText('Aktywna')).toBeInTheDocument()
     expect(within(row).getByText('Warszawa')).toBeInTheDocument()
     expect(within(row).getByText('99%')).toBeInTheDocument()
+    expect(
+      within(row).getByRole('button', {
+        name: `Kopiuj identyfikator stacji ${ORANGE_KEY}`,
+      }),
+    ).toBeInTheDocument()
 
     const params = listRequests.at(-1)?.searchParams
     expect(params?.get('bbox')).toBe(POLAND_BOUNDS.join(','))
@@ -289,11 +337,29 @@ describe('BtsPage', () => {
 
     renderPage()
 
-    expect(await screen.findByText('Połączone')).toBeInTheDocument()
-    expect(screen.getByText('Tylko pozwolenie (UKE)')).toBeInTheDocument()
-    expect(screen.getByText('Tylko obserwacja (OpenCelliD)')).toBeInTheDocument()
+    expect(await screen.findByText('Tylko pozwolenie (UKE)')).toBeInTheDocument()
+    expect(
+      screen.getByText('Tylko obserwacja (OpenCelliD)'),
+    ).toBeInTheDocument()
     expect(screen.getByText('Obserwowana')).toBeInTheDocument()
     expect(screen.getByText('Szacowana OpenCelliD')).toBeInTheDocument()
+  })
+
+  it('translates known enums and shows unknown enum values as a Polish fallback, never raw codes', async () => {
+    const site = makeSite({
+      status: 'MYSTERY',
+      match_state: 'OTHER',
+      location_precision: 'WEIRD',
+    })
+    server.use(btsListHandler(makeList([site])))
+
+    renderPage()
+
+    const row = await findRow(ORANGE_KEY)
+    expect(within(row).getAllByText('Nieznana wartość')).toHaveLength(3)
+    expect(within(row).queryByText('MYSTERY')).not.toBeInTheDocument()
+    expect(within(row).queryByText('OTHER')).not.toBeInTheDocument()
+    expect(within(row).queryByText('WEIRD')).not.toBeInTheDocument()
   })
 
   it('sends source filters and resets offset', async () => {
@@ -302,7 +368,7 @@ describe('BtsPage', () => {
 
     renderPage()
 
-    await screen.findByTestId('bts-empty-no-results')
+    await screen.findByRole('button', { name: 'Następna strona' })
     expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('0')
 
     await user.click(screen.getByRole('button', { name: 'Następna strona' }))
@@ -310,25 +376,25 @@ describe('BtsPage', () => {
       expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('50')
     })
 
-    await selectOption(user, 'Filtr źródła BTS', 'Z pozwoleniem UKE')
+    await selectOption(user, 'Źródło', 'Z pozwoleniem UKE')
     await waitFor(() => {
       expect(listRequests.at(-1)?.searchParams.get('source')).toBe('uke')
       expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('0')
     })
 
-    await selectOption(user, 'Filtr źródła BTS', 'Z obserwacją OpenCelliD')
+    await selectOption(user, 'Źródło', 'Z obserwacją OpenCelliD')
     await waitFor(() => {
       expect(listRequests.at(-1)?.searchParams.get('source')).toBe('opencellid')
       expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('0')
     })
 
-    await selectOption(user, 'Filtr źródła BTS', 'Połączone')
+    await selectOption(user, 'Źródło', 'Połączone')
     await waitFor(() => {
       expect(listRequests.at(-1)?.searchParams.get('source')).toBe('matched')
       expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('0')
     })
 
-    await selectOption(user, 'Filtr źródła BTS', 'Wymagające weryfikacji')
+    await selectOption(user, 'Źródło', 'Wymagające weryfikacji')
     await waitFor(() => {
       expect(listRequests.at(-1)?.searchParams.get('source')).toBe('ambiguous')
       expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('0')
@@ -340,7 +406,7 @@ describe('BtsPage', () => {
 
     renderPage()
 
-    await screen.findByTestId('bts-row')
+    await findRow(ORANGE_KEY)
     const before = listRequests.length
     const input = screen.getByRole('searchbox', {
       name: 'Szukaj stacji bazowych',
@@ -370,6 +436,82 @@ describe('BtsPage', () => {
     expect(listRequests.length).toBeGreaterThan(before)
   })
 
+  it('restores filters and page from a refreshable URL and writes changes back', async () => {
+    const user = userEvent.setup()
+    server.use(btsListHandler(makeList([makeSite()], { total: 250 })))
+
+    const first = renderPage(
+      '/bts?q=Orange&source=uke&operator=orange&network=LTE&status=ACTIVE&page=3',
+    )
+
+    await findRow(ORANGE_KEY)
+    await waitFor(() => {
+      const params = listRequests.at(-1)?.searchParams
+      expect(params?.get('q')).toBe('Orange')
+      expect(params?.get('source')).toBe('uke')
+      expect(params?.get('operator')).toBe('orange')
+      expect(params?.get('network_type')).toBe('LTE')
+      expect(params?.get('status')).toBe('ACTIVE')
+      expect(params?.get('offset')).toBe('100')
+    })
+    expect(
+      screen.getByRole('searchbox', { name: 'Szukaj stacji bazowych' }),
+    ).toHaveValue('Orange')
+    expect(screen.getByRole('combobox', { name: 'Źródło' })).toHaveTextContent(
+      'Z pozwoleniem UKE',
+    )
+    expect(screen.getByRole('combobox', { name: 'Operator' })).toHaveTextContent(
+      'Orange',
+    )
+    expect(
+      screen.getByRole('combobox', { name: 'Technologia' }),
+    ).toHaveTextContent('LTE')
+    expect(screen.getByRole('combobox', { name: 'Status' })).toHaveTextContent(
+      'Aktywna',
+    )
+    expect(screen.getByText('Strona 3 z 5')).toBeInTheDocument()
+
+    const address = screen.getByTestId('location').textContent ?? ''
+    first.unmount()
+    listRequests.length = 0
+
+    renderPage(address)
+    await findRow(ORANGE_KEY)
+    await waitFor(() => {
+      const params = listRequests.at(-1)?.searchParams
+      expect(params?.get('q')).toBe('Orange')
+      expect(params?.get('source')).toBe('uke')
+      expect(params?.get('operator')).toBe('orange')
+      expect(params?.get('network_type')).toBe('LTE')
+      expect(params?.get('status')).toBe('ACTIVE')
+      expect(params?.get('offset')).toBe('100')
+    })
+
+    // Changing a filter resets page to 1 and updates the URL.
+    await selectOption(user, 'Operator', 'Plus')
+    await waitFor(() => {
+      const search = screen.getByTestId('location').textContent ?? ''
+      const params = new URLSearchParams(search.split('?')[1] ?? '')
+      expect(params.get('operator')).toBe('plus')
+      expect(params.has('page')).toBe(false)
+      expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('0')
+    })
+  })
+
+  it('canonicalizes invalid URL parameters and omits defaults', async () => {
+    server.use(btsListHandler(makeList([makeSite()], { total: 0 })))
+
+    renderPage('/bts?source=bogus&page=0&operator=all&site=')
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location').textContent).toBe('/bts')
+    })
+    const params = listRequests.at(-1)?.searchParams
+    expect(params?.get('source')).toBeNull()
+    expect(params?.get('operator')).toBeNull()
+    expect(params?.get('offset')).toBe('0')
+  })
+
   it('opens the detail drawer with UKE permits and OpenCelliD cells', async () => {
     const user = userEvent.setup()
     const site = makeSite()
@@ -380,7 +522,7 @@ describe('BtsPage', () => {
 
     renderPage()
 
-    const row = await screen.findByTestId('bts-row')
+    const row = await findRow(ORANGE_KEY)
     await user.click(within(row).getByRole('button', { name: 'Szczegóły' }))
 
     const drawer = await screen.findByTestId('bts-detail-drawer')
@@ -411,6 +553,29 @@ describe('BtsPage', () => {
     expect(detailRequests).toContain(ORANGE_KEY)
   })
 
+  it('opens a deep-linked site even when list filters do not include it', async () => {
+    const site = makeSite()
+    server.use(
+      btsListHandler(makeList([site])),
+      btsDetailHandler(makeDetail(site)),
+    )
+
+    renderPage(
+      `/bts?source=opencellid&operator=play&site=${encodeURIComponent(ORANGE_KEY)}`,
+    )
+
+    const drawer = await screen.findByTestId('bts-detail-drawer')
+    expect(
+      await within(drawer).findByRole('heading', { name: 'Pozwolenia UKE' }),
+    ).toBeInTheDocument()
+    await waitFor(() => {
+      const params = listRequests.at(-1)?.searchParams
+      expect(params?.get('source')).toBe('opencellid')
+      expect(params?.get('operator')).toBe('play')
+    })
+    expect(detailRequests).toContain(ORANGE_KEY)
+  })
+
   it('writes and removes the site query parameter when the drawer opens and closes', async () => {
     const user = userEvent.setup()
     const site = makeSite()
@@ -419,22 +584,31 @@ describe('BtsPage', () => {
       btsDetailHandler(makeDetail(site)),
     )
 
-    renderPage()
+    renderPage('/bts?source=uke&page=2')
 
-    const row = await screen.findByTestId('bts-row')
+    const row = await findRow(ORANGE_KEY)
     await user.click(within(row).getByRole('button', { name: 'Szczegóły' }))
 
     const drawer = await screen.findByTestId('bts-detail-drawer')
+    await waitFor(() => {
+      expect(screen.getByTestId('location').textContent).toBe(
+        `/bts?source=uke&page=2&site=${encodeURIComponent(ORANGE_KEY)}`,
+      )
+    })
     expect(
-      new URLSearchParams(
-        screen.getByTestId('location').textContent?.split('?')[1] ?? '',
-      ).get('site'),
-    ).toBe(ORANGE_KEY)
+      within(drawer).getByRole('button', { name: 'Zamknij' }),
+    ).toBeInTheDocument()
+    expect(
+      within(drawer).queryByRole('button', { name: /close/i }),
+    ).not.toBeInTheDocument()
 
     await user.click(within(drawer).getByRole('button', { name: 'Zamknij' }))
     await waitFor(() => {
-      expect(screen.getByTestId('location').textContent).toBe('/bts')
+      expect(screen.getByTestId('location').textContent).toBe(
+        '/bts?source=uke&page=2',
+      )
     })
+    expect(screen.queryByTestId('bts-detail-drawer')).not.toBeInTheDocument()
   })
 
   it('shows UKE attribution only for a UKE-only site', async () => {
@@ -526,7 +700,7 @@ describe('BtsPage', () => {
     expect(truncated).toHaveTextContent('komórek — zawęź obszar mapy')
   })
 
-  it('distinguishes no results, no matcher run, and a disabled matcher', async () => {
+  it('distinguishes no results, no data yet, and a disabled catalog with user-friendly copy', async () => {
     server.use(btsListHandler(makeList([], { total: 0 })))
     const first = renderPage()
     expect(await screen.findByTestId('bts-empty-no-results')).toHaveTextContent(
@@ -538,9 +712,9 @@ describe('BtsPage', () => {
       btsListHandler(makeList([], { total: 0, refreshed_at: null })),
     )
     const second = renderPage()
-    expect(await screen.findByTestId('bts-empty-no-matcher')).toHaveTextContent(
-      'Matcher BTS nie uruchomił się jeszcze',
-    )
+    const noData = await screen.findByTestId('bts-empty-no-matcher')
+    expect(noData).toHaveTextContent('Dane katalogowe nie są jeszcze dostępne')
+    expect(noData).not.toHaveTextContent(/matcher|BTS_MATCH/i)
     second.unmount()
 
     server.use(
@@ -553,9 +727,9 @@ describe('BtsPage', () => {
       ),
     )
     renderPage()
-    expect(await screen.findByTestId('bts-empty-disabled')).toHaveTextContent(
-      'Katalog BTS jest wyłączony',
-    )
+    const disabled = await screen.findByTestId('bts-empty-disabled')
+    expect(disabled).toHaveTextContent('Katalog BTS jest wyłączony')
+    expect(disabled).not.toHaveTextContent(/matcher|BTS_MATCH/i)
   })
 
   it('opens the map with the BTS deep link and enables the BTS layer', async () => {
@@ -569,10 +743,10 @@ describe('BtsPage', () => {
     renderPage()
 
     expect(await screen.findByTestId('bts-current-only')).toHaveTextContent(
-      'BTS jest dostępny tylko dla teraz; widok historyczny dotyczy UKE',
+      'BTS jest dostępny tylko dla teraz',
     )
 
-    const row = await screen.findByTestId('bts-row')
+    const row = await findRow(ORANGE_KEY)
     await user.click(within(row).getByRole('button', { name: 'Pokaż na mapie' }))
 
     expect(await screen.findByTestId('map-page')).toBeInTheDocument()
@@ -588,7 +762,7 @@ describe('BtsPage', () => {
     )
   })
 
-  it('disables the map action for a site without coordinates', async () => {
+  it('disables the map action for a site without coordinates and shows the reason accessibly', async () => {
     const site = makeSite({
       site_key: CELL_KEY,
       has_uke: false,
@@ -601,11 +775,21 @@ describe('BtsPage', () => {
 
     renderPage()
 
-    const row = await screen.findByTestId('bts-row')
-    expect(
-      within(row).getByRole('button', { name: 'Pokaż na mapie' }),
-    ).toBeDisabled()
+    const row = await findRow(CELL_KEY)
+    const mapButton = within(row).getByRole('button', {
+      name: 'Pokaż na mapie',
+    })
+    expect(mapButton).toBeDisabled()
     expect(within(row).getByText('Nieznana')).toBeInTheDocument()
+
+    const describedBy = mapButton.getAttribute('aria-describedby')
+    expect(describedBy).toBeTruthy()
+    const reason = document.getElementById(describedBy as string)
+    expect(reason).not.toBeNull()
+    expect(reason).toHaveTextContent(
+      'Brak współrzędnych — stacja dostępna tylko w szczegółach.',
+    )
+    expect(within(row).getByText(/Brak współrzędnych/)).toBeVisible()
   })
 
   it('shows an explicit not-found state for an unknown site parameter', async () => {
@@ -627,7 +811,7 @@ describe('BtsPage', () => {
 
     renderPage()
 
-    await screen.findByTestId('bts-empty-no-results')
+    await screen.findByRole('button', { name: 'Następna strona' })
     expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('0')
 
     await user.click(screen.getByRole('button', { name: 'Następna strona' }))
@@ -635,36 +819,35 @@ describe('BtsPage', () => {
       expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('50')
     })
 
-    await selectOption(user, 'Filtr operatora BTS', 'Orange')
+    await selectOption(user, 'Operator', 'Orange')
     await waitFor(() => {
       expect(listRequests.at(-1)?.searchParams.get('operator')).toBe('orange')
       expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('0')
     })
 
-    await selectOption(user, 'Filtr technologii BTS', 'LTE')
+    await selectOption(user, 'Technologia', 'LTE')
     await waitFor(() => {
       expect(listRequests.at(-1)?.searchParams.get('network_type')).toBe('LTE')
       expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('0')
     })
 
-    await selectOption(user, 'Filtr statusu BTS', 'Aktywna')
+    await selectOption(user, 'Status', 'Aktywna')
     await waitFor(() => {
       expect(listRequests.at(-1)?.searchParams.get('status')).toBe('ACTIVE')
       expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('0')
     })
   })
 
-  it('resets every active filter with Wyczyść filtry', async () => {
+  it('resets every active filter and page with Wyczyść filtry', async () => {
     const user = userEvent.setup()
-    server.use(btsListHandler(makeList([makeSite()])))
+    server.use(btsListHandler(makeList([makeSite()], { total: 250 })))
 
-    renderPage()
+    renderPage('/bts?page=2&operator=orange')
 
-    await screen.findByTestId('bts-row')
-
-    await selectOption(user, 'Filtr operatora BTS', 'Orange')
+    await findRow(ORANGE_KEY)
     await waitFor(() => {
       expect(listRequests.at(-1)?.searchParams.get('operator')).toBe('orange')
+      expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('50')
     })
 
     fireEvent.change(
@@ -683,6 +866,7 @@ describe('BtsPage', () => {
       expect(params?.get('q')).toBeNull()
       expect(params?.get('offset')).toBe('0')
     })
+    expect(screen.getByTestId('location').textContent).toBe('/bts')
     expect(
       screen.queryByRole('button', { name: 'Wyczyść filtry' }),
     ).not.toBeInTheDocument()
@@ -701,15 +885,52 @@ describe('BtsPage', () => {
 
     renderPage()
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Nie udało się pobrać katalogu BTS.',
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
     )
+    expect(alert).not.toHaveTextContent('boom')
 
     server.use(btsListHandler(makeList([makeSite()])))
 
     await user.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
 
-    expect(await screen.findByTestId('bts-row')).toBeInTheDocument()
+    await findRow(ORANGE_KEY)
+  })
+
+  it('hides the empty state and pagination when a refresh fails', async () => {
+    const user = userEvent.setup()
+    let shouldFail = false
+    server.use(
+      http.get('/api/v1/bts', ({ request }) => {
+        listRequests.push(new URL(request.url))
+        if (shouldFail) {
+          return HttpResponse.json(
+            { error: { code: 'internal', message: 'boom' } },
+            { status: 500 },
+          )
+        }
+        return HttpResponse.json(makeList([makeSite()], { total: 120 }))
+      }),
+    )
+
+    renderPage()
+    await findRow(ORANGE_KEY)
+    expect(
+      screen.getByRole('navigation', { name: 'Paginacja' }),
+    ).toBeInTheDocument()
+
+    shouldFail = true
+    await selectOption(user, 'Operator', 'Orange')
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
+    )
+    expect(screen.queryByTestId('bts-empty-no-results')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('navigation', { name: 'Paginacja' }),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByTestId('bts-table')).not.toBeInTheDocument()
   })
 
   it('reopens the detail from browser history navigation', async () => {
@@ -732,7 +953,7 @@ describe('BtsPage', () => {
     )
 
     const { router } = renderApp({ route: '/bts' })
-    await screen.findAllByTestId('bts-row')
+    await screen.findAllByRole('button', { name: 'Szczegóły' })
     expect(detailRequests).toHaveLength(0)
 
     await act(async () => {
@@ -778,9 +999,85 @@ describe('BtsPage', () => {
 
     const drawer = await screen.findByTestId('bts-detail-drawer')
     expect(
-      within(drawer).getByText('Ładowanie szczegółów BTS…'),
+      within(drawer).getByRole('status', { name: 'Ładowanie…' }),
     ).toBeInTheDocument()
     expect(within(drawer).queryByText('Orange')).not.toBeInTheDocument()
-    expect(within(drawer).queryByText('PERMIT-ORANGE-LTE')).not.toBeInTheDocument()
+    expect(
+      within(drawer).queryByText('PERMIT-ORANGE-LTE'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('renders the list and both detail tables as cards on narrow screens with no clipped width', async () => {
+    installMobileMatchMedia()
+    const user = userEvent.setup()
+    const site = makeSite()
+    server.use(
+      btsListHandler(makeList([site])),
+      btsDetailHandler(makeDetail(site)),
+    )
+
+    try {
+      renderPage()
+
+      const row = await findRow(ORANGE_KEY)
+      expect(row.tagName).toBe('LI')
+      const listTable = row.closest('[data-slot="data-table"]')
+      expect(listTable).toHaveAttribute('data-mode', 'cards')
+      expect(within(row).getByText('Technologie:')).toBeInTheDocument()
+      expect(within(row).getByText('Lokalizacja')).toBeInTheDocument()
+      expect(within(row).getByText('Ostatnio widziana')).toBeInTheDocument()
+
+      await user.click(within(row).getByRole('button', { name: 'Szczegóły' }))
+      const drawer = await screen.findByTestId('bts-detail-drawer')
+      expect(drawer).toHaveAttribute('data-size', 'xl')
+      expect(drawer.className).toContain('w-full')
+      expect(drawer.className).not.toContain('max-w-5xl')
+
+      await within(drawer).findByRole('heading', { name: 'Pozwolenia UKE' })
+      const detailTables = drawer.querySelectorAll('[data-slot="data-table"]')
+      expect(detailTables).toHaveLength(2)
+      detailTables.forEach((table) => {
+        expect(table).toHaveAttribute('data-mode', 'cards')
+      })
+      expect(within(drawer).getByTestId('bts-uke-table')).toBeInTheDocument()
+      expect(within(drawer).getByTestId('bts-cells-table')).toBeInTheDocument()
+      expect(within(drawer).getByText('PERMIT-ORANGE-LTE')).toBeInTheDocument()
+      expect(within(drawer).getByText('BTS-LTE-ORANGE-3')).toBeInTheDocument()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('copies the raw site key from the secondary copy control', async () => {
+    const user = userEvent.setup()
+    const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    server.use(btsListHandler(makeList([makeSite()])))
+
+    try {
+      renderPage()
+
+      const row = await findRow(ORANGE_KEY)
+      await user.click(
+        within(row).getByRole('button', {
+          name: `Kopiuj identyfikator stacji ${ORANGE_KEY}`,
+        }),
+      )
+
+      expect(writeText).toHaveBeenCalledWith(ORANGE_KEY)
+      expect(within(row).getByRole('status')).toHaveTextContent(
+        'Skopiowano identyfikator stacji',
+      )
+    } finally {
+      if (original) {
+        Object.defineProperty(navigator, 'clipboard', original)
+      } else {
+        Reflect.deleteProperty(navigator, 'clipboard')
+      }
+    }
   })
 })

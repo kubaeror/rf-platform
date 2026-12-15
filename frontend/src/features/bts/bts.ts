@@ -1,3 +1,4 @@
+import type { StatusTone } from '@/components/data/status-badge'
 import {
   CELLS_APPROXIMATE_NOTE,
   CELLS_ATTRIBUTION,
@@ -8,8 +9,8 @@ import {
   formatCount,
   formatDate,
   formatFrequencyHz,
-  statusLabel,
 } from '@/lib/format'
+import { labelOf } from '@/lib/labels'
 import type { BtsSiteSummary, GeoPoint } from '@/types/api'
 
 /**
@@ -26,9 +27,12 @@ export const BTS_OPENCELLID_LICENSE = CELLS_LICENSE
 export const BTS_OPENCELLID_ATTRIBUTION = CELLS_ATTRIBUTION
 export const BTS_ESTIMATED_NOTE = CELLS_APPROXIMATE_NOTE
 
+/** Sentinel used by the list URL and filters for "no filter". */
+export const BTS_ALL = 'all'
+
 /** Every source filter accepted by `GET /api/v1/bts?source=`. */
 export const BTS_SOURCES = [
-  'all',
+  BTS_ALL,
   'uke',
   'opencellid',
   'matched',
@@ -59,15 +63,7 @@ export const BTS_OPERATORS = [
 
 export type BtsOperator = (typeof BTS_OPERATORS)[number]
 
-const BTS_OPERATOR_LABELS: Record<string, string> = {
-  plus: 'Plus',
-  't-mobile': 'T-Mobile',
-  orange: 'Orange',
-  play: 'Play',
-  unknown: 'Nieznany',
-}
-
-/** Operator display name, falling back to the allowlisted key. */
+/** Operator display name, preferring the stored name and falling back to `labelOf`. */
 export function btsOperatorLabel(
   operatorKey: string | null | undefined,
   operatorName?: string | null,
@@ -76,11 +72,7 @@ export function btsOperatorLabel(
     return operatorName
   }
 
-  if (!operatorKey) {
-    return EMPTY_VALUE
-  }
-
-  return BTS_OPERATOR_LABELS[operatorKey] ?? operatorKey
+  return labelOf('btsOperator', operatorKey)
 }
 
 /** Network types accepted by `GET /api/v1/bts?network_type=`. */
@@ -95,15 +87,9 @@ export const BTS_NETWORK_TYPES = [
   'UNKNOWN',
 ] as const
 
-const BTS_NETWORK_TYPE_LABELS: Record<string, string> = {
-  NR: '5G NR',
-  IOT: 'IoT',
-  UNKNOWN: 'Nieznana',
-}
-
-/** Polish label for a network type; unknown values stay readable. */
+/** Polish label for a network type via the shared label registry. */
 export function btsNetworkTypeLabel(value: string): string {
-  return BTS_NETWORK_TYPE_LABELS[value] ?? value
+  return labelOf('btsNetworkType', value)
 }
 
 /** Derived statuses accepted by `GET /api/v1/bts?status=`. */
@@ -117,33 +103,22 @@ export const BTS_STATUSES = [
 
 export type BtsStatus = (typeof BTS_STATUSES)[number]
 
-const BTS_STATUS_LABELS: Record<string, string> = {
-  OBSERVED: 'Obserwowana',
-  UNKNOWN: 'Nieznana',
-}
-
-/** Polish label for a derived BTS status. */
+/** Polish label for a derived BTS status via the shared label registry. */
 export function btsStatusLabel(status: string | null | undefined): string {
-  if (!status) {
-    return EMPTY_VALUE
-  }
-
-  return BTS_STATUS_LABELS[status] ?? statusLabel(status)
+  return labelOf('btsStatus', status)
 }
 
-/** Badge variant for a derived BTS status. */
-export function btsStatusVariant(status: string | null | undefined) {
+/** Semantic badge tone for a derived BTS status. */
+export function btsStatusTone(status: string | null | undefined): StatusTone {
   if (status === 'ACTIVE') {
-    return 'success' as const
+    return 'success'
   }
 
   if (status === 'CONFIRMED_DEAD') {
-    return 'destructive' as const
+    return 'danger'
   }
 
-  return status === 'EXPIRED' || status === 'OBSERVED'
-    ? ('secondary' as const)
-    : ('outline' as const)
+  return 'neutral'
 }
 
 /** Derived match states returned by the API. */
@@ -163,28 +138,22 @@ export const BTS_MATCH_LABELS: Record<string, string> = {
   AMBIGUOUS: 'Wymaga weryfikacji',
 }
 
-/** Polish label for a derived match state; unknown values stay readable. */
+/** Polish label for a derived match state via the shared label registry. */
 export function btsMatchLabel(matchState: string | null | undefined): string {
-  if (!matchState) {
-    return EMPTY_VALUE
-  }
-
-  return BTS_MATCH_LABELS[matchState] ?? matchState
+  return labelOf('btsMatch', matchState)
 }
 
-/** Badge variant for a derived match state. */
-export function btsMatchVariant(matchState: string | null | undefined) {
+/** Semantic badge tone for a derived match state. */
+export function btsMatchTone(matchState: string | null | undefined): StatusTone {
   if (matchState === 'MATCHED') {
-    return 'success' as const
+    return 'success'
   }
 
   if (matchState === 'AMBIGUOUS') {
-    return 'destructive' as const
+    return 'danger'
   }
 
-  return matchState === 'OPENCELLID_ONLY'
-    ? ('secondary' as const)
-    : ('outline' as const)
+  return matchState === 'OPENCELLID_ONLY' ? 'info' : 'neutral'
 }
 
 /** Location precision values returned by the API. */
@@ -194,13 +163,11 @@ export const BTS_LOCATION_PRECISION_LABELS: Record<string, string> = {
   UNKNOWN: 'Nieznana',
 }
 
-/** Polish label for a BTS location precision. */
-export function btsLocationPrecisionLabel(value: string | null | undefined) {
-  if (!value) {
-    return EMPTY_VALUE
-  }
-
-  return BTS_LOCATION_PRECISION_LABELS[value] ?? value
+/** Polish label for a BTS location precision via the shared label registry. */
+export function btsLocationPrecisionLabel(
+  value: string | null | undefined,
+): string {
+  return labelOf('btsLocationPrecision', value)
 }
 
 /** Source badges shown in the list and on the map. */
