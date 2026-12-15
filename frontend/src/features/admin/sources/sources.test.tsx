@@ -237,6 +237,17 @@ describe('AdminSourcesPage', () => {
       expect(requests.at(-1)?.searchParams.get('category')).toBe('LIVE_RF')
     })
 
+    await selectOption(
+      user,
+      'Filtr pozyskiwania',
+      'Automatyczny zbiorczy',
+    )
+    await waitFor(() => {
+      expect(requests.at(-1)?.searchParams.get('acquisition_mode')).toBe(
+        'AUTO_BULK',
+      )
+    })
+
     await user.click(screen.getByRole('button', { name: 'Nazwa — sortuj' }))
 
     await waitFor(() => {
@@ -285,6 +296,13 @@ describe('AdminSourcesPage', () => {
     ).toHaveAttribute('href', 'https://example.test/terms')
     expect(within(drawer).getByText('3 / 10')).toBeInTheDocument()
     expect(within(drawer).getByText('RRL_API_KEY')).toBeInTheDocument()
+    expect(within(drawer).getByText('Ostatnia migawka')).toBeInTheDocument()
+    expect(
+      within(drawer).getByText('source/RRL/2026-12-02/abc.zip'),
+    ).toBeInTheDocument()
+    expect(
+      within(drawer).queryByText('Ostatni snapshot'),
+    ).not.toBeInTheDocument()
     expect(within(drawer).queryByText('super-secret')).not.toBeInTheDocument()
   })
 
@@ -376,6 +394,35 @@ describe('AdminSourcesPage', () => {
     expect(
       screen.getByRole('link', { name: 'Importy ręczne' }),
     ).toHaveAttribute('href', '/admin/manual-imports')
+  })
+
+  it('shows AUTO_BULK as a Polish primary label and keeps unknown raw modes secondary', async () => {
+    server.use(
+      sourcesHandler(() => [
+        makeSource(),
+        makeSource({
+          key: 'BRANDMEISTER',
+          name: 'Mystery mode source',
+          category: 'LIVE_RF',
+          acquisition_mode: 'MYSTERY_MODE',
+        }),
+      ]),
+    )
+
+    renderPage()
+
+    const rows = await screen.findAllByTestId('source-row')
+    const auto = rows.find(
+      (row) => row.getAttribute('data-source') === 'RRL',
+    ) as HTMLElement
+    const unknown = rows.find(
+      (row) => row.getAttribute('data-source') === 'BRANDMEISTER',
+    ) as HTMLElement
+
+    expect(within(auto).getByText('Automatyczny zbiorczy')).toBeInTheDocument()
+    expect(within(auto).queryByText('AUTO_BULK')).not.toBeInTheDocument()
+    expect(within(unknown).getByText('Nieznana wartość')).toBeInTheDocument()
+    expect(within(unknown).getByText('MYSTERY_MODE').tagName).toBe('CODE')
   })
 
   it('cancels the catalog flag confirmation without closing the sheet or patching', async () => {

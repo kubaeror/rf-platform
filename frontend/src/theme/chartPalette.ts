@@ -13,6 +13,8 @@ import type { Theme } from './theme'
  */
 export interface ChartPalette {
   theme: Theme
+  /** Card/surface behind charts, matching the theme's `--card` token. */
+  background: string
   series: {
     primary: string
     speed: string
@@ -39,6 +41,7 @@ export interface ChartPalette {
 
 export const LIGHT_CHART_PALETTE: ChartPalette = {
   theme: 'light',
+  background: '#fafcfd',
   series: {
     primary: '#0891b2',
     speed: '#0891b2',
@@ -56,7 +59,7 @@ export const LIGHT_CHART_PALETTE: ChartPalette = {
   kp: {
     missing: '#64748b',
     quiet: '#16a34a',
-    unsettled: '#ca8a04',
+    unsettled: '#a16207',
     active: '#ea580c',
     storm: '#c2410c',
     severe: '#dc2626',
@@ -65,6 +68,7 @@ export const LIGHT_CHART_PALETTE: ChartPalette = {
 
 export const DARK_CHART_PALETTE: ChartPalette = {
   theme: 'dark',
+  background: '#121719',
   series: {
     primary: '#22d3ee',
     speed: '#22d3ee',

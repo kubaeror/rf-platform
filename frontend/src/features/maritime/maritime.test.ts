@@ -24,6 +24,7 @@ import {
   maritimeBiozoneLabel,
   maritimeConfidenceLabel,
   maritimeDimensionsSummary,
+  maritimeEunisLevel2Label,
   maritimeFeaturePopupHtml,
   maritimeFeatureTypeLabel,
   maritimeHabitatEnergyLabel,
@@ -33,6 +34,7 @@ import {
   maritimeSourceLabel,
   maritimeStatusLabel,
   maritimeSubstrateLabel,
+  maritimeSubstrateQuery,
 } from './maritime'
 
 describe('maritime attribution strings', () => {
@@ -141,6 +143,30 @@ describe('maritime feature formatting', () => {
     expect(maritimeHabitatEnergyLabel(null)).toBe('—')
     expect(maritimeHabitatSalinityLabel('')).toBe('—')
     expect(maritimeHabitatOxygenLabel(undefined)).toBe('—')
+  })
+
+  it('translates EUNIS level-2 habitat descriptions and keeps unknown values labelled', () => {
+    expect(
+      maritimeEunisLevel2Label('MB3: Infralittoral coarse sediment'),
+    ).toBe('MB3 — grube osady infralitoralu')
+    expect(
+      maritimeEunisLevel2Label('MC3: Circalittoral coarse sediment'),
+    ).toBe('MC3 — grube osady cyrkalitoralu')
+    expect(maritimeEunisLevel2Label('MB3')).toBe(
+      'MB3 — grube osady infralitoralu',
+    )
+    expect(maritimeEunisLevel2Label('ZZ9: unknown source class')).toBe(
+      UNKNOWN_LABEL,
+    )
+    expect(maritimeEunisLevel2Label(null)).toBe('—')
+  })
+
+  it('maps Polish substrate labels to the stored EMODnet value and accepts raw values', () => {
+    expect(maritimeSubstrateQuery('grube osady')).toBe('Coarse substrate')
+    expect(maritimeSubstrateQuery('Grube osady')).toBe('Coarse substrate')
+    expect(maritimeSubstrateQuery('Coarse substrate')).toBe('Coarse substrate')
+    expect(maritimeSubstrateQuery('  ')).toBeUndefined()
+    expect(maritimeSubstrateQuery('custom substrate')).toBe('custom substrate')
   })
 
   it('parses string numerics and formats Polish decimals', () => {
@@ -301,8 +327,9 @@ describe('maritime popups', () => {
 
     expect(html).toContain('<dt>Kod EUNIS</dt><dd>MB33</dd>')
     expect(html).toContain(
-      '<dt>Poziom 2</dt><dd>MB3: Infralittoral coarse sediment</dd>',
+      '<dt>Poziom 2</dt><dd>MB3 — grube osady infralitoralu</dd>',
     )
+    expect(html).not.toContain('MB3: Infralittoral coarse sediment')
     expect(html).toContain('<dt>Substrat</dt><dd>Grube osady</dd>')
     expect(html).toContain('<dt>Biozona</dt><dd>Infralitoral</dd>')
     expect(html).toContain('<dt>Klasa energii</dt><dd>Umiarkowana</dd>')

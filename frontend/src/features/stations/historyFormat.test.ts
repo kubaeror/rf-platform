@@ -88,6 +88,8 @@ describe('history labels', () => {
 
     expect(historyFieldLabel('source_url')).toBe('Adres źródłowy')
     expect(historyFieldLabel('retrieved_at')).toBe('Data pobrania')
+    expect(historyFieldLabel('first_seen_snapshot')).toBe('Pierwsza migawka')
+    expect(historyFieldLabel('last_seen_snapshot')).toBe('Ostatnia migawka')
     expect(historyFieldLabel('last_confirmed_at')).toBe(
       'Ostatnie potwierdzenie',
     )
@@ -219,6 +221,9 @@ describe('formatHistoryChange', () => {
         '2026-10-05T08:30:00',
       ),
     ).toBe('Ostatnie potwierdzenie: 05.10.2026 08:30')
+    expect(
+      formatHistoryChange('last_seen_snapshot', undefined, '2026-09-30'),
+    ).toBe('Ostatnia migawka: 30.09.2026')
     expect(formatHistoryChange('occurrence_count', undefined, 2)).toBe(
       'Liczba wystąpień: 2',
     )

@@ -306,7 +306,7 @@ const licenseStatusLabels = {
 } as const
 
 const acquisitionModeLabels = {
-  AUTO_BULK: 'Automatyczny bulk',
+  AUTO_BULK: 'Automatyczny zbiorczy',
   AUTO_KEY: 'Automatyczny klucz',
   SEMI_MANUAL: 'Półręczny',
   MANUAL_ONLY: 'Tylko ręczny',

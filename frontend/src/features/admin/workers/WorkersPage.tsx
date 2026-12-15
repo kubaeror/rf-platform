@@ -384,7 +384,7 @@ function WorkerDetailDrawer({
                   : EMPTY_VALUE}
               </DetailItem>
               <DetailItem
-                label="Endpoint (zredagowany przez API)"
+                label="Punkt końcowy (zredagowany przez API)"
                 className="sm:col-span-2"
               >
                 {worker.endpoint ? (

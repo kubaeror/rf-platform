@@ -231,6 +231,7 @@ describe('buildFeatureDetail', () => {
 
     const habitat = detailMap(LAYER_IDS.seabedHabitatFill, {
       eunis2019_code: 'MB33',
+      eunis_level2: 'MB3: Infralittoral coarse sediment',
       substrate: 'Coarse substrate',
       biozone: 'Infralittoral',
       energy_class: 'Moderate',
@@ -241,6 +242,7 @@ describe('buildFeatureDetail', () => {
     })
     expect(habitat).toMatchObject({
       'Kod EUNIS': 'MB33',
+      'Poziom 2': 'MB3 — grube osady infralitoralu',
       Substrat: 'Grube osady',
       Biozona: 'Infralitoral',
       'Klasa energii': 'Umiarkowana',
@@ -251,6 +253,9 @@ describe('buildFeatureDetail', () => {
     expect(Object.values(habitat)).not.toContain('Moderate')
     expect(Object.values(habitat)).not.toContain('Brackish')
     expect(Object.values(habitat)).not.toContain('Well oxygenated')
+    expect(Object.values(habitat)).not.toContain(
+      'MB3: Infralittoral coarse sediment',
+    )
 
     const atlas = detailMap(LAYER_IDS.atlasProbeCircles, {
       probe_id: 1001,

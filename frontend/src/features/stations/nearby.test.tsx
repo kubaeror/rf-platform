@@ -276,8 +276,9 @@ describe('Station nearby panel', () => {
     })
 
     expect(
-      await screen.findByText('Dane bieżące niedostępne dla snapshotu'),
+      await screen.findByText('Dane bieżące niedostępne dla migawki'),
     ).toBeInTheDocument()
+    expect(screen.queryByText(/dla snapshotu/)).not.toBeInTheDocument()
     expect(nearByRequests).toHaveLength(0)
   })
 })

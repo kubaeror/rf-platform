@@ -83,7 +83,10 @@ describe('labelOf', () => {
     ['licenseStatus', 'approved', 'Zatwierdzona'],
     ['licenseStatus', 'pending', 'Oczekująca'],
     ['licenseStatus', 'rejected', 'Odrzucona'],
-    ['acquisitionMode', 'AUTO_BULK', 'Automatyczny bulk'],
+    ['acquisitionMode', 'AUTO_BULK', 'Automatyczny zbiorczy'],
+    ['acquisitionMode', 'AUTO_KEY', 'Automatyczny klucz'],
+    ['acquisitionMode', 'SEMI_MANUAL', 'Półręczny'],
+    ['acquisitionMode', 'MANUAL_ONLY', 'Tylko ręczny'],
     ['acquisitionMode', 'DROP', 'Wyłączony'],
     ['ingestStatus', 'RUNNING', 'W toku'],
     ['ingestStatus', 'SUCCEEDED', 'Zakończony'],
@@ -140,6 +143,10 @@ describe('labelOf', () => {
     ['habitatOxygen', 'well oxygenated', 'Dobrze natleniona'],
     ['atlasTag', 'anchor', 'Kotwica'],
     ['atlasTag', 'system:anchor', 'Kotwica systemowa'],
+    ['atlasTag', 'ipv4', 'IPv4'],
+    ['atlasTag', 'system:ipv6', 'IPv6'],
+    ['atlasTag', 'builtin', 'Wbudowana'],
+    ['atlasTag', 'system', 'Systemowa'],
     ['satelliteStatus', 'IN_ORBIT', 'Na orbicie'],
     ['satelliteCategory', 'weather', 'Pogodowy'],
     ['operatorStatus', 'active', 'Aktywny'],
@@ -156,6 +163,13 @@ describe('labelOf', () => {
   ])('maps %s %s to Polish', (group, value, expected) => {
     expect(labelOf(group, value)).toBe(expected)
     expect(isKnownLabel(group, value)).toBe(true)
+  })
+
+  it('uses the unknown fallback for unrecognized values in every group without echoing the raw code', () => {
+    for (const group of Object.keys(LABEL_GROUPS) as LabelGroup[]) {
+      expect(labelOf(group, 'NEVER_A_REAL_CODE'), group).toBe(UNKNOWN_LABEL)
+      expect(isKnownLabel(group, 'NEVER_A_REAL_CODE'), group).toBe(false)
+    }
   })
 
   it('has a non-empty Polish label for every known value in every group', () => {

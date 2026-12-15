@@ -438,6 +438,15 @@ describe('AmateurPage', () => {
     await user.click(screen.getByRole('radio', { name: 'Reflektory' }))
 
     const table = await screen.findByTestId('amateur-reflectors-table')
+    expect(
+      within(table).getByRole('columnheader', { name: 'Oznaczenie' }),
+    ).toBeInTheDocument()
+    expect(
+      within(table).queryByRole('columnheader', { name: 'Designator' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('searchbox', { name: 'Szukaj reflektorów' }),
+    ).toHaveAttribute('placeholder', 'oznaczenie, nazwa lub sponsor')
     expect(within(table).getByText('M17-PL1')).toBeInTheDocument()
     expect(within(table).getByText('Warszawa')).toBeInTheDocument()
     expect(within(table).getByText('A, B')).toBeInTheDocument()

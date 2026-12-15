@@ -404,7 +404,7 @@ function SourceDetailDrawer({
                 ? formatDateTime(source.last_attempt_at)
                 : EMPTY_VALUE}
             </DetailItem>
-            <DetailItem label="Ostatni snapshot" className="sm:col-span-2">
+            <DetailItem label="Ostatnia migawka" className="sm:col-span-2">
               {source.last_snapshot_key ? (
                 <RawCode>{source.last_snapshot_key}</RawCode>
               ) : (

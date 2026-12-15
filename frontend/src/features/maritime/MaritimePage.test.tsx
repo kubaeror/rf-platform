@@ -509,7 +509,15 @@ describe('MaritimePage', () => {
       'modelowane',
     )
     expect(screen.getByText('MB33')).toBeInTheDocument()
-    expect(screen.getByText('MB3: Infralittoral coarse sediment')).toBeInTheDocument()
+    expect(
+      screen.getByText('MB3 — grube osady infralitoralu'),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText('MB3: Infralittoral coarse sediment'),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('searchbox', { name: 'Filtr substratu' }),
+    ).toHaveAttribute('placeholder', 'np. grube osady')
     expect(
       screen.getByTestId('maritime-habitats-attribution'),
     ).toHaveTextContent(MARITIME_HABITATS_ATTRIBUTION)
@@ -747,6 +755,32 @@ describe('MaritimePage', () => {
         name: 'Szukaj: obiektów bezpieczeństwa',
       }),
     ).toHaveValue('wrak')
+  })
+
+  it('sends the source substrate code when filtering with the Polish label', async () => {
+    const user = userEvent.setup()
+    server.use(
+      bathymetryHandler([makeBathymetry()]),
+      habitatsHandler([makeHabitat()]),
+    )
+
+    renderSection('/open-data/maritime?section=seabed')
+
+    const substrate = await screen.findByRole('searchbox', {
+      name: 'Filtr substratu',
+    })
+    expect(substrate).toHaveAttribute('placeholder', 'np. grube osady')
+
+    await user.type(substrate, 'grube osady')
+
+    await waitFor(
+      () => {
+        expect(
+          requests.habitats.at(-1)?.searchParams.get('substrate'),
+        ).toBe('Coarse substrate')
+      },
+      { timeout: 3000 },
+    )
   })
 
   it('restores seabed elevation, habitat filters and independent pages from the URL', async () => {

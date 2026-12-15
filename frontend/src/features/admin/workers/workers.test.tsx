@@ -757,6 +757,12 @@ describe('AdminWorkersPage', () => {
     expect(within(drawer).getAllByText('WebSDR').length).toBeGreaterThan(0)
     expect(within(drawer).getByText('WEBSDR')).toBeInTheDocument()
     expect(
+      within(drawer).getByText('Punkt końcowy (zredagowany przez API)'),
+    ).toBeInTheDocument()
+    expect(
+      within(drawer).queryByText('Endpoint (zredagowany przez API)'),
+    ).not.toBeInTheDocument()
+    expect(
       within(drawer).getByText('https://sdr.example.test/api?token=***'),
     ).toBeInTheDocument()
     expect(within(drawer).getByText('every 300s')).toBeInTheDocument()

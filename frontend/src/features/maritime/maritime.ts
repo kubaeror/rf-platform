@@ -2,7 +2,7 @@ import type { ExpressionSpecification } from '@maplibre/maplibre-gl-style-spec'
 
 import type { StatusTone } from '@/components/data/status-badge'
 import { EMPTY_VALUE } from '@/lib/format'
-import { labelOf } from '@/lib/labels'
+import { LABEL_GROUPS, UNKNOWN_LABEL, labelOf } from '@/lib/labels'
 
 /**
  * Exact Phase C12a attribution strings. The SIPAM free-text fields are
@@ -164,6 +164,51 @@ export function maritimeSubstrateLabel(value: unknown): string {
   }
 
   return labelOf('maritimeSubstrate', code)
+}
+
+/**
+ * Convert a user-entered substrate filter to the stored EMODnet value.
+ * Recognizes Polish labels as well as raw source values.
+ */
+export function maritimeSubstrateQuery(value: unknown): string | undefined {
+  const raw = text(value)
+
+  if (!raw) {
+    return undefined
+  }
+
+  const folded = raw.toLocaleLowerCase('pl')
+
+  for (const [code, label] of Object.entries(
+    LABEL_GROUPS.maritimeSubstrate,
+  )) {
+    if (label.toLocaleLowerCase('pl') === folded) {
+      return code.charAt(0).toLocaleUpperCase('pl') + code.slice(1)
+    }
+  }
+
+  return raw
+}
+
+/**
+ * Polish label for the EUNIS level-2 habitat class carried by
+ * `eunis_level2` (for example `MB3: Infralittoral coarse sediment`). The
+ * leading class code selects the shared Polish legend label; unknown classes
+ * use the standard unknown-label fallback.
+ */
+export function maritimeEunisLevel2Label(value: unknown): string {
+  const raw = text(value)
+
+  if (!raw) {
+    return EMPTY_VALUE
+  }
+
+  const code = /^([A-Za-z]{2}\d)/.exec(raw)?.[1]?.toUpperCase()
+  const entry = code
+    ? MARITIME_EUNIS_LEVEL2_LEGEND.find((item) => item.code === code)
+    : undefined
+
+  return entry?.label ?? UNKNOWN_LABEL
 }
 
 /** Polish label for an EUSeaMap biozone code. */
@@ -518,7 +563,7 @@ export function habitatDetailRows(
 ): [string, string][] {
   return [
     ['Kod EUNIS', rowText(properties.eunis2019_code)],
-    ['Poziom 2', rowText(properties.eunis_level2)],
+    ['Poziom 2', maritimeEunisLevel2Label(properties.eunis_level2)],
     ['Substrat', maritimeSubstrateLabel(properties.substrate)],
     ['Biozona', maritimeBiozoneLabel(properties.biozone)],
     ['Klasa energii', maritimeHabitatEnergyLabel(properties.energy_class)],

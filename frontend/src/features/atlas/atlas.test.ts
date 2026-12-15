@@ -127,7 +127,7 @@ describe('atlasProbePopupHtml', () => {
     expect(html).toContain('<dt>ASN</dt><dd>5617</dd>')
     expect(html).toContain('<dt>Kotwica</dt><dd>Tak</dd>')
     expect(html).toContain('<dt>Tagi</dt><dd>Kotwica, IPv4</dd>')
-    expect(html).not.toContain('<dt>Anchor')
+    expect(html).not.toContain('Anchor')
     expect(html).toContain('<dt>Kraj</dt><dd>PL</dd>')
     expect(html).toContain(
       `<dt>Pierwsze połączenie</dt><dd>${formatDateTime(

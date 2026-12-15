@@ -327,7 +327,7 @@ const nodeColumns: DataTableColumn<AmateurNode>[] = [
 const reflectorColumns: DataTableColumn<AmateurReflector>[] = [
   {
     id: 'designator',
-    header: 'Designator',
+    header: 'Oznaczenie',
     mobile: 'title',
     cell: (reflector) => (
       <code className="font-mono text-sm break-all">
@@ -757,7 +757,7 @@ function ReflectorsPanel({ value, writeSearch, networks }: PanelProps) {
         <SearchField
           label="Szukaj"
           ariaLabel="Szukaj reflektorów"
-          placeholder="designator, nazwa lub sponsor"
+          placeholder="oznaczenie, nazwa lub sponsor"
           value={searchField.value}
           onChange={searchField.onChange}
           className="min-w-0 flex-1 basis-full sm:basis-64"

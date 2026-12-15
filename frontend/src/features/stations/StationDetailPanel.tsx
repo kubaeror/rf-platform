@@ -235,7 +235,7 @@ function NearbySection({
       <h3 className="text-sm font-semibold">W pobliżu</h3>
 
       {asOf ? (
-        <EmptyState title="Dane bieżące niedostępne dla snapshotu" />
+        <EmptyState title="Dane bieżące niedostępne dla migawki" />
       ) : null}
 
       {!asOf && isPending ? <LoadingState variant="default" /> : null}
@@ -547,10 +547,10 @@ export function StationDetailPanel({
         </Fact>
         <Fact label="Ważne do">{formatDate(station.valid_to)}</Fact>
         <Fact label="TERYT">{station.teryt_code ?? EMPTY_VALUE}</Fact>
-        <Fact label="Pierwszy snapshot">
+        <Fact label="Pierwsza migawka">
           {formatDate(station.first_seen_snapshot)}
         </Fact>
-        <Fact label="Ostatni snapshot">
+        <Fact label="Ostatnia migawka">
           {formatDate(station.last_seen_snapshot)}
         </Fact>
       </dl>

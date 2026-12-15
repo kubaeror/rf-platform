@@ -66,11 +66,13 @@ import {
   maritimeBiozoneLabel,
   maritimeConfidenceLabel,
   maritimeDimensionsSummary,
+  maritimeEunisLevel2Label,
   maritimeFeatureTypeLabel,
   maritimeSourceLabel,
   maritimeStatusLabel,
   maritimeStatusTone,
   maritimeSubstrateLabel,
+  maritimeSubstrateQuery,
   type MaritimeSection,
 } from './maritime'
 import {
@@ -334,7 +336,7 @@ const habitatColumns: DataTableColumn<MaritimeHabitat>[] = [
     mobile: 'body',
     cell: (habitat) => (
       <span className="break-words">
-        {habitat.eunis_level2 ?? EMPTY_VALUE}
+        {maritimeEunisLevel2Label(habitat.eunis_level2)}
       </span>
     ),
   },
@@ -741,7 +743,7 @@ function SeabedPanel({ value, writeSearch }: PanelProps) {
   const habitatParams = useMemo(
     () => ({
       eunis2019: value.eunis || undefined,
-      substrate: value.substrate || undefined,
+      substrate: maritimeSubstrateQuery(value.substrate),
       limit: OPEN_DATA_PAGE_SIZE,
       offset: (value.habitatPage - 1) * OPEN_DATA_PAGE_SIZE,
     }),
@@ -930,7 +932,7 @@ function SeabedPanel({ value, writeSearch }: PanelProps) {
           <SearchField
             label="Substrat"
             ariaLabel="Filtr substratu"
-            placeholder="np. Grube osady (Coarse substrate)"
+            placeholder="np. grube osady"
             value={substrateField.value}
             onChange={substrateField.onChange}
             className="min-w-0 flex-1 basis-full sm:basis-56"

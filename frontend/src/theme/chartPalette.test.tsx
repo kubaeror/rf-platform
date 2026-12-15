@@ -12,6 +12,26 @@ import {
 } from './chartPalette'
 import { ThemeProvider, useTheme } from './ThemeProvider'
 
+function relativeLuminance(hex: string): number {
+  const value = hex.replace('#', '')
+  const channels = [0, 2, 4].map((offset) => {
+    const channel = Number.parseInt(value.slice(offset, offset + 2), 16) / 255
+
+    return channel <= 0.03928
+      ? channel / 12.92
+      : ((channel + 0.055) / 1.055) ** 2.4
+  })
+
+  return channels[0]! * 0.2126 + channels[1]! * 0.7152 + channels[2]! * 0.0722
+}
+
+function contrastRatio(first: string, second: string): number {
+  const lighter = Math.max(relativeLuminance(first), relativeLuminance(second))
+  const darker = Math.min(relativeLuminance(first), relativeLuminance(second))
+
+  return (lighter + 0.05) / (darker + 0.05)
+}
+
 function paletteHexValues(palette: ChartPalette): string[] {
   const values: string[] = []
   const walk = (value: unknown) => {
@@ -70,6 +90,17 @@ describe('chartPalette', () => {
         expect(value).toMatch(/^#[0-9a-f]{6}$/i)
       }
     }
+  })
+
+  it('keeps the light Kp unsettled token at least 3:1 against the light card background', () => {
+    // Matches the light --card token: oklch(99% .002 225).
+    expect(LIGHT_CHART_PALETTE.background).toBe('#fafcfd')
+    expect(
+      contrastRatio(
+        LIGHT_CHART_PALETTE.kp.unsettled,
+        LIGHT_CHART_PALETTE.background,
+      ),
+    ).toBeGreaterThanOrEqual(3)
   })
 
   it('maps every Kp severity band and missing input to a palette token', () => {

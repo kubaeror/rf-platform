@@ -742,6 +742,9 @@ describe('StationDetailPanel', () => {
       await screen.findByRole('heading', { name: 'Alpha FM' }),
     ).toBeInTheDocument()
     expect(screen.getByText('Brak lokalizacji')).toBeInTheDocument()
+    expect(screen.getByText('Pierwsza migawka')).toBeInTheDocument()
+    expect(screen.getByText('Ostatnia migawka')).toBeInTheDocument()
+    expect(screen.queryByText('Ostatni snapshot')).not.toBeInTheDocument()
     expect(screen.getByText('chan-a')).toBeInTheDocument()
     expect(screen.getByText('448,6875 MHz')).toBeInTheDocument()
     expect(screen.getByText('11K0F3E')).toBeInTheDocument()

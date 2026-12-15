@@ -3686,6 +3686,10 @@ describe('maritime layers', () => {
 
     const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
     expect(html).toContain('<dt>Kod EUNIS</dt><dd>MB33</dd>')
+    expect(html).toContain(
+      '<dt>Poziom 2</dt><dd>MB3 — grube osady infralitoralu</dd>',
+    )
+    expect(html).not.toContain('Infralittoral coarse sediment')
     expect(html).toContain('<dt>Klasa energii</dt><dd>Umiarkowana</dd>')
     expect(html).toContain('<dt>Zasolenie</dt><dd>Słonawe</dd>')
     expect(html).toContain('<dt>Tlen</dt><dd>Dobrze natleniona</dd>')
