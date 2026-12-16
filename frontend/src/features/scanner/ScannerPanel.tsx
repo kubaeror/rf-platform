@@ -6,7 +6,7 @@ import { exportChirp } from '@/features/chirp/exportChirp'
 import {
   useMapUiActions,
   useMapUiCamera,
-  useMapUiEphemeral,
+  useMapUiScan,
   useMapUiSelection,
 } from '@/features/map/MapUiProvider'
 import type { ScanParams } from '@/types/api'
@@ -34,7 +34,7 @@ import { ScanResults } from './ScanResults'
 export function ScannerPanel() {
   const { asOf } = useMapUiSelection()
   const { mapView } = useMapUiCamera()
-  const { scanPoint, scanRadiusKm } = useMapUiEphemeral()
+  const { scanPoint, scanRadiusKm } = useMapUiScan()
   const {
     setMapTool,
     setScanPoint,

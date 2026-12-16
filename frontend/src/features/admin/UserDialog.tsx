@@ -97,11 +97,18 @@ function focusIfMeaningful(element: HTMLElement | null): boolean {
   return document.activeElement === target
 }
 
+type TemporaryTabIndexCleanup = () => void
+
 /**
  * Focus a landmark that is not normally tabbable by lending it a temporary
- * `tabindex="-1"` and restoring the original attribute when focus leaves.
+ * `tabindex="-1"` and restoring the original attribute when focus leaves. The
+ * cleanup is also handed back so callers can remove the attribute if the
+ * dialog unmounts while the landmark still has focus.
  */
-function focusWithTemporaryTabIndex(element: HTMLElement | null): boolean {
+function focusWithTemporaryTabIndex(
+  element: HTMLElement | null,
+  onTemporaryFocus?: (cleanup: TemporaryTabIndexCleanup) => void,
+): boolean {
   const target = getMeaningfulFocusTarget(element)
   if (!target) {
     return false
@@ -117,11 +124,18 @@ function focusWithTemporaryTabIndex(element: HTMLElement | null): boolean {
     return false
   }
 
+  let active = true
   const restore = () => {
+    if (!active) {
+      return
+    }
+
+    active = false
     target.removeAttribute('tabindex')
     target.removeEventListener('blur', restore)
   }
   target.addEventListener('blur', restore, { once: true })
+  onTemporaryFocus?.(restore)
   return true
 }
 
@@ -149,7 +163,10 @@ function focusFirstInteractive(root: ParentNode, dialog: Element | null): boolea
  * (lent `tabindex="-1"` when needed), and never intentionally land on `<body>`
  * when the component owns a persistent fallback anchor.
  */
-function focusStandaloneFallback(dialog: Element | null): boolean {
+function focusStandaloneFallback(
+  dialog: Element | null,
+  onTemporaryFocus?: (cleanup: TemporaryTabIndexCleanup) => void,
+): boolean {
   if (typeof document === 'undefined') {
     return false
   }
@@ -159,7 +176,7 @@ function focusStandaloneFallback(dialog: Element | null): boolean {
     if (focusFirstInteractive(main, dialog)) {
       return true
     }
-    if (focusWithTemporaryTabIndex(main)) {
+    if (focusWithTemporaryTabIndex(main, onTemporaryFocus)) {
       return true
     }
   }
@@ -216,6 +233,9 @@ export function UserDialog({
   const wasOpenRef = useRef(false)
   const wasConfirmingRef = useRef(false)
   const errorRef = useRef<HTMLParagraphElement>(null)
+  const temporaryTabIndexCleanupRef = useRef<TemporaryTabIndexCleanup | null>(
+    null,
+  )
 
   const [previousSync, setPreviousSync] = useState<{
     mode: UserDialogMode
@@ -290,6 +310,21 @@ export function UserDialog({
     errorRef.current?.scrollIntoView?.({ block: 'center' })
   }, [error])
 
+  useEffect(
+    () => () => {
+      temporaryTabIndexCleanupRef.current?.()
+      temporaryTabIndexCleanupRef.current = null
+    },
+    [],
+  )
+
+  function registerTemporaryTabIndexCleanup(
+    cleanup: TemporaryTabIndexCleanup,
+  ) {
+    temporaryTabIndexCleanupRef.current?.()
+    temporaryTabIndexCleanupRef.current = cleanup
+  }
+
   function handleDialogCloseAutoFocus(event: Event) {
     const dialogContent =
       event.currentTarget instanceof Element
@@ -308,7 +343,10 @@ export function UserDialog({
     const focused =
       focusOutsideClosingDialog(openerRef.current) ||
       focusOutsideClosingDialog(triggerFallbackRef.current) ||
-      focusStandaloneFallback(dialogContent) ||
+      focusStandaloneFallback(
+        dialogContent,
+        registerTemporaryTabIndexCleanup,
+      ) ||
       focusIfMeaningful(standaloneFallbackRef.current)
 
     if (focused) {

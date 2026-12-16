@@ -1237,10 +1237,12 @@ function StandaloneDialogHarness({
   withMain = true,
   withControl = true,
   returnFocusTo = null,
+  showDialog = true,
 }: {
   withMain?: boolean
   withControl?: boolean
   returnFocusTo?: HTMLElement | null
+  showDialog?: boolean
 }) {
   const [open, setOpen] = useState(true)
 
@@ -1257,12 +1259,14 @@ function StandaloneDialogHarness({
       ) : withControl ? (
         <button type="button">Akcja strony</button>
       ) : null}
-      <UserDialog
-        open={open}
-        mode="create"
-        returnFocusTo={returnFocusTo}
-        onOpenChange={setOpen}
-      />
+      {showDialog ? (
+        <UserDialog
+          open={open}
+          mode="create"
+          returnFocusTo={returnFocusTo}
+          onOpenChange={setOpen}
+        />
+      ) : null}
     </>
   )
 }
@@ -1303,6 +1307,34 @@ describe('UserDialog standalone focus restoration', () => {
     act(() => {
       main.blur()
     })
+    expect(main).not.toHaveAttribute('tabindex')
+  })
+
+  it('removes the temporary main tabindex if the dialog unmounts while focused', async () => {
+    const user = userEvent.setup()
+    const view = renderWithProviders(
+      <StandaloneDialogHarness withControl={false} />,
+    )
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Nowy użytkownik',
+    })
+    await user.click(within(dialog).getByRole('button', { name: 'Anuluj' }))
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    const main = screen.getByTestId('standalone-main')
+    expect(main).toHaveFocus()
+    expect(main).toHaveAttribute('tabindex', '-1')
+
+    view.rerender(
+      <StandaloneDialogHarness withControl={false} showDialog={false} />,
+    )
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(main).toBeInTheDocument()
+    expect(main).toHaveFocus()
     expect(main).not.toHaveAttribute('tabindex')
   })
 

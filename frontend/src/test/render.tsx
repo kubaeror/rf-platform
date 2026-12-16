@@ -75,6 +75,67 @@ function elementOwnsMapUiProvider(node: ReactNode): boolean {
   return elementOwnsMapUiProvider(props.children)
 }
 
+interface MapUiSeedInjection {
+  node: ReactNode
+  injected: boolean
+}
+
+/**
+ * Recursively clone fragments/arrays/wrappers to pass `initialState` to every
+ * MapPage owner. Cloning only the top-level element would drop a `mapUi` seed
+ * when the owning MapPage is wrapped in a fragment or array.
+ */
+function injectMapUiInitialState(
+  node: ReactNode,
+  initialState: MapUiInitialState,
+): MapUiSeedInjection {
+  if (Array.isArray(node)) {
+    let injected = false
+    const next = node.map((child) => {
+      const result = injectMapUiInitialState(child, initialState)
+      if (result.injected) {
+        injected = true
+      }
+      return result.node
+    })
+
+    return injected ? { node: next, injected: true } : { node, injected: false }
+  }
+
+  if (!isValidElement(node)) {
+    return { node, injected: false }
+  }
+
+  const type = node.type as { ownsMapUiProvider?: boolean }
+  if (type?.ownsMapUiProvider === true) {
+    return {
+      node: cloneElement(
+        node as ReactElement<{ initialState?: MapUiInitialState }>,
+        { initialState },
+      ),
+      injected: true,
+    }
+  }
+
+  const props = node.props as { children?: ReactNode }
+  if (props.children === undefined) {
+    return { node, injected: false }
+  }
+
+  const result = injectMapUiInitialState(props.children, initialState)
+  if (!result.injected) {
+    return { node, injected: false }
+  }
+
+  return {
+    node: cloneElement(
+      node as ReactElement<{ children?: ReactNode }>,
+      { children: result.node },
+    ),
+    injected: true,
+  }
+}
+
 /** Seed the map provider state for the next `renderWithProviders` mount. */
 export function seedRenderedMapUi(initial?: MapUiInitialState) {
   pendingMapUiInitial = initial
@@ -155,15 +216,17 @@ export function renderWithProviders(
   const ownsMapUiProvider = elementOwnsMapUiProvider(element)
   const requestedMapUi = mapUi ?? pendingMapUiInitial
   pendingMapUiInitial = undefined
-  if (
-    requestedMapUi &&
-    isValidElement(element) &&
-    (element.type as { ownsMapUiProvider?: boolean }).ownsMapUiProvider ===
-      true
-  ) {
-    element = cloneElement(
-      element as ReactElement<{ initialState?: MapUiInitialState }>,
-      { initialState: requestedMapUi },
+  if (requestedMapUi && ownsMapUiProvider) {
+    const result = injectMapUiInitialState(element, requestedMapUi)
+    if (!result.injected) {
+      throw new Error(
+        'renderWithProviders could not inject the mapUi seed: detected a MapPage owner but could not find its element in the rendered tree',
+      )
+    }
+    element = result.node as ReactElement
+  } else if (requestedMapUi && rendersRouteTree) {
+    throw new Error(
+      'renderWithProviders cannot inject a mapUi seed into the App router tree; render MapPage directly instead',
     )
   }
   const mapUiInitial =

@@ -222,22 +222,54 @@ export interface MaritimeMsfdBbhtDisplay {
 }
 
 /**
- * Longest-first zone phrases and their Polish genitive labels. The descriptor
- * becomes the head noun phrase followed by the zone, matching the shared EUNIS
- * level-2 labels („grube osady infralitoralu”).
+ * Longest-first zone phrases with their Polish nominative labels (for
+ * zone-only descriptors) and genitive labels. The descriptor becomes the head
+ * noun phrase followed by the zone, matching the shared EUNIS level-2 labels
+ * („grube osady infralitoralu”).
  */
-const MARITIME_MSFD_ZONES: readonly (readonly [prefix: string, genitive: string])[] =
-  [
-    ['offshore circalittoral', 'cyrkalitoralu głębokiego'],
-    ['infralittoral', 'infralitoralu'],
-    ['circalittoral', 'cyrkalitoralu'],
-    ['upper bathyal', 'batialu górnego'],
-    ['lower bathyal', 'batialu dolnego'],
-    ['bathyal', 'batialu'],
-    ['abyssal', 'abysalu'],
-    ['supralittoral', 'supralitoralu'],
-    ['mediolittoral', 'mediolitoralu'],
-  ]
+const MARITIME_MSFD_ZONES: readonly {
+  prefix: string
+  label: string
+  genitive: string
+}[] = [
+  {
+    prefix: 'offshore circalittoral',
+    label: 'Cyrkalitoral głęboki',
+    genitive: 'cyrkalitoralu głębokiego',
+  },
+  { prefix: 'infralittoral', label: 'Infralitoral', genitive: 'infralitoralu' },
+  { prefix: 'circalittoral', label: 'Cyrkalitoral', genitive: 'cyrkalitoralu' },
+  {
+    prefix: 'upper bathyal',
+    label: 'Batial górny',
+    genitive: 'batialu górnego',
+  },
+  {
+    prefix: 'lower bathyal',
+    label: 'Batial dolny',
+    genitive: 'batialu dolnego',
+  },
+  { prefix: 'bathyal', label: 'Batial', genitive: 'batialu' },
+  { prefix: 'abyssal', label: 'Abysal', genitive: 'abysalu' },
+  {
+    prefix: 'supralittoral',
+    label: 'Supralitoral',
+    genitive: 'supralitoralu',
+  },
+  {
+    prefix: 'mediolittoral',
+    label: 'Mediolitoral',
+    genitive: 'mediolitoralu',
+  },
+]
+
+const MARITIME_MSFD_DEEP_SEA_ZONES = new Set([
+  'deep sea',
+  'deepsea',
+  'offshore deep sea',
+  'offshore deepsea',
+])
+const MARITIME_MSFD_DEEP_SEA_ZONE_LABEL = 'Strefa głębokomorska'
 
 const MARITIME_MSFD_DESCRIPTORS: ReadonlyMap<string, string> = new Map([
   ['rock and biogenic reef', 'skały i rafy biogeniczne'],
@@ -267,10 +299,14 @@ function translateMsfdBbht(value: string): string | null {
     return null
   }
 
+  if (MARITIME_MSFD_DEEP_SEA_ZONES.has(rest)) {
+    return MARITIME_MSFD_DEEP_SEA_ZONE_LABEL
+  }
+
   let zone: string | null = null
-  for (const [prefix, genitive] of MARITIME_MSFD_ZONES) {
+  for (const { prefix, label, genitive } of MARITIME_MSFD_ZONES) {
     if (rest === prefix) {
-      return null
+      return label
     }
     if (rest.startsWith(`${prefix} `)) {
       zone = genitive
@@ -280,11 +316,16 @@ function translateMsfdBbht(value: string): string | null {
   }
 
   let deepWater = false
-  for (const prefix of ['deep sea ', 'deepsea ', 'offshore ']) {
-    if (rest.startsWith(prefix)) {
-      deepWater = true
-      rest = rest.slice(prefix.length).trim()
-      break
+  let stripped = true
+  while (stripped) {
+    stripped = false
+    for (const prefix of ['deep sea ', 'deepsea ', 'offshore ']) {
+      if (rest.startsWith(prefix)) {
+        deepWater = true
+        rest = rest.slice(prefix.length).trim()
+        stripped = true
+        break
+      }
     }
   }
 

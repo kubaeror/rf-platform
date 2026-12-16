@@ -90,6 +90,15 @@ export type MapUiSelection = Pick<
 /** Map camera state and the latest imperative camera request. */
 export type MapUiCamera = Pick<MapUiState, 'mapView' | 'mapViewRequest'>
 
+/** Scanner point and radius mirrored between the map overlay and the form. */
+export type MapUiScan = Pick<MapUiState, 'scanPoint' | 'scanRadiusKm'>
+
+/** LOS form selections that are independent from the map overlay line. */
+export type MapUiLosForm = Pick<
+  MapUiState,
+  'losTarget' | 'losStationId' | 'losChannelKey'
+>
+
 /** Short-lived interaction state (scan/LOS/tool/drawer/search focus). */
 export type MapUiEphemeral = Pick<
   MapUiState,
@@ -405,7 +414,12 @@ const MapUiCameraContext = createContext<MapUiCamera | null>(null)
 const MapUiViewRequestContext = createContext<MapViewRequest | null | undefined>(
   undefined,
 )
-const MapUiEphemeralContext = createContext<MapUiEphemeral | null>(null)
+const MapUiLayersContext = createContext<boolean | null>(null)
+const MapUiSearchFocusContext = createContext<number | null>(null)
+const MapUiToolContext = createContext<MapTool | null>(null)
+const MapUiScanContext = createContext<MapUiScan | null>(null)
+const MapUiLosFormContext = createContext<MapUiLosForm | null>(null)
+const MapUiLosLineContext = createContext<LosLine | null | undefined>(undefined)
 
 export interface MapUiProviderProps {
   children: ReactNode
@@ -517,29 +531,14 @@ export function MapUiProvider({
     [mapView, mapViewRequest],
   )
 
-  const ephemeralValue = useMemo<MapUiEphemeral>(
-    () => ({
-      scanPoint,
-      scanRadiusKm,
-      losTarget,
-      losStationId,
-      losChannelKey,
-      losLine,
-      mapTool,
-      searchFocusNonce,
-      layersOpen,
-    }),
-    [
-      layersOpen,
-      losChannelKey,
-      losLine,
-      losStationId,
-      losTarget,
-      mapTool,
-      scanPoint,
-      scanRadiusKm,
-      searchFocusNonce,
-    ],
+  const scanValue = useMemo<MapUiScan>(
+    () => ({ scanPoint, scanRadiusKm }),
+    [scanPoint, scanRadiusKm],
+  )
+
+  const losFormValue = useMemo<MapUiLosForm>(
+    () => ({ losTarget, losStationId, losChannelKey }),
+    [losChannelKey, losStationId, losTarget],
   )
 
   return (
@@ -549,9 +548,19 @@ export function MapUiProvider({
           <MapUiFiltersContext.Provider value={filters}>
             <MapUiCameraContext.Provider value={cameraValue}>
               <MapUiViewRequestContext.Provider value={mapViewRequest}>
-                <MapUiEphemeralContext.Provider value={ephemeralValue}>
-                  {children}
-                </MapUiEphemeralContext.Provider>
+                <MapUiLayersContext.Provider value={layersOpen}>
+                  <MapUiSearchFocusContext.Provider value={searchFocusNonce}>
+                    <MapUiToolContext.Provider value={mapTool}>
+                      <MapUiScanContext.Provider value={scanValue}>
+                        <MapUiLosFormContext.Provider value={losFormValue}>
+                          <MapUiLosLineContext.Provider value={losLine}>
+                            {children}
+                          </MapUiLosLineContext.Provider>
+                        </MapUiLosFormContext.Provider>
+                      </MapUiScanContext.Provider>
+                    </MapUiToolContext.Provider>
+                  </MapUiSearchFocusContext.Provider>
+                </MapUiLayersContext.Provider>
               </MapUiViewRequestContext.Provider>
             </MapUiCameraContext.Provider>
           </MapUiFiltersContext.Provider>
@@ -621,14 +630,94 @@ export function useMapUiViewRequest(): MapViewRequest | null {
   return request
 }
 
-export function useMapUiEphemeral(): MapUiEphemeral {
-  const ephemeral = useContext(MapUiEphemeralContext)
+export function useMapUiLayersOpen(): boolean {
+  const layersOpen = useContext(MapUiLayersContext)
 
-  if (!ephemeral) {
-    throw new Error('useMapUiEphemeral must be used within a MapUiProvider')
+  if (layersOpen === null) {
+    throw new Error('useMapUiLayersOpen must be used within a MapUiProvider')
   }
 
-  return ephemeral
+  return layersOpen
+}
+
+export function useMapUiSearchFocusNonce(): number {
+  const searchFocusNonce = useContext(MapUiSearchFocusContext)
+
+  if (searchFocusNonce === null) {
+    throw new Error(
+      'useMapUiSearchFocusNonce must be used within a MapUiProvider',
+    )
+  }
+
+  return searchFocusNonce
+}
+
+export function useMapUiTool(): MapTool {
+  const mapTool = useContext(MapUiToolContext)
+
+  if (mapTool === null) {
+    throw new Error('useMapUiTool must be used within a MapUiProvider')
+  }
+
+  return mapTool
+}
+
+export function useMapUiScan(): MapUiScan {
+  const scan = useContext(MapUiScanContext)
+
+  if (!scan) {
+    throw new Error('useMapUiScan must be used within a MapUiProvider')
+  }
+
+  return scan
+}
+
+export function useMapUiLosForm(): MapUiLosForm {
+  const losForm = useContext(MapUiLosFormContext)
+
+  if (!losForm) {
+    throw new Error('useMapUiLosForm must be used within a MapUiProvider')
+  }
+
+  return losForm
+}
+
+export function useMapUiLosLine(): LosLine | null {
+  const losLine = useContext(MapUiLosLineContext)
+
+  if (losLine === undefined) {
+    throw new Error('useMapUiLosLine must be used within a MapUiProvider')
+  }
+
+  return losLine
+}
+
+export function useMapUiEphemeral(): MapUiEphemeral {
+  const scan = useMapUiScan()
+  const losForm = useMapUiLosForm()
+  const losLine = useMapUiLosLine()
+  const mapTool = useMapUiTool()
+  const searchFocusNonce = useMapUiSearchFocusNonce()
+  const layersOpen = useMapUiLayersOpen()
+
+  return useMemo<MapUiEphemeral>(
+    () => ({
+      ...scan,
+      ...losForm,
+      losLine,
+      mapTool,
+      searchFocusNonce,
+      layersOpen,
+    }),
+    [
+      layersOpen,
+      losForm,
+      losLine,
+      mapTool,
+      scan,
+      searchFocusNonce,
+    ],
+  )
 }
 
 export function useMapUi(): MapUiContextValue {

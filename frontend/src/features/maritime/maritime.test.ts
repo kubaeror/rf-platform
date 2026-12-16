@@ -239,6 +239,35 @@ describe('maritime feature formatting', () => {
     })
   })
 
+  it('translates zone-only MSFD descriptors and keeps unknown single words secondary', () => {
+    const zones: readonly (readonly [raw: string, label: string])[] = [
+      ['Infralittoral', 'Infralitoral'],
+      ['Circalittoral', 'Cyrkalitoral'],
+      ['Offshore circalittoral', 'Cyrkalitoral głęboki'],
+      ['Supralittoral', 'Supralitoral'],
+      ['Mediolittoral', 'Mediolitoral'],
+      ['Bathyal', 'Batial'],
+      ['Upper bathyal', 'Batial górny'],
+      ['Lower bathyal', 'Batial dolny'],
+      ['Abyssal', 'Abysal'],
+      ['Deep sea', 'Strefa głębokomorska'],
+      ['Offshore deep sea', 'Strefa głębokomorska'],
+    ]
+
+    for (const [raw, label] of zones) {
+      expect(maritimeMsfdBbht(raw), raw).toEqual({ label, raw: null })
+      expect(maritimeMsfdBbhtLabel(raw.toUpperCase())).toBe(label)
+    }
+
+    expect(maritimeMsfdBbhtLabel('Offshore deep sea mud')).toBe(
+      'Głębokomorskie muły',
+    )
+    expect(maritimeMsfdBbht('Unknownzone')).toEqual({
+      label: MARITIME_MSFD_UNKNOWN_LABEL,
+      raw: 'Unknownzone',
+    })
+  })
+
   it('parses string numerics and formats Polish decimals', () => {
     expect(formatMaritimeNumber('42.5')).toBe('42,5')
     expect(formatMaritimeNumber('120')).toBe('120')

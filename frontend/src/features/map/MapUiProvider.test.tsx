@@ -9,7 +9,13 @@ import {
   useMapUiCamera,
   useMapUiEphemeral,
   useMapUiFilters,
+  useMapUiLayersOpen,
+  useMapUiLosForm,
+  useMapUiLosLine,
+  useMapUiScan,
+  useMapUiSearchFocusNonce,
   useMapUiSelection,
+  useMapUiTool,
   useMapUiViewRequest,
   type MapUiActions,
   type MapUiInitialState,
@@ -279,6 +285,165 @@ describe('MapUiProvider', () => {
     expect(renders.selection).toBe(2)
     expect(renders.filters).toBe(2)
     expect(renders.ephemeral).toBe(2)
+  })
+
+  it('rerenders narrow ephemeral consumers only for the slice that changed', () => {
+    const renders = {
+      layers: 0,
+      searchFocus: 0,
+      tool: 0,
+      scan: 0,
+      losForm: 0,
+      losLine: 0,
+      ephemeral: 0,
+    }
+    let actions: MapUiActions | null = null
+
+    function LayersProbe() {
+      renders.layers += 1
+      useMapUiLayersOpen()
+      return null
+    }
+
+    function SearchFocusProbe() {
+      renders.searchFocus += 1
+      useMapUiSearchFocusNonce()
+      return null
+    }
+
+    function ToolProbe() {
+      renders.tool += 1
+      useMapUiTool()
+      return null
+    }
+
+    function ScanProbe() {
+      renders.scan += 1
+      useMapUiScan()
+      return null
+    }
+
+    function LosFormProbe() {
+      renders.losForm += 1
+      useMapUiLosForm()
+      return null
+    }
+
+    function LosLineProbe() {
+      renders.losLine += 1
+      useMapUiLosLine()
+      return null
+    }
+
+    function EphemeralProbe() {
+      renders.ephemeral += 1
+      useMapUiEphemeral()
+      return null
+    }
+
+    function ActionsProbe() {
+      actions = useMapUiActions()
+      return null
+    }
+
+    render(
+      <MapUiProvider>
+        <LayersProbe />
+        <SearchFocusProbe />
+        <ToolProbe />
+        <ScanProbe />
+        <LosFormProbe />
+        <LosLineProbe />
+        <EphemeralProbe />
+        <ActionsProbe />
+      </MapUiProvider>,
+    )
+
+    expect(renders).toEqual({
+      layers: 1,
+      searchFocus: 1,
+      tool: 1,
+      scan: 1,
+      losForm: 1,
+      losLine: 1,
+      ephemeral: 1,
+    })
+
+    act(() => actions?.setLayersOpen(true))
+    expect(renders).toEqual({
+      layers: 2,
+      searchFocus: 1,
+      tool: 1,
+      scan: 1,
+      losForm: 1,
+      losLine: 1,
+      ephemeral: 2,
+    })
+
+    act(() => actions?.requestSearchFocus())
+    expect(renders).toEqual({
+      layers: 2,
+      searchFocus: 2,
+      tool: 1,
+      scan: 1,
+      losForm: 1,
+      losLine: 1,
+      ephemeral: 3,
+    })
+
+    act(() => {
+      actions?.setLosStationId('station-1')
+      actions?.setLosChannelKey('channel-a')
+      actions?.setLosTarget({ lat: 52.1, lon: 21.3 })
+    })
+    expect(renders).toEqual({
+      layers: 2,
+      searchFocus: 2,
+      tool: 1,
+      scan: 1,
+      losForm: 2,
+      losLine: 1,
+      ephemeral: 4,
+    })
+
+    act(() => actions?.setScanPoint({ lat: 52.2, lon: 21 }))
+    expect(renders).toEqual({
+      layers: 2,
+      searchFocus: 2,
+      tool: 1,
+      scan: 2,
+      losForm: 2,
+      losLine: 1,
+      ephemeral: 5,
+    })
+
+    act(() => actions?.setMapTool('scan'))
+    expect(renders).toEqual({
+      layers: 2,
+      searchFocus: 2,
+      tool: 2,
+      scan: 2,
+      losForm: 2,
+      losLine: 1,
+      ephemeral: 6,
+    })
+
+    act(() =>
+      actions?.setLosLine({
+        from: { lat: 52.1, lon: 21.1 },
+        to: { lat: 52.3, lon: 21.4 },
+        clear: true,
+      }),
+    )
+    expect(renders).toEqual({
+      layers: 2,
+      searchFocus: 2,
+      tool: 2,
+      scan: 2,
+      losForm: 2,
+      losLine: 2,
+      ephemeral: 7,
+    })
   })
 
   it('applies URL search state atomically, including BTS layer reveal', () => {

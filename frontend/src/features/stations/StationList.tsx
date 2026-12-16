@@ -25,7 +25,7 @@ import { useDebouncedValue } from '@/lib/useDebouncedValue'
 import {
   useMapUiActions,
   useMapUiCamera,
-  useMapUiEphemeral,
+  useMapUiSearchFocusNonce,
   useMapUiSelection,
 } from '@/features/map/MapUiProvider'
 import type {
@@ -97,7 +97,7 @@ function stationName(station: StationSummary): string {
 export function StationList({ asOf, onFlyTo }: StationListProps) {
   const { mapView } = useMapUiCamera()
   const { selectedStationId } = useMapUiSelection()
-  const { searchFocusNonce } = useMapUiEphemeral()
+  const searchFocusNonce = useMapUiSearchFocusNonce()
   const { setSelectedStationId, setPanelOpen } = useMapUiActions()
   const bbox = mapView.bbox
   const mobileSheet = useMobileSheet()

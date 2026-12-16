@@ -38,10 +38,12 @@ import {
   applyMapSearchState,
   MapUiProvider,
   useMapUiActions,
-  useMapUiEphemeral,
   useMapUiFilters,
+  useMapUiLosLine,
+  useMapUiScan,
   useMapUiSelection,
   useMapUiState,
+  useMapUiTool,
   useMapUiViewRequest,
   type InternalMapUiState,
   type MapUiInitialState,
@@ -565,12 +567,14 @@ const MapUrlBridge = forwardRef<MapUrlBridgeHandle, MapUrlBridgeProps>(
   },
 )
 
-const MapPageContent = memo(function MapPageContent() {
+export const MapPageContent = memo(function MapPageContent() {
   const initialView = useContext(InitialMapViewContext)
   const { asOf, selectedStationId, liveSelection, selectedBtsSiteKey } =
     useMapUiSelection()
   const filters = useMapUiFilters()
-  const { mapTool, scanPoint, scanRadiusKm, losLine } = useMapUiEphemeral()
+  const mapTool = useMapUiTool()
+  const { scanPoint, scanRadiusKm } = useMapUiScan()
+  const losLine = useMapUiLosLine()
   const mapViewRequest = useMapUiViewRequest()
   const {
     setAsOf,

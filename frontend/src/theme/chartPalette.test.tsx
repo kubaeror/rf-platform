@@ -64,10 +64,30 @@ function cssTokenValue(body: string, property: string): string {
   return match[1]!.trim()
 }
 
+function parseOklchAlpha(value: string): number {
+  const token = value.trim()
+  const match = /^([+-]?(?:\d+\.?\d*|\.\d+))(%?)$/.exec(token)
+
+  if (!match) {
+    throw new Error(`Invalid OKLCH alpha component: ${token}`)
+  }
+
+  const numeric = Number.parseFloat(match[1]!)
+  const alpha = match[2] === '%' ? numeric / 100 : numeric
+
+  if (!Number.isFinite(alpha) || alpha < 0 || alpha > 1) {
+    throw new Error(`OKLCH alpha out of range: ${token}`)
+  }
+
+  return alpha
+}
+
 /**
- * Convert an opaque CSS `oklch()` colour to an sRGB hex string. Handles the
- * compact syntax in index.css (percentage lightness, leading-dot chroma,
- * optional deg unit/alpha, whitespace before `%`).
+ * Convert an opaque CSS `oklch()` colour to a 6-digit sRGB hex string. Handles
+ * the compact syntax in index.css (percentage lightness, leading-dot chroma,
+ * optional `deg` unit, whitespace before `%`, and an optional opaque alpha
+ * component). Translucent colours are rejected so contrast ratios are never
+ * computed with alpha silently discarded.
  */
 function oklchToHex(value: string): string {
   const match = /^oklch\(\s*([^)]+?)\s*\)$/i.exec(value.trim())
@@ -76,7 +96,16 @@ function oklchToHex(value: string): string {
     throw new Error(`Unsupported OKLCH colour: ${value}`)
   }
 
-  const [colorPart] = match[1]!.split('/')
+  const parts = match[1]!.split('/')
+  if (parts.length > 2) {
+    throw new Error(`Unsupported OKLCH colour: ${value}`)
+  }
+
+  const [colorPart, alphaPart] = parts
+  if (alphaPart !== undefined && parseOklchAlpha(alphaPart) !== 1) {
+    throw new Error(`Non-opaque OKLCH colours are not supported: ${value}`)
+  }
+
   const tokens = colorPart!
     .replace(/\s*%/g, '%')
     .trim()
@@ -180,6 +209,33 @@ function PaletteProbe() {
     </div>
   )
 }
+
+describe('oklchToHex alpha contract', () => {
+  it('accepts opaque alpha components and rejects translucent colours', () => {
+    const opaque = oklchToHex('oklch(99% .002 225)')
+
+    expect(opaque).toMatch(/^#[0-9a-f]{6}$/)
+    expect(oklchToHex('oklch(99% .002 225 / 1)')).toBe(opaque)
+    expect(oklchToHex('oklch(99% .002 225 / 1.0)')).toBe(opaque)
+    expect(oklchToHex('oklch(99% .002 225 / 100%)')).toBe(opaque)
+
+    expect(() => oklchToHex('oklch(99% .002 225 / .45)')).toThrow(
+      /Non-opaque OKLCH colours are not supported/,
+    )
+    expect(() => oklchToHex('oklch(99% .002 225 / 50%)')).toThrow(
+      /Non-opaque OKLCH colours are not supported/,
+    )
+    expect(() => oklchToHex('oklch(99% .002 225 / 0)')).toThrow(
+      /Non-opaque OKLCH colours are not supported/,
+    )
+    expect(() => oklchToHex('oklch(99% .002 225 / nope)')).toThrow(
+      /Invalid OKLCH alpha component/,
+    )
+    expect(() => oklchToHex('oklch(99% .002 225 / 120%)')).toThrow(
+      /OKLCH alpha out of range/,
+    )
+  })
+})
 
 describe('chartPalette', () => {
   it('returns distinct light and dark palettes', () => {

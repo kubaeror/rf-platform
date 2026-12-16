@@ -1,6 +1,7 @@
 import { act, render as rtlRender, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
+import App from '@/App'
 import {
   useMapUi,
   type MapUiInitialState,
@@ -41,6 +42,50 @@ describe('map UI test harness', () => {
     expect(() => getRenderedMapUi()).toThrow(
       'No MapUiProvider is mounted in this render',
     )
+  })
+
+  it('injects a mapUi seed into a fragment-wrapped MapPage', async () => {
+    renderWithProviders(
+      <>
+        <MapPage />
+      </>,
+      { route: '/map', mapUi: { layersOpen: true, mapTool: 'los' } },
+    )
+
+    expect(await screen.findByTestId('map-page')).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /Warstwy/, hidden: true }),
+    ).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      screen.getByRole('button', { name: 'Linia LOS', hidden: true }),
+    ).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('injects a mapUi seed into a MapPage nested in fragment arrays', async () => {
+    renderWithProviders(
+      <>
+        <span>kontekst</span>
+        {[<MapPage key="map" />]}
+      </>,
+      { route: '/map', mapUi: { layersOpen: true, mapTool: 'los' } },
+    )
+
+    expect(await screen.findByTestId('map-page')).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /Warstwy/, hidden: true }),
+    ).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      screen.getByRole('button', { name: 'Linia LOS', hidden: true }),
+    ).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('throws a clear harness error when a mapUi seed cannot be injected', () => {
+    expect(() =>
+      renderWithProviders(<App />, {
+        route: '/map',
+        mapUi: { panel: 'los' },
+      }),
+    ).toThrow(/cannot inject a mapUi seed/)
   })
 
   it('captures the active provider state and clears the probe on unmount', async () => {

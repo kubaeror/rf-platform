@@ -2,15 +2,12 @@ import { Crosshair, Radio } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 
-import {
-  useMapUiActions,
-  useMapUiEphemeral,
-} from './MapUiProvider'
+import { useMapUiActions, useMapUiTool } from './MapUiProvider'
 import type { PanelTab } from './mapUiState'
 
 /** Tool selection buttons layered over the map. */
 export function MapControls() {
-  const { mapTool: tool } = useMapUiEphemeral()
+  const tool = useMapUiTool()
   const { setMapTool, setPanel, setPanelOpen } = useMapUiActions()
 
   function toggleTool(next: 'scan' | 'los', tab: PanelTab) {

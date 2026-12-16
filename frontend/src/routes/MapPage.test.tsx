@@ -1,10 +1,18 @@
-import { act, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
-import type { ForwardedRef } from 'react'
+import { useEffect, type ForwardedRef } from 'react'
 import { useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { MapPage } from '@/routes/MapPage'
+import {
+  MapUiProvider,
+  useMapUiActions,
+  useMapUiSearchFocusNonce,
+  useMapUiLayersOpen,
+  useMapUiLosForm,
+  type MapUiActions,
+} from '@/features/map/MapUiProvider'
+import { MapPage, MapPageContent } from '@/routes/MapPage'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 
@@ -169,6 +177,83 @@ describe('MapPage D-RAP grid fetching', () => {
         '/map?lat=51.25&lon=20.75&z=8',
       )
     })
+    expect(mapProps.renders).toBe(rendersBefore)
+  })
+
+  it('keeps MapPageContent and MapView stable for unrelated ephemeral slices', async () => {
+    let actions: MapUiActions | null = null
+
+    function ActionsCapture() {
+      const capturedActions = useMapUiActions()
+
+      useEffect(() => {
+        actions = capturedActions
+      }, [capturedActions])
+
+      return null
+    }
+
+    function NarrowEphemeralProbes() {
+      const layersOpen = useMapUiLayersOpen()
+      const searchFocusNonce = useMapUiSearchFocusNonce()
+      const losForm = useMapUiLosForm()
+
+      return (
+        <>
+          <output data-testid="layers-open-probe">
+            {String(layersOpen)}
+          </output>
+          <output data-testid="search-focus-probe">
+            {searchFocusNonce}
+          </output>
+          <output data-testid="los-form-probe">
+            {`${losForm.losStationId ?? ''}:${losForm.losChannelKey ?? ''}:${
+              losForm.losTarget
+                ? `${losForm.losTarget.lat},${losForm.losTarget.lon}`
+                : ''
+            }`}
+          </output>
+        </>
+      )
+    }
+
+    renderWithProviders(
+      <MapUiProvider>
+        <MapPageContent />
+        <NarrowEphemeralProbes />
+        <ActionsCapture />
+      </MapUiProvider>,
+      { route: '/map?panel=stations' },
+    )
+
+    await waitFor(() => {
+      expect(mapProps.current).not.toBeNull()
+    })
+    const searchInput = await screen.findByRole('searchbox', {
+      name: 'Szukaj stacji',
+    })
+    const rendersBefore = mapProps.renders
+    const layersButton = screen.getByRole('button', {
+      name: /Warstwy/,
+      hidden: true,
+    })
+    expect(layersButton).toHaveAttribute('aria-expanded', 'false')
+
+    act(() => actions?.requestSearchFocus())
+    expect(screen.getByTestId('search-focus-probe')).toHaveTextContent('1')
+    expect(searchInput).toHaveFocus()
+    expect(mapProps.renders).toBe(rendersBefore)
+
+    act(() => actions?.setLosTarget({ lat: 52.1, lon: 21.3 }))
+    expect(screen.getByTestId('los-form-probe')).toHaveTextContent(
+      ':52.1,21.3',
+    )
+    expect(screen.getByLabelText('Szerokość docelowa')).toHaveValue(52.1)
+    expect(mapProps.renders).toBe(rendersBefore)
+
+    act(() => actions?.setLayersOpen(true))
+    expect(layersButton).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId('layers-open-probe')).toHaveTextContent('true')
     expect(mapProps.renders).toBe(rendersBefore)
   })
 })

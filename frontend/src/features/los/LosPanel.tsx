@@ -31,8 +31,9 @@ import { useDebouncedValue } from '@/lib/useDebouncedValue'
 import {
   useMapUiActions,
   useMapUiCamera,
-  useMapUiEphemeral,
+  useMapUiLosForm,
   useMapUiSelection,
+  useMapUiTool,
 } from '@/features/map/MapUiProvider'
 import type {
   ChannelSummary,
@@ -301,8 +302,8 @@ function focusFirstInvalid(
  */
 export function LosPanel() {
   const { asOf } = useMapUiSelection()
-  const { losStationId, losChannelKey, losTarget, mapTool } =
-    useMapUiEphemeral()
+  const { losStationId, losChannelKey, losTarget } = useMapUiLosForm()
+  const mapTool = useMapUiTool()
   const { mapView } = useMapUiCamera()
   const { setLosStationId, setLosChannelKey, setLosLine, setMapTool } =
     useMapUiActions()

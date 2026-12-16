@@ -24,8 +24,8 @@ import {
 import { hasActiveLegends, MapLegends } from './MapLegends'
 import {
   useMapUiActions,
-  useMapUiEphemeral,
   useMapUiFilters,
+  useMapUiLayersOpen,
   useMapUiSelection,
 } from './MapUiProvider'
 import { layersFromFilters } from './mapSearch'
@@ -360,7 +360,7 @@ export function MapLayersButton({
   legendAsOf,
   className,
 }: MapLayersButtonProps) {
-  const { layersOpen } = useMapUiEphemeral()
+  const layersOpen = useMapUiLayersOpen()
   const filters = useMapUiFilters()
   const { setLayersOpen } = useMapUiActions()
   const activeLayerCount = layersFromFilters(filters).length
