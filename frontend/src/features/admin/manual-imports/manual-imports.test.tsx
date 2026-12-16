@@ -808,6 +808,37 @@ describe('AdminManualImportsPage', () => {
     })
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(listRequests).toHaveLength(2)
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+    await waitFor(() => {
+      expect(router.state.location.search).toBe(
+        '?q=lic&source=KRRIT&status=FAILED&page=3',
+      )
+    })
+  })
+
+  it('keeps the URL and empty state when an out-of-range page has total=0', async () => {
+    server.use(sourcesHandler(), importsHandler(() => [], 0))
+    const { router } = renderApp({
+      route: '/admin/manual-imports?source=KRRIT&status=FAILED&q=lic&page=4',
+    })
+
+    expect(
+      await screen.findByText(/Brak plików w kolejce/),
+    ).toBeInTheDocument()
+    expect(router.state.location.search).toBe(
+      '?q=lic&source=KRRIT&status=FAILED&page=4',
+    )
+    expect(
+      screen.queryByRole('navigation', { name: 'Paginacja' }),
+    ).not.toBeInTheDocument()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(listRequests).toHaveLength(1)
+    expect(router.state.location.search).toBe(
+      '?q=lic&source=KRRIT&status=FAILED&page=4',
+    )
   })
 
   it('keeps the last known imports and hides pagination when a background refresh fails', async () => {

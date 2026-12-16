@@ -1034,6 +1034,13 @@ describe('AdminUsersPage', () => {
     })
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(requests).toHaveLength(2)
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('?q=ali&page=3')
+    })
   })
 
   it('keeps the URL and empty state when an out-of-range page has no results at all', async () => {
@@ -1049,6 +1056,9 @@ describe('AdminUsersPage', () => {
     expect(
       screen.queryByRole('navigation', { name: 'Paginacja' }),
     ).not.toBeInTheDocument()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(requests).toHaveLength(1)
+    expect(router.state.location.search).toBe('?q=nikt&page=4')
   })
 
   it('clears active search and page with one history entry and restores them on Back', async () => {

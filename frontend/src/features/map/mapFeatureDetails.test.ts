@@ -237,6 +237,7 @@ describe('buildFeatureDetail', () => {
       energy_class: 'Moderate',
       salinity: 'Brackish',
       oxygen: 'Well oxygenated',
+      msfd_bbht: 'Circalittoral rock and biogenic reef',
       confidence: 'MEDIUM',
       source: 'EMODNET_HABITATS',
     })
@@ -248,7 +249,25 @@ describe('buildFeatureDetail', () => {
       'Klasa energii': 'Umiarkowana',
       Zasolenie: 'Słonawe',
       Tlen: 'Dobrze natleniona',
+      'MSFD BBHT': 'Skały i rafy biogeniczne cyrkalitoralu',
       Pewność: 'Średnia',
+    })
+    expect(
+      buildFeatureDetail(LAYER_IDS.seabedHabitatFill, {
+        msfd_bbht: 'Circalittoral rock and biogenic reef',
+      }),
+    ).toContainEqual({
+      label: 'MSFD BBHT',
+      value: 'Skały i rafy biogeniczne cyrkalitoralu',
+    })
+    expect(
+      buildFeatureDetail(LAYER_IDS.seabedHabitatFill, {
+        msfd_bbht: 'Unmapped source text',
+      }),
+    ).toContainEqual({
+      label: 'MSFD BBHT',
+      value: 'Nieznany opis siedliska',
+      rawValue: 'Unmapped source text',
     })
     expect(Object.values(habitat)).not.toContain('Moderate')
     expect(Object.values(habitat)).not.toContain('Brackish')
@@ -596,6 +615,22 @@ describe('renderFeaturePopupHtml', () => {
     expect(html).toContain('<dt>Brak</dt><dd>—</dd>')
     expect(html).not.toContain('javascript:')
     expect(html).not.toContain('Zły link')
+  })
+
+  it('renders raw secondary values as escaped code', () => {
+    const html = renderFeaturePopupHtml([
+      {
+        label: 'MSFD BBHT',
+        value: 'Nieznany opis siedliska',
+        rawValue: 'Unmapped <source> & text',
+      },
+    ])
+
+    expect(html).toContain(
+      '<dt>MSFD BBHT</dt><dd>Nieznany opis siedliska' +
+        '<code class="rf-popup__raw">Unmapped &lt;source&gt; &amp; text</code></dd>',
+    )
+    expect(html).not.toContain('<source>')
   })
 })
 

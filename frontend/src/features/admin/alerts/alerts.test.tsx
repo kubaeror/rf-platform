@@ -575,6 +575,31 @@ describe('AdminAlertEventsPage', () => {
     })
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(requests).toHaveLength(2)
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('?status=SENT&page=3')
+    })
+  })
+
+  it('keeps the URL and empty state when an out-of-range page has total=0', async () => {
+    server.use(alertsHandler([]))
+    const { router } = renderApp({
+      route: '/admin/alerts?status=SENT&page=4',
+    })
+
+    expect(
+      await screen.findByText('Brak alertów do wyświetlenia.'),
+    ).toBeInTheDocument()
+    expect(router.state.location.search).toBe('?status=SENT&page=4')
+    expect(
+      screen.queryByRole('navigation', { name: 'Paginacja' }),
+    ).not.toBeInTheDocument()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(requests).toHaveLength(1)
+    expect(router.state.location.search).toBe('?status=SENT&page=4')
   })
 
   it('renders alerts as mobile cards with Polish labels', async () => {

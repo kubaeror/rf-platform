@@ -293,6 +293,18 @@
   margin: 0;
 }
 
+.rf-popup__raw {
+  display: block;
+  margin-top: 0.2rem;
+  color: var(--muted-foreground);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.6875rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  user-select: all;
+}
+
 .rf-popup__title {
   color: var(--foreground);
   font-size: 0.9375rem;

@@ -68,6 +68,7 @@ import {
   maritimeDimensionsSummary,
   maritimeEunisLevel2Label,
   maritimeFeatureTypeLabel,
+  maritimeMsfdBbht,
   maritimeSourceLabel,
   maritimeStatusLabel,
   maritimeStatusTone,
@@ -167,6 +168,21 @@ function StatusCell({ status }: { status: string | null }) {
     <StatusBadge tone={maritimeStatusTone(status)}>
       {maritimeStatusLabel(status)}
     </StatusBadge>
+  )
+}
+
+function MsfdBbhtCell({ value }: { value: unknown }) {
+  const msfd = maritimeMsfdBbht(value)
+
+  return (
+    <span className="inline-flex min-w-0 flex-col gap-0.5 whitespace-normal">
+      <span className="break-words">{msfd.label}</span>
+      {msfd.raw ? (
+        <code className="font-mono text-[10px] break-all text-muted-foreground select-all">
+          {msfd.raw}
+        </code>
+      ) : null}
+    </span>
   )
 }
 
@@ -353,6 +369,12 @@ const habitatColumns: DataTableColumn<MaritimeHabitat>[] = [
     cell: (habitat) => maritimeBiozoneLabel(habitat.biozone),
   },
   {
+    id: 'msfd',
+    header: 'MSFD BBHT',
+    mobile: 'body',
+    cell: (habitat) => <MsfdBbhtCell value={habitat.msfd_bbht} />,
+  },
+  {
     id: 'confidence',
     header: 'Pewność',
     mobile: 'meta',
@@ -411,7 +433,7 @@ function ZonesPortsPanel({ value, writeSearch }: PanelProps) {
           isPending={zonesPending}
           isError={zonesQuery.isError && zones.length === 0}
           error={zonesQuery.error}
-          onRetry={() => void zonesQuery.refetch()}
+          onRetry={() => zonesQuery.refetch({ throwOnError: true })}
           errorFallback="Nie udało się pobrać stref morskich."
           isEmpty={zonesEmpty}
           loading={<LoadingState variant="table" />}
@@ -421,7 +443,7 @@ function ZonesPortsPanel({ value, writeSearch }: PanelProps) {
             {zonesQuery.isError && zones.length > 0 ? (
               <ErrorState
                 message="Nie udało się odświeżyć stref morskich. Pokazuję ostatnie znane dane."
-                onRetry={() => void zonesQuery.refetch()}
+                onRetry={() => zonesQuery.refetch({ throwOnError: true })}
               />
             ) : null}
             {zones.length > 0 ? (
@@ -458,7 +480,7 @@ function ZonesPortsPanel({ value, writeSearch }: PanelProps) {
           isPending={portsPending}
           isError={portsQuery.isError && ports.length === 0}
           error={portsQuery.error}
-          onRetry={() => void portsQuery.refetch()}
+          onRetry={() => portsQuery.refetch({ throwOnError: true })}
           errorFallback="Nie udało się pobrać portów."
           isEmpty={portsEmpty}
           loading={<LoadingState variant="table" />}
@@ -470,7 +492,7 @@ function ZonesPortsPanel({ value, writeSearch }: PanelProps) {
             {portsQuery.isError && ports.length > 0 ? (
               <ErrorState
                 message="Nie udało się odświeżyć portów. Pokazuję ostatnie znane dane."
-                onRetry={() => void portsQuery.refetch()}
+                onRetry={() => portsQuery.refetch({ throwOnError: true })}
               />
             ) : null}
             {ports.length > 0 ? (
@@ -592,9 +614,11 @@ function FeaturePanel({
   }
 
   function refetch() {
-    void Promise.all(
+    return Promise.all(
       groups.flatMap((group) =>
-        group.pages.map((result) => result.refetch()),
+        group.pages.map((result) =>
+          result.refetch({ throwOnError: true }),
+        ),
       ),
     )
   }
@@ -855,7 +879,7 @@ function SeabedPanel({ value, writeSearch }: PanelProps) {
           isPending={bathymetryPending}
           isError={bathymetryQuery.isError && contours.length === 0}
           error={bathymetryQuery.error}
-          onRetry={() => void bathymetryQuery.refetch()}
+          onRetry={() => bathymetryQuery.refetch({ throwOnError: true })}
           errorFallback="Nie udało się pobrać konturów batymetrycznych."
           isEmpty={bathymetryEmpty}
           loading={<LoadingState variant="table" />}
@@ -867,7 +891,9 @@ function SeabedPanel({ value, writeSearch }: PanelProps) {
             {bathymetryQuery.isError && contours.length > 0 ? (
               <ErrorState
                 message="Nie udało się odświeżyć konturów batymetrycznych. Pokazuję ostatnie znane dane."
-                onRetry={() => void bathymetryQuery.refetch()}
+                onRetry={() =>
+                  bathymetryQuery.refetch({ throwOnError: true })
+                }
               />
             ) : null}
             {contours.length > 0 ? (
@@ -943,7 +969,7 @@ function SeabedPanel({ value, writeSearch }: PanelProps) {
           isPending={habitatsPending}
           isError={habitatsQuery.isError && habitats.length === 0}
           error={habitatsQuery.error}
-          onRetry={() => void habitatsQuery.refetch()}
+          onRetry={() => habitatsQuery.refetch({ throwOnError: true })}
           errorFallback="Nie udało się pobrać siedlisk dennych."
           isEmpty={habitatsEmpty}
           loading={<LoadingState variant="table" />}
@@ -953,7 +979,7 @@ function SeabedPanel({ value, writeSearch }: PanelProps) {
             {habitatsQuery.isError && habitats.length > 0 ? (
               <ErrorState
                 message="Nie udało się odświeżyć siedlisk dennych. Pokazuję ostatnie znane dane."
-                onRetry={() => void habitatsQuery.refetch()}
+                onRetry={() => habitatsQuery.refetch({ throwOnError: true })}
               />
             ) : null}
             {habitats.length > 0 ? (
@@ -1122,7 +1148,7 @@ function HumanActivityPanel({ value, writeSearch }: PanelProps) {
         isPending={queryPending}
         isError={isError && activities.length === 0}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać aktywności człowieka."
         isEmpty={queryEmpty}
         loading={<LoadingState variant="table" />}
@@ -1132,7 +1158,7 @@ function HumanActivityPanel({ value, writeSearch }: PanelProps) {
           {isError && activities.length > 0 ? (
             <ErrorState
               message="Nie udało się odświeżyć aktywności człowieka. Pokazuję ostatnie znane dane."
-              onRetry={() => void refetch()}
+              onRetry={() => refetch({ throwOnError: true })}
             />
           ) : null}
           {activities.length > 0 ? (

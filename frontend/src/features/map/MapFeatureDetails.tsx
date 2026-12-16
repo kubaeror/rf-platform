@@ -85,7 +85,14 @@ export function MapFeatureDetails({
                   </code>
                 ) : null}
               </dt>
-              <dd className="min-w-0 text-sm break-words">{row.value}</dd>
+              <dd className="min-w-0 text-sm break-words">
+                <span className="break-words">{row.value}</span>
+                {row.rawValue ? (
+                  <code className="mt-0.5 block font-mono text-[10px] break-all text-muted-foreground select-all">
+                    {row.rawValue}
+                  </code>
+                ) : null}
+              </dd>
             </div>
           ))}
         </dl>

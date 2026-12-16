@@ -21,6 +21,7 @@ import {
   MARITIME_BATHYMETRY_ATTRIBUTION,
   MARITIME_HABITATS_ATTRIBUTION,
   MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION,
+  MARITIME_MSFD_UNKNOWN_LABEL,
   MARITIME_SIPAM_ATTRIBUTION,
 } from './maritime'
 import { MaritimePage } from './MaritimePage'
@@ -642,6 +643,81 @@ describe('MaritimePage', () => {
         name: 'Paginacja',
       }),
     ).not.toBeInTheDocument()
+  })
+
+  it('keeps a maritime retry button pending until the refetch promise settles', async () => {
+    const user = userEvent.setup()
+    let resolveRetry: (() => void) | undefined
+    const retryPending = new Promise<void>((resolve) => {
+      resolveRetry = resolve
+    })
+    let calls = 0
+    server.use(
+      http.get('/api/v1/maritime/zones', async () => {
+        calls += 1
+        if (calls === 1) {
+          return HttpResponse.json(
+            { error: { code: 'internal', message: 'boom' } },
+            { status: 500 },
+          )
+        }
+        await retryPending
+        return HttpResponse.json(page([makeZone()]))
+      }),
+      portsHandler([]),
+    )
+
+    renderSection()
+
+    const alert = await screen.findByRole('alert')
+    const retry = within(alert).getByRole('button', {
+      name: 'Spróbuj ponownie',
+    })
+    await user.click(retry)
+
+    expect(retry).toBeDisabled()
+    expect(retry).toHaveAttribute('aria-busy', 'true')
+
+    await act(async () => {
+      resolveRetry?.()
+    })
+
+    expect(
+      await screen.findByTestId('maritime-zones-table'),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(calls).toBe(2)
+  })
+
+  it('translates known MSFD BBHT descriptors and keeps unknown text secondary in the table', async () => {
+    server.use(
+      bathymetryHandler([makeBathymetry()]),
+      habitatsHandler([
+        makeHabitat(),
+        makeHabitat({
+          id: 2,
+          external_id: 'EUSeaMap_2025:2',
+          eunis2019_code: 'MC1',
+          msfd_bbht: 'Unmapped <benthic> phrase',
+        }),
+      ]),
+    )
+
+    renderSection('/open-data/maritime?section=seabed')
+
+    const habitats = await screen.findByTestId('maritime-habitats-table')
+    expect(
+      await within(habitats).findByText('Grube osady infralitoralu'),
+    ).toBeInTheDocument()
+    expect(
+      within(habitats).queryByText('Infralittoral coarse sediment'),
+    ).not.toBeInTheDocument()
+    expect(
+      within(habitats).getByText(MARITIME_MSFD_UNKNOWN_LABEL),
+    ).toBeInTheDocument()
+    const raw = within(habitats).getByText('Unmapped <benthic> phrase')
+    expect(raw.tagName).toBe('CODE')
+    expect(raw).toHaveClass('select-all')
   })
 
   it('translates maritime statuses, substrate, biozone, confidence and source codes', async () => {

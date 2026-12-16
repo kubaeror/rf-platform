@@ -60,6 +60,8 @@ export interface FeatureDetail {
   value: string
   /** Original tile key, exposed only as secondary copy for raw fallback rows. */
   rawKey?: string
+  /** Untranslated source value, exposed only as secondary copy when needed. */
+  rawValue?: string
 }
 
 /** Options for the HTML popup renderer. */
@@ -338,8 +340,14 @@ function symbolLabel(table: unknown, code: unknown): string {
   return `${symbolTable ?? ''}${symbolCode ?? ''}`
 }
 
-function featureRows(rows: [string, string][]): FeatureDetail[] {
-  return rows.map(([label, value]) => ({ label, value }))
+type DetailRow = readonly [label: string, value: string, rawValue?: string]
+
+function featureRows(rows: readonly DetailRow[]): FeatureDetail[] {
+  return rows.map(([label, value, rawValue]) => ({
+    label,
+    value,
+    ...(rawValue ? { rawValue } : {}),
+  }))
 }
 
 function valueOrEmpty(value: unknown): string {
@@ -964,8 +972,13 @@ export function renderFeaturePopupHtml(
   }
 
   const body = details
-    .map(({ label, value }) => {
-      return `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`
+    .map(({ label, value, rawValue }) => {
+      const raw =
+        typeof rawValue === 'string' && rawValue.trim() !== ''
+          ? `<code class="rf-popup__raw">${escapeHtml(rawValue.trim())}</code>`
+          : ''
+
+      return `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}${raw}</dd>`
     })
     .join('')
   parts.push(`<dl>${body}</dl>`)

@@ -62,6 +62,7 @@ payload=$(
     "contexts": [
       "test",
       "frontend",
+      "lighthouse",
       "migrations",
       "docker",
       "e2e",

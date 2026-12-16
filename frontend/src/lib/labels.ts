@@ -617,7 +617,7 @@ const maritimeSubstrateLabels = {
   mud: 'Muły',
   sand: 'Piaski',
   gravel: 'Żwir',
-  rock: 'Twarde dno',
+  rock: 'Skała',
 } as const
 
 const maritimeBiozoneLabels = {

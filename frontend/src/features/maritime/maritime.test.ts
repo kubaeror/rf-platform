@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { UNKNOWN_LABEL } from '@/lib/labels'
+import { EMPTY_VALUE } from '@/lib/format'
+import { LABEL_GROUPS, UNKNOWN_LABEL } from '@/lib/labels'
 
 import {
   MARITIME_BATHYMETRY_ATTRIBUTION,
@@ -11,6 +12,7 @@ import {
   MARITIME_HABITATS_ATTRIBUTION,
   MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION,
   MARITIME_INFRASTRUCTURE_TYPES,
+  MARITIME_MSFD_UNKNOWN_LABEL,
   MARITIME_PENDING_NOTE,
   MARITIME_RESTRICTION_LEGEND,
   MARITIME_SECTIONS,
@@ -31,6 +33,8 @@ import {
   maritimeHabitatOxygenLabel,
   maritimeHabitatSalinityLabel,
   maritimeLicense,
+  maritimeMsfdBbht,
+  maritimeMsfdBbhtLabel,
   maritimeSourceLabel,
   maritimeStatusLabel,
   maritimeSubstrateLabel,
@@ -161,12 +165,78 @@ describe('maritime feature formatting', () => {
     expect(maritimeEunisLevel2Label(null)).toBe('—')
   })
 
-  it('maps Polish substrate labels to the stored EMODnet value and accepts raw values', () => {
+  it('maps every distinct substrate label to its exact source value and round-trips', () => {
+    const expected: Record<string, string> = {
+      'coarse substrate': 'Grube osady',
+      'mixed sediment': 'Osady mieszane',
+      'fine sediment': 'Drobne osady',
+      'hard substrate': 'Twarde dno',
+      'soft substrate': 'Miękkie dno',
+      mud: 'Muły',
+      sand: 'Piaski',
+      gravel: 'Żwir',
+      rock: 'Skała',
+    }
+    const entries = Object.entries(LABEL_GROUPS.maritimeSubstrate)
+    const labels = entries.map(([, label]) => label)
+
+    expect(new Set(labels).size).toBe(labels.length)
+    expect(Object.fromEntries(entries)).toEqual(expected)
+
+    for (const [code, label] of entries) {
+      const sourceValue = code.charAt(0).toUpperCase() + code.slice(1)
+
+      expect(maritimeSubstrateLabel(code)).toBe(label)
+      expect(maritimeSubstrateLabel(sourceValue)).toBe(label)
+      expect(maritimeSubstrateQuery(label)).toBe(sourceValue)
+      expect(maritimeSubstrateQuery(sourceValue)).toBe(sourceValue)
+    }
+
+    expect(maritimeSubstrateQuery('Twarde dno')).toBe('Hard substrate')
+    expect(maritimeSubstrateQuery('Skała')).toBe('Rock')
     expect(maritimeSubstrateQuery('grube osady')).toBe('Coarse substrate')
     expect(maritimeSubstrateQuery('Grube osady')).toBe('Coarse substrate')
     expect(maritimeSubstrateQuery('Coarse substrate')).toBe('Coarse substrate')
     expect(maritimeSubstrateQuery('  ')).toBeUndefined()
     expect(maritimeSubstrateQuery('custom substrate')).toBe('custom substrate')
+  })
+
+  it('translates known MSFD BBHT descriptors and keeps unknown text secondary', () => {
+    expect(maritimeMsfdBbhtLabel('Infralittoral coarse sediment')).toBe(
+      'Grube osady infralitoralu',
+    )
+    expect(
+      maritimeMsfdBbhtLabel('Circalittoral rock and biogenic reef'),
+    ).toBe('Skały i rafy biogeniczne cyrkalitoralu')
+    expect(
+      maritimeMsfdBbhtLabel('Offshore circalittoral mixed sediment'),
+    ).toBe('Osady mieszane cyrkalitoralu głębokiego')
+    expect(maritimeMsfdBbhtLabel('Deep-sea mud')).toBe(
+      'Głębokomorskie muły',
+    )
+    expect(maritimeMsfdBbhtLabel('Infralittoral rock and biogenic reef')).toBe(
+      'Skały i rafy biogeniczne infralitoralu',
+    )
+    expect(maritimeMsfdBbhtLabel('Upper bathyal sediment')).toBe(
+      'Osady batialu górnego',
+    )
+
+    expect(maritimeMsfdBbht('Infralittoral coarse sediment')).toEqual({
+      label: 'Grube osady infralitoralu',
+      raw: null,
+    })
+    expect(maritimeMsfdBbht('Unmapped benthic phrase')).toEqual({
+      label: MARITIME_MSFD_UNKNOWN_LABEL,
+      raw: 'Unmapped benthic phrase',
+    })
+    expect(maritimeMsfdBbht('  ')).toEqual({
+      label: EMPTY_VALUE,
+      raw: null,
+    })
+    expect(maritimeMsfdBbht(null)).toEqual({
+      label: EMPTY_VALUE,
+      raw: null,
+    })
   })
 
   it('parses string numerics and formats Polish decimals', () => {
@@ -336,8 +406,9 @@ describe('maritime popups', () => {
     expect(html).toContain('<dt>Zasolenie</dt><dd>Słonawe</dd>')
     expect(html).toContain('<dt>Tlen</dt><dd>Dobrze natleniona</dd>')
     expect(html).toContain(
-      '<dt>MSFD BBHT</dt><dd>Infralittoral coarse sediment</dd>',
+      '<dt>MSFD BBHT</dt><dd>Grube osady infralitoralu</dd>',
     )
+    expect(html).not.toContain('Infralittoral coarse sediment')
     expect(html).toContain('<dt>Pewność</dt><dd>Średnia</dd>')
     expect(html).toContain('<dt>Źródło</dt><dd>EMODnet Siedliska</dd>')
     expect(html).not.toContain('<dd>Coarse substrate</dd>')
@@ -348,6 +419,31 @@ describe('maritime popups', () => {
     expect(html).not.toContain('<dd>MEDIUM</dd>')
     expect(html).toContain('modelowane')
     expect(html).toContain(MARITIME_HABITATS_ATTRIBUTION)
+  })
+
+  it('shows a Polish fallback for an unknown MSFD BBHT descriptor with escaped raw secondary code', () => {
+    const html = habitatPopupHtml({
+      msfd_bbht: 'Unmapped <descriptor> & more',
+      source: 'EMODNET_HABITATS',
+    })
+
+    expect(html).toContain(
+      `<dt>MSFD BBHT</dt><dd>${MARITIME_MSFD_UNKNOWN_LABEL}` +
+        `<code class="rf-popup__raw">Unmapped &lt;descriptor&gt; &amp; more</code></dd>`,
+    )
+    expect(html).not.toContain('<descriptor>')
+  })
+
+  it('translates circalittoral rock and biogenic reef in habitat popups', () => {
+    const html = habitatPopupHtml({
+      msfd_bbht: 'Circalittoral rock and biogenic reef',
+      source: 'EMODNET_HABITATS',
+    })
+
+    expect(html).toContain(
+      '<dt>MSFD BBHT</dt><dd>Skały i rafy biogeniczne cyrkalitoralu</dd>',
+    )
+    expect(html).not.toContain('Circalittoral rock and biogenic reef')
   })
 })
 

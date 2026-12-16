@@ -267,6 +267,28 @@ describe('MapFeatureDetails', () => {
     expect(within(details).queryByText('site_key')).not.toBeInTheDocument()
   })
 
+  it('keeps an unknown MSFD BBHT raw descriptor as secondary code', () => {
+    render(
+      <MapFeatureDetails
+        feature={{
+          id: 'habitat-1',
+          layerId: LAYER_IDS.seabedHabitatFill,
+          title: 'Siedlisko denne',
+          properties: { msfd_bbht: 'Unmapped <descriptor>' },
+          lngLat: [19, 55],
+        }}
+      />,
+    )
+
+    const details = screen.getByTestId('map-feature-details')
+    expect(
+      within(details).getByText('Nieznany opis siedliska'),
+    ).toBeInTheDocument()
+    const raw = within(details).getByText('Unmapped <descriptor>')
+    expect(raw.tagName).toBe('CODE')
+    expect(raw).toHaveClass('select-all')
+  })
+
   it('renders nothing without a feature', () => {
     render(<MapFeatureDetails feature={null} />)
     expect(screen.queryByTestId('map-feature-details')).not.toBeInTheDocument()

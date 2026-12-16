@@ -948,6 +948,37 @@ describe('AdminIngestRunsPage', () => {
     })
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(requests).toHaveLength(2)
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+    await waitFor(() => {
+      expect(router.state.location.search).toBe(
+        '?status=FAILED&source_type=osm&sort=status&order=asc&page=3',
+      )
+    })
+  })
+
+  it('keeps the URL and empty state when an out-of-range page has total=0', async () => {
+    server.use(ingestHandler(() => pagePayload([], 0)))
+    const { router } = renderApp({
+      route: '/admin/ingest-runs?status=FAILED&page=4',
+    })
+
+    expect(
+      await screen.findByText('Brak importów do wyświetlenia.'),
+    ).toBeInTheDocument()
+    expect(router.state.location.search).toBe(
+      '?status=FAILED&page=4',
+    )
+    expect(
+      screen.queryByRole('navigation', { name: 'Paginacja' }),
+    ).not.toBeInTheDocument()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(requests).toHaveLength(1)
+    expect(router.state.location.search).toBe(
+      '?status=FAILED&page=4',
+    )
   })
 
   it('keeps the last known table when a background refetch fails', async () => {

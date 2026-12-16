@@ -1,6 +1,12 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 
-import { gotoFixture, prepareFixturePage, waitForRouteReady, watchPageIssues } from './helpers'
+import {
+  expectNoHorizontalOverflow,
+  gotoFixture,
+  prepareFixturePage,
+  waitForRouteReady,
+  watchPageIssues,
+} from './helpers'
 
 interface Rect {
   x: number
@@ -146,6 +152,121 @@ async function checkPopover(
   await close.click()
   await expect(popover).toHaveCount(0)
 }
+
+async function expectElementCenterTopmost(locator: Locator): Promise<void> {
+  const topmost = await locator.evaluate((element) => {
+    const rect = element.getBoundingClientRect()
+    const hit = document.elementFromPoint(
+      rect.left + rect.width / 2,
+      rect.top + rect.height / 2,
+    )
+    return Boolean(
+      hit && (hit === element || element.contains(hit) || hit.contains(element)),
+    )
+  })
+
+  expect(topmost).toBe(true)
+}
+
+async function checkAttributionPanel(
+  page: Page,
+  viewportLabel: string,
+): Promise<void> {
+  await gotoFixture(page, '/map')
+  await waitForRouteReady(page, { region: 'Mapa stacji' })
+
+  const trigger = page.getByRole('button', { name: 'Atrybucje' })
+  await expect(trigger).toBeVisible()
+  await trigger.click()
+
+  const panel = page.getByTestId('map-attributions-panel')
+  await expect(panel).toBeVisible()
+  const title = panel.getByText('Atrybucje aktywnych warstw', { exact: true })
+  await expect(title).toBeVisible()
+
+  const activeAttribution = panel.getByTestId('map-attribution-uke-registry')
+  await expect(activeAttribution).toBeVisible()
+  await expect(activeAttribution).toContainText('UKE')
+  await expect(
+    activeAttribution.getByRole('link', { name: 'UKE' }),
+  ).toBeVisible()
+
+  const viewport = page.viewportSize()
+  expect(viewport).not.toBeNull()
+  const panelBox = await panel.boundingBox()
+  const triggerBox = await trigger.boundingBox()
+  expect(panelBox, `${viewportLabel} panel box`).not.toBeNull()
+  expect(triggerBox, `${viewportLabel} trigger box`).not.toBeNull()
+  const bounds = panelBox as Rect
+  const triggerBounds = triggerBox as Rect
+
+  expect(bounds.x, `${viewportLabel} panel left`).toBeGreaterThanOrEqual(-0.5)
+  expect(bounds.y, `${viewportLabel} panel top`).toBeGreaterThanOrEqual(-0.5)
+  expect(
+    bounds.x + bounds.width,
+    `${viewportLabel} panel right`,
+  ).toBeLessThanOrEqual((viewport?.width ?? 0) + 0.5)
+  expect(
+    bounds.y + bounds.height,
+    `${viewportLabel} panel bottom`,
+  ).toBeLessThanOrEqual((viewport?.height ?? 0) + 0.5)
+  expect(bounds.width, `${viewportLabel} panel width`).toBeGreaterThan(0)
+  expect(bounds.height, `${viewportLabel} panel height`).toBeGreaterThan(0)
+
+  await expectNoHorizontalOverflow(page)
+  expect(
+    intersects(bounds, triggerBounds),
+    `${viewportLabel} panel overlaps its close/toggle control`,
+  ).toBe(false)
+  await expectElementCenterTopmost(trigger)
+  await expectElementCenterTopmost(title)
+
+  await trigger.click()
+  await expect(panel).toHaveCount(0)
+  await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+
+  await trigger.click()
+  await expect(panel).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(panel).toHaveCount(0)
+  await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  await expect(trigger).toBeFocused()
+}
+
+test.describe('map attribution panel geometry', () => {
+  test('Atrybucje panel fits at 360, 390, 768, 1024 and 1440 viewports', async ({
+    page,
+  }, testInfo) => {
+    const project = testInfo.project.name
+    test.skip(
+      !['app-mobile', 'app-tablet', 'app-desktop'].includes(project),
+      'Runs in the responsive fixture projects.',
+    )
+
+    const viewports =
+      project === 'app-mobile'
+        ? [
+            { width: 360, height: 800 },
+            { width: 390, height: 844 },
+          ]
+        : project === 'app-tablet'
+          ? [{ width: 768, height: 1024 }]
+          : [
+              { width: 1024, height: 768 },
+              { width: 1440, height: 900 },
+            ]
+
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    for (const viewport of viewports) {
+      await page.setViewportSize(viewport)
+      await checkAttributionPanel(page, `${viewport.width}x${viewport.height}`)
+    }
+
+    issues.expectClean()
+  })
+})
 
 test.describe('map popover safe regions', () => {
   test('BTS and live popovers stay clear of map chrome on 390x844 and 390x640', async ({
