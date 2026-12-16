@@ -6,6 +6,14 @@ import { expect, test } from '@playwright/test'
 import { gotoFixture, prepareFixturePage, waitForRouteReady } from './helpers'
 import { LOGIN_HEADING, LOGIN_PATH } from './routes'
 
+/**
+ * Fixture markup mirrors the clickable DataTable card contract in
+ * `data-table.tsx`: the full-card trigger is an absolute z-10 overlay, the
+ * body carries the pointer-isolation classes, and the actions container is a
+ * sibling of the body (not nested inside it) with relative z-20 stacking.
+ * The long interactive-descendant class string is read from source so fixture
+ * drift cannot hide a missing compiled utility.
+ */
 function readCardPointerClasses(): string {
   const source = readFileSync(
     fileURLToPath(
@@ -76,10 +84,10 @@ test.describe('DataTable clickable card pointer isolation', () => {
               <span role="link" tabindex="0" data-fixture="role-link">Rola link</span>
               <div role="textbox" aria-label="Notatka" tabindex="0" contenteditable="true" data-fixture="contenteditable">Notatka</div>
               <p data-fixture="body-text" style="margin: 0;">Treść karty</p>
-              <div data-slot="data-table-card-actions"
-                   class="relative z-20 mt-3 flex min-w-0 flex-wrap items-center gap-2 border-t border-border pt-3">
-                <button type="button" data-fixture="action-button">Otwórz Alpha</button>
-              </div>
+            </div>
+            <div data-slot="data-table-card-actions" data-fixture="card-actions"
+                 class="relative z-20 mt-3 flex min-w-0 flex-wrap items-center gap-2 border-t border-border pt-3">
+              <button type="button" data-fixture="action-button">Otwórz Alpha</button>
             </div>
           </li>
         </ul>
@@ -108,23 +116,13 @@ test.describe('DataTable clickable card pointer isolation', () => {
         }
       }
 
-      const interactive: Record<string, ElementProbe> = {}
-      const interactiveNames = [
-        'native-button',
-        'native-link',
-        'role-button',
-        'role-link',
-        'contenteditable',
-        'action-button',
-      ]
-
-      for (const name of interactiveNames) {
+      const probeElement = (name: string): ElementProbe => {
         const element = query(`[data-fixture="${name}"]`)
         const rect = element.getBoundingClientRect()
         const style = window.getComputedStyle(element)
         const hit = hitAt(element)
 
-        interactive[name] = {
+        return {
           width: rect.width,
           height: rect.height,
           pointerEvents: style.pointerEvents,
@@ -135,6 +133,21 @@ test.describe('DataTable clickable card pointer isolation', () => {
         }
       }
 
+      const bodyInteractiveNames = [
+        'native-button',
+        'native-link',
+        'role-button',
+        'role-link',
+        'contenteditable',
+      ]
+      const bodyInteractive: Record<string, ElementProbe> = {}
+      for (const name of bodyInteractiveNames) {
+        bodyInteractive[name] = probeElement(name)
+      }
+
+      const actionButton = probeElement('action-button')
+      const actionsElement = query('[data-fixture="card-actions"]')
+      const actionsContainer = probeElement('card-actions')
       const bodyText = query('[data-fixture="body-text"]')
       const cardBody = query('[data-fixture="card-body"]')
       const trigger = query('[data-slot="data-table-card-trigger"]')
@@ -142,7 +155,14 @@ test.describe('DataTable clickable card pointer isolation', () => {
       const triggerStyle = window.getComputedStyle(trigger)
 
       return {
-        interactive,
+        bodyInteractive,
+        actionButton,
+        actionsContainer: {
+          ...actionsContainer,
+          isSiblingOfCardBody:
+            actionsElement.parentElement === cardBody.parentElement &&
+            !cardBody.contains(actionsElement),
+        },
         body: {
           pointerEvents: window.getComputedStyle(bodyText).pointerEvents,
           cardBodyPointerEvents:
@@ -159,7 +179,7 @@ test.describe('DataTable clickable card pointer isolation', () => {
       }
     }, interactiveClasses)
 
-    for (const [name, probe] of Object.entries(result.interactive)) {
+    for (const [name, probe] of Object.entries(result.bodyInteractive)) {
       expect(probe.width, name).toBeGreaterThan(0)
       expect(probe.height, name).toBeGreaterThan(0)
       expect(probe.pointerEvents, name).toBe('auto')
@@ -170,6 +190,29 @@ test.describe('DataTable clickable card pointer isolation', () => {
         `${name} hit ${JSON.stringify(probe.hit)}`,
       ).toBe(true)
     }
+
+    // The actions container is a sibling of the body, not nested inside the
+    // pointer-isolated body, so its own relative/z-20 stacking must provide
+    // isolation above the z-10 overlay trigger.
+    expect(result.actionsContainer.isSiblingOfCardBody).toBe(true)
+    expect(result.actionsContainer.width).toBeGreaterThan(0)
+    expect(result.actionsContainer.height).toBeGreaterThan(0)
+    expect(result.actionsContainer.pointerEvents).toBe('auto')
+    expect(result.actionsContainer.position).toBe('relative')
+    expect(result.actionsContainer.zIndex).toBe('20')
+
+    // The action button does not receive card-body descendant utilities; it
+    // relies on its actions container for stacking and stays normally
+    // positioned/stacked itself.
+    expect(result.actionButton.width).toBeGreaterThan(0)
+    expect(result.actionButton.height).toBeGreaterThan(0)
+    expect(result.actionButton.pointerEvents).toBe('auto')
+    expect(result.actionButton.position).toBe('static')
+    expect(result.actionButton.zIndex).toBe('auto')
+    expect(
+      result.actionButton.hitIsSelf,
+      `action-button hit ${JSON.stringify(result.actionButton.hit)}`,
+    ).toBe(true)
 
     expect(result.body.cardBodyPointerEvents).toBe('none')
     expect(result.body.pointerEvents).toBe('none')

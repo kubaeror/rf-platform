@@ -51,6 +51,61 @@ function LocationProbe() {
   )
 }
 
+function ActionsCapture({
+  onActions,
+}: {
+  onActions: (actions: MapUiActions) => void
+}) {
+  const actions = useMapUiActions()
+
+  useEffect(() => {
+    onActions(actions)
+  }, [actions, onActions])
+
+  return null
+}
+
+function NarrowEphemeralProbes() {
+  const layersOpen = useMapUiLayersOpen()
+  const searchFocusNonce = useMapUiSearchFocusNonce()
+  const losForm = useMapUiLosForm()
+
+  return (
+    <>
+      <output data-testid="layers-open-probe">{String(layersOpen)}</output>
+      <output data-testid="search-focus-probe">{searchFocusNonce}</output>
+      <output data-testid="los-form-probe">
+        {`${losForm.losStationId ?? ''}:${losForm.losChannelKey ?? ''}:${
+          losForm.losTarget
+            ? `${losForm.losTarget.lat},${losForm.losTarget.lon}`
+            : ''
+        }`}
+      </output>
+    </>
+  )
+}
+
+/**
+ * Mounts the real MapUiProvider directly so the test can drive actions while
+ * still letting renderWithProviders skip adding an unused outer provider.
+ */
+const MapPageContentHarness = Object.assign(
+  function MapPageContentHarness({
+    onActions,
+  }: {
+    onActions: (actions: MapUiActions) => void
+  }) {
+    return (
+      <MapUiProvider>
+        <MapPageContent />
+        <NarrowEphemeralProbes />
+        <ActionsCapture onActions={onActions} />
+      </MapUiProvider>
+    )
+  },
+  { ownsMapUiProvider: true as const },
+)
+
 const gridRequests: URL[] = []
 
 function drapGridResponse() {
@@ -181,48 +236,14 @@ describe('MapPage D-RAP grid fetching', () => {
   })
 
   it('keeps MapPageContent and MapView stable for unrelated ephemeral slices', async () => {
-    let actions: MapUiActions | null = null
-
-    function ActionsCapture() {
-      const capturedActions = useMapUiActions()
-
-      useEffect(() => {
-        actions = capturedActions
-      }, [capturedActions])
-
-      return null
-    }
-
-    function NarrowEphemeralProbes() {
-      const layersOpen = useMapUiLayersOpen()
-      const searchFocusNonce = useMapUiSearchFocusNonce()
-      const losForm = useMapUiLosForm()
-
-      return (
-        <>
-          <output data-testid="layers-open-probe">
-            {String(layersOpen)}
-          </output>
-          <output data-testid="search-focus-probe">
-            {searchFocusNonce}
-          </output>
-          <output data-testid="los-form-probe">
-            {`${losForm.losStationId ?? ''}:${losForm.losChannelKey ?? ''}:${
-              losForm.losTarget
-                ? `${losForm.losTarget.lat},${losForm.losTarget.lon}`
-                : ''
-            }`}
-          </output>
-        </>
-      )
-    }
+    const actionsRef: { current: MapUiActions | null } = { current: null }
 
     renderWithProviders(
-      <MapUiProvider>
-        <MapPageContent />
-        <NarrowEphemeralProbes />
-        <ActionsCapture />
-      </MapUiProvider>,
+      <MapPageContentHarness
+        onActions={(capturedActions) => {
+          actionsRef.current = capturedActions
+        }}
+      />,
       { route: '/map?panel=stations' },
     )
 
@@ -239,19 +260,19 @@ describe('MapPage D-RAP grid fetching', () => {
     })
     expect(layersButton).toHaveAttribute('aria-expanded', 'false')
 
-    act(() => actions?.requestSearchFocus())
+    act(() => actionsRef.current?.requestSearchFocus())
     expect(screen.getByTestId('search-focus-probe')).toHaveTextContent('1')
     expect(searchInput).toHaveFocus()
     expect(mapProps.renders).toBe(rendersBefore)
 
-    act(() => actions?.setLosTarget({ lat: 52.1, lon: 21.3 }))
+    act(() => actionsRef.current?.setLosTarget({ lat: 52.1, lon: 21.3 }))
     expect(screen.getByTestId('los-form-probe')).toHaveTextContent(
       ':52.1,21.3',
     )
     expect(screen.getByLabelText('Szerokość docelowa')).toHaveValue(52.1)
     expect(mapProps.renders).toBe(rendersBefore)
 
-    act(() => actions?.setLayersOpen(true))
+    act(() => actionsRef.current?.setLayersOpen(true))
     expect(layersButton).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByTestId('layers-open-probe')).toHaveTextContent('true')
     expect(mapProps.renders).toBe(rendersBefore)
