@@ -20,7 +20,7 @@ RUN apt-get update \
         libssl3t64 \
         openssl \
         openssl-provider-legacy \
-    && apt-get install -y --only-upgrade libc6 libc-bin \
+    && apt-get install -y --only-upgrade libc6 libc-bin login.defs passwd \
     && rm -rf /var/lib/apt/lists/* \
     && rm -f /usr/local/bin/gosu
 
