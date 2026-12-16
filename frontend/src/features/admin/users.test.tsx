@@ -841,6 +841,91 @@ describe('AdminUsersPage', () => {
     expect(searchbox).toHaveValue('anna ')
   })
 
+  it('keeps a pending search draft when a sibling page change commits first', async () => {
+    server.use(usersHandler([makeUser()], 45))
+    const { router } = renderPage('/admin/users?q=ali')
+
+    const searchbox = await screen.findByRole('searchbox', {
+      name: 'Szukaj użytkownika',
+    })
+    expect(searchbox).toHaveValue('ali')
+    expect(await screen.findByText('Strona 1 z 3')).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Następna strona' }),
+    ).toBeEnabled()
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      fireEvent.change(searchbox, { target: { value: 'bob ' } })
+      expect(searchbox).toHaveValue('bob ')
+
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole('button', { name: 'Następna strona' }),
+        )
+      })
+
+      expect(router.state.location.search).toBe('?q=ali&page=2')
+      expect(searchbox).toHaveValue('bob ')
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300)
+      })
+
+      expect(searchbox).toHaveValue('bob ')
+      expect(router.state.location.search).toBe('?q=bob')
+      expect(
+        requests.some((url) => url.searchParams.get('q') === 'bob'),
+      ).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels a pending search debounce when Back changes only sibling params', async () => {
+    server.use(usersHandler([makeUser()], 45))
+    const { router } = renderPage('/admin/users?q=ali')
+
+    const searchbox = await screen.findByRole('searchbox', {
+      name: 'Szukaj użytkownika',
+    })
+    expect(searchbox).toHaveValue('ali')
+    await screen.findByText('anna')
+    await screen.findByText('Strona 1 z 3')
+
+    await act(async () => {
+      await router.navigate('/admin/users?q=ali&page=2')
+    })
+    expect(router.state.location.search).toBe('?q=ali&page=2')
+    await screen.findByText('Strona 2 z 3')
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      fireEvent.change(searchbox, { target: { value: 'bob' } })
+      expect(searchbox).toHaveValue('bob')
+
+      await act(async () => {
+        await router.navigate(-1)
+      })
+
+      expect(router.state.location.search).toBe('?q=ali')
+      expect(searchbox).toHaveValue('ali')
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300)
+      })
+
+      expect(searchbox).toHaveValue('ali')
+      expect(router.state.location.search).toBe('?q=ali')
+      expect(
+        requests.some((url) => url.searchParams.get('q') === 'bob'),
+      ).toBe(false)
+      expect(requests.at(-1)?.searchParams.get('q')).toBe('ali')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('drops invalid params and canonicalizes defaults with replace', async () => {
     server.use(usersHandler([makeUser()]))
     const { router } = renderPage('/admin/users?q=%20&page=0&extra=1')

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 
 import { EmptyState } from '@/components/data/empty-state'
@@ -9,10 +9,12 @@ import { QueryState } from '@/components/data/query-state'
 import { SearchField } from '@/components/data/search-field'
 import { PageHeader } from '@/components/layout/page-header'
 import { Button } from '@/components/ui/button'
-import { useDebouncedValue } from '@/lib/useDebouncedValue'
 import type { UserSummary } from '@/types/api'
 
-import { useOutOfRangePageRecovery } from './adminUrlState'
+import {
+  useDebouncedAdminField,
+  useOutOfRangePageRecovery,
+} from './adminUrlState'
 import {
   generatePassword,
   UserDialog,
@@ -124,14 +126,6 @@ export function UsersPage() {
   const value = parsed.value
   const urlQ = value.q
 
-  const [searchInput, setSearchInput] = useState(urlQ)
-  const debouncedSearchInput = useDebouncedValue(
-    searchInput,
-    ADMIN_USERS_SEARCH_DEBOUNCE_MS,
-  )
-  const pendingSearchRef = useRef(false)
-  const lastCommittedQRef = useRef(urlQ)
-
   const [dialog, setDialog] = useState<DialogState | null>(null)
 
   const writeSearch = useCallback(
@@ -152,6 +146,12 @@ export function UsersPage() {
     },
     [location.hash, location.pathname, navigate],
   )
+
+  const searchField = useDebouncedAdminField({
+    urlValue: urlQ,
+    onCommit: (next) => writeSearch({ ...value, q: next, page: 1 }),
+    delayMs: ADMIN_USERS_SEARCH_DEBOUNCE_MS,
+  })
 
   // Keep the URL canonical: drop unknown/invalid params and omit defaults
   // once, without pushing extra browser history entries.
@@ -180,36 +180,6 @@ export function UsersPage() {
     value,
   ])
 
-  // Follow external URL changes (refresh/back-forward/clear), but do not
-  // overwrite the raw local draft when our own trimmed commit lands.
-  useEffect(() => {
-    if (urlQ === lastCommittedQRef.current) {
-      return
-    }
-
-    lastCommittedQRef.current = urlQ
-    pendingSearchRef.current = false
-    setSearchInput(urlQ)
-  }, [urlQ])
-
-  // Debounce URL writes and API queries together. The visible input keeps raw
-  // spaces while typing; only the committed URL/API query is trimmed.
-  useEffect(() => {
-    if (!pendingSearchRef.current || debouncedSearchInput !== searchInput) {
-      return
-    }
-
-    const committedQ = debouncedSearchInput.trim()
-    pendingSearchRef.current = false
-
-    if (committedQ === urlQ) {
-      return
-    }
-
-    lastCommittedQRef.current = committedQ
-    writeSearch({ ...value, q: committedQ, page: 1 })
-  }, [debouncedSearchInput, searchInput, urlQ, value, writeSearch])
-
   const params = useMemo<AdminUsersParams>(
     () => ({
       q: urlQ || undefined,
@@ -225,7 +195,7 @@ export function UsersPage() {
   const users = data?.users ?? []
   const total = data?.total ?? 0
   const pageCount = Math.max(1, Math.ceil(total / ADMIN_USERS_PAGE_SIZE))
-  const hasSearch = urlQ !== '' || searchInput.trim() !== ''
+  const hasSearch = urlQ !== '' || searchField.value.trim() !== ''
   const recoveringPage = useOutOfRangePageRecovery({
     page: value.page,
     pageSize: ADMIN_USERS_PAGE_SIZE,
@@ -253,9 +223,7 @@ export function UsersPage() {
   }
 
   function clearFilters() {
-    pendingSearchRef.current = false
-    lastCommittedQRef.current = ''
-    setSearchInput('')
+    searchField.reset('')
 
     const next = emptyAdminUsersSearch()
     const targetSearch = buildAdminUsersSearch(next).toString()
@@ -293,11 +261,8 @@ export function UsersPage() {
         <SearchField
           label="Szukaj użytkownika"
           placeholder="Szukaj po nazwie użytkownika"
-          value={searchInput}
-          onChange={(next) => {
-            pendingSearchRef.current = true
-            setSearchInput(next)
-          }}
+          value={searchField.value}
+          onChange={searchField.onChange}
           className="min-w-0 flex-1 basis-64"
         />
       </FilterBar>

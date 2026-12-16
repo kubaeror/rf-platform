@@ -3112,7 +3112,7 @@ recent, then `/map` → **Live** and confirm the four sections render. Open
 `/analytics` and confirm the six cards, band/operator/region/freshness tables,
 and the empty state when the dataset has no active stations. Open a current
 station detail and confirm **W pobliżu** groups/counts, then switch to a
-historical snapshot and confirm **Dane bieżące niedostępne dla snapshotu**.
+historical snapshot and confirm **Dane bieżące niedostępne dla migawki**.
 Open `/open-data` → **Morze**, confirm the five sections and the default-off map
 layers render, and check the bathymetry **nie do nawigacji** warning. Open
 `/open-data` → **Infrastruktura sieci**, confirm the Atlas table, the `RIPE

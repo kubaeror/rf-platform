@@ -113,6 +113,14 @@ test.describe('error states and recovery accessibility', () => {
     await errorScreen.getByRole('link', { name: 'Wróć do mapy' }).click()
     await expect(page).toHaveURL(/\/map$/)
     await waitForRouteReady(page, { region: 'Mapa stacji' })
+    issues.expectClean({
+      allowFailedResponses: [/^404 .*\/assets\/BtsPage-[^/]+\.js$/],
+      allowConsoleErrors: [
+        /Failed to load resource.*\b404\b/,
+        /dynamically imported module/i,
+      ],
+    })
+    await expectNoSeriousAxeViolations(page)
   })
 
   test('nested open-data route failure renders an h2 error under the layout h1 and passes axe', async ({

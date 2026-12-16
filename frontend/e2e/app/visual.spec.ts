@@ -113,7 +113,7 @@ test.describe('visual baselines', () => {
   test('open-data external links baseline', async ({ page }, testInfo) => {
     test.skip(
       testInfo.project.name === 'app-mobile',
-      'The external-links inventory is captured on desktop; mobile is covered by operators and dialogs.',
+      'The external-links inventory is captured on desktop and tablet; mobile is covered by operators and dialogs.',
     )
     await prepareFixturePage(page, { auth: true })
     const issues = watchPageIssues(page)

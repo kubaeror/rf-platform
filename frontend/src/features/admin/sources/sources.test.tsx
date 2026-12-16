@@ -518,6 +518,86 @@ describe('AdminSourcesPage', () => {
     })
   })
 
+  it('keeps a pending search draft across a sibling sort commit and commits both', async () => {
+    server.use(sourcesHandler(() => [makeSource()]))
+    const { router } = renderApp({ route: '/admin/sources?q=rrl' })
+
+    const searchbox = await screen.findByRole('searchbox', {
+      name: 'Szukaj źródła',
+    })
+    expect(searchbox).toHaveValue('rrl')
+    expect(await screen.findByText('RRL registry')).toBeInTheDocument()
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      fireEvent.change(searchbox, { target: { value: 'pzk ' } })
+      expect(searchbox).toHaveValue('pzk ')
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100)
+      })
+
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole('button', { name: 'Nazwa — sortuj' }),
+        )
+      })
+
+      expect(router.state.location.search).toBe('?q=rrl&sort=name&order=asc')
+      expect(searchbox).toHaveValue('pzk ')
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200)
+      })
+
+      expect(searchbox).toHaveValue('pzk ')
+      expect(router.state.location.search).toBe('?q=pzk&sort=name&order=asc')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels a pending search debounce when Back changes only sibling params', async () => {
+    server.use(sourcesHandler(() => [makeSource()]))
+    const { router } = renderApp({ route: '/admin/sources?q=rrl' })
+
+    const searchbox = await screen.findByRole('searchbox', {
+      name: 'Szukaj źródła',
+    })
+    expect(searchbox).toHaveValue('rrl')
+    expect(await screen.findByText('RRL registry')).toBeInTheDocument()
+
+    await act(async () => {
+      await router.navigate('/admin/sources?q=rrl&category=UKE_PL')
+    })
+    expect(router.state.location.search).toBe('?q=rrl&category=UKE_PL')
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      fireEvent.change(searchbox, { target: { value: 'pzk' } })
+      expect(searchbox).toHaveValue('pzk')
+
+      await act(async () => {
+        await router.navigate(-1)
+      })
+
+      expect(router.state.location.search).toBe('?q=rrl')
+      expect(searchbox).toHaveValue('rrl')
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300)
+      })
+
+      expect(searchbox).toHaveValue('rrl')
+      expect(router.state.location.search).toBe('?q=rrl')
+      expect(
+        requests.some((url) => url.searchParams.get('q') === 'pzk'),
+      ).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('drops invalid params, omits defaults with replace, debounces search and clears filters', async () => {
     server.use(sourcesHandler(() => [makeSource()]))
     const user = userEvent.setup()

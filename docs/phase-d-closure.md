@@ -87,7 +87,7 @@ Neither slice merges sources, writes UKE tables, adds a source key, or exposes
 ### D4 — Nearby station panel
 
 - Section **„W pobliżu”** in the station detail drawer for current data.
-- Historical mode shows **„Dane bieżące niedostępne dla snapshotu”** and does
+- Historical mode shows **„Dane bieżące niedostępne dla migawki”** and does
   not issue a nearby request.
 - Group headers show the pre-cap count and group licence/attribution; truncated
   groups show “Pokazano X z Y”. Items use the id when the name is null, a

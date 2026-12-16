@@ -572,6 +572,97 @@ describe('BtsPage', () => {
     })
   })
 
+  it('keeps a pending search draft across a sibling page change and commits it', async () => {
+    server.use(btsListHandler(makeList([makeSite()], { total: 250 })))
+    renderPage('/bts?q=Orange')
+
+    const searchbox = await screen.findByRole('searchbox', {
+      name: 'Szukaj stacji bazowych',
+    })
+    expect(searchbox).toHaveValue('Orange')
+    await findRow(ORANGE_KEY)
+    expect(screen.getByText('Strona 1 z 5')).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Następna strona' }),
+    ).toBeEnabled()
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      fireEvent.change(searchbox, { target: { value: 'Orange LTE ' } })
+      expect(searchbox).toHaveValue('Orange LTE ')
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100)
+      })
+
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole('button', { name: 'Następna strona' }),
+        )
+      })
+
+      expect(screen.getByTestId('location').textContent).toBe(
+        '/bts?q=Orange&page=2',
+      )
+      expect(searchbox).toHaveValue('Orange LTE ')
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200)
+      })
+
+      expect(screen.getByTestId('location').textContent).toBe(
+        '/bts?q=Orange+LTE',
+      )
+      expect(searchbox).toHaveValue('Orange LTE ')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels a pending search debounce when Back changes only sibling params', async () => {
+    server.use(btsListHandler(makeList([makeSite()], { total: 250 })))
+    const { router } = renderApp({ route: '/bts?q=Orange' })
+
+    const searchbox = await screen.findByRole('searchbox', {
+      name: 'Szukaj stacji bazowych',
+    })
+    expect(searchbox).toHaveValue('Orange')
+    await findRow(ORANGE_KEY)
+
+    await act(async () => {
+      await router.navigate('/bts?q=Orange&page=2')
+    })
+    expect(router.state.location.search).toBe('?q=Orange&page=2')
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      fireEvent.change(searchbox, { target: { value: 'Orange LTE' } })
+      expect(searchbox).toHaveValue('Orange LTE')
+
+      await act(async () => {
+        await router.navigate(-1)
+      })
+
+      expect(router.state.location.search).toBe('?q=Orange')
+      expect(searchbox).toHaveValue('Orange')
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300)
+      })
+
+      expect(searchbox).toHaveValue('Orange')
+      expect(router.state.location.search).toBe('?q=Orange')
+      expect(
+        listRequests.some(
+          (url) => url.searchParams.get('q') === 'Orange LTE',
+        ),
+      ).toBe(false)
+      expect(listRequests.at(-1)?.searchParams.get('q')).toBe('Orange')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('restores filters and page from a refreshable URL and writes changes back', async () => {
     const user = userEvent.setup()
     server.use(btsListHandler(makeList([makeSite()], { total: 250 })))

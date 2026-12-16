@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 
 import { EmptyState } from '@/components/data/empty-state'
@@ -20,7 +20,7 @@ import { POLAND_BOUNDS } from '@/features/map/mapConfig'
 import { mapHref } from '@/features/map/mapLinks'
 import { defaultMapLayersWith } from '@/features/map/mapSearch'
 import { OPEN_DATA_PAGE_SIZE } from '@/features/open-data/useOpenData'
-import { useDebouncedValue } from '@/lib/useDebouncedValue'
+import { useDebouncedUrlField } from '@/lib/useDebouncedUrlField'
 import type { BtsListParams, BtsSiteSummary } from '@/types/api'
 
 import { BtsDetailDrawer } from './BtsDetailDrawer'
@@ -113,13 +113,6 @@ export function BtsPage() {
   )
   const value = parsed.value
   const urlQ = value.q
-  const [searchInput, setSearchInput] = useState(urlQ)
-  const debouncedSearchInput = useDebouncedValue(
-    searchInput,
-    SEARCH_DEBOUNCE_MS,
-  )
-  const lastCommittedQRef = useRef(urlQ)
-  const pendingSearchRef = useRef(false)
   // The content route is outside the `/map` provider, so catalog queries use
   // the fixed nationwide Poland bounds instead of hidden global map viewport
   // state.
@@ -139,6 +132,12 @@ export function BtsPage() {
     },
     [location.hash, location.pathname, navigate],
   )
+
+  const searchField = useDebouncedUrlField({
+    urlValue: urlQ,
+    onCommit: (next) => writeSearch({ ...value, q: next, page: 1 }),
+    delayMs: SEARCH_DEBOUNCE_MS,
+  })
 
   // Keep the URL canonical: drop unknown/invalid params and omitted defaults
   // once, without pushing extra browser history entries.
@@ -169,36 +168,6 @@ export function BtsPage() {
     value,
   ])
 
-  // Follow external URL changes (refresh/back-forward/filter clear), but do
-  // not overwrite the raw local draft when our own trimmed commit lands.
-  useEffect(() => {
-    if (urlQ === lastCommittedQRef.current) {
-      return
-    }
-
-    lastCommittedQRef.current = urlQ
-    pendingSearchRef.current = false
-    setSearchInput(urlQ)
-  }, [urlQ])
-
-  // Debounce URL writes and API queries together. The visible input keeps raw
-  // spaces while typing; only the committed URL/API query is trimmed.
-  useEffect(() => {
-    if (!pendingSearchRef.current || debouncedSearchInput !== searchInput) {
-      return
-    }
-
-    const committedQ = debouncedSearchInput.trim()
-    pendingSearchRef.current = false
-
-    if (committedQ === urlQ) {
-      return
-    }
-
-    lastCommittedQRef.current = committedQ
-    writeSearch({ ...value, q: committedQ, page: 1 })
-  }, [debouncedSearchInput, searchInput, urlQ, value, writeSearch])
-
   function updateListSearch(patch: Partial<BtsSearch>) {
     writeSearch({
       ...value,
@@ -208,9 +177,7 @@ export function BtsPage() {
   }
 
   function clearFilters() {
-    pendingSearchRef.current = false
-    lastCommittedQRef.current = ''
-    setSearchInput('')
+    searchField.reset('')
     writeSearch({
       ...emptyBtsSearch(),
       site: value.site,
@@ -272,7 +239,7 @@ export function BtsPage() {
   const sites = data?.items ?? []
   const hasActiveFilters =
     value.source !== BTS_ALL ||
-    searchInput.trim() !== '' ||
+    searchField.value.trim() !== '' ||
     value.operator !== BTS_ALL ||
     value.network !== BTS_ALL ||
     value.status !== BTS_ALL
@@ -304,11 +271,8 @@ export function BtsPage() {
         <SearchField
           label="Szukaj stacji bazowych"
           placeholder="operator, pozwolenie, identyfikator stacji lub CID"
-          value={searchInput}
-          onChange={(next) => {
-            pendingSearchRef.current = true
-            setSearchInput(next)
-          }}
+          value={searchField.value}
+          onChange={searchField.onChange}
           className="min-w-0 flex-1 basis-64"
         />
 

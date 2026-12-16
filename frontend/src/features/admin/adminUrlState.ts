@@ -1,7 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 
-import { useDebouncedValue } from '@/lib/useDebouncedValue'
+import {
+  useDebouncedUrlField,
+  type DebouncedUrlFieldController,
+  type DebouncedUrlFieldOptions,
+} from '@/lib/useDebouncedUrlField'
 
 export interface AdminSearchParseResult<T> {
   value: T
@@ -248,83 +252,17 @@ export function useAdminSearchState<T>({
   }
 }
 
-export interface DebouncedAdminFieldOptions {
-  /** Committed value from the URL. */
-  urlValue: string
-  onCommit: (value: string) => void
-  normalize?: (value: string) => string | null
-  delayMs?: number
-}
-
-export interface DebouncedAdminFieldController {
-  value: string
-  onChange: (value: string) => void
-  reset: (value?: string) => void
-}
+export type DebouncedAdminFieldOptions = DebouncedUrlFieldOptions
+export type DebouncedAdminFieldController = DebouncedUrlFieldController
 
 /**
- * Local draft for a text filter backed by the URL. The visible input updates
- * immediately (preserving spaces while typing); URL/API commits are debounced
- * and normalized, and external URL changes (back/forward/clear) replace the
- * draft.
+ * Local draft for an admin or catalog text filter backed by the URL. Delegates
+ * to the shared URL-field hook so sibling PUSH/REPLACE navigations keep a
+ * pending draft/timer while Back/forward and external URL changes adopt the
+ * URL value.
  */
-export function useDebouncedAdminField({
-  urlValue,
-  onCommit,
-  normalize = (value) => value.trim(),
-  delayMs = 250,
-}: DebouncedAdminFieldOptions): DebouncedAdminFieldController {
-  const [draft, setDraft] = useState(urlValue)
-  const debounced = useDebouncedValue(draft, delayMs)
-  const lastCommittedRef = useRef(urlValue)
-  const pendingRef = useRef(false)
-  const normalizeRef = useRef(normalize)
-  const onCommitRef = useRef(onCommit)
-
-  useEffect(() => {
-    normalizeRef.current = normalize
-    onCommitRef.current = onCommit
-  }, [normalize, onCommit])
-
-  useEffect(() => {
-    if (urlValue === lastCommittedRef.current) {
-      return
-    }
-
-    lastCommittedRef.current = urlValue
-    pendingRef.current = false
-    setDraft(urlValue)
-  }, [urlValue])
-
-  useEffect(() => {
-    if (!pendingRef.current || debounced !== draft) {
-      return
-    }
-
-    pendingRef.current = false
-    const committed = normalizeRef.current(debounced)
-    if (committed === null) {
-      return
-    }
-
-    lastCommittedRef.current = committed
-    if (committed === urlValue) {
-      return
-    }
-
-    onCommitRef.current(committed)
-  }, [debounced, draft, urlValue])
-
-  const onChange = useCallback((next: string) => {
-    pendingRef.current = true
-    setDraft(next)
-  }, [])
-
-  const reset = useCallback((next = '') => {
-    pendingRef.current = false
-    lastCommittedRef.current = next
-    setDraft(next)
-  }, [])
-
-  return { value: draft, onChange, reset }
+export function useDebouncedAdminField(
+  options: DebouncedAdminFieldOptions,
+): DebouncedAdminFieldController {
+  return useDebouncedUrlField(options)
 }
