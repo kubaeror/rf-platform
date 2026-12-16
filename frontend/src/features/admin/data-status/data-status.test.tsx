@@ -1,10 +1,12 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse, type JsonBodyType } from 'msw'
+import { Route, Routes } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { UserMenu } from '@/features/shell/UserMenu'
-import { AdminDataStatusPage } from '@/routes/AdminDataStatusPage'
+import { RequireAdmin } from '@/features/auth/RequireAdmin'
+import { RequireAuth } from '@/features/auth/RequireAuth'
+import { DataStatusPage as AdminDataStatusPage } from '@/features/admin/data-status/DataStatusPage'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import type {
@@ -39,6 +41,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 function makeRunRef(
@@ -256,9 +259,30 @@ function meHandler(role: Role) {
 }
 
 function renderPage() {
-  return renderWithProviders(<AdminDataStatusPage />, {
-    route: '/admin/data-status',
-  })
+  return renderWithProviders(
+    <Routes>
+      <Route element={<RequireAuth />}>
+        <Route element={<RequireAdmin />}>
+          <Route path="*" element={<AdminDataStatusPage />} />
+        </Route>
+      </Route>
+    </Routes>,
+    { route: '/admin/data-status' },
+  )
+}
+
+function installMobileMatchMedia() {
+  const mediaQuery = {
+    matches: true,
+    media: '(max-width: 767px)',
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(() => false),
+  }
+  vi.stubGlobal('matchMedia', vi.fn(() => mediaQuery))
 }
 
 /**
@@ -396,6 +420,9 @@ describe('AdminDataStatusPage', () => {
     const row = within(table).getByTestId('active-ingest-run-row')
 
     expect(within(row).getByText('RRL')).toBeInTheDocument()
+    expect(
+      within(row).getByText('Rejestr RRL (UKE)'),
+    ).toBeInTheDocument()
     expect(within(row).getByText('Zapis')).toBeInTheDocument()
     expect(within(row).getByText('25%')).toBeInTheDocument()
     expect(within(row).getAllByText('250')).toHaveLength(2)
@@ -431,7 +458,11 @@ describe('AdminDataStatusPage', () => {
     expect(rows).toHaveLength(2)
 
     expect(within(rows[0]).getByText('RRL')).toBeInTheDocument()
-    expect(within(rows[0]).getByText('OK')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('Aktualna')).toHaveAttribute(
+      'data-variant',
+      'success',
+    )
+    expect(within(rows[0]).queryByText('OK')).not.toBeInTheDocument()
     expect(within(rows[0]).getByText('Odczytane: 100')).toBeInTheDocument()
     expect(within(rows[0]).getByText('Pominięte: 3')).toBeInTheDocument()
     expect(within(rows[0]).getByText('Scalone: 4')).toBeInTheDocument()
@@ -440,10 +471,11 @@ describe('AdminDataStatusPage', () => {
     expect(within(rows[0]).getByText('Wygaszone: 2')).toBeInTheDocument()
 
     expect(within(rows[1]).getByText('PWP')).toBeInTheDocument()
-    expect(within(rows[1]).getByText('STALE')).toHaveAttribute(
+    expect(within(rows[1]).getByText('Nieaktualna')).toHaveAttribute(
       'data-variant',
       'destructive',
     )
+    expect(within(rows[1]).queryByText('STALE')).not.toBeInTheDocument()
     expect(within(rows[1]).getAllByText('Brak')).toHaveLength(2)
   })
 
@@ -621,11 +653,16 @@ describe('AdminDataStatusPage', () => {
 
     renderPage()
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Nie udało się pobrać statusu danych.',
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
     )
+    expect(alert).not.toHaveTextContent('baza danych niedostępna')
+    expect(screen.queryByTestId('summary-stations')).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
+    await user.click(
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
 
     expect(await screen.findByTestId('summary-stations')).toBeInTheDocument()
     expect(calls).toBe(2)
@@ -644,9 +681,12 @@ describe('AdminDataStatusPage', () => {
     expect(rows).toHaveLength(2)
 
     expect(within(rows[0]).getByText('brandmeister')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('BrandMeister')).toBeInTheDocument()
     expect(within(rows[0]).getByText('Włączony')).toBeInTheDocument()
-    expect(within(rows[0]).getByText('FETCH')).toBeInTheDocument()
-    expect(within(rows[0]).getByText('HTTP')).toBeInTheDocument()
+    expect(
+      within(rows[0]).getByText('Odpytywanie na żywo'),
+    ).toBeInTheDocument()
+    expect(within(rows[0]).getByText('HTTP (JSON)')).toBeInTheDocument()
     expect(within(rows[0]).getByText('Działa')).toHaveAttribute(
       'data-variant',
       'success',
@@ -656,10 +696,15 @@ describe('AdminDataStatusPage', () => {
       'success',
     )
     expect(within(rows[0]).getByText('30 s temu')).toBeInTheDocument()
+    expect(within(rows[0]).queryByText('FETCH')).not.toBeInTheDocument()
+    expect(within(rows[0]).queryByText('LIVE_POLL')).not.toBeInTheDocument()
 
     expect(within(rows[1]).getByText('sondehub')).toBeInTheDocument()
-    expect(within(rows[1]).getByText('FETCH')).toBeInTheDocument()
-    expect(within(rows[1]).getByText('WS')).toBeInTheDocument()
+    expect(within(rows[1]).getByText('SondeHub')).toBeInTheDocument()
+    expect(
+      within(rows[1]).getByText('Strumień na żywo'),
+    ).toBeInTheDocument()
+    expect(within(rows[1]).getByText('WebSocket')).toBeInTheDocument()
     expect(within(rows[1]).getByText('Nieudany')).toHaveAttribute(
       'data-variant',
       'destructive',
@@ -842,31 +887,47 @@ describe('AdminDataStatusPage', () => {
   })
 })
 
-describe('data status navigation', () => {
-  it('shows the status link to an admin', async () => {
-    server.use(meHandler('admin'))
-    const user = userEvent.setup()
+describe('AdminDataStatusPage mobile cards', () => {
+  it('renders active runs, sources and workers as mobile cards with Polish labels', async () => {
+    installMobileMatchMedia()
+    server.use(
+      dataStatusHandler(() => makeDataStatus()),
+      ingestRunsHandler(() => pagePayload([makeIngestRun()])),
+    )
 
-    renderWithProviders(<UserMenu />)
+    renderPage()
 
-    await user.click(await screen.findByRole('button', { name: /tester/ }))
-
+    const active = await screen.findByTestId('active-ingest-runs-table')
     expect(
-      await screen.findByRole('menuitem', { name: 'Status danych' }),
-    ).toHaveAttribute('href', '/admin/data-status')
-  })
-
-  it('hides the status link from a normal user', async () => {
-    server.use(meHandler('user'))
-    const user = userEvent.setup()
-
-    renderWithProviders(<UserMenu />)
-
-    await user.click(await screen.findByRole('button', { name: /tester/ }))
-    await screen.findByRole('menuitem', { name: 'Zmień hasło' })
-
+      active.querySelector('[data-slot="data-table"]'),
+    ).toHaveAttribute('data-mode', 'cards')
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+    const runCard = await screen.findByTestId('active-ingest-run-row')
     expect(
-      screen.queryByRole('menuitem', { name: 'Status danych' }),
+      within(runCard).getByText('Rejestr RRL (UKE)'),
+    ).toBeInTheDocument()
+    expect(within(runCard).getByText('Zapis')).toBeInTheDocument()
+
+    const sources = await screen.findByTestId('data-status-sources-table')
+    expect(
+      sources.querySelector('[data-slot="data-table"]'),
+    ).toHaveAttribute('data-mode', 'cards')
+    const sourceCard = within(sources).getAllByTestId(
+      'data-status-source-row',
+    )[0]
+    expect(within(sourceCard).getByText('Aktualna')).toBeInTheDocument()
+    expect(within(sourceCard).queryByText('OK')).not.toBeInTheDocument()
+
+    const workers = await screen.findByTestId('data-status-workers-table')
+    const workerCards = within(workers).getAllByTestId(
+      'data-status-worker-row',
+    )
+    expect(workerCards).toHaveLength(2)
+    expect(
+      within(workerCards[0]).getByText('Odpytywanie na żywo'),
+    ).toBeInTheDocument()
+    expect(
+      within(workerCards[0]).queryByText('LIVE_POLL'),
     ).not.toBeInTheDocument()
   })
 })

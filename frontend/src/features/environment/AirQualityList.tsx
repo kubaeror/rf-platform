@@ -1,9 +1,18 @@
-import { Search } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo } from 'react'
 
+import {
+  DataTable,
+  type DataTableColumn,
+} from '@/components/data/data-table'
+import { ErrorState } from '@/components/data/error-state'
+import { FilterBar } from '@/components/data/filter-bar'
+import { LoadingState } from '@/components/data/loading-state'
+import { Pagination } from '@/components/data/pagination'
+import { QueryState } from '@/components/data/query-state'
+import { SearchField } from '@/components/data/search-field'
+import { StatusBadge } from '@/components/data/status-badge'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import { Field } from '@/components/ui/field'
 import {
   Select,
   SelectContent,
@@ -11,20 +20,32 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
 import { EMPTY_VALUE, formatCount } from '@/lib/format'
-import type { AirQualityStation } from '@/types/api'
+import type {
+  AirQualityStation,
+  AirQualityStationsParams,
+} from '@/types/api'
 
-import { OPEN_DATA_PAGE_SIZE, useDebouncedValue } from '../open-data/useOpenData'
+import {
+  OpenDataAttribution,
+  OpenDataEmptyState,
+  OpenDataNote,
+  OpenDataSummary,
+} from '../open-data/OpenDataParts'
+import {
+  buildAirQualitySearch,
+  emptyAirQualitySearch,
+  OPEN_DATA_ALL,
+  parseAirQualitySearch,
+} from '../open-data/openDataSearch'
+import { OPEN_DATA_PAGE_SIZE } from '../open-data/useOpenData'
+import {
+  useDebouncedUrlField,
+  useSectionSearch,
+} from '../open-data/useOpenDataSearch'
 import {
   AIR_QUALITY_ATTRIBUTION,
+  AIR_QUALITY_BADGE_TEXT_COLOR,
   AIR_QUALITY_CATEGORIES,
   AIR_QUALITY_LICENSE,
   AIR_QUALITY_MISSING_COLOR,
@@ -40,72 +61,10 @@ import {
   useAirQualitySummary,
 } from './useAirQuality'
 
-const ALL = 'ALL'
-
 const AQI_FILTER_OPTIONS = AIR_QUALITY_CATEGORIES.map((label, value) => ({
   value: String(value),
   label: `${value} — ${label}`,
 }))
-
-function FilterSelect({
-  label,
-  ariaLabel,
-  value,
-  onChange,
-  children,
-}: {
-  label: string
-  ariaLabel: string
-  value: string
-  onChange: (value: string) => void
-  children: ReactNode
-}) {
-  return (
-    <div className="flex flex-col gap-1">
-      <span className="text-xs text-muted-foreground">{label}</span>
-      <Select value={value} onValueChange={onChange}>
-        <SelectTrigger aria-label={ariaLabel} className="w-52">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>{children}</SelectContent>
-      </Select>
-    </div>
-  )
-}
-
-function SearchField({
-  label,
-  ariaLabel,
-  placeholder,
-  value,
-  onChange,
-}: {
-  label: string
-  ariaLabel: string
-  placeholder: string
-  value: string
-  onChange: (value: string) => void
-}) {
-  return (
-    <div className="flex flex-col gap-1">
-      <span className="text-xs text-muted-foreground">{label}</span>
-      <div className="relative">
-        <Search
-          aria-hidden="true"
-          className="pointer-events-none absolute top-1/2 left-2 size-4 -translate-y-1/2 text-muted-foreground"
-        />
-        <Input
-          type="search"
-          aria-label={ariaLabel}
-          placeholder={placeholder}
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-          className="w-64 pl-8"
-        />
-      </div>
-    </div>
-  )
-}
 
 function AqiBadge({ station }: { station: AirQualityStation }) {
   if (station.aqi === null) {
@@ -130,139 +89,113 @@ function AqiBadge({ station }: { station: AirQualityStation }) {
       data-testid="aqi-badge"
       data-aqi={station.aqi}
       variant="outline"
-      style={{ backgroundColor: color, color: '#0f172a' }}
+      style={{ backgroundColor: color, color: AIR_QUALITY_BADGE_TEXT_COLOR }}
     >
-      {airQualityCategoryLabel(station.category, station.aqi)} · {station.aqi}
+      {airQualityCategoryLabel(station.category, station.aqi)} ·{' '}
+      {station.aqi}
     </Badge>
   )
 }
 
-function StationsTable({ stations }: { stations: AirQualityStation[] }) {
-  return (
-    <div className="rounded-lg border border-border">
-      <Table data-testid="air-quality-table">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Stacja</TableHead>
-            <TableHead>Miasto</TableHead>
-            <TableHead>Indeks AQI</TableHead>
-            <TableHead>Obserwacja źródła</TableHead>
-            <TableHead>Status</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {stations.map((station) => (
-            <TableRow key={station.id} data-testid="air-quality-row">
-              <TableCell>
-                <div className="flex max-w-80 flex-col gap-0.5 whitespace-normal">
-                  <span className="font-medium">{station.name}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {station.external_id}
-                  </span>
-                </div>
-              </TableCell>
-              <TableCell>{station.city ?? EMPTY_VALUE}</TableCell>
-              <TableCell>
-                <AqiBadge station={station} />
-              </TableCell>
-              <TableCell className="text-muted-foreground">
-                {formatAirQualityObservedAt(station.observed_at)}
-              </TableCell>
-              <TableCell>
-                {station.stale ? (
-                  <Badge variant="destructive">Nieaktualne</Badge>
-                ) : (
-                  <Badge variant="success">Aktualne</Badge>
-                )}
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
-  )
-}
+const columns: DataTableColumn<AirQualityStation>[] = [
+  {
+    id: 'station',
+    header: 'Stacja',
+    mobile: 'title',
+    cell: (station) => (
+      <div className="flex min-w-0 flex-col gap-0.5 whitespace-normal">
+        <span className="font-medium break-words">{station.name}</span>
+        <span className="text-xs break-all text-muted-foreground">
+          {station.external_id}
+        </span>
+      </div>
+    ),
+  },
+  {
+    id: 'city',
+    header: 'Miasto',
+    mobile: 'meta',
+    cell: (station) => station.city ?? EMPTY_VALUE,
+  },
+  {
+    id: 'aqi',
+    header: 'Indeks AQI',
+    mobile: 'body',
+    cell: (station) => <AqiBadge station={station} />,
+  },
+  {
+    id: 'observed',
+    header: 'Obserwacja źródła',
+    mobile: 'body',
+    cell: (station) => (
+      <span className="text-muted-foreground">
+        {formatAirQualityObservedAt(station.observed_at)}
+      </span>
+    ),
+  },
+  {
+    id: 'status',
+    header: 'Status',
+    mobile: 'meta',
+    cell: (station) =>
+      station.stale ? (
+        <StatusBadge tone="danger">Nieaktualne</StatusBadge>
+      ) : (
+        <StatusBadge tone="success">Aktualne</StatusBadge>
+      ),
+  },
+]
 
 function Summary({
-  summary,
+  query,
 }: {
-  summary: ReturnType<typeof useAirQualitySummary>['data']
+  query: ReturnType<typeof useAirQualitySummary>
 }) {
+  if (query.isPending) {
+    return (
+      <div data-testid="air-quality-summary-loading">
+        <LoadingState variant="inline" />
+      </div>
+    )
+  }
+
+  if (query.isError) {
+    return (
+      <ErrorState
+        message="Nie udało się pobrać podsumowania jakości powietrza."
+        onRetry={() => query.refetch({ throwOnError: true })}
+      />
+    )
+  }
+
+  const summary = query.data
   if (!summary) {
     return null
   }
 
+  const worstCategory = airQualityCategoryLabel(
+    summary.worst_category,
+    summary.worst_aqi,
+  )
+
   return (
-    <div
-      data-testid="air-quality-summary"
-      className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-border bg-card/60 px-3 py-2 text-sm"
-    >
+    <OpenDataSummary testId="air-quality-summary">
       <span>{`Stacje: ${formatCount(summary.station_count)}`}</span>
       <span>{`Z indeksem AQI: ${formatCount(summary.station_with_aqi_count)}`}</span>
       {summary.worst_category !== null ? (
         <span>
-          {`Najgorszy: ${summary.worst_category} (${summary.worst_aqi ?? EMPTY_VALUE})`}
+          {`Najgorszy: ${worstCategory} (${summary.worst_aqi ?? EMPTY_VALUE})`}
         </span>
       ) : null}
       <span className="text-muted-foreground">
         {`Stan danych: ${formatAirQualityObservedAt(summary.as_of)}`}
       </span>
       {summary.stale ? (
-        <Badge variant="destructive">Dane nieaktualne</Badge>
+        <StatusBadge tone="danger">Dane nieaktualne</StatusBadge>
       ) : (
-        <Badge variant="success">Dane aktualne</Badge>
+        <StatusBadge tone="success">Dane aktualne</StatusBadge>
       )}
-    </div>
-  )
-}
-
-function Pagination({
-  total,
-  offset,
-  isFetching,
-  onOffsetChange,
-}: {
-  total: number
-  offset: number
-  isFetching: boolean
-  onOffsetChange: (offset: number) => void
-}) {
-  const pageCount = Math.max(1, Math.ceil(total / OPEN_DATA_PAGE_SIZE))
-  const page = Math.floor(offset / OPEN_DATA_PAGE_SIZE) + 1
-  const canGoPrevious = offset > 0
-  const canGoNext = offset + OPEN_DATA_PAGE_SIZE < total
-
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <span className="text-xs text-muted-foreground">
-        {isFetching ? 'Ładowanie…' : `Łącznie: ${formatCount(total)}`}
-      </span>
-      <div className="flex items-center gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={!canGoPrevious || isFetching}
-          onClick={() =>
-            onOffsetChange(Math.max(0, offset - OPEN_DATA_PAGE_SIZE))
-          }
-        >
-          Poprzednia strona
-        </Button>
-        <span className="text-xs text-muted-foreground">
-          Strona {page} z {pageCount}
-        </span>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={!canGoNext || isFetching}
-          onClick={() => onOffsetChange(offset + OPEN_DATA_PAGE_SIZE)}
-        >
-          Następna strona
-        </Button>
-      </div>
-    </div>
+    </OpenDataSummary>
   )
 }
 
@@ -272,138 +205,161 @@ function Pagination({
  * attribution, the CC BY 4.0 licence and a processed/aggregated data note.
  */
 export function AirQualityList() {
-  const [search, setSearch] = useState('')
-  const [aqi, setAqi] = useState(ALL)
-  const [offset, setOffset] = useState(0)
-  const debouncedSearch = useDebouncedValue(search)
-  const query = debouncedSearch.trim()
+  const { value, writeSearch } = useSectionSearch({
+    parse: parseAirQualitySearch,
+    build: buildAirQualitySearch,
+  })
+  const searchField = useDebouncedUrlField({
+    urlValue: value.q,
+    onCommit: (next) => writeSearch({ ...value, q: next, page: 1 }),
+  })
 
-  const params = useMemo(
+  const params = useMemo<AirQualityStationsParams>(
     () => ({
-      q: query || undefined,
-      aqi: aqi === ALL ? undefined : Number(aqi),
+      q: value.q || undefined,
+      aqi: value.aqi === OPEN_DATA_ALL ? undefined : Number(value.aqi),
       limit: OPEN_DATA_PAGE_SIZE,
-      offset,
+      offset: (value.page - 1) * OPEN_DATA_PAGE_SIZE,
     }),
-    [aqi, offset, query],
+    [value.aqi, value.page, value.q],
   )
 
   const summaryQuery = useAirQualitySummary()
-  const { data, isPending, isError, isFetching, refetch } =
-    useAirQualityStations(params)
+  const {
+    data,
+    isPending,
+    isError,
+    isFetching,
+    isPlaceholderData,
+    error,
+    refetch,
+  } = useAirQualityStations(params)
   const stations = data?.items ?? []
   const total = data?.total ?? 0
-  const hasActiveFilters = search.trim() !== '' || aqi !== ALL
+  const hasActiveFilters =
+    value.aqi !== OPEN_DATA_ALL || searchField.value.trim() !== ''
+  const queryPending =
+    !isError && (isPending || (isPlaceholderData && stations.length === 0))
+  const queryEmpty = !isError && !queryPending && stations.length === 0
 
   function clearFilters() {
-    setSearch('')
-    setAqi(ALL)
-    setOffset(0)
+    searchField.reset('')
+    writeSearch(emptyAirQualitySearch())
   }
 
   return (
-    <div className="flex flex-col gap-4" data-testid="open-data-air-quality">
-      <div className="flex flex-wrap items-end gap-3">
+    <div
+      className="flex min-w-0 flex-col gap-4"
+      data-testid="open-data-air-quality"
+    >
+      <FilterBar onClear={clearFilters} hasActiveFilters={hasActiveFilters}>
         <SearchField
           label="Szukaj"
           ariaLabel="Szukaj stacji jakości powietrza"
           placeholder="nazwa, miasto lub województwo"
-          value={search}
-          onChange={(value) => {
-            setOffset(0)
-            setSearch(value)
-          }}
+          value={searchField.value}
+          onChange={searchField.onChange}
+          className="min-w-0 flex-1 basis-full sm:basis-64"
         />
 
-        <FilterSelect
+        <Field
+          id="open-data-air-quality-aqi"
           label="Indeks AQI"
-          ariaLabel="Filtr indeksu jakości powietrza"
-          value={aqi}
-          onChange={(value) => {
-            setOffset(0)
-            setAqi(value)
-          }}
+          className="min-w-0 flex-1 basis-full sm:basis-48"
         >
-          <SelectItem value={ALL}>Wszystkie indeksy</SelectItem>
-          {AQI_FILTER_OPTIONS.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </FilterSelect>
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.aqi}
+              onValueChange={(next) =>
+                writeSearch({ ...value, aqi: next, page: 1 })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr indeksu jakości powietrza"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={OPEN_DATA_ALL}>
+                  Wszystkie indeksy
+                </SelectItem>
+                {AQI_FILTER_OPTIONS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+      </FilterBar>
 
-        {hasActiveFilters ? (
-          <Button type="button" variant="ghost" size="sm" onClick={clearFilters}>
-            Wyczyść filtry
-          </Button>
-        ) : null}
-      </div>
-
-      <p
-        className="text-xs text-muted-foreground"
-        data-testid="air-quality-provenance"
-      >
-        {`${AIR_QUALITY_ATTRIBUTION} · Licencja: ${AIR_QUALITY_LICENSE} · `}
-        <a
-          href={AIR_QUALITY_SOURCE_URL}
-          target="_blank"
-          rel="noreferrer"
-          className="underline underline-offset-2 hover:text-foreground"
-        >
-          {AIR_QUALITY_SOURCE_LINK_LABEL}
-        </a>
-      </p>
-      <p
-        className="-mt-2 text-xs text-muted-foreground"
-        data-testid="air-quality-processed-note"
-      >
-        {AIR_QUALITY_PROCESSED_NOTE}
-      </p>
-
-      <Summary summary={summaryQuery.data} />
-
-      {isError ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
-        >
-          <p>
-            {stations.length > 0
-              ? 'Nie udało się odświeżyć stacji jakości powietrza. Pokazuję ostatnie znane dane.'
-              : 'Nie udało się pobrać stacji jakości powietrza.'}
-          </p>
-          <button
-            type="button"
-            className="mt-2 min-h-8 underline underline-offset-4"
-            onClick={() => void refetch()}
+      <OpenDataAttribution testId="air-quality-provenance">
+        <p>
+          {`${AIR_QUALITY_ATTRIBUTION} · Licencja: ${AIR_QUALITY_LICENSE} · `}
+          <a
+            href={AIR_QUALITY_SOURCE_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center max-w-full break-words [overflow-wrap:anywhere] underline underline-offset-2 hover:text-foreground"
           >
-            Spróbuj ponownie
-          </button>
+            {AIR_QUALITY_SOURCE_LINK_LABEL}
+          </a>
+        </p>
+      </OpenDataAttribution>
+      <OpenDataNote testId="air-quality-processed-note">
+        {AIR_QUALITY_PROCESSED_NOTE}
+      </OpenDataNote>
+
+      <Summary query={summaryQuery} />
+
+      <QueryState
+        isPending={queryPending}
+        isError={isError && stations.length === 0}
+        error={error}
+        onRetry={() => refetch({ throwOnError: true })}
+        errorFallback="Nie udało się pobrać stacji jakości powietrza."
+        isEmpty={queryEmpty}
+        loading={<LoadingState variant="table" />}
+        empty={<OpenDataEmptyState hasActiveFilters={hasActiveFilters} />}
+      >
+        <div className="flex min-w-0 flex-col gap-3">
+          {isError && stations.length > 0 ? (
+            <ErrorState
+              message="Nie udało się odświeżyć stacji jakości powietrza. Pokazuję ostatnie znane dane."
+              onRetry={() => refetch({ throwOnError: true })}
+            />
+          ) : null}
+
+          {stations.length > 0 ? (
+            <div data-testid="air-quality-table" className="min-w-0">
+              <DataTable
+                rows={stations}
+                columns={columns}
+                rowKey={(station) => station.id}
+                rowTestId={() => 'air-quality-row'}
+                ariaLabel="Stacje jakości powietrza"
+              />
+            </div>
+          ) : null}
+
+          {!isError && data && total > 0 && stations.length > 0 ? (
+            <Pagination
+              page={value.page}
+              pageCount={Math.max(
+                1,
+                Math.ceil(total / OPEN_DATA_PAGE_SIZE),
+              )}
+              total={total}
+              onPageChange={(page) => writeSearch({ ...value, page })}
+              disabled={isFetching}
+            />
+          ) : null}
         </div>
-      ) : null}
-
-      {isPending ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie stacji jakości powietrza…
-        </p>
-      ) : null}
-
-      {!isPending && !isError && stations.length === 0 ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          {hasActiveFilters
-            ? 'Brak wyników spełniających wybrane filtry.'
-            : 'Brak danych — worker nie uruchomił się jeszcze.'}
-        </p>
-      ) : null}
-
-      {stations.length > 0 ? <StationsTable stations={stations} /> : null}
-
-      <Pagination
-        total={total}
-        offset={offset}
-        isFetching={isFetching}
-        onOffsetChange={setOffset}
-      />
+      </QueryState>
     </div>
   )
 }

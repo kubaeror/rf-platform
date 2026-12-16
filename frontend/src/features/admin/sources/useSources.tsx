@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
-import { Badge } from '@/components/ui/badge'
+import { StatusBadge, type StatusTone } from '@/components/data/status-badge'
 import { apiFetch, type ApiError } from '@/lib/api'
 import { formatCount } from '@/lib/format'
+import { isKnownLabel, labelOf } from '@/lib/labels'
 import type { SortDirection, SourceSort, SourceStatus, SourcesResponse } from '@/types/api'
 
 /** The admin source view always refreshes on this cadence. */
@@ -120,87 +121,72 @@ export function groupSourcesByCategory(
   return groups
 }
 
-const AUTH_MODE_LABELS: Record<string, string> = {
-  FREE_NO_KEY: 'Bez klucza',
-  FREE_KEY: 'Darmowy klucz',
-  FREE_ACCOUNT: 'Darmowe konto',
-  FREE_APPROVAL: 'Wymaga zgody',
-  RECIPROCITY: 'Wzajemność',
-  RESTRICTED: 'Ograniczone',
-  NO_API: 'Brak API',
-  PAID: 'Płatne',
-}
-
-const LICENSE_LABELS: Record<string, string> = {
-  pending: 'oczekuje',
-  approved: 'zatwierdzona',
-  rejected: 'odrzucona',
-}
-
-const ACQUISITION_LABELS: Record<string, string> = {
-  AUTO_BULK: 'Automatyczny bulk',
-  AUTO_KEY: 'Automatyczny klucz',
-  SEMI_MANUAL: 'Półręczny',
-  MANUAL_ONLY: 'Tylko ręczny',
-  DROP: 'Wyłączony',
-}
-
-const FRESHNESS_LABELS: Record<string, string> = {
-  LIVE: 'Na żywo',
-  HOURLY: 'Godzinowa',
-  DAILY: 'Dzienna',
-  WEEKLY: 'Tygodniowa',
-  MONTHLY: 'Miesięczna',
-  QUARTERLY: 'Kwartalna',
-  YEARLY: 'Roczna',
-  ARCHIVAL: 'Archiwalna',
-  MANUAL: 'Ręczna',
-  UNKNOWN: 'Nieznana',
-}
-
 /** Polish label for a source auth mode. */
 export function sourceAuthModeLabel(authMode: string): string {
-  return AUTH_MODE_LABELS[authMode] ?? authMode
+  return labelOf('sourceAuthMode', authMode)
+}
+
+function normalizeLicenseStatus(status: string): string {
+  return status.trim().toLowerCase()
 }
 
 /** Polish label for a license status. */
 export function sourceLicenseLabel(status: string): string {
-  return LICENSE_LABELS[status] ?? status
+  return labelOf('licenseStatus', normalizeLicenseStatus(status))
 }
 
 /** Polish label for a freshness tier. */
 export function sourceFreshnessLabel(freshness: string): string {
-  return FRESHNESS_LABELS[freshness] ?? freshness
+  return labelOf('dataFreshness', freshness)
 }
 
 /** Polish label for an acquisition mode. */
 export function sourceAcquisitionModeLabel(acquisitionMode: string): string {
-  return ACQUISITION_LABELS[acquisitionMode] ?? acquisitionMode
+  return labelOf('acquisitionMode', acquisitionMode)
 }
 
-/** Acquisition badge; the raw mode stays visible for API/log matching. */
+/** Acquisition badge with Polish primary label; raw mode only when unknown. */
 export function SourceAcquisitionBadge({
   acquisitionMode,
 }: {
   acquisitionMode: string
 }) {
+  const known = isKnownLabel('acquisitionMode', acquisitionMode)
+
   return (
-    <Badge
-      variant="outline"
-      title={sourceAcquisitionModeLabel(acquisitionMode)}
-    >
-      {acquisitionMode}
-    </Badge>
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
+      <StatusBadge tone="neutral">
+        {sourceAcquisitionModeLabel(acquisitionMode)}
+      </StatusBadge>
+      {!known ? <code className="font-mono text-xs break-all text-muted-foreground">{acquisitionMode}</code> : null}
+    </span>
   )
+}
+
+/** Semantic tone for a license status. */
+export function sourceLicenseTone(status: string): StatusTone {
+  const normalized = normalizeLicenseStatus(status)
+
+  if (normalized === 'approved') {
+    return 'success'
+  }
+
+  if (normalized === 'rejected') {
+    return 'danger'
+  }
+
+  return 'warning'
 }
 
 /** Badge variant for a license status. */
 export function sourceLicenseVariant(status: string) {
-  if (status === 'approved') {
+  const normalized = normalizeLicenseStatus(status)
+
+  if (normalized === 'approved') {
     return 'success' as const
   }
 
-  if (status === 'rejected') {
+  if (normalized === 'rejected') {
     return 'destructive' as const
   }
 
@@ -220,6 +206,19 @@ export function sourceFreshnessVariant(freshness: string) {
   return 'secondary' as const
 }
 
+/** Semantic tone for a freshness tier. */
+export function sourceFreshnessTone(freshness: string): StatusTone {
+  if (freshness === 'LIVE' || freshness === 'HOURLY') {
+    return 'info'
+  }
+
+  if (freshness === 'UNKNOWN') {
+    return 'warning'
+  }
+
+  return 'neutral'
+}
+
 /** Format the runtime budget as `used / limit` or `used / ∞`. */
 export function formatSourceBudget(
   used: number | null | undefined,
@@ -236,42 +235,63 @@ export function formatSourceBudget(
 
 /** Category badge shared by filters, groups, and the detail drawer. */
 export function SourceCategoryBadge({ category }: { category: string }) {
+  const known = isKnownLabel('sourceCategory', category)
+
   return (
-    <Badge variant="outline" data-category={category}>
-      {category}
-    </Badge>
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
+      <StatusBadge tone="neutral">
+        {labelOf('sourceCategory', category)}
+      </StatusBadge>
+      {!known ? (
+        <code className="font-mono text-xs break-all text-muted-foreground">
+          {category}
+        </code>
+      ) : null}
+    </span>
   )
 }
 
 /** The catalog enabled flag as a visible badge. */
 export function SourceEnabledBadge({ enabled }: { enabled: boolean }) {
   return (
-    <Badge variant={enabled ? 'success' : 'secondary'}>
+    <StatusBadge tone={enabled ? 'success' : 'neutral'}>
       {enabled ? 'Włączone' : 'Wyłączone'}
-    </Badge>
+    </StatusBadge>
   )
 }
 
 /** License status badge. */
 export function SourceLicenseBadge({ status }: { status: string }) {
+  const normalized = normalizeLicenseStatus(status)
+  const trimmed = status.trim()
+  const known = isKnownLabel('licenseStatus', normalized)
+  const showRawCode = trimmed !== '' && !known
+
   return (
-    <Badge variant={sourceLicenseVariant(status)}>
-      Licencja: {status}
-    </Badge>
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
+      <StatusBadge tone={sourceLicenseTone(status)}>
+        {sourceLicenseLabel(status)}
+      </StatusBadge>
+      {showRawCode ? (
+        <code className="min-w-0 font-mono text-xs break-all text-muted-foreground select-all">
+          {status}
+        </code>
+      ) : null}
+    </span>
   )
 }
 
 /** A visible stale marker. */
 export function SourceStaleBadge() {
-  return <Badge variant="destructive">Nieświeże</Badge>
+  return <StatusBadge tone="danger">Nieświeże</StatusBadge>
 }
 
 /** Whether a source needs a paid key. */
 export function SourceKeyBadge({ keyFree }: { keyFree: boolean }) {
   return (
-    <Badge variant={keyFree ? 'outline' : 'destructive'}>
+    <StatusBadge tone={keyFree ? 'neutral' : 'danger'}>
       {keyFree ? 'Klucz: darmowy' : 'Klucz: płatny'}
-    </Badge>
+    </StatusBadge>
   )
 }
 

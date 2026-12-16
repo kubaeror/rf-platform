@@ -1,0 +1,407 @@
+import type { ReactNode } from 'react'
+
+import { SPACE_WEATHER_ATTRIBUTION } from '@/features/propagation/format'
+import {
+  AIR_QUALITY_ATTRIBUTION,
+  AIR_QUALITY_LICENSE,
+} from '@/features/environment/airQuality'
+import {
+  DAB_ATTRIBUTION,
+  DAB_LAYER_LABEL,
+  DAB_SCOPE_LEGEND,
+} from '@/features/broadcast/dab'
+import {
+  DVB_ATTRIBUTION,
+  DVB_LAYER_LABEL,
+  DVB_SCOPE_LEGEND,
+} from '@/features/broadcast/dvb'
+import {
+  AMATEUR_LAYER_LABEL,
+  AMATEUR_PZK_ATTRIBUTION,
+  AMATEUR_STATUS_LEGEND,
+} from '@/features/amateur/amateur'
+import {
+  ATLAS_APPROXIMATE_NOTE,
+  ATLAS_ATTRIBUTION,
+  ATLAS_LAYER_LABEL,
+  ATLAS_STATUS_LEGEND,
+} from '@/features/atlas/atlas'
+import { BTS_OPENCELLID_ATTRIBUTION } from '@/features/bts/bts'
+import {
+  CELLS_APPROXIMATE_NOTE,
+  CELLS_ATTRIBUTION,
+  CELLS_LAYER_LABEL,
+  CELLS_SCOPE_NOTE,
+  CELLS_ZOOM_NOTE,
+  CELL_RADIO_LEGEND,
+} from '@/features/cells/cells'
+import {
+  CELESTRAK_ATTRIBUTION,
+  SATELLITE_POSITIONS_LAYER_LABEL,
+  SATELLITE_POSITIONS_NOTE,
+} from '@/features/satellites/satellitePositions'
+import {
+  MARITIME_BATHYMETRY_ATTRIBUTION,
+  MARITIME_BATHYMETRY_WARNING,
+  MARITIME_DEPTH_LEGEND,
+  MARITIME_EUNIS_LEVEL2_LEGEND,
+  MARITIME_HABITATS_ATTRIBUTION,
+  MARITIME_HABITATS_MODELLED,
+  MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION,
+  MARITIME_RESTRICTION_LEGEND,
+  MARITIME_SIPAM_ATTRIBUTION,
+  MARITIME_WIND_STATUS_LEGEND,
+} from '@/features/maritime/maritime'
+import { useTheme } from '@/theme/ThemeProvider'
+
+import { getMapPalette, type MapPalette } from './mapPalette'
+import type { MapFilters } from './mapUiState'
+
+export interface MapLegendsProps {
+  filters: MapFilters
+  asOf: string | null
+}
+
+/** Whether any active layer has legend/attribution content to show. */
+export function hasActiveLegends(
+  filters: MapFilters,
+  asOf: string | null,
+): boolean {
+  if (asOf !== null) {
+    return false
+  }
+
+  return Boolean(
+    filters.showMaritimeZones ||
+      filters.showMaritimePorts ||
+      filters.showMaritimeFeatures ||
+      filters.showMaritimeBathymetry ||
+      filters.showSeabedHabitats ||
+      filters.showHumanActivities ||
+      filters.showAmateurNodes ||
+      filters.showAtlasProbes ||
+      filters.showCellSites ||
+      filters.showBtsSites ||
+      filters.showSatellitePositions ||
+      filters.showBroadcastDvbSites ||
+      filters.showBroadcastSites ||
+      filters.showAirQuality ||
+      filters.showDrapHaf,
+  )
+}
+
+const LEGEND_CLASS =
+  'w-full min-w-0 max-w-[calc(100vw-2rem)] rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground [overflow-wrap:anywhere]'
+
+const SUMMARY_CLASS =
+  'flex min-h-8 cursor-pointer list-none items-center justify-between gap-2 rounded-sm font-semibold text-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden'
+
+function Legend({
+  testId,
+  title,
+  children,
+}: {
+  testId: string
+  title: string
+  children: ReactNode
+}) {
+  return (
+    <details open data-testid={testId} className={LEGEND_CLASS}>
+      <summary className={SUMMARY_CLASS}>
+        <span className="min-w-0 break-words">{title}</span>
+      </summary>
+      <div className="mt-1 flex min-w-0 flex-col gap-1 break-words">
+        {children}
+      </div>
+    </details>
+  )
+}
+
+function LegendList({
+  items,
+}: {
+  items: readonly { key: string; label: string; swatch: string; shape: 'dot' | 'bar' }[]
+}) {
+  return (
+    <ul className="flex flex-wrap gap-x-3 gap-y-1">
+      {items.map((item) => (
+        <li key={item.key} className="flex items-center gap-1">
+          <span
+            aria-hidden="true"
+            className={
+              item.shape === 'bar'
+                ? 'inline-block h-0.5 w-4 shrink-0'
+                : 'inline-block size-2 shrink-0 rounded-full'
+            }
+            style={{ backgroundColor: item.swatch }}
+          />
+          {item.label}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/**
+ * Compact, collapsible legends/attributions for active layers. Rendered
+ * inside the layer manager so legends never cover the map (especially on
+ * mobile) and disappear as soon as their layer is hidden or historical mode
+ * is active for current-only layers.
+ */
+export function MapLegends({ filters, asOf }: MapLegendsProps) {
+  const { theme } = useTheme()
+  const palette = getMapPalette(theme)
+
+  if (asOf !== null) {
+    return null
+  }
+
+  const maritimeVisible =
+    filters.showMaritimeZones ||
+    filters.showMaritimePorts ||
+    filters.showMaritimeFeatures ||
+    filters.showMaritimeBathymetry ||
+    filters.showSeabedHabitats ||
+    filters.showHumanActivities
+
+  const depthItems = MARITIME_DEPTH_LEGEND.map((entry) => ({
+    key: entry.key,
+    label: entry.label,
+    swatch:
+      palette.maritime.depth[
+        entry.key as keyof MapPalette['maritime']['depth']
+      ] ?? entry.color,
+    shape: 'bar' as const,
+  }))
+  const habitatItems = MARITIME_EUNIS_LEVEL2_LEGEND.map((entry) => ({
+    key: entry.code,
+    label: entry.label,
+    swatch:
+      palette.maritime.habitats[
+        entry.code as keyof MapPalette['maritime']['habitats']
+      ] ?? entry.color,
+    shape: 'dot' as const,
+  }))
+  const restrictionItems = MARITIME_RESTRICTION_LEGEND.map((entry) => ({
+    key: entry.type,
+    label: entry.label,
+    swatch:
+      palette.maritime.restrictions[
+        entry.type as keyof MapPalette['maritime']['restrictions']
+      ] ?? entry.color,
+    shape: 'dot' as const,
+  }))
+  const windItems = MARITIME_WIND_STATUS_LEGEND.map((entry) => ({
+    key: entry.status,
+    label: entry.label,
+    swatch:
+      palette.maritime.windStatus[
+        entry.status as keyof MapPalette['maritime']['windStatus']
+      ] ?? entry.color,
+    shape: 'dot' as const,
+  }))
+
+  const amateurKey = {
+    on_air: 'onAir',
+    off_air: 'offAir',
+    testing: 'testing',
+    building: 'building',
+    planned: 'planned',
+    unknown: 'unknown',
+  } as const
+  const amateurItems = AMATEUR_STATUS_LEGEND.map((entry) => ({
+    key: entry.status,
+    label: entry.label,
+    swatch:
+      palette.amateurStatus[
+        amateurKey[
+          entry.status as keyof typeof amateurKey
+        ]
+      ] ?? entry.color,
+    shape: 'dot' as const,
+  }))
+
+  const atlasKey = {
+    connected: 'connected',
+    disconnected: 'disconnected',
+    abandoned: 'abandoned',
+    never_connected: 'neverConnected',
+    written_off: 'writtenOff',
+    other: 'other',
+  } as const
+  const atlasItems = ATLAS_STATUS_LEGEND.map((entry) => ({
+    key: entry.status,
+    label: entry.label,
+    swatch:
+      palette.atlasStatus[
+        atlasKey[entry.status as keyof typeof atlasKey]
+      ] ?? entry.color,
+    shape: 'dot' as const,
+  }))
+
+  const cellItems = CELL_RADIO_LEGEND.map((entry) => ({
+    key: entry.radio,
+    label: entry.label,
+    swatch: palette.cellRadio[entry.radio] ?? entry.color,
+    shape: 'dot' as const,
+  }))
+
+  const dvbKey = {
+    national: 'national',
+    local: 'local',
+    experimental: 'experimental',
+    cross_border: 'crossBorder',
+    unknown: 'unknown',
+  } as const
+  const dvbItems = DVB_SCOPE_LEGEND.map((entry) => ({
+    key: entry.scope,
+    label: entry.label,
+    swatch:
+      palette.dvbScope[dvbKey[entry.scope]] ?? entry.color,
+    shape: 'dot' as const,
+  }))
+
+  const dabItems = DAB_SCOPE_LEGEND.map((entry) => ({
+    key: entry.scope,
+    label: entry.label,
+    swatch: palette.dabScope[entry.scope] ?? entry.color,
+    shape: 'dot' as const,
+  }))
+
+  if (!hasActiveLegends(filters, asOf)) {
+    return null
+  }
+
+  return (
+    <div
+      data-testid="map-bottom-legends"
+      className="flex min-w-0 max-w-[calc(100vw-2rem)] flex-col gap-2"
+    >
+      {maritimeVisible ? (
+        <Legend testId="maritime-map-attribution" title="Atrybucja morska">
+          {filters.showMaritimeZones ||
+          filters.showMaritimePorts ||
+          filters.showMaritimeFeatures ? (
+            <p>{MARITIME_SIPAM_ATTRIBUTION}</p>
+          ) : null}
+          {filters.showMaritimeBathymetry ? (
+            <p>{MARITIME_BATHYMETRY_ATTRIBUTION}</p>
+          ) : null}
+          {filters.showSeabedHabitats ? (
+            <p>{MARITIME_HABITATS_ATTRIBUTION}</p>
+          ) : null}
+          {filters.showHumanActivities ? (
+            <p>{MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION}</p>
+          ) : null}
+        </Legend>
+      ) : null}
+
+      {filters.showMaritimeBathymetry ? (
+        <Legend testId="maritime-bathymetry-legend" title="Batymetria">
+          <LegendList items={depthItems} />
+          <p>{MARITIME_BATHYMETRY_WARNING}</p>
+        </Legend>
+      ) : null}
+
+      {filters.showSeabedHabitats ? (
+        <Legend
+          testId="maritime-habitats-legend"
+          title="Siedliska denne (EUNIS)"
+        >
+          <LegendList items={habitatItems} />
+          <p>{MARITIME_HABITATS_MODELLED}</p>
+        </Legend>
+      ) : null}
+
+      {filters.showMaritimeFeatures ? (
+        <Legend
+          testId="maritime-restrictions-legend"
+          title="Bezpieczeństwo i infrastruktura"
+        >
+          <LegendList items={restrictionItems} />
+        </Legend>
+      ) : null}
+
+      {filters.showHumanActivities ? (
+        <Legend
+          testId="maritime-wind-legend"
+          title="Aktywność człowieka (EMODnet)"
+        >
+          <LegendList items={windItems} />
+        </Legend>
+      ) : null}
+
+      {filters.showAmateurNodes ? (
+        <Legend testId="amateur-map-legend" title={AMATEUR_LAYER_LABEL}>
+          <LegendList items={amateurItems} />
+          <p>{AMATEUR_PZK_ATTRIBUTION}</p>
+        </Legend>
+      ) : null}
+
+      {filters.showAtlasProbes ? (
+        <Legend testId="atlas-map-legend" title={ATLAS_LAYER_LABEL}>
+          <LegendList items={atlasItems} />
+          <p>{ATLAS_APPROXIMATE_NOTE}</p>
+          <p>{ATLAS_ATTRIBUTION}</p>
+        </Legend>
+      ) : null}
+
+      {filters.showCellSites ? (
+        <Legend testId="cells-map-legend" title={CELLS_LAYER_LABEL}>
+          <LegendList items={cellItems} />
+          <p>{CELLS_ZOOM_NOTE}</p>
+          <p>{CELLS_APPROXIMATE_NOTE}</p>
+          <p>{CELLS_SCOPE_NOTE}</p>
+          <p>{CELLS_ATTRIBUTION}</p>
+        </Legend>
+      ) : null}
+
+      {filters.showBtsSites ? (
+        <Legend testId="bts-map-legend" title="BTS (połączone)">
+          <p>{BTS_OPENCELLID_ATTRIBUTION}</p>
+        </Legend>
+      ) : null}
+
+      {filters.showSatellitePositions ? (
+        <Legend
+          testId="satellite-positions-legend"
+          title={SATELLITE_POSITIONS_LAYER_LABEL}
+        >
+          <p>{SATELLITE_POSITIONS_NOTE}</p>
+          <p>{CELESTRAK_ATTRIBUTION}</p>
+        </Legend>
+      ) : null}
+
+      {filters.showBroadcastDvbSites ? (
+        <Legend testId="dvb-map-legend" title={DVB_LAYER_LABEL}>
+          <LegendList items={dvbItems} />
+          <p>{DVB_ATTRIBUTION}</p>
+        </Legend>
+      ) : null}
+
+      {filters.showBroadcastSites ? (
+        <Legend testId="dab-map-legend" title={DAB_LAYER_LABEL}>
+          <LegendList items={dabItems} />
+          <p>{DAB_ATTRIBUTION}</p>
+        </Legend>
+      ) : null}
+
+      {filters.showAirQuality ? (
+        <Legend
+          testId="air-quality-map-attribution"
+          title="Jakość powietrza"
+        >
+          <p>
+            {`${AIR_QUALITY_ATTRIBUTION} · ${AIR_QUALITY_LICENSE} · dane przetworzone i zagregowane`}
+          </p>
+        </Legend>
+      ) : null}
+
+      {filters.showDrapHaf ? (
+        <Legend testId="drap-map-attribution" title="D-RAP HAF">
+          <p>{SPACE_WEATHER_ATTRIBUTION}</p>
+        </Legend>
+      ) : null}
+    </div>
+  )
+}

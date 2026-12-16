@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { EMPTY_VALUE, formatDateTime } from '@/lib/format'
 
 import {
+  ATLAS_ANCHOR_LABEL,
   ATLAS_APPROXIMATE_NOTE,
   ATLAS_ATTRIBUTION,
   ATLAS_PEERINGDB_PENDING,
@@ -12,6 +13,7 @@ import {
   atlasProbePopupHtml,
   atlasStatusLabel,
   atlasStatusVariant,
+  atlasTagLabel,
   formatAtlasLocation,
   formatAtlasTags,
   formatAtlasUptime,
@@ -60,10 +62,19 @@ describe('Atlas status helpers', () => {
 
 describe('Atlas probe formatting', () => {
   it('joins JSON arrays and MVT comma strings without duplicates', () => {
-    expect(formatAtlasTags(['IPv4', 'Anchor'])).toBe('IPv4, Anchor')
-    expect(formatAtlasTags('Anchor,IPv4,Anchor')).toBe('Anchor, IPv4')
+    expect(formatAtlasTags(['IPv4', 'Anchor'])).toBe('IPv4, Kotwica')
+    expect(formatAtlasTags('Anchor,IPv4,Anchor')).toBe('Kotwica, IPv4')
     expect(formatAtlasTags('')).toBe(EMPTY_VALUE)
     expect(formatAtlasTags(null)).toBe(EMPTY_VALUE)
+  })
+
+  it('translates known Atlas source tags and preserves free-form tags', () => {
+    expect(ATLAS_ANCHOR_LABEL).toBe('Kotwica')
+    expect(atlasTagLabel('Anchor')).toBe('Kotwica')
+    expect(atlasTagLabel('system:anchor')).toBe('Kotwica systemowa')
+    expect(atlasTagLabel('IPv4')).toBe('IPv4')
+    expect(atlasTagLabel('custom-tag')).toBe('custom-tag')
+    expect(atlasTagLabel(null)).toBe(EMPTY_VALUE)
   })
 
   it('formats total uptime seconds from numbers and MVT text', () => {
@@ -114,8 +125,9 @@ describe('atlasProbePopupHtml', () => {
     expect(html).toContain('<dt>ID</dt><dd>1001</dd>')
     expect(html).toContain('<dt>Status</dt><dd>Połączony</dd>')
     expect(html).toContain('<dt>ASN</dt><dd>5617</dd>')
-    expect(html).toContain('<dt>Anchor</dt><dd>Tak</dd>')
-    expect(html).toContain('<dt>Tagi</dt><dd>Anchor, IPv4</dd>')
+    expect(html).toContain('<dt>Kotwica</dt><dd>Tak</dd>')
+    expect(html).toContain('<dt>Tagi</dt><dd>Kotwica, IPv4</dd>')
+    expect(html).not.toContain('Anchor')
     expect(html).toContain('<dt>Kraj</dt><dd>PL</dd>')
     expect(html).toContain(
       `<dt>Pierwsze połączenie</dt><dd>${formatDateTime(
@@ -153,7 +165,7 @@ describe('atlasProbePopupHtml', () => {
     expect(html).toContain('<dt>ID</dt><dd>1002</dd>')
     expect(html).toContain('<dt>Status</dt><dd>Rozłączony</dd>')
     expect(html).not.toContain('<dt>ASN')
-    expect(html).not.toContain('<dt>Anchor')
+    expect(html).not.toContain('<dt>Kotwica')
     expect(html).not.toContain('<dt>Tagi')
     expect(html).not.toContain('<dt>Kraj')
     expect(html).not.toContain('<dt>Pierwsze połączenie')

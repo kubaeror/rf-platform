@@ -10,18 +10,25 @@ import {
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { useState, type ForwardedRef, type ReactNode } from 'react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useLocation } from 'react-router-dom'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import App from '@/App'
-import { LayerToggles } from '@/features/map/LayerToggles'
+import { LayerManager } from '@/features/map/LayerManager'
+import { createDefaultMapUiState } from '@/features/map/mapUiState'
 import { registerMapHandle } from '@/features/map/mapHandle'
 import { sondeTrackGeoJson } from '@/features/map/mapLayers'
-import { SidePanel } from '@/features/shell/SidePanel'
-import { parseLiveParam, useDeepLink } from '@/features/time/useDeepLink'
+import { AnalysisPanel } from '@/features/map/AnalysisPanel'
+import { parseLiveParam } from '@/features/map/mapSearch'
+import type { LiveSelection } from '@/features/map/mapUiState'
 import { MapPage } from '@/routes/MapPage'
-import { useUiStore, type LiveSelection } from '@/stores/ui'
 import { server } from '@/test/msw'
-import { renderWithProviders } from '@/test/render'
+import {
+  getRenderedMapUi,
+  renderWithProviders,
+  resetRenderedMapUi,
+  seedRenderedMapUi,
+} from '@/test/render'
 import type {
   LiveAprsDetail,
   LiveAprsSummary,
@@ -68,10 +75,20 @@ vi.mock('@/features/map/MapView', async () => {
   }
 })
 
-function DeepLinkProbe() {
-  useDeepLink()
+function LocationProbe() {
+  const location = useLocation()
 
-  return <div data-testid="deep-link-probe" />
+  return (
+    <div data-testid="location-probe">
+      {location.pathname + location.search}
+    </div>
+  )
+}
+
+function currentSearch(): string {
+  const text = screen.getByTestId('location-probe').textContent ?? ''
+  const index = text.indexOf('?')
+  return index === -1 ? '' : text.slice(index)
 }
 
 function LivePopoverHarness() {
@@ -342,9 +359,16 @@ function createWrapper() {
   }
 }
 
+beforeAll(() => {
+  Element.prototype.hasPointerCapture = () => false
+  Element.prototype.setPointerCapture = () => {}
+  Element.prototype.releasePointerCapture = () => {}
+  Element.prototype.scrollIntoView = () => {}
+})
+
 beforeEach(() => {
   requests.length = 0
-  useUiStore.setState(useUiStore.getInitialState(), true)
+  resetRenderedMapUi()
   registerMapHandle(null)
   mapFlyTo.mockClear()
 })
@@ -671,35 +695,36 @@ describe('LiveListStatus', () => {
 describe('LivePanel', () => {
   it('adds the Live tab to the side panel and lists repeaters', async () => {
     installLiveHandlers()
-    useUiStore.setState({ panel: 'live' })
+    seedRenderedMapUi({ panel: 'live' })
 
-    renderWithProviders(<SidePanel />)
+    renderWithProviders(<AnalysisPanel open onOpenChange={() => {}} />)
 
     expect(screen.getByRole('tab', { name: 'Live' })).toBeInTheDocument()
     expect(
-      screen.getByRole('button', { name: 'Przemienniki' }),
-    ).toHaveAttribute('aria-pressed', 'true')
+      screen.getByRole('radio', { name: 'Przemienniki' }),
+    ).toBeChecked()
+    expect(screen.getByRole('radiogroup', { name: 'Sekcje live' })).toHaveClass(
+      'flex-wrap',
+      'max-w-full',
+    )
     expect(await screen.findByText('SP1ABC')).toBeInTheDocument()
   })
 
   it('switches to the section that owns the current selection', async () => {
     installLiveHandlers()
-    useUiStore.setState({
+    seedRenderedMapUi({
       liveSelection: { kind: 'sonde', serial: 'S1234567' },
     })
 
     renderWithProviders(<LivePanel />)
 
-    expect(screen.getByRole('button', { name: 'Sondy' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    )
+    expect(screen.getByRole('radio', { name: 'Sondy' })).toBeChecked()
     expect(await screen.findByText('S1234567')).toBeInTheDocument()
   })
 
   it('queries the current map bbox with a 50 item page', async () => {
     installLiveHandlers()
-    useUiStore.setState({
+    seedRenderedMapUi({
       mapView: { lat: 52, lon: 19, zoom: 6, bbox: '14,49,24,55' },
     })
 
@@ -738,9 +763,9 @@ describe('LivePanel', () => {
         })
       }),
     )
-    useUiStore.setState({
+    seedRenderedMapUi({
       mapView: {
-        ...useUiStore.getState().mapView,
+        ...createDefaultMapUiState().mapView,
         bbox: '14,49,24,55',
       },
     })
@@ -763,8 +788,8 @@ describe('LivePanel', () => {
     })
 
     act(() => {
-      useUiStore.getState().setMapView({
-        ...useUiStore.getState().mapView,
+      getRenderedMapUi().setMapView({
+        ...getRenderedMapUi().mapView,
         bbox: '15,50,23,54',
       })
     })
@@ -796,8 +821,8 @@ describe('LivePanel', () => {
     ).length
 
     act(() => {
-      useUiStore.getState().setMapView({
-        ...useUiStore.getState().mapView,
+      getRenderedMapUi().setMapView({
+        ...getRenderedMapUi().mapView,
         bbox: '14,49,24,55',
       })
     })
@@ -838,9 +863,9 @@ describe('LivePanel', () => {
         })
       }),
     )
-    useUiStore.setState({
+    seedRenderedMapUi({
       mapView: {
-        ...useUiStore.getState().mapView,
+        ...createDefaultMapUiState().mapView,
         bbox: '14,49,24,55',
       },
     })
@@ -862,8 +887,8 @@ describe('LivePanel', () => {
       // A bbox change recomputes the filter key and the paged offset. The
       // search timer must keep running from the original keystroke.
       act(() => {
-        useUiStore.getState().setMapView({
-          ...useUiStore.getState().mapView,
+        getRenderedMapUi().setMapView({
+          ...getRenderedMapUi().mapView,
           bbox: '15,50,23,54',
         })
       })
@@ -890,6 +915,70 @@ describe('LivePanel', () => {
         ),
       ).toBe(true)
     })
+  })
+
+  it('debounces APRS and mesh search queries', async () => {
+    installLiveHandlers()
+    const user = userEvent.setup()
+
+    renderWithProviders(<LivePanel />)
+    await screen.findByText('SP1ABC')
+
+    await user.click(screen.getByRole('radio', { name: 'APRS' }))
+    await screen.findByText('SQ9IAB-13')
+    requests.length = 0
+
+    fireEvent.change(
+      screen.getByRole('searchbox', { name: 'Szukaj stacji APRS' }),
+      { target: { value: 'SQ9' } },
+    )
+    expect(
+      requests.some(
+        (url) =>
+          url.pathname === '/api/v1/live/aprs' &&
+          url.searchParams.get('q') === 'SQ9',
+      ),
+    ).toBe(false)
+    await waitFor(
+      () => {
+        expect(
+          requests.some(
+            (url) =>
+              url.pathname === '/api/v1/live/aprs' &&
+              url.searchParams.get('q') === 'SQ9',
+          ),
+        ).toBe(true)
+      },
+      { timeout: 1500 },
+    )
+
+    await user.click(screen.getByRole('radio', { name: 'Mesh' }))
+    await screen.findByText('W7FED SANDIA')
+    requests.length = 0
+
+    fireEvent.change(
+      screen.getByRole('searchbox', { name: 'Szukaj węzłów mesh' }),
+      { target: { value: 'W7FED' } },
+    )
+    expect(
+      requests.some(
+        (url) =>
+          url.pathname === '/api/v1/live/mesh-nodes' &&
+          url.searchParams.get('q') === 'W7FED',
+      ),
+    ).toBe(false)
+    await waitFor(
+      () => {
+        expect(
+          requests.some(
+            (url) =>
+              url.pathname === '/api/v1/live/mesh-nodes' &&
+              url.searchParams.get('q') === 'W7FED',
+          ),
+        ).toBe(true)
+      },
+      { timeout: 1500 },
+    )
   })
 
   it('hides Wczytaj więcej when a duplicate second page reaches total', async () => {
@@ -951,7 +1040,7 @@ describe('LivePanel', () => {
 
     await user.click(await screen.findByRole('button', { name: /SP1ABC/ }))
 
-    expect(useUiStore.getState().liveSelection).toEqual({
+    expect(getRenderedMapUi().liveSelection).toEqual({
       kind: 'repeater',
       id: 'repeater-1',
     })
@@ -962,12 +1051,7 @@ describe('LivePanel', () => {
     installLiveHandlers()
     const user = userEvent.setup()
 
-    renderWithProviders(
-      <>
-        <MapPage />
-        <LivePanel />
-      </>,
-    )
+    renderWithProviders(<MapPage />, { route: '/map?panel=live' })
 
     await user.click(await screen.findByRole('button', { name: /SP1ABC/ }))
 
@@ -980,15 +1064,34 @@ describe('LivePanel', () => {
 
   it('closes the mobile sheet after selecting a live item', async () => {
     installLiveHandlers()
-    useUiStore.setState({ panelOpen: true })
+    seedRenderedMapUi({ panelOpen: true })
     const user = userEvent.setup()
 
     renderWithProviders(<LivePanel />)
 
     await user.click(await screen.findByRole('button', { name: /SP1ABC/ }))
 
-    expect(useUiStore.getState().panelOpen).toBe(false)
-    expect(useUiStore.getState().liveSelection).toEqual({
+    expect(getRenderedMapUi().panelOpen).toBe(false)
+    expect(getRenderedMapUi().liveSelection).toEqual({
+      kind: 'repeater',
+      id: 'repeater-1',
+    })
+  })
+
+  it('closes a controlled analysis panel before selecting a live item', async () => {
+    installLiveHandlers()
+    seedRenderedMapUi({ panel: 'live' })
+    const onOpenChange = vi.fn()
+    const user = userEvent.setup()
+
+    renderWithProviders(
+      <AnalysisPanel open onOpenChange={onOpenChange} />,
+    )
+
+    await user.click(await screen.findByRole('button', { name: /SP1ABC/ }))
+
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+    expect(getRenderedMapUi().liveSelection).toEqual({
       kind: 'repeater',
       id: 'repeater-1',
     })
@@ -1002,20 +1105,23 @@ describe('LivePanel', () => {
 
     await screen.findByText('SP1ABC')
 
-    await user.click(screen.getByRole('button', { name: 'Sondy' }))
+    await user.click(screen.getByRole('radio', { name: 'Sondy' }))
     expect(await screen.findByText('S1234567')).toBeInTheDocument()
     expect(screen.getByText('402,500 MHz')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'APRS' }))
+    await user.click(screen.getByRole('radio', { name: 'APRS' }))
     expect(await screen.findByText('SQ9IAB-13')).toBeInTheDocument()
     expect(screen.getByText('op. Rafal QRV SR9OA')).toBeInTheDocument()
+    expect(screen.getByText('Pogoda')).toBeInTheDocument()
+    expect(screen.getByText('Wysoka')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Mesh' }))
+    await user.click(screen.getByRole('radio', { name: 'Mesh' }))
     expect(await screen.findByText('W7FED SANDIA')).toBeInTheDocument()
     expect(screen.getByText(/!010b5c24/)).toBeInTheDocument()
+    expect(screen.getByText('Router')).toBeInTheDocument()
     expect(screen.getByText(/Meshtastic MQTT via MeshMap.net/)).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'WebSDR' }))
+    await user.click(screen.getByRole('radio', { name: 'WebSDR' }))
     expect(await screen.findByText('WebSDR Warszawa')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Otwórz' })).toHaveAttribute(
       'href',
@@ -1040,27 +1146,35 @@ describe('LivePanel', () => {
       await screen.findByText('Brak przemienników w tym obszarze.'),
     ).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Sondy' }))
+    await user.click(screen.getByRole('radio', { name: 'Sondy' }))
     expect(await screen.findByText('Brak aktywnych sond.')).toBeInTheDocument()
 
-    await user.selectOptions(
+    await user.click(
       screen.getByRole('combobox', { name: 'Status sondy' }),
-      'LANDED',
     )
+    await user.click(
+      await screen.findByRole('option', { name: 'Wylądowana' }),
+    )
+    await waitFor(() => {
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    })
     expect(
       await screen.findByText('Brak wylądowanych sond.'),
     ).toBeInTheDocument()
 
-    await user.selectOptions(
+    await user.click(
       screen.getByRole('combobox', { name: 'Status sondy' }),
-      '',
     )
+    await user.click(await screen.findByRole('option', { name: 'Wszystkie' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    })
     expect(await screen.findByText('Brak sond.')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'APRS' }))
+    await user.click(screen.getByRole('radio', { name: 'APRS' }))
     expect(await screen.findByText('Brak stacji APRS.')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'WebSDR' }))
+    await user.click(screen.getByRole('radio', { name: 'WebSDR' }))
     expect(
       await screen.findByText('Brak skonfigurowanych odbiorników WebSDR.'),
     ).toBeInTheDocument()
@@ -1068,10 +1182,7 @@ describe('LivePanel', () => {
 
   it('hides live data in historical mode and returns to now', async () => {
     installLiveHandlers()
-    useUiStore.setState({
-      liveSelection: { kind: 'repeater', id: 'repeater-1' },
-    })
-    useUiStore.getState().setAsOf('2026-09-30')
+    seedRenderedMapUi({ asOf: '2026-09-30' })
     const user = userEvent.setup()
 
     renderWithProviders(<LivePanel />)
@@ -1080,16 +1191,26 @@ describe('LivePanel', () => {
       screen.getByText('Dane live są dostępne tylko dla teraz.'),
     ).toBeInTheDocument()
     expect(
-      screen.queryByRole('button', { name: 'Przemienniki' }),
+      screen.queryByRole('radio', { name: 'Przemienniki' }),
     ).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Wróć do teraz' }))
 
-    expect(useUiStore.getState().asOf).toBeNull()
-    expect(useUiStore.getState().liveSelection).toBeNull()
+    expect(getRenderedMapUi().asOf).toBeNull()
+    expect(getRenderedMapUi().liveSelection).toBeNull()
     expect(await screen.findByText('SP1ABC')).toBeInTheDocument()
   })
 })
+
+function expectCoarseLink(link: HTMLElement) {
+  expect(link).toHaveClass(
+    'pointer-coarse:inline-flex',
+    'pointer-coarse:min-h-11',
+    'pointer-coarse:min-w-11',
+    'pointer-coarse:items-center',
+    'max-w-full',
+  )
+}
 
 describe('LiveDetailPopover', () => {
   it('shows repeater detail fields and BrandMeister attribution', async () => {
@@ -1105,13 +1226,28 @@ describe('LiveDetailPopover', () => {
     expect(await screen.findByText('SP1ABC')).toBeInTheDocument()
     expect(screen.getByText('Przemiennik testowy')).toBeInTheDocument()
     expect(screen.getByText(/439,000 MHz/)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'BrandMeister' })).toHaveAttribute(
+    const attribution = screen.getByRole('link', { name: 'BrandMeister' })
+    expect(attribution).toHaveAttribute(
       'href',
       'https://brandmeister.network',
     )
-    expect(
-      screen.getByRole('link', { name: 'https://repeater.example.com' }),
-    ).toHaveAttribute('href', 'https://repeater.example.com')
+    expectCoarseLink(attribution)
+    expect(attribution).toHaveClass(
+      'break-words',
+      '[overflow-wrap:anywhere]',
+    )
+    const website = screen.getByRole('link', {
+      name: 'https://repeater.example.com',
+    })
+    expect(website).toHaveAttribute(
+      'href',
+      'https://repeater.example.com',
+    )
+    expectCoarseLink(website)
+    expect(website).toHaveClass('break-all')
+    for (const link of screen.getAllByRole('link')) {
+      expectCoarseLink(link)
+    }
   })
 
   it('attributes FM Poland repeaters to FM Poland', async () => {
@@ -1150,9 +1286,12 @@ describe('LiveDetailPopover', () => {
     expect(await screen.findByText(/Punkty trasy: 2/)).toBeInTheDocument()
     expect(screen.getByText('S1234567')).toBeInTheDocument()
     expect(screen.getByText(/CC BY-SA 2.0/)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'SondeHub' })).toHaveAttribute(
-      'href',
-      'https://sondehub.org',
+    const attribution = screen.getByRole('link', { name: 'SondeHub' })
+    expect(attribution).toHaveAttribute('href', 'https://sondehub.org')
+    expectCoarseLink(attribution)
+    expect(attribution).toHaveClass(
+      'break-words',
+      '[overflow-wrap:anywhere]',
     )
   })
 
@@ -1166,23 +1305,80 @@ describe('LiveDetailPopover', () => {
       />,
     )
 
-    expect(await screen.findByText('Pogoda')).toBeInTheDocument()
+    expect((await screen.findAllByText('Pogoda')).length).toBeGreaterThan(0)
     expect(screen.getByText('SQ9IAB-13')).toBeInTheDocument()
     expect(screen.getByText('op. Rafal QRV SR9OA')).toBeInTheDocument()
     expect(screen.getByText('0.6 °C')).toBeInTheDocument()
     expect(screen.getByText('Telemetria')).toBeInTheDocument()
     expect(screen.getByText(/Kanały: 75/)).toBeInTheDocument()
-    expect(
-      screen.getByRole('link', { name: 'APRS-IS / T2POLAND' }),
-    ).toBeInTheDocument()
+    const aprsAttribution = screen.getByRole('link', {
+      name: 'APRS-IS / T2POLAND',
+    })
+    expect(aprsAttribution).toBeInTheDocument()
+    expectCoarseLink(aprsAttribution)
+    expect(aprsAttribution).toHaveClass(
+      'break-words',
+      '[overflow-wrap:anywhere]',
+    )
     expect(
       screen.getByText('Amateur radio public data / APRS-IS'),
     ).toBeInTheDocument()
-    expect(
-      screen.getByRole('link', { name: 'Zobacz w aprs.fi' }),
-    ).toHaveAttribute(
+    const aprsFiLink = screen.getByRole('link', {
+      name: 'Zobacz w aprs.fi',
+    })
+    expect(aprsFiLink).toHaveAttribute(
       'href',
       `https://aprs.fi/#!call=a%2F${encodeURIComponent('SQ9IAB-13')}`,
+    )
+    expectCoarseLink(aprsFiLink)
+    expect(aprsFiLink).toHaveClass(
+      'break-words',
+      '[overflow-wrap:anywhere]',
+    )
+    for (const link of screen.getAllByRole('link')) {
+      expectCoarseLink(link)
+    }
+  })
+
+  it('wraps long source URLs and attribution labels in the popover', async () => {
+    const longUrl = `https://repeater.example.com/${'segment/'.repeat(30)}end`
+    const longAttribution = `APRS-IS-${'verylongattribution'.repeat(12)}`
+    server.use(
+      http.get('/api/v1/live/repeaters/:id', () =>
+        HttpResponse.json({ ...repeaterDetail, website: longUrl }),
+      ),
+      http.get('/api/v1/live/aprs/:callsign', () =>
+        HttpResponse.json({ ...aprsDetail, attribution: longAttribution }),
+      ),
+    )
+
+    const { unmount } = renderWithProviders(
+      <LiveDetailPopover
+        selection={{ kind: 'repeater', id: 'repeater-1' }}
+        onClose={vi.fn()}
+      />,
+    )
+
+    const website = await screen.findByRole('link', { name: longUrl })
+    expect(website).toHaveAttribute('href', longUrl)
+    expectCoarseLink(website)
+    expect(website).toHaveClass('break-all')
+    unmount()
+
+    renderWithProviders(
+      <LiveDetailPopover
+        selection={{ kind: 'aprs', callsign: 'SQ9IAB-13' }}
+        onClose={vi.fn()}
+      />,
+    )
+
+    const attribution = await screen.findByRole('link', {
+      name: longAttribution,
+    })
+    expectCoarseLink(attribution)
+    expect(attribution).toHaveClass(
+      'break-words',
+      '[overflow-wrap:anywhere]',
     )
   })
 
@@ -1197,12 +1393,26 @@ describe('LiveDetailPopover', () => {
     )
 
     expect(await screen.findByText('WebSDR Warszawa')).toBeInTheDocument()
-    expect(
-      screen.getByRole('link', { name: 'Otwórz odbiornik' }),
-    ).toHaveAttribute('href', 'https://websdr.example.com')
-    expect(
-      screen.getByRole('link', { name: 'WebSDR / operator' }),
-    ).toHaveAttribute('href', 'https://websdr.example.com')
+    const openReceiver = screen.getByRole('link', {
+      name: 'Otwórz odbiornik',
+    })
+    expect(openReceiver).toHaveAttribute(
+      'href',
+      'https://websdr.example.com',
+    )
+    expectCoarseLink(openReceiver)
+    expect(openReceiver).toHaveClass(
+      'break-words',
+      '[overflow-wrap:anywhere]',
+    )
+    const operator = screen.getByRole('link', {
+      name: 'WebSDR / operator',
+    })
+    expect(operator).toHaveAttribute('href', 'https://websdr.example.com')
+    expectCoarseLink(operator)
+    for (const link of screen.getAllByRole('link')) {
+      expectCoarseLink(link)
+    }
     expect(screen.getByText('Odbiornik: WebSDR Warszawa')).toBeInTheDocument()
     expect(screen.getByText('Tylko web')).toBeInTheDocument()
     expect(screen.getByText('3 / 20')).toBeInTheDocument()
@@ -1334,7 +1544,7 @@ describe('LiveDetailPopover', () => {
     )
 
     expect(
-      await screen.findByText('LOCAL_LIST (brak linku)'),
+      await screen.findByText('Lista lokalna (brak linku)'),
     ).toBeInTheDocument()
     expect(
       screen.queryByRole('link', { name: 'FM Poland' }),
@@ -1488,149 +1698,90 @@ describe('live deep links', () => {
   })
 
   it('opens the live panel and selects a repeater from ?live=', async () => {
-    window.history.replaceState(null, '', '/map?live=repeater:repeater-1')
-
     renderWithProviders(<App />, { route: '/map?live=repeater:repeater-1' })
 
-    await waitFor(() => {
-      expect(useUiStore.getState().panel).toBe('live')
-      expect(useUiStore.getState().liveSelection).toEqual({
-        kind: 'repeater',
-        id: 'repeater-1',
-      })
-    })
     expect(
-      await screen.findByRole('button', { name: 'Przemienniki' }),
-    ).toHaveAttribute('aria-pressed', 'true')
+      await screen.findByRole('radio', { name: 'Przemienniki' }),
+    ).toBeChecked()
     await waitFor(() => {
       expect(mapFlyTo).toHaveBeenCalledWith({ lat: 52.2297, lon: 21.0122 }, 12)
     })
+    const popover = await screen.findByTestId('live-detail-popover')
+    expect(within(popover).getByText('SP1ABC')).toBeInTheDocument()
   })
 
-  it('selects a sonde from ?live=sonde:', async () => {
-    window.history.replaceState(null, '', '/map?live=sonde:S1234567')
+  it('selects a sonde and flies once its detail loads from ?live=sonde:', async () => {
+    renderWithProviders(
+      <>
+        <MapPage />
+        <LocationProbe />
+      </>,
+      { route: '/map?live=sonde:S1234567' },
+    )
 
-    renderWithProviders(<DeepLinkProbe />, {
-      route: '/map?live=sonde:S1234567',
-    })
-
+    expect(
+      await screen.findByRole('radio', { name: 'Sondy' }),
+    ).toBeChecked()
     await waitFor(() => {
-      expect(useUiStore.getState().panel).toBe('live')
-      expect(useUiStore.getState().liveSelection).toEqual({
-        kind: 'sonde',
-        serial: 'S1234567',
-      })
-      expect(useUiStore.getState().deepLinkLiveFocus).toEqual({
-        kind: 'sonde',
-        serial: 'S1234567',
-      })
+      expect(mapFlyTo).toHaveBeenCalledWith({ lat: 52.1, lon: 20.9 }, 11)
     })
+    expect(new URLSearchParams(currentSearch()).get('live')).toBe(
+      'sonde:S1234567',
+    )
+    expect(await screen.findByTestId('live-detail-popover')).toBeInTheDocument()
   })
 
-  it('selects a WebSDR receiver from ?live=websdr:', async () => {
-    window.history.replaceState(null, '', '/map?live=websdr:web-sdr-1')
+  it('selects a WebSDR receiver and flies from ?live=websdr:', async () => {
+    renderWithProviders(
+      <>
+        <MapPage />
+        <LocationProbe />
+      </>,
+      { route: '/map?live=websdr:web-sdr-1' },
+    )
 
-    renderWithProviders(<DeepLinkProbe />, {
-      route: '/map?live=websdr:web-sdr-1',
-    })
-
+    expect(
+      await screen.findByRole('radio', { name: 'WebSDR' }),
+    ).toBeChecked()
     await waitFor(() => {
-      expect(useUiStore.getState().panel).toBe('live')
-      expect(useUiStore.getState().liveSelection).toEqual({
-        kind: 'websdr',
-        id: 'web-sdr-1',
-      })
-      expect(useUiStore.getState().deepLinkLiveFocus).toEqual({
-        kind: 'websdr',
-        id: 'web-sdr-1',
-      })
+      expect(mapFlyTo).toHaveBeenCalledWith({ lat: 52.2, lon: 21.0 }, 11)
     })
+    expect(await screen.findByTestId('live-detail-popover')).toBeInTheDocument()
   })
 
   it('flies to a deep-linked sonde once its track loads', async () => {
-    useUiStore.setState({
-      panel: 'live',
-      liveSelection: { kind: 'sonde', serial: 'S1234567' },
-      deepLinkLiveFocus: { kind: 'sonde', serial: 'S1234567' },
-    })
-
-    renderWithProviders(<MapPage />, { route: '/map' })
+    renderWithProviders(<MapPage />, { route: '/map?live=sonde:S1234567' })
 
     await waitFor(() => {
       expect(mapFlyTo).toHaveBeenCalledWith({ lat: 52.1, lon: 20.9 }, 11)
     })
-    expect(useUiStore.getState().deepLinkLiveFocus).toBeNull()
   })
 
   it('flies to a deep-linked WebSDR receiver once it loads', async () => {
-    useUiStore.setState({
-      panel: 'live',
-      liveSelection: { kind: 'websdr', id: 'web-sdr-1' },
-      deepLinkLiveFocus: { kind: 'websdr', id: 'web-sdr-1' },
-    })
-
-    renderWithProviders(<MapPage />, { route: '/map' })
+    renderWithProviders(<MapPage />, { route: '/map?live=websdr:web-sdr-1' })
 
     await waitFor(() => {
       expect(mapFlyTo).toHaveBeenCalledWith({ lat: 52.2, lon: 21.0 }, 11)
     })
-    expect(useUiStore.getState().deepLinkLiveFocus).toBeNull()
   })
 
-  it('writes ?live= after a station deep link changes through popstate', async () => {
-    window.history.replaceState(null, '', '/map?station=station-1')
+  it('replaces ?station= with ?live= when a live item is selected', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(
+      <>
+        <MapPage />
+        <LocationProbe />
+      </>,
+      { route: '/map?station=station-1&panel=live' },
+    )
 
-    renderWithProviders(<DeepLinkProbe />, {
-      route: '/map?station=station-1',
-    })
-
-    await waitFor(() => {
-      expect(useUiStore.getState().selectedStationId).toBe('station-1')
-    })
-
-    act(() => {
-      window.history.replaceState(null, '', '/map?station=station-2')
-      window.dispatchEvent(new PopStateEvent('popstate'))
-    })
+    await user.click(await screen.findByRole('button', { name: /SP1ABC/ }))
 
     await waitFor(() => {
-      expect(useUiStore.getState().selectedStationId).toBe('station-2')
+      const params = new URLSearchParams(currentSearch())
+      expect(params.get('live')).toBe('repeater:repeater-1')
+      expect(params.has('station')).toBe(false)
     })
-
-    act(() => {
-      useUiStore
-        .getState()
-        .setLiveSelection({ kind: 'repeater', id: 'repeater-1' })
-    })
-
-    await waitFor(() => {
-      expect(new URLSearchParams(window.location.search).get('live')).toBe(
-        'repeater:repeater-1',
-      )
-    })
-  })
-
-  it('clears a pending deep-link focus when a different item is selected', () => {
-    useUiStore.setState({
-      liveSelection: { kind: 'repeater', id: 'repeater-1' },
-      deepLinkLiveFocus: { kind: 'repeater', id: 'repeater-1' },
-    })
-
-    act(() => {
-      useUiStore
-        .getState()
-        .setLiveSelection({ kind: 'repeater', id: 'repeater-2' })
-    })
-
-    expect(useUiStore.getState().deepLinkLiveFocus).toBeNull()
-
-    act(() => {
-      useUiStore
-        .getState()
-        .setLiveSelection({ kind: 'repeater', id: 'repeater-1' })
-    })
-
-    expect(useUiStore.getState().deepLinkLiveFocus).toBeNull()
   })
 
   it('does not fly to a superseded deep-link item', async () => {
@@ -1648,25 +1799,20 @@ describe('live deep links', () => {
       }),
     )
 
-    useUiStore.setState({
-      liveSelection: { kind: 'repeater', id: 'repeater-1' },
-      deepLinkLiveFocus: { kind: 'repeater', id: 'repeater-1' },
+    const { router } = renderWithProviders(<App />, {
+      route: '/map?live=repeater:repeater-1',
     })
-
-    renderWithProviders(<MapPage />, { route: '/map' })
+    if (!router) {
+      throw new Error('expected app router')
+    }
 
     await waitFor(() => {
       expect(requested).toBe(true)
     })
 
-    act(() => {
-      useUiStore
-        .getState()
-        .setLiveSelection({ kind: 'repeater', id: 'repeater-2' })
+    await act(async () => {
+      await router.navigate('/map?live=repeater:repeater-2')
     })
-
-    expect(useUiStore.getState().deepLinkLiveFocus).toBeNull()
-
     act(() => release())
 
     await waitFor(() => {
@@ -1675,52 +1821,48 @@ describe('live deep links', () => {
   })
 
   it('ignores an invalid ?live= value and removes the param', async () => {
-    window.history.replaceState(null, '', '/map?live=unknown:value')
-
-    renderWithProviders(<DeepLinkProbe />, {
-      route: '/map?live=unknown:value',
-    })
+    renderWithProviders(
+      <>
+        <MapPage />
+        <LocationProbe />
+      </>,
+      { route: '/map?live=unknown:value' },
+    )
 
     await waitFor(() => {
-      expect(new URLSearchParams(window.location.search).has('live')).toBe(
-        false,
-      )
+      expect(currentSearch()).toBe('')
     })
-    expect(useUiStore.getState().liveSelection).toBeNull()
-    expect(useUiStore.getState().panel).toBe('stations')
+    expect(
+      screen.queryByTestId('live-detail-popover'),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
   it('removes ?live= when the selection clears', async () => {
-    window.history.replaceState(null, '', '/map?live=repeater:repeater-1')
+    renderWithProviders(
+      <>
+        <MapPage />
+        <LocationProbe />
+      </>,
+      { route: '/map?live=repeater:repeater-1' },
+    )
 
-    renderWithProviders(<DeepLinkProbe />, {
-      route: '/map?live=repeater:repeater-1',
-    })
-
-    await waitFor(() => {
-      expect(useUiStore.getState().liveSelection).toEqual({
-        kind: 'repeater',
-        id: 'repeater-1',
-      })
-    })
-
-    act(() => {
-      useUiStore.getState().setLiveSelection(null)
-    })
+    const popover = await screen.findByTestId('live-detail-popover')
+    fireEvent.click(
+      within(popover).getByLabelText('Zamknij szczegóły'),
+    )
 
     await waitFor(() => {
-      expect(new URLSearchParams(window.location.search).has('live')).toBe(
-        false,
-      )
+      expect(new URLSearchParams(currentSearch()).has('live')).toBe(false)
     })
   })
 })
 
-describe('LayerToggles live layers', () => {
+describe('LayerManager live layers', () => {
   it('mesh children are disabled until the parent toggle is on', async () => {
     const user = userEvent.setup()
 
-    renderWithProviders(<LayerToggles />)
+    renderWithProviders(<LayerManager open onOpenChange={() => {}} />)
 
     const mesh = screen.getByRole('checkbox', { name: 'Mesh' })
     const meshtastic = screen.getByRole('checkbox', { name: 'Meshtastic' })
@@ -1734,7 +1876,7 @@ describe('LayerToggles live layers', () => {
 
     await user.click(mesh)
 
-    expect(useUiStore.getState().filters.showMesh).toBe(true)
+    expect(getRenderedMapUi().filters.showMesh).toBe(true)
     expect(meshtastic).toBeEnabled()
     expect(meshcore).toBeEnabled()
   })
@@ -1742,7 +1884,7 @@ describe('LayerToggles live layers', () => {
   it('toggles the live repeater, sonde, and WebSDR layers', async () => {
     const user = userEvent.setup()
 
-    renderWithProviders(<LayerToggles />)
+    renderWithProviders(<LayerManager open onOpenChange={() => {}} />)
 
     expect(
       screen.getByRole('checkbox', { name: 'Przemienniki' }),
@@ -1752,6 +1894,6 @@ describe('LayerToggles live layers', () => {
 
     await user.click(screen.getByRole('checkbox', { name: 'Sondy' }))
 
-    expect(useUiStore.getState().filters.showSondes).toBe(false)
+    expect(getRenderedMapUi().filters.showSondes).toBe(false)
   })
 })

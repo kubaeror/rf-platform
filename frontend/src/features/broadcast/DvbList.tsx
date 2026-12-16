@@ -1,19 +1,40 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 
+import { ErrorState } from '@/components/data/error-state'
+import { FilterBar } from '@/components/data/filter-bar'
+import { LoadingState } from '@/components/data/loading-state'
+import { Pagination } from '@/components/data/pagination'
+import { QueryState } from '@/components/data/query-state'
+import { SearchField } from '@/components/data/search-field'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { SelectItem } from '@/components/ui/select'
-import { OPEN_DATA_PAGE_SIZE, useDebouncedValue } from '../open-data/useOpenData'
+import { Field } from '@/components/ui/field'
 import {
-  FilterSelect,
-  Pagination,
-  SearchField,
-  SitesTable,
-  Summary,
-} from './BroadcastListParts'
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+
+import {
+  OpenDataAttribution,
+  OpenDataEmptyState,
+  OpenDataNote,
+} from '../open-data/OpenDataParts'
+import {
+  buildDvbSearch,
+  emptyDvbSearch,
+  OPEN_DATA_ALL,
+  parseDvbSearch,
+} from '../open-data/openDataSearch'
+import { OPEN_DATA_PAGE_SIZE } from '../open-data/useOpenData'
+import {
+  useDebouncedUrlField,
+  useSectionSearch,
+} from '../open-data/useOpenDataSearch'
+import { SitesTable, Summary } from './BroadcastListParts'
 import {
   DVB_ATTRIBUTION,
-  DVB_LAYER_LABEL,
   DVB_LICENSE,
   DVB_PROCESSED_NOTE,
   DVB_SCOPE_FILTERS,
@@ -31,41 +52,43 @@ import {
   useDvbSummary,
 } from './useDvb'
 
-const ALL = 'ALL'
-
 /**
  * Current UKE DVB-T/T2 permit sites. The list is current-only and uses the
  * broadcast API, which excludes the stored 5G Broadcast experiment. The source
  * attribution and processed-data note are mandatory for CC BY 4.0.
  */
 export function DvbList() {
-  const [search, setSearch] = useState('')
-  const [voivodeship, setVoivodeship] = useState(ALL)
-  const [network, setNetwork] = useState(ALL)
-  const [scope, setScope] = useState(ALL)
-  const [offset, setOffset] = useState(0)
-  const debouncedSearch = useDebouncedValue(search)
-  const query = debouncedSearch.trim()
-  const scopeActive = scope !== ALL
+  const { value, writeSearch } = useSectionSearch({
+    parse: parseDvbSearch,
+    build: buildDvbSearch,
+  })
+  const searchField = useDebouncedUrlField({
+    urlValue: value.q,
+    onCommit: (next) => writeSearch({ ...value, q: next, page: 1 }),
+  })
+  const scopeActive = value.scope !== OPEN_DATA_ALL
 
   // Scope is not a server-side site filter (a site can carry several network
   // labels). When it is active, fetch the complete current set across API
   // pages and paginate the scope-filtered rows locally.
   const baseParams = useMemo(
     () => ({
-      q: query || undefined,
-      voivodeship: voivodeship === ALL ? undefined : voivodeship,
-      network: network === ALL ? undefined : network,
+      q: value.q || undefined,
+      voivodeship:
+        value.voivodeship === OPEN_DATA_ALL
+          ? undefined
+          : value.voivodeship,
+      network: value.network || undefined,
     }),
-    [network, query, voivodeship],
+    [value.network, value.q, value.voivodeship],
   )
   const pageParams = useMemo(
     () => ({
       ...baseParams,
       limit: OPEN_DATA_PAGE_SIZE,
-      offset,
+      offset: (value.page - 1) * OPEN_DATA_PAGE_SIZE,
     }),
-    [baseParams, offset],
+    [baseParams, value.page],
   )
 
   const summaryQuery = useDvbSummary()
@@ -84,13 +107,14 @@ export function DvbList() {
   const scopedSites =
     scopeActive && !scopeIncomplete
       ? rawSites.filter((site) =>
-          site.networks.some((label) => dvbNetworkScope(label) === scope),
+          site.networks.some((label) => dvbNetworkScope(label) === value.scope),
         )
       : rawSites
+  const pageOffset = (value.page - 1) * OPEN_DATA_PAGE_SIZE
   const sites = scopeIncomplete
     ? []
     : scopeActive
-      ? scopedSites.slice(offset, offset + OPEN_DATA_PAGE_SIZE)
+      ? scopedSites.slice(pageOffset, pageOffset + OPEN_DATA_PAGE_SIZE)
       : rawSites
   const total = scopeIncomplete
     ? 0
@@ -99,188 +123,262 @@ export function DvbList() {
       : (activeQuery.data?.total ?? 0)
   const networks = networksQuery.data?.items ?? []
   const hasActiveFilters =
-    search.trim() !== '' ||
-    voivodeship !== ALL ||
-    network !== ALL ||
-    scope !== ALL
+    searchField.value.trim() !== '' ||
+    value.voivodeship !== OPEN_DATA_ALL ||
+    value.network !== '' ||
+    value.scope !== OPEN_DATA_ALL
+  const queryPending =
+    !activeQuery.isError &&
+    (activeQuery.isPending ||
+      (activeQuery.isPlaceholderData &&
+        rawSites.length === 0 &&
+        !scopeIncomplete))
+  const queryEmpty =
+    !activeQuery.isError &&
+    !queryPending &&
+    !scopeIncomplete &&
+    sites.length === 0
 
   function clearFilters() {
-    setSearch('')
-    setVoivodeship(ALL)
-    setNetwork(ALL)
-    setScope(ALL)
-    setOffset(0)
+    searchField.reset('')
+    writeSearch(emptyDvbSearch())
   }
 
   return (
-    <div className="flex flex-col gap-4" data-testid="open-data-dvb">
-      <h2 className="text-lg font-semibold">{DVB_LAYER_LABEL}</h2>
-
-      <div className="flex flex-wrap items-end gap-3">
+    <div
+      className="flex min-w-0 flex-col gap-4"
+      data-testid="open-data-dvb"
+    >
+      <FilterBar onClear={clearFilters} hasActiveFilters={hasActiveFilters}>
         <SearchField
+          label="Szukaj"
           ariaLabel="Szukaj stacji DVB-T"
-          value={search}
-          onChange={(value) => {
-            setOffset(0)
-            setSearch(value)
-          }}
+          placeholder="nazwa, miasto, adres lub UKE ID"
+          value={searchField.value}
+          onChange={searchField.onChange}
+          className="min-w-0 flex-1 basis-full sm:basis-64"
         />
 
-        <FilterSelect
+        <Field
+          id="open-data-dvb-voivodeship"
           label="Województwo"
-          ariaLabel="Filtr województwa DVB-T"
-          value={voivodeship}
-          onChange={(value) => {
-            setOffset(0)
-            setVoivodeship(value)
-          }}
+          className="min-w-0 flex-1 basis-full sm:basis-48"
         >
-          <SelectItem value={ALL}>Wszystkie województwa</SelectItem>
-          {DVB_VOIVODESHIPS.map((option) => (
-            <SelectItem key={option} value={option}>
-              {option}
-            </SelectItem>
-          ))}
-        </FilterSelect>
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.voivodeship}
+              onValueChange={(next) =>
+                writeSearch({ ...value, voivodeship: next, page: 1 })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr województwa DVB-T"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={OPEN_DATA_ALL}>
+                  Wszystkie województwa
+                </SelectItem>
+                {DVB_VOIVODESHIPS.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {option}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
 
-        <FilterSelect
+        <Field
+          id="open-data-dvb-network"
           label="Sieć"
-          ariaLabel="Filtr sieci DVB-T"
-          value={network}
-          onChange={(value) => {
-            setOffset(0)
-            setNetwork(value)
-          }}
+          className="min-w-0 flex-1 basis-full sm:basis-48"
         >
-          <SelectItem value={ALL}>Wszystkie sieci</SelectItem>
-          {networks.map((option) => (
-            <SelectItem key={option.key} value={option.key}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </FilterSelect>
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.network || OPEN_DATA_ALL}
+              onValueChange={(next) =>
+                writeSearch({
+                  ...value,
+                  network: next === OPEN_DATA_ALL ? '' : next,
+                  page: 1,
+                })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr sieci DVB-T"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={OPEN_DATA_ALL}>
+                  Wszystkie sieci
+                </SelectItem>
+                {networks.map((option) => (
+                  <SelectItem key={option.key} value={option.key}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
 
-        <FilterSelect
+        <Field
+          id="open-data-dvb-scope"
           label="Zasięg"
-          ariaLabel="Filtr zasięgu DVB-T"
-          value={scope}
-          onChange={(value) => {
-            setOffset(0)
-            setScope(value)
-          }}
+          className="min-w-0 flex-1 basis-full sm:basis-48"
         >
-          <SelectItem value={ALL}>Wszystkie zasięgi</SelectItem>
-          {DVB_SCOPE_FILTERS.map((option) => (
-            <SelectItem key={option} value={option}>
-              {dvbScopeLabel(option)}
-            </SelectItem>
-          ))}
-        </FilterSelect>
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.scope}
+              onValueChange={(next) =>
+                writeSearch({ ...value, scope: next, page: 1 })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr zasięgu DVB-T"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={OPEN_DATA_ALL}>
+                  Wszystkie zasięgi
+                </SelectItem>
+                {DVB_SCOPE_FILTERS.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {dvbScopeLabel(option)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+      </FilterBar>
 
-        {hasActiveFilters ? (
-          <Button type="button" variant="ghost" size="sm" onClick={clearFilters}>
-            Wyczyść filtry
-          </Button>
-        ) : null}
+      <OpenDataAttribution testId="dvb-provenance">
+        <p>
+          {`${DVB_ATTRIBUTION} · Licencja: ${DVB_LICENSE} · `}
+          <a
+            href={DVB_SOURCE_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center max-w-full break-words [overflow-wrap:anywhere] underline underline-offset-2 hover:text-foreground"
+          >
+            {DVB_SOURCE_LINK_LABEL}
+          </a>
+        </p>
+      </OpenDataAttribution>
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge
+          variant="outline"
+          data-testid="dvb-processed-note"
+          className="break-words"
+        >
+          {DVB_PROCESSED_NOTE}
+        </Badge>
       </div>
 
-      <p
-        className="text-xs text-muted-foreground"
-        data-testid="dvb-provenance"
-      >
-        {`${DVB_ATTRIBUTION} · Licencja: ${DVB_LICENSE} · `}
-        <a
-          href={DVB_SOURCE_URL}
-          target="_blank"
-          rel="noreferrer"
-          className="underline underline-offset-2 hover:text-foreground"
-        >
-          {DVB_SOURCE_LINK_LABEL}
-        </a>
-      </p>
-      <p className="-mt-2" data-testid="dvb-processed-note">
-        <Badge variant="outline">{DVB_PROCESSED_NOTE}</Badge>
-      </p>
+      {networksQuery.isError ? (
+        <ErrorState
+          message="Nie udało się pobrać listy sieci DVB-T. Filtr sieci może być niepełny."
+          onRetry={() => networksQuery.refetch({ throwOnError: true })}
+        />
+      ) : null}
+      {networksQuery.isPending ? (
+        <div data-testid="dvb-networks-loading">
+          <LoadingState variant="inline" />
+        </div>
+      ) : null}
 
-      <Summary summary={summaryQuery.data} testId="dvb-summary" />
+      <Summary
+        summary={summaryQuery.data}
+        testId="dvb-summary"
+        isPending={summaryQuery.isPending}
+        isError={summaryQuery.isError}
+        onRetry={() => summaryQuery.refetch({ throwOnError: true })}
+      />
 
       {scopeOverflow ? (
-        <div
+        <OpenDataNote
+          tone="danger"
           role="alert"
-          data-testid="dvb-scope-overflow"
-          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
+          testId="dvb-scope-overflow"
+          className="p-3"
         >
           Filtr zasięgu nie może zostać zastosowany: bieżący zbiór przekracza{' '}
           {DVB_SCOPE_SITE_CAP} stacji. Zawęź województwo lub sieć, aby otrzymać
           kompletną listę.
-        </div>
+        </OpenDataNote>
       ) : null}
 
       {scopePartial ? (
-        <div
+        <OpenDataNote
+          tone="danger"
           role="alert"
-          data-testid="dvb-scope-partial"
-          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
+          testId="dvb-scope-partial"
+          className="p-3"
         >
-          Filtr zasięgu nie może zostać zastosowany: pobrano{' '}
-          {rawSites.length} z {scopeQuery.data?.total ?? 0} stacji. Zawęź
-          województwo lub sieć, aby otrzymać kompletną listę.
+          Filtr zasięgu nie może zostać zastosowany: pobrano {rawSites.length} z{' '}
+          {scopeQuery.data?.total ?? 0} stacji. Zawęź województwo lub sieć, aby
+          otrzymać kompletną listę.
+        </OpenDataNote>
+      ) : null}
+
+      <QueryState
+        isPending={queryPending}
+        isError={activeQuery.isError && sites.length === 0}
+        error={activeQuery.error}
+        onRetry={() => activeQuery.refetch({ throwOnError: true })}
+        errorFallback="Nie udało się pobrać stacji DVB-T."
+        isEmpty={queryEmpty}
+        loading={<LoadingState variant="table" />}
+        empty={<OpenDataEmptyState hasActiveFilters={hasActiveFilters} />}
+      >
+        <div className="flex min-w-0 flex-col gap-3">
+          {activeQuery.isError && sites.length > 0 ? (
+            <ErrorState
+              message="Nie udało się odświeżyć stacji DVB-T. Pokazuję ostatnie znane dane."
+              onRetry={() => activeQuery.refetch({ throwOnError: true })}
+            />
+          ) : null}
+
+          {!scopeIncomplete && sites.length > 0 ? (
+            <SitesTable
+              sites={sites}
+              tableTestId="dvb-table"
+              rowTestId="dvb-site-row"
+            />
+          ) : null}
+
+          {!activeQuery.isError &&
+          !scopeIncomplete &&
+          activeQuery.data &&
+          total > 0 &&
+          sites.length > 0 ? (
+            <Pagination
+              page={value.page}
+              pageCount={Math.max(
+                1,
+                Math.ceil(total / OPEN_DATA_PAGE_SIZE),
+              )}
+              total={total}
+              onPageChange={(page) => writeSearch({ ...value, page })}
+              disabled={activeQuery.isFetching}
+            />
+          ) : null}
         </div>
-      ) : null}
-
-      {activeQuery.isError ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
-        >
-          <p>
-            {sites.length > 0
-              ? 'Nie udało się odświeżyć stacji DVB-T. Pokazuję ostatnie znane dane.'
-              : 'Nie udało się pobrać stacji DVB-T.'}
-          </p>
-          <button
-            type="button"
-            className="mt-2 min-h-8 underline underline-offset-4"
-            onClick={() => void activeQuery.refetch()}
-          >
-            Spróbuj ponownie
-          </button>
-        </div>
-      ) : null}
-
-      {activeQuery.isPending ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie stacji DVB-T…
-        </p>
-      ) : null}
-
-      {!activeQuery.isPending &&
-      !activeQuery.isError &&
-      !scopeIncomplete &&
-      sites.length === 0 ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          {hasActiveFilters
-            ? 'Brak wyników spełniających wybrane filtry.'
-            : 'Brak danych — worker nie uruchomił się jeszcze.'}
-        </p>
-      ) : null}
-
-      {sites.length > 0 ? (
-        <SitesTable
-          sites={sites}
-          tableTestId="dvb-table"
-          rowTestId="dvb-site-row"
-        />
-      ) : null}
-
-      {!scopeIncomplete ? (
-        <Pagination
-          total={total}
-          offset={offset}
-          isFetching={activeQuery.isFetching}
-          onOffsetChange={setOffset}
-        />
-      ) : null}
+      </QueryState>
     </div>
   )
 }

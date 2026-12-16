@@ -1,7 +1,18 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import {
+  DataTable,
+  type DataTableColumn,
+} from '@/components/data/data-table'
+import { EmptyState } from '@/components/data/empty-state'
+import { ErrorState } from '@/components/data/error-state'
+import { FilterBar } from '@/components/data/filter-bar'
+import { LoadingState } from '@/components/data/loading-state'
+import { Pagination } from '@/components/data/pagination'
+import { QueryState } from '@/components/data/query-state'
+import { StatusBadge, type StatusTone } from '@/components/data/status-badge'
+import { PageHeader } from '@/components/layout/page-header'
+import { Field } from '@/components/ui/field'
 import {
   Select,
   SelectContent,
@@ -9,209 +20,259 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
 import { EMPTY_VALUE, formatCount, formatDateTime } from '@/lib/format'
+import { isKnownLabel, labelOf } from '@/lib/labels'
 import { ALERT_EVENT_STATUSES } from '@/lib/watchdogLabels'
+import type { AlertEventSummary } from '@/types/api'
 
+import { RawCode } from '../adminLabels'
 import {
-  alertEventStatusLabel,
-  alertEventTypeLabel,
-  useAlertEvents,
-  type AlertEventsParams,
-} from './useAlertEvents'
+  useAdminSearchState,
+  useOutOfRangePageRecovery,
+} from '../adminUrlState'
+import {
+  buildAlertEventsSearch,
+  emptyAlertEventsSearch,
+  parseAlertEventsSearch,
+} from './alertEventsSearch'
+import { useAlertEvents, type AlertEventsParams } from './useAlertEvents'
 
 export const ALERT_EVENTS_PAGE_SIZE = 20
 
 const ALL_STATUSES = 'ALL'
 
-function statusVariant(status: string) {
+function statusTone(status: string): StatusTone {
   if (status === 'SENT') {
-    return 'secondary' as const
+    return 'success'
   }
 
   if (status === 'FAILED') {
-    return 'destructive' as const
+    return 'danger'
   }
 
-  return 'outline' as const
+  if (status === 'PENDING') {
+    return 'warning'
+  }
+
+  return 'neutral'
+}
+
+function EnumText({
+  group,
+  value,
+}: {
+  group: 'watchdogEvent' | 'alertEventStatus'
+  value: string
+}) {
+  return (
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
+      <span className="break-words">{labelOf(group, value)}</span>
+      {!isKnownLabel(group, value) ? <RawCode>{value}</RawCode> : null}
+    </span>
+  )
 }
 
 export function AlertEventsPage() {
-  const [status, setStatus] = useState<string>(ALL_STATUSES)
-  const [offset, setOffset] = useState(0)
+  const { value, writeSearch } = useAdminSearchState({
+    parse: parseAlertEventsSearch,
+    build: buildAlertEventsSearch,
+  })
 
   const params = useMemo<AlertEventsParams>(
     () => ({
-      status: status === ALL_STATUSES ? undefined : status,
+      status: value.status || undefined,
       limit: ALERT_EVENTS_PAGE_SIZE,
-      offset,
+      offset: (value.page - 1) * ALERT_EVENTS_PAGE_SIZE,
     }),
-    [offset, status],
+    [value.page, value.status],
   )
 
-  const { data, isPending, isError, isFetching, refetch } =
+  const { data, isPending, isError, isFetching, error, refetch } =
     useAlertEvents(params)
 
   const events = data?.items ?? []
   const total = data?.total ?? 0
   const pageCount = Math.max(1, Math.ceil(total / ALERT_EVENTS_PAGE_SIZE))
-  const page = Math.floor(offset / ALERT_EVENTS_PAGE_SIZE) + 1
-  const canGoPrevious = offset > 0
-  const canGoNext = offset + ALERT_EVENTS_PAGE_SIZE < total
+  const hasActiveFilters = value.status !== ''
+  const recoveringPage = useOutOfRangePageRecovery({
+    page: value.page,
+    pageSize: ALERT_EVENTS_PAGE_SIZE,
+    total,
+    itemCount: events.length,
+    isError,
+    onRecover: (page) => writeSearch({ ...value, page }, { replace: true }),
+  })
+
+  const columns: DataTableColumn<AlertEventSummary>[] = [
+    {
+      id: 'createdAt',
+      header: 'Czas',
+      mobile: 'meta',
+      cell: (event) => (
+        <span className="text-muted-foreground">
+          {formatDateTime(event.created_at)}
+        </span>
+      ),
+    },
+    {
+      id: 'eventType',
+      header: 'Zdarzenie',
+      mobile: 'meta',
+      cell: (event) => (
+        <EnumText group="watchdogEvent" value={event.event_type} />
+      ),
+    },
+    {
+      id: 'title',
+      header: 'Tytuł',
+      mobile: 'title',
+      cell: (event) => (
+        <span className="break-words">{event.title || EMPTY_VALUE}</span>
+      ),
+    },
+    {
+      id: 'status',
+      header: 'Status',
+      mobile: 'meta',
+      cell: (event) => (
+        <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
+          <StatusBadge tone={statusTone(event.status)}>
+            {labelOf('alertEventStatus', event.status)}
+          </StatusBadge>
+          {!isKnownLabel('alertEventStatus', event.status) ? (
+            <RawCode>{event.status}</RawCode>
+          ) : null}
+        </span>
+      ),
+    },
+    {
+      id: 'attempts',
+      header: 'Próby',
+      align: 'right',
+      mobile: 'meta',
+      cell: (event) => (
+        <span className="text-muted-foreground tabular-nums">
+          {formatCount(event.attempts)}
+        </span>
+      ),
+    },
+    {
+      id: 'error',
+      header: 'Błąd',
+      mobile: 'body',
+      cell: (event) =>
+        event.error ? (
+          <span className="block max-w-full min-w-0 break-words text-muted-foreground">
+            {event.error}
+          </span>
+        ) : (
+          <span className="text-muted-foreground">{EMPTY_VALUE}</span>
+        ),
+    },
+  ]
+
+  function clearFilters() {
+    writeSearch(emptyAlertEventsSearch())
+  }
+
+  const queryPending = (isPending && !data) || recoveringPage
+  const queryError = isError && events.length === 0
+  const queryEmpty =
+    !isPending && !isError && !recoveringPage && events.length === 0
 
   return (
     <section
       data-testid="admin-alert-events-page"
-      aria-labelledby="admin-alert-events-title"
-      className="flex h-full flex-col gap-4 overflow-y-auto p-6"
+      aria-label="Alerty"
+      className="@container flex min-w-0 flex-col gap-4"
     >
-      <div className="flex flex-col gap-1">
-        <h2 id="admin-alert-events-title" className="text-lg font-semibold">
-          Alerty
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          Kolejka dostarczania alertów odświeżana co 15 sekund. Widok tylko do
-          odczytu.
-        </p>
-      </div>
+      <PageHeader
+        title="Alerty"
+        description="Kolejka dostarczania alertów odświeżana co 15 sekund. Widok tylko do odczytu."
+      />
 
-      <div className="flex flex-wrap items-end gap-3">
-        <div className="flex flex-col gap-1">
-          <span className="text-xs text-muted-foreground">Status</span>
-          <Select
-            value={status}
-            onValueChange={(value) => {
-              setStatus(value)
-              setOffset(0)
-            }}
-          >
-            <SelectTrigger aria-label="Status" className="w-44">
-              <SelectValue placeholder="Wszystkie statusy" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL_STATUSES}>Wszystkie statusy</SelectItem>
-              {ALERT_EVENT_STATUSES.map((option) => (
-                <SelectItem key={option} value={option}>
-                  {alertEventStatusLabel(option)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      </div>
-
-      {isError ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
+      <FilterBar
+        onClear={clearFilters}
+        hasActiveFilters={hasActiveFilters}
+      >
+        <Field
+          id="alert-status-filter"
+          label="Status"
+          className="min-w-0 flex-1 basis-full sm:basis-48"
         >
-          <p>
-            {events.length > 0
-              ? 'Nie udało się odświeżyć alertów. Pokazuję ostatnie znane dane.'
-              : 'Nie udało się pobrać alertów.'}
-          </p>
-          <button
-            type="button"
-            className="mt-2 min-h-8 underline underline-offset-4"
-            onClick={() => void refetch()}
-          >
-            Spróbuj ponownie
-          </button>
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.status || ALL_STATUSES}
+              onValueChange={(next) => {
+                writeSearch({
+                  ...value,
+                  status: next === ALL_STATUSES ? '' : next,
+                  page: 1,
+                })
+              }}
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Status"
+                className="w-full min-w-0"
+              >
+                <SelectValue placeholder="Wszystkie statusy" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL_STATUSES}>Wszystkie statusy</SelectItem>
+                {ALERT_EVENT_STATUSES.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {labelOf('alertEventStatus', option)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+      </FilterBar>
+
+      <QueryState
+        isPending={queryPending}
+        isError={queryError}
+        error={error}
+        onRetry={() => refetch({ throwOnError: true })}
+        errorFallback="Nie udało się pobrać alertów."
+        isEmpty={queryEmpty}
+        loading={<LoadingState variant="table" />}
+        empty={<EmptyState title="Brak alertów do wyświetlenia." />}
+      >
+        <div className="flex min-w-0 flex-col gap-3">
+          {isError ? (
+            <ErrorState
+              message="Nie udało się odświeżyć alertów. Pokazuję ostatnie znane dane."
+              onRetry={() => refetch({ throwOnError: true })}
+            />
+          ) : null}
+
+          {events.length > 0 ? (
+            <div data-testid="alert-events-table" className="min-w-0">
+              <DataTable
+                rows={events}
+                columns={columns}
+                rowKey={(event) => event.id}
+                rowTestId={() => 'alert-event-row'}
+                ariaLabel="Alerty"
+              />
+            </div>
+          ) : null}
+
+          {!isError && data && data.total > 0 ? (
+            <Pagination
+              page={value.page}
+              pageCount={pageCount}
+              total={data.total}
+              onPageChange={(page) => writeSearch({ ...value, page })}
+              disabled={isFetching}
+            />
+          ) : null}
         </div>
-      ) : null}
-
-      {isPending ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie alertów…
-        </p>
-      ) : null}
-
-      {!isPending && !isError && events.length === 0 ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Brak alertów do wyświetlenia.
-        </p>
-      ) : null}
-
-      {events.length > 0 ? (
-        <div className="rounded-lg border border-border">
-          <Table data-testid="alert-events-table" aria-label="Alerty">
-            <TableHeader>
-              <TableRow>
-                <TableHead>Czas</TableHead>
-                <TableHead>Zdarzenie</TableHead>
-                <TableHead>Tytuł</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead className="text-right">Próby</TableHead>
-                <TableHead>Błąd</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {events.map((event) => (
-                <TableRow key={event.id} data-testid="alert-event-row">
-                  <TableCell className="text-muted-foreground">
-                    {formatDateTime(event.created_at)}
-                  </TableCell>
-                  <TableCell>
-                    {alertEventTypeLabel(event.event_type)}
-                  </TableCell>
-                  <TableCell className="max-w-96 whitespace-normal">
-                    {event.title || EMPTY_VALUE}
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant={statusVariant(event.status)}>
-                      {alertEventStatusLabel(event.status)}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="text-right text-muted-foreground">
-                    {formatCount(event.attempts)}
-                  </TableCell>
-                  <TableCell className="max-w-64 whitespace-normal text-muted-foreground">
-                    {event.error ?? EMPTY_VALUE}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
-      ) : null}
-
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <span className="text-xs text-muted-foreground">
-          {isFetching ? 'Ładowanie…' : `Łącznie: ${formatCount(total)}`}
-        </span>
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={!canGoPrevious || isFetching}
-            onClick={() =>
-              setOffset(Math.max(0, offset - ALERT_EVENTS_PAGE_SIZE))
-            }
-          >
-            Poprzednia strona
-          </Button>
-          <span className="text-xs text-muted-foreground">
-            Strona {page} z {pageCount}
-          </span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={!canGoNext || isFetching}
-            onClick={() => setOffset(offset + ALERT_EVENTS_PAGE_SIZE)}
-          >
-            Następna strona
-          </Button>
-        </div>
-      </div>
+      </QueryState>
     </section>
   )
 }

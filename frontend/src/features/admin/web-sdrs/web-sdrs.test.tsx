@@ -1,15 +1,18 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
+import { Route, Routes } from 'react-router-dom'
 import { toast } from 'sonner'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { RequireAdmin } from '@/features/auth/RequireAdmin'
+import { RequireAuth } from '@/features/auth/RequireAuth'
 import {
   WEB_SDR_URL_PRIVATE_MESSAGE,
   WEB_SDR_URL_SCHEME_MESSAGE,
   validateWebSdrUrl,
 } from '@/features/admin/web-sdrs/useWebSdrs'
-import { AdminWebSdrsPage } from '@/routes/AdminWebSdrsPage'
+import { WebSdrsPage as AdminWebSdrsPage } from '@/features/admin/web-sdrs/WebSdrsPage'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import type { AdminWebSdrSummary, Role } from '@/types/api'
@@ -39,6 +42,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 function makeReceiver(
@@ -86,10 +90,31 @@ function receiversHandler(receivers: AdminWebSdrSummary[]) {
   })
 }
 
-function renderPage() {
-  return renderWithProviders(<AdminWebSdrsPage />, {
-    route: '/admin/web-sdrs',
-  })
+function renderPage(route = '/admin/web-sdrs') {
+  return renderWithProviders(
+    <Routes>
+      <Route element={<RequireAuth />}>
+        <Route element={<RequireAdmin />}>
+          <Route path="*" element={<AdminWebSdrsPage />} />
+        </Route>
+      </Route>
+    </Routes>,
+    { route },
+  )
+}
+
+function installMobileMatchMedia() {
+  const mediaQuery = {
+    matches: true,
+    media: '(max-width: 767px)',
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(() => false),
+  }
+  vi.stubGlobal('matchMedia', vi.fn(() => mediaQuery))
 }
 
 async function openAction(
@@ -332,7 +357,11 @@ describe('AdminWebSdrsPage', () => {
     await clearAndType(user, 'URL', 'https://sdr.example.test/')
     await user.click(screen.getByRole('button', { name: 'Utwórz odbiornik' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Operacja nie może zostać wykonana z powodu konfliktu danych.',
+    )
+    expect(alert).not.toHaveTextContent(
       'a receiver with this URL already exists',
     )
     expect(posted).toBe(true)
@@ -476,31 +505,35 @@ describe('AdminWebSdrsPage', () => {
 
     await openAction(user, 'Warszawa WebSDR', 'Usuń')
 
-    expect(
-      await screen.findByRole('dialog', { name: 'Usuń odbiornik WebSDR' }),
-    ).toBeInTheDocument()
-    expect(
-      screen.getByText(
-        'Czy na pewno usunąć odbiornik Warszawa WebSDR? Tej operacji nie można cofnąć.',
-      ),
-    ).toBeInTheDocument()
+    const confirm = await screen.findByRole('alertdialog', {
+      name: 'Usuń odbiornik WebSDR',
+    })
+    expect(confirm).toHaveTextContent(
+      'Czy na pewno usunąć odbiornik Warszawa WebSDR? Tej operacji nie można cofnąć.',
+    )
     expect(deleteCount).toBe(0)
+    expect(
+      within(confirm).getByRole('button', { name: 'Usuń odbiornik' }),
+    ).toHaveAttribute('data-variant', 'destructive')
 
-    await user.click(screen.getByRole('button', { name: 'Anuluj' }))
+    await user.click(within(confirm).getByRole('button', { name: 'Anuluj' }))
     await waitFor(() => {
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     })
     expect(deleteCount).toBe(0)
 
     await openAction(user, 'Warszawa WebSDR', 'Usuń')
+    const secondConfirm = await screen.findByRole('alertdialog', {
+      name: 'Usuń odbiornik WebSDR',
+    })
     await user.click(
-      await screen.findByRole('button', { name: 'Usuń odbiornik' }),
+      within(secondConfirm).getByRole('button', { name: 'Usuń odbiornik' }),
     )
 
     await waitFor(() => expect(deleteCount).toBe(1))
     expect(deletedUrl).toContain('/api/v1/admin/web-sdrs/sdr-1')
     await waitFor(() => {
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     })
   })
 
@@ -515,23 +548,154 @@ describe('AdminWebSdrsPage', () => {
     expect(screen.queryByTestId('web-sdrs-table')).not.toBeInTheDocument()
   })
 
-  it('shows an alert when the receiver request fails', async () => {
+  it('shows an exclusive error with retry and hides the table or empty state', async () => {
+    let calls = 0
+    const user = userEvent.setup()
     server.use(
-      http.get('/api/v1/admin/web-sdrs', () =>
-        HttpResponse.json(
-          { error: { code: 'internal', message: 'baza niedostępna' } },
-          { status: 500 },
-        ),
-      ),
+      http.get('/api/v1/admin/web-sdrs', () => {
+        calls += 1
+        if (calls === 1) {
+          return HttpResponse.json(
+            { error: { code: 'internal', message: 'baza niedostępna' } },
+            { status: 500 },
+          )
+        }
+        return HttpResponse.json({ receivers: [makeReceiver()] })
+      }),
     )
 
     renderPage()
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Nie udało się pobrać listy odbiorników WebSDR.',
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
     )
+    expect(alert).not.toHaveTextContent('baza niedostępna')
+    expect(screen.queryByTestId('web-sdrs-table')).not.toBeInTheDocument()
     expect(
-      screen.getByRole('button', { name: 'Spróbuj ponownie' }),
-    ).toBeInTheDocument()
+      screen.queryByText('Brak skonfigurowanych odbiorników WebSDR.'),
+    ).not.toBeInTheDocument()
+
+    await user.click(
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
+
+    expect(await screen.findByTestId('web-sdrs-table')).toBeInTheDocument()
+    expect(calls).toBe(2)
+  })
+
+  it('validates WebSDR fields with linked errors, focuses the first invalid field and submits with Enter', async () => {
+    let posted: unknown = null
+
+    server.use(
+      receiversHandler([makeReceiver()]),
+      http.post('/api/v1/admin/web-sdrs', async ({ request }) => {
+        posted = await request.json()
+        return HttpResponse.json(makeReceiver(), { status: 201 })
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Warszawa WebSDR')
+
+    await user.click(screen.getByRole('button', { name: 'Nowy odbiornik' }))
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Nowy odbiornik WebSDR',
+    })
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Utwórz odbiornik' }),
+    )
+
+    const name = within(dialog).getByLabelText('Nazwa')
+    const url = within(dialog).getByLabelText('URL')
+    expect(name).toHaveAttribute('aria-invalid', 'true')
+    expect(name).toHaveAttribute('aria-describedby', 'web-sdr-name-error')
+    expect(url).toHaveAttribute('aria-invalid', 'true')
+    expect(url).toHaveAttribute('aria-describedby', 'web-sdr-url-error')
+    await waitFor(() => expect(name).toHaveFocus())
+
+    await user.type(name, 'Nowy WebSDR')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Utwórz odbiornik' }),
+    )
+    await waitFor(() => expect(url).toHaveFocus())
+    expect(url).toHaveAttribute('aria-invalid', 'true')
+
+    await user.type(url, 'https://sdr.example.test/')
+    await user.type(
+      within(dialog).getByLabelText('Szerokość geograficzna'),
+      '52.2',
+    )
+    await user.type(
+      within(dialog).getByLabelText('Długość geograficzna'),
+      '21.0',
+    )
+    await user.keyboard('{Enter}')
+
+    await waitFor(() => {
+      expect(posted).toEqual({
+        name: 'Nowy WebSDR',
+        url: 'https://sdr.example.test/',
+        lat: 52.2,
+        lon: 21.0,
+      })
+    })
+  })
+
+  it('uses the shared dialog primitive for max-height, scrolling and sticky header/footer', async () => {
+    server.use(receiversHandler([makeReceiver()]))
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Warszawa WebSDR')
+
+    await user.click(screen.getByRole('button', { name: 'Nowy odbiornik' }))
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Nowy odbiornik WebSDR',
+    })
+
+    expect(dialog).toHaveClass('max-h-[calc(100dvh-2rem)]')
+    const body = dialog.querySelector('[data-slot="dialog-body"]')
+    expect(body).toHaveClass('overflow-y-auto', 'min-h-0')
+    expect(
+      within(dialog)
+        .getByText('Nowy odbiornik WebSDR')
+        .closest('[data-slot="dialog-header"]'),
+    ).toHaveClass('sticky', 'top-0', 'bg-popover')
+    expect(
+      within(dialog)
+        .getByRole('button', { name: 'Utwórz odbiornik' })
+        .closest('[data-slot="dialog-footer"]'),
+    ).toHaveClass('sticky', 'bottom-0', 'bg-muted')
+  })
+
+  it('renders WebSDR receivers as mobile cards with Polish labels and touch-friendly actions', async () => {
+    installMobileMatchMedia()
+    server.use(receiversHandler([makeReceiver()]))
+    const user = userEvent.setup()
+    renderPage()
+
+    const wrapper = await screen.findByTestId('web-sdrs-table')
+    expect(
+      wrapper.querySelector('[data-slot="data-table"]'),
+    ).toHaveAttribute('data-mode', 'cards')
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+
+    const card = await screen.findByTestId('web-sdr-row')
+    expect(within(card).getByText('Warszawa WebSDR')).toBeInTheDocument()
+    expect(within(card).getByText('Online')).toBeInTheDocument()
+    expect(within(card).getByText('Aktywny')).toBeInTheDocument()
+    expect(within(card).queryByText('ONLINE')).not.toBeInTheDocument()
+
+    const trigger = within(card).getByRole('button', {
+      name: 'Akcje dla Warszawa WebSDR',
+    })
+    expect(trigger).toHaveClass(
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:min-w-11',
+    )
+    await user.click(trigger)
+    const edit = await screen.findByRole('menuitem', { name: 'Edytuj' })
+    expect(edit).toHaveClass('pointer-coarse:min-h-11', 'pointer-coarse:min-w-11')
   })
 })

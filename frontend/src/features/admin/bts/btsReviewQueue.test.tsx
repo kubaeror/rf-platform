@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { toast } from 'sonner'
@@ -9,7 +9,11 @@ import {
   BTS_UKE_ATTRIBUTION,
   BTS_UKE_LICENSE,
 } from '@/features/bts/bts'
-import { AdminBtsReviewQueuePage } from '@/routes/AdminBtsReviewQueuePage'
+import {
+  BTS_ACTIVE_OVERRIDES_QUERY_KEY,
+  BtsReviewQueuePage as AdminBtsReviewQueuePage,
+} from '@/features/admin/bts/BtsReviewQueuePage'
+import { expectHeadingHierarchy } from '@/test/accessibility'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import type {
@@ -149,7 +153,7 @@ function renderPage() {
 }
 
 describe('AdminBtsReviewQueuePage', () => {
-  it('lists ambiguous cells with their candidate UKE sites', async () => {
+  it('lists ambiguous cells with their candidate UKE sites in Polish', async () => {
     server.use(
       http.get(AMBIGUOUS_URI, () =>
         HttpResponse.json({
@@ -167,22 +171,41 @@ describe('AdminBtsReviewQueuePage', () => {
 
     renderPage()
 
+    const heading = await screen.findByRole('heading', {
+      name: 'Kolejka BTS (niejednoznaczne komórki)',
+    })
+    expect(heading).toHaveProperty('tagName', 'H1')
     expect(
-      await screen.findByRole('heading', {
-        name: 'Kolejka BTS (niejednoznaczne komórki)',
-      }),
+      screen.getByText(/następnym uruchomieniu dopasowywania BTS/i),
     ).toBeInTheDocument()
-    expect(
-      screen.getByText(/następnym uruchomieniu matchera BTS/i),
-    ).toBeInTheDocument()
+    expect(screen.queryByText(/matcher/i)).not.toBeInTheDocument()
+    expect(screen.queryByText('AMBIGUOUS')).not.toBeInTheDocument()
 
     const rows = await screen.findAllByTestId('ambiguous-cell-row')
     expect(rows).toHaveLength(2)
 
-    const first = rows[0]
     expect(
-      within(first).getByText(/MCC 260 · MNC 6 · LAC 100 · CID 200/),
+      screen.getByRole('heading', { level: 2, name: 'Do weryfikacji' }),
     ).toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', {
+        level: 2,
+        name: 'Aktywne nadpisania',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      within(rows[0]!).getByRole('heading', {
+        level: 3,
+        name: 'Komórka 42',
+      }),
+    ).toBeInTheDocument()
+    expectHeadingHierarchy()
+
+    const first = rows[0]
+    expect(within(first).getByText('Wymaga weryfikacji')).toBeInTheDocument()
+    expect(
+      within(first).getByText(/MCC 260 · MNC 6 · LAC 100 · CID 200/).tagName,
+    ).toBe('CODE')
     expect(within(first).getAllByText('LTE').length).toBeGreaterThan(0)
     expect(within(first).getByText(/próbki: 30/)).toBeInTheDocument()
     expect(within(first).getByText(/zasięg: 500 m/)).toBeInTheDocument()
@@ -190,13 +213,51 @@ describe('AdminBtsReviewQueuePage', () => {
     const candidates = within(first).getAllByTestId('ambiguous-candidate')
     expect(candidates).toHaveLength(2)
     expect(within(candidates[0]).getByText('Play')).toBeInTheDocument()
-    expect(within(candidates[0]).getByText('uke:aaaaaaaaaaaaaaaa')).toBeInTheDocument()
+    expect(within(candidates[0]).getByText('Identyfikator BTS:')).toBeInTheDocument()
+    expect(
+      within(candidates[0]).getByText('uke:aaaaaaaaaaaaaaaa').tagName,
+    ).toBe('CODE')
+    expect(within(candidates[0]).getByText('Pozwolenie UKE:')).toBeInTheDocument()
+    expect(within(candidates[0]).getByText('PERMIT-A').tagName).toBe('CODE')
+    expect(within(candidates[0]).getByText('Oznaczenie UKE:')).toBeInTheDocument()
+    expect(within(candidates[0]).getByText('SITE-A').tagName).toBe('CODE')
     expect(within(candidates[0]).getByText('25 m')).toBeInTheDocument()
-    expect(within(candidates[0]).getByText('PERMIT-A · SITE-A')).toBeInTheDocument()
+    expect(
+      within(candidates[0]).queryByText('PERMIT-A · SITE-A'),
+    ).not.toBeInTheDocument()
 
     expect(
       within(rows[1]).getByText(/Brak kompatybilnych kandydatów UKE/i),
     ).toBeInTheDocument()
+  })
+
+  it('translates radio and network type enum codes and keeps unknown ones secondary', async () => {
+    server.use(
+      http.get(AMBIGUOUS_URI, () =>
+        HttpResponse.json({
+          cells: [
+            makeCell({
+              radio: 'NR',
+              candidates: [
+                makeCandidate({
+                  network_types: ['NR', 'UNKNOWN', 'CUSTOM_TECH'],
+                }),
+              ],
+            }),
+          ],
+        }),
+      ),
+    )
+
+    renderPage()
+
+    const row = await screen.findByTestId('ambiguous-cell-row')
+    expect(within(row).getAllByText('5G NR').length).toBeGreaterThanOrEqual(2)
+    expect(within(row).getByText('Nieznana')).toBeInTheDocument()
+    const unknownCode = within(row).getByText('CUSTOM_TECH')
+    expect(unknownCode.tagName).toBe('CODE')
+    expect(within(row).queryByText('NR')).not.toBeInTheDocument()
+    expect(within(row).queryByText('UNKNOWN')).not.toBeInTheDocument()
   })
 
   it('shows the exact UKE CC BY 4.0 and OpenCelliD CC BY-SA attribution', async () => {
@@ -243,15 +304,26 @@ describe('AdminBtsReviewQueuePage', () => {
     const dialog = await screen.findByRole('dialog', {
       name: 'Potwierdź decyzję',
     })
-    expect(
-      within(dialog).getByText(/uke:aaaaaaaaaaaaaaaa.*Play.*25 m/s),
-    ).toBeInTheDocument()
+    const summary = within(dialog).getByTestId('decision-summary')
+    expect(summary).toHaveTextContent(/Play/)
+    expect(summary).toHaveTextContent(/25 m/)
+    expect(within(summary).getByText('uke:aaaaaaaaaaaaaaaa').tagName).toBe(
+      'CODE',
+    )
 
     await user.click(within(dialog).getByRole('button', { name: 'Połącz z tym BTS' }))
-    expect(await screen.findByText('Podaj krótkie uzasadnienie.')).toBeInTheDocument()
+    const reasonInput = screen.getByLabelText('Uzasadnienie (wymagane)')
+    expect(
+      await screen.findByText('Podaj krótkie uzasadnienie.'),
+    ).toBeInTheDocument()
+    expect(reasonInput).toHaveAttribute('aria-invalid', 'true')
+    expect(reasonInput.getAttribute('aria-describedby')).toContain(
+      'override-reason-error',
+    )
+    expect(reasonInput).toHaveFocus()
     expect(posted).toBeNull()
 
-    await user.type(screen.getByLabelText('Uzasadnienie (wymagane)'), 'korekta po przeglądzie')
+    await user.type(reasonInput, 'korekta po przeglądzie')
     await user.click(within(dialog).getByRole('button', { name: 'Połącz z tym BTS' }))
 
     await waitFor(() => {
@@ -266,6 +338,110 @@ describe('AdminBtsReviewQueuePage', () => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     })
     expect(toast.success).toHaveBeenCalled()
+  })
+
+  it('validates the reason length, keeps a bounded scrollable dialog, and submits on Enter', async () => {
+    let posted: unknown = null
+    server.use(
+      http.get(AMBIGUOUS_URI, () =>
+        HttpResponse.json({ cells: [makeCell()] }),
+      ),
+      http.post(OVERRIDES_URI, async ({ request }) => {
+        posted = await request.json()
+        return HttpResponse.json(makeOverride(), { status: 201 })
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+
+    const row = await screen.findByTestId('ambiguous-cell-row')
+    await user.click(
+      within(row).getAllByRole('button', { name: /Połącz z tym BTS:/ })[0],
+    )
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Potwierdź decyzję',
+    })
+    expect(dialog).toHaveClass('max-h-[calc(100dvh-2rem)]')
+    expect(dialog.querySelector('[data-slot="dialog-body"]')).toHaveClass(
+      'overflow-y-auto',
+    )
+
+    const reasonInput = within(dialog).getByLabelText(
+      'Uzasadnienie (wymagane)',
+    )
+    fireEvent.change(reasonInput, { target: { value: 'x'.repeat(501) } })
+    await user.click(within(dialog).getByRole('button', { name: 'Połącz z tym BTS' }))
+    expect(
+      await screen.findByText(
+        'Uzasadnienie może mieć najwyżej 500 znaków.',
+      ),
+    ).toBeInTheDocument()
+    expect(reasonInput).toHaveFocus()
+    expect(posted).toBeNull()
+
+    await user.clear(reasonInput)
+    await user.type(reasonInput, 'korekta z klawiatury{enter}')
+
+    await waitFor(() => {
+      expect(posted).toEqual({
+        cell_site_id: 42,
+        action: 'MATCH',
+        target_site_key: 'uke:aaaaaaaaaaaaaaaa',
+        reason: 'korekta z klawiatury',
+      })
+    })
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+  })
+
+  it('maps override API errors without leaking raw backend text', async () => {
+    server.use(
+      http.get(AMBIGUOUS_URI, () =>
+        HttpResponse.json({ cells: [makeCell()] }),
+      ),
+      http.post(OVERRIDES_URI, () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'raw override failure' } },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+
+    const row = await screen.findByTestId('ambiguous-cell-row')
+    await user.click(
+      within(row).getAllByRole('button', { name: /Połącz z tym BTS:/ })[0],
+    )
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Potwierdź decyzję',
+    })
+    await user.type(
+      within(dialog).getByLabelText('Uzasadnienie (wymagane)'),
+      'korekta',
+    )
+    await user.click(within(dialog).getByRole('button', { name: 'Połącz z tym BTS' }))
+
+    const alert = await within(dialog).findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
+    )
+    expect(alert).not.toHaveTextContent('raw override failure')
+    expect(dialog).toBeInTheDocument()
+
+    await user.clear(within(dialog).getByLabelText('Uzasadnienie (wymagane)'))
+    fireEvent.submit(within(dialog).getByRole('button', { name: 'Połącz z tym BTS' }).closest('form')!)
+    expect(
+      await within(dialog).findByText('Podaj krótkie uzasadnienie.'),
+    ).toBeInTheDocument()
+    expect(
+      within(dialog).queryByText(
+        'Wystąpił błąd serwera. Spróbuj ponownie później.',
+      ),
+    ).not.toBeInTheDocument()
   })
 
   it('creates a LEAVE_CELL_ONLY override for a cell', async () => {
@@ -290,7 +466,7 @@ describe('AdminBtsReviewQueuePage', () => {
     const row = await screen.findByTestId('ambiguous-cell-row')
     await user.click(
       within(row).getByRole('button', {
-        name: 'Zostaw komórkę 42 jako OpenCelliD',
+        name: 'Zostaw jako OpenCelliD (komórka 42)',
       }),
     )
 
@@ -349,17 +525,17 @@ describe('AdminBtsReviewQueuePage', () => {
     ).not.toBeInTheDocument()
     expect(
       within(row).queryByRole('button', {
-        name: 'Zostaw komórkę 42 jako OpenCelliD',
+        name: 'Zostaw jako OpenCelliD (komórka 42)',
       }),
     ).not.toBeInTheDocument()
     expect(
-      within(row).queryByText('Kandydaci UKE w promieniu matchera:'),
+      within(row).queryByText(/Kandydaci UKE w promieniu/i),
     ).not.toBeInTheDocument()
 
     await user.click(
       within(override).getByRole('button', { name: 'Cofnij nadpisanie komórki 42' }),
     )
-    const dialog = await screen.findByRole('dialog', {
+    const dialog = await screen.findByRole('alertdialog', {
       name: 'Cofnij nadpisanie',
     })
     await user.click(
@@ -376,7 +552,7 @@ describe('AdminBtsReviewQueuePage', () => {
     ).toBeGreaterThan(0)
     expect(
       screen.getByRole('button', {
-        name: 'Zostaw komórkę 42 jako OpenCelliD',
+        name: 'Zostaw jako OpenCelliD (komórka 42)',
       }),
     ).toBeInTheDocument()
     expect(
@@ -409,13 +585,13 @@ describe('AdminBtsReviewQueuePage', () => {
     ).toBeInTheDocument()
     const row = await screen.findByTestId('active-overrides-row')
     expect(within(row).getByText('Komórka 42')).toBeInTheDocument()
-    expect(within(row).getByText('uke:aaaaaaaaaaaaaaaa')).toBeInTheDocument()
+    expect(within(row).getByText('uke:aaaaaaaaaaaaaaaa').tagName).toBe('CODE')
     expect(within(row).getByText(/korekta po przeglądzie/)).toBeInTheDocument()
 
     await user.click(
       within(row).getByRole('button', { name: 'Cofnij nadpisanie BTS 9' }),
     )
-    const dialog = await screen.findByRole('dialog', {
+    const dialog = await screen.findByRole('alertdialog', {
       name: 'Cofnij nadpisanie',
     })
     await user.click(
@@ -427,6 +603,101 @@ describe('AdminBtsReviewQueuePage', () => {
       expect(screen.queryByTestId('active-overrides-row')).not.toBeInTheDocument()
     })
     expect(toast.success).toHaveBeenCalled()
+  })
+
+  it('keeps active overrides visible with an inline stale error when refresh fails', async () => {
+    let failOverrides = false
+    server.use(
+      http.get(AMBIGUOUS_URI, () => HttpResponse.json({ cells: [] })),
+      http.get(OVERRIDES_URI, () => {
+        if (failOverrides) {
+          return HttpResponse.json(
+            { error: { code: 'internal', message: 'overrides down raw' } },
+            { status: 500 },
+          )
+        }
+        return HttpResponse.json({ overrides: [makeOverride({ id: 9 })] })
+      }),
+      http.get(OVERVIEW_URI, () => HttpResponse.json(makeOverview())),
+    )
+
+    const { queryClient } = renderPage()
+    const row = await screen.findByTestId('active-overrides-row')
+    expect(within(row).getByText('Komórka 42')).toBeInTheDocument()
+
+    failOverrides = true
+    await act(async () => {
+      await queryClient.refetchQueries({
+        queryKey: BTS_ACTIVE_OVERRIDES_QUERY_KEY,
+      })
+    })
+
+    const section = screen.getByTestId('active-overrides-section')
+    const staleError = await within(section).findByRole('alert')
+    expect(staleError).toHaveTextContent(
+      'Nie udało się odświeżyć aktywnych nadpisań BTS. Pokazuję ostatnie znane dane.',
+    )
+    expect(section).not.toHaveTextContent('overrides down raw')
+    expect(within(section).getByTestId('active-overrides-row')).toBeInTheDocument()
+    expect(within(section).getByText(/korekta po przeglądzie/)).toBeInTheDocument()
+
+    failOverrides = false
+    await userEvent.setup().click(
+      within(staleError).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
+    await waitFor(() => {
+      expect(
+        within(section).queryByText(
+          'Nie udało się odświeżyć aktywnych nadpisań BTS. Pokazuję ostatnie znane dane.',
+        ),
+      ).not.toBeInTheDocument()
+    })
+    expect(within(section).getByTestId('active-overrides-row')).toBeInTheDocument()
+  })
+
+  it('wraps long identifiers and reasons and keeps touch targets on action links', async () => {
+    const longSiteKey = `uke:${'a'.repeat(120)}`
+    const longReason = `Powód-${'b'.repeat(180)}`
+    server.use(
+      http.get(AMBIGUOUS_URI, () =>
+        HttpResponse.json({
+          cells: [
+            makeCell({
+              candidates: [
+                makeCandidate({
+                  site_key: longSiteKey,
+                  permit_number: `PERMIT-${'c'.repeat(80)}`,
+                }),
+              ],
+            }),
+            makeCell({
+              cell_site_id: 43,
+              active_override: makeOverride({
+                cell_site_id: 43,
+                reason: longReason,
+              }),
+            }),
+          ],
+        }),
+      ),
+    )
+
+    renderPage()
+
+    const rows = await screen.findAllByTestId('ambiguous-cell-row')
+    const siteCode = within(rows[0]).getByText(longSiteKey)
+    expect(siteCode.tagName).toBe('CODE')
+    expect(siteCode).toHaveClass('break-all')
+    const reason = within(rows[1]).getByText(new RegExp(`Powód-${'b'.repeat(20)}`))
+    expect(reason).toHaveClass('break-words')
+    expect(
+      within(rows[1])
+        .getByRole('button', { name: 'Cofnij nadpisanie komórki 43' })
+        .getAttribute('class'),
+    ).toContain('pointer-coarse:min-h-11')
+    expect(
+      within(rows[0]).getByRole('link', { name: 'Zobacz na mapie' }),
+    ).toHaveClass('pointer-coarse:min-h-11')
   })
 
   it('shows the empty state when an enabled queue is genuinely empty', async () => {
@@ -522,7 +793,7 @@ describe('AdminBtsReviewQueuePage', () => {
     const notice = await screen.findByTestId(
       'bts-review-queue-opencellid-gated',
     )
-    expect(notice).toHaveTextContent(/Źródło OPENCELLID jest wyłączone/i)
+    expect(notice).toHaveTextContent(/Źródło OpenCelliD jest wyłączone/i)
     expect(
       within(notice).getByRole('link', { name: 'Przejdź do przeglądu BTS' }),
     ).toHaveAttribute('href', '/admin/bts')
@@ -531,7 +802,7 @@ describe('AdminBtsReviewQueuePage', () => {
     ).not.toBeInTheDocument()
   })
 
-  it('shows the matcher failure warning with the last error', async () => {
+  it('shows the matcher failure warning with the last error in secondary details', async () => {
     server.use(
       http.get(AMBIGUOUS_URI, () => HttpResponse.json({ cells: [] })),
       http.get(OVERVIEW_URI, () =>
@@ -558,12 +829,50 @@ describe('AdminBtsReviewQueuePage', () => {
       'bts-review-queue-matcher-failed',
     )
     expect(notice).toHaveTextContent(/zakończył się niepowodzeniem/i)
-    expect(notice).toHaveTextContent(/matcher boom/)
+    expect(notice).toHaveAttribute('role', 'alert')
+    expect(notice.querySelector('[role="status"]')).toBeNull()
+    const errorText = within(notice).getByText(/matcher boom/)
+    expect(errorText).toHaveClass('break-words')
+    expect(errorText.closest('details')).not.toBeNull()
     expect(
       within(notice).getByRole('link', { name: 'Przejdź do przeglądu BTS' }),
     ).toHaveAttribute('href', '/admin/bts')
     expect(
       screen.queryByText(/Brak niejednoznacznych komórek/i),
+    ).not.toBeInTheDocument()
+  })
+
+  it('treats an approved source license case-insensitively in the queue gate', async () => {
+    server.use(
+      http.get(AMBIGUOUS_URI, () => HttpResponse.json({ cells: [] })),
+      http.get(OVERVIEW_URI, () =>
+        HttpResponse.json(
+          makeOverview({
+            source: {
+              key: 'BTS_MATCH',
+              enabled: true,
+              license_status: 'Approved',
+            },
+            opencellid_source: {
+              key: 'OPENCELLID',
+              enabled: true,
+              license_status: 'APPROVED',
+            },
+          }),
+        ),
+      ),
+    )
+
+    renderPage()
+
+    expect(
+      await screen.findByText(/Brak niejednoznacznych komórek/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByTestId('bts-review-queue-gated'),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByTestId('bts-review-queue-opencellid-gated'),
     ).not.toBeInTheDocument()
   })
 
@@ -575,7 +884,7 @@ describe('AdminBtsReviewQueuePage', () => {
         overviewCalls += 1
         if (overviewCalls === 1) {
           return HttpResponse.json(
-            { error: { code: 'internal', message: 'boom' } },
+            { error: { code: 'internal', message: 'overview boom' } },
             { status: 500 },
           )
         }
@@ -590,6 +899,10 @@ describe('AdminBtsReviewQueuePage', () => {
       'bts-review-queue-overview-error',
     )
     expect(notice).toHaveTextContent(/Nie można ustalić stanu źródła BTS/i)
+    expect(notice).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
+    )
+    expect(notice).not.toHaveTextContent('overview boom')
     expect(
       screen.queryByText(/Brak niejednoznacznych komórek/i),
     ).not.toBeInTheDocument()
@@ -628,7 +941,7 @@ describe('AdminBtsReviewQueuePage', () => {
     renderPage()
 
     const notice = await screen.findByTestId('bts-review-queue-not-run')
-    expect(notice).toHaveTextContent(/nie wykonał jeszcze żadnego przebiegu/i)
+    expect(notice).toHaveTextContent(/nie zostało jeszcze uruchomione/i)
     expect(
       within(notice).getByRole('link', { name: 'Przejdź do przeglądu BTS' }),
     ).toHaveAttribute('href', '/admin/bts')
@@ -637,14 +950,14 @@ describe('AdminBtsReviewQueuePage', () => {
     ).not.toBeInTheDocument()
   })
 
-  it('shows an error state with retry when the queue fails', async () => {
+  it('shows a mapped error state with retry when the queue fails', async () => {
     let failures = 0
     server.use(
       http.get(AMBIGUOUS_URI, () => {
         failures += 1
         if (failures === 1) {
           return HttpResponse.json(
-            { error: { code: 'internal', message: 'boom' } },
+            { error: { code: 'internal', message: 'queue boom raw' } },
             { status: 500 },
           )
         }
@@ -655,11 +968,18 @@ describe('AdminBtsReviewQueuePage', () => {
     const user = userEvent.setup()
     renderPage()
 
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
+    )
+    expect(alert).not.toHaveTextContent('queue boom raw')
     expect(
-      await screen.findByText('Nie udało się pobrać kolejki BTS.'),
-    ).toBeInTheDocument()
+      screen.queryByText(/Brak niejednoznacznych komórek/i),
+    ).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
+    await user.click(
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
     expect(
       await screen.findByTestId('ambiguous-cell-row'),
     ).toBeInTheDocument()

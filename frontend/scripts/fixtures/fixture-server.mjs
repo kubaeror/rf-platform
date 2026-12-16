@@ -1,0 +1,1088 @@
+#!/usr/bin/env node
+/**
+ * Deterministic fixture server for Playwright app tests and Lighthouse CI.
+ *
+ * - Serves the built `frontend/dist` bundle with SPA history fallback.
+ * - Injects runtime MapLibre style overrides so the map uses local fixture
+ *   styles instead of external tile servers. The client honors these globals
+ *   only when the bundle is built with `VITE_FIXTURE_MODE=true`
+ *   (playwright.config.ts and run-lighthouse.mjs set it for fixture builds).
+ * - Serves all `/api/v1/...` (and `/api/infra/v1/...`) endpoints used by the
+ *   app with stable JSON data, empty MVT tiles, and cookie-based fixture auth:
+ *     - `rf_fixture_auth=admin` (or `user`) marks an authenticated session;
+ *     - `/api/v1/auth/login` sets that cookie; without it `/auth/me` is 401.
+ *
+ * Usage: node scripts/fixtures/fixture-server.mjs [--port 4173] [--host 127.0.0.1]
+ */
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { dirname, extname, join, normalize, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import * as fixtures from './data.mjs'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const ROOT = resolve(HERE, '..', '..')
+const DIST_DIR = join(ROOT, 'dist')
+
+function parseArgs(argv) {
+  const options = { port: 4173, host: '127.0.0.1' }
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index]
+    const value = argv[index + 1]
+
+    if (arg === '--port' && value) {
+      options.port = Number(value)
+      index += 1
+    } else if (arg.startsWith('--port=')) {
+      options.port = Number(arg.slice('--port='.length))
+    } else if (arg === '--host' && value) {
+      options.host = value
+      index += 1
+    } else if (arg.startsWith('--host=')) {
+      options.host = arg.slice('--host='.length)
+    }
+  }
+
+  if (process.env.PORT) {
+    options.port = Number(process.env.PORT)
+  }
+
+  if (!Number.isInteger(options.port) || options.port <= 0) {
+    throw new Error(`Invalid fixture server port: ${options.port}`)
+  }
+
+  return options
+}
+
+const options = parseArgs(process.argv.slice(2))
+const origin = `http://${options.host}:${options.port}`
+const DEBUG = process.env.FIXTURE_DEBUG === '1'
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.map': 'application/json; charset=utf-8',
+}
+
+function parseCookies(header = '') {
+  const cookies = {}
+
+  for (const part of header.split(';')) {
+    const separator = part.indexOf('=')
+    if (separator === -1) {
+      continue
+    }
+
+    const name = part.slice(0, separator).trim()
+    const value = part.slice(separator + 1).trim()
+    if (name) {
+      cookies[name] = decodeURIComponent(value)
+    }
+  }
+
+  return cookies
+}
+
+function authUserFromRequest(request) {
+  const cookies = parseCookies(request.headers.cookie)
+  const role = cookies.rf_fixture_auth
+
+  if (role === 'admin') {
+    return fixtures.ADMIN_USER
+  }
+  if (role === 'user') {
+    return fixtures.REGULAR_USER
+  }
+
+  return null
+}
+
+function sendJson(response, payload, status = 200, extraHeaders = {}) {
+  const body = JSON.stringify(payload)
+  response.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+    ...extraHeaders,
+  })
+  response.end(body)
+}
+
+function sendError(response, status, code, message) {
+  sendJson(response, { error: { code, message } }, status)
+}
+
+function sendNoContent(response, extraHeaders = {}) {
+  response.writeHead(204, { 'Cache-Control': 'no-store', ...extraHeaders })
+  response.end()
+}
+
+function readJsonBody(request) {
+  return new Promise((resolveBody, reject) => {
+    let raw = ''
+
+    request.setEncoding('utf8')
+    request.on('data', (chunk) => {
+      raw += chunk
+    })
+    request.on('end', () => {
+      if (!raw) {
+        resolveBody({})
+        return
+      }
+
+      try {
+        resolveBody(JSON.parse(raw))
+      } catch (error) {
+        reject(error)
+      }
+    })
+    request.on('error', reject)
+  })
+}
+
+function filterPage(items, url) {
+  const limit = Number(url.searchParams.get('limit') ?? 50)
+  const offset = Number(url.searchParams.get('offset') ?? 0)
+  return fixtures.page(
+    items.slice(offset, offset + limit),
+    items.length,
+    limit,
+    offset,
+  )
+}
+
+function fixtureMapStyle(theme) {
+  return {
+    version: 8,
+    name: `RF Platform fixture (${theme})`,
+    glyphs: `${origin}/__fixtures/glyphs/{fontstack}/{range}.pbf`,
+    sources: {},
+    layers: [
+      {
+        id: 'fixture-background',
+        type: 'background',
+        paint: {
+          'background-color': theme === 'dark' ? '#141b1f' : '#e9eff2',
+        },
+      },
+    ],
+  }
+}
+
+async function handleApi(request, response, url) {
+  const { pathname } = url
+  const method = request.method ?? 'GET'
+  const path = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
+
+  // --- Auth ---------------------------------------------------------------
+  if (path === '/api/v1/auth/me' && method === 'GET') {
+    const user = authUserFromRequest(request)
+    if (!user) {
+      sendError(response, 401, 'unauthorized', 'authentication required')
+      return
+    }
+    sendJson(response, { user })
+    return
+  }
+
+  if (path === '/api/v1/auth/login' && method === 'POST') {
+    let body = {}
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      sendError(response, 400, 'invalid_json', 'invalid JSON body')
+      return
+    }
+
+    const username = typeof body.username === 'string' ? body.username.trim() : ''
+    const password = typeof body.password === 'string' ? body.password : ''
+
+    if (!username || !password || password === 'wrong') {
+      sendError(response, 401, 'invalid_credentials', 'invalid credentials')
+      return
+    }
+
+    const role = username.toLowerCase() === 'user' ? 'user' : 'admin'
+    const user =
+      role === 'user'
+        ? { ...fixtures.REGULAR_USER, username }
+        : { ...fixtures.ADMIN_USER, username }
+    const headers = {
+      'Set-Cookie': [
+        `rf_fixture_auth=${role}; Path=/; SameSite=Lax`,
+        'rf_csrf=fixture-csrf; Path=/; SameSite=Lax',
+      ],
+    }
+    sendJson(response, { user: { username: user.username, role } }, 200, headers)
+    return
+  }
+
+  if (path === '/api/v1/auth/logout' && method === 'POST') {
+    sendNoContent(response, {
+      'Set-Cookie': [
+        'rf_fixture_auth=; Path=/; Max-Age=0; SameSite=Lax',
+        'rf_csrf=; Path=/; Max-Age=0; SameSite=Lax',
+      ],
+    })
+    return
+  }
+
+  if (path === '/api/v1/auth/change-password' && method === 'POST') {
+    sendNoContent(response)
+    return
+  }
+
+  // --- Map tiles & map data ----------------------------------------------
+  if (path.startsWith('/api/v1/map/tiles/')) {
+    // Empty vector tile (valid empty protobuf message).
+    response.writeHead(200, {
+      'Content-Type': 'application/vnd.mapbox-vector-tile',
+      'Content-Length': 0,
+      'Cache-Control': 'no-store',
+    })
+    response.end()
+    return
+  }
+
+  if (path === '/api/v1/stations' && method === 'GET') {
+    const query = (url.searchParams.get('q') ?? '').trim().toLowerCase()
+    const items = query
+      ? fixtures.stations.filter((station) =>
+          `${station.station_name ?? ''} ${station.callsign ?? ''}`
+            .toLowerCase()
+            .includes(query),
+        )
+      : fixtures.stations
+    sendJson(response, filterPage(items, url))
+    return
+  }
+
+  let match = /^\/api\/v1\/stations\/([^/]+)\/history$/.exec(path)
+  if (match && method === 'GET') {
+    sendJson(response, filterPage(fixtures.historyItems, url))
+    return
+  }
+
+  match = /^\/api\/v1\/stations\/([^/]+)\/nearby$/.exec(path)
+  if (match && method === 'GET') {
+    sendJson(response, {
+      ...fixtures.nearbyResponse,
+      station_id: decodeURIComponent(match[1]),
+    })
+    return
+  }
+
+  match = /^\/api\/v1\/stations\/([^/]+)$/.exec(path)
+  if (match && method === 'GET') {
+    const detail = fixtures.stationDetails[decodeURIComponent(match[1])]
+    if (!detail) {
+      sendError(response, 404, 'not_found', 'station not found')
+      return
+    }
+    sendJson(response, detail)
+    return
+  }
+
+  if (path === '/api/v1/scan' && method === 'GET') {
+    sendJson(response, filterPage([], url))
+    return
+  }
+
+  if (path === '/api/v1/los' && method === 'GET') {
+    sendJson(response, {
+      station_id: 'station-1',
+      channel_id: 1,
+      distance_km: 12.4,
+      bearing_deg: 45,
+      eirp_dbm: 50,
+      path_loss_db: 118,
+      received_power_dbm: -68,
+      audibility: 'AUDIBLE',
+      curvature_drop_m: 12.1,
+      fresnel_radius_m: 18.4,
+      los_clear: true,
+    })
+    return
+  }
+
+  if (path === '/api/v1/export/chirp' && method === 'GET') {
+    const csv = 'Location,Name,Frequency,Duplex,Offset,Tone\n52.2297,SP5ABC,145.500000,-0.600000,0.600000,'
+    response.writeHead(200, {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': 'attachment; filename="rf-chirp-20261214.csv"',
+      'Content-Length': Buffer.byteLength(csv),
+    })
+    response.end(csv)
+    return
+  }
+
+  // --- Live ---------------------------------------------------------------
+  if (path === '/api/v1/live/repeaters' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.liveRepeaters, url))
+    return
+  }
+  match = /^\/api\/v1\/live\/repeaters\/([^/]+)$/.exec(path)
+  if (match && method === 'GET') {
+    const id = decodeURIComponent(match[1])
+    const detail = fixtures.liveRepeaterDetails[id] ?? fixtures.liveRepeaters[0]
+    sendJson(response, detail)
+    return
+  }
+
+  if (path === '/api/v1/live/sondes' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.liveSondes, url))
+    return
+  }
+  match = /^\/api\/v1\/live\/sondes\/([^/]+)$/.exec(path)
+  if (match && method === 'GET') {
+    const serial = decodeURIComponent(match[1])
+    sendJson(
+      response,
+      fixtures.liveSondeDetails[serial] ?? fixtures.liveSondeDetails['E2E-SONDE'],
+    )
+    return
+  }
+
+  if (path === '/api/v1/live/aprs' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.liveAprs, url))
+    return
+  }
+  match = /^\/api\/v1\/live\/aprs\/([^/]+)$/.exec(path)
+  if (match && method === 'GET') {
+    const callsign = decodeURIComponent(match[1])
+    sendJson(
+      response,
+      fixtures.liveAprsDetails[callsign] ?? fixtures.liveAprsDetails['SQ9IAB-13'],
+    )
+    return
+  }
+
+  if (path === '/api/v1/live/mesh-nodes' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.liveMeshNodes, url))
+    return
+  }
+  match = /^\/api\/v1\/live\/mesh-nodes\/([^/]+)$/.exec(path)
+  if (match && method === 'GET') {
+    const id = decodeURIComponent(match[1])
+    sendJson(
+      response,
+      fixtures.liveMeshNodeDetails[id] ?? fixtures.liveMeshNodeDetails['7'],
+    )
+    return
+  }
+
+  if (path === '/api/v1/live/web-sdrs' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.liveWebSdrs, url))
+    return
+  }
+
+  // --- BTS ----------------------------------------------------------------
+  if (path === '/api/v1/bts' && method === 'GET') {
+    const q = (url.searchParams.get('q') ?? '').trim().toLowerCase()
+    const source = url.searchParams.get('source')
+    const operator = url.searchParams.get('operator')
+    const status = url.searchParams.get('status')
+    let items = fixtures.btsSites.filter((site) => {
+      if (q) {
+        const haystack = `${site.site_key} ${site.operator_name ?? ''} ${site.location_name ?? ''}`.toLowerCase()
+        if (!haystack.includes(q)) return false
+      }
+      if (source && source !== 'all') {
+        if (source === 'uke' && !site.has_uke) return false
+        if (source === 'opencellid' && !site.has_opencellid) return false
+        if (source === 'matched' && site.match_state !== 'MATCHED') return false
+        if (source === 'ambiguous' && site.match_state !== 'AMBIGUOUS') return false
+      }
+      if (operator && operator !== 'all' && site.operator_key !== operator) return false
+      if (status && status !== 'all' && site.status !== status) return false
+      return true
+    })
+
+    const limit = Number(url.searchParams.get('limit') ?? 50)
+    const offset = Number(url.searchParams.get('offset') ?? 0)
+    sendJson(response, {
+      ...fixtures.page(items.slice(offset, offset + limit), items.length, limit, offset),
+      refreshed_at: fixtures.FIXTURE_NOW,
+      source_enabled: true,
+    })
+    return
+  }
+  match = /^\/api\/v1\/bts\/(.+)$/.exec(path)
+  if (match && method === 'GET') {
+    const siteKey = decodeURIComponent(match[1])
+    const detail = fixtures.btsDetails[siteKey]
+    if (!detail) {
+      sendError(response, 404, 'not_found', 'BTS site not found')
+      return
+    }
+    sendJson(response, detail)
+    return
+  }
+
+  // --- Analytics & propagation -------------------------------------------
+  if (path === '/api/v1/analytics/coverage' && method === 'GET') {
+    sendJson(response, fixtures.coverageResponse)
+    return
+  }
+
+  if (path === '/api/v1/propagation/summary' && method === 'GET') {
+    sendJson(response, fixtures.propagationSummary)
+    return
+  }
+
+  if (path === '/api/v1/propagation/observations' && method === 'GET') {
+    const product = url.searchParams.get('product') ?? ''
+    const hours = Number(url.searchParams.get('hours') ?? 24)
+    sendJson(response, fixtures.propagationSeries(product, hours))
+    return
+  }
+
+  if (path === '/api/v1/propagation/drap/grid' && method === 'GET') {
+    sendJson(response, fixtures.propagationDrapGrid)
+    return
+  }
+
+  // --- Watchdogs ----------------------------------------------------------
+  if (path === '/api/v1/watchdogs/events' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.watchdogEvents, url))
+    return
+  }
+
+  if (path === '/api/v1/watchdogs' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.watchdogs, url))
+    return
+  }
+
+  if (path === '/api/v1/watchdogs' && method === 'POST') {
+    let body = {}
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      body = {}
+    }
+    sendJson(
+      response,
+      {
+        ...fixtures.watchdogs[0],
+        ...body,
+        id: 'watchdog-created',
+        created_at: fixtures.FIXTURE_NOW,
+        updated_at: fixtures.FIXTURE_NOW,
+      },
+      201,
+    )
+    return
+  }
+
+  match = /^\/api\/v1\/watchdogs\/([^/]+)\/events$/.exec(path)
+  if (match && method === 'GET') {
+    sendJson(response, filterPage(fixtures.watchdogEvents, url))
+    return
+  }
+
+  match = /^\/api\/v1\/watchdogs\/([^/]+)\/test$/.exec(path)
+  if (match && method === 'POST') {
+    sendJson(response, { queued: true })
+    return
+  }
+
+  match = /^\/api\/v1\/watchdogs\/([^/]+)$/.exec(path)
+  if (match && method === 'PATCH') {
+    let body = {}
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      body = {}
+    }
+    sendJson(response, { ...fixtures.watchdogs[0], ...body, id: decodeURIComponent(match[1]) })
+    return
+  }
+  if (match && method === 'DELETE') {
+    sendNoContent(response)
+    return
+  }
+
+  // --- Open data ----------------------------------------------------------
+  if (path === '/api/v1/external-operators' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.externalOperators, url))
+    return
+  }
+
+  if (path === '/api/v1/equipment' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.equipmentItems, url))
+    return
+  }
+  match = /^\/api\/v1\/equipment\/([^/]+)$/.exec(path)
+  if (match && method === 'GET') {
+    sendJson(response, fixtures.equipmentDetail)
+    return
+  }
+
+  if (path === '/api/v1/numbering-plans' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.numberingPlans, url))
+    return
+  }
+
+  if (path === '/api/v1/satellites' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.satellites, url))
+    return
+  }
+
+  if (path === '/api/v1/lorawan/gateways' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.lorawanGateways, url))
+    return
+  }
+
+  if (path === '/api/v1/environment/air-quality/summary' && method === 'GET') {
+    sendJson(response, fixtures.airQualitySummary)
+    return
+  }
+  if (path === '/api/v1/environment/air-quality/stations' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.airQualityStations, url))
+    return
+  }
+  match = /^\/api\/v1\/environment\/air-quality\/stations\/([^/]+)$/.exec(path)
+  if (match && method === 'GET') {
+    const station =
+      fixtures.airQualityStations.find(
+        (item) => item.id === decodeURIComponent(match[1]),
+      ) ?? fixtures.airQualityStations[0]
+    sendJson(response, { station, current: [] })
+    return
+  }
+
+  if (path === '/api/v1/broadcast/dab/summary' && method === 'GET') {
+    sendJson(response, fixtures.dabSummary)
+    return
+  }
+  if (path === '/api/v1/broadcast/dab/networks' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.dabNetworks, url))
+    return
+  }
+  if (path === '/api/v1/broadcast/dab/sites' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.dabSites, url))
+    return
+  }
+  if (path === '/api/v1/broadcast/dvb/summary' && method === 'GET') {
+    sendJson(response, fixtures.dvbSummary)
+    return
+  }
+  if (path === '/api/v1/broadcast/dvb/networks' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.dvbNetworks, url))
+    return
+  }
+  if (path === '/api/v1/broadcast/dvb/sites' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.dvbSites, url))
+    return
+  }
+  match = /^\/api\/v1\/broadcast\/(dab|dvb)\/sites\/([^/]+)$/.exec(path)
+  if (match && method === 'GET') {
+    const sites = match[1] === 'dab' ? fixtures.dabSites : fixtures.dvbSites
+    const site = sites[0]
+    sendJson(response, { site, transmitters: [] })
+    return
+  }
+
+  if (path === '/api/v1/amateur/networks' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.amateurNetworks, url))
+    return
+  }
+  if (path === '/api/v1/amateur/talkgroups' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.amateurTalkgroups, url))
+    return
+  }
+  if (path === '/api/v1/amateur/nodes' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.amateurNodes, url))
+    return
+  }
+  match = /^\/api\/v1\/amateur\/nodes\/([^/]+)\/([^/]+)$/.exec(path)
+  if (match && method === 'GET') {
+    sendJson(response, fixtures.amateurNodes[0])
+    return
+  }
+  if (path === '/api/v1/amateur/reflectors' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.amateurReflectors, url))
+    return
+  }
+
+  if (path === '/api/v1/maritime/zones' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.maritimeZones, url))
+    return
+  }
+  if (path === '/api/v1/maritime/ports' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.maritimePorts, url))
+    return
+  }
+  if (path === '/api/v1/maritime/features' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.maritimeFeatures, url))
+    return
+  }
+  if (path === '/api/v1/maritime/bathymetry' && method === 'GET') {
+    sendJson(response, fixtures.maritimeBathymetry)
+    return
+  }
+  if (path === '/api/v1/maritime/habitats' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.maritimeHabitats, url))
+    return
+  }
+  if (path === '/api/v1/maritime/human-activities' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.maritimeFeatures, url))
+    return
+  }
+
+  if (path === '/api/infra/v1/sources' && method === 'GET') {
+    sendJson(response, fixtures.atlasSources)
+    return
+  }
+  if (path === '/api/infra/v1/probes' && method === 'GET') {
+    sendJson(response, filterPage(fixtures.atlasProbes, url))
+    return
+  }
+
+  // --- Admin --------------------------------------------------------------
+  if (path === '/api/v1/admin/users' && method === 'GET') {
+    const q = (url.searchParams.get('q') ?? '').trim().toLowerCase()
+    const items = q
+      ? fixtures.adminUsers.filter((user) => user.username.toLowerCase().includes(q))
+      : fixtures.adminUsers
+    sendJson(response, { users: items, total: items.length })
+    return
+  }
+  if (path === '/api/v1/admin/users' && method === 'POST') {
+    let body = {}
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      body = {}
+    }
+    sendJson(
+      response,
+      {
+        user: {
+          id: 'fixture-new-user',
+          username: String(body.username ?? 'nowy'),
+          role: body.role === 'admin' ? 'admin' : 'user',
+          is_active: true,
+          last_login_at: null,
+          created_at: fixtures.FIXTURE_NOW,
+        },
+      },
+      201,
+    )
+    return
+  }
+  match = /^\/api\/v1\/admin\/users\/([^/]+)$/.exec(path)
+  if (match && (method === 'PATCH' || method === 'DELETE')) {
+    let body = {}
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      body = {}
+    }
+    if (method === 'DELETE') {
+      sendNoContent(response)
+      return
+    }
+    sendJson(response, {
+      user: {
+        ...fixtures.adminUsers[0],
+        id: decodeURIComponent(match[1]),
+        ...body,
+      },
+    })
+    return
+  }
+
+  if (path === '/api/v1/admin/data-status' && method === 'GET') {
+    sendJson(response, fixtures.dataStatus)
+    return
+  }
+
+  if (path === '/api/v1/admin/ingest-runs' && method === 'GET') {
+    const status = url.searchParams.get('status')
+    const items = status
+      ? fixtures.ingestRuns.filter((run) => run.status === status)
+      : fixtures.ingestRuns
+    sendJson(response, filterPage(items, url))
+    return
+  }
+
+  if (path === '/api/v1/admin/sources' && method === 'GET') {
+    sendJson(response, { sources: fixtures.adminSources })
+    return
+  }
+  match = /^\/api\/v1\/admin\/sources\/([^/]+)$/.exec(path)
+  if (match && method === 'PATCH') {
+    let body = {}
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      body = {}
+    }
+    const key = decodeURIComponent(match[1])
+    const source =
+      fixtures.adminSources.find((item) => item.key === key) ?? fixtures.adminSources[0]
+    sendJson(response, { ...source, ...body })
+    return
+  }
+
+  if (path === '/api/v1/admin/workers' && method === 'GET') {
+    sendJson(response, { workers: fixtures.adminWorkers })
+    return
+  }
+  match = /^\/api\/v1\/admin\/workers\/([^/]+)$/.exec(path)
+  if (match && method === 'GET') {
+    const workerName = decodeURIComponent(match[1])
+    const worker =
+      fixtures.adminWorkers.find((item) => item.worker === workerName) ??
+      fixtures.adminWorkers[0]
+    sendJson(response, {
+      worker,
+      runs: [
+        {
+          id: 1,
+          worker: worker.worker,
+          started_at: worker.last_started_at,
+          finished_at: worker.last_finished_at,
+          status: worker.status,
+          items_seen: worker.items_seen,
+          items_changed: worker.items_changed,
+          error: worker.last_error,
+        },
+      ],
+    })
+    return
+  }
+  if (match && method === 'PATCH') {
+    let body = {}
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      body = {}
+    }
+    const workerName = decodeURIComponent(match[1])
+    const worker =
+      fixtures.adminWorkers.find((item) => item.worker === workerName) ??
+      fixtures.adminWorkers[0]
+    sendJson(response, { ...worker, ...body })
+    return
+  }
+
+  if (path === '/api/v1/admin/manual-imports' && method === 'GET') {
+    const imports = fixtures.manualImports
+    sendJson(response, { imports, total: imports.length })
+    return
+  }
+  match = /^\/api\/v1\/admin\/manual-imports\/([^/]+)\/upload$/.exec(path)
+  if (match && method === 'POST') {
+    sendJson(response, fixtures.manualImports[0], 201)
+    return
+  }
+  match = /^\/api\/v1\/admin\/manual-imports\/([^/]+)\/retry$/.exec(path)
+  if (match && method === 'POST') {
+    sendJson(response, { ...fixtures.manualImports[0], id: Number(match[1]) || 1 })
+    return
+  }
+  match = /^\/api\/v1\/admin\/manual-imports\/([^/]+)\/download$/.exec(path)
+  if (match && method === 'GET') {
+    response.writeHead(200, {
+      'Content-Type': 'text/csv',
+      'Content-Disposition': 'attachment; filename="import.csv"',
+    })
+    response.end('a,b\n1,2\n')
+    return
+  }
+  match = /^\/api\/v1\/admin\/manual-imports\/([^/]+)$/.exec(path)
+  if (match && method === 'DELETE') {
+    sendNoContent(response)
+    return
+  }
+
+  if (path === '/api/v1/admin/web-sdrs' && method === 'GET') {
+    sendJson(response, { receivers: fixtures.adminWebSdrs })
+    return
+  }
+  if (path === '/api/v1/admin/web-sdrs' && method === 'POST') {
+    let body = {}
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      body = {}
+    }
+    sendJson(response, { ...fixtures.adminWebSdrs[0], ...body, id: 'sdr-created' }, 201)
+    return
+  }
+  match = /^\/api\/v1\/admin\/web-sdrs\/([^/]+)$/.exec(path)
+  if (match && method === 'GET') {
+    sendJson(response, { ...fixtures.adminWebSdrs[0], id: decodeURIComponent(match[1]) })
+    return
+  }
+  if (match && method === 'PATCH') {
+    let body = {}
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      body = {}
+    }
+    sendJson(response, {
+      ...fixtures.adminWebSdrs[0],
+      ...body,
+      id: decodeURIComponent(match[1]),
+    })
+    return
+  }
+  if (match && method === 'DELETE') {
+    sendNoContent(response)
+    return
+  }
+
+  if (path === '/api/v1/admin/alert-events' && method === 'GET') {
+    const status = url.searchParams.get('status')
+    const items = status
+      ? fixtures.adminAlertEvents.filter((alert) => alert.status === status)
+      : fixtures.adminAlertEvents
+    sendJson(response, filterPage(items, url))
+    return
+  }
+
+  if (path === '/api/v1/admin/bts/overview' && method === 'GET') {
+    sendJson(response, fixtures.btsOverview)
+    return
+  }
+  if (path === '/api/v1/admin/bts/quality' && method === 'GET') {
+    sendJson(response, fixtures.btsQuality)
+    return
+  }
+  if (path === '/api/v1/admin/bts/operator-aliases' && method === 'GET') {
+    sendJson(response, { aliases: fixtures.operatorAliases })
+    return
+  }
+  if (path === '/api/v1/admin/bts/operator-aliases' && method === 'POST') {
+    let body = {}
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      body = {}
+    }
+    sendJson(
+      response,
+      {
+        ...fixtures.operatorAliases[0],
+        ...body,
+        source_key: 'ADMIN',
+        created_by: 'fixture-admin',
+        created_at: fixtures.FIXTURE_NOW,
+        updated_at: fixtures.FIXTURE_NOW,
+      },
+      201,
+    )
+    return
+  }
+  match = /^\/api\/v1\/admin\/bts\/operator-aliases\/(\d+)\/(\d+)$/.exec(path)
+  if (match && (method === 'PATCH' || method === 'DELETE')) {
+    if (method === 'DELETE') {
+      sendNoContent(response)
+      return
+    }
+    let body = {}
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      body = {}
+    }
+    sendJson(response, {
+      ...fixtures.operatorAliases[0],
+      ...body,
+      mcc: Number(match[1]),
+      mnc: Number(match[2]),
+    })
+    return
+  }
+  if (path === '/api/v1/admin/bts/ambiguous' && method === 'GET') {
+    sendJson(response, { cells: fixtures.btsAmbiguousCells })
+    return
+  }
+  if (path === '/api/v1/admin/bts/overrides' && method === 'GET') {
+    sendJson(response, { overrides: fixtures.btsOverrides })
+    return
+  }
+  if (path === '/api/v1/admin/bts/overrides' && method === 'POST') {
+    let body = {}
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      body = {}
+    }
+    sendJson(
+      response,
+      {
+        ...fixtures.btsOverrides[0],
+        ...body,
+        id: 2,
+        created_by: 'fixture-admin',
+        created_by_username: 'anna',
+        created_at: fixtures.FIXTURE_NOW,
+      },
+      201,
+    )
+    return
+  }
+  match = /^\/api\/v1\/admin\/bts\/overrides\/([^/]+)$/.exec(path)
+  if (match && method === 'DELETE') {
+    sendNoContent(response)
+    return
+  }
+
+  // Sensible default for any other API call so SPA screens never hit a 500.
+  if (DEBUG) {
+    console.warn(`[fixture] fallback API response for ${method} ${path}`)
+  }
+
+  if (method === 'GET') {
+    sendJson(response, { items: [], total: 0, limit: 50, offset: 0 })
+  } else {
+    sendJson(response, {})
+  }
+}
+
+function serveStatic(response, pathname, request) {
+  if (!existsSync(DIST_DIR)) {
+    sendError(
+      response,
+      500,
+      'fixture_dist_missing',
+      `frontend/dist is missing; run "npm run build" before starting the fixture server`,
+    )
+    return
+  }
+
+  let relativePath = pathname === '/' ? '/index.html' : pathname
+  try {
+    relativePath = decodeURIComponent(relativePath)
+  } catch {
+    // Keep the raw path; the normalized lookup below will fail safely.
+  }
+
+  const normalized = normalize(relativePath).replace(/^([/\\])+/, '')
+  const candidate = join(DIST_DIR, normalized)
+  const isAssetRequest = extname(normalized) !== ''
+  let filePath = candidate
+
+  if (
+    !candidate.startsWith(DIST_DIR) ||
+    !existsSync(candidate) ||
+    !statSync(candidate).isFile()
+  ) {
+    if (isAssetRequest) {
+      if (pathname.startsWith('/assets/')) {
+        response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+        response.end('Not found')
+        return
+      }
+      // favicon or other root file missing: 404 rather than HTML fallback.
+      response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+      response.end('Not found')
+      return
+    }
+
+    filePath = join(DIST_DIR, 'index.html')
+    if (!existsSync(filePath)) {
+      sendError(response, 500, 'fixture_index_missing', 'frontend/dist/index.html is missing')
+      return
+    }
+  }
+
+  // Inject runtime map style overrides into the SPA shell.
+  if (filePath.endsWith('index.html')) {
+    const html = readFileSync(filePath, 'utf8')
+    const runtimeConfig = `<script>window.__RF_MAP_STYLE_LIGHT_URL__=${JSON.stringify(
+      `${origin}/__fixtures/map-style-light.json`,
+    )};window.__RF_MAP_STYLE_DARK_URL__=${JSON.stringify(
+      `${origin}/__fixtures/map-style-dark.json`,
+    )};</script>`
+    const body = html.includes('</head>')
+      ? html.replace('</head>', `${runtimeConfig}</head>`)
+      : `${runtimeConfig}${html}`
+    response.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Length': Buffer.byteLength(body),
+      'Cache-Control': 'no-store',
+    })
+    response.end(request.method === 'HEAD' ? undefined : body)
+    return
+  }
+
+  const ext = extname(filePath).toLowerCase()
+  const headers = {
+    'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream',
+    'Cache-Control': ext === '.html' ? 'no-store' : 'public, max-age=0',
+  }
+
+  response.writeHead(200, headers)
+  if (request.method === 'HEAD') {
+    response.end()
+    return
+  }
+  createReadStream(filePath).pipe(response)
+}
+
+const server = createServer((request, response) => {
+  const url = new URL(request.url ?? '/', origin)
+  const { pathname } = url
+
+  if (
+    pathname === '/__fixtures/map-style-light.json' ||
+    pathname === '/__fixtures/map-style-dark.json'
+  ) {
+    sendJson(
+      response,
+      fixtureMapStyle(pathname.includes('dark') ? 'dark' : 'light'),
+      200,
+      { 'Access-Control-Allow-Origin': '*' },
+    )
+    return
+  }
+
+  if (pathname === '/__fixtures/glyphs/' || pathname.startsWith('/__fixtures/glyphs/')) {
+    response.writeHead(200, {
+      'Content-Type': 'application/x-protobuf',
+      'Content-Length': 0,
+      'Cache-Control': 'public, max-age=3600',
+    })
+    response.end()
+    return
+  }
+
+  if (pathname === '/health') {
+    sendJson(response, { status: 'ok', fixture: true })
+    return
+  }
+
+  if (pathname.startsWith('/api/')) {
+    void handleApi(request, response, url).catch((error) => {
+      console.error('[fixture] API handler error', error)
+      if (!response.headersSent) {
+        sendError(response, 500, 'fixture_error', 'fixture server error')
+      } else {
+        response.end()
+      }
+    })
+    return
+  }
+
+  serveStatic(response, pathname, request)
+})
+
+server.listen(options.port, options.host, () => {
+  console.log(`Fixture server ready at ${origin}`)
+})

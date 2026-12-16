@@ -1,8 +1,14 @@
-import type { ChangeEvent, ReactNode } from 'react'
-
+import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { SOURCE_TYPES } from '@/features/stations/StationFilters'
+import { labelOf } from '@/lib/labels'
 import type { GeoPoint, ScanParams } from '@/types/api'
 
 /** Scanner form state; every value is the raw controlled-input string. */
@@ -31,8 +37,7 @@ export const DEFAULT_RADIUS_KM = 50
 export const MIN_RADIUS_KM = 1
 export const MAX_RADIUS_KM = 500
 
-const SELECT_CLASS =
-  'h-8 w-full rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30 max-lg:min-h-11'
+const ALL_VALUE = '__all__'
 
 /** Initial form values, anchored on the receiver point. */
 export function initialScanFormValues(
@@ -171,34 +176,6 @@ export function validateScanForm(values: ScanFormValues): {
   return { errors, params }
 }
 
-function Field({
-  id,
-  label,
-  error,
-  children,
-}: {
-  id: string
-  label: string
-  error?: string
-  children: ReactNode
-}) {
-  return (
-    <div className="flex flex-col gap-1">
-      <Label htmlFor={id}>{label}</Label>
-      {children}
-      {error ? (
-        <p
-          id={`${id}-error`}
-          role="alert"
-          className="text-xs text-destructive"
-        >
-          {error}
-        </p>
-      ) : null}
-    </div>
-  )
-}
-
 function NumberField({
   id,
   label,
@@ -219,20 +196,19 @@ function NumberField({
   onChange: (value: string) => void
 }) {
   return (
-    <Field id={id} label={label} error={error}>
-      <Input
-        id={id}
-        type="number"
-        inputMode="decimal"
-        value={value}
-        min={min}
-        max={max}
-        step={step}
-        aria-invalid={error ? true : undefined}
-        aria-describedby={error ? `${id}-error` : undefined}
-        onChange={(event) => onChange(event.target.value)}
-        className="max-lg:min-h-11"
-      />
+    <Field id={id} label={label} error={error} className="min-w-0">
+      {(controlProps) => (
+        <Input
+          {...controlProps}
+          type="number"
+          inputMode="decimal"
+          value={value}
+          min={min}
+          max={max}
+          step={step}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      )}
     </Field>
   )
 }
@@ -248,16 +224,9 @@ export function ScanFilters({
   errors,
   onChange,
 }: ScanFiltersProps) {
-  function handleSelect(
-    key: 'status' | 'sourceType',
-    event: ChangeEvent<HTMLSelectElement>,
-  ) {
-    onChange({ [key]: event.target.value })
-  }
-
   return (
-    <div className="flex flex-col gap-3">
-      <div className="grid grid-cols-2 gap-2">
+    <div className="flex min-w-0 flex-col gap-3">
+      <div className="grid min-w-0 grid-cols-1 gap-2 min-[420px]:grid-cols-2">
         <NumberField
           id="scan-lat"
           label="Szerokość geograficzna"
@@ -306,56 +275,81 @@ export function ScanFilters({
           step={0.000001}
           onChange={(freqMaxMhz) => onChange({ freqMaxMhz })}
         />
-        <Field id="scan-modulation" label="Modulacja">
-          <Input
-            id="scan-modulation"
-            value={value.modulation}
-            placeholder="np. FM"
-            onChange={(event) =>
-              onChange({ modulation: event.target.value })
-            }
-            className="max-lg:min-h-11"
-          />
+        <Field id="scan-modulation" label="Modulacja" className="min-w-0">
+          {(controlProps) => (
+            <Input
+              {...controlProps}
+              value={value.modulation}
+              placeholder="np. FM"
+              onChange={(event) =>
+                onChange({ modulation: event.target.value })
+              }
+            />
+          )}
         </Field>
-        <Field id="scan-status" label="Status kanału">
-          <select
-            id="scan-status"
-            aria-label="Status kanału"
-            value={value.status}
-            onChange={(event) => handleSelect('status', event)}
-            className={SELECT_CLASS}
-          >
-            <option value="">Status: wszystkie</option>
-            {SCAN_STATUSES.map((status) => (
-              <option key={status.value} value={status.value}>
-                {status.label}
-              </option>
-            ))}
-          </select>
+        <Field id="scan-status" label="Status kanału" className="min-w-0">
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.status || ALL_VALUE}
+              onValueChange={(next) =>
+                onChange({ status: next === ALL_VALUE ? '' : next })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Status kanału"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL_VALUE}>
+                  Status: wszystkie
+                </SelectItem>
+                {SCAN_STATUSES.map((status) => (
+                  <SelectItem key={status.value} value={status.value}>
+                    {status.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
         </Field>
-        <Field id="scan-source" label="Źródło">
-          <select
-            id="scan-source"
-            aria-label="Źródło"
-            value={value.sourceType}
-            onChange={(event) => handleSelect('sourceType', event)}
-            className={SELECT_CLASS}
-          >
-            <option value="">Źródło: wszystkie</option>
-            {SOURCE_TYPES.map((sourceType) => (
-              <option key={sourceType} value={sourceType}>
-                {sourceType}
-              </option>
-            ))}
-          </select>
+        <Field id="scan-source" label="Źródło" className="min-w-0">
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.sourceType || ALL_VALUE}
+              onValueChange={(next) =>
+                onChange({ sourceType: next === ALL_VALUE ? '' : next })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Źródło"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL_VALUE}>Źródło: wszystkie</SelectItem>
+                {SOURCE_TYPES.map((sourceType) => (
+                  <SelectItem key={sourceType} value={sourceType}>
+                    {labelOf('sourceType', sourceType)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
         </Field>
       </div>
 
-      <fieldset className="flex flex-col gap-2 rounded-lg border border-border p-2">
+      <fieldset className="flex min-w-0 flex-col gap-2 rounded-lg border border-border p-2">
         <legend className="px-1 text-xs text-muted-foreground">
           Budżet łącza
         </legend>
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid min-w-0 grid-cols-1 gap-2 min-[420px]:grid-cols-3">
           <NumberField
             id="scan-sensitivity"
             label="Czułość (dBm)"

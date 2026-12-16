@@ -1,7 +1,14 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import { EmptyState } from '@/components/data/empty-state'
+import { ErrorState } from '@/components/data/error-state'
+import { FilterBar } from '@/components/data/filter-bar'
+import { LoadingState } from '@/components/data/loading-state'
+import { Pagination } from '@/components/data/pagination'
+import { QueryState } from '@/components/data/query-state'
+import { SearchField } from '@/components/data/search-field'
+import { PageHeader } from '@/components/layout/page-header'
+import { Field } from '@/components/ui/field'
 import {
   Select,
   SelectContent,
@@ -9,204 +16,207 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { formatCount } from '@/lib/format'
-import type { IngestRunSort, SortDirection } from '@/types/api'
+import { labelOf } from '@/lib/labels'
+import type { IngestRunSort } from '@/types/api'
 
+import {
+  useAdminSearchState,
+  useDebouncedAdminField,
+  useOutOfRangePageRecovery,
+} from './adminUrlState'
 import { IngestRunsTable } from './IngestRunsTable'
 import {
-  INGEST_STATUSES,
+  buildIngestRunsSearch,
+  INGEST_STATUS_VALUES,
+  initialIngestRunOrder,
+  parseIngestRunsSearch,
+} from './ingestRunsSearch'
+import {
   useIngestRuns,
   type IngestRunsParams,
 } from './useIngestRuns'
 
 export const INGEST_RUNS_PAGE_SIZE = 20
+export const INGEST_RUNS_SEARCH_DEBOUNCE_MS = 250
 
 const ALL_STATUSES = 'ALL'
 
-interface IngestRunSorting {
-  sort: IngestRunSort
-  order: SortDirection
-}
-
-/** Newest runs first, matching the historical default. */
-const DEFAULT_SORTING: IngestRunSorting = {
-  sort: 'started_at',
-  order: 'desc',
-}
-
-/** The direction a column starts with when it becomes the active sort. */
-const INITIAL_ORDER: Record<IngestRunSort, SortDirection> = {
-  started_at: 'desc',
-  source_type: 'asc',
-  status: 'asc',
-  rows_read: 'asc',
-}
-
 export function IngestRunsPage() {
-  const [status, setStatus] = useState<string>(ALL_STATUSES)
-  const [sourceType, setSourceType] = useState('')
-  const [sorting, setSorting] = useState<IngestRunSorting>(DEFAULT_SORTING)
-  const [offset, setOffset] = useState(0)
-  const { sort, order } = sorting
+  const { value, writeSearch } = useAdminSearchState({
+    parse: parseIngestRunsSearch,
+    build: buildIngestRunsSearch,
+  })
+  const searchField = useDebouncedAdminField({
+    urlValue: value.source_type,
+    onCommit: (next) =>
+      writeSearch({ ...value, source_type: next, page: 1 }),
+    delayMs: INGEST_RUNS_SEARCH_DEBOUNCE_MS,
+  })
 
   const params = useMemo<IngestRunsParams>(
     () => ({
-      status: status === ALL_STATUSES ? undefined : status,
-      source_type: sourceType.trim() || undefined,
-      sort,
-      order,
+      status: value.status || undefined,
+      source_type: value.source_type || undefined,
+      sort: value.sort,
+      order: value.order,
       limit: INGEST_RUNS_PAGE_SIZE,
-      offset,
+      offset: (value.page - 1) * INGEST_RUNS_PAGE_SIZE,
     }),
-    [offset, order, sort, sourceType, status],
+    [value.order, value.page, value.sort, value.source_type, value.status],
   )
 
-  const { data, isPending, isError, isFetching, refetch } =
+  const { data, isPending, isError, isFetching, error, refetch } =
     useIngestRuns(params)
 
   const runs = data?.items ?? []
   const total = data?.total ?? 0
   const pageCount = Math.max(1, Math.ceil(total / INGEST_RUNS_PAGE_SIZE))
-  const page = Math.floor(offset / INGEST_RUNS_PAGE_SIZE) + 1
-  const canGoPrevious = offset > 0
-  const canGoNext = offset + INGEST_RUNS_PAGE_SIZE < total
+  const hasActiveFilters =
+    value.status !== '' ||
+    value.source_type !== '' ||
+    searchField.value.trim() !== ''
+  const recoveringPage = useOutOfRangePageRecovery({
+    page: value.page,
+    pageSize: INGEST_RUNS_PAGE_SIZE,
+    total,
+    itemCount: runs.length,
+    isError,
+    onRecover: (page) => writeSearch({ ...value, page }, { replace: true }),
+  })
+  const queryPending = (isPending && !data) || recoveringPage
+  const queryError = isError && runs.length === 0
+  const queryEmpty =
+    !isPending && !isError && !recoveringPage && runs.length === 0
 
   function changeSort(nextSort: IngestRunSort) {
-    setOffset(0)
-    setSorting((current) =>
-      current.sort === nextSort
-        ? {
-            sort: current.sort,
-            order: current.order === 'asc' ? 'desc' : 'asc',
-          }
-        : { sort: nextSort, order: INITIAL_ORDER[nextSort] },
-    )
+    const nextOrder =
+      value.sort === nextSort
+        ? value.order === 'asc'
+          ? 'desc'
+          : 'asc'
+        : initialIngestRunOrder(nextSort)
+
+    writeSearch({ ...value, sort: nextSort, order: nextOrder, page: 1 })
+  }
+
+  function clearFilters() {
+    searchField.reset('')
+    writeSearch({
+      ...value,
+      status: '',
+      source_type: '',
+      page: 1,
+    })
   }
 
   return (
     <section
       data-testid="admin-ingest-runs-page"
-      aria-labelledby="admin-ingest-runs-title"
-      className="flex h-full flex-col gap-4 overflow-y-auto p-6"
+      aria-label="Historia importów"
+      className="@container flex min-w-0 flex-col gap-4"
     >
-      <div className="flex flex-col gap-1">
-        <h2 id="admin-ingest-runs-title" className="text-lg font-semibold">
-          Historia importów
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          Historia importów jest tylko do odczytu.
-        </p>
-      </div>
+      <PageHeader
+        title="Historia importów"
+        description="Historia importów jest tylko do odczytu."
+      />
 
-      <div className="flex flex-wrap items-end gap-3">
-        <div className="flex flex-col gap-1">
-          <span className="text-xs text-muted-foreground">Status</span>
-          <Select
-            value={status}
-            onValueChange={(value) => {
-              setStatus(value)
-              setOffset(0)
-            }}
-          >
-            <SelectTrigger aria-label="Status" className="w-44">
-              <SelectValue placeholder="Wszystkie statusy" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL_STATUSES}>Wszystkie statusy</SelectItem>
-              {INGEST_STATUSES.map((option) => (
-                <SelectItem key={option.value} value={option.value}>
-                  {option.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-
-        <div className="flex flex-col gap-1">
-          <span className="text-xs text-muted-foreground">Źródło danych</span>
-          <Input
-            type="search"
-            aria-label="Źródło danych"
-            placeholder="np. wykaz"
-            value={sourceType}
-            onChange={(event) => {
-              setSourceType(event.target.value)
-              setOffset(0)
-            }}
-            className="w-56"
-          />
-        </div>
-      </div>
-
-      {isError ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
+      <FilterBar
+        onClear={clearFilters}
+        hasActiveFilters={hasActiveFilters}
+      >
+        <Field
+          id="ingest-status-filter"
+          label="Status"
+          className="min-w-0 flex-1 basis-full sm:basis-48"
         >
-          <p>Nie udało się pobrać historii importów.</p>
-          <button
-            type="button"
-            className="mt-2 min-h-8 underline underline-offset-4"
-            onClick={() => void refetch()}
-          >
-            Spróbuj ponownie
-          </button>
-        </div>
-      ) : null}
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.status || ALL_STATUSES}
+              onValueChange={(next) => {
+                writeSearch({
+                  ...value,
+                  status: next === ALL_STATUSES ? '' : next,
+                  page: 1,
+                })
+              }}
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Status"
+                className="w-full min-w-0"
+              >
+                <SelectValue placeholder="Wszystkie statusy" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL_STATUSES}>Wszystkie statusy</SelectItem>
+                {INGEST_STATUS_VALUES.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {labelOf('ingestStatus', option)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
 
-      {isPending ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie historii importów…
-        </p>
-      ) : null}
+        <SearchField
+          label="Źródło danych"
+          ariaLabel="Źródło danych"
+          placeholder="np. wykaz"
+          value={searchField.value}
+          onChange={searchField.onChange}
+          className="min-w-0 flex-1 basis-full sm:basis-64"
+        />
+      </FilterBar>
 
-      {!isPending && !isError && runs.length === 0 ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Brak importów do wyświetlenia.
-        </p>
-      ) : null}
-
-      {!isError && runs.length > 0 ? (
-        <div className="rounded-lg border border-border">
-          <IngestRunsTable
-            runs={runs}
-            sort={sort}
-            order={order}
-            onSort={changeSort}
-          />
-        </div>
-      ) : null}
-
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <span className="text-xs text-muted-foreground">
-          {isFetching ? 'Ładowanie…' : `Łącznie: ${formatCount(total)}`}
-        </span>
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={!canGoPrevious || isFetching}
-            onClick={() =>
-              setOffset(Math.max(0, offset - INGEST_RUNS_PAGE_SIZE))
+      <QueryState
+        isPending={queryPending}
+        isError={queryError}
+        error={error}
+        onRetry={() => refetch({ throwOnError: true })}
+        errorFallback="Nie udało się pobrać historii importów."
+        isEmpty={queryEmpty}
+        loading={<LoadingState variant="table" />}
+        empty={
+          <EmptyState
+            title="Brak importów do wyświetlenia."
+            description={
+              hasActiveFilters
+                ? 'Zmień filtry lub wyczyść wyszukiwanie.'
+                : 'Historia importów pojawi się po pierwszym uruchomieniu.'
             }
-          >
-            Poprzednia strona
-          </Button>
-          <span className="text-xs text-muted-foreground">
-            Strona {page} z {pageCount}
-          </span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={!canGoNext || isFetching}
-            onClick={() => setOffset(offset + INGEST_RUNS_PAGE_SIZE)}
-          >
-            Następna strona
-          </Button>
+          />
+        }
+      >
+        <div className="flex min-w-0 flex-col gap-3">
+          {isError ? (
+            <ErrorState
+              message="Nie udało się odświeżyć historii importów. Pokazuję ostatnie znane dane."
+              onRetry={() => refetch({ throwOnError: true })}
+            />
+          ) : null}
+
+          {runs.length > 0 ? (
+            <IngestRunsTable
+              runs={runs}
+              sort={value.sort}
+              order={value.order}
+              onSort={changeSort}
+            />
+          ) : null}
+
+          {!isError && data && data.total > 0 && runs.length > 0 ? (
+            <Pagination
+              page={value.page}
+              pageCount={pageCount}
+              total={data.total}
+              onPageChange={(page) => writeSearch({ ...value, page })}
+              disabled={isFetching}
+            />
+          ) : null}
         </div>
-      </div>
+      </QueryState>
     </section>
   )
 }

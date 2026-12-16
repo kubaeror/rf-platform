@@ -1,6 +1,7 @@
 import { toast } from 'sonner'
 
-import { apiDownload, ApiError } from '@/lib/api'
+import { apiDownload } from '@/lib/api'
+import { apiErrorMessage } from '@/lib/apiErrors'
 import type { ChirpParams } from '@/types/api'
 
 /**
@@ -8,7 +9,8 @@ import type { ChirpParams } from '@/types/api'
  *
  * The API supplies the filename through `Content-Disposition`; the blob is
  * handed to a temporary anchor and the object URL is released immediately.
- * `ApiError` is surfaced as a toast instead of an unhandled rejection.
+ * Failures are mapped to Polish user-facing toasts instead of leaking raw
+ * backend/network error text or an unhandled rejection.
  */
 export async function exportChirp(params: ChirpParams): Promise<void> {
   try {
@@ -32,11 +34,8 @@ export async function exportChirp(params: ChirpParams): Promise<void> {
 
     toast.success('Wyeksportowano plik CHIRP')
   } catch (error) {
-    if (error instanceof ApiError) {
-      toast.error(error.message)
-      return
-    }
-
-    toast.error('Nie udało się wyeksportować pliku CHIRP.')
+    toast.error(
+      apiErrorMessage(error, 'Nie udało się wyeksportować pliku CHIRP.'),
+    )
   }
 }

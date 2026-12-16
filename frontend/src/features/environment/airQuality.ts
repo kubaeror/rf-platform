@@ -39,6 +39,9 @@ export const AIR_QUALITY_COLORS = [
 /** A station without an overall AQI stays grey, never green/zero. */
 export const AIR_QUALITY_MISSING_COLOR = '#94a3b8'
 
+/** Dark ink used on the bright AQI swatches in both themes. */
+export const AIR_QUALITY_BADGE_TEXT_COLOR = '#0f172a'
+
 export const AIR_QUALITY_COLOR_EXPRESSION: ExpressionSpecification = [
   'match',
   ['get', 'aqi'],
@@ -204,6 +207,46 @@ function subIndexRows(current: AirQualityCurrent[] | undefined): string {
   )
 }
 
+function rowText(value: unknown): string {
+  if (value === null || value === undefined || value === '') {
+    return '—'
+  }
+
+  return String(value)
+}
+
+/** Polish label/value rows shared by the map popup and feature details panel. */
+export function airQualityDetailRows(
+  properties: Record<string, unknown>,
+): [string, string][] {
+  const aqi = normaliseAqi(properties.aqi)
+  const category = airQualityCategoryLabel(
+    typeof properties.category === 'string' ? properties.category : null,
+    aqi,
+  )
+  const missing = aqi === null
+
+  return [
+    ['Stacja', rowText(properties.name)],
+    ['Miasto', rowText(properties.city)],
+    [
+      'Kategoria AQI',
+      missing ? 'Brak danych' : `${category} (${aqi})`,
+    ],
+    [
+      'Obserwacja źródła',
+      formatAirQualityObservedAt(
+        typeof properties.observed_at === 'number' ||
+          typeof properties.observed_at === 'string'
+          ? properties.observed_at
+          : null,
+      ),
+    ],
+    ['Atrybucja', AIR_QUALITY_ATTRIBUTION],
+    ['Licencja', AIR_QUALITY_LICENSE],
+  ]
+}
+
 /**
  * Popup for a GIOŚ station. The MVT carries the overall index, category,
  * station/city and epoch observation; sub-index categories come from the
@@ -222,22 +265,7 @@ export function airQualityPopupHtml(
   const missing = aqi === null
   const badgeCategory = missing ? 'Brak danych' : category
   const color = airQualityColor(aqi)
-  const rows: [string, unknown][] = [
-    ['Stacja', properties.name],
-    ['Miasto', properties.city],
-    [
-      'Kategoria AQI',
-      missing ? 'Brak danych' : `${category}${aqi === null ? '' : ` (${aqi})`}`,
-    ],
-    ['Obserwacja źródła', formatAirQualityObservedAt(
-      typeof properties.observed_at === 'number' ||
-        typeof properties.observed_at === 'string'
-        ? properties.observed_at
-        : null,
-    )],
-    ['Atrybucja', AIR_QUALITY_ATTRIBUTION],
-    ['Licencja', AIR_QUALITY_LICENSE],
-  ]
+  const rows = airQualityDetailRows(properties)
 
   return (
     `<div class="rf-popup">` +

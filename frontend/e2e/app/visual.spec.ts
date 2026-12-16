@@ -1,0 +1,158 @@
+import { expect, test, type Page } from '@playwright/test'
+
+import {
+  expectNoHorizontalOverflow,
+  gotoFixture,
+  prepareFixturePage,
+  waitForRouteReady,
+  watchPageIssues,
+} from './helpers'
+
+async function capture(page: Page, name: string): Promise<void> {
+  await expect(page.getByTestId('route-loading')).toHaveCount(0)
+  await expectNoHorizontalOverflow(page)
+  await page.evaluate(async () => {
+    await document.fonts.ready
+    window.scrollTo(0, 0)
+  })
+  await expect(page).toHaveScreenshot(`${name}.png`, {
+    fullPage: false,
+    animations: 'disabled',
+    caret: 'hide',
+  })
+}
+
+test.describe('visual baselines', () => {
+  test('login screen baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: false })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/login')
+    await waitForRouteReady(page, { heading: 'Zaloguj się' })
+    await capture(page, 'login')
+    issues.expectClean({ allowAnonymousAuthCheck: true })
+  })
+
+  test('map screen baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/map')
+    await waitForRouteReady(page, { region: 'Mapa stacji' })
+    await expect(
+      page.getByTestId('map-canvas').locator('canvas'),
+    ).toBeVisible()
+    await capture(page, 'map')
+    issues.expectClean()
+  })
+
+  test('BTS catalog baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/bts')
+    await waitForRouteReady(page, { heading: 'BTS — stacje bazowe' })
+    await capture(page, 'bts')
+    issues.expectClean()
+  })
+
+  test('open-data operators baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/open-data/operators')
+    await waitForRouteReady(page, {
+      heading: 'Dane otwarte',
+      sectionHeading: 'Operatorzy',
+    })
+    await capture(page, 'open-data-operators')
+    issues.expectClean()
+  })
+
+  test('watchdogs baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/watchdogs')
+    await waitForRouteReady(page, { heading: 'Watchdogi' })
+    await capture(page, 'watchdogs')
+    issues.expectClean()
+  })
+
+  test('analytics baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/analytics')
+    await waitForRouteReady(page, { heading: 'Pokrycie' })
+    await capture(page, 'analytics')
+    issues.expectClean()
+  })
+
+  test('propagation baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/propagation')
+    await waitForRouteReady(page, { heading: 'Propagacja' })
+    await capture(page, 'propagation')
+    issues.expectClean()
+  })
+
+  test('admin users baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/admin/users')
+    await waitForRouteReady(page, { heading: 'Użytkownicy' })
+    await capture(page, 'admin-users')
+    issues.expectClean()
+  })
+
+  test('admin data status baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/admin/data-status')
+    await waitForRouteReady(page, { heading: 'Status danych' })
+    await capture(page, 'admin-data-status')
+    issues.expectClean()
+  })
+
+  test('open-data external links baseline', async ({ page }, testInfo) => {
+    test.skip(
+      testInfo.project.name === 'app-mobile',
+      'The external-links inventory is captured on desktop and tablet; mobile is covered by operators and dialogs.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/open-data/external')
+    await waitForRouteReady(page, {
+      heading: 'Dane otwarte',
+      sectionHeading: 'Linki zewnętrzne',
+    })
+    await capture(page, 'open-data-external')
+    issues.expectClean()
+  })
+
+  test('layer manager dialog baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/map')
+    await waitForRouteReady(page, { region: 'Mapa stacji' })
+    await page
+      .getByRole('button', { name: /Warstwy \(aktywne:/ })
+      .click()
+    await expect(
+      page.getByRole('dialog', { name: 'Menedżer warstw' }),
+    ).toBeVisible()
+    await capture(page, 'layer-manager-dialog')
+    issues.expectClean()
+  })
+
+  test('mobile More sheet baseline', async ({ page }, testInfo) => {
+    test.skip(
+      testInfo.project.name === 'app-desktop',
+      'The More sheet is only available in the mobile/tablet bottom navigation.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/bts')
+    await waitForRouteReady(page, { heading: 'BTS — stacje bazowe' })
+    await page.getByRole('button', { name: 'Więcej' }).click()
+    await expect(page.getByRole('dialog', { name: 'Więcej' })).toBeVisible()
+    await capture(page, 'mobile-more-sheet')
+    issues.expectClean()
+  })
+})

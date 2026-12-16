@@ -1,18 +1,20 @@
-import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
+  DataTable,
+  type DataTableColumn,
+} from '@/components/data/data-table'
+import { EmptyState } from '@/components/data/empty-state'
+import { ErrorState } from '@/components/data/error-state'
+import { FilterBar } from '@/components/data/filter-bar'
+import { LoadingState } from '@/components/data/loading-state'
+import { QueryState } from '@/components/data/query-state'
+import { SearchField } from '@/components/data/search-field'
+import { StatusBadge } from '@/components/data/status-badge'
+import { PageHeader } from '@/components/layout/page-header'
+import { Button } from '@/components/ui/button'
+import { Field } from '@/components/ui/field'
 import {
   Select,
   SelectContent,
@@ -27,15 +29,9 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
+import { apiErrorMessage } from '@/lib/apiErrors'
 import { EMPTY_VALUE, formatCount, formatDateTime } from '@/lib/format'
+import { labelOf } from '@/lib/labels'
 import type {
   SortDirection,
   WorkerRunSummary,
@@ -44,6 +40,23 @@ import type {
 } from '@/types/api'
 
 import {
+  AdminEnumBadge,
+  RawCode,
+  SourceIdentifier,
+  workerDisplayCode,
+  workerDisplayName,
+} from '../adminLabels'
+import {
+  useAdminSearchState,
+  useDebouncedAdminField,
+} from '../adminUrlState'
+import { SortableHeader, sortAriaValue } from '../adminTable'
+import {
+  buildWorkersSearch,
+  emptyWorkersSearch,
+  parseWorkersSearch,
+} from './workersSearch'
+import {
   formatWorkerAge,
   formatWorkerInterval,
   formatWorkerRetention,
@@ -51,12 +64,11 @@ import {
   useUpdateWorkerEnabled,
   useWorkerDetail,
   useWorkers,
-  workerFetchModeLabel,
-  workerHealthLabel,
   WorkerCategoryBadge,
-  workerHealthVariant,
+  workerHealthLabel,
+  workerHealthTone,
   workerStatusLabel,
-  workerStatusVariant,
+  workerStatusTone,
   WorkerEnabledBadge,
   WorkerFetchModeBadge,
   WorkerKindBadge,
@@ -69,19 +81,8 @@ import {
 } from './useWorkers'
 
 const ALL = 'ALL'
+type EnabledFilter = 'ALL' | 'true' | 'false'
 
-interface WorkerSorting {
-  sort: WorkerSort | null
-  order: SortDirection
-}
-
-/**
- * Start with the API default (`category asc, priority asc, worker asc`) by not
- * sending an explicit sort. Category group headers still render canonically.
- */
-const DEFAULT_SORTING: WorkerSorting = { sort: null, order: 'asc' }
-
-/** The direction a column starts with when it becomes the active sort. */
 const INITIAL_ORDER: Record<WorkerSort, SortDirection> = {
   worker: 'asc',
   category: 'asc',
@@ -95,283 +96,6 @@ const INITIAL_ORDER: Record<WorkerSort, SortDirection> = {
   items_changed: 'desc',
 }
 
-type EnabledFilter = 'ALL' | 'true' | 'false'
-
-const WORKER_COLUMN_COUNT = 11
-
-interface SortableHeadProps {
-  field: WorkerSort
-  label: string
-  sorting: WorkerSorting
-  onSort: (sort: WorkerSort) => void
-  className?: string
-}
-
-/**
- * A column header whose button requests a new sort from the page.
- *
- * Inactive sortable columns expose `aria-sort="none"` so assistive technology
- * can tell them apart from the plain columns.
- */
-function SortableHead({
-  field,
-  label,
-  sorting,
-  onSort,
-  className,
-}: SortableHeadProps) {
-  const active = sorting.sort === field
-  const ariaSort = active
-    ? sorting.order === 'asc'
-      ? 'ascending'
-      : 'descending'
-    : 'none'
-
-  return (
-    <TableHead aria-sort={ariaSort} className={className}>
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        aria-label={`${label} — sortuj`}
-        onClick={() => onSort(field)}
-      >
-        {label}
-        {active ? (
-          sorting.order === 'asc' ? (
-            <ArrowUp aria-hidden="true" />
-          ) : (
-            <ArrowDown aria-hidden="true" />
-          )
-        ) : (
-          <ArrowUpDown aria-hidden="true" className="text-muted-foreground" />
-        )}
-      </Button>
-    </TableHead>
-  )
-}
-
-function WorkerTableHeader({
-  sorting,
-  onSort,
-}: {
-  sorting: WorkerSorting
-  onSort: (sort: WorkerSort) => void
-}) {
-  return (
-    <TableHeader>
-      <TableRow>
-        <SortableHead
-          field="worker"
-          label="Worker"
-          sorting={sorting}
-          onSort={onSort}
-        />
-        <SortableHead
-          field="category"
-          label="Kategoria"
-          sorting={sorting}
-          onSort={onSort}
-        />
-        <SortableHead
-          field="data_category"
-          label="Dane"
-          sorting={sorting}
-          onSort={onSort}
-        />
-        <SortableHead
-          field="kind"
-          label="Kind"
-          sorting={sorting}
-          onSort={onSort}
-        />
-        <TableHead>Tryb</TableHead>
-        <SortableHead
-          field="status"
-          label="Status"
-          sorting={sorting}
-          onSort={onSort}
-        />
-        <SortableHead
-          field="last_success_at"
-          label="Ostatni sukces"
-          sorting={sorting}
-          onSort={onSort}
-        />
-        <SortableHead
-          field="expected_interval_secs"
-          label="Interwał"
-          sorting={sorting}
-          onSort={onSort}
-          className="text-right"
-        />
-        <SortableHead
-          field="items_seen"
-          label="Widziane"
-          sorting={sorting}
-          onSort={onSort}
-          className="text-right"
-        />
-        <SortableHead
-          field="items_changed"
-          label="Zmienione"
-          sorting={sorting}
-          onSort={onSort}
-          className="text-right"
-        />
-        <TableHead className="text-right">Akcje</TableHead>
-      </TableRow>
-    </TableHeader>
-  )
-}
-
-function WorkerRow({
-  worker,
-  onOpenDetails,
-}: {
-  worker: WorkerStatus
-  onOpenDetails: (worker: WorkerStatus) => void
-}) {
-  return (
-    <TableRow data-testid="worker-row" data-worker={worker.worker}>
-      <TableCell>
-        <div className="flex max-w-72 flex-col gap-1 whitespace-normal">
-          <span className="font-medium">{worker.worker}</span>
-          <span className="text-xs text-muted-foreground">
-            {worker.source_key ?? EMPTY_VALUE}
-            {worker.source_name ? ` · ${worker.source_name}` : ''}
-          </span>
-          <div className="flex flex-wrap gap-1">
-            <WorkerEnabledBadge
-              enabled={worker.enabled}
-              hasCatalog={worker.has_catalog}
-            />
-            {!worker.has_run ? <WorkerNotRunBadge /> : null}
-          </div>
-        </div>
-      </TableCell>
-      <TableCell>
-        <WorkerCategoryBadge category={worker.category} />
-      </TableCell>
-      <TableCell className="text-muted-foreground">
-        {worker.data_category}
-      </TableCell>
-      <TableCell>
-        <WorkerKindBadge workerKind={worker.worker_kind} />
-      </TableCell>
-      <TableCell>
-        <WorkerFetchModeBadge fetchMode={worker.fetch_mode} />
-      </TableCell>
-      <TableCell>
-        <div className="flex flex-col items-start gap-1">
-          <Badge variant={workerStatusVariant(worker.status)}>
-            {workerStatusLabel(worker.status)}
-          </Badge>
-          {worker.has_run ? (
-            <Badge variant={workerHealthVariant(worker.healthy)}>
-              {workerHealthLabel(worker.healthy)}
-            </Badge>
-          ) : null}
-        </div>
-      </TableCell>
-      <TableCell>
-        {worker.has_run && worker.last_success_at ? (
-          <div className="flex flex-col">
-            <span>{formatWorkerAge(worker.age_seconds)}</span>
-            <span className="text-xs text-muted-foreground">
-              {formatDateTime(worker.last_success_at)}
-            </span>
-          </div>
-        ) : (
-          <span className="text-muted-foreground">
-            {worker.has_run ? 'Brak sukcesu' : 'Jeszcze nie uruchomiono'}
-          </span>
-        )}
-      </TableCell>
-      <TableCell className="text-right">
-        {formatWorkerInterval(worker.expected_interval_secs)}
-      </TableCell>
-      <TableCell className="text-right">
-        {worker.has_run ? formatCount(worker.items_seen) : EMPTY_VALUE}
-      </TableCell>
-      <TableCell className="text-right">
-        {worker.has_run ? formatCount(worker.items_changed) : EMPTY_VALUE}
-      </TableCell>
-      <TableCell className="text-right">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          aria-label={`Szczegóły workera ${worker.worker}`}
-          onClick={() => onOpenDetails(worker)}
-        >
-          Szczegóły
-        </Button>
-      </TableCell>
-    </TableRow>
-  )
-}
-
-function WorkersTable({
-  workers,
-  sorting,
-  onSort,
-  onOpenDetails,
-}: {
-  workers: WorkerStatus[]
-  sorting: WorkerSorting
-  onSort: (sort: WorkerSort) => void
-  onOpenDetails: (worker: WorkerStatus) => void
-}) {
-  const groups = useMemo(
-    () =>
-      groupWorkersByCategory(
-        workers,
-        sorting.sort === 'category' ? sorting.order : 'asc',
-      ),
-    [sorting.order, sorting.sort, workers],
-  )
-
-  return (
-    <div className="rounded-lg border border-border">
-      <Table data-testid="workers-table">
-        <WorkerTableHeader sorting={sorting} onSort={onSort} />
-        {groups.map((group) => (
-          <TableBody
-            key={group.category}
-            data-testid="worker-category-group"
-            data-category={group.category}
-          >
-            <TableRow className="bg-muted/40 hover:bg-muted/40">
-              <TableHead
-                scope="colgroup"
-                colSpan={WORKER_COLUMN_COUNT}
-                data-testid="worker-category-heading"
-                data-category={group.category}
-                className="py-2"
-              >
-                <div className="flex items-center gap-2">
-                  <WorkerCategoryBadge category={group.category} />
-                  <span className="text-xs font-normal text-muted-foreground">
-                    {formatCount(group.workers.length)}
-                  </span>
-                </div>
-              </TableHead>
-            </TableRow>
-            {group.workers.map((worker) => (
-              <WorkerRow
-                key={worker.worker}
-                worker={worker}
-                onOpenDetails={onOpenDetails}
-              />
-            ))}
-          </TableBody>
-        ))}
-      </Table>
-    </div>
-  )
-}
-
 function DetailItem({
   label,
   children,
@@ -382,54 +106,83 @@ function DetailItem({
   className?: string
 }) {
   return (
-    <div className={`flex flex-col gap-0.5 ${className ?? ''}`}>
+    <div className={`flex min-w-0 flex-col gap-0.5 ${className ?? ''}`}>
       <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="text-sm">{children}</dd>
+      <dd className="min-w-0 text-sm break-words">{children}</dd>
     </div>
   )
 }
 
 function RunsTable({ runs }: { runs: WorkerRunSummary[] }) {
+  const columns: DataTableColumn<WorkerRunSummary>[] = [
+    {
+      id: 'startedAt',
+      header: 'Rozpoczęto',
+      mobile: 'meta',
+      cell: (run) => (
+        <span className="text-muted-foreground">
+          {formatDateTime(run.started_at)}
+        </span>
+      ),
+    },
+    {
+      id: 'finishedAt',
+      header: 'Zakończono',
+      mobile: 'body',
+      cell: (run) => (
+        <span className="text-muted-foreground">
+          {formatDateTime(run.finished_at)}
+        </span>
+      ),
+    },
+    {
+      id: 'status',
+      header: 'Status',
+      mobile: 'meta',
+      cell: (run) => (
+        <StatusBadge tone={workerStatusTone(run.status)}>
+          {workerStatusLabel(run.status)}
+        </StatusBadge>
+      ),
+    },
+    {
+      id: 'seen',
+      header: 'Widziane',
+      align: 'right',
+      mobile: 'meta',
+      cell: (run) => formatCount(run.items_seen),
+    },
+    {
+      id: 'changed',
+      header: 'Zmienione',
+      align: 'right',
+      mobile: 'body',
+      cell: (run) => formatCount(run.items_changed),
+    },
+    {
+      id: 'error',
+      header: 'Błąd',
+      mobile: 'body',
+      cell: (run) =>
+        run.error ? (
+          <span className="block max-w-full break-words text-destructive">
+            {run.error}
+          </span>
+        ) : (
+          <span className="text-muted-foreground">{EMPTY_VALUE}</span>
+        ),
+    },
+  ]
+
   return (
-    <div className="rounded-lg border border-border">
-      <Table data-testid="worker-runs-table">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Rozpoczęto</TableHead>
-            <TableHead>Zakończono</TableHead>
-            <TableHead>Status</TableHead>
-            <TableHead className="text-right">Widziane</TableHead>
-            <TableHead className="text-right">Zmienione</TableHead>
-            <TableHead>Błąd</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {runs.map((run) => (
-            <TableRow key={run.id} data-testid="worker-run-row">
-              <TableCell className="text-muted-foreground">
-                {formatDateTime(run.started_at)}
-              </TableCell>
-              <TableCell className="text-muted-foreground">
-                {formatDateTime(run.finished_at)}
-              </TableCell>
-              <TableCell>
-                <Badge variant={workerStatusVariant(run.status)}>
-                  {workerStatusLabel(run.status)}
-                </Badge>
-              </TableCell>
-              <TableCell className="text-right">
-                {formatCount(run.items_seen)}
-              </TableCell>
-              <TableCell className="text-right">
-                {formatCount(run.items_changed)}
-              </TableCell>
-              <TableCell className="max-w-64 whitespace-normal text-muted-foreground">
-                {run.error ?? EMPTY_VALUE}
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+    <div data-testid="worker-runs-table" className="min-w-0">
+      <DataTable
+        rows={runs}
+        columns={columns}
+        rowKey={(run) => run.id}
+        rowTestId={() => 'worker-run-row'}
+        ariaLabel="Ostatnie uruchomienia workera"
+      />
     </div>
   )
 }
@@ -441,13 +194,34 @@ function WorkerDetailDrawer({
   workerName: string
   onClose: () => void
 }) {
-  const { data, isPending, isError, refetch } = useWorkerDetail(workerName)
+  const { data, isPending, isError, error, refetch } =
+    useWorkerDetail(workerName)
   const updateWorker = useUpdateWorkerEnabled()
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [confirmError, setConfirmError] = useState<string | null>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const cancelRef = useRef<HTMLButtonElement>(null)
+  const wasConfirmingRef = useRef(false)
 
   const worker = data?.worker
   const runs = data?.runs ?? []
+  const displayName = worker
+    ? workerDisplayName(worker)
+    : workerName
+  const displayCode = worker ? workerDisplayCode(worker) : workerName
+
+  useEffect(() => {
+    if (confirmOpen) {
+      wasConfirmingRef.current = true
+      cancelRef.current?.focus()
+      return
+    }
+
+    if (wasConfirmingRef.current) {
+      wasConfirmingRef.current = false
+      triggerRef.current?.focus()
+    }
+  }, [confirmOpen])
 
   async function confirmToggle() {
     if (!worker || !worker.has_catalog) {
@@ -463,71 +237,86 @@ function WorkerDetailDrawer({
       })
       toast.success('Zapisano flagę katalogową workera.')
       setConfirmOpen(false)
-    } catch {
-      setConfirmError('Nie udało się zmienić flagi katalogowej workera.')
-      toast.error('Nie udało się zmienić flagi katalogowej workera.')
+    } catch (mutationError) {
+      const message = apiErrorMessage(
+        mutationError,
+        'Nie udało się zmienić flagi katalogowej workera.',
+      )
+      setConfirmError(message)
+      toast.error(message)
     }
+  }
+
+  function cancelConfirm() {
+    setConfirmError(null)
+    setConfirmOpen(false)
   }
 
   return (
     <Sheet open onOpenChange={(open) => (!open ? onClose() : undefined)}>
       <SheetContent
         side="right"
-        className="w-full overflow-y-auto sm:max-w-xl"
+        size="xl"
+        className="w-full overflow-x-hidden"
         data-testid="worker-detail-drawer"
       >
         <SheetHeader>
-          <SheetTitle>{worker?.worker ?? workerName}</SheetTitle>
+          <SheetTitle>{displayName}</SheetTitle>
           <SheetDescription>
-            {worker?.source_name ??
-              'Szczegóły workera z katalogu i historia uruchomień.'}
+            <span className="flex min-w-0 flex-wrap items-center gap-1">
+              <span>Kod workera:</span>
+              <RawCode>{displayCode ?? workerName}</RawCode>
+            </span>
           </SheetDescription>
         </SheetHeader>
 
-        {isPending ? (
-          <p role="status" className="px-4 text-sm text-muted-foreground">
-            Ładowanie szczegółów workera…
-          </p>
+        {isPending && !worker ? (
+          <div className="px-4">
+            <LoadingState variant="detail" />
+          </div>
         ) : null}
 
-        {isError ? (
-          <div
-            role="alert"
-            className="mx-4 rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
-          >
-            <p>Nie udało się pobrać szczegółów workera.</p>
-            <button
-              type="button"
-              className="mt-2 min-h-8 underline underline-offset-4"
-              onClick={() => void refetch()}
-            >
-              Spróbuj ponownie
-            </button>
+        {isError && !worker ? (
+          <div className="px-4">
+            <ErrorState
+              message={apiErrorMessage(
+                error,
+                'Nie udało się pobrać szczegółów workera.',
+              )}
+              onRetry={() => refetch({ throwOnError: true })}
+            />
           </div>
         ) : null}
 
         {worker ? (
-          <div className="flex flex-col gap-4 px-4 pb-6">
+          <div className="flex min-w-0 flex-col gap-4 px-4 pb-6">
+            {isError ? (
+              <ErrorState
+                message="Nie udało się odświeżyć szczegółów workera. Pokazuję ostatnie znane dane."
+                onRetry={() => refetch({ throwOnError: true })}
+              />
+            ) : null}
+
             <div className="flex flex-wrap items-center gap-2">
               <WorkerEnabledBadge
                 enabled={worker.enabled}
                 hasCatalog={worker.has_catalog}
               />
-              <Badge variant={workerStatusVariant(worker.status)}>
+              <StatusBadge tone={workerStatusTone(worker.status)}>
                 {workerStatusLabel(worker.status)}
-              </Badge>
+              </StatusBadge>
               {worker.has_run ? (
-                <Badge variant={workerHealthVariant(worker.healthy)}>
+                <StatusBadge tone={workerHealthTone(worker.healthy)}>
                   {workerHealthLabel(worker.healthy)}
-                </Badge>
+                </StatusBadge>
               ) : (
                 <WorkerNotRunBadge />
               )}
             </div>
 
-            <dl className="grid gap-3 sm:grid-cols-2">
+            <dl className="grid min-w-0 gap-3 sm:grid-cols-2">
               <DetailItem label="Klucz źródła">
-                {worker.source_key ?? EMPTY_VALUE}
+                <SourceIdentifier value={worker.source_key} />
               </DetailItem>
               <DetailItem label="Nazwa źródła">
                 {worker.source_name ?? EMPTY_VALUE}
@@ -535,18 +324,29 @@ function WorkerDetailDrawer({
               <DetailItem label="Kategoria">
                 <WorkerCategoryBadge category={worker.category} />
               </DetailItem>
-              <DetailItem label="Dane">{worker.data_category}</DetailItem>
-              <DetailItem label="Kind">
+              <DetailItem label="Dane">
+                <AdminEnumBadge
+                  group="workerDataCategory"
+                  value={worker.data_category}
+                />
+              </DetailItem>
+              <DetailItem label="Rodzaj">
                 <WorkerKindBadge workerKind={worker.worker_kind} />
               </DetailItem>
               <DetailItem label="Tryb pobierania">
-                {workerFetchModeLabel(worker.fetch_mode)}
+                <WorkerFetchModeBadge fetchMode={worker.fetch_mode} />
               </DetailItem>
               <DetailItem label="Wdrożenie">
-                {worker.deployment_kind}
+                <AdminEnumBadge
+                  group="workerDeploymentKind"
+                  value={worker.deployment_kind}
+                />
               </DetailItem>
               <DetailItem label="Tryb zdrowia">
-                {worker.health_mode}
+                <AdminEnumBadge
+                  group="workerHealthMode"
+                  value={worker.health_mode}
+                />
               </DetailItem>
               <DetailItem label="Priorytet">
                 {formatCount(worker.priority)}
@@ -584,17 +384,16 @@ function WorkerDetailDrawer({
                   : EMPTY_VALUE}
               </DetailItem>
               <DetailItem
-                label="Endpoint (zredagowany przez API)"
+                label="Punkt końcowy (zredagowany przez API)"
                 className="sm:col-span-2"
               >
-                <code className="block break-all text-xs">
-                  {worker.endpoint ?? EMPTY_VALUE}
-                </code>
+                {worker.endpoint ? (
+                  <RawCode className="block">{worker.endpoint}</RawCode>
+                ) : (
+                  EMPTY_VALUE
+                )}
               </DetailItem>
-              <DetailItem
-                label="Ostatni błąd"
-                className="sm:col-span-2"
-              >
+              <DetailItem label="Ostatni błąd" className="sm:col-span-2">
                 {worker.last_error ? (
                   <span
                     role="alert"
@@ -610,47 +409,104 @@ function WorkerDetailDrawer({
 
             {worker.has_catalog ? (
               <div
-                className="flex flex-col gap-2 rounded-lg border border-border p-3"
+                className="flex min-w-0 flex-col gap-3 rounded-lg border border-border p-3"
                 data-testid="worker-catalog-flag"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="flex flex-col gap-1">
-                    <span className="text-sm font-medium">Flag katalogowy</span>
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <span className="text-sm font-medium">
+                      Flaga katalogowa
+                    </span>
                     <span className="max-w-96 text-xs text-muted-foreground">
                       Steruje tylko flagą w katalogu. Egzekwowanie flagi przez
                       runtime workera pojawi się wraz z wdrożeniem worker
                       runtime.
                     </span>
                   </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={updateWorker.isPending}
-                    onClick={() => {
-                      setConfirmError(null)
-                      setConfirmOpen(true)
-                    }}
-                  >
-                    {worker.enabled ? 'Wyłącz flagę' : 'Włącz flagę'}
-                  </Button>
+                  {!confirmOpen ? (
+                    <Button
+                      ref={triggerRef}
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={updateWorker.isPending}
+                      onClick={() => {
+                        setConfirmError(null)
+                        setConfirmOpen(true)
+                      }}
+                    >
+                      {worker.enabled ? 'Wyłącz flagę' : 'Włącz flagę'}
+                    </Button>
+                  ) : null}
                 </div>
+
+                {confirmOpen ? (
+                  <div
+                    data-testid="worker-flag-confirm"
+                    role="group"
+                    aria-label="Potwierdzenie zmiany flagi katalogowej"
+                    className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-muted/30 p-3"
+                  >
+                    <h3 className="text-sm font-medium">
+                      Zmienić flagę katalogową?
+                    </h3>
+                    <p className="text-sm break-words text-muted-foreground">
+                      {worker.enabled
+                        ? `Wyłączyć flagę katalogową workera ${worker.worker}?`
+                        : `Włączyć flagę katalogową workera ${worker.worker}?`}{' '}
+                      Ta zmiana steruje tylko katalogiem; runtime workera
+                      zacznie ją egzekwować wraz z wdrożeniem worker runtime.
+                    </p>
+
+                    {confirmError ? (
+                      <p
+                        role="alert"
+                        className="rounded-lg border border-destructive/40 p-2 text-sm break-words text-destructive"
+                      >
+                        {confirmError}
+                      </p>
+                    ) : null}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        ref={cancelRef}
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={updateWorker.isPending}
+                        onClick={cancelConfirm}
+                      >
+                        Anuluj
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={updateWorker.isPending || !worker}
+                        onClick={() => void confirmToggle()}
+                      >
+                        {updateWorker.isPending
+                          ? 'Zapisywanie…'
+                          : 'Zapisz flagę'}
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
               </div>
             ) : (
               <p
                 data-testid="worker-no-catalog-note"
                 className="rounded-lg border border-border p-3 text-sm text-muted-foreground"
               >
-                Worker nie ma wpisu w katalogu — flagi katalogowej nie można
+                Proces nie ma wpisu w katalogu — flagi katalogowej nie można
                 zmienić. Dane pochodzą wyłącznie z ostatniego heartbeatu.
               </p>
             )}
 
-            <div className="flex flex-col gap-2">
+            <div className="flex min-w-0 flex-col gap-2">
               <h4 className="text-sm font-semibold">Ostatnie uruchomienia</h4>
               {!worker.has_run && runs.length === 0 ? (
                 <p role="status" className="text-sm text-muted-foreground">
-                  Worker jeszcze nie był uruchamiany.
+                  Proces jeszcze nie był uruchamiany.
                 </p>
               ) : null}
               {worker.has_run && runs.length === 0 ? (
@@ -662,78 +518,8 @@ function WorkerDetailDrawer({
             </div>
           </div>
         ) : null}
-
-        <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-          <DialogContent data-testid="worker-flag-confirm">
-            <DialogHeader>
-              <DialogTitle>Zmienić flagę katalogową?</DialogTitle>
-              <DialogDescription>
-                {worker
-                  ? worker.enabled
-                    ? `Wyłączyć flagę katalogową workera ${worker.worker}?`
-                    : `Włączyć flagę katalogową workera ${worker.worker}?`
-                  : 'Zmienić flagę katalogową workera?'}{' '}
-                Ta zmiana steruje tylko katalogiem; runtime workera zacznie ją
-                egzekwować wraz z wdrożeniem worker runtime.
-              </DialogDescription>
-            </DialogHeader>
-
-            {confirmError ? (
-              <p
-                role="alert"
-                className="rounded-lg border border-destructive/40 p-2 text-sm text-destructive"
-              >
-                {confirmError}
-              </p>
-            ) : null}
-
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={updateWorker.isPending}
-                onClick={() => setConfirmOpen(false)}
-              >
-                Anuluj
-              </Button>
-              <Button
-                type="button"
-                disabled={updateWorker.isPending || !worker}
-                onClick={() => void confirmToggle()}
-              >
-                {updateWorker.isPending ? 'Zapisywanie…' : 'Zapisz flagę'}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
       </SheetContent>
     </Sheet>
-  )
-}
-
-function FilterSelect({
-  label,
-  ariaLabel,
-  value,
-  onChange,
-  children,
-}: {
-  label: string
-  ariaLabel: string
-  value: string
-  onChange: (value: string) => void
-  children: ReactNode
-}) {
-  return (
-    <div className="flex flex-col gap-1">
-      <span className="text-xs text-muted-foreground">{label}</span>
-      <Select value={value} onValueChange={onChange}>
-        <SelectTrigger aria-label={ariaLabel} className="w-48">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>{children}</SelectContent>
-      </Select>
-    </div>
   )
 }
 
@@ -751,10 +537,10 @@ function FleetSummary({ workers }: { workers: WorkerStatus[] }) {
   )
 
   const items = [
-    ['total', 'Workerzy', summary.total],
+    ['total', 'Workery', summary.total],
     ['enabled', 'Włączone', summary.enabled],
     ['healthy', 'Zdrowi', summary.healthy],
-    ['unhealthy', 'Niesprawne / stale', summary.unhealthy],
+    ['unhealthy', 'Niesprawne / nieaktualne', summary.unhealthy],
     ['notRun', 'Bez uruchomienia', summary.notRun],
     ['disabled', 'Wyłączone', summary.disabled],
   ] as const
@@ -763,14 +549,14 @@ function FleetSummary({ workers }: { workers: WorkerStatus[] }) {
     <dl
       data-testid="worker-fleet-summary"
       aria-label="Podsumowanie floty workerów"
-      className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6"
+      className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6"
     >
       {items.map(([key, label, value]) => (
         <div
           key={key}
           data-testid="worker-fleet-summary-item"
           data-metric={key}
-          className="rounded-lg border border-border bg-card px-3 py-2"
+          className="min-w-0 rounded-lg border border-border bg-card px-3 py-2"
         >
           <dt className="text-xs text-muted-foreground">{label}</dt>
           <dd className="text-lg font-semibold">{formatCount(value)}</dd>
@@ -780,233 +566,503 @@ function FleetSummary({ workers }: { workers: WorkerStatus[] }) {
   )
 }
 
+interface WorkerTableProps {
+  workers: WorkerStatus[]
+  sorting: { sort: WorkerSort | null; order: SortDirection }
+  onSort: (sort: WorkerSort) => void
+  onOpenDetails: (worker: WorkerStatus) => void
+}
+
+function WorkerGroupTable({
+  workers,
+  sorting,
+  onSort,
+  onOpenDetails,
+}: WorkerTableProps) {
+  const groups = useMemo(
+    () =>
+      groupWorkersByCategory(
+        workers,
+        sorting.sort === 'category' ? sorting.order : 'asc',
+      ),
+    [sorting.order, sorting.sort, workers],
+  )
+
+  const sortHeader = (field: WorkerSort, label: string) => (
+    <SortableHeader
+      field={field}
+      label={label}
+      activeField={sorting.sort}
+      order={sorting.order}
+      onSort={(next) => onSort(next as WorkerSort)}
+    />
+  )
+
+  const columns: DataTableColumn<WorkerStatus>[] = [
+    {
+      id: 'worker',
+      header: sortHeader('worker', 'Nazwa workera'),
+      mobile: 'title',
+      ariaSort: sortAriaValue(sorting.sort, sorting.order, 'worker'),
+      cell: (worker) => {
+        const code = workerDisplayCode(worker)
+
+        return (
+          <div className="flex min-w-0 flex-col gap-1 whitespace-normal">
+            <span className="font-medium break-words">
+              {workerDisplayName(worker)}
+            </span>
+            {code ? <RawCode>{code}</RawCode> : null}
+            <div className="flex flex-wrap gap-1">
+              <WorkerEnabledBadge
+                enabled={worker.enabled}
+                hasCatalog={worker.has_catalog}
+              />
+              {!worker.has_run ? <WorkerNotRunBadge /> : null}
+            </div>
+          </div>
+        )
+      },
+    },
+    {
+      id: 'category',
+      header: sortHeader('category', 'Kategoria'),
+      mobile: 'meta',
+      ariaSort: sortAriaValue(sorting.sort, sorting.order, 'category'),
+      cell: (worker) => <WorkerCategoryBadge category={worker.category} />,
+    },
+    {
+      id: 'dataCategory',
+      header: sortHeader('data_category', 'Dane'),
+      mobile: 'meta',
+      ariaSort: sortAriaValue(sorting.sort, sorting.order, 'data_category'),
+      cell: (worker) => (
+        <AdminEnumBadge
+          group="workerDataCategory"
+          value={worker.data_category}
+        />
+      ),
+    },
+    {
+      id: 'kind',
+      header: sortHeader('kind', 'Rodzaj'),
+      mobile: 'meta',
+      ariaSort: sortAriaValue(sorting.sort, sorting.order, 'kind'),
+      cell: (worker) => <WorkerKindBadge workerKind={worker.worker_kind} />,
+    },
+    {
+      id: 'fetchMode',
+      header: 'Tryb',
+      mobile: 'body',
+      cell: (worker) => (
+        <WorkerFetchModeBadge fetchMode={worker.fetch_mode} />
+      ),
+    },
+    {
+      id: 'status',
+      header: sortHeader('status', 'Status'),
+      mobile: 'meta',
+      ariaSort: sortAriaValue(sorting.sort, sorting.order, 'status'),
+      cell: (worker) => (
+        <div className="flex flex-col items-start gap-1">
+          <StatusBadge tone={workerStatusTone(worker.status)}>
+            {workerStatusLabel(worker.status)}
+          </StatusBadge>
+          {worker.has_run ? (
+            <StatusBadge tone={workerHealthTone(worker.healthy)}>
+              {workerHealthLabel(worker.healthy)}
+            </StatusBadge>
+          ) : null}
+        </div>
+      ),
+    },
+    {
+      id: 'lastSuccess',
+      header: sortHeader('last_success_at', 'Ostatni sukces'),
+      mobile: 'body',
+      ariaSort: sortAriaValue(sorting.sort, sorting.order, 'last_success_at'),
+      cell: (worker) =>
+        worker.has_run && worker.last_success_at ? (
+          <div className="flex min-w-0 flex-col">
+            <span>{formatWorkerAge(worker.age_seconds)}</span>
+            <span className="text-xs text-muted-foreground">
+              {formatDateTime(worker.last_success_at)}
+            </span>
+          </div>
+        ) : (
+          <span className="text-muted-foreground">
+            {worker.has_run ? 'Brak sukcesu' : 'Jeszcze nie uruchomiono'}
+          </span>
+        ),
+    },
+    {
+      id: 'interval',
+      header: sortHeader(
+        'expected_interval_secs',
+        'Interwał',
+      ),
+      align: 'right',
+      mobile: 'body',
+      ariaSort: sortAriaValue(
+        sorting.sort,
+        sorting.order,
+        'expected_interval_secs',
+      ),
+      cell: (worker) => formatWorkerInterval(worker.expected_interval_secs),
+    },
+    {
+      id: 'itemsSeen',
+      header: sortHeader('items_seen', 'Widziane'),
+      align: 'right',
+      mobile: 'meta',
+      ariaSort: sortAriaValue(sorting.sort, sorting.order, 'items_seen'),
+      cell: (worker) =>
+        worker.has_run ? formatCount(worker.items_seen) : EMPTY_VALUE,
+    },
+    {
+      id: 'itemsChanged',
+      header: sortHeader('items_changed', 'Zmienione'),
+      align: 'right',
+      mobile: 'body',
+      ariaSort: sortAriaValue(sorting.sort, sorting.order, 'items_changed'),
+      cell: (worker) =>
+        worker.has_run ? formatCount(worker.items_changed) : EMPTY_VALUE,
+    },
+    {
+      id: 'actions',
+      header: 'Akcje',
+      align: 'right',
+      mobile: 'actions',
+      cell: (worker) => (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-label={`Szczegóły workera ${worker.worker}`}
+          onClick={() => onOpenDetails(worker)}
+        >
+          Szczegóły
+        </Button>
+      ),
+    },
+  ]
+
+  return (
+    <div data-testid="workers-table" className="min-w-0">
+      <DataTable
+        rows={workers}
+        columns={columns}
+        groups={groups.map((group) => ({
+          key: group.category,
+          rows: group.workers,
+          testId: 'worker-category-group',
+          headingTestId: 'worker-category-heading',
+          attributes: { 'data-category': group.category },
+          label: (
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-semibold">
+                {labelOf('workerCategory', group.category)}
+              </h2>
+              <span className="text-xs font-normal text-muted-foreground">
+                {formatCount(group.workers.length)}
+              </span>
+            </div>
+          ),
+        }))}
+        rowKey={(worker) => worker.worker}
+        rowTestId={() => 'worker-row'}
+        rowAttributes={(worker) => ({ 'data-worker': worker.worker })}
+        ariaLabel="Workery"
+      />
+    </div>
+  )
+}
+
 export function WorkersPage() {
-  const [category, setCategory] = useState<string>(ALL)
-  const [dataCategory, setDataCategory] = useState<string>(ALL)
-  const [kind, setKind] = useState<string>(ALL)
-  const [status, setStatus] = useState<string>(ALL)
-  const [enabled, setEnabled] = useState<EnabledFilter>('ALL')
-  const [sorting, setSorting] = useState<WorkerSorting>(DEFAULT_SORTING)
-  const [search, setSearch] = useState('')
-  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const { value, writeSearch } = useAdminSearchState({
+    parse: parseWorkersSearch,
+    build: buildWorkersSearch,
+  })
+  const searchField = useDebouncedAdminField({
+    urlValue: value.q,
+    onCommit: (next) => writeSearch({ ...value, q: next }),
+    delayMs: WORKERS_SEARCH_DEBOUNCE_MS,
+  })
   const [selectedWorker, setSelectedWorker] = useState<string | null>(null)
-
-  useEffect(() => {
-    if (search === debouncedSearch) {
-      return
-    }
-
-    const timer = setTimeout(() => {
-      setDebouncedSearch(search)
-    }, WORKERS_SEARCH_DEBOUNCE_MS)
-
-    return () => clearTimeout(timer)
-  }, [debouncedSearch, search])
-
-  const query = debouncedSearch.trim()
 
   const params = useMemo(
     () => ({
-      category: category === ALL ? undefined : category,
-      data_category: dataCategory === ALL ? undefined : dataCategory,
-      kind: kind === ALL ? undefined : kind,
-      status: status === ALL ? undefined : status,
-      enabled: enabled === ALL ? undefined : enabled === 'true',
-      q: query || undefined,
-      sort: sorting.sort ?? undefined,
-      order: sorting.sort ? sorting.order : undefined,
+      category: value.category === ALL ? undefined : value.category,
+      data_category:
+        value.data_category === ALL ? undefined : value.data_category,
+      kind: value.kind === ALL ? undefined : value.kind,
+      status: value.status === ALL ? undefined : value.status,
+      enabled:
+        value.enabled === ALL ? undefined : value.enabled === 'true',
+      q: value.q || undefined,
+      sort: value.sort ?? undefined,
+      order: value.sort ? value.order : undefined,
     }),
     [
-      category,
-      dataCategory,
-      enabled,
-      kind,
-      query,
-      sorting.order,
-      sorting.sort,
-      status,
+      value.category,
+      value.data_category,
+      value.enabled,
+      value.kind,
+      value.order,
+      value.q,
+      value.sort,
+      value.status,
     ],
   )
 
-  const { data, isPending, isError, refetch } = useWorkers(params)
+  const { data, isPending, isError, error, refetch } = useWorkers(params)
   const workers = data?.workers ?? []
-
   const hasActiveFilters =
-    category !== ALL ||
-    dataCategory !== ALL ||
-    kind !== ALL ||
-    status !== ALL ||
-    enabled !== ALL ||
-    search.trim() !== ''
+    value.category !== ALL ||
+    value.data_category !== ALL ||
+    value.kind !== ALL ||
+    value.status !== ALL ||
+    value.enabled !== ALL ||
+    value.q !== '' ||
+    searchField.value.trim() !== ''
 
   function changeSort(nextSort: WorkerSort) {
-    setSorting((current) =>
-      current.sort === nextSort
-        ? {
-            sort: current.sort,
-            order: current.order === 'asc' ? 'desc' : 'asc',
-          }
-        : { sort: nextSort, order: INITIAL_ORDER[nextSort] },
-    )
+    const nextOrder: SortDirection =
+      value.sort === nextSort
+        ? value.order === 'asc'
+          ? 'desc'
+          : 'asc'
+        : INITIAL_ORDER[nextSort]
+
+    writeSearch({ ...value, sort: nextSort, order: nextOrder })
   }
 
   function clearFilters() {
-    setCategory(ALL)
-    setDataCategory(ALL)
-    setKind(ALL)
-    setStatus(ALL)
-    setEnabled('ALL')
-    setSearch('')
-    setDebouncedSearch('')
+    searchField.reset('')
+    writeSearch({
+      ...emptyWorkersSearch(),
+      sort: value.sort,
+      order: value.order,
+    })
   }
+
+  const queryPending = isPending && !data
+  const queryError = isError && workers.length === 0
+  const queryEmpty = !isPending && !isError && workers.length === 0
 
   return (
     <section
       data-testid="admin-workers-page"
-      aria-labelledby="admin-workers-title"
-      className="flex h-full flex-col gap-4 overflow-y-auto p-6"
+      aria-label="Workery"
+      className="@container flex min-w-0 flex-col gap-4"
     >
-      <div className="flex flex-col gap-1">
-        <h2 id="admin-workers-title" className="text-lg font-semibold">
-          Workery
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          Katalog workerów i status ostatniego heartbeatu, odświeżany co 15
-          sekund. Flagę katalogową można zmienić w szczegółach workera.
-        </p>
-      </div>
+      <PageHeader
+        title="Workery"
+        description="Katalog workerów i status ostatniego heartbeatu, odświeżany co 15 sekund. Flagę katalogową można zmienić w szczegółach workera."
+      />
 
       <FleetSummary workers={workers} />
 
-      <div className="flex flex-wrap items-end gap-3">
-        <div className="flex flex-col gap-1">
-          <span className="text-xs text-muted-foreground">Szukaj</span>
-          <Input
-            type="search"
-            aria-label="Szukaj workera"
-            placeholder="np. brandmeister"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            className="w-56"
-          />
-        </div>
-
-        <FilterSelect
-          label="Kategoria"
-          ariaLabel="Filtr kategorii"
-          value={category}
-          onChange={setCategory}
-        >
-          <SelectItem value={ALL}>Wszystkie kategorie</SelectItem>
-          {WORKER_CATEGORIES.map((option) => (
-            <SelectItem key={option} value={option}>
-              {option}
-            </SelectItem>
-          ))}
-        </FilterSelect>
-
-        <FilterSelect
-          label="Dane"
-          ariaLabel="Filtr danych"
-          value={dataCategory}
-          onChange={setDataCategory}
-        >
-          <SelectItem value={ALL}>Wszystkie dane</SelectItem>
-          {WORKER_DATA_CATEGORIES.map((option) => (
-            <SelectItem key={option} value={option}>
-              {option}
-            </SelectItem>
-          ))}
-        </FilterSelect>
-
-        <FilterSelect
-          label="Kind"
-          ariaLabel="Filtr rodzaju"
-          value={kind}
-          onChange={setKind}
-        >
-          <SelectItem value={ALL}>Wszystkie rodzaje</SelectItem>
-          {WORKER_KINDS.map((option) => (
-            <SelectItem key={option} value={option}>
-              {option}
-            </SelectItem>
-          ))}
-        </FilterSelect>
-
-        <FilterSelect
-          label="Status"
-          ariaLabel="Filtr statusu"
-          value={status}
-          onChange={setStatus}
-        >
-          <SelectItem value={ALL}>Wszystkie statusy</SelectItem>
-          {WORKER_STATUSES.map((option) => (
-            <SelectItem key={option} value={option}>
-              {workerStatusLabel(option)}
-            </SelectItem>
-          ))}
-        </FilterSelect>
-
-        <FilterSelect
-          label="Flaga"
-          ariaLabel="Filtr flagi"
-          value={enabled}
-          onChange={(value) => setEnabled(value as EnabledFilter)}
-        >
-          <SelectItem value="ALL">Wszystkie flagi</SelectItem>
-          <SelectItem value="true">Włączone</SelectItem>
-          <SelectItem value="false">Wyłączone</SelectItem>
-        </FilterSelect>
-
-        {hasActiveFilters ? (
-          <Button type="button" variant="ghost" size="sm" onClick={clearFilters}>
-            Wyczyść filtry
-          </Button>
-        ) : null}
-      </div>
-
-      {isError ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
-        >
-          <p>
-            {workers.length > 0
-              ? 'Nie udało się odświeżyć katalogu workerów. Pokazuję ostatnie znane dane.'
-              : 'Nie udało się pobrać katalogu workerów.'}
-          </p>
-          <button
-            type="button"
-            className="mt-2 min-h-8 underline underline-offset-4"
-            onClick={() => void refetch()}
-          >
-            Spróbuj ponownie
-          </button>
-        </div>
-      ) : null}
-
-      {isPending ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie katalogu workerów…
-        </p>
-      ) : null}
-
-      {!isPending && !isError && workers.length === 0 ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          {hasActiveFilters
-            ? 'Brak workerów spełniających wybrane filtry.'
-            : 'Katalog workerów jest pusty.'}
-        </p>
-      ) : null}
-
-      {workers.length > 0 ? (
-        <WorkersTable
-          workers={workers}
-          sorting={sorting}
-          onSort={changeSort}
-          onOpenDetails={(worker) => setSelectedWorker(worker.worker)}
+      <FilterBar onClear={clearFilters} hasActiveFilters={hasActiveFilters}>
+        <SearchField
+          label="Szukaj"
+          ariaLabel="Szukaj workera"
+          placeholder="np. brandmeister"
+          value={searchField.value}
+          onChange={searchField.onChange}
+          className="min-w-0 flex-1 basis-full sm:basis-64"
         />
-      ) : null}
+
+        <Field
+          id="workers-category-filter"
+          label="Kategoria"
+          className="min-w-0 flex-1 basis-full sm:basis-48"
+        >
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.category}
+              onValueChange={(next) =>
+                writeSearch({ ...value, category: next })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr kategorii"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>Wszystkie kategorie</SelectItem>
+                {WORKER_CATEGORIES.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {labelOf('workerCategory', option)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+
+        <Field
+          id="workers-data-filter"
+          label="Dane"
+          className="min-w-0 flex-1 basis-full sm:basis-48"
+        >
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.data_category}
+              onValueChange={(next) =>
+                writeSearch({ ...value, data_category: next })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr danych"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>Wszystkie dane</SelectItem>
+                {WORKER_DATA_CATEGORIES.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {labelOf('workerDataCategory', option)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+
+        <Field
+          id="workers-kind-filter"
+          label="Rodzaj"
+          className="min-w-0 flex-1 basis-full sm:basis-48"
+        >
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.kind}
+              onValueChange={(next) => writeSearch({ ...value, kind: next })}
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr rodzaju"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>Wszystkie rodzaje</SelectItem>
+                {WORKER_KINDS.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {labelOf('workerKind', option)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+
+        <Field
+          id="workers-status-filter"
+          label="Status"
+          className="min-w-0 flex-1 basis-full sm:basis-40"
+        >
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.status}
+              onValueChange={(next) => writeSearch({ ...value, status: next })}
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr statusu"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>Wszystkie statusy</SelectItem>
+                {WORKER_STATUSES.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {labelOf('workerStatus', option)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+
+        <Field
+          id="workers-enabled-filter"
+          label="Flaga"
+          className="min-w-0 flex-1 basis-full sm:basis-40"
+        >
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.enabled}
+              onValueChange={(next) =>
+                writeSearch({ ...value, enabled: next as EnabledFilter })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr flagi"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="ALL">Wszystkie flagi</SelectItem>
+                <SelectItem value="true">Włączone</SelectItem>
+                <SelectItem value="false">Wyłączone</SelectItem>
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+      </FilterBar>
+
+      <QueryState
+        isPending={queryPending}
+        isError={queryError}
+        error={error}
+        onRetry={() => refetch({ throwOnError: true })}
+        errorFallback="Nie udało się pobrać katalogu workerów."
+        isEmpty={queryEmpty}
+        loading={<LoadingState variant="table" />}
+        empty={
+          <EmptyState
+            title={
+              hasActiveFilters
+                ? 'Brak workerów spełniających wybrane filtry.'
+                : 'Katalog workerów jest pusty.'
+            }
+          />
+        }
+      >
+        <div className="flex min-w-0 flex-col gap-3">
+          {isError ? (
+            <ErrorState
+              message="Nie udało się odświeżyć katalogu workerów. Pokazuję ostatnie znane dane."
+              onRetry={() => refetch({ throwOnError: true })}
+            />
+          ) : null}
+
+          {workers.length > 0 ? (
+            <WorkerGroupTable
+              workers={workers}
+              sorting={{ sort: value.sort, order: value.order }}
+              onSort={changeSort}
+              onOpenDetails={(worker) => setSelectedWorker(worker.worker)}
+            />
+          ) : null}
+        </div>
+      </QueryState>
 
       {selectedWorker ? (
         <WorkerDetailDrawer

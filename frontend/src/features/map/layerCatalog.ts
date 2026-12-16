@@ -1,0 +1,424 @@
+import { LORAWAN_PENDING_TITLE, LORAWAN_SOURCE_PENDING } from '@/lib/lorawan'
+import { AMATEUR_PZK_ATTRIBUTION } from '@/features/amateur/amateur'
+import { ATLAS_ATTRIBUTION } from '@/features/atlas/atlas'
+import {
+  CELESTRAK_ATTRIBUTION,
+  SATELLITE_POSITIONS_LAYER_LABEL,
+  SATELLITE_POSITIONS_MIN_ZOOM,
+} from '@/features/satellites/satellitePositions'
+import {
+  CELLS_ATTRIBUTION,
+  CELLS_LAYER_MIN_ZOOM,
+} from '@/features/cells/cells'
+import {
+  BTS_OPENCELLID_ATTRIBUTION,
+  BTS_OPENCELLID_LICENSE,
+  BTS_UKE_LICENSE,
+} from '@/features/bts/bts'
+import type { MapFilters } from './mapUiState'
+
+import { LAYER_IDS } from './mapLayers'
+import type { MapLayerKey } from './mapSearch'
+
+export type LayerCategoryId =
+  | 'connectivity'
+  | 'infrastructure'
+  | 'aviation-space'
+  | 'environment'
+  | 'maritime'
+  | 'display'
+
+export interface LayerCategory {
+  id: LayerCategoryId
+  label: string
+}
+
+export interface LayerDefinition {
+  key: MapLayerKey
+  filter: keyof MapFilters
+  label: string
+  title?: string
+  pending?: boolean
+  category: LayerCategoryId
+  /** MapLibre style layer ids controlled by this toggle. */
+  styleLayers: readonly string[]
+  /** Indent child toggles whose parent must be enabled first. */
+  parentKey?: MapLayerKey
+}
+
+export const LAYER_CATEGORIES: readonly LayerCategory[] = [
+  { id: 'connectivity', label: 'Stacje i łączność' },
+  { id: 'infrastructure', label: 'Infrastruktura i sieci' },
+  { id: 'aviation-space', label: 'Lotnictwo i kosmos' },
+  { id: 'environment', label: 'Środowisko i radiofonia' },
+  { id: 'maritime', label: 'Morze' },
+  { id: 'display', label: 'Wyświetlanie' },
+]
+
+/**
+ * Single source of truth for the 33 map layer toggles. The labels are part of
+ * the public accessible surface and must stay stable (Polish).
+ */
+export const LAYER_CATALOG: readonly LayerDefinition[] = [
+  {
+    key: 'stations',
+    filter: 'showStations',
+    label: 'Stacje',
+    category: 'connectivity',
+    styleLayers: [LAYER_IDS.stationCircles, LAYER_IDS.stationLabels],
+  },
+  {
+    key: 'links',
+    filter: 'showLinks',
+    label: 'Łącza',
+    category: 'connectivity',
+    styleLayers: [LAYER_IDS.linkLines, LAYER_IDS.expiredLinkLines],
+  },
+  {
+    key: 'bts',
+    filter: 'showBtsSites',
+    label: 'BTS (połączone)',
+    title: `BTS (połączone) — UKE (${BTS_UKE_LICENSE}) i OpenCelliD (${BTS_OPENCELLID_LICENSE}). ${BTS_OPENCELLID_ATTRIBUTION}`,
+    category: 'infrastructure',
+    styleLayers: [LAYER_IDS.btsSiteCircles, LAYER_IDS.btsSiteLabels],
+  },
+  {
+    key: 'network-sites',
+    filter: 'showNetworkSites',
+    label: 'BTS UKE (surowe / historyczne)',
+    title:
+      'UKE — surowe pozwolenia BTS (CC BY 4.0); warstwa diagnostyczna i historyczna',
+    category: 'infrastructure',
+    styleLayers: [LAYER_IDS.networkSiteCircles],
+  },
+  {
+    key: 'repeaters',
+    filter: 'showLiveRepeaters',
+    label: 'Przemienniki',
+    category: 'connectivity',
+    styleLayers: [
+      LAYER_IDS.liveRepeaterCircles,
+      LAYER_IDS.liveRepeaterLabels,
+    ],
+  },
+  {
+    key: 'sondes',
+    filter: 'showSondes',
+    label: 'Sondy',
+    category: 'connectivity',
+    styleLayers: [
+      LAYER_IDS.liveSondeCircles,
+      LAYER_IDS.liveSondeLabels,
+      LAYER_IDS.sondeTrackLine,
+      LAYER_IDS.sondeHalo,
+    ],
+  },
+  {
+    key: 'aprs',
+    filter: 'showAprs',
+    label: 'APRS',
+    category: 'connectivity',
+    styleLayers: [LAYER_IDS.liveAprsCircles, LAYER_IDS.liveAprsLabels],
+  },
+  {
+    key: 'mesh',
+    filter: 'showMesh',
+    label: 'Mesh',
+    category: 'connectivity',
+    styleLayers: [],
+  },
+  {
+    key: 'meshtastic',
+    filter: 'showMeshtastic',
+    label: 'Meshtastic',
+    category: 'connectivity',
+    parentKey: 'mesh',
+    styleLayers: [
+      LAYER_IDS.meshNodeCirclesMeshtastic,
+      LAYER_IDS.meshNodeLabelsMeshtastic,
+    ],
+  },
+  {
+    key: 'meshcore',
+    filter: 'showMeshcore',
+    label: 'MeshCore',
+    category: 'connectivity',
+    parentKey: 'mesh',
+    styleLayers: [
+      LAYER_IDS.meshNodeCirclesMeshcore,
+      LAYER_IDS.meshNodeLabelsMeshcore,
+    ],
+  },
+  {
+    key: 'websdrs',
+    filter: 'showWebSdrs',
+    label: 'WebSDR',
+    category: 'connectivity',
+    styleLayers: [LAYER_IDS.webSdrCircles, LAYER_IDS.webSdrLabels],
+  },
+  {
+    key: 'hotspots',
+    filter: 'showHotspots',
+    label: 'Hotspoty JST',
+    category: 'infrastructure',
+    styleLayers: [LAYER_IDS.externalSiteCircles],
+  },
+  {
+    key: 'broadband',
+    filter: 'showBroadband',
+    label: 'SIIS 2020 (archiwalne)',
+    category: 'infrastructure',
+    styleLayers: [LAYER_IDS.broadbandSiteCircles],
+  },
+  {
+    key: 'osm',
+    filter: 'showOsm',
+    label: 'OSM / społeczność',
+    category: 'infrastructure',
+    styleLayers: [LAYER_IDS.osmSiteCircles],
+  },
+  {
+    key: 'airports',
+    filter: 'showAirports',
+    label: 'Lotniska',
+    category: 'aviation-space',
+    styleLayers: [LAYER_IDS.airportCircles, LAYER_IDS.airportLabels],
+  },
+  {
+    key: 'navaids',
+    filter: 'showNavaids',
+    label: 'Navaidy',
+    category: 'aviation-space',
+    styleLayers: [LAYER_IDS.navaidCircles, LAYER_IDS.navaidLabels],
+  },
+  {
+    key: 'airspaces',
+    filter: 'showAirspaces',
+    label: 'Przestrzeń powietrzna',
+    category: 'aviation-space',
+    styleLayers: [
+      LAYER_IDS.airspaceFill,
+      LAYER_IDS.airspaceLines,
+      LAYER_IDS.airspaceLabels,
+    ],
+  },
+  {
+    key: 'lorawan',
+    filter: 'showLorawanGateways',
+    label: 'LoRaWAN',
+    title: LORAWAN_PENDING_TITLE,
+    pending: LORAWAN_SOURCE_PENDING,
+    category: 'infrastructure',
+    styleLayers: [
+      LAYER_IDS.lorawanGatewayClusters,
+      LAYER_IDS.lorawanGatewayCircles,
+    ],
+  },
+  {
+    key: 'drap-haf',
+    filter: 'showDrapHaf',
+    label: 'D-RAP HAF',
+    title: 'HAF for 1 dB absorption (MHz) — NOAA SWPC (public domain)',
+    category: 'environment',
+    styleLayers: [LAYER_IDS.drapHaf],
+  },
+  {
+    key: 'air-quality',
+    filter: 'showAirQuality',
+    label: 'Jakość powietrza',
+    title: 'GIOŚ - EKOINFONET — indeks AQI 0–5 (CC BY 4.0)',
+    category: 'environment',
+    styleLayers: [LAYER_IDS.airQualityCircles],
+  },
+  {
+    key: 'broadcast-dab',
+    filter: 'showBroadcastSites',
+    label: 'Radiofonia DAB+',
+    title: 'UKE — pozwolenia radiowe DAB+ (CC BY 4.0, dane przetworzone)',
+    category: 'environment',
+    styleLayers: [LAYER_IDS.broadcastSiteCircles],
+  },
+  {
+    key: 'broadcast-dvb',
+    filter: 'showBroadcastDvbSites',
+    label: 'Telewizja DVB-T',
+    title: 'UKE — pozwolenia radiowe DVB-T/T2 (CC BY 4.0, dane przetworzone)',
+    category: 'environment',
+    styleLayers: [LAYER_IDS.broadcastDvbSiteCircles],
+  },
+  {
+    key: 'amateur-nodes',
+    filter: 'showAmateurNodes',
+    label: 'Repeatery społecznościowe',
+    title: `PZK — mapa przemienników (${AMATEUR_PZK_ATTRIBUTION})`,
+    category: 'connectivity',
+    styleLayers: [LAYER_IDS.amateurNodeCircles],
+  },
+  {
+    key: 'maritime-zones',
+    filter: 'showMaritimeZones',
+    label: 'Strefy morskie',
+    title:
+      'SIPAM — EEZ, morze terytorialne, strefa przyległa, linia podstawowa (CC BY 3.0 PL)',
+    category: 'maritime',
+    styleLayers: [LAYER_IDS.maritimeZoneFill, LAYER_IDS.maritimeZoneLines],
+  },
+  {
+    key: 'maritime-ports',
+    filter: 'showMaritimePorts',
+    label: 'Porty i przystanie',
+    title: 'SIPAM — porty, redy i mariny (CC BY 3.0 PL)',
+    category: 'maritime',
+    styleLayers: [
+      LAYER_IDS.maritimePortFill,
+      LAYER_IDS.maritimePortLines,
+      LAYER_IDS.maritimePortCircles,
+    ],
+  },
+  {
+    key: 'maritime-features',
+    filter: 'showMaritimeFeatures',
+    label: 'Bezpieczeństwo i infrastruktura',
+    title:
+      'SIPAM — wraki, strefy, szlaki, kable i farmy wiatrowe (CC BY 3.0 PL)',
+    category: 'maritime',
+    styleLayers: [
+      LAYER_IDS.maritimeFeatureAreaFill,
+      LAYER_IDS.maritimeFeatureAreaLines,
+      LAYER_IDS.maritimeFeatureRouteLines,
+      LAYER_IDS.maritimeFeatureCableLines,
+      LAYER_IDS.maritimeFeatureWreckCircles,
+    ],
+  },
+  {
+    key: 'maritime-bathymetry',
+    filter: 'showMaritimeBathymetry',
+    label: 'Batymetria (EMODnet)',
+    title: 'EMODnet DTM 2024 — nie do nawigacji (CC BY 4.0)',
+    category: 'maritime',
+    styleLayers: [LAYER_IDS.bathymetryLines],
+  },
+  {
+    key: 'seabed-habitats',
+    filter: 'showSeabedHabitats',
+    label: 'Siedliska denne (EMODnet)',
+    title:
+      'EMODnet Seabed Habitats — EUSeaMap 2025, dane modelowane (CC BY 4.0)',
+    category: 'maritime',
+    styleLayers: [
+      LAYER_IDS.seabedHabitatFill,
+      LAYER_IDS.seabedHabitatLines,
+    ],
+  },
+  {
+    key: 'human-activities',
+    filter: 'showHumanActivities',
+    label: 'Aktywność człowieka (EMODnet)',
+    title:
+      'EMODnet Human Activities — farmy wiatrowe, rurociągi, porty (CC BY 4.0)',
+    category: 'maritime',
+    styleLayers: [
+      LAYER_IDS.humanActivityAreaFill,
+      LAYER_IDS.humanActivityAreaLines,
+      LAYER_IDS.humanActivityPipelineLines,
+      LAYER_IDS.humanActivityPointCircles,
+    ],
+  },
+  {
+    key: 'atlas-probes',
+    filter: 'showAtlasProbes',
+    label: 'RIPE Atlas probes',
+    title: `${ATLAS_ATTRIBUTION} — lokalizacje przybliżone`,
+    category: 'infrastructure',
+    styleLayers: [LAYER_IDS.atlasProbeCircles],
+  },
+  {
+    key: 'cell-sites',
+    filter: 'showCellSites',
+    label: 'OpenCelliD (surowe)',
+    title: `${CELLS_ATTRIBUTION} — pozycje szacowane, widoczne od poziomu zbliżenia ${CELLS_LAYER_MIN_ZOOM}`,
+    category: 'infrastructure',
+    styleLayers: [LAYER_IDS.cellSiteCircles],
+  },
+  {
+    key: 'satellite-positions',
+    filter: 'showSatellitePositions',
+    label: SATELLITE_POSITIONS_LAYER_LABEL,
+    title: `${CELESTRAK_ATTRIBUTION} — pozycje SGP4, widoczne od poziomu zbliżenia ${SATELLITE_POSITIONS_MIN_ZOOM}`,
+    category: 'aviation-space',
+    styleLayers: [LAYER_IDS.satellitePositionCircles],
+  },
+  {
+    key: 'labels',
+    filter: 'showLabels',
+    label: 'Etykiety',
+    category: 'display',
+    styleLayers: [],
+  },
+]
+
+export const LAYER_BY_KEY: Readonly<Record<MapLayerKey, LayerDefinition>> =
+  Object.fromEntries(
+    LAYER_CATALOG.map((layer) => [layer.key, layer]),
+  ) as Record<MapLayerKey, LayerDefinition>
+
+const STYLE_LAYER_CATALOG = new Map<string, LayerDefinition>()
+for (const layer of LAYER_CATALOG) {
+  for (const styleLayer of layer.styleLayers) {
+    STYLE_LAYER_CATALOG.set(styleLayer, layer)
+  }
+}
+
+/**
+ * Map paired style layers (e.g. circles + labels) onto one canonical layer id
+ * so visible features are not listed twice.
+ */
+const CANONICAL_LAYER_IDS: Readonly<Record<string, string>> = {
+  [LAYER_IDS.stationLabels]: LAYER_IDS.stationCircles,
+  [LAYER_IDS.btsSiteLabels]: LAYER_IDS.btsSiteCircles,
+  [LAYER_IDS.airportLabels]: LAYER_IDS.airportCircles,
+  [LAYER_IDS.navaidLabels]: LAYER_IDS.navaidCircles,
+  [LAYER_IDS.airspaceLines]: LAYER_IDS.airspaceFill,
+  [LAYER_IDS.airspaceLabels]: LAYER_IDS.airspaceFill,
+  [LAYER_IDS.lorawanGatewayClusters]: LAYER_IDS.lorawanGatewayCircles,
+  [LAYER_IDS.meshNodeLabelsMeshtastic]: LAYER_IDS.meshNodeCirclesMeshtastic,
+  [LAYER_IDS.meshNodeLabelsMeshcore]: LAYER_IDS.meshNodeCirclesMeshcore,
+  [LAYER_IDS.liveRepeaterLabels]: LAYER_IDS.liveRepeaterCircles,
+  [LAYER_IDS.liveSondeLabels]: LAYER_IDS.liveSondeCircles,
+  [LAYER_IDS.liveAprsLabels]: LAYER_IDS.liveAprsCircles,
+  [LAYER_IDS.webSdrLabels]: LAYER_IDS.webSdrCircles,
+  [LAYER_IDS.maritimeZoneLines]: LAYER_IDS.maritimeZoneFill,
+  [LAYER_IDS.maritimePortFill]: LAYER_IDS.maritimePortCircles,
+  [LAYER_IDS.maritimePortLines]: LAYER_IDS.maritimePortCircles,
+  [LAYER_IDS.maritimeFeatureAreaLines]: LAYER_IDS.maritimeFeatureAreaFill,
+  [LAYER_IDS.seabedHabitatLines]: LAYER_IDS.seabedHabitatFill,
+  [LAYER_IDS.humanActivityAreaLines]: LAYER_IDS.humanActivityAreaFill,
+}
+
+export function canonicalFeatureLayerId(layerId: string): string {
+  return CANONICAL_LAYER_IDS[layerId] ?? layerId
+}
+
+export function layerLabelForStyleLayer(layerId: string): string | null {
+  return (
+    STYLE_LAYER_CATALOG.get(layerId)?.label ??
+    STYLE_LAYER_CATALOG.get(canonicalFeatureLayerId(layerId))?.label ??
+    null
+  )
+}
+
+export function layerDefinitionForStyleLayer(
+  layerId: string,
+): LayerDefinition | null {
+  return (
+    STYLE_LAYER_CATALOG.get(layerId) ??
+    STYLE_LAYER_CATALOG.get(canonicalFeatureLayerId(layerId)) ??
+    null
+  )
+}
+
+export function layersByCategory(
+  categoryId: LayerCategoryId,
+): LayerDefinition[] {
+  return LAYER_CATALOG.filter((layer) => layer.category === categoryId)
+}

@@ -1,6 +1,6 @@
 import type { Map as MapLibreMap, VectorTileSource } from 'maplibre-gl'
 
-import type { MapFilters } from '@/stores/ui'
+import type { MapFilters } from './mapUiState'
 
 import { CELLS_LAYER_MIN_ZOOM } from '@/features/cells/cells'
 import { SATELLITE_POSITIONS_MIN_ZOOM } from '@/features/satellites/satellitePositions'
@@ -18,6 +18,7 @@ import {
   layersForTileLayer,
   restoreLayerOrder,
 } from './mapLayers'
+import type { MapPalette } from './mapPalette'
 
 export { SOURCE_IDS }
 
@@ -235,6 +236,7 @@ export function syncSourceTiles(
   map: MapLibreMap,
   asOf: string | null,
   filters?: MapFilters,
+  palette?: MapPalette,
 ): void {
   let rebuilt = false
 
@@ -262,7 +264,7 @@ export function syncSourceTiles(
       sourceId,
       vectorSourceSpecification(buildTileUrl(layer, asOf)),
     )
-    addLayerForTileLayer(map, layer)
+    addLayerForTileLayer(map, layer, palette)
     rebuilt = true
   }
 
@@ -290,6 +292,7 @@ export function syncSourceTiles(
 export function syncLiveSourceTiles(
   map: MapLibreMap,
   version: number,
+  palette?: MapPalette,
 ): boolean {
   let rebuilt = false
 
@@ -317,7 +320,7 @@ export function syncLiveSourceTiles(
       sourceId,
       vectorSourceSpecification(buildLiveTileUrl(layer, version)),
     )
-    addLayerForTileLayer(map, layer)
+    addLayerForTileLayer(map, layer, palette)
     rebuilt = true
   }
 
@@ -335,6 +338,7 @@ export function syncLiveSourceTiles(
 export function syncSatelliteSourceTiles(
   map: MapLibreMap,
   version: number,
+  palette?: MapPalette,
 ): void {
   const sourceId = SOURCE_IDS.satellitePositions
   const url = `${buildCurrentTileUrl('satellite_positions')}?v=${version}`
@@ -358,6 +362,6 @@ export function syncSatelliteSourceTiles(
     sourceId,
     vectorSourceSpecification(url, SATELLITE_POSITIONS_MIN_ZOOM),
   )
-  addLayerForTileLayer(map, 'satellite_positions')
+  addLayerForTileLayer(map, 'satellite_positions', palette)
   restoreLayerOrder(map)
 }

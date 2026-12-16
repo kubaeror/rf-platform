@@ -3,7 +3,12 @@ import { useMemo, useState, type FormEvent } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { exportChirp } from '@/features/chirp/exportChirp'
-import { useUiStore } from '@/stores/ui'
+import {
+  useMapUiActions,
+  useMapUiCamera,
+  useMapUiScan,
+  useMapUiSelection,
+} from '@/features/map/MapUiProvider'
 import type { ScanParams } from '@/types/api'
 
 import {
@@ -27,18 +32,17 @@ import { ScanResults } from './ScanResults'
  * circle always match the scan.
  */
 export function ScannerPanel() {
-  const scanPoint = useUiStore((state) => state.scanPoint)
-  const mapView = useUiStore((state) => state.mapView)
-  const scanRadiusKm = useUiStore((state) => state.scanRadiusKm)
-  const asOf = useUiStore((state) => state.asOf)
-  const setMapTool = useUiStore((state) => state.setMapTool)
-  const setScanPoint = useUiStore((state) => state.setScanPoint)
-  const setScanRadiusKm = useUiStore((state) => state.setScanRadiusKm)
-  const setSelectedStationId = useUiStore(
-    (state) => state.setSelectedStationId,
-  )
-  const setPanel = useUiStore((state) => state.setPanel)
-  const setPanelOpen = useUiStore((state) => state.setPanelOpen)
+  const { asOf } = useMapUiSelection()
+  const { mapView } = useMapUiCamera()
+  const { scanPoint, scanRadiusKm } = useMapUiScan()
+  const {
+    setMapTool,
+    setScanPoint,
+    setScanRadiusKm,
+    setSelectedStationId,
+    setPanel,
+    setPanelOpen,
+  } = useMapUiActions()
 
   const [values, setValues] = useState<ScanFormValues>(() =>
     initialScanFormValues(
@@ -123,6 +127,16 @@ export function ScannerPanel() {
   }
 
   function updateValues(next: Partial<ScanFormValues>) {
+    setErrors((previous) => {
+      const remaining = { ...previous }
+
+      for (const key of Object.keys(next) as Array<keyof ScanFormValues>) {
+        delete remaining[key]
+      }
+
+      return remaining
+    })
+
     if (next.lat !== undefined || next.lon !== undefined) {
       setPointEdited(true)
     }
@@ -143,6 +157,29 @@ export function ScannerPanel() {
     setValues((previous) => ({ ...previous, ...next }))
   }
 
+  function focusFirstInvalid(nextErrors: ScanFormErrors) {
+    const order: Array<[keyof ScanFormValues, string]> = [
+      ['lat', 'scan-lat'],
+      ['lon', 'scan-lon'],
+      ['radiusKm', 'scan-radius'],
+      ['freqMinMhz', 'scan-freq-min'],
+      ['freqMaxMhz', 'scan-freq-max'],
+      ['sensitivityDbm', 'scan-sensitivity'],
+      ['gainDbi', 'scan-gain'],
+      ['lossDb', 'scan-loss'],
+    ]
+
+    for (const [key, id] of order) {
+      if (nextErrors[key]) {
+        const field = document.getElementById(id)
+        if (field instanceof HTMLElement) {
+          field.focus()
+        }
+        return
+      }
+    }
+  }
+
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
 
@@ -150,6 +187,7 @@ export function ScannerPanel() {
     setErrors(result.errors)
 
     if (!result.params) {
+      focusFirstInvalid(result.errors)
       return
     }
 
@@ -211,13 +249,12 @@ export function ScannerPanel() {
           <Button
             type="button"
             variant="outline"
-            className="max-lg:min-h-11"
             onClick={() => setMapTool('scan')}
           >
             <MapPin aria-hidden="true" />
             Wskaż na mapie
           </Button>
-          <Button type="submit" className="max-lg:min-h-11">
+          <Button type="submit">
             <Radar aria-hidden="true" />
             Skanuj
           </Button>
@@ -233,7 +270,6 @@ export function ScannerPanel() {
       <Button
         type="button"
         variant="outline"
-        className="max-lg:min-h-11"
         disabled={queryParams === null}
         onClick={handleExport}
       >

@@ -1,10 +1,11 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { http, HttpResponse } from 'msw'
+import { delay, http, HttpResponse } from 'msw'
 import { toast } from 'sonner'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { AdminBtsOperatorAliasesPage } from '@/routes/AdminBtsOperatorAliasesPage'
+import { OperatorAliasesPage as AdminBtsOperatorAliasesPage } from '@/features/admin/bts/OperatorAliasesPage'
+import { expectHeadingHierarchy } from '@/test/accessibility'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import type { BtsOperatorAlias } from '@/types/api'
@@ -32,6 +33,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 function makeAlias(
@@ -59,6 +61,20 @@ function renderPage() {
   return renderWithProviders(<AdminBtsOperatorAliasesPage />, {
     route: '/admin/bts/operator-aliases',
   })
+}
+
+function installMobileMatchMedia() {
+  const mediaQuery = {
+    matches: true,
+    media: '(max-width: 767px)',
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(() => false),
+  }
+  vi.stubGlobal('matchMedia', vi.fn(() => mediaQuery))
 }
 
 async function chooseOperator(
@@ -97,15 +113,19 @@ describe('AdminBtsOperatorAliasesPage', () => {
 
     renderPage()
 
+    const heading = await screen.findByRole('heading', {
+      name: 'Aliasy MNC/operatorów',
+    })
+    expect(heading).toHaveProperty('tagName', 'H1')
     expect(
-      await screen.findByRole('heading', { name: 'Aliasy MNC/operatorów' }),
+      screen.getByText(/następnym uruchomieniu dopasowywania BTS/i),
     ).toBeInTheDocument()
-    expect(
-      screen.getByText(/następnym uruchomieniu matchera BTS/i),
-    ).toBeInTheDocument()
+    expect(screen.queryByText(/matcher/i)).not.toBeInTheDocument()
 
     const table = await screen.findByTestId('operator-aliases-table')
     expect(table).toBeInTheDocument()
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
+    expectHeadingHierarchy()
     for (const column of [
       'MCC',
       'MNC',
@@ -123,8 +143,8 @@ describe('AdminBtsOperatorAliasesPage', () => {
     const rows = screen.getAllByTestId('operator-alias-row')
     expect(rows).toHaveLength(2)
 
-    expect(within(rows[0]).getByText('260')).toBeInTheDocument()
-    expect(within(rows[0]).getByText('9')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('260').tagName).toBe('CODE')
+    expect(within(rows[0]).getByText('9').tagName).toBe('CODE')
     expect(within(rows[0]).getByText('Orange')).toBeInTheDocument()
     expect(within(rows[0]).getByText('Orange Polska')).toBeInTheDocument()
     expect(within(rows[0]).getByText('Aktywny')).toBeInTheDocument()
@@ -146,16 +166,18 @@ describe('AdminBtsOperatorAliasesPage', () => {
     renderPage()
 
     expect(
-      await screen.findByText(/Matcher stosuje wyłącznie aliasy z MCC\s+260/),
+      await screen.findByText(
+        /Stosowane są wyłącznie aliasy z MCC\s+260/,
+      ),
     ).toBeInTheDocument()
 
     const rows = await screen.findAllByTestId('operator-alias-row')
     expect(rows).toHaveLength(2)
     expect(
-      within(rows[0]).queryByText(/Nie stosowany przez matcher/),
+      within(rows[0]).queryByText(/Nie stosowany/),
     ).not.toBeInTheDocument()
     expect(
-      within(rows[1]).getByText(/Nie stosowany przez matcher/),
+      within(rows[1]).getByText(/Nie stosowany \(tylko MCC 260\)/),
     ).toBeInTheDocument()
     expect(within(rows[1]).getByText('262')).toBeInTheDocument()
   })
@@ -188,6 +210,7 @@ describe('AdminBtsOperatorAliasesPage', () => {
     expect(
       await screen.findByText(/Brak aliasów MNC/i),
     ).toBeInTheDocument()
+    expect(screen.queryByText(/matcher/i)).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Dodaj alias' }))
     expect(
@@ -197,13 +220,20 @@ describe('AdminBtsOperatorAliasesPage', () => {
     await clearAndType(user, 'MNC', '')
     await user.click(screen.getByRole('button', { name: 'Zapisz alias' }))
     expect(await screen.findByText('MNC jest wymagane.')).toBeInTheDocument()
+    const mncInput = screen.getByLabelText('MNC')
+    expect(mncInput).toHaveAttribute('aria-invalid', 'true')
+    expect(mncInput.getAttribute('aria-describedby')).toContain(
+      'operator-alias-mnc-error',
+    )
+    expect(mncInput).toHaveFocus()
     expect(posted).toBeNull()
 
-    await user.type(screen.getByLabelText('MNC'), '1000')
+    await user.type(mncInput, '1000')
     await user.click(screen.getByRole('button', { name: 'Zapisz alias' }))
     expect(
       await screen.findByText('MNC musi być liczbą od 0 do 999.'),
     ).toBeInTheDocument()
+    expect(mncInput).toHaveFocus()
     expect(posted).toBeNull()
 
     await clearAndType(user, 'MNC', '9')
@@ -230,6 +260,111 @@ describe('AdminBtsOperatorAliasesPage', () => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     })
     expect(toast.success).toHaveBeenCalled()
+  })
+
+  it('focuses the first invalid field when both MCC and MNC are invalid and submits an edited form with Enter', async () => {
+    let posted: unknown = null
+    server.use(
+      listHandler(() => []),
+      http.post(LIST_URI, async ({ request }) => {
+        posted = await request.json()
+        return HttpResponse.json(makeAlias(), { status: 201 })
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(await screen.findByRole('button', { name: 'Dodaj alias' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Nowy alias MNC' })
+
+    await clearAndType(user, 'MCC', '')
+    await clearAndType(user, 'MNC', '')
+    await user.click(screen.getByRole('button', { name: 'Zapisz alias' }))
+
+    expect(
+      await within(dialog).findByText('MCC jest wymagane.'),
+    ).toBeInTheDocument()
+    expect(
+      within(dialog).getByText('MNC jest wymagane.'),
+    ).toBeInTheDocument()
+    expect(screen.getByLabelText('MCC')).toHaveFocus()
+    expect(screen.getByLabelText('MCC')).toHaveAttribute('aria-invalid', 'true')
+
+    await clearAndType(user, 'MCC', '260')
+    await clearAndType(user, 'MNC', '9')
+    await chooseOperator(user, 'Orange')
+    const nameInput = screen.getByLabelText('Nazwa operatora (opcjonalnie)')
+    await user.type(nameInput, 'Orange Polska{enter}')
+
+    await waitFor(() => {
+      expect(posted).toEqual({
+        mcc: 260,
+        mnc: 9,
+        operator_key: 'orange',
+        operator_name: 'Orange Polska',
+        is_active: true,
+      })
+    })
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+  })
+
+  it('rejects an overlong operator name with a linked field error', async () => {
+    let posted: unknown = null
+    server.use(
+      listHandler(() => []),
+      http.post(LIST_URI, () => {
+        posted = true
+        return HttpResponse.json(makeAlias(), { status: 201 })
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'Dodaj alias' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Nowy alias MNC' })
+
+    await clearAndType(user, 'MNC', '9')
+    const nameInput = screen.getByLabelText('Nazwa operatora (opcjonalnie)')
+    fireEvent.change(nameInput, { target: { value: 'x'.repeat(121) } })
+    await user.click(screen.getByRole('button', { name: 'Zapisz alias' }))
+
+    expect(
+      await within(dialog).findByText(
+        'Nazwa operatora może mieć najwyżej 120 znaków.',
+      ),
+    ).toBeInTheDocument()
+    expect(nameInput).toHaveAttribute('aria-invalid', 'true')
+    expect(nameInput).toHaveFocus()
+    expect(posted).toBeNull()
+  })
+
+  it('maps API errors without leaking raw backend text', async () => {
+    server.use(
+      listHandler(() => []),
+      http.post(LIST_URI, () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'backend exploded' } },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'Dodaj alias' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Nowy alias MNC' })
+    await clearAndType(user, 'MNC', '9')
+    await user.click(within(dialog).getByRole('button', { name: 'Zapisz alias' }))
+
+    const alert = await within(dialog).findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
+    )
+    expect(alert).not.toHaveTextContent('backend exploded')
+    expect(dialog).toBeInTheDocument()
   })
 
   it('edits, deactivates, and deletes an alias with query invalidation', async () => {
@@ -316,9 +451,10 @@ describe('AdminBtsOperatorAliasesPage', () => {
     await user.click(
       within(inactiveRow).getByRole('button', { name: 'Usuń alias 260/9' }),
     )
-    const dialog = await screen.findByRole('dialog', {
+    const dialog = await screen.findByRole('alertdialog', {
       name: 'Usuń alias MNC',
     })
+    expect(dialog).toHaveTextContent(/dopasowywania BTS/i)
     await user.click(within(dialog).getByRole('button', { name: 'Usuń alias' }))
 
     await waitFor(() => expect(deleted).toBe(true))
@@ -328,23 +464,98 @@ describe('AdminBtsOperatorAliasesPage', () => {
     expect(toast.success).toHaveBeenCalled()
   })
 
-  it('shows an error state with retry when the list fails', async () => {
+  it('shows the shared loading skeleton while aliases are fetched', async () => {
     server.use(
-      http.get(LIST_URI, () =>
-        HttpResponse.json(
-          { error: { code: 'internal', message: 'boom' } },
-          { status: 500 },
-        ),
-      ),
+      http.get(LIST_URI, async () => {
+        await delay(100)
+        return HttpResponse.json({ aliases: [makeAlias()] })
+      }),
     )
 
     renderPage()
 
     expect(
-      await screen.findByText('Nie udało się pobrać aliasów MNC.'),
-    ).toBeInTheDocument()
+      await screen.findByRole('status', { name: 'Ładowanie…' }),
+    ).toHaveAttribute('data-slot', 'loading-state')
+    expect(await screen.findByTestId('operator-aliases-table')).toBeInTheDocument()
+  })
+
+  it('shows a mapped error state with retry when the list fails', async () => {
+    let calls = 0
+    server.use(
+      http.get(LIST_URI, () => {
+        calls += 1
+        if (calls === 1) {
+          return HttpResponse.json(
+            { error: { code: 'internal', message: 'boom raw backend' } },
+            { status: 500 },
+          )
+        }
+        return HttpResponse.json({ aliases: [makeAlias()] })
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
+    )
+    expect(alert).not.toHaveTextContent('boom raw backend')
+    expect(screen.queryByText(/Brak aliasów MNC/i)).not.toBeInTheDocument()
+
+    await user.click(
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
+    expect(await screen.findByTestId('operator-aliases-table')).toBeInTheDocument()
+    expect(calls).toBeGreaterThan(1)
+  })
+
+  it('renders a bounded, scrollable dialog with sticky header and footer', async () => {
+    server.use(listHandler(() => []))
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(await screen.findByRole('button', { name: 'Dodaj alias' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Nowy alias MNC' })
+    expect(dialog).toHaveClass('max-h-[calc(100dvh-2rem)]')
+
+    const body = dialog.querySelector('[data-slot="dialog-body"]')
+    expect(body).toHaveClass('overflow-y-auto', 'min-h-0')
+    const header = dialog.querySelector('[data-slot="dialog-header"]')
+    expect(header).toHaveClass('sticky', 'top-0')
+    const footer = dialog.querySelector('[data-slot="dialog-footer"]')
+    expect(footer).toHaveClass('sticky', 'bottom-0')
+  })
+
+  it('renders aliases as mobile cards with Polish labels and touch targets', async () => {
+    installMobileMatchMedia()
+    server.use(listHandler(() => [makeAlias()]))
+
+    renderPage()
+
+    const wrapper = await screen.findByTestId('operator-aliases-table')
     expect(
-      screen.getByRole('button', { name: 'Spróbuj ponownie' }),
-    ).toBeInTheDocument()
+      wrapper.querySelector('[data-slot="data-table"]'),
+    ).toHaveAttribute('data-mode', 'cards')
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+
+    const card = await screen.findByTestId('operator-alias-row')
+    expect(within(card).getByText('Orange')).toBeInTheDocument()
+    expect(within(card).getByText('Orange Polska')).toBeInTheDocument()
+    expect(within(card).getByText('260')).toBeInTheDocument()
+    expect(within(card).getByText('9')).toBeInTheDocument()
+    expect(within(card).getByText('Aktywny')).toBeInTheDocument()
+
+    for (const name of [
+      'Edytuj alias 260/9',
+      'Dezaktywuj alias 260/9',
+      'Usuń alias 260/9',
+    ]) {
+      expect(
+        within(card).getByRole('button', { name }),
+      ).toHaveClass('pointer-coarse:min-h-11', 'pointer-coarse:min-w-11')
+    }
   })
 })

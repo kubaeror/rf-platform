@@ -1,34 +1,70 @@
 import { useState } from 'react'
 
+import { EmptyState } from '@/components/data/empty-state'
+import { ErrorState } from '@/components/data/error-state'
+import { LoadingState } from '@/components/data/loading-state'
+import { Button } from '@/components/ui/button'
 import { ApiError } from '@/lib/api'
 import { formatDate, formatDateTime } from '@/lib/format'
 import type { HistoryItem } from '@/types/api'
 
+import {
+  channelDiffRawCodes,
+  formatChannelDiff,
+  formatHistoryChange,
+  historyActionLabel,
+  historyChangeRawCodes,
+  isIngestBookkeepingField,
+  isKnownHistoryAction,
+} from './historyFormat'
 import { useStationHistory } from './useStations'
 
 export const HISTORY_PAGE_SIZE = 20
 
-const ACTION_LABELS: Record<string, string> = {
-  CREATED: 'Utworzono',
-  MODIFIED: 'Zmodyfikowano',
-  EXPIRED: 'Wygasła',
-  REACTIVATED: 'Reaktywowano',
+function SecondaryCode({ code }: { code: string }) {
+  return (
+    <code className="min-w-0 font-mono text-[10px] break-all opacity-70">
+      {code}
+    </code>
+  )
 }
 
-interface ChannelDiff {
-  added?: unknown[]
-  removed?: unknown[]
-  changed?: unknown[]
+interface ChannelLists {
+  added: unknown[]
+  removed: unknown[]
+  changed: unknown[]
 }
 
-function channelDiffFrom(diff: Record<string, unknown>): ChannelDiff | null {
+function toList(value: unknown): unknown[] {
+  if (value === null || value === undefined) {
+    return []
+  }
+
+  return Array.isArray(value) ? value : [value]
+}
+
+function channelDiffFrom(diff: Record<string, unknown>): ChannelLists | null {
   const channels = diff.channels
 
-  if (!channels || typeof channels !== 'object' || Array.isArray(channels)) {
+  if (channels === null || channels === undefined) {
     return null
   }
 
-  return channels as ChannelDiff
+  if (Array.isArray(channels)) {
+    return { added: [], removed: [], changed: channels }
+  }
+
+  if (typeof channels !== 'object') {
+    return { added: [], removed: [], changed: [channels] }
+  }
+
+  const record = channels as Record<string, unknown>
+
+  return {
+    added: toList(record.added),
+    removed: toList(record.removed),
+    changed: toList(record.changed),
+  }
 }
 
 function ChannelList({
@@ -36,24 +72,36 @@ function ChannelList({
   values,
 }: {
   label: string
-  values?: unknown[]
+  values: unknown[]
 }) {
-  if (!values || values.length === 0) {
+  if (values.length === 0) {
     return null
   }
 
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex min-w-0 flex-col gap-1">
       <p className="text-xs font-medium text-muted-foreground">{label}</p>
-      <ul className="flex flex-wrap gap-1">
-        {values.map((value, index) => (
-          <li
-            key={`${String(value)}-${index}`}
-            className="rounded border border-border px-1.5 py-0.5 font-mono text-xs"
-          >
-            {String(value)}
-          </li>
-        ))}
+      <ul className="flex min-w-0 flex-wrap gap-1">
+        {values.map((value, index) => {
+          const rawCodes = channelDiffRawCodes(value)
+
+          return (
+            <li
+              key={`${index}-${formatChannelDiff(value)}`}
+              className="flex min-w-0 max-w-full flex-wrap items-baseline gap-1 rounded border border-border px-1.5 py-0.5 text-xs break-words"
+            >
+              <span className="min-w-0 break-words">
+                {formatChannelDiff(value)}
+              </span>
+              {rawCodes.fields.map((code) => (
+                <SecondaryCode key={`field-${code}`} code={code} />
+              ))}
+              {rawCodes.enumValues.map((code) => (
+                <SecondaryCode key={`enum-${code}`} code={code} />
+              ))}
+            </li>
+          )
+        })}
       </ul>
     </div>
   )
@@ -62,13 +110,14 @@ function ChannelList({
 function DiffView({ item }: { item: HistoryItem }) {
   const channels = channelDiffFrom(item.diff)
   const fields = Object.entries(item.diff).filter(
-    ([field]) => field !== 'channels',
+    ([field]) =>
+      field !== 'channels' && !isIngestBookkeepingField(field),
   )
 
   const hasChannels =
     channels !== null &&
     [channels.added, channels.removed, channels.changed].some(
-      (values) => values !== undefined && values.length > 0,
+      (values) => values.length > 0,
     )
 
   if (fields.length === 0 && !hasChannels) {
@@ -76,18 +125,30 @@ function DiffView({ item }: { item: HistoryItem }) {
   }
 
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex min-w-0 flex-col gap-2">
       {fields.length > 0 ? (
-        <ul className="flex flex-col gap-0.5">
-          {fields.map(([field, value]) => (
-            <li
-              key={field}
-              data-testid="history-field"
-              className="font-mono text-xs break-words text-muted-foreground"
-            >
-              {field}: {JSON.stringify(value)}
-            </li>
-          ))}
+        <ul className="flex min-w-0 flex-col gap-0.5">
+          {fields.map(([field, value]) => {
+            const rawCodes = historyChangeRawCodes(field, undefined, value)
+
+            return (
+              <li
+                key={field}
+                data-testid="history-field"
+                className="flex min-w-0 flex-wrap items-baseline gap-1 text-xs break-words text-muted-foreground"
+              >
+                <span className="min-w-0 break-words">
+                  {formatHistoryChange(field, undefined, value)}
+                </span>
+                {rawCodes.fields.map((code) => (
+                  <SecondaryCode key={`field-${code}`} code={code} />
+                ))}
+                {rawCodes.enumValues.map((code) => (
+                  <SecondaryCode key={`enum-${code}`} code={code} />
+                ))}
+              </li>
+            )
+          })}
         </ul>
       ) : null}
 
@@ -125,6 +186,7 @@ export function StationHistory({ stationId }: StationHistoryProps) {
     error,
     isFetching,
     isPlaceholderData,
+    refetch,
   } = useStationHistory(stationId, { limit: HISTORY_PAGE_SIZE, offset })
 
   const [mergedData, setMergedData] = useState<{
@@ -178,51 +240,50 @@ export function StationHistory({ stationId }: StationHistoryProps) {
 
   const total = data?.total ?? 0
   const hasMore = entries.length < total
+  const notFound = error instanceof ApiError && error.status === 404
+  const showLoading = !isError && isPending && entries.length === 0
+  const showEmpty = !isError && !isPending && entries.length === 0
 
   return (
     <section
       data-testid="station-history"
       aria-label="Historia zmian"
-      className="flex flex-col gap-2"
+      className="flex min-w-0 flex-col gap-2"
     >
       <h3 className="text-sm font-semibold">Historia zmian</h3>
 
       {isError ? (
-        error instanceof ApiError && error.status === 404 ? (
-          <p role="alert" className="text-sm text-muted-foreground">
-            Stacja nie znaleziona
-          </p>
+        notFound ? (
+          <EmptyState title="Stacja nie znaleziona" />
         ) : (
-          <p role="alert" className="text-sm text-destructive">
-            Nie udało się pobrać historii.
-          </p>
+          <ErrorState
+            message="Nie udało się pobrać historii."
+            onRetry={() => refetch({ throwOnError: true })}
+          />
         )
       ) : null}
 
-      {!isError && isPending && entries.length === 0 ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie historii…
-        </p>
-      ) : null}
+      {showLoading ? <LoadingState variant="default" /> : null}
 
-      {!isError && !isPending && entries.length === 0 ? (
-        <p className="text-sm text-muted-foreground">Brak historii zmian.</p>
-      ) : null}
+      {showEmpty ? <EmptyState title="Brak historii zmian." /> : null}
 
       {entries.length > 0 ? (
-        <ol className="flex flex-col gap-3 border-l border-border pl-3">
+        <ol className="flex min-w-0 flex-col gap-3 border-l border-border pl-3">
           {entries.map((item) => (
             <li
               key={item.id}
               data-testid="history-item"
-              className="flex flex-col gap-1"
+              className="flex min-w-0 flex-col gap-1"
             >
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-medium">
                   {formatDate(item.snapshot_date)}
                 </span>
-                <span className="rounded bg-muted px-1.5 py-0.5 text-xs">
-                  {ACTION_LABELS[item.action] ?? item.action}
+                <span className="inline-flex flex-wrap items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs">
+                  <span>{historyActionLabel(item.action)}</span>
+                  {!isKnownHistoryAction(item.action) ? (
+                    <SecondaryCode code={item.action} />
+                  ) : null}
                 </span>
                 <span className="text-xs text-muted-foreground">
                   {formatDateTime(item.created_at)}
@@ -235,14 +296,16 @@ export function StationHistory({ stationId }: StationHistoryProps) {
       ) : null}
 
       {hasMore ? (
-        <button
+        <Button
           type="button"
-          className="min-h-9 rounded-lg border border-border text-sm hover:bg-muted disabled:opacity-50 max-lg:min-h-11"
+          variant="outline"
+          size="sm"
+          className="w-fit"
           disabled={isFetching}
           onClick={() => setOffset(offset + HISTORY_PAGE_SIZE)}
         >
           Wczytaj starsze zmiany
-        </button>
+        </Button>
       ) : null}
     </section>
   )

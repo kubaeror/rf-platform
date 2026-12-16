@@ -1,6 +1,8 @@
 import type { ExpressionSpecification } from '@maplibre/maplibre-gl-style-spec'
 
+import type { StatusTone } from '@/components/data/status-badge'
 import { EMPTY_VALUE } from '@/lib/format'
+import { LABEL_GROUPS, UNKNOWN_LABEL, labelOf } from '@/lib/labels'
 
 /**
  * Exact Phase C12a attribution strings. The SIPAM free-text fields are
@@ -87,29 +89,23 @@ export const MARITIME_HUMAN_ACTIVITY_TYPES = [
   'PORT_POINT',
 ] as const
 
-const FEATURE_TYPE_LABELS: Record<string, string> = {
-  EEZ: 'Wyłączna strefa ekonomiczna',
-  TERRITORIAL_SEA: 'Morze terytorialne',
-  CONTIGUOUS_ZONE: 'Strefa przyległa',
-  BASELINE: 'Linia podstawowa',
-  COASTLINE: 'Linia brzegowa',
-  PORT: 'Port',
-  ROADSTEAD: 'Reda',
-  MARINA: 'Marina',
-  WRECK: 'Wrak',
-  RESTRICTED_ZONE: 'Strefa ograniczeń',
-  TRAFFIC_ROUTE: 'Szlak żeglugowy',
-  CABLE_PIPELINE: 'Kabel/rurociąg',
-  SAFETY_ZONE: 'Strefa bezpieczeństwa',
-  WIND_FARM: 'Morska farma wiatrowa',
-  INVESTMENT_PERMIT: 'Pozwolenie inwestycyjne',
-  WIND_FARM_POINT: 'Farma wiatrowa (punkt)',
-  WIND_FARM_AREA: 'Farma wiatrowa (obszar)',
-  PIPELINE: 'Rurociąg',
-  PORT_POINT: 'Port (punkt)',
-}
+/** Human-activities filter values accepted by the API. */
+export const MARITIME_HUMAN_ACTIVITY_FILTERS = [
+  { value: 'wind_farm', label: 'Farma wiatrowa' },
+  { value: 'pipeline', label: 'Rurociąg' },
+  { value: 'port', label: 'Port' },
+] as const
 
-/** Polish label for a stored feature-type code; unknown codes stay verbatim. */
+/** EMODnet Human Activities statuses exposed by the status filter. */
+export const MARITIME_HUMAN_ACTIVITY_STATUSES = [
+  'Operational',
+  'Construction',
+  'Planned',
+  'Approved',
+  'Active',
+] as const
+
+/** Polish label for a stored feature-type code; unknown codes stay labelled. */
 export function maritimeFeatureTypeLabel(value: unknown): string {
   const code = text(value)
 
@@ -117,7 +113,323 @@ export function maritimeFeatureTypeLabel(value: unknown): string {
     return EMPTY_VALUE
   }
 
-  return FEATURE_TYPE_LABELS[code] ?? code
+  return labelOf('maritimeFeatureType', code)
+}
+
+function normalizedCode(value: unknown): string | null {
+  const raw = text(value)
+
+  return raw ? raw.toLowerCase() : null
+}
+
+/** Polish label for a SIPAM or EMODnet status value. */
+export function maritimeStatusLabel(value: unknown): string {
+  const code = normalizedCode(value)
+
+  if (!code) {
+    return EMPTY_VALUE
+  }
+
+  return labelOf('maritimeStatus', code)
+}
+
+/** Semantic badge tone for a maritime status. */
+export function maritimeStatusTone(value: unknown): StatusTone {
+  switch (normalizedCode(value)) {
+    case 'operational':
+    case 'active':
+    case 'obowiązujący':
+    case 'obowiązująca':
+    case 'obowiązujące':
+      return 'success'
+    case 'construction':
+    case 'planned':
+    case 'planowany':
+    case 'planowana':
+    case 'planowane':
+      return 'warning'
+    case 'approved':
+      return 'info'
+    default:
+      return 'neutral'
+  }
+}
+
+/** Polish label for an EUSeaMap substrate code. */
+export function maritimeSubstrateLabel(value: unknown): string {
+  const code = normalizedCode(value)
+
+  if (!code) {
+    return EMPTY_VALUE
+  }
+
+  return labelOf('maritimeSubstrate', code)
+}
+
+/**
+ * Convert a user-entered substrate filter to the stored EMODnet value.
+ * Recognizes Polish labels as well as raw source values.
+ */
+export function maritimeSubstrateQuery(value: unknown): string | undefined {
+  const raw = text(value)
+
+  if (!raw) {
+    return undefined
+  }
+
+  const folded = raw.toLocaleLowerCase('pl')
+
+  for (const [code, label] of Object.entries(
+    LABEL_GROUPS.maritimeSubstrate,
+  )) {
+    if (label.toLocaleLowerCase('pl') === folded) {
+      return code.charAt(0).toLocaleUpperCase('pl') + code.slice(1)
+    }
+  }
+
+  return raw
+}
+
+/**
+ * Polish label for the EUNIS level-2 habitat class carried by
+ * `eunis_level2` (for example `MB3: Infralittoral coarse sediment`). The
+ * leading class code selects the shared Polish legend label; unknown classes
+ * use the standard unknown-label fallback.
+ */
+export function maritimeEunisLevel2Label(value: unknown): string {
+  const raw = text(value)
+
+  if (!raw) {
+    return EMPTY_VALUE
+  }
+
+  const code = /^([A-Za-z]{2}\d)/.exec(raw)?.[1]?.toUpperCase()
+  const entry = code
+    ? MARITIME_EUNIS_LEVEL2_LEGEND.find((item) => item.code === code)
+    : undefined
+
+  return entry?.label ?? UNKNOWN_LABEL
+}
+
+/** Primary fallback for an MSFD benthic broad habitat descriptor not mapped. */
+export const MARITIME_MSFD_UNKNOWN_LABEL = 'Nieznany opis siedliska'
+
+export interface MaritimeMsfdBbhtDisplay {
+  /** Polish primary label; `EMPTY_VALUE` when the source field is blank. */
+  label: string
+  /** Raw source descriptor retained only as secondary text for unknown input. */
+  raw: string | null
+}
+
+/**
+ * Longest-first zone phrases with their Polish nominative labels (for
+ * zone-only descriptors) and genitive labels. The descriptor becomes the head
+ * noun phrase followed by the zone, matching the shared EUNIS level-2 labels
+ * („grube osady infralitoralu”).
+ */
+const MARITIME_MSFD_ZONES: readonly {
+  prefix: string
+  label: string
+  genitive: string
+}[] = [
+  {
+    prefix: 'offshore circalittoral',
+    label: 'Cyrkalitoral głęboki',
+    genitive: 'cyrkalitoralu głębokiego',
+  },
+  { prefix: 'infralittoral', label: 'Infralitoral', genitive: 'infralitoralu' },
+  { prefix: 'circalittoral', label: 'Cyrkalitoral', genitive: 'cyrkalitoralu' },
+  {
+    prefix: 'upper bathyal',
+    label: 'Batial górny',
+    genitive: 'batialu górnego',
+  },
+  {
+    prefix: 'lower bathyal',
+    label: 'Batial dolny',
+    genitive: 'batialu dolnego',
+  },
+  { prefix: 'bathyal', label: 'Batial', genitive: 'batialu' },
+  { prefix: 'abyssal', label: 'Abysal', genitive: 'abysalu' },
+  {
+    prefix: 'supralittoral',
+    label: 'Supralitoral',
+    genitive: 'supralitoralu',
+  },
+  {
+    prefix: 'mediolittoral',
+    label: 'Mediolitoral',
+    genitive: 'mediolitoralu',
+  },
+]
+
+const MARITIME_MSFD_DEEP_SEA_ZONES = new Set([
+  'deep sea',
+  'deepsea',
+  'offshore deep sea',
+  'offshore deepsea',
+])
+const MARITIME_MSFD_DEEP_SEA_ZONE_LABEL = 'Strefa głębokomorska'
+
+const MARITIME_MSFD_DESCRIPTORS: ReadonlyMap<string, string> = new Map([
+  ['rock and biogenic reef', 'skały i rafy biogeniczne'],
+  ['biogenic reef', 'rafy biogeniczne'],
+  ['coarse sediment', 'grube osady'],
+  ['mixed sediment', 'osady mieszane'],
+  ['fine sediment', 'drobne osady'],
+  ['coarse sand', 'grube piaski'],
+  ['mud', 'muły'],
+  ['sand', 'piaski'],
+  ['gravel', 'żwir'],
+  ['rock', 'skały'],
+  ['sediment', 'osady'],
+])
+
+function normalizeMsfdDescriptor(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[-_/]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function translateMsfdBbht(value: string): string | null {
+  let rest = normalizeMsfdDescriptor(value)
+  if (!rest) {
+    return null
+  }
+
+  if (MARITIME_MSFD_DEEP_SEA_ZONES.has(rest)) {
+    return MARITIME_MSFD_DEEP_SEA_ZONE_LABEL
+  }
+
+  let zone: string | null = null
+  for (const { prefix, label, genitive } of MARITIME_MSFD_ZONES) {
+    if (rest === prefix) {
+      return label
+    }
+    if (rest.startsWith(`${prefix} `)) {
+      zone = genitive
+      rest = rest.slice(prefix.length + 1).trim()
+      break
+    }
+  }
+
+  let deepWater = false
+  let stripped = true
+  while (stripped) {
+    stripped = false
+    for (const prefix of ['deep sea ', 'deepsea ', 'offshore ']) {
+      if (rest.startsWith(prefix)) {
+        deepWater = true
+        rest = rest.slice(prefix.length).trim()
+        stripped = true
+        break
+      }
+    }
+  }
+
+  const descriptor = MARITIME_MSFD_DESCRIPTORS.get(rest)
+  if (!descriptor) {
+    return null
+  }
+
+  let translated = descriptor
+  if (deepWater) {
+    translated = `głębokomorskie ${translated}`
+  }
+  if (zone) {
+    translated = `${translated} ${zone}`
+  }
+
+  return (
+    translated.charAt(0).toLocaleUpperCase('pl') + translated.slice(1)
+  )
+}
+
+/**
+ * Translate an MSFD benthic broad habitat descriptor to Polish. Known
+ * descriptors compose from zone and substrate tokens; unknown free text keeps
+ * a Polish fallback primary label and exposes the raw value separately for
+ * secondary display only.
+ */
+export function maritimeMsfdBbht(value: unknown): MaritimeMsfdBbhtDisplay {
+  const raw = text(value)
+  if (raw === null) {
+    return { label: EMPTY_VALUE, raw: null }
+  }
+
+  const translated = translateMsfdBbht(raw)
+  if (translated !== null) {
+    return { label: translated, raw: null }
+  }
+
+  return { label: MARITIME_MSFD_UNKNOWN_LABEL, raw }
+}
+
+/** Polish primary label for an MSFD BBHT descriptor. */
+export function maritimeMsfdBbhtLabel(value: unknown): string {
+  return maritimeMsfdBbht(value).label
+}
+
+/** Polish label for an EUSeaMap biozone code. */
+export function maritimeBiozoneLabel(value: unknown): string {
+  const code = normalizedCode(value)
+
+  if (!code) {
+    return EMPTY_VALUE
+  }
+
+  return labelOf('maritimeBiozone', code)
+}
+
+/** Polish label for a record confidence code. */
+export function maritimeConfidenceLabel(value: unknown): string {
+  return labelOf('dataQuality', text(value))
+}
+
+/** Polish label for a maritime source code. */
+export function maritimeSourceLabel(value: unknown): string {
+  const code = normalizedCode(value)
+
+  if (!code) {
+    return EMPTY_VALUE
+  }
+
+  return labelOf('maritimeSource', code)
+}
+
+/** Polish label for an EMODnet/EUSeaMap energy class. */
+export function maritimeHabitatEnergyLabel(value: unknown): string {
+  const code = normalizedCode(value)
+
+  if (!code) {
+    return EMPTY_VALUE
+  }
+
+  return labelOf('habitatEnergyClass', code)
+}
+
+/** Polish label for an EMODnet/EUSeaMap salinity class. */
+export function maritimeHabitatSalinityLabel(value: unknown): string {
+  const code = normalizedCode(value)
+
+  if (!code) {
+    return EMPTY_VALUE
+  }
+
+  return labelOf('habitatSalinity', code)
+}
+
+/** Polish label for an EMODnet/EUSeaMap oxygen class. */
+export function maritimeHabitatOxygenLabel(value: unknown): string {
+  const code = normalizedCode(value)
+
+  if (!code) {
+    return EMPTY_VALUE
+  }
+
+  return labelOf('habitatOxygen', code)
 }
 
 /** Attribution for a source key; EFIS/GFW deliberately have none. */
@@ -281,47 +593,57 @@ function escapeHtml(value: unknown): string {
   return raw.replace(/[&<>"']/g, (character) => HTML_ESCAPES[character] ?? character)
 }
 
-function popupRowsHtml(rows: [string, unknown][]): string {
+/** Shared detail row shape: label, Polish primary value, optional raw value. */
+export type MaritimeDetailRow = [
+  label: string,
+  value: string,
+  rawValue?: string,
+]
+
+function popupRowsHtml(rows: readonly MaritimeDetailRow[]): string {
   return rows
-    .map(([label, value]) => {
-      return `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`
+    .map(([label, value, rawValue]) => {
+      const raw = text(rawValue)
+      const secondary =
+        raw === null
+          ? ''
+          : `<code class="rf-popup__raw">${escapeHtml(raw)}</code>`
+
+      return `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}${secondary}</dd>`
     })
     .join('')
 }
 
-function sourceRows(properties: Record<string, unknown>): [string, unknown][] {
+function rowText(value: unknown): string {
+  return text(value) ?? EMPTY_VALUE
+}
+
+function sourceRows(properties: Record<string, unknown>): MaritimeDetailRow[] {
   const source = text(properties.source)
 
   return [
-    ['Źródło', source],
+    ['Źródło', maritimeSourceLabel(source)],
     [
       'Licencja',
-      text(properties.license) ?? maritimeLicense(source) ?? EMPTY_VALUE,
+      rowText(text(properties.license) ?? maritimeLicense(source)),
     ],
     [
       'Atrybucja',
-      text(properties.attribution) ??
-        maritimeAttribution(source) ??
-        EMPTY_VALUE,
+      rowText(text(properties.attribution) ?? maritimeAttribution(source)),
     ],
   ]
 }
 
-/**
- * Popup for any `maritime_features` / `maritime_ports` / `maritime_zones` /
- * `human_activities` feature. Dimensions are read as strings from the MVT and
- * parsed here; absent values stay an em dash. SIPAM free-text keys are never
- * read, even if an old tile happened to carry them.
- */
-export function maritimeFeaturePopupHtml(
+/** Polish rows shared by the map popup and accessible feature panel. */
+export function maritimeFeatureDetailRows(
   properties: Record<string, unknown>,
-): string {
-  const rows: [string, unknown][] = [
-    ['Nazwa', properties.name],
-    ['Nazwa skrócona', properties.name_short],
+): MaritimeDetailRow[] {
+  return [
+    ['Nazwa', rowText(properties.name)],
+    ['Nazwa skrócona', rowText(properties.name_short)],
     ['Typ', maritimeFeatureTypeLabel(properties.feature_type)],
-    ['Status', properties.status],
-    ['Kod typu portu', properties.port_type_code],
+    ['Status', maritimeStatusLabel(properties.status)],
+    ['Kod typu portu', rowText(properties.port_type_code)],
     [
       'Głębokość',
       formatMaritimeMetric(
@@ -368,19 +690,38 @@ export function maritimeFeaturePopupHtml(
     ],
     ...sourceRows(properties),
   ]
+}
+
+/**
+ * Popup for any `maritime_features` / `maritime_ports` / `maritime_zones` /
+ * `human_activities` feature. Dimensions are read as strings from the MVT and
+ * parsed here; absent values stay an em dash. SIPAM free-text keys are never
+ * read, even if an old tile happened to carry them.
+ */
+export function maritimeFeaturePopupHtml(
+  properties: Record<string, unknown>,
+): string {
+  const rows = maritimeFeatureDetailRows(properties)
 
   return `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl></div>`
+}
+
+/** Polish rows shared by the bathymetry popup and accessible feature panel. */
+export function bathymetryDetailRows(
+  properties: Record<string, unknown>,
+): MaritimeDetailRow[] {
+  return [
+    ['Identyfikator', rowText(properties.external_id)],
+    ['Wysokość', formatMaritimeMetric(properties.elevation_m, 'm', 0)],
+    ...sourceRows(properties),
+  ]
 }
 
 /** Bathymetry contour popup. The not-for-navigation warning is mandatory. */
 export function bathymetryPopupHtml(
   properties: Record<string, unknown>,
 ): string {
-  const rows: [string, unknown][] = [
-    ['Identyfikator', properties.external_id],
-    ['Wysokość', formatMaritimeMetric(properties.elevation_m, 'm', 0)],
-    ...sourceRows(properties),
-  ]
+  const rows = bathymetryDetailRows(properties)
 
   return (
     `<div class="rf-popup">` +
@@ -390,22 +731,35 @@ export function bathymetryPopupHtml(
   )
 }
 
+/** Polish rows shared by the habitat popup and accessible feature panel. */
+export function habitatDetailRows(
+  properties: Record<string, unknown>,
+): MaritimeDetailRow[] {
+  const msfd = maritimeMsfdBbht(properties.msfd_bbht)
+  const msfdRow: MaritimeDetailRow =
+    msfd.raw === null
+      ? ['MSFD BBHT', msfd.label]
+      : ['MSFD BBHT', msfd.label, msfd.raw]
+
+  return [
+    ['Kod EUNIS', rowText(properties.eunis2019_code)],
+    ['Poziom 2', maritimeEunisLevel2Label(properties.eunis_level2)],
+    ['Substrat', maritimeSubstrateLabel(properties.substrate)],
+    ['Biozona', maritimeBiozoneLabel(properties.biozone)],
+    ['Klasa energii', maritimeHabitatEnergyLabel(properties.energy_class)],
+    ['Zasolenie', maritimeHabitatSalinityLabel(properties.salinity)],
+    ['Tlen', maritimeHabitatOxygenLabel(properties.oxygen)],
+    msfdRow,
+    ['Pewność', maritimeConfidenceLabel(properties.confidence)],
+    ...sourceRows(properties),
+  ]
+}
+
 /** Modelled EUSeaMap habitat polygon popup. */
 export function habitatPopupHtml(
   properties: Record<string, unknown>,
 ): string {
-  const rows: [string, unknown][] = [
-    ['Kod EUNIS', properties.eunis2019_code],
-    ['Poziom 2', properties.eunis_level2],
-    ['Substrat', properties.substrate],
-    ['Biozona', properties.biozone],
-    ['Klasa energii', properties.energy_class],
-    ['Zasolenie', properties.salinity],
-    ['Tlen', properties.oxygen],
-    ['MSFD BBHT', properties.msfd_bbht],
-    ['Pewność', properties.confidence],
-    ...sourceRows(properties),
-  ]
+  const rows = habitatDetailRows(properties)
 
   return (
     `<div class="rf-popup">` +

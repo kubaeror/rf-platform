@@ -1,7 +1,8 @@
 # RF Platform frontend
 
-Private, map-first SPA for the RF Platform API. Built with Vite, React,
-TypeScript, Tailwind CSS, and shadcn/ui.
+Private, map-first SPA for the RF Platform API. Built with Vite 8, React 19,
+TypeScript, Tailwind CSS 4, Radix/shadcn UI primitives, TanStack Query,
+MapLibre GL, and Sonner.
 
 ## Requirements
 
@@ -11,48 +12,173 @@ TypeScript, Tailwind CSS, and shadcn/ui.
 ## Commands
 
 ```bash
-npm install
+npm ci
 npm run dev        # Vite dev server on http://localhost:5173
 npm run build      # type-check and produce static assets in dist/
 npm run preview    # serve the production build
-npm run size       # enforce gzip bundle budgets from the Vite manifest
-npm run lighthouse # Lighthouse CI against the built /login page
-npm run lint       # ESLint
+npm run size       # enforce gzip bundle budgets (entry, map+worker, CSS, fonts, total)
+npm run lighthouse # Lighthouse CI on fixture /login, /map, /bts (desktop + mobile)
+npm run lint       # ESLint + jsx-a11y + colour-token restrictions
 npm run typecheck  # tsc --noEmit
 npm test -- --run  # Vitest once
+npx playwright test # fixture app/axe/visual suite (desktop, tablet, mobile)
 ```
 
 `npm run size` requires a fresh `npm run build` (it reads
-`dist/.vite/manifest.json`). `npm run lighthouse` needs a Chrome/Chromium
-binary; if Lighthouse cannot find one, install Playwright's Chromium
-(`npx playwright install chromium`) and point `CHROME_PATH` at the binary.
+`dist/.vite/manifest.json` and emitted `dist/assets/`). It counts the MapLibre
+`maplibre-gl-worker-*.js` asset and the two WOFF2 fonts, fails if an unexpected
+font subset is emitted, and enforces gzip budgets: entry JS <= 180 KB, MapLibre
+chunk + worker <= 500 KB, CSS <= 60 KB, fonts <= 60 KB, total JS + worker <=
+1100 KB (baseline ~873 KB including the worker; see the script comments).
+
+`npm run lighthouse` builds the fixture bundle once with
+`VITE_FIXTURE_MODE=true`, then starts the deterministic fixture server for each
+profile and audits `/login`, `/map`, and `/bts` in both desktop and mobile
+profiles (three runs per URL, median assertions) with accessibility audits
+required to score 1. The fixture server does not rebuild per profile. It uses
+`CHROME_PATH` when set and otherwise falls back to Playwright's bundled
+Chromium (`npx playwright install chromium`); reports are written to
+`lighthouse-report/desktop/` and `lighthouse-report/mobile/`. `npm run
+lighthouse` needs no live backend or external tile host.
 
 The dev and preview servers proxy `/api`, `/health`, and `/ready` to the Rust
 API at `http://127.0.0.1:8080`.
+
+`playwright.config.ts` has two modes:
+
+- Default `npx playwright test` runs `e2e/app/*.spec.ts` in `app-desktop`
+  (1440x900), `app-tablet` (768x1024, touch), and `app-mobile` (390x844,
+  touch), with `app-mobile-360` (360x800) and `app-desktop-1024` (1024x768)
+  dedicated to the overflow suite, against `scripts/fixtures/fixture-server.mjs`,
+  which serves `dist/` with SPA fallback, mocked `/api/v1/...` JSON/MVT
+  responses, local MapLibre styles, and fixture auth (`rf_fixture_auth=admin`;
+  `/login` stays anonymous). It covers every route smoke/axe, error screens
+  (top-level and nested 404, `/auth/me` failure, route chunk failure), no
+  horizontal overflow, responsive navigation (mobile bottom nav hidden and
+  desktop sidebar active at 1024px), both themes, keyboard navigation,
+  dialogs/sheets with Polish close and focus restore, map keyboard/time-travel
+  controls, tablet map popover geometry, and visual baselines in
+  `e2e/app/visual.spec.ts-snapshots/` (desktop, tablet and mobile; update with
+  `npx playwright test e2e/app/visual.spec.ts --update-snapshots`, or delete
+  the PNGs and use `--update-snapshots=missing` to force a full rewrite below
+  the 1% pixel tolerance). The open-data external-links baseline runs on
+  desktop/tablet only and the bottom-nav More sheet baseline runs on
+  mobile/tablet only; each popover geometry test is scoped to its viewport
+  project.
+- Real-backend specs remain `e2e/smoke.spec.ts`, `e2e/live.spec.ts`, and
+  `e2e/watchdogs.spec.ts`. Run them with `make frontend-e2e` from the
+  repository root (or `PW_REAL_BACKEND=1 npx playwright test --project=real-chromium`,
+  or `PW_REAL_BACKEND=1 npx playwright test` which selects only the
+  real-backend project); that mode starts `vite preview` on port 4173 proxying to the API at 8080 and
+  reads credentials as documented in the root `README.md`.
+
+The fixture server injects runtime MapLibre style overrides
+(`window.__RF_MAP_STYLE_*_URL__`) into `index.html`. `getMapStyleUrl()` honors
+those globals only when the bundle is built with `VITE_FIXTURE_MODE=true`; the
+Playwright and Lighthouse fixture commands set that flag for their fixture
+builds, while production and Docker builds leave it unset and still use the
+build-time `VITE_MAP_STYLE_*` values (defaults: positron/dark). `frontend/.npmrc`
+sets `legacy-peer-deps=true` because `eslint-plugin-jsx-a11y` 6.10.2 declares an
+ESLint <=9 peer range while the project uses ESLint 10 flat config.
 
 ## Environment
 
 Copy `.env.example` to `.env` and adjust if needed:
 
 ```text
-VITE_MAP_STYLE_URL=https://tiles.openfreemap.org/styles/dark
+VITE_MAP_STYLE_LIGHT_URL=https://tiles.openfreemap.org/styles/positron
+VITE_MAP_STYLE_DARK_URL=https://tiles.openfreemap.org/styles/dark
 ```
+
+Both values are build-time settings baked into the bundle; `frontend/Dockerfile`
+exposes matching build arguments with the same defaults. `VITE_FIXTURE_MODE=true`
+is only for fixture/Playwright/Lighthouse builds and enables the runtime
+`window.__RF_MAP_STYLE_*_URL__` overrides injected by the fixture server;
+leave it unset in production and Docker builds. `getMapStyleUrl(theme)`
+in `src/features/map/mapConfig.ts` selects the light or dark style. The map
+style, glyph, sprite, and tile requests go to `tiles.openfreemap.org` by
+default. `API_UPSTREAM` is a runtime-only variable for the Nginx container
+(default `http://api:8080`), not read by Vite.
+
+## Theming and fonts
+
+- Design tokens live in `src/index.css`: light values on `:root`, dark
+  overrides on `.dark`, including semantic `success`, `warning`, `info`, and
+  overlay tokens. Components use token utilities rather than hardcoded palette
+  classes or raw hex colours; domain/map/chart palette modules own their data
+  colour constants.
+- `ThemeProvider` (`src/theme/ThemeProvider.tsx`) persists an explicit choice
+  under `ui-theme` in `localStorage`, otherwise follows
+  `prefers-color-scheme`. A pre-paint script in `index.html` applies the theme
+  class and `theme-color` meta before render to avoid a flash. The header and
+  login screen expose a Polish-labelled `ThemeToggle`.
+- The UI uses the Nunito Sans Variable font via
+  `@fontsource-variable/nunito-sans`. `src/index.css` declares only the latin
+  and latin-ext WOFF2 subsets with their unicode ranges.
+- The MapLibre style follows the active theme through `getMapStyleUrl(theme)`;
+  MapLibre chrome and popup labels are localized through `POLISH_MAP_LOCALE`.
+
+## State and routing
+
+- Durable map state (`as_of`, panel/panel-closed, station/live/BTS selection,
+  camera, and active layers) is URL-owned: `src/routes/MapPage.tsx` parses and
+  writes the query string through React Router and mirrors it into map state.
+- Ephemeral map-session state (filters, scan/LOS overlays, armed map tool,
+  layer drawer, search focus, and camera requests) lives in the route-scoped
+  `MapUiProvider` (`src/features/map/MapUiProvider.tsx`), backed by a reducer
+  and React context. Leaving `/map` or logging out unmounts the provider and
+  resets all state; there is no module-level UI store.
+- Server data is cached by TanStack Query. Zustand was removed from direct
+  dependencies; it remains only as a transitive dependency of MapLibre GL.
 
 ## Testing
 
 Vitest runs in jsdom with Testing Library and MSW. `src/test/setup.ts` starts
-and stops the shared MSW server; add per-test handlers with `server.use(...)`.
-Use `renderWithProviders` from `src/test/render.tsx` to get a query client and
-a memory router.
+and stops the shared MSW server and installs the only global jsdom shims:
+`HTMLCanvasElement.getContext` (a null canvas stub) and `ResizeObserver`.
+Radix pointer-capture and scroll (`scrollIntoView`) shims are installed per
+test file by specs that render those overlays. Add per-test handlers with
+`server.use(...)`. Use `renderWithProviders` for UI wrapped in the query
+client, theme, tooltip provider, router, auth context, and `MapUiProvider`
+(pass `mapUi` initial state when needed), or `renderApp` for the full router
+with optional `/auth/me` overrides from `src/test/render.tsx`.
+
+ESLint enables the `jsx-a11y` recommended flat config and rejects hardcoded
+Tailwind palette utilities and raw hex colour literals outside the approved
+palette/domain modules (`src/theme/chartPalette.ts`,
+`src/features/map/mapPalette.ts`, and the feature colour modules listed in
+`eslint.config.js`) and the specific tests listed there that assert exact
+colour constants. Use semantic token utilities from `src/index.css` in
+components.
 
 ## Structure
 
 ```text
 src/
-├── components/ui/  # shadcn/ui primitives
-├── lib/            # shared helpers
-├── test/           # Vitest setup, MSW server, render helper
-├── App.tsx         # app shell and routes
-├── index.css       # Tailwind entry and dark theme tokens
-└── main.tsx        # browser entry
+├── app/             # data router, route guards wiring, error boundaries, navigation config
+├── components/
+│   ├── data/        # QueryState, DataTable, FilterBar, Pagination, MetricList, etc.
+│   ├── layout/      # AppShell, MapShell, SidebarNav, MobileBottomNav, Breadcrumbs, UserMenu
+│   └── ui/          # Radix/shadcn primitives and design-system wrappers
+├── features/        # lazy route pages, hooks, forms, domain modules, and colocated tests
+├── routes/          # MapPage route composition and NotFound (feature pages are lazy-imported directly)
+├── lib/             # API client/errors, formatting, labels, query client, shared helpers
+├── theme/           # ThemeProvider, ThemeToggle, chartPalette
+├── test/            # Vitest setup, MSW server, render helpers
+├── types/           # API types
+├── App.tsx          # RouterProvider mount
+├── index.css        # Tailwind entry, tokens, font faces
+└── main.tsx         # browser entry and root providers
+```
+
+```text
+e2e/
+├── app/             # fixture smoke/axe/theme/keyboard/visual specs + routes/helpers
+├── smoke.spec.ts    # real-backend smoke flow (make frontend-e2e)
+├── live.spec.ts     # real-backend live flow
+└── watchdogs.spec.ts
+scripts/
+├── fixtures/        # deterministic API data, fixture-server.mjs, LHCI auth script
+├── check-frontend-size.mjs
+└── run-lighthouse.mjs
 ```

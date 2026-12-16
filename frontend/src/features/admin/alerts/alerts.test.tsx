@@ -1,11 +1,14 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
+import { Route, Routes } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { AdminAlertEventsPage } from '@/routes/AdminAlertEventsPage'
+import { RequireAdmin } from '@/features/auth/RequireAdmin'
+import { RequireAuth } from '@/features/auth/RequireAuth'
+import { AlertEventsPage as AdminAlertEventsPage } from '@/features/admin/alerts/AlertEventsPage'
 import { server } from '@/test/msw'
-import { renderWithProviders } from '@/test/render'
+import { renderApp, renderWithProviders } from '@/test/render'
 import type { AlertEventSummary, Role } from '@/types/api'
 
 const requests: URL[] = []
@@ -26,6 +29,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 function makeAlert(
@@ -76,8 +80,31 @@ function alertsHandler(alerts: AlertEventSummary[]) {
   })
 }
 
-function renderPage() {
-  return renderWithProviders(<AdminAlertEventsPage />, { route: '/admin/alerts' })
+function renderPage(route = '/admin/alerts') {
+  return renderWithProviders(
+    <Routes>
+      <Route element={<RequireAuth />}>
+        <Route element={<RequireAdmin />}>
+          <Route path="*" element={<AdminAlertEventsPage />} />
+        </Route>
+      </Route>
+    </Routes>,
+    { route },
+  )
+}
+
+function installMobileMatchMedia() {
+  const mediaQuery = {
+    matches: true,
+    media: '(max-width: 767px)',
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(() => false),
+  }
+  vi.stubGlobal('matchMedia', vi.fn(() => mediaQuery))
 }
 
 async function chooseStatus(
@@ -322,11 +349,20 @@ describe('AdminAlertEventsPage', () => {
 
     renderPage()
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Nie udało się pobrać alertów.',
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
     )
+    expect(alert).not.toHaveTextContent('baza danych niedostępna')
+    expect(screen.queryByTestId('alert-events-table')).not.toBeInTheDocument()
     expect(
-      screen.getByRole('button', { name: 'Spróbuj ponownie' }),
+      screen.queryByText('Brak alertów do wyświetlenia.'),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('navigation', { name: 'Paginacja' }),
+    ).not.toBeInTheDocument()
+    expect(
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
     ).toBeInTheDocument()
   })
 
@@ -339,5 +375,260 @@ describe('AdminAlertEventsPage', () => {
       await screen.findByText('Brak alertów do wyświetlenia.'),
     ).toBeInTheDocument()
     expect(screen.queryByTestId('alert-events-table')).not.toBeInTheDocument()
+  })
+
+  it('restores status and page from the URL, resets page on filter change and follows back navigation', async () => {
+    const user = userEvent.setup()
+    const alerts = Array.from({ length: 20 }, (_, index) =>
+      makeAlert({ id: `alert-${index}`, status: 'SENT' }),
+    )
+    let lastTotal = 45
+
+    server.use(
+      http.get('/api/v1/admin/alert-events', ({ request }) => {
+        const url = new URL(request.url)
+        requests.push(url)
+        return HttpResponse.json({
+          items: alerts,
+          total: lastTotal,
+          limit: Number(url.searchParams.get('limit') ?? 20),
+          offset: Number(url.searchParams.get('offset') ?? 0),
+        })
+      }),
+    )
+
+    const { router } = renderApp({
+      route: '/admin/alerts?status=FAILED&page=2',
+    })
+
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('status')).toBe('FAILED')
+      expect(last?.searchParams.get('offset')).toBe('20')
+      expect(last?.searchParams.get('limit')).toBe('20')
+    })
+    expect(await screen.findByText('Strona 2 z 3')).toBeInTheDocument()
+
+    await chooseStatus(user, 'Wszystkie statusy')
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('')
+    })
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('status')).toBeNull()
+      expect(last?.searchParams.get('offset')).toBe('0')
+    })
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('?status=FAILED&page=2')
+    })
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('status')).toBe('FAILED')
+      expect(last?.searchParams.get('offset')).toBe('20')
+    })
+    lastTotal = 45
+  })
+
+  it('drops invalid params, omits defaults with replace, and clears the status filter', async () => {
+    const user = userEvent.setup()
+    server.use(alertsHandler([makeAlert()]))
+    const { router } = renderApp({
+      route: '/admin/alerts?status=NOPE&page=0&extra=1',
+    })
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('')
+    })
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('status')).toBeNull()
+      expect(last?.searchParams.get('offset')).toBe('0')
+    })
+
+    await chooseStatus(user, 'Wysłany')
+    await waitFor(() =>
+      expect(router.state.location.search).toBe('?status=SENT'),
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Wyczyść filtry' }))
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('')
+    })
+    await waitFor(() =>
+      expect(requests.at(-1)?.searchParams.get('status')).toBeNull(),
+    )
+  })
+
+  it('shows Polish event and status labels and keeps unknown codes secondary', async () => {
+    server.use(
+      alertsHandler([
+        makeAlert({ id: 'alert-1', status: 'PENDING' }),
+        makeAlert({
+          id: 'alert-2',
+          status: 'UNKNOWN_STATUS',
+          event_type: 'UNKNOWN_EVENT',
+          title: 'Nieznane zdarzenie',
+        }),
+      ]),
+    )
+
+    renderPage()
+
+    const rows = await screen.findAllByTestId('alert-event-row')
+    expect(within(rows[0]).getByText('Oczekuje')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('Nowa stacja')).toBeInTheDocument()
+    expect(within(rows[0]).queryByText('PENDING')).not.toBeInTheDocument()
+    expect(within(rows[0]).queryByText('STATION_NEW')).not.toBeInTheDocument()
+
+    expect(
+      within(rows[1]).getAllByText('Nieznana wartość').length,
+    ).toBeGreaterThanOrEqual(2)
+    expect(within(rows[1]).getByText('UNKNOWN_STATUS')).toBeInTheDocument()
+    expect(within(rows[1]).getByText('UNKNOWN_EVENT')).toBeInTheDocument()
+  })
+
+  it('uses touch-friendly pagination and filter controls', async () => {
+    const user = userEvent.setup()
+    const alerts = Array.from({ length: 20 }, (_, index) =>
+      makeAlert({ id: `alert-${index}` }),
+    )
+
+    server.use(
+      http.get('/api/v1/admin/alert-events', ({ request }) => {
+        const url = new URL(request.url)
+        requests.push(url)
+        return HttpResponse.json({
+          items: alerts,
+          total: 45,
+          limit: 20,
+          offset: Number(url.searchParams.get('offset') ?? 0),
+        })
+      }),
+    )
+
+    renderPage()
+
+    const status = await screen.findByRole('combobox', { name: 'Status' })
+    expect(status).toHaveClass(
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:min-w-11',
+    )
+    const next = await screen.findByRole('button', {
+      name: 'Następna strona',
+    })
+    expect(next).toHaveClass(
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:min-w-11',
+    )
+    expect(next).toBeEnabled()
+
+    await user.click(next)
+    await waitFor(() => {
+      expect(requests.at(-1)?.searchParams.get('offset')).toBe('20')
+    })
+  })
+
+  it('replaces an out-of-range page with the last valid page, preserving the status filter', async () => {
+    const alerts = Array.from({ length: 45 }, (_, index) =>
+      makeAlert({
+        id: `alert-${index}`,
+        title: `Alert ${index}`,
+        status: 'SENT',
+      }),
+    )
+    server.use(
+      http.get('/api/v1/admin/alert-events', ({ request }) => {
+        const url = new URL(request.url)
+        requests.push(url)
+        const offset = Number(url.searchParams.get('offset') ?? 0)
+        const limit = Number(url.searchParams.get('limit') ?? 20)
+        return HttpResponse.json({
+          items: alerts.slice(offset, offset + limit),
+          total: alerts.length,
+          limit,
+          offset,
+        })
+      }),
+    )
+
+    const { router } = renderApp({
+      route: '/admin/alerts?status=SENT&page=99',
+    })
+
+    expect(await screen.findByText('Alert 40')).toBeInTheDocument()
+    expect(router.state.location.search).toBe('?status=SENT&page=3')
+    expect(await screen.findByText('Strona 3 z 3')).toBeInTheDocument()
+    expect(
+      screen.queryByText('Brak alertów do wyświetlenia.'),
+    ).not.toBeInTheDocument()
+    await waitFor(() => {
+      expect(requests.map((url) => url.searchParams.get('offset'))).toEqual([
+        String((99 - 1) * 20),
+        String((3 - 1) * 20),
+      ])
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(requests).toHaveLength(2)
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('?status=SENT&page=3')
+    })
+  })
+
+  it('keeps the URL and empty state when an out-of-range page has total=0', async () => {
+    server.use(alertsHandler([]))
+    const { router } = renderApp({
+      route: '/admin/alerts?status=SENT&page=4',
+    })
+
+    expect(
+      await screen.findByText('Brak alertów do wyświetlenia.'),
+    ).toBeInTheDocument()
+    expect(router.state.location.search).toBe('?status=SENT&page=4')
+    expect(
+      screen.queryByRole('navigation', { name: 'Paginacja' }),
+    ).not.toBeInTheDocument()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(requests).toHaveLength(1)
+    expect(router.state.location.search).toBe('?status=SENT&page=4')
+  })
+
+  it('renders alerts as mobile cards with Polish labels', async () => {
+    installMobileMatchMedia()
+    server.use(
+      alertsHandler([
+        makeAlert({
+          id: 'alert-1',
+          status: 'FAILED',
+          attempts: 3,
+          error: 'Discord zwrócił 500',
+          title: 'Testowy alert',
+        }),
+      ]),
+    )
+
+    renderPage()
+
+    const wrapper = await screen.findByTestId('alert-events-table')
+    expect(
+      wrapper.querySelector('[data-slot="data-table"]'),
+    ).toHaveAttribute('data-mode', 'cards')
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+
+    const card = await screen.findByTestId('alert-event-row')
+    expect(within(card).getByText('Testowy alert')).toBeInTheDocument()
+    expect(within(card).getAllByText('Błąd').length).toBeGreaterThan(0)
+    expect(within(card).getByText('Nowa stacja')).toBeInTheDocument()
+    expect(within(card).getByText('Discord zwrócił 500')).toBeInTheDocument()
+    expect(within(card).queryByText('FAILED')).not.toBeInTheDocument()
   })
 })

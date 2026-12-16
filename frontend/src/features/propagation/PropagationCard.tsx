@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
 
-import { Sparkline } from './Sparkline'
+import { Sparkline, type SeriesChartState } from './Sparkline'
 import { formatUtcDateTime, trendDelta } from './format'
 
 /** Amber badge shared by every stale card. */
@@ -16,7 +16,7 @@ export function StaleBadge({ stale }: { stale: boolean }) {
     <Badge
       variant="outline"
       data-testid="stale-badge"
-      className="border-amber-500/40 bg-amber-500/10 text-amber-300"
+      className="border-warning/40 bg-warning/10 text-warning"
       title="Ostatnia udana aktualizacja tego produktu jest starsza niż dozwolona."
     >
       Nieaktualne
@@ -69,15 +69,15 @@ export function PropagationCard({
       data-testid={id}
       aria-labelledby={titleId}
       className={cn(
-        'flex flex-col gap-4 rounded-xl border border-border bg-card p-5 shadow-sm',
+        '@container flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-card p-5 shadow-sm',
         className,
       )}
     >
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex flex-col gap-1">
-          <h3 id={titleId} className="text-sm font-semibold">
+          <h2 id={titleId} className="text-sm font-semibold">
             {title}
-          </h3>
+          </h2>
           {description ? (
             <p className="text-xs text-muted-foreground">{description}</p>
           ) : null}
@@ -115,12 +115,17 @@ export function Metric({
   return (
     <div
       className={cn(
-        'flex flex-col gap-0.5 rounded-md px-2 py-1.5',
-        highlight ? 'bg-rose-500/10 ring-1 ring-rose-500/30' : '',
+        'flex min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5',
+        highlight ? 'bg-destructive/10 ring-1 ring-destructive/30' : '',
       )}
     >
       <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className={cn('text-lg font-semibold', highlight ? 'text-rose-300' : '')}>
+      <dd
+        className={cn(
+          'text-lg font-semibold break-words',
+          highlight ? 'text-destructive' : '',
+        )}
+      >
         {value}
       </dd>
       {sub ? <dd className="text-xs text-muted-foreground">{sub}</dd> : null}
@@ -137,6 +142,7 @@ export function MiniTrend({
   digits = 1,
   zeroLine = false,
   testId,
+  state,
 }: {
   label: string
   values: number[]
@@ -146,11 +152,12 @@ export function MiniTrend({
   digits?: 0 | 1 | 2
   zeroLine?: boolean
   testId?: string
+  state?: SeriesChartState
 }) {
   const delta = trendDelta(values, unit, digits)
 
   return (
-    <div className="flex flex-col gap-0.5">
+    <div className="flex min-w-0 flex-col gap-0.5">
       <div className="flex items-baseline justify-between gap-2 text-xs">
         <span className="text-muted-foreground">{label}</span>
         <span className="text-muted-foreground">{windowLabel}</span>
@@ -161,6 +168,7 @@ export function MiniTrend({
         colour={colour}
         testId={testId}
         zeroLine={zeroLine}
+        {...(state ?? {})}
       />
       {delta ? (
         <span className="text-[11px] text-muted-foreground">

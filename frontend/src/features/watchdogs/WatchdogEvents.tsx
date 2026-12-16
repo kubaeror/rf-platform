@@ -1,126 +1,133 @@
-import { Badge } from '@/components/ui/badge'
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
+  DataTable,
+  type DataTableColumn,
+} from '@/components/data/data-table'
+import { EmptyState } from '@/components/data/empty-state'
+import { LoadingState } from '@/components/data/loading-state'
+import { QueryState } from '@/components/data/query-state'
+import { StatusBadge, type StatusTone } from '@/components/data/status-badge'
 import { EMPTY_VALUE, formatDateTime } from '@/lib/format'
+import { labelOf } from '@/lib/labels'
 import type { AlertEventSummary } from '@/types/api'
 
-import {
-  alertEventStatusLabel,
-  useWatchdogEvents,
-  watchdogEventLabel,
-} from './useWatchdogs'
+import { useWatchdogEvents } from './useWatchdogs'
 
-function statusVariant(status: string) {
+function statusTone(status: string): StatusTone {
   if (status === 'SENT') {
-    return 'secondary' as const
+    return 'success'
   }
 
   if (status === 'FAILED') {
-    return 'destructive' as const
+    return 'danger'
   }
 
-  return 'outline' as const
+  if (status === 'PENDING') {
+    return 'warning'
+  }
+
+  return 'neutral'
 }
 
-function EventTable({ events }: { events: AlertEventSummary[] }) {
-  return (
-    <Table data-testid="watchdog-events-table" aria-label="Ostatnie alerty">
-      <TableHeader>
-        <TableRow>
-          <TableHead>Czas</TableHead>
-          <TableHead>Zdarzenie</TableHead>
-          <TableHead>Tytuł</TableHead>
-          <TableHead>Status</TableHead>
-          <TableHead>Próby</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {events.map((event) => (
-          <TableRow key={event.id} data-testid="watchdog-event-row">
-            <TableCell className="text-muted-foreground">
-              {formatDateTime(event.created_at)}
-            </TableCell>
-            <TableCell>{watchdogEventLabel(event.event_type)}</TableCell>
-            <TableCell className="max-w-96 whitespace-normal">
-              {event.title || EMPTY_VALUE}
-            </TableCell>
-            <TableCell>
-              <Badge variant={statusVariant(event.status)}>
-                {alertEventStatusLabel(event.status)}
-              </Badge>
-            </TableCell>
-            <TableCell className="text-muted-foreground">
-              {event.attempts}
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
-  )
-}
+const eventColumns: DataTableColumn<AlertEventSummary>[] = [
+  {
+    id: 'created',
+    header: 'Czas',
+    mobile: 'meta',
+    cell: (event) => (
+      <span className="text-muted-foreground">
+        {formatDateTime(event.created_at)}
+      </span>
+    ),
+  },
+  {
+    id: 'event',
+    header: 'Zdarzenie',
+    mobile: 'meta',
+    cell: (event) => labelOf('watchdogEvent', event.event_type),
+  },
+  {
+    id: 'title',
+    header: 'Tytuł',
+    mobile: 'title',
+    cell: (event) => (
+      <span className="break-words">{event.title || EMPTY_VALUE}</span>
+    ),
+  },
+  {
+    id: 'status',
+    header: 'Status',
+    mobile: 'meta',
+    cell: (event) => (
+      <StatusBadge tone={statusTone(event.status)}>
+        {labelOf('alertEventStatus', event.status)}
+      </StatusBadge>
+    ),
+  },
+  {
+    id: 'attempts',
+    header: 'Próby',
+    align: 'right',
+    mobile: 'meta',
+    cell: (event) => (
+      <span className="text-muted-foreground tabular-nums">
+        {event.attempts}
+      </span>
+    ),
+  },
+]
 
 export interface WatchdogEventsProps {
-  watchdogId?: string
+  /**
+   * True when the admin list above shows watchdogs owned by every user. The
+   * events API only returns the current user's alerts, so the heading and
+   * description must say so instead of implying an all-users event log.
+   */
+  showAllUsers?: boolean
 }
 
 /** The recent alert outbox rows; endpoints and payloads are never rendered. */
-export function WatchdogEvents({ watchdogId }: WatchdogEventsProps) {
-  const { data, isPending, isError, refetch } = useWatchdogEvents(watchdogId)
+export function WatchdogEvents({ showAllUsers = false }: WatchdogEventsProps) {
+  const { data, isPending, isError, error, refetch } = useWatchdogEvents()
   const events = data?.items ?? []
+  const title = showAllUsers ? 'Twoje ostatnie alerty' : 'Ostatnie alerty'
+  const description = showAllUsers
+    ? 'Alerty dotyczą wyłącznie Twoich watchdogów — nie obejmują watchdogów innych użytkowników.'
+    : 'Ostatnie zdarzenia zakolejkowane dla Twoich watchdogów.'
 
   return (
     <section
       aria-labelledby="watchdog-events-title"
-      className="flex flex-col gap-3"
+      className="flex min-w-0 flex-col gap-3"
     >
-      <div className="flex flex-col gap-1">
-        <h3 id="watchdog-events-title" className="text-base font-semibold">
-          Ostatnie alerty
-        </h3>
-        <p className="text-sm text-muted-foreground">
-          Ostatnie zdarzenia zakolejkowane dla Twoich watchdogów.
+      <div className="flex min-w-0 flex-col gap-1">
+        <h2 id="watchdog-events-title" className="text-base font-semibold">
+          {title}
+        </h2>
+        <p className="text-sm break-words text-muted-foreground">
+          {description}
         </p>
       </div>
 
-      {isError ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
-        >
-          <p>Nie udało się pobrać ostatnich alertów.</p>
-          <button
-            type="button"
-            className="mt-2 min-h-8 underline underline-offset-4"
-            onClick={() => void refetch()}
-          >
-            Spróbuj ponownie
-          </button>
+      <QueryState
+        isPending={isPending}
+        isError={isError}
+        error={error}
+        onRetry={() => refetch({ throwOnError: true })}
+        errorFallback="Nie udało się pobrać ostatnich alertów."
+        isEmpty={events.length === 0}
+        loading={<LoadingState variant="table" />}
+        empty={<EmptyState title="Brak ostatnich alertów." />}
+      >
+        <div data-testid="watchdog-events-table" className="min-w-0">
+          <DataTable
+            rows={events}
+            columns={eventColumns}
+            rowKey={(event) => event.id}
+            rowTestId={() => 'watchdog-event-row'}
+            ariaLabel={title}
+          />
         </div>
-      ) : null}
-
-      {isPending ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie alertów…
-        </p>
-      ) : null}
-
-      {!isPending && !isError && events.length === 0 ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Brak ostatnich alertów.
-        </p>
-      ) : null}
-
-      {!isError && events.length > 0 ? (
-        <div className="rounded-lg border border-border">
-          <EventTable events={events} />
-        </div>
-      ) : null}
+      </QueryState>
     </section>
   )
 }

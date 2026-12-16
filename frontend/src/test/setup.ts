@@ -25,6 +25,20 @@ beforeAll(() => {
 })
 
 beforeAll(() => {
+  // Radix Popper (Tooltip) observes trigger sizes in a layout effect.
+  if (typeof globalThis.ResizeObserver === 'undefined') {
+    class ResizeObserverStub {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+
+    globalThis.ResizeObserver =
+      ResizeObserverStub as unknown as typeof ResizeObserver
+  }
+})
+
+beforeAll(() => {
   server.listen({ onUnhandledFrame: 'error' })
 })
 

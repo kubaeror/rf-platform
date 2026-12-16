@@ -1,7 +1,89 @@
+import type { Theme } from '@/theme/theme'
+
 /** Map-wide configuration shared by the imperative MapLibre helpers. */
 
-export const MAP_STYLE_URL =
-  import.meta.env.VITE_MAP_STYLE_URL ?? 'https://tiles.openfreemap.org/styles/dark'
+const DEFAULT_LIGHT_STYLE_URL =
+  'https://tiles.openfreemap.org/styles/positron'
+const DEFAULT_DARK_STYLE_URL = 'https://tiles.openfreemap.org/styles/dark'
+
+/**
+ * Runtime overrides injected by the deterministic fixture server
+ * (`scripts/fixtures/fixture-server.mjs`) so Playwright/Lighthouse exercise
+ * the map without external tile requests. They are honored only when the
+ * bundle is built with `VITE_FIXTURE_MODE=true` (the fixture Playwright and
+ * Lighthouse builds set it); production and Docker builds leave the flag unset
+ * and ignore any injected globals in favor of the build-time Vite variables.
+ */
+interface RuntimeMapStyleConfig {
+  __RF_MAP_STYLE_LIGHT_URL__?: string
+  __RF_MAP_STYLE_DARK_URL__?: string
+}
+
+/** Resolve the MapLibre style for the active UI theme. */
+export function getMapStyleUrl(theme: Theme): string {
+  const runtime = globalThis as typeof globalThis & RuntimeMapStyleConfig
+  // Vite folds this to a constant at build time so production bundles drop
+  // the runtime override branch entirely.
+  const useFixtureOverrides = import.meta.env.VITE_FIXTURE_MODE === 'true'
+
+  if (theme === 'dark') {
+    const fixtureUrl = useFixtureOverrides
+      ? runtime.__RF_MAP_STYLE_DARK_URL__
+      : undefined
+
+    return (
+      fixtureUrl ??
+      import.meta.env.VITE_MAP_STYLE_DARK_URL ??
+      DEFAULT_DARK_STYLE_URL
+    )
+  }
+
+  const fixtureUrl = useFixtureOverrides
+    ? runtime.__RF_MAP_STYLE_LIGHT_URL__
+    : undefined
+
+  return (
+    fixtureUrl ??
+    import.meta.env.VITE_MAP_STYLE_LIGHT_URL ??
+    DEFAULT_LIGHT_STYLE_URL
+  )
+}
+
+/**
+ * Polish translations for MapLibre's built-in controls and popup chrome.
+ * Passed through `MapOptions.locale` so native control titles/labels are
+ * localized alongside the custom React control rail.
+ */
+export const POLISH_MAP_LOCALE: Record<string, string> = {
+  'AttributionControl.ToggleAttribution': 'Pokaż lub ukryj atrybucję',
+  'AttributionControl.MapFeedback': 'Przekaż opinię o mapie',
+  'FullscreenControl.Enter': 'Włącz pełny ekran',
+  'FullscreenControl.Exit': 'Wyłącz pełny ekran',
+  'GeolocateControl.FindMyLocation': 'Znajdź moją lokalizację',
+  'GeolocateControl.LocationNotAvailable': 'Lokalizacja jest niedostępna',
+  'LogoControl.Title': 'Logo MapLibre',
+  'Map.Title': 'Mapa',
+  'Marker.Title': 'Znacznik mapy',
+  'NavigationControl.ResetBearing': 'Ustaw północ',
+  'NavigationControl.ZoomIn': 'Przybliż mapę',
+  'NavigationControl.ZoomOut': 'Oddal mapę',
+  'Popup.Close': 'Zamknij okno',
+  'ScaleControl.Feet': 'ft',
+  'ScaleControl.Meters': 'm',
+  'ScaleControl.Kilometers': 'km',
+  'ScaleControl.Miles': 'mi',
+  'ScaleControl.NauticalMiles': 'nm',
+  'GlobeControl.Enable': 'Włącz widok globusa',
+  'GlobeControl.Disable': 'Wyłącz widok globusa',
+  'TerrainControl.Enable': 'Włącz rzeźbę terenu',
+  'TerrainControl.Disable': 'Wyłącz rzeźbę terenu',
+  'CooperativeGesturesHandler.WindowsHelpText':
+    'Użyj Ctrl i kółka myszy, aby zmienić zbliżenie mapy',
+  'CooperativeGesturesHandler.MacHelpText':
+    'Użyj ⌘ i kółka myszy, aby zmienić zbliżenie mapy',
+  'CooperativeGesturesHandler.MobileHelpText':
+    'Użyj dwóch palców, aby przesunąć mapę',
+}
 
 /** MVT sources stop at this zoom; MapLibre overzooms beyond it. */
 export const MAX_ZOOM = 14

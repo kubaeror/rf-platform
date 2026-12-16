@@ -1,6 +1,8 @@
 import type { ExpressionSpecification } from '@maplibre/maplibre-gl-style-spec'
 
+import type { StatusTone } from '@/components/data/status-badge'
 import { EMPTY_VALUE, formatDateTime } from '@/lib/format'
+import { isKnownLabel, labelOf } from '@/lib/labels'
 
 /**
  * Exact Phase C13a attribution. RIPE Atlas data is published by RIPE NCC for
@@ -8,6 +10,7 @@ import { EMPTY_VALUE, formatDateTime } from '@/lib/format'
  */
 export const ATLAS_ATTRIBUTION = 'RIPE Atlas, RIPE NCC'
 export const ATLAS_LAYER_LABEL = 'RIPE Atlas probes'
+export const ATLAS_ANCHOR_LABEL = 'Kotwica'
 export const ATLAS_TERMS_URL =
   'https://www.ripe.net/about-us/legal/ripe-atlas-service-terms-and-conditions/'
 export const ATLAS_EXTERNAL_URL_PREFIX = 'https://atlas.ripe.net/probes/'
@@ -31,22 +34,13 @@ export const ATLAS_STATUS_COLORS = {
 
 export type AtlasStatus = keyof typeof ATLAS_STATUS_COLORS
 
-const ATLAS_STATUS_LABELS: Record<AtlasStatus, string> = {
-  connected: 'Połączony',
-  disconnected: 'Rozłączony',
-  abandoned: 'Porzucony',
-  never_connected: 'Nigdy niepołączony',
-  written_off: 'Wycofany',
-  other: 'Inny',
-}
-
 export const ATLAS_STATUS_LEGEND: readonly {
   status: AtlasStatus
   label: string
   color: string
 }[] = (Object.keys(ATLAS_STATUS_COLORS) as AtlasStatus[]).map((status) => ({
   status,
-  label: ATLAS_STATUS_LABELS[status],
+  label: labelOf('atlasStatus', status),
   color: ATLAS_STATUS_COLORS[status],
 }))
 
@@ -72,7 +66,23 @@ export function normalizeAtlasStatus(value: unknown): AtlasStatus {
 
 /** Polish label for a probe status. */
 export function atlasStatusLabel(value: unknown): string {
-  return ATLAS_STATUS_LABELS[normalizeAtlasStatus(value)]
+  return labelOf('atlasStatus', normalizeAtlasStatus(value))
+}
+
+/** Semantic badge tone for a probe status. */
+export function atlasStatusTone(value: unknown): StatusTone {
+  switch (normalizeAtlasStatus(value)) {
+    case 'connected':
+      return 'success'
+    case 'disconnected':
+      return 'warning'
+    case 'never_connected':
+      return 'danger'
+    case 'written_off':
+      return 'info'
+    default:
+      return 'neutral'
+  }
 }
 
 /** Badge variant for a probe status. */
@@ -156,10 +166,26 @@ function booleanOrNull(value: unknown): boolean | null {
   return null
 }
 
+/** Polish label for a known RIPE Atlas source tag; free-form tags stay intact. */
+export function atlasTagLabel(value: unknown): string {
+  const raw = text(value)
+
+  if (raw === null) {
+    return EMPTY_VALUE
+  }
+
+  const normalized = raw.toLowerCase()
+
+  return isKnownLabel('atlasTag', normalized)
+    ? labelOf('atlasTag', normalized)
+    : raw
+}
+
 /**
  * Join public tag names. The JSON API returns an array, while the MVT flattens
- * the same values into a comma-joined string; duplicates are removed so a
- * slug/name pair cannot appear twice.
+ * the same values into a comma-joined string; known source tags are
+ * translated, and duplicates are removed so a slug/name pair cannot appear
+ * twice.
  */
 export function formatAtlasTags(value: unknown): string {
   const values = Array.isArray(value)
@@ -172,7 +198,8 @@ export function formatAtlasTags(value: unknown): string {
     ...new Set(
       values
         .map((tag) => text(tag))
-        .filter((tag): tag is string => tag !== null),
+        .filter((tag): tag is string => tag !== null)
+        .map((tag) => atlasTagLabel(tag)),
     ),
   ]
 
@@ -272,15 +299,10 @@ function popupRowsHtml(rows: [string, string][]): string {
     .join('')
 }
 
-/**
- * Popup for one `atlas_probes` feature. Only the enriched MVT properties are
- * read: probe id, status, ASN v4, anchor flag, tags, country, first/last
- * connection and total uptime. Absent source values are hidden, never
- * rendered as invented coordinates or dates.
- */
-export function atlasProbePopupHtml(
+/** Polish tile rows shared by the map popup and accessible feature panel. */
+export function atlasProbeDetailRows(
   properties: Record<string, unknown>,
-): string {
+): [string, string][] {
   const rows: [string, string][] = []
   const probeId = text(properties.probe_id)
   const status = text(properties.status)
@@ -294,7 +316,6 @@ export function atlasProbePopupHtml(
   )
   const lastConnected = formatDateTime(text(properties.last_connected) ?? null)
   const uptime = formatAtlasUptime(properties.total_uptime)
-  const externalUrl = atlasProbeExternalUrl(properties.probe_id)
 
   if (probeId !== null) {
     rows.push(['ID', probeId])
@@ -306,7 +327,7 @@ export function atlasProbePopupHtml(
     rows.push(['ASN', String(asn)])
   }
   if (anchor !== null) {
-    rows.push(['Anchor', anchor ? 'Tak' : 'Nie'])
+    rows.push([ATLAS_ANCHOR_LABEL, anchor ? 'Tak' : 'Nie'])
   }
   if (tags !== EMPTY_VALUE) {
     rows.push(['Tagi', tags])
@@ -324,6 +345,21 @@ export function atlasProbePopupHtml(
     rows.push(['Czas działania', uptime])
   }
   rows.push(['Atrybucja', ATLAS_ATTRIBUTION])
+
+  return rows
+}
+
+/**
+ * Popup for one `atlas_probes` feature. Only the enriched MVT properties are
+ * read: probe id, status, ASN v4, anchor flag, tags, country, first/last
+ * connection and total uptime. Absent source values are hidden, never
+ * rendered as invented coordinates or dates.
+ */
+export function atlasProbePopupHtml(
+  properties: Record<string, unknown>,
+): string {
+  const rows = atlasProbeDetailRows(properties)
+  const externalUrl = atlasProbeExternalUrl(properties.probe_id)
 
   const link = externalUrl
     ? `<p class="rf-popup__link"><a href="${escapeHtml(

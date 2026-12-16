@@ -1,16 +1,26 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { SelectItem } from '@/components/ui/select'
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
+  DataTable,
+  type DataTableColumn,
+} from '@/components/data/data-table'
+import { ErrorState } from '@/components/data/error-state'
+import { FilterBar } from '@/components/data/filter-bar'
+import { LoadingState } from '@/components/data/loading-state'
+import { Pagination } from '@/components/data/pagination'
+import { QueryState } from '@/components/data/query-state'
+import { SearchField } from '@/components/data/search-field'
+import { StatusBadge } from '@/components/data/status-badge'
+import { Badge } from '@/components/ui/badge'
+import { Field } from '@/components/ui/field'
+import { SegmentedControl } from '@/components/ui/segmented-control'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { EMPTY_VALUE, formatFrequencyHz } from '@/lib/format'
 import type {
   AmateurNetwork,
@@ -18,27 +28,43 @@ import type {
   AmateurReflector,
   AmateurTalkgroup,
 } from '@/types/api'
+
 import {
-  FilterSelect,
-  Pagination,
-  SearchField,
-} from '@/features/broadcast/BroadcastListParts'
+  OpenDataAttribution,
+  OpenDataEmptyState,
+  OpenDataNote,
+} from '@/features/open-data/OpenDataParts'
 import {
-  OPEN_DATA_PAGE_SIZE,
-  useDebouncedValue,
-} from '@/features/open-data/useOpenData'
+  buildAmateurSearch,
+  emptyAmateurSearch,
+  OPEN_DATA_ALL,
+  parseAmateurSearch,
+  type AmateurSearch,
+} from '@/features/open-data/openDataSearch'
+import { OPEN_DATA_PAGE_SIZE } from '@/features/open-data/useOpenData'
+import {
+  useDebouncedUrlField,
+  useSectionSearch,
+  type SectionSearchController,
+} from '@/features/open-data/useOpenDataSearch'
 
 import {
   AMATEUR_ALLSTAR_ATTRIBUTION,
   AMATEUR_BRANDMEISTER_ATTRIBUTION,
+  AMATEUR_COUNTRY_ALL,
+  AMATEUR_COUNTRY_DEFAULT,
   AMATEUR_DVREF_PENDING,
   AMATEUR_M17_ATTRIBUTION,
+  AMATEUR_MODES,
   AMATEUR_PZK_ATTRIBUTION,
+  AMATEUR_SEGMENTS,
+  AMATEUR_STATUSES,
   amateurStatusLabel,
-  amateurStatusVariant,
+  amateurStatusTone,
   formatAmateurLocation,
   formatAmateurRxHz,
   formatAmateurUpdated,
+  type AmateurSegment,
 } from './amateur'
 import {
   useAmateurNetworks,
@@ -47,50 +73,28 @@ import {
   useAmateurTalkgroups,
 } from './useAmateur'
 
-const ALL = 'ALL'
-export const AMATEUR_COUNTRY_DEFAULT = 'PL'
-const COUNTRY_ALL = 'all'
+export {
+  AMATEUR_COUNTRY_DEFAULT,
+  AMATEUR_MODES,
+  AMATEUR_STATUSES,
+} from './amateur'
 
-type AmateurSegment = 'talkgroups' | 'nodes' | 'reflectors'
+const SEGMENT_LABELS: Record<AmateurSegment, string> = {
+  talkgroups: 'Talkgrupy',
+  nodes: 'Węzły',
+  reflectors: 'Reflektory',
+}
 
-const SEGMENTS: readonly { key: AmateurSegment; label: string }[] = [
-  { key: 'talkgroups', label: 'Talkgrupy' },
-  { key: 'nodes', label: 'Węzły' },
-  { key: 'reflectors', label: 'Reflektory' },
-]
+const SEGMENT_OPTIONS = AMATEUR_SEGMENTS.map((segment) => ({
+  value: segment,
+  label: SEGMENT_LABELS[segment],
+}))
 
 const SEGMENT_NETWORKS: Record<AmateurSegment, readonly string[]> = {
   talkgroups: ['BRANDMEISTER'],
   nodes: ['PZK', 'ALLSTAR'],
   reflectors: ['M17'],
 }
-
-/** Modes decoded from the PZK mode bitmask and exposed by the summary API. */
-export const AMATEUR_MODES = [
-  'FM',
-  'D-STAR',
-  'ATV',
-  'DMR',
-  'P25',
-  'C4FM',
-  'TETRA',
-  'M17',
-  'AllStar',
-] as const
-
-export const AMATEUR_STATUSES = [
-  'on_air',
-  'off_air',
-  'unknown',
-  'testing',
-  'building',
-  'planned',
-] as const
-
-const COUNTRY_OPTIONS = [
-  { value: AMATEUR_COUNTRY_DEFAULT, label: 'Polska' },
-  { value: COUNTRY_ALL, label: 'Cały świat' },
-] as const
 
 function Attribution({ segment }: { segment: AmateurSegment }) {
   const lines =
@@ -101,14 +105,13 @@ function Attribution({ segment }: { segment: AmateurSegment }) {
         : [AMATEUR_M17_ATTRIBUTION]
 
   return (
-    <div
-      data-testid="amateur-attribution"
-      className="flex flex-col gap-0.5 text-xs text-muted-foreground"
-    >
+    <OpenDataAttribution testId="amateur-attribution">
       {lines.map((line) => (
-        <p key={line}>{line}</p>
+        <p key={line} className="break-words">
+          {line}
+        </p>
       ))}
-    </div>
+    </OpenDataAttribution>
   )
 }
 
@@ -121,7 +124,7 @@ function NetworkOptions({
 }) {
   return (
     <>
-      <SelectItem value={ALL}>Wszystkie sieci</SelectItem>
+      <SelectItem value={OPEN_DATA_ALL}>Wszystkie sieci</SelectItem>
       {networks
         .filter(
           (network) =>
@@ -139,7 +142,7 @@ function NetworkOptions({
 function StatusOptions() {
   return (
     <>
-      <SelectItem value={ALL}>Wszystkie statusy</SelectItem>
+      <SelectItem value={OPEN_DATA_ALL}>Wszystkie statusy</SelectItem>
       {AMATEUR_STATUSES.map((status) => (
         <SelectItem key={status} value={status}>
           {amateurStatusLabel(status)}
@@ -149,195 +152,36 @@ function StatusOptions() {
   )
 }
 
-function CountryOptions() {
-  return (
-    <>
-      {COUNTRY_OPTIONS.map((option) => (
-        <SelectItem key={option.value} value={option.value}>
-          {option.label}
-        </SelectItem>
-      ))}
-    </>
-  )
-}
-
-function PanelFeedback({
-  label,
-  isPending,
-  isError,
-  isFetching,
-  hasRows,
-  hasActiveFilters,
-  onRetry,
+function CountryField({
+  id,
+  value,
+  ariaLabel,
+  onChange,
 }: {
-  label: string
-  isPending: boolean
-  isError: boolean
-  isFetching: boolean
-  hasRows: boolean
-  hasActiveFilters: boolean
-  onRetry: () => void
+  id: string
+  value: string
+  ariaLabel: string
+  onChange: (value: string) => void
 }) {
-  if (isError) {
-    return (
-      <div
-        role="alert"
-        className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
-      >
-        <p>
-          {hasRows
-            ? `Nie udało się odświeżyć ${label}. Pokazuję ostatnie znane dane.`
-            : `Nie udało się pobrać ${label}.`}
-        </p>
-        <button
-          type="button"
-          className="mt-2 min-h-8 underline underline-offset-4"
-          onClick={onRetry}
-        >
-          Spróbuj ponownie
-        </button>
-      </div>
-    )
-  }
-
-  if (isPending) {
-    return (
-      <p role="status" className="text-sm text-muted-foreground">
-        {`Ładowanie ${label}…`}
-      </p>
-    )
-  }
-
-  if (!isFetching && !hasRows) {
-    return (
-      <p role="status" className="text-sm text-muted-foreground">
-        {hasActiveFilters
-          ? 'Brak wyników spełniających wybrane filtry.'
-          : 'Brak danych — worker nie uruchomił się jeszcze.'}
-      </p>
-    )
-  }
-
-  return null
-}
-
-function TalkgroupsTable({ talkgroups }: { talkgroups: AmateurTalkgroup[] }) {
   return (
-    <div className="rounded-lg border border-border">
-      <Table data-testid="amateur-talkgroups-table">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Sieć</TableHead>
-            <TableHead>TGID</TableHead>
-            <TableHead>Nazwa</TableHead>
-            <TableHead>Licencja i atrybucja</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {talkgroups.map((talkgroup) => (
-            <TableRow key={talkgroup.id} data-testid="amateur-talkgroup-row">
-              <TableCell>{talkgroup.network_name}</TableCell>
-              <TableCell>
-                <code className="font-mono text-sm">{talkgroup.tgid}</code>
-              </TableCell>
-              <TableCell>
-                <div className="flex max-w-96 flex-col gap-0.5 whitespace-normal">
-                  <span className="font-medium">{talkgroup.name}</span>
-                  {talkgroup.description ? (
-                    <span className="text-xs text-muted-foreground">
-                      {talkgroup.description}
-                    </span>
-                  ) : null}
-                </div>
-              </TableCell>
-              <TableCell className="max-w-72 whitespace-normal text-xs text-muted-foreground">
-                {`${talkgroup.license ?? EMPTY_VALUE} · ${
-                  talkgroup.attribution ?? EMPTY_VALUE
-                }`}
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
-  )
-}
-
-function TalkgroupsPanel({ networks }: { networks: AmateurNetwork[] }) {
-  const [network, setNetwork] = useState(ALL)
-  const [search, setSearch] = useState('')
-  const [offset, setOffset] = useState(0)
-  const query = useDebouncedValue(search).trim()
-
-  const params = useMemo(
-    () => ({
-      network: network === ALL ? undefined : network,
-      q: query || undefined,
-      limit: OPEN_DATA_PAGE_SIZE,
-      offset,
-    }),
-    [network, offset, query],
-  )
-  const { data, isPending, isError, isFetching, refetch } =
-    useAmateurTalkgroups(params)
-  const items = data?.items ?? []
-  const hasActiveFilters = network !== ALL || search.trim() !== ''
-
-  function clearFilters() {
-    setNetwork(ALL)
-    setSearch('')
-    setOffset(0)
-  }
-
-  return (
-    <div className="flex flex-col gap-4" data-testid="open-data-amateur-talkgroups">
-      <div className="flex flex-wrap items-end gap-3">
-        <SearchField
-          ariaLabel="Szukaj talkgrup"
-          placeholder="nazwa talkgrupy"
-          value={search}
-          onChange={(value) => {
-            setOffset(0)
-            setSearch(value)
-          }}
-        />
-        <FilterSelect
-          label="Sieć"
-          ariaLabel="Filtr sieci amatorskiej"
-          value={network}
-          onChange={(value) => {
-            setOffset(0)
-            setNetwork(value)
-          }}
-        >
-          <NetworkOptions networks={networks} allowed={SEGMENT_NETWORKS.talkgroups} />
-        </FilterSelect>
-        {hasActiveFilters ? (
-          <Button type="button" variant="ghost" size="sm" onClick={clearFilters}>
-            Wyczyść filtry
-          </Button>
-        ) : null}
-      </div>
-
-      <PanelFeedback
-        label="talkgrup"
-        isPending={isPending}
-        isError={isError}
-        isFetching={isFetching}
-        hasRows={items.length > 0}
-        hasActiveFilters={hasActiveFilters}
-        onRetry={() => void refetch()}
-      />
-
-      {items.length > 0 ? <TalkgroupsTable talkgroups={items} /> : null}
-
-      <Pagination
-        total={data?.total ?? 0}
-        offset={offset}
-        isFetching={isFetching}
-        onOffsetChange={setOffset}
-      />
-    </div>
+    <Field id={id} label="Kraj" className="min-w-0 flex-1 basis-full sm:basis-48">
+      {({ id: controlId, ...controlProps }) => (
+        <Select value={value} onValueChange={onChange}>
+          <SelectTrigger
+            id={controlId}
+            {...controlProps}
+            aria-label={ariaLabel}
+            className="w-full min-w-0"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={AMATEUR_COUNTRY_DEFAULT}>Polska</SelectItem>
+            <SelectItem value={AMATEUR_COUNTRY_ALL}>Cały świat</SelectItem>
+          </SelectContent>
+        </Select>
+      )}
+    </Field>
   )
 }
 
@@ -347,7 +191,7 @@ function ModesCell({ modes }: { modes: string[] }) {
   }
 
   return (
-    <div className="flex flex-wrap gap-1">
+    <div className="flex min-w-0 flex-wrap gap-1">
       {modes.map((mode) => (
         <Badge key={mode} variant="outline">
           {mode}
@@ -357,351 +201,659 @@ function ModesCell({ modes }: { modes: string[] }) {
   )
 }
 
-function NodesTable({ nodes }: { nodes: AmateurNode[] }) {
-  return (
-    <div className="rounded-lg border border-border">
-      <Table data-testid="amateur-nodes-table">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Znak wywoławczy</TableHead>
-            <TableHead>Sieć</TableHead>
-            <TableHead>Tryby</TableHead>
-            <TableHead className="text-right">TX</TableHead>
-            <TableHead className="text-right">RX</TableHead>
-            <TableHead>Lokalizacja</TableHead>
-            <TableHead>Status</TableHead>
-            <TableHead>Aktualizacja</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {nodes.map((node) => (
-            <TableRow key={node.id} data-testid="amateur-node-row">
-              <TableCell>
-                <div className="flex flex-col gap-0.5">
-                  <span className="font-medium">
-                    {node.callsign ?? EMPTY_VALUE}
-                  </span>
-                  {node.name ? (
-                    <span className="text-xs text-muted-foreground">
-                      {node.name}
-                    </span>
-                  ) : null}
-                </div>
-              </TableCell>
-              <TableCell>{node.network_name}</TableCell>
-              <TableCell>
-                <ModesCell modes={node.modes} />
-              </TableCell>
-              <TableCell className="text-right">
-                {formatFrequencyHz(node.freq_hz)}
-              </TableCell>
-              <TableCell className="text-right">
-                {formatAmateurRxHz(node.freq_hz, node.offset_hz)}
-              </TableCell>
-              <TableCell className="max-w-64 whitespace-normal">
-                {formatAmateurLocation(
-                  node.location_text,
-                  node.lat,
-                  node.lon,
-                )}
-              </TableCell>
-              <TableCell>
-                {node.status ? (
-                  <Badge variant={amateurStatusVariant(node.status)}>
-                    {amateurStatusLabel(node.status)}
-                  </Badge>
-                ) : (
-                  EMPTY_VALUE
-                )}
-              </TableCell>
-              <TableCell className="text-muted-foreground">
-                {formatAmateurUpdated(node.last_seen_at, node.fetched_at)}
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
-  )
-}
-
-function NodesPanel({ networks }: { networks: AmateurNetwork[] }) {
-  const [network, setNetwork] = useState(ALL)
-  const [mode, setMode] = useState(ALL)
-  const [country, setCountry] = useState(AMATEUR_COUNTRY_DEFAULT)
-  const [status, setStatus] = useState(ALL)
-  const [search, setSearch] = useState('')
-  const [offset, setOffset] = useState(0)
-  const query = useDebouncedValue(search).trim()
-
-  const params = useMemo(
-    () => ({
-      network: network === ALL ? undefined : network,
-      mode: mode === ALL ? undefined : mode,
-      country,
-      status: status === ALL ? undefined : status,
-      q: query || undefined,
-      limit: OPEN_DATA_PAGE_SIZE,
-      offset,
-    }),
-    [country, mode, network, offset, query, status],
-  )
-  const { data, isPending, isError, isFetching, refetch } =
-    useAmateurNodes(params)
-  const items = data?.items ?? []
-  const hasActiveFilters =
-    network !== ALL ||
-    mode !== ALL ||
-    country !== AMATEUR_COUNTRY_DEFAULT ||
-    status !== ALL ||
-    search.trim() !== ''
-
-  function clearFilters() {
-    setNetwork(ALL)
-    setMode(ALL)
-    setCountry(AMATEUR_COUNTRY_DEFAULT)
-    setStatus(ALL)
-    setSearch('')
-    setOffset(0)
-  }
-
-  return (
-    <div className="flex flex-col gap-4" data-testid="open-data-amateur-nodes">
-      <div className="flex flex-wrap items-end gap-3">
-        <SearchField
-          ariaLabel="Szukaj węzłów"
-          placeholder="znak, nazwa lub lokalizacja"
-          value={search}
-          onChange={(value) => {
-            setOffset(0)
-            setSearch(value)
-          }}
-        />
-        <FilterSelect
-          label="Sieć"
-          ariaLabel="Filtr sieci amatorskiej"
-          value={network}
-          onChange={(value) => {
-            setOffset(0)
-            setNetwork(value)
-          }}
-        >
-          <NetworkOptions networks={networks} allowed={SEGMENT_NETWORKS.nodes} />
-        </FilterSelect>
-        <FilterSelect
-          label="Tryb"
-          ariaLabel="Filtr trybu węzła"
-          value={mode}
-          onChange={(value) => {
-            setOffset(0)
-            setMode(value)
-          }}
-        >
-          <SelectItem value={ALL}>Wszystkie tryby</SelectItem>
-          {AMATEUR_MODES.map((option) => (
-            <SelectItem key={option} value={option}>
-              {option}
-            </SelectItem>
-          ))}
-        </FilterSelect>
-        <FilterSelect
-          label="Kraj"
-          ariaLabel="Filtr kraju węzłów"
-          value={country}
-          onChange={(value) => {
-            setOffset(0)
-            setCountry(value)
-          }}
-        >
-          <CountryOptions />
-        </FilterSelect>
-        <FilterSelect
-          label="Status"
-          ariaLabel="Filtr statusu węzła"
-          value={status}
-          onChange={(value) => {
-            setOffset(0)
-            setStatus(value)
-          }}
-        >
-          <StatusOptions />
-        </FilterSelect>
-        {hasActiveFilters ? (
-          <Button type="button" variant="ghost" size="sm" onClick={clearFilters}>
-            Wyczyść filtry
-          </Button>
+const talkgroupColumns: DataTableColumn<AmateurTalkgroup>[] = [
+  {
+    id: 'network',
+    header: 'Sieć',
+    mobile: 'meta',
+    cell: (talkgroup) => talkgroup.network_name,
+  },
+  {
+    id: 'tgid',
+    header: 'TGID',
+    mobile: 'meta',
+    cell: (talkgroup) => (
+      <code className="font-mono text-sm">{talkgroup.tgid}</code>
+    ),
+  },
+  {
+    id: 'name',
+    header: 'Nazwa',
+    mobile: 'title',
+    cell: (talkgroup) => (
+      <div className="flex min-w-0 flex-col gap-0.5 whitespace-normal">
+        <span className="font-medium break-words">{talkgroup.name}</span>
+        {talkgroup.description ? (
+          <span className="text-xs break-words text-muted-foreground">
+            {talkgroup.description}
+          </span>
         ) : null}
       </div>
+    ),
+  },
+  {
+    id: 'license',
+    header: 'Licencja i atrybucja',
+    mobile: 'body',
+    cell: (talkgroup) => (
+      <span className="text-xs break-words text-muted-foreground">
+        {`${talkgroup.license ?? EMPTY_VALUE} · ${
+          talkgroup.attribution ?? EMPTY_VALUE
+        }`}
+      </span>
+    ),
+  },
+]
 
-      <PanelFeedback
-        label="węzłów"
-        isPending={isPending}
-        isError={isError}
-        isFetching={isFetching}
-        hasRows={items.length > 0}
-        hasActiveFilters={hasActiveFilters}
-        onRetry={() => void refetch()}
-      />
+const nodeColumns: DataTableColumn<AmateurNode>[] = [
+  {
+    id: 'callsign',
+    header: 'Znak wywoławczy',
+    mobile: 'title',
+    cell: (node) => (
+      <div className="flex min-w-0 flex-col gap-0.5 whitespace-normal">
+        <span className="font-medium break-words">
+          {node.callsign ?? EMPTY_VALUE}
+        </span>
+        {node.name ? (
+          <span className="text-xs break-words text-muted-foreground">
+            {node.name}
+          </span>
+        ) : null}
+      </div>
+    ),
+  },
+  {
+    id: 'network',
+    header: 'Sieć',
+    mobile: 'meta',
+    cell: (node) => node.network_name,
+  },
+  {
+    id: 'modes',
+    header: 'Tryby',
+    mobile: 'body',
+    cell: (node) => <ModesCell modes={node.modes} />,
+  },
+  {
+    id: 'tx',
+    header: 'TX',
+    align: 'right',
+    mobile: 'meta',
+    cell: (node) => formatFrequencyHz(node.freq_hz),
+  },
+  {
+    id: 'rx',
+    header: 'RX',
+    align: 'right',
+    mobile: 'meta',
+    cell: (node) => formatAmateurRxHz(node.freq_hz, node.offset_hz),
+  },
+  {
+    id: 'location',
+    header: 'Lokalizacja',
+    mobile: 'body',
+    cell: (node) => (
+      <span className="break-words">
+        {formatAmateurLocation(node.location_text, node.lat, node.lon)}
+      </span>
+    ),
+  },
+  {
+    id: 'status',
+    header: 'Status',
+    mobile: 'meta',
+    cell: (node) =>
+      node.status ? (
+        <StatusBadge tone={amateurStatusTone(node.status)}>
+          {amateurStatusLabel(node.status)}
+        </StatusBadge>
+      ) : (
+        EMPTY_VALUE
+      ),
+  },
+  {
+    id: 'updated',
+    header: 'Aktualizacja',
+    mobile: 'body',
+    cell: (node) => (
+      <span className="text-muted-foreground">
+        {formatAmateurUpdated(node.last_seen_at, node.fetched_at)}
+      </span>
+    ),
+  },
+]
 
-      {items.length > 0 ? <NodesTable nodes={items} /> : null}
+const reflectorColumns: DataTableColumn<AmateurReflector>[] = [
+  {
+    id: 'designator',
+    header: 'Oznaczenie',
+    mobile: 'title',
+    cell: (reflector) => (
+      <code className="font-mono text-sm break-all">
+        {reflector.designator ?? reflector.external_id}
+      </code>
+    ),
+  },
+  {
+    id: 'name',
+    header: 'Nazwa',
+    mobile: 'body',
+    cell: (reflector) => (
+      <span className="break-words">{reflector.name ?? EMPTY_VALUE}</span>
+    ),
+  },
+  {
+    id: 'modules',
+    header: 'Moduły',
+    mobile: 'body',
+    cell: (reflector) =>
+      reflector.modules.length > 0
+        ? reflector.modules.join(', ')
+        : EMPTY_VALUE,
+  },
+  {
+    id: 'country',
+    header: 'Kraj',
+    mobile: 'meta',
+    cell: (reflector) => reflector.country_code ?? EMPTY_VALUE,
+  },
+  {
+    id: 'sponsor',
+    header: 'Sponsor',
+    mobile: 'body',
+    cell: (reflector) => reflector.sponsor ?? EMPTY_VALUE,
+  },
+  {
+    id: 'verified',
+    header: 'Ostatnia weryfikacja',
+    mobile: 'body',
+    cell: (reflector) => (
+      <span className="text-muted-foreground">
+        {formatAmateurUpdated(
+          reflector.last_verified_at,
+          reflector.fetched_at,
+        )}
+      </span>
+    ),
+  },
+]
 
-      <Pagination
-        total={data?.total ?? 0}
-        offset={offset}
-        isFetching={isFetching}
-        onOffsetChange={setOffset}
-      />
-    </div>
-  )
+interface PanelProps {
+  value: AmateurSearch
+  writeSearch: SectionSearchController<AmateurSearch>['writeSearch']
+  networks: AmateurNetwork[]
 }
 
-function ReflectorsTable({
-  reflectors,
-}: {
-  reflectors: AmateurReflector[]
-}) {
-  return (
-    <div className="rounded-lg border border-border">
-      <Table data-testid="amateur-reflectors-table">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Designator</TableHead>
-            <TableHead>Nazwa</TableHead>
-            <TableHead>Moduły</TableHead>
-            <TableHead>Kraj</TableHead>
-            <TableHead>Sponsor</TableHead>
-            <TableHead>Ostatnia weryfikacja</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {reflectors.map((reflector) => (
-            <TableRow key={reflector.id} data-testid="amateur-reflector-row">
-              <TableCell>
-                <code className="font-mono text-sm">
-                  {reflector.designator ?? reflector.external_id}
-                </code>
-              </TableCell>
-              <TableCell className="whitespace-normal">
-                {reflector.name ?? EMPTY_VALUE}
-              </TableCell>
-              <TableCell>
-                {reflector.modules.length > 0
-                  ? reflector.modules.join(', ')
-                  : EMPTY_VALUE}
-              </TableCell>
-              <TableCell>{reflector.country_code ?? EMPTY_VALUE}</TableCell>
-              <TableCell>{reflector.sponsor ?? EMPTY_VALUE}</TableCell>
-              <TableCell className="text-muted-foreground">
-                {formatAmateurUpdated(
-                  reflector.last_verified_at,
-                  reflector.fetched_at,
-                )}
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
-  )
-}
-
-function ReflectorsPanel({ networks }: { networks: AmateurNetwork[] }) {
-  const [network, setNetwork] = useState(ALL)
-  const [country, setCountry] = useState(AMATEUR_COUNTRY_DEFAULT)
-  const [search, setSearch] = useState('')
-  const [offset, setOffset] = useState(0)
-  const query = useDebouncedValue(search).trim()
-
+function TalkgroupsPanel({ value, writeSearch, networks }: PanelProps) {
+  const searchField = useDebouncedUrlField({
+    urlValue: value.q,
+    onCommit: (next) => writeSearch({ ...value, q: next, page: 1 }),
+  })
   const params = useMemo(
     () => ({
-      network: network === ALL ? undefined : network,
-      country,
-      q: query || undefined,
+      network: value.network || undefined,
+      q: value.q || undefined,
       limit: OPEN_DATA_PAGE_SIZE,
-      offset,
+      offset: (value.page - 1) * OPEN_DATA_PAGE_SIZE,
     }),
-    [country, network, offset, query],
+    [value.network, value.page, value.q],
   )
-  const { data, isPending, isError, isFetching, refetch } =
-    useAmateurReflectors(params)
+  const { data, isPending, isError, isFetching, isPlaceholderData, error, refetch } =
+    useAmateurTalkgroups(params)
   const items = data?.items ?? []
   const hasActiveFilters =
-    network !== ALL ||
-    country !== AMATEUR_COUNTRY_DEFAULT ||
-    search.trim() !== ''
+    value.network !== '' || searchField.value.trim() !== ''
 
   function clearFilters() {
-    setNetwork(ALL)
-    setCountry(AMATEUR_COUNTRY_DEFAULT)
-    setSearch('')
-    setOffset(0)
+    searchField.reset('')
+    writeSearch({ ...emptyAmateurSearch(), segment: 'talkgroups' })
   }
 
   return (
     <div
-      className="flex flex-col gap-4"
+      className="flex min-w-0 flex-col gap-4"
+      data-testid="open-data-amateur-talkgroups"
+    >
+      <FilterBar onClear={clearFilters} hasActiveFilters={hasActiveFilters}>
+        <SearchField
+          label="Szukaj"
+          ariaLabel="Szukaj talkgrup"
+          placeholder="nazwa talkgrupy"
+          value={searchField.value}
+          onChange={searchField.onChange}
+          className="min-w-0 flex-1 basis-full sm:basis-64"
+        />
+        <Field
+          id="open-data-amateur-talkgroups-network"
+          label="Sieć"
+          className="min-w-0 flex-1 basis-full sm:basis-48"
+        >
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.network || OPEN_DATA_ALL}
+              onValueChange={(next) =>
+                writeSearch({
+                  ...value,
+                  network: next === OPEN_DATA_ALL ? '' : next,
+                  page: 1,
+                })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr sieci amatorskiej"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <NetworkOptions
+                  networks={networks}
+                  allowed={SEGMENT_NETWORKS.talkgroups}
+                />
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+      </FilterBar>
+
+      <QueryState
+        isPending={
+          !isError &&
+          (isPending || (isPlaceholderData && items.length === 0))
+        }
+        isError={isError && items.length === 0}
+        error={error}
+        onRetry={() => refetch({ throwOnError: true })}
+        errorFallback="Nie udało się pobrać talkgrup."
+        isEmpty={
+          !isError &&
+          !(isPending || (isPlaceholderData && items.length === 0)) &&
+          items.length === 0
+        }
+        loading={<LoadingState variant="table" />}
+        empty={<OpenDataEmptyState hasActiveFilters={hasActiveFilters} />}
+      >
+        <div className="flex min-w-0 flex-col gap-3">
+          {isError && items.length > 0 ? (
+            <ErrorState
+              message="Nie udało się odświeżyć talkgrup. Pokazuję ostatnie znane dane."
+              onRetry={() => refetch({ throwOnError: true })}
+            />
+          ) : null}
+          {items.length > 0 ? (
+            <div data-testid="amateur-talkgroups-table" className="min-w-0">
+              <DataTable
+                rows={items}
+                columns={talkgroupColumns}
+                rowKey={(item) => item.id}
+                rowTestId={() => 'amateur-talkgroup-row'}
+                ariaLabel="Talkgrupy BrandMeister"
+              />
+            </div>
+          ) : null}
+          {!isError && data && data.total > 0 && items.length > 0 ? (
+            <Pagination
+              page={value.page}
+              pageCount={Math.max(
+                1,
+                Math.ceil(data.total / OPEN_DATA_PAGE_SIZE),
+              )}
+              total={data.total}
+              onPageChange={(page) => writeSearch({ ...value, page })}
+              disabled={isFetching}
+            />
+          ) : null}
+        </div>
+      </QueryState>
+    </div>
+  )
+}
+
+function NodesPanel({ value, writeSearch, networks }: PanelProps) {
+  const searchField = useDebouncedUrlField({
+    urlValue: value.q,
+    onCommit: (next) => writeSearch({ ...value, q: next, page: 1 }),
+  })
+  const params = useMemo(
+    () => ({
+      network: value.network || undefined,
+      mode: value.mode === OPEN_DATA_ALL ? undefined : value.mode,
+      country: value.country,
+      status: value.status === OPEN_DATA_ALL ? undefined : value.status,
+      q: value.q || undefined,
+      limit: OPEN_DATA_PAGE_SIZE,
+      offset: (value.page - 1) * OPEN_DATA_PAGE_SIZE,
+    }),
+    [
+      value.country,
+      value.mode,
+      value.network,
+      value.page,
+      value.q,
+      value.status,
+    ],
+  )
+  const { data, isPending, isError, isFetching, isPlaceholderData, error, refetch } =
+    useAmateurNodes(params)
+  const items = data?.items ?? []
+  const hasActiveFilters =
+    value.network !== '' ||
+    value.mode !== OPEN_DATA_ALL ||
+    value.country !== AMATEUR_COUNTRY_DEFAULT ||
+    value.status !== OPEN_DATA_ALL ||
+    searchField.value.trim() !== ''
+
+  function clearFilters() {
+    searchField.reset('')
+    writeSearch({ ...emptyAmateurSearch(), segment: 'nodes' })
+  }
+
+  return (
+    <div
+      className="flex min-w-0 flex-col gap-4"
+      data-testid="open-data-amateur-nodes"
+    >
+      <FilterBar onClear={clearFilters} hasActiveFilters={hasActiveFilters}>
+        <SearchField
+          label="Szukaj"
+          ariaLabel="Szukaj węzłów"
+          placeholder="znak, nazwa lub lokalizacja"
+          value={searchField.value}
+          onChange={searchField.onChange}
+          className="min-w-0 flex-1 basis-full sm:basis-64"
+        />
+        <Field
+          id="open-data-amateur-nodes-network"
+          label="Sieć"
+          className="min-w-0 flex-1 basis-full sm:basis-48"
+        >
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.network || OPEN_DATA_ALL}
+              onValueChange={(next) =>
+                writeSearch({
+                  ...value,
+                  network: next === OPEN_DATA_ALL ? '' : next,
+                  page: 1,
+                })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr sieci amatorskiej"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <NetworkOptions
+                  networks={networks}
+                  allowed={SEGMENT_NETWORKS.nodes}
+                />
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+        <Field
+          id="open-data-amateur-nodes-mode"
+          label="Tryb"
+          className="min-w-0 flex-1 basis-full sm:basis-48"
+        >
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.mode}
+              onValueChange={(next) =>
+                writeSearch({ ...value, mode: next, page: 1 })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr trybu węzła"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={OPEN_DATA_ALL}>
+                  Wszystkie tryby
+                </SelectItem>
+                {AMATEUR_MODES.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {option}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+        <CountryField
+          id="open-data-amateur-nodes-country"
+          value={value.country}
+          ariaLabel="Filtr kraju węzłów"
+          onChange={(next) =>
+            writeSearch({ ...value, country: next, page: 1 })
+          }
+        />
+        <Field
+          id="open-data-amateur-nodes-status"
+          label="Status"
+          className="min-w-0 flex-1 basis-full sm:basis-48"
+        >
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.status}
+              onValueChange={(next) =>
+                writeSearch({ ...value, status: next, page: 1 })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr statusu węzła"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <StatusOptions />
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+      </FilterBar>
+
+      <QueryState
+        isPending={
+          !isError &&
+          (isPending || (isPlaceholderData && items.length === 0))
+        }
+        isError={isError && items.length === 0}
+        error={error}
+        onRetry={() => refetch({ throwOnError: true })}
+        errorFallback="Nie udało się pobrać węzłów."
+        isEmpty={
+          !isError &&
+          !(isPending || (isPlaceholderData && items.length === 0)) &&
+          items.length === 0
+        }
+        loading={<LoadingState variant="table" />}
+        empty={<OpenDataEmptyState hasActiveFilters={hasActiveFilters} />}
+      >
+        <div className="flex min-w-0 flex-col gap-3">
+          {isError && items.length > 0 ? (
+            <ErrorState
+              message="Nie udało się odświeżyć węzłów. Pokazuję ostatnie znane dane."
+              onRetry={() => refetch({ throwOnError: true })}
+            />
+          ) : null}
+          {items.length > 0 ? (
+            <div data-testid="amateur-nodes-table" className="min-w-0">
+              <DataTable
+                rows={items}
+                columns={nodeColumns}
+                rowKey={(item) => item.id}
+                rowTestId={() => 'amateur-node-row'}
+                ariaLabel="Węzły sieci amatorskich"
+              />
+            </div>
+          ) : null}
+          {!isError && data && data.total > 0 && items.length > 0 ? (
+            <Pagination
+              page={value.page}
+              pageCount={Math.max(
+                1,
+                Math.ceil(data.total / OPEN_DATA_PAGE_SIZE),
+              )}
+              total={data.total}
+              onPageChange={(page) => writeSearch({ ...value, page })}
+              disabled={isFetching}
+            />
+          ) : null}
+        </div>
+      </QueryState>
+    </div>
+  )
+}
+
+function ReflectorsPanel({ value, writeSearch, networks }: PanelProps) {
+  const searchField = useDebouncedUrlField({
+    urlValue: value.q,
+    onCommit: (next) => writeSearch({ ...value, q: next, page: 1 }),
+  })
+  const params = useMemo(
+    () => ({
+      network: value.network || undefined,
+      country: value.country,
+      q: value.q || undefined,
+      limit: OPEN_DATA_PAGE_SIZE,
+      offset: (value.page - 1) * OPEN_DATA_PAGE_SIZE,
+    }),
+    [value.country, value.network, value.page, value.q],
+  )
+  const { data, isPending, isError, isFetching, isPlaceholderData, error, refetch } =
+    useAmateurReflectors(params)
+  const items = data?.items ?? []
+  const hasActiveFilters =
+    value.network !== '' ||
+    value.country !== AMATEUR_COUNTRY_DEFAULT ||
+    searchField.value.trim() !== ''
+
+  function clearFilters() {
+    searchField.reset('')
+    writeSearch({ ...emptyAmateurSearch(), segment: 'reflectors' })
+  }
+
+  return (
+    <div
+      className="flex min-w-0 flex-col gap-4"
       data-testid="open-data-amateur-reflectors"
     >
-      <div className="flex flex-wrap items-end gap-3">
+      <FilterBar onClear={clearFilters} hasActiveFilters={hasActiveFilters}>
         <SearchField
+          label="Szukaj"
           ariaLabel="Szukaj reflektorów"
-          placeholder="designator, nazwa lub sponsor"
-          value={search}
-          onChange={(value) => {
-            setOffset(0)
-            setSearch(value)
-          }}
+          placeholder="oznaczenie, nazwa lub sponsor"
+          value={searchField.value}
+          onChange={searchField.onChange}
+          className="min-w-0 flex-1 basis-full sm:basis-64"
         />
-        <FilterSelect
+        <Field
+          id="open-data-amateur-reflectors-network"
           label="Sieć"
-          ariaLabel="Filtr sieci amatorskiej"
-          value={network}
-          onChange={(value) => {
-            setOffset(0)
-            setNetwork(value)
-          }}
+          className="min-w-0 flex-1 basis-full sm:basis-48"
         >
-          <NetworkOptions
-            networks={networks}
-            allowed={SEGMENT_NETWORKS.reflectors}
-          />
-        </FilterSelect>
-        <FilterSelect
-          label="Kraj"
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.network || OPEN_DATA_ALL}
+              onValueChange={(next) =>
+                writeSearch({
+                  ...value,
+                  network: next === OPEN_DATA_ALL ? '' : next,
+                  page: 1,
+                })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr sieci amatorskiej"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <NetworkOptions
+                  networks={networks}
+                  allowed={SEGMENT_NETWORKS.reflectors}
+                />
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+        <CountryField
+          id="open-data-amateur-reflectors-country"
+          value={value.country}
           ariaLabel="Filtr kraju reflektorów"
-          value={country}
-          onChange={(value) => {
-            setOffset(0)
-            setCountry(value)
-          }}
-        >
-          <CountryOptions />
-        </FilterSelect>
-        {hasActiveFilters ? (
-          <Button type="button" variant="ghost" size="sm" onClick={clearFilters}>
-            Wyczyść filtry
-          </Button>
-        ) : null}
-      </div>
+          onChange={(next) =>
+            writeSearch({ ...value, country: next, page: 1 })
+          }
+        />
+      </FilterBar>
 
-      <PanelFeedback
-        label="reflektorów"
-        isPending={isPending}
-        isError={isError}
-        isFetching={isFetching}
-        hasRows={items.length > 0}
-        hasActiveFilters={hasActiveFilters}
-        onRetry={() => void refetch()}
-      />
-
-      {items.length > 0 ? <ReflectorsTable reflectors={items} /> : null}
-
-      <Pagination
-        total={data?.total ?? 0}
-        offset={offset}
-        isFetching={isFetching}
-        onOffsetChange={setOffset}
-      />
+      <QueryState
+        isPending={
+          !isError &&
+          (isPending || (isPlaceholderData && items.length === 0))
+        }
+        isError={isError && items.length === 0}
+        error={error}
+        onRetry={() => refetch({ throwOnError: true })}
+        errorFallback="Nie udało się pobrać reflektorów."
+        isEmpty={
+          !isError &&
+          !(isPending || (isPlaceholderData && items.length === 0)) &&
+          items.length === 0
+        }
+        loading={<LoadingState variant="table" />}
+        empty={<OpenDataEmptyState hasActiveFilters={hasActiveFilters} />}
+      >
+        <div className="flex min-w-0 flex-col gap-3">
+          {isError && items.length > 0 ? (
+            <ErrorState
+              message="Nie udało się odświeżyć reflektorów. Pokazuję ostatnie znane dane."
+              onRetry={() => refetch({ throwOnError: true })}
+            />
+          ) : null}
+          {items.length > 0 ? (
+            <div data-testid="amateur-reflectors-table" className="min-w-0">
+              <DataTable
+                rows={items}
+                columns={reflectorColumns}
+                rowKey={(item) => item.id}
+                rowTestId={() => 'amateur-reflector-row'}
+                ariaLabel="Reflektory sieci amatorskich"
+              />
+            </div>
+          ) : null}
+          {!isError && data && data.total > 0 && items.length > 0 ? (
+            <Pagination
+              page={value.page}
+              pageCount={Math.max(
+                1,
+                Math.ceil(data.total / OPEN_DATA_PAGE_SIZE),
+              )}
+              total={data.total}
+              onPageChange={(page) => writeSearch({ ...value, page })}
+              disabled={isFetching}
+            />
+          ) : null}
+        </div>
+      </QueryState>
     </div>
   )
 }
@@ -713,65 +865,76 @@ function ReflectorsPanel({ networks }: { networks: AmateurNetwork[] }) {
  * never a data source. No component writes or fetches a live radio network.
  */
 export function AmateurPage() {
-  const [segment, setSegment] = useState<AmateurSegment>('talkgroups')
-  const networksQuery = useAmateurNetworks({ country: COUNTRY_ALL })
+  const { value, writeSearch } = useSectionSearch({
+    parse: parseAmateurSearch,
+    build: buildAmateurSearch,
+  })
+  const networksQuery = useAmateurNetworks({ country: AMATEUR_COUNTRY_ALL })
   const networks = networksQuery.data?.items ?? []
   const dvrefPending = networks.some(
     (network) => network.network_id === 'DVREF' && !network.enabled,
   )
 
+  function changeSegment(next: AmateurSegment) {
+    if (next === value.segment) {
+      return
+    }
+
+    writeSearch({ ...emptyAmateurSearch(), segment: next })
+  }
+
   return (
     <div
       data-testid="open-data-amateur"
-      className="flex flex-col gap-4"
+      className="flex min-w-0 flex-col gap-4"
     >
-      <div
-        role="group"
-        aria-label="Rodzaj danych amatorskich"
-        className="grid w-fit grid-cols-3 gap-1 rounded-lg bg-muted p-1"
-      >
-        {SEGMENTS.map(({ key, label }) => (
-          <button
-            key={key}
-            type="button"
-            aria-pressed={segment === key}
-            onClick={() => setSegment(key)}
-            className={`rounded-md px-3 py-1 text-sm transition-colors max-lg:min-h-11 ${
-              segment === key
-                ? 'bg-background font-medium text-foreground shadow-sm'
-                : 'text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <SegmentedControl
+        value={value.segment}
+        onValueChange={changeSegment}
+        options={SEGMENT_OPTIONS}
+        ariaLabel="Rodzaj danych amatorskich"
+        className="w-fit max-w-full"
+      />
 
-      <Attribution segment={segment} />
+      <Attribution segment={value.segment} />
 
       {dvrefPending ? (
-        <p
-          data-testid="amateur-pending-networks"
-          className="rounded-lg border border-border bg-card/60 px-3 py-2 text-xs text-muted-foreground"
-        >
+        <OpenDataNote testId="amateur-pending-networks">
           {AMATEUR_DVREF_PENDING}
-        </p>
+        </OpenDataNote>
       ) : null}
 
-      {segment === 'talkgroups' ? (
-        <TalkgroupsPanel networks={networks} />
-      ) : segment === 'nodes' ? (
-        <NodesPanel networks={networks} />
-      ) : (
-        <ReflectorsPanel networks={networks} />
-      )}
-
+      {networksQuery.isPending ? (
+        <div data-testid="amateur-networks-loading">
+          <LoadingState variant="inline" />
+        </div>
+      ) : null}
       {networksQuery.isError ? (
-        <p role="status" className="text-xs text-muted-foreground">
-          Nie udało się pobrać katalogu sieci amatorskich. Filtry sieci mogą być
-          niepełne.
-        </p>
+        <ErrorState
+          message="Nie udało się pobrać katalogu sieci amatorskich. Filtry sieci mogą być niepełne."
+          onRetry={() => networksQuery.refetch({ throwOnError: true })}
+        />
       ) : null}
+
+      {value.segment === 'talkgroups' ? (
+        <TalkgroupsPanel
+          value={value}
+          writeSearch={writeSearch}
+          networks={networks}
+        />
+      ) : value.segment === 'nodes' ? (
+        <NodesPanel
+          value={value}
+          writeSearch={writeSearch}
+          networks={networks}
+        />
+      ) : (
+        <ReflectorsPanel
+          value={value}
+          writeSearch={writeSearch}
+          networks={networks}
+        />
+      )}
     </div>
   )
 }

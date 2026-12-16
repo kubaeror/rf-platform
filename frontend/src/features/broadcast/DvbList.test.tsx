@@ -1,4 +1,10 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import {
@@ -11,8 +17,9 @@ import {
   vi,
 } from 'vitest'
 
+import { DvbSection } from '@/features/open-data/sections/DvbSection'
 import { server } from '@/test/msw'
-import { renderWithProviders } from '@/test/render'
+import { renderApp, renderWithProviders } from '@/test/render'
 import type {
   BroadcastNetwork,
   BroadcastSite,
@@ -26,7 +33,7 @@ import {
   DVB_SOURCE_LINK_LABEL,
   DVB_SOURCE_URL,
 } from './dvb'
-import { DvbList } from './DvbList'
+
 
 const listRequests: URL[] = []
 const summaryRequests: URL[] = []
@@ -48,6 +55,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 function makeSource(overrides: Partial<BroadcastSource> = {}): BroadcastSource {
@@ -165,7 +173,27 @@ function sitesHandler(
 }
 
 function renderList() {
-  return renderWithProviders(<DvbList />, { route: '/open-data' })
+  return renderWithProviders(<DvbSection />, { route: '/open-data' })
+}
+
+function renderSection(route = '/open-data/dvb') {
+  return renderApp({ route })
+}
+
+function installMobileMatchMedia() {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn((query: string) => ({
+      matches: query === '(max-width: 767px)',
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  )
 }
 
 async function selectOption(
@@ -412,12 +440,18 @@ describe('DvbList', () => {
 
     renderList()
 
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/błąd serwera/i)
     expect(
-      await screen.findByText('Nie udało się pobrać stacji DVB-T.'),
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
     ).toBeInTheDocument()
     expect(
-      screen.getByRole('button', { name: 'Spróbuj ponownie' }),
-    ).toBeInTheDocument()
+      screen.queryByText(/worker nie uruchomił się jeszcze/i),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('navigation', { name: 'Paginacja' }),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByTestId('dvb-site-row')).not.toBeInTheDocument()
   })
 
   it('shows the empty state when no site matches', async () => {
@@ -428,5 +462,180 @@ describe('DvbList', () => {
     expect(
       await screen.findByText(/worker nie uruchomił się jeszcze/i),
     ).toBeInTheDocument()
+  })
+
+  it('reports secondary summary and network failures while keeping sites visible', async () => {
+    server.use(
+      http.get('/api/v1/broadcast/dvb/summary', () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'boom' } },
+          { status: 500 },
+        ),
+      ),
+      http.get('/api/v1/broadcast/dvb/networks', () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'boom' } },
+          { status: 500 },
+        ),
+      ),
+      sitesHandler(() => [makeSite()]),
+    )
+
+    renderSection()
+
+    expect(await screen.findByTestId('dvb-site-row')).toBeInTheDocument()
+    const alerts = await screen.findAllByRole('alert')
+    expect(
+      alerts.some((alert) =>
+        alert.textContent?.includes(
+          'Nie udało się pobrać listy sieci DVB-T. Filtr sieci może być niepełny.',
+        ),
+      ),
+    ).toBe(true)
+    expect(
+      alerts.some((alert) =>
+        alert.textContent?.includes(
+          'Nie udało się pobrać podsumowania danych radiofonicznych.',
+        ),
+      ),
+    ).toBe(true)
+    for (const alert of alerts) {
+      expect(
+        within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
+      ).toBeInTheDocument()
+    }
+  })
+
+  it('restores filters and page from the URL and follows back navigation', async () => {
+    const user = userEvent.setup()
+    server.use(
+      summaryHandler(),
+      networksHandler(),
+      http.get('/api/v1/broadcast/dvb/sites', ({ request }) => {
+        const url = new URL(request.url)
+        listRequests.push(url)
+        return HttpResponse.json({
+          items: [makeSite()],
+          total: 120,
+          limit: 50,
+          offset: Number(url.searchParams.get('offset') ?? 0),
+        })
+      }),
+    )
+    const { router } = renderSection(
+      '/open-data/dvb?q=RTCN&voivodeship=MAZOWIECKIE&network=dvb%3Amux3&page=2',
+    )
+
+    expect(
+      await screen.findByRole('searchbox', { name: 'Szukaj stacji DVB-T' }),
+    ).toHaveValue('RTCN')
+    expect(await screen.findByText('Strona 2 z 3')).toBeInTheDocument()
+    await waitFor(() => {
+      const url = listRequests.at(-1)
+      expect(url?.searchParams.get('q')).toBe('RTCN')
+      expect(url?.searchParams.get('voivodeship')).toBe('MAZOWIECKIE')
+      expect(url?.searchParams.get('network')).toBe('dvb:mux3')
+      expect(url?.searchParams.get('offset')).toBe('50')
+    })
+
+    await user.click(
+      screen.getByRole('button', { name: 'Wyczyść filtry' }),
+    )
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('')
+      expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('0')
+    })
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+    await waitFor(() => {
+      expect(router.state.location.search).toBe(
+        '?q=RTCN&voivodeship=MAZOWIECKIE&network=dvb%3Amux3&page=2',
+      )
+    })
+    expect(
+      await screen.findByRole('searchbox', { name: 'Szukaj stacji DVB-T' }),
+    ).toHaveValue('RTCN')
+    expect(await screen.findByText('Strona 2 z 3')).toBeInTheDocument()
+  })
+
+  it('keeps the search draft while typing and commits after debounce', async () => {
+    server.use(
+      summaryHandler(),
+      networksHandler(),
+      sitesHandler(() => [makeSite()]),
+    )
+    const { router } = renderSection()
+
+    await screen.findByTestId('dvb-site-row')
+    const searchbox = screen.getByRole('searchbox', {
+      name: 'Szukaj stacji DVB-T',
+    })
+    const requestCount = listRequests.length
+
+    fireEvent.change(searchbox, { target: { value: 'RTCN ' } })
+
+    expect(searchbox).toHaveValue('RTCN ')
+    expect(router.state.location.search).toBe('')
+    expect(listRequests.length).toBe(requestCount)
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('?q=RTCN')
+    })
+    expect(searchbox).toHaveValue('RTCN ')
+    await waitFor(() => {
+      expect(listRequests.at(-1)?.searchParams.get('q')).toBe('RTCN')
+    })
+  })
+
+  it('shows a loading state instead of a blank list while data is pending', async () => {
+    let resolveRequest: (() => void) | undefined
+    const pending = new Promise<void>((resolve) => {
+      resolveRequest = resolve
+    })
+    server.use(
+      summaryHandler(),
+      networksHandler(),
+      http.get('/api/v1/broadcast/dvb/sites', async () => {
+        await pending
+        return HttpResponse.json(page([makeSite()]))
+      }),
+    )
+
+    renderSection()
+
+    expect(await screen.findByTestId('open-data-dvb')).toBeInTheDocument()
+    expect(
+      document.querySelector(
+        '[data-slot="loading-state"][data-variant="table"]',
+      ),
+    ).not.toBeNull()
+    expect(
+      screen.queryByText(/worker nie uruchomił się jeszcze/i),
+    ).not.toBeInTheDocument()
+
+    await act(async () => {
+      resolveRequest?.()
+    })
+    expect(await screen.findByTestId('dvb-site-row')).toBeInTheDocument()
+  })
+
+  it('wraps long site identifiers and renders mobile cards', async () => {
+    installMobileMatchMedia()
+    const longId = `TV-${'x'.repeat(180)}`
+    server.use(
+      summaryHandler(),
+      networksHandler(),
+      sitesHandler(() => [makeSite({ external_id: longId })]),
+    )
+
+    renderList()
+
+    expect(await screen.findByText(longId)).toHaveClass('break-all')
+    expect(
+      document.querySelector('[data-slot="data-table-cards"]'),
+    ).not.toBeNull()
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
   })
 })

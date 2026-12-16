@@ -1,19 +1,21 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
-import { useAsOfUrl } from '@/features/time/useAsOfUrl'
-import { useDeepLink } from '@/features/time/useDeepLink'
-import { useUiStore } from '@/stores/ui'
 import { server } from '../../test/msw'
-import { renderWithProviders } from '../../test/render'
+import {
+  getRenderedMapUi,
+  renderWithProviders,
+  resetRenderedMapUi,
+} from '../../test/render'
 import { AuthContext, ME_QUERY_KEY } from './AuthProvider'
 import { ChangePasswordDialog } from './ChangePasswordDialog'
 import { LoginPage } from './LoginPage'
-import { ProtectedRoute } from './ProtectedRoute'
+import { RequireAdmin } from './RequireAdmin'
+import { RequireAuth } from './RequireAuth'
 import { useAuth } from './useAuth'
 
 function LocationDisplay() {
@@ -37,23 +39,6 @@ function AuthProbe() {
   )
 }
 
-/**
- * Exercises the real deep-link hook while authenticated so a logout can be
- * followed by a fresh login without leaving the old selection in place.
- */
-function SessionProbe() {
-  useDeepLink()
-
-  return <AuthProbe />
-}
-
-/** Adds the time-travel URL hook so cleanup can be checked against `as_of`. */
-function FullSessionProbe() {
-  useDeepLink()
-  useAsOfUrl()
-
-  return <AuthProbe />
-}
 
 function meHandler(role: 'admin' | 'user') {
   return http.get('/api/v1/auth/me', () =>
@@ -77,11 +62,14 @@ function renderApp(route: string) {
     <>
       <Routes>
         <Route path="/login" element={<LoginPage />} />
-        <Route element={<ProtectedRoute />}>
+        <Route element={<RequireAuth />}>
           <Route path="/map" element={<div>Mapa</div>} />
-        </Route>
-        <Route element={<ProtectedRoute adminOnly />}>
-          <Route path="/admin/users" element={<div>Panel administratora</div>} />
+          <Route element={<RequireAdmin />}>
+            <Route
+              path="/admin/users"
+              element={<div>Panel administratora</div>}
+            />
+          </Route>
         </Route>
         <Route path="*" element={<div>Nie znaleziono strony</div>} />
       </Routes>
@@ -103,10 +91,11 @@ async function submitLogin(username: string, password: string) {
 
 afterEach(() => {
   document.cookie = 'rf_csrf=; Max-Age=0; path=/'
+  window.localStorage.removeItem('ui-theme')
   window.history.replaceState(null, '', '/')
 })
 
-describe('ProtectedRoute', () => {
+describe('route guards', () => {
   it('renders the protected child when /auth/me succeeds', async () => {
     server.use(meHandler('admin'))
 
@@ -141,19 +130,28 @@ describe('ProtectedRoute', () => {
     expect(screen.queryByText('Panel administratora')).not.toBeInTheDocument()
   })
 
-  it('builds returnTo from the live url when the router snapshot is stale', async () => {
-    // Live URL is clean; only the MemoryRouter snapshot still has params.
+  it('builds returnTo from the router location, not window.location', async () => {
+    // The router is the single URL owner; a stale browser address bar must not
+    // drop the deep link from the login return target.
     window.history.replaceState(null, '', '/map')
     const noop = async () => {}
 
     render(
       <MemoryRouter initialEntries={['/map?as_of=2026-09-30&station=stale']}>
         <AuthContext.Provider
-          value={{ user: null, isLoading: false, login: noop, logout: noop }}
+          value={{
+            user: null,
+            isLoading: false,
+            isError: false,
+            isFetching: false,
+            refetch: noop,
+            login: noop,
+            logout: noop,
+          }}
         >
           <Routes>
             <Route path="/login" element={<LocationDisplay />} />
-            <Route element={<ProtectedRoute />}>
+            <Route element={<RequireAuth />}>
               <Route path="/map" element={<div>Mapa</div>} />
             </Route>
           </Routes>
@@ -163,7 +161,7 @@ describe('ProtectedRoute', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('location').textContent).toBe(
-        '/login?returnTo=%2Fmap',
+        '/login?returnTo=%2Fmap%3Fas_of%3D2026-09-30%26station%3Dstale',
       )
     })
   })
@@ -268,17 +266,175 @@ describe('LoginPage', () => {
     )
   })
 
-  it('toggles password visibility', async () => {
+  it('shows a mapped Polish message on 500 and never leaks backend English', async () => {
+    server.use(
+      unauthorizedHandler(),
+      http.post('/api/v1/auth/login', () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: 'internal_error',
+              message: 'database connection exploded',
+            },
+          },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    renderApp('/login')
+    await submitLogin('anna', 'secret')
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
+    )
+    expect(alert).not.toHaveTextContent('database connection exploded')
+  })
+
+  it('shows a Polish network message instead of a raw fetch error', async () => {
+    server.use(
+      unauthorizedHandler(),
+      http.post('/api/v1/auth/login', () => HttpResponse.error()),
+    )
+
+    renderApp('/login')
+    await submitLogin('anna', 'secret')
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Brak połączenia z serwerem')
+    expect(alert).not.toHaveTextContent('Failed to fetch')
+  })
+
+  it('submits with Enter from the password field', async () => {
+    let authenticated = false
+
+    server.use(
+      http.get('/api/v1/auth/me', () =>
+        authenticated
+          ? HttpResponse.json({
+              user: { id: 'user-1', username: 'anna', role: 'admin' },
+            })
+          : HttpResponse.json(
+              {
+                error: {
+                  code: 'unauthorized',
+                  message: 'authentication required',
+                },
+              },
+              { status: 401 },
+            ),
+      ),
+      http.post('/api/v1/auth/login', () => {
+        authenticated = true
+        return HttpResponse.json({
+          user: { username: 'anna', role: 'admin' },
+        })
+      }),
+    )
+
+    renderApp('/login')
+    const user = userEvent.setup()
+
+    await user.type(screen.getByLabelText('Nazwa użytkownika'), 'anna')
+    await user.type(screen.getByLabelText('Hasło'), 'secret')
+    await user.keyboard('{Enter}')
+
+    expect(await screen.findByText('Mapa')).toBeInTheDocument()
+  })
+
+  it('shows a loading submit button and disables the form while login is pending', async () => {
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+
+    server.use(
+      unauthorizedHandler(),
+      http.post('/api/v1/auth/login', async () => {
+        await pending
+        return HttpResponse.json(
+          {
+            error: {
+              code: 'unauthorized',
+              message: 'invalid username or password',
+            },
+          },
+          { status: 401 },
+        )
+      }),
+    )
+
+    renderApp('/login')
+    const user = userEvent.setup()
+
+    await user.type(screen.getByLabelText('Nazwa użytkownika'), 'anna')
+    await user.type(screen.getByLabelText('Hasło'), 'wrong')
+    await user.click(screen.getByRole('button', { name: 'Zaloguj się' }))
+
+    const loadingButton = await screen.findByRole('button', {
+      name: 'Logowanie…',
+    })
+    expect(loadingButton).toBeDisabled()
+    expect(screen.getByLabelText('Nazwa użytkownika')).toBeDisabled()
+    expect(screen.getByLabelText('Hasło')).toBeDisabled()
+
+    await act(async () => {
+      release()
+    })
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Nieprawidłowa nazwa użytkownika lub hasło',
+    )
+  })
+
+  it('renders a single main landmark, brand card, and accessible theme toggle', async () => {
+    server.use(unauthorizedHandler())
+
+    renderApp('/login')
+    const user = userEvent.setup()
+
+    const main = await screen.findByRole('main')
+    expect(main).toHaveAttribute('data-testid', 'login-page')
+    expect(
+      within(main).getByRole('heading', { level: 1, name: 'Zaloguj się' }),
+    ).toBeInTheDocument()
+    expect(within(main).getAllByRole('heading', { level: 1 })).toHaveLength(1)
+    expect(within(main).getByText('RF Platform')).toBeInTheDocument()
+
+    const toggle = within(main).getByRole('button', {
+      name: /Przełącz na (ciemny|jasny) motyw/,
+    })
+    expect(toggle).toBeVisible()
+    await user.click(toggle)
+    expect(
+      within(main).getByRole('button', {
+        name: /Przełącz na (ciemny|jasny) motyw/,
+      }),
+    ).toBeVisible()
+  })
+
+  it('toggles password visibility with a coarse-pointer 44px button', async () => {
     server.use(unauthorizedHandler())
 
     renderApp('/login')
     const user = userEvent.setup()
     const password = screen.getByLabelText('Hasło')
+    const showButton = screen.getByRole('button', { name: 'Pokaż hasło' })
 
     expect(password).toHaveAttribute('type', 'password')
-    await user.click(screen.getByRole('button', { name: 'Pokaż hasło' }))
+    expect(showButton).toHaveClass(
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:min-w-11',
+    )
+    await user.click(showButton)
     expect(password).toHaveAttribute('type', 'text')
-    await user.click(screen.getByRole('button', { name: 'Ukryj hasło' }))
+    const hideButton = screen.getByRole('button', { name: 'Ukryj hasło' })
+    expect(hideButton).toHaveClass(
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:min-w-11',
+    )
+    await user.click(hideButton)
     expect(password).toHaveAttribute('type', 'password')
   })
 
@@ -347,7 +503,7 @@ describe('ChangePasswordDialog', () => {
     })
   })
 
-  it('does not submit when the new passwords differ', async () => {
+  it('does not submit when the new passwords differ and links the field error', async () => {
     let requestCount = 0
 
     server.use(
@@ -371,7 +527,89 @@ describe('ChangePasswordDialog', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Nowe hasła nie są takie same',
     )
+    const confirm = screen.getByLabelText('Potwierdź nowe hasło')
+    expect(confirm).toHaveAttribute('aria-invalid', 'true')
+    expect(confirm).toHaveAttribute(
+      'aria-describedby',
+      'change-confirm-password-error',
+    )
+    await waitFor(() => {
+      expect(confirm).toHaveFocus()
+    })
     expect(requestCount).toBe(0)
+  })
+
+  it('shows field-level errors and focuses the first missing password field', async () => {
+    renderWithProviders(<ChangePasswordDialog />)
+    const user = userEvent.setup()
+
+    await user.click(screen.getByRole('button', { name: 'Zmień hasło' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Zapisz nowe hasło' }),
+    )
+
+    const current = screen.getByLabelText('Obecne hasło')
+    const next = screen.getByLabelText('Nowe hasło')
+    const confirm = screen.getByLabelText('Potwierdź nowe hasło')
+    expect(current).toHaveAttribute('aria-invalid', 'true')
+    expect(next).toHaveAttribute('aria-invalid', 'true')
+    expect(confirm).toHaveAttribute('aria-invalid', 'true')
+    expect(current).toHaveAttribute(
+      'aria-describedby',
+      'change-current-password-error',
+    )
+    expect(screen.getByText('Podaj obecne hasło.')).toBeInTheDocument()
+    expect(screen.getByText('Podaj nowe hasło.')).toBeInTheDocument()
+    expect(screen.getByText('Potwierdź nowe hasło.')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(current).toHaveFocus()
+    })
+  })
+
+  it('submits with Enter and shows a loading state while saving', async () => {
+    let captured: Request | null = null
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+
+    server.use(
+      http.post('/api/v1/auth/change-password', async ({ request }) => {
+        captured = request.clone()
+        await pending
+        return new HttpResponse(null, { status: 204 })
+      }),
+    )
+
+    renderWithProviders(<ChangePasswordDialog />)
+    const user = userEvent.setup()
+
+    await user.click(screen.getByRole('button', { name: 'Zmień hasło' }))
+    await user.type(screen.getByLabelText('Obecne hasło'), 'old-pass')
+    await user.type(screen.getByLabelText('Nowe hasło'), 'new-pass')
+    await user.type(screen.getByLabelText('Potwierdź nowe hasło'), 'new-pass')
+    await user.keyboard('{Enter}')
+
+    const loading = await screen.findByRole('button', {
+      name: 'Zapisywanie…',
+    })
+    expect(loading).toBeDisabled()
+    expect(screen.getByLabelText('Obecne hasło')).toBeDisabled()
+    await waitFor(() => {
+      expect(captured).not.toBeNull()
+    })
+
+    await act(async () => {
+      release()
+    })
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    expect(await captured!.json()).toEqual({
+      current_password: 'old-pass',
+      new_password: 'new-pass',
+    })
   })
 
   it('shows the current-password error and stays open when the API returns 422', async () => {
@@ -410,11 +648,105 @@ describe('ChangePasswordDialog', () => {
       expect(await screen.findByRole('alert')).toHaveTextContent(
         'Obecne hasło jest nieprawidłowe',
       )
+      const current = screen.getByLabelText('Obecne hasło')
+      expect(current).toHaveAttribute('aria-invalid', 'true')
+      expect(current).toHaveAttribute(
+        'aria-describedby',
+        'change-current-password-error',
+      )
+      await waitFor(() => {
+        expect(current).toHaveFocus()
+      })
+      expect(screen.queryByText('current password is incorrect')).not.toBeInTheDocument()
       expect(unauthorizedEvents).toBe(0)
       expect(screen.getByRole('dialog')).toBeInTheDocument()
     } finally {
       window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
     }
+  })
+
+  it('maps a 400 change-password failure to the new-password field and focuses it', async () => {
+    server.use(
+      http.post('/api/v1/auth/change-password', () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: 'weak_password',
+              message: 'new password does not meet requirements',
+            },
+          },
+          { status: 400 },
+        ),
+      ),
+    )
+
+    renderWithProviders(<ChangePasswordDialog />)
+    const user = userEvent.setup()
+
+    await user.click(screen.getByRole('button', { name: 'Zmień hasło' }))
+    await user.type(screen.getByLabelText('Obecne hasło'), 'old-pass')
+    await user.type(screen.getByLabelText('Nowe hasło'), 'new-pass')
+    await user.type(screen.getByLabelText('Potwierdź nowe hasło'), 'new-pass')
+    await user.click(
+      screen.getByRole('button', { name: 'Zapisz nowe hasło' }),
+    )
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Nowe hasło nie spełnia wymagań')
+    expect(alert).not.toHaveTextContent(
+      'new password does not meet requirements',
+    )
+
+    const next = screen.getByLabelText('Nowe hasło')
+    const confirm = screen.getByLabelText('Potwierdź nowe hasło')
+    const current = screen.getByLabelText('Obecne hasło')
+    expect(next).toHaveAttribute('aria-invalid', 'true')
+    expect(next).toHaveAttribute('aria-required', 'true')
+    expect(next).toHaveAttribute(
+      'aria-describedby',
+      'change-new-password-error',
+    )
+    expect(current).not.toHaveAttribute('aria-invalid')
+    expect(confirm).not.toHaveAttribute('aria-invalid')
+    expect(screen.queryByText(/Obecne hasło jest nieprawidłowe/)).not.toBeInTheDocument()
+    await waitFor(() => {
+      expect(next).toHaveFocus()
+    })
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('maps a 500 change-password failure to Polish without raw backend English', async () => {
+    server.use(
+      http.post('/api/v1/auth/change-password', () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: 'internal_error',
+              message: 'password backend exploded',
+            },
+          },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    renderWithProviders(<ChangePasswordDialog />)
+    const user = userEvent.setup()
+
+    await user.click(screen.getByRole('button', { name: 'Zmień hasło' }))
+    await user.type(screen.getByLabelText('Obecne hasło'), 'old-pass')
+    await user.type(screen.getByLabelText('Nowe hasło'), 'new-pass')
+    await user.type(screen.getByLabelText('Potwierdź nowe hasło'), 'new-pass')
+    await user.click(
+      screen.getByRole('button', { name: 'Zapisz nowe hasło' }),
+    )
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
+    )
+    expect(alert).not.toHaveTextContent('password backend exploded')
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 })
 
@@ -471,51 +803,8 @@ describe('AuthProvider session cache', () => {
     bbox: '19.8,50.0,20.1,50.1',
   }
 
-  const DEFAULT_FILTERS = {
-    kinds: [],
-    statuses: [],
-    sourceTypes: [],
-    showStations: true,
-    showLinks: true,
-    showNetworkSites: true,
-    showLiveRepeaters: true,
-    showSondes: true,
-    showAprs: false,
-    showMesh: false,
-    showMeshtastic: true,
-    showMeshcore: false,
-    showWebSdrs: true,
-    showHotspots: true,
-    showBroadband: true,
-    showOsm: true,
-    showAirports: true,
-    showNavaids: true,
-    showAirspaces: false,
-    showLorawanGateways: false,
-    showDrapHaf: false,
-    showAirQuality: false,
-    showBroadcastSites: false,
-    showBroadcastDvbSites: false,
-    showAmateurNodes: false,
-    showMaritimeZones: false,
-    showMaritimePorts: false,
-    showMaritimeFeatures: false,
-    showMaritimeBathymetry: false,
-    showSeabedHabitats: false,
-    showHumanActivities: false,
-    showAtlasProbes: false,
-    showCellSites: false,
-    showBtsSites: false,
-    showSatellitePositions: false,
-    showLabels: true,
-  }
-
-  const DEFAULT_MAP_VIEW = { lat: 52.0, lon: 19.0, zoom: 5, bbox: '' }
-
   beforeEach(() => {
-    // The UI store is module-global, so reset it before each test to keep the
-    // seeded state from one case out of the next.
-    useUiStore.setState(useUiStore.getInitialState(), true)
+    resetRenderedMapUi()
     window.history.replaceState(null, '', '/')
   })
 
@@ -536,14 +825,13 @@ describe('AuthProvider session cache', () => {
   }
 
   function seedUiState() {
-    useUiStore.setState({
+    return {
       asOf: '2026-01-02T03:04:05.000Z',
-      panel: 'scanner',
+      panel: 'scanner' as const,
       panelOpen: true,
       selectedStationId: 'station-selected',
-      liveSelection: { kind: 'repeater', id: 'repeater-1' },
+      liveSelection: { kind: 'repeater' as const, id: 'repeater-1' },
       selectedBtsSiteKey: 'uke:63003583b7e061f6',
-      deepLinkLiveFocus: { kind: 'sonde', serial: 'S1234567' },
       filters: SEEDED_FILTERS,
       mapView: SEEDED_MAP_VIEW,
       scanPoint: { lat: 52.2297, lon: 21.0122 },
@@ -556,52 +844,10 @@ describe('AuthProvider session cache', () => {
         to: { lat: 50.0647, lon: 19.945 },
         clear: true,
       },
-      mapTool: 'los',
+      mapTool: 'los' as const,
       searchFocusNonce: 4,
-      layersOpen: false,
-    })
-  }
-
-  function assertUiStateReset() {
-    const state = useUiStore.getState()
-
-    expect(state).toMatchObject({
-      asOf: null,
-      panel: 'stations',
-      panelOpen: false,
-      selectedStationId: null,
-      liveSelection: null,
-      selectedBtsSiteKey: null,
-      deepLinkLiveFocus: null,
-      scanPoint: null,
-      scanRadiusKm: 50,
-      losTarget: null,
-      losStationId: null,
-      losChannelKey: null,
-      losLine: null,
-      mapTool: 'none',
-      searchFocusNonce: 0,
       layersOpen: true,
-    })
-    expect(state.filters).toEqual(DEFAULT_FILTERS)
-    expect(state.mapView).toEqual(DEFAULT_MAP_VIEW)
-    expect(state.filters).not.toBe(SEEDED_FILTERS)
-    expect(state.filters.kinds).not.toBe(SEEDED_FILTERS.kinds)
-    expect(state.mapView).not.toBe(SEEDED_MAP_VIEW)
-
-    // Resetting again must hand out fresh nested objects; otherwise a caller
-    // that mutated the current defaults would poison the next session.
-    const currentFilters = state.filters
-    const currentMapView = state.mapView
-    currentFilters.kinds.push('leak')
-    currentMapView.zoom = 99
-    useUiStore.getState().resetUiState()
-
-    expect(useUiStore.getState().filters).not.toBe(currentFilters)
-    expect(useUiStore.getState().filters.kinds).not.toBe(currentFilters.kinds)
-    expect(useUiStore.getState().mapView).not.toBe(currentMapView)
-    expect(useUiStore.getState().filters.kinds).toEqual([])
-    expect(useUiStore.getState().mapView.zoom).toBe(5)
+    }
   }
 
   it('login_does_not_reset_ui_state', async () => {
@@ -631,7 +877,19 @@ describe('AuthProvider session cache', () => {
       }),
     )
 
-    const { queryClient } = renderApp('/login')
+    const seeded = seedUiState()
+    const { queryClient } = renderWithProviders(
+      <>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route element={<RequireAuth />}>
+            <Route path="/map" element={<div>Mapa</div>} />
+          </Route>
+        </Routes>
+        <LocationDisplay />
+      </>,
+      { route: '/login', mapUi: seeded },
+    )
     // Let the initial 401 fully settle (not just its unauthorized event)
     // before logging in; otherwise its rejection can race the post-login
     // refetch and clear the user again.
@@ -641,8 +899,6 @@ describe('AuthProvider session cache', () => {
       expect(queryClient.getQueryData(ME_QUERY_KEY)).toBeNull()
     })
     await screen.findByRole('heading', { name: 'Zaloguj się' })
-    seedUiState()
-    const seeded = useUiStore.getState()
 
     await submitLogin('anna', 'secret')
 
@@ -653,22 +909,21 @@ describe('AuthProvider session cache', () => {
       expect(screen.getByText('Mapa')).toBeInTheDocument()
     })
 
-    const state = useUiStore.getState()
+    const state = getRenderedMapUi()
 
     expect(state.asOf).toBe(seeded.asOf)
     expect(state.panel).toBe(seeded.panel)
     expect(state.panelOpen).toBe(seeded.panelOpen)
     expect(state.selectedStationId).toBe(seeded.selectedStationId)
-    expect(state.liveSelection).toBe(seeded.liveSelection)
-    expect(state.deepLinkLiveFocus).toBe(seeded.deepLinkLiveFocus)
-    expect(state.filters).toBe(seeded.filters)
-    expect(state.mapView).toBe(seeded.mapView)
-    expect(state.scanPoint).toBe(seeded.scanPoint)
+    expect(state.liveSelection).toEqual(seeded.liveSelection)
+    expect(state.filters).toEqual(seeded.filters)
+    expect(state.mapView).toEqual(seeded.mapView)
+    expect(state.scanPoint).toEqual(seeded.scanPoint)
     expect(state.scanRadiusKm).toBe(seeded.scanRadiusKm)
-    expect(state.losTarget).toBe(seeded.losTarget)
+    expect(state.losTarget).toEqual(seeded.losTarget)
     expect(state.losStationId).toBe(seeded.losStationId)
     expect(state.losChannelKey).toBe(seeded.losChannelKey)
-    expect(state.losLine).toBe(seeded.losLine)
+    expect(state.losLine).toEqual(seeded.losLine)
     expect(state.mapTool).toBe(seeded.mapTool)
     expect(state.searchFocusNonce).toBe(seeded.searchFocusNonce)
     expect(state.layersOpen).toBe(seeded.layersOpen)
@@ -676,12 +931,11 @@ describe('AuthProvider session cache', () => {
     expect(state.mapView).toEqual(SEEDED_MAP_VIEW)
   })
 
-  it('logout_resets_ui_state', async () => {
+  it('logout_clears_query_cache_and_session_owned_url_state', async () => {
     const { queryClient } = renderWithProviders(<AuthProbe />)
 
     expect(await screen.findByText('tester')).toBeInTheDocument()
     seedSessionCache(queryClient)
-    seedUiState()
 
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'Test logout' }))
@@ -689,20 +943,19 @@ describe('AuthProvider session cache', () => {
     expect(await screen.findByText('anonymous')).toBeInTheDocument()
     expect(queryClient.getQueryData(ME_QUERY_KEY)).toBeNull()
     assertSessionCacheCleared(queryClient)
-    assertUiStateReset()
   })
 
   it('logout_clears_deep_link_params_and_login_does_not_restore_them', async () => {
     server.use(meHandler('admin'))
     const route =
-      '/map?as_of=2026-09-30&station=station-1&bts=uke%3A63003583b7e061f6&site=cell%3A123&panel=los&lat=50.1&lon=19.9&z=9'
+      '/map?as_of=2026-09-30&station=station-1&bts=uke%3A63003583b7e061f6&site=cell%3A123&panel=los&lat=50.1&lon=19.9&z=9&layers=stations&keep=1'
 
     renderWithProviders(
       <>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
-          <Route element={<ProtectedRoute />}>
-            <Route path="/map" element={<SessionProbe />} />
+          <Route element={<RequireAuth />}>
+            <Route path="/map" element={<AuthProbe />} />
           </Route>
         </Routes>
         <LocationDisplay />
@@ -711,9 +964,6 @@ describe('AuthProvider session cache', () => {
     )
 
     expect(await screen.findByText('anna')).toBeInTheDocument()
-    await waitFor(() => {
-      expect(useUiStore.getState().selectedStationId).toBe('station-1')
-    })
 
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'Test logout' }))
@@ -739,10 +989,12 @@ describe('AuthProvider session cache', () => {
       'lat',
       'lon',
       'z',
+      'layers',
     ]) {
       expect(returnToParams.has(key)).toBe(false)
     }
     expect(returnToParams.get('as_of')).toBe('2026-09-30')
+    expect(returnToParams.get('keep')).toBe('1')
 
     await submitLogin('anna', 'secret')
 
@@ -752,164 +1004,32 @@ describe('AuthProvider session cache', () => {
       )
     })
 
-    await waitFor(() => {
-      const state = useUiStore.getState()
-      expect(state.selectedStationId).toBeNull()
-      expect(state.liveSelection).toBeNull()
-      expect(state.selectedBtsSiteKey).toBeNull()
-      expect(state.panel).toBe('stations')
-      expect(state.mapView).toMatchObject({ lat: 52.0, lon: 19.0, zoom: 5 })
-    })
+    expect(screen.getByTestId('location').textContent).toBe(
+      '/map?as_of=2026-09-30&keep=1',
+    )
   })
 
-  it('logout_reads_direct_replaceState_writes_for_url_cleanup', async () => {
+  it('logout_uses_the_router_location_without_writing_window_history', async () => {
     server.use(meHandler('admin'))
-    const route =
-      '/map?as_of=2026-09-30&station=station-1&lat=50.1&lon=19.9&z=9'
-    // MemoryRouter does not touch the address bar, so mirror the route there
-    // to exercise the BrowserRouter-style live-location path.
+    const route = '/map?as_of=2026-09-30&station=station-1&lat=50.1&lon=19.9&z=9&layers=stations'
     window.history.replaceState(null, '', route)
 
-    renderWithProviders(
-      <>
-        <Routes>
-          <Route path="/login" element={<LoginPage />} />
-          <Route element={<ProtectedRoute />}>
-            <Route path="/map" element={<FullSessionProbe />} />
-          </Route>
-        </Routes>
-        <LocationDisplay />
-      </>,
-      { route },
-    )
-
-    expect(await screen.findByText('anna')).toBeInTheDocument()
-    await waitFor(() => {
-      expect(useUiStore.getState().asOf).toBe('2026-09-30')
-      expect(useUiStore.getState().selectedStationId).toBe('station-1')
-    })
-
-    // Simulate useAsOfUrl returning to live: a direct replaceState removes
-    // `as_of` from the address bar without notifying React Router.
-    window.history.replaceState(
-      null,
-      '',
-      '/map?station=station-1&lat=50.1&lon=19.9&z=9',
-    )
-
-    const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: 'Test logout' }))
-
-    await waitFor(() => {
-      expect(screen.getByTestId('location').textContent).toMatch(
-        /^\/login\?returnTo=/,
-      )
-    })
-
-    const locationText = screen.getByTestId('location').textContent ?? ''
-    const returnTo = decodeURIComponent(
-      new URLSearchParams(locationText.split('?')[1]).get('returnTo') ?? '',
-    )
-    const returnToParams = new URLSearchParams(returnTo.split('?')[1] ?? '')
-
-    expect(returnToParams.has('as_of')).toBe(false)
-    for (const key of ['station', 'live', 'panel', 'lat', 'lon', 'z']) {
-      expect(returnToParams.has(key)).toBe(false)
-    }
-
-    await submitLogin('anna', 'secret')
-
-    await waitFor(() => {
-      const text = screen.getByTestId('location').textContent ?? ''
-      expect(text).not.toContain('/login')
-      expect(text).not.toContain('as_of=')
-    })
-
-    await waitFor(() => {
-      const state = useUiStore.getState()
-      expect(state.asOf).toBeNull()
-      expect(state.selectedStationId).toBeNull()
-      expect(state.mapView).toMatchObject({ lat: 52.0, lon: 19.0, zoom: 5 })
-    })
-  })
-
-  it('resyncs_a_stale_router_snapshot_after_a_direct_clean_write', async () => {
-    server.use(meHandler('admin'))
-    const route =
-      '/map?as_of=2026-09-30&station=station-1&lat=50.1&lon=19.9&z=9'
-    window.history.replaceState(null, '', route)
+    const replaceSpy = vi.spyOn(window.history, 'replaceState')
 
     renderWithProviders(
       <>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
-          <Route element={<ProtectedRoute />}>
-            <Route path="/map" element={<FullSessionProbe />} />
-          </Route>
-        </Routes>
-        <LocationDisplay />
-      </>,
-      { route },
-    )
-
-    expect(await screen.findByText('anna')).toBeInTheDocument()
-    await waitFor(() => {
-      expect(useUiStore.getState().asOf).toBe('2026-09-30')
-      expect(useUiStore.getState().selectedStationId).toBe('station-1')
-    })
-
-    // The live URL is already the intended logout target; the router still
-    // holds the old search with `as_of` and `station`.
-    window.history.replaceState(null, '', '/map')
-
-    const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: 'Test logout' }))
-
-    await waitFor(() => {
-      expect(screen.getByTestId('location').textContent).toMatch(
-        /^\/login\?returnTo=/,
-      )
-    })
-
-    const locationText = screen.getByTestId('location').textContent ?? ''
-    const returnTo = decodeURIComponent(
-      new URLSearchParams(locationText.split('?')[1]).get('returnTo') ?? '',
-    )
-    const returnToParams = new URLSearchParams(returnTo.split('?')[1] ?? '')
-
-    expect(returnTo).toBe('/map')
-    expect(returnToParams.has('as_of')).toBe(false)
-    for (const key of ['station', 'live', 'panel', 'lat', 'lon', 'z']) {
-      expect(returnToParams.has(key)).toBe(false)
-    }
-  })
-
-  it('clears_live_only_deep_link_params_when_the_router_is_already_clean', async () => {
-    server.use(meHandler('admin'))
-    window.history.replaceState(null, '', '/map')
-
-    renderWithProviders(
-      <>
-        <Routes>
-          <Route path="/login" element={<LoginPage />} />
-          <Route element={<ProtectedRoute />}>
+          <Route element={<RequireAuth />}>
             <Route path="/map" element={<AuthProbe />} />
           </Route>
         </Routes>
         <LocationDisplay />
       </>,
-      { route: '/map' },
+      { route },
     )
 
     expect(await screen.findByText('anna')).toBeInTheDocument()
-
-    // The live URL still has the previous session's selection and camera while
-    // the MemoryRouter snapshot is already the bare route.
-    window.history.replaceState(
-      null,
-      '',
-      '/map?station=station-1&panel=los&lat=50.1&lon=19.9&z=9',
-    )
 
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'Test logout' }))
@@ -924,26 +1044,25 @@ describe('AuthProvider session cache', () => {
     const returnTo = decodeURIComponent(
       new URLSearchParams(locationText.split('?')[1]).get('returnTo') ?? '',
     )
+    const returnToParams = new URLSearchParams(returnTo.split('?')[1] ?? '')
 
-    expect(returnTo).toBe('/map')
-
-    const liveParams = new URLSearchParams(window.location.search)
-    for (const key of ['station', 'panel', 'lat', 'lon', 'z']) {
-      expect(liveParams.has(key)).toBe(false)
+    expect(returnToParams.get('as_of')).toBe('2026-09-30')
+    for (const key of ['station', 'live', 'panel', 'lat', 'lon', 'z', 'layers']) {
+      expect(returnToParams.has(key)).toBe(false)
     }
+    expect(replaceSpy).not.toHaveBeenCalled()
   })
 
-  it('preserves_as_of_when_a_direct_write_adds_it_to_the_live_url', async () => {
+  it('preserves_as_of_when_only_time_is_in_the_router_url', async () => {
     server.use(meHandler('admin'))
-    const route = '/map'
-    window.history.replaceState(null, '', route)
+    const route = '/map?as_of=2026-09-30'
 
     renderWithProviders(
       <>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
-          <Route element={<ProtectedRoute />}>
-            <Route path="/map" element={<FullSessionProbe />} />
+          <Route element={<RequireAuth />}>
+            <Route path="/map" element={<AuthProbe />} />
           </Route>
         </Routes>
         <LocationDisplay />
@@ -952,10 +1071,6 @@ describe('AuthProvider session cache', () => {
     )
 
     expect(await screen.findByText('anna')).toBeInTheDocument()
-
-    // Simulate useAsOfUrl writing historical mode directly; the router still
-    // sees a bare `/map`.
-    window.history.replaceState(null, '', '/map?as_of=2026-09-30')
 
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'Test logout' }))
@@ -978,12 +1093,11 @@ describe('AuthProvider session cache', () => {
     }
   })
 
-  it('unauthorized_resets_ui_state', async () => {
+  it('unauthorized_clears_session_cache_and_auth_state', async () => {
     const { queryClient } = renderWithProviders(<AuthProbe />)
 
     expect(await screen.findByText('tester')).toBeInTheDocument()
     seedSessionCache(queryClient)
-    seedUiState()
 
     act(() => {
       window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
@@ -992,6 +1106,5 @@ describe('AuthProvider session cache', () => {
     expect(await screen.findByText('anonymous')).toBeInTheDocument()
     expect(queryClient.getQueryData(ME_QUERY_KEY)).toBeNull()
     assertSessionCacheCleared(queryClient)
-    assertUiStateReset()
   })
 })

@@ -2,6 +2,7 @@ import type { ExpressionSpecification } from '@maplibre/maplibre-gl-style-spec'
 
 import { apiFetch } from '@/lib/api'
 import { EMPTY_VALUE, formatDate, formatFrequencyHz } from '@/lib/format'
+import { labelOf } from '@/lib/labels'
 import type { BroadcastSiteDetail, BroadcastTransmitter } from '@/types/api'
 
 /**
@@ -27,14 +28,6 @@ export const DAB_SCOPE_COLORS = {
 } as const
 
 export type DabScope = keyof typeof DAB_SCOPE_COLORS
-
-const DAB_SCOPE_LABELS: Record<DabScope, string> = {
-  national: 'Krajowa',
-  regional: 'Regionalna',
-  local: 'Lokalna',
-  experimental: 'Eksperymentalna',
-  unknown: 'Inna',
-}
 
 /**
  * Legend entries. The map contract has no scope property, so UKE network
@@ -101,10 +94,10 @@ export function dabNetworkScope(
 /** Polish label for a DAB scope, used by the list and its filters. */
 export function dabScopeLabel(scope: string | null | undefined): string {
   if (!scope) {
-    return DAB_SCOPE_LABELS.unknown
+    return labelOf('dabScope', 'unknown')
   }
 
-  return DAB_SCOPE_LABELS[scope as DabScope] ?? scope
+  return labelOf('dabScope', scope)
 }
 
 function networkTokenCase(token: string): unknown[] {
@@ -207,7 +200,7 @@ function uniqueJoined(
   return unique.length > 0 ? unique.join(separator) : EMPTY_VALUE
 }
 
-function detailRows(detail: BroadcastSiteDetail): [string, unknown][] {
+function detailRows(detail: BroadcastSiteDetail): [string, string][] {
   const transmitters = detail.transmitters
 
   return [
@@ -220,6 +213,29 @@ function detailRows(detail: BroadcastSiteDetail): [string, unknown][] {
       uniqueJoined(transmitters.map((row) => row.polarization)),
     ],
     ['Ważność', formatDabValidRange(transmitters)],
+  ]
+}
+
+function rowText(value: unknown): string {
+  if (value === null || value === undefined || value === '') {
+    return EMPTY_VALUE
+  }
+
+  return String(value)
+}
+
+/** Polish tile rows shared by the map popup and accessible feature panel. */
+export function dabSiteDetailRows(
+  properties: Record<string, unknown>,
+): [string, string][] {
+  return [
+    ['Stacja', rowText(properties.name)],
+    ['UKE ID', rowText(properties.external_id)],
+    ['Województwo', rowText(properties.voivodeship)],
+    ['Sieci', rowText(properties.network)],
+    ['Bloki', rowText(properties.block)],
+    ['ERP (maks.)', formatDabErp(numberOrNull(properties.erp))],
+    ['Nadajniki', rowText(properties.transmitter_count)],
   ]
 }
 
@@ -258,15 +274,7 @@ export function dabSitePopupHtml(
   properties: Record<string, unknown>,
   detail?: BroadcastSiteDetail | null,
 ): string {
-  const rows: [string, unknown][] = [
-    ['Stacja', properties.name],
-    ['UKE ID', properties.external_id],
-    ['Województwo', properties.voivodeship],
-    ['Sieci', properties.network],
-    ['Bloki', properties.block],
-    ['ERP (maks.)', formatDabErp(numberOrNull(properties.erp))],
-    ['Nadajniki', properties.transmitter_count],
-  ]
+  const rows = dabSiteDetailRows(properties)
 
   if (detail) {
     rows.push(...detailRows(detail))

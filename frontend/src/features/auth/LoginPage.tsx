@@ -1,12 +1,15 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
-import { Eye, EyeOff, Loader2 } from 'lucide-react'
+import { Eye, EyeOff, Loader2, RadioTower } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { ApiError } from '@/lib/api'
+import { apiErrorMessage } from '@/lib/apiErrors'
+import { ThemeToggle } from '@/theme/ThemeToggle'
 import { useAuth } from './useAuth'
 
 const INVALID_CREDENTIALS = 'Nieprawidłowa nazwa użytkownika lub hasło'
@@ -50,7 +53,7 @@ function loginErrorMessage(error: unknown): string {
     }
   }
 
-  return GENERIC_ERROR
+  return apiErrorMessage(error, GENERIC_ERROR)
 }
 
 export function LoginPage() {
@@ -87,88 +90,136 @@ export function LoginPage() {
   }
 
   return (
-    <section
+    <main
       data-testid="login-page"
-      className="flex min-h-dvh flex-1 items-center justify-center bg-background p-6 text-foreground"
+      className="relative flex min-h-dvh w-full min-w-0 flex-col overflow-x-hidden bg-background text-foreground"
     >
-      <div className="w-full max-w-sm rounded-xl border border-border bg-card p-6 shadow-sm">
-        <header className="mb-6 space-y-1">
-          <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-            RF Platform
-          </p>
-          <h1 className="text-xl font-semibold tracking-tight">Zaloguj się</h1>
-          <p className="text-sm text-muted-foreground">
-            Dostęp tylko dla zaproszonych użytkowników.
-          </p>
-        </header>
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-56 bg-primary/5 sm:h-72"
+      />
 
-        <form
-          className="grid gap-4"
-          aria-label="Formularz logowania"
-          onSubmit={handleSubmit}
-        >
-          <div className="grid gap-1.5">
-            <Label htmlFor="login-username">Nazwa użytkownika</Label>
-            <Input
-              id="login-username"
-              name="username"
-              autoComplete="username"
-              autoFocus
-              value={username}
-              onChange={(event) => setUsername(event.target.value)}
-              disabled={isSubmitting}
-              required
-            />
-          </div>
+      <div className="relative flex w-full min-w-0 flex-1 flex-col">
+        <div className="flex w-full items-center justify-end px-4 pt-4 sm:px-6">
+          <ThemeToggle />
+        </div>
 
-          <div className="grid gap-1.5">
-            <Label htmlFor="login-password">Hasło</Label>
-            <div className="relative">
-              <Input
-                id="login-password"
-                name="password"
-                type={showPassword ? 'text' : 'password'}
-                autoComplete="current-password"
-                className="pr-9"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                disabled={isSubmitting}
-                required
-              />
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                className="absolute top-1/2 right-0.5 -translate-y-1/2"
-                aria-label={showPassword ? 'Ukryj hasło' : 'Pokaż hasło'}
-                onClick={() => setShowPassword((current) => !current)}
+        <div className="flex min-h-0 flex-1 items-center justify-center px-4 py-8 sm:px-6">
+          <Card className="w-full max-w-md min-w-0 gap-0 overflow-hidden border-border bg-card py-0 shadow-sm">
+            <div className="flex min-w-0 items-center gap-3 border-b border-border bg-primary px-5 py-5 text-primary-foreground sm:px-6">
+              <span
+                aria-hidden="true"
+                className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary-foreground/15"
               >
-                {showPassword ? <EyeOff /> : <Eye />}
-              </Button>
+                <RadioTower className="size-5" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold tracking-tight">
+                  RF Platform
+                </p>
+                <p className="text-xs break-words text-primary-foreground/80">
+                  Radio, stacje i dane w jednym miejscu.
+                </p>
+              </div>
             </div>
-          </div>
 
-          {error ? (
-            <p
-              role="alert"
-              className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
-            >
-              {error}
-            </p>
-          ) : null}
+            <div className="flex min-w-0 flex-col gap-5 p-5 sm:p-6">
+              <header className="flex min-w-0 flex-col gap-1">
+                <h1 className="text-2xl font-semibold tracking-tight break-words">
+                  Zaloguj się
+                </h1>
+                <p className="text-sm break-words text-muted-foreground">
+                  Dostęp tylko dla zaproszonych użytkowników.
+                </p>
+              </header>
 
-          <Button type="submit" disabled={isSubmitting} className="w-full">
-            {isSubmitting ? (
-              <>
-                <Loader2 className="animate-spin" />
-                Logowanie…
-              </>
-            ) : (
-              'Zaloguj się'
-            )}
-          </Button>
-        </form>
+              <form
+                className="flex min-w-0 flex-col gap-4"
+                aria-label="Formularz logowania"
+                onSubmit={handleSubmit}
+              >
+                <Field id="login-username" label="Nazwa użytkownika" required>
+                  {({ id, ...controlProps }) => (
+                    <Input
+                      {...controlProps}
+                      id={id}
+                      name="username"
+                      autoComplete="username"
+                      value={username}
+                      onChange={(event) => setUsername(event.target.value)}
+                      disabled={isSubmitting}
+                    />
+                  )}
+                </Field>
+
+                <Field id="login-password" label="Hasło" required>
+                  {({ id, ...controlProps }) => (
+                    <div className="relative min-w-0">
+                      <Input
+                        {...controlProps}
+                        id={id}
+                        name="password"
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete="current-password"
+                        className="pr-12"
+                        value={password}
+                        onChange={(event) => setPassword(event.target.value)}
+                        disabled={isSubmitting}
+                      />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        className="pointer-coarse:min-h-11 pointer-coarse:min-w-11 absolute top-1/2 right-1 -translate-y-1/2"
+                        aria-label={
+                          showPassword ? 'Ukryj hasło' : 'Pokaż hasło'
+                        }
+                        aria-pressed={showPassword}
+                        disabled={isSubmitting}
+                        onClick={() =>
+                          setShowPassword((current) => !current)
+                        }
+                      >
+                        {showPassword ? (
+                          <EyeOff aria-hidden="true" />
+                        ) : (
+                          <Eye aria-hidden="true" />
+                        )}
+                      </Button>
+                    </div>
+                  )}
+                </Field>
+
+                {error ? (
+                  <p
+                    role="alert"
+                    className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm break-words text-destructive"
+                  >
+                    {error}
+                  </p>
+                ) : null}
+
+                <Button
+                  type="submit"
+                  size="lg"
+                  disabled={isSubmitting}
+                  aria-busy={isSubmitting || undefined}
+                  className="w-full"
+                >
+                  {isSubmitting ? (
+                    <>
+                      <Loader2 aria-hidden="true" className="animate-spin" />
+                      Logowanie…
+                    </>
+                  ) : (
+                    'Zaloguj się'
+                  )}
+                </Button>
+              </form>
+            </div>
+          </Card>
+        </div>
       </div>
-    </section>
+    </main>
   )
 }

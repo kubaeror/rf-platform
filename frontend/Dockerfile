@@ -8,15 +8,17 @@ FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4b
 WORKDIR /app
 
 # Install dependencies from the lockfile first so source edits reuse the layer.
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json .npmrc ./
 RUN npm ci
 
 COPY . .
 
-# Vite bakes VITE_* values into the bundle at build time. The default matches
+# Vite bakes VITE_* values into the bundle at build time. The defaults match
 # src/features/map/mapConfig.ts; override with --build-arg when needed.
-ARG VITE_MAP_STYLE_URL=https://tiles.openfreemap.org/styles/dark
-ENV VITE_MAP_STYLE_URL=$VITE_MAP_STYLE_URL
+ARG VITE_MAP_STYLE_LIGHT_URL=https://tiles.openfreemap.org/styles/positron
+ARG VITE_MAP_STYLE_DARK_URL=https://tiles.openfreemap.org/styles/dark
+ENV VITE_MAP_STYLE_LIGHT_URL=$VITE_MAP_STYLE_LIGHT_URL
+ENV VITE_MAP_STYLE_DARK_URL=$VITE_MAP_STYLE_DARK_URL
 
 RUN npm run build
 

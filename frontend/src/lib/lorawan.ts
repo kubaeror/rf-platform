@@ -1,6 +1,7 @@
 /** Shared Packet Broker LoRaWAN constants and display helpers. */
 
 import { EMPTY_VALUE } from './format'
+import { labelOf } from './labels'
 
 /**
  * Exact attribution required by the Phase C7 source contract. The source is
@@ -15,8 +16,9 @@ export const LORAWAN_LICENSE =
 
 export const LORAWAN_SOURCE_LABEL = 'Packet Broker Mapper API (LoRaWAN)'
 
-/** Exact tooltip required while the source is disabled/pending. */
-export const LORAWAN_PENDING_TITLE = 'Pending data-reuse permission'
+/** Polish tooltip required while the source is disabled/pending. */
+export const LORAWAN_PENDING_TITLE =
+  'Oczekuje na zgodę na ponowne wykorzystanie danych'
 
 /**
  * The LORAWAN source is shipped disabled/pending in this release. The banner
@@ -124,15 +126,26 @@ export function formatLorawanAge(
   return `${Math.floor(hours / 24)} dni temu`
 }
 
+/** Online filter values accepted by the LoRaWAN list URL and API mapping. */
+export const LORAWAN_ONLINE_FILTERS = ['ONLINE', 'OFFLINE'] as const
+
+/** Antenna-placement values understood by the LoRaWAN API. */
+export const LORAWAN_PLACEMENT_FILTERS = ['OUTDOOR', 'INDOOR'] as const
+
+/** Polish label for the antenna placement. */
+export function formatLorawanPlacement(value: unknown): string {
+  if (value === null || value === undefined || value === '') {
+    return EMPTY_VALUE
+  }
+
+  return labelOf('lorawanPlacement', String(value).trim().toUpperCase())
+}
+
 /** Polish display label for the frequency-plan provenance. */
 export function formatLorawanFrequencyPlanSource(value: unknown): string {
   if (value === null || value === undefined || value === '') {
     return EMPTY_VALUE
   }
 
-  if (value === 'inferred_pl') {
-    return 'inferred_pl (wnioskowany z bbox PL)'
-  }
-
-  return String(value)
+  return labelOf('lorawanFrequencyPlanSource', String(value).trim())
 }

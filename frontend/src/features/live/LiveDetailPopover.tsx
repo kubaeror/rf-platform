@@ -1,8 +1,17 @@
 import { X } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 
+import { EmptyState } from '@/components/data/empty-state'
+import { ErrorState } from '@/components/data/error-state'
+import { LoadingState } from '@/components/data/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import {
+  MAP_POPOVER_BODY_CLASS,
+  MAP_POPOVER_PANEL_CLASS,
+  MAP_POPOVER_SAFE_AREA_CLASS,
+  useMapPopoverBehavior,
+} from '@/features/map/mapPopover'
 import {
   EMPTY_VALUE,
   formatBearing,
@@ -12,10 +21,10 @@ import {
   formatHz,
   formatMeters,
   formatSpeedMps,
-  liveStatusLabel,
   safeExternalUrl,
 } from '@/lib/format'
-import type { LiveSelection } from '@/stores/ui'
+import { isKnownLabel, labelOf } from '@/lib/labels'
+import type { LiveSelection } from '@/features/map/mapUiState'
 import type {
   LiveAprsDetail,
   LiveRepeaterDetail,
@@ -69,7 +78,26 @@ function repeaterAttribution(
 function sourceLabel(sourceType: string): string {
   return (
     repeaterAttribution(sourceType)?.label ??
-    (sourceType || 'Nieznane źródło')
+    labelOf('liveSource', sourceType)
+  )
+}
+
+function EnumText({
+  group,
+  value,
+}: {
+  group: Parameters<typeof labelOf>[0]
+  value: string | null | undefined
+}) {
+  const raw = value?.trim() ?? ''
+
+  return (
+    <>
+      {labelOf(group, raw)}
+      {raw && !isKnownLabel(group, raw) ? (
+        <code className="font-mono text-[10px] opacity-70">{raw}</code>
+      ) : null}
+    </>
   )
 }
 
@@ -95,7 +123,7 @@ function AttributionLink({
       href={href}
       target="_blank"
       rel="noreferrer"
-      className="underline underline-offset-4 hover:text-foreground"
+      className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center max-w-full break-words [overflow-wrap:anywhere] underline underline-offset-4 hover:text-foreground"
     >
       {children}
     </a>
@@ -113,7 +141,13 @@ function RepeaterAttribution({ sourceType }: { sourceType: string }) {
           {attribution.label}
         </AttributionLink>
       ) : (
-        <span>{sourceType || 'Nieznane źródło'} (brak linku)</span>
+        <span>
+          {labelOf('liveSource', sourceType)}
+          {sourceType && !isKnownLabel('liveSource', sourceType) ? (
+            <code className="ml-1 font-mono text-[10px]">{sourceType}</code>
+          ) : null}{' '}
+          (brak linku)
+        </span>
       )}
     </p>
   )
@@ -126,10 +160,12 @@ function RepeaterBody({ repeater }: { repeater: LiveRepeaterDetail }) {
     <>
       <div className="flex flex-wrap items-center gap-1.5">
         <Badge variant={statusVariant(repeater.status)}>
-          {liveStatusLabel(repeater.status)}
+          <EnumText group="liveStatus" value={repeater.status} />
         </Badge>
         <Badge variant="outline">{sourceLabel(repeater.source_type)}</Badge>
-        <Badge variant="outline">{repeater.repeater_kind}</Badge>
+        <Badge variant="outline">
+          <EnumText group="repeaterKind" value={repeater.repeater_kind} />
+        </Badge>
       </div>
 
       <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-lg border border-border p-3">
@@ -177,7 +213,7 @@ function RepeaterBody({ repeater }: { repeater: LiveRepeaterDetail }) {
           href={website}
           target="_blank"
           rel="noreferrer"
-          className="text-xs break-all text-primary underline-offset-4 hover:underline"
+          className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center max-w-full text-xs break-all text-primary underline-offset-4 hover:underline"
         >
           {website}
         </a>
@@ -193,7 +229,7 @@ function SondeBody({ sonde }: { sonde: LiveSondeDetail }) {
     <>
       <div className="flex flex-wrap items-center gap-1.5">
         <Badge variant={statusVariant(sonde.status)}>
-          {liveStatusLabel(sonde.status)}
+          <EnumText group="liveStatus" value={sonde.status} />
         </Badge>
         {sonde.sonde_type ? (
           <Badge variant="outline">{sonde.sonde_type}</Badge>
@@ -256,8 +292,16 @@ function AprsBody({ station }: { station: LiveAprsDetail }) {
   return (
     <>
       <div className="flex flex-wrap items-center gap-1.5">
-        <Badge variant={statusVariant(station.packet_type === 'WEATHER' ? 'ACTIVE' : 'UNKNOWN')}>
-          {station.packet_type}
+        <Badge
+          variant={
+            station.packet_type === 'WEATHER'
+              ? 'default'
+              : station.packet_type === 'TELEMETRY'
+                ? 'secondary'
+                : 'outline'
+          }
+        >
+          <EnumText group="aprsPacketType" value={station.packet_type} />
         </Badge>
         <Badge
           variant={
@@ -268,7 +312,7 @@ function AprsBody({ station }: { station: LiveAprsDetail }) {
                 : 'default'
           }
         >
-          {station.confidence}
+          <EnumText group="dataQuality" value={station.confidence} />
         </Badge>
         {station.symbol ? (
           <Badge variant="outline">
@@ -388,7 +432,7 @@ function AprsBody({ station }: { station: LiveAprsDetail }) {
         href={aprsFi}
         target="_blank"
         rel="noreferrer noopener"
-        className="text-xs text-primary underline-offset-4 hover:underline"
+        className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center max-w-full text-xs break-words [overflow-wrap:anywhere] text-primary underline-offset-4 hover:underline"
       >
         Zobacz w aprs.fi
       </a>
@@ -398,16 +442,6 @@ function AprsBody({ station }: { station: LiveAprsDetail }) {
 
 function WebSdrBody({ receiver }: { receiver: WebSdrSummary }) {
   const url = safeExternalUrl(receiver.url)
-  const typeLabel =
-    receiver.sdr_type === 'KIWISDR'
-      ? 'KiwiSDR'
-      : receiver.sdr_type === 'OPENWEBRX'
-        ? 'OpenWebRX'
-        : receiver.sdr_type === 'PHANTOM'
-          ? 'PhantomSDR'
-          : receiver.sdr_type === 'WEBSDR'
-            ? 'WebSDR'
-            : receiver.sdr_type
   const apiLabel =
     receiver.ext_api === null
       ? null
@@ -421,9 +455,11 @@ function WebSdrBody({ receiver }: { receiver: WebSdrSummary }) {
     <>
       <div className="flex flex-wrap items-center gap-1.5">
         <Badge variant={statusVariant(receiver.status)}>
-          {liveStatusLabel(receiver.status)}
+          <EnumText group="liveStatus" value={receiver.status} />
         </Badge>
-        <Badge variant="outline">{typeLabel}</Badge>
+        <Badge variant="outline">
+          <EnumText group="webSdrType" value={receiver.sdr_type} />
+        </Badge>
         {apiLabel ? <Badge variant="secondary">{apiLabel}</Badge> : null}
         {receiver.stale ? <Badge variant="outline">Nieaktualne</Badge> : null}
       </div>
@@ -451,7 +487,7 @@ function WebSdrBody({ receiver }: { receiver: WebSdrSummary }) {
           href={url}
           target="_blank"
           rel="noreferrer"
-          className="text-sm text-primary underline-offset-4 hover:underline"
+          className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center max-w-full text-sm break-words [overflow-wrap:anywhere] text-primary underline-offset-4 hover:underline"
         >
           Otwórz odbiornik
         </a>
@@ -507,16 +543,6 @@ export function LiveDetailPopover({
   const sondeQuery = useSondeDetail(sondeSerial)
   const webSdrQuery = useLiveWebSdrDetail(webSdrId)
   const aprsQuery = useLiveAprsDetail(aprsCallsign)
-  const closeButtonRef = useRef<HTMLButtonElement>(null)
-  const popoverRef = useRef<HTMLDivElement>(null)
-  const previousFocusRef = useRef<HTMLElement | null>(null)
-  const onCloseRef = useRef(onClose)
-
-  // Sync before paint so the document Escape listener (installed in a later
-  // effect) always calls the callback from the most recent render.
-  useLayoutEffect(() => {
-    onCloseRef.current = onClose
-  }, [onClose])
 
   const selectionKey =
     selection === null
@@ -529,68 +555,10 @@ export function LiveDetailPopover({
             ? `aprs:${selection.callsign}`
             : `websdr:${selection.id}`
 
-  // Restore focus only when the popover unmounts. The most recent selection
-  // update refreshes the trigger ref below, so switching rows does not send
-  // focus back to the first row that opened the popover.
-  useEffect(() => {
-    return () => {
-      const previous = previousFocusRef.current
-      if (previous?.isConnected) {
-        previous.focus()
-      }
-    }
-  }, [])
-
-  useEffect(() => {
-    if (!selectionKey) {
-      return
-    }
-
-    const active = document.activeElement
-    if (
-      active instanceof HTMLElement &&
-      !popoverRef.current?.contains(active)
-    ) {
-      previousFocusRef.current = active
-    }
-
-    // A mobile side Sheet is a modal dialog. Do not pull focus out of it while
-    // it is still open; the list closes the Sheet when selecting an item.
-    if (
-      !document.querySelector(
-        '[data-slot="sheet-content"][data-state="open"]',
-      )
-    ) {
-      closeButtonRef.current?.focus()
-    }
-  }, [selectionKey])
-
-  useEffect(() => {
-    if (!selectionKey) {
-      return
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) {
-        return
-      }
-
-      // Let an open modal Sheet consume its own Escape first.
-      if (
-        document.querySelector(
-          '[data-slot="sheet-content"][data-state="open"]',
-        )
-      ) {
-        return
-      }
-
-      event.preventDefault()
-      onCloseRef.current()
-    }
-
-    document.addEventListener('keydown', handleKeyDown)
-    return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [selectionKey])
+  const { popoverRef, closeButtonRef } = useMapPopoverBehavior({
+    activeKey: selectionKey,
+    onClose,
+  })
 
   if (!selection) {
     return null
@@ -606,16 +574,13 @@ export function LiveDetailPopover({
       'Przemiennik'
 
     if (repeaterQuery.isPending) {
-      body = (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie szczegółów…
-        </p>
-      )
+      body = <LoadingState variant="inline" />
     } else if (repeaterQuery.isError || !repeaterQuery.data) {
       body = (
-        <p role="alert" className="text-sm text-destructive">
-          Nie udało się pobrać szczegółów.
-        </p>
+        <ErrorState
+          message="Nie udało się pobrać szczegółów."
+          onRetry={() => repeaterQuery.refetch({ throwOnError: true })}
+        />
       )
     } else {
       body = <RepeaterBody repeater={repeaterQuery.data} />
@@ -624,16 +589,13 @@ export function LiveDetailPopover({
     title = selection.serial
 
     if (sondeQuery.isPending) {
-      body = (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie szczegółów…
-        </p>
-      )
+      body = <LoadingState variant="inline" />
     } else if (sondeQuery.isError || !sondeQuery.data) {
       body = (
-        <p role="alert" className="text-sm text-destructive">
-          Nie udało się pobrać szczegółów.
-        </p>
+        <ErrorState
+          message="Nie udało się pobrać szczegółów."
+          onRetry={() => sondeQuery.refetch({ throwOnError: true })}
+        />
       )
     } else {
       body = <SondeBody sonde={sondeQuery.data} />
@@ -642,16 +604,13 @@ export function LiveDetailPopover({
     title = selection.callsign
 
     if (aprsQuery.isPending) {
-      body = (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie szczegółów…
-        </p>
-      )
+      body = <LoadingState variant="inline" />
     } else if (aprsQuery.isError || !aprsQuery.data) {
       body = (
-        <p role="alert" className="text-sm text-destructive">
-          Nie udało się pobrać szczegółów stacji APRS.
-        </p>
+        <ErrorState
+          message="Nie udało się pobrać szczegółów stacji APRS."
+          onRetry={() => aprsQuery.refetch({ throwOnError: true })}
+        />
       )
     } else {
       body = <AprsBody station={aprsQuery.data} />
@@ -663,24 +622,23 @@ export function LiveDetailPopover({
     title = receiver?.name ?? 'WebSDR'
 
     if (webSdrQuery.isPending) {
-      body = (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie szczegółów…
-        </p>
-      )
+      body = <LoadingState variant="inline" />
     } else if (webSdrQuery.isError) {
       body = (
-        <p role="alert" className="text-sm text-destructive">
-          Nie udało się pobrać szczegółów.
-        </p>
+        <ErrorState
+          message="Nie udało się pobrać szczegółów."
+          onRetry={() => webSdrQuery.refetch({ throwOnError: true })}
+        />
       )
     } else if (!receiver) {
       body = (
-        <p role="status" className="text-sm text-muted-foreground">
-          {lookup?.complete === false
-            ? 'Nie znaleziono odbiornika w bieżącej liście.'
-            : 'Nie znaleziono odbiornika na liście.'}
-        </p>
+        <EmptyState
+          title={
+            lookup?.complete === false
+              ? 'Nie znaleziono odbiornika w bieżącej liście.'
+              : 'Nie znaleziono odbiornika na liście.'
+          }
+        />
       )
     } else {
       body = <WebSdrBody receiver={receiver} />
@@ -688,37 +646,44 @@ export function LiveDetailPopover({
   }
 
   return (
-    <div
-      ref={popoverRef}
-      role="dialog"
-      aria-labelledby="live-detail-title"
-      aria-describedby="live-detail-description"
-      data-testid="live-detail-popover"
-      className="absolute right-3 bottom-3 z-20 flex max-h-[calc(100%-1.5rem)] w-[22rem] max-w-[calc(100%-1.5rem)] flex-col gap-3 overflow-y-auto rounded-lg border border-border bg-card/95 p-3 shadow-lg"
-    >
-      <div className="flex items-start justify-between gap-2">
-        <div>
-          <h2 id="live-detail-title" className="text-sm font-semibold">
-            {title}
-          </h2>
-          <p id="live-detail-description" className="sr-only">
-            Szczegóły wybranego elementu live.
-          </p>
+    <div className={MAP_POPOVER_SAFE_AREA_CLASS}>
+      <div
+        ref={popoverRef}
+        role="dialog"
+        aria-labelledby="live-detail-title"
+        aria-describedby="live-detail-description"
+        data-testid="live-detail-popover"
+        className={MAP_POPOVER_PANEL_CLASS}
+      >
+        <div className="flex shrink-0 items-start justify-between gap-2">
+          <div className="min-w-0">
+            <h2 id="live-detail-title" className="text-sm font-semibold break-words">
+              {title}
+            </h2>
+            <p id="live-detail-description" className="sr-only">
+              Szczegóły wybranego elementu live.
+            </p>
+          </div>
+          <Button
+            ref={closeButtonRef}
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+            aria-label="Zamknij szczegóły"
+            onClick={onClose}
+          >
+            <X aria-hidden="true" />
+          </Button>
         </div>
-        <Button
-          ref={closeButtonRef}
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          className="max-lg:min-h-11 max-lg:min-w-11"
-          aria-label="Zamknij szczegóły"
-          onClick={onClose}
-        >
-          <X aria-hidden="true" />
-        </Button>
-      </div>
 
-      {body}
+        <div
+          data-testid="live-detail-popover-body"
+          className={MAP_POPOVER_BODY_CLASS}
+        >
+          {body}
+        </div>
+      </div>
     </div>
   )
 }

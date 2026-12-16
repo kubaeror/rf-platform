@@ -2,9 +2,12 @@ import { screen, waitFor, within } from '@testing-library/react'
 import { delay, http, HttpResponse } from 'msw'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { useUiStore } from '@/stores/ui'
 import { server } from '@/test/msw'
-import { renderWithProviders } from '@/test/render'
+import {
+  renderWithProviders,
+  resetRenderedMapUi,
+  seedRenderedMapUi,
+} from '@/test/render'
 import type { NearbyResponse, StationDetail } from '@/types/api'
 
 import { StationPanel } from './StationPanel'
@@ -127,13 +130,13 @@ function nearbyHandler(build: () => NearbyResponse | Response = makeNearby) {
 }
 
 function renderPanel() {
-  useUiStore.setState({ selectedStationId: 'station-1', asOf: null })
+  seedRenderedMapUi({ selectedStationId: 'station-1', asOf: null })
   return renderWithProviders(<StationPanel />)
 }
 
 afterEach(() => {
   nearByRequests.length = 0
-  useUiStore.getState().resetUiState()
+  resetRenderedMapUi()
 })
 
 describe('Station nearby panel', () => {
@@ -176,6 +179,14 @@ describe('Station nearby panel', () => {
     expect(link).toHaveAttribute('href', 'https://example.test/dab-site-1')
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noreferrer')
+    expect(link).toHaveClass(
+      'break-all',
+      'max-w-full',
+      'pointer-coarse:inline-flex',
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:min-w-11',
+      'pointer-coarse:items-center',
+    )
   })
 
   it('shows a loading state while the nearby request is pending', async () => {
@@ -190,8 +201,12 @@ describe('Station nearby panel', () => {
 
     renderPanel()
 
+    const heading = await screen.findByRole('heading', {
+      name: 'W pobliżu',
+    })
+    const section = heading.closest('section') as HTMLElement
     expect(
-      await screen.findByText('Ładowanie danych w pobliżu…'),
+      await within(section).findByRole('status', { name: 'Ładowanie…' }),
     ).toBeInTheDocument()
   })
 
@@ -251,17 +266,19 @@ describe('Station nearby panel', () => {
   })
 
   it('does not request nearby data in historical snapshot mode', async () => {
-    useUiStore.setState({
-      selectedStationId: 'station-1',
-      asOf: '2026-09-30',
-    })
     server.use(detailHandler(), historyHandler(), nearbyHandler())
 
-    renderWithProviders(<StationPanel />)
+    renderWithProviders(<StationPanel />, {
+      mapUi: {
+        selectedStationId: 'station-1',
+        asOf: '2026-09-30',
+      },
+    })
 
     expect(
-      await screen.findByText('Dane bieżące niedostępne dla snapshotu'),
+      await screen.findByText('Dane bieżące niedostępne dla migawki'),
     ).toBeInTheDocument()
+    expect(screen.queryByText(/dla snapshotu/)).not.toBeInTheDocument()
     expect(nearByRequests).toHaveLength(0)
   })
 })

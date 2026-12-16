@@ -1,0 +1,663 @@
+import { describe, expect, it } from 'vitest'
+
+import { LAYER_IDS } from './mapLayers'
+import {
+  buildFeatureDetail,
+  buildFeaturePopupHtml,
+  buildFeatureSummary,
+  renderFeaturePopupHtml,
+} from './mapFeatureDetails'
+
+function detailMap(
+  layerId: string,
+  properties: Record<string, unknown>,
+): Record<string, string> {
+  return Object.fromEntries(
+    buildFeatureDetail(layerId, properties).map(({ label, value }) => [
+      label,
+      value,
+    ]),
+  )
+}
+
+describe('buildFeatureDetail', () => {
+  it('maps network-site tile keys to Polish labels and translated values', () => {
+    const details = detailMap(LAYER_IDS.networkSiteCircles, {
+      site_category: 'BTS',
+      network_type: 'NR',
+      site_ref: 'SITE-42',
+      status: 'ACTIVE',
+      location_name: 'Warszawa Centrum',
+    })
+
+    expect(details).toMatchObject({
+      Kategoria: 'BTS',
+      'Typ sieci': '5G NR',
+      Identyfikator: 'SITE-42',
+      Status: 'Aktywna',
+      Lokalizacja: 'Warszawa Centrum',
+    })
+  })
+
+  it('formats airport, navaid, airspace and broadband values', () => {
+    const airport = detailMap(LAYER_IDS.airportCircles, {
+      ident: 'EPBA',
+      icao: null,
+      name: 'Bielsko',
+      airport_type: 'large_airport',
+      municipality: 'Bielsko-Biała',
+      elevation_m: 0,
+      source: 'OURAIRPORTS',
+      license: 'Public Domain',
+      attribution: 'OurAirports',
+    })
+    expect(airport.ICAO).toBe('EPBA')
+    expect(airport.Typ).toBe('Duże lotnisko')
+    expect(airport.Elewacja).toBe('0 m')
+
+    const navaid = detailMap(LAYER_IDS.navaidCircles, {
+      ident: 'WAW',
+      frequency_hz: 114_900_000,
+    })
+    expect(navaid['Częstotliwość']).toBe('114.900 MHz')
+
+    const airspace = detailMap(LAYER_IDS.airspaceFill, {
+      name: 'CTR EPWA',
+      lower_limit_m: 0,
+      upper_limit_m: 1000,
+    })
+    expect(airspace['Dolna granica']).toBe('0 m')
+
+    const broadband = detailMap(LAYER_IDS.broadbandSiteCircles, {
+      name: 'SIIS node',
+      snapshot_date: '2020-12-31',
+    })
+    expect(broadband['Data migawki']).toBe('31.12.2020')
+  })
+
+  it('uses the LoRaWAN formatting helpers and hides owner data', () => {
+    const details = detailMap(LAYER_IDS.lorawanGatewayCircles, {
+      gateway_id: 'gateway-1',
+      net_id: '000013',
+      tenant_id: 'ttn',
+      eui: '0000000000000001',
+      online: true,
+      altitude_m: 0,
+      source_updated_at: 1_764_840_000,
+    })
+
+    expect(details.Bramka).toBe('gateway-1')
+    expect(details.Sieć).toBe('000013 / ttn')
+    expect(details.EUI).toBe('00:00:00:00:00:00:00:01')
+    expect(details.Status).toBe('Online')
+    expect(details.Wysokość).toContain('0 m')
+    expect(details['Aktualizacja źródła']).not.toBe('—')
+    expect(Object.keys(details).join(' ')).not.toMatch(/owner|contact/i)
+  })
+
+  it('maps mesh role and source to Polish labels', () => {
+    const details = detailMap(LAYER_IDS.meshNodeCirclesMeshtastic, {
+      long_name: 'W7FED SANDIA',
+      source: 'MESHTASTIC',
+      role: 'ROUTER',
+      node_id: '!010b5c24',
+      battery_pct: 55,
+      confidence: 0.9,
+    })
+
+    expect(details['Nazwa']).toBe('W7FED SANDIA')
+    expect(details['Źródło']).toBe('Meshtastic')
+    expect(details.Rola).toBe('Router')
+    expect(details.Bateria).toBe('55%')
+    expect(details.Pewność).toBe('0.90')
+  })
+
+  it('falls back to humanized rows with the raw key kept secondary', () => {
+    expect(
+      buildFeatureDetail('unknown-layer', { custom_key: '<b>x</b>' }),
+    ).toEqual([
+      { label: 'Custom key', value: '<b>x</b>', rawKey: 'custom_key' },
+    ])
+  })
+
+  it('translates booleans and enums for every specialized layer family', () => {
+    const bts = detailMap(LAYER_IDS.btsSiteCircles, {
+      site_key: 'uke:1',
+      operator_key: 'orange',
+      match_state: 'MATCHED',
+      confidence: 99,
+      network_types: 'LTE,NR',
+      status: 'ACTIVE',
+      has_uke: true,
+      has_opencellid: false,
+    })
+    expect(bts).toMatchObject({
+      Operator: 'Orange',
+      'Stan dopasowania': 'Połączone',
+      'Typy sieci': 'LTE, 5G NR',
+      Status: 'Aktywna',
+      'Pozwolenie UKE': 'Tak',
+      'Obserwacja OpenCelliD': 'Nie',
+      Pewność: '99%',
+    })
+
+    const drap = detailMap(LAYER_IDS.drapHaf, {
+      haf_mhz: 7.2,
+      lat: 52,
+      lon: 21,
+      valid_at: '2026-12-04T09:31:00Z',
+    })
+    expect(drap['HAF 1 dB']).toBe('7,2 MHz')
+    expect(drap.Szerokość).toBe('52,0°N')
+    expect(drap.Długość).toBe('21,0°E')
+    expect(drap.Ważne).toBe('04.12.2026 09:31 UTC')
+
+    const air = detailMap(LAYER_IDS.airQualityCircles, {
+      name: 'Warszawa Krucza',
+      city: 'Warszawa',
+      aqi: 3,
+      category: 'Umiarkowany',
+      observed_at: 1_764_840_000,
+    })
+    expect(air.Stacja).toBe('Warszawa Krucza')
+    expect(air['Kategoria AQI']).toBe('Dostateczny (3)')
+
+    const dab = detailMap(LAYER_IDS.broadcastSiteCircles, {
+      name: 'RTCN Warszawa',
+      external_id: 'DAB-42',
+      voivodeship: 'MAZOWIECKIE',
+      network: 'MUXR3',
+      block: '11A',
+      erp: 10_000,
+      transmitter_count: 2,
+    })
+    expect(dab).toMatchObject({
+      Stacja: 'RTCN Warszawa',
+      'ERP (maks.)': '10 kW',
+      Nadajniki: '2',
+      Licencja: 'CC BY 4.0',
+    })
+
+    const dvb = detailMap(LAYER_IDS.broadcastDvbSiteCircles, {
+      name: 'RTCN Warszawa',
+      external_id: 'TV-42',
+      network: 'MUX3',
+      block: '33',
+      erp: 100_000,
+      transmitter_count: 2,
+    })
+    expect(dvb['ERP (maks.)']).toBe('100 kW')
+
+    const amateur = detailMap(LAYER_IDS.amateurNodeCircles, {
+      node_id: '1906',
+      callsign: 'SR5PZK',
+      name: 'Warszawa Ursynów',
+      modes: 'DMR,FM',
+      status: 'on_air',
+      freq_hz: 439_400_000,
+      offset_hz: -7_600_000,
+    })
+    expect(amateur).toMatchObject({
+      Tryby: 'DMR, FM',
+      Status: 'Na powietrzu',
+      TX: '439,400 MHz',
+      RX: '431,800 MHz',
+      Przesunięcie: '-7,600 MHz',
+    })
+
+    const maritime = detailMap(LAYER_IDS.maritimeFeatureWreckCircles, {
+      name: 'Wrak testowy',
+      feature_type: 'WRECK',
+      status: 'obowiązujący',
+      min_wreck_depth: '42.5',
+      length_m: '120',
+      source: 'SIPAM',
+    })
+    expect(maritime).toMatchObject({
+      Nazwa: 'Wrak testowy',
+      Typ: 'Wrak',
+      Status: 'Obowiązujący',
+      Głębokość: '42,5 m',
+      Długość: '120 m',
+      Źródło: 'SIPAM',
+    })
+
+    const bathymetry = detailMap(LAYER_IDS.bathymetryLines, {
+      external_id: 'B-1',
+      elevation_m: -50,
+      source: 'EMODNET_BATHY',
+    })
+    expect(bathymetry.Wysokość).toBe('-50 m')
+
+    const habitat = detailMap(LAYER_IDS.seabedHabitatFill, {
+      eunis2019_code: 'MB33',
+      eunis_level2: 'MB3: Infralittoral coarse sediment',
+      substrate: 'Coarse substrate',
+      biozone: 'Infralittoral',
+      energy_class: 'Moderate',
+      salinity: 'Brackish',
+      oxygen: 'Well oxygenated',
+      msfd_bbht: 'Circalittoral rock and biogenic reef',
+      confidence: 'MEDIUM',
+      source: 'EMODNET_HABITATS',
+    })
+    expect(habitat).toMatchObject({
+      'Kod EUNIS': 'MB33',
+      'Poziom 2': 'MB3 — grube osady infralitoralu',
+      Substrat: 'Grube osady',
+      Biozona: 'Infralitoral',
+      'Klasa energii': 'Umiarkowana',
+      Zasolenie: 'Słonawe',
+      Tlen: 'Dobrze natleniona',
+      'MSFD BBHT': 'Skały i rafy biogeniczne cyrkalitoralu',
+      Pewność: 'Średnia',
+    })
+    expect(
+      buildFeatureDetail(LAYER_IDS.seabedHabitatFill, {
+        msfd_bbht: 'Circalittoral rock and biogenic reef',
+      }),
+    ).toContainEqual({
+      label: 'MSFD BBHT',
+      value: 'Skały i rafy biogeniczne cyrkalitoralu',
+    })
+    expect(
+      buildFeatureDetail(LAYER_IDS.seabedHabitatFill, {
+        msfd_bbht: 'Unmapped source text',
+      }),
+    ).toContainEqual({
+      label: 'MSFD BBHT',
+      value: 'Nieznany opis siedliska',
+      rawValue: 'Unmapped source text',
+    })
+    expect(Object.values(habitat)).not.toContain('Moderate')
+    expect(Object.values(habitat)).not.toContain('Brackish')
+    expect(Object.values(habitat)).not.toContain('Well oxygenated')
+    expect(Object.values(habitat)).not.toContain(
+      'MB3: Infralittoral coarse sediment',
+    )
+
+    const atlas = detailMap(LAYER_IDS.atlasProbeCircles, {
+      probe_id: 1001,
+      status: 'Connected',
+      asn_v4: 5617,
+      is_anchor: true,
+      tags: 'Anchor,IPv4',
+      country_code: 'PL',
+      total_uptime: '100000',
+    })
+    expect(atlas).toMatchObject({
+      ID: '1001',
+      Status: 'Połączony',
+      ASN: '5617',
+      Kotwica: 'Tak',
+      Tagi: 'Kotwica, IPv4',
+      Kraj: 'PL',
+    })
+    expect(atlas).not.toHaveProperty('Anchor')
+
+    const cell = detailMap(LAYER_IDS.cellSiteCircles, {
+      cell_id: 123456,
+      external_id: 'NR:260:6:123:456',
+      radio: 'NR',
+      mcc: 260,
+      mnc: 6,
+      lac: 123,
+      range_m: 1500,
+      samples: 42,
+    })
+    expect(cell).toMatchObject({
+      Radio: '5G NR',
+      MCC: '260',
+      CID: '123456',
+      Zasięg: '1500 m',
+      Próbki: '42',
+    })
+
+    const satellite = detailMap(LAYER_IDS.satellitePositionCircles, {
+      name: 'ISS',
+      norad_cat_id: 25544,
+      altitude_km: 420,
+      velocity_km_s: 7.66,
+      tle_age_hours: 1.5,
+    })
+    expect(satellite.NORAD).toBe('25544')
+    expect(satellite.Wysokość).toContain('km')
+    expect(satellite.Prędkość).toContain('km/s')
+    expect(satellite['Wiek TLE']).toContain('h')
+
+    const repeater = detailMap(LAYER_IDS.liveRepeaterCircles, {
+      id: 'repeater-1',
+      source_type: 'BRANDMEISTER',
+      callsign: 'SP5E2E',
+      name: 'Warszawa',
+      status: 'ONLINE',
+      repeater_kind: 'REPEATER',
+      freq_tx_hz: 439_375_000,
+    })
+    expect(repeater).toMatchObject({
+      Rodzaj: 'Przemiennik',
+      Status: 'Online',
+      Źródło: 'BrandMeister',
+      'Częstotliwość TX': '439.375 MHz',
+    })
+
+    const sonde = detailMap(LAYER_IDS.liveSondeCircles, {
+      serial: 'E2E-SONDE',
+      status: 'ACTIVE',
+      sonde_type: 'RS41',
+      frequency_hz: 403_000_000,
+      latest_alt_m: 12_345,
+    })
+    expect(sonde).toMatchObject({
+      Serial: 'E2E-SONDE',
+      Status: 'Aktywna',
+      'Typ sondy': 'RS41',
+    })
+    expect(sonde['Częstotliwość']).toBe('403.000 MHz')
+
+    const aprs = detailMap(LAYER_IDS.liveAprsCircles, {
+      callsign: 'SQ9IAB-13',
+      packet_type: 'WEATHER',
+      altitude_m: 100,
+      speed_kmh: 12.5,
+      course_deg: 90,
+      symbol_table: '/',
+      symbol_code: '_',
+      confidence: 'HIGH',
+      last_seen: 1_764_840_000,
+      has_weather: true,
+      temp_c: 10.5,
+    })
+    expect(aprs).toMatchObject({
+      'Typ pakietu': 'Pogoda',
+      Prędkość: '12,5 km/h',
+      Kurs: '90,0°',
+      Pewność: 'Wysoka',
+      Pogoda: 'Tak',
+      Temperatura: '10,5 °C',
+    })
+
+    const webSdr = detailMap(LAYER_IDS.webSdrCircles, {
+      id: 'web-sdr-1',
+      name: 'WebSDR Warszawa',
+      sdr_type: 'WEBSDR',
+      status: 'ONLINE',
+      bands: '80m,40m',
+      users: 3,
+      users_max: 20,
+      ext_api: 0,
+    })
+    expect(webSdr).toMatchObject({
+      Typ: 'WebSDR',
+      Status: 'Online',
+      Użytkownicy: '3 / 20',
+      API: 'Tylko web',
+    })
+  })
+
+  it('maps every style layer id to curated rows or an intentional empty overlay', () => {
+    const overlayIds = new Set<string>([
+      LAYER_IDS.selectedHalo,
+      LAYER_IDS.scanCircle,
+      LAYER_IDS.sondeTrackLine,
+      LAYER_IDS.sondeHalo,
+      LAYER_IDS.losLine,
+      LAYER_IDS.losTarget,
+    ])
+    const sample: Record<string, unknown> = {
+      id: 'obj-1',
+      name: 'Obiekt testowy',
+      station_name: 'Stacja testowa',
+      callsign: 'SP1ABC',
+      site_category: 'BTS',
+      network_type: 'LTE',
+      site_ref: 'SITE-1',
+      status: 'ACTIVE',
+      location_name: 'Warszawa',
+      city: 'Warszawa',
+      commune: 'Warszawa',
+      street: 'Testowa',
+      source: 'SIPAM',
+      license: 'CC BY 4.0',
+      attribution: 'Atrybucja',
+      category: 'TOWER',
+      operator: 'Operator',
+      operator_name: 'Operator',
+      snapshot_date: '2020-12-31',
+      ident: 'WAW',
+      icao: 'EPWA',
+      iata: 'WAW',
+      airport_type: 'large_airport',
+      municipality: 'Warszawa',
+      elevation_m: 110,
+      navaid_type: 'VOR',
+      frequency_hz: 114_900_000,
+      freq_tx_hz: 439_375_000,
+      freq_hz: 439_400_000,
+      offset_hz: -7_600_000,
+      associated_airport: 'EPWA',
+      airspace_type: 'CTR',
+      airspace_class: 'C',
+      lower_limit_m: 0,
+      upper_limit_m: 1000,
+      gateway_id: 'gw-1',
+      external_id: 'ext-1',
+      net_id: '000013',
+      tenant_id: 'ttn',
+      eui: '0000000000000001',
+      online: true,
+      antenna_placement: 'OUTDOOR',
+      antenna_count: 1,
+      altitude_m: 10,
+      latest_alt_m: 12_345,
+      frequency_plan: 'EU_863_870',
+      frequency_plan_source: 'inferred_pl',
+      source_updated_at: 1_764_840_000,
+      long_name: 'Węzeł testowy',
+      short_name: 'WT',
+      role: 'ROUTER',
+      node_id: '!1',
+      battery_pct: 50,
+      confidence: 0.9,
+      last_seen: 1_764_840_000,
+      station_kind: 'FB',
+      source_type: 'BRANDMEISTER',
+      site_key: 'uke:1',
+      operator_key: 'orange',
+      match_state: 'MATCHED',
+      has_uke: true,
+      has_opencellid: false,
+      network_types: 'LTE,NR',
+      haf_mhz: 7.2,
+      lat: 52,
+      lon: 21,
+      valid_at: '2026-12-04T09:31:00Z',
+      aqi: 3,
+      observed_at: 1_764_840_000,
+      voivodeship: 'MAZOWIECKIE',
+      network: 'MUXR3',
+      block: '11A',
+      erp: 10_000,
+      transmitter_count: 2,
+      modes: 'DMR,FM',
+      probe_id: 1001,
+      asn_v4: 5617,
+      is_anchor: true,
+      tags: 'Anchor,IPv4',
+      country_code: 'PL',
+      first_connected: '2025-01-01T00:00:00Z',
+      last_connected: '2026-12-01T00:00:00Z',
+      total_uptime: '100000',
+      radio: 'NR',
+      mcc: 260,
+      mnc: 6,
+      lac: 123,
+      cell_id: 456,
+      range_m: 1500,
+      samples: 42,
+      norad_cat_id: 25544,
+      altitude_km: 420,
+      velocity_km_s: 7.66,
+      tle_age_hours: 1.5,
+      min_wreck_depth: '42.5',
+      depth_m: '40',
+      length_m: '120',
+      width_m: '15',
+      height_m: '8',
+      area_official: '1200',
+      area_calculated: '1100',
+      area_sqkm: '3.5',
+      power_mw: '21',
+      target_mw: '20',
+      n_turbines: '7',
+      turbine_count: '7',
+      number_of_turbines: '7',
+      feature_type: 'WRECK',
+      eunis2019_code: 'MB33',
+      eunis_level2: 'MB3',
+      substrate: 'Coarse substrate',
+      biozone: 'Infralittoral',
+      energy_class: 'Moderate',
+      salinity: 'Brackish',
+      oxygen: 'Well oxygenated',
+      msfd_bbht: 'x',
+      repeater_kind: 'REPEATER',
+      sonde_type: 'RS41',
+      packet_type: 'WEATHER',
+      speed_kmh: 12.5,
+      course_deg: 90,
+      symbol_table: '/',
+      symbol_code: '_',
+      has_weather: true,
+      temp_c: 10.5,
+      sdr_type: 'WEBSDR',
+      bands: '80m,40m',
+      users: 3,
+      users_max: 20,
+      ext_api: 0,
+    }
+
+    for (const [key, layerId] of Object.entries(LAYER_IDS)) {
+      const rows = buildFeatureDetail(layerId, sample)
+
+      if (overlayIds.has(layerId)) {
+        expect(rows, `${key}:${layerId}`).toEqual([])
+      } else {
+        expect(rows.length, `${key}:${layerId}`).toBeGreaterThan(0)
+      }
+
+      for (const row of rows) {
+        expect(row.rawKey, `${layerId}:${row.label}`).toBeUndefined()
+        expect(row.label, layerId).not.toBe('')
+        expect(row.label, layerId).not.toContain('_')
+        expect(row.value, `${layerId}:${row.label}`).not.toMatch(
+          /^(true|false)$/i,
+        )
+      }
+
+      const summary = buildFeatureSummary(layerId, {}, [21, 52])
+      expect(summary.title, layerId).not.toBe('')
+      expect(summary.title, layerId).not.toBe(layerId)
+    }
+  })
+
+  it('falls back to a Polish generic title for an unknown style layer', () => {
+    expect(
+      buildFeatureSummary('some-unknown-style', {}, [21, 52]).title,
+    ).toBe('Obiekt mapy')
+  })
+})
+
+describe('renderFeaturePopupHtml', () => {
+  it('escapes labels, values and options and uses rf-popup classes', () => {
+    const html = renderFeaturePopupHtml(
+      [
+        {
+          label: 'Nazwa <script>',
+          value: `Tom & Jerry "quoted" 'single' <img src=x>`,
+        },
+      ],
+      {
+        title: '<b>Title</b>',
+        warning: 'Uwaga & <ostrzeżenie>',
+        source: 'Źródło <x>',
+        link: {
+          href: 'https://example.test/?a=1&b="2"',
+          label: 'Otwórz <link>',
+        },
+      },
+    )
+
+    expect(html).toContain('class="rf-popup"')
+    expect(html).toContain('class="rf-popup__title"')
+    expect(html).toContain('class="rf-popup__warning"')
+    expect(html).toContain('class="rf-popup__source"')
+    expect(html).toContain('class="rf-popup__link"')
+    expect(html).toContain('&lt;script&gt;')
+    expect(html).toContain(
+      'Tom &amp; Jerry &quot;quoted&quot; &#39;single&#39; &lt;img src=x&gt;',
+    )
+    expect(html).toContain('&lt;b&gt;Title&lt;/b&gt;')
+    expect(html).toContain('Uwaga &amp; &lt;ostrzeżenie&gt;')
+    expect(html).not.toContain('<script>')
+    expect(html).not.toContain('<img')
+    expect(html).not.toContain('<b>')
+  })
+
+  it('drops unsafe link URLs and renders em dash for missing values', () => {
+    const html = renderFeaturePopupHtml(
+      [{ label: 'Brak', value: '' }],
+      {
+        link: { href: 'javascript:alert(1)', label: 'Zły link' },
+      },
+    )
+
+    expect(html).toContain('<dt>Brak</dt><dd>—</dd>')
+    expect(html).not.toContain('javascript:')
+    expect(html).not.toContain('Zły link')
+  })
+
+  it('renders raw secondary values as escaped code', () => {
+    const html = renderFeaturePopupHtml([
+      {
+        label: 'MSFD BBHT',
+        value: 'Nieznany opis siedliska',
+        rawValue: 'Unmapped <source> & text',
+      },
+    ])
+
+    expect(html).toContain(
+      '<dt>MSFD BBHT</dt><dd>Nieznany opis siedliska' +
+        '<code class="rf-popup__raw">Unmapped &lt;source&gt; &amp; text</code></dd>',
+    )
+    expect(html).not.toContain('<source>')
+  })
+})
+
+describe('buildFeaturePopupHtml', () => {
+  it('adds layer-specific warnings and translated rows', () => {
+    const broadband = buildFeaturePopupHtml(
+      LAYER_IDS.broadbandSiteCircles,
+      { name: 'SIIS node', snapshot_date: '2020-12-31' },
+    )
+    expect(broadband).toContain('SIIS 2020 — dane archiwalne')
+    expect(broadband).toContain('SIIS node')
+
+    const airspace = buildFeaturePopupHtml(LAYER_IDS.airspaceFill, {
+      name: 'CTR EPWA',
+    })
+    expect(airspace).toContain('Dane referencyjne — nie do nawigacji.')
+
+    const lorawan = buildFeaturePopupHtml(
+      LAYER_IDS.lorawanGatewayCircles,
+      { gateway_id: 'gateway-1' },
+    )
+    expect(lorawan).toContain('Lokalizacja publiczna opublikowana')
+
+    const mesh = buildFeaturePopupHtml(
+      LAYER_IDS.meshNodeCirclesMeshtastic,
+      { long_name: 'W7FED' },
+    )
+    expect(mesh).toContain('Meshtastic MQTT via MeshMap.net')
+  })
+})

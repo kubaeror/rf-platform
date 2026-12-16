@@ -1,0 +1,209 @@
+import { act, render as rtlRender, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import type { ReactNode } from 'react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import {
+  getRenderedMapUi,
+  MapUiTestProvider,
+  resetRenderedMapUi,
+} from '@/test/render'
+import { ThemeProvider } from '@/theme/ThemeProvider'
+
+import { LayerManager } from './LayerManager'
+
+function TestWrapper({ children }: { children: ReactNode }) {
+  return (
+    <ThemeProvider>
+      <MapUiTestProvider>{children}</MapUiTestProvider>
+    </ThemeProvider>
+  )
+}
+
+function render(ui: Parameters<typeof rtlRender>[0]) {
+  return rtlRender(ui, { wrapper: TestWrapper })
+}
+
+beforeEach(() => {
+  resetRenderedMapUi()
+})
+
+describe('LayerManager', () => {
+  it('stays closed by default and renders grouped, searchable layer toggles', async () => {
+    const onOpenChange = vi.fn()
+    const { rerender } = render(
+      <LayerManager open={false} onOpenChange={onOpenChange} />,
+    )
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+
+    rerender(<LayerManager open onOpenChange={onOpenChange} />)
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Menedżer warstw',
+    })
+    expect(dialog).toBeInTheDocument()
+    expect(
+      within(dialog).getByTestId('layer-manager-active-count'),
+    ).toHaveTextContent('Aktywne: 13')
+    expect(
+      within(screen.getByRole('group', { name: 'Morze' })).getAllByRole(
+        'checkbox',
+      ),
+    ).toHaveLength(6)
+    expect(screen.getAllByRole('checkbox')).toHaveLength(33)
+    expect(
+      screen.getByRole('checkbox', { name: 'Etykiety' }),
+    ).toBeChecked()
+    expect(
+      screen.getByRole('checkbox', { name: 'Pozycje satelitów (SGP4)' }),
+    ).not.toBeChecked()
+    expect(
+      screen.getByRole('checkbox', { name: 'Navaidy' }),
+    ).toBeChecked()
+    expect(
+      screen.getByRole('checkbox', {
+        name: 'BTS UKE (surowe / historyczne)',
+      }),
+    ).toHaveAttribute(
+      'title',
+      expect.stringContaining('CC BY 4.0'),
+    )
+  })
+
+  it('filters categories by search, shows a no-results message and clears the query', async () => {
+    const user = userEvent.setup()
+    render(<LayerManager open onOpenChange={() => {}} />)
+
+    const search = await screen.findByRole('searchbox', {
+      name: 'Szukaj warstw',
+    })
+    await user.type(search, 'sgp4')
+
+    expect(
+      screen.getByRole('checkbox', { name: 'Pozycje satelitów (SGP4)' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('checkbox', { name: 'Etykiety' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('group', { name: 'Lotnictwo i kosmos' }),
+    ).toBeInTheDocument()
+
+    await user.clear(search)
+    await user.type(search, 'nie-ma-takiej-warstwy')
+
+    expect(
+      screen.getByText(/Nie znaleziono warstw pasujących do/),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+
+    await user.click(
+      screen.getByRole('button', { name: 'Wyczyść wyszukiwanie' }),
+    )
+
+    expect(screen.getAllByRole('checkbox')).toHaveLength(33)
+  })
+
+  it('updates provider filters and active counters when toggles change', async () => {
+    const user = userEvent.setup()
+    render(<LayerManager open onOpenChange={() => {}} />)
+
+    const aprs = await screen.findByRole('checkbox', { name: 'APRS' })
+    expect(aprs).not.toBeChecked()
+
+    await user.click(aprs)
+
+    expect(getRenderedMapUi().filters.showAprs).toBe(true)
+    expect(
+      screen.getByTestId('layer-manager-active-count'),
+    ).toHaveTextContent('Aktywne: 14')
+    expect(
+      within(screen.getByRole('group', { name: 'Stacje i łączność' })).getByText(
+        '7/10',
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('keeps mesh children disabled until the parent layer is enabled', async () => {
+    const user = userEvent.setup()
+    render(<LayerManager open onOpenChange={() => {}} />)
+
+    const mesh = await screen.findByRole('checkbox', { name: 'Mesh' })
+    const meshtastic = screen.getByRole('checkbox', { name: 'Meshtastic' })
+    const meshcore = screen.getByRole('checkbox', { name: 'MeshCore' })
+
+    expect(mesh).not.toBeChecked()
+    expect(meshtastic).toBeDisabled()
+    expect(meshcore).toBeDisabled()
+
+    await user.click(mesh)
+
+    expect(meshtastic).toBeEnabled()
+    expect(meshcore).toBeEnabled()
+  })
+
+  it('renders active legends only while their layer is on and collapses them', async () => {
+    render(<LayerManager open onOpenChange={() => {}} />)
+
+    expect(screen.queryByTestId('dab-map-legend')).not.toBeInTheDocument()
+    expect(
+      screen.queryByTestId('layer-manager-legends'),
+    ).not.toBeInTheDocument()
+
+    act(() => {
+      getRenderedMapUi().setFilters({ showBroadcastSites: true })
+    })
+
+    const legend = await screen.findByTestId('dab-map-legend')
+    expect(legend.tagName).toBe('DETAILS')
+    expect(legend).toHaveAttribute('open')
+    expect(legend.className).toContain('max-w-[calc(100vw-2rem)]')
+    expect(legend.className).toContain('[overflow-wrap:anywhere]')
+    expect(legend).toHaveTextContent('Radiofonia DAB+')
+    expect(legend).toHaveTextContent('CC BY 4.0')
+
+    const details = screen.getByTestId('layer-manager-legends')
+    expect(details.querySelector('summary')).toBeInTheDocument()
+  })
+
+  it('collapses and expands layer categories', async () => {
+    const user = userEvent.setup()
+    render(<LayerManager open onOpenChange={() => {}} />)
+
+    const category = await screen.findByRole('button', {
+      name: /^Morze/,
+    })
+    expect(category).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      screen.getByRole('checkbox', { name: 'Strefy morskie' }),
+    ).toBeVisible()
+
+    await user.click(category)
+
+    expect(category).toHaveAttribute('aria-expanded', 'false')
+    expect(
+      screen.queryByRole('checkbox', { name: 'Strefy morskie' }),
+    ).not.toBeInTheDocument()
+
+    await user.click(category)
+
+    expect(category).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      screen.getByRole('checkbox', { name: 'Strefy morskie' }),
+    ).toBeVisible()
+  })
+
+  it('calls onOpenChange(false) from the close button', async () => {
+    const user = userEvent.setup()
+    const onOpenChange = vi.fn()
+    render(<LayerManager open onOpenChange={onOpenChange} />)
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Zamknij' }),
+    )
+
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+})

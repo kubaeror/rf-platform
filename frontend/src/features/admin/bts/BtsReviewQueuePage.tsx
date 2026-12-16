@@ -1,10 +1,26 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
-import { Badge } from '@/components/ui/badge'
+import { EmptyState } from '@/components/data/empty-state'
+import { ErrorState } from '@/components/data/error-state'
+import { LoadingState } from '@/components/data/loading-state'
+import { QueryState } from '@/components/data/query-state'
+import { StatusBadge } from '@/components/data/status-badge'
+import { PageHeader } from '@/components/layout/page-header'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
 import {
   Dialog,
   DialogContent,
@@ -13,7 +29,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Label } from '@/components/ui/label'
+import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import {
   BTS_OPENCELLID_ATTRIBUTION,
@@ -21,7 +37,9 @@ import {
   BTS_UKE_LICENSE,
 } from '@/features/bts/bts'
 import { ApiError, apiFetch } from '@/lib/api'
-import { formatDateTime } from '@/lib/format'
+import { apiErrorMessage } from '@/lib/apiErrors'
+import { EMPTY_VALUE, formatDateTime } from '@/lib/format'
+import { isKnownLabel, labelOf } from '@/lib/labels'
 import type {
   BtsAmbiguousCandidate,
   BtsAmbiguousCell,
@@ -32,6 +50,7 @@ import type {
   BtsOverrideAction,
 } from '@/types/api'
 
+import { AdminEnumBadge, RawCode } from '../adminLabels'
 import {
   isBtsMatcherNotRun,
   isBtsSourceGated,
@@ -48,20 +67,8 @@ const AMBIGUOUS_URI = '/api/v1/admin/bts/ambiguous'
 const OVERRIDES_URI = '/api/v1/admin/bts/overrides'
 const MAX_REASON_CHARS = 500
 
-const OPERATOR_LABELS: Record<string, string> = {
-  plus: 'Plus',
-  't-mobile': 'T-Mobile',
-  orange: 'Orange',
-  play: 'Play',
-  unknown: 'Nieznany',
-}
-
 function operatorLabel(key: string): string {
-  return OPERATOR_LABELS[key] ?? key
-}
-
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof ApiError ? error.message : fallback
+  return labelOf('btsOperator', key)
 }
 
 /** Ambiguous cells plus their candidate UKE sites for the admin queue. */
@@ -136,33 +143,60 @@ function DecisionDialog({
 }) {
   const createOverride = useCreateOverride()
   const [reason, setReason] = useState('')
+  const [reasonError, setReasonError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [previousSync, setPreviousSync] = useState<PendingDecision | null>(null)
+
+  const reasonRef = useRef<HTMLInputElement>(null)
+  const errorRef = useRef<HTMLParagraphElement>(null)
 
   if (previousSync !== decision) {
     setPreviousSync(decision)
     setReason('')
+    setReasonError(null)
     setError(null)
   }
+
+  useEffect(() => {
+    if (!error) {
+      return
+    }
+
+    errorRef.current?.focus()
+  }, [error])
 
   const open = decision !== null
   const isMatch = decision?.action === 'MATCH'
 
-  async function submit() {
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
     if (!decision) {
+      return
+    }
+
+    setError(null)
+    setReasonError(null)
+
+    if (isMatch && !decision.target) {
+      setError('Wybierz BTS, z którym chcesz połączyć komórkę.')
       return
     }
 
     const trimmed = reason.trim()
     if (!trimmed) {
-      setError('Podaj krótkie uzasadnienie.')
+      setReasonError('Podaj krótkie uzasadnienie.')
+      reasonRef.current?.focus()
       return
     }
     if (trimmed.length > MAX_REASON_CHARS) {
-      setError(`Uzasadnienie może mieć najwyżej ${MAX_REASON_CHARS} znaków.`)
+      setReasonError(
+        `Uzasadnienie może mieć najwyżej ${MAX_REASON_CHARS} znaków.`,
+      )
+      reasonRef.current?.focus()
       return
     }
 
+    setReasonError(null)
     setError(null)
     try {
       await createOverride.mutateAsync({
@@ -175,13 +209,13 @@ function DecisionDialog({
       })
       toast.success(
         isMatch
-          ? 'Komórka została połączona z wybranym BTS.'
+          ? 'Komórka OpenCelliD została połączona z wybranym BTS.'
           : 'Komórka zostanie pozostawiona jako OpenCelliD.',
       )
       onOpenChange(false)
     } catch (submitError) {
       setError(
-        errorMessage(
+        apiErrorMessage(
           submitError,
           isMatch
             ? 'Nie udało się zapisać połączenia.'
@@ -193,52 +227,104 @@ function DecisionDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent data-testid="bts-decision-dialog">
         <DialogHeader>
           <DialogTitle>Potwierdź decyzję</DialogTitle>
           <DialogDescription>
             {isMatch && decision?.target
-              ? `Połącz komórkę ${decision.cell.cell_site_id} z BTS ${decision.target.site_key} (${operatorLabel(decision.target.operator_key)}, ${decision.target.distance_m} m). Decyzja zostanie zastosowana przy następnym uruchomieniu matchera BTS (co godzinę).`
-              : `Pozostaw komórkę ${decision?.cell.cell_site_id ?? ''} jako OpenCelliD. Decyzja zostanie zastosowana przy następnym uruchomieniu matchera BTS (co godzinę).`}
+              ? 'Połącz komórkę OpenCelliD z wybranym BTS. Decyzja zostanie zastosowana przy następnym uruchomieniu dopasowywania BTS (co godzinę).'
+              : 'Pozostaw komórkę OpenCelliD jako nieprzypisaną. Decyzja zostanie zastosowana przy następnym uruchomieniu dopasowywania BTS (co godzinę).'}
           </DialogDescription>
         </DialogHeader>
 
         {error ? (
           <p
+            ref={errorRef}
+            tabIndex={-1}
             role="alert"
-            className="rounded-lg border border-destructive/40 p-2 text-sm text-destructive"
+            className="rounded-lg border border-destructive/40 p-2 text-sm break-words text-destructive outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           >
             {error}
           </p>
         ) : null}
 
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="override-reason">Uzasadnienie (wymagane)</Label>
-          <Input
-            id="override-reason"
-            value={reason}
-            onChange={(event) => setReason(event.target.value)}
-            maxLength={MAX_REASON_CHARS + 20}
-            autoComplete="off"
-          />
-        </div>
+        <form
+          className="flex min-w-0 flex-col gap-3"
+          noValidate
+          onSubmit={submit}
+        >
+          {decision ? (
+            <div
+              data-testid="decision-summary"
+              className="flex min-w-0 flex-col gap-1 rounded-lg border border-border bg-muted/30 p-3 text-sm"
+            >
+              <p className="min-w-0 break-words">
+                Komórka OpenCelliD:{' '}
+                <RawCode>#{decision.cell.cell_site_id}</RawCode>
+              </p>
+              {isMatch && decision.target ? (
+                <>
+                  <p className="min-w-0 break-words">
+                    BTS:{' '}
+                    <span className="font-medium">
+                      {operatorLabel(decision.target.operator_key)}
+                    </span>{' '}
+                    · {decision.target.distance_m} m
+                  </p>
+                  <p className="min-w-0 break-words text-xs text-muted-foreground">
+                    Identyfikator BTS:{' '}
+                    <RawCode>{decision.target.site_key}</RawCode>
+                  </p>
+                </>
+              ) : (
+                <p className="min-w-0 break-words">
+                  Decyzja: pozostaw jako OpenCelliD
+                </p>
+              )}
+            </div>
+          ) : null}
 
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => onOpenChange(false)}
+          <Field
+            id="override-reason"
+            label="Uzasadnienie (wymagane)"
+            error={reasonError ?? undefined}
           >
-            Anuluj
-          </Button>
-          <Button
-            type="button"
-            disabled={createOverride.isPending}
-            onClick={() => void submit()}
-          >
-            {isMatch ? 'Połącz z tym BTS' : 'Zostaw jako OpenCelliD'}
-          </Button>
-        </DialogFooter>
+            {({ id, ...controlProps }) => (
+              <Input
+                ref={reasonRef}
+                {...controlProps}
+                id={id}
+                value={reason}
+                onChange={(event) => {
+                  setReason(event.target.value)
+                  if (reasonError) {
+                    setReasonError(null)
+                  }
+                  if (error) {
+                    setError(null)
+                  }
+                }}
+                maxLength={MAX_REASON_CHARS + 20}
+                autoComplete="off"
+                disabled={createOverride.isPending}
+              />
+            )}
+          </Field>
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={createOverride.isPending}
+              onClick={() => onOpenChange(false)}
+            >
+              Anuluj
+            </Button>
+            <Button type="submit" disabled={createOverride.isPending}>
+              {isMatch ? 'Połącz z tym BTS' : 'Zostaw jako OpenCelliD'}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   )
@@ -252,46 +338,74 @@ function cellIdentity(cell: BtsAmbiguousCell): string {
 }
 
 function CandidateCard({
-  cell,
   candidate,
   onMatch,
 }: {
-  cell: BtsAmbiguousCell
   candidate: BtsAmbiguousCandidate
   onMatch: (candidate: BtsAmbiguousCandidate) => void
 }) {
+  const operatorKnown = isKnownLabel('btsOperator', candidate.operator_key)
+
   return (
     <li
       data-testid="ambiguous-candidate"
-      className="flex flex-col gap-2 rounded-lg border border-border p-3"
+      className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-3"
     >
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span className="font-medium">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="min-w-0 font-medium break-words">
           {operatorLabel(candidate.operator_key)}
         </span>
-        <code className="text-xs text-muted-foreground">
-          {candidate.site_key}
-        </code>
-        <Badge variant="outline">{candidate.distance_m} m</Badge>
-        {candidate.network_types.map((tech) => (
-          <Badge key={tech} variant="secondary">
-            {tech}
-          </Badge>
-        ))}
+        {!operatorKnown ? (
+          <span className="inline-flex min-w-0 flex-wrap items-baseline gap-1 text-xs text-muted-foreground">
+            <span>Kod operatora:</span>
+            <RawCode>{candidate.operator_key}</RawCode>
+          </span>
+        ) : null}
+        <StatusBadge tone="info">{candidate.distance_m} m</StatusBadge>
+        {candidate.network_types.length > 0 ? (
+          candidate.network_types.map((tech, index) => (
+            <AdminEnumBadge
+              key={`${tech}-${index}`}
+              group="btsNetworkType"
+              value={tech}
+            />
+          ))
+        ) : (
+          <span className="text-muted-foreground">{EMPTY_VALUE}</span>
+        )}
       </div>
-      {(candidate.permit_number || candidate.site_ref) && (
-        <p className="text-sm text-muted-foreground">
-          {[candidate.permit_number, candidate.site_ref]
-            .filter(Boolean)
-            .join(' · ')}
-        </p>
-      )}
-      <div className="flex flex-wrap gap-2">
+
+      <dl className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-1">
+          <dt>Identyfikator BTS:</dt>
+          <dd className="min-w-0">
+            <RawCode>{candidate.site_key}</RawCode>
+          </dd>
+        </div>
+        {candidate.permit_number ? (
+          <div className="flex min-w-0 flex-wrap items-baseline gap-1">
+            <dt>Pozwolenie UKE:</dt>
+            <dd className="min-w-0">
+              <RawCode>{candidate.permit_number}</RawCode>
+            </dd>
+          </div>
+        ) : null}
+        {candidate.site_ref ? (
+          <div className="flex min-w-0 flex-wrap items-baseline gap-1">
+            <dt>Oznaczenie UKE:</dt>
+            <dd className="min-w-0">
+              <RawCode>{candidate.site_ref}</RawCode>
+            </dd>
+          </div>
+        ) : null}
+      </dl>
+
+      <div className="flex min-w-0 flex-wrap gap-2">
         <Button
           type="button"
           variant="default"
           size="sm"
-          aria-label={`Połącz z tym BTS: komórka ${cell.cell_site_id} z ${candidate.site_key}`}
+          aria-label={`Połącz z tym BTS: ${operatorLabel(candidate.operator_key)}, ${candidate.distance_m} m`}
           onClick={() => onMatch(candidate)}
         >
           Połącz z tym BTS
@@ -319,136 +433,177 @@ function ActiveOverride({
   return (
     <div
       data-testid="active-override"
-      className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border bg-muted/40 p-3"
+      className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-muted/40 p-3"
     >
-      <Badge variant="secondary">Aktywne nadpisanie</Badge>
-      <span className="text-sm">
-        {isMatch ? (
-          <>
-            Połącz z <code>{override.target_site_key}</code>
-          </>
-        ) : (
-          'Zostaw jako OpenCelliD'
-        )}
-      </span>
-      <span className="text-sm text-muted-foreground">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <StatusBadge tone="info">Aktywne nadpisanie</StatusBadge>
+        <span className="min-w-0 text-sm break-words">
+          {isMatch ? 'Połącz z BTS' : 'Zostaw jako OpenCelliD'}
+        </span>
+      </div>
+      {isMatch && override.target_site_key ? (
+        <p className="min-w-0 text-xs text-muted-foreground">
+          Identyfikator BTS:{' '}
+          <RawCode>{override.target_site_key}</RawCode>
+        </p>
+      ) : null}
+      <p className="min-w-0 text-sm break-words text-muted-foreground">
         Uzasadnienie: {override.reason}
-      </span>
-      <span className="text-xs text-muted-foreground">
+      </p>
+      <p className="text-xs text-muted-foreground">
         {formatDateTime(override.created_at)}
-      </span>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        aria-label={`Cofnij nadpisanie komórki ${cell.cell_site_id}`}
-        onClick={() => onRevoke(override)}
-      >
-        Cofnij nadpisanie
-      </Button>
+      </p>
+      <div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-label={`Cofnij nadpisanie komórki ${cell.cell_site_id}`}
+          onClick={() => onRevoke(override)}
+        >
+          Cofnij nadpisanie
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function QueueNotice({
+  testId,
+  title,
+  description,
+  children,
+  alert = false,
+}: {
+  testId: string
+  title: string
+  description: string
+  children?: ReactNode
+  alert?: boolean
+}) {
+  return (
+    <div
+      data-testid={testId}
+      role={alert ? 'alert' : undefined}
+      className="flex min-w-0 flex-col gap-2"
+    >
+      <EmptyState
+        role={alert ? 'none' : 'status'}
+        title={title}
+        description={description}
+        action={
+          <Button asChild variant="outline" size="sm">
+            <Link to="/admin/bts">Przejdź do przeglądu BTS</Link>
+          </Button>
+        }
+      />
+      {children}
     </div>
   )
 }
 
 function ActiveOverridesSection({
   overrides,
+  hasData,
   isPending,
   isError,
+  error,
   onRetry,
   onRevoke,
 }: {
   overrides: BtsMatchOverride[]
+  hasData: boolean
   isPending: boolean
   isError: boolean
-  onRetry: () => void
+  error: unknown
+  onRetry: () => void | Promise<unknown>
   onRevoke: (override: BtsMatchOverride) => void
 }) {
+  const queryError = isError && !hasData
+  const queryPending = isPending && !hasData
+  const queryEmpty =
+    !isPending && !queryError && !isError && overrides.length === 0
+
   return (
     <section
       data-testid="active-overrides-section"
       aria-labelledby="admin-bts-active-overrides-title"
-      className="flex flex-col gap-2"
+      className="flex min-w-0 flex-col gap-2"
     >
-      <div className="flex flex-col gap-1">
-        <h3
+      <div className="flex min-w-0 flex-col gap-1">
+        <h2
           id="admin-bts-active-overrides-title"
           className="text-base font-semibold"
         >
           Aktywne nadpisania
-        </h3>
-        <p className="max-w-3xl text-sm text-muted-foreground">
-          Wszystkie decyzje, które matcher zastosuje lub już zastosował. Po
-          zastosowaniu komórka znika z kolejki, ale nadpisanie nadal można
-          cofnąć tutaj.
+        </h2>
+        <p className="max-w-3xl text-sm text-muted-foreground break-words">
+          Wszystkie decyzje, które dopasowywanie BTS zastosuje lub już
+          zastosowało. Po zastosowaniu komórka znika z kolejki, ale nadpisanie
+          nadal można cofnąć tutaj.
         </p>
       </div>
 
-      {isError ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
-        >
-          <p>Nie udało się pobrać aktywnych nadpisań BTS.</p>
-          <button
-            type="button"
-            className="mt-2 min-h-8 underline underline-offset-4"
-            onClick={onRetry}
-          >
-            Spróbuj ponownie
-          </button>
-        </div>
-      ) : null}
-
-      {isPending ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie aktywnych nadpisań BTS…
-        </p>
-      ) : null}
-
-      {!isPending && !isError && overrides.length === 0 ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Brak aktywnych nadpisań BTS.
-        </p>
-      ) : null}
-
-      {overrides.length > 0 ? (
-        <ul className="flex flex-col gap-2">
-          {overrides.map((override) => (
-            <li
-              key={override.id}
-              data-testid="active-overrides-row"
-              className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border p-3"
-            >
-              <Badge variant={override.action === 'MATCH' ? 'secondary' : 'outline'}>
-                {override.action === 'MATCH' ? 'Połącz' : 'OpenCelliD'}
-              </Badge>
-              <span className="text-sm font-medium">
-                Komórka {override.cell_site_id}
-              </span>
-              {override.action === 'MATCH' ? (
-                <code className="text-xs text-muted-foreground">
-                  {override.target_site_key}
-                </code>
-              ) : null}
-              <span className="text-sm text-muted-foreground">
-                Uzasadnienie: {override.reason}
-              </span>
-              <span className="text-xs text-muted-foreground">
-                {formatDateTime(override.created_at)}
-              </span>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                aria-label={`Cofnij nadpisanie BTS ${override.id}`}
-                onClick={() => onRevoke(override)}
+      <QueryState
+        isPending={queryPending}
+        isError={queryError}
+        error={error}
+        onRetry={onRetry}
+        errorFallback="Nie udało się pobrać aktywnych nadpisań BTS."
+        isEmpty={queryEmpty}
+        loading={<LoadingState variant="table" />}
+        empty={<EmptyState title="Brak aktywnych nadpisań BTS." />}
+      >
+        {isError ? (
+          <ErrorState
+            message="Nie udało się odświeżyć aktywnych nadpisań BTS. Pokazuję ostatnie znane dane."
+            onRetry={onRetry}
+          />
+        ) : null}
+        {overrides.length > 0 ? (
+          <ul className="flex min-w-0 flex-col gap-2">
+            {overrides.map((override) => (
+              <li
+                key={override.id}
+                data-testid="active-overrides-row"
+                className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-3"
               >
-                Cofnij nadpisanie
-              </Button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
+                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+                  <StatusBadge
+                    tone={override.action === 'MATCH' ? 'info' : 'neutral'}
+                  >
+                    {override.action === 'MATCH' ? 'Połącz' : 'OpenCelliD'}
+                  </StatusBadge>
+                  <span className="text-sm font-medium">
+                    Komórka {override.cell_site_id}
+                  </span>
+                  {override.action === 'MATCH' &&
+                  override.target_site_key ? (
+                    <RawCode>{override.target_site_key}</RawCode>
+                  ) : null}
+                  <span className="text-xs text-muted-foreground">
+                    {formatDateTime(override.created_at)}
+                  </span>
+                </div>
+                <p className="min-w-0 text-sm break-words text-muted-foreground">
+                  Uzasadnienie: {override.reason}
+                </p>
+                <div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-label={`Cofnij nadpisanie BTS ${override.id}`}
+                    onClick={() => onRevoke(override)}
+                  >
+                    Cofnij nadpisanie
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </QueryState>
     </section>
   )
 }
@@ -463,100 +618,108 @@ function CellCard({
   onRevoke: (override: BtsMatchOverride) => void
 }) {
   return (
-    <li
-      data-testid="ambiguous-cell-row"
-      className="flex flex-col gap-3 rounded-lg border border-border p-4"
-    >
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <h3 className="font-semibold">
-          Komórka {cell.cell_site_id}
-          <span className="ml-2 text-sm font-normal text-muted-foreground">
-            {cellIdentity(cell)}
-          </span>
-        </h3>
-        <Badge variant="outline">{cell.radio}</Badge>
-        {cell.samples !== null && (
-          <span className="text-sm text-muted-foreground">
-            próbki: {cell.samples}
-          </span>
-        )}
-        {cell.range_m !== null && (
-          <span className="text-sm text-muted-foreground">
-            zasięg: {cell.range_m} m
-          </span>
-        )}
-      </div>
+    <li data-testid="ambiguous-cell-row" className="min-w-0">
+      <Card className="gap-3 py-4">
+        <CardContent className="flex min-w-0 flex-col gap-3 px-4">
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+              <h3 className="min-w-0 text-base font-semibold break-words">
+                Komórka {cell.cell_site_id}
+              </h3>
+              <StatusBadge tone="warning">
+                {labelOf('btsMatch', 'AMBIGUOUS')}
+              </StatusBadge>
+              <AdminEnumBadge group="btsNetworkType" value={cell.radio} />
+              {cell.samples !== null ? (
+                <span className="text-sm text-muted-foreground">
+                  próbki: {cell.samples}
+                </span>
+              ) : null}
+              {cell.range_m !== null ? (
+                <span className="text-sm text-muted-foreground">
+                  zasięg: {cell.range_m} m
+                </span>
+              ) : null}
+            </div>
+            <p className="min-w-0 text-xs text-muted-foreground">
+              <RawCode>{cellIdentity(cell)}</RawCode>
+            </p>
+          </div>
 
-      {cell.active_override ? (
-        <>
-          <ActiveOverride
-            cell={cell}
-            override={cell.active_override}
-            onRevoke={onRevoke}
-          />
-          <p className="text-sm text-muted-foreground">
-            Najpierw cofnij aktywne nadpisanie, aby podjąć nową decyzję.
-          </p>
-        </>
-      ) : null}
-
-      {!cell.active_override && cell.candidates.length > 0 ? (
-        <>
-          <p className="text-sm text-muted-foreground">
-            Kandydaci UKE w promieniu matchera:
-          </p>
-          <ul className="flex flex-col gap-2">
-            {cell.candidates.map((candidate) => (
-              <CandidateCard
-                key={candidate.site_key}
+          {cell.active_override ? (
+            <>
+              <ActiveOverride
                 cell={cell}
-                candidate={candidate}
-                onMatch={(target) =>
-                  onDecision({ cell, action: 'MATCH', target })
-                }
+                override={cell.active_override}
+                onRevoke={onRevoke}
               />
-            ))}
-          </ul>
-        </>
-      ) : null}
+              <p className="text-sm text-muted-foreground">
+                Najpierw cofnij aktywne nadpisanie, aby podjąć nową decyzję.
+              </p>
+            </>
+          ) : null}
 
-      {!cell.active_override && cell.candidates.length === 0 ? (
-        <p className="text-sm text-muted-foreground">
-          Brak kompatybilnych kandydatów UKE w promieniu matchera.
-        </p>
-      ) : null}
+          {!cell.active_override && cell.candidates.length > 0 ? (
+            <>
+              <p className="text-sm text-muted-foreground">
+                Kandydaci UKE w promieniu dopasowywania:
+              </p>
+              <ul className="flex min-w-0 flex-col gap-2">
+                {cell.candidates.map((candidate) => (
+                  <CandidateCard
+                    key={candidate.site_key}
+                    candidate={candidate}
+                    onMatch={(target) =>
+                      onDecision({ cell, action: 'MATCH', target })
+                    }
+                  />
+                ))}
+              </ul>
+            </>
+          ) : null}
 
-      <div className="flex flex-wrap gap-2">
-        {!cell.active_override ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            aria-label={`Zostaw komórkę ${cell.cell_site_id} jako OpenCelliD`}
-            onClick={() =>
-              onDecision({ cell, action: 'LEAVE_CELL_ONLY', target: null })
-            }
-          >
-            Zostaw jako OpenCelliD
-          </Button>
-        ) : null}
-        <Button asChild variant="ghost" size="sm">
-          <Link to={`/map?bts=${encodeURIComponent(`cell:${cell.cell_site_id}`)}`}>
-            Zobacz komórkę na mapie
-          </Link>
-        </Button>
-      </div>
+          {!cell.active_override && cell.candidates.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              Brak kompatybilnych kandydatów UKE w promieniu dopasowywania.
+            </p>
+          ) : null}
+
+          <div className="flex min-w-0 flex-wrap gap-2">
+            {!cell.active_override ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-label={`Zostaw jako OpenCelliD (komórka ${cell.cell_site_id})`}
+                onClick={() =>
+                  onDecision({ cell, action: 'LEAVE_CELL_ONLY', target: null })
+                }
+              >
+                Zostaw jako OpenCelliD
+              </Button>
+            ) : null}
+            <Button asChild variant="ghost" size="sm">
+              <Link
+                to={`/map?bts=${encodeURIComponent(`cell:${cell.cell_site_id}`)}`}
+              >
+                Zobacz komórkę na mapie
+              </Link>
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
     </li>
   )
 }
 
 export function BtsReviewQueuePage() {
-  const { data, isPending, isError, refetch } = useAmbiguousCells()
+  const { data, isPending, isError, error, refetch } = useAmbiguousCells()
   const overview = useBtsOverview()
   const {
     data: overridesData,
     isPending: overridesPending,
     isError: overridesError,
+    error: overridesQueryError,
     refetch: refetchOverrides,
   } = useActiveOverrides()
   const revokeOverride = useRevokeOverride()
@@ -594,189 +757,192 @@ export function BtsReviewQueuePage() {
       await revokeOverride.mutateAsync({ id: revokeTarget.id })
       toast.success('Nadpisanie zostało cofnięte.')
       setRevokeTarget(null)
-    } catch {
-      setRevokeError('Nie udało się cofnąć nadpisania.')
+    } catch (revokeFailure) {
+      setRevokeError(
+        apiErrorMessage(
+          revokeFailure,
+          'Nie udało się cofnąć nadpisania.',
+        ),
+      )
     }
+  }
+
+  const queryPending = isPending && !data
+  const queryError = isError && cells.length === 0
+
+  function renderQueueStatus() {
+    if (overview.isPending) {
+      return <LoadingState variant="inline" />
+    }
+
+    if (sourceGated) {
+      return (
+        <QueueNotice
+          testId="bts-review-queue-gated"
+          title="Kolejka jest ukryta"
+          description="Źródło dopasowania BTS jest wyłączone albo jego licencja nie jest zatwierdzona — kolejka jest ukryta, dopóki źródło nie zostanie włączone i zatwierdzone."
+        />
+      )
+    }
+
+    if (opencellidGated) {
+      return (
+        <QueueNotice
+          testId="bts-review-queue-opencellid-gated"
+          title="Kolejka jest ukryta"
+          description="Źródło OpenCelliD jest wyłączone lub jego licencja nie jest zatwierdzona — kolejka jest ukryta, dopóki źródło nie zostanie włączone i zatwierdzone."
+        />
+      )
+    }
+
+    if (matcherNotRun) {
+      return (
+        <QueueNotice
+          testId="bts-review-queue-not-run"
+          title="Dopasowywanie BTS nie zostało jeszcze uruchomione"
+          description="Dopasowywanie BTS jest wyłączone albo nie wykonało jeszcze żadnego przebiegu — kolejka pojawi się po pierwszym uruchomieniu dopasowywania."
+        />
+      )
+    }
+
+    if (matcherFailed) {
+      return (
+        <QueueNotice
+          testId="bts-review-queue-matcher-failed"
+          alert
+          title="Ostatni przebieg dopasowywania BTS zakończył się niepowodzeniem"
+          description="Kolejka może być nieaktualna. Sprawdź szczegóły błędu i odśwież stan po następnym przebiegu dopasowywania."
+        >
+          {overview.data?.worker.last_error ? (
+            <details className="min-w-0 rounded-lg border border-destructive/30 bg-destructive/5 p-3">
+              <summary className="pointer-coarse:min-h-11 cursor-pointer text-sm font-medium text-destructive">
+                Szczegóły błędu
+              </summary>
+              <p className="mt-2 min-w-0 text-xs break-words text-muted-foreground">
+                {overview.data.worker.last_error}
+              </p>
+            </details>
+          ) : null}
+        </QueueNotice>
+      )
+    }
+
+    if (overview.isError) {
+      return (
+        <div data-testid="bts-review-queue-overview-error" className="min-w-0">
+          <ErrorState
+            message={
+              <div className="flex min-w-0 flex-col gap-1">
+                <p>
+                  Nie można ustalić stanu źródła BTS — spróbuj ponownie, aby
+                  sprawdzić, czy kolejka jest rzeczywiście pusta.
+                </p>
+                <p className="break-words">
+                  {apiErrorMessage(
+                    overview.error,
+                    'Nie udało się pobrać przeglądu BTS.',
+                  )}
+                </p>
+              </div>
+            }
+            onRetry={() => overview.refetch({ throwOnError: true })}
+          />
+        </div>
+      )
+    }
+
+    return (
+      <EmptyState
+        title="Brak niejednoznacznych komórek"
+        description="Dopasowywanie BTS połączyło wszystko albo kolejka jest już rozpatrzona."
+      />
+    )
   }
 
   return (
     <section
       data-testid="admin-bts-review-queue-page"
-      aria-labelledby="admin-bts-review-queue-title"
-      className="flex h-full flex-col gap-4 overflow-y-auto p-6"
+      aria-label="Kolejka BTS (niejednoznaczne komórki)"
+      className="@container flex min-w-0 flex-col gap-4"
     >
-      <div className="flex flex-col gap-1">
-        <h2 id="admin-bts-review-queue-title" className="text-lg font-semibold">
-          Kolejka BTS (niejednoznaczne komórki)
-        </h2>
-        <p className="max-w-3xl text-sm text-muted-foreground">
-          Komórki OpenCelliD, których matcher nie dopasował automatycznie
-          (oznaczone jako AMBIGUOUS). Połącz komórkę z wybranym BTS UKE albo
-          pozostaw ją jako OpenCelliD. Decyzja zostanie zastosowana przy
-          następnym uruchomieniu matchera BTS (co godzinę).
-        </p>
+      <PageHeader
+        title="Kolejka BTS (niejednoznaczne komórki)"
+        description="Komórki OpenCelliD, których nie udało się automatycznie dopasować (wymagają weryfikacji). Połącz komórkę z wybranym BTS UKE albo pozostaw ją jako OpenCelliD. Decyzja zostanie zastosowana przy następnym uruchomieniu dopasowywania BTS (co godzinę)."
+      />
+
+      <div className="flex min-w-0 flex-col gap-1">
         <p
           data-testid="bts-review-queue-uke-attribution"
-          className="max-w-3xl text-xs text-muted-foreground"
+          className="max-w-3xl text-xs break-words text-muted-foreground"
         >
           {`UKE — ${BTS_UKE_LICENSE} (${BTS_UKE_ATTRIBUTION})`}
         </p>
         <p
           data-testid="bts-review-queue-opencellid-attribution"
-          className="max-w-3xl text-xs text-muted-foreground"
+          className="max-w-3xl text-xs break-words text-muted-foreground"
         >
           {BTS_OPENCELLID_ATTRIBUTION}
         </p>
       </div>
 
-      {isError ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
+      <section
+        aria-labelledby="admin-bts-queue-title"
+        className="flex min-w-0 flex-col gap-2"
+      >
+        <h2
+          id="admin-bts-queue-title"
+          className="text-base font-semibold"
         >
-          <p>Nie udało się pobrać kolejki BTS.</p>
-          <button
-            type="button"
-            className="mt-2 min-h-8 underline underline-offset-4"
-            onClick={() => void refetch()}
-          >
-            Spróbuj ponownie
-          </button>
-        </div>
-      ) : null}
+          Do weryfikacji
+        </h2>
 
-      {isPending ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie kolejki BTS…
-        </p>
-      ) : null}
+        <QueryState
+          isPending={queryPending}
+          isError={queryError}
+          error={error}
+          onRetry={() => refetch({ throwOnError: true })}
+          errorFallback="Nie udało się pobrać kolejki BTS."
+          loading={<LoadingState variant="cards" />}
+        >
+          <div className="flex min-w-0 flex-col gap-3">
+            {isError ? (
+              <ErrorState
+                message={apiErrorMessage(
+                  error,
+                  'Nie udało się odświeżyć kolejki BTS. Pokazuję ostatnie znane dane.',
+                )}
+                onRetry={() => refetch({ throwOnError: true })}
+              />
+            ) : null}
 
-      {!isPending && !isError && cells.length === 0 ? (
-        overview.isPending ? (
-          <p role="status" className="text-sm text-muted-foreground">
-            Sprawdzanie stanu źródła BTS…
-          </p>
-        ) : sourceGated ? (
-          <div
-            role="status"
-            data-testid="bts-review-queue-gated"
-            className="max-w-3xl rounded-lg border p-3 text-sm"
-          >
-            <p>
-              Źródło BTS_MATCH jest wyłączone albo jego licencja nie jest
-              zatwierdzona — kolejka jest ukryta, dopóki źródło nie zostanie
-              włączone i zatwierdzone.
-            </p>
-            <Link
-              to="/admin/bts"
-              className="mt-2 inline-block underline underline-offset-4"
-            >
-              Przejdź do przeglądu BTS
-            </Link>
+            {cells.length > 0 ? (
+              <ul className="flex min-w-0 flex-col gap-3">
+                {cells.map((cell) => (
+                  <CellCard
+                    key={cell.cell_site_id}
+                    cell={cell}
+                    onDecision={setDecision}
+                    onRevoke={(override) => {
+                      setRevokeError(null)
+                      setRevokeTarget(override)
+                    }}
+                  />
+                ))}
+              </ul>
+            ) : !isError ? (
+              renderQueueStatus()
+            ) : null}
           </div>
-        ) : opencellidGated ? (
-          <div
-            role="status"
-            data-testid="bts-review-queue-opencellid-gated"
-            className="max-w-3xl rounded-lg border p-3 text-sm"
-          >
-            <p>
-              Źródło OPENCELLID jest wyłączone albo jego licencja nie jest
-              zatwierdzona — kolejka jest ukryta, dopóki źródło nie zostanie
-              włączone i zatwierdzone.
-            </p>
-            <Link
-              to="/admin/bts"
-              className="mt-2 inline-block underline underline-offset-4"
-            >
-              Przejdź do przeglądu BTS
-            </Link>
-          </div>
-        ) : matcherNotRun ? (
-          <div
-            role="status"
-            data-testid="bts-review-queue-not-run"
-            className="max-w-3xl rounded-lg border p-3 text-sm"
-          >
-            <p>
-              Matcher BTS jest wyłączony albo nie wykonał jeszcze żadnego
-              przebiegu — kolejka pojawi się po pierwszym uruchomieniu
-              matchera.
-            </p>
-            <Link
-              to="/admin/bts"
-              className="mt-2 inline-block underline underline-offset-4"
-            >
-              Przejdź do przeglądu BTS
-            </Link>
-          </div>
-        ) : matcherFailed ? (
-          <div
-            role="alert"
-            data-testid="bts-review-queue-matcher-failed"
-            className="max-w-3xl rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
-          >
-            <p>
-              Ostatni przebieg matchera BTS zakończył się niepowodzeniem —
-              kolejka może być nieaktualna.
-            </p>
-            <p className="mt-1 break-words">
-              Błąd: {overview.data?.worker.last_error ?? 'brak szczegółów'}
-            </p>
-            <Link
-              to="/admin/bts"
-              className="mt-2 inline-block underline underline-offset-4"
-            >
-              Przejdź do przeglądu BTS
-            </Link>
-          </div>
-        ) : overview.isError ? (
-          <div
-            role="status"
-            data-testid="bts-review-queue-overview-error"
-            className="max-w-3xl rounded-lg border p-3 text-sm"
-          >
-            <p>
-              Nie można ustalić stanu źródła BTS — spróbuj ponownie, aby
-              sprawdzić, czy kolejka jest rzeczywiście pusta.
-            </p>
-            <button
-              type="button"
-              className="mt-2 min-h-8 underline underline-offset-4"
-              onClick={() => void overview.refetch()}
-            >
-              Spróbuj ponownie
-            </button>
-          </div>
-        ) : (
-          <p role="status" className="text-sm text-muted-foreground">
-            Brak niejednoznacznych komórek. Matcher dopasował wszystko albo
-            kolejka jest już rozpatrzona.
-          </p>
-        )
-      ) : null}
-
-      {!isError && cells.length > 0 ? (
-        <ul className="flex flex-col gap-3">
-          {cells.map((cell) => (
-            <CellCard
-              key={cell.cell_site_id}
-              cell={cell}
-              onDecision={setDecision}
-              onRevoke={(override) => {
-                setRevokeError(null)
-                setRevokeTarget(override)
-              }}
-            />
-          ))}
-        </ul>
-      ) : null}
+        </QueryState>
+      </section>
 
       <ActiveOverridesSection
         overrides={activeOverrides}
+        hasData={overridesData !== undefined}
         isPending={overridesPending}
         isError={overridesError}
-        onRetry={() => void refetchOverrides()}
+        error={overridesQueryError}
+        onRetry={() => refetchOverrides({ throwOnError: true })}
         onRevoke={(override) => {
           setRevokeError(null)
           setRevokeTarget(override)
@@ -792,7 +958,7 @@ export function BtsReviewQueuePage() {
         }}
       />
 
-      <Dialog
+      <AlertDialog
         open={revokeTarget !== null}
         onOpenChange={(open) => {
           if (!open) {
@@ -801,44 +967,48 @@ export function BtsReviewQueuePage() {
           }
         }}
       >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Cofnij nadpisanie</DialogTitle>
-            <DialogDescription>
+        <AlertDialogContent data-testid="bts-revoke-confirm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Cofnij nadpisanie</AlertDialogTitle>
+            <AlertDialogDescription>
               {revokeTarget
-                ? `Cofnąć nadpisanie komórki ${revokeTarget.cell_site_id}? Następny przebieg matchera wróci do automatycznego dopasowania.`
+                ? `Cofnąć nadpisanie decyzji dla komórki ${revokeTarget.cell_site_id}? Następny przebieg dopasowywania BTS wróci do automatycznego dopasowania.`
                 : 'Tej operacji nie można cofnąć.'}
-            </DialogDescription>
-          </DialogHeader>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
 
           {revokeError ? (
             <p
               role="alert"
-              className="rounded-lg border border-destructive/40 p-2 text-sm text-destructive"
+              className="rounded-lg border border-destructive/40 p-2 text-sm break-words text-destructive"
             >
               {revokeError}
             </p>
           ) : null}
 
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setRevokeTarget(null)}
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              disabled={revokeOverride.isPending}
+              onClick={() => {
+                setRevokeTarget(null)
+                setRevokeError(null)
+              }}
             >
               Anuluj
-            </Button>
-            <Button
-              type="button"
+            </AlertDialogCancel>
+            <AlertDialogAction
               variant="destructive"
               disabled={revokeOverride.isPending}
-              onClick={() => void confirmRevoke()}
+              onClick={(event) => {
+                event.preventDefault()
+                void confirmRevoke()
+              }}
             >
               Cofnij nadpisanie
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </section>
   )
 }

@@ -89,14 +89,38 @@ export const ALERT_EVENT_STATUSES = [
   'SKIPPED',
 ] as const
 
+/**
+ * Polish fallback for unknown watchdog/alert codes. Matches `UNKNOWN_LABEL`
+ * from `labels.ts` without importing it, which would create an import cycle
+ * because `labels.ts` consumes these maps.
+ */
+export const UNKNOWN_WATCHDOG_LABEL = 'Nieznana wartość'
+
+function lookupWatchdogLabel(
+  labels: Readonly<Record<string, string>>,
+  value: string,
+): string {
+  const normalized = value.trim()
+
+  if (!normalized) {
+    return UNKNOWN_WATCHDOG_LABEL
+  }
+
+  if (!Object.prototype.hasOwnProperty.call(labels, normalized)) {
+    return UNKNOWN_WATCHDOG_LABEL
+  }
+
+  return labels[normalized] as string
+}
+
 export function watchdogEventLabel(eventType: string): string {
-  return WATCHDOG_EVENT_LABELS[eventType] ?? eventType
+  return lookupWatchdogLabel(WATCHDOG_EVENT_LABELS, eventType)
 }
 
 export function watchdogChannelLabel(channelType: string): string {
-  return WATCHDOG_CHANNEL_LABELS[channelType] ?? channelType
+  return lookupWatchdogLabel(WATCHDOG_CHANNEL_LABELS, channelType)
 }
 
 export function alertEventStatusLabel(status: string): string {
-  return ALERT_EVENT_STATUS_LABELS[status] ?? status
+  return lookupWatchdogLabel(ALERT_EVENT_STATUS_LABELS, status)
 }

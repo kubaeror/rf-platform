@@ -98,7 +98,7 @@ describe('exportChirp', () => {
     expect(toast.success).toHaveBeenCalled()
   })
 
-  it('surfaces an ApiError as an error toast without downloading', async () => {
+  it('maps an ApiError to a Polish error toast without downloading', async () => {
     server.use(
       http.get('/api/v1/export/chirp', () =>
         HttpResponse.json(
@@ -116,7 +116,10 @@ describe('exportChirp', () => {
     await exportChirp({ lat: 52.2297 })
 
     expect(toast.error).toHaveBeenCalledWith(
-      'lat, lon, and radius_km must be provided together',
+      'Nieprawidłowe dane żądania.',
+    )
+    expect(toast.error).not.toHaveBeenCalledWith(
+      expect.stringContaining('lat, lon, and radius_km'),
     )
     expect(URL.createObjectURL).not.toHaveBeenCalled()
   })

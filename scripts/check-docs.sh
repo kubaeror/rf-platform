@@ -357,8 +357,12 @@ require .env.example "INGEST_MAX_PDF_BYTES="
 require .env.example "INGEST_MAX_PDF_OUTPUT_BYTES="
 require .env.example "INGEST_PDF_TIMEOUT_SECS="
 
-require frontend/.env.example "VITE_MAP_STYLE_URL="
-require README.md "VITE_MAP_STYLE_URL"
+require frontend/.env.example "VITE_MAP_STYLE_LIGHT_URL="
+require frontend/.env.example "VITE_MAP_STYLE_DARK_URL="
+require README.md "VITE_MAP_STYLE_LIGHT_URL"
+require README.md "VITE_MAP_STYLE_DARK_URL"
+require frontend/README.md "VITE_MAP_STYLE_LIGHT_URL"
+require frontend/README.md "VITE_MAP_STYLE_DARK_URL"
 require README.md "make test-db-guard"
 require README.md "snapshot this variable from the shell"
 require README.md "three runs, median assertions"
@@ -378,15 +382,16 @@ require deploy/coolify.md "does not use this endpoint"
 require deploy/coolify.md "post-launch-backlog.md"
 
 # SESSION_SECRET and MAP_STYLE_URL were never read by the backend and were
-# removed. Keep them out of live docs; VITE_MAP_STYLE_URL is the only allowed
-# map-style variable because Vite bakes it into the frontend bundle.
+# removed. Keep them out of live docs; VITE_MAP_STYLE_LIGHT_URL and
+# VITE_MAP_STYLE_DARK_URL are the only allowed map-style variables because
+# Vite bakes them into the frontend bundle.
 live_env_docs=(README.md deploy/coolify.md .env.example frontend/.env.example frontend/README.md)
 if grep -nE '(^|[^_A-Za-z0-9])SESSION_SECRET' "${live_env_docs[@]}"; then
   echo "SESSION_SECRET must not appear in live docs" >&2
   exit 1
 fi
-if grep -nE '(^|[^_A-Za-z0-9])MAP_STYLE_URL' "${live_env_docs[@]}"; then
-  echo "MAP_STYLE_URL must not appear in live docs; use VITE_MAP_STYLE_URL" >&2
+if grep -nE '(^|[^A-Za-z0-9])(VITE_)?MAP_STYLE_URL' "${live_env_docs[@]}"; then
+  echo "MAP_STYLE_URL / VITE_MAP_STYLE_URL must not appear in live docs; use VITE_MAP_STYLE_LIGHT_URL / VITE_MAP_STYLE_DARK_URL" >&2
   exit 1
 fi
 

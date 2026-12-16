@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 
-import { Badge } from '@/components/ui/badge'
+import { StatusBadge, type StatusTone } from '@/components/data/status-badge'
 import {
   formatBearing,
   formatDb,
@@ -8,21 +8,34 @@ import {
   formatKm,
   formatMeters,
 } from '@/lib/format'
+import { isKnownLabel, labelOf } from '@/lib/labels'
 import type { Audibility, LosResponse } from '@/types/api'
 
-const AUDIBILITY_CLASS: Record<Audibility, string> = {
-  AUDIBLE: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400',
-  MARGINAL: 'border-amber-500/40 bg-amber-500/15 text-amber-400',
-  OUT_OF_RANGE: 'border-slate-500/40 bg-slate-500/15 text-slate-400',
+const AUDIBILITY_TONE: Record<Audibility, StatusTone> = {
+  AUDIBLE: 'success',
+  MARGINAL: 'warning',
+  OUT_OF_RANGE: 'danger',
+}
+
+function audibilityTone(audibility: string): StatusTone {
+  if (
+    audibility === 'AUDIBLE' ||
+    audibility === 'MARGINAL' ||
+    audibility === 'OUT_OF_RANGE'
+  ) {
+    return AUDIBILITY_TONE[audibility]
+  }
+
+  return 'neutral'
 }
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex flex-col gap-0.5">
+    <div className="flex min-w-0 flex-col gap-0.5">
       <dt className="text-[0.7rem] tracking-wide text-muted-foreground uppercase">
         {label}
       </dt>
-      <dd className="text-sm">{children}</dd>
+      <dd className="min-w-0 text-sm break-words">{children}</dd>
     </div>
   )
 }
@@ -36,28 +49,23 @@ export function LosResult({ result }: LosResultProps) {
   return (
     <section
       aria-label="Wynik LOS"
-      className="flex flex-col gap-3 rounded-lg border border-border p-3"
+      className="flex min-w-0 flex-col gap-3 rounded-lg border border-border p-3"
     >
       <div className="flex flex-wrap items-center gap-1.5">
-        <Badge
-          variant="outline"
-          className={
-            result.los_clear
-              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
-              : 'border-red-500/40 bg-red-500/15 text-red-400'
-          }
-        >
+        <StatusBadge tone={result.los_clear ? 'success' : 'danger'}>
           {result.los_clear ? 'LOS: czysty' : 'LOS: zablokowany'}
-        </Badge>
-        <Badge
-          variant="outline"
-          className={AUDIBILITY_CLASS[result.audibility]}
-        >
-          {result.audibility}
-        </Badge>
+        </StatusBadge>
+        <StatusBadge tone={audibilityTone(result.audibility)}>
+          {labelOf('audibility', result.audibility)}
+          {!isKnownLabel('audibility', result.audibility) ? (
+            <code className="font-mono text-[10px] opacity-70">
+              {result.audibility}
+            </code>
+          ) : null}
+        </StatusBadge>
       </div>
 
-      <dl className="grid grid-cols-2 gap-x-3 gap-y-2">
+      <dl className="grid min-w-0 grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2">
         <Fact label="Dystans">{formatKm(result.distance_km)}</Fact>
         <Fact label="Azymut">{formatBearing(result.bearing_deg)}</Fact>
         <Fact label="EIRP">{formatDbm(result.eirp_dbm)}</Fact>

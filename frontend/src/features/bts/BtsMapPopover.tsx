@@ -2,8 +2,18 @@ import { X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 
+import { ErrorState } from '@/components/data/error-state'
+import { LoadingState } from '@/components/data/loading-state'
+import { StatusBadge } from '@/components/data/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import {
+  MAP_POPOVER_BODY_CLASS,
+  MAP_POPOVER_PANEL_CLASS,
+  MAP_POPOVER_SAFE_AREA_CLASS,
+  useMapPopoverBehavior,
+} from '@/features/map/mapPopover'
+import { apiErrorMessage } from '@/lib/apiErrors'
 import { EMPTY_VALUE, formatDateTime } from '@/lib/format'
 import type { BtsSiteDetail } from '@/types/api'
 
@@ -14,11 +24,11 @@ import {
   BTS_UKE_LICENSE,
   btsLicenseFor,
   btsMatchLabel,
-  btsMatchVariant,
+  btsMatchTone,
   btsOperatorLabel,
   btsSourceBadges,
   btsStatusLabel,
-  btsStatusVariant,
+  btsStatusTone,
   formatBtsConfidence,
 } from './bts'
 import { useBtsDetail } from './useBts'
@@ -31,7 +41,7 @@ export interface BtsMapPopoverProps {
 
 function Fact({ label, children }: { label: string; children: string }) {
   return (
-    <div className="flex flex-col gap-0.5">
+    <div className="flex min-w-0 flex-col gap-0.5">
       <dt className="text-[0.7rem] tracking-wide text-muted-foreground uppercase">
         {label}
       </dt>
@@ -46,7 +56,7 @@ function SourceLicences({ detail }: { detail: BtsSiteDetail }) {
   const openCellId = btsLicenseFor(site, 'OPENCELLID')
 
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex min-w-0 flex-col gap-2">
       <div className="flex flex-wrap gap-1.5">
         {site.has_uke ? (
           <Badge variant="outline" data-testid="bts-map-uke-license">
@@ -64,13 +74,13 @@ function SourceLicences({ detail }: { detail: BtsSiteDetail }) {
         <>
           <p
             data-testid="bts-map-opencellid-attribution"
-            className="text-xs text-muted-foreground"
+            className="text-xs break-words text-muted-foreground"
           >
             {openCellId?.attribution ?? BTS_OPENCELLID_ATTRIBUTION}
           </p>
           <p
             data-testid="bts-map-estimated-note"
-            className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-xs text-amber-200"
+            className="rounded-md border border-warning/40 bg-warning/10 px-2 py-1 text-xs break-words text-warning"
           >
             {BTS_ESTIMATED_NOTE}
           </p>
@@ -87,6 +97,11 @@ function SourceLicences({ detail }: { detail: BtsSiteDetail }) {
  */
 export function BtsMapPopover({ siteKey, onClose }: BtsMapPopoverProps) {
   const query = useBtsDetail(siteKey)
+  const { popoverRef, closeButtonRef } = useMapPopoverBehavior({
+    activeKey: siteKey,
+    onClose,
+  })
+
   // `keepPreviousData` can briefly hand over the previous site's detail.
   const detail =
     query.data?.site.site_key === siteKey ? query.data : undefined
@@ -95,16 +110,20 @@ export function BtsMapPopover({ siteKey, onClose }: BtsMapPopoverProps) {
   let body: ReactNode
 
   if (query.isPending || (query.isPlaceholderData && query.isFetching)) {
-    body = (
-      <p role="status" className="text-sm text-muted-foreground">
-        Ładowanie szczegółów BTS…
-      </p>
-    )
+    body = <LoadingState variant="inline" />
   } else if (query.isError || !detail || !site) {
     body = (
-      <p role="alert" className="text-sm text-destructive">
-        Nie udało się pobrać szczegółów BTS.
-      </p>
+      <ErrorState
+        message={apiErrorMessage(
+          query.error,
+          'Nie udało się pobrać szczegółów BTS.',
+        )}
+        onRetry={
+          query.isError
+            ? () => query.refetch({ throwOnError: true })
+            : undefined
+        }
+      />
     )
   } else {
     const sourceBadges = btsSourceBadges(site)
@@ -113,12 +132,12 @@ export function BtsMapPopover({ siteKey, onClose }: BtsMapPopoverProps) {
     body = (
       <>
         <div className="flex flex-wrap items-center gap-1.5">
-          <Badge variant={btsMatchVariant(site.match_state)}>
+          <StatusBadge tone={btsMatchTone(site.match_state)}>
             {btsMatchLabel(site.match_state)}
-          </Badge>
-          <Badge variant={btsStatusVariant(site.status)}>
+          </StatusBadge>
+          <StatusBadge tone={btsStatusTone(site.status)}>
             {btsStatusLabel(site.status)}
-          </Badge>
+          </StatusBadge>
           {sourceBadges.map((badge) => (
             <Badge key={badge} variant="secondary">
               {badge}
@@ -130,7 +149,7 @@ export function BtsMapPopover({ siteKey, onClose }: BtsMapPopoverProps) {
           <p
             role="status"
             data-testid="bts-map-no-location"
-            className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-200"
+            className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm break-words text-warning"
           >
             Brak współrzędnych — BTS dostępny tylko w katalogu.
           </p>
@@ -161,36 +180,49 @@ export function BtsMapPopover({ siteKey, onClose }: BtsMapPopoverProps) {
   }
 
   return (
-    <div
-      role="dialog"
-      aria-labelledby="bts-map-title"
-      data-testid="bts-map-popover"
-      className="absolute right-3 bottom-3 z-20 flex max-h-[calc(100%-1.5rem)] w-[22rem] max-w-[calc(100%-1.5rem)] flex-col gap-3 overflow-y-auto rounded-lg border border-border bg-card/95 p-3 shadow-lg"
-    >
-      <div className="flex items-start justify-between gap-2">
-        <div>
-          <h2 id="bts-map-title" className="text-sm font-semibold">
-            {site
-              ? btsOperatorLabel(site.operator_key, site.operator_name)
-              : 'BTS'}
-          </h2>
-          <p className="font-mono text-[0.7rem] break-all text-muted-foreground">
-            {siteKey}
-          </p>
+    <div className={MAP_POPOVER_SAFE_AREA_CLASS}>
+      <div
+        ref={popoverRef}
+        role="dialog"
+        aria-labelledby="bts-map-title"
+        aria-describedby="bts-map-description"
+        data-testid="bts-map-popover"
+        className={MAP_POPOVER_PANEL_CLASS}
+      >
+        <div className="flex shrink-0 items-start justify-between gap-2">
+          <div className="min-w-0">
+            <h2 id="bts-map-title" className="text-sm font-semibold break-words">
+              {site
+                ? btsOperatorLabel(site.operator_key, site.operator_name)
+                : 'BTS'}
+            </h2>
+            <p className="font-mono text-[0.7rem] break-all text-muted-foreground">
+              {siteKey}
+            </p>
+            <p id="bts-map-description" className="sr-only">
+              Szczegóły wybranej stacji bazowej BTS.
+            </p>
+          </div>
+          <Button
+            ref={closeButtonRef}
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+            aria-label="Zamknij szczegóły BTS"
+            onClick={onClose}
+          >
+            <X aria-hidden="true" />
+          </Button>
         </div>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          className="max-lg:min-h-11 max-lg:min-w-11"
-          aria-label="Zamknij szczegóły BTS"
-          onClick={onClose}
-        >
-          <X aria-hidden="true" />
-        </Button>
-      </div>
 
-      {body}
+        <div
+          data-testid="bts-map-popover-body"
+          className={MAP_POPOVER_BODY_CLASS}
+        >
+          {body}
+        </div>
+      </div>
     </div>
   )
 }

@@ -1,0 +1,189 @@
+import { act, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { UserMenu } from '@/components/layout/user-menu'
+import { server } from '@/test/msw'
+import {
+  ADMIN_USER,
+  REGULAR_USER,
+  mockMe,
+  renderWithDataRouter,
+} from './test-utils'
+
+beforeAll(() => {
+  Element.prototype.hasPointerCapture = () => false
+  Element.prototype.setPointerCapture = () => {}
+  Element.prototype.releasePointerCapture = () => {}
+  Element.prototype.scrollIntoView = () => {}
+})
+
+beforeEach(() => {
+  window.localStorage.clear()
+})
+
+afterEach(() => {
+  window.localStorage.clear()
+  vi.restoreAllMocks()
+})
+
+describe('UserMenu', () => {
+  it('shows account info and actions, and mounts a single password dialog', async () => {
+    mockMe(ADMIN_USER)
+    const user = userEvent.setup()
+
+    renderWithDataRouter(
+      [{ path: '/bts', element: <UserMenu /> }],
+      { initialEntries: ['/bts'] },
+    )
+
+    const trigger = await screen.findByRole('button', {
+      name: 'Menu użytkownika: anna, Administrator',
+    })
+    expect(trigger).toHaveTextContent('anna')
+
+    await user.click(trigger)
+
+    const menu = await screen.findByRole('menu')
+    expect(within(menu).getByText('anna')).toBeInTheDocument()
+    expect(within(menu).getByText('Administrator')).toBeInTheDocument()
+    expect(
+      within(menu).getByRole('menuitem', { name: 'Zmień hasło' }),
+    ).toBeInTheDocument()
+    expect(
+      within(menu).getByRole('menuitem', { name: 'Wyloguj' }),
+    ).toBeInTheDocument()
+    expect(
+      within(menu).queryByRole('menuitem', { name: 'Watchdogi' }),
+    ).not.toBeInTheDocument()
+    expect(
+      within(menu).queryByRole('menuitem', { name: 'Status danych' }),
+    ).not.toBeInTheDocument()
+
+    await user.click(
+      within(menu).getByRole('menuitem', { name: 'Zmień hasło' }),
+    )
+
+    const dialogs = await screen.findAllByRole('dialog')
+    expect(dialogs).toHaveLength(1)
+    expect(dialogs[0]).toHaveTextContent('Zmiana hasła')
+    expect(screen.getByLabelText('Obecne hasło')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Zamknij' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+
+    await user.click(trigger)
+    await user.click(
+      await screen.findByRole('menuitem', { name: 'Zmień hasło' }),
+    )
+    expect(await screen.findAllByRole('dialog')).toHaveLength(1)
+  })
+
+  it('shows the regular user role label', async () => {
+    const user = userEvent.setup()
+
+    renderWithDataRouter(
+      [{ path: '/bts', element: <UserMenu /> }],
+      { initialEntries: ['/bts'], user: REGULAR_USER },
+    )
+
+    const trigger = await screen.findByRole('button', {
+      name: 'Menu użytkownika: anna, Użytkownik',
+    })
+
+    await user.click(trigger)
+    expect(await screen.findByText('Użytkownik')).toBeInTheDocument()
+  })
+
+  it('closes on navigation', async () => {
+    mockMe(ADMIN_USER)
+    const user = userEvent.setup()
+
+    const { router } = renderWithDataRouter(
+      [
+        { path: '/bts', element: <UserMenu /> },
+        { path: '/watchdogs', element: <div>Watchdogi</div> },
+      ],
+      { initialEntries: ['/bts'] },
+    )
+
+    await user.click(
+      await screen.findByRole('button', { name: /Menu użytkownika/ }),
+    )
+    expect(await screen.findByRole('menu')).toBeInTheDocument()
+
+    await act(async () => {
+      await router.navigate('/watchdogs')
+    })
+
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    })
+  })
+
+  it('logs out and navigates to /login', async () => {
+    mockMe(ADMIN_USER)
+    let logoutCalls = 0
+
+    server.use(
+      http.post('/api/v1/auth/logout', () => {
+        logoutCalls += 1
+        return new HttpResponse(null, { status: 204 })
+      }),
+    )
+    const user = userEvent.setup()
+
+    const { router } = renderWithDataRouter(
+      [
+        { path: '/bts', element: <UserMenu /> },
+        { path: '/login', element: <div data-testid="login-route">Login</div> },
+      ],
+      { initialEntries: ['/bts'] },
+    )
+
+    await user.click(
+      await screen.findByRole('button', { name: /Menu użytkownika/ }),
+    )
+    await user.click(
+      await screen.findByRole('menuitem', { name: 'Wyloguj' }),
+    )
+
+    await waitFor(() => {
+      expect(logoutCalls).toBe(1)
+    })
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/login')
+    })
+    expect(screen.getByTestId('login-route')).toBeInTheDocument()
+  })
+
+  it('supports keyboard navigation with Escape closing the menu', async () => {
+    mockMe(ADMIN_USER)
+    const user = userEvent.setup()
+
+    renderWithDataRouter(
+      [{ path: '/bts', element: <UserMenu /> }],
+      { initialEntries: ['/bts'] },
+    )
+
+    const trigger = await screen.findByRole('button', {
+      name: /Menu użytkownika/,
+    })
+    trigger.focus()
+    await user.keyboard('{Enter}')
+
+    expect(await screen.findByRole('menu')).toBeInTheDocument()
+    expect(
+      screen.getByRole('menuitem', { name: 'Zmień hasło' }),
+    ).toHaveFocus()
+
+    await user.keyboard('{Escape}')
+
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    })
+  })
+})

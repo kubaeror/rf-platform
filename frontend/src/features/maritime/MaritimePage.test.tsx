@@ -1,10 +1,16 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { server } from '@/test/msw'
-import { renderWithProviders } from '@/test/render'
+import { renderApp, renderWithProviders } from '@/test/render'
 import type {
   MaritimeContour,
   MaritimeFeature,
@@ -15,6 +21,7 @@ import {
   MARITIME_BATHYMETRY_ATTRIBUTION,
   MARITIME_HABITATS_ATTRIBUTION,
   MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION,
+  MARITIME_MSFD_UNKNOWN_LABEL,
   MARITIME_SIPAM_ATTRIBUTION,
 } from './maritime'
 import { MaritimePage } from './MaritimePage'
@@ -45,6 +52,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 function page<T>(items: T[], total = items.length) {
@@ -246,6 +254,26 @@ function renderPage() {
   return renderWithProviders(<MaritimePage />)
 }
 
+function renderSection(route = '/open-data/maritime') {
+  return renderApp({ route })
+}
+
+function installMobileMatchMedia() {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn((query: string) => ({
+      matches: query === '(max-width: 767px)',
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  )
+}
+
 async function selectOption(
   user: ReturnType<typeof userEvent.setup>,
   combobox: string,
@@ -263,8 +291,8 @@ describe('MaritimePage', () => {
 
     expect(screen.getByTestId('open-data-maritime')).toBeInTheDocument()
     expect(
-      screen.getByRole('button', { name: 'Strefy i porty' }),
-    ).toHaveAttribute('aria-pressed', 'true')
+      screen.getByRole('radio', { name: 'Strefy i porty' }),
+    ).toHaveAttribute('aria-checked', 'true')
     for (const label of [
       'Strefy i porty',
       'Bezpieczeństwo',
@@ -272,7 +300,7 @@ describe('MaritimePage', () => {
       'Dno morskie',
       'Aktywność człowieka',
     ]) {
-      expect(screen.getByRole('button', { name: label })).toBeInTheDocument()
+      expect(screen.getByRole('radio', { name: label })).toBeInTheDocument()
     }
 
     expect(screen.getByTestId('maritime-attribution')).toHaveTextContent(
@@ -337,7 +365,7 @@ describe('MaritimePage', () => {
 
     renderPage()
     await user.click(
-      await screen.findByRole('button', { name: 'Bezpieczeństwo' }),
+      await screen.findByRole('radio', { name: 'Bezpieczeństwo' }),
     )
 
     expect(await screen.findByTestId('maritime-features-table')).toBeInTheDocument()
@@ -384,7 +412,7 @@ describe('MaritimePage', () => {
 
     renderPage()
     await user.click(
-      await screen.findByRole('button', { name: 'Infrastruktura' }),
+      await screen.findByRole('radio', { name: 'Infrastruktura' }),
     )
 
     expect(await screen.findByTestId('maritime-features-table')).toBeInTheDocument()
@@ -432,7 +460,7 @@ describe('MaritimePage', () => {
 
     renderPage()
     await user.click(
-      await screen.findByRole('button', { name: 'Bezpieczeństwo' }),
+      await screen.findByRole('radio', { name: 'Bezpieczeństwo' }),
     )
 
     expect(await screen.findByText('Wrak 1')).toBeInTheDocument()
@@ -464,7 +492,7 @@ describe('MaritimePage', () => {
     )
 
     renderPage()
-    await user.click(await screen.findByRole('button', { name: 'Dno morskie' }))
+    await user.click(await screen.findByRole('radio', { name: 'Dno morskie' }))
 
     expect(
       await screen.findByTestId('maritime-bathymetry-table'),
@@ -482,7 +510,15 @@ describe('MaritimePage', () => {
       'modelowane',
     )
     expect(screen.getByText('MB33')).toBeInTheDocument()
-    expect(screen.getByText('MB3: Infralittoral coarse sediment')).toBeInTheDocument()
+    expect(
+      screen.getByText('MB3 — grube osady infralitoralu'),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText('MB3: Infralittoral coarse sediment'),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('searchbox', { name: 'Filtr substratu' }),
+    ).toHaveAttribute('placeholder', 'np. grube osady')
     expect(
       screen.getByTestId('maritime-habitats-attribution'),
     ).toHaveTextContent(MARITIME_HABITATS_ATTRIBUTION)
@@ -539,7 +575,7 @@ describe('MaritimePage', () => {
 
     renderPage()
     await user.click(
-      await screen.findByRole('button', { name: 'Aktywność człowieka' }),
+      await screen.findByRole('radio', { name: 'Aktywność człowieka' }),
     )
 
     expect(
@@ -584,18 +620,497 @@ describe('MaritimePage', () => {
       http.get('/api/v1/maritime/zones', () =>
         HttpResponse.json({ error: 'boom' }, { status: 500 }),
       ),
+      portsHandler([makePort()]),
+    )
+
+    renderSection()
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/błąd serwera/i)
+    expect(
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText(/worker nie uruchomił się jeszcze/i),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByTestId('maritime-zones-table')).not.toBeInTheDocument()
+    const zonesSection = screen
+      .getByTestId('maritime-zones-ports')
+      .querySelector('section')
+    expect(zonesSection).not.toBeNull()
+    expect(
+      within(zonesSection as HTMLElement).queryByRole('navigation', {
+        name: 'Paginacja',
+      }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('keeps a maritime retry button pending until the refetch promise settles', async () => {
+    const user = userEvent.setup()
+    let resolveRetry: (() => void) | undefined
+    const retryPending = new Promise<void>((resolve) => {
+      resolveRetry = resolve
+    })
+    let calls = 0
+    server.use(
+      http.get('/api/v1/maritime/zones', async () => {
+        calls += 1
+        if (calls === 1) {
+          return HttpResponse.json(
+            { error: { code: 'internal', message: 'boom' } },
+            { status: 500 },
+          )
+        }
+        await retryPending
+        return HttpResponse.json(page([makeZone()]))
+      }),
       portsHandler([]),
     )
 
-    renderPage()
+    renderSection()
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      /Nie udało się pobrać/,
+    const alert = await screen.findByRole('alert')
+    const retry = within(alert).getByRole('button', {
+      name: 'Spróbuj ponownie',
+    })
+    await user.click(retry)
+
+    expect(retry).toBeDisabled()
+    expect(retry).toHaveAttribute('aria-busy', 'true')
+
+    await act(async () => {
+      resolveRetry?.()
+    })
+
+    expect(
+      await screen.findByTestId('maritime-zones-table'),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(calls).toBe(2)
+  })
+
+  it('translates known MSFD BBHT descriptors and keeps unknown text secondary in the table', async () => {
+    server.use(
+      bathymetryHandler([makeBathymetry()]),
+      habitatsHandler([
+        makeHabitat(),
+        makeHabitat({
+          id: 2,
+          external_id: 'EUSeaMap_2025:2',
+          eunis2019_code: 'MC1',
+          msfd_bbht: 'Unmapped <benthic> phrase',
+        }),
+      ]),
+    )
+
+    renderSection('/open-data/maritime?section=seabed')
+
+    const habitats = await screen.findByTestId('maritime-habitats-table')
+    expect(
+      await within(habitats).findByText('Grube osady infralitoralu'),
+    ).toBeInTheDocument()
+    expect(
+      within(habitats).queryByText('Infralittoral coarse sediment'),
+    ).not.toBeInTheDocument()
+    expect(
+      within(habitats).getByText(MARITIME_MSFD_UNKNOWN_LABEL),
+    ).toBeInTheDocument()
+    const raw = within(habitats).getByText('Unmapped <benthic> phrase')
+    expect(raw.tagName).toBe('CODE')
+    expect(raw).toHaveClass('select-all')
+  })
+
+  it('translates maritime statuses, substrate, biozone, confidence and source codes', async () => {
+    const windFarm = makeFeature({
+      id: '66666666-6666-4666-8666-666666666666',
+      dataset: 'windfarms',
+      external_id: 'wind-1',
+      name: 'Farma Bałtyk',
+      feature_type: 'WIND_FARM_POINT',
+      status: 'Operational',
+      properties: { power_mw: '21', n_turbines: '7', area_sqkm: '3.5' },
+      source: 'EMODNET_HA',
+    })
+    const pipeline = makeFeature({
+      id: '77777777-7777-4777-8777-777777777777',
+      dataset: 'pipelines',
+      external_id: 'pipe-1',
+      name: 'Rurociąg bałtycki',
+      feature_type: 'PIPELINE',
+      status: 'Construction',
+      properties: { length_m: '1000' },
+      source: 'EMODNET_HA',
+    })
+    server.use(
+      humanActivitiesHandler([windFarm, pipeline]),
+      bathymetryHandler([]),
+      habitatsHandler([makeHabitat()]),
+    )
+
+    renderSection('/open-data/maritime?section=human-activity')
+
+    const activities = await screen.findByTestId(
+      'maritime-human-activities-table',
+    )
+    expect(within(activities).getByText('Eksploatowana')).toBeInTheDocument()
+    expect(within(activities).getByText('W budowie')).toBeInTheDocument()
+    expect(within(activities).queryByText('Operational')).not.toBeInTheDocument()
+    expect(within(activities).queryByText('Construction')).not.toBeInTheDocument()
+    expect(
+      within(activities).getAllByText('EMODnet Aktywność człowieka').length,
+    ).toBeGreaterThan(0)
+    expect(within(activities).queryByText('EMODNET_HA')).not.toBeInTheDocument()
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('radio', { name: 'Dno morskie' }))
+    const habitats = await screen.findByTestId('maritime-habitats-table')
+    expect(await within(habitats).findByText('Grube osady')).toBeInTheDocument()
+    expect(within(habitats).getByText('Infralitoral')).toBeInTheDocument()
+    expect(within(habitats).getByText('Średnia')).toBeInTheDocument()
+    expect(within(habitats).queryByText('Coarse substrate')).not.toBeInTheDocument()
+    expect(within(habitats).queryByText('MEDIUM')).not.toBeInTheDocument()
+    expect(within(habitats).queryByText('EMODNET_HABITATS')).not.toBeInTheDocument()
+  })
+
+  it('restores safety filters and loaded page from the URL and follows back navigation', async () => {
+    const user = userEvent.setup()
+    const wreck = makeFeature()
+    server.use(
+      http.get('/api/v1/maritime/features', ({ request }) => {
+        const url = new URL(request.url)
+        requests.features.push(url)
+        return HttpResponse.json({
+          items: url.searchParams.get('offset') === '200' ? [] : [wreck],
+          total: 1,
+          limit: 200,
+          offset: Number(url.searchParams.get('offset') ?? 0),
+        })
+      }),
+    )
+    const { router } = renderSection(
+      '/open-data/maritime?section=safety&q=wrak&type=WRECK&page=2',
+    )
+
+    expect(
+      await screen.findByRole('radio', { name: 'Bezpieczeństwo' }),
+    ).toHaveAttribute('aria-checked', 'true')
+    expect(
+      await screen.findByRole('searchbox', {
+        name: 'Szukaj: obiektów bezpieczeństwa',
+      }),
+    ).toHaveValue('wrak')
+    expect(await screen.findByText('Wrak testowy')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(
+        requests.features.some(
+          (url) =>
+            url.searchParams.get('type') === 'wreck' &&
+            url.searchParams.get('q') === 'wrak' &&
+            url.searchParams.get('offset') === '200',
+        ),
+      ).toBe(true)
+    })
+
+    await user.click(
+      screen.getByRole('button', { name: 'Wyczyść filtry' }),
+    )
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('?section=safety')
+    })
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+    await waitFor(() => {
+      expect(router.state.location.search).toBe(
+        '?section=safety&q=wrak&type=WRECK&page=2',
+      )
+    })
+    expect(
+      await screen.findByRole('searchbox', {
+        name: 'Szukaj: obiektów bezpieczeństwa',
+      }),
+    ).toHaveValue('wrak')
+  })
+
+  it('sends the source substrate code when filtering with the Polish label', async () => {
+    const user = userEvent.setup()
+    server.use(
+      bathymetryHandler([makeBathymetry()]),
+      habitatsHandler([makeHabitat()]),
+    )
+
+    renderSection('/open-data/maritime?section=seabed')
+
+    const substrate = await screen.findByRole('searchbox', {
+      name: 'Filtr substratu',
+    })
+    expect(substrate).toHaveAttribute('placeholder', 'np. grube osady')
+
+    await user.type(substrate, 'grube osady')
+
+    await waitFor(
+      () => {
+        expect(
+          requests.habitats.at(-1)?.searchParams.get('substrate'),
+        ).toBe('Coarse substrate')
+      },
+      { timeout: 3000 },
+    )
+  })
+
+  it('restores seabed elevation, habitat filters and independent pages from the URL', async () => {
+    server.use(
+      bathymetryHandler([makeBathymetry()]),
+      habitatsHandler([makeHabitat()]),
+    )
+
+    renderSection(
+      '/open-data/maritime?section=seabed&min_elevation_m=-100&max_elevation_m=0&bathymetry_page=2&eunis=MB33&substrate=Coarse%20substrate&habitat_page=2',
+    )
+
+    expect(
+      await screen.findByTestId('maritime-bathymetry-table'),
+    ).toBeInTheDocument()
+    expect(
+      await screen.findByTestId('maritime-habitats-table'),
+    ).toBeInTheDocument()
+    await waitFor(() => {
+      const bathy = requests.bathymetry.at(-1)
+      expect(bathy?.searchParams.get('min_elevation_m')).toBe('-100')
+      expect(bathy?.searchParams.get('max_elevation_m')).toBe('0')
+      expect(bathy?.searchParams.get('offset')).toBe('50')
+      const habitat = requests.habitats.at(-1)
+      expect(habitat?.searchParams.get('eunis2019')).toBe('MB33')
+      expect(habitat?.searchParams.get('substrate')).toBe('Coarse substrate')
+      expect(habitat?.searchParams.get('offset')).toBe('50')
+    })
+    expect(
+      screen.getByRole('spinbutton', {
+        name: 'Minimalna wysokość konturu',
+      }),
+    ).toHaveValue(-100)
+    expect(
+      screen.getByRole('searchbox', { name: 'Filtr kodu EUNIS' }),
+    ).toHaveValue('MB33')
+  })
+
+  it('keeps drafts while typing and debounces seabed filters', async () => {
+    server.use(
+      bathymetryHandler([makeBathymetry()]),
+      habitatsHandler([makeHabitat()]),
+    )
+    const { router } = renderSection('/open-data/maritime?section=seabed')
+
+    await screen.findByTestId('maritime-bathymetry-table')
+    const elevation = screen.getByRole('spinbutton', {
+      name: 'Minimalna wysokość konturu',
+    })
+    const before = requests.bathymetry.length
+
+    fireEvent.change(elevation, { target: { value: '-50' } })
+    expect(elevation).toHaveValue(-50)
+    expect(router.state.location.search).toBe('?section=seabed')
+    expect(requests.bathymetry.length).toBe(before)
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe(
+        '?section=seabed&min_elevation_m=-50',
+      )
+    })
+    await waitFor(() => {
+      expect(
+        requests.bathymetry.at(-1)?.searchParams.get('min_elevation_m'),
+      ).toBe('-50')
+    })
+
+    const eunis = screen.getByRole('searchbox', {
+      name: 'Filtr kodu EUNIS',
+    })
+    const habitatBefore = requests.habitats.length
+    fireEvent.change(eunis, { target: { value: 'MB33 ' } })
+    expect(eunis).toHaveValue('MB33 ')
+    expect(requests.habitats.length).toBe(habitatBefore)
+    await waitFor(() => {
+      expect(router.state.location.search).toBe(
+        '?section=seabed&min_elevation_m=-50&eunis=MB33',
+      )
+    })
+    expect(eunis).toHaveValue('MB33 ')
+  })
+
+  it('keeps seabed attribution blocks visible while loading', async () => {
+    let resolveBathymetry: (() => void) | undefined
+    let resolveHabitats: (() => void) | undefined
+    const bathymetryPending = new Promise<void>((resolve) => {
+      resolveBathymetry = resolve
+    })
+    const habitatsPending = new Promise<void>((resolve) => {
+      resolveHabitats = resolve
+    })
+    server.use(
+      http.get('/api/v1/maritime/bathymetry', async () => {
+        await bathymetryPending
+        return HttpResponse.json({
+          ...page([makeBathymetry()]),
+          source: 'EMODNET_BATHY',
+          not_for_navigation: true,
+          notice: 'Dane batymetryczne nie są przeznaczone do nawigacji.',
+        })
+      }),
+      http.get('/api/v1/maritime/habitats', async () => {
+        await habitatsPending
+        return HttpResponse.json(page([makeHabitat()]))
+      }),
+    )
+
+    renderSection('/open-data/maritime?section=seabed')
+
+    expect(await screen.findByTestId('open-data-maritime')).toBeInTheDocument()
+    expect(
+      document.querySelector(
+        '[data-slot="loading-state"][data-variant="table"]',
+      ),
+    ).not.toBeNull()
+    expect(
+      screen.getByTestId('maritime-bathymetry-attribution'),
+    ).toHaveTextContent(MARITIME_BATHYMETRY_ATTRIBUTION)
+    expect(
+      screen.getByTestId('maritime-habitats-attribution'),
+    ).toHaveTextContent(MARITIME_HABITATS_ATTRIBUTION)
+    const pageAttribution = screen.getByTestId('maritime-attribution')
+    expect(pageAttribution).toHaveTextContent(MARITIME_BATHYMETRY_ATTRIBUTION)
+    expect(pageAttribution).toHaveTextContent(MARITIME_HABITATS_ATTRIBUTION)
+
+    await act(async () => {
+      resolveBathymetry?.()
+      resolveHabitats?.()
+    })
+    expect(
+      await screen.findByTestId('maritime-bathymetry-table'),
+    ).toBeInTheDocument()
+    expect(
+      await screen.findByTestId('maritime-habitats-table'),
+    ).toBeInTheDocument()
+  })
+
+  it('keeps seabed attribution blocks visible on error with wrapping URL text', async () => {
+    server.use(
+      http.get('/api/v1/maritime/bathymetry', () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'boom' } },
+          { status: 500 },
+        ),
+      ),
+      http.get('/api/v1/maritime/habitats', () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'boom' } },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    renderSection('/open-data/maritime?section=seabed')
+
+    const alerts = await screen.findAllByRole('alert')
+    expect(alerts.length).toBeGreaterThanOrEqual(2)
+    const bathymetryAttribution = screen.getByTestId(
+      'maritime-bathymetry-attribution',
+    )
+    const habitatsAttribution = screen.getByTestId(
+      'maritime-habitats-attribution',
+    )
+    expect(bathymetryAttribution).toHaveTextContent(
+      MARITIME_BATHYMETRY_ATTRIBUTION,
+    )
+    expect(habitatsAttribution).toHaveTextContent(
+      MARITIME_HABITATS_ATTRIBUTION,
     )
     expect(
-      within(screen.getByRole('alert')).getByRole('button', {
-        name: 'Spróbuj ponownie',
+      within(habitatsAttribution).getByText(MARITIME_HABITATS_ATTRIBUTION),
+    ).toHaveClass('break-words', '[overflow-wrap:anywhere]')
+    expect(habitatsAttribution).toHaveTextContent(
+      'https://emodnet.ec.europa.eu/en/seabed-habitats',
+    )
+    const pageAttribution = screen.getByTestId('maritime-attribution')
+    expect(pageAttribution).toHaveTextContent(MARITIME_BATHYMETRY_ATTRIBUTION)
+    expect(pageAttribution).toHaveTextContent(MARITIME_HABITATS_ATTRIBUTION)
+  })
+
+  it('keeps seabed attribution blocks visible when results are empty', async () => {
+    server.use(bathymetryHandler([]), habitatsHandler([]))
+
+    renderSection('/open-data/maritime?section=seabed')
+
+    expect(
+      await screen.findAllByText(/worker nie uruchomił się jeszcze/i),
+    ).not.toHaveLength(0)
+    expect(
+      screen.getByTestId('maritime-bathymetry-attribution'),
+    ).toHaveTextContent(MARITIME_BATHYMETRY_ATTRIBUTION)
+    expect(
+      screen.getByTestId('maritime-habitats-attribution'),
+    ).toHaveTextContent(MARITIME_HABITATS_ATTRIBUTION)
+    const pageAttribution = screen.getByTestId('maritime-attribution')
+    expect(pageAttribution).toHaveTextContent(MARITIME_BATHYMETRY_ATTRIBUTION)
+    expect(pageAttribution).toHaveTextContent(MARITIME_HABITATS_ATTRIBUTION)
+  })
+
+  it('shows loading states instead of blank tables while data is pending', async () => {
+    let resolveRequest: (() => void) | undefined
+    const pending = new Promise<void>((resolve) => {
+      resolveRequest = resolve
+    })
+    const pageResponse = () =>
+      HttpResponse.json(page([makeZone()]))
+    server.use(
+      http.get('/api/v1/maritime/zones', async () => {
+        await pending
+        return pageResponse()
       }),
+      http.get('/api/v1/maritime/ports', async () => {
+        await pending
+        return HttpResponse.json(page([makePort()]))
+      }),
+    )
+
+    renderSection()
+
+    expect(await screen.findByTestId('open-data-maritime')).toBeInTheDocument()
+    expect(
+      document.querySelector(
+        '[data-slot="loading-state"][data-variant="table"]',
+      ),
+    ).not.toBeNull()
+    expect(
+      screen.queryByText(/worker nie uruchomił się jeszcze/i),
+    ).not.toBeInTheDocument()
+
+    await act(async () => {
+      resolveRequest?.()
+    })
+    expect(
+      await screen.findByTestId('maritime-zones-table'),
     ).toBeInTheDocument()
+    expect(
+      await screen.findByTestId('maritime-ports-table'),
+    ).toBeInTheDocument()
+  })
+
+  it('wraps long maritime identifiers and renders mobile cards', async () => {
+    installMobileMatchMedia()
+    const longId = `feature-${'x'.repeat(180)}`
+    server.use(
+      zonesHandler([makeZone({ external_id: longId })]),
+      portsHandler([makePort()]),
+    )
+
+    renderSection()
+
+    expect(await screen.findByText(longId)).toHaveClass('break-all')
+    expect(
+      document.querySelector('[data-slot="data-table-cards"]'),
+    ).not.toBeNull()
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
   })
 })

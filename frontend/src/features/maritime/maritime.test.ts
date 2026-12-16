@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
+import { EMPTY_VALUE } from '@/lib/format'
+import { LABEL_GROUPS, UNKNOWN_LABEL } from '@/lib/labels'
+
 import {
   MARITIME_BATHYMETRY_ATTRIBUTION,
   MARITIME_BATHYMETRY_LICENSE,
@@ -9,6 +12,7 @@ import {
   MARITIME_HABITATS_ATTRIBUTION,
   MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION,
   MARITIME_INFRASTRUCTURE_TYPES,
+  MARITIME_MSFD_UNKNOWN_LABEL,
   MARITIME_PENDING_NOTE,
   MARITIME_RESTRICTION_LEGEND,
   MARITIME_SECTIONS,
@@ -19,10 +23,22 @@ import {
   formatMaritimeNumber,
   habitatPopupHtml,
   maritimeAttribution,
+  maritimeBiozoneLabel,
+  maritimeConfidenceLabel,
   maritimeDimensionsSummary,
+  maritimeEunisLevel2Label,
   maritimeFeaturePopupHtml,
   maritimeFeatureTypeLabel,
+  maritimeHabitatEnergyLabel,
+  maritimeHabitatOxygenLabel,
+  maritimeHabitatSalinityLabel,
   maritimeLicense,
+  maritimeMsfdBbht,
+  maritimeMsfdBbhtLabel,
+  maritimeSourceLabel,
+  maritimeStatusLabel,
+  maritimeSubstrateLabel,
+  maritimeSubstrateQuery,
 } from './maritime'
 
 describe('maritime attribution strings', () => {
@@ -91,7 +107,165 @@ describe('maritime feature formatting', () => {
       'Farma wiatrowa (punkt)',
     )
     expect(maritimeFeatureTypeLabel(null)).toBe('—')
-    expect(maritimeFeatureTypeLabel('UNKNOWN_CODE')).toBe('UNKNOWN_CODE')
+    expect(maritimeFeatureTypeLabel('UNKNOWN_CODE')).toBe(UNKNOWN_LABEL)
+  })
+
+  it('translates maritime status, substrate, biozone, confidence and source codes', () => {
+    expect(maritimeStatusLabel('Operational')).toBe('Eksploatowana')
+    expect(maritimeStatusLabel('Construction')).toBe('W budowie')
+    expect(maritimeStatusLabel('Planned')).toBe('Planowana')
+    expect(maritimeStatusLabel('Approved')).toBe('Zatwierdzona')
+    expect(maritimeStatusLabel('Active')).toBe('Aktywna')
+    expect(maritimeStatusLabel('obowiązujący')).toBe('Obowiązujący')
+    expect(maritimeStatusLabel('nieznany-kod')).toBe(UNKNOWN_LABEL)
+    expect(maritimeSubstrateLabel('Coarse substrate')).toBe('Grube osady')
+    expect(maritimeBiozoneLabel('Infralittoral')).toBe('Infralitoral')
+    expect(maritimeConfidenceLabel('MEDIUM')).toBe('Średnia')
+    expect(maritimeConfidenceLabel('LOW')).toBe('Niska')
+    expect(maritimeSourceLabel('EMODNET_HA')).toBe(
+      'EMODnet Aktywność człowieka',
+    )
+    expect(maritimeSourceLabel('SIPAM')).toBe('SIPAM')
+  })
+
+  it('translates EMODnet habitat energy, salinity and oxygen classes', () => {
+    expect(maritimeHabitatEnergyLabel('Moderate')).toBe('Umiarkowana')
+    expect(maritimeHabitatEnergyLabel('High')).toBe('Wysoka')
+    expect(maritimeHabitatEnergyLabel('Low')).toBe('Niska')
+    expect(maritimeHabitatSalinityLabel('Brackish')).toBe('Słonawe')
+    expect(maritimeHabitatSalinityLabel('Marine')).toBe('Morskie')
+    expect(maritimeHabitatSalinityLabel('Freshwater')).toBe('Słodkie')
+    expect(maritimeHabitatOxygenLabel('Well oxygenated')).toBe(
+      'Dobrze natleniona',
+    )
+    expect(maritimeHabitatOxygenLabel('Poorly oxygenated')).toBe(
+      'Słabo natleniona',
+    )
+    expect(maritimeHabitatEnergyLabel('UNKNOWN_CLASS')).toBe(UNKNOWN_LABEL)
+    expect(maritimeHabitatSalinityLabel('UNKNOWN_CLASS')).toBe(UNKNOWN_LABEL)
+    expect(maritimeHabitatOxygenLabel('UNKNOWN_CLASS')).toBe(UNKNOWN_LABEL)
+    expect(maritimeHabitatEnergyLabel(null)).toBe('—')
+    expect(maritimeHabitatSalinityLabel('')).toBe('—')
+    expect(maritimeHabitatOxygenLabel(undefined)).toBe('—')
+  })
+
+  it('translates EUNIS level-2 habitat descriptions and keeps unknown values labelled', () => {
+    expect(
+      maritimeEunisLevel2Label('MB3: Infralittoral coarse sediment'),
+    ).toBe('MB3 — grube osady infralitoralu')
+    expect(
+      maritimeEunisLevel2Label('MC3: Circalittoral coarse sediment'),
+    ).toBe('MC3 — grube osady cyrkalitoralu')
+    expect(maritimeEunisLevel2Label('MB3')).toBe(
+      'MB3 — grube osady infralitoralu',
+    )
+    expect(maritimeEunisLevel2Label('ZZ9: unknown source class')).toBe(
+      UNKNOWN_LABEL,
+    )
+    expect(maritimeEunisLevel2Label(null)).toBe('—')
+  })
+
+  it('maps every distinct substrate label to its exact source value and round-trips', () => {
+    const expected: Record<string, string> = {
+      'coarse substrate': 'Grube osady',
+      'mixed sediment': 'Osady mieszane',
+      'fine sediment': 'Drobne osady',
+      'hard substrate': 'Twarde dno',
+      'soft substrate': 'Miękkie dno',
+      mud: 'Muły',
+      sand: 'Piaski',
+      gravel: 'Żwir',
+      rock: 'Skała',
+    }
+    const entries = Object.entries(LABEL_GROUPS.maritimeSubstrate)
+    const labels = entries.map(([, label]) => label)
+
+    expect(new Set(labels).size).toBe(labels.length)
+    expect(Object.fromEntries(entries)).toEqual(expected)
+
+    for (const [code, label] of entries) {
+      const sourceValue = code.charAt(0).toUpperCase() + code.slice(1)
+
+      expect(maritimeSubstrateLabel(code)).toBe(label)
+      expect(maritimeSubstrateLabel(sourceValue)).toBe(label)
+      expect(maritimeSubstrateQuery(label)).toBe(sourceValue)
+      expect(maritimeSubstrateQuery(sourceValue)).toBe(sourceValue)
+    }
+
+    expect(maritimeSubstrateQuery('Twarde dno')).toBe('Hard substrate')
+    expect(maritimeSubstrateQuery('Skała')).toBe('Rock')
+    expect(maritimeSubstrateQuery('grube osady')).toBe('Coarse substrate')
+    expect(maritimeSubstrateQuery('Grube osady')).toBe('Coarse substrate')
+    expect(maritimeSubstrateQuery('Coarse substrate')).toBe('Coarse substrate')
+    expect(maritimeSubstrateQuery('  ')).toBeUndefined()
+    expect(maritimeSubstrateQuery('custom substrate')).toBe('custom substrate')
+  })
+
+  it('translates known MSFD BBHT descriptors and keeps unknown text secondary', () => {
+    expect(maritimeMsfdBbhtLabel('Infralittoral coarse sediment')).toBe(
+      'Grube osady infralitoralu',
+    )
+    expect(
+      maritimeMsfdBbhtLabel('Circalittoral rock and biogenic reef'),
+    ).toBe('Skały i rafy biogeniczne cyrkalitoralu')
+    expect(
+      maritimeMsfdBbhtLabel('Offshore circalittoral mixed sediment'),
+    ).toBe('Osady mieszane cyrkalitoralu głębokiego')
+    expect(maritimeMsfdBbhtLabel('Deep-sea mud')).toBe(
+      'Głębokomorskie muły',
+    )
+    expect(maritimeMsfdBbhtLabel('Infralittoral rock and biogenic reef')).toBe(
+      'Skały i rafy biogeniczne infralitoralu',
+    )
+    expect(maritimeMsfdBbhtLabel('Upper bathyal sediment')).toBe(
+      'Osady batialu górnego',
+    )
+
+    expect(maritimeMsfdBbht('Infralittoral coarse sediment')).toEqual({
+      label: 'Grube osady infralitoralu',
+      raw: null,
+    })
+    expect(maritimeMsfdBbht('Unmapped benthic phrase')).toEqual({
+      label: MARITIME_MSFD_UNKNOWN_LABEL,
+      raw: 'Unmapped benthic phrase',
+    })
+    expect(maritimeMsfdBbht('  ')).toEqual({
+      label: EMPTY_VALUE,
+      raw: null,
+    })
+    expect(maritimeMsfdBbht(null)).toEqual({
+      label: EMPTY_VALUE,
+      raw: null,
+    })
+  })
+
+  it('translates zone-only MSFD descriptors and keeps unknown single words secondary', () => {
+    const zones: readonly (readonly [raw: string, label: string])[] = [
+      ['Infralittoral', 'Infralitoral'],
+      ['Circalittoral', 'Cyrkalitoral'],
+      ['Offshore circalittoral', 'Cyrkalitoral głęboki'],
+      ['Supralittoral', 'Supralitoral'],
+      ['Mediolittoral', 'Mediolitoral'],
+      ['Bathyal', 'Batial'],
+      ['Upper bathyal', 'Batial górny'],
+      ['Lower bathyal', 'Batial dolny'],
+      ['Abyssal', 'Abysal'],
+      ['Deep sea', 'Strefa głębokomorska'],
+      ['Offshore deep sea', 'Strefa głębokomorska'],
+    ]
+
+    for (const [raw, label] of zones) {
+      expect(maritimeMsfdBbht(raw), raw).toEqual({ label, raw: null })
+      expect(maritimeMsfdBbhtLabel(raw.toUpperCase())).toBe(label)
+    }
+
+    expect(maritimeMsfdBbhtLabel('Offshore deep sea mud')).toBe(
+      'Głębokomorskie muły',
+    )
+    expect(maritimeMsfdBbht('Unknownzone')).toEqual({
+      label: MARITIME_MSFD_UNKNOWN_LABEL,
+      raw: 'Unknownzone',
+    })
   })
 
   it('parses string numerics and formats Polish decimals', () => {
@@ -170,7 +344,7 @@ describe('maritime popups', () => {
     expect(html).toContain('<dt>Nazwa</dt><dd>Wrak testowy</dd>')
     expect(html).toContain('<dt>Nazwa skrócona</dt><dd>W-1</dd>')
     expect(html).toContain('<dt>Typ</dt><dd>Wrak</dd>')
-    expect(html).toContain('<dt>Status</dt><dd>obowiązujący</dd>')
+    expect(html).toContain('<dt>Status</dt><dd>Obowiązujący</dd>')
     expect(html).toContain('<dt>Głębokość</dt><dd>42,5 m</dd>')
     expect(html).toContain('<dt>Długość</dt><dd>120 m</dd>')
     expect(html).toContain('<dt>Szerokość</dt><dd>15 m</dd>')
@@ -198,6 +372,8 @@ describe('maritime popups', () => {
     })
 
     expect(html).toContain('<dt>Typ</dt><dd>Farma wiatrowa (punkt)</dd>')
+    expect(html).toContain('<dt>Status</dt><dd>Eksploatowana</dd>')
+    expect(html).not.toContain('<dd>Operational</dd>')
     expect(html).toContain('<dt>Moc</dt><dd>21 MW</dd>')
     expect(html).toContain('<dt>Turbiny</dt><dd>7</dd>')
     expect(html).toContain('<dt>Powierzchnia (km²)</dt><dd>3,5 km²</dd>')
@@ -250,19 +426,53 @@ describe('maritime popups', () => {
 
     expect(html).toContain('<dt>Kod EUNIS</dt><dd>MB33</dd>')
     expect(html).toContain(
-      '<dt>Poziom 2</dt><dd>MB3: Infralittoral coarse sediment</dd>',
+      '<dt>Poziom 2</dt><dd>MB3 — grube osady infralitoralu</dd>',
     )
-    expect(html).toContain('<dt>Substrat</dt><dd>Coarse substrate</dd>')
-    expect(html).toContain('<dt>Biozona</dt><dd>Infralittoral</dd>')
-    expect(html).toContain('<dt>Klasa energii</dt><dd>Moderate</dd>')
-    expect(html).toContain('<dt>Zasolenie</dt><dd>Brackish</dd>')
-    expect(html).toContain('<dt>Tlen</dt><dd>Well oxygenated</dd>')
+    expect(html).not.toContain('MB3: Infralittoral coarse sediment')
+    expect(html).toContain('<dt>Substrat</dt><dd>Grube osady</dd>')
+    expect(html).toContain('<dt>Biozona</dt><dd>Infralitoral</dd>')
+    expect(html).toContain('<dt>Klasa energii</dt><dd>Umiarkowana</dd>')
+    expect(html).toContain('<dt>Zasolenie</dt><dd>Słonawe</dd>')
+    expect(html).toContain('<dt>Tlen</dt><dd>Dobrze natleniona</dd>')
     expect(html).toContain(
-      '<dt>MSFD BBHT</dt><dd>Infralittoral coarse sediment</dd>',
+      '<dt>MSFD BBHT</dt><dd>Grube osady infralitoralu</dd>',
     )
-    expect(html).toContain('<dt>Pewność</dt><dd>MEDIUM</dd>')
+    expect(html).not.toContain('Infralittoral coarse sediment')
+    expect(html).toContain('<dt>Pewność</dt><dd>Średnia</dd>')
+    expect(html).toContain('<dt>Źródło</dt><dd>EMODnet Siedliska</dd>')
+    expect(html).not.toContain('<dd>Coarse substrate</dd>')
+    expect(html).not.toContain('<dd>Infralittoral</dd>')
+    expect(html).not.toContain('<dd>Moderate</dd>')
+    expect(html).not.toContain('<dd>Brackish</dd>')
+    expect(html).not.toContain('<dd>Well oxygenated</dd>')
+    expect(html).not.toContain('<dd>MEDIUM</dd>')
     expect(html).toContain('modelowane')
     expect(html).toContain(MARITIME_HABITATS_ATTRIBUTION)
+  })
+
+  it('shows a Polish fallback for an unknown MSFD BBHT descriptor with escaped raw secondary code', () => {
+    const html = habitatPopupHtml({
+      msfd_bbht: 'Unmapped <descriptor> & more',
+      source: 'EMODNET_HABITATS',
+    })
+
+    expect(html).toContain(
+      `<dt>MSFD BBHT</dt><dd>${MARITIME_MSFD_UNKNOWN_LABEL}` +
+        `<code class="rf-popup__raw">Unmapped &lt;descriptor&gt; &amp; more</code></dd>`,
+    )
+    expect(html).not.toContain('<descriptor>')
+  })
+
+  it('translates circalittoral rock and biogenic reef in habitat popups', () => {
+    const html = habitatPopupHtml({
+      msfd_bbht: 'Circalittoral rock and biogenic reef',
+      source: 'EMODNET_HABITATS',
+    })
+
+    expect(html).toContain(
+      '<dt>MSFD BBHT</dt><dd>Skały i rafy biogeniczne cyrkalitoralu</dd>',
+    )
+    expect(html).not.toContain('Circalittoral rock and biogenic reef')
   })
 })
 

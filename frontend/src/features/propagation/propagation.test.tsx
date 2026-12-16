@@ -1,14 +1,23 @@
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { beforeEach, describe, expect, it } from 'vitest'
+import type { ForwardedRef } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useState } from 'react'
-import { Route, Routes } from 'react-router-dom'
+import { Route, Routes, useLocation } from 'react-router-dom'
 
-import { LayerToggles } from '@/features/map/LayerToggles'
-import { useUiStore } from '@/stores/ui'
+import { LayerManager } from '@/features/map/LayerManager'
+import { defaultMapLayersWith } from '@/features/map/mapSearch'
+import { createDefaultMapFilters } from '@/features/map/mapUiState'
 import { server } from '@/test/msw'
-import { renderWithProviders } from '@/test/render'
+import { expectHeadingHierarchy } from '@/test/accessibility'
+import { getRenderedMapUi, renderWithProviders } from '@/test/render'
+import { getChartPalette } from '@/theme/chartPalette'
+import { ThemeToggle } from '@/theme/ThemeToggle'
 import type {
   PropagationSeriesResponse,
   PropagationSummary,
@@ -18,17 +27,45 @@ import App from '@/App'
 import { PropagationPage } from './PropagationPage'
 import {
   DRAP_HAF_COLOR,
+  DRAP_HAF_LEGEND_LABEL,
   DRAP_LEGEND,
   buildDrapGridUrl,
   drapColorForHaf,
   drapPopupHtml,
 } from './drapLayer'
 import { useDrapGrid } from './usePropagation'
-import { formatPfu, xrayClassFromFlux } from './format'
+import { formatPfu, kpColour, xrayClassFromFlux } from './format'
 import { Sparkline } from './Sparkline'
 
 const AS_OF = '2026-12-04T09:20:00Z'
 const ALERT_AT = '2026-12-04T08:45:00Z'
+
+const mapViewProps = vi.hoisted(() => ({
+  current: null as Record<string, unknown> | null,
+}))
+
+vi.mock('@/features/map/MapView', async () => {
+  const React = await import('react')
+
+  return {
+    MapView: React.forwardRef(function MockMapView(
+      props: Record<string, unknown>,
+      ref: ForwardedRef<{ flyTo: () => void }>,
+    ) {
+      // eslint-disable-next-line react-hooks/immutability
+      mapViewProps.current = props
+      React.useImperativeHandle(ref, () => ({ flyTo: () => {} }), [])
+
+      return React.createElement('div', { 'data-testid': 'map-view' })
+    }),
+  }
+})
+
+function LocationSearchProbe() {
+  const location = useLocation()
+
+  return <span data-testid="location-search">{location.search}</span>
+}
 
 const summaryRequests: URL[] = []
 const seriesRequests: URL[] = []
@@ -162,24 +199,38 @@ function makeSeries(
   }
 }
 
+type SeriesFactory = (
+  product: string,
+  hours: number,
+) => PropagationSeriesResponse
+
+const defaultSeriesFactory: SeriesFactory = (product, hours) => {
+  const definition = DEFAULT_SERIES[product]
+  return definition
+    ? makeSeries(product, definition.values, {
+        component: definition.component,
+        hours,
+      })
+    : makeSeries(product, [], { hours })
+}
+
 function installHandlers(
   summary: PropagationSummary,
-  seriesFactory: (
-    product: string,
-    hours: number,
-  ) => PropagationSeriesResponse = (product, hours) => {
-    const definition = DEFAULT_SERIES[product]
-    return definition
-      ? makeSeries(product, definition.values, {
-          component: definition.component,
-          hours,
-        })
-      : makeSeries(product, [], { hours })
-  },
+  seriesFactory: SeriesFactory = defaultSeriesFactory,
+  options: {
+    failSummary?: () => boolean
+    failSeries?: (product: string) => boolean
+  } = {},
 ) {
   server.use(
     http.get('/api/v1/propagation/summary', ({ request }) => {
       summaryRequests.push(new URL(request.url))
+      if (options.failSummary?.()) {
+        return HttpResponse.json(
+          { error: { code: 'internal', message: 'summary failed' } },
+          { status: 500 },
+        )
+      }
       return HttpResponse.json(summary)
     }),
     http.get('/api/v1/propagation/observations', ({ request }) => {
@@ -187,6 +238,12 @@ function installHandlers(
       seriesRequests.push(url)
       const product = url.searchParams.get('product') ?? ''
       const hours = Number(url.searchParams.get('hours') ?? 24)
+      if (options.failSeries?.(product)) {
+        return HttpResponse.json(
+          { error: { code: 'internal', message: `${product} failed` } },
+          { status: 500 },
+        )
+      }
       return HttpResponse.json(seriesFactory(product, hours))
     }),
   )
@@ -196,7 +253,14 @@ beforeEach(() => {
   summaryRequests.length = 0
   seriesRequests.length = 0
   gridRequests.length = 0
-  useUiStore.setState(useUiStore.getInitialState(), true)
+  mapViewProps.current = null
+  window.localStorage.clear()
+  document.documentElement.className = ''
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 function DrapGridProbe() {
@@ -444,32 +508,89 @@ describe('Propagation page', () => {
     expect(screen.getByTestId('propagation-attribution')).toBeInTheDocument()
   })
 
-  it('turns on the D-RAP map layer, clears history and navigates to the map', async () => {
+  it('navigates to the map with an explicit default-plus-D-RAP layer set', async () => {
     installHandlers(makeSummary())
     const user = userEvent.setup()
-    useUiStore.setState({ asOf: '2026-09-30' })
 
     renderWithProviders(
       <Routes>
         <Route path="/propagation" element={<PropagationPage />} />
-        <Route path="/map" element={<div data-testid="map-route" />} />
+        <Route
+          path="/map"
+          element={
+            <>
+              <div data-testid="map-route" />
+              <LocationSearchProbe />
+            </>
+          }
+        />
       </Routes>,
       { route: '/propagation' },
     )
 
     await screen.findByTestId('drap-card')
-    expect(useUiStore.getState().filters.showDrapHaf).toBe(false)
-    expect(useUiStore.getState().asOf).toBe('2026-09-30')
 
     await user.click(
       within(screen.getByTestId('drap-card')).getByRole('button', {
-        name: 'Pokaż warstwę D-RAP na mapie',
+        name: 'Pokaż na mapie warstwę D-RAP',
       }),
     )
 
-    expect(useUiStore.getState().filters.showDrapHaf).toBe(true)
-    expect(useUiStore.getState().asOf).toBeNull()
     expect(await screen.findByTestId('map-route')).toBeInTheDocument()
+    const params = new URLSearchParams(
+      screen.getByTestId('location-search').textContent ?? '',
+    )
+    expect(params.get('layers')).toBe(
+      defaultMapLayersWith('drap-haf').join(','),
+    )
+    expect(params.has('as_of')).toBe(false)
+  })
+
+  it('keeps D-RAP enabled after the real MapPage applies the navigation URL', async () => {
+    installHandlers(makeSummary())
+    server.use(
+      http.get('/api/v1/propagation/drap/grid', () =>
+        HttpResponse.json({
+          type: 'FeatureCollection',
+          source_key: 'NOAA_SWPC',
+          generated_at: '2026-12-04T09:40:00Z',
+          as_of: '2026-12-04T09:31:00Z',
+          stale: false,
+          bbox: [14.1, 49, 24.2, 54.9],
+          step: 1,
+          count: 0,
+          features: [],
+        }),
+      ),
+    )
+    const user = userEvent.setup()
+
+    const { router } = renderWithProviders(<App />, {
+      route: '/propagation',
+    })
+
+    await screen.findByTestId('drap-card')
+    await user.click(
+      within(screen.getByTestId('drap-card')).getByRole('button', {
+        name: 'Pokaż na mapie warstwę D-RAP',
+      }),
+    )
+
+    expect(await screen.findByTestId('map-view')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(mapViewProps.current).toMatchObject({
+        asOf: null,
+        filters: expect.objectContaining({
+          showDrapHaf: true,
+          showStations: true,
+          showLinks: true,
+          showAprs: false,
+        }),
+      })
+    })
+    const search = router?.state.location.search ?? ''
+    expect(search).toContain('drap-haf')
+    expect(search).not.toContain('as_of')
   })
 
   it('is reachable through the /propagation route', async () => {
@@ -477,8 +598,183 @@ describe('Propagation page', () => {
     renderWithProviders(<App />, { route: '/propagation' })
 
     expect(
-      await screen.findByRole('heading', { name: 'Propagacja' }),
+      await screen.findByRole('heading', { level: 1, name: 'Propagacja' }),
     ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('heading', { level: 2, name: 'Propagacja' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('uses h2 card headings under the page h1 and h3 for the D-RAP legend', async () => {
+    installHandlers(makeSummary())
+    renderWithProviders(<PropagationPage />)
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Propagacja' }),
+    ).toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', {
+        level: 2,
+        name: 'Warunki HF teraz',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Pole geomagnetyczne' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Wiatr słoneczny' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', {
+        level: 2,
+        name: 'Absorpcja D-RAP nad Polską',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', {
+        level: 3,
+        name: DRAP_HAF_LEGEND_LABEL,
+      }),
+    ).toBeInTheDocument()
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
+    expectHeadingHierarchy()
+  })
+
+  it('shows an inline error and retries only the failed series query', async () => {
+    let failKp = true
+    installHandlers(makeSummary(), defaultSeriesFactory, {
+      failSeries: (product) => product === 'kp_3h' && failKp,
+    })
+    const user = userEvent.setup()
+
+    renderWithProviders(<PropagationPage />)
+
+    const geomagnetic = await screen.findByTestId('geomagnetic-card')
+    const alert = await within(geomagnetic).findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
+    )
+    expect(alert).not.toHaveTextContent('kp_3h failed')
+    expect(
+      within(geomagnetic).queryByText('Brak danych do wykresu.'),
+    ).not.toBeInTheDocument()
+
+    const solarWind = screen.getByTestId('solar-wind-card')
+    await waitFor(() => {
+      expect(within(solarWind).getAllByRole('img').length).toBeGreaterThan(0)
+    })
+    expect(screen.getByTestId('xray-sparkline')).toBeInTheDocument()
+    expect(screen.getByTestId('proton-sparkline')).toBeInTheDocument()
+
+    const speedRequestsBefore = seriesRequests.filter(
+      (url) => url.searchParams.get('product') === 'solar_wind_speed',
+    ).length
+    const kpRequestsBefore = seriesRequests.filter(
+      (url) => url.searchParams.get('product') === 'kp_3h',
+    ).length
+
+    failKp = false
+    await user.click(
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
+
+    await waitFor(() => {
+      const chart = within(geomagnetic).getByTestId('kp-sparkline')
+      expect(chart.querySelector('polyline')).not.toBeNull()
+    })
+    expect(
+      seriesRequests.filter(
+        (url) => url.searchParams.get('product') === 'kp_3h',
+      ).length,
+    ).toBe(kpRequestsBefore + 1)
+    expect(
+      seriesRequests.filter(
+        (url) => url.searchParams.get('product') === 'solar_wind_speed',
+      ).length,
+    ).toBe(speedRequestsBefore)
+  })
+
+  it('shows the summary error with retry and hides raw error text', async () => {
+    let failSummary = true
+    installHandlers(makeSummary(), defaultSeriesFactory, {
+      failSummary: () => failSummary,
+    })
+    const user = userEvent.setup()
+
+    renderWithProviders(<PropagationPage />)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
+    )
+    expect(alert).not.toHaveTextContent('summary failed')
+    expect(screen.queryByTestId('hf-conditions-hero')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('kp-sparkline')).not.toBeInTheDocument()
+
+    failSummary = false
+    await user.click(
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
+
+    expect(await screen.findByTestId('hf-conditions-hero')).toBeInTheDocument()
+    expect(
+      await screen.findByTestId('geomagnetic-card'),
+    ).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getByTestId('kp-sparkline')).toBeInTheDocument()
+    })
+  })
+
+  it('repaints gauges and sparklines when the theme changes', async () => {
+    installHandlers(makeSummary())
+    const user = userEvent.setup()
+
+    renderWithProviders(
+      <>
+        <PropagationPage />
+        <ThemeToggle />
+      </>,
+    )
+
+    const geomagnetic = await screen.findByTestId('geomagnetic-card')
+    const sparkline = await within(geomagnetic).findByTestId('kp-sparkline')
+    const line = sparkline.querySelector('polyline')
+    expect(line).not.toBeNull()
+    const lightSeriesStroke = line?.getAttribute('stroke')
+    const gauge = screen.getByTestId('kp-gauge')
+    const gaugePaths = gauge.querySelectorAll('path')
+    const lightGaugeValueStroke = gaugePaths[1]?.getAttribute('stroke')
+    const lightGaugeTrackStroke = gaugePaths[0]?.getAttribute('stroke')
+
+    await user.click(
+      screen.getByRole('button', { name: 'Przełącz na ciemny motyw' }),
+    )
+
+    expect(
+      await screen.findByRole('button', { name: 'Przełącz na jasny motyw' }),
+    ).toBeInTheDocument()
+    expect(line?.getAttribute('stroke')).not.toBe(lightSeriesStroke)
+    expect(gaugePaths[1]?.getAttribute('stroke')).not.toBe(
+      lightGaugeValueStroke,
+    )
+    expect(gaugePaths[0]?.getAttribute('stroke')).not.toBe(
+      lightGaugeTrackStroke,
+    )
+  })
+
+  it('uses container-aware card layout and a wrapping Kp gauge', async () => {
+    installHandlers(makeSummary())
+    renderWithProviders(<PropagationPage />)
+
+    const page = await screen.findByTestId('propagation-page')
+    expect(page).toHaveClass('@container')
+    const cardGrid = (await screen.findByTestId('geomagnetic-card'))
+      .parentElement
+    expect(cardGrid).toHaveClass('@5xl:grid-cols-2')
+    expect(cardGrid?.className).not.toMatch(/(^|\s)lg:grid-cols-2(\s|$)/)
+    const gauge = screen.getByTestId('kp-gauge')
+    expect(gauge).toHaveClass('max-w-36', '@md:w-36')
+    expect(gauge).not.toHaveClass('w-36')
   })
 })
 
@@ -504,20 +800,78 @@ describe('Propagation formatting', () => {
     expect(chart).toHaveAttribute('height', '40')
     expect(chart).toHaveClass('w-full')
   })
+
+  it('keeps the sparkline static under reduced motion and preserves its accessible label', () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: query === '(prefers-reduced-motion: reduce)',
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(() => false),
+      })),
+    )
+
+    render(
+      <Sparkline values={[1, 2, 3]} label="Testowy wykres" height={40} />,
+    )
+
+    const chart = screen.getByRole('img', { name: 'Testowy wykres' })
+    const line = chart.querySelector('polyline')
+    expect(line).not.toBeNull()
+    expect(line?.getAttribute('style') ?? '').not.toMatch(/animation/i)
+  })
+
+  it('takes Kp band colours from the active chart palette', () => {
+    const light = getChartPalette('light')
+    const dark = getChartPalette('dark')
+
+    expect(kpColour(3, light)).toBe(light.kp.quiet)
+    expect(kpColour(4.5, light)).toBe(light.kp.unsettled)
+    expect(kpColour(5.5, light)).toBe(light.kp.active)
+    expect(kpColour(6.5, light)).toBe(light.kp.storm)
+    expect(kpColour(7, light)).toBe(light.kp.severe)
+    expect(kpColour(null, light)).toBe(light.kp.missing)
+    expect(kpColour(4.5, light)).not.toBe(kpColour(4.5, dark))
+  })
 })
 
-describe('D-RAP map layer', () => {  it('keeps the toggle off by default and turns it on', async () => {
+describe('Propagation source hygiene', () => {
+  it('keeps hardcoded hex colours out of analytics and propagation sources', () => {
+    const directory = dirname(fileURLToPath(import.meta.url))
+    const files = [
+      'PropagationPage.tsx',
+      'PropagationCards.tsx',
+      'PropagationCard.tsx',
+      'Sparkline.tsx',
+      'format.ts',
+      '../analytics/AnalyticsPage.tsx',
+    ]
+
+    for (const file of files) {
+      const source = readFileSync(resolve(directory, file), 'utf8')
+      expect(source, file).not.toMatch(/#[0-9a-f]{3,8}\b/i)
+    }
+  })
+})
+
+describe('D-RAP map layer', () => {
+  it('keeps the toggle off by default and turns it on', async () => {
     const user = userEvent.setup()
-    render(<LayerToggles />)
+    renderWithProviders(<LayerManager open onOpenChange={() => {}} />)
 
     const toggle = screen.getByRole('checkbox', { name: 'D-RAP HAF' })
     expect(toggle).not.toBeChecked()
-    expect(useUiStore.getInitialState().filters.showDrapHaf).toBe(false)
+    expect(createDefaultMapFilters().showDrapHaf).toBe(false)
 
     await user.click(toggle)
 
     expect(toggle).toBeChecked()
-    expect(useUiStore.getState().filters.showDrapHaf).toBe(true)
+    expect(getRenderedMapUi().filters.showDrapHaf).toBe(true)
   })
 
   it('builds the Poland grid URL with step 1', () => {

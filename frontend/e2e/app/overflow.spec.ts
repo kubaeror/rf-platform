@@ -1,0 +1,114 @@
+import { expect, test } from '@playwright/test'
+
+import {
+  APP_ROUTES,
+  LOGIN_HEADING,
+  LOGIN_PATH,
+} from './routes'
+import {
+  expectNoHorizontalOverflow,
+  expectNoSeriousAxeViolations,
+  expectResponsiveNavigation,
+  expectSingleH1,
+  gotoFixture,
+  prepareFixturePage,
+  waitForRouteReady,
+  watchPageIssues,
+} from './helpers'
+
+async function checkAllRoutes(page: import('@playwright/test').Page) {
+  for (const route of APP_ROUTES) {
+    await gotoFixture(page, route.path)
+    await waitForRouteReady(page, route)
+
+    await expect(page.locator('main')).toBeVisible()
+    if (route.heading) {
+      await expectSingleH1(page, route.heading)
+      await expect(page.getByTestId('page-header')).toBeVisible()
+    } else {
+      await expect(
+        page.getByRole('region', { name: route.region, exact: true }),
+      ).toBeVisible()
+    }
+
+    await expectResponsiveNavigation(page)
+
+    if (route.path === '/map') {
+      await expect(page.getByTestId('map-date-chip')).toBeVisible()
+      await expect(page.getByTestId('time-travel-control')).toBeVisible()
+      await expect(
+        page.getByRole('button', { name: /Warstwy \(aktywne:/ }),
+      ).toBeVisible()
+      await expect(
+        page.getByRole('button', { name: 'Szukaj i filtruj' }),
+      ).toBeVisible()
+    }
+
+    await expectNoHorizontalOverflow(page)
+  }
+}
+
+async function checkLogin(page: import('@playwright/test').Page) {
+  const issues = watchPageIssues(page)
+
+  await gotoFixture(page, LOGIN_PATH)
+  await waitForRouteReady(page, { heading: LOGIN_HEADING })
+  await expect(page.locator('main')).toBeVisible()
+  await expectSingleH1(page, LOGIN_HEADING)
+  await expect(
+    page.getByRole('form', { name: 'Formularz logowania' }),
+  ).toBeVisible()
+  await expectNoHorizontalOverflow(page)
+  issues.expectClean({ allowAnonymousAuthCheck: true })
+  await expectNoSeriousAxeViolations(page)
+}
+
+test.describe('hard viewport overflow coverage', () => {
+  test('360x800 covers every app route without horizontal overflow', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await checkAllRoutes(page)
+    issues.expectClean()
+  })
+
+  test('1024x768 covers every app route without horizontal overflow', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-desktop-1024',
+      'Runs in the dedicated 1024px project.',
+    )
+
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await checkAllRoutes(page)
+    issues.expectClean()
+  })
+
+  test('login fits at 360x800', async ({ page }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+
+    await prepareFixturePage(page, { auth: false })
+    await checkLogin(page)
+  })
+
+  test('login fits at 1024x768', async ({ page }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-desktop-1024',
+      'Runs in the dedicated 1024px project.',
+    )
+
+    await prepareFixturePage(page, { auth: false })
+    await checkLogin(page)
+  })
+})

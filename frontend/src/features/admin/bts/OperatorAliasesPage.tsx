@@ -1,9 +1,29 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
-import { Badge } from '@/components/ui/badge'
+import {
+  DataTable,
+  type DataTableColumn,
+} from '@/components/data/data-table'
+import { EmptyState } from '@/components/data/empty-state'
+import { ErrorState } from '@/components/data/error-state'
+import { LoadingState } from '@/components/data/loading-state'
+import { QueryState } from '@/components/data/query-state'
+import { StatusBadge } from '@/components/data/status-badge'
+import { PageHeader } from '@/components/layout/page-header'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -12,8 +32,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import {
   Select,
   SelectContent,
@@ -21,16 +41,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
 import { ApiError, apiFetch } from '@/lib/api'
+import { apiErrorMessage } from '@/lib/apiErrors'
 import { EMPTY_VALUE, formatDateTime } from '@/lib/format'
+import { labelOf } from '@/lib/labels'
 import type {
   BtsOperatorAlias,
   BtsOperatorAliasCreateInput,
@@ -38,6 +52,8 @@ import type {
   BtsOperatorAliasesResponse,
   BtsOperatorKey,
 } from '@/types/api'
+
+import { RawCode } from '../adminLabels'
 
 export const BTS_OPERATOR_ALIASES_QUERY_KEY = [
   'admin-bts-operator-aliases',
@@ -55,11 +71,10 @@ const OPERATOR_OPTIONS: { value: BtsOperatorKey; label: string }[] = [
 ]
 
 function operatorLabel(key: string): string {
-  return OPERATOR_OPTIONS.find((option) => option.value === key)?.label ?? key
-}
-
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof ApiError ? error.message : fallback
+  return (
+    OPERATOR_OPTIONS.find((option) => option.value === key)?.label ??
+    labelOf('btsOperator', key)
+  )
 }
 
 /** Every alias, active or inactive, for the admin table. */
@@ -148,6 +163,9 @@ function parseMnc(raw: string): number | string {
   return parsed
 }
 
+type AliasField = 'mcc' | 'mnc' | 'name'
+type AliasFieldErrors = Partial<Record<AliasField, string>>
+
 interface AliasDialogProps {
   open: boolean
   alias?: BtsOperatorAlias | null
@@ -163,7 +181,13 @@ function AliasDialog({ open, alias, onOpenChange }: AliasDialogProps) {
   const [operatorKey, setOperatorKey] = useState<BtsOperatorKey>('plus')
   const [operatorName, setOperatorName] = useState('')
   const [active, setActive] = useState(true)
+  const [fieldErrors, setFieldErrors] = useState<AliasFieldErrors>({})
   const [error, setError] = useState<string | null>(null)
+
+  const mccRef = useRef<HTMLInputElement>(null)
+  const mncRef = useRef<HTMLInputElement>(null)
+  const nameRef = useRef<HTMLInputElement>(null)
+  const errorRef = useRef<HTMLParagraphElement>(null)
 
   const isEdit = alias !== null && alias !== undefined
   const pending = createAlias.isPending || updateAlias.isPending
@@ -178,6 +202,7 @@ function AliasDialog({ open, alias, onOpenChange }: AliasDialogProps) {
   if (!previousSync || previousSync.open !== open || previousSync.alias !== alias) {
     setPreviousSync({ open, alias })
     setError(null)
+    setFieldErrors({})
 
     if (open) {
       if (alias) {
@@ -196,27 +221,62 @@ function AliasDialog({ open, alias, onOpenChange }: AliasDialogProps) {
     }
   }
 
+  useEffect(() => {
+    if (!error) {
+      return
+    }
+
+    errorRef.current?.focus()
+    errorRef.current?.scrollIntoView?.({ block: 'center' })
+  }, [error])
+
+  function clearFieldError(field: AliasField) {
+    setError(null)
+    setFieldErrors((previous) => {
+      if (!previous[field]) {
+        return previous
+      }
+
+      const next = { ...previous }
+      delete next[field]
+      return next
+    })
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setError(null)
 
+    const errors: AliasFieldErrors = {}
     const mccValue = parseMcc(mcc)
     if (typeof mccValue === 'string') {
-      setError(mccValue)
-      return
+      errors.mcc = mccValue
     }
 
     const mncValue = parseMnc(mnc)
     if (typeof mncValue === 'string') {
-      setError(mncValue)
-      return
+      errors.mnc = mncValue
     }
 
     const name = operatorName.trim()
     if (name.length > MAX_OPERATOR_NAME_CHARS) {
-      setError(
-        `Nazwa operatora może mieć najwyżej ${MAX_OPERATOR_NAME_CHARS} znaków.`,
-      )
+      errors.name = `Nazwa operatora może mieć najwyżej ${MAX_OPERATOR_NAME_CHARS} znaków.`
+    }
+
+    if (errors.mcc || errors.mnc || errors.name) {
+      setFieldErrors(errors)
+
+      if (errors.mcc) {
+        mccRef.current?.focus()
+      } else if (errors.mnc) {
+        mncRef.current?.focus()
+      } else {
+        nameRef.current?.focus()
+      }
+      return
+    }
+
+    if (typeof mccValue !== 'number' || typeof mncValue !== 'number') {
       return
     }
 
@@ -246,9 +306,11 @@ function AliasDialog({ open, alias, onOpenChange }: AliasDialogProps) {
       onOpenChange(false)
     } catch (submitError) {
       setError(
-        errorMessage(
+        apiErrorMessage(
           submitError,
-          isEdit ? 'Nie udało się zapisać aliasu MNC.' : 'Nie udało się dodać aliasu MNC.',
+          isEdit
+            ? 'Nie udało się zapisać aliasu MNC.'
+            : 'Nie udało się dodać aliasu MNC.',
         ),
       )
     }
@@ -256,7 +318,7 @@ function AliasDialog({ open, alias, onOpenChange }: AliasDialogProps) {
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent data-testid="operator-alias-dialog">
         <DialogHeader>
           <DialogTitle>
             {isEdit ? 'Edytuj alias MNC' : 'Nowy alias MNC'}
@@ -264,89 +326,132 @@ function AliasDialog({ open, alias, onOpenChange }: AliasDialogProps) {
           <DialogDescription>
             {isEdit
               ? 'Zmień operatora lub aktywność aliasu. MCC i MNC są kluczem aliasu.'
-              : 'Przypisz MNC do zweryfikowanego operatora. Alias nadpisuje wbudowaną mapę matchera.'}
+              : 'Przypisz MNC do zweryfikowanego operatora. Alias nadpisuje wbudowaną mapę dopasowywania BTS.'}
           </DialogDescription>
         </DialogHeader>
 
         {error ? (
           <p
+            ref={errorRef}
+            tabIndex={-1}
             role="alert"
-            className="rounded-lg border border-destructive/40 p-2 text-sm text-destructive"
+            className="rounded-lg border border-destructive/40 p-2 text-sm break-words text-destructive outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           >
             {error}
           </p>
         ) : null}
 
-        <form className="flex flex-col gap-3" onSubmit={submit}>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="operator-alias-mcc">MCC</Label>
-              <Input
-                id="operator-alias-mcc"
-                inputMode="numeric"
-                value={mcc}
-                onChange={(event) => setMcc(event.target.value)}
-                disabled={isEdit}
-                autoComplete="off"
-              />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="operator-alias-mnc">MNC</Label>
-              <Input
-                id="operator-alias-mnc"
-                inputMode="numeric"
-                value={mnc}
-                onChange={(event) => setMnc(event.target.value)}
-                disabled={isEdit}
-                autoComplete="off"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="operator-alias-operator">Operator</Label>
-            <Select
-              value={operatorKey}
-              onValueChange={(value) => setOperatorKey(value as BtsOperatorKey)}
+        <form
+          className="flex min-w-0 flex-col gap-3"
+          noValidate
+          onSubmit={submit}
+        >
+          <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+            <Field
+              id="operator-alias-mcc"
+              label="MCC"
+              error={fieldErrors.mcc}
+              className="min-w-0"
             >
-              <SelectTrigger
-                id="operator-alias-operator"
-                aria-label="Operator"
+              {({ id, ...controlProps }) => (
+                <Input
+                  ref={mccRef}
+                  {...controlProps}
+                  id={id}
+                  inputMode="numeric"
+                  value={mcc}
+                  onChange={(event) => {
+                    setMcc(event.target.value)
+                    clearFieldError('mcc')
+                  }}
+                  disabled={isEdit}
+                  autoComplete="off"
+                />
+              )}
+            </Field>
+            <Field
+              id="operator-alias-mnc"
+              label="MNC"
+              error={fieldErrors.mnc}
+              className="min-w-0"
+            >
+              {({ id, ...controlProps }) => (
+                <Input
+                  ref={mncRef}
+                  {...controlProps}
+                  id={id}
+                  inputMode="numeric"
+                  value={mnc}
+                  onChange={(event) => {
+                    setMnc(event.target.value)
+                    clearFieldError('mnc')
+                  }}
+                  disabled={isEdit}
+                  autoComplete="off"
+                />
+              )}
+            </Field>
+          </div>
+
+          <Field
+            id="operator-alias-operator"
+            label="Operator"
+            className="min-w-0"
+          >
+            {({ id, ...controlProps }) => (
+              <Select
+                value={operatorKey}
+                onValueChange={(value) =>
+                  setOperatorKey(value as BtsOperatorKey)
+                }
               >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {OPERATOR_OPTIONS.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+                <SelectTrigger
+                  id={id}
+                  {...controlProps}
+                  aria-label="Operator"
+                  className="w-full min-w-0"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {OPERATOR_OPTIONS.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+          </Field>
 
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="operator-alias-name">
-              Nazwa operatora (opcjonalnie)
-            </Label>
-            <Input
-              id="operator-alias-name"
-              value={operatorName}
-              onChange={(event) => setOperatorName(event.target.value)}
-              autoComplete="off"
-            />
-          </div>
+          <Field
+            id="operator-alias-name"
+            label="Nazwa operatora (opcjonalnie)"
+            error={fieldErrors.name}
+            className="min-w-0"
+          >
+            {({ id, ...controlProps }) => (
+              <Input
+                ref={nameRef}
+                {...controlProps}
+                id={id}
+                value={operatorName}
+                onChange={(event) => {
+                  setOperatorName(event.target.value)
+                  clearFieldError('name')
+                }}
+                autoComplete="off"
+              />
+            )}
+          </Field>
 
-          <div className="flex items-center gap-2">
-            <input
-              id="operator-alias-active"
-              type="checkbox"
-              className="size-4 rounded border-input accent-primary"
-              checked={active}
-              onChange={(event) => setActive(event.target.checked)}
-            />
-            <Label htmlFor="operator-alias-active">Alias aktywny</Label>
-          </div>
+          <Checkbox
+            id="operator-alias-active"
+            label="Alias aktywny"
+            checked={active}
+            onCheckedChange={setActive}
+            disabled={pending}
+          />
 
           <DialogFooter>
             <Button
@@ -377,90 +482,125 @@ function AliasTable({
   onToggleActive: (alias: BtsOperatorAlias) => void
   onDelete: (alias: BtsOperatorAlias) => void
 }) {
-  return (
-    <Table data-testid="operator-aliases-table">
-      <TableHeader>
-        <TableRow>
-          <TableHead>MCC</TableHead>
-          <TableHead>MNC</TableHead>
-          <TableHead>Operator</TableHead>
-          <TableHead>Nazwa operatora</TableHead>
-          <TableHead>Status</TableHead>
-          <TableHead>Aktualizacja</TableHead>
-          <TableHead className="text-right">Akcje</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {aliases.map((alias) => (
-          <TableRow
-            key={`${alias.mcc}/${alias.mnc}`}
-            data-testid="operator-alias-row"
+  const columns: DataTableColumn<BtsOperatorAlias>[] = [
+    {
+      id: 'mcc',
+      header: 'MCC',
+      mobile: 'meta',
+      cell: (alias) => <RawCode>{alias.mcc}</RawCode>,
+    },
+    {
+      id: 'mnc',
+      header: 'MNC',
+      mobile: 'meta',
+      cell: (alias) => <RawCode>{alias.mnc}</RawCode>,
+    },
+    {
+      id: 'operator',
+      header: 'Operator',
+      mobile: 'title',
+      cell: (alias) => (
+        <span className="min-w-0 break-words font-medium">
+          {operatorLabel(alias.operator_key)}
+        </span>
+      ),
+    },
+    {
+      id: 'name',
+      header: 'Nazwa operatora',
+      mobile: 'body',
+      cell: (alias) => (
+        <span className="min-w-0 break-words text-muted-foreground">
+          {alias.operator_name ?? EMPTY_VALUE}
+        </span>
+      ),
+    },
+    {
+      id: 'status',
+      header: 'Status',
+      mobile: 'body',
+      cell: (alias) => (
+        <div className="flex min-w-0 flex-wrap items-start gap-1">
+          <StatusBadge tone={alias.is_active ? 'success' : 'neutral'}>
+            {alias.is_active ? 'Aktywny' : 'Nieaktywny'}
+          </StatusBadge>
+          {alias.mcc !== DEFAULT_MCC ? (
+            <StatusBadge tone="warning">
+              Nie stosowany (tylko MCC 260)
+            </StatusBadge>
+          ) : null}
+        </div>
+      ),
+    },
+    {
+      id: 'updated',
+      header: 'Aktualizacja',
+      mobile: 'meta',
+      cell: (alias) => (
+        <span className="whitespace-normal text-muted-foreground">
+          {formatDateTime(alias.updated_at)}
+        </span>
+      ),
+    },
+    {
+      id: 'actions',
+      header: 'Akcje',
+      align: 'right',
+      mobile: 'actions',
+      cell: (alias) => (
+        <div className="flex min-w-0 flex-wrap justify-end gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-label={`Edytuj alias ${alias.mcc}/${alias.mnc}`}
+            onClick={() => onEdit(alias)}
           >
-            <TableCell>{alias.mcc}</TableCell>
-            <TableCell>{alias.mnc}</TableCell>
-            <TableCell className="font-medium">
-              {operatorLabel(alias.operator_key)}
-            </TableCell>
-            <TableCell className="text-muted-foreground">
-              {alias.operator_name ?? EMPTY_VALUE}
-            </TableCell>
-            <TableCell>
-              <div className="flex flex-wrap gap-1">
-                <Badge variant={alias.is_active ? 'secondary' : 'outline'}>
-                  {alias.is_active ? 'Aktywny' : 'Nieaktywny'}
-                </Badge>
-                {alias.mcc !== DEFAULT_MCC ? (
-                  <Badge variant="outline">
-                    Nie stosowany przez matcher (tylko MCC 260)
-                  </Badge>
-                ) : null}
-              </div>
-            </TableCell>
-            <TableCell className="text-muted-foreground">
-              {formatDateTime(alias.updated_at)}
-            </TableCell>
-            <TableCell className="text-right">
-              <div className="flex flex-wrap justify-end gap-1">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  aria-label={`Edytuj alias ${alias.mcc}/${alias.mnc}`}
-                  onClick={() => onEdit(alias)}
-                >
-                  Edytuj
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  aria-label={`${
-                    alias.is_active ? 'Dezaktywuj' : 'Aktywuj'
-                  } alias ${alias.mcc}/${alias.mnc}`}
-                  onClick={() => onToggleActive(alias)}
-                >
-                  {alias.is_active ? 'Dezaktywuj' : 'Aktywuj'}
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  aria-label={`Usuń alias ${alias.mcc}/${alias.mnc}`}
-                  onClick={() => onDelete(alias)}
-                >
-                  Usuń
-                </Button>
-              </div>
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+            Edytuj
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-label={`${
+              alias.is_active ? 'Dezaktywuj' : 'Aktywuj'
+            } alias ${alias.mcc}/${alias.mnc}`}
+            onClick={() => onToggleActive(alias)}
+          >
+            {alias.is_active ? 'Dezaktywuj' : 'Aktywuj'}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-label={`Usuń alias ${alias.mcc}/${alias.mnc}`}
+            onClick={() => onDelete(alias)}
+          >
+            Usuń
+          </Button>
+        </div>
+      ),
+    },
+  ]
+
+  return (
+    <div data-testid="operator-aliases-table" className="min-w-0">
+      <DataTable
+        rows={aliases}
+        columns={columns}
+        rowKey={(alias) => `${alias.mcc}/${alias.mnc}`}
+        rowTestId={() => 'operator-alias-row'}
+        rowAttributes={(alias) => ({
+          'data-alias': `${alias.mcc}/${alias.mnc}`,
+        })}
+        ariaLabel="Aliasy MNC operatorów"
+      />
+    </div>
   )
 }
 
 export function OperatorAliasesPage() {
-  const { data, isPending, isError, refetch } = useOperatorAliases()
+  const { data, isPending, isError, error, refetch } = useOperatorAliases()
   const updateAlias = useUpdateOperatorAlias()
   const deleteAlias = useDeleteOperatorAlias()
 
@@ -494,8 +634,13 @@ export function OperatorAliasesPage() {
           ? 'Alias MNC został dezaktywowany.'
           : 'Alias MNC został aktywowany.',
       )
-    } catch {
-      toast.error('Nie udało się zmienić aktywności aliasu MNC.')
+    } catch (toggleError) {
+      toast.error(
+        apiErrorMessage(
+          toggleError,
+          'Nie udało się zmienić aktywności aliasu MNC.',
+        ),
+      )
     }
   }
 
@@ -513,76 +658,75 @@ export function OperatorAliasesPage() {
       })
       toast.success('Alias MNC został usunięty.')
       setDeleteTarget(null)
-    } catch {
-      setDeleteError('Nie udało się usunąć aliasu MNC.')
+    } catch (deleteFailure) {
+      setDeleteError(
+        apiErrorMessage(
+          deleteFailure,
+          'Nie udało się usunąć aliasu MNC.',
+        ),
+      )
     }
   }
+
+  const queryPending = isPending && !data
+  const queryError = isError && aliases.length === 0
+  const queryEmpty = !isPending && !isError && aliases.length === 0
 
   return (
     <section
       data-testid="admin-operator-aliases-page"
-      aria-labelledby="admin-operator-aliases-title"
-      className="flex h-full flex-col gap-4 overflow-y-auto p-6"
+      aria-label="Aliasy MNC/operatorów"
+      className="@container flex min-w-0 flex-col gap-4"
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex flex-col gap-1">
-          <h2 id="admin-operator-aliases-title" className="text-lg font-semibold">
-            Aliasy MNC/operatorów
-          </h2>
-          <p className="max-w-2xl text-sm text-muted-foreground">
-            Mapowanie MNC na zweryfikowanego operatora dla matchera BTS.
-            Aktywny alias nadpisuje wbudowaną mapę; nieznany MNC pozostaje
-            nieprzypisany. Zmiany zaczną obowiązywać przy następnym uruchomieniu
-            matchera BTS (co godzinę). Matcher stosuje wyłącznie aliasy z MCC
-            260 — alias z innym MCC nie jest stosowany przez matcher.
-          </p>
-        </div>
-        <Button type="button" onClick={openCreate}>
-          Dodaj alias
-        </Button>
-      </div>
+      <PageHeader
+        title="Aliasy MNC/operatorów"
+        description="Mapowanie MNC na zweryfikowanego operatora dla dopasowywania BTS. Aktywny alias nadpisuje wbudowaną mapę; nieznany MNC pozostaje nieprzypisany. Zmiany zaczną obowiązywać przy następnym uruchomieniu dopasowywania BTS (co godzinę). Stosowane są wyłącznie aliasy z MCC 260 — alias z innym MCC nie jest używany."
+        actions={
+          <Button type="button" onClick={openCreate}>
+            Dodaj alias
+          </Button>
+        }
+      />
 
-      {isError ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
-        >
-          <p>Nie udało się pobrać aliasów MNC.</p>
-          <button
-            type="button"
-            className="mt-2 min-h-8 underline underline-offset-4"
-            onClick={() => void refetch()}
-          >
-            Spróbuj ponownie
-          </button>
-        </div>
-      ) : null}
-
-      {isPending ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie aliasów MNC…
-        </p>
-      ) : null}
-
-      {!isPending && !isError && aliases.length === 0 ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Brak aliasów MNC. Matcher używa wbudowanej mapy operatorów.
-        </p>
-      ) : null}
-
-      {!isError && aliases.length > 0 ? (
-        <div className="rounded-lg border border-border">
-          <AliasTable
-            aliases={aliases}
-            onEdit={openEdit}
-            onToggleActive={(alias) => void toggleActive(alias)}
-            onDelete={(alias) => {
-              setDeleteError(null)
-              setDeleteTarget(alias)
-            }}
+      <QueryState
+        isPending={queryPending}
+        isError={queryError}
+        error={error}
+        onRetry={() => refetch({ throwOnError: true })}
+        errorFallback="Nie udało się pobrać aliasów MNC."
+        isEmpty={queryEmpty}
+        loading={<LoadingState variant="table" />}
+        empty={
+          <EmptyState
+            title="Brak aliasów MNC."
+            description="Dopasowywanie BTS używa wbudowanej mapy operatorów."
           />
+        }
+      >
+        <div className="flex min-w-0 flex-col gap-3">
+          {isError ? (
+            <ErrorState
+              message={apiErrorMessage(
+                error,
+                'Nie udało się odświeżyć listy aliasów MNC. Pokazuję ostatnie znane dane.',
+              )}
+              onRetry={() => refetch({ throwOnError: true })}
+            />
+          ) : null}
+
+          {aliases.length > 0 ? (
+            <AliasTable
+              aliases={aliases}
+              onEdit={openEdit}
+              onToggleActive={(alias) => void toggleActive(alias)}
+              onDelete={(alias) => {
+                setDeleteError(null)
+                setDeleteTarget(alias)
+              }}
+            />
+          ) : null}
         </div>
-      ) : null}
+      </QueryState>
 
       <AliasDialog
         open={dialogOpen}
@@ -595,7 +739,7 @@ export function OperatorAliasesPage() {
         }}
       />
 
-      <Dialog
+      <AlertDialog
         open={deleteTarget !== null}
         onOpenChange={(open) => {
           if (!open) {
@@ -604,44 +748,48 @@ export function OperatorAliasesPage() {
           }
         }}
       >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Usuń alias MNC</DialogTitle>
-            <DialogDescription>
+        <AlertDialogContent data-testid="operator-alias-delete-confirm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Usuń alias MNC</AlertDialogTitle>
+            <AlertDialogDescription>
               {deleteTarget
-                ? `Czy na pewno usunąć alias ${deleteTarget.mcc}/${deleteTarget.mnc}? Następny przebieg matchera wróci do wbudowanej mapy operatorów.`
+                ? `Czy na pewno usunąć alias ${deleteTarget.mcc}/${deleteTarget.mnc}? Następny przebieg dopasowywania BTS wróci do wbudowanej mapy operatorów.`
                 : 'Tej operacji nie można cofnąć.'}
-            </DialogDescription>
-          </DialogHeader>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
 
           {deleteError ? (
             <p
               role="alert"
-              className="rounded-lg border border-destructive/40 p-2 text-sm text-destructive"
+              className="rounded-lg border border-destructive/40 p-2 text-sm break-words text-destructive"
             >
               {deleteError}
             </p>
           ) : null}
 
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setDeleteTarget(null)}
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              disabled={deleteAlias.isPending}
+              onClick={() => {
+                setDeleteTarget(null)
+                setDeleteError(null)
+              }}
             >
               Anuluj
-            </Button>
-            <Button
-              type="button"
+            </AlertDialogCancel>
+            <AlertDialogAction
               variant="destructive"
               disabled={deleteAlias.isPending}
-              onClick={() => void confirmDelete()}
+              onClick={(event) => {
+                event.preventDefault()
+                void confirmDelete()
+              }}
             >
               Usuń alias
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </section>
   )
 }

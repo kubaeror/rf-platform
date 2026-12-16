@@ -34,6 +34,13 @@ test('admin can log in, inspect the map, scan, and export CHIRP', async ({
 
   expect((await tileResponse).status()).toBe(200)
 
+  // The analysis panel is closed by default on the map-first route; open it
+  // from the floating search pill before using the station search field.
+  await page.getByRole('button', { name: 'Szukaj i filtruj' }).click()
+  await expect(
+    page.getByRole('dialog', { name: 'Panel analizy' }),
+  ).toBeVisible()
+
   // Search by the unique station name, then prove the search request and its
   // single result replaced the initial map-bounds list before opening it.
   const searchResponsePromise = page.waitForResponse((response) => {
@@ -91,7 +98,7 @@ test('admin can log in, inspect the map, scan, and export CHIRP', async ({
   expect(download.suggestedFilename()).toMatch(/^rf-chirp-\d{8}\.csv$/)
 })
 
-test('open-data shows the static Link-outy inventory', async ({ page }) => {
+test('open-data shows the static external links inventory', async ({ page }) => {
   const credentials = readAdminCredentials()
 
   await page.goto('/login')
@@ -101,11 +108,10 @@ test('open-data shows the static Link-outy inventory', async ({ page }) => {
   await page.getByRole('button', { name: 'Zaloguj się' }).click()
   await expect(page).toHaveURL(/\/map$/)
 
-  await page.goto('/open-data')
-  await page.getByRole('tab', { name: 'Link-outy' }).click()
+  await page.goto('/open-data/external')
 
   await expect(
-    page.getByRole('heading', { name: 'Link-outy do źródeł' }),
+    page.getByRole('heading', { name: 'Linki zewnętrzne' }),
   ).toBeVisible()
   await expect(page.getByTestId('external-source-card')).toHaveCount(11)
 
@@ -130,14 +136,18 @@ test('satellite positions layer toggles with CelesTrak attribution', async ({
   await expect(page).toHaveURL(/\/map$/)
   await expect(page.getByTestId('map-canvas')).toBeVisible()
 
-  const toggle = page.getByRole('checkbox', {
+  await page.getByRole('button', { name: /Warstwy \(aktywne:/ }).click()
+  const manager = page.getByRole('dialog', { name: 'Menedżer warstw' })
+  await expect(manager).toBeVisible()
+
+  const toggle = manager.getByRole('checkbox', {
     name: 'Pozycje satelitów (SGP4)',
   })
   await expect(toggle).not.toBeChecked()
   await toggle.check()
   await expect(toggle).toBeChecked()
 
-  const legend = page.getByTestId('satellite-positions-legend')
+  const legend = manager.getByTestId('satellite-positions-legend')
   await expect(legend).toBeVisible()
   await expect(legend).toContainText('SGP4')
   await expect(legend).toContainText('CelesTrak / Dr. T.S. Kelso')

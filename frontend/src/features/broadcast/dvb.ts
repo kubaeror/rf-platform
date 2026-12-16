@@ -2,6 +2,7 @@ import type { ExpressionSpecification } from '@maplibre/maplibre-gl-style-spec'
 
 import { apiFetch } from '@/lib/api'
 import { EMPTY_VALUE, formatFrequencyHz } from '@/lib/format'
+import { labelOf } from '@/lib/labels'
 import type { BroadcastSiteDetail } from '@/types/api'
 
 import {
@@ -33,14 +34,6 @@ export const DVB_SCOPE_COLORS = {
 } as const
 
 export type DvbScope = keyof typeof DVB_SCOPE_COLORS
-
-const DVB_SCOPE_LABELS: Record<DvbScope, string> = {
-  national: 'Krajowa',
-  local: 'Lokalna',
-  experimental: 'Eksperymentalna',
-  cross_border: 'Przygraniczna',
-  unknown: 'Inna',
-}
 
 /**
  * Legend entries. The map contract has no scope property, so UKE network
@@ -108,10 +101,10 @@ export function dvbNetworkScope(
 /** Polish label for a DVB scope, used by the list and its filters. */
 export function dvbScopeLabel(scope: string | null | undefined): string {
   if (!scope) {
-    return DVB_SCOPE_LABELS.unknown
+    return labelOf('dvbScope', 'unknown')
   }
 
-  return DVB_SCOPE_LABELS[scope as DvbScope] ?? scope
+  return labelOf('dvbScope', scope)
 }
 
 function networkContains(token: string): unknown[] {
@@ -180,7 +173,7 @@ function uniqueJoined(
   return unique.length > 0 ? unique.join(separator) : EMPTY_VALUE
 }
 
-function detailRows(detail: BroadcastSiteDetail): [string, unknown][] {
+function detailRows(detail: BroadcastSiteDetail): [string, string][] {
   const transmitters = detail.transmitters
 
   return [
@@ -203,6 +196,29 @@ function detailRows(detail: BroadcastSiteDetail): [string, unknown][] {
       uniqueJoined(transmitters.map((row) => row.polarization)),
     ],
     ['Ważność', formatDvbValidRange(transmitters)],
+  ]
+}
+
+function rowText(value: unknown): string {
+  if (value === null || value === undefined || value === '') {
+    return EMPTY_VALUE
+  }
+
+  return String(value)
+}
+
+/** Polish tile rows shared by the map popup and accessible feature panel. */
+export function dvbSiteDetailRows(
+  properties: Record<string, unknown>,
+): [string, string][] {
+  return [
+    ['Stacja', rowText(properties.name)],
+    ['UKE ID', rowText(properties.external_id)],
+    ['Województwo', rowText(properties.voivodeship)],
+    ['Sieci', rowText(properties.network)],
+    ['Bloki', rowText(properties.block)],
+    ['ERP (maks.)', formatDvbErp(numberOrNull(properties.erp))],
+    ['Nadajniki', rowText(properties.transmitter_count)],
   ]
 }
 
@@ -241,15 +257,7 @@ export function dvbSitePopupHtml(
   properties: Record<string, unknown>,
   detail?: BroadcastSiteDetail | null,
 ): string {
-  const rows: [string, unknown][] = [
-    ['Stacja', properties.name],
-    ['UKE ID', properties.external_id],
-    ['Województwo', properties.voivodeship],
-    ['Sieci', properties.network],
-    ['Bloki', properties.block],
-    ['ERP (maks.)', formatDvbErp(numberOrNull(properties.erp))],
-    ['Nadajniki', properties.transmitter_count],
-  ]
+  const rows = dvbSiteDetailRows(properties)
 
   if (detail) {
     rows.push(...detailRows(detail))

@@ -1,6 +1,19 @@
-import { cn } from '@/lib/utils'
+import { useEffect, useState } from 'react'
 
-interface SparklineProps {
+import { ErrorState } from '@/components/data/error-state'
+import { LoadingState } from '@/components/data/loading-state'
+import { apiErrorMessage } from '@/lib/apiErrors'
+import { cn } from '@/lib/utils'
+import { useChartPalette } from '@/theme/chartPalette'
+
+export interface SeriesChartState {
+  isPending?: boolean
+  isError?: boolean
+  error?: unknown
+  onRetry?: () => void | Promise<unknown>
+}
+
+export interface SparklineProps extends SeriesChartState {
   values: number[]
   label: string
   colour?: string
@@ -13,21 +26,99 @@ interface SparklineProps {
 
 const VIEWBOX_WIDTH = 240
 const PADDING = 4
+const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)'
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia(REDUCED_MOTION_QUERY).matches
+  )
+}
+
+function usePrefersReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(prefersReducedMotion)
+
+  useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      typeof window.matchMedia !== 'function'
+    ) {
+      return
+    }
+
+    const query = window.matchMedia(REDUCED_MOTION_QUERY)
+    const update = () => setReduced(query.matches)
+    update()
+
+    if (typeof query.addEventListener === 'function') {
+      query.addEventListener('change', update)
+      return () => query.removeEventListener('change', update)
+    }
+
+    if (typeof query.addListener === 'function') {
+      query.addListener(update)
+      return () => query.removeListener(update)
+    }
+
+    return
+  }, [])
+
+  return reduced
+}
 
 /**
  * Dependency-free trend sparkline. The chart is decorative: the label carries
  * the product and window, and every card also shows the current value in text.
+ * Colours come from the active chart palette and the fade-in respects
+ * `prefers-reduced-motion`.
  */
 export function Sparkline({
   values,
   label,
-  colour = '#22d3ee',
+  colour,
   height = 44,
   testId,
   zeroLine = false,
   className,
+  isPending = false,
+  isError = false,
+  error,
+  onRetry,
 }: SparklineProps) {
+  const palette = useChartPalette()
+  const reducedMotion = usePrefersReducedMotion()
+  const strokeColour = colour ?? palette.series.primary
   const finite = values.filter((value) => Number.isFinite(value))
+
+  if (isError) {
+    return (
+      <div
+        data-testid={testId ? `${testId}-error` : undefined}
+        className="w-full min-w-0"
+      >
+        <ErrorState
+          message={apiErrorMessage(
+            error,
+            'Nie udało się pobrać danych wykresu.',
+          )}
+          onRetry={onRetry}
+          className="gap-2 rounded-lg p-3 text-xs"
+        />
+      </div>
+    )
+  }
+
+  if (isPending && finite.length === 0) {
+    return (
+      <div
+        data-testid={testId ? `${testId}-loading` : undefined}
+        className="w-full min-w-0 py-2"
+      >
+        <LoadingState variant="inline" />
+      </div>
+    )
+  }
 
   if (finite.length === 0) {
     return (
@@ -83,7 +174,7 @@ export function Sparkline({
           x2={VIEWBOX_WIDTH - PADDING}
           y1={zeroY}
           y2={zeroY}
-          stroke="#64748b"
+          stroke={palette.baseline}
           strokeDasharray="3 3"
           strokeWidth={1}
           vectorEffect="non-scaling-stroke"
@@ -94,17 +185,22 @@ export function Sparkline({
           cx={VIEWBOX_WIDTH / 2}
           cy={PADDING + drawableHeight / 2}
           r={2.5}
-          fill={colour}
+          fill={strokeColour}
         />
       ) : (
         <polyline
           points={points.join(' ')}
           fill="none"
-          stroke={colour}
+          stroke={strokeColour}
           strokeWidth={2}
           strokeLinecap="round"
           strokeLinejoin="round"
           vectorEffect="non-scaling-stroke"
+          style={
+            reducedMotion
+              ? undefined
+              : { animation: 'rf-sparkline-fade 180ms ease-out' }
+          }
         />
       )}
     </svg>

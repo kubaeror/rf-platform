@@ -23,6 +23,7 @@ map $uri $rf_cache_control {
     "/"                        "no-cache, no-store, must-revalidate";
     ~^/assets/                 "public, max-age=31536000, immutable";
     ~^/index\.html$            "no-cache, no-store, must-revalidate";
+    ~^/theme-init\.js$         "no-cache, must-revalidate";
 }
 
 server {

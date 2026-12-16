@@ -1,12 +1,29 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  render as rtlRender,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { createExpression } from '@maplibre/maplibre-gl-style-spec'
 import { http, HttpResponse } from 'msw'
-import { createRef } from 'react'
+import { createRef, useEffect, useState, type ReactNode } from 'react'
+import userEvent from '@testing-library/user-event'
+import { useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { BtsMapPopover } from '@/features/bts/BtsMapPopover'
 import { BTS_OPENCELLID_ATTRIBUTION } from '@/features/bts/bts'
-import { useDeepLink } from '@/features/time/useDeepLink'
+import {
+  MapUiProvider,
+  useMapUi,
+  type MapUiInitialState,
+} from '@/features/map/MapUiProvider'
+import {
+  createDefaultMapFilters,
+  type MapFilters,
+} from '@/features/map/mapUiState'
 import { MapPage } from '@/routes/MapPage'
 
 import {
@@ -19,6 +36,8 @@ import {
   DAB_LICENSE,
   DAB_SCOPE_COLORS,
   DAB_SCOPE_LEGEND,
+  DAB_SOURCE_LINK_LABEL,
+  DAB_SOURCE_URL,
 } from '@/features/broadcast/dab'
 import {
   DVB_ATTRIBUTION,
@@ -64,11 +83,14 @@ import {
   MARITIME_WIND_STATUS_LEGEND,
 } from '@/features/maritime/maritime'
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
-import { LORAWAN_ATTRIBUTION } from '@/lib/lorawan'
+import {
+  LORAWAN_ATTRIBUTION,
+  LORAWAN_PENDING_TITLE,
+} from '@/lib/lorawan'
 import { formatDateTime } from '@/lib/format'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
-import { useUiStore, type MapFilters } from '@/stores/ui'
+import { ThemeProvider, useTheme } from '@/theme/ThemeProvider'
 import type {
   BtsSiteDetail,
   BtsSiteSummary,
@@ -78,7 +100,13 @@ import type {
 } from '@/types/api'
 
 import { MapView, type MapHandle, type MapViewProps } from './MapView'
-import { BTS_SITES_LAYER_MIN_ZOOM, POLAND_BOUNDS } from './mapConfig'
+import {
+  BTS_SITES_LAYER_MIN_ZOOM,
+  getMapStyleUrl,
+  POLAND_BOUNDS,
+  POLISH_MAP_LOCALE,
+} from './mapConfig'
+import { getMapPalette } from './mapPalette'
 import {
   applyVisibility,
   BTS_MATCH_STATE_COLORS,
@@ -95,6 +123,43 @@ import {
   syncLiveSourceTiles,
   syncSourceTiles,
 } from './mapSources'
+
+let latestMapUi: ReturnType<typeof useMapUi> | null = null
+let mapUiInitial: MapUiInitialState | undefined
+let nextTestViewRequestSeq = 0
+
+function MapUiProbe() {
+  const ui = useMapUi()
+  useEffect(() => {
+    latestMapUi = ui
+  }, [ui])
+  return null
+}
+
+function MapUiWrapper({ children }: { children: ReactNode }) {
+  return (
+    <ThemeProvider>
+      <MapUiProvider initialState={mapUiInitial}>
+        <MapUiProbe />
+        {children}
+      </MapUiProvider>
+    </ThemeProvider>
+  )
+}
+
+function currentUi() {
+  if (!latestMapUi) {
+    throw new Error('MapUiProvider is not mounted')
+  }
+  return latestMapUi
+}
+
+function render(
+  ui: Parameters<typeof rtlRender>[0],
+  options?: Parameters<typeof rtlRender>[1],
+) {
+  return rtlRender(ui, { wrapper: MapUiWrapper, ...options })
+}
 
 const mocks = vi.hoisted(() => {
   const handlers: Record<string, (event: unknown) => void> = {}
@@ -146,6 +211,11 @@ const mocks = vi.hoisted(() => {
     flyTo: vi.fn(),
     jumpTo: vi.fn(),
     project: vi.fn(() => ({ x: 0, y: 0 })),
+    setStyle: vi.fn(),
+    zoomIn: vi.fn(),
+    zoomOut: vi.fn(),
+    resetNorth: vi.fn(),
+    panBy: vi.fn(),
   }
 
   const popup = {
@@ -174,9 +244,11 @@ const mocks = vi.hoisted(() => {
     mapOptions.push(options)
     return map
   })
+  const supported = vi.fn(() => true)
 
   const emitStyleLoad = () => {
     styleLoaded = true
+    handlers['style.load']?.({})
     onceHandlers['style.load']?.()
   }
 
@@ -185,6 +257,7 @@ const mocks = vi.hoisted(() => {
     for (const key of Object.keys(onceHandlers)) {
       delete onceHandlers[key]
     }
+    delete handlers['style.load']
   }
 
   return {
@@ -199,6 +272,7 @@ const mocks = vi.hoisted(() => {
     NavigationControl,
     ScaleControl,
     AttributionControl,
+    supported,
     emitStyleLoad,
     resetLoadGate,
   }
@@ -210,6 +284,7 @@ vi.mock('maplibre-gl', () => ({
   NavigationControl: mocks.NavigationControl,
   ScaleControl: mocks.ScaleControl,
   AttributionControl: mocks.AttributionControl,
+  supported: mocks.supported,
   setWorkerUrl: vi.fn(),
 }))
 
@@ -335,20 +410,26 @@ function makeProps(overrides: Partial<MapViewProps> = {}): MapViewProps {
   }
 }
 
+function ThemeSwitchButton() {
+  const { theme, toggleTheme } = useTheme()
+
+  return (
+    <button type="button" onClick={toggleTheme}>
+      Motyw: {theme}
+    </button>
+  )
+}
+
 function requestView(view: { lat: number; lon: number; zoom: number }) {
-  useUiStore.getState().requestMapView(view)
-  const request = useUiStore.getState().mapViewRequest
-
-  if (!request) {
-    throw new Error('expected a map view request')
-  }
-
-  return request
+  nextTestViewRequestSeq += 1
+  return { ...view, seq: nextTestViewRequestSeq }
 }
 
 async function waitForMap() {
   await waitFor(() => {
-    expect(mocks.onceHandlers['style.load']).toBeTypeOf('function')
+    expect(
+      mocks.handlers['style.load'] ?? mocks.onceHandlers['style.load'],
+    ).toBeTypeOf('function')
   })
   expect(mocks.map.addSource).not.toHaveBeenCalled()
   expect(mocks.map.addLayer).not.toHaveBeenCalled()
@@ -358,6 +439,13 @@ async function waitForMap() {
   await waitFor(() => {
     expect(mocks.map.addSource).toHaveBeenCalled()
   })
+}
+
+async function openLayerManager() {
+  fireEvent.click(
+    screen.getByRole('button', { name: /Warstwy \(aktywne:/ }),
+  )
+  return await screen.findByRole('dialog', { name: 'Menedżer warstw' })
 }
 
 function addedLayers(): {
@@ -381,7 +469,9 @@ function addedLayers(): {
 }
 
 beforeEach(() => {
-  useUiStore.setState(useUiStore.getInitialState(), true)
+  window.localStorage.clear()
+  latestMapUi = null
+  mapUiInitial = undefined
   vi.clearAllMocks()
   mocks.resetLoadGate()
   for (const key of Object.keys(mocks.handlers)) {
@@ -406,6 +496,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  latestMapUi = null
+  mapUiInitial = undefined
   vi.useRealTimers()
   vi.restoreAllMocks()
 })
@@ -488,7 +580,7 @@ describe('buildCurrentTileUrl', () => {
 
 describe('LoRaWAN layer defaults', () => {
   it('keeps the pending LoRaWAN layer off by default', () => {
-    const filters = useUiStore.getInitialState().filters
+    const filters = createDefaultMapFilters()
 
     expect(filters.showLorawanGateways).toBe(false)
   })
@@ -496,7 +588,7 @@ describe('LoRaWAN layer defaults', () => {
 
 describe('aviation layer defaults', () => {
   it('shows airports and navaids while keeping airspaces hidden', () => {
-    const filters = useUiStore.getInitialState().filters
+    const filters = createDefaultMapFilters()
 
     expect(filters.showAirports).toBe(true)
     expect(filters.showNavaids).toBe(true)
@@ -506,7 +598,7 @@ describe('aviation layer defaults', () => {
 
 describe('air-quality layer defaults', () => {
   it('keeps the GIOŚ layer off by default', () => {
-    const filters = useUiStore.getInitialState().filters
+    const filters = createDefaultMapFilters()
 
     expect(filters.showAirQuality).toBe(false)
   })
@@ -514,7 +606,7 @@ describe('air-quality layer defaults', () => {
 
 describe('DAB+ layer defaults', () => {
   it('keeps the current-only UKE DAB+ layer off by default', () => {
-    const filters = useUiStore.getInitialState().filters
+    const filters = createDefaultMapFilters()
 
     expect(filters.showBroadcastSites).toBe(false)
   })
@@ -522,7 +614,7 @@ describe('DAB+ layer defaults', () => {
 
 describe('DVB-T layer defaults', () => {
   it('keeps the current-only UKE DVB-T layer off by default', () => {
-    const filters = useUiStore.getInitialState().filters
+    const filters = createDefaultMapFilters()
 
     expect(filters.showBroadcastDvbSites).toBe(false)
   })
@@ -530,7 +622,7 @@ describe('DVB-T layer defaults', () => {
 
 describe('amateur layer defaults', () => {
   it('keeps the PZK repeater layer off by default', () => {
-    const filters = useUiStore.getInitialState().filters
+    const filters = createDefaultMapFilters()
 
     expect(filters.showAmateurNodes).toBe(false)
   })
@@ -538,7 +630,7 @@ describe('amateur layer defaults', () => {
 
 describe('Atlas layer defaults', () => {
   it('keeps the RIPE Atlas probe layer off by default', () => {
-    const filters = useUiStore.getInitialState().filters
+    const filters = createDefaultMapFilters()
 
     expect(filters.showAtlasProbes).toBe(false)
   })
@@ -546,7 +638,7 @@ describe('Atlas layer defaults', () => {
 
 describe('OpenCelliD cell layer defaults', () => {
   it('keeps the cell-site layer off by default', () => {
-    const filters = useUiStore.getInitialState().filters
+    const filters = createDefaultMapFilters()
 
     expect(filters.showCellSites).toBe(false)
   })
@@ -596,6 +688,7 @@ describe('MapView', () => {
 
   it('applies and consumes a view request', async () => {
     const viewRequest = requestView({ lat: 50.1, lon: 19.9, zoom: 9 })
+    mapUiInitial = { mapViewRequest: viewRequest }
     const { unmount } = render(
       <MapView {...makeProps({ viewRequest })} />,
     )
@@ -606,7 +699,7 @@ describe('MapView', () => {
         center: [19.9, 50.1],
         zoom: 9,
       })
-      expect(useUiStore.getState().mapViewRequest).toBeNull()
+      expect(currentUi().mapViewRequest).toBeNull()
     })
     expect(mocks.map.jumpTo).toHaveBeenCalledTimes(1)
 
@@ -624,6 +717,7 @@ describe('MapView', () => {
 
   it('applies a new view request once and ignores a repeated seq', async () => {
     const first = requestView({ lat: 50.1, lon: 19.9, zoom: 9 })
+    mapUiInitial = { mapViewRequest: first }
     const { rerender } = render(
       <MapView {...makeProps({ viewRequest: first })} />,
     )
@@ -631,7 +725,7 @@ describe('MapView', () => {
 
     await waitFor(() => {
       expect(mocks.map.jumpTo).toHaveBeenCalledTimes(1)
-      expect(useUiStore.getState().mapViewRequest).toBeNull()
+      expect(currentUi().mapViewRequest).toBeNull()
     })
     expect(mocks.map.jumpTo).toHaveBeenLastCalledWith({
       center: [19.9, 50.1],
@@ -646,7 +740,7 @@ describe('MapView', () => {
 
     await waitFor(() => {
       expect(mocks.map.jumpTo).toHaveBeenCalledTimes(1)
-      expect(useUiStore.getState().mapViewRequest).toBeNull()
+      expect(currentUi().mapViewRequest).toBeNull()
     })
     expect(mocks.map.jumpTo).toHaveBeenLastCalledWith({
       center: [20.7, 51.4],
@@ -677,7 +771,7 @@ describe('MapView', () => {
     render(<MapView {...makeProps()} />)
 
     await waitFor(() => {
-      expect(mocks.onceHandlers['style.load']).toBeTypeOf('function')
+      expect(mocks.handlers['style.load']).toBeTypeOf('function')
     })
 
     expect(mocks.map.addSource).not.toHaveBeenCalled()
@@ -707,7 +801,7 @@ describe('MapView', () => {
 
     mocks.handlers.error({ error: new Error('style failed') })
 
-    expect(await screen.findByRole('status')).toHaveTextContent(
+    expect(await screen.findByRole('alert')).toHaveTextContent(
       'Nie udało się załadować mapy',
     )
     expect(mocks.map.addSource).not.toHaveBeenCalled()
@@ -1051,7 +1145,7 @@ describe('MapView', () => {
       expect.objectContaining({ id: LAYER_IDS.losLine }),
     )
 
-    expect(mocks.map.addControl).toHaveBeenCalledTimes(3)
+    expect(mocks.map.addControl).toHaveBeenCalledTimes(2)
   })
 
   it('paints the D-RAP HAF overlay only when its layer is enabled', async () => {
@@ -1091,6 +1185,7 @@ describe('MapView', () => {
     )
 
     await waitForMap()
+    await openLayerManager()
 
     expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
       LAYER_IDS.drapHaf,
@@ -1234,6 +1329,7 @@ describe('MapView', () => {
       />,
     )
     await waitForMap()
+    await openLayerManager()
 
     expect(screen.queryByTestId('air-quality-map-attribution')).toBeNull()
 
@@ -1262,6 +1358,7 @@ describe('MapView', () => {
       />,
     )
     await waitForMap()
+    await openLayerManager()
 
     expect(screen.queryByTestId('dab-map-legend')).toBeNull()
 
@@ -1284,6 +1381,7 @@ describe('MapView', () => {
   it('toggles the DAB+ layer from the layer controls', async () => {
     const { rerender } = render(<MapView {...makeProps()} />)
     await waitForMap()
+    await openLayerManager()
 
     const toggle = screen.getByRole('checkbox', {
       name: 'Radiofonia DAB+',
@@ -1293,13 +1391,13 @@ describe('MapView', () => {
     toggle.click()
 
     await waitFor(() => {
-      expect(useUiStore.getState().filters.showBroadcastSites).toBe(true)
+      expect(currentUi().filters.showBroadcastSites).toBe(true)
     })
 
     rerender(
       <MapView
         {...makeProps({
-          filters: useUiStore.getState().filters,
+          filters: currentUi().filters,
         })}
       />,
     )
@@ -1346,6 +1444,7 @@ describe('MapView', () => {
       />,
     )
     await waitForMap()
+    await openLayerManager()
 
     expect(screen.queryByTestId('dvb-map-legend')).toBeNull()
 
@@ -1368,6 +1467,7 @@ describe('MapView', () => {
   it('toggles the DVB-T layer from the layer controls', async () => {
     const { rerender } = render(<MapView {...makeProps()} />)
     await waitForMap()
+    await openLayerManager()
 
     const toggle = screen.getByRole('checkbox', {
       name: 'Telewizja DVB-T',
@@ -1377,13 +1477,13 @@ describe('MapView', () => {
     toggle.click()
 
     await waitFor(() => {
-      expect(useUiStore.getState().filters.showBroadcastDvbSites).toBe(true)
+      expect(currentUi().filters.showBroadcastDvbSites).toBe(true)
     })
 
     rerender(
       <MapView
         {...makeProps({
-          filters: useUiStore.getState().filters,
+          filters: currentUi().filters,
         })}
       />,
     )
@@ -1429,6 +1529,7 @@ describe('MapView', () => {
       />,
     )
     await waitForMap()
+    await openLayerManager()
 
     expect(screen.queryByTestId('amateur-map-legend')).toBeNull()
 
@@ -1460,6 +1561,7 @@ describe('MapView', () => {
       />,
     )
     await waitForMap()
+    await openLayerManager()
 
     const container = screen.getByTestId('map-bottom-legends')
     const dvb = screen.getByTestId('dvb-map-legend')
@@ -1481,25 +1583,26 @@ describe('MapView', () => {
   it('toggles the PZK repeater layer from the layer controls', async () => {
     const { rerender } = render(<MapView {...makeProps()} />)
     await waitForMap()
+    await openLayerManager()
 
     const toggle = screen.getByRole('checkbox', {
       name: 'Repeatery społecznościowe',
     })
     expect(toggle).not.toBeChecked()
-    expect(toggle.closest('label')?.getAttribute('title')).toContain(
+    expect(toggle.getAttribute('title')).toContain(
       AMATEUR_PZK_ATTRIBUTION,
     )
 
     toggle.click()
 
     await waitFor(() => {
-      expect(useUiStore.getState().filters.showAmateurNodes).toBe(true)
+      expect(currentUi().filters.showAmateurNodes).toBe(true)
     })
 
     rerender(
       <MapView
         {...makeProps({
-          filters: useUiStore.getState().filters,
+          filters: currentUi().filters,
         })}
       />,
     )
@@ -1621,6 +1724,7 @@ describe('MapView', () => {
   it('toggles the air-quality layer from the layer controls', async () => {
     const { rerender } = render(<MapView {...makeProps()} />)
     await waitForMap()
+    await openLayerManager()
 
     const toggle = screen.getByRole('checkbox', {
       name: 'Jakość powietrza',
@@ -1630,13 +1734,13 @@ describe('MapView', () => {
     toggle.click()
 
     await waitFor(() => {
-      expect(useUiStore.getState().filters.showAirQuality).toBe(true)
+      expect(currentUi().filters.showAirQuality).toBe(true)
     })
 
     rerender(
       <MapView
         {...makeProps({
-          filters: useUiStore.getState().filters,
+          filters: currentUi().filters,
         })}
       />,
     )
@@ -2344,7 +2448,7 @@ describe('MapView', () => {
     expect(html).toContain('<dt>Kategoria</dt><dd>BTS</dd>')
     expect(html).toContain('GSM-R')
     expect(html).toContain('SITE-42')
-    expect(html).toContain('ACTIVE')
+    expect(html).toContain('<dt>Status</dt><dd>Aktywna</dd>')
     expect(html).toContain('Warszawa Centrum')
     expect(mocks.popup.addTo).toHaveBeenCalledWith(mocks.map)
   })
@@ -2415,7 +2519,7 @@ describe('MapView', () => {
     const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
     expect(html).toContain('RTCN Ryki')
     expect(html).toContain('Emitel')
-    expect(html).toContain('TOWER')
+    expect(html).toContain('Wieża')
     expect(html).toContain('OSM')
     expect(html).toContain('Licencja')
     expect(html).toContain('ODbL-1.0')
@@ -2451,7 +2555,7 @@ describe('MapView', () => {
     const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
     expect(html).toContain('SIIS node')
     expect(html).toContain('Orange Polska')
-    expect(html).toContain('2020-12-31')
+    expect(html).toContain('31.12.2020')
     expect(html).toContain('UKE_SIIB_BROADBAND')
     expect(html).toContain('SIIS 2020 — dane archiwalne')
     expect(html).toContain('Licencja')
@@ -2493,7 +2597,7 @@ describe('MapView', () => {
     expect(html).toContain('EPWA')
     expect(html).toContain('WAW')
     expect(html).toContain('Warsaw Chopin')
-    expect(html).toContain('large_airport')
+    expect(html).toContain('Duże lotnisko')
     expect(html).toContain('Warszawa')
     expect(html).toContain('110.3 m')
     expect(html).toContain('OURAIRPORTS')
@@ -2612,11 +2716,12 @@ describe('MapView', () => {
     expect(html).toContain('000013 / ttn')
     expect(html).toContain('00:00:00:00:00:00:00:01')
     expect(html).toContain('Online')
-    expect(html).toContain('OUTDOOR')
+    expect(html).toContain('Zewnętrzna')
     expect(html).toContain('2')
     expect(html).toContain('0 m (zgłoszone 0 — prawdopodobnie nieznane)')
     expect(html).toContain('EU_863_870')
-    expect(html).toContain('inferred_pl')
+    expect(html).toContain('Wnioskowany z bbox PL')
+    expect(html).not.toContain('inferred_pl')
     expect(html).toContain('Aktualizacja źródła')
     expect(html).toContain('2025')
     expect(html).toContain(LORAWAN_ATTRIBUTION)
@@ -2679,9 +2784,9 @@ describe('MapView', () => {
 
     const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
     expect(html).toContain('W7FED SANDIA')
-    expect(html).toContain('MESHTASTIC')
+    expect(html).toContain('Meshtastic')
     expect(html).toContain('!010b5c24')
-    expect(html).toContain('ROUTER')
+    expect(html).toContain('Router')
     expect(html).toContain('55%')
     expect(html).toContain('0.90')
     expect(html).toContain('Meshtastic MQTT via MeshMap.net')
@@ -2786,6 +2891,7 @@ describe('MapView', () => {
   it('labels the raw network-site layer toggle as UKE-only BTS', async () => {
     render(<MapView {...makeProps()} />)
     await waitForMap()
+    await openLayerManager()
 
     expect(
       screen.getByRole('checkbox', {
@@ -2803,6 +2909,7 @@ describe('MapView', () => {
   it('labels the current-only layer toggles', async () => {
     render(<MapView {...makeProps()} />)
     await waitForMap()
+    await openLayerManager()
 
     expect(
       screen.getByRole('checkbox', { name: 'Hotspoty JST' }),
@@ -2823,10 +2930,8 @@ describe('MapView', () => {
       'aria-describedby',
       'lorawan-toggle-pending',
     )
-    expect(screen.getByTitle('Pending data-reuse permission')).toBeVisible()
-    expect(
-      screen.getByText('Pending data-reuse permission'),
-    ).toBeVisible()
+    expect(screen.getByTitle(LORAWAN_PENDING_TITLE)).toBeVisible()
+    expect(screen.getByText(LORAWAN_PENDING_TITLE)).toBeVisible()
   })
 
   it('updates the source tile templates when asOf changes', async () => {
@@ -3352,7 +3457,7 @@ describe('maritime layers', () => {
   ] as const
 
   it('keeps every maritime layer off by default', () => {
-    const filters = useUiStore.getInitialState().filters
+    const filters = createDefaultMapFilters()
 
     for (const key of [
       'showMaritimeZones',
@@ -3448,6 +3553,7 @@ describe('maritime layers', () => {
     }
     const { rerender } = render(<MapView {...makeProps({ filters: hidden })} />)
     await waitForMap()
+    await openLayerManager()
 
     expect(screen.queryByTestId('maritime-map-attribution')).toBeNull()
     expect(screen.queryByTestId('maritime-bathymetry-legend')).toBeNull()
@@ -3580,9 +3686,16 @@ describe('maritime layers', () => {
 
     const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
     expect(html).toContain('<dt>Kod EUNIS</dt><dd>MB33</dd>')
-    expect(html).toContain('<dt>Klasa energii</dt><dd>Moderate</dd>')
-    expect(html).toContain('<dt>Zasolenie</dt><dd>Brackish</dd>')
-    expect(html).toContain('<dt>Tlen</dt><dd>Well oxygenated</dd>')
+    expect(html).toContain(
+      '<dt>Poziom 2</dt><dd>MB3 — grube osady infralitoralu</dd>',
+    )
+    expect(html).not.toContain('Infralittoral coarse sediment')
+    expect(html).toContain('<dt>Klasa energii</dt><dd>Umiarkowana</dd>')
+    expect(html).toContain('<dt>Zasolenie</dt><dd>Słonawe</dd>')
+    expect(html).toContain('<dt>Tlen</dt><dd>Dobrze natleniona</dd>')
+    expect(html).not.toContain('<dd>Moderate</dd>')
+    expect(html).not.toContain('<dd>Brackish</dd>')
+    expect(html).not.toContain('<dd>Well oxygenated</dd>')
     expect(html).toContain('modelowane')
     expect(html).toContain(MARITIME_HABITATS_ATTRIBUTION)
   })
@@ -3622,6 +3735,7 @@ describe('maritime layers', () => {
   it('renders the six maritime sub-toggles in a Morze group, default off', async () => {
     const { rerender } = render(<MapView {...makeProps()} />)
     await waitForMap()
+    await openLayerManager()
 
     const group = screen.getByRole('group', { name: 'Morze' })
     const zones = within(group).getByRole('checkbox', {
@@ -3657,12 +3771,12 @@ describe('maritime layers', () => {
     bathymetry.click()
 
     await waitFor(() => {
-      expect(useUiStore.getState().filters.showMaritimeBathymetry).toBe(true)
+      expect(currentUi().filters.showMaritimeBathymetry).toBe(true)
     })
 
     rerender(
       <MapView
-        {...makeProps({ filters: useUiStore.getState().filters })}
+        {...makeProps({ filters: currentUi().filters })}
       />,
     )
 
@@ -4222,23 +4336,24 @@ describe('atlas layer', () => {
   it('toggles the RIPE Atlas probes layer from the layer controls', async () => {
     const { rerender } = render(<MapView {...makeProps()} />)
     await waitForMap()
+    await openLayerManager()
 
     const toggle = screen.getByRole('checkbox', {
       name: 'RIPE Atlas probes',
     })
     expect(toggle).not.toBeChecked()
-    expect(toggle.closest('label')?.getAttribute('title')).toContain(
+    expect(toggle.getAttribute('title')).toContain(
       ATLAS_ATTRIBUTION,
     )
 
     toggle.click()
 
     await waitFor(() => {
-      expect(useUiStore.getState().filters.showAtlasProbes).toBe(true)
+      expect(currentUi().filters.showAtlasProbes).toBe(true)
     })
 
     rerender(
-      <MapView {...makeProps({ filters: useUiStore.getState().filters })} />,
+      <MapView {...makeProps({ filters: currentUi().filters })} />,
     )
 
     await waitFor(() => {
@@ -4259,6 +4374,7 @@ describe('atlas layer', () => {
       />,
     )
     await waitForMap()
+    await openLayerManager()
 
     expect(screen.queryByTestId('atlas-map-legend')).toBeNull()
 
@@ -4318,8 +4434,9 @@ describe('atlas layer', () => {
     expect(html).toContain('<dt>ID</dt><dd>1001</dd>')
     expect(html).toContain('<dt>Status</dt><dd>Połączony</dd>')
     expect(html).toContain('<dt>ASN</dt><dd>5617</dd>')
-    expect(html).toContain('<dt>Anchor</dt><dd>Tak</dd>')
-    expect(html).toContain('<dt>Tagi</dt><dd>Anchor, IPv4</dd>')
+    expect(html).toContain('<dt>Kotwica</dt><dd>Tak</dd>')
+    expect(html).toContain('<dt>Tagi</dt><dd>Kotwica, IPv4</dd>')
+    expect(html).not.toContain('<dt>Anchor')
     expect(html).toContain('<dt>Kraj</dt><dd>PL</dd>')
     expect(html).toContain(
       `<dt>Pierwsze połączenie</dt><dd>${formatDateTime(
@@ -4369,7 +4486,7 @@ describe('atlas layer', () => {
     expect(html).toContain('<dt>ID</dt><dd>1002</dd>')
     expect(html).toContain('<dt>Status</dt><dd>Porzucony</dd>')
     expect(html).not.toContain('<dt>ASN')
-    expect(html).not.toContain('<dt>Anchor')
+    expect(html).not.toContain('<dt>Kotwica')
     expect(html).not.toContain('<dt>Tagi')
     expect(html).not.toContain('<dt>Kraj')
     expect(html).not.toContain('<dt>Pierwsze połączenie')
@@ -4442,25 +4559,26 @@ describe('Satellite position layer', () => {
   it('toggles the SGP4 layer from the Kosmos controls with CelesTrak attribution', async () => {
     const { rerender } = render(<MapView {...makeProps()} />)
     await waitForMap()
+    await openLayerManager()
 
     const toggle = screen.getByRole('checkbox', {
       name: SATELLITE_POSITIONS_LAYER_LABEL,
     })
     expect(toggle).not.toBeChecked()
-    expect(toggle.closest('label')?.getAttribute('title')).toContain(
+    expect(toggle.getAttribute('title')).toContain(
       'CelesTrak',
     )
-    expect(toggle.closest('label')?.getAttribute('title')).toContain(
+    expect(toggle.getAttribute('title')).toContain(
       `poziomu zbliżenia ${SATELLITE_POSITIONS_MIN_ZOOM}`,
     )
 
     toggle.click()
     await waitFor(() => {
-      expect(useUiStore.getState().filters.showSatellitePositions).toBe(true)
+      expect(currentUi().filters.showSatellitePositions).toBe(true)
     })
 
     rerender(
-      <MapView {...makeProps({ filters: useUiStore.getState().filters })} />,
+      <MapView {...makeProps({ filters: currentUi().filters })} />,
     )
 
     await waitFor(() => {
@@ -4481,6 +4599,7 @@ describe('Satellite position layer', () => {
       />,
     )
     await waitForMap()
+    await openLayerManager()
 
     expect(screen.queryByTestId('satellite-positions-legend')).toBeNull()
 
@@ -4512,6 +4631,106 @@ describe('Satellite position layer', () => {
 
     await waitFor(() => {
       expect(interval).toHaveBeenCalledWith(expect.any(Function), 10_000)
+    })
+    interval.mockRestore()
+  })
+
+  it('preserves the satellite tile version across a theme style switch until the next tick', async () => {
+    const interval = vi.spyOn(window, 'setInterval')
+    const url = buildCurrentTileUrl('satellite_positions')
+
+    render(
+      <>
+        <MapView
+          {...makeProps({
+            filters: { ...EMPTY_FILTERS, showSatellitePositions: true },
+          })}
+        />
+        <ThemeSwitchButton />
+      </>,
+    )
+    await waitForMap()
+
+    const source = mocks.sources[SOURCE_IDS.satellitePositions]!
+    await waitFor(() => {
+      expect(source.setTiles).toHaveBeenCalledWith([`${url}?v=0`])
+    })
+    const tick = interval.mock.calls.find(([, delay]) => delay === 10_000)?.[0]
+    expect(tick).toBeTypeOf('function')
+
+    act(() => {
+      ;(tick as () => void)()
+    })
+    await waitFor(() => {
+      expect(source.setTiles).toHaveBeenCalledWith([`${url}?v=1`])
+    })
+
+    source.setTiles.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: /Motyw: light/ }))
+    await waitFor(() => {
+      expect(mocks.map.setStyle).toHaveBeenCalledWith(getMapStyleUrl('dark'))
+    })
+    act(() => {
+      mocks.emitStyleLoad()
+    })
+
+    await waitFor(() => {
+      expect(source.setTiles).toHaveBeenCalledWith([`${url}?v=1`])
+    })
+    expect(source.setTiles).not.toHaveBeenCalledWith([`${url}?v=0`])
+
+    source.setTiles.mockClear()
+    act(() => {
+      ;(tick as () => void)()
+    })
+    await waitFor(() => {
+      expect(source.setTiles).toHaveBeenCalledWith([`${url}?v=2`])
+    })
+    interval.mockRestore()
+  })
+
+  it('reapplies satellite version 0 after a theme switch during the first interval', async () => {
+    const interval = vi.spyOn(window, 'setInterval')
+    const url = buildCurrentTileUrl('satellite_positions')
+
+    render(
+      <>
+        <MapView
+          {...makeProps({
+            filters: { ...EMPTY_FILTERS, showSatellitePositions: true },
+          })}
+        />
+        <ThemeSwitchButton />
+      </>,
+    )
+    await waitForMap()
+
+    const source = mocks.sources[SOURCE_IDS.satellitePositions]!
+    await waitFor(() => {
+      expect(source.setTiles).toHaveBeenCalledWith([`${url}?v=0`])
+    })
+
+    source.setTiles.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: /Motyw: light/ }))
+    await waitFor(() => {
+      expect(mocks.map.setStyle).toHaveBeenCalledWith(getMapStyleUrl('dark'))
+    })
+    act(() => {
+      mocks.emitStyleLoad()
+    })
+
+    await waitFor(() => {
+      expect(source.setTiles).toHaveBeenCalledWith([`${url}?v=0`])
+    })
+
+    const tick = interval.mock.calls.find(([, delay]) => delay === 10_000)?.[0]
+    expect(tick).toBeTypeOf('function')
+    source.setTiles.mockClear()
+    act(() => {
+      ;(tick as () => void)()
+    })
+    await waitFor(() => {
+      expect(source.setTiles).toHaveBeenCalledWith([`${url}?v=1`])
     })
     interval.mockRestore()
   })
@@ -4647,26 +4866,27 @@ describe('OpenCelliD cell layer', () => {
   it('toggles the OpenCelliD (surowe) layer from the layer controls', async () => {
     const { rerender } = render(<MapView {...makeProps()} />)
     await waitForMap()
+    await openLayerManager()
 
     const toggle = screen.getByRole('checkbox', {
       name: 'OpenCelliD (surowe)',
     })
     expect(toggle).not.toBeChecked()
-    expect(toggle.closest('label')?.getAttribute('title')).toContain(
+    expect(toggle.getAttribute('title')).toContain(
       'OpenCellID',
     )
-    expect(toggle.closest('label')?.getAttribute('title')).toContain(
+    expect(toggle.getAttribute('title')).toContain(
       'CC BY-SA 4.0',
     )
 
     toggle.click()
 
     await waitFor(() => {
-      expect(useUiStore.getState().filters.showCellSites).toBe(true)
+      expect(currentUi().filters.showCellSites).toBe(true)
     })
 
     rerender(
-      <MapView {...makeProps({ filters: useUiStore.getState().filters })} />,
+      <MapView {...makeProps({ filters: currentUi().filters })} />,
     )
 
     await waitFor(() => {
@@ -4687,6 +4907,7 @@ describe('OpenCelliD cell layer', () => {
       />,
     )
     await waitForMap()
+    await openLayerManager()
 
     expect(screen.queryByTestId('cells-map-legend')).toBeNull()
 
@@ -4721,6 +4942,7 @@ describe('OpenCelliD cell layer', () => {
       />,
     )
     await waitForMap()
+    await openLayerManager()
 
     expect(screen.queryByTestId('bts-map-legend')).toBeNull()
 
@@ -4887,15 +5109,43 @@ function makeBtsDetail(
   }
 }
 
-function DeepLinkProbe() {
-  useDeepLink()
+function LocationProbe() {
+  const location = useLocation()
 
-  return <div data-testid="deep-link-probe" />
+  return (
+    <div data-testid="location-probe">
+      {location.pathname + location.search}
+    </div>
+  )
+}
+
+function BtsPopoverFocusHarness() {
+  const [open, setOpen] = useState(false)
+
+  return (
+    <div>
+      <button type="button" onClick={() => setOpen(true)}>
+        Otwórz BTS
+      </button>
+      {open ? (
+        <BtsMapPopover
+          siteKey={BTS_SITE_KEY}
+          onClose={() => setOpen(false)}
+        />
+      ) : null}
+    </div>
+  )
+}
+
+function currentSearch(): string {
+  const text = screen.getByTestId('location-probe').textContent ?? ''
+  const index = text.indexOf('?')
+  return index === -1 ? '' : text.slice(index)
 }
 
 describe('BTS unified layer', () => {
   it('keeps the unified layer off while the raw UKE layer stays on', () => {
-    const filters = useUiStore.getInitialState().filters
+    const filters = createDefaultMapFilters()
 
     expect(filters.showBtsSites).toBe(false)
     expect(filters.showNetworkSites).toBe(true)
@@ -4903,23 +5153,37 @@ describe('BTS unified layer', () => {
   })
 
   it('keeps station, live and unified-BTS selections mutually exclusive', () => {
-    const store = useUiStore.getState()
+    render(<div />)
 
-    store.setSelectedStationId('station-1')
-    store.setSelectedBtsSiteKey(BTS_SITE_KEY)
-    expect(useUiStore.getState().selectedStationId).toBeNull()
-    expect(useUiStore.getState().liveSelection).toBeNull()
+    act(() => {
+      currentUi().setSelectedStationId('station-1')
+    })
+    act(() => {
+      currentUi().setSelectedBtsSiteKey(BTS_SITE_KEY)
+    })
+    expect(currentUi().selectedStationId).toBeNull()
+    expect(currentUi().liveSelection).toBeNull()
 
-    store.setLiveSelection({ kind: 'repeater', id: 'repeater-1' })
-    expect(useUiStore.getState().selectedBtsSiteKey).toBeNull()
+    act(() => {
+      currentUi().setLiveSelection({ kind: 'repeater', id: 'repeater-1' })
+    })
+    expect(currentUi().selectedBtsSiteKey).toBeNull()
 
-    store.setSelectedBtsSiteKey(BTS_SITE_KEY)
-    store.setSelectedStationId('station-2')
-    expect(useUiStore.getState().selectedBtsSiteKey).toBeNull()
+    act(() => {
+      currentUi().setSelectedBtsSiteKey(BTS_SITE_KEY)
+    })
+    act(() => {
+      currentUi().setSelectedStationId('station-2')
+    })
+    expect(currentUi().selectedBtsSiteKey).toBeNull()
 
-    store.setSelectedBtsSiteKey(BTS_SITE_KEY)
-    store.setAsOf('2026-09-30')
-    expect(useUiStore.getState().selectedBtsSiteKey).toBeNull()
+    act(() => {
+      currentUi().setSelectedBtsSiteKey(BTS_SITE_KEY)
+    })
+    act(() => {
+      currentUi().setAsOf('2026-09-30')
+    })
+    expect(currentUi().selectedBtsSiteKey).toBeNull()
   })
 
   it('builds the current-only bts_sites template without as_of', () => {
@@ -5056,15 +5320,16 @@ describe('BTS unified layer', () => {
   it('labels the unified and raw BTS toggles explicitly', async () => {
     render(<MapView {...makeProps()} />)
     await waitForMap()
+    await openLayerManager()
 
     const unified = screen.getByRole('checkbox', {
       name: 'BTS (połączone)',
     })
     expect(unified).not.toBeChecked()
-    expect(unified.closest('label')?.getAttribute('title')).toContain(
+    expect(unified.getAttribute('title')).toContain(
       'CC BY-SA 4.0',
     )
-    expect(unified.closest('label')?.getAttribute('title')).toContain(
+    expect(unified.getAttribute('title')).toContain(
       BTS_OPENCELLID_ATTRIBUTION,
     )
 
@@ -5211,7 +5476,7 @@ describe('BTS unified layer', () => {
     )
   })
 
-  it('shows the explicit error state when the detail request fails', async () => {
+  it('shows the explicit error state with a retry when the detail request fails', async () => {
     server.use(
       http.get('/api/v1/bts/:siteKey', () =>
         HttpResponse.json(
@@ -5225,9 +5490,95 @@ describe('BTS unified layer', () => {
       <BtsMapPopover siteKey={BTS_SITE_KEY} onClose={vi.fn()} />,
     )
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Nie udało się pobrać szczegółów BTS.',
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
     )
+    expect(alert).not.toHaveTextContent('boom')
+    expect(
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
+    ).toBeInTheDocument()
+  })
+
+  it('uses an accessible dialog with focus, Escape and Polish close label', async () => {
+    server.use(btsDetailHandler(makeBtsDetail()))
+    const onClose = vi.fn()
+    const user = userEvent.setup()
+
+    renderWithProviders(
+      <BtsMapPopover siteKey={BTS_SITE_KEY} onClose={onClose} />,
+    )
+
+    const popover = await screen.findByTestId('bts-map-popover')
+    await within(popover).findByText('Orange')
+    expect(popover).toHaveAttribute('role', 'dialog')
+
+    const titleId = popover.getAttribute('aria-labelledby')
+    const descriptionId = popover.getAttribute('aria-describedby')
+    expect(titleId).toBeTruthy()
+    expect(descriptionId).toBeTruthy()
+    expect(document.getElementById(titleId as string)).toHaveTextContent(
+      'Orange',
+    )
+    expect(
+      document.getElementById(descriptionId as string),
+    ).toHaveTextContent('Szczegóły wybranej stacji bazowej BTS.')
+
+    const closeButton = within(popover).getByRole('button', {
+      name: 'Zamknij szczegóły BTS',
+    })
+    expect(closeButton).toHaveFocus()
+    expect(
+      within(popover).queryByRole('button', { name: /close/i }),
+    ).not.toBeInTheDocument()
+
+    await user.keyboard('{Escape}')
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes on Escape with the latest onClose callback', async () => {
+    server.use(btsDetailHandler(makeBtsDetail()))
+    const firstOnClose = vi.fn()
+    const secondOnClose = vi.fn()
+    const user = userEvent.setup()
+
+    const { rerender } = renderWithProviders(
+      <BtsMapPopover siteKey={BTS_SITE_KEY} onClose={firstOnClose} />,
+    )
+
+    await screen.findByText('Orange')
+    rerender(
+      <BtsMapPopover siteKey={BTS_SITE_KEY} onClose={secondOnClose} />,
+    )
+    await user.keyboard('{Escape}')
+
+    expect(firstOnClose).not.toHaveBeenCalled()
+    expect(secondOnClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('restores focus to the previously focused trigger when closed', async () => {
+    server.use(btsDetailHandler(makeBtsDetail()))
+    const user = userEvent.setup()
+
+    renderWithProviders(<BtsPopoverFocusHarness />)
+
+    const trigger = screen.getByRole('button', { name: 'Otwórz BTS' })
+    await user.click(trigger)
+
+    const popover = await screen.findByTestId('bts-map-popover')
+    const closeButton = within(popover).getByRole('button', {
+      name: 'Zamknij szczegóły BTS',
+    })
+    await waitFor(() => {
+      expect(closeButton).toHaveFocus()
+    })
+
+    await user.keyboard('{Escape}')
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('bts-map-popover')).not.toBeInTheDocument()
+      expect(trigger).toHaveFocus()
+    })
   })
 
   it('omits OpenCelliD attribution for a UKE-only site', async () => {
@@ -5351,9 +5702,6 @@ describe('BTS unified layer', () => {
       lngLat: { lat: 52.2, lng: 21.0 },
     })
 
-    await waitFor(() => {
-      expect(useUiStore.getState().selectedBtsSiteKey).toBe(BTS_SITE_KEY)
-    })
     const popover = await screen.findByTestId('bts-map-popover')
     expect(
       await within(popover).findByText('Orange'),
@@ -5364,19 +5712,24 @@ describe('BTS unified layer', () => {
 describe('BTS map deep link', () => {
   beforeEach(() => {
     btsDetailRequests.length = 0
-    useUiStore.setState(useUiStore.getInitialState(), true)
-    server.use(btsDetailHandler(makeBtsDetail()))
+    server.use(
+      http.get('/api/v1/stations/:id', () =>
+        HttpResponse.json(
+          { error: { code: 'not_found', message: 'station not found' } },
+          { status: 404 },
+        ),
+      ),
+      btsDetailHandler(makeBtsDetail()),
+    )
   })
 
   const btsRoute = `/map?bts=${encodeURIComponent(BTS_SITE_KEY)}`
 
   function renderMapPage(route: string) {
-    window.history.replaceState(null, '', route)
-
     return renderWithProviders(
       <>
         <MapPage />
-        <DeepLinkProbe />
+        <LocationProbe />
       </>,
       { route },
     )
@@ -5396,9 +5749,7 @@ describe('BTS map deep link', () => {
       })
     })
 
-    expect(useUiStore.getState().selectedBtsSiteKey).toBe(BTS_SITE_KEY)
     // The layer is default-off; the deep link must reveal the selected site.
-    expect(useUiStore.getState().filters.showBtsSites).toBe(true)
     await waitFor(() => {
       expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
         LAYER_IDS.btsSiteCircles,
@@ -5408,22 +5759,23 @@ describe('BTS map deep link', () => {
     })
     const popover = await screen.findByTestId('bts-map-popover')
     expect(within(popover).getByText('Orange')).toBeInTheDocument()
-    expect(
-      new URLSearchParams(window.location.search).get('bts'),
-    ).toBe(BTS_SITE_KEY)
+    expect(new URLSearchParams(currentSearch()).get('bts')).toBe(
+      BTS_SITE_KEY,
+    )
   })
 
   it('clears a historical view to live before showing the popover', async () => {
-    useUiStore.setState({ asOf: '2026-09-30' })
     renderMapPage(
       `/map?as_of=2026-09-30&bts=${encodeURIComponent(BTS_SITE_KEY)}`,
     )
     await waitForMap()
 
-    await waitFor(() => {
-      expect(useUiStore.getState().asOf).toBeNull()
-    })
     expect(await screen.findByTestId('bts-map-popover')).toBeInTheDocument()
+    await waitFor(() => {
+      const params = new URLSearchParams(currentSearch())
+      expect(params.has('as_of')).toBe(false)
+      expect(params.get('bts')).toBe(BTS_SITE_KEY)
+    })
   })
 
   it('gives a station deep link precedence over bts and strips the bts param', async () => {
@@ -5432,15 +5784,15 @@ describe('BTS map deep link', () => {
     )
     await waitForMap()
 
+    expect(
+      await screen.findByRole('heading', { name: 'Stacja nie znaleziona' }),
+    ).toBeInTheDocument()
     await waitFor(() => {
-      expect(useUiStore.getState().selectedStationId).toBe('station-1')
+      const params = new URLSearchParams(currentSearch())
+      expect(params.get('station')).toBe('station-1')
+      expect(params.has('bts')).toBe(false)
     })
-    expect(useUiStore.getState().selectedBtsSiteKey).toBeNull()
-    await waitFor(() => {
-      expect(new URLSearchParams(window.location.search).has('bts')).toBe(
-        false,
-      )
-    })
+    expect(screen.queryByTestId('bts-map-popover')).not.toBeInTheDocument()
   })
 
   it('gives a live deep link precedence over bts and strips the bts param', async () => {
@@ -5458,58 +5810,571 @@ describe('BTS map deep link', () => {
     )
     await waitForMap()
 
+    expect(await screen.findByTestId('live-detail-popover')).toBeInTheDocument()
     await waitFor(() => {
-      expect(useUiStore.getState().liveSelection).toEqual({
-        kind: 'repeater',
-        id: 'repeater-1',
-      })
+      const params = new URLSearchParams(currentSearch())
+      expect(params.get('live')).toBe('repeater:repeater-1')
+      expect(params.has('bts')).toBe(false)
     })
-    expect(useUiStore.getState().selectedBtsSiteKey).toBeNull()
-    expect(useUiStore.getState().filters.showBtsSites).toBe(false)
-    await waitFor(() => {
-      expect(new URLSearchParams(window.location.search).has('bts')).toBe(
-        false,
-      )
-    })
+    expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+      LAYER_IDS.btsSiteCircles,
+      'visibility',
+      'none',
+    )
+    expect(screen.queryByTestId('bts-map-popover')).not.toBeInTheDocument()
   })
 
   it('clears the station selection and its param when a BTS site is selected', async () => {
     renderMapPage('/map?station=station-1')
     await waitForMap()
+    expect(
+      await screen.findByRole('heading', { name: 'Stacja nie znaleziona' }),
+    ).toBeInTheDocument()
 
-    await waitFor(() => {
-      expect(useUiStore.getState().selectedStationId).toBe('station-1')
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { site_key: BTS_SITE_KEY, match_state: 'MATCHED' },
+        layer: { id: LAYER_IDS.btsSiteCircles },
+      },
+    ])
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lon: 21.0 },
     })
 
-    act(() => {
-      useUiStore.getState().setSelectedBtsSiteKey(BTS_SITE_KEY)
-    })
-
+    expect(await screen.findByTestId('bts-map-popover')).toBeInTheDocument()
     await waitFor(() => {
-      const params = new URLSearchParams(window.location.search)
+      const params = new URLSearchParams(currentSearch())
       expect(params.get('bts')).toBe(BTS_SITE_KEY)
       expect(params.has('station')).toBe(false)
     })
-    expect(useUiStore.getState().selectedStationId).toBeNull()
-    expect(useUiStore.getState().liveSelection).toBeNull()
+    expect(
+      screen.queryByRole('heading', { name: 'Stacja nie znaleziona' }),
+    ).not.toBeInTheDocument()
   })
 
   it('removes the bts param when the selection is cleared', async () => {
     renderMapPage(btsRoute)
     await waitForMap()
 
+    const popover = await screen.findByTestId('bts-map-popover')
+    fireEvent.click(
+      within(popover).getByRole('button', {
+        name: 'Zamknij szczegóły BTS',
+      }),
+    )
+
     await waitFor(() => {
-      expect(useUiStore.getState().selectedBtsSiteKey).toBe(BTS_SITE_KEY)
+      expect(new URLSearchParams(currentSearch()).has('bts')).toBe(false)
     })
+  })
+})
+
+describe('MapView theme, palette, controls, accessibility and failures', () => {
+  it('uses the light style URL, dark palette-ready layers and Polish locale by default', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const options = mocks.mapOptions[0] as Record<string, unknown>
+    expect(options.style).toBe(getMapStyleUrl('light'))
+    expect(options.keyboard).toBe(false)
+    expect(options.locale).toMatchObject(POLISH_MAP_LOCALE)
+    expect((options.locale as Record<string, string>)['NavigationControl.ZoomIn']).toBe(
+      'Przybliż mapę',
+    )
+
+    const light = getMapPalette('light')
+    const labels = addedLayers().find(
+      (layer) => layer.id === LAYER_IDS.stationLabels,
+    )
+    expect(labels?.paint?.['text-color']).toBe(light.labelText)
+    expect(labels?.paint?.['text-halo-color']).toBe(light.labelHalo)
+    const circles = addedLayers().find(
+      (layer) => layer.id === LAYER_IDS.stationCircles,
+    )
+    expect(circles?.paint?.['circle-stroke-color']).toBe(light.markerStroke)
+  })
+
+  it('selects the dark style URL and dark palette when the stored theme is dark', async () => {
+    window.localStorage.setItem('ui-theme', 'dark')
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const options = mocks.mapOptions[0] as Record<string, unknown>
+    expect(options.style).toBe(getMapStyleUrl('dark'))
+
+    const dark = getMapPalette('dark')
+    const labels = addedLayers().find(
+      (layer) => layer.id === LAYER_IDS.stationLabels,
+    )
+    expect(labels?.paint?.['text-color']).toBe(dark.labelText)
+    expect(labels?.paint?.['text-halo-color']).toBe(dark.labelHalo)
+  })
+
+  it('switches style on theme change and re-adds all layers, filters and overlays with the new palette', async () => {
+    render(
+      <>
+        <MapView {...makeProps()} />
+        <ThemeSwitchButton />
+      </>,
+    )
+    await waitForMap()
+
+    mocks.map.addSource.mockClear()
+    mocks.map.addLayer.mockClear()
+    mocks.map.setFilter.mockClear()
+    mocks.map.setLayoutProperty.mockClear()
+    mocks.map.setStyle.mockClear()
+    mocks.map.jumpTo.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: /Motyw: light/ }))
+
+    await waitFor(() => {
+      expect(mocks.map.setStyle).toHaveBeenCalledWith(getMapStyleUrl('dark'))
+    })
+    expect(mocks.map.jumpTo).not.toHaveBeenCalled()
 
     act(() => {
-      useUiStore.getState().setSelectedBtsSiteKey(null)
+      mocks.emitStyleLoad()
     })
 
     await waitFor(() => {
-      expect(
-        new URLSearchParams(window.location.search).has('bts'),
-      ).toBe(false)
+      expect(mocks.map.addLayer).toHaveBeenCalled()
     })
+
+    expect(mocks.map.addSource).toHaveBeenCalledTimes(
+      Object.keys(SOURCE_IDS).length + 5,
+    )
+    expect(mocks.map.setFilter).toHaveBeenCalled()
+    expect(mocks.map.setLayoutProperty).toHaveBeenCalled()
+
+    const dark = getMapPalette('dark')
+    const labels = addedLayers().find(
+      (layer) => layer.id === LAYER_IDS.stationLabels,
+    )
+    expect(labels?.paint?.['text-color']).toBe(dark.labelText)
+    expect(labels?.paint?.['text-halo-color']).toBe(dark.labelHalo)
+  })
+
+  it('renders the persistent Atrybucje control with active-layer legal links', async () => {
+    render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showBroadcastSites: true },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    const button = screen.getByRole('button', { name: 'Atrybucje' })
+    expect(button).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(button)
+    expect(button).toHaveAttribute('aria-expanded', 'true')
+
+    const panel = await screen.findByTestId('map-attributions-panel')
+    expect(panel).toHaveTextContent(DAB_ATTRIBUTION)
+    expect(panel).toHaveTextContent(DAB_LICENSE)
+    expect(
+      within(panel).getByRole('link', { name: DAB_SOURCE_LINK_LABEL }),
+    ).toHaveAttribute('href', DAB_SOURCE_URL)
+    expect(
+      screen.queryByRole('dialog', { name: 'Menedżer warstw' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('renders localized zoom and north controls with coarse touch targets', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const zoomIn = screen.getByRole('button', { name: 'Przybliż mapę' })
+    const zoomOut = screen.getByRole('button', { name: 'Oddal mapę' })
+    const north = screen.getByRole('button', { name: 'Ustaw północ' })
+
+    for (const button of [zoomIn, zoomOut, north]) {
+      expect(button).toHaveClass(
+        'pointer-coarse:min-h-11',
+        'pointer-coarse:min-w-11',
+      )
+    }
+
+    fireEvent.click(zoomIn)
+    fireEvent.click(zoomOut)
+    fireEvent.click(north)
+
+    expect(mocks.map.zoomIn).toHaveBeenCalled()
+    expect(mocks.map.zoomOut).toHaveBeenCalled()
+    expect(mocks.map.resetNorth).toHaveBeenCalled()
+  })
+
+  it('makes the map region keyboard accessible with pan, zoom and north shortcuts', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const region = screen.getByRole('region', { name: 'Mapa stacji' })
+    expect(screen.queryByRole('application')).toBeNull()
+    expect(region).toHaveAttribute('tabindex', '0')
+    expect(region).toHaveAttribute(
+      'aria-describedby',
+      'map-keyboard-instructions',
+    )
+    expect(
+      screen.getByText(/Użyj strzałek, aby przesuwać mapę/),
+    ).toBeInTheDocument()
+
+    fireEvent.keyDown(region, { key: 'ArrowLeft' })
+    fireEvent.keyDown(region, { key: 'ArrowRight' })
+    fireEvent.keyDown(region, { key: 'ArrowUp' })
+    fireEvent.keyDown(region, { key: 'ArrowDown' })
+    expect(mocks.map.panBy).toHaveBeenCalledWith([-80, 0], { duration: 0 })
+    expect(mocks.map.panBy).toHaveBeenCalledWith([80, 0], { duration: 0 })
+    expect(mocks.map.panBy).toHaveBeenCalledWith([0, -80], { duration: 0 })
+    expect(mocks.map.panBy).toHaveBeenCalledWith([0, 80], { duration: 0 })
+
+    fireEvent.keyDown(region, { key: '+' })
+    fireEvent.keyDown(region, { key: '-' })
+    expect(mocks.map.zoomIn).toHaveBeenCalled()
+    expect(mocks.map.zoomOut).toHaveBeenCalled()
+
+    fireEvent.keyDown(region, { key: '0' })
+    fireEvent.keyDown(region, { key: 'Home' })
+    expect(mocks.map.resetNorth).toHaveBeenCalledTimes(2)
+
+    mocks.map.panBy.mockClear()
+    const input = document.createElement('input')
+    region.appendChild(input)
+    fireEvent.keyDown(input, { key: 'ArrowRight' })
+    expect(mocks.map.panBy).not.toHaveBeenCalled()
+    input.remove()
+  })
+
+  it('ignores map keyboard shortcuts while Ctrl, Meta or Alt is held', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const region = screen.getByRole('region', { name: 'Mapa stacji' })
+    mocks.map.panBy.mockClear()
+    mocks.map.zoomIn.mockClear()
+    mocks.map.zoomOut.mockClear()
+    mocks.map.resetNorth.mockClear()
+
+    for (const modifier of [
+      { ctrlKey: true },
+      { metaKey: true },
+      { altKey: true },
+    ]) {
+      expect(
+        fireEvent.keyDown(region, { key: 'ArrowRight', ...modifier }),
+      ).toBe(true)
+      expect(
+        fireEvent.keyDown(region, { key: '-', ...modifier }),
+      ).toBe(true)
+      expect(
+        fireEvent.keyDown(region, { key: 'Home', ...modifier }),
+      ).toBe(true)
+    }
+
+    expect(mocks.map.panBy).not.toHaveBeenCalled()
+    expect(mocks.map.zoomIn).not.toHaveBeenCalled()
+    expect(mocks.map.zoomOut).not.toHaveBeenCalled()
+    expect(mocks.map.resetNorth).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(region, { key: '+', shiftKey: true })
+    expect(mocks.map.zoomIn).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a loading overlay until the style loads and hides controls while loading', async () => {
+    render(<MapView {...makeProps()} />)
+
+    await waitFor(() => {
+      expect(mocks.handlers['style.load']).toBeTypeOf('function')
+    })
+    expect(screen.getByTestId('map-loading')).toHaveTextContent(
+      'Ładowanie mapy',
+    )
+    expect(
+      screen.queryByRole('button', { name: 'Przybliż mapę' }),
+    ).not.toBeInTheDocument()
+
+    act(() => {
+      mocks.emitStyleLoad()
+    })
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('map-loading')).not.toBeInTheDocument()
+    })
+    expect(
+      screen.getByRole('button', { name: 'Przybliż mapę' }),
+    ).toBeInTheDocument()
+  })
+
+  it('shows an alert with a working retry button after a style failure', async () => {
+    render(<MapView {...makeProps()} />)
+
+    await waitFor(() => {
+      expect(mocks.handlers.error).toBeTypeOf('function')
+    })
+    act(() => {
+      mocks.handlers.error({ error: new Error('style failed') })
+    })
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Nie udało się załadować mapy')
+    expect(
+      screen.queryByRole('button', { name: 'Przybliż mapę' }),
+    ).not.toBeInTheDocument()
+    expect(mocks.Map).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
+
+    await waitFor(() => {
+      expect(mocks.Map).toHaveBeenCalledTimes(2)
+    })
+    await waitFor(() => {
+      expect(mocks.handlers['style.load']).toBeTypeOf('function')
+    })
+    act(() => {
+      mocks.emitStyleLoad()
+    })
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+  })
+
+  it('shows a specific WebGL message when WebGL is unavailable and retries', async () => {
+    mocks.supported.mockReturnValueOnce(false)
+    render(<MapView {...makeProps()} />)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('WebGL')
+    expect(alert).toHaveTextContent('Mapa nie może zostać wyświetlona')
+    expect(mocks.Map).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
+    await waitFor(() => {
+      expect(mocks.Map).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it('shows the WebGL message when the MapLibre constructor throws a context error', async () => {
+    mocks.Map.mockImplementationOnce(function () {
+      throw new Error('Failed to initialize WebGL context')
+    })
+    render(<MapView {...makeProps()} />)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('WebGL')
+  })
+
+  it('exposes zoom, visible feature queries and viewport subscriptions on the handle', async () => {
+    const ref = createRef<MapHandle>()
+    render(<MapView {...makeProps()} ref={ref} />)
+    await waitForMap()
+
+    ref.current?.zoomIn()
+    ref.current?.zoomOut()
+    ref.current?.resetNorth()
+    expect(mocks.map.zoomIn).toHaveBeenCalled()
+    expect(mocks.map.zoomOut).toHaveBeenCalled()
+    expect(mocks.map.resetNorth).toHaveBeenCalled()
+
+    mocks.map.queryRenderedFeatures.mockClear()
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          id: 'st-1',
+          station_name: 'Stacja A',
+          callsign: 'SP1',
+          status: 'ACTIVE',
+        },
+        layer: { id: LAYER_IDS.stationCircles },
+        geometry: { type: 'Point', coordinates: [21.0, 52.0] },
+      },
+      {
+        properties: {
+          site_key: 'bts-1',
+          name: 'BTS-1',
+          status: 'ACTIVE',
+        },
+        layer: { id: LAYER_IDS.btsSiteCircles },
+        geometry: { type: 'Point', coordinates: [19.0, 50.0] },
+      },
+    ])
+
+    const features = ref.current?.queryVisibleFeatures() ?? []
+    expect(features).toHaveLength(2)
+    expect(features[0]).toMatchObject({
+      id: 'st-1',
+      layerId: LAYER_IDS.stationCircles,
+      title: 'Stacja A',
+      lngLat: [21.0, 52.0],
+    })
+    expect(features[0]?.subtitle).toBe('Aktywna')
+    expect(features[1]).toMatchObject({
+      id: 'bts-1',
+      layerId: LAYER_IDS.btsSiteCircles,
+      title: 'BTS-1',
+      lngLat: [19.0, 50.0],
+    })
+    expect(mocks.map.queryRenderedFeatures).toHaveBeenCalledWith({
+      layers: expect.arrayContaining([LAYER_IDS.stationCircles]),
+    })
+
+    const listener = vi.fn()
+    const unsubscribe = ref.current?.subscribeViewport(listener)
+    act(() => {
+      mocks.handlers.moveend({})
+    })
+    expect(listener).toHaveBeenCalledTimes(1)
+    act(() => {
+      mocks.handlers.idle({})
+    })
+    expect(listener).toHaveBeenCalledTimes(2)
+    act(() => {
+      mocks.handlers.sourcedata({})
+    })
+    expect(listener).toHaveBeenCalledTimes(3)
+
+    unsubscribe?.()
+    act(() => {
+      mocks.handlers.idle({})
+    })
+    expect(listener).toHaveBeenCalledTimes(3)
+  })
+
+  it('guards visible feature queries until the style is ready', async () => {
+    const ref = createRef<MapHandle>()
+    render(<MapView {...makeProps()} ref={ref} />)
+
+    await waitFor(() => {
+      expect(mocks.handlers['style.load']).toBeTypeOf('function')
+    })
+    mocks.map.queryRenderedFeatures.mockClear()
+
+    expect(ref.current?.queryVisibleFeatures()).toEqual([])
+    expect(mocks.map.queryRenderedFeatures).not.toHaveBeenCalled()
+
+    mocks.emitStyleLoad()
+    await waitFor(() => {
+      expect(mocks.map.addSource).toHaveBeenCalled()
+    })
+    expect(ref.current?.queryVisibleFeatures()).toEqual([])
+    expect(mocks.map.queryRenderedFeatures).toHaveBeenCalled()
+  })
+
+  it('uses a validated interior point for a concave polygon feature', async () => {
+    const ref = createRef<MapHandle>()
+    render(<MapView {...makeProps()} ref={ref} />)
+    await waitForMap()
+
+    // L-shaped concave polygon: both the naive vertex average (10/7, 10/7)
+    // and the area centroid lie outside the missing top-right quadrant.
+    const ring = [
+      [0, 0],
+      [4, 0],
+      [4, 1],
+      [1, 1],
+      [1, 4],
+      [0, 4],
+      [0, 0],
+    ]
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { id: 'wreck-1', name: 'Wrak' },
+        layer: { id: LAYER_IDS.maritimeFeatureWreckCircles },
+        geometry: { type: 'Polygon', coordinates: [ring] },
+      },
+    ])
+
+    const features = ref.current?.queryVisibleFeatures() ?? []
+    expect(features).toHaveLength(1)
+    const [lng, lat] = features[0]!.lngLat
+
+    // Point-in-polygon check for the L shape.
+    const inside = lng >= 0 && lng <= 4 && lat >= 0 && lat <= 4 &&
+      (lng <= 1 || lat <= 1)
+    expect(inside).toBe(true)
+    expect([lng, lat]).not.toEqual([10 / 7, 10 / 7])
+  })
+
+  it('dedupes visible features rendered by paired layers', async () => {
+    const ref = createRef<MapHandle>()
+    render(<MapView {...makeProps()} ref={ref} />)
+    await waitForMap()
+
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { id: 'st-1', station_name: 'Stacja A', callsign: 'SP1' },
+        layer: { id: LAYER_IDS.stationCircles },
+        geometry: { type: 'Point', coordinates: [21.0, 52.0] },
+      },
+      {
+        properties: { id: 'st-1', station_name: 'Stacja A', callsign: 'SP1' },
+        layer: { id: LAYER_IDS.stationLabels },
+        geometry: { type: 'Point', coordinates: [21.0, 52.0] },
+      },
+      {
+        properties: { ident: 'EPWA', name: 'Okęcie' },
+        layer: { id: LAYER_IDS.airportCircles },
+        geometry: { type: 'Point', coordinates: [20.96, 52.16] },
+      },
+      {
+        properties: { ident: 'EPWA', name: 'Okęcie' },
+        layer: { id: LAYER_IDS.airportLabels },
+        geometry: { type: 'Point', coordinates: [20.96, 52.16] },
+      },
+    ])
+
+    const features = ref.current?.queryVisibleFeatures() ?? []
+
+    expect(features).toHaveLength(2)
+    expect(features.map((feature) => feature.layerId)).toEqual([
+      LAYER_IDS.stationCircles,
+      LAYER_IDS.airportCircles,
+    ])
+  })
+
+  it('uses a theme token for the wrapper background and never a dark-only slate class', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const view = screen.getByTestId('map-view')
+    const darkOnlyClass = ['bg', 'slate', '950'].join('-')
+    expect(view.className).not.toContain(darkOnlyClass)
+    expect(view.className).toMatch(/bg-(background|muted)/)
+    expect(view.style.backgroundColor).not.toBe('')
+  })
+
+  it('escapes malicious popup properties and renders translated labels', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          site_category: 'BTS & <b>',
+          network_type: 'NR',
+          site_ref: '<script>alert(1)</script>',
+          status: 'ACTIVE',
+          location_name: '"Quoted" \'single\'',
+        },
+        layer: { id: LAYER_IDS.networkSiteCircles },
+      },
+    ])
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    act(() => {
+      mocks.handlers.click({
+        point: { x: 10, y: 12 },
+        lngLat: { lat: 52.2, lng: 21.0 },
+      })
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('class="rf-popup"')
+    expect(html).toContain('<dt>Status</dt><dd>Aktywna</dd>')
+    expect(html).toContain('5G NR')
+    expect(html).toContain('BTS &amp; &lt;b&gt;')
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
+    expect(html).toContain('&quot;Quoted&quot; &#39;single&#39;')
+    expect(html).not.toContain('<script>')
+    expect(html).not.toContain('<b>')
   })
 })

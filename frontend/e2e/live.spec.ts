@@ -34,6 +34,10 @@ test('admin can inspect live feeds and toggle a live layer', async ({
 
   expect((await liveTileResponse).status()).toBe(200)
 
+  await page.getByRole('button', { name: 'Szukaj i filtruj' }).click()
+  await expect(
+    page.getByRole('dialog', { name: 'Panel analizy' }),
+  ).toBeVisible()
   await page.getByRole('tab', { name: 'Live' }).click()
   await expect(page.getByTestId('live-panel')).toBeVisible()
 
@@ -83,6 +87,15 @@ test('admin can inspect live feeds and toggle a live layer', async ({
   await page.getByRole('button', { name: 'Zamknij szczegóły' }).click()
   await expect(page.getByTestId('live-detail-popover')).toHaveCount(0)
 
+  // Selecting a row closes the analysis sheet so the map popover is visible.
+  // Reopen it from the map search pill and return to the Live tab.
+  await page.getByRole('button', { name: 'Szukaj i filtruj' }).click()
+  await expect(
+    page.getByRole('dialog', { name: 'Panel analizy' }),
+  ).toBeVisible()
+  await page.getByRole('tab', { name: 'Live' }).click()
+  await expect(page.getByTestId('live-panel')).toBeVisible()
+
   // Sondes are a separate list, defaulting to the ACTIVE filter.
   const sondesResponse = page.waitForResponse((response) => {
     const url = new URL(response.url())
@@ -92,7 +105,7 @@ test('admin can inspect live feeds and toggle a live layer', async ({
       url.pathname === '/api/v1/live/sondes'
     )
   })
-  await page.getByRole('button', { name: 'Sondy', exact: true }).click()
+  await page.getByRole('radio', { name: 'Sondy', exact: true }).click()
   expect((await sondesResponse).status()).toBe(200)
 
   await expect(
@@ -110,7 +123,7 @@ test('admin can inspect live feeds and toggle a live layer', async ({
       url.pathname === '/api/v1/live/web-sdrs'
     )
   })
-  await page.getByRole('button', { name: 'WebSDR', exact: true }).click()
+  await page.getByRole('radio', { name: 'WebSDR', exact: true }).click()
   expect((await webSdrsResponse).status()).toBe(200)
 
   await expect(
@@ -119,17 +132,33 @@ test('admin can inspect live feeds and toggle a live layer', async ({
       .getByText(LIVE_WEBSDR_NAME),
   ).toBeVisible({ timeout: 20_000 })
 
+  // Close the modal analysis sheet before interacting with map chrome.
+  await page.getByRole('button', { name: 'Zamknij panel' }).click()
+  await expect(
+    page.getByRole('dialog', { name: 'Panel analizy' }),
+  ).toHaveCount(0)
+
   // The layer toggles are on by default. Hide every layer that can share the
   // seeded point, then click the map centre: the live repeater must be gone.
-  const repeaterLayerToggle = page.getByRole('checkbox', {
+  const layersButton = page.getByRole('button', { name: /Warstwy \(aktywne:/ })
+  await layersButton.click()
+  const manager = page.getByRole('dialog', { name: 'Menedżer warstw' })
+  await expect(manager).toBeVisible()
+
+  const repeaterLayerToggle = manager.getByRole('checkbox', {
     name: 'Przemienniki',
     exact: true,
   })
   await expect(repeaterLayerToggle).toBeChecked({ timeout: 20_000 })
 
   for (const name of ['Przemienniki', 'Sondy', 'WebSDR', 'Stacje']) {
-    await page.getByRole('checkbox', { name, exact: true }).uncheck()
+    await manager
+      .getByRole('checkbox', { name, exact: true })
+      .uncheck()
   }
+
+  await manager.getByRole('button', { name: 'Zamknij' }).click()
+  await expect(manager).toBeHidden()
 
   await page.waitForTimeout(1_000)
 
@@ -145,7 +174,13 @@ test('admin can inspect live feeds and toggle a live layer', async ({
 
   // Turning the repeater layer back on must make the same map click select the
   // feature and open its popover again.
-  await repeaterLayerToggle.check()
+  await layersButton.click()
+  await expect(manager).toBeVisible()
+  await manager
+    .getByRole('checkbox', { name: 'Przemienniki', exact: true })
+    .check()
+  await manager.getByRole('button', { name: 'Zamknij' }).click()
+  await expect(manager).toBeHidden()
   await page.waitForTimeout(1_000)
 
   if (box) {

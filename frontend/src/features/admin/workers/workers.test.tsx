@@ -1,8 +1,11 @@
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
+import { Route, Routes } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { RequireAdmin } from '@/features/auth/RequireAdmin'
+import { RequireAuth } from '@/features/auth/RequireAuth'
 import {
   formatWorkerAge,
   formatWorkerInterval,
@@ -14,9 +17,9 @@ import {
   WORKER_CATEGORY_ORDER,
   WORKER_DATA_CATEGORIES,
 } from '@/features/admin/workers/useWorkers'
-import { AdminWorkersPage } from '@/routes/AdminWorkersPage'
+import { WorkersPage as AdminWorkersPage } from '@/features/admin/workers/WorkersPage'
 import { server } from '@/test/msw'
-import { renderWithProviders } from '@/test/render'
+import { renderApp, renderWithProviders } from '@/test/render'
 import type {
   Role,
   WorkerRunSummary,
@@ -43,6 +46,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   document.cookie = 'rf_csrf=; Max-Age=0; path=/'
 })
 
@@ -132,8 +136,31 @@ function workerDetailHandler(
   })
 }
 
-function renderPage() {
-  return renderWithProviders(<AdminWorkersPage />, { route: '/admin/workers' })
+function renderPage(route = '/admin/workers') {
+  return renderWithProviders(
+    <Routes>
+      <Route element={<RequireAuth />}>
+        <Route element={<RequireAdmin />}>
+          <Route path="*" element={<AdminWorkersPage />} />
+        </Route>
+      </Route>
+    </Routes>,
+    { route },
+  )
+}
+
+function installMobileMatchMedia() {
+  const mediaQuery = {
+    matches: true,
+    media: '(max-width: 767px)',
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(() => false),
+  }
+  vi.stubGlobal('matchMedia', vi.fn(() => mediaQuery))
 }
 
 /**
@@ -234,21 +261,21 @@ describe('worker formatting helpers', () => {
     expect(formatWorkerInterval(60)).toBe('60 s')
   })
 
-  it('maps worker kinds and fetch modes to compact labels', () => {
-    expect(workerKindBadgeLabel('DERIVED')).toBe('DERIVED')
-    expect(workerKindBadgeLabel('EXPORT')).toBe('FETCH')
-    expect(workerKindBadgeLabel('BATCH_INGEST')).toBe('FETCH')
-    expect(workerKindBadgeLabel('UNKNOWN')).toBe('UNKNOWN')
-    expect(workerFetchModeLabel('HTTP_JSON')).toBe('HTTP')
-    expect(workerFetchModeLabel('HTTP_PAGE')).toBe('HTTP')
-    expect(workerFetchModeLabel('WEBSOCKET')).toBe('WS')
+  it('maps worker kinds and fetch modes to Polish labels', () => {
+    expect(workerKindBadgeLabel('DERIVED')).toBe('Pochodny')
+    expect(workerKindBadgeLabel('EXPORT')).toBe('Eksport')
+    expect(workerKindBadgeLabel('BATCH_INGEST')).toBe('Import wsadowy')
+    expect(workerKindBadgeLabel('UNKNOWN')).toBe('Nieznany')
+    expect(workerFetchModeLabel('HTTP_JSON')).toBe('HTTP (JSON)')
+    expect(workerFetchModeLabel('HTTP_PAGE')).toBe('HTTP (strona)')
+    expect(workerFetchModeLabel('WEBSOCKET')).toBe('WebSocket')
     expect(workerFetchModeLabel('MQTT')).toBe('MQTT')
-    expect(workerFetchModeLabel('DATABASE')).toBe('DB')
-    expect(workerFetchModeLabel('COMPUTE')).toBe('COMPUTE')
-    expect(workerFetchModeLabel('FILE')).toBe('FILE')
+    expect(workerFetchModeLabel('DATABASE')).toBe('Baza danych')
+    expect(workerFetchModeLabel('COMPUTE')).toBe('Obliczenia')
+    expect(workerFetchModeLabel('FILE')).toBe('Plik')
     expect(workerFetchModeLabel('S3')).toBe('S3')
-    expect(workerFetchModeLabel('MANUAL')).toBe('UPLOAD')
-    expect(workerFetchModeLabel('CUSTOM_MODE')).toBe('CUSTOM_MODE')
+    expect(workerFetchModeLabel('MANUAL')).toBe('Ręczny')
+    expect(workerFetchModeLabel('CUSTOM_MODE')).toBe('Nieznana wartość')
   })
 
   it('formats retention windows', () => {
@@ -394,13 +421,13 @@ describe('AdminWorkersPage', () => {
     renderPage()
 
     await screen.findByTestId('workers-table')
-    await selectOption(user, 'Filtr kategorii', 'AMATEUR')
+    await selectOption(user, 'Filtr kategorii', 'Służba amatorska')
 
     await waitFor(() =>
       expect(requests.at(-1)?.searchParams.get('category')).toBe('AMATEUR'),
     )
 
-    await selectOption(user, 'Filtr danych', 'AMATEUR')
+    await selectOption(user, 'Filtr danych', 'Służba amatorska')
 
     await waitFor(() =>
       expect(requests.at(-1)?.searchParams.get('data_category')).toBe(
@@ -426,19 +453,19 @@ describe('AdminWorkersPage', () => {
 
     await screen.findByTestId('workers-table')
 
-    await selectOption(user, 'Filtr kategorii', 'UKE_PL')
+    await selectOption(user, 'Filtr kategorii', 'Rejestry UKE')
     await waitFor(() =>
       expect(requests.at(-1)?.searchParams.get('category')).toBe('UKE_PL'),
     )
 
-    await selectOption(user, 'Filtr danych', 'STATIONS')
+    await selectOption(user, 'Filtr danych', 'Stacje')
     await waitFor(() =>
       expect(requests.at(-1)?.searchParams.get('data_category')).toBe(
         'STATIONS',
       ),
     )
 
-    await selectOption(user, 'Filtr rodzaju', 'BATCH_INGEST')
+    await selectOption(user, 'Filtr rodzaju', 'Import wsadowy')
     await waitFor(() =>
       expect(requests.at(-1)?.searchParams.get('kind')).toBe('BATCH_INGEST'),
     )
@@ -476,7 +503,7 @@ describe('AdminWorkersPage', () => {
 
     await screen.findByTestId('workers-table')
 
-    const workerHeader = screen.getByRole('columnheader', { name: /Worker/ })
+    const workerHeader = screen.getByRole('columnheader', { name: /Nazwa workera/ })
     const categoryHeader = screen.getByRole('columnheader', {
       name: /Kategoria/,
     })
@@ -492,7 +519,7 @@ describe('AdminWorkersPage', () => {
     expect(intervalHeader).toHaveAttribute('aria-sort', 'none')
     expect(changedHeader).toHaveAttribute('aria-sort', 'none')
 
-    await user.click(screen.getByRole('button', { name: 'Worker — sortuj' }))
+    await user.click(screen.getByRole('button', { name: 'Nazwa workera — sortuj' }))
 
     await waitFor(() => {
       const last = requests.at(-1)
@@ -500,13 +527,13 @@ describe('AdminWorkersPage', () => {
       expect(last?.searchParams.get('order')).toBe('asc')
     })
     expect(
-      screen.getByRole('columnheader', { name: /Worker/ }),
+      screen.getByRole('columnheader', { name: /Nazwa workera/ }),
     ).toHaveAttribute('aria-sort', 'ascending')
     expect(
       screen.getByRole('columnheader', { name: /Kategoria/ }),
     ).toHaveAttribute('aria-sort', 'none')
 
-    await user.click(screen.getByRole('button', { name: 'Worker — sortuj' }))
+    await user.click(screen.getByRole('button', { name: 'Nazwa workera — sortuj' }))
 
     await waitFor(() => {
       const last = requests.at(-1)
@@ -514,7 +541,7 @@ describe('AdminWorkersPage', () => {
       expect(last?.searchParams.get('order')).toBe('desc')
     })
     expect(
-      screen.getByRole('columnheader', { name: /Worker/ }),
+      screen.getByRole('columnheader', { name: /Nazwa workera/ }),
     ).toHaveAttribute('aria-sort', 'descending')
 
     await user.click(
@@ -602,16 +629,14 @@ describe('AdminWorkersPage', () => {
     expect(fetchRow).toBeDefined()
     expect(derivedRow).toBeDefined()
 
-    expect(within(fetchRow!).getByText('FETCH')).toHaveAttribute(
-      'data-variant',
-      'default',
-    )
-    expect(within(fetchRow!).getByText('HTTP')).toBeInTheDocument()
-    expect(within(derivedRow!).getByText('DERIVED')).toHaveAttribute(
-      'data-variant',
-      'secondary',
-    )
-    expect(within(derivedRow!).getByText('COMPUTE')).toBeInTheDocument()
+    expect(
+      within(fetchRow!).getByText('Odpytywanie na żywo'),
+    ).toBeInTheDocument()
+    expect(within(fetchRow!).getByText('HTTP (JSON)')).toBeInTheDocument()
+    expect(within(derivedRow!).getByText('Pochodny')).toBeInTheDocument()
+    expect(within(derivedRow!).getByText('Obliczenia')).toBeInTheDocument()
+    expect(within(fetchRow!).queryByText('FETCH')).not.toBeInTheDocument()
+    expect(within(derivedRow!).queryByText('DERIVED')).not.toBeInTheDocument()
   })
 
   it('keeps not-yet-run catalog rows visible', async () => {
@@ -670,7 +695,8 @@ describe('AdminWorkersPage', () => {
     expect(within(row).getByText('Brak wpisu w katalogu')).toBeInTheDocument()
     expect(within(row).queryByText('Wyłączony')).not.toBeInTheDocument()
     expect(within(row).queryByText('FETCH')).not.toBeInTheDocument()
-    expect(within(row).getAllByText('UNKNOWN')).toHaveLength(2)
+    expect(within(row).queryByText('UNKNOWN')).not.toBeInTheDocument()
+    expect(within(row).getAllByText('Nieznany')).toHaveLength(2)
 
     await user.click(
       screen.getByRole('button', { name: 'Szczegóły workera legacy-worker' }),
@@ -679,7 +705,7 @@ describe('AdminWorkersPage', () => {
     const drawer = await screen.findByTestId('worker-detail-drawer')
     expect(
       within(drawer).getByTestId('worker-no-catalog-note'),
-    ).toHaveTextContent('Worker nie ma wpisu w katalogu')
+    ).toHaveTextContent('Proces nie ma wpisu w katalogu')
     expect(
       within(drawer).queryByTestId('worker-catalog-flag'),
     ).not.toBeInTheDocument()
@@ -731,6 +757,12 @@ describe('AdminWorkersPage', () => {
     expect(within(drawer).getAllByText('WebSDR').length).toBeGreaterThan(0)
     expect(within(drawer).getByText('WEBSDR')).toBeInTheDocument()
     expect(
+      within(drawer).getByText('Punkt końcowy (zredagowany przez API)'),
+    ).toBeInTheDocument()
+    expect(
+      within(drawer).queryByText('Endpoint (zredagowany przez API)'),
+    ).not.toBeInTheDocument()
+    expect(
       within(drawer).getByText('https://sdr.example.test/api?token=***'),
     ).toBeInTheDocument()
     expect(within(drawer).getByText('every 300s')).toBeInTheDocument()
@@ -778,7 +810,7 @@ describe('AdminWorkersPage', () => {
 
     const drawer = await screen.findByTestId('worker-detail-drawer')
     expect(
-      within(drawer).getByText('Worker jeszcze nie był uruchamiany.'),
+      within(drawer).getByText('Proces jeszcze nie był uruchamiany.'),
     ).toBeInTheDocument()
     expect(
       within(drawer).getAllByText('Jeszcze nie uruchomiono').length,
@@ -817,6 +849,11 @@ describe('AdminWorkersPage', () => {
     ).toBeInTheDocument()
     expect(patchCalls).toBe(0)
 
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Anuluj' })).toHaveFocus(),
+    )
     await user.click(screen.getByRole('button', { name: 'Anuluj' }))
 
     await waitFor(() =>
@@ -825,6 +862,12 @@ describe('AdminWorkersPage', () => {
       ).not.toBeInTheDocument(),
     )
     expect(patchCalls).toBe(0)
+    expect(screen.getByTestId('worker-detail-drawer')).toBeInTheDocument()
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Wyłącz flagę' }),
+      ).toHaveFocus(),
+    )
   })
 
   it('sends the catalog flag PATCH with CSRF and updates after refetch', async () => {
@@ -1048,11 +1091,17 @@ describe('AdminWorkersPage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Nie udało się pobrać katalogu workerów.',
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
     )
+    expect(alert).not.toHaveTextContent('baza danych niedostępna')
+    expect(screen.queryByTestId('workers-table')).not.toBeInTheDocument()
+    expect(screen.queryByText('Katalog workerów jest pusty.')).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
+    await user.click(
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
 
     expect(await screen.findByTestId('workers-table')).toBeInTheDocument()
     expect(screen.getByText('brandmeister')).toBeInTheDocument()
@@ -1076,7 +1125,7 @@ describe('AdminWorkersPage', () => {
     renderPage()
 
     expect(
-      await screen.findByText('Ładowanie katalogu workerów…'),
+      await screen.findByRole('status', { name: 'Ładowanie…' }),
     ).toBeInTheDocument()
 
     release!()
@@ -1104,7 +1153,7 @@ describe('AdminWorkersPage', () => {
     renderPage()
 
     await screen.findByText('Katalog workerów jest pusty.')
-    await selectOption(user, 'Filtr kategorii', 'UKE_PL')
+    await selectOption(user, 'Filtr kategorii', 'Rejestry UKE')
 
     expect(
       await screen.findByText('Brak workerów spełniających wybrane filtry.'),
@@ -1123,11 +1172,143 @@ describe('AdminWorkersPage', () => {
 
     renderPage()
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Nie udało się pobrać katalogu workerów.',
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
     )
     expect(
-      screen.getByRole('button', { name: 'Spróbuj ponownie' }),
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
     ).toBeInTheDocument()
+  })
+
+  it('restores filters, search and sort from the URL and debounces trimmed search', async () => {
+    const user = userEvent.setup()
+    server.use(workersHandler(() => [makeWorker()]))
+
+    const { router } = renderApp({
+      route: '/admin/workers?q=brand&category=UKE_PL&data_category=STATIONS&kind=BATCH_INGEST&status=FAILED&enabled=false&sort=worker&order=desc',
+    })
+
+    expect(
+      await screen.findByRole('searchbox', { name: 'Szukaj workera' }),
+    ).toHaveValue('brand')
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('q')).toBe('brand')
+      expect(last?.searchParams.get('category')).toBe('UKE_PL')
+      expect(last?.searchParams.get('data_category')).toBe('STATIONS')
+      expect(last?.searchParams.get('kind')).toBe('BATCH_INGEST')
+      expect(last?.searchParams.get('status')).toBe('FAILED')
+      expect(last?.searchParams.get('enabled')).toBe('false')
+      expect(last?.searchParams.get('sort')).toBe('worker')
+      expect(last?.searchParams.get('order')).toBe('desc')
+    })
+
+    await selectOption(user, 'Filtr kategorii', 'Wszystkie kategorie')
+    await waitFor(() =>
+      expect(
+        new URLSearchParams(router.state.location.search).has('category'),
+      ).toBe(false),
+    )
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+    await waitFor(() =>
+      expect(router.state.location.search).toContain('category=UKE_PL'),
+    )
+
+    const requestCount = requests.length
+    const searchbox = screen.getByRole('searchbox', { name: 'Szukaj workera' })
+    fireEvent.change(searchbox, { target: { value: 'brandmeister ' } })
+    expect(searchbox).toHaveValue('brandmeister ')
+    expect(requests.length).toBe(requestCount)
+    await waitFor(() => {
+      expect(requests.at(-1)?.searchParams.get('q')).toBe('brandmeister')
+    })
+    expect(searchbox).toHaveValue('brandmeister ')
+  })
+
+  it('drops invalid params, omits defaults, and clears filters', async () => {
+    server.use(workersHandler(() => [makeWorker()]))
+    const user = userEvent.setup()
+    const { router } = renderApp({
+      route: '/admin/workers?category=NOPE&status=bad&enabled=maybe&sort=nope&order=up&q=%20&extra=1',
+    })
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('')
+    })
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('category')).toBeNull()
+      expect(last?.searchParams.get('status')).toBeNull()
+      expect(last?.searchParams.get('sort')).toBeNull()
+      expect(last?.searchParams.get('order')).toBeNull()
+      expect(last?.searchParams.get('q')).toBeNull()
+    })
+
+    await selectOption(user, 'Filtr kategorii', 'Rejestry UKE')
+    await waitFor(() =>
+      expect(router.state.location.search).toBe('?category=UKE_PL'),
+    )
+
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Szukaj workera' }), {
+      target: { value: 'brand ' },
+    })
+    await waitFor(() =>
+      expect(router.state.location.search).toBe(
+        '?q=brand&category=UKE_PL',
+      ),
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Wyczyść filtry' }))
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('')
+    })
+    expect(
+      screen.getByRole('searchbox', { name: 'Szukaj workera' }),
+    ).toHaveValue('')
+  })
+
+  it('renders workers as mobile cards with Polish labels and touch actions', async () => {
+    installMobileMatchMedia()
+    server.use(
+      workersHandler(() => [
+        makeWorker({
+          worker: 'brandmeister',
+          category: 'LIVE_RF',
+          data_category: 'LIVE_NODES',
+          worker_kind: 'LIVE_POLL',
+          fetch_mode: 'HTTP_JSON',
+        }),
+      ]),
+    )
+
+    renderPage()
+
+    const wrapper = await screen.findByTestId('workers-table')
+    expect(
+      wrapper.querySelector('[data-slot="data-table"]'),
+    ).toHaveAttribute('data-mode', 'cards')
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+
+    const card = await screen.findByTestId('worker-row')
+    expect(within(card).getByText('BrandMeister')).toBeInTheDocument()
+    expect(within(card).getByText('brandmeister')).toBeInTheDocument()
+    expect(within(card).getByText('Dane na żywo (RF)')).toBeInTheDocument()
+    expect(within(card).getByText('Odpytywanie na żywo')).toBeInTheDocument()
+    expect(within(card).getByText('HTTP (JSON)')).toBeInTheDocument()
+    expect(within(card).getByText('Działa')).toBeInTheDocument()
+    expect(within(card).getByText('Zdrowy')).toBeInTheDocument()
+    expect(within(card).queryByText('LIVE_POLL')).not.toBeInTheDocument()
+
+    const details = within(card).getByRole('button', {
+      name: 'Szczegóły workera brandmeister',
+    })
+    expect(details).toHaveClass(
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:min-w-11',
+    )
   })
 })

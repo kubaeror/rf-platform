@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '@/App'
 import { formatDateTime } from '@/lib/format'
 import { BtsQualityPage } from '@/features/admin/bts/BtsQualityPage'
+import { expectHeadingHierarchy } from '@/test/accessibility'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import type { BtsQualityResponse } from '@/types/api'
@@ -27,7 +28,22 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
+
+function installMobileMatchMedia() {
+  const mediaQuery = {
+    matches: true,
+    media: '(max-width: 767px)',
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(() => false),
+  }
+  vi.stubGlobal('matchMedia', vi.fn(() => mediaQuery))
+}
 
 function makeQuality(
   overrides: Partial<BtsQualityResponse> = {},
@@ -117,9 +133,10 @@ describe('BtsQualityPage', () => {
 
     renderPage()
 
-    expect(
-      await screen.findByRole('heading', { name: 'Jakość warstwy BTS' }),
-    ).toBeInTheDocument()
+    const heading = await screen.findByRole('heading', {
+      name: 'Jakość warstwy BTS',
+    })
+    expect(heading).toHaveProperty('tagName', 'H1')
     expect(
       screen.getByText(
         'Bieżący obraz warstwy pochodnej BTS: dopasowania, pewność, różnice położenia i świeżość danych. Widok nie zawiera surowych danych źródłowych.',
@@ -131,6 +148,36 @@ describe('BtsQualityPage', () => {
     const canonical = within(totals).getByTestId(
       'bts-quality-card-canonical',
     )
+    expect(
+      within(canonical).getByRole('heading', {
+        level: 2,
+        name: 'Zespoły BTS',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      within(
+        within(totals).getByTestId('bts-quality-card-matched'),
+      ).getByRole('heading', { level: 2, name: 'Dopasowane' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', {
+        level: 2,
+        name: 'Rozkład pewności dopasowań',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', {
+        level: 2,
+        name: 'Różnice położenia UKE–OpenCelliD',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', {
+        level: 2,
+        name: 'Ostatnie uruchomienia dopasowywania BTS',
+      }),
+    ).toBeInTheDocument()
+    expectHeadingHierarchy()
     expect(within(canonical).getByText('Zespoły BTS')).toBeInTheDocument()
     expect(within(canonical).getByText('10')).toBeInTheDocument()
 
@@ -210,7 +257,7 @@ describe('BtsQualityPage', () => {
 
     const runs = screen.getByTestId('bts-quality-runs')
     expect(
-      within(runs).getByText('Ostatnie uruchomienia matchera'),
+      within(runs).getByText('Ostatnie uruchomienia dopasowywania BTS'),
     ).toBeInTheDocument()
     for (const header of [
       'Status',
@@ -241,9 +288,12 @@ describe('BtsQualityPage', () => {
 
     expect(within(runningRun).getByText('W toku')).toBeInTheDocument()
     expect(within(runningRun).getAllByText('—')).toHaveLength(2)
+
+    expect(screen.queryByText(/matcher/i)).not.toBeInTheDocument()
+    expect(screen.queryByText('BTS_MATCH')).not.toBeInTheDocument()
   })
 
-  it('shows the empty state and zero buckets when the derived layer is empty', async () => {
+  it('shows only the empty state (never zero cards or tables) when the derived layer is empty', async () => {
     server.use(
       qualityHandler(
         makeQuality({
@@ -291,50 +341,32 @@ describe('BtsQualityPage', () => {
 
     renderPage()
 
-    expect(await screen.findByTestId('bts-quality-empty')).toHaveTextContent(
-      'Brak danych o jakości BTS — matcher nie ma jeszcze danych.',
+    const empty = await screen.findByTestId('bts-quality-empty')
+    expect(empty).toHaveTextContent(/Brak danych o jakości BTS/i)
+    expect(empty).toHaveTextContent(
+      /Dopasowywanie BTS nie ma jeszcze danych/i,
     )
+    expect(screen.queryByText(/matcher/i)).not.toBeInTheDocument()
 
-    const totals = screen.getByTestId('bts-quality-totals')
     for (const testId of [
-      'bts-quality-card-canonical',
-      'bts-quality-card-matched',
-      'bts-quality-card-ambiguous',
-      'bts-quality-card-unmatched',
-      'bts-quality-card-opencellid',
+      'bts-quality-totals',
+      'bts-quality-freshness',
+      'bts-quality-confidence',
+      'bts-quality-location',
+      'bts-quality-runs',
     ]) {
-      expect(
-        within(within(totals).getByTestId(testId)).getByText('0'),
-      ).toBeInTheDocument()
+      expect(screen.queryByTestId(testId)).not.toBeInTheDocument()
     }
-
-    const confidence = screen.getByTestId('bts-quality-confidence')
-    for (const label of CONFIDENCE_LABELS) {
-      expect(within(confidence).getByText(label)).toBeInTheDocument()
-    }
-    for (const bar of within(confidence).getAllByTestId(
-      'bts-confidence-bar',
-    )) {
-      expect(bar.style.width).toBe('0%')
-    }
-
-    const location = screen.getByTestId('bts-quality-location')
-    for (const label of LOCATION_LABELS) {
-      expect(within(location).getByText(label)).toBeInTheDocument()
-    }
-
-    expect(screen.getByTestId('bts-quality-freshness')).toBeInTheDocument()
-    expect(screen.getByTestId('bts-quality-runs')).toBeInTheDocument()
   })
 
-  it('shows a Polish error state and recovers on retry', async () => {
+  it('shows a mapped error state without empty data and recovers on retry', async () => {
     let calls = 0
     server.use(
       http.get(QUALITY_URI, () => {
         calls += 1
         if (calls === 1) {
           return HttpResponse.json(
-            { error: { code: 'internal', message: 'boom' } },
+            { error: { code: 'internal', message: 'boom raw backend' } },
             { status: 500 },
           )
         }
@@ -345,11 +377,17 @@ describe('BtsQualityPage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    expect(
-      await screen.findByText('Nie udało się pobrać jakości BTS.'),
-    ).toBeInTheDocument()
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
+    )
+    expect(alert).not.toHaveTextContent('boom raw backend')
+    expect(screen.queryByTestId('bts-quality-empty')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('bts-quality-totals')).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
+    await user.click(
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
 
     expect(await screen.findByTestId('bts-quality-totals')).toBeInTheDocument()
     expect(calls).toBeGreaterThan(1)
@@ -372,16 +410,41 @@ describe('BtsQualityPage', () => {
 
     expect(
       await screen.findByText(
-        'Źródło BTS_MATCH jest wyłączone lub niezatwierdzone — widok pokazuje ostatnią warstwę pochodną.',
+        'Źródło dopasowania BTS jest wyłączone lub niezatwierdzone — widok pokazuje ostatnią warstwę pochodną.',
       ),
     ).toBeInTheDocument()
+    expect(screen.queryByText('BTS_MATCH')).not.toBeInTheDocument()
 
     const totals = screen.getByTestId('bts-quality-totals')
     expect(within(totals).getByText('Zespoły BTS')).toBeInTheDocument()
     expect(within(totals).getByText('10')).toBeInTheDocument()
   })
 
-  it('shows the loading state', async () => {
+  it('treats approved license statuses case-insensitively', async () => {
+    server.use(
+      qualityHandler(
+        makeQuality({
+          source: {
+            key: 'BTS_MATCH',
+            enabled: true,
+            license_status: 'APPROVED',
+          },
+        }),
+      ),
+    )
+
+    renderPage()
+
+    expect(await screen.findByTestId('bts-quality-totals')).toBeInTheDocument()
+    expect(
+      screen.queryByText(
+        'Źródło dopasowania BTS jest wyłączone lub niezatwierdzone — widok pokazuje ostatnią warstwę pochodną.',
+      ),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('BTS_MATCH')).not.toBeInTheDocument()
+  })
+
+  it('shows the shared loading skeleton', async () => {
     server.use(
       http.get(QUALITY_URI, async () => {
         await delay(100)
@@ -392,9 +455,82 @@ describe('BtsQualityPage', () => {
     renderPage()
 
     expect(
-      await screen.findByText('Ładowanie jakości BTS…'),
-    ).toBeInTheDocument()
+      await screen.findByRole('status', { name: 'Ładowanie…' }),
+    ).toHaveAttribute('data-slot', 'loading-state')
+    expect(screen.queryByTestId('bts-quality-totals')).not.toBeInTheDocument()
     expect(await screen.findByTestId('bts-quality-totals')).toBeInTheDocument()
+  })
+
+  it('renders buckets and runs as mobile cards with Polish labels', async () => {
+    installMobileMatchMedia()
+    server.use(qualityHandler(makeQuality()))
+
+    renderPage()
+
+    const confidence = await screen.findByTestId('bts-quality-confidence')
+    const confidenceTable = confidence.querySelector('[data-slot="data-table"]')
+    expect(confidenceTable).toHaveAttribute('data-mode', 'cards')
+    const location = screen.getByTestId('bts-quality-location')
+    expect(
+      location.querySelector('[data-slot="data-table"]'),
+    ).toHaveAttribute('data-mode', 'cards')
+    const runs = screen.getByTestId('bts-quality-runs')
+    expect(
+      runs.querySelector('[data-slot="data-table"]'),
+    ).toHaveAttribute('data-mode', 'cards')
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+    expect(within(confidence).getAllByTestId('bts-confidence-bar')).toHaveLength(
+      5,
+    )
+
+    const runCards = within(runs).getAllByTestId('bts-quality-run-row')
+    expect(runCards).toHaveLength(2)
+    expect(within(runCards[0]).getByText('Działa')).toBeInTheDocument()
+    expect(within(runCards[0]).getByText('4 s')).toBeInTheDocument()
+    expect(within(runCards[1]).getByText('W toku')).toBeInTheDocument()
+  })
+
+  it('keeps run errors in collapsible secondary details and unknown codes secondary', async () => {
+    const longError = `Błąd-${'x'.repeat(220)}`
+    server.use(
+      qualityHandler(
+        makeQuality({
+          recent_runs: [
+            {
+              status: 'WEIRD_STATUS',
+              started_at: '2026-12-13T11:00:00Z',
+              finished_at: null,
+              duration_ms: null,
+              items_seen: 5,
+              items_changed: 0,
+              error: longError,
+            },
+          ],
+        }),
+      ),
+    )
+
+    renderPage()
+
+    const runs = await screen.findByTestId('bts-quality-runs')
+    const row = within(runs).getByTestId('bts-quality-run-row')
+    expect(within(row).getByText('Nieznana wartość')).toBeInTheDocument()
+    expect(within(row).getByText('WEIRD_STATUS').tagName).toBe('CODE')
+    const errorText = within(row).getByText(longError)
+    expect(errorText).toHaveClass('break-words')
+    expect(errorText.closest('details')).not.toBeNull()
+  })
+
+  it('shows an empty runs message without hiding populated quality data', async () => {
+    server.use(qualityHandler(makeQuality({ recent_runs: [] })))
+
+    renderPage()
+
+    expect(await screen.findByTestId('bts-quality-totals')).toBeInTheDocument()
+    const runs = screen.getByTestId('bts-quality-runs')
+    expect(
+      within(runs).getByText('Brak uruchomień dopasowywania BTS.'),
+    ).toBeInTheDocument()
   })
 
   it('is admin-only', async () => {

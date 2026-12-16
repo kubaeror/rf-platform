@@ -1,16 +1,25 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { SelectItem } from '@/components/ui/select'
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
+  DataTable,
+  type DataTableColumn,
+} from '@/components/data/data-table'
+import { ErrorState } from '@/components/data/error-state'
+import { FilterBar } from '@/components/data/filter-bar'
+import { LoadingState } from '@/components/data/loading-state'
+import { Pagination } from '@/components/data/pagination'
+import { QueryState } from '@/components/data/query-state'
+import { SearchField } from '@/components/data/search-field'
+import { StatusBadge } from '@/components/data/status-badge'
+import { Badge } from '@/components/ui/badge'
+import { Field } from '@/components/ui/field'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import {
   EMPTY_VALUE,
   formatCount,
@@ -18,24 +27,34 @@ import {
   safeExternalUrl,
 } from '@/lib/format'
 import type { AtlasProbe } from '@/types/api'
-import {
-  FilterSelect,
-  Pagination,
-  SearchField,
-} from '@/features/broadcast/BroadcastListParts'
-import {
-  OPEN_DATA_PAGE_SIZE,
-  useDebouncedValue,
-} from '@/features/open-data/useOpenData'
 
 import {
+  OpenDataAttribution,
+  OpenDataEmptyState,
+  OpenDataNote,
+  OpenDataSummary,
+} from '@/features/open-data/OpenDataParts'
+import {
+  buildAtlasSearch,
+  emptyAtlasSearch,
+  parseAtlasSearch,
+} from '@/features/open-data/openDataSearch'
+import { OPEN_DATA_PAGE_SIZE } from '@/features/open-data/useOpenData'
+import {
+  useDebouncedUrlField,
+  useSectionSearch,
+} from '@/features/open-data/useOpenDataSearch'
+
+import {
+  ATLAS_ANCHOR_LABEL,
   ATLAS_APPROXIMATE_NOTE,
   ATLAS_ATTRIBUTION,
   ATLAS_NON_COMMERCIAL_NOTE,
   ATLAS_PEERINGDB_PENDING,
   ATLAS_TERMS_URL,
   atlasStatusLabel,
-  atlasStatusVariant,
+  atlasStatusTone,
+  atlasTagLabel,
   formatAtlasLocation,
 } from './atlas'
 import {
@@ -57,68 +76,96 @@ const STATUS_OPTIONS: readonly {
   { value: 'all', label: 'Wszystkie statusy' },
 ]
 
-function PanelFeedback({
-  label,
-  isPending,
-  isError,
-  isFetching,
-  hasRows,
-  hasActiveFilters,
-  onRetry,
-}: {
-  label: string
-  isPending: boolean
-  isError: boolean
-  isFetching: boolean
-  hasRows: boolean
-  hasActiveFilters: boolean
-  onRetry: () => void
-}) {
-  if (isError) {
-    return (
-      <div
-        role="alert"
-        className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
-      >
-        <p>
-          {hasRows
-            ? `Nie udało się odświeżyć ${label}. Pokazuję ostatnie znane dane.`
-            : `Nie udało się pobrać ${label}.`}
-        </p>
-        <button
-          type="button"
-          className="mt-2 min-h-8 underline underline-offset-4"
-          onClick={onRetry}
-        >
-          Spróbuj ponownie
-        </button>
+const probeColumns: DataTableColumn<AtlasProbe>[] = [
+  {
+    id: 'id',
+    header: 'ID',
+    mobile: 'title',
+    cell: (probe) => (
+      <code className="font-mono text-sm break-all">{probe.id}</code>
+    ),
+  },
+  {
+    id: 'status',
+    header: 'Status',
+    mobile: 'meta',
+    cell: (probe) => (
+      <StatusBadge tone={atlasStatusTone(probe.status)}>
+        {atlasStatusLabel(probe.status)}
+      </StatusBadge>
+    ),
+  },
+  {
+    id: 'asn',
+    header: 'ASN',
+    mobile: 'meta',
+    cell: (probe) =>
+      probe.asn !== null ? String(probe.asn) : EMPTY_VALUE,
+  },
+  {
+    id: 'anchor',
+    header: ATLAS_ANCHOR_LABEL,
+    mobile: 'meta',
+    cell: (probe) =>
+      probe.is_anchor === null ? EMPTY_VALUE : probe.is_anchor ? 'Tak' : 'Nie',
+  },
+  {
+    id: 'public',
+    header: 'Publiczny',
+    mobile: 'meta',
+    cell: (probe) =>
+      probe.is_public === null ? EMPTY_VALUE : probe.is_public ? 'Tak' : 'Nie',
+  },
+  {
+    id: 'tags',
+    header: 'Tagi',
+    mobile: 'body',
+    cell: (probe) => (
+      <div className="flex min-w-0 flex-wrap gap-1">
+        {probe.tags.length > 0
+          ? probe.tags.map((tag) => (
+              <Badge key={tag} variant="outline" className="break-all">
+                {atlasTagLabel(tag)}
+              </Badge>
+            ))
+          : EMPTY_VALUE}
       </div>
-    )
-  }
-
-  if (isPending) {
-    return (
-      <p role="status" className="text-sm text-muted-foreground">
-        {`Ładowanie ${label}…`}
-      </p>
-    )
-  }
-
-  if (!isFetching && !hasRows) {
-    return (
-      <p role="status" className="text-sm text-muted-foreground">
-        {hasActiveFilters
-          ? 'Brak wyników spełniających wybrane filtry.'
-          : 'Brak danych — worker nie uruchomił się jeszcze.'}
-      </p>
-    )
-  }
-
-  return null
-}
+    ),
+  },
+  {
+    id: 'firstConnected',
+    header: 'Pierwsze połączenie',
+    mobile: 'body',
+    cell: (probe) => (
+      <span className="text-muted-foreground">
+        {formatDateTime(probe.first_connected)}
+      </span>
+    ),
+  },
+  {
+    id: 'lastConnected',
+    header: 'Ostatnie połączenie',
+    mobile: 'body',
+    cell: (probe) => (
+      <span className="text-muted-foreground">
+        {formatDateTime(probe.last_connected)}
+      </span>
+    ),
+  },
+  {
+    id: 'location',
+    header: 'Lokalizacja (przybliżona)',
+    mobile: 'body',
+    cell: (probe) => (
+      <span className="break-words">
+        {formatAtlasLocation(probe.lat, probe.lon, probe.country_code)}
+      </span>
+    ),
+  },
+]
 
 function AtlasSourceSummary() {
-  const { data, isError } = useAtlasSources()
+  const { data, isPending, isError, refetch } = useAtlasSources()
   const sources = data?.sources ?? []
   const atlas = sources.find((source) => source.key === 'RIPE_ATLAS')
   const termsUrl = safeExternalUrl(atlas?.terms_url) ?? ATLAS_TERMS_URL
@@ -129,148 +176,68 @@ function AtlasSourceSummary() {
     atlas?.stale !== true
 
   return (
-    <div className="flex flex-col gap-2">
-      <div
-        data-testid="atlas-attribution"
-        className="flex flex-col gap-0.5 text-xs text-muted-foreground"
-      >
-        <p>{atlas?.attribution ?? ATLAS_ATTRIBUTION}</p>
-        <p>{`Licencja: ${atlas?.license ?? 'RIPE Atlas Service Terms v3.5'}`}</p>
+    <div className="flex min-w-0 flex-col gap-2">
+      <OpenDataAttribution testId="atlas-attribution">
+        <p className="break-words">
+          {atlas?.attribution ?? ATLAS_ATTRIBUTION}
+        </p>
+        <p className="break-words">
+          {`Licencja: ${atlas?.license ?? 'RIPE Atlas Service Terms v3.5'}`}
+        </p>
         <p>
           <a
             href={termsUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="underline underline-offset-4"
+            className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center max-w-full break-words [overflow-wrap:anywhere] underline underline-offset-4"
           >
             Regulamin RIPE Atlas
           </a>
         </p>
-      </div>
+      </OpenDataAttribution>
 
-      <p
-        data-testid="atlas-approximate-note"
-        className="rounded-lg border border-border bg-card/60 px-3 py-2 text-xs text-muted-foreground"
-      >
+      <OpenDataNote testId="atlas-approximate-note">
         {ATLAS_APPROXIMATE_NOTE}
-      </p>
+      </OpenDataNote>
 
-      <p
-        data-testid="atlas-terms-note"
-        className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
-      >
+      <OpenDataNote tone="warning" testId="atlas-terms-note">
         {ATLAS_NON_COMMERCIAL_NOTE}
-      </p>
+      </OpenDataNote>
 
-      {atlas ? (
-        <div
-          data-testid="atlas-sources-summary"
-          className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-border bg-card/60 px-3 py-2 text-sm"
-        >
-          <span>{`RIPE Atlas: ${formatCount(atlas.record_count)} rekordów`}</span>
-          <span className="text-muted-foreground">
-            {`Ostatnia synchronizacja: ${formatDateTime(atlas.last_success_at)}`}
-          </span>
-          {!hasSuccessfulSync ? (
-            <Badge variant="secondary">Brak synchronizacji</Badge>
-          ) : current ? (
-            <Badge variant="success">Dane aktualne</Badge>
-          ) : (
-            <Badge variant="destructive">Dane nieaktualne</Badge>
-          )}
+      {isPending ? (
+        <div data-testid="atlas-sources-loading">
+          <LoadingState variant="inline" />
         </div>
       ) : null}
 
       {isError ? (
-        <p role="status" className="text-xs text-muted-foreground">
-          Nie udało się pobrać katalogu źródeł infrastruktury. Statystyki źródła
-          mogą być niepełne.
-        </p>
+        <ErrorState
+          message="Nie udało się pobrać katalogu źródeł infrastruktury. Statystyki źródła mogą być niepełne."
+          onRetry={() => refetch({ throwOnError: true })}
+        />
       ) : null}
 
-      <p
-        data-testid="atlas-pending-sources"
-        className="rounded-lg border border-border bg-card/60 px-3 py-2 text-xs text-muted-foreground"
-      >
-        {ATLAS_PEERINGDB_PENDING}
-      </p>
-    </div>
-  )
-}
+      {atlas ? (
+        <OpenDataSummary testId="atlas-sources-summary">
+          <span>{`RIPE Atlas: ${formatCount(atlas.record_count)} rekordów`}</span>
+          <span className="text-muted-foreground">
+            {`Ostatnia synchronizacja: ${formatDateTime(
+              atlas.last_success_at,
+            )}`}
+          </span>
+          {!hasSuccessfulSync ? (
+            <StatusBadge tone="neutral">Brak synchronizacji</StatusBadge>
+          ) : current ? (
+            <StatusBadge tone="success">Dane aktualne</StatusBadge>
+          ) : (
+            <StatusBadge tone="danger">Dane nieaktualne</StatusBadge>
+          )}
+        </OpenDataSummary>
+      ) : null}
 
-function ProbesTable({ probes }: { probes: AtlasProbe[] }) {
-  return (
-    <div className="rounded-lg border border-border">
-      <Table data-testid="atlas-probes-table">
-        <TableHeader>
-          <TableRow>
-            <TableHead>ID</TableHead>
-            <TableHead>Status</TableHead>
-            <TableHead>ASN</TableHead>
-            <TableHead>Anchor</TableHead>
-            <TableHead>Publiczny</TableHead>
-            <TableHead>Tagi</TableHead>
-            <TableHead>Pierwsze połączenie</TableHead>
-            <TableHead>Ostatnie połączenie</TableHead>
-            <TableHead>Lokalizacja (przybliżona)</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {probes.map((probe) => (
-            <TableRow key={probe.id} data-testid="atlas-probe-row">
-              <TableCell>
-                <code className="font-mono text-sm">{probe.id}</code>
-              </TableCell>
-              <TableCell>
-                <Badge variant={atlasStatusVariant(probe.status)}>
-                  {atlasStatusLabel(probe.status)}
-                </Badge>
-              </TableCell>
-              <TableCell>
-                {probe.asn !== null ? String(probe.asn) : EMPTY_VALUE}
-              </TableCell>
-              <TableCell>
-                {probe.is_anchor === null
-                  ? EMPTY_VALUE
-                  : probe.is_anchor
-                    ? 'Tak'
-                    : 'Nie'}
-              </TableCell>
-              <TableCell>
-                {probe.is_public === null
-                  ? EMPTY_VALUE
-                  : probe.is_public
-                    ? 'Tak'
-                    : 'Nie'}
-              </TableCell>
-              <TableCell>
-                <div className="flex max-w-72 flex-wrap gap-1">
-                  {probe.tags.length > 0
-                    ? probe.tags.map((tag) => (
-                        <Badge key={tag} variant="outline">
-                          {tag}
-                        </Badge>
-                      ))
-                    : EMPTY_VALUE}
-                </div>
-              </TableCell>
-              <TableCell className="text-muted-foreground">
-                {formatDateTime(probe.first_connected)}
-              </TableCell>
-              <TableCell className="text-muted-foreground">
-                {formatDateTime(probe.last_connected)}
-              </TableCell>
-              <TableCell>
-                {formatAtlasLocation(
-                  probe.lat,
-                  probe.lon,
-                  probe.country_code,
-                )}
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+      <OpenDataNote testId="atlas-pending-sources">
+        {ATLAS_PEERINGDB_PENDING}
+      </OpenDataNote>
     </div>
   )
 }
@@ -282,87 +249,144 @@ function ProbesTable({ probes }: { probes: AtlasProbe[] }) {
  * there is no table, worker data, or map layer behind it.
  */
 export function AtlasPage() {
-  const [status, setStatus] = useState<AtlasProbeStatus>('connected')
-  const [search, setSearch] = useState('')
-  const [offset, setOffset] = useState(0)
-  const query = useDebouncedValue(search).trim()
+  const { value, writeSearch } = useSectionSearch({
+    parse: parseAtlasSearch,
+    build: buildAtlasSearch,
+  })
+  const searchField = useDebouncedUrlField({
+    urlValue: value.q,
+    onCommit: (next) => writeSearch({ ...value, q: next, page: 1 }),
+  })
 
   const params = useMemo(
     () => ({
-      status,
+      status: value.status,
       country: ATLAS_COUNTRY_DEFAULT,
-      q: query || undefined,
+      q: value.q || undefined,
       limit: OPEN_DATA_PAGE_SIZE,
-      offset,
+      offset: (value.page - 1) * OPEN_DATA_PAGE_SIZE,
     }),
-    [offset, query, status],
+    [value.page, value.q, value.status],
   )
 
-  const { data, isPending, isError, isFetching, refetch } =
-    useAtlasProbes(params)
+  const {
+    data,
+    isPending,
+    isError,
+    isFetching,
+    isPlaceholderData,
+    error,
+    refetch,
+  } = useAtlasProbes(params)
   const probes = data?.items ?? []
-  const hasActiveFilters = status !== 'connected' || search.trim() !== ''
+  const total = data?.total ?? 0
+  const hasActiveFilters =
+    value.status !== 'connected' || searchField.value.trim() !== ''
+  const queryPending =
+    !isError && (isPending || (isPlaceholderData && probes.length === 0))
+  const queryEmpty = !isError && !queryPending && probes.length === 0
 
   function clearFilters() {
-    setStatus('connected')
-    setSearch('')
-    setOffset(0)
+    searchField.reset('')
+    writeSearch(emptyAtlasSearch())
   }
 
   return (
-    <div data-testid="open-data-atlas" className="flex flex-col gap-4">
+    <div
+      data-testid="open-data-atlas"
+      className="flex min-w-0 flex-col gap-4"
+    >
       <AtlasSourceSummary />
 
-      <div className="flex flex-wrap items-end gap-3">
+      <FilterBar onClear={clearFilters} hasActiveFilters={hasActiveFilters}>
         <SearchField
+          label="Szukaj"
           ariaLabel="Szukaj próbnika RIPE Atlas"
           placeholder="ID, ASN, prefiks lub tag"
-          value={search}
-          onChange={(value) => {
-            setOffset(0)
-            setSearch(value)
-          }}
+          value={searchField.value}
+          onChange={searchField.onChange}
+          className="min-w-0 flex-1 basis-full sm:basis-64"
         />
-        <FilterSelect
+        <Field
+          id="open-data-atlas-status"
           label="Status"
-          ariaLabel="Filtr statusu próbnika RIPE Atlas"
-          value={status}
-          onChange={(value) => {
-            setOffset(0)
-            setStatus(value as AtlasProbeStatus)
-          }}
+          className="min-w-0 flex-1 basis-full sm:basis-48"
         >
-          {STATUS_OPTIONS.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </FilterSelect>
-        {hasActiveFilters ? (
-          <Button type="button" variant="ghost" size="sm" onClick={clearFilters}>
-            Wyczyść filtry
-          </Button>
-        ) : null}
-      </div>
+          {({ id, ...controlProps }) => (
+            <Select
+              value={value.status}
+              onValueChange={(next) =>
+                writeSearch({
+                  ...value,
+                  status: next as AtlasProbeStatus,
+                  page: 1,
+                })
+              }
+            >
+              <SelectTrigger
+                id={id}
+                {...controlProps}
+                aria-label="Filtr statusu próbnika RIPE Atlas"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {STATUS_OPTIONS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+      </FilterBar>
 
-      <PanelFeedback
-        label="próbników RIPE Atlas"
-        isPending={isPending}
-        isError={isError}
-        isFetching={isFetching}
-        hasRows={probes.length > 0}
-        hasActiveFilters={hasActiveFilters}
-        onRetry={() => void refetch()}
-      />
+      <QueryState
+        isPending={queryPending}
+        isError={isError && probes.length === 0}
+        error={error}
+        onRetry={() => refetch({ throwOnError: true })}
+        errorFallback="Nie udało się pobrać próbników RIPE Atlas."
+        isEmpty={queryEmpty}
+        loading={<LoadingState variant="table" />}
+        empty={<OpenDataEmptyState hasActiveFilters={hasActiveFilters} />}
+      >
+        <div className="flex min-w-0 flex-col gap-3">
+          {isError && probes.length > 0 ? (
+            <ErrorState
+              message="Nie udało się odświeżyć próbników RIPE Atlas. Pokazuję ostatnie znane dane."
+              onRetry={() => refetch({ throwOnError: true })}
+            />
+          ) : null}
 
-      {probes.length > 0 ? <ProbesTable probes={probes} /> : null}
+          {probes.length > 0 ? (
+            <div data-testid="atlas-probes-table" className="min-w-0">
+              <DataTable
+                rows={probes}
+                columns={probeColumns}
+                rowKey={(probe) => probe.id}
+                rowTestId={() => 'atlas-probe-row'}
+                ariaLabel="Próbniki RIPE Atlas"
+              />
+            </div>
+          ) : null}
 
-      <Pagination
-        total={data?.total ?? 0}
-        offset={offset}
-        isFetching={isFetching}
-        onOffsetChange={setOffset}
-      />
+          {!isError && data && total > 0 && probes.length > 0 ? (
+            <Pagination
+              page={value.page}
+              pageCount={Math.max(
+                1,
+                Math.ceil(total / OPEN_DATA_PAGE_SIZE),
+              )}
+              total={total}
+              onPageChange={(page) => writeSearch({ ...value, page })}
+              disabled={isFetching}
+            />
+          ) : null}
+        </div>
+      </QueryState>
     </div>
   )
 }

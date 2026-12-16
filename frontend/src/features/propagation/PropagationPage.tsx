@@ -1,8 +1,12 @@
 import { useNavigate } from 'react-router-dom'
 
+import { ErrorState } from '@/components/data/error-state'
+import { QueryState } from '@/components/data/query-state'
+import { PageHeader } from '@/components/layout/page-header'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
-import { useUiStore } from '@/stores/ui'
+import { mapHref } from '@/features/map/mapLinks'
+import { defaultMapLayersWith } from '@/features/map/mapSearch'
 
 import {
   AlertsCard,
@@ -14,6 +18,7 @@ import {
   SolarWindCard,
   XrayCard,
 } from './PropagationCards'
+import type { SeriesChartState } from './Sparkline'
 import { SPACE_WEATHER_ATTRIBUTION } from './format'
 import {
   usePropagationSeries,
@@ -26,7 +31,7 @@ function LoadingCards() {
       data-testid="propagation-loading"
       role="status"
       aria-label="Ładowanie danych propagacji"
-      className="grid gap-4 lg:grid-cols-2"
+      className="grid min-w-0 gap-4 @5xl:grid-cols-2"
     >
       <Skeleton className="h-40 w-full" />
       <Skeleton className="h-40 w-full" />
@@ -36,14 +41,26 @@ function LoadingCards() {
   )
 }
 
+function seriesChartState(query: {
+  isPending: boolean
+  isError: boolean
+  error: unknown
+  refetch: (options?: { throwOnError?: boolean }) => Promise<unknown>
+}): SeriesChartState {
+  return {
+    isPending: query.isPending,
+    isError: query.isError,
+    error: query.error,
+    onRetry: () => query.refetch({ throwOnError: true }),
+  }
+}
+
 /**
  * Read-only NOAA SWPC space-weather dashboard. It never writes station data;
  * the D-RAP overlay is a map-only visualisation of HAF MHz.
  */
 export function PropagationPage() {
   const navigate = useNavigate()
-  const setAsOf = useUiStore((state) => state.setAsOf)
-  const setFilters = useUiStore((state) => state.setFilters)
   const summaryQuery = usePropagationSummary()
   const summary = summaryQuery.data
 
@@ -57,96 +74,102 @@ export function PropagationPage() {
   const f107Series = usePropagationSeries('f107', 720)
   const ssnSeries = usePropagationSeries('solar_cycle_ssn_smoothed', 8760)
 
+  const kpState = seriesChartState(kpSeries)
+  const speedState = seriesChartState(speedSeries)
+  const densityState = seriesChartState(densitySeries)
+  const btState = seriesChartState(btSeries)
+  const bzState = seriesChartState(bzSeries)
+  const xrayState = seriesChartState(xraySeries)
+  const protonState = seriesChartState(protonSeries)
+  const f107State = seriesChartState(f107Series)
+  const ssnState = seriesChartState(ssnSeries)
+
   function showDrapOnMap() {
-    // The D-RAP grid is current-state only, so leave historical mode before
-    // enabling the overlay; otherwise the toggle would stay hidden on the map.
-    setAsOf(null)
-    setFilters({ showDrapHaf: true })
-    navigate('/map')
+    // The D-RAP grid is current-state only, so the map link opens live and
+    // carries the canonical default layers plus the D-RAP overlay. Content
+    // pages no longer mutate pre-navigation global map state.
+    const layers = defaultMapLayersWith('drap-haf')
+    navigate(mapHref({ asOf: null, layers }))
   }
 
   return (
     <section
       data-testid="propagation-page"
-      aria-labelledby="propagation-title"
-      className="flex h-full flex-col gap-4 overflow-y-auto p-6"
+      aria-label="Propagacja"
+      className="@container flex min-w-0 flex-col gap-4"
     >
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex flex-col gap-1">
-          <h2 id="propagation-title" className="text-lg font-semibold">
-            Propagacja
-          </h2>
-          <p className="max-w-3xl text-sm text-muted-foreground">
-            Warunki jonosferyczne i aktywność słoneczna z NOAA SWPC. Dane
-            orientacyjne; warunki HF mogą się zmieniać lokalnie.
-          </p>
-        </div>
-        <Badge variant="outline">NOAA SWPC</Badge>
-      </header>
+      <PageHeader
+        title="Propagacja"
+        description="Warunki jonosferyczne i aktywność słoneczna z NOAA SWPC. Dane orientacyjne; warunki HF mogą się zmieniać lokalnie."
+        actions={<Badge variant="outline">NOAA SWPC</Badge>}
+      />
 
-      {summaryQuery.isError ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
-        >
-          <p>
-            {summary
-              ? 'Nie udało się odświeżyć podsumowania. Pokazuję ostatnie znane dane.'
-              : 'Nie udało się pobrać danych propagacji.'}
-          </p>
-          <button
-            type="button"
-            className="mt-2 min-h-8 underline underline-offset-4"
-            onClick={() => void summaryQuery.refetch()}
-          >
-            Spróbuj ponownie
-          </button>
-        </div>
-      ) : null}
+      <QueryState
+        isPending={summaryQuery.isPending && !summary}
+        isError={summaryQuery.isError && !summary}
+        error={summaryQuery.error}
+        onRetry={() => summaryQuery.refetch({ throwOnError: true })}
+        errorFallback="Nie udało się pobrać danych propagacji."
+        loading={<LoadingCards />}
+      >
+        {summary ? (
+          <>
+            {summaryQuery.isError ? (
+              <ErrorState
+                message="Nie udało się odświeżyć podsumowania. Pokazuję ostatnie znane dane."
+                onRetry={() => summaryQuery.refetch({ throwOnError: true })}
+              />
+            ) : null}
 
-      {summaryQuery.isPending && !summary ? <LoadingCards /> : null}
+            <HfConditionsHero summary={summary} />
 
-      {summary ? (
-        <>
-          <HfConditionsHero summary={summary} />
+            <div className="grid min-w-0 gap-4 @5xl:grid-cols-2">
+              <GeomagneticCard
+                card={summary.geomagnetic}
+                scales={summary.scales}
+                series={kpSeries.data}
+                seriesState={kpState}
+              />
+              <SolarWindCard
+                card={summary.solar_wind}
+                speedSeries={speedSeries.data}
+                densitySeries={densitySeries.data}
+                btSeries={btSeries.data}
+                bzSeries={bzSeries.data}
+                speedState={speedState}
+                densityState={densityState}
+                btState={btState}
+                bzState={bzState}
+              />
+              <XrayCard
+                card={summary.xray}
+                scales={summary.scales}
+                series={xraySeries.data}
+                seriesState={xrayState}
+              />
+              <ProtonCard
+                card={summary.proton}
+                scales={summary.scales}
+                series={protonSeries.data}
+                seriesState={protonState}
+              />
+              <DrapCard
+                card={summary.drap}
+                onShowOnMap={showDrapOnMap}
+              />
+              <SolarCycleCard
+                card={summary.f107}
+                f107Series={f107Series.data}
+                ssnSeries={ssnSeries.data}
+                f107State={f107State}
+                ssnState={ssnState}
+              />
+            </div>
 
-          <div className="grid gap-4 lg:grid-cols-2">
-            <GeomagneticCard
-              card={summary.geomagnetic}
-              scales={summary.scales}
-              series={kpSeries.data}
-            />
-            <SolarWindCard
-              card={summary.solar_wind}
-              speedSeries={speedSeries.data}
-              densitySeries={densitySeries.data}
-              btSeries={btSeries.data}
-              bzSeries={bzSeries.data}
-            />
-            <XrayCard
-              card={summary.xray}
-              scales={summary.scales}
-              series={xraySeries.data}
-            />
-            <ProtonCard
-              card={summary.proton}
-              scales={summary.scales}
-              series={protonSeries.data}
-            />
-            <DrapCard
-              card={summary.drap}
-              onShowOnMap={showDrapOnMap}
-            />
-            <SolarCycleCard
-              card={summary.f107}
-              f107Series={f107Series.data}
-              ssnSeries={ssnSeries.data}
-            />
-          </div>
-
-          <AlertsCard card={summary.alerts} />
-        </>
-      ) : null}
+            <AlertsCard card={summary.alerts} />
+          </>
+        ) : null}
+      </QueryState>
 
       <p
         data-testid="propagation-attribution"

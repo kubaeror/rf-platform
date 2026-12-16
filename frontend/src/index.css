@@ -1,9 +1,35 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "@fontsource-variable/geist";
 
 @custom-variant dark (&:is(.dark *));
+
+/* Load only the latin and latin-ext subsets of Nunito Sans Variable. */
+@font-face {
+  font-family: "Nunito Sans Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200 1000;
+  src: url("@fontsource-variable/nunito-sans/files/nunito-sans-latin-ext-wght-normal.woff2")
+    format("woff2-variations");
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+    U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB,
+    U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Nunito Sans Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200 1000;
+  src: url("@fontsource-variable/nunito-sans/files/nunito-sans-latin-wght-normal.woff2")
+    format("woff2-variations");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+    U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212,
+    U+2215, U+FEFF, U+FFFD;
+}
 
 @theme inline {
   --color-background: var(--background);
@@ -22,9 +48,12 @@
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
   --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-info: var(--info);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-overlay: var(--overlay);
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar-primary: var(--sidebar-primary);
@@ -38,7 +67,9 @@
   --color-chart-3: var(--chart-3);
   --color-chart-4: var(--chart-4);
   --color-chart-5: var(--chart-5);
-  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-sans:
+    "Nunito Sans Variable", ui-sans-serif, system-ui, -apple-system,
+    "Segoe UI", Roboto, sans-serif;
   --font-heading: var(--font-sans);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
@@ -49,42 +80,92 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
-:root,
+:root {
+  color-scheme: light;
+  --background: oklch(99% .003 225);
+  --foreground: oklch(13% .012 225);
+  --card: oklch(99% .002 225);
+  --card-foreground: oklch(13% .012 225);
+  --popover: oklch(99% .002 225);
+  --popover-foreground: oklch(13% .012 225);
+  --primary: oklch(40% .09 230);
+  --primary-foreground: oklch(98% .003 225);
+  --secondary: oklch(96% .006 225);
+  --secondary-foreground: oklch(13% .012 225);
+  --muted: oklch(96% .006 225);
+  --muted-foreground: oklch(49.5% .01 225);
+  --accent: oklch(96% .006 225);
+  --accent-foreground: oklch(13% .012 225);
+  --destructive: oklch(50% .2 27);
+  --success: oklch(44% .14 155);
+  --warning: oklch(44% .13 70);
+  --info: oklch(44% .13 235);
+  --border: oklch(91% .006 225);
+  --input: oklch(91% .006 225);
+  --ring: oklch(40% .09 230);
+  --overlay: oklch(13% .012 225 / .45);
+  --chart-1: oklch(55% .16 230);
+  --chart-2: oklch(72% .17 55);
+  --chart-3: oklch(62% .18 155);
+  --chart-4: oklch(60% .24 350);
+  --chart-5: oklch(55% .17 22);
+  --sidebar: oklch(97.5% .004 225);
+  --sidebar-foreground: oklch(13% .012 225);
+  --sidebar-primary: oklch(40% .09 230);
+  --sidebar-primary-foreground: oklch(98% .005 225);
+  --sidebar-accent: oklch(96% .006 225);
+  --sidebar-accent-foreground: oklch(13% .012 225);
+  --sidebar-border: oklch(91% .006 225);
+  --sidebar-ring: oklch(40% .09 230);
+  --radius: .625rem;
+}
+
 .dark {
   color-scheme: dark;
-  --background: oklch(0.16 0.012 265);
-  --foreground: oklch(0.96 0.004 265);
-  --card: oklch(0.2 0.014 265);
-  --card-foreground: oklch(0.96 0.004 265);
-  --popover: oklch(0.2 0.014 265);
-  --popover-foreground: oklch(0.96 0.004 265);
-  --primary: oklch(0.72 0.14 190);
-  --primary-foreground: oklch(0.16 0.012 265);
-  --secondary: oklch(0.27 0.016 265);
-  --secondary-foreground: oklch(0.96 0.004 265);
-  --muted: oklch(0.27 0.016 265);
-  --muted-foreground: oklch(0.7 0.012 265);
-  --accent: oklch(0.3 0.02 265);
-  --accent-foreground: oklch(0.96 0.004 265);
-  --destructive: oklch(0.62 0.2 25);
-  --success: oklch(0.75 0.16 145);
-  --border: oklch(0.3 0.014 265);
-  --input: oklch(0.3 0.014 265);
-  --ring: oklch(0.72 0.14 190);
-  --chart-1: oklch(0.72 0.14 190);
-  --chart-2: oklch(0.75 0.16 145);
-  --chart-3: oklch(0.8 0.15 85);
-  --chart-4: oklch(0.65 0.18 25);
-  --chart-5: oklch(0.6 0.16 300);
-  --sidebar: oklch(0.18 0.013 265);
-  --sidebar-foreground: oklch(0.96 0.004 265);
-  --sidebar-primary: oklch(0.72 0.14 190);
-  --sidebar-primary-foreground: oklch(0.16 0.012 265);
-  --sidebar-accent: oklch(0.27 0.016 265);
-  --sidebar-accent-foreground: oklch(0.96 0.004 265);
-  --sidebar-border: oklch(0.3 0.014 265);
-  --sidebar-ring: oklch(0.72 0.14 190);
-  --radius: 0.5rem;
+  --background: oklch(14.5% .008 225);
+  --foreground: oklch(97% .003 225);
+  --card: oklch(20% .008 225);
+  --card-foreground: oklch(97% .003 225);
+  --popover: oklch(20% .008 225);
+  --popover-foreground: oklch(97% .003 225);
+  --primary: oklch(65% .1 230);
+  --primary-foreground: oklch(13% .008 225);
+  --secondary: oklch(26.5% .008 225);
+  --secondary-foreground: oklch(97% .003 225);
+  --muted: oklch(26.5% .008 225);
+  --muted-foreground: oklch(66.5% .003 225);
+  --accent: oklch(36.5% .008 225);
+  --accent-foreground: oklch(97% .003 225);
+  --destructive: oklch(70.4% .191 22.216);
+  --success: oklch(72% .15 155);
+  --warning: oklch(80% .14 80);
+  --info: oklch(74% .12 235);
+  --border: oklch(100% 0 0 / .1);
+  --input: oklch(100% 0 0 / .15);
+  --ring: oklch(65% .1 230);
+  --overlay: oklch(0% 0 0 / .7);
+  --chart-1: oklch(65% .16 230);
+  --chart-2: oklch(78% .15 55);
+  --chart-3: oklch(68% .18 155);
+  --chart-4: oklch(68% .22 350);
+  --chart-5: oklch(62% .16 22);
+  --sidebar: oklch(20% .008 225);
+  --sidebar-foreground: oklch(97% .003 225);
+  --sidebar-primary: oklch(65% .1 230);
+  --sidebar-primary-foreground: oklch(13% .008 225);
+  --sidebar-accent: oklch(26.5% .008 225);
+  --sidebar-accent-foreground: oklch(97% .003 225);
+  --sidebar-border: oklch(100% 0 0 / .1);
+  --sidebar-ring: oklch(65% .1 230);
+}
+
+@keyframes rf-sparkline-fade {
+  from {
+    opacity: 0.35;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 @layer base {
@@ -101,5 +182,224 @@
   body {
     @apply bg-background text-foreground font-sans antialiased;
     margin: 0;
+  }
+}
+
+/* Map-marker popups use raw HTML inside MapLibre's Popup. Keep every
+   `.rf-popup*` class on theme tokens and constrain long values to the
+   viewport.
+
+   MapLibre's stylesheet is imported from the lazy /map chunk, so it can be
+   appended to <head> after this entry stylesheet. Every MapLibre override is
+   therefore scoped under .maplibregl-map with higher specificity than the
+   library default (including anchor-specific popup tips, compact attribution
+   and close-button hover/focus rules) so stylesheet order cannot defeat it. */
+.maplibregl-map .maplibregl-popup {
+  max-width: calc(100vw - 1rem);
+}
+
+.maplibregl-map .maplibregl-popup .maplibregl-popup-content {
+  max-width: min(24rem, calc(100vw - 1.5rem));
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 10px 30px -12px color-mix(in oklch, var(--foreground) 35%, transparent);
+}
+
+.maplibregl-map .maplibregl-popup-anchor-top .maplibregl-popup-tip,
+.maplibregl-map .maplibregl-popup-anchor-top-left .maplibregl-popup-tip,
+.maplibregl-map .maplibregl-popup-anchor-top-right .maplibregl-popup-tip {
+  border-bottom-color: var(--popover);
+}
+
+.maplibregl-map .maplibregl-popup-anchor-bottom .maplibregl-popup-tip,
+.maplibregl-map .maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip,
+.maplibregl-map .maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip {
+  border-top-color: var(--popover);
+}
+
+.maplibregl-map .maplibregl-popup-anchor-left .maplibregl-popup-tip {
+  border-right-color: var(--popover);
+}
+
+.maplibregl-map .maplibregl-popup-anchor-right .maplibregl-popup-tip {
+  border-left-color: var(--popover);
+}
+
+.maplibregl-map .maplibregl-popup .maplibregl-popup-close-button {
+  display: inline-flex;
+  min-width: 2rem;
+  min-height: 2rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: calc(var(--radius) * 0.8);
+  background-color: transparent;
+  color: var(--popover-foreground);
+  font-size: 1.25rem;
+  line-height: 1;
+}
+
+.maplibregl-map .maplibregl-popup .maplibregl-popup-close-button:hover,
+.maplibregl-map .maplibregl-popup .maplibregl-popup-close-button:focus-visible {
+  background-color: var(--muted);
+  color: var(--popover-foreground);
+  outline: none;
+  box-shadow: 0 0 0 2px var(--ring);
+}
+
+.rf-popup {
+  display: grid;
+  gap: 0.5rem;
+  max-width: min(22rem, calc(100vw - 2rem));
+  max-height: min(24rem, 55vh);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  padding: 0.125rem;
+  color: var(--popover-foreground);
+  font-family: var(--font-sans);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  hyphens: auto;
+}
+
+.rf-popup dl {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  gap: 0.25rem 0.75rem;
+  margin: 0;
+}
+
+.rf-popup dt {
+  min-width: 0;
+  color: var(--muted-foreground);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.rf-popup dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--popover-foreground);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: normal;
+}
+
+.rf-popup p {
+  margin: 0;
+}
+
+.rf-popup__raw {
+  display: block;
+  margin-top: 0.2rem;
+  color: var(--muted-foreground);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.6875rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  user-select: all;
+}
+
+.rf-popup__title {
+  color: var(--foreground);
+  font-size: 0.9375rem;
+  font-weight: 700;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.rf-popup__section {
+  margin: 0.125rem 0 0;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.rf-popup__warning {
+  padding: 0.4rem 0.55rem;
+  border-left: 3px solid var(--warning);
+  border-radius: calc(var(--radius) * 0.6);
+  background: color-mix(in oklch, var(--warning) 14%, transparent);
+  color: var(--warning);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.rf-popup__source {
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.rf-popup__link {
+  font-size: 0.75rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.rf-popup a {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.rf-popup__aqi {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.rf-popup__aqi--missing {
+  color: var(--muted-foreground) !important;
+}
+
+/* MapLibre scale/attribution controls follow the theme tokens. */
+.maplibregl-map .maplibregl-ctrl.maplibregl-ctrl-scale {
+  border-color: var(--border);
+  background-color: color-mix(in oklch, var(--background) 85%, transparent);
+  color: var(--foreground);
+}
+
+.maplibregl-map .maplibregl-ctrl.maplibregl-ctrl-attrib,
+.maplibregl-map .maplibregl-ctrl.maplibregl-ctrl-attrib.maplibregl-compact,
+.maplibregl-map .maplibregl-ctrl.maplibregl-ctrl-attrib.maplibregl-compact-show {
+  background-color: color-mix(in oklch, var(--background) 85%, transparent);
+  color: var(--foreground);
+  font-size: 0.6875rem;
+}
+
+.maplibregl-map .maplibregl-ctrl.maplibregl-ctrl-attrib a,
+.maplibregl-map .maplibregl-ctrl.maplibregl-ctrl-attrib a:hover,
+.maplibregl-map .maplibregl-ctrl.maplibregl-ctrl-attrib a:focus-visible {
+  color: var(--foreground);
+}
+
+.maplibregl-map .maplibregl-ctrl .maplibregl-ctrl-attrib-button {
+  color: var(--foreground);
+}
+
+@media (pointer: coarse) {
+  .maplibregl-map .maplibregl-ctrl-group button,
+  .maplibregl-map .maplibregl-popup .maplibregl-popup-close-button,
+  .maplibregl-map .maplibregl-ctrl .maplibregl-ctrl-attrib-button {
+    min-width: 44px;
+    min-height: 44px;
   }
 }

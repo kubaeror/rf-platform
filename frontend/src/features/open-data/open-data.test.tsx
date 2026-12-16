@@ -1,11 +1,10 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { OpenDataPage } from '@/routes/OpenDataPage'
 import { server } from '@/test/msw'
-import { renderWithProviders } from '@/test/render'
+import { renderApp } from '@/test/render'
 import type {
   AirQualityStation,
   AirQualitySummary,
@@ -29,6 +28,7 @@ import type {
 } from '@/types/api'
 import { DAB_ATTRIBUTION } from '@/features/broadcast/dab'
 import { DVB_ATTRIBUTION } from '@/features/broadcast/dvb'
+import { LORAWAN_PENDING_TITLE } from '@/lib/lorawan'
 import {
   AMATEUR_BRANDMEISTER_ATTRIBUTION,
   AMATEUR_DVREF_PENDING,
@@ -71,8 +71,25 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   document.cookie = 'rf_csrf=; Max-Age=0; path=/'
 })
+
+function installMobileMatchMedia() {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn((query: string) => ({
+      matches: query === '(max-width: 767px)',
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  )
+}
 
 function makeOperator(
   overrides: Partial<ExternalOperator> = {},
@@ -770,8 +787,8 @@ function atlasProbesHandler() {
   })
 }
 
-function renderPage() {
-  return renderWithProviders(<OpenDataPage />, { route: '/open-data' })
+function renderPage(route = '/open-data/operators') {
+  return renderApp({ route })
 }
 
 async function selectOption(
@@ -784,7 +801,7 @@ async function selectOption(
 }
 
 describe('OpenDataPage', () => {
-  it('renders the tabs and switches between datasets', async () => {
+  it('renders the operators section and navigates between sections', async () => {
     const user = userEvent.setup()
     server.use(
       operatorsHandler(() => [makeOperator()]),
@@ -796,8 +813,12 @@ describe('OpenDataPage', () => {
     renderPage()
 
     expect(
-      await screen.findByRole('tab', { name: 'Operatorzy' }),
-    ).toHaveAttribute('aria-selected', 'true')
+      await screen.findByRole('heading', { level: 1, name: 'Dane otwarte' }),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'Operatorzy' }),
+    ).toHaveAttribute('aria-current', 'page')
     expect(await screen.findByText('Orange Polska')).toBeInTheDocument()
     expect(screen.getByText('5261040828')).toBeInTheDocument()
     expect(screen.getByText('PSTN, VOIP')).toBeInTheDocument()
@@ -806,61 +827,63 @@ describe('OpenDataPage', () => {
       screen.getByText(/Urząd Komunikacji Elektronicznej/),
     ).toBeInTheDocument()
 
-    await user.click(screen.getByRole('tab', { name: 'Urządzenia' }))
+    await user.click(await screen.findByRole('link', { name: 'Urządzenia' }))
 
-    expect(
-      await screen.findByRole('tab', { name: 'Urządzenia' }),
-    ).toHaveAttribute('aria-selected', 'true')
     expect(await screen.findByText('ACME Radio')).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'Urządzenia' }),
+    ).toHaveAttribute('aria-current', 'page')
     expect(
       within(screen.getByTestId('open-data-equipment')).getByText(
         /CC BY 4\.0/,
       ),
     ).toBeInTheDocument()
 
-    await user.click(screen.getByRole('tab', { name: 'Numeracja' }))
+    await user.click(screen.getByRole('link', { name: 'Numeracja' }))
 
-    expect(
-      await screen.findByRole('tab', { name: 'Numeracja' }),
-    ).toHaveAttribute('aria-selected', 'true')
     expect(await screen.findByText('12(5,7)')).toBeInTheDocument()
-
-    await user.click(screen.getByRole('tab', { name: 'Satelity' }))
-
     expect(
-      await screen.findByRole('tab', { name: 'Satelity' }),
-    ).toHaveAttribute('aria-selected', 'true')
+      screen.getByRole('link', { name: 'Numeracja' }),
+    ).toHaveAttribute('aria-current', 'page')
+
+    await user.click(screen.getByRole('link', { name: 'Satelity' }))
+
     expect(await screen.findByText('ISS')).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'Satelity' }),
+    ).toHaveAttribute('aria-current', 'page')
     expect(screen.getByText('25544')).toBeInTheDocument()
     expect(screen.getByText('Na orbicie')).toBeInTheDocument()
-    expect(screen.getByText('amateur')).toBeInTheDocument()
+    expect(screen.getByText('Amatorski')).toBeInTheDocument()
+    expect(screen.queryByText('amateur')).not.toBeInTheDocument()
     expect(screen.getByText(/CC BY-SA 4\.0/)).toBeInTheDocument()
   })
 
-  it('opens the LoRaWAN tab with the pending-permission banner', async () => {
-    const user = userEvent.setup()
+  it('opens the LoRaWAN section with the pending-permission banner', async () => {
     server.use(lorawanHandler())
 
-    renderPage()
-
-    await user.click(await screen.findByRole('tab', { name: 'LoRaWAN' }))
+    renderPage('/open-data/lorawan')
 
     expect(await screen.findByTestId('open-data-lorawan')).toBeInTheDocument()
     expect(
       await screen.findByText(/oczekuje na pisemną zgodę/i),
     ).toBeInTheDocument()
-    expect(screen.getByText('Pending data-reuse permission')).toBeInTheDocument()
+    expect(screen.getByText(LORAWAN_PENDING_TITLE)).toBeInTheDocument()
+    expect(
+      screen.queryByText('Pending data-reuse permission'),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getAllByRole('heading', { level: 2 }),
+    ).toHaveLength(1)
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'LoRaWAN' }),
+    ).toBeInTheDocument()
   })
 
-  it('opens the air-quality tab with GIOŚ attribution and stations', async () => {
-    const user = userEvent.setup()
+  it('opens the air-quality section with GIOŚ attribution and stations', async () => {
     server.use(airQualitySummaryHandler(), airQualityHandler())
 
-    renderPage()
-
-    await user.click(
-      await screen.findByRole('tab', { name: 'Jakość powietrza' }),
-    )
+    renderPage('/open-data/air-quality')
 
     expect(
       await screen.findByTestId('open-data-air-quality'),
@@ -872,17 +895,19 @@ describe('OpenDataPage', () => {
     expect(screen.getByTestId('air-quality-provenance')).toHaveTextContent(
       'CC BY 4.0',
     )
+    expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1)
+    expect(
+      screen.getByRole('heading', {
+        level: 2,
+        name: 'Jakość powietrza',
+      }),
+    ).toBeInTheDocument()
   })
 
-  it('opens the Radiofonia DAB+ tab with UKE sites and attribution', async () => {
-    const user = userEvent.setup()
+  it('opens the Radiofonia DAB+ section with UKE sites and attribution', async () => {
     server.use(dabSummaryHandler(), dabSitesHandler(), dabNetworksHandler())
 
-    renderPage()
-
-    await user.click(
-      await screen.findByRole('tab', { name: 'Radiofonia DAB+' }),
-    )
+    renderPage('/open-data/dab')
 
     expect(await screen.findByTestId('open-data-dab')).toBeInTheDocument()
     expect(await screen.findByText('RTCN Warszawa')).toBeInTheDocument()
@@ -891,31 +916,40 @@ describe('OpenDataPage', () => {
       DAB_ATTRIBUTION,
     )
     expect(screen.getByTestId('dab-summary')).toHaveTextContent('Stacje: 99')
+    expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1)
+    expect(
+      screen.getByRole('heading', {
+        level: 2,
+        name: 'Radiofonia DAB+',
+      }),
+    ).toBeInTheDocument()
   })
 
-  it('opens the Telewizja DVB-T tab with UKE sites and attribution', async () => {
-    const user = userEvent.setup()
+  it('opens the Telewizja DVB-T section with UKE sites and attribution', async () => {
     server.use(dvbSummaryHandler(), dvbSitesHandler(), dvbNetworksHandler())
 
-    renderPage()
-
-    await user.click(
-      await screen.findByRole('tab', { name: 'Telewizja DVB-T' }),
-    )
+    renderPage('/open-data/dvb')
 
     expect(await screen.findByTestId('open-data-dvb')).toBeInTheDocument()
     expect(
-      await screen.findByRole('tab', { name: 'Telewizja DVB-T' }),
-    ).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByText('TV-84')).toBeInTheDocument()
+      screen.getByRole('link', { name: 'Telewizja DVB-T' }),
+    ).toHaveAttribute('aria-current', 'page')
+    expect(await screen.findByText('TV-84')).toBeInTheDocument()
     expect(screen.getByTestId('dvb-provenance')).toHaveTextContent(
       DVB_ATTRIBUTION,
     )
     expect(screen.getByTestId('dvb-summary')).toHaveTextContent('Stacje: 629')
     expect(screen.queryByText(/5G/)).not.toBeInTheDocument()
+    expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1)
+    expect(
+      screen.getByRole('heading', {
+        level: 2,
+        name: 'Telewizja DVB-T',
+      }),
+    ).toBeInTheDocument()
   })
 
-  it('opens the Sieci amatorskie tab with its three sections', async () => {
+  it('opens the Sieci amatorskie section with its three sections', async () => {
     const user = userEvent.setup()
     server.use(
       amateurNetworksHandler(),
@@ -924,24 +958,27 @@ describe('OpenDataPage', () => {
       amateurReflectorsHandler(),
     )
 
-    renderPage()
-
-    await user.click(
-      await screen.findByRole('tab', { name: 'Sieci amatorskie' }),
-    )
+    renderPage('/open-data/amateur')
 
     expect(
-      await screen.findByRole('button', { name: 'Talkgrupy' }),
-    ).toHaveAttribute('aria-pressed', 'true')
+      await screen.findByRole('radio', { name: 'Talkgrupy' }),
+    ).toHaveAttribute('aria-checked', 'true')
     expect(await screen.findByText('Poland')).toBeInTheDocument()
     expect(screen.getByTestId('amateur-attribution')).toHaveTextContent(
       AMATEUR_BRANDMEISTER_ATTRIBUTION,
     )
+    expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1)
+    expect(
+      screen.getByRole('heading', {
+        level: 2,
+        name: 'Sieci amatorskie',
+      }),
+    ).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Węzły' }))
+    await user.click(screen.getByRole('radio', { name: 'Węzły' }))
     expect(await screen.findByText('SR5PZK')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Reflektory' }))
+    await user.click(screen.getByRole('radio', { name: 'Reflektory' }))
     expect(await screen.findByText('M17-PL1')).toBeInTheDocument()
     expect(screen.getByTestId('amateur-attribution')).toHaveTextContent(
       AMATEUR_M17_ATTRIBUTION,
@@ -951,17 +988,21 @@ describe('OpenDataPage', () => {
     )
   })
 
-  it('opens the Infrastruktura sieci tab with Atlas probes and the pending PeeringDB note', async () => {
-    const user = userEvent.setup()
+  it('opens the Infrastruktura sieci section with Atlas probes and the pending PeeringDB note', async () => {
     server.use(atlasSourcesHandler(), atlasProbesHandler())
 
-    renderPage()
-
-    await user.click(
-      await screen.findByRole('tab', { name: 'Infrastruktura sieci' }),
-    )
+    renderPage('/open-data/atlas')
 
     expect(await screen.findByTestId('open-data-atlas')).toBeInTheDocument()
+    expect(
+      screen.getAllByRole('heading', { level: 2 }),
+    ).toHaveLength(1)
+    expect(
+      screen.getByRole('heading', {
+        level: 2,
+        name: 'Infrastruktura sieci',
+      }),
+    ).toBeInTheDocument()
     expect(await screen.findByTestId('atlas-probes-table')).toBeInTheDocument()
     expect(screen.getByText('1001')).toBeInTheDocument()
     expect(screen.getByText('Połączony')).toBeInTheDocument()
@@ -991,8 +1032,7 @@ describe('OpenDataPage', () => {
     ).not.toBeInTheDocument()
   })
 
-  it('opens the Link-outy tab without fetching any external source', async () => {
-    const user = userEvent.setup()
+  it('opens the external links section without fetching any external source', async () => {
     const requests = [
       operatorRequests,
       equipmentRequests,
@@ -1003,13 +1043,15 @@ describe('OpenDataPage', () => {
     ]
     const before = requests.map((list) => list.length)
 
-    renderPage()
-
-    await user.click(await screen.findByRole('tab', { name: 'Link-outy' }))
+    renderPage('/open-data/external')
 
     expect(
-      await screen.findByRole('heading', { name: 'Link-outy do źródeł' }),
+      await screen.findByRole('heading', { name: 'Linki zewnętrzne' }),
     ).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'Linki zewnętrzne' }),
+    ).toHaveAttribute('aria-current', 'page')
+    expect(screen.getAllByTestId('external-source-card')).toHaveLength(11)
     expect(
       screen.getByRole('link', { name: 'Otwórz GPSJam w nowej karcie' }),
     ).toHaveAttribute('href', 'https://gpsjam.org')
@@ -1022,7 +1064,7 @@ describe('OpenDataPage', () => {
     )
   })
 
-  it('opens the Morze tab with its sections, tables and attribution', async () => {
+  it('opens the Morze section with its sections, tables and attribution', async () => {
     const user = userEvent.setup()
     server.use(
       maritimeZonesHandler(),
@@ -1032,14 +1074,12 @@ describe('OpenDataPage', () => {
       maritimeHabitatsHandler(),
     )
 
-    renderPage()
-
-    await user.click(await screen.findByRole('tab', { name: 'Morze' }))
+    renderPage('/open-data/maritime')
 
     expect(await screen.findByTestId('open-data-maritime')).toBeInTheDocument()
     expect(
-      screen.getByRole('button', { name: 'Strefy i porty' }),
-    ).toHaveAttribute('aria-pressed', 'true')
+      screen.getByRole('radio', { name: 'Strefy i porty' }),
+    ).toHaveAttribute('aria-checked', 'true')
     expect(
       await screen.findByText('Polska strefa ekonomiczna'),
     ).toBeInTheDocument()
@@ -1047,11 +1087,15 @@ describe('OpenDataPage', () => {
     expect(screen.getByTestId('maritime-attribution')).toHaveTextContent(
       MARITIME_SIPAM_ATTRIBUTION,
     )
+    expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1)
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Morze' }),
+    ).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Bezpieczeństwo' }))
+    await user.click(screen.getByRole('radio', { name: 'Bezpieczeństwo' }))
     expect(await screen.findByText('Wrak testowy')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Dno morskie' }))
+    await user.click(screen.getByRole('radio', { name: 'Dno morskie' }))
     expect(
       await screen.findByTestId('maritime-bathymetry-warning'),
     ).toHaveTextContent('nie do nawigacji')
@@ -1098,10 +1142,7 @@ describe('OpenDataPage', () => {
       ]),
     )
 
-    renderPage()
-    await user.click(
-      await screen.findByRole('tab', { name: 'Urządzenia' }),
-    )
+    renderPage('/open-data/equipment')
     await user.click(
       await screen.findByRole('button', {
         name: 'Szczegóły urządzenia ACME Radio',
@@ -1116,6 +1157,16 @@ describe('OpenDataPage', () => {
     expect(within(drawer).getByText('52.4064')).toBeInTheDocument()
     expect(within(drawer).getByText('Station Two')).toBeInTheDocument()
     expect(within(drawer).getByText(/CC BY 4\.0/)).toBeInTheDocument()
+    expect(within(drawer).getByText('Wysoka')).toBeInTheDocument()
+    expect(
+      within(drawer).getByText('UKE — rejestr urządzeń niezlicencjonowanych'),
+    ).toBeInTheDocument()
+    expect(
+      within(drawer).queryByText('UKE_UNLICENSED_EQUIPMENT'),
+    ).not.toBeInTheDocument()
+    expect(
+      within(drawer).getByRole('button', { name: 'Zamknij' }),
+    ).toBeInTheDocument()
     expect(detailRequests).toHaveLength(1)
     expect(detailRequests[0]?.pathname).toBe(`/api/v1/equipment/${equipment.id}`)
   })
@@ -1138,13 +1189,16 @@ describe('OpenDataPage', () => {
       ]),
     )
 
-    renderPage()
-    await user.click(await screen.findByRole('tab', { name: 'Numeracja' }))
+    renderPage('/open-data/numbering')
 
     expect(await screen.findByText('12(5,7)')).toBeInTheDocument()
     expect(screen.getByText('01')).toBeInTheDocument()
 
-    await selectOption(user, 'Filtr kategorii numeracji', 'PSTN')
+    await selectOption(
+      user,
+      'Filtr kategorii numeracji',
+      'Telefonia stacjonarna',
+    )
 
     await waitFor(() => {
       expect(numberingRequests.at(-1)?.searchParams.get('category')).toBe('PSTN')
@@ -1157,8 +1211,7 @@ describe('OpenDataPage', () => {
     const user = userEvent.setup()
     server.use(satelliteHandler(() => [makeSatellite()]))
 
-    renderPage()
-    await user.click(await screen.findByRole('tab', { name: 'Satelity' }))
+    renderPage('/open-data/satellites')
 
     await user.type(
       await screen.findByRole('searchbox', { name: 'Szukaj satelity' }),
@@ -1169,7 +1222,7 @@ describe('OpenDataPage', () => {
       expect(satelliteRequests.at(-1)?.searchParams.get('offset')).toBe('0')
     })
 
-    await selectOption(user, 'Filtr kategorii satelitów', 'amateur')
+    await selectOption(user, 'Filtr kategorii satelitów', 'Amatorski')
     await waitFor(() => {
       expect(satelliteRequests.at(-1)?.searchParams.get('category')).toBe(
         'amateur',
@@ -1196,7 +1249,7 @@ describe('OpenDataPage', () => {
     })
   })
 
-  it('shows the not-yet-run empty state on every tab', async () => {
+  it('shows the not-yet-run empty state on the first-group sections', async () => {
     const user = userEvent.setup()
     server.use(
       operatorsHandler(() => []),
@@ -1211,17 +1264,32 @@ describe('OpenDataPage', () => {
       await screen.findByText(/worker nie uruchomił się jeszcze/i),
     ).toBeInTheDocument()
 
-    await user.click(screen.getByRole('tab', { name: 'Urządzenia' }))
+    await user.click(screen.getByRole('link', { name: 'Urządzenia' }))
+    await waitFor(() => {
+      expect(
+        screen.getByRole('link', { name: 'Urządzenia' }),
+      ).toHaveAttribute('aria-current', 'page')
+    })
     expect(
       await screen.findByText(/worker nie uruchomił się jeszcze/i),
     ).toBeInTheDocument()
 
-    await user.click(screen.getByRole('tab', { name: 'Numeracja' }))
+    await user.click(screen.getByRole('link', { name: 'Numeracja' }))
+    await waitFor(() => {
+      expect(
+        screen.getByRole('link', { name: 'Numeracja' }),
+      ).toHaveAttribute('aria-current', 'page')
+    })
     expect(
       await screen.findByText(/worker nie uruchomił się jeszcze/i),
     ).toBeInTheDocument()
 
-    await user.click(screen.getByRole('tab', { name: 'Satelity' }))
+    await user.click(screen.getByRole('link', { name: 'Satelity' }))
+    await waitFor(() => {
+      expect(
+        screen.getByRole('link', { name: 'Satelity' }),
+      ).toHaveAttribute('aria-current', 'page')
+    })
     expect(
       await screen.findByText(/worker nie uruchomił się jeszcze/i),
     ).toBeInTheDocument()
@@ -1243,4 +1311,343 @@ describe('OpenDataPage', () => {
     expect(screen.queryByTestId('access-denied')).not.toBeInTheDocument()
     expect(await screen.findByText('Orange Polska')).toBeInTheDocument()
   })
+
+  it('restores filters and page from the URL and follows back navigation', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get('/api/v1/external-operators', ({ request }) => {
+        const url = new URL(request.url)
+        operatorRequests.push(url)
+        return HttpResponse.json({
+          items: [makeOperator()],
+          total: 120,
+          limit: 50,
+          offset: Number(url.searchParams.get('offset') ?? 0),
+        })
+      }),
+    )
+
+    const { router } = renderPage(
+      '/open-data/operators?q=Orange+Polska&status=active&page=2',
+    )
+
+    const searchbox = await screen.findByRole('searchbox', {
+      name: 'Szukaj operatora',
+    })
+    expect(searchbox).toHaveValue('Orange Polska')
+    expect(await screen.findByText('Orange Polska')).toBeInTheDocument()
+    expect(await screen.findByText('Strona 2 z 3')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(operatorRequests.at(-1)?.searchParams.get('q')).toBe(
+        'Orange Polska',
+      )
+      expect(operatorRequests.at(-1)?.searchParams.get('status')).toBe(
+        'active',
+      )
+      expect(operatorRequests.at(-1)?.searchParams.get('offset')).toBe('50')
+    })
+
+    await selectOption(user, 'Filtr statusu operatora', 'Usunięty')
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe(
+        '?q=Orange+Polska&status=removed',
+      )
+    })
+    await waitFor(() => {
+      expect(operatorRequests.at(-1)?.searchParams.get('status')).toBe(
+        'removed',
+      )
+      expect(operatorRequests.at(-1)?.searchParams.get('offset')).toBe('0')
+    })
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe(
+        '?q=Orange+Polska&status=active&page=2',
+      )
+    })
+    expect(
+      await screen.findByRole('searchbox', { name: 'Szukaj operatora' }),
+    ).toHaveValue('Orange Polska')
+    expect(await screen.findByText('Strona 2 z 3')).toBeInTheDocument()
+  })
+
+  it('keeps the raw search draft while typing and commits a trimmed query after debounce', async () => {
+    server.use(operatorsHandler(() => [makeOperator()]))
+    const { router } = renderPage()
+
+    const searchbox = await screen.findByRole('searchbox', {
+      name: 'Szukaj operatora',
+    })
+
+    fireEvent.change(searchbox, { target: { value: 'Orange ' } })
+
+    expect(searchbox).toHaveValue('Orange ')
+    expect(router.state.location.search).toBe('')
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('?q=Orange')
+    })
+    expect(searchbox).toHaveValue('Orange ')
+    await waitFor(() => {
+      expect(operatorRequests.at(-1)?.searchParams.get('q')).toBe('Orange')
+    })
+  })
+
+  it('keeps a pending sibling draft when another debounced field commits first', async () => {
+    server.use(numberingHandler(() => [makePlan()]))
+    const { router } = renderPage('/open-data/numbering')
+
+    const provider = await screen.findByRole('searchbox', {
+      name: 'Szukaj dostawcy numeracji',
+    })
+    const zone = screen.getByRole('searchbox', {
+      name: 'Szukaj strefy numeracji',
+    })
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      fireEvent.change(provider, { target: { value: 'Orange' } })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150)
+      })
+      expect(provider).toHaveValue('Orange')
+
+      fireEvent.change(zone, { target: { value: 'Strefa 2' } })
+      expect(zone).toHaveValue('Strefa 2')
+
+      // The provider debounce fires while the zone draft is still inside its
+      // 250ms window. The sibling PUSH navigation must not cancel the zone.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100)
+      })
+      expect(router.state.location.search).toBe('?provider=Orange')
+      expect(provider).toHaveValue('Orange')
+      expect(zone).toHaveValue('Strefa 2')
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150)
+      })
+      expect(router.state.location.search).toBe(
+        '?provider=Orange&zone=Strefa+2',
+      )
+      expect(provider).toHaveValue('Orange')
+      expect(zone).toHaveValue('Strefa 2')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels a pending debounce and resets the draft when back changes other params with the same q', async () => {
+    server.use(operatorsHandler(() => [makeOperator()]))
+    const { router } = renderPage('/open-data/operators?q=Orange')
+
+    const searchbox = await screen.findByRole('searchbox', {
+      name: 'Szukaj operatora',
+    })
+    await screen.findByText('Orange Polska')
+    expect(searchbox).toHaveValue('Orange')
+
+    await act(async () => {
+      await router.navigate('/open-data/operators?q=Orange&status=removed')
+    })
+    expect(router.state.location.search).toBe(
+      '?q=Orange&status=removed',
+    )
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      fireEvent.change(searchbox, { target: { value: 'OrangeX' } })
+      expect(searchbox).toHaveValue('OrangeX')
+
+      await act(async () => {
+        await router.navigate(-1)
+      })
+
+      expect(router.state.location.search).toBe('?q=Orange')
+      expect(searchbox).toHaveValue('Orange')
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300)
+      })
+
+      expect(searchbox).toHaveValue('Orange')
+      expect(router.state.location.search).toBe('?q=Orange')
+      expect(
+        operatorRequests.some(
+          (url) => url.searchParams.get('q') === 'OrangeX',
+        ),
+      ).toBe(false)
+      expect(operatorRequests.at(-1)?.searchParams.get('q')).toBe('Orange')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('drops invalid params and canonicalizes the section URL with replace', async () => {
+    server.use(operatorsHandler(() => [makeOperator()]))
+    const { router } = renderPage(
+      '/open-data/operators?status=bogus&page=0&q=%20&extra=1',
+    )
+
+    expect(await screen.findByText('Orange Polska')).toBeInTheDocument()
+    expect(
+      screen.getByRole('searchbox', { name: 'Szukaj operatora' }),
+    ).toHaveValue('')
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('')
+    })
+    expect(operatorRequests.at(-1)?.searchParams.get('status')).toBeNull()
+    expect(operatorRequests.at(-1)?.searchParams.get('q')).toBeNull()
+    expect(operatorRequests.at(-1)?.searchParams.get('offset')).toBe('0')
+  })
+
+  it('clears search, filters and page back to the canonical section URL', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get('/api/v1/external-operators', ({ request }) => {
+        const url = new URL(request.url)
+        operatorRequests.push(url)
+        return HttpResponse.json({
+          items: [makeOperator()],
+          total: 120,
+          limit: 50,
+          offset: Number(url.searchParams.get('offset') ?? 0),
+        })
+      }),
+    )
+    const { router } = renderPage(
+      '/open-data/operators?q=Orange&status=active&page=2',
+    )
+
+    await screen.findByText('Orange Polska')
+    await user.click(screen.getByRole('button', { name: 'Wyczyść filtry' }))
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('')
+      const url = operatorRequests.at(-1)
+      expect(url?.searchParams.get('q')).toBeNull()
+      expect(url?.searchParams.get('status')).toBeNull()
+      expect(url?.searchParams.get('offset')).toBe('0')
+    })
+    expect(
+      screen.getByRole('searchbox', { name: 'Szukaj operatora' }),
+    ).toHaveValue('')
+    expect(await screen.findByText('Strona 1 z 3')).toBeInTheDocument()
+  })
+
+  it('summarizes legal form and services/networks without rendering JSON', async () => {
+    server.use(
+      operatorsHandler(() => [
+        makeOperator({
+          legal_form: '{"nazwa":"spółka akcyjna","kod":"SA"}',
+          services: { PSTN: true, VOIP: false },
+          networks: [{ label: 'Sieć stacjonarna' }],
+        }),
+      ]),
+    )
+
+    renderPage()
+
+    expect(await screen.findByText('spółka akcyjna')).toBeInTheDocument()
+    const table = screen.getByTestId('operators-table')
+    expect(table).toHaveTextContent('PSTN')
+    expect(table).toHaveTextContent('Sieć stacjonarna')
+    const text = table.textContent ?? ''
+    for (const token of ['{', '}', '[', ']', '"']) {
+      expect(text).not.toContain(token)
+    }
+  })
+
+  it('translates numbering category, zone and service codes', async () => {
+    server.use(
+      numberingHandler(() => [
+        makePlan({
+          category: 'PSTN',
+          zone_name: null,
+          zone_ab: '2',
+          zone_symbol: 'Z2',
+          service_description: null,
+          service_code: 'S1',
+        }),
+      ]),
+    )
+
+    renderPage('/open-data/numbering')
+
+    expect(await screen.findByText('Telefonia stacjonarna')).toBeInTheDocument()
+    expect(screen.getByText('Strefa 2')).toBeInTheDocument()
+    expect(screen.getByText('Usługa telefoniczna')).toBeInTheDocument()
+    expect(screen.queryByText('PSTN')).not.toBeInTheDocument()
+    expect(screen.queryByText('S1')).not.toBeInTheDocument()
+  })
+
+
+  it('shows an exclusive error state without empty results or pagination', async () => {
+    server.use(
+      http.get('/api/v1/external-operators', () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'boom' } },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    renderPage()
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/błąd serwera/i)
+    expect(screen.queryByText(/worker nie uruchomił się jeszcze/i)).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('navigation', { name: 'Paginacja' }),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByTestId('operators-table')).not.toBeInTheDocument()
+  })
+
+  it('keeps equipment facts visible when the secondary stations query fails', async () => {
+    const user = userEvent.setup()
+    server.use(
+      equipmentHandler(() => [makeEquipment()]),
+      http.get('/api/v1/equipment/:id', () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'boom' } },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    renderPage('/open-data/equipment')
+    await user.click(
+      await screen.findByRole('button', {
+        name: 'Szczegóły urządzenia ACME Radio',
+      }),
+    )
+
+    const drawer = await screen.findByTestId('equipment-detail-drawer')
+    expect(within(drawer).getAllByText('ACME Radio').length).toBeGreaterThan(0)
+    const alert = await within(drawer).findByRole('alert')
+    expect(alert).toHaveTextContent(/błąd serwera/i)
+    expect(
+      within(drawer).queryByText('Brak stacji w tym wpisie.'),
+    ).not.toBeInTheDocument()
+  })
+
+
+  it('renders the first-group lists as mobile cards below 768px', async () => {
+    installMobileMatchMedia()
+    server.use(operatorsHandler(() => [makeOperator()]))
+
+    renderPage()
+
+    expect(await screen.findByText('Orange Polska')).toBeInTheDocument()
+    expect(
+      document.querySelector('[data-slot="data-table-cards"]'),
+    ).not.toBeNull()
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+  })
+
 })

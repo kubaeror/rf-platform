@@ -303,7 +303,8 @@ fi
 echo "running the Playwright smoke, live, and watchdog tests"
 if ! (
   cd frontend
-  ADMIN_USERNAME="$E2E_ADMIN" ADMIN_PASSWORD="$password" npx playwright test
+  ADMIN_USERNAME="$E2E_ADMIN" ADMIN_PASSWORD="$password" PW_REAL_BACKEND=1 \
+    npx playwright test --project=real-chromium
 ); then
   if [[ "$STARTED_API" == "1" ]]; then
     echo "frontend e2e failed; api-server log follows:" >&2

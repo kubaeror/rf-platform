@@ -165,7 +165,9 @@ or a PostgreSQL major upgrade.
 ## Self-hosted map tiles and OpenFreeMap risk
 
 - **Current behavior:** the frontend build defaults
-  `VITE_MAP_STYLE_URL` to `https://tiles.openfreemap.org/styles/dark`.
+  `VITE_MAP_STYLE_LIGHT_URL` to `https://tiles.openfreemap.org/styles/positron`
+  and `VITE_MAP_STYLE_DARK_URL` to
+  `https://tiles.openfreemap.org/styles/dark`.
   OpenFreeMap supplies the style, glyphs, sprites, and vector tiles at runtime;
   the production host therefore depends on a third-party service that the
   project does not control. If it changes terms, rate-limits, or disappears,
@@ -178,7 +180,8 @@ or a PostgreSQL major upgrade.
 - **Done when:** a self-hosted (or contractually durable) style/tile source is
   selected and budgeted; the style, glyphs, sprites, and attribution are served
   from infrastructure the project controls or has an SLA for; the frontend can
-  switch by changing `VITE_MAP_STYLE_URL` without a code change; a documented
+  switch by changing `VITE_MAP_STYLE_LIGHT_URL` / `VITE_MAP_STYLE_DARK_URL`
+  without a code change; a documented
   fallback style exists for provider outages; licence/attribution obligations
   are recorded.
 
