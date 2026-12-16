@@ -438,7 +438,7 @@ export function ManualImportsPage() {
         isPending={queryPending}
         isError={queryError}
         error={imports.error}
-        onRetry={() => void imports.refetch()}
+        onRetry={() => imports.refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać importów ręcznych."
         isEmpty={queryEmpty}
         loading={<LoadingState variant="table" />}
@@ -450,7 +450,7 @@ export function ManualImportsPage() {
           {imports.isError ? (
             <ErrorState
               message="Nie udało się odświeżyć importów ręcznych. Pokazuję ostatnie znane dane."
-              onRetry={() => void imports.refetch()}
+              onRetry={() => imports.refetch({ throwOnError: true })}
             />
           ) : null}
 

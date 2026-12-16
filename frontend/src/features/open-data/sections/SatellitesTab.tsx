@@ -312,7 +312,7 @@ export function SatellitesTab() {
         isPending={queryPending}
         isError={isError && satellites.length === 0}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać katalogu satelitów."
         isEmpty={queryEmpty}
         loading={<LoadingState variant="table" />}
@@ -322,7 +322,7 @@ export function SatellitesTab() {
           {isError && satellites.length > 0 ? (
             <ErrorState
               message="Nie udało się odświeżyć katalogu satelitów. Pokazuję ostatnie znane dane."
-              onRetry={() => void refetch()}
+              onRetry={() => refetch({ throwOnError: true })}
             />
           ) : null}
 

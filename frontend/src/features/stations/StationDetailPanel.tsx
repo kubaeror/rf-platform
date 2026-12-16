@@ -29,7 +29,7 @@ import {
   labelOf,
   type LabelGroup,
 } from '@/lib/labels'
-import { useMapUi } from '@/features/map/MapUiProvider'
+import { useMapUiActions } from '@/features/map/MapUiProvider'
 import type {
   ChannelSummary,
   GeoPoint,
@@ -243,7 +243,7 @@ function NearbySection({
       {!asOf && isError ? (
         <ErrorState
           message="Nie udało się pobrać danych w pobliżu."
-          onRetry={() => void refetch()}
+          onRetry={() => refetch({ throwOnError: true })}
         />
       ) : null}
 
@@ -280,7 +280,7 @@ export function StationDetailPanel({
     setLosStationId,
     setLosChannelKey,
     setPanelOpen,
-  } = useMapUi()
+  } = useMapUiActions()
   const mobileSheet = useMobileSheet()
   const closePanel = useAnalysisPanelClose(() => setPanelOpen(false))
 
@@ -354,7 +354,7 @@ export function StationDetailPanel({
         ) : (
           <ErrorState
             message="Nie udało się pobrać stacji."
-            onRetry={() => void refetch()}
+            onRetry={() => refetch({ throwOnError: true })}
           />
         )}
       </div>

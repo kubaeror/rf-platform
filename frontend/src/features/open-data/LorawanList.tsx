@@ -389,7 +389,7 @@ export function LorawanList() {
         isPending={queryPending}
         isError={isError && gateways.length === 0}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać bramek LoRaWAN."
         isEmpty={queryEmpty}
         loading={<LoadingState variant="table" />}
@@ -399,7 +399,7 @@ export function LorawanList() {
           {isError && gateways.length > 0 ? (
             <ErrorState
               message="Nie udało się odświeżyć bramek LoRaWAN. Pokazuję ostatnie znane dane."
-              onRetry={() => void refetch()}
+              onRetry={() => refetch({ throwOnError: true })}
             />
           ) : null}
 

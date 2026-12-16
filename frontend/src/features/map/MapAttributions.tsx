@@ -65,7 +65,10 @@ import { LORAWAN_ATTRIBUTION, LORAWAN_LICENSE } from '@/lib/lorawan'
 import { cn } from '@/lib/utils'
 
 import { MAP_POPOVER_OPEN_SHEET_SELECTOR } from './mapPopover'
-import { useMapUi } from './MapUiProvider'
+import {
+  useMapUiFilters,
+  useMapUiSelection,
+} from './MapUiProvider'
 import { HOTSPOT_LICENSE } from './mapFeatureDetails'
 import type { MapFilters } from './mapUiState'
 
@@ -418,9 +421,10 @@ export function MapAttributionsButton({
   asOf,
   className,
 }: MapAttributionsButtonProps) {
-  const ui = useMapUi()
-  const effectiveFilters = filters ?? ui.filters
-  const effectiveAsOf = asOf === undefined ? ui.asOf : asOf
+  const storeFilters = useMapUiFilters()
+  const { asOf: storeAsOf } = useMapUiSelection()
+  const effectiveFilters = filters ?? storeFilters
+  const effectiveAsOf = asOf === undefined ? storeAsOf : asOf
   const [open, setOpen] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const entries = useMemo(

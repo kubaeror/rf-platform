@@ -379,7 +379,7 @@ export function BtsDetailDrawer({
   isPending: boolean
   isError: boolean
   error: unknown
-  onRetry: () => void
+  onRetry: () => void | Promise<unknown>
   onClose: () => void
 }) {
   const notFound = error instanceof ApiError && error.status === 404

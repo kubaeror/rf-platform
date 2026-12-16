@@ -1,10 +1,17 @@
-import { act, renderHook } from '@testing-library/react'
+import { act, render, renderHook } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { describe, expect, it } from 'vitest'
 
 import {
   MapUiProvider,
   useMapUi,
+  useMapUiActions,
+  useMapUiCamera,
+  useMapUiEphemeral,
+  useMapUiFilters,
+  useMapUiSelection,
+  useMapUiViewRequest,
+  type MapUiActions,
   type MapUiInitialState,
 } from './MapUiProvider'
 import { parseMapSearch } from './mapSearch'
@@ -157,6 +164,121 @@ describe('MapUiProvider', () => {
     expect(second.result.current.filters.showBtsSites).toBe(false)
     expect(second.result.current.filters.showStations).toBe(true)
     expect(second.result.current).not.toBe(first.result.current)
+  })
+
+  it('rerenders only consumers of the state slice that changed', () => {
+    const renders = {
+      selection: 0,
+      filters: 0,
+      camera: 0,
+      viewRequest: 0,
+      ephemeral: 0,
+    }
+    let actions: MapUiActions | null = null
+
+    function SelectionProbe() {
+      renders.selection += 1
+      useMapUiSelection()
+      return null
+    }
+
+    function FiltersProbe() {
+      renders.filters += 1
+      useMapUiFilters()
+      return null
+    }
+
+    function CameraProbe() {
+      renders.camera += 1
+      useMapUiCamera()
+      return null
+    }
+
+    function ViewRequestProbe() {
+      renders.viewRequest += 1
+      useMapUiViewRequest()
+      return null
+    }
+
+    function EphemeralProbe() {
+      renders.ephemeral += 1
+      useMapUiEphemeral()
+      return null
+    }
+
+    function ActionsProbe() {
+      actions = useMapUiActions()
+      return null
+    }
+
+    render(
+      <MapUiProvider>
+        <SelectionProbe />
+        <FiltersProbe />
+        <CameraProbe />
+        <ViewRequestProbe />
+        <EphemeralProbe />
+        <ActionsProbe />
+      </MapUiProvider>,
+    )
+
+    expect(renders).toEqual({
+      selection: 1,
+      filters: 1,
+      camera: 1,
+      viewRequest: 1,
+      ephemeral: 1,
+    })
+
+    act(() => {
+      actions?.setMapView({
+        lat: 51.25,
+        lon: 20.75,
+        zoom: 8,
+        bbox: '19.8,50.4,21.7,52.1',
+      })
+    })
+    expect(renders.camera).toBe(2)
+    expect(renders.selection).toBe(1)
+    expect(renders.filters).toBe(1)
+    expect(renders.viewRequest).toBe(1)
+    expect(renders.ephemeral).toBe(1)
+
+    act(() => {
+      actions?.setFilters({ showAprs: true })
+    })
+    expect(renders.filters).toBe(2)
+    expect(renders.selection).toBe(1)
+    expect(renders.camera).toBe(2)
+    expect(renders.viewRequest).toBe(1)
+    expect(renders.ephemeral).toBe(1)
+
+    act(() => {
+      actions?.setPanel('scanner')
+    })
+    expect(renders.selection).toBe(2)
+    expect(renders.filters).toBe(2)
+    expect(renders.camera).toBe(2)
+    expect(renders.viewRequest).toBe(1)
+    expect(renders.ephemeral).toBe(1)
+
+    act(() => {
+      actions?.setMapTool('scan')
+    })
+    expect(renders.ephemeral).toBe(2)
+    expect(renders.selection).toBe(2)
+    expect(renders.filters).toBe(2)
+    expect(renders.camera).toBe(2)
+    expect(renders.viewRequest).toBe(1)
+
+    act(() => {
+      actions?.requestMapView({ lat: 50.1, lon: 19.9, zoom: 9 })
+    })
+    expect(renders.camera).toBe(3)
+    expect(renders.viewRequest).toBe(2)
+    expect(renders.selection).toBe(2)
+    expect(renders.filters).toBe(2)
+    expect(renders.ephemeral).toBe(2)
   })
 
   it('applies URL search state atomically, including BTS layer reveal', () => {

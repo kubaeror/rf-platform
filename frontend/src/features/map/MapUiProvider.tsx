@@ -23,6 +23,7 @@ import {
   type MapTool,
   type MapUiState,
   type MapView,
+  type MapViewRequest,
   type PanelTab,
 } from './mapUiState'
 
@@ -74,6 +75,34 @@ export interface MapUiActions {
 }
 
 export type MapUiContextValue = MapUiState & MapUiActions
+
+/** Durable selection, panel and time-travel slice. */
+export type MapUiSelection = Pick<
+  MapUiState,
+  | 'asOf'
+  | 'panel'
+  | 'panelOpen'
+  | 'selectedStationId'
+  | 'liveSelection'
+  | 'selectedBtsSiteKey'
+>
+
+/** Map camera state and the latest imperative camera request. */
+export type MapUiCamera = Pick<MapUiState, 'mapView' | 'mapViewRequest'>
+
+/** Short-lived interaction state (scan/LOS/tool/drawer/search focus). */
+export type MapUiEphemeral = Pick<
+  MapUiState,
+  | 'scanPoint'
+  | 'scanRadiusKm'
+  | 'losTarget'
+  | 'losStationId'
+  | 'losChannelKey'
+  | 'losLine'
+  | 'mapTool'
+  | 'searchFocusNonce'
+  | 'layersOpen'
+>
 
 export type MapUiInitialState = Omit<Partial<MapUiState>, 'filters'> & {
   filters?: Partial<MapFilters>
@@ -370,6 +399,13 @@ function mapUiReducer(
 
 const MapUiStateContext = createContext<MapUiState | null>(null)
 const MapUiActionsContext = createContext<MapUiActions | null>(null)
+const MapUiSelectionContext = createContext<MapUiSelection | null>(null)
+const MapUiFiltersContext = createContext<MapFilters | null>(null)
+const MapUiCameraContext = createContext<MapUiCamera | null>(null)
+const MapUiViewRequestContext = createContext<MapViewRequest | null | undefined>(
+  undefined,
+)
+const MapUiEphemeralContext = createContext<MapUiEphemeral | null>(null)
 
 export interface MapUiProviderProps {
   children: ReactNode
@@ -436,10 +472,90 @@ export function MapUiProvider({
     return publicState
   }, [state])
 
+  const {
+    asOf,
+    panel,
+    panelOpen,
+    selectedStationId,
+    liveSelection,
+    selectedBtsSiteKey,
+    filters,
+    mapView,
+    mapViewRequest,
+    scanPoint,
+    scanRadiusKm,
+    losTarget,
+    losStationId,
+    losChannelKey,
+    losLine,
+    mapTool,
+    searchFocusNonce,
+    layersOpen,
+  } = state
+
+  const selectionValue = useMemo<MapUiSelection>(
+    () => ({
+      asOf,
+      panel,
+      panelOpen,
+      selectedStationId,
+      liveSelection,
+      selectedBtsSiteKey,
+    }),
+    [
+      asOf,
+      liveSelection,
+      panel,
+      panelOpen,
+      selectedBtsSiteKey,
+      selectedStationId,
+    ],
+  )
+
+  const cameraValue = useMemo<MapUiCamera>(
+    () => ({ mapView, mapViewRequest }),
+    [mapView, mapViewRequest],
+  )
+
+  const ephemeralValue = useMemo<MapUiEphemeral>(
+    () => ({
+      scanPoint,
+      scanRadiusKm,
+      losTarget,
+      losStationId,
+      losChannelKey,
+      losLine,
+      mapTool,
+      searchFocusNonce,
+      layersOpen,
+    }),
+    [
+      layersOpen,
+      losChannelKey,
+      losLine,
+      losStationId,
+      losTarget,
+      mapTool,
+      scanPoint,
+      scanRadiusKm,
+      searchFocusNonce,
+    ],
+  )
+
   return (
     <MapUiStateContext.Provider value={stateValue}>
       <MapUiActionsContext.Provider value={actions}>
-        {children}
+        <MapUiSelectionContext.Provider value={selectionValue}>
+          <MapUiFiltersContext.Provider value={filters}>
+            <MapUiCameraContext.Provider value={cameraValue}>
+              <MapUiViewRequestContext.Provider value={mapViewRequest}>
+                <MapUiEphemeralContext.Provider value={ephemeralValue}>
+                  {children}
+                </MapUiEphemeralContext.Provider>
+              </MapUiViewRequestContext.Provider>
+            </MapUiCameraContext.Provider>
+          </MapUiFiltersContext.Provider>
+        </MapUiSelectionContext.Provider>
       </MapUiActionsContext.Provider>
     </MapUiStateContext.Provider>
   )
@@ -463,6 +579,56 @@ export function useMapUiActions(): MapUiActions {
   }
 
   return actions
+}
+
+export function useMapUiSelection(): MapUiSelection {
+  const selection = useContext(MapUiSelectionContext)
+
+  if (!selection) {
+    throw new Error('useMapUiSelection must be used within a MapUiProvider')
+  }
+
+  return selection
+}
+
+export function useMapUiFilters(): MapFilters {
+  const filters = useContext(MapUiFiltersContext)
+
+  if (!filters) {
+    throw new Error('useMapUiFilters must be used within a MapUiProvider')
+  }
+
+  return filters
+}
+
+export function useMapUiCamera(): MapUiCamera {
+  const camera = useContext(MapUiCameraContext)
+
+  if (!camera) {
+    throw new Error('useMapUiCamera must be used within a MapUiProvider')
+  }
+
+  return camera
+}
+
+export function useMapUiViewRequest(): MapViewRequest | null {
+  const request = useContext(MapUiViewRequestContext)
+
+  if (request === undefined) {
+    throw new Error('useMapUiViewRequest must be used within a MapUiProvider')
+  }
+
+  return request
+}
+
+export function useMapUiEphemeral(): MapUiEphemeral {
+  const ephemeral = useContext(MapUiEphemeralContext)
+
+  if (!ephemeral) {
+    throw new Error('useMapUiEphemeral must be used within a MapUiProvider')
+  }
+
+  return ephemeral
 }
 
 export function useMapUi(): MapUiContextValue {

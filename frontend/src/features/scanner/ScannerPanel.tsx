@@ -3,7 +3,12 @@ import { useMemo, useState, type FormEvent } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { exportChirp } from '@/features/chirp/exportChirp'
-import { useMapUi } from '@/features/map/MapUiProvider'
+import {
+  useMapUiActions,
+  useMapUiCamera,
+  useMapUiEphemeral,
+  useMapUiSelection,
+} from '@/features/map/MapUiProvider'
 import type { ScanParams } from '@/types/api'
 
 import {
@@ -27,18 +32,17 @@ import { ScanResults } from './ScanResults'
  * circle always match the scan.
  */
 export function ScannerPanel() {
+  const { asOf } = useMapUiSelection()
+  const { mapView } = useMapUiCamera()
+  const { scanPoint, scanRadiusKm } = useMapUiEphemeral()
   const {
-    scanPoint,
-    mapView,
-    scanRadiusKm,
-    asOf,
     setMapTool,
     setScanPoint,
     setScanRadiusKm,
     setSelectedStationId,
     setPanel,
     setPanelOpen,
-  } = useMapUi()
+  } = useMapUiActions()
 
   const [values, setValues] = useState<ScanFormValues>(() =>
     initialScanFormValues(

@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { StrictMode } from 'react'
+import { StrictMode, useState } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { UsersPage as AdminUsersPage } from '@/features/admin/UsersPage'
@@ -1193,6 +1193,126 @@ describe('UserDialog deactivation focus restoration', () => {
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Zapisz zmiany' })).toHaveFocus()
     })
+    expect(document.activeElement).not.toBe(document.body)
+  })
+
+  it('rejects a connected non-focusable restore target and falls back to a meaningful control', async () => {
+    const nonFocusable = document.createElement('div')
+    document.body.appendChild(nonFocusable)
+
+    try {
+      const user = userEvent.setup()
+      renderWithProviders(
+        <StandaloneDialogHarness returnFocusTo={nonFocusable} />,
+      )
+
+      const dialog = await screen.findByRole('dialog', {
+        name: 'Nowy użytkownik',
+      })
+      await user.click(within(dialog).getByRole('button', { name: 'Anuluj' }))
+
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      })
+      expect(screen.getByRole('button', { name: 'Akcja strony' })).toHaveFocus()
+      expect(document.activeElement).not.toBe(nonFocusable)
+      expect(document.activeElement).not.toBe(document.body)
+    } finally {
+      nonFocusable.remove()
+    }
+  })
+})
+
+function StandaloneDialogHarness({
+  withMain = true,
+  withControl = true,
+  returnFocusTo = null,
+}: {
+  withMain?: boolean
+  withControl?: boolean
+  returnFocusTo?: HTMLElement | null
+}) {
+  const [open, setOpen] = useState(true)
+
+  return (
+    <>
+      {withMain ? (
+        <main data-testid="standalone-main">
+          {withControl ? (
+            <button type="button">Akcja strony</button>
+          ) : (
+            <p>Treść strony</p>
+          )}
+        </main>
+      ) : withControl ? (
+        <button type="button">Akcja strony</button>
+      ) : null}
+      <UserDialog
+        open={open}
+        mode="create"
+        returnFocusTo={returnFocusTo}
+        onOpenChange={setOpen}
+      />
+    </>
+  )
+}
+
+describe('UserDialog standalone focus restoration', () => {
+  it('focuses a meaningful page control when there is no opener or trigger', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<StandaloneDialogHarness withMain={false} />)
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Nowy użytkownik',
+    })
+    await user.click(within(dialog).getByRole('button', { name: 'Anuluj' }))
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    expect(screen.getByRole('button', { name: 'Akcja strony' })).toHaveFocus()
+    expect(document.activeElement).not.toBe(document.body)
+  })
+
+  it('focuses the main landmark with a temporary tabindex when no control exists', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<StandaloneDialogHarness withControl={false} />)
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Nowy użytkownik',
+    })
+    await user.click(within(dialog).getByRole('button', { name: 'Anuluj' }))
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    const main = screen.getByTestId('standalone-main')
+    expect(main).toHaveFocus()
+    expect(main).toHaveAttribute('tabindex', '-1')
+
+    act(() => {
+      main.blur()
+    })
+    expect(main).not.toHaveAttribute('tabindex')
+  })
+
+  it('focuses the dialog fallback anchor instead of body when the page is empty', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(
+      <StandaloneDialogHarness withMain={false} withControl={false} />,
+    )
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Nowy użytkownik',
+    })
+    await user.click(within(dialog).getByRole('button', { name: 'Anuluj' }))
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    expect(
+      document.querySelector('[data-slot="user-dialog-focus-fallback"]'),
+    ).toHaveFocus()
     expect(document.activeElement).not.toBe(document.body)
   })
 })

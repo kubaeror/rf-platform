@@ -163,7 +163,7 @@ function Summary({
     return (
       <ErrorState
         message="Nie udało się pobrać podsumowania jakości powietrza."
-        onRetry={() => void query.refetch()}
+        onRetry={() => query.refetch({ throwOnError: true })}
       />
     )
   }
@@ -320,7 +320,7 @@ export function AirQualityList() {
         isPending={queryPending}
         isError={isError && stations.length === 0}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać stacji jakości powietrza."
         isEmpty={queryEmpty}
         loading={<LoadingState variant="table" />}
@@ -330,7 +330,7 @@ export function AirQualityList() {
           {isError && stations.length > 0 ? (
             <ErrorState
               message="Nie udało się odświeżyć stacji jakości powietrza. Pokazuję ostatnie znane dane."
-              onRetry={() => void refetch()}
+              onRetry={() => refetch({ throwOnError: true })}
             />
           ) : null}
 

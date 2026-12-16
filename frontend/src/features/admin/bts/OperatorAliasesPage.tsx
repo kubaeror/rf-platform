@@ -692,7 +692,7 @@ export function OperatorAliasesPage() {
         isPending={queryPending}
         isError={queryError}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać aliasów MNC."
         isEmpty={queryEmpty}
         loading={<LoadingState variant="table" />}
@@ -710,7 +710,7 @@ export function OperatorAliasesPage() {
                 error,
                 'Nie udało się odświeżyć listy aliasów MNC. Pokazuję ostatnie znane dane.',
               )}
-              onRetry={() => void refetch()}
+              onRetry={() => refetch({ throwOnError: true })}
             />
           ) : null}
 

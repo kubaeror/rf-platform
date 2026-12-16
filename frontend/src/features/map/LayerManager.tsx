@@ -22,7 +22,12 @@ import {
   type LayerDefinition,
 } from './layerCatalog'
 import { hasActiveLegends, MapLegends } from './MapLegends'
-import { useMapUi } from './MapUiProvider'
+import {
+  useMapUiActions,
+  useMapUiEphemeral,
+  useMapUiFilters,
+  useMapUiSelection,
+} from './MapUiProvider'
 import { layersFromFilters } from './mapSearch'
 import type { MapFilters } from './mapUiState'
 
@@ -131,7 +136,7 @@ function LayerToggleRow({
   layer: LayerDefinition
   filters: MapFilters
 }) {
-  const { setFilters } = useMapUi()
+  const { setFilters } = useMapUiActions()
   const parent = layer.parentKey ? LAYER_BY_KEY[layer.parentKey] : null
   const disabled = Boolean(parent && filters[parent.filter] !== true)
   const pendingHintId = layer.pending ? 'lorawan-toggle-pending' : undefined
@@ -179,7 +184,8 @@ export function LayerManager({
   legendFilters,
   legendAsOf,
 }: LayerManagerProps) {
-  const { filters, asOf } = useMapUi()
+  const filters = useMapUiFilters()
+  const { asOf } = useMapUiSelection()
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState<Set<LayerCategory['id']>>(
     () => new Set(),
@@ -354,7 +360,9 @@ export function MapLayersButton({
   legendAsOf,
   className,
 }: MapLayersButtonProps) {
-  const { layersOpen, setLayersOpen, filters } = useMapUi()
+  const { layersOpen } = useMapUiEphemeral()
+  const filters = useMapUiFilters()
+  const { setLayersOpen } = useMapUiActions()
   const activeLayerCount = layersFromFilters(filters).length
 
   return (

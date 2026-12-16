@@ -579,7 +579,7 @@ export function LiveDetailPopover({
       body = (
         <ErrorState
           message="Nie udało się pobrać szczegółów."
-          onRetry={() => void repeaterQuery.refetch()}
+          onRetry={() => repeaterQuery.refetch({ throwOnError: true })}
         />
       )
     } else {
@@ -594,7 +594,7 @@ export function LiveDetailPopover({
       body = (
         <ErrorState
           message="Nie udało się pobrać szczegółów."
-          onRetry={() => void sondeQuery.refetch()}
+          onRetry={() => sondeQuery.refetch({ throwOnError: true })}
         />
       )
     } else {
@@ -609,7 +609,7 @@ export function LiveDetailPopover({
       body = (
         <ErrorState
           message="Nie udało się pobrać szczegółów stacji APRS."
-          onRetry={() => void aprsQuery.refetch()}
+          onRetry={() => aprsQuery.refetch({ throwOnError: true })}
         />
       )
     } else {
@@ -627,7 +627,7 @@ export function LiveDetailPopover({
       body = (
         <ErrorState
           message="Nie udało się pobrać szczegółów."
-          onRetry={() => void webSdrQuery.refetch()}
+          onRetry={() => webSdrQuery.refetch({ throwOnError: true })}
         />
       )
     } else if (!receiver) {

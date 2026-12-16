@@ -281,7 +281,7 @@ export function BtsQualityPage() {
         isPending={queryPending}
         isError={queryError}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać jakości BTS."
         isEmpty={queryEmpty}
         loading={<LoadingState variant="cards" />}
@@ -302,7 +302,7 @@ export function BtsQualityPage() {
                   error,
                   'Nie udało się odświeżyć jakości BTS. Pokazuję ostatnie znane dane.',
                 )}
-                onRetry={() => void refetch()}
+                onRetry={() => refetch({ throwOnError: true })}
               />
             ) : null}
 

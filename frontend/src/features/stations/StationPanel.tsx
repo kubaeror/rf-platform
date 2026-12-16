@@ -1,4 +1,4 @@
-import { useMapUi } from '@/features/map/MapUiProvider'
+import { useMapUiSelection } from '@/features/map/MapUiProvider'
 import { flyToStation } from '@/features/map/mapHandle'
 import type { GeoPoint } from '@/types/api'
 
@@ -15,7 +15,7 @@ export interface StationPanelProps {
  * never silently drops a camera request when it is mounted over `/map`.
  */
 export function StationPanel({ onFlyTo }: StationPanelProps) {
-  const { selectedStationId, asOf } = useMapUi()
+  const { selectedStationId, asOf } = useMapUiSelection()
   const flyTo = onFlyTo ?? flyToStation
 
   if (selectedStationId) {

@@ -849,7 +849,7 @@ export function SourcesPage() {
         isPending={queryPending}
         isError={queryError}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać katalogu źródeł."
         isEmpty={queryEmpty}
         loading={<LoadingState variant="table" />}
@@ -867,7 +867,7 @@ export function SourcesPage() {
           {isError ? (
             <ErrorState
               message="Nie udało się odświeżyć katalogu źródeł. Pokazuję ostatnie znane dane."
-              onRetry={() => void refetch()}
+              onRetry={() => refetch({ throwOnError: true })}
             />
           ) : null}
 

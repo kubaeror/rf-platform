@@ -22,7 +22,10 @@ import { StationPanel } from '@/features/stations/StationPanel'
 
 import { AnalysisPanelCloseContext } from './analysisPanelContext'
 import { PANEL_TABS } from './mapSearch'
-import { useMapUi } from './MapUiProvider'
+import {
+  useMapUiActions,
+  useMapUiSelection,
+} from './MapUiProvider'
 import type { PanelTab } from './mapUiState'
 
 const PANEL_TITLES: Record<PanelTab, string> = {
@@ -51,12 +54,8 @@ export function AnalysisPanel({
   open: openProp,
   onOpenChange: onOpenChangeProp,
 }: AnalysisPanelProps = {}) {
-  const {
-    panelOpen: storeOpen,
-    setPanelOpen: setStoreOpen,
-    panel,
-    setPanel,
-  } = useMapUi()
+  const { panelOpen: storeOpen, panel } = useMapUiSelection()
+  const { setPanelOpen: setStoreOpen, setPanel } = useMapUiActions()
 
   const open = openProp ?? storeOpen
   const setOpen = onOpenChangeProp ?? setStoreOpen

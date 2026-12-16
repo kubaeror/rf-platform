@@ -182,6 +182,74 @@ function installMatchMedia(initialMobile: boolean) {
   }
 }
 
+function installViewportMedia(initialWidth: number) {
+  let width = initialWidth
+  const queries = new Map<
+    string,
+    { listeners: Set<(event: MediaQueryListEvent) => void> }
+  >()
+
+  function matchesFor(query: string): boolean {
+    const maxWidth = /^\(max-width: (-?\d+(?:\.\d+)?)px\)$/.exec(query)
+    return maxWidth ? width <= Number(maxWidth[1]) : false
+  }
+
+  function entryFor(query: string) {
+    let entry = queries.get(query)
+    if (!entry) {
+      entry = { listeners: new Set() }
+      queries.set(query, entry)
+    }
+    return entry
+  }
+
+  const matchMedia = vi.fn((query: string) => {
+    const entry = entryFor(query)
+    return {
+      get matches() {
+        return matchesFor(query)
+      },
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(
+        (event: string, listener: (event: MediaQueryListEvent) => void) => {
+          if (event === 'change') {
+            entry.listeners.add(listener)
+          }
+        },
+      ),
+      removeEventListener: vi.fn(
+        (event: string, listener: (event: MediaQueryListEvent) => void) => {
+          if (event === 'change') {
+            entry.listeners.delete(listener)
+          }
+        },
+      ),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(() => false),
+    }
+  })
+  vi.stubGlobal('matchMedia', matchMedia)
+
+  return {
+    matchMedia,
+    setWidth(nextWidth: number) {
+      width = nextWidth
+      act(() => {
+        for (const [query, entry] of queries) {
+          for (const listener of [...entry.listeners]) {
+            listener({
+              matches: matchesFor(query),
+              media: query,
+            } as MediaQueryListEvent)
+          }
+        }
+      })
+    },
+  }
+}
+
 describe('DataTable desktop', () => {
   it('renders a semantic table with caption, column scopes, alignment, and wrapping cells', () => {
     vi.stubGlobal('matchMedia', undefined)
@@ -485,6 +553,45 @@ describe('DataTable container width', () => {
     expect(screen.getByRole('table', { name: 'Lista stacji' })).toBeInTheDocument()
     expect(screen.queryByRole('list')).not.toBeInTheDocument()
   })
+
+  it('honors a custom breakpoint for the viewport fallback when ResizeObserver is unavailable', () => {
+    vi.stubGlobal('ResizeObserver', undefined)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+      makeRect(400),
+    )
+    const media = installViewportMedia(520)
+
+    const { rerender } = render(
+      <DataTable
+        rows={ROWS}
+        columns={makeColumns()}
+        rowKey={(row) => row.id}
+        ariaLabel="Lista stacji"
+        breakpoint={600}
+      />,
+    )
+
+    expect(media.matchMedia).toHaveBeenCalledWith('(max-width: 599px)')
+    expect(media.matchMedia).not.toHaveBeenCalledWith('(max-width: 767px)')
+    expect(screen.getByRole('list', { name: 'Lista stacji' })).toBeInTheDocument()
+
+    act(() => {
+      media.setWidth(700)
+    })
+    expect(screen.getByRole('table', { name: 'Lista stacji' })).toBeInTheDocument()
+
+    rerender(
+      <DataTable
+        rows={ROWS}
+        columns={makeColumns()}
+        rowKey={(row) => row.id}
+        ariaLabel="Lista stacji"
+        breakpoint={800}
+      />,
+    )
+    expect(media.matchMedia).toHaveBeenCalledWith('(max-width: 799px)')
+    expect(screen.getByRole('list', { name: 'Lista stacji' })).toBeInTheDocument()
+  })
 })
 
 describe('DataTable mobile', () => {
@@ -590,6 +697,132 @@ describe('DataTable mobile', () => {
     await user.keyboard('{Enter}')
     expect(onAction).toHaveBeenCalledTimes(2)
     expect(onRowClick).toHaveBeenCalledTimes(4)
+  })
+
+  it('isolates pointer and click handling for role and contenteditable controls on clickable cards', async () => {
+    installMatchMedia(false)
+    installContainerWidth(400)
+    const user = userEvent.setup()
+    const onRowClick = vi.fn()
+    const onRoleButton = vi.fn()
+    const onRoleLink = vi.fn()
+    const onEditable = vi.fn()
+
+    const columns: DataTableColumn<Row>[] = [
+      { id: 'name', header: 'Nazwa', cell: (row) => row.name, mobile: 'title' },
+      {
+        id: 'controls',
+        header: 'Sterowanie',
+        mobile: 'body',
+        cell: (row) => (
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              role="button"
+              tabIndex={0}
+              onClick={(event) => {
+                event.preventDefault()
+                onRoleButton(row)
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault()
+                  onRoleButton(row)
+                }
+              }}
+            >
+              Akcja
+            </span>
+            <span
+              role="link"
+              tabIndex={0}
+              onClick={(event) => {
+                event.preventDefault()
+                onRoleLink(row)
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  onRoleLink(row)
+                }
+              }}
+            >
+              Szczegóły
+            </span>
+            <div
+              role="textbox"
+              aria-label="Notatka"
+              tabIndex={0}
+              contentEditable
+              suppressContentEditableWarning
+              onClick={() => onEditable(row)}
+              onKeyDown={() => {}}
+            >
+              Notatka
+            </div>
+          </div>
+        ),
+      },
+    ]
+
+    render(
+      <DataTable
+        rows={ROWS}
+        columns={columns}
+        rowKey={(row) => row.id}
+        ariaLabel="Lista stacji"
+        onRowClick={onRowClick}
+      />,
+    )
+
+    const list = screen.getByRole('list', { name: 'Lista stacji' })
+    const first = within(list).getAllByRole('listitem')[0] as HTMLElement
+    const content = within(first)
+      .getByRole('button', { name: 'Akcja' })
+      .closest('[class~="pointer-events-none"]')
+    expect(content?.className).toContain(
+      '[&_[role=button]]:pointer-events-auto',
+    )
+    expect(content?.className).toContain('[&_[role=link]]:pointer-events-auto')
+    expect(content?.className).toContain(
+      '[&_[contenteditable=true]]:pointer-events-auto',
+    )
+
+    await user.click(within(first).getByRole('button', { name: 'Akcja' }))
+    expect(onRoleButton).toHaveBeenCalledTimes(1)
+    expect(onRowClick).not.toHaveBeenCalled()
+
+    await user.click(within(first).getByRole('link', { name: 'Szczegóły' }))
+    expect(onRoleLink).toHaveBeenCalledTimes(1)
+    expect(onRowClick).not.toHaveBeenCalled()
+
+    await user.click(within(first).getByText('Notatka'))
+    expect(onEditable).toHaveBeenCalledTimes(1)
+    expect(onRowClick).not.toHaveBeenCalled()
+
+    await user.click(within(first).getByText('Alpha'))
+    expect(onRowClick).toHaveBeenCalledTimes(1)
+  })
+
+  it('omits clickable wrappers and generated ids from non-clickable cards', () => {
+    installMatchMedia(true)
+
+    render(
+      <DataTable
+        rows={ROWS}
+        columns={makeColumns()}
+        rowKey={(row) => row.id}
+        ariaLabel="Lista stacji"
+      />,
+    )
+
+    const list = screen.getByRole('list', { name: 'Lista stacji' })
+    const first = within(list).getAllByRole('listitem')[0] as HTMLElement
+    const title = first.querySelector('[data-slot="data-table-card-title"]')
+    expect(title).not.toHaveAttribute('id')
+    expect(first.querySelector('[id*="-hint"]')).not.toBeInTheDocument()
+    const content = title?.parentElement?.parentElement
+    expect(content).toHaveClass('flex', 'min-w-0', 'flex-col', 'gap-2')
+    expect(content).not.toHaveClass('pointer-events-none')
   })
 
   it('gives clickable cards a fallback accessible name when no title column exists', () => {

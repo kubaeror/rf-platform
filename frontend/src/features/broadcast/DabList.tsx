@@ -287,7 +287,7 @@ export function DabList() {
       {networksQuery.isError ? (
         <ErrorState
           message="Nie udało się pobrać listy sieci DAB+. Filtr sieci może być niepełny."
-          onRetry={() => void networksQuery.refetch()}
+          onRetry={() => networksQuery.refetch({ throwOnError: true })}
         />
       ) : null}
       {networksQuery.isPending ? (
@@ -301,7 +301,7 @@ export function DabList() {
         testId="dab-summary"
         isPending={summaryQuery.isPending}
         isError={summaryQuery.isError}
-        onRetry={() => void summaryQuery.refetch()}
+        onRetry={() => summaryQuery.refetch({ throwOnError: true })}
       />
 
       {scopeOverflow ? (
@@ -321,7 +321,7 @@ export function DabList() {
         isPending={queryPending}
         isError={isError && sites.length === 0}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać stacji DAB+."
         isEmpty={queryEmpty}
         loading={<LoadingState variant="table" />}
@@ -331,7 +331,7 @@ export function DabList() {
           {isError && sites.length > 0 ? (
             <ErrorState
               message="Nie udało się odświeżyć stacji DAB+. Pokazuję ostatnie znane dane."
-              onRetry={() => void refetch()}
+              onRetry={() => refetch({ throwOnError: true })}
             />
           ) : null}
 

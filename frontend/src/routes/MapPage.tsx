@@ -1,4 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  createContext,
+  forwardRef,
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 
 import { BtsMapPopover } from '@/features/bts/BtsMapPopover'
@@ -25,7 +37,12 @@ import {
 import {
   applyMapSearchState,
   MapUiProvider,
-  useMapUi,
+  useMapUiActions,
+  useMapUiEphemeral,
+  useMapUiFilters,
+  useMapUiSelection,
+  useMapUiState,
+  useMapUiViewRequest,
   type InternalMapUiState,
   type MapUiInitialState,
   type MapUiState,
@@ -134,36 +151,428 @@ export interface MapPageProps {
   initialState?: MapUiInitialState
 }
 
-export function MapPage({ initialState }: MapPageProps = {}) {
+const InitialMapViewContext = createContext<CameraView | undefined>(undefined)
+
+function parseInitialView(search: string): CameraView | undefined {
+  const parsed = parseMapSearch(search).value
+  if (parsed.lat === null || parsed.lon === null || parsed.z === null) {
+    return undefined
+  }
+
+  return { lat: parsed.lat, lon: parsed.lon, zoom: parsed.z }
+}
+
+/**
+ * Seed the one-time initial camera from the router URL without subscribing
+ * the map tree to later URL rewrites (e.g. camera `replace` updates).
+ */
+function MapRouteSeed({ children }: { children: ReactNode }) {
+  const location = useLocation()
+  const [initialView] = useState(() => parseInitialView(location.search))
+
   return (
-    <MapUiProvider initialState={initialState}>
-      <MapPageContent />
-    </MapUiProvider>
+    <InitialMapViewContext.Provider value={initialView}>
+      {children}
+    </InitialMapViewContext.Provider>
   )
 }
 
-function MapPageContent() {
-  const location = useLocation()
-  const navigate = useNavigate()
-  const ui = useMapUi()
-  const uiRef = useRef(ui)
-  useEffect(() => {
-    uiRef.current = ui
-  }, [ui])
+export const MapPage = Object.assign(
+  function MapPage({ initialState }: MapPageProps = {}) {
+    return (
+      <MapUiProvider initialState={initialState}>
+        <MapRouteSeed>
+          <MapPageContent />
+        </MapRouteSeed>
+      </MapUiProvider>
+    )
+  },
+  { ownsMapUiProvider: true as const },
+)
 
+interface MapUrlBridgeHandle {
+  syncCamera: (view: MapViewState) => void
+}
+
+interface MapUrlBridgeProps {
+  onPendingLiveFocus: (selection: LiveSelection | null) => void
+}
+
+/**
+ * URL <-> MapUiProvider bridge.
+ *
+ * React Router search params are the source of truth for durable map state
+ * (as_of, station/live/bts selection, panel, camera, active layers).
+ * MapPage mirrors URL -> provider on mount/back/forward and provider ->
+ * router on user changes. Camera/time/layer changes use `replace`;
+ * selection/panel changes push so back/forward restores them.
+ *
+ * This component renders nothing and is the only part of MapPage that
+ * subscribes to router location and the full provider state, so camera
+ * updates can never rerender the map tree.
+ */
+const MapUrlBridge = forwardRef<MapUrlBridgeHandle, MapUrlBridgeProps>(
+  function MapUrlBridge({ onPendingLiveFocus }, ref) {
+    const location = useLocation()
+    const navigate = useNavigate()
+    const ui = useMapUiState()
+    const uiRef = useRef(ui)
+    const { applyUrlSearch } = useMapUiActions()
+    const {
+      asOf,
+      filters,
+      liveSelection,
+      panel,
+      panelOpen,
+      selectedBtsSiteKey,
+      selectedStationId,
+    } = ui
+
+    const navigateRef = useRef(navigate)
+    const locationRef = useRef(location)
+    const currentUrlValueRef = useRef<MapSearch>(emptyMapSearch())
+    const pendingSearchesRef = useRef<string[]>([])
+    const hasAppliedUrlRef = useRef(false)
+    const prevDurableRef = useRef<DurableSnapshot | null>(null)
+    const pendingAppliedDurableRef = useRef<DurableSnapshot | null>(null)
+    const pendingAppliedWaitRef = useRef(0)
+    const lastSyncedCameraRef = useRef<CameraView | null>(null)
+    const suppressedCamerasRef = useRef<CameraView[] | null>(null)
+
+    const writeSearch = useCallback((value: MapSearch, replace: boolean) => {
+      const params = buildMapSearch(value)
+      const targetRaw = params.toString()
+      const currentRaw = stripQuestion(locationRef.current.search)
+
+      currentUrlValueRef.current = value
+
+      if (
+        targetRaw === currentRaw &&
+        pendingSearchesRef.current.length === 0
+      ) {
+        return
+      }
+
+      pendingSearchesRef.current.push(targetRaw)
+      navigateRef.current(
+        {
+          pathname: locationRef.current.pathname,
+          search: targetRaw ? `?${targetRaw}` : '',
+          hash: locationRef.current.hash,
+        },
+        { replace },
+      )
+    }, [])
+
+    const applySearch = useCallback(
+      (search: string) => {
+        const parsed = parseMapSearch(search)
+        const value = parsed.value
+        const firstApplication = !hasAppliedUrlRef.current
+        hasAppliedUrlRef.current = true
+
+        const current = uiRef.current
+        const defaultView: CameraView = {
+          lat: DEFAULT_MAP_VIEW.lat,
+          lon: DEFAULT_MAP_VIEW.lon,
+          zoom: DEFAULT_MAP_VIEW.zoom,
+        }
+
+        if (
+          value.lat !== null &&
+          value.lon !== null &&
+          value.z !== null
+        ) {
+          const view: CameraView = {
+            lat: value.lat,
+            lon: value.lon,
+            zoom: value.z,
+          }
+          // On first mount MapView is constructed at the URL camera, so the
+          // placeholder default camera was never active on the map. Suppressing
+          // it would ignore the user's first pan back to the default view.
+          suppressedCamerasRef.current = firstApplication
+            ? null
+            : [cameraFromMapView(current.mapView)]
+          lastSyncedCameraRef.current = view
+        } else if (!firstApplication) {
+          suppressedCamerasRef.current = [
+            cameraFromMapView(current.mapView),
+          ]
+          lastSyncedCameraRef.current = defaultView
+        } else {
+          lastSyncedCameraRef.current = defaultView
+          if (
+            current.mapView.bbox ||
+            !sameCamera(cameraFromMapView(current.mapView), defaultView)
+          ) {
+            suppressedCamerasRef.current = [defaultView]
+          }
+        }
+
+        applyUrlSearch(value, firstApplication)
+
+        // Predict the reducer's durable snapshot so the provider -> URL effect
+        // neither echoes the applied URL nor writes stale defaults while React
+        // commits the dispatch.
+        const nextInternal: InternalMapUiState = applyMapSearchState(
+          {
+            ...current,
+            viewRequestSeq: current.mapViewRequest?.seq ?? 0,
+          },
+          value,
+          firstApplication,
+        )
+        const expectedDurable = captureDurable(nextInternal)
+        prevDurableRef.current = expectedDurable
+        pendingAppliedDurableRef.current = expectedDurable
+        pendingAppliedWaitRef.current = 0
+
+        onPendingLiveFocus(value.live)
+
+        // Drop invalid/conflicting params and canonicalize the URL once.
+        const canonical = buildMapSearch(value).toString()
+        const currentCanonical = new URLSearchParams(search).toString()
+        currentUrlValueRef.current = value
+
+        if (canonical !== currentCanonical) {
+          pendingSearchesRef.current.push(canonical)
+          navigateRef.current(
+            {
+              pathname: locationRef.current.pathname,
+              search: canonical ? `?${canonical}` : '',
+              hash: locationRef.current.hash,
+            },
+            { replace: true },
+          )
+        }
+      },
+      [applyUrlSearch, onPendingLiveFocus],
+    )
+
+    // Keep the latest router primitives available to stable callbacks without
+    // reading them during render.
+    useEffect(() => {
+      uiRef.current = ui
+    }, [ui])
+
+    useEffect(() => {
+      navigateRef.current = navigate
+      locationRef.current = location
+    }, [location, navigate])
+
+    // URL -> provider on mount and every external navigation (back/forward,
+    // links). Track location.key as well as search so a no-op navigation with
+    // unchanged search still consumes its pending marker instead of leaking a
+    // stale entry into a later history navigation.
+    useEffect(() => {
+      const raw = stripQuestion(location.search)
+      const pending = pendingSearchesRef.current
+      const matchIndex = pending.lastIndexOf(raw)
+
+      if (matchIndex !== -1) {
+        pendingSearchesRef.current = pending.slice(matchIndex + 1)
+        return
+      }
+
+      pendingSearchesRef.current = []
+      applySearch(location.search)
+    }, [applySearch, location.key, location.search])
+
+    // Provider -> URL for durable fields. Changes are batched through React, so
+    // multi-setter actions (e.g. select + open panel) produce one navigation.
+    useEffect(() => {
+      const state = uiRef.current
+      const previous = prevDurableRef.current
+      const current = captureDurable(state)
+
+      const pendingApplied = pendingAppliedDurableRef.current
+      if (pendingApplied !== null) {
+        if (sameDurable(current, pendingApplied)) {
+          pendingAppliedDurableRef.current = null
+          pendingAppliedWaitRef.current = 0
+          prevDurableRef.current = current
+          return
+        }
+        // React commits the URL application dispatch after this effect runs.
+        // Wait one follow-up render for it, but if the state still does not
+        // match (for example due to an intervening durable action or reducer
+        // normalization), stop blocking provider -> URL syncing and reconcile
+        // against the actual state below.
+        if (pendingAppliedWaitRef.current === 0) {
+          pendingAppliedWaitRef.current = 1
+          return
+        }
+        pendingAppliedDurableRef.current = null
+        pendingAppliedWaitRef.current = 0
+      }
+
+      if (previous === null) {
+        prevDurableRef.current = current
+        return
+      }
+
+      if (sameDurable(current, previous)) {
+        return
+      }
+
+      const next: MapSearch = { ...currentUrlValueRef.current }
+      let changed = false
+      let push = false
+      let asOfChanged = false
+
+      if (state.asOf !== previous.asOf) {
+        next.asOf = state.asOf
+        changed = true
+        asOfChanged = true
+      }
+
+      if (
+        layersParamKey(current.layers) !== layersParamKey(previous.layers)
+      ) {
+        next.layers = current.layers
+        changed = true
+      }
+
+      const selectionChanged =
+        state.selectedStationId !== previous.station ||
+        !sameLiveSelection(state.liveSelection, previous.live) ||
+        state.selectedBtsSiteKey !== previous.bts
+
+      if (selectionChanged) {
+        let station = state.selectedStationId
+        const live = state.liveSelection
+        let bts = state.selectedBtsSiteKey
+
+        if (live) {
+          station = null
+          bts = null
+        } else if (station) {
+          bts = null
+        }
+
+        next.station = station
+        next.live = live
+        next.bts = bts
+        changed = true
+        push = true
+      }
+
+      const panelChanged =
+        state.panel !== previous.panel ||
+        state.panelOpen !== previous.panelOpen
+
+      if (selectionChanged || panelChanged) {
+        // The visible panel/tab is represented in the URL even when a station
+        // or live selection is active. An absent `panel` param is a fresh deep
+        // link (auto-open); an explicitly closed selection panel is marked with
+        // `panel_closed=1` so reload/forward stay closed and back reopens it.
+        const desiredPanel = state.panelOpen ? state.panel : null
+        if (next.panel !== desiredPanel) {
+          next.panel = desiredPanel
+          changed = true
+        }
+
+        const correspondsToSelection = Boolean(next.station || next.live)
+        const desiredPanelClosed =
+          !state.panelOpen && correspondsToSelection
+        const currentPanelClosed = next.panelClosed === true
+        if (desiredPanelClosed !== currentPanelClosed) {
+          if (desiredPanelClosed) {
+            next.panelClosed = true
+          } else {
+            delete next.panelClosed
+          }
+          changed = true
+        }
+
+        if (panelChanged) {
+          push = true
+        }
+      }
+
+      prevDurableRef.current = current
+
+      if (!changed) {
+        return
+      }
+
+      if (next.panelClosed && !(next.station || next.live)) {
+        delete next.panelClosed
+      }
+
+      writeSearch(next, asOfChanged ? true : !push)
+    }, [
+      asOf,
+      filters,
+      liveSelection,
+      panel,
+      panelOpen,
+      selectedBtsSiteKey,
+      selectedStationId,
+      writeSearch,
+    ])
+
+    // Camera updates come from the map itself on pan/zoom; write them with
+    // replace so history is not polluted. Suppressed cameras are consumed once
+    // (so returning to a previously suppressed camera later updates the URL),
+    // and seeing the URL-synced target camera ends the suppression window.
+    useImperativeHandle(
+      ref,
+      () => ({
+        syncCamera(view: MapViewState) {
+          if (!view.bbox) {
+            return
+          }
+
+          const camera = cameraFromMapView(view)
+          const last = lastSyncedCameraRef.current
+          if (last && sameCamera(camera, last)) {
+            suppressedCamerasRef.current = null
+            return
+          }
+
+          const suppressed = suppressedCamerasRef.current
+          if (suppressed) {
+            const matchIndex = suppressed.findIndex((candidate) =>
+              sameCamera(candidate, camera),
+            )
+            if (matchIndex !== -1) {
+              const remaining = suppressed.filter(
+                (_, index) => index !== matchIndex,
+              )
+              suppressedCamerasRef.current =
+                remaining.length > 0 ? remaining : null
+              return
+            }
+            suppressedCamerasRef.current = null
+          }
+
+          lastSyncedCameraRef.current = camera
+          const next: MapSearch = {
+            ...currentUrlValueRef.current,
+            lat: camera.lat,
+            lon: camera.lon,
+            z: camera.zoom,
+          }
+          writeSearch(next, true)
+        },
+      }),
+      [writeSearch],
+    )
+
+    return null
+  },
+)
+
+const MapPageContent = memo(function MapPageContent() {
+  const initialView = useContext(InitialMapViewContext)
+  const { asOf, selectedStationId, liveSelection, selectedBtsSiteKey } =
+    useMapUiSelection()
+  const filters = useMapUiFilters()
+  const { mapTool, scanPoint, scanRadiusKm, losLine } = useMapUiEphemeral()
+  const mapViewRequest = useMapUiViewRequest()
   const {
-    asOf,
-    filters,
-    mapTool,
-    scanPoint,
-    scanRadiusKm,
-    losLine,
-    selectedStationId,
-    liveSelection,
-    selectedBtsSiteKey,
-    panel,
-    panelOpen,
-    mapViewRequest,
     setAsOf,
     setMapView,
     setSelectedStationId,
@@ -174,41 +583,10 @@ function MapPageContent() {
     setMapTool,
     setPanel,
     setPanelOpen,
-    applyUrlSearch,
-  } = ui
+  } = useMapUiActions()
 
   const mapRef = useRef<MapHandle>(null)
-  const navigateRef = useRef(navigate)
-  const locationRef = useRef(location)
-
-  // The URL camera is only used to construct the map on mount. Later camera
-  // moves are driven by explicit `requestMapView` calls.
-  const [initialView] = useState<CameraView | undefined>(() => {
-    const parsed = parseMapSearch(location.search).value
-    if (parsed.lat === null || parsed.lon === null || parsed.z === null) {
-      return undefined
-    }
-
-    return { lat: parsed.lat, lon: parsed.lon, zoom: parsed.z }
-  })
-
-  /**
-   * URL <-> MapUiProvider bridge.
-   *
-   * React Router search params are the source of truth for durable map state
-   * (as_of, station/live/bts selection, panel, camera, active layers).
-   * MapPage mirrors URL -> provider on mount/back/forward and provider ->
-   * router on user changes. Camera/time/layer changes use `replace`;
-   * selection/panel changes push so back/forward restores them.
-   */
-  const currentUrlValueRef = useRef<MapSearch>(emptyMapSearch())
-  const pendingSearchesRef = useRef<string[]>([])
-  const hasAppliedUrlRef = useRef(false)
-  const prevDurableRef = useRef<DurableSnapshot | null>(null)
-  const pendingAppliedDurableRef = useRef<DurableSnapshot | null>(null)
-  const pendingAppliedWaitRef = useRef(0)
-  const lastSyncedCameraRef = useRef<CameraView | null>(null)
-  const suppressedCamerasRef = useRef<CameraView[] | null>(null)
+  const urlBridgeRef = useRef<MapUrlBridgeHandle>(null)
   const [pendingLiveFocus, setPendingLiveFocus] =
     useState<LiveSelection | null>(null)
   const clearPendingLiveFocus = useCallback(() => {
@@ -217,317 +595,12 @@ function MapPageContent() {
     queueMicrotask(() => setPendingLiveFocus(null))
   }, [])
 
-  const writeSearch = useCallback((value: MapSearch, replace: boolean) => {
-    const params = buildMapSearch(value)
-    const targetRaw = params.toString()
-    const currentRaw = stripQuestion(locationRef.current.search)
-
-    currentUrlValueRef.current = value
-
-    if (targetRaw === currentRaw && pendingSearchesRef.current.length === 0) {
-      return
-    }
-
-    pendingSearchesRef.current.push(targetRaw)
-    navigateRef.current(
-      {
-        pathname: locationRef.current.pathname,
-        search: targetRaw ? `?${targetRaw}` : '',
-        hash: locationRef.current.hash,
-      },
-      { replace },
-    )
-  }, [])
-
-  const applySearch = useCallback(
-    (search: string) => {
-      const parsed = parseMapSearch(search)
-      const value = parsed.value
-      const firstApplication = !hasAppliedUrlRef.current
-      hasAppliedUrlRef.current = true
-
-      const current = uiRef.current
-      const defaultView: CameraView = {
-        lat: DEFAULT_MAP_VIEW.lat,
-        lon: DEFAULT_MAP_VIEW.lon,
-        zoom: DEFAULT_MAP_VIEW.zoom,
-      }
-
-      if (
-        value.lat !== null &&
-        value.lon !== null &&
-        value.z !== null
-      ) {
-        const view: CameraView = {
-          lat: value.lat,
-          lon: value.lon,
-          zoom: value.z,
-        }
-        // On first mount MapView is constructed at the URL camera, so the
-        // placeholder default camera was never active on the map. Suppressing
-        // it would ignore the user's first pan back to the default view.
-        suppressedCamerasRef.current = firstApplication
-          ? null
-          : [cameraFromMapView(current.mapView)]
-        lastSyncedCameraRef.current = view
-      } else if (!firstApplication) {
-        suppressedCamerasRef.current = [
-          cameraFromMapView(current.mapView),
-        ]
-        lastSyncedCameraRef.current = defaultView
-      } else {
-        lastSyncedCameraRef.current = defaultView
-        if (
-          current.mapView.bbox ||
-          !sameCamera(cameraFromMapView(current.mapView), defaultView)
-        ) {
-          suppressedCamerasRef.current = [defaultView]
-        }
-      }
-
-      applyUrlSearch(value, firstApplication)
-
-      // Predict the reducer's durable snapshot so the provider -> URL effect
-      // neither echoes the applied URL nor writes stale defaults while React
-      // commits the dispatch.
-      const nextInternal: InternalMapUiState = applyMapSearchState(
-        {
-          ...current,
-          viewRequestSeq: current.mapViewRequest?.seq ?? 0,
-        },
-        value,
-        firstApplication,
-      )
-      const expectedDurable = captureDurable(nextInternal)
-      prevDurableRef.current = expectedDurable
-      pendingAppliedDurableRef.current = expectedDurable
-      pendingAppliedWaitRef.current = 0
-
-      setPendingLiveFocus(value.live)
-
-      // Drop invalid/conflicting params and canonicalize the URL once.
-      const canonical = buildMapSearch(value).toString()
-      const currentCanonical = new URLSearchParams(search).toString()
-      currentUrlValueRef.current = value
-
-      if (canonical !== currentCanonical) {
-        pendingSearchesRef.current.push(canonical)
-        navigateRef.current(
-          {
-            pathname: locationRef.current.pathname,
-            search: canonical ? `?${canonical}` : '',
-            hash: locationRef.current.hash,
-          },
-          { replace: true },
-        )
-      }
-    },
-    [applyUrlSearch, setPendingLiveFocus],
-  )
-
-  // Keep the latest router primitives available to stable callbacks without
-  // reading them during render.
-  useEffect(() => {
-    navigateRef.current = navigate
-    locationRef.current = location
-  }, [location, navigate])
-
-  // URL -> provider on mount and every external navigation (back/forward,
-  // links). Track location.key as well as search so a no-op navigation with
-  // unchanged search still consumes its pending marker instead of leaking a
-  // stale entry into a later history navigation.
-  useEffect(() => {
-    const raw = stripQuestion(location.search)
-    const pending = pendingSearchesRef.current
-    const matchIndex = pending.lastIndexOf(raw)
-
-    if (matchIndex !== -1) {
-      pendingSearchesRef.current = pending.slice(matchIndex + 1)
-      return
-    }
-
-    pendingSearchesRef.current = []
-    applySearch(location.search)
-  }, [applySearch, location.key, location.search])
-
-  // Provider -> URL for durable fields. Changes are batched through React, so
-  // multi-setter actions (e.g. select + open panel) produce one navigation.
-  useEffect(() => {
-    const state = uiRef.current
-    const previous = prevDurableRef.current
-    const current = captureDurable(state)
-
-    const pendingApplied = pendingAppliedDurableRef.current
-    if (pendingApplied !== null) {
-      if (sameDurable(current, pendingApplied)) {
-        pendingAppliedDurableRef.current = null
-        pendingAppliedWaitRef.current = 0
-        prevDurableRef.current = current
-        return
-      }
-      // React commits the URL application dispatch after this effect runs.
-      // Wait one follow-up render for it, but if the state still does not match
-      // (for example due to an intervening durable action or reducer
-      // normalization), stop blocking provider -> URL syncing and reconcile
-      // against the actual state below.
-      if (pendingAppliedWaitRef.current === 0) {
-        pendingAppliedWaitRef.current = 1
-        return
-      }
-      pendingAppliedDurableRef.current = null
-      pendingAppliedWaitRef.current = 0
-    }
-
-    if (previous === null) {
-      prevDurableRef.current = current
-      return
-    }
-
-    if (sameDurable(current, previous)) {
-      return
-    }
-
-    const next: MapSearch = { ...currentUrlValueRef.current }
-    let changed = false
-    let push = false
-    let asOfChanged = false
-
-    if (state.asOf !== previous.asOf) {
-      next.asOf = state.asOf
-      changed = true
-      asOfChanged = true
-    }
-
-    if (
-      layersParamKey(current.layers) !== layersParamKey(previous.layers)
-    ) {
-      next.layers = current.layers
-      changed = true
-    }
-
-    const selectionChanged =
-      state.selectedStationId !== previous.station ||
-      !sameLiveSelection(state.liveSelection, previous.live) ||
-      state.selectedBtsSiteKey !== previous.bts
-
-    if (selectionChanged) {
-      let station = state.selectedStationId
-      const live = state.liveSelection
-      let bts = state.selectedBtsSiteKey
-
-      if (live) {
-        station = null
-        bts = null
-      } else if (station) {
-        bts = null
-      }
-
-      next.station = station
-      next.live = live
-      next.bts = bts
-      changed = true
-      push = true
-    }
-
-    const panelChanged =
-      state.panel !== previous.panel ||
-      state.panelOpen !== previous.panelOpen
-
-    if (selectionChanged || panelChanged) {
-      // The visible panel/tab is represented in the URL even when a station
-      // or live selection is active. An absent `panel` param is a fresh deep
-      // link (auto-open); an explicitly closed selection panel is marked with
-      // `panel_closed=1` so reload/forward stay closed and back reopens it.
-      const desiredPanel = state.panelOpen ? state.panel : null
-      if (next.panel !== desiredPanel) {
-        next.panel = desiredPanel
-        changed = true
-      }
-
-      const correspondsToSelection = Boolean(next.station || next.live)
-      const desiredPanelClosed =
-        !state.panelOpen && correspondsToSelection
-      const currentPanelClosed = next.panelClosed === true
-      if (desiredPanelClosed !== currentPanelClosed) {
-        if (desiredPanelClosed) {
-          next.panelClosed = true
-        } else {
-          delete next.panelClosed
-        }
-        changed = true
-      }
-
-      if (panelChanged) {
-        push = true
-      }
-    }
-
-    prevDurableRef.current = current
-
-    if (!changed) {
-      return
-    }
-
-    if (next.panelClosed && !(next.station || next.live)) {
-      delete next.panelClosed
-    }
-
-    writeSearch(next, asOfChanged ? true : !push)
-  }, [
-    asOf,
-    filters,
-    liveSelection,
-    panel,
-    panelOpen,
-    selectedBtsSiteKey,
-    selectedStationId,
-    writeSearch,
-  ])
-
-  // Camera updates come from the map itself on pan/zoom; write them with
-  // replace so history is not polluted. Suppressed cameras are consumed once
-  // (so returning to a previously suppressed camera later updates the URL),
-  // and seeing the URL-synced target camera ends the suppression window.
   const handleViewChange = useCallback(
     (view: MapViewState) => {
       setMapView(view)
-      if (!view.bbox) {
-        return
-      }
-
-      const camera = cameraFromMapView(view)
-      const last = lastSyncedCameraRef.current
-      if (last && sameCamera(camera, last)) {
-        suppressedCamerasRef.current = null
-        return
-      }
-
-      const suppressed = suppressedCamerasRef.current
-      if (suppressed) {
-        const matchIndex = suppressed.findIndex((candidate) =>
-          sameCamera(candidate, camera),
-        )
-        if (matchIndex !== -1) {
-          const remaining = suppressed.filter(
-            (_, index) => index !== matchIndex,
-          )
-          suppressedCamerasRef.current =
-            remaining.length > 0 ? remaining : null
-          return
-        }
-        suppressedCamerasRef.current = null
-      }
-
-      lastSyncedCameraRef.current = camera
-      const next: MapSearch = {
-        ...currentUrlValueRef.current,
-        lat: camera.lat,
-        lon: camera.lon,
-        z: camera.zoom,
-      }
-      writeSearch(next, true)
+      urlBridgeRef.current?.syncCamera(view)
     },
-    [setMapView, writeSearch],
+    [setMapView],
   )
 
   const liveTileVersion = useLiveTileVersion()
@@ -720,6 +793,10 @@ function MapPageContent() {
       aria-label="Mapa"
       className="relative h-full w-full overflow-hidden"
     >
+      <MapUrlBridge
+        ref={urlBridgeRef}
+        onPendingLiveFocus={setPendingLiveFocus}
+      />
       <MapView
         ref={mapRef}
         asOf={asOf}
@@ -773,4 +850,4 @@ function MapPageContent() {
       ) : null}
     </section>
   )
-}
+})

@@ -3,7 +3,10 @@ import { useState } from 'react'
 import { EmptyState } from '@/components/data/empty-state'
 import { Button } from '@/components/ui/button'
 import { SegmentedControl } from '@/components/ui/segmented-control'
-import { useMapUi } from '@/features/map/MapUiProvider'
+import {
+  useMapUiActions,
+  useMapUiSelection,
+} from '@/features/map/MapUiProvider'
 import type { LiveSelection } from '@/features/map/mapUiState'
 
 import { LiveAprsList } from './LiveAprsList'
@@ -44,7 +47,8 @@ function sectionForSelection(
  * current-state only, so historical mode replaces the whole panel.
  */
 export function LivePanel() {
-  const { asOf, setAsOf, liveSelection } = useMapUi()
+  const { asOf, liveSelection } = useMapUiSelection()
+  const { setAsOf } = useMapUiActions()
   const [section, setSection] = useState<LiveSection>(
     () => sectionForSelection(liveSelection) ?? 'repeaters',
   )

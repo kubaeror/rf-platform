@@ -271,7 +271,7 @@ export function UsersPage() {
         isPending={isPending || recoveringPage}
         isError={isError}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać listy użytkowników."
         isEmpty={users.length === 0 && !recoveringPage}
         loading={<LoadingState variant="table" />}

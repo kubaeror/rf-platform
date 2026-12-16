@@ -19,7 +19,11 @@ import { flyTo } from '@/features/map/mapHandle'
 import { formatDateTime } from '@/lib/format'
 import { isKnownLabel, labelOf } from '@/lib/labels'
 import { useDebouncedValue } from '@/lib/useDebouncedValue'
-import { useMapUi } from '@/features/map/MapUiProvider'
+import {
+  useMapUiActions,
+  useMapUiCamera,
+  useMapUiSelection,
+} from '@/features/map/MapUiProvider'
 import type { LiveAprsParams, LiveAprsSummary } from '@/types/api'
 
 import {
@@ -65,8 +69,9 @@ function emptyCopy(packetType: string): string {
 }
 
 export function LiveAprsList() {
-  const { mapView, liveSelection, setLiveSelection, setPanelOpen } =
-    useMapUi()
+  const { mapView } = useMapUiCamera()
+  const { liveSelection } = useMapUiSelection()
+  const { setLiveSelection, setPanelOpen } = useMapUiActions()
   const bbox = mapView.bbox
   const closePanel = useAnalysisPanelClose(() => setPanelOpen(false))
 
@@ -169,7 +174,7 @@ export function LiveAprsList() {
         isPending={queryPending}
         isError={isError}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać listy stacji APRS."
         loading={<LoadingState variant="table" />}
         isEmpty={queryEmpty}

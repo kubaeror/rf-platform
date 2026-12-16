@@ -119,7 +119,9 @@ export function BtsMapPopover({ siteKey, onClose }: BtsMapPopoverProps) {
           'Nie udało się pobrać szczegółów BTS.',
         )}
         onRetry={
-          query.isError ? () => void query.refetch() : undefined
+          query.isError
+            ? () => query.refetch({ throwOnError: true })
+            : undefined
         }
       />
     )

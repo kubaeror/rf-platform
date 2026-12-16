@@ -19,7 +19,10 @@ import { flyTo } from '@/features/map/mapHandle'
 import { formatDateTime } from '@/lib/format'
 import { isKnownLabel, labelOf } from '@/lib/labels'
 import { useDebouncedValue } from '@/lib/useDebouncedValue'
-import { useMapUi } from '@/features/map/MapUiProvider'
+import {
+  useMapUiActions,
+  useMapUiCamera,
+} from '@/features/map/MapUiProvider'
 import type { MeshNodeParams, MeshNodeSummary } from '@/types/api'
 
 import {
@@ -61,7 +64,8 @@ function nodeName(node: MeshNodeSummary): string {
 }
 
 export function LiveMeshList() {
-  const { mapView, setPanelOpen } = useMapUi()
+  const { mapView } = useMapUiCamera()
+  const { setPanelOpen } = useMapUiActions()
   const bbox = mapView.bbox
   const closePanel = useAnalysisPanelClose(() => setPanelOpen(false))
 
@@ -194,7 +198,7 @@ export function LiveMeshList() {
         isPending={queryPending}
         isError={isError}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać listy węzłów mesh."
         loading={<LoadingState variant="table" />}
         isEmpty={queryEmpty}

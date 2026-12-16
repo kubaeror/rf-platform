@@ -265,7 +265,7 @@ export function SourceLicenseBadge({ status }: { status: string }) {
   const normalized = normalizeLicenseStatus(status)
   const trimmed = status.trim()
   const known = isKnownLabel('licenseStatus', normalized)
-  const showRawCode = trimmed !== '' && (!known || trimmed !== normalized)
+  const showRawCode = trimmed !== '' && !known
 
   return (
     <span className="inline-flex min-w-0 flex-wrap items-center gap-1">

@@ -23,7 +23,7 @@ import { cn } from '@/lib/utils'
 
 import { MapFeatureDetails } from './MapFeatureDetails'
 import { MapFeatureList } from './MapFeatureList'
-import { useMapUi } from './MapUiProvider'
+import { useMapUiFilters } from './MapUiProvider'
 import type { MapFilters } from './mapUiState'
 import {
   LAYER_CATALOG,
@@ -50,7 +50,7 @@ function activeLayers(filters: MapFilters): LayerDefinition[] {
  */
 export function MapFeaturePanel({ open, onOpenChange }: MapFeaturePanelProps) {
   const selectId = useId()
-  const { filters } = useMapUi()
+  const filters = useMapUiFilters()
   const [layerFilter, setLayerFilter] = useState<string>('all')
   const [selectedFeature, setSelectedFeature] =
     useState<MapFeatureSummary | null>(null)

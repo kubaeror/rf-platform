@@ -11,7 +11,7 @@ export interface QueryStateProps {
   isPending: boolean
   isError: boolean
   error: unknown
-  onRetry?: () => void | Promise<void>
+  onRetry?: () => void | Promise<unknown>
   /** Polish fallback used when the error has no mapped API message. */
   errorFallback?: string
   isEmpty?: boolean

@@ -236,7 +236,7 @@ export function AlertEventsPage() {
         isPending={queryPending}
         isError={queryError}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać alertów."
         isEmpty={queryEmpty}
         loading={<LoadingState variant="table" />}
@@ -246,7 +246,7 @@ export function AlertEventsPage() {
           {isError ? (
             <ErrorState
               message="Nie udało się odświeżyć alertów. Pokazuję ostatnie znane dane."
-              onRetry={() => void refetch()}
+              onRetry={() => refetch({ throwOnError: true })}
             />
           ) : null}
 

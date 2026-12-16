@@ -283,7 +283,7 @@ function WorkerDetailDrawer({
                 error,
                 'Nie udało się pobrać szczegółów workera.',
               )}
-              onRetry={() => void refetch()}
+              onRetry={() => refetch({ throwOnError: true })}
             />
           </div>
         ) : null}
@@ -293,7 +293,7 @@ function WorkerDetailDrawer({
             {isError ? (
               <ErrorState
                 message="Nie udało się odświeżyć szczegółów workera. Pokazuję ostatnie znane dane."
-                onRetry={() => void refetch()}
+                onRetry={() => refetch({ throwOnError: true })}
               />
             ) : null}
 
@@ -1031,7 +1031,7 @@ export function WorkersPage() {
         isPending={queryPending}
         isError={queryError}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać katalogu workerów."
         isEmpty={queryEmpty}
         loading={<LoadingState variant="table" />}
@@ -1049,7 +1049,7 @@ export function WorkersPage() {
           {isError ? (
             <ErrorState
               message="Nie udało się odświeżyć katalogu workerów. Pokazuję ostatnie znane dane."
-              onRetry={() => void refetch()}
+              onRetry={() => refetch({ throwOnError: true })}
             />
           ) : null}
 

@@ -292,7 +292,7 @@ export function DvbList() {
       {networksQuery.isError ? (
         <ErrorState
           message="Nie udało się pobrać listy sieci DVB-T. Filtr sieci może być niepełny."
-          onRetry={() => void networksQuery.refetch()}
+          onRetry={() => networksQuery.refetch({ throwOnError: true })}
         />
       ) : null}
       {networksQuery.isPending ? (
@@ -306,7 +306,7 @@ export function DvbList() {
         testId="dvb-summary"
         isPending={summaryQuery.isPending}
         isError={summaryQuery.isError}
-        onRetry={() => void summaryQuery.refetch()}
+        onRetry={() => summaryQuery.refetch({ throwOnError: true })}
       />
 
       {scopeOverflow ? (
@@ -339,7 +339,7 @@ export function DvbList() {
         isPending={queryPending}
         isError={activeQuery.isError && sites.length === 0}
         error={activeQuery.error}
-        onRetry={() => void activeQuery.refetch()}
+        onRetry={() => activeQuery.refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać stacji DVB-T."
         isEmpty={queryEmpty}
         loading={<LoadingState variant="table" />}
@@ -349,7 +349,7 @@ export function DvbList() {
           {activeQuery.isError && sites.length > 0 ? (
             <ErrorState
               message="Nie udało się odświeżyć stacji DVB-T. Pokazuję ostatnie znane dane."
-              onRetry={() => void activeQuery.refetch()}
+              onRetry={() => activeQuery.refetch({ throwOnError: true })}
             />
           ) : null}
 

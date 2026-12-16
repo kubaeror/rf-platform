@@ -110,7 +110,7 @@ export function Summary({
   testId: string
   isPending?: boolean
   isError?: boolean
-  onRetry?: () => void | Promise<void>
+  onRetry?: () => void | Promise<unknown>
 }) {
   if (isError) {
     return (

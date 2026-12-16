@@ -59,13 +59,18 @@ export function generatePassword(byteLength = PASSWORD_BYTES): string {
 type UserField = 'username' | 'password' | 'resetPassword'
 type UserFieldErrors = Partial<Record<UserField, string>>
 
+const FOCUSABLE_CONTROL_SELECTOR =
+  'a[href], button, input:not([type="hidden"]), select, textarea, summary, [role="button"], [role="link"], [contenteditable="true"]'
+
 function getMeaningfulFocusTarget(element: Element | null): HTMLElement | null {
   if (
     typeof document === 'undefined' ||
     !(element instanceof HTMLElement) ||
     !element.isConnected ||
     element === document.body ||
-    element === document.documentElement
+    element === document.documentElement ||
+    element.matches(':disabled') ||
+    element.closest('[inert]')
   ) {
     return null
   }
@@ -79,8 +84,91 @@ function focusIfMeaningful(element: HTMLElement | null): boolean {
     return false
   }
 
-  target.focus()
+  try {
+    target.focus({ preventScroll: true })
+  } catch {
+    try {
+      target.focus()
+    } catch {
+      return false
+    }
+  }
+
+  return document.activeElement === target
+}
+
+/**
+ * Focus a landmark that is not normally tabbable by lending it a temporary
+ * `tabindex="-1"` and restoring the original attribute when focus leaves.
+ */
+function focusWithTemporaryTabIndex(element: HTMLElement | null): boolean {
+  const target = getMeaningfulFocusTarget(element)
+  if (!target) {
+    return false
+  }
+
+  if (focusIfMeaningful(target) || target.hasAttribute('tabindex')) {
+    return document.activeElement === target
+  }
+
+  target.setAttribute('tabindex', '-1')
+  if (!focusIfMeaningful(target)) {
+    target.removeAttribute('tabindex')
+    return false
+  }
+
+  const restore = () => {
+    target.removeAttribute('tabindex')
+    target.removeEventListener('blur', restore)
+  }
+  target.addEventListener('blur', restore, { once: true })
   return true
+}
+
+function focusFirstInteractive(root: ParentNode, dialog: Element | null): boolean {
+  for (const candidate of root.querySelectorAll<HTMLElement>(
+    FOCUSABLE_CONTROL_SELECTOR,
+  )) {
+    if (dialog?.contains(candidate)) {
+      continue
+    }
+    if (candidate.closest('[hidden], [inert]')) {
+      continue
+    }
+    if (focusIfMeaningful(candidate)) {
+      return true
+    }
+  }
+
+  return false
+}
+
+/**
+ * Controlled dialogs without a trigger/return target must still restore focus
+ * somewhere sensible on close. Prefer a page control, then the main landmark
+ * (lent `tabindex="-1"` when needed), and never intentionally land on `<body>`
+ * when the component owns a persistent fallback anchor.
+ */
+function focusStandaloneFallback(dialog: Element | null): boolean {
+  if (typeof document === 'undefined') {
+    return false
+  }
+
+  const main = document.querySelector<HTMLElement>('main, [role="main"]')
+  if (main && !dialog?.contains(main)) {
+    if (focusFirstInteractive(main, dialog)) {
+      return true
+    }
+    if (focusWithTemporaryTabIndex(main)) {
+      return true
+    }
+  }
+
+  if (focusFirstInteractive(document, dialog)) {
+    return true
+  }
+
+  return false
 }
 
 export interface UserDialogProps {
@@ -124,6 +212,7 @@ export function UserDialog({
   const returnFocusRef = useRef<HTMLElement | null>(null)
   const openerRef = useRef<HTMLElement | null>(null)
   const triggerFallbackRef = useRef<HTMLElement | null>(null)
+  const standaloneFallbackRef = useRef<HTMLSpanElement>(null)
   const wasOpenRef = useRef(false)
   const wasConfirmingRef = useRef(false)
   const errorRef = useRef<HTMLParagraphElement>(null)
@@ -202,15 +291,29 @@ export function UserDialog({
   }, [error])
 
   function handleDialogCloseAutoFocus(event: Event) {
-    const target =
-      getMeaningfulFocusTarget(openerRef.current) ??
-      getMeaningfulFocusTarget(triggerFallbackRef.current)
-    if (!target) {
-      return
+    const dialogContent =
+      event.currentTarget instanceof Element
+        ? event.currentTarget
+        : document.querySelector('[role="dialog"]')
+    const focusOutsideClosingDialog = (element: Element | null) => {
+      if (!(element instanceof HTMLElement)) {
+        return false
+      }
+      if (dialogContent?.contains(element)) {
+        return false
+      }
+      return focusIfMeaningful(element)
     }
 
-    event.preventDefault()
-    target.focus({ preventScroll: true })
+    const focused =
+      focusOutsideClosingDialog(openerRef.current) ||
+      focusOutsideClosingDialog(triggerFallbackRef.current) ||
+      focusStandaloneFallback(dialogContent) ||
+      focusIfMeaningful(standaloneFallbackRef.current)
+
+    if (focused) {
+      event.preventDefault()
+    }
   }
 
   function clearFieldError(field: UserField) {
@@ -394,265 +497,273 @@ export function UserDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={handleDialogOpenChange}>
-      <DialogContent
-        aria-modal="true"
-        onCloseAutoFocus={handleDialogCloseAutoFocus}
-      >
-        {showingDeactivateConfirm ? (
-          <>
-            <DialogHeader>
-              <DialogTitle>Potwierdź dezaktywację</DialogTitle>
-              <DialogDescription>
-                Czy na pewno zdezaktywować konto {user.username}? Użytkownik
-                natychmiast straci dostęp.
-              </DialogDescription>
-            </DialogHeader>
+    <>
+      <Dialog open={open} onOpenChange={handleDialogOpenChange}>
+        <DialogContent
+          aria-modal="true"
+          onCloseAutoFocus={handleDialogCloseAutoFocus}
+        >
+          {showingDeactivateConfirm ? (
+            <>
+              <DialogHeader>
+                <DialogTitle>Potwierdź dezaktywację</DialogTitle>
+                <DialogDescription>
+                  Czy na pewno zdezaktywować konto {user.username}? Użytkownik
+                  natychmiast straci dostęp.
+                </DialogDescription>
+              </DialogHeader>
 
-            <DialogFooter>
-              <Button
-                ref={cancelDeactivateRef}
-                type="button"
-                variant="outline"
-                disabled={updateUser.isPending}
-                onClick={() => setConfirming(false)}
-              >
-                Anuluj
-              </Button>
-              <Button
-                type="button"
-                variant="destructive"
-                disabled={updateUser.isPending}
-                onClick={() => void submitUpdate()}
-              >
-                Dezaktywuj
-              </Button>
-            </DialogFooter>
-          </>
-        ) : (
-          <>
-            <DialogHeader>
-              <DialogTitle>{title}</DialogTitle>
-              <DialogDescription>{description}</DialogDescription>
-            </DialogHeader>
-
-            {error ? (
-              <p
-                ref={errorRef}
-                tabIndex={-1}
-                role="alert"
-                className="rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-sm break-words text-destructive outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-              >
-                {error}
-              </p>
-            ) : null}
-
-            {mode === 'create' ? (
-              <form
-                className="flex min-w-0 flex-col gap-3"
-                noValidate
-                onSubmit={submitCreate}
-              >
-                <Field
-                  id="user-username"
-                  label="Nazwa użytkownika"
-                  error={fieldErrors.username}
-                  required
+              <DialogFooter>
+                <Button
+                  ref={cancelDeactivateRef}
+                  type="button"
+                  variant="outline"
+                  disabled={updateUser.isPending}
+                  onClick={() => setConfirming(false)}
                 >
-                  {({ id, ...controlProps }) => (
-                    <Input
-                      ref={usernameRef}
-                      {...controlProps}
-                      id={id}
-                      autoComplete="off"
-                      value={username}
-                      onChange={(event) => {
-                        setUsername(event.target.value)
-                        clearFieldError('username')
-                      }}
-                      disabled={createUser.isPending}
-                    />
-                  )}
-                </Field>
-
-                <Field
-                  id="user-password"
-                  label="Hasło"
-                  error={fieldErrors.password}
-                  required
+                  Anuluj
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={updateUser.isPending}
+                  onClick={() => void submitUpdate()}
                 >
-                  {({ id, ...controlProps }) => (
-                    <Input
-                      ref={passwordRef}
-                      {...controlProps}
-                      id={id}
-                      type="password"
-                      autoComplete="new-password"
-                      value={password}
-                      onChange={(event) => {
-                        setPassword(event.target.value)
-                        clearFieldError('password')
-                      }}
-                      disabled={createUser.isPending}
-                    />
-                  )}
-                </Field>
+                  Dezaktywuj
+                </Button>
+              </DialogFooter>
+            </>
+          ) : (
+            <>
+              <DialogHeader>
+                <DialogTitle>{title}</DialogTitle>
+                <DialogDescription>{description}</DialogDescription>
+              </DialogHeader>
 
-                <Field id="user-role" label="Rola">
-                  {({ id, ...controlProps }) => (
-                    <Select
-                      value={role}
-                      onValueChange={(value) => setRole(value as Role)}
-                    >
-                      <SelectTrigger
-                        id={id}
+              {error ? (
+                <p
+                  ref={errorRef}
+                  tabIndex={-1}
+                  role="alert"
+                  className="rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-sm break-words text-destructive outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                >
+                  {error}
+                </p>
+              ) : null}
+
+              {mode === 'create' ? (
+                <form
+                  className="flex min-w-0 flex-col gap-3"
+                  noValidate
+                  onSubmit={submitCreate}
+                >
+                  <Field
+                    id="user-username"
+                    label="Nazwa użytkownika"
+                    error={fieldErrors.username}
+                    required
+                  >
+                    {({ id, ...controlProps }) => (
+                      <Input
+                        ref={usernameRef}
                         {...controlProps}
-                        aria-label="Rola"
-                        className="w-full min-w-0"
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {renderRoleOptions()}
-                      </SelectContent>
-                    </Select>
-                  )}
-                </Field>
-
-                <DialogFooter>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => onOpenChange(false)}
-                  >
-                    Anuluj
-                  </Button>
-                  <Button
-                    type="submit"
-                    disabled={createUser.isPending}
-                  >
-                    Utwórz użytkownika
-                  </Button>
-                </DialogFooter>
-              </form>
-            ) : null}
-
-            {mode === 'edit' && user ? (
-              <form
-                className="flex min-w-0 flex-col gap-3"
-                onSubmit={submitEdit}
-              >
-                <Field id="user-role" label="Rola">
-                  {({ id, ...controlProps }) => (
-                    <Select
-                      value={role}
-                      onValueChange={(value) => setRole(value as Role)}
-                    >
-                      <SelectTrigger
                         id={id}
+                        autoComplete="off"
+                        value={username}
+                        onChange={(event) => {
+                          setUsername(event.target.value)
+                          clearFieldError('username')
+                        }}
+                        disabled={createUser.isPending}
+                      />
+                    )}
+                  </Field>
+
+                  <Field
+                    id="user-password"
+                    label="Hasło"
+                    error={fieldErrors.password}
+                    required
+                  >
+                    {({ id, ...controlProps }) => (
+                      <Input
+                        ref={passwordRef}
                         {...controlProps}
-                        aria-label="Rola"
-                        className="w-full min-w-0"
+                        id={id}
+                        type="password"
+                        autoComplete="new-password"
+                        value={password}
+                        onChange={(event) => {
+                          setPassword(event.target.value)
+                          clearFieldError('password')
+                        }}
+                        disabled={createUser.isPending}
+                      />
+                    )}
+                  </Field>
+
+                  <Field id="user-role" label="Rola">
+                    {({ id, ...controlProps }) => (
+                      <Select
+                        value={role}
+                        onValueChange={(value) => setRole(value as Role)}
                       >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {renderRoleOptions()}
-                      </SelectContent>
-                    </Select>
-                  )}
-                </Field>
-
-                <Checkbox
-                  id="user-active"
-                  label="Konto aktywne"
-                  checked={active}
-                  onCheckedChange={setActive}
-                />
-
-                <DialogFooter>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => onOpenChange(false)}
-                  >
-                    Anuluj
-                  </Button>
-                  <Button
-                    ref={submitEditRef}
-                    type="submit"
-                    disabled={updateUser.isPending}
-                  >
-                    Zapisz zmiany
-                  </Button>
-                </DialogFooter>
-              </form>
-            ) : null}
-
-            {mode === 'reset' ? (
-              <form
-                className="flex min-w-0 flex-col gap-3"
-                noValidate
-                onSubmit={submitReset}
-              >
-                <Field
-                  id="reset-password"
-                  label="Nowe hasło"
-                  error={fieldErrors.resetPassword}
-                >
-                  {({ id, ...controlProps }) => (
-                    <>
-                      <div className="flex min-w-0 gap-2">
-                        <Input
-                          ref={resetInputRef}
-                          {...controlProps}
+                        <SelectTrigger
                           id={id}
-                          readOnly
-                          value={generatedPassword}
-                          className="min-w-0 flex-1 font-mono"
-                        />
-                        <Button
-                          type="button"
-                          variant="outline"
-                          className="shrink-0"
-                          disabled={
-                            !generatedPassword || updateUser.isPending
-                          }
-                          onClick={() => void copyPassword()}
+                          {...controlProps}
+                          aria-label="Rola"
+                          className="w-full min-w-0"
                         >
-                          <Copy aria-hidden="true" />
-                          Kopiuj hasło
-                        </Button>
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        Hasło zostanie wyświetlone tylko raz. Skopiuj je teraz
-                        i przekaż użytkownikowi.
-                      </p>
-                    </>
-                  )}
-                </Field>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {renderRoleOptions()}
+                        </SelectContent>
+                      </Select>
+                    )}
+                  </Field>
 
-                <DialogFooter>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={updateUser.isPending}
-                    onClick={() => onOpenChange(false)}
+                  <DialogFooter>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => onOpenChange(false)}
+                    >
+                      Anuluj
+                    </Button>
+                    <Button
+                      type="submit"
+                      disabled={createUser.isPending}
+                    >
+                      Utwórz użytkownika
+                    </Button>
+                  </DialogFooter>
+                </form>
+              ) : null}
+
+              {mode === 'edit' && user ? (
+                <form
+                  className="flex min-w-0 flex-col gap-3"
+                  onSubmit={submitEdit}
+                >
+                  <Field id="user-role" label="Rola">
+                    {({ id, ...controlProps }) => (
+                      <Select
+                        value={role}
+                        onValueChange={(value) => setRole(value as Role)}
+                      >
+                        <SelectTrigger
+                          id={id}
+                          {...controlProps}
+                          aria-label="Rola"
+                          className="w-full min-w-0"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {renderRoleOptions()}
+                        </SelectContent>
+                      </Select>
+                    )}
+                  </Field>
+
+                  <Checkbox
+                    id="user-active"
+                    label="Konto aktywne"
+                    checked={active}
+                    onCheckedChange={setActive}
+                  />
+
+                  <DialogFooter>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => onOpenChange(false)}
+                    >
+                      Anuluj
+                    </Button>
+                    <Button
+                      ref={submitEditRef}
+                      type="submit"
+                      disabled={updateUser.isPending}
+                    >
+                      Zapisz zmiany
+                    </Button>
+                  </DialogFooter>
+                </form>
+              ) : null}
+
+              {mode === 'reset' ? (
+                <form
+                  className="flex min-w-0 flex-col gap-3"
+                  noValidate
+                  onSubmit={submitReset}
+                >
+                  <Field
+                    id="reset-password"
+                    label="Nowe hasło"
+                    error={fieldErrors.resetPassword}
                   >
-                    Anuluj
-                  </Button>
-                  <Button
-                    type="submit"
-                    disabled={updateUser.isPending || !generatedPassword}
-                  >
-                    Zresetuj hasło
-                  </Button>
-                </DialogFooter>
-              </form>
-            ) : null}
-          </>
-        )}
-      </DialogContent>
-    </Dialog>
+                    {({ id, ...controlProps }) => (
+                      <>
+                        <div className="flex min-w-0 gap-2">
+                          <Input
+                            ref={resetInputRef}
+                            {...controlProps}
+                            id={id}
+                            readOnly
+                            value={generatedPassword}
+                            className="min-w-0 flex-1 font-mono"
+                          />
+                          <Button
+                            type="button"
+                            variant="outline"
+                            className="shrink-0"
+                            disabled={
+                              !generatedPassword || updateUser.isPending
+                            }
+                            onClick={() => void copyPassword()}
+                          >
+                            <Copy aria-hidden="true" />
+                            Kopiuj hasło
+                          </Button>
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          Hasło zostanie wyświetlone tylko raz. Skopiuj je teraz
+                          i przekaż użytkownikowi.
+                        </p>
+                      </>
+                    )}
+                  </Field>
+
+                  <DialogFooter>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={updateUser.isPending}
+                      onClick={() => onOpenChange(false)}
+                    >
+                      Anuluj
+                    </Button>
+                    <Button
+                      type="submit"
+                      disabled={updateUser.isPending || !generatedPassword}
+                    >
+                      Zresetuj hasło
+                    </Button>
+                  </DialogFooter>
+                </form>
+              ) : null}
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+      <span
+        ref={standaloneFallbackRef}
+        tabIndex={-1}
+        data-slot="user-dialog-focus-fallback"
+        className="sr-only"
+      />
+    </>
   )
 }

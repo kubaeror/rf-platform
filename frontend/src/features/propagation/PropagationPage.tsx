@@ -45,15 +45,13 @@ function seriesChartState(query: {
   isPending: boolean
   isError: boolean
   error: unknown
-  refetch: () => Promise<unknown>
+  refetch: (options?: { throwOnError?: boolean }) => Promise<unknown>
 }): SeriesChartState {
   return {
     isPending: query.isPending,
     isError: query.isError,
     error: query.error,
-    onRetry: () => {
-      void query.refetch()
-    },
+    onRetry: () => query.refetch({ throwOnError: true }),
   }
 }
 
@@ -110,7 +108,7 @@ export function PropagationPage() {
         isPending={summaryQuery.isPending && !summary}
         isError={summaryQuery.isError && !summary}
         error={summaryQuery.error}
-        onRetry={() => void summaryQuery.refetch()}
+        onRetry={() => summaryQuery.refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać danych propagacji."
         loading={<LoadingCards />}
       >
@@ -119,7 +117,7 @@ export function PropagationPage() {
             {summaryQuery.isError ? (
               <ErrorState
                 message="Nie udało się odświeżyć podsumowania. Pokazuję ostatnie znane dane."
-                onRetry={() => void summaryQuery.refetch()}
+                onRetry={() => summaryQuery.refetch({ throwOnError: true })}
               />
             ) : null}
 

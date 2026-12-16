@@ -21,7 +21,11 @@ import {
   formatMeters,
 } from '@/lib/format'
 import { isKnownLabel, labelOf } from '@/lib/labels'
-import { useMapUi } from '@/features/map/MapUiProvider'
+import {
+  useMapUiActions,
+  useMapUiCamera,
+  useMapUiSelection,
+} from '@/features/map/MapUiProvider'
 import type { LiveSondeParams, LiveSondeSummary } from '@/types/api'
 
 import {
@@ -53,8 +57,9 @@ function emptyCopy(status: string): string {
 }
 
 export function LiveSondeList() {
-  const { mapView, liveSelection, setLiveSelection, setPanelOpen } =
-    useMapUi()
+  const { mapView } = useMapUiCamera()
+  const { liveSelection } = useMapUiSelection()
+  const { setLiveSelection, setPanelOpen } = useMapUiActions()
   const bbox = mapView.bbox
   const closePanel = useAnalysisPanelClose(() => setPanelOpen(false))
 
@@ -146,7 +151,7 @@ export function LiveSondeList() {
         isPending={queryPending}
         isError={isError}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać listy sond."
         loading={<LoadingState variant="table" />}
         isEmpty={queryEmpty}

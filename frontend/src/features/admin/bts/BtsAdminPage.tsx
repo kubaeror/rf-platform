@@ -155,7 +155,7 @@ export function BtsAdminPage() {
         isPending={queryPending}
         isError={queryError}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać przeglądu BTS."
         isEmpty={!isPending && !isError && isEmpty}
         loading={<LoadingState variant="cards" />}
@@ -176,7 +176,7 @@ export function BtsAdminPage() {
                   error,
                   'Nie udało się odświeżyć przeglądu BTS. Pokazuję ostatnie znane dane.',
                 )}
-                onRetry={() => void refetch()}
+                onRetry={() => refetch({ throwOnError: true })}
               />
             ) : null}
 

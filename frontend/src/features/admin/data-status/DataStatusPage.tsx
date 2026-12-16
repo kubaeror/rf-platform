@@ -472,10 +472,11 @@ export function DataStatusPage() {
   } = useDataStatus()
   const activeRuns = useActiveIngestRuns()
 
-  const refresh = () => {
-    void refetch()
-    void activeRuns.refetch()
-  }
+  const refresh = () =>
+    Promise.all([
+      refetch({ throwOnError: true }),
+      activeRuns.refetch({ throwOnError: true }),
+    ])
 
   const refreshing = isFetching || activeRuns.isFetching
   const runs = activeRuns.data?.items ?? []
@@ -505,7 +506,9 @@ export function DataStatusPage() {
               type="button"
               variant="outline"
               size="sm"
-              onClick={refresh}
+              onClick={() => {
+                void refresh().catch(() => {})
+              }}
               disabled={refreshing}
             >
               Odśwież
@@ -557,7 +560,7 @@ export function DataStatusPage() {
                 isPending={activeRuns.isPending && runs.length === 0}
                 isError={activeRuns.isError && runs.length === 0}
                 error={activeRuns.error}
-                onRetry={() => void activeRuns.refetch()}
+                onRetry={() => activeRuns.refetch({ throwOnError: true })}
                 errorFallback="Nie udało się pobrać aktywnych importów."
                 isEmpty={
                   !activeRuns.isPending &&
@@ -571,7 +574,7 @@ export function DataStatusPage() {
                   {activeRuns.isError ? (
                     <ErrorState
                       message="Nie udało się odświeżyć aktywnych importów. Pokazuję ostatnie znane dane."
-                      onRetry={() => void activeRuns.refetch()}
+                      onRetry={() => activeRuns.refetch({ throwOnError: true })}
                     />
                   ) : null}
                   {runs.length > 0 ? <ActiveRunsTable runs={runs} /> : null}

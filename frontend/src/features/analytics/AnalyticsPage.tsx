@@ -458,7 +458,7 @@ export function AnalyticsPage() {
         isPending={isPending && !data}
         isError={isError && !data}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać analizy pokrycia."
         isEmpty={!isError && data !== undefined && data.totals.stations === 0}
         loading={<LoadingState variant="cards" />}
@@ -474,7 +474,7 @@ export function AnalyticsPage() {
             {isError ? (
               <ErrorState
                 message="Nie udało się odświeżyć analizy pokrycia. Pokazuję ostatnie znane dane."
-                onRetry={() => void refetch()}
+                onRetry={() => refetch({ throwOnError: true })}
               />
             ) : null}
             {data.totals.stations > 0 ? (

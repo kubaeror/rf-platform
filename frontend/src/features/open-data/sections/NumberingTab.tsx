@@ -213,7 +213,7 @@ export function NumberingTab() {
         isPending={queryPending}
         isError={isError && plans.length === 0}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać tablic numeracji."
         isEmpty={queryEmpty}
         loading={<LoadingState variant="table" />}
@@ -223,7 +223,7 @@ export function NumberingTab() {
           {isError && plans.length > 0 ? (
             <ErrorState
               message="Nie udało się odświeżyć tablic numeracji. Pokazuję ostatnie znane dane."
-              onRetry={() => void refetch()}
+              onRetry={() => refetch({ throwOnError: true })}
             />
           ) : null}
 

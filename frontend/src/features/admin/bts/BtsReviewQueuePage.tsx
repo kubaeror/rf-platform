@@ -516,7 +516,7 @@ function ActiveOverridesSection({
   isPending: boolean
   isError: boolean
   error: unknown
-  onRetry: () => void
+  onRetry: () => void | Promise<unknown>
   onRevoke: (override: BtsMatchOverride) => void
 }) {
   const queryError = isError && !hasData
@@ -845,7 +845,7 @@ export function BtsReviewQueuePage() {
                 </p>
               </div>
             }
-            onRetry={() => void overview.refetch()}
+            onRetry={() => overview.refetch({ throwOnError: true })}
           />
         </div>
       )
@@ -900,7 +900,7 @@ export function BtsReviewQueuePage() {
           isPending={queryPending}
           isError={queryError}
           error={error}
-          onRetry={() => void refetch()}
+          onRetry={() => refetch({ throwOnError: true })}
           errorFallback="Nie udało się pobrać kolejki BTS."
           loading={<LoadingState variant="cards" />}
         >
@@ -911,7 +911,7 @@ export function BtsReviewQueuePage() {
                   error,
                   'Nie udało się odświeżyć kolejki BTS. Pokazuję ostatnie znane dane.',
                 )}
-                onRetry={() => void refetch()}
+                onRetry={() => refetch({ throwOnError: true })}
               />
             ) : null}
 
@@ -942,7 +942,7 @@ export function BtsReviewQueuePage() {
         isPending={overridesPending}
         isError={overridesError}
         error={overridesQueryError}
-        onRetry={() => void refetchOverrides()}
+        onRetry={() => refetchOverrides({ throwOnError: true })}
         onRevoke={(override) => {
           setRevokeError(null)
           setRevokeTarget(override)

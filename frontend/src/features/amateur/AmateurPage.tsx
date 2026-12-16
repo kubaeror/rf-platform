@@ -466,7 +466,7 @@ function TalkgroupsPanel({ value, writeSearch, networks }: PanelProps) {
         }
         isError={isError && items.length === 0}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać talkgrup."
         isEmpty={
           !isError &&
@@ -480,7 +480,7 @@ function TalkgroupsPanel({ value, writeSearch, networks }: PanelProps) {
           {isError && items.length > 0 ? (
             <ErrorState
               message="Nie udało się odświeżyć talkgrup. Pokazuję ostatnie znane dane."
-              onRetry={() => void refetch()}
+              onRetry={() => refetch({ throwOnError: true })}
             />
           ) : null}
           {items.length > 0 ? (
@@ -674,7 +674,7 @@ function NodesPanel({ value, writeSearch, networks }: PanelProps) {
         }
         isError={isError && items.length === 0}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać węzłów."
         isEmpty={
           !isError &&
@@ -688,7 +688,7 @@ function NodesPanel({ value, writeSearch, networks }: PanelProps) {
           {isError && items.length > 0 ? (
             <ErrorState
               message="Nie udało się odświeżyć węzłów. Pokazuję ostatnie znane dane."
-              onRetry={() => void refetch()}
+              onRetry={() => refetch({ throwOnError: true })}
             />
           ) : null}
           {items.length > 0 ? (
@@ -812,7 +812,7 @@ function ReflectorsPanel({ value, writeSearch, networks }: PanelProps) {
         }
         isError={isError && items.length === 0}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać reflektorów."
         isEmpty={
           !isError &&
@@ -826,7 +826,7 @@ function ReflectorsPanel({ value, writeSearch, networks }: PanelProps) {
           {isError && items.length > 0 ? (
             <ErrorState
               message="Nie udało się odświeżyć reflektorów. Pokazuję ostatnie znane dane."
-              onRetry={() => void refetch()}
+              onRetry={() => refetch({ throwOnError: true })}
             />
           ) : null}
           {items.length > 0 ? (
@@ -912,7 +912,7 @@ export function AmateurPage() {
       {networksQuery.isError ? (
         <ErrorState
           message="Nie udało się pobrać katalogu sieci amatorskich. Filtry sieci mogą być niepełne."
-          onRetry={() => void networksQuery.refetch()}
+          onRetry={() => networksQuery.refetch({ throwOnError: true })}
         />
       ) : null}
 

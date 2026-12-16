@@ -6,7 +6,7 @@ import { cn } from '@/lib/utils'
 
 export interface ErrorStateProps {
   message: ReactNode
-  onRetry?: () => void | Promise<void>
+  onRetry?: () => void | Promise<unknown>
   retryLabel?: string
   className?: string
 }

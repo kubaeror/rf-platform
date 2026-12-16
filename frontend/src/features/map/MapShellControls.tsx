@@ -5,7 +5,10 @@ import { TimeTravelControl } from '@/features/time/TimeTravelControl'
 import { formatAsOfLabel } from '@/features/time/date'
 
 import { MapLayersButton } from './LayerManager'
-import { useMapUi } from './MapUiProvider'
+import {
+  useMapUiActions,
+  useMapUiSelection,
+} from './MapUiProvider'
 import { MapAttributionsButton } from './MapAttributions'
 import { MapControls } from './MapControls'
 import { MapFeatureObjectsButton } from './MapFeaturePanel'
@@ -21,14 +24,14 @@ import { MapFeatureObjectsButton } from './MapFeaturePanel'
  * two control sets are never duplicated.
  */
 export function MapShellControls() {
+  const { asOf } = useMapUiSelection()
   const {
-    asOf,
     setAsOf,
     setPanel,
     setPanelOpen,
     setSelectedStationId,
     requestSearchFocus,
-  } = useMapUi()
+  } = useMapUiActions()
 
   function handleSearch() {
     setPanel('stations')

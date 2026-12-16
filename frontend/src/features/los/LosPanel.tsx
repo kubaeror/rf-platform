@@ -28,7 +28,12 @@ import { ApiError } from '@/lib/api'
 import { formatFrequencyHz } from '@/lib/format'
 import { labelOf } from '@/lib/labels'
 import { useDebouncedValue } from '@/lib/useDebouncedValue'
-import { useMapUi } from '@/features/map/MapUiProvider'
+import {
+  useMapUiActions,
+  useMapUiCamera,
+  useMapUiEphemeral,
+  useMapUiSelection,
+} from '@/features/map/MapUiProvider'
 import type {
   ChannelSummary,
   GeoPoint,
@@ -295,18 +300,12 @@ function focusFirstInvalid(
  * overlay so the displayed answer always matches the form.
  */
 export function LosPanel() {
-  const {
-    losStationId,
-    losChannelKey,
-    losTarget,
-    mapTool,
-    asOf,
-    mapView,
-    setLosStationId,
-    setLosChannelKey,
-    setLosLine,
-    setMapTool,
-  } = useMapUi()
+  const { asOf } = useMapUiSelection()
+  const { losStationId, losChannelKey, losTarget, mapTool } =
+    useMapUiEphemeral()
+  const { mapView } = useMapUiCamera()
+  const { setLosStationId, setLosChannelKey, setLosLine, setMapTool } =
+    useMapUiActions()
 
   const [values, setValues] = useState<LosFormValues>(() =>
     initialLosFormValues(
@@ -591,7 +590,7 @@ export function LosPanel() {
             {stationError ? (
               <ErrorState
                 message="Nie udało się pobrać stacji."
-                onRetry={() => void refetchStation()}
+                onRetry={() => refetchStation({ throwOnError: true })}
               />
             ) : null}
           </div>
@@ -620,7 +619,7 @@ export function LosPanel() {
                 isPending={searchLoading}
                 isError={searchError}
                 error={searchErrorObj}
-                onRetry={() => void refetchSearch()}
+                onRetry={() => refetchSearch({ throwOnError: true })}
                 errorFallback="Nie udało się wyszukać stacji."
                 loading={<LoadingState variant="inline" />}
                 isEmpty={
@@ -854,14 +853,14 @@ export function LosPanel() {
           isPending={isLoading}
           isError={isError && !notFound}
           error={error}
-          onRetry={() => void refetch()}
+          onRetry={() => refetch({ throwOnError: true })}
           errorFallback="Nie udało się obliczyć LOS."
           loading={<LoadingState variant="detail" />}
           isEmpty={isError && notFound}
           empty={
             <ErrorState
               message="Nie znaleziono stacji lub kanału."
-              onRetry={() => void refetch()}
+              onRetry={() => refetch({ throwOnError: true })}
             />
           }
         >

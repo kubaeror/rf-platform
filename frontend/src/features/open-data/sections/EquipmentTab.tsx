@@ -210,7 +210,7 @@ function EquipmentDetailDrawer({
               isPending={isPending}
               isError={isError && stations.length === 0}
               error={error}
-              onRetry={() => void refetch()}
+              onRetry={() => refetch({ throwOnError: true })}
               errorFallback="Nie udało się pobrać stacji urządzenia."
               isEmpty={!isPending && !isError && stations.length === 0}
               loading={<LoadingState variant="table" />}
@@ -220,7 +220,7 @@ function EquipmentDetailDrawer({
                 {isError && stations.length > 0 ? (
                   <ErrorState
                     message="Nie udało się odświeżyć listy stacji urządzenia. Pokazuję ostatnie znane dane."
-                    onRetry={() => void refetch()}
+                    onRetry={() => refetch({ throwOnError: true })}
                   />
                 ) : null}
                 <div data-testid="equipment-stations-table" className="min-w-0">
@@ -419,7 +419,7 @@ export function EquipmentTab() {
         isPending={queryPending}
         isError={isError && equipment.length === 0}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać rejestru urządzeń."
         isEmpty={queryEmpty}
         loading={<LoadingState variant="table" />}
@@ -429,7 +429,7 @@ export function EquipmentTab() {
           {isError && equipment.length > 0 ? (
             <ErrorState
               message="Nie udało się odświeżyć rejestru urządzeń. Pokazuję ostatnie znane dane."
-              onRetry={() => void refetch()}
+              onRetry={() => refetch({ throwOnError: true })}
             />
           ) : null}
 

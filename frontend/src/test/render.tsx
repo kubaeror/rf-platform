@@ -3,7 +3,9 @@ import { render, type RenderOptions } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import {
   cloneElement,
+  isValidElement,
   useEffect,
+  useState,
   type ReactElement,
   type ReactNode,
 } from 'react'
@@ -40,8 +42,37 @@ function MapUiTestProbe() {
   const ui = useMapUi()
   useEffect(() => {
     testMapUi = ui
+
+    return () => {
+      if (testMapUi === ui) {
+        testMapUi = null
+      }
+    }
   }, [ui])
   return null
+}
+
+/**
+ * A MapPage (or a fragment containing one) mounts its own MapUiProvider.
+ * Wrapping it in another provider would leave `getRenderedMapUi()` reading
+ * the unused outer provider, so detect it without importing the route.
+ */
+function elementOwnsMapUiProvider(node: ReactNode): boolean {
+  if (Array.isArray(node)) {
+    return node.some(elementOwnsMapUiProvider)
+  }
+
+  if (!isValidElement(node)) {
+    return false
+  }
+
+  const type = node.type as { ownsMapUiProvider?: boolean }
+  if (type?.ownsMapUiProvider === true) {
+    return true
+  }
+
+  const props = node.props as { children?: ReactNode }
+  return elementOwnsMapUiProvider(props.children)
 }
 
 /** Seed the map provider state for the next `renderWithProviders` mount. */
@@ -71,8 +102,16 @@ export function MapUiTestProvider({
   children: ReactNode
   initialState?: MapUiInitialState
 }) {
+  const [initial] = useState<MapUiInitialState | undefined>(
+    () => initialState ?? pendingMapUiInitial,
+  )
+
+  useEffect(() => {
+    pendingMapUiInitial = undefined
+  }, [])
+
   return (
-    <MapUiProvider initialState={initialState ?? pendingMapUiInitial}>
+    <MapUiProvider initialState={initial}>
       <MapUiTestProbe />
       {children}
     </MapUiProvider>
@@ -113,12 +152,22 @@ export function renderWithProviders(
   }
 
   const rendersRouteTree = router !== undefined
-  const mapUiInitial = rendersRouteTree
-    ? undefined
-    : (mapUi ?? pendingMapUiInitial)
-  if (!rendersRouteTree) {
-    pendingMapUiInitial = undefined
+  const ownsMapUiProvider = elementOwnsMapUiProvider(element)
+  const requestedMapUi = mapUi ?? pendingMapUiInitial
+  pendingMapUiInitial = undefined
+  if (
+    requestedMapUi &&
+    isValidElement(element) &&
+    (element.type as { ownsMapUiProvider?: boolean }).ownsMapUiProvider ===
+      true
+  ) {
+    element = cloneElement(
+      element as ReactElement<{ initialState?: MapUiInitialState }>,
+      { initialState: requestedMapUi },
+    )
   }
+  const mapUiInitial =
+    rendersRouteTree || ownsMapUiProvider ? undefined : requestedMapUi
 
   function Wrapper({ children }: { children: ReactNode }) {
     if (rendersRouteTree) {
@@ -134,10 +183,14 @@ export function renderWithProviders(
         <AppProviders queryClient={queryClient}>
           <MemoryRouter initialEntries={[route]}>
             <AuthProvider>
-              <MapUiProvider initialState={mapUiInitial}>
-                <MapUiTestProbe />
-                {children}
-              </MapUiProvider>
+              {ownsMapUiProvider ? (
+                children
+              ) : (
+                <MapUiProvider initialState={mapUiInitial}>
+                  <MapUiTestProbe />
+                  {children}
+                </MapUiProvider>
+              )}
             </AuthProvider>
           </MemoryRouter>
         </AppProviders>

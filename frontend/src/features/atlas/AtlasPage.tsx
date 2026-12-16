@@ -213,7 +213,7 @@ function AtlasSourceSummary() {
       {isError ? (
         <ErrorState
           message="Nie udało się pobrać katalogu źródeł infrastruktury. Statystyki źródła mogą być niepełne."
-          onRetry={() => void refetch()}
+          onRetry={() => refetch({ throwOnError: true })}
         />
       ) : null}
 
@@ -347,7 +347,7 @@ export function AtlasPage() {
         isPending={queryPending}
         isError={isError && probes.length === 0}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać próbników RIPE Atlas."
         isEmpty={queryEmpty}
         loading={<LoadingState variant="table" />}
@@ -357,7 +357,7 @@ export function AtlasPage() {
           {isError && probes.length > 0 ? (
             <ErrorState
               message="Nie udało się odświeżyć próbników RIPE Atlas. Pokazuję ostatnie znane dane."
-              onRetry={() => void refetch()}
+              onRetry={() => refetch({ throwOnError: true })}
             />
           ) : null}
 

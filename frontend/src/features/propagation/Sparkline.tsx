@@ -10,7 +10,7 @@ export interface SeriesChartState {
   isPending?: boolean
   isError?: boolean
   error?: unknown
-  onRetry?: () => void
+  onRetry?: () => void | Promise<unknown>
 }
 
 export interface SparklineProps extends SeriesChartState {

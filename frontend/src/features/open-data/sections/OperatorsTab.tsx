@@ -215,7 +215,7 @@ export function OperatorsTab() {
         isPending={queryPending}
         isError={isError && operators.length === 0}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać rejestru operatorów."
         isEmpty={queryEmpty}
         loading={<LoadingState variant="table" />}
@@ -225,7 +225,7 @@ export function OperatorsTab() {
           {isError && operators.length > 0 ? (
             <ErrorState
               message="Nie udało się odświeżyć rejestru operatorów. Pokazuję ostatnie znane dane."
-              onRetry={() => void refetch()}
+              onRetry={() => refetch({ throwOnError: true })}
             />
           ) : null}
 

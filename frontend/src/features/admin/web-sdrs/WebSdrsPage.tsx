@@ -305,7 +305,7 @@ export function WebSdrsPage() {
         isPending={queryPending}
         isError={queryError}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać listy odbiorników WebSDR."
         isEmpty={queryEmpty}
         loading={<LoadingState variant="table" />}
@@ -317,7 +317,7 @@ export function WebSdrsPage() {
           {isError ? (
             <ErrorState
               message="Nie udało się odświeżyć listy odbiorników WebSDR. Pokazuję ostatnie znane dane."
-              onRetry={() => void refetch()}
+              onRetry={() => refetch({ throwOnError: true })}
             />
           ) : null}
 

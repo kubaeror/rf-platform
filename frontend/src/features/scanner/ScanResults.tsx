@@ -296,7 +296,7 @@ export function ScanResults({
         isPending={queryPending}
         isError={isError}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się uruchomić skanowania."
         loading={<LoadingState variant="table" />}
         isEmpty={queryEmpty}

@@ -258,7 +258,7 @@ export function StationHistory({ stationId }: StationHistoryProps) {
         ) : (
           <ErrorState
             message="Nie udało się pobrać historii."
-            onRetry={() => void refetch()}
+            onRetry={() => refetch({ throwOnError: true })}
           />
         )
       ) : null}

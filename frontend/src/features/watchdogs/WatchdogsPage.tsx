@@ -356,7 +356,7 @@ export function WatchdogsPage() {
         isPending={isPending}
         isError={isError}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać listy watchdogów."
         isEmpty={watchdogs.length === 0}
         loading={<LoadingState variant="table" />}

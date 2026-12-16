@@ -66,8 +66,9 @@ export interface DataTableProps<T> {
   mobileMode?: DataTableMobileMode
   /**
    * Container width in px below which rows render as cards. Defaults to 768.
-   * When `ResizeObserver` is unavailable this falls back to the 767px viewport
-   * media query. Ignored when `mobileMode` is `table`.
+   * When `ResizeObserver` is unavailable this falls back to the matching
+   * `(max-width: breakpoint - 1px)` viewport media query. Ignored when
+   * `mobileMode` is `table`.
    */
   breakpoint?: number
   caption?: ReactNode
@@ -76,8 +77,9 @@ export interface DataTableProps<T> {
   className?: string
 }
 
-const MOBILE_QUERY = '(max-width: 767px)'
 const DEFAULT_CARD_BREAKPOINT = 768
+const CARD_INTERACTIVE_POINTER_CLASSES =
+  'pointer-events-none [&_a]:pointer-events-auto [&_a]:relative [&_a]:z-20 [&_button]:pointer-events-auto [&_button]:relative [&_button]:z-20 [&_input]:pointer-events-auto [&_input]:relative [&_input]:z-20 [&_label]:pointer-events-auto [&_label]:relative [&_label]:z-20 [&_select]:pointer-events-auto [&_select]:relative [&_select]:z-20 [&_summary]:pointer-events-auto [&_summary]:relative [&_summary]:z-20 [&_textarea]:pointer-events-auto [&_textarea]:relative [&_textarea]:z-20 [&_[role=button]]:pointer-events-auto [&_[role=button]]:relative [&_[role=button]]:z-20 [&_[role=link]]:pointer-events-auto [&_[role=link]]:relative [&_[role=link]]:z-20 [&_[contenteditable=true]]:pointer-events-auto [&_[contenteditable=true]]:relative [&_[contenteditable=true]]:z-20'
 
 const useIsomorphicLayoutEffect =
   typeof window !== 'undefined' ? useLayoutEffect : useEffect
@@ -267,7 +269,9 @@ export function DataTable<T>({
 }: DataTableProps<T>) {
   const { ref: containerRef, width: containerWidth } =
     useContainerWidth<HTMLDivElement>()
-  const isMobileViewport = useMediaQuery(MOBILE_QUERY)
+  const isMobileViewport = useMediaQuery(
+    `(max-width: ${breakpoint - 1}px)`,
+  )
   const idPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, '') || 'data-table'
   const cardsBelowContainerWidth =
     containerWidth !== null
@@ -313,12 +317,19 @@ export function DataTable<T>({
     let cardPosition = 0
 
     function renderCard(row: T, index: number, position: number) {
-      const titleIds = titleColumns.map(
-        (_entry, columnIndex) =>
-          `${idPrefix}-card-${position}-title-${columnIndex}`,
-      )
+      const titleIds = onRowClick
+        ? titleColumns.map(
+            (_entry, columnIndex) =>
+              `${idPrefix}-card-${position}-title-${columnIndex}`,
+          )
+        : []
       const cardBody = (
-        <div className="flex min-w-0 flex-col gap-2">
+        <div
+          className={cn(
+            'flex min-w-0 flex-col gap-2',
+            onRowClick && CARD_INTERACTIVE_POINTER_CLASSES,
+          )}
+        >
           {titleColumns.length > 0 ? (
             <div className="flex min-w-0 flex-col gap-0.5">
               {titleColumns.map(({ column }, columnIndex) => (
@@ -367,9 +378,13 @@ export function DataTable<T>({
         </div>
       )
 
-      const hintId = `${idPrefix}-card-${position}-hint`
+      const hintId = onRowClick
+        ? `${idPrefix}-card-${position}-hint`
+        : null
       const triggerLabelledBy =
-        titleIds.length > 0 ? [hintId, ...titleIds].join(' ') : undefined
+        onRowClick && hintId && titleIds.length > 0
+          ? [hintId, ...titleIds].join(' ')
+          : undefined
 
       return (
         <li
@@ -411,21 +426,13 @@ export function DataTable<T>({
               onClick={() => onRowClick(row)}
               className="pointer-coarse:min-h-11 absolute inset-0 z-10 w-full cursor-pointer rounded-xl bg-transparent outline-none hover:bg-muted/20 focus-visible:ring-3 focus-visible:ring-ring/50"
             >
-              <span id={hintId} className="sr-only">
+              <span id={hintId ?? undefined} className="sr-only">
                 Otwórz szczegóły:{' '}
               </span>
             </button>
           ) : null}
 
-          <div
-            className={cn(
-              'flex min-w-0 flex-col gap-2',
-              onRowClick &&
-                'pointer-events-none [&_a]:pointer-events-auto [&_a]:relative [&_a]:z-20 [&_button]:pointer-events-auto [&_button]:relative [&_button]:z-20 [&_input]:pointer-events-auto [&_input]:relative [&_input]:z-20 [&_label]:pointer-events-auto [&_label]:relative [&_label]:z-20 [&_select]:pointer-events-auto [&_select]:relative [&_select]:z-20 [&_summary]:pointer-events-auto [&_summary]:relative [&_summary]:z-20 [&_textarea]:pointer-events-auto [&_textarea]:relative [&_textarea]:z-20',
-            )}
-          >
-            {cardBody}
-          </div>
+          {cardBody}
 
           {actionColumns.length > 0 ? (
             <div

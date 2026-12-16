@@ -174,7 +174,7 @@ export function IngestRunsPage() {
         isPending={queryPending}
         isError={queryError}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać historii importów."
         isEmpty={queryEmpty}
         loading={<LoadingState variant="table" />}
@@ -193,7 +193,7 @@ export function IngestRunsPage() {
           {isError ? (
             <ErrorState
               message="Nie udało się odświeżyć historii importów. Pokazuję ostatnie znane dane."
-              onRetry={() => void refetch()}
+              onRetry={() => refetch({ throwOnError: true })}
             />
           ) : null}
 

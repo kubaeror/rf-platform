@@ -421,7 +421,7 @@ export function BtsPage() {
         isPending={queryPending}
         isError={isError}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać katalogu BTS."
         isEmpty={queryEmpty}
         loading={<LoadingState variant="table" />}
@@ -509,7 +509,7 @@ export function BtsPage() {
         isPending={detailQuery.isPending}
         isError={detailQuery.isError}
         error={detailQuery.error}
-        onRetry={() => void detailQuery.refetch()}
+        onRetry={() => detailQuery.refetch({ throwOnError: true })}
         onClose={closeDetails}
       />
     </section>

@@ -710,13 +710,90 @@ describe('AdminSourcesPage', () => {
     expect(calls).toBe(2)
   })
 
-  it('normalizes license status case for labels and keeps raw codes for mixed or unknown values', async () => {
+  it('disables the inline retry while a failed background refresh retries and reports a rejected retry', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    let calls = 0
+    let releaseRetry!: () => void
+    const retryPending = new Promise<void>((resolve) => {
+      releaseRetry = resolve
+    })
+    const user = userEvent.setup()
+
+    server.use(
+      http.get('/api/v1/admin/sources', async () => {
+        calls += 1
+        if (calls === 1) {
+          return HttpResponse.json({ sources: [makeSource()] })
+        }
+        if (calls === 2) {
+          return HttpResponse.json(
+            { error: { code: 'internal', message: 'sources down' } },
+            { status: 500 },
+          )
+        }
+        if (calls === 3) {
+          await retryPending
+          return HttpResponse.json(
+            { error: { code: 'internal', message: 'sources still down' } },
+            { status: 500 },
+          )
+        }
+        return HttpResponse.json({ sources: [makeSource()] })
+      }),
+    )
+
+    renderPage()
+    expect(await screen.findByTestId('sources-table')).toBeInTheDocument()
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000)
+    })
+
+    const initialAlert = await screen.findByRole('alert')
+    expect(initialAlert).toHaveTextContent(
+      'Nie udało się odświeżyć katalogu źródeł. Pokazuję ostatnie znane dane.',
+    )
+    const retry = () =>
+      within(screen.getByRole('alert')).getByRole('button', {
+        name: 'Spróbuj ponownie',
+      })
+
+    await user.click(retry())
+    expect(calls).toBe(3)
+    await waitFor(() => expect(retry()).toBeDisabled())
+    expect(retry()).toHaveAttribute('aria-busy', 'true')
+
+    await act(async () => {
+      releaseRetry()
+    })
+
+    await waitFor(() => expect(retry()).toBeEnabled())
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Nie udało się ponowić próby. Spróbuj ponownie.',
+    )
+    expect(screen.getByTestId('sources-table')).toBeInTheDocument()
+    expect(calls).toBe(3)
+
+    await user.click(retry())
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+    expect(calls).toBe(4)
+    expect(screen.getByTestId('sources-table')).toBeInTheDocument()
+  })
+
+  it('normalizes known license status case-insensitively and keeps raw codes only for unknown values', async () => {
     server.use(
       sourcesHandler(() => [
         makeSource({
           key: 'RRL',
           name: 'Mixed-case license',
           license_status: 'Approved',
+        }),
+        makeSource({
+          key: 'UKW',
+          name: 'Uppercase license',
+          license_status: 'APPROVED',
         }),
         makeSource({
           key: 'PZK',
@@ -745,7 +822,11 @@ describe('AdminSourcesPage', () => {
     const mixed = rowFor('RRL')
     expect(within(mixed).getByText('Zatwierdzona')).toBeInTheDocument()
     expect(within(mixed).queryByText('Nieznana wartość')).not.toBeInTheDocument()
-    expect(within(mixed).getByText('Approved').tagName).toBe('CODE')
+    expect(within(mixed).queryByText('Approved')).not.toBeInTheDocument()
+
+    const uppercase = rowFor('UKW')
+    expect(within(uppercase).getByText('Zatwierdzona')).toBeInTheDocument()
+    expect(within(uppercase).queryByText('APPROVED')).not.toBeInTheDocument()
 
     const unknown = rowFor('PZK')
     expect(within(unknown).getByText('Nieznana wartość')).toBeInTheDocument()

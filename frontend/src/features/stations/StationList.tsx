@@ -22,7 +22,12 @@ import {
 import { formatCount, formatDate } from '@/lib/format'
 import { isKnownLabel, labelOf } from '@/lib/labels'
 import { useDebouncedValue } from '@/lib/useDebouncedValue'
-import { useMapUi } from '@/features/map/MapUiProvider'
+import {
+  useMapUiActions,
+  useMapUiCamera,
+  useMapUiEphemeral,
+  useMapUiSelection,
+} from '@/features/map/MapUiProvider'
 import type {
   GeoPoint,
   Page,
@@ -90,13 +95,10 @@ function stationName(station: StationSummary): string {
 }
 
 export function StationList({ asOf, onFlyTo }: StationListProps) {
-  const {
-    mapView,
-    selectedStationId,
-    setSelectedStationId,
-    setPanelOpen,
-    searchFocusNonce,
-  } = useMapUi()
+  const { mapView } = useMapUiCamera()
+  const { selectedStationId } = useMapUiSelection()
+  const { searchFocusNonce } = useMapUiEphemeral()
+  const { setSelectedStationId, setPanelOpen } = useMapUiActions()
   const bbox = mapView.bbox
   const mobileSheet = useMobileSheet()
   const closePanel = useAnalysisPanelClose(() => setPanelOpen(false))
@@ -323,7 +325,7 @@ export function StationList({ asOf, onFlyTo }: StationListProps) {
         isPending={queryPending}
         isError={isError}
         error={error}
-        onRetry={() => void refetch()}
+        onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać listy stacji."
         loading={<LoadingState variant="table" />}
         isEmpty={queryEmpty}
