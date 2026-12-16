@@ -172,6 +172,24 @@ test.describe('map popover safe regions', () => {
     issues.expectClean()
   })
 
+  test('BTS and live popovers stay clear of map chrome at 768x1024', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-tablet',
+      'Tablet popover geometry runs in the 768px tablet project.',
+    )
+
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    for (const target of TARGETS) {
+      await checkPopover(page, target)
+    }
+
+    issues.expectClean()
+  })
+
   test('BTS and live popovers stay clear of map chrome at 1024x768', async ({
     page,
   }, testInfo) => {

@@ -8,6 +8,7 @@ import {
 import {
   expectNoHorizontalOverflow,
   expectNoSeriousAxeViolations,
+  expectResponsiveNavigation,
   expectSingleH1,
   gotoFixture,
   prepareFixturePage,
@@ -30,16 +31,7 @@ async function checkAllRoutes(page: import('@playwright/test').Page) {
       ).toBeVisible()
     }
 
-    const viewportWidth = page.viewportSize()?.width ?? 0
-    if (viewportWidth < 1024) {
-      await expect(
-        page.getByRole('navigation', { name: 'Nawigacja mobilna' }),
-      ).toBeVisible()
-    } else {
-      await expect(
-        page.getByRole('complementary', { name: 'Nawigacja główna' }),
-      ).toBeVisible()
-    }
+    await expectResponsiveNavigation(page)
 
     if (route.path === '/map') {
       await expect(page.getByTestId('map-date-chip')).toBeVisible()

@@ -115,6 +115,14 @@ export async function waitForRouteReady(
   }
 }
 
+export interface ExpectCleanOptions {
+  allowAnonymousAuthCheck?: boolean
+  /** Expected console errors injected by deliberate error-state mocks. */
+  allowConsoleErrors?: RegExp[]
+  /** Expected failed HTTP responses injected by deliberate error-state mocks. */
+  allowFailedResponses?: RegExp[]
+}
+
 export function watchPageIssues(page: Page) {
   const pageErrors: string[] = []
   const consoleErrors: string[] = []
@@ -135,10 +143,13 @@ export function watchPageIssues(page: Page) {
   })
 
   return {
-    expectClean(options: { allowAnonymousAuthCheck?: boolean } = {}) {
+    expectClean(options: ExpectCleanOptions = {}) {
       expect(pageErrors, 'uncaught page errors').toEqual([])
 
       const filteredConsole = consoleErrors.filter((entry) => {
+        if (options.allowConsoleErrors?.some((pattern) => pattern.test(entry))) {
+          return false
+        }
         if (!options.allowAnonymousAuthCheck) {
           return true
         }
@@ -149,6 +160,11 @@ export function watchPageIssues(page: Page) {
       expect(filteredConsole, 'console errors').toEqual([])
 
       const unexpectedResponses = failedResponses.filter((entry) => {
+        if (
+          options.allowFailedResponses?.some((pattern) => pattern.test(entry))
+        ) {
+          return false
+        }
         if (!options.allowAnonymousAuthCheck) {
           return true
         }
@@ -159,6 +175,63 @@ export function watchPageIssues(page: Page) {
       expect(unexpectedResponses, 'failed HTTP responses').toEqual([])
     },
   }
+}
+
+/**
+ * Asserts that the heading outline starts with the single h1 and never skips a
+ * level when descending (for example h1 -> h3). Some error screens render as a
+ * nested h2 under a layout h1, while modal headings live in portals and are
+ * not part of this page-level check.
+ */
+export async function expectHeadingOrder(page: Page): Promise<void> {
+  const levels = await page.locator('h1,h2,h3,h4,h5,h6').evaluateAll((nodes) =>
+    nodes
+      .filter((element) => {
+        const style = window.getComputedStyle(element)
+        const rect = element.getBoundingClientRect()
+        return (
+          style.display !== 'none' &&
+          style.visibility !== 'hidden' &&
+          rect.width > 0 &&
+          rect.height > 0
+        )
+      })
+      .map((element) => Number(element.tagName.slice(1))),
+  )
+
+  expect(levels.length, 'visible page headings').toBeGreaterThan(0)
+  expect(levels.filter((level) => level === 1)).toHaveLength(1)
+  expect(levels[0], 'first heading level').toBe(1)
+
+  for (let index = 1; index < levels.length; index += 1) {
+    const previous = levels[index - 1]
+    const current = levels[index]
+    expect(
+      current - previous,
+      `heading level jumps from h${previous} to h${current}`,
+    ).toBeLessThanOrEqual(1)
+  }
+}
+
+/**
+ * Checks the responsive shell contract: the desktop sidebar replaces the
+ * mobile bottom navigation from the 1024px `lg` breakpoint up.
+ */
+export async function expectResponsiveNavigation(page: Page): Promise<void> {
+  const viewportWidth = page.viewportSize()?.width ?? 0
+  const mobileNav = page.locator('nav[aria-label="Nawigacja mobilna"]')
+  const sidebar = page.getByRole('complementary', {
+    name: 'Nawigacja główna',
+  })
+
+  if (viewportWidth >= 1024) {
+    await expect(sidebar).toBeVisible()
+    await expect(mobileNav).toBeHidden()
+    return
+  }
+
+  await expect(mobileNav).toBeVisible()
+  await expect(sidebar).toBeHidden()
 }
 
 export async function expectNoHorizontalOverflow(page: Page): Promise<void> {

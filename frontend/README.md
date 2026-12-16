@@ -48,14 +48,23 @@ API at `http://127.0.0.1:8080`.
 
 - Default `npx playwright test` runs `e2e/app/*.spec.ts` in `app-desktop`
   (1440x900), `app-tablet` (768x1024, touch), and `app-mobile` (390x844,
-  touch) against `scripts/fixtures/fixture-server.mjs`, which serves
-  `dist/` with SPA fallback, mocked `/api/v1/...` JSON/MVT responses, local
-  MapLibre styles, and fixture auth (`rf_fixture_auth=admin`; `/login` stays
-  anonymous). It covers every route smoke/axe, no horizontal overflow, both
-  themes, keyboard navigation, dialogs/sheets with Polish close and focus
-  restore, map keyboard/time-travel controls, and visual baselines in
-  `e2e/app/visual.spec.ts-snapshots/` (desktop + mobile; update with
-  `npx playwright test e2e/app/visual.spec.ts --update-snapshots`).
+  touch), with `app-mobile-360` (360x800) and `app-desktop-1024` (1024x768)
+  dedicated to the overflow suite, against `scripts/fixtures/fixture-server.mjs`,
+  which serves `dist/` with SPA fallback, mocked `/api/v1/...` JSON/MVT
+  responses, local MapLibre styles, and fixture auth (`rf_fixture_auth=admin`;
+  `/login` stays anonymous). It covers every route smoke/axe, error screens
+  (top-level and nested 404, `/auth/me` failure, route chunk failure), no
+  horizontal overflow, responsive navigation (mobile bottom nav hidden and
+  desktop sidebar active at 1024px), both themes, keyboard navigation,
+  dialogs/sheets with Polish close and focus restore, map keyboard/time-travel
+  controls, tablet map popover geometry, and visual baselines in
+  `e2e/app/visual.spec.ts-snapshots/` (desktop, tablet and mobile; update with
+  `npx playwright test e2e/app/visual.spec.ts --update-snapshots`, or delete
+  the PNGs and use `--update-snapshots=missing` to force a full rewrite below
+  the 1% pixel tolerance). The open-data external-links baseline runs on
+  desktop/tablet only and the bottom-nav More sheet baseline runs on
+  mobile/tablet only; each popover geometry test is scoped to its viewport
+  project.
 - Real-backend specs remain `e2e/smoke.spec.ts`, `e2e/live.spec.ts`, and
   `e2e/watchdogs.spec.ts`. Run them with `make frontend-e2e` from the
   repository root (or `PW_REAL_BACKEND=1 npx playwright test --project=real-chromium`,

@@ -6,8 +6,10 @@ import {
   LOGIN_PATH,
 } from './routes'
 import {
+  expectHeadingOrder,
   expectNoHorizontalOverflow,
   expectNoSeriousAxeViolations,
+  expectResponsiveNavigation,
   expectSingleH1,
   gotoFixture,
   prepareFixturePage,
@@ -59,6 +61,7 @@ test.describe('fixture route smoke and axe', () => {
         await expect(page.getByTestId('page-header')).toBeVisible()
       }
 
+      await expectResponsiveNavigation(page)
       await expectNoHorizontalOverflow(page)
       issues.expectClean()
       await expectNoSeriousAxeViolations(page)
@@ -76,6 +79,7 @@ test.describe('fixture route smoke and axe', () => {
     await expect(page.getByTestId('not-found')).toBeVisible()
     await expect(page.locator('main')).toBeVisible()
     await expectSingleH1(page, 'Nie znaleziono strony')
+    await expectHeadingOrder(page)
     await expectNoHorizontalOverflow(page)
     issues.expectClean()
     await expectNoSeriousAxeViolations(page)

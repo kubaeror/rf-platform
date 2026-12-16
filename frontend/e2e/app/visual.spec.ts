@@ -23,14 +23,6 @@ async function capture(page: Page, name: string): Promise<void> {
 }
 
 test.describe('visual baselines', () => {
-  test.beforeEach(({ page }, testInfo) => {
-    void page
-    test.skip(
-      testInfo.project.name === 'app-tablet',
-      'Visual baselines cover the desktop and mobile key screens; tablet is covered by smoke, axe and keyboard suites.',
-    )
-  })
-
   test('login screen baseline', async ({ page }) => {
     await prepareFixturePage(page, { auth: false })
     const issues = watchPageIssues(page)
@@ -151,8 +143,8 @@ test.describe('visual baselines', () => {
 
   test('mobile More sheet baseline', async ({ page }, testInfo) => {
     test.skip(
-      testInfo.project.name !== 'app-mobile',
-      'The mobile More sheet is only available on mobile/tablet navigation.',
+      testInfo.project.name === 'app-desktop',
+      'The More sheet is only available in the mobile/tablet bottom navigation.',
     )
     await prepareFixturePage(page, { auth: true })
     const issues = watchPageIssues(page)

@@ -181,7 +181,7 @@ runner labels are required. The jobs are:
 | Job | What it enforces |
 | --- | --- |
 | `test` | Rust formatting, clippy with `-D warnings`, workspace tests, build, `scripts/check-docs.sh`, and `scripts/backup-s3-verify-smoke.sh`. |
-| `frontend` | `npm ci`, lint (including jsx-a11y and colour rules), type-check, unit tests, production build, bundle budgets, and the fixture Playwright/axe suite (desktop, tablet, mobile). |
+| `frontend` | `npm ci`, lint (including jsx-a11y and colour rules), type-check, unit tests, production build, bundle budgets, and the fixture Playwright/axe suite (desktop, tablet, mobile, plus 360x800 and 1024x768 overflow projects). |
 | `lighthouse` | Fixture bundle built once with `VITE_FIXTURE_MODE=true`, Playwright Chromium, and Lighthouse CI performance/accessibility budgets for `/login`, `/map`, and `/bts` in desktop and mobile profiles (three runs, median assertions). |
 | `migrations` | Migrations, schema and constraint checks, least-privilege role bootstrap and smokes, and the ignored DB suites. |
 | `docker` | Builds the API, frontend, ingestor, live workers, and watchdog images; asserts the API runs as uid 10001 and validates the frontend nginx configuration. |
@@ -401,18 +401,29 @@ Playwright's Chromium when `CHROME_PATH` is unset; install it with
 
 #### Deterministic fixture suite (default)
 
-`cd frontend && npx playwright test` runs `frontend/e2e/app/*.spec.ts` in three
-viewport projects (`app-desktop` 1440x900, `app-tablet` 768x1024,
-`app-mobile` 390x844) against the built SPA served by
-`frontend/scripts/fixtures/fixture-server.mjs`. The server provides stable
-JSON/MVT responses for every route, injects local MapLibre styles (no external
-tile requests), and supports fixture auth: `/login` is anonymous while protected
-routes use the `rf_fixture_auth=admin` cookie (the login form also sets it).
-The suite covers smoke/no-overflow and axe scans on every route, light/dark
-theme toggles, keyboard navigation and focus restoration in dialogs/sheets,
-map keyboard controls, time-travel controls, and visual baselines in
-`frontend/e2e/app/visual.spec.ts-snapshots/` (desktop + mobile; regenerate with
-`--update-snapshots`). Visual baselines require animations disabled, which the
+`cd frontend && npx playwright test` runs `frontend/e2e/app/*.spec.ts` against
+the built SPA served by `frontend/scripts/fixtures/fixture-server.mjs` in three
+main viewport projects (`app-desktop` 1440x900, `app-tablet` 768x1024,
+`app-mobile` 390x844) plus dedicated hard-viewport projects for the overflow
+suite (`app-mobile-360` 360x800 and `app-desktop-1024` 1024x768). The server
+provides stable JSON/MVT responses for every route, injects local MapLibre
+styles (no external tile requests), and supports fixture auth: `/login` is
+anonymous while protected routes use the `rf_fixture_auth=admin` cookie (the
+login form also sets it). The suite covers smoke/no-overflow and axe scans on
+every route and error screen (top-level and nested 404, auth `/auth/me`
+failure, lazy route chunk failure), responsive navigation at 360/390/768/1024/
+1440 (desktop sidebar replaces the mobile bottom nav at 1024px), tablet map
+popover geometry, light/dark theme toggles, keyboard navigation and focus
+restoration in dialogs/sheets, map keyboard controls, time-travel controls,
+and visual baselines in `frontend/e2e/app/visual.spec.ts-snapshots/` (desktop,
+tablet and mobile; regenerate with `--update-snapshots`, or delete the PNGs and
+use `--update-snapshots=missing` to force a full rewrite below the 1% pixel
+tolerance). The only skipped visual cases are project-specific by layout:
+the open-data external-links baseline is desktop/tablet only (mobile is covered
+by operators and dialogs), and the bottom-nav More sheet baseline is mobile/
+tablet only (desktop has no More sheet). The popover geometry tests each run
+in their own viewport project (390x844/390x640 mobile, 768x1024 tablet, and
+1024x768 desktop). Visual baselines require animations disabled, which the
 test helper handles. The fixture suite needs no Rust API, database, or network.
 
 #### Real-backend flows (`make frontend-e2e`)

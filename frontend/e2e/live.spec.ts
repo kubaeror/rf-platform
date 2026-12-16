@@ -87,6 +87,15 @@ test('admin can inspect live feeds and toggle a live layer', async ({
   await page.getByRole('button', { name: 'Zamknij szczegóły' }).click()
   await expect(page.getByTestId('live-detail-popover')).toHaveCount(0)
 
+  // Selecting a row closes the analysis sheet so the map popover is visible.
+  // Reopen it from the map search pill and return to the Live tab.
+  await page.getByRole('button', { name: 'Szukaj i filtruj' }).click()
+  await expect(
+    page.getByRole('dialog', { name: 'Panel analizy' }),
+  ).toBeVisible()
+  await page.getByRole('tab', { name: 'Live' }).click()
+  await expect(page.getByTestId('live-panel')).toBeVisible()
+
   // Sondes are a separate list, defaulting to the ACTIVE filter.
   const sondesResponse = page.waitForResponse((response) => {
     const url = new URL(response.url())
@@ -122,6 +131,12 @@ test('admin can inspect live feeds and toggle a live layer', async ({
       .getByRole('list', { name: 'Odbiorniki WebSDR' })
       .getByText(LIVE_WEBSDR_NAME),
   ).toBeVisible({ timeout: 20_000 })
+
+  // Close the modal analysis sheet before interacting with map chrome.
+  await page.getByRole('button', { name: 'Zamknij panel' }).click()
+  await expect(
+    page.getByRole('dialog', { name: 'Panel analizy' }),
+  ).toHaveCount(0)
 
   // The layer toggles are on by default. Hide every layer that can share the
   // seeded point, then click the map centre: the live repeater must be gone.

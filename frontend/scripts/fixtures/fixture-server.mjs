@@ -6,7 +6,7 @@
  * - Injects runtime MapLibre style overrides so the map uses local fixture
  *   styles instead of external tile servers. The client honors these globals
  *   only when the bundle is built with `VITE_FIXTURE_MODE=true`
- *   (playwright.config.ts and lighthouserc.cjs set it for fixture builds).
+ *   (playwright.config.ts and run-lighthouse.mjs set it for fixture builds).
  * - Serves all `/api/v1/...` (and `/api/infra/v1/...`) endpoints used by the
  *   app with stable JSON data, empty MVT tiles, and cookie-based fixture auth:
  *     - `rf_fixture_auth=admin` (or `user`) marks an authenticated session;
