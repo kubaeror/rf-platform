@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
 
 import { ApiError, apiFetch, UNAUTHORIZED_EVENT } from '@/lib/api'
+import { unsubscribeFromPush } from '@/features/push/push'
 import { stripMapSessionParams } from '@/features/map/mapSearch'
 import type { AuthUser, LoginResponse, MeResponse } from '@/types/api'
 
@@ -99,6 +100,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const handleUnauthorized = () => {
+      // Invalidate the browser push endpoint locally; the server removes the
+      // stale registration after a 410 from the push service. Never delete the
+      // server row here because the session is already gone (no CSRF/session).
+      try {
+        void Promise.resolve(
+          unsubscribeFromPush({ deleteServer: false }),
+        ).catch(() => {})
+      } catch {
+        // Best effort; session cleanup must still proceed.
+      }
+
       // An initial 401 is an anonymous visit, not an expired session: keeping
       // the deep link in `returnTo` lets the user land on it after login. A
       // 401 while a user was signed in is a real session end and must not
@@ -130,6 +142,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   )
 
   const logout = useCallback(async () => {
+    // Remove the browser subscription and its server row while the session and
+    // CSRF token are still valid. Cleanup failure must never block logout.
+    try {
+      await Promise.resolve(
+        unsubscribeFromPush({ deleteServer: true }),
+      ).catch(() => {})
+    } catch {
+      // Best effort; continue with the logout request.
+    }
+
     try {
       await apiFetch<void>('/api/v1/auth/logout', { method: 'POST' })
     } catch {

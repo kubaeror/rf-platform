@@ -121,6 +121,34 @@ default. `API_UPSTREAM` is a runtime-only variable for the Nginx container
 - The MapLibre style follows the active theme through `getMapStyleUrl(theme)`;
   MapLibre chrome and popup labels are localized through `POLISH_MAP_LOCALE`.
 
+## PWA and WebPush UI
+
+- `public/manifest.webmanifest`, `public/icons/icon-{192,512}.png`,
+  `public/icons/icon-maskable-512.png`, and `public/offline.html` make the
+  production bundle installable. `index.html` links the manifest and Apple
+  touch icon while keeping the pre-paint theme script.
+- `src/pwa/register.ts` registers `/sw.js` only when `import.meta.env.PROD`
+  is true, `VITE_FIXTURE_MODE` is unset, and `serviceWorker` is available. The
+  fixture/Playwright builds therefore never install a worker.
+- `public/sw.js` caches only `/offline.html` for a navigation-request fallback
+  (no API, asset, tile, or font caching), parses WebPush JSON payloads
+  `{ title, body, url, tag }`, validates notification click targets as
+  same-origin paths, and relays `pushsubscriptionchange` to open clients.
+- `src/features/push/push.ts` wraps the browser Push API:
+  `isPushSupported()`, `urlBase64ToUint8Array()`, `subscribeToPush()`,
+  `unsubscribeFromPush({ deleteServer })`, and
+  `handlePushSubscriptionChange()`. `usePush.ts` exposes
+  `usePushConfig` (`['push','config']`) and `usePushSubscriptions`
+  (`['push','subscriptions']`), and `PushNotificationsCard.tsx` renders the
+  Polish states on `/watchdogs`; the watchdog dialog adds the `WEBPUSH`
+  channel with no target endpoint. `AuthProvider` removes the browser
+  subscription on logout (and the server row while the session/CSRF token is
+  valid) and only unsubscribes locally on `UNAUTHORIZED_EVENT`.
+- Browser Push, notifications, and service workers require HTTPS in
+  production; `http://127.0.0.1` is considered a secure context for local
+  fixture testing. Nginx marks `/sw.js` as
+  `no-cache, no-store, must-revalidate` and the manifest as `no-cache`.
+
 ## State and routing
 
 - Durable map state (`as_of`, panel/panel-closed, station/live/BTS selection,

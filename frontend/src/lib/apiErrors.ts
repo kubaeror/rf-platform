@@ -48,6 +48,12 @@ const CODE_MESSAGES: Record<string, string> = {
   bts_site_not_found: 'Nie znaleziono wybranej stacji bazowej BTS.',
   invalid_bts_site_key:
     'Nieprawidłowy identyfikator stacji bazowej BTS.',
+  webpush_not_configured:
+    'Powiadomienia WebPush nie są skonfigurowane na serwerze.',
+  invalid_push_subscription:
+    'Nie udało się zarejestrować subskrypcji powiadomień.',
+  push_subscription_limit_reached:
+    'Osiągnięto limit 10 subskrypcji powiadomień.',
 }
 
 const STATUS_MESSAGES: Record<number, string> = {

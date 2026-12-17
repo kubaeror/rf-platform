@@ -69,6 +69,7 @@ export const WATCHDOG_EVENT_LABELS: Record<string, string> = {
 export const WATCHDOG_CHANNEL_LABELS: Record<string, string> = {
   DISCORD_WEBHOOK: 'Discord',
   TELEGRAM: 'Telegram',
+  WEBPUSH: 'Powiadomienie w przeglądarce (WebPush)',
 }
 
 export const ALERT_EVENT_STATUS_LABELS: Record<string, string> = {

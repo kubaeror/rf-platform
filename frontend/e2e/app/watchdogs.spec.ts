@@ -273,6 +273,99 @@ test.describe('station and BTS watchdogs', () => {
     issues.expectClean()
   })
 
+  test('shows the WebPush card and creates a WEBPUSH watchdog without a target endpoint', async ({
+    page,
+  }, testInfo) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    const name = `E2E WebPush ${testInfo.project.name}`
+
+    await gotoFixture(page, '/watchdogs')
+    await waitForRouteReady(page, { heading: 'Watchdogi' })
+
+    const card = page.getByTestId('push-notifications-card')
+    await expect(card).toBeVisible()
+    await expect(
+      card.getByRole('heading', {
+        level: 2,
+        name: 'Powiadomienia przeglądarki',
+      }),
+    ).toBeVisible()
+    await expect(
+      card.getByText(
+        /Powiadomienia WebPush nie są skonfigurowane na serwerze\.|Powiadomienia w przeglądarce wymagają HTTPS i obsługi Web Push w tej przeglądarce\./,
+      ),
+    ).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByRole('button', { name: 'Nowy watchdog' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Nowy watchdog' })
+    await expect(dialog).toBeVisible()
+    await dialog.getByLabel('Nazwa', { exact: true }).fill(name)
+    await dialog.getByRole('combobox', { name: 'Kanał' }).click()
+    await page
+      .getByRole('option', { name: 'Powiadomienie w przeglądarce (WebPush)' })
+      .click()
+
+    await expect(
+      dialog.getByLabel('Adres docelowy', { exact: true }),
+    ).toHaveCount(0)
+    await expect(
+      dialog.getByText(
+        /Powiadomienia WebPush nie są skonfigurowane na serwerze\.|Powiadomienia w przeglądarce wymagają HTTPS i obsługi Web Push w tej przeglądarce\.|Włącz powiadomienia w sekcji «Powiadomienia przeglądarki» powyżej/,
+      ),
+    ).toBeVisible()
+    await dialog.getByRole('checkbox', { name: 'TERYT' }).click()
+    await dialog.getByLabel('Kod TERYT').fill('1465')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await dialog.getByRole('button', { name: 'Utwórz watchdoga' }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(page.getByText('Utworzono watchdog')).toBeVisible()
+    await page.mouse.move(0, 0)
+    await expect(page.getByText('Utworzono watchdog')).toHaveCount(0, {
+      timeout: 10_000,
+    })
+
+    const row = page.getByTestId('watchdog-row').filter({ hasText: name })
+    await expect(row).toBeVisible()
+    await expect(row).toContainText('Powiadomienie w przeglądarce (WebPush)')
+
+    // Editing the persisted WEBPUSH watchdog must reopen without an endpoint
+    // input and keep the server-side PATCH working with an empty endpoint.
+    await page.getByRole('button', { name: `Akcje dla ${name}` }).click()
+    await page.getByRole('menuitem', { name: 'Edytuj' }).click()
+    const editDialog = page.getByRole('dialog', { name: 'Edytuj watchdoga' })
+    await expect(editDialog).toBeVisible()
+    await expect(
+      editDialog.getByLabel('Adres docelowy', { exact: true }),
+    ).toHaveCount(0)
+    await editDialog.getByLabel('Nazwa', { exact: true }).fill(`${name} 2`)
+    await editDialog.getByRole('button', { name: 'Zapisz zmiany' }).click()
+    await expect(editDialog).toHaveCount(0)
+    await expect(page.getByText('Zmiany zostały zapisane.')).toBeVisible()
+    await page.mouse.move(0, 0)
+    await expect(page.getByText('Zmiany zostały zapisane.')).toHaveCount(0, {
+      timeout: 10_000,
+    })
+
+    const updatedRow = page
+      .getByTestId('watchdog-row')
+      .filter({ hasText: `${name} 2` })
+    await expect(updatedRow).toBeVisible()
+    await expect(updatedRow).toContainText(
+      'Powiadomienie w przeglądarce (WebPush)',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await deleteWatchdog(page, `${name} 2`)
+    await expect(updatedRow).toHaveCount(0)
+    issues.expectClean()
+  })
+
   test('preserves the map measurement prefill deep link', async ({ page }) => {
     await prepareFixturePage(page, { auth: true })
     const issues = watchPageIssues(page)

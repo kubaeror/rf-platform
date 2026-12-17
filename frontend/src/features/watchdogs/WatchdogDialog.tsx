@@ -30,6 +30,8 @@ import { apiFetch } from '@/lib/api'
 import { apiErrorMessage } from '@/lib/apiErrors'
 import { labelOf } from '@/lib/labels'
 import { useDebouncedValue } from '@/lib/useDebouncedValue'
+import { PUSH_MESSAGES, isPushSupported } from '@/features/push/push'
+import { usePushConfig } from '@/features/push/usePush'
 import { WATCHDOG_EVENT_GROUPS } from '@/lib/watchdogLabels'
 import type {
   GeoPoint,
@@ -430,6 +432,7 @@ export function WatchdogDialog({
   const navigate = useNavigate()
   const createWatchdog = useCreateWatchdog()
   const updateWatchdog = useUpdateWatchdog()
+  const pushConfig = usePushConfig()
 
   const [name, setName] = useState('')
   const [channelType, setChannelType] =
@@ -529,7 +532,9 @@ export function WatchdogDialog({
         setChannelType(
           watchdog.channel_type === 'TELEGRAM'
             ? 'TELEGRAM'
-            : 'DISCORD_WEBHOOK',
+            : watchdog.channel_type === 'WEBPUSH'
+              ? 'WEBPUSH'
+              : 'DISCORD_WEBHOOK',
         )
         setTargetEndpoint(
           watchdog.target_masked ? '' : (watchdog.target_endpoint ?? ''),
@@ -734,14 +739,47 @@ export function WatchdogDialog({
       return
     }
 
+    const isWebPush = channelType === 'WEBPUSH'
     const trimmedTarget = targetEndpoint.trim()
     // A masked edit has no stored endpoint in the form. Leaving the field
     // empty (even after typing and clearing it) must keep the stored target
-    // rather than trying to submit an empty endpoint.
+    // rather than trying to submit an empty endpoint. WebPush watchdogs have
+    // no target endpoint: subscriptions are managed separately by the browser.
     const shouldSubmitTarget =
-      !maskedTarget || (targetDirty && trimmedTarget !== '')
-    if (shouldSubmitTarget) {
-      if (!trimmedTarget) {
+      !isWebPush && (!maskedTarget || (targetDirty && trimmedTarget !== ''))
+    if (!isWebPush) {
+      if (shouldSubmitTarget) {
+        if (!trimmedTarget) {
+          fail(
+            'target',
+            WATCHDOG_VALIDATION_MESSAGES.targetRequired,
+            targetRef.current,
+          )
+          return
+        }
+        if (
+          channelType === 'DISCORD_WEBHOOK' &&
+          !validateDiscordWebhook(trimmedTarget)
+        ) {
+          fail(
+            'target',
+            WATCHDOG_VALIDATION_MESSAGES.discordInvalid,
+            targetRef.current,
+          )
+          return
+        }
+        if (
+          channelType === 'TELEGRAM' &&
+          !validateTelegramTarget(trimmedTarget)
+        ) {
+          fail(
+            'target',
+            WATCHDOG_VALIDATION_MESSAGES.telegramInvalid,
+            targetRef.current,
+          )
+          return
+        }
+      } else if (watchdog && channelType !== watchdog.channel_type) {
         fail(
           'target',
           WATCHDOG_VALIDATION_MESSAGES.targetRequired,
@@ -749,35 +787,6 @@ export function WatchdogDialog({
         )
         return
       }
-      if (
-        channelType === 'DISCORD_WEBHOOK' &&
-        !validateDiscordWebhook(trimmedTarget)
-      ) {
-        fail(
-          'target',
-          WATCHDOG_VALIDATION_MESSAGES.discordInvalid,
-          targetRef.current,
-        )
-        return
-      }
-      if (
-        channelType === 'TELEGRAM' &&
-        !validateTelegramTarget(trimmedTarget)
-      ) {
-        fail(
-          'target',
-          WATCHDOG_VALIDATION_MESSAGES.telegramInvalid,
-          targetRef.current,
-        )
-        return
-      }
-    } else if (watchdog && channelType !== watchdog.channel_type) {
-      fail(
-        'target',
-        WATCHDOG_VALIDATION_MESSAGES.targetRequired,
-        targetRef.current,
-      )
-      return
     }
 
     if (
@@ -988,7 +997,9 @@ export function WatchdogDialog({
     try {
       if (watchdog) {
         const input: WatchdogUpdateInput = { ...values }
-        if (shouldSubmitTarget) {
+        if (isWebPush) {
+          input.target_endpoint = ''
+        } else if (shouldSubmitTarget) {
           input.target_endpoint = trimmedTarget
         }
         await updateWatchdog.mutateAsync({ id: watchdog.id, input })
@@ -996,7 +1007,7 @@ export function WatchdogDialog({
       } else {
         const input: WatchdogCreateInput = {
           ...values,
-          target_endpoint: trimmedTarget,
+          target_endpoint: isWebPush ? '' : trimmedTarget,
         }
         await createWatchdog.mutateAsync(input)
         toast.success('Utworzono watchdog', {
@@ -1084,47 +1095,66 @@ export function WatchdogDialog({
                 <SelectContent>
                   <SelectItem value="DISCORD_WEBHOOK">Discord</SelectItem>
                   <SelectItem value="TELEGRAM">Telegram</SelectItem>
+                  <SelectItem value="WEBPUSH">
+                    Powiadomienie w przeglądarce (WebPush)
+                  </SelectItem>
                 </SelectContent>
               </Select>
             )}
           </Field>
 
-          <Field
-            id="watchdog-target"
-            label="Adres docelowy"
-            error={fieldErrors.target}
-          >
-            {({ id, ...controlProps }) => (
-              <>
-                <Input
-                  ref={targetRef}
-                  {...controlProps}
-                  id={id}
-                  value={targetEndpoint}
-                  onChange={(event) => {
-                    setTargetEndpoint(event.target.value)
-                    setTargetDirty(true)
-                    clearFieldErrors('target')
-                  }}
-                  placeholder={
-                    maskedTarget
-                      ? 'Cel ukryty'
+          {channelType === 'WEBPUSH' ? (
+            <div
+              role="note"
+              className="flex min-w-0 flex-col gap-1 rounded-lg border border-border bg-muted/40 p-3 text-sm"
+            >
+              <p className="font-medium">Powiadomienie w przeglądarce</p>
+              <p className="text-xs break-words text-muted-foreground">
+                {!isPushSupported()
+                  ? PUSH_MESSAGES.unsupported
+                  : pushConfig.data?.enabled === false
+                    ? PUSH_MESSAGES.disabled
+                    : 'Włącz powiadomienia w sekcji «Powiadomienia przeglądarki» powyżej'}
+              </p>
+            </div>
+          ) : (
+            <Field
+              id="watchdog-target"
+              label="Adres docelowy"
+              error={fieldErrors.target}
+            >
+              {({ id, ...controlProps }) => (
+                <>
+                  <Input
+                    ref={targetRef}
+                    {...controlProps}
+                    id={id}
+                    value={targetEndpoint}
+                    onChange={(event) => {
+                      setTargetEndpoint(event.target.value)
+                      setTargetDirty(true)
+                      clearFieldErrors('target')
+                    }}
+                    placeholder={
+                      maskedTarget
+                        ? 'Cel ukryty'
+                        : channelType === 'DISCORD_WEBHOOK'
+                          ? 'https://discord.com/api/webhooks/…'
+                          : '-1001234567890 lub @kanal'
+                    }
+                    autoComplete="off"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    {maskedTarget
+                      ? 'Cel tego watchdoga jest ukryty. Pozostaw pole puste, aby go nie zmieniać.'
                       : channelType === 'DISCORD_WEBHOOK'
-                        ? 'https://discord.com/api/webhooks/…'
-                        : '-1001234567890 lub @kanal'
-                  }
-                  autoComplete="off"
-                />
-                <p className="text-xs text-muted-foreground">
-                  {maskedTarget
-                    ? 'Cel tego watchdoga jest ukryty. Pozostaw pole puste, aby go nie zmieniać.'
-                    : channelType === 'DISCORD_WEBHOOK'
-                      ? 'Wklej adres webhooka z ustawień kanału Discord.'
-                      : 'Podaj numeryczny identyfikator czatu lub nazwę kanału z prefiksem @.'}
-                </p>
-              </>
-            )}
-          </Field>
+                        ? 'Wklej adres webhooka z ustawień kanału Discord.'
+                        : 'Podaj numeryczny identyfikator czatu lub nazwę kanału z prefiksem @.'}
+                  </p>
+                </>
+              )}
+            </Field>
+          )}
 
           <fieldset
             aria-invalid={fieldErrors.filters ? true : undefined}

@@ -72,6 +72,7 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
   '.map': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
 }
 
 function parseCookies(header = '') {
@@ -566,6 +567,9 @@ const favoriteState = fixtures.favorites.map((item) => ({ ...item }))
 const watchdogState = fixtures.watchdogs.map((watchdog) => ({ ...watchdog }))
 let feedTokenState = null
 let feedTokenSequence = 0
+const pushSubscriptionState = []
+const pushSubscriptionEndpoints = new Map()
+const pushSubscriptionSummaries = new Map()
 const FAVORITE_ENTITY_TYPES = ['STATION', 'BTS_SITE', 'REPEATER']
 const ALLOWED_VIEW_KEYS = new Set([
   'as_of',
@@ -776,6 +780,21 @@ function mergeWatchdogBody(existing, body, isCreate) {
         message: 'channel_type is required',
       },
     }
+  }
+  if (!['DISCORD_WEBHOOK', 'TELEGRAM', 'WEBPUSH'].includes(next.channel_type)) {
+    return {
+      error: {
+        status: 422,
+        code: 'validation_error',
+        message:
+          'channel_type must be DISCORD_WEBHOOK, TELEGRAM, or WEBPUSH',
+      },
+    }
+  }
+  if (next.channel_type === 'WEBPUSH') {
+    // WebPush watchdogs have no endpoint; subscriptions are managed separately.
+    next.target_endpoint = null
+    next.target_masked = false
   }
 
   if (Object.prototype.hasOwnProperty.call(body ?? {}, 'station_id')) {
@@ -1710,6 +1729,120 @@ async function handleApi(request, response, url) {
     const created = { ...resolved, created_at: fixtures.FIXTURE_NOW }
     favoriteState.unshift(created)
     sendJson(response, created, 201)
+    return
+  }
+
+  // --- Push notifications -------------------------------------------------
+  if (path === '/api/v1/push/config' && method === 'GET') {
+    sendJson(response, { enabled: false, vapid_public_key: null })
+    return
+  }
+
+  if (path === '/api/v1/push/subscriptions' && method === 'GET') {
+    sendJson(response, { items: pushSubscriptionState })
+    return
+  }
+
+  if (path === '/api/v1/push/subscriptions' && method === 'POST') {
+    let body = {}
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      sendError(response, 400, 'bad_request', 'invalid JSON body')
+      return
+    }
+    const endpoint =
+      typeof body.endpoint === 'string' ? body.endpoint.trim() : ''
+    const p256dh =
+      typeof body.keys?.p256dh === 'string' ? body.keys.p256dh.trim() : ''
+    const auth =
+      typeof body.keys?.auth === 'string' ? body.keys.auth.trim() : ''
+    if (!endpoint || !p256dh || !auth) {
+      sendError(
+        response,
+        422,
+        'invalid_push_subscription',
+        'endpoint and keys are required',
+      )
+      return
+    }
+    const existingId = [...pushSubscriptionEndpoints.entries()].find(
+      ([, stored]) => stored === endpoint,
+    )?.[0]
+    if (existingId) {
+      const existing = pushSubscriptionSummaries.get(existingId)
+      sendJson(response, existing, 201)
+      return
+    }
+    if (pushSubscriptionState.length >= 10) {
+      sendError(
+        response,
+        409,
+        'push_subscription_limit_reached',
+        'push subscription limit reached',
+      )
+      return
+    }
+    let endpointHost = ''
+    try {
+      endpointHost = new URL(endpoint).hostname
+    } catch {
+      endpointHost = ''
+    }
+    const summary = {
+      id: `push-${randomUUID()}`,
+      endpoint_host: endpointHost,
+      created_at: fixtures.FIXTURE_NOW,
+      last_success_at: null,
+      last_failure_at: null,
+      failure_count: 0,
+    }
+    pushSubscriptionEndpoints.set(summary.id, endpoint)
+    pushSubscriptionSummaries.set(summary.id, summary)
+    pushSubscriptionState.unshift(summary)
+    sendJson(response, summary, 201)
+    return
+  }
+
+  match = /^\/api\/v1\/push\/subscriptions\/([^/]+)$/.exec(path)
+  if (match && method === 'DELETE') {
+    const id = decodeURIComponent(match[1])
+    const index = pushSubscriptionState.findIndex((item) => item.id === id)
+    if (index === -1) {
+      sendError(response, 404, 'not_found', 'push subscription not found')
+      return
+    }
+    pushSubscriptionState.splice(index, 1)
+    pushSubscriptionEndpoints.delete(id)
+    pushSubscriptionSummaries.delete(id)
+    sendNoContent(response)
+    return
+  }
+
+  if (path === '/api/v1/push/unsubscribe' && method === 'POST') {
+    let body = {}
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      body = {}
+    }
+    const endpoint =
+      typeof body.endpoint === 'string' ? body.endpoint.trim() : ''
+    if (endpoint) {
+      for (const [id, stored] of [...pushSubscriptionEndpoints.entries()]) {
+        if (stored === endpoint) {
+          pushSubscriptionEndpoints.delete(id)
+          pushSubscriptionSummaries.delete(id)
+          const index = pushSubscriptionState.findIndex(
+            (item) => item.id === id,
+          )
+          if (index !== -1) {
+            pushSubscriptionState.splice(index, 1)
+          }
+        }
+      }
+    }
+    sendNoContent(response)
     return
   }
 

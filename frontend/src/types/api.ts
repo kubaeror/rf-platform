@@ -760,7 +760,7 @@ export interface WebSdrParams {
   offset?: number
 }
 
-export type WatchdogChannelType = 'DISCORD_WEBHOOK' | 'TELEGRAM'
+export type WatchdogChannelType = 'DISCORD_WEBHOOK' | 'TELEGRAM' | 'WEBPUSH'
 
 export type WatchdogEventType =
   | 'STATION_NEW'
@@ -848,6 +848,36 @@ export interface WatchdogUpdateInput {
   quiet_hours_timezone?: string
   digest_enabled?: boolean
   digest_hour?: number
+}
+
+/** WebPush availability and public VAPID key exposed to signed-in clients. */
+export interface PushConfigResponse {
+  enabled: boolean
+  vapid_public_key: string | null
+}
+
+/** One safe WebPush subscription summary; full endpoint/keys are never sent. */
+export interface PushSubscriptionSummary {
+  id: string
+  endpoint_host: string
+  created_at: string
+  last_success_at: string | null
+  last_failure_at: string | null
+  failure_count: number
+}
+
+export interface PushSubscriptionsResponse {
+  items: PushSubscriptionSummary[]
+}
+
+/** Payload accepted by `POST /api/v1/push/subscriptions`. */
+export interface PushSubscriptionCreateInput {
+  endpoint: string
+  keys: {
+    p256dh: string
+    auth: string
+  }
+  user_agent?: string
 }
 
 /** One row from the alert outbox as exposed to its owner or an admin. */

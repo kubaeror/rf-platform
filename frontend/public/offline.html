@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="pl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Brak połączenia — RF Platform</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+          Roboto, sans-serif;
+        background: #fafcfd;
+        color: #070b0d;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 1.5rem;
+        box-sizing: border-box;
+      }
+      main {
+        max-width: 32rem;
+        text-align: center;
+      }
+      h1 {
+        margin: 0 0 0.75rem;
+        font-size: 1.5rem;
+      }
+      p {
+        margin: 0 0 1.25rem;
+        line-height: 1.5;
+      }
+      a {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 2.75rem;
+        padding: 0 1.25rem;
+        border-radius: 0.625rem;
+        background: #004f6e;
+        color: #f6f9fa;
+        font-weight: 600;
+        text-decoration: none;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          background: #070b0d;
+          color: #f3f5f7;
+        }
+        a {
+          background: #449ac0;
+          color: #070b0d;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Brak połączenia z siecią</h1>
+      <p>
+        RF Platform jest chwilowo niedostępna, ponieważ przeglądarka nie może
+        połączyć się z serwerem. Sprawdź połączenie z internetem i spróbuj
+        ponownie.
+      </p>
+      <a href="/">Spróbuj ponownie</a>
+    </main>
+  </body>
+</html>

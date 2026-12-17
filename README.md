@@ -403,6 +403,47 @@ deterministic fixture server for the desktop and mobile profiles and audits
 Playwright's Chromium when `CHROME_PATH` is unset; install it with
 `npx playwright install chromium` or point `CHROME_PATH` at a system Chrome.
 
+### PWA and WebPush notifications UI
+
+The production bundle is an installable PWA. `/manifest.webmanifest` declares
+the Polish name/description, standalone display, token-derived background and
+theme colours, and 192/512/maskable icons checked in under
+`frontend/public/icons/`; `index.html` links the manifest and Apple touch icon.
+`/offline.html` is a minimal Polish offline page with no scripts or external
+assets. `frontend/src/pwa/register.ts` registers `/sw.js` only for production
+builds when `VITE_FIXTURE_MODE` is unset and `serviceWorker` is available; a
+failed registration is logged without breaking the SPA.
+
+The service worker only intercepts full-page navigations: it tries the network
+and falls back to the cached `/offline.html` when offline. It never caches API
+responses, hashed assets, tiles, or fonts. It also handles WebPush payloads
+`{ title, body, url, tag }` with a Polish fallback title
+(`Nowe powiadomienie RF Platform`) and tag (`rf-alert`), a same-origin-only
+notification target, and focus/navigate-or-open behavior on click;
+`pushsubscriptionchange` posts `{ type: 'rf-push-subscription-change' }` to open
+clients so `handlePushSubscriptionChange()` can resubscribe from
+`/api/v1/push/config`. Nginx serves `/sw.js` with
+`Cache-Control: no-cache, no-store, must-revalidate` and the manifest with
+`no-cache`; the CSP allows same-origin workers (`worker-src 'self' blob:`) and
+the manifest (`manifest-src 'self'`).
+
+The `/watchdogs` page renders the **Powiadomienia przeglądarki** card
+(`src/features/push/PushNotificationsCard.tsx`). It explains insecure or
+unsupported browsers, shows when WebPush is disabled server-side, handles the
+`default`/`denied`/`granted` Notification permission states in Polish, and for
+granted permission registers or removes this device's subscription through the
+API, shows the subscription count and latest success/failure timestamps, and
+offers a test alert through the first active `WEBPUSH` watchdog (or the hint to
+create one). The watchdog dialog offers the **Powiadomienie w przeglądarce
+(WebPush)** channel, hides the target endpoint field and submits an empty
+`target_endpoint`. Logout unsubscribes and deletes the server row while the
+session/CSRF token is still valid; an `UNAUTHORIZED_EVENT` only unsubscribes
+locally (the server removes stale endpoints after a 410). Browser Push and
+service workers require a secure context, so production must be served over
+HTTPS (`http://127.0.0.1` is treated as secure for local development); VAPID
+keys are configured as described in
+[WebPush delivery and security](#webpush-delivery-and-security).
+
 ### End-to-end browser tests
 
 #### Deterministic fixture suite (default)
@@ -797,10 +838,12 @@ Nginx.
 
 The runtime image:
 
-- serves the SPA with history fallback and marks `index.html` no-cache;
+- serves the SPA with history fallback and marks `index.html`, `/sw.js`, and
+  `/manifest.webmanifest` no-cache (the service worker is `no-store`);
 - caches hashed `/assets/*` files for one year as immutable;
 - gzips text responses (gzip only) and sets a CSP that allows MapLibre blob
-  workers and OpenFreeMap tiles, with `frame-ancestors 'none'`;
+  workers, the same-origin manifest, and OpenFreeMap tiles, with
+  `frame-ancestors 'none'`;
 - sends `Strict-Transport-Security: max-age=31536000; includeSubDomains` when
   the request arrived over HTTPS (`X-Forwarded-Proto: https`) and omits it for
   plain HTTP;

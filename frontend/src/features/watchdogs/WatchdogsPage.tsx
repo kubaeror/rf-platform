@@ -35,6 +35,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { useAuth } from '@/features/auth/useAuth'
 import { mapHref } from '@/features/map/mapLinks'
+import { PushNotificationsCard } from '@/features/push/PushNotificationsCard'
 import { apiErrorMessage } from '@/lib/apiErrors'
 import {
   EMPTY_VALUE,
@@ -522,13 +523,15 @@ export function WatchdogsPage() {
     >
       <PageHeader
         title="Watchdogi"
-        description="Otrzymuj alerty Discord lub Telegram o zmianach stacji, kanałów i przemienników."
+        description="Otrzymuj alerty Discord, Telegram lub w przeglądarce o zmianach stacji, kanałów i przemienników."
         actions={
           <Button type="button" onClick={openCreate}>
             Nowy watchdog
           </Button>
         }
       />
+
+      <PushNotificationsCard />
 
       <WatchdogFeedCard />
 

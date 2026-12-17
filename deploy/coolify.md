@@ -1545,6 +1545,20 @@ only `https://` endpoints on `fcm.googleapis.com`,
 `/api/v1/push/unsubscribe` routes are session-authenticated and mutations
 require CSRF.
 
+The frontend image also ships the installable PWA shell
+(`/manifest.webmanifest`, generated 192/512/maskable icons,
+`/offline.html`) and `/sw.js`. Keep the frontend behind HTTPS: browsers only
+allow service worker registration and the Push API in a secure context
+(`http://127.0.0.1` is exempt for local development). Nginx marks `/sw.js`
+`no-cache, no-store, must-revalidate` and the manifest `no-cache`, while the
+CSP allows `worker-src 'self' blob:` and `manifest-src 'self'`. The service
+worker is registered only for production builds (never fixture builds) and
+caches only `/offline.html` for navigation failures; it never caches API
+responses or assets. The `/watchdogs` **Powiadomienia przeglądarki** card lets
+signed-in users enable/disable this device, inspect subscription statistics,
+and queue a test alert through an active `WEBPUSH` watchdog; logout removes
+the browser subscription and server row while the session is valid.
+
 ### Migrations
 
 Coolify has no "pre-deployment only" environment scope: every variable set on
@@ -1917,10 +1931,13 @@ through the workflow when frontend code or the API contract changes.
 # The SPA shell is served.
 curl -fsS https://<host>/ | grep -F '<div id="root">'
 
-# Hashed assets are immutable; the shell is not cached.
+# Hashed assets are immutable; the shell, service worker, and manifest are not cached.
 asset=$(curl -fsS https://<host>/ | grep -o '/assets/[^"]*\.js' | head -n1)
 curl -sSI "https://<host>${asset}" | grep -i 'cache-control: public, max-age=31536000, immutable'
 curl -sSI https://<host>/index.html | grep -i 'cache-control: no-cache'
+curl -sSI https://<host>/sw.js | grep -i 'cache-control: no-cache, no-store, must-revalidate'
+curl -sSI https://<host>/manifest.webmanifest | grep -i 'cache-control: no-cache'
+curl -fsS https://<host>/manifest.webmanifest | grep -F '"RF Platform"'
 
 # HSTS is present on HTTPS responses.
 curl -sSI https://<host>/ | grep -i 'strict-transport-security: max-age=31536000; includeSubDomains'

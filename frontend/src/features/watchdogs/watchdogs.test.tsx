@@ -109,7 +109,57 @@ beforeEach(() => {
   vi.clearAllMocks()
 })
 
+const pushSupportOriginals = {
+  isSecureContext: Object.getOwnPropertyDescriptor(window, 'isSecureContext'),
+  PushManager: Object.getOwnPropertyDescriptor(window, 'PushManager'),
+  Notification: Object.getOwnPropertyDescriptor(window, 'Notification'),
+  serviceWorker: Object.getOwnPropertyDescriptor(navigator, 'serviceWorker'),
+}
+
+function restorePushSupport() {
+  for (const key of ['isSecureContext', 'PushManager', 'Notification'] as const) {
+    const original = pushSupportOriginals[key]
+    if (original) {
+      Object.defineProperty(window, key, original)
+    } else {
+      Reflect.deleteProperty(window, key)
+    }
+  }
+  if (pushSupportOriginals.serviceWorker) {
+    Object.defineProperty(
+      navigator,
+      'serviceWorker',
+      pushSupportOriginals.serviceWorker,
+    )
+  } else {
+    Reflect.deleteProperty(navigator, 'serviceWorker')
+  }
+}
+
+function installPushSupport() {
+  Object.defineProperty(window, 'isSecureContext', {
+    configurable: true,
+    value: true,
+  })
+  Object.defineProperty(window, 'PushManager', {
+    configurable: true,
+    value: class PushManager {},
+  })
+  Object.defineProperty(window, 'Notification', {
+    configurable: true,
+    value: {
+      permission: 'default',
+      requestPermission: vi.fn(async () => 'default'),
+    },
+  })
+  Object.defineProperty(navigator, 'serviceWorker', {
+    configurable: true,
+    value: { ready: Promise.resolve({}) },
+  })
+}
+
 afterEach(() => {
+  restorePushSupport()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -587,8 +637,10 @@ describe('WatchdogsPage', () => {
       screen.getByRole('option', { name: 'Telegram' }),
     ).toBeInTheDocument()
     expect(
-      screen.queryByRole('option', { name: /webpush/i }),
-    ).not.toBeInTheDocument()
+      screen.getByRole('option', {
+        name: 'Powiadomienie w przeglądarce (WebPush)',
+      }),
+    ).toBeInTheDocument()
     await user.click(screen.getByRole('option', { name: 'Discord' }))
 
     await user.type(
@@ -1136,6 +1188,199 @@ describe('WatchdogsPage', () => {
     expect(screen.getByLabelText('Adres docelowy')).not.toHaveAttribute(
       'aria-invalid',
     )
+  })
+
+  it('creates a WEBPUSH watchdog without a target endpoint and shows the enable note', async () => {
+    installPushSupport()
+    let posted: Record<string, unknown> | null = null
+
+    server.use(
+      watchdogsHandler([]),
+      eventsHandler([]),
+      http.get('/api/v1/push/config', () =>
+        HttpResponse.json({
+          enabled: true,
+          vapid_public_key: 'A'.repeat(87),
+        }),
+      ),
+      http.post('/api/v1/watchdogs', async ({ request }) => {
+        posted = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json(
+          makeWatchdog({
+            name: 'Watchdog WebPush',
+            channel_type: 'WEBPUSH',
+            target_endpoint: null,
+          }),
+          { status: 201 },
+        )
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    await screen.findByRole('dialog', { name: 'Nowy watchdog' })
+    await user.type(screen.getByLabelText('Nazwa'), 'Watchdog WebPush')
+    await user.click(screen.getByRole('combobox', { name: 'Kanał' }))
+    await user.click(
+      await screen.findByRole('option', {
+        name: 'Powiadomienie w przeglądarce (WebPush)',
+      }),
+    )
+
+    expect(screen.queryByLabelText('Adres docelowy')).not.toBeInTheDocument()
+    expect(
+      await screen.findByText(
+        /Włącz powiadomienia w sekcji «Powiadomienia przeglądarki» powyżej/,
+      ),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('checkbox', { name: 'TERYT' }))
+    await user.type(screen.getByLabelText('Kod TERYT'), '1465')
+    await user.click(screen.getByRole('button', { name: 'Utwórz watchdoga' }))
+
+    await waitFor(() => {
+      expect(posted).toEqual({
+        name: 'Watchdog WebPush',
+        channel_type: 'WEBPUSH',
+        target_endpoint: '',
+        center: null,
+        radius_meters: null,
+        teryt_code: '1465',
+        station_id: null,
+        bts_site_key: null,
+        freq_min_hz: null,
+        freq_max_hz: null,
+        event_types: [...WATCHDOG_EVENT_TYPES],
+        is_active: true,
+        quiet_hours_start_min: null,
+        quiet_hours_end_min: null,
+        quiet_hours_timezone: 'Europe/Warsaw',
+        digest_enabled: false,
+        digest_hour: 8,
+      })
+    })
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
+    )
+  })
+
+  it('shows the disabled server note for a WEBPUSH watchdog when WebPush is not configured', async () => {
+    installPushSupport()
+    server.use(
+      watchdogsHandler([]),
+      eventsHandler([]),
+      http.get('/api/v1/push/config', () =>
+        HttpResponse.json({ enabled: false, vapid_public_key: null }),
+      ),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Nowy watchdog',
+    })
+    await user.click(screen.getByRole('combobox', { name: 'Kanał' }))
+    await user.click(
+      await screen.findByRole('option', {
+        name: 'Powiadomienie w przeglądarce (WebPush)',
+      }),
+    )
+
+    expect(
+      await within(dialog).findByText(
+        'Powiadomienia WebPush nie są skonfigurowane na serwerze.',
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('edits a WEBPUSH watchdog without a target endpoint and submits an empty endpoint', async () => {
+    installPushSupport()
+    let patched: { id: string; body: Record<string, unknown> } | null = null
+
+    server.use(
+      watchdogsHandler([
+        makeWatchdog({
+          id: 'watchdog-webpush',
+          name: 'Watchdog WebPush',
+          channel_type: 'WEBPUSH',
+          target_endpoint: null,
+          target_masked: false,
+          center: null,
+          radius_meters: null,
+          teryt_code: '1465',
+        }),
+      ]),
+      eventsHandler([]),
+      http.get('/api/v1/push/config', () =>
+        HttpResponse.json({
+          enabled: true,
+          vapid_public_key: 'A'.repeat(87),
+        }),
+      ),
+      http.patch('/api/v1/watchdogs/:id', async ({ request, params }) => {
+        patched = {
+          id: String(params.id),
+          body: (await request.json()) as Record<string, unknown>,
+        }
+        return HttpResponse.json(
+          makeWatchdog({
+            id: 'watchdog-webpush',
+            name: 'Watchdog WebPush',
+            channel_type: 'WEBPUSH',
+            target_endpoint: null,
+          }),
+        )
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Watchdog WebPush')
+    await openAction(user, 'Watchdog WebPush', 'Edytuj')
+    expect(
+      await screen.findByRole('dialog', { name: 'Edytuj watchdoga' }),
+    ).toBeInTheDocument()
+
+    expect(screen.getByRole('combobox', { name: 'Kanał' })).toHaveTextContent(
+      'Powiadomienie w przeglądarce (WebPush)',
+    )
+    expect(screen.queryByLabelText('Adres docelowy')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Zapisz zmiany' }))
+
+    await waitFor(() => {
+      expect(patched).toEqual({
+        id: 'watchdog-webpush',
+        body: {
+          name: 'Watchdog WebPush',
+          channel_type: 'WEBPUSH',
+          target_endpoint: '',
+          center: null,
+          radius_meters: null,
+          teryt_code: '1465',
+          station_id: null,
+          bts_site_key: null,
+          freq_min_hz: null,
+          freq_max_hz: null,
+          event_types: ['STATION_NEW', 'CHANNEL_CHANGED'],
+          is_active: true,
+          quiet_hours_start_min: null,
+          quiet_hours_end_min: null,
+          quiet_hours_timezone: 'Europe/Warsaw',
+          digest_enabled: false,
+          digest_hour: 8,
+        },
+      })
+    })
   })
 
   it('rejects a non-numeric maximum frequency instead of dropping it', async () => {

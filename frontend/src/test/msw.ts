@@ -58,6 +58,12 @@ export const personalHandlers = [
   http.get('/api/v1/watchdogs/feed-token', () =>
     HttpResponse.json({ enabled: false, created_at: null, last_used_at: null }),
   ),
+  http.get('/api/v1/push/config', () =>
+    HttpResponse.json({ enabled: false, vapid_public_key: null }),
+  ),
+  http.get('/api/v1/push/subscriptions', () =>
+    HttpResponse.json({ items: [] }),
+  ),
 ]
 
 /**

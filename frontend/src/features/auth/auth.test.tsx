@@ -18,6 +18,19 @@ import { RequireAdmin } from './RequireAdmin'
 import { RequireAuth } from './RequireAuth'
 import { useAuth } from './useAuth'
 
+const pushMocks = vi.hoisted(() => ({
+  unsubscribeFromPush: vi.fn(async () => undefined),
+}))
+
+vi.mock('@/features/push/push', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@/features/push/push')>()
+  return {
+    ...actual,
+    unsubscribeFromPush: pushMocks.unsubscribeFromPush,
+  }
+})
+
 function LocationDisplay() {
   const location = useLocation()
 
@@ -93,6 +106,10 @@ afterEach(() => {
   document.cookie = 'rf_csrf=; Max-Age=0; path=/'
   window.localStorage.removeItem('ui-theme')
   window.history.replaceState(null, '', '/')
+})
+
+beforeEach(() => {
+  pushMocks.unsubscribeFromPush.mockClear()
 })
 
 describe('route guards', () => {
@@ -1111,3 +1128,94 @@ describe('AuthProvider session cache', () => {
     assertSessionCacheCleared(queryClient)
   })
 })
+
+describe('AuthProvider browser push cleanup', () => {
+  it('unsubscribes browser push on this device before explicit logout', async () => {
+    const events: string[] = []
+    pushMocks.unsubscribeFromPush.mockImplementationOnce(async () => {
+      events.push('unsubscribe')
+    })
+    let logoutCalls = 0
+    server.use(
+      http.post('/api/v1/auth/logout', () => {
+        logoutCalls += 1
+        events.push('logout')
+        return new HttpResponse(null, { status: 204 })
+      }),
+    )
+
+    const { queryClient } = renderWithProviders(<AuthProbe />)
+    expect(await screen.findByText('tester')).toBeInTheDocument()
+    seedSessionCacheForCleanup(queryClient)
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Test logout' }))
+
+    expect(await screen.findByText('anonymous')).toBeInTheDocument()
+    expect(pushMocks.unsubscribeFromPush).toHaveBeenCalledWith({
+      deleteServer: true,
+    })
+    expect(logoutCalls).toBe(1)
+    expect(events).toEqual(['unsubscribe', 'logout'])
+    expect(
+      queryClient.getQueryData(['me', 'favorites', 'all']),
+    ).toBeUndefined()
+  })
+
+  it('does not block logout when browser push cleanup fails', async () => {
+    pushMocks.unsubscribeFromPush.mockRejectedValueOnce(
+      new Error('push unavailable'),
+    )
+    let logoutCalls = 0
+    server.use(
+      http.post('/api/v1/auth/logout', () => {
+        logoutCalls += 1
+        return new HttpResponse(null, { status: 204 })
+      }),
+    )
+
+    const { queryClient } = renderWithProviders(<AuthProbe />)
+    expect(await screen.findByText('tester')).toBeInTheDocument()
+    seedSessionCacheForCleanup(queryClient)
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Test logout' }))
+
+    expect(await screen.findByText('anonymous')).toBeInTheDocument()
+    expect(logoutCalls).toBe(1)
+    expect(queryClient.getQueryData(ME_QUERY_KEY)).toBeNull()
+    expect(
+      queryClient.getQueryData(['me', 'favorites', 'all']),
+    ).toBeUndefined()
+  })
+
+  it('unsubscribes only locally when a session expires with UNAUTHORIZED_EVENT', async () => {
+    const { queryClient } = renderWithProviders(<AuthProbe />)
+    expect(await screen.findByText('tester')).toBeInTheDocument()
+    seedSessionCacheForCleanup(queryClient)
+
+    act(() => {
+      window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
+    })
+
+    expect(await screen.findByText('anonymous')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(pushMocks.unsubscribeFromPush).toHaveBeenCalledWith({
+        deleteServer: false,
+      })
+    })
+    expect(pushMocks.unsubscribeFromPush).not.toHaveBeenCalledWith({
+      deleteServer: true,
+    })
+    expect(
+      queryClient.getQueryData(['me', 'favorites', 'all']),
+    ).toBeUndefined()
+  })
+})
+
+function seedSessionCacheForCleanup(
+  queryClient: ReturnType<typeof renderWithProviders>['queryClient'],
+) {
+  queryClient.setQueryData(['me', 'favorites', 'all'], { items: ['old'] })
+  queryClient.setQueryData(['stations', { q: 'alpha' }], { items: ['old'] })
+}
