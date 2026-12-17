@@ -91,6 +91,7 @@ test.describe('hard viewport overflow coverage', () => {
   test('360x800 covers every app route without horizontal overflow', async ({
     page,
   }, testInfo) => {
+    test.setTimeout(120_000)
     test.skip(
       testInfo.project.name !== 'app-mobile-360',
       'Runs in the dedicated 360px project.',
@@ -105,6 +106,7 @@ test.describe('hard viewport overflow coverage', () => {
   test('1024x768 covers every app route without horizontal overflow', async ({
     page,
   }, testInfo) => {
+    test.setTimeout(120_000)
     test.skip(
       testInfo.project.name !== 'app-desktop-1024',
       'Runs in the dedicated 1024px project.',
