@@ -3386,6 +3386,84 @@ pub struct SearchResponse {
     pub amateur_nodes: Vec<AmateurNode>,
 }
 
+/// One row of the append-only BTS site-event feed.
+///
+/// The stored `summary` JSONB and any raw source payload are never selected or
+/// serialized by the API.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsSiteEventSummary {
+    pub id: i64,
+    pub event_type: String,
+    pub site_key: String,
+    pub operator_key: String,
+    pub match_state: String,
+    pub confidence: i16,
+    pub match_method: Option<String>,
+    pub location: Option<GeoPoint>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BtsEventsQuery {
+    pub event_type: Option<String>,
+    pub site_key: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StationDiffQuery {
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+/// Aggregate counts over every station state at `from` versus `to`.
+#[derive(Debug, Clone, Copy, Default, Serialize, sqlx::FromRow)]
+pub struct StationDiffTotals {
+    pub added: i64,
+    pub removed: i64,
+    pub changed: i64,
+    pub unchanged: i64,
+}
+
+/// One changed, added, or removed station in a historical diff response.
+///
+/// `station_name`, `teryt_code`, `operator_id`, and `source_type` come from the
+/// `to` snapshot for ADDED/CHANGED items and from the `from` snapshot for
+/// REMOVED items. `changed_fields` is empty for ADDED/REMOVED and lists the
+/// snake_case field names that differ for CHANGED items.
+#[derive(Debug, Clone, Serialize)]
+pub struct StationDiffItem {
+    pub station_id: Uuid,
+    pub station_name: Option<String>,
+    pub change_kind: String,
+    pub changed_fields: Vec<String>,
+    pub from_status: Option<String>,
+    pub to_status: Option<String>,
+    pub from_location: Option<GeoPoint>,
+    pub to_location: Option<GeoPoint>,
+    pub teryt_code: Option<String>,
+    pub operator_id: Option<i32>,
+    pub source_type: Option<String>,
+}
+
+/// Historical station diff between two snapshot dates.
+///
+/// `items` excludes UNCHANGED stations, is sorted by `station_id`, and is
+/// paginated by `limit`/`offset`; `total` is `added + removed + changed`.
+#[derive(Debug, Clone, Serialize)]
+pub struct StationDiffResponse {
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    pub totals: StationDiffTotals,
+    pub items: Vec<StationDiffItem>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

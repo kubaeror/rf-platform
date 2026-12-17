@@ -209,7 +209,7 @@ DVRef` attribution stay absent until then.
 ### Worker runtime runbook
 
 Each app is a separate Docker-image application with one replica, restart
-always, `ports_exposes=8080`, and no domain. Deploy migration `0044` first,
+always, `ports_exposes=8080`, and no domain. Deploy migration `0045` first,
 then the API/frontend release, then the twenty-four deployable apps (plus the
 gated LoRaWAN row). The derived matcher is `rf-bts-matcher`
 (`WORKER_SOURCE=bts-matcher`), DB-only and key-free; deploy it with the same
@@ -266,7 +266,7 @@ re-check the 90×90 grid, row order (row 0 = 89°N), longitude −178..178 step 
 the 0–100 MHz range, and the Poland bbox summary before deploying. Never relax
 validation or insert empty rows to make a moved endpoint look healthy. If the
 change also needs a migration, bump `EXPECTED_SCHEMA_VERSION`; `/ready` must
-report schema 44 for this release.
+report schema 45 for this release.
 
 **GIOŚ station count or AQI shape changed.** The worker reads the active station
 list once per hourly cycle and one index request per station with bounded
@@ -735,9 +735,14 @@ secret**: it reuses `rf-api`, `rf-frontend`, `rf-watchdog`, and the existing
 `rf-bts-matcher` `worker-runtime` app. Do not create a second BTS app, do not
 start the ingestor, and do not change the UKE/OpenCelliD ingest cadence.
 
-Deploy in this order: migration `0044` → `scripts/bootstrap-db-roles.sh` →
-`scripts/check-db-roles.sh` → API (`/ready` schema 44) → frontend → watchdog →
+Deploy in this order: migration `0045` → `scripts/bootstrap-db-roles.sh` →
+`scripts/check-db-roles.sh` → API (`/ready` schema 45) → frontend → watchdog →
 `rf-bts-matcher` (update the existing worker-fleet app only).
+
+Migration `0045_expansion_time_analytics.sql` adds read-path indexes only
+(`(snapshot_date, station_id)` on the state-history mirrors and
+`(created_at DESC, id DESC)` / `(event_type, created_at DESC, id DESC)` on
+`bts_site_events`) for the changes feed and station diff; it changes no grants.
 
 Migration `0044_bts_site_events.sql` adds the append-only `bts_site_events`
 history stream (`BTS_NEW`, `BTS_CHANGED`, `BTS_MATCH_CHANGED`, `BTS_EXPIRED`),
@@ -761,13 +766,13 @@ keeps the generic SELECT; `rf_ingestor`, `rf_live`, and `rf_maint` get nothing.
 Verify the migration before deploying the API:
 
 ```sql
-SELECT max(version) FROM _sqlx_migrations WHERE success; -- 44
+SELECT max(version) FROM _sqlx_migrations WHERE success; -- 45
 SELECT count(*) FROM alert_scan_state WHERE stream = 'bts_site_events'; -- 1
 SELECT last_id FROM alert_scan_state WHERE stream = 'bts_site_events'; -- 0 before the first run
 ```
 
 The API must be released before the frontend: `/ready` returns `503` until
-schema 44 is applied. Then check the dashboard and the API:
+schema 45 is applied. Then check the dashboard and the API:
 
 - `GET /api/v1/admin/bts/quality` (admin only) returns one current snapshot:
   `totals`, `ratios`, fixed `confidence` and `location_delta` buckets,
@@ -1390,7 +1395,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 44), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 45), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -1482,7 +1487,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0044`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0045`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
@@ -1522,7 +1527,9 @@ API-owned `bts_operator_mnc_aliases` admin map and its matcher/API grants, and
 decisions (API CRUD, matcher SELECT only) and its grants, and
 `0044_bts_site_events.sql` for the append-only `bts_site_events` history
 stream, its `alert_scan_state` cursor, the `BTS_SITE` alert entity type, and the
-matcher/watchdog/API grants). The
+matcher/watchdog/API grants, and `0045_expansion_time_analytics.sql` for the
+time-analytics read-path indexes on the state-history tables and
+`bts_site_events` with no grant changes). The
 deploy script
 requires every deploy trigger to return a deployment UUID and waits for each deployment to finish; it never uses
 application status as a success signal. The migration deployment finishing is
@@ -3016,12 +3023,13 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 44). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 45). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
 `0041_bts_site_aliases.sql`, `0042_bts_operator_aliases.sql`,
-`0043_bts_match_overrides.sql`, and `0044_bts_site_events.sql`.
+`0043_bts_match_overrides.sql`, `0044_bts_site_events.sql`, and
+`0045_expansion_time_analytics.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell

@@ -156,7 +156,8 @@ rf-platform/
     │   ├── 0041_bts_site_aliases.sql
     │   ├── 0042_bts_operator_aliases.sql
     │   ├── 0043_bts_match_overrides.sql
-    │   └── 0044_bts_site_events.sql
+    │   ├── 0044_bts_site_events.sql
+    │   └── 0045_expansion_time_analytics.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -831,7 +832,10 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0044` (`EXPECTED_SCHEMA_VERSION` 44).
+The current schema is migration `0045` (`EXPECTED_SCHEMA_VERSION` 45).
+Migration `0045` adds only read-path indexes for the changes feed and
+historical station diff (snapshot/date/station indexes on the state-history
+tables and `bts_site_events`; no grant changes).
 The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
 rows, and the `/admin/data-status` worker list has the same 39 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
@@ -1455,7 +1459,7 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0044`
+secrets and must never be baked into the image or CI. Deploy migration `0045`
 first, then the API/frontend release, then the twenty-four deployable Phase B/C
 worker apps (including `rf-bts-matcher` with `WORKER_SOURCE=bts-matcher` — the
 DB-only derived matcher, image-only, key-free, no `OPENCELLID_API_KEY`). Deploy
@@ -2041,10 +2045,42 @@ case-insensitive). A rejected request returns `400` and no account or session is
 | `GET` | `/api/v1/stations` | Paginated station list. Query: `q`, `kind`, `status`, `source_type`, `bbox=min_lon,min_lat,max_lon,max_lat`, `as_of`, `limit` (1–200), `offset`. |
 | `GET` | `/api/v1/stations/{id}` | Station detail with channels and provenance metadata (never raw source records). |
 | `GET` | `/api/v1/stations/{id}/history` | Paginated `station_history` change log. Query: `limit`, `offset`. |
+| `GET` | `/api/v1/stations/diff` | Historical diff between two snapshots. Required `from`/`to` (`YYYY-MM-DD`, `from <= to`, range ≤ 3660 days); `limit` (1–200, default 50) and `offset`. Returns `from`, `to`, totals (`added`, `removed`, `changed`, `unchanged`), and paginated `items` excluding unchanged stations. |
 
 `as_of=YYYY-MM-DD` (on or after `2026-01-01`) reads the latest
 `station_state_history` row at or before that date, giving exact historical
 state rather than the current row. Omit it for live data.
+
+### Changes feed and station diff
+
+Both endpoints require a session and return JSON with `Cache-Control: no-store`.
+`GET /api/v1/bts/events` exposes the append-only BTS site-event history
+(`BTS_NEW`, `BTS_CHANGED`, `BTS_MATCH_CHANGED`, `BTS_EXPIRED`) as
+`Page<BtsSiteEventSummary>`, sorted `created_at DESC, id DESC`. Optional
+filters are `event_type` (the four-value allowlist, otherwise `400`) and
+`site_key` (`^(uke:[0-9a-f]{16}|cell:[0-9]+)$`, otherwise `400`), with `limit`
+(1–200, default 50) and `offset`. Each item carries `id`, `event_type`,
+`site_key`, `operator_key`, `match_state`, `confidence`, `match_method`,
+`location`, and `created_at`; the stored `summary` JSON and raw payloads are
+never selected or returned. Like `/api/v1/bts`, a disabled, pending, or
+unapproved `BTS_MATCH` source returns an empty page with `total=0` rather than
+an error.
+
+`GET /api/v1/stations/diff` reconstructs each station's latest
+`station_state_history` row at or before `from` and `to` (`DISTINCT ON
+(station_id)` ordered by `snapshot_date DESC, id DESC`), full-joins the two
+snapshots, and classifies ADDED, REMOVED, CHANGED, or UNCHANGED. A transition
+to `EXPIRED` at `to` (the ingestor's marker for a station missing from the
+source) is REMOVED, so a deleted/expired station remains visible in the
+historical diff with its `from` description; expired stations already expired
+at `from` remain UNCHANGED. `items` excludes UNCHANGED rows, is sorted by
+`station_id`, and reports `changed_fields` in `status`, `station_name`,
+`operator_id`, `teryt_code`, `location`, `network_type`, `callsign`,
+`source_type` order (location matches within 1 m). `total` is
+`added + removed + changed`; `totals.unchanged` still counts every unchanged
+station. Identical dates return an empty item list with zero
+added/removed/changed counts. Missing or malformed dates, `from > to`, and
+ranges above 3660 days return `400`.
 
 ### External open data
 

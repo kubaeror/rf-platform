@@ -66,6 +66,12 @@ change stream: `BTS_NEW`, `BTS_CHANGED`, `BTS_MATCH_CHANGED`, and
 - `alert_events_entity_chk` accepts `BTS_SITE`; watchdog alerts for this stream
   use that entity type. Both the migration and `bootstrap-db-roles.sh` carry
   the grant matrix, and `check-db-roles.sh` asserts it.
+- Migration `0045` adds read-path indexes only: `(snapshot_date, station_id)` on
+  `station_state_history` and `station_channel_state_history`, `(snapshot_date)`
+  on `station_history` (replacing the earlier descending key), and
+  `(created_at DESC, id DESC)` / `(event_type, created_at DESC, id DESC)` on
+  `bts_site_events` for the changes feed and station diff. No table, sequence,
+  or privilege changes are introduced, so the role matrix above is unchanged.
 
 ## Role convergence
 
