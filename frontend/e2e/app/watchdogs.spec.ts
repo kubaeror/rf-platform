@@ -1,0 +1,167 @@
+import { expect, test } from '@playwright/test'
+
+import {
+  expectNoHorizontalOverflow,
+  expectNoSeriousAxeViolations,
+  gotoFixture,
+  prepareFixturePage,
+  waitForRouteReady,
+  watchPageIssues,
+} from './helpers'
+
+const WEBHOOK =
+  'https://discord.com/api/webhooks/123456789012345678/token'
+const ORANGE_SITE_KEY = 'uke:1111111111111111'
+
+async function deleteWatchdog(
+  page: import('@playwright/test').Page,
+  name: string,
+) {
+  await page.getByRole('button', { name: `Akcje dla ${name}` }).click()
+  await page.getByRole('menuitem', { name: 'Usuń' }).click()
+  const confirm = page.getByRole('alertdialog', { name: 'Usuń watchdoga' })
+  await expect(confirm).toBeVisible()
+  await confirm.getByRole('button', { name: 'Usuń watchdoga' }).click()
+  await expect(confirm).toHaveCount(0)
+}
+
+test.describe('station and BTS watchdogs', () => {
+  test('creates a station watchdog from station detail and shows it on /watchdogs', async ({
+    page,
+  }, testInfo) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    const name = `E2E stacja ${testInfo.project.name}`
+
+    await gotoFixture(page, '/map?station=station-1&panel=stations')
+    await waitForRouteReady(page, { region: 'Mapa' })
+    await expect(page.getByTestId('map-loading')).toHaveCount(0, {
+      timeout: 15_000,
+    })
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Warszawa RRL' }),
+    ).toBeVisible()
+
+    await page.getByRole('button', { name: 'Obserwuj stację' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Nowy watchdog' })
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByTestId('watchdog-station-target')).toHaveText(
+      'Warszawa RRL',
+    )
+    await expect(
+      dialog.getByRole('checkbox', { name: 'Nowa stacja' }),
+    ).toBeChecked()
+    await expect(
+      dialog.getByRole('checkbox', { name: 'Nowy BTS' }),
+    ).not.toBeChecked()
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await dialog.getByLabel('Nazwa', { exact: true }).fill(name)
+    await dialog.getByLabel('Adres docelowy').fill(WEBHOOK)
+    await dialog.getByRole('button', { name: 'Utwórz watchdoga' }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(page.getByText('Utworzono watchdog')).toBeVisible()
+    await page.getByRole('button', { name: 'Przejdź do watchdogów' }).click()
+
+    await expect(page).toHaveURL(/\/watchdogs$/)
+    await waitForRouteReady(page, { heading: 'Watchdogi' })
+    const row = page.getByTestId('watchdog-row').filter({ hasText: name })
+    await expect(row).toBeVisible()
+    await expect(
+      row.getByRole('link', { name: 'Stacja: Warszawa RRL' }),
+    ).toHaveAttribute('href', '/map?station=station-1')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await deleteWatchdog(page, name)
+    await expect(row).toHaveCount(0)
+    issues.expectClean()
+  })
+
+  test('creates a BTS watchdog from BTS detail and shows it on /watchdogs', async ({
+    page,
+  }, testInfo) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    const name = `E2E BTS ${testInfo.project.name}`
+
+    await gotoFixture(
+      page,
+      `/bts?site=${encodeURIComponent(ORANGE_SITE_KEY)}`,
+    )
+    const drawer = page.getByTestId('bts-detail-drawer')
+    await expect(drawer).toBeVisible()
+    await expect(
+      drawer.getByRole('heading', { name: 'Pozwolenia UKE' }),
+    ).toBeVisible()
+
+    await drawer.getByRole('button', { name: 'Obserwuj BTS' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Nowy watchdog' })
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByTestId('watchdog-bts-target')).toHaveText(
+      'Orange · uke:1111111111111111',
+    )
+    await expect(
+      dialog.getByRole('checkbox', { name: 'Nowy BTS' }),
+    ).toBeChecked()
+    await expect(
+      dialog.getByRole('checkbox', { name: 'Nowa stacja' }),
+    ).not.toBeChecked()
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await dialog.getByLabel('Nazwa', { exact: true }).fill(name)
+    await dialog.getByLabel('Adres docelowy').fill(WEBHOOK)
+    await dialog.getByRole('button', { name: 'Utwórz watchdoga' }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(page.getByText('Utworzono watchdog')).toBeVisible()
+    await page.getByRole('button', { name: 'Przejdź do watchdogów' }).click()
+
+    await expect(page).toHaveURL(/\/watchdogs$/)
+    await waitForRouteReady(page, { heading: 'Watchdogi' })
+    const row = page.getByTestId('watchdog-row').filter({ hasText: name })
+    await expect(row).toBeVisible()
+    await expect(
+      row.getByRole('link', {
+        name: 'BTS: Orange · uke:1111111111111111',
+      }),
+    ).toHaveAttribute('href', '/bts?site=uke%3A1111111111111111')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await deleteWatchdog(page, name)
+    await expect(row).toHaveCount(0)
+    issues.expectClean()
+  })
+
+  test('preserves the map measurement prefill deep link', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(
+      page,
+      '/watchdogs?new=1&lat=52.2297&lon=21.0122&radius_m=25000&keep=1',
+    )
+
+    const dialog = page.getByRole('dialog', { name: 'Nowy watchdog' })
+    await expect(dialog).toBeVisible()
+    await expect(
+      dialog.getByRole('checkbox', { name: 'Obszar' }),
+    ).toBeChecked()
+    await expect(
+      dialog.getByLabel('Szerokość geograficzna'),
+    ).toHaveValue('52.2297')
+    await expect(
+      dialog.getByLabel('Długość geograficzna'),
+    ).toHaveValue('21.0122')
+    await expect(dialog.getByLabel('Promień (m)')).toHaveValue('25000')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await dialog.getByRole('button', { name: 'Anuluj' }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(page).toHaveURL(/\/watchdogs\?keep=1$/)
+    issues.expectClean()
+  })
+})

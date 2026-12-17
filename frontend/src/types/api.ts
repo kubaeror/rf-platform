@@ -787,6 +787,10 @@ export interface WatchdogSummary {
   center: GeoPoint | null
   radius_meters: number | null
   teryt_code: string | null
+  station_id: string | null
+  station_name: string | null
+  bts_site_key: string | null
+  bts_operator_key: string | null
   freq_min_hz: number | null
   freq_max_hz: number | null
   event_types: string[]
@@ -803,6 +807,8 @@ export interface WatchdogCreateInput {
   center: GeoPoint | null
   radius_meters: number | null
   teryt_code: string | null
+  station_id: string | null
+  bts_site_key: string | null
   freq_min_hz: number | null
   freq_max_hz: number | null
   event_types: WatchdogEventType[]
@@ -820,6 +826,8 @@ export interface WatchdogUpdateInput {
   center?: GeoPoint | null
   radius_meters?: number | null
   teryt_code?: string | null
+  station_id?: string | null
+  bts_site_key?: string | null
   freq_min_hz?: number | null
   freq_max_hz?: number | null
   event_types?: WatchdogEventType[]

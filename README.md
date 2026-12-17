@@ -1889,8 +1889,18 @@ ids or `@channel` names; Discord targets must start with
 
 The UI at `/watchdogs` lists name, channel, target type, filters, event types,
 active state, and last alert, with create/edit, test, and delete actions. The
-recent-alerts table shows time, event, title, status, and attempts, never the
-endpoint. `/admin/alerts` is the read-only admin outbox view.
+create/edit dialog lets you pick a station (`Stacja`, debounced search over
+`/api/v1/search`) and a BTS site (`BTS`, operator and site key), clear either
+target, and edit the event-type selection; selecting a station or BTS target is
+enough to satisfy the target requirement, and clearing an edited target sends
+`null` so the stored target is removed. The filter summary shows station and BTS
+targets as links to `/map?station=<id>` and `/bts?site=<key>`. Station detail
+has an **Obserwuj stację** button and BTS detail has an **Obserwuj BTS** button;
+both open the watchdog dialog prefilled with that target and sensible default
+event types, then show an **Utworzono watchdog** toast whose action navigates to
+`/watchdogs`. The recent-alerts table shows time, event, title, status, and
+attempts, never the endpoint. `/admin/alerts` is the read-only admin outbox
+view.
 
 ### Local watchdog commands
 

@@ -44,6 +44,10 @@ const CODE_MESSAGES: Record<string, string> = {
   invalid_favorite_entity_key: 'Nieprawidłowy identyfikator ulubionego elementu.',
   favorite_entity_not_found: 'Nie znaleziono elementu do dodania do ulubionych.',
   favorite_limit_reached: 'Osiągnięto limit 200 ulubionych.',
+  station_not_found: 'Nie znaleziono wybranej stacji.',
+  bts_site_not_found: 'Nie znaleziono wybranej stacji bazowej BTS.',
+  invalid_bts_site_key:
+    'Nieprawidłowy identyfikator stacji bazowej BTS.',
 }
 
 const STATUS_MESSAGES: Record<number, string> = {

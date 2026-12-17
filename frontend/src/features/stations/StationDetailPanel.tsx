@@ -1,4 +1,4 @@
-import { ArrowLeft, Copy, Download, GitCompare, Link2, MapPin, Printer } from 'lucide-react'
+import { ArrowLeft, BellPlus, Copy, Download, GitCompare, Link2, MapPin, Printer } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button'
 import { exportChirp } from '@/features/chirp/exportChirp'
 import { ExportMenu } from '@/features/export/ExportMenu'
 import { FavoriteToggleButton } from '@/features/favorites/FavoriteToggleButton'
+import { WatchdogDialog } from '@/features/watchdogs/WatchdogDialog'
 import {
   useAnalysisPanelClose,
   useMobileSheet,
@@ -299,6 +300,7 @@ export function StationDetailPanel({
   const mobileSheet = useMobileSheet()
   const closePanel = useAnalysisPanelClose(() => setPanelOpen(false))
   const [copyFeedback, setCopyFeedback] = useState('')
+  const [watchdogOpen, setWatchdogOpen] = useState(false)
 
   const {
     data: station,
@@ -536,6 +538,15 @@ export function StationDetailPanel({
           type="button"
           size="sm"
           variant="outline"
+          onClick={() => setWatchdogOpen(true)}
+        >
+          <BellPlus aria-hidden="true" />
+          Obserwuj stację
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
           disabled={!station.location}
           onClick={() => {
             if (station.location) {
@@ -744,6 +755,13 @@ export function StationDetailPanel({
       <NearbySection stationId={stationId} asOf={asOf} />
 
       <StationHistory key={stationId} stationId={stationId} />
+
+      <WatchdogDialog
+        open={watchdogOpen}
+        onOpenChange={setWatchdogOpen}
+        onCreated={() => closePanel()}
+        initialStation={{ id: stationId, label: stationName(station) }}
+      />
     </div>
   )
 }

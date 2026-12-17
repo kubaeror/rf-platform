@@ -1,7 +1,10 @@
+import { useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -14,6 +17,7 @@ import {
 } from '@/components/ui/dialog'
 import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import {
   Select,
   SelectContent,
@@ -21,11 +25,16 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { btsOperatorLabel } from '@/features/bts/bts'
+import { apiFetch } from '@/lib/api'
 import { apiErrorMessage } from '@/lib/apiErrors'
 import { labelOf } from '@/lib/labels'
+import { useDebouncedValue } from '@/lib/useDebouncedValue'
 import { WATCHDOG_EVENT_GROUPS } from '@/lib/watchdogLabels'
 import type {
   GeoPoint,
+  SearchResponse,
+  StationSummary,
   WatchdogChannelType,
   WatchdogCreateInput,
   WatchdogEventType,
@@ -49,7 +58,7 @@ export const WATCHDOG_VALIDATION_MESSAGES = {
   telegramInvalid:
     'Podaj numeryczny identyfikator czatu lub nazwę kanału Telegram (np. @kanal).',
   filterRequired:
-    'Wybierz co najmniej jeden filtr celu: obszar, TERYT lub częstotliwość.',
+    'Wybierz co najmniej jeden filtr celu: obszar, TERYT, częstotliwość, stacja lub BTS.',
   areaCoordinatesRequired:
     'Podaj szerokość i długość geograficzną obszaru.',
   latitudeInvalid:
@@ -120,6 +129,221 @@ function parseNumber(raw: string): number | null {
   return Number.isFinite(parsed) ? parsed : null
 }
 
+export const WATCHDOG_STATION_DEFAULT_EVENT_TYPES: WatchdogEventType[] = [
+  'STATION_NEW',
+  'STATION_CHANGED',
+  'STATION_EXPIRED',
+  'CHANNEL_NEW',
+  'CHANNEL_CHANGED',
+  'CHANNEL_EXPIRED',
+]
+
+export const WATCHDOG_BTS_DEFAULT_EVENT_TYPES: WatchdogEventType[] = [
+  'BTS_NEW',
+  'BTS_CHANGED',
+  'BTS_MATCH_CHANGED',
+  'BTS_EXPIRED',
+]
+
+const TARGET_SEARCH_DEBOUNCE_MS = 250
+const TARGET_SEARCH_MIN_CHARS = 2
+const TARGET_SEARCH_LIMIT = 5
+
+export function formatWatchdogBtsTargetLabel(
+  operatorKey: string | null | undefined,
+  siteKey: string,
+  operatorName?: string | null,
+): string {
+  const operator = operatorKey?.trim()
+  if (!operator) {
+    return operatorName?.trim() || siteKey
+  }
+
+  return `${btsOperatorLabel(operator, operatorName)} · ${siteKey}`
+}
+
+function formatStationTargetLabel(station: StationSummary): string {
+  const name = station.station_name?.trim()
+  const callsign = station.callsign?.trim()
+
+  if (name && callsign && name !== callsign) {
+    return `${name} (${callsign})`
+  }
+
+  return name || callsign || station.id
+}
+
+export interface WatchdogTargetSelection {
+  key: string
+  label: string
+}
+
+const EMPTY_TARGET_SEARCH_RESPONSE: SearchResponse = {
+  query: '',
+  stations: [],
+  bts_sites: [],
+  operators: [],
+  equipment: [],
+  broadcast_sites: [],
+  amateur_nodes: [],
+}
+
+function useWatchdogTargetSearch(query: string) {
+  const normalizedQuery = query.trim()
+  const debouncedQuery = useDebouncedValue(
+    normalizedQuery,
+    TARGET_SEARCH_DEBOUNCE_MS,
+  )
+  const enabled = debouncedQuery.length >= TARGET_SEARCH_MIN_CHARS
+
+  const queryResult = useQuery<SearchResponse>({
+    queryKey: ['watchdog-target-search', debouncedQuery],
+    queryFn: ({ signal }) =>
+      apiFetch<SearchResponse>('/api/v1/search', {
+        query: { q: debouncedQuery, limit: TARGET_SEARCH_LIMIT },
+        signal,
+      }),
+    enabled,
+  })
+
+  return {
+    ...queryResult,
+    enabled,
+    debouncedQuery,
+    data: queryResult.data ?? (enabled ? undefined : EMPTY_TARGET_SEARCH_RESPONSE),
+  }
+}
+
+function WatchdogTargetPicker({
+  kind,
+  selected,
+  onSelect,
+  onClear,
+}: {
+  kind: 'station' | 'bts'
+  selected: WatchdogTargetSelection | null
+  onSelect: (selection: WatchdogTargetSelection) => void
+  onClear: () => void
+}) {
+  const [query, setQuery] = useState('')
+  const isStation = kind === 'station'
+  const title = isStation ? 'Stacja' : 'BTS'
+  const inputId = `watchdog-${kind}-search`
+  const hintId = `${inputId}-hint`
+  const { data, isError, isFetching, isPending, enabled, debouncedQuery } =
+    useWatchdogTargetSearch(query)
+
+  const stationOptions: WatchdogTargetSelection[] = enabled
+    ? (data?.stations ?? []).slice(0, TARGET_SEARCH_LIMIT).map((station) => ({
+        key: station.id,
+        label: formatStationTargetLabel(station),
+      }))
+    : []
+  const btsOptions: WatchdogTargetSelection[] = enabled
+    ? (data?.bts_sites ?? [])
+        .slice(0, TARGET_SEARCH_LIMIT)
+        .map((site) => ({
+          key: site.site_key,
+          label: formatWatchdogBtsTargetLabel(
+            site.operator_key,
+            site.site_key,
+            site.operator_name,
+          ),
+        }))
+    : []
+  const options = isStation ? stationOptions : btsOptions
+  const searching = enabled && (isPending || isFetching)
+  const hasSearched = enabled && !searching && !isError && data !== undefined
+
+  return (
+    <div
+      data-testid={`watchdog-${kind}-picker`}
+      className="flex min-w-0 flex-col gap-2 pl-6"
+    >
+      <Label htmlFor={inputId}>{title}</Label>
+      {selected ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Badge
+            variant="secondary"
+            data-testid={`watchdog-${kind}-target`}
+            className="max-w-full whitespace-normal break-words"
+          >
+            {selected.label}
+          </Badge>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            aria-label={isStation ? 'Wyczyść stację' : 'Wyczyść BTS'}
+            onClick={onClear}
+          >
+            Wyczyść
+          </Button>
+        </div>
+      ) : null}
+      <Input
+        id={inputId}
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        placeholder={
+          isStation ? 'Szukaj stacji (min. 2 znaki)' : 'Szukaj BTS (min. 2 znaki)'
+        }
+        autoComplete="off"
+        aria-describedby={hintId}
+      />
+      <p id={hintId} className="text-xs text-muted-foreground">
+        {isStation
+          ? 'Wpisz co najmniej 2 znaki, aby wyszukać stację po nazwie, callsignie lub identyfikatorze.'
+          : 'Wpisz co najmniej 2 znaki, aby wyszukać stację bazową po operatorze lub identyfikatorze.'}
+      </p>
+      {searching ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          Szukanie…
+        </p>
+      ) : null}
+      {isError ? (
+        <p role="alert" className="text-xs text-destructive">
+          {isStation
+            ? 'Nie udało się wyszukać stacji.'
+            : 'Nie udało się wyszukać BTS.'}
+        </p>
+      ) : null}
+      {hasSearched && options.length === 0 ? (
+        <p className="text-xs text-muted-foreground">
+          Brak wyników dla „{debouncedQuery}”.
+        </p>
+      ) : null}
+      {hasSearched && options.length > 0 ? (
+        <ul
+          aria-label={
+            isStation
+              ? 'Wyniki wyszukiwania stacji'
+              : 'Wyniki wyszukiwania BTS'
+          }
+          className="flex min-w-0 flex-col gap-1"
+        >
+          {options.map((option) => (
+            <li key={option.key} className="min-w-0">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-auto min-h-8 max-w-full justify-start whitespace-normal text-left"
+                onClick={() => {
+                  onSelect({ key: option.key, label: option.label })
+                  setQuery('')
+                }}
+              >
+                {option.label}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  )
+}
+
 type WatchdogField =
   | 'name'
   | 'target'
@@ -141,19 +365,37 @@ export interface WatchdogDialogPrefill {
   radiusMeters: number
 }
 
+export interface WatchdogDialogTargetPrefill {
+  id: string
+  label: string
+}
+
+export interface WatchdogDialogBtsPrefill {
+  siteKey: string
+  label: string
+}
+
 export interface WatchdogDialogProps {
   open: boolean
   watchdog?: WatchdogSummary | null
   prefill?: WatchdogDialogPrefill | null
+  initialStation?: WatchdogDialogTargetPrefill | null
+  initialBts?: WatchdogDialogBtsPrefill | null
   onOpenChange: (open: boolean) => void
+  /** Called after a successful create, e.g. to close a detail sheet behind the toast. */
+  onCreated?: () => void
 }
 
 export function WatchdogDialog({
   open,
   watchdog,
   prefill = null,
+  initialStation = null,
+  initialBts = null,
   onOpenChange,
+  onCreated,
 }: WatchdogDialogProps) {
+  const navigate = useNavigate()
   const createWatchdog = useCreateWatchdog()
   const updateWatchdog = useUpdateWatchdog()
 
@@ -173,6 +415,11 @@ export function WatchdogDialog({
   const [frequencyEnabled, setFrequencyEnabled] = useState(false)
   const [freqMinMhz, setFreqMinMhz] = useState('')
   const [freqMaxMhz, setFreqMaxMhz] = useState('')
+  const [stationTarget, setStationTarget] =
+    useState<WatchdogTargetSelection | null>(null)
+  const [btsTarget, setBtsTarget] = useState<WatchdogTargetSelection | null>(
+    null,
+  )
   const [eventTypes, setEventTypes] = useState<WatchdogEventType[]>([
     ...WATCHDOG_EVENT_TYPES,
   ])
@@ -197,10 +444,19 @@ export function WatchdogDialog({
     watchdog !== null && watchdog !== undefined && watchdog.target_masked
   const pending = createWatchdog.isPending || updateWatchdog.isPending
 
+  const initialStationId = initialStation?.id ?? null
+  const initialStationLabel = initialStation?.label ?? null
+  const initialBtsKey = initialBts?.siteKey ?? null
+  const initialBtsLabel = initialBts?.label ?? null
+
   const [previousSync, setPreviousSync] = useState<{
     open: boolean
     watchdog: typeof watchdog
     prefill: typeof prefill
+    initialStationId: string | null
+    initialStationLabel: string | null
+    initialBtsKey: string | null
+    initialBtsLabel: string | null
   } | null>(null)
 
   // Reset the form for the record being edited, during render so the first
@@ -209,9 +465,21 @@ export function WatchdogDialog({
     !previousSync ||
     previousSync.open !== open ||
     previousSync.watchdog !== watchdog ||
-    previousSync.prefill !== prefill
+    previousSync.prefill !== prefill ||
+    previousSync.initialStationId !== initialStationId ||
+    previousSync.initialStationLabel !== initialStationLabel ||
+    previousSync.initialBtsKey !== initialBtsKey ||
+    previousSync.initialBtsLabel !== initialBtsLabel
   ) {
-    setPreviousSync({ open, watchdog, prefill })
+    setPreviousSync({
+      open,
+      watchdog,
+      prefill,
+      initialStationId,
+      initialStationLabel,
+      initialBtsKey,
+      initialBtsLabel,
+    })
     setError(null)
     setFieldErrors({})
     setTargetDirty(false)
@@ -248,6 +516,26 @@ export function WatchdogDialog({
             ? String(watchdog.freq_max_hz / 1_000_000)
             : '',
         )
+        setStationTarget(
+          watchdog.station_id
+            ? {
+                key: watchdog.station_id,
+                label:
+                  watchdog.station_name?.trim() || watchdog.station_id,
+              }
+            : null,
+        )
+        setBtsTarget(
+          watchdog.bts_site_key
+            ? {
+                key: watchdog.bts_site_key,
+                label: formatWatchdogBtsTargetLabel(
+                  watchdog.bts_operator_key,
+                  watchdog.bts_site_key,
+                ),
+              }
+            : null,
+        )
         setEventTypes(
           WATCHDOG_EVENT_TYPES.filter((type) =>
             watchdog.event_types.includes(type),
@@ -256,6 +544,30 @@ export function WatchdogDialog({
         setActive(watchdog.is_active)
       } else {
         const prefillCenter = prefill?.center ?? null
+        const prefillStation = initialStationId
+          ? {
+              key: initialStationId,
+              label: initialStationLabel ?? initialStationId,
+            }
+          : null
+        const prefillBts = initialBtsKey
+          ? {
+              key: initialBtsKey,
+              label: initialBtsLabel ?? initialBtsKey,
+            }
+          : null
+        const defaultEventTypes =
+          prefillStation && prefillBts
+            ? WATCHDOG_EVENT_TYPES.filter(
+                (type) =>
+                  WATCHDOG_STATION_DEFAULT_EVENT_TYPES.includes(type) ||
+                  WATCHDOG_BTS_DEFAULT_EVENT_TYPES.includes(type),
+              )
+            : prefillStation
+              ? [...WATCHDOG_STATION_DEFAULT_EVENT_TYPES]
+              : prefillBts
+                ? [...WATCHDOG_BTS_DEFAULT_EVENT_TYPES]
+                : [...WATCHDOG_EVENT_TYPES]
         setName('')
         setChannelType('DISCORD_WEBHOOK')
         setTargetEndpoint('')
@@ -270,7 +582,9 @@ export function WatchdogDialog({
         setFrequencyEnabled(false)
         setFreqMinMhz('')
         setFreqMaxMhz('')
-        setEventTypes([...WATCHDOG_EVENT_TYPES])
+        setStationTarget(prefillStation)
+        setBtsTarget(prefillBts)
+        setEventTypes(defaultEventTypes)
         setActive(true)
       }
     }
@@ -412,7 +726,13 @@ export function WatchdogDialog({
       return
     }
 
-    if (!areaEnabled && !terytEnabled && !frequencyEnabled) {
+    if (
+      !areaEnabled &&
+      !terytEnabled &&
+      !frequencyEnabled &&
+      stationTarget === null &&
+      btsTarget === null
+    ) {
       fail(
         'filters',
         WATCHDOG_VALIDATION_MESSAGES.filterRequired,
@@ -558,6 +878,8 @@ export function WatchdogDialog({
       center,
       radius_meters: radius,
       teryt_code: teryt,
+      station_id: stationTarget?.key ?? null,
+      bts_site_key: btsTarget?.key ?? null,
       freq_min_hz: freqMin,
       freq_max_hz: freqMax,
       event_types: orderedEventTypes,
@@ -578,10 +900,18 @@ export function WatchdogDialog({
           target_endpoint: trimmedTarget,
         }
         await createWatchdog.mutateAsync(input)
-        toast.success('Watchdog został utworzony.')
+        toast.success('Utworzono watchdog', {
+          action: {
+            label: 'Przejdź do watchdogów',
+            onClick: () => navigate('/watchdogs'),
+          },
+        })
       }
 
       onOpenChange(false)
+      if (!isEdit) {
+        onCreated?.()
+      }
     } catch (submitError) {
       setError(
         apiErrorMessage(
@@ -706,8 +1036,8 @@ export function WatchdogDialog({
           >
             <legend className="mb-1 text-sm font-medium">Filtry celu</legend>
             <p className="text-xs text-muted-foreground">
-              Wybierz co najmniej jeden filtr. Wszystkie wybrane filtry muszą
-              zostać spełnione.
+              Wybierz co najmniej jeden filtr: obszar, TERYT, częstotliwość,
+              stacja lub BTS. Wszystkie wybrane filtry muszą zostać spełnione.
             </p>
             {fieldErrors.filters ? (
               <p
@@ -938,6 +1268,32 @@ export function WatchdogDialog({
                 </Field>
               </div>
             ) : null}
+
+            <WatchdogTargetPicker
+              kind="station"
+              selected={stationTarget}
+              onSelect={(selection) => {
+                setStationTarget(selection)
+                clearFieldErrors('filters')
+              }}
+              onClear={() => {
+                setStationTarget(null)
+                clearFieldErrors('filters')
+              }}
+            />
+
+            <WatchdogTargetPicker
+              kind="bts"
+              selected={btsTarget}
+              onSelect={(selection) => {
+                setBtsTarget(selection)
+                clearFieldErrors('filters')
+              }}
+              onClear={() => {
+                setBtsTarget(null)
+                clearFieldErrors('filters')
+              }}
+            />
           </fieldset>
 
           <fieldset

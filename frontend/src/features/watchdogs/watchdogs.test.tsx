@@ -35,6 +35,60 @@ const requests: URL[] = []
 
 const DISCORD_WEBHOOK =
   'https://discord.com/api/webhooks/123456789012345678/token'
+const STATION_TARGET_ID = 'station-1'
+const ORANGE_SITE_KEY = 'uke:1111111111111111'
+
+const SEARCH_STATION = {
+  id: STATION_TARGET_ID,
+  station_name: 'Warszawa RRL',
+  callsign: 'SP5ABC',
+  station_kind: 'FB',
+  network_type: 'RRL',
+  source_type: 'RRL',
+  status: 'ACTIVE',
+  location: { lat: 52.2297, lon: 21.0122 },
+  location_name: 'Warszawa',
+  location_precision: 'EXACT',
+  valid_to: null,
+  data_quality: 'HIGH',
+}
+
+const SEARCH_BTS_SITE = {
+  site_key: ORANGE_SITE_KEY,
+  operator_key: 'orange',
+  operator_name: 'Orange',
+  match_state: 'MATCHED',
+  confidence: 99,
+  network_types: ['LTE'],
+  has_uke: true,
+  has_opencellid: true,
+  cell_count: 1,
+  permit_count: 2,
+  status: 'ACTIVE',
+  location: { lat: 52.2, lon: 21.0 },
+  location_precision: 'UKE_PERMIT',
+  location_name: 'Warszawa',
+  last_seen_at: '2026-12-14T12:00:00Z',
+  licenses: [],
+}
+
+function searchHandler(requests: URL[] = []) {
+  return http.get('/api/v1/search', ({ request }) => {
+    const url = new URL(request.url)
+    requests.push(url)
+    const query = url.searchParams.get('q') ?? ''
+
+    return HttpResponse.json({
+      query,
+      stations: [SEARCH_STATION],
+      bts_sites: [SEARCH_BTS_SITE],
+      operators: [],
+      equipment: [],
+      broadcast_sites: [],
+      amateur_nodes: [],
+    })
+  })
+}
 
 beforeAll(() => {
   // Radix Select/DropdownMenu/Dialog use pointer-capture and scroll APIs that
@@ -81,6 +135,10 @@ function makeWatchdog(overrides: Partial<WatchdogSummary> = {}): WatchdogSummary
     center: { lat: 52.2297, lon: 21.0122 },
     radius_meters: 50_000,
     teryt_code: null,
+    station_id: null,
+    station_name: null,
+    bts_site_key: null,
+    bts_operator_key: null,
     freq_min_hz: null,
     freq_max_hz: null,
     event_types: ['STATION_NEW', 'CHANNEL_CHANGED'],
@@ -560,6 +618,8 @@ describe('WatchdogsPage', () => {
         center: { lat: 52.2297, lon: 21.0122 },
         radius_meters: 50_000,
         teryt_code: null,
+        station_id: null,
+        bts_site_key: null,
         freq_min_hz: null,
         freq_max_hz: null,
         event_types: [...WATCHDOG_EVENT_TYPES],
@@ -1380,6 +1440,8 @@ describe('WatchdogsPage', () => {
           center: null,
           radius_meters: null,
           teryt_code: '1465',
+          station_id: null,
+          bts_site_key: null,
           freq_min_hz: null,
           freq_max_hz: null,
           event_types: ['STATION_NEW', 'CHANNEL_CHANGED'],
@@ -1460,6 +1522,8 @@ describe('WatchdogsPage', () => {
           center: null,
           radius_meters: null,
           teryt_code: '1465',
+          station_id: null,
+          bts_site_key: null,
           freq_min_hz: null,
           freq_max_hz: null,
           event_types: ['STATION_NEW', 'CHANNEL_CHANGED'],
@@ -1792,6 +1856,315 @@ describe('WatchdogsPage', () => {
     expect(
       screen.queryByRole('menuitem', { name: 'Watchdogi' }),
     ).not.toBeInTheDocument()
+  })
+
+  it('renders station and BTS summary links in the table', async () => {
+    const watchdog = makeWatchdog({
+      center: null,
+      radius_meters: null,
+      teryt_code: '1465',
+      freq_min_hz: 145_000_000,
+      freq_max_hz: null,
+      station_id: STATION_TARGET_ID,
+      station_name: 'Warszawa RRL',
+      bts_site_key: ORANGE_SITE_KEY,
+      bts_operator_key: 'orange',
+    })
+    server.use(watchdogsHandler([watchdog]), eventsHandler([]))
+
+    renderPage()
+
+    const row = await screen.findByTestId('watchdog-row')
+    expect(within(row).getByText(/TERYT 1465/)).toBeInTheDocument()
+    expect(within(row).getByText(/145,000 MHz/)).toBeInTheDocument()
+    expect(
+      within(row).getByRole('link', { name: 'Stacja: Warszawa RRL' }),
+    ).toHaveAttribute('href', '/map?station=station-1')
+    expect(
+      within(row).getByRole('link', {
+        name: 'BTS: Orange · uke:1111111111111111',
+      }),
+    ).toHaveAttribute('href', '/bts?site=uke%3A1111111111111111')
+  })
+
+  it('renders station and BTS summary links in mobile cards', async () => {
+    installMobileMatchMedia()
+    server.use(
+      watchdogsHandler([
+        makeWatchdog({
+          center: null,
+          radius_meters: null,
+          station_id: STATION_TARGET_ID,
+          station_name: 'Warszawa RRL',
+          bts_site_key: ORANGE_SITE_KEY,
+          bts_operator_key: 'orange',
+        }),
+      ]),
+      eventsHandler([]),
+    )
+
+    renderPage()
+
+    const list = await screen.findByRole('list', { name: 'Watchdogi' })
+    expect(
+      within(list).getByRole('link', { name: 'Stacja: Warszawa RRL' }),
+    ).toHaveAttribute('href', '/map?station=station-1')
+    expect(
+      within(list).getByRole('link', {
+        name: 'BTS: Orange · uke:1111111111111111',
+      }),
+    ).toHaveAttribute('href', '/bts?site=uke%3A1111111111111111')
+  })
+
+  it('searches for station and BTS targets, allows clearing, and submits them on create', async () => {
+    let posted: Record<string, unknown> | null = null
+    const searchRequests: URL[] = []
+
+    server.use(
+      watchdogsHandler([]),
+      eventsHandler([]),
+      searchHandler(searchRequests),
+      http.post('/api/v1/watchdogs', async ({ request }) => {
+        posted = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json(
+          makeWatchdog({
+            id: 'watchdog-targets',
+            station_id: STATION_TARGET_ID,
+            station_name: 'Warszawa RRL',
+            bts_site_key: ORANGE_SITE_KEY,
+            bts_operator_key: 'orange',
+          }),
+          { status: 201 },
+        )
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    await user.type(screen.getByLabelText('Nazwa'), 'Watchdog celów')
+    await user.type(screen.getByLabelText('Adres docelowy'), DISCORD_WEBHOOK)
+
+    const stationSearch = screen.getByLabelText('Stacja')
+    await user.type(stationSearch, 'Warsz')
+    const stationOption = await screen.findByRole('button', {
+      name: 'Warszawa RRL (SP5ABC)',
+    })
+    await user.click(stationOption)
+    expect(screen.getByTestId('watchdog-station-target')).toHaveTextContent(
+      'Warszawa RRL (SP5ABC)',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Wyczyść stację' }))
+    expect(screen.queryByTestId('watchdog-station-target')).not.toBeInTheDocument()
+
+    await user.type(stationSearch, 'Warsz')
+    await user.click(
+      await screen.findByRole('button', { name: 'Warszawa RRL (SP5ABC)' }),
+    )
+
+    const btsSearch = screen.getByLabelText('BTS')
+    await user.type(btsSearch, 'Orange')
+    const btsOption = await screen.findByRole('button', {
+      name: 'Orange · uke:1111111111111111',
+    })
+    await user.click(btsOption)
+    expect(screen.getByTestId('watchdog-bts-target')).toHaveTextContent(
+      'Orange · uke:1111111111111111',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Utwórz watchdoga' }))
+
+    await waitFor(() => {
+      expect(posted).toEqual({
+        name: 'Watchdog celów',
+        channel_type: 'DISCORD_WEBHOOK',
+        target_endpoint: DISCORD_WEBHOOK,
+        center: null,
+        radius_meters: null,
+        teryt_code: null,
+        station_id: STATION_TARGET_ID,
+        bts_site_key: ORANGE_SITE_KEY,
+        freq_min_hz: null,
+        freq_max_hz: null,
+        event_types: [...WATCHDOG_EVENT_TYPES],
+        is_active: true,
+      })
+    })
+    expect(
+      searchRequests.some(
+        (url) =>
+          url.searchParams.get('q') === 'Warsz' &&
+          url.searchParams.get('limit') === '5',
+      ),
+    ).toBe(true)
+    expect(
+      searchRequests.some(
+        (url) =>
+          url.searchParams.get('q') === 'Orange' &&
+          url.searchParams.get('limit') === '5',
+      ),
+    ).toBe(true)
+    expect(toast.success).toHaveBeenCalledWith(
+      'Utworzono watchdog',
+      expect.objectContaining({
+        action: expect.objectContaining({
+          label: 'Przejdź do watchdogów',
+        }),
+      }),
+    )
+  })
+
+  it('shows a Polish error when target search fails without leaking raw text', async () => {
+    server.use(
+      watchdogsHandler([]),
+      eventsHandler([]),
+      http.get('/api/v1/search', () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: 'teapot',
+              message: 'raw English search failure',
+            },
+          },
+          { status: 418 },
+        ),
+      ),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    await user.type(screen.getByLabelText('Stacja'), 'Warsz')
+
+    expect(
+      await screen.findByText('Nie udało się wyszukać stacji.'),
+    ).toBeInTheDocument()
+    await user.type(screen.getByLabelText('BTS'), 'Orange')
+    expect(
+      await screen.findByText('Nie udało się wyszukać BTS.'),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText('raw English search failure'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('populates existing station and BTS targets when editing and clears them with null', async () => {
+    let patched: { id: string; body: Record<string, unknown> } | null = null
+
+    server.use(
+      watchdogsHandler([
+        makeWatchdog({
+          id: 'watchdog-targets',
+          name: 'Watchdog celów',
+          center: { lat: 52.2297, lon: 21.0122 },
+          radius_meters: 50_000,
+          station_id: STATION_TARGET_ID,
+          station_name: 'Warszawa RRL',
+          bts_site_key: ORANGE_SITE_KEY,
+          bts_operator_key: 'orange',
+          event_types: ['STATION_NEW', 'BTS_NEW'],
+        }),
+      ]),
+      eventsHandler([]),
+      http.patch('/api/v1/watchdogs/:id', async ({ request, params }) => {
+        patched = {
+          id: String(params.id),
+          body: (await request.json()) as Record<string, unknown>,
+        }
+        return HttpResponse.json(makeWatchdog({ name: 'Watchdog celów' }))
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Watchdog celów')
+
+    await openAction(user, 'Watchdog celów', 'Edytuj')
+    expect(
+      await screen.findByRole('dialog', { name: 'Edytuj watchdoga' }),
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('watchdog-station-target')).toHaveTextContent(
+      'Warszawa RRL',
+    )
+    expect(screen.getByTestId('watchdog-bts-target')).toHaveTextContent(
+      'Orange · uke:1111111111111111',
+    )
+    expect(screen.getByRole('checkbox', { name: 'Nowa stacja' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Nowy BTS' })).toBeChecked()
+    expect(
+      screen.getByRole('checkbox', { name: 'Zmiana stacji' }),
+    ).not.toBeChecked()
+
+    await user.click(screen.getByRole('button', { name: 'Wyczyść stację' }))
+    await user.click(screen.getByRole('button', { name: 'Wyczyść BTS' }))
+    expect(screen.queryByTestId('watchdog-station-target')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('watchdog-bts-target')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Zapisz zmiany' }))
+
+    await waitFor(() => {
+      expect(patched).toEqual({
+        id: 'watchdog-targets',
+        body: {
+          name: 'Watchdog celów',
+          channel_type: 'DISCORD_WEBHOOK',
+          target_endpoint: DISCORD_WEBHOOK,
+          center: { lat: 52.2297, lon: 21.0122 },
+          radius_meters: 50_000,
+          teryt_code: null,
+          station_id: null,
+          bts_site_key: null,
+          freq_min_hz: null,
+          freq_max_hz: null,
+          event_types: ['STATION_NEW', 'BTS_NEW'],
+          is_active: true,
+        },
+      })
+    })
+  })
+
+  it('requires at least one target when only station or BTS pickers are cleared', async () => {
+    let posted: unknown = null
+
+    server.use(
+      watchdogsHandler([]),
+      eventsHandler([]),
+      searchHandler(),
+      http.post('/api/v1/watchdogs', async ({ request }) => {
+        posted = await request.json()
+        return HttpResponse.json(makeWatchdog(), { status: 201 })
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    await user.type(screen.getByLabelText('Nazwa'), 'Watchdog')
+    await user.type(screen.getByLabelText('Adres docelowy'), DISCORD_WEBHOOK)
+    await user.type(screen.getByLabelText('Stacja'), 'Warsz')
+    await user.click(
+      await screen.findByRole('button', { name: 'Warszawa RRL (SP5ABC)' }),
+    )
+    await user.click(screen.getByRole('button', { name: 'Wyczyść stację' }))
+    await user.click(screen.getByRole('button', { name: 'Utwórz watchdoga' }))
+
+    expect(
+      await screen.findByText(WATCHDOG_VALIDATION_MESSAGES.filterRequired),
+    ).toBeInTheDocument()
+    expect(posted).toBeNull()
   })
 })
 

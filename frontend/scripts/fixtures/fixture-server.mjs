@@ -563,6 +563,7 @@ function fixtureMapStyle(theme) {
 
 const savedViewState = fixtures.savedMapViews.map((view) => ({ ...view }))
 const favoriteState = fixtures.favorites.map((item) => ({ ...item }))
+const watchdogState = fixtures.watchdogs.map((watchdog) => ({ ...watchdog }))
 const FAVORITE_ENTITY_TYPES = ['STATION', 'BTS_SITE', 'REPEATER']
 const ALLOWED_VIEW_KEYS = new Set([
   'as_of',
@@ -678,6 +679,202 @@ function resolveFavorite(entityType, entityKey) {
     }
   }
   return null
+}
+
+const WATCHDOG_BODY_KEYS = [
+  'name',
+  'channel_type',
+  'target_endpoint',
+  'center',
+  'radius_meters',
+  'teryt_code',
+  'station_id',
+  'bts_site_key',
+  'freq_min_hz',
+  'freq_max_hz',
+  'event_types',
+  'is_active',
+]
+
+function hasWatchdogTarget(watchdog) {
+  return (
+    watchdog.center != null ||
+    watchdog.teryt_code != null ||
+    watchdog.freq_min_hz != null ||
+    watchdog.freq_max_hz != null ||
+    watchdog.station_id != null ||
+    watchdog.bts_site_key != null
+  )
+}
+
+function mergeWatchdogBody(existing, body, isCreate) {
+  const next = isCreate
+    ? {
+        id: `watchdog-${randomUUID()}`,
+        name: '',
+        channel_type: 'DISCORD_WEBHOOK',
+        target_endpoint: null,
+        target_masked: false,
+        center: null,
+        radius_meters: null,
+        teryt_code: null,
+        station_id: null,
+        station_name: null,
+        bts_site_key: null,
+        bts_operator_key: null,
+        freq_min_hz: null,
+        freq_max_hz: null,
+        event_types: [],
+        is_active: true,
+        last_fired_at: null,
+        created_at: fixtures.FIXTURE_NOW,
+        updated_at: fixtures.FIXTURE_NOW,
+      }
+    : { ...existing, updated_at: fixtures.FIXTURE_NOW }
+
+  if (body && typeof body === 'object' && !Array.isArray(body)) {
+    for (const key of WATCHDOG_BODY_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(body, key)) {
+        next[key] = body[key]
+      }
+    }
+  }
+
+  if (typeof next.name === 'string') {
+    next.name = next.name.trim()
+  }
+  const name = typeof next.name === 'string' ? next.name : ''
+  if (!name || [...name].length > 100) {
+    return {
+      error: {
+        status: 400,
+        code: 'validation_error',
+        message: 'name is required and must be at most 100 characters',
+      },
+    }
+  }
+  next.name = name
+
+  if (typeof next.channel_type !== 'string') {
+    return {
+      error: {
+        status: 400,
+        code: 'validation_error',
+        message: 'channel_type is required',
+      },
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(body ?? {}, 'station_id')) {
+    const raw = next.station_id
+    if (raw === null || (typeof raw === 'string' && raw.trim() === '')) {
+      next.station_id = null
+      next.station_name = null
+    } else if (typeof raw === 'string') {
+      const station = fixtures.stations.find((item) => item.id === raw.trim())
+      if (!station) {
+        return {
+          error: {
+            status: 400,
+            code: 'station_not_found',
+            message: 'station_id does not reference an existing station',
+          },
+        }
+      }
+      next.station_id = station.id
+      next.station_name =
+        station.station_name ?? station.callsign ?? station.id
+    } else {
+      return {
+        error: {
+          status: 422,
+          code: 'validation_error',
+          message: 'station_id must be a station id or null',
+        },
+      }
+    }
+  } else if (isCreate || !next.station_id) {
+    next.station_name = null
+  } else {
+    const station = fixtures.stations.find((item) => item.id === next.station_id)
+    if (station) {
+      next.station_name =
+        station.station_name ?? station.callsign ?? station.id
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(body ?? {}, 'bts_site_key')) {
+    const raw = next.bts_site_key
+    if (raw === null || (typeof raw === 'string' && raw.trim() === '')) {
+      next.bts_site_key = null
+      next.bts_operator_key = null
+    } else if (typeof raw === 'string') {
+      const key = raw.trim()
+      if (!BTS_SITE_KEY_RE.test(key)) {
+        return {
+          error: {
+            status: 422,
+            code: 'invalid_bts_site_key',
+            message:
+              'bts_site_key must match uke:<16 lowercase hex> or cell:<digits>',
+          },
+        }
+      }
+      const site = fixtures.btsSites.find((item) => item.site_key === key)
+      if (!site) {
+        return {
+          error: {
+            status: 400,
+            code: 'bts_site_not_found',
+            message: 'bts_site_key does not reference an existing BTS site',
+          },
+        }
+      }
+      next.bts_site_key = site.site_key
+      next.bts_operator_key = site.operator_key
+    } else {
+      return {
+        error: {
+          status: 422,
+          code: 'invalid_bts_site_key',
+          message:
+            'bts_site_key must match uke:<16 lowercase hex> or cell:<digits>',
+        },
+      }
+    }
+  } else if (isCreate || !next.bts_site_key) {
+    next.bts_operator_key = null
+  } else {
+    const site = fixtures.btsSites.find(
+      (item) => item.site_key === next.bts_site_key,
+    )
+    if (site) {
+      next.bts_operator_key = site.operator_key
+    }
+  }
+
+  if (!hasWatchdogTarget(next)) {
+    return {
+      error: {
+        status: 400,
+        code: 'validation_error',
+        message:
+          'at least one of center, teryt_code, freq_min_hz, station_id, or bts_site_key is required',
+      },
+    }
+  }
+
+  if (!Array.isArray(next.event_types) || next.event_types.length === 0) {
+    return {
+      error: {
+        status: 400,
+        code: 'validation_error',
+        message: 'event_types must not be empty',
+      },
+    }
+  }
+
+  return { value: next }
 }
 
 async function handleApi(request, response, url) {
@@ -1424,7 +1621,7 @@ async function handleApi(request, response, url) {
   }
 
   if (path === '/api/v1/watchdogs' && method === 'GET') {
-    sendJson(response, filterPage(fixtures.watchdogs, url))
+    sendJson(response, filterPage(watchdogState, url))
     return
   }
 
@@ -1433,19 +1630,21 @@ async function handleApi(request, response, url) {
     try {
       body = await readJsonBody(request)
     } catch {
-      body = {}
+      sendError(response, 400, 'bad_request', 'invalid JSON body')
+      return
     }
-    sendJson(
-      response,
-      {
-        ...fixtures.watchdogs[0],
-        ...body,
-        id: 'watchdog-created',
-        created_at: fixtures.FIXTURE_NOW,
-        updated_at: fixtures.FIXTURE_NOW,
-      },
-      201,
-    )
+    const merged = mergeWatchdogBody(null, body, true)
+    if (merged.error) {
+      sendError(
+        response,
+        merged.error.status,
+        merged.error.code,
+        merged.error.message,
+      )
+      return
+    }
+    watchdogState.unshift(merged.value)
+    sendJson(response, merged.value, 201)
     return
   }
 
@@ -1467,12 +1666,37 @@ async function handleApi(request, response, url) {
     try {
       body = await readJsonBody(request)
     } catch {
-      body = {}
+      sendError(response, 400, 'bad_request', 'invalid JSON body')
+      return
     }
-    sendJson(response, { ...fixtures.watchdogs[0], ...body, id: decodeURIComponent(match[1]) })
+    const id = decodeURIComponent(match[1])
+    const index = watchdogState.findIndex((watchdog) => watchdog.id === id)
+    if (index === -1) {
+      sendError(response, 404, 'not_found', 'watchdog not found')
+      return
+    }
+    const merged = mergeWatchdogBody(watchdogState[index], body, false)
+    if (merged.error) {
+      sendError(
+        response,
+        merged.error.status,
+        merged.error.code,
+        merged.error.message,
+      )
+      return
+    }
+    watchdogState[index] = merged.value
+    sendJson(response, merged.value)
     return
   }
   if (match && method === 'DELETE') {
+    const id = decodeURIComponent(match[1])
+    const index = watchdogState.findIndex((watchdog) => watchdog.id === id)
+    if (index === -1) {
+      sendError(response, 404, 'not_found', 'watchdog not found')
+      return
+    }
+    watchdogState.splice(index, 1)
     sendNoContent(response)
     return
   }
