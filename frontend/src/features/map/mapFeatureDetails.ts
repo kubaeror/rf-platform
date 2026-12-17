@@ -192,6 +192,9 @@ const OVERLAY_LAYERS = new Set<string>([
   LAYER_IDS.sondeHalo,
   LAYER_IDS.losLine,
   LAYER_IDS.losTarget,
+  LAYER_IDS.measureLine,
+  LAYER_IDS.measureCircle,
+  LAYER_IDS.measurePoints,
 ])
 
 const OSM_CATEGORY_LABELS: Record<string, string> = {

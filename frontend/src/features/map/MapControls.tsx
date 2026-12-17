@@ -1,4 +1,4 @@
-import { Crosshair, Radio } from 'lucide-react'
+import { Crosshair, Radio, Ruler } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 
@@ -40,6 +40,18 @@ export function MapControls() {
       >
         <Radio aria-hidden="true" />
         Linia LOS
+      </Button>
+
+      <Button
+        type="button"
+        size="sm"
+        variant={tool === 'measure' ? 'default' : 'secondary'}
+        aria-pressed={tool === 'measure'}
+        className="pointer-coarse:min-h-11 justify-start"
+        onClick={() => setMapTool(tool === 'measure' ? 'none' : 'measure')}
+      >
+        <Ruler aria-hidden="true" />
+        Pomiar
       </Button>
     </div>
   )

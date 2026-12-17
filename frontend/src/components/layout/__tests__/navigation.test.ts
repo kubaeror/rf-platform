@@ -34,6 +34,7 @@ describe('navigation configuration', () => {
       ['Pokrycie', '/analytics'],
       ['Watchdogi', '/watchdogs'],
       ['Propagacja', '/propagation'],
+      ['Narzędzia', '/tools'],
     ])
 
     const adminGroup = NAV_GROUPS[3]

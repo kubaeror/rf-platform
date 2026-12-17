@@ -4,6 +4,7 @@ import {
   Bell,
   BellRing,
   ChartColumn,
+  Compass,
   Database,
   Gauge,
   LayoutDashboard,
@@ -53,6 +54,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: '/analytics', label: 'Pokrycie', icon: ChartColumn },
       { to: '/watchdogs', label: 'Watchdogi', icon: Bell },
       { to: '/propagation', label: 'Propagacja', icon: Sun },
+      { to: '/tools', label: 'Narzędzia', icon: Compass },
     ],
   },
   {

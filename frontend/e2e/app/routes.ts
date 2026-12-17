@@ -32,6 +32,7 @@ export const APP_ROUTES: readonly AppRouteCase[] = [
   { path: '/analytics', heading: 'Pokrycie' },
   { path: '/watchdogs', heading: 'Watchdogi' },
   { path: '/propagation', heading: 'Propagacja' },
+  { path: '/tools', heading: 'Narzędzia' },
   { path: '/admin/users', heading: 'Użytkownicy' },
   { path: '/admin/data-status', heading: 'Status danych' },
   { path: '/admin/ingest-runs', heading: 'Historia importów' },

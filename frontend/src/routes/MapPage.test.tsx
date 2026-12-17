@@ -1,4 +1,5 @@
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { useEffect, type ForwardedRef } from 'react'
 import { useLocation } from 'react-router-dom'
@@ -15,6 +16,7 @@ import {
 import { MapPage, MapPageContent } from '@/routes/MapPage'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
+import type { GeoPoint } from '@/types/api'
 
 const mapProps = vi.hoisted(() => ({
   current: null as Record<string, unknown> | null,
@@ -276,5 +278,76 @@ describe('MapPage D-RAP grid fetching', () => {
     expect(layersButton).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByTestId('layers-open-probe')).toHaveTextContent('true')
     expect(mapProps.renders).toBe(rendersBefore)
+  })
+})
+
+describe('MapPage measurement tool', () => {
+  it('accumulates measure clicks without disarming, shows the result, and clears on Escape', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<MapPage />, { route: '/map' })
+
+    await waitFor(() => {
+      expect(mapProps.current).not.toBeNull()
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Pomiar' }))
+
+    await waitFor(() => {
+      expect(mapProps.current?.tool).toBe('measure')
+      expect(mapProps.current?.measure).toEqual({
+        mode: 'distance',
+        points: [],
+        radiusKm: null,
+      })
+    })
+
+    const onMapPoint = mapProps.current?.onMapPoint as (
+      point: GeoPoint,
+    ) => void
+    act(() => onMapPoint({ lat: 52.2297, lon: 21.0122 }))
+    act(() => onMapPoint({ lat: 50.0647, lon: 19.945 }))
+
+    await waitFor(() => {
+      expect(mapProps.current?.tool).toBe('measure')
+      expect(mapProps.current?.measure).toEqual({
+        mode: 'distance',
+        points: [
+          { lat: 52.2297, lon: 21.0122 },
+          { lat: 50.0647, lon: 19.945 },
+        ],
+        radiusKm: null,
+      })
+    })
+    expect(await screen.findByTestId('measure-panel')).toBeInTheDocument()
+    expect(screen.getByTestId('measure-distance')).toHaveTextContent(/252/)
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+
+    await waitFor(() => {
+      expect(mapProps.current?.tool).toBe('none')
+      expect(mapProps.current?.measure).toBeNull()
+    })
+    expect(screen.queryByTestId('measure-panel')).not.toBeInTheDocument()
+  })
+
+  it('clears the measurement when another map tool is chosen', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<MapPage />, { route: '/map' })
+
+    await waitFor(() => {
+      expect(mapProps.current).not.toBeNull()
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Pomiar' }))
+    await waitFor(() => {
+      expect(mapProps.current?.tool).toBe('measure')
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Skan obszaru' }))
+
+    await waitFor(() => {
+      expect(mapProps.current?.tool).toBe('scan')
+      expect(mapProps.current?.measure).toBeNull()
+    })
   })
 })

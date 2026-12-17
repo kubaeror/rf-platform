@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from 'react'
 
+import { haversineMeters } from '@/lib/geo'
 import type { GeoPoint } from '@/types/api'
 
 import {
@@ -24,6 +25,8 @@ import {
   type MapUiState,
   type MapView,
   type MapViewRequest,
+  type MeasureMode,
+  type MeasureState,
   type PanelTab,
 } from './mapUiState'
 
@@ -35,6 +38,8 @@ export type {
   MapUiState,
   MapView,
   MapViewRequest,
+  MeasureMode,
+  MeasureState,
   PanelTab,
 } from './mapUiState'
 export {
@@ -63,6 +68,10 @@ export interface MapUiActions {
   setLosStationId: (stationId: string | null) => void
   setLosChannelKey: (channelKey: string | null) => void
   setLosLine: (line: LosLine | null) => void
+  startMeasure: (mode: MeasureMode) => void
+  addMeasurePoint: (point: GeoPoint) => void
+  setMeasureRadiusKm: (radiusKm: number) => void
+  clearMeasure: () => void
   setMapTool: (tool: MapTool) => void
   requestSearchFocus: () => void
   setLayersOpen: (open: boolean) => void
@@ -108,6 +117,7 @@ export type MapUiEphemeral = Pick<
   | 'losStationId'
   | 'losChannelKey'
   | 'losLine'
+  | 'measure'
   | 'mapTool'
   | 'searchFocusNonce'
   | 'layersOpen'
@@ -146,6 +156,10 @@ type MapUiAction =
   | { type: 'setLosStationId'; stationId: string | null }
   | { type: 'setLosChannelKey'; channelKey: string | null }
   | { type: 'setLosLine'; line: LosLine | null }
+  | { type: 'startMeasure'; mode: MeasureMode }
+  | { type: 'addMeasurePoint'; point: GeoPoint }
+  | { type: 'setMeasureRadiusKm'; radiusKm: number }
+  | { type: 'clearMeasure' }
   | { type: 'setMapTool'; tool: MapTool }
   | { type: 'requestSearchFocus' }
   | { type: 'setLayersOpen'; open: boolean }
@@ -299,6 +313,9 @@ function createInternalInitialState(
     mapViewRequest: initial?.mapViewRequest
       ? { ...initial.mapViewRequest }
       : null,
+    measure: initial?.measure
+      ? { ...initial.measure, points: [...initial.measure.points] }
+      : defaults.measure,
     viewRequestSeq: initial?.mapViewRequest?.seq ?? 0,
   }
 }
@@ -327,6 +344,14 @@ function mapUiReducer(
           action.asOf === null ? state.selectedBtsSiteKey : null,
       }
     case 'setPanel':
+      if (state.mapTool === 'measure' || state.measure !== null) {
+        return {
+          ...state,
+          panel: action.panel,
+          measure: null,
+          mapTool: state.mapTool === 'measure' ? 'none' : state.mapTool,
+        }
+      }
       return { ...state, panel: action.panel }
     case 'setPanelOpen':
       return { ...state, panelOpen: action.open }
@@ -386,8 +411,87 @@ function mapUiReducer(
       return { ...state, losChannelKey: action.channelKey }
     case 'setLosLine':
       return { ...state, losLine: action.line }
+    case 'startMeasure':
+      return {
+        ...state,
+        mapTool: 'measure',
+        measure: { mode: action.mode, points: [], radiusKm: null },
+      }
+    case 'addMeasurePoint': {
+      const current = state.measure
+      if (!current) {
+        return state
+      }
+
+      if (current.mode === 'distance') {
+        if (current.points.length === 0) {
+          return {
+            ...state,
+            measure: { ...current, points: [action.point] },
+          }
+        }
+        if (current.points.length === 1) {
+          return {
+            ...state,
+            measure: {
+              ...current,
+              points: [current.points[0]!, action.point],
+            },
+          }
+        }
+        // A third click starts a fresh A–B measurement.
+        return {
+          ...state,
+          measure: { ...current, points: [action.point], radiusKm: null },
+        }
+      }
+
+      if (current.points.length === 0 || current.radiusKm !== null) {
+        // First click (or a click after a completed circle) picks the centre.
+        return {
+          ...state,
+          measure: { ...current, points: [action.point], radiusKm: null },
+        }
+      }
+
+      const centre = current.points[0]!
+      return {
+        ...state,
+        measure: {
+          ...current,
+          points: [centre],
+          radiusKm: haversineMeters(centre, action.point) / 1000,
+        },
+      }
+    }
+    case 'setMeasureRadiusKm':
+      if (
+        !state.measure ||
+        state.measure.mode !== 'radius' ||
+        !Number.isFinite(action.radiusKm) ||
+        action.radiusKm < 0
+      ) {
+        return state
+      }
+      return {
+        ...state,
+        measure: { ...state.measure, radiusKm: action.radiusKm },
+      }
+    case 'clearMeasure':
+      return {
+        ...state,
+        measure: null,
+        mapTool: state.mapTool === 'measure' ? 'none' : state.mapTool,
+      }
     case 'setMapTool':
-      return { ...state, mapTool: action.tool }
+      if (action.tool === 'measure') {
+        return {
+          ...state,
+          mapTool: 'measure',
+          measure: { mode: 'distance', points: [], radiusKm: null },
+        }
+      }
+      return { ...state, mapTool: action.tool, measure: null }
     case 'requestSearchFocus':
       return {
         ...state,
@@ -420,6 +524,9 @@ const MapUiToolContext = createContext<MapTool | null>(null)
 const MapUiScanContext = createContext<MapUiScan | null>(null)
 const MapUiLosFormContext = createContext<MapUiLosForm | null>(null)
 const MapUiLosLineContext = createContext<LosLine | null | undefined>(undefined)
+const MapUiMeasureContext = createContext<MeasureState | null | undefined>(
+  undefined,
+)
 
 export interface MapUiProviderProps {
   children: ReactNode
@@ -470,6 +577,12 @@ export function MapUiProvider({
       setLosChannelKey: (channelKey) =>
         dispatch({ type: 'setLosChannelKey', channelKey }),
       setLosLine: (line) => dispatch({ type: 'setLosLine', line }),
+      startMeasure: (mode) => dispatch({ type: 'startMeasure', mode }),
+      addMeasurePoint: (point) =>
+        dispatch({ type: 'addMeasurePoint', point }),
+      setMeasureRadiusKm: (radiusKm) =>
+        dispatch({ type: 'setMeasureRadiusKm', radiusKm }),
+      clearMeasure: () => dispatch({ type: 'clearMeasure' }),
       setMapTool: (tool) => dispatch({ type: 'setMapTool', tool }),
       requestSearchFocus: () => dispatch({ type: 'requestSearchFocus' }),
       setLayersOpen: (open) => dispatch({ type: 'setLayersOpen', open }),
@@ -502,6 +615,7 @@ export function MapUiProvider({
     losStationId,
     losChannelKey,
     losLine,
+    measure,
     mapTool,
     searchFocusNonce,
     layersOpen,
@@ -554,7 +668,9 @@ export function MapUiProvider({
                       <MapUiScanContext.Provider value={scanValue}>
                         <MapUiLosFormContext.Provider value={losFormValue}>
                           <MapUiLosLineContext.Provider value={losLine}>
-                            {children}
+                            <MapUiMeasureContext.Provider value={measure}>
+                              {children}
+                            </MapUiMeasureContext.Provider>
                           </MapUiLosLineContext.Provider>
                         </MapUiLosFormContext.Provider>
                       </MapUiScanContext.Provider>
@@ -692,10 +808,21 @@ export function useMapUiLosLine(): LosLine | null {
   return losLine
 }
 
+export function useMapUiMeasure(): MeasureState | null {
+  const measure = useContext(MapUiMeasureContext)
+
+  if (measure === undefined) {
+    throw new Error('useMapUiMeasure must be used within a MapUiProvider')
+  }
+
+  return measure
+}
+
 export function useMapUiEphemeral(): MapUiEphemeral {
   const scan = useMapUiScan()
   const losForm = useMapUiLosForm()
   const losLine = useMapUiLosLine()
+  const measure = useMapUiMeasure()
   const mapTool = useMapUiTool()
   const searchFocusNonce = useMapUiSearchFocusNonce()
   const layersOpen = useMapUiLayersOpen()
@@ -705,6 +832,7 @@ export function useMapUiEphemeral(): MapUiEphemeral {
       ...scan,
       ...losForm,
       losLine,
+      measure,
       mapTool,
       searchFocusNonce,
       layersOpen,
@@ -714,6 +842,7 @@ export function useMapUiEphemeral(): MapUiEphemeral {
       losForm,
       losLine,
       mapTool,
+      measure,
       scan,
       searchFocusNonce,
     ],

@@ -26,6 +26,7 @@ export interface MapPalette {
     losBlocked: string
     losTargetFill: string
     losTargetStroke: string
+    measure: string
   }
   stationStatus: {
     active: string
@@ -412,6 +413,7 @@ function lightPalette(): MapPalette {
       losBlocked: '#ef4444',
       losTargetFill: '#0f172a',
       losTargetStroke: '#ffffff',
+      measure: '#7c3aed',
     },
     stationStatus: {
       active: '#22c55e',
@@ -491,6 +493,7 @@ function darkPalette(): MapPalette {
       losBlocked: '#f87171',
       losTargetFill: '#f8fafc',
       losTargetStroke: '#0f172a',
+      measure: '#c4b5fd',
     },
     stationStatus: {
       active: '#4ade80',

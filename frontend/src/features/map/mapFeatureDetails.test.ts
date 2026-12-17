@@ -403,6 +403,9 @@ describe('buildFeatureDetail', () => {
       LAYER_IDS.sondeHalo,
       LAYER_IDS.losLine,
       LAYER_IDS.losTarget,
+      LAYER_IDS.measureLine,
+      LAYER_IDS.measureCircle,
+      LAYER_IDS.measurePoints,
     ])
     const sample: Record<string, unknown> = {
       id: 'obj-1',

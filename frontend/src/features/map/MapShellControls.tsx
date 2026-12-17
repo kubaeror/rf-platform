@@ -1,6 +1,7 @@
 import { CalendarClock, Search } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
+import { MeasurePanel } from '@/features/tools/MeasurePanel'
 import { TimeTravelControl } from '@/features/time/TimeTravelControl'
 import { formatAsOfLabel } from '@/features/time/date'
 
@@ -94,6 +95,8 @@ export function MapShellControls() {
           className="max-w-full"
         />
       </div>
+
+      <MeasurePanel />
     </div>
   )
 }

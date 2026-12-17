@@ -1,7 +1,16 @@
 import type { GeoPoint } from '@/types/api'
 
 export type PanelTab = 'stations' | 'live' | 'scanner' | 'los'
-export type MapTool = 'none' | 'scan' | 'los'
+export type MapTool = 'none' | 'scan' | 'los' | 'measure'
+
+export type MeasureMode = 'distance' | 'radius'
+
+/** Ephemeral measurement overlay state while the map measure tool is active. */
+export interface MeasureState {
+  mode: MeasureMode
+  points: GeoPoint[]
+  radiusKm: number | null
+}
 
 /** The live feature shown in the detail popover and highlighted on the map. */
 export type LiveSelection =
@@ -139,6 +148,7 @@ export interface MapUiState {
   losStationId: string | null
   losChannelKey: string | null
   losLine: LosLine | null
+  measure: MeasureState | null
   mapTool: MapTool
   /** Bumped by the map search trigger so the station list can focus. */
   searchFocusNonce: number
@@ -209,6 +219,7 @@ export function createDefaultMapUiState(): MapUiState {
     losStationId: null,
     losChannelKey: null,
     losLine: null,
+    measure: null,
     mapTool: 'none',
     searchFocusNonce: 0,
     layersOpen: false,

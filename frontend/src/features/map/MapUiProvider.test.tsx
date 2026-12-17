@@ -12,6 +12,7 @@ import {
   useMapUiLayersOpen,
   useMapUiLosForm,
   useMapUiLosLine,
+  useMapUiMeasure,
   useMapUiScan,
   useMapUiSearchFocusNonce,
   useMapUiSelection,
@@ -510,5 +511,121 @@ describe('MapUiProvider', () => {
     })
     expect(result.current.selectedStationId).toBeNull()
     expect(result.current.selectedBtsSiteKey).toBeNull()
+  })
+
+  it('manages distance and radius measurements and clears them on tool/panel/reset', () => {
+    const { result } = renderMapUi()
+
+    act(() => result.current.setMapTool('measure'))
+    expect(result.current.mapTool).toBe('measure')
+    expect(result.current.measure).toEqual({
+      mode: 'distance',
+      points: [],
+      radiusKm: null,
+    })
+
+    const warsaw = { lat: 52.2297, lon: 21.0122 }
+    const krakow = { lat: 50.0647, lon: 19.945 }
+    act(() => result.current.addMeasurePoint(warsaw))
+    expect(result.current.measure?.points).toEqual([warsaw])
+    act(() => result.current.addMeasurePoint(krakow))
+    expect(result.current.measure?.points).toEqual([warsaw, krakow])
+
+    act(() => result.current.startMeasure('radius'))
+    expect(result.current.mapTool).toBe('measure')
+    expect(result.current.measure).toEqual({
+      mode: 'radius',
+      points: [],
+      radiusKm: null,
+    })
+    act(() => result.current.addMeasurePoint(warsaw))
+    expect(result.current.measure?.points).toEqual([warsaw])
+    expect(result.current.measure?.radiusKm).toBeNull()
+    act(() =>
+      result.current.addMeasurePoint({ lat: 52.2297, lon: 21.1122 }),
+    )
+    expect(result.current.measure?.points).toEqual([warsaw])
+    expect(result.current.measure?.radiusKm).toBeGreaterThan(6)
+    expect(result.current.measure?.radiusKm).toBeLessThan(7)
+
+    act(() => result.current.setMeasureRadiusKm(15))
+    expect(result.current.measure?.radiusKm).toBe(15)
+
+    act(() => result.current.clearMeasure())
+    expect(result.current.mapTool).toBe('none')
+    expect(result.current.measure).toBeNull()
+
+    act(() => {
+      result.current.startMeasure('radius')
+      result.current.setMapTool('measure')
+    })
+    expect(result.current.measure).toEqual({
+      mode: 'distance',
+      points: [],
+      radiusKm: null,
+    })
+
+    act(() => {
+      result.current.startMeasure('radius')
+      result.current.setMapTool('scan')
+    })
+    expect(result.current.mapTool).toBe('scan')
+    expect(result.current.measure).toBeNull()
+
+    act(() => {
+      result.current.startMeasure('radius')
+      result.current.addMeasurePoint(warsaw)
+    })
+    act(() => result.current.setPanel('scanner'))
+    expect(result.current.panel).toBe('scanner')
+    expect(result.current.mapTool).toBe('none')
+    expect(result.current.measure).toBeNull()
+
+    act(() => {
+      result.current.startMeasure('radius')
+      result.current.addMeasurePoint(warsaw)
+    })
+    act(() => result.current.resetUiState())
+    expect(result.current.mapTool).toBe('none')
+    expect(result.current.measure).toBeNull()
+  })
+
+  it('rerenders measure consumers only when measurement state changes', () => {
+    let renders = 0
+    let actions: MapUiActions | null = null
+
+    function MeasureProbe() {
+      renders += 1
+      useMapUiMeasure()
+      return null
+    }
+
+    function ActionsProbe() {
+      actions = useMapUiActions()
+      return null
+    }
+
+    render(
+      <MapUiProvider>
+        <MeasureProbe />
+        <ActionsProbe />
+      </MapUiProvider>,
+    )
+    expect(renders).toBe(1)
+
+    act(() => actions?.setScanPoint({ lat: 52, lon: 21 }))
+    expect(renders).toBe(1)
+
+    act(() => actions?.setMapTool('measure'))
+    expect(renders).toBe(2)
+
+    act(() => actions?.addMeasurePoint({ lat: 52.2297, lon: 21.0122 }))
+    expect(renders).toBe(3)
+
+    act(() => actions?.setPanel('stations'))
+    expect(renders).toBe(4)
+
+    act(() => actions?.setLayersOpen(true))
+    expect(renders).toBe(4)
   })
 })

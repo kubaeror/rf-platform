@@ -101,6 +101,9 @@ export const LAYER_IDS = {
   scanCircle: 'scan-circle',
   losLine: 'los-line',
   losTarget: 'los-target',
+  measureLine: 'measure-line',
+  measureCircle: 'measure-circle',
+  measurePoints: 'measure-points',
 } as const
 
 /** GeoJSON source identifiers for the client-side overlays. */
@@ -110,6 +113,9 @@ export const OVERLAY_SOURCE_IDS = {
   losLine: 'los-line',
   sondeTrack: 'sonde-track',
   drapHaf: DRAP_SOURCE_ID,
+  measureLine: 'measure-line',
+  measureCircle: 'measure-circle',
+  measurePoints: 'measure-points',
 } as const
 
 /** The global render order shared by `addLayers` and the fallback rebuild. */

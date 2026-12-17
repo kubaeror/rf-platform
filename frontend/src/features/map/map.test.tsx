@@ -485,6 +485,18 @@ beforeEach(() => {
   mocks.sources['scan-area'] = { setTiles: vi.fn(), setData: vi.fn() }
   mocks.sources['los-line'] = { setTiles: vi.fn(), setData: vi.fn() }
   mocks.sources['sonde-track'] = { setTiles: vi.fn(), setData: vi.fn() }
+  mocks.sources[OVERLAY_SOURCE_IDS.measureLine] = {
+    setTiles: vi.fn(),
+    setData: vi.fn(),
+  }
+  mocks.sources[OVERLAY_SOURCE_IDS.measureCircle] = {
+    setTiles: vi.fn(),
+    setData: vi.fn(),
+  }
+  mocks.sources[OVERLAY_SOURCE_IDS.measurePoints] = {
+    setTiles: vi.fn(),
+    setData: vi.fn(),
+  }
   mocks.sources[OVERLAY_SOURCE_IDS.drapHaf] = {
     setTiles: vi.fn(),
     setData: vi.fn(),
@@ -2386,6 +2398,189 @@ describe('MapView', () => {
       const last =
         mocks.sources['sonde-track']?.setData.mock.calls.at(-1)?.[0]
       expect(last?.features).toHaveLength(0)
+    })
+  })
+
+  it('lets the armed measure tool own clicks without opening popups', async () => {
+    const onMapPoint = vi.fn()
+    const onSelectStation = vi.fn()
+    const onSelectLive = vi.fn()
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { id: 'station-1' },
+        layer: { id: LAYER_IDS.stationCircles },
+      },
+    ])
+
+    render(
+      <MapView
+        {...makeProps({
+          tool: 'measure',
+          measure: { mode: 'distance', points: [], radiusKm: null },
+          onMapPoint,
+          onSelectStation,
+          onSelectLive,
+        })}
+      />,
+    )
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.1, lng: 21.3 },
+    })
+
+    expect(onMapPoint).toHaveBeenCalledWith({ lat: 52.1, lon: 21.3 })
+    expect(onSelectStation).not.toHaveBeenCalled()
+    expect(onSelectLive).not.toHaveBeenCalled()
+    expect(mocks.popup.addTo).not.toHaveBeenCalled()
+  })
+
+  it('adds, updates and removes the measurement overlay without touching the base layers', async () => {
+    const props = makeProps()
+    const { rerender } = render(<MapView {...props} />)
+    await waitForMap()
+
+    expect(mocks.map.addSource).not.toHaveBeenCalledWith(
+      OVERLAY_SOURCE_IDS.measureLine,
+      expect.anything(),
+    )
+
+    rerender(
+      <MapView
+        {...props}
+        tool="measure"
+        measure={{
+          mode: 'distance',
+          points: [
+            { lat: 52.1, lon: 21.1 },
+            { lat: 52.3, lon: 21.4 },
+          ],
+          radiusKm: null,
+        }}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.addSource).toHaveBeenCalledWith(
+        OVERLAY_SOURCE_IDS.measureLine,
+        expect.objectContaining({ type: 'geojson' }),
+      )
+    })
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      OVERLAY_SOURCE_IDS.measureCircle,
+      expect.objectContaining({ type: 'geojson' }),
+    )
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      OVERLAY_SOURCE_IDS.measurePoints,
+      expect.objectContaining({ type: 'geojson' }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.measureLine,
+        type: 'line',
+        source: OVERLAY_SOURCE_IDS.measureLine,
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.measureCircle,
+        type: 'line',
+        source: OVERLAY_SOURCE_IDS.measureCircle,
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.measurePoints,
+        type: 'circle',
+        source: OVERLAY_SOURCE_IDS.measurePoints,
+      }),
+    )
+
+    await waitFor(() => {
+      const line =
+        mocks.sources[OVERLAY_SOURCE_IDS.measureLine]?.setData.mock.calls.at(
+          -1,
+        )?.[0]
+      expect(line?.features).toHaveLength(1)
+      expect(line?.features[0]?.geometry).toEqual({
+        type: 'LineString',
+        coordinates: [
+          [21.1, 52.1],
+          [21.4, 52.3],
+        ],
+      })
+      const points =
+        mocks.sources[OVERLAY_SOURCE_IDS.measurePoints]?.setData.mock.calls.at(
+          -1,
+        )?.[0]
+      expect(points?.features).toHaveLength(2)
+      const circle =
+        mocks.sources[OVERLAY_SOURCE_IDS.measureCircle]?.setData.mock.calls.at(
+          -1,
+        )?.[0]
+      expect(circle?.features).toHaveLength(0)
+    })
+
+    rerender(
+      <MapView
+        {...props}
+        tool="measure"
+        measure={{
+          mode: 'radius',
+          points: [{ lat: 52.1, lon: 21.1 }],
+          radiusKm: 10,
+        }}
+      />,
+    )
+
+    await waitFor(() => {
+      const circle =
+        mocks.sources[OVERLAY_SOURCE_IDS.measureCircle]?.setData.mock.calls.at(
+          -1,
+        )?.[0]
+      expect(circle?.features).toHaveLength(1)
+      expect(circle?.features[0]?.geometry.coordinates[0]).toHaveLength(65)
+      const line =
+        mocks.sources[OVERLAY_SOURCE_IDS.measureLine]?.setData.mock.calls.at(
+          -1,
+        )?.[0]
+      expect(line?.features).toHaveLength(0)
+      const points =
+        mocks.sources[OVERLAY_SOURCE_IDS.measurePoints]?.setData.mock.calls.at(
+          -1,
+        )?.[0]
+      expect(points?.features).toHaveLength(1)
+    })
+
+    rerender(<MapView {...props} tool="none" measure={null} />)
+
+    await waitFor(() => {
+      expect(mocks.map.removeLayer).toHaveBeenCalledWith(
+        LAYER_IDS.measureLine,
+      )
+      expect(mocks.map.removeLayer).toHaveBeenCalledWith(
+        LAYER_IDS.measureCircle,
+      )
+      expect(mocks.map.removeLayer).toHaveBeenCalledWith(
+        LAYER_IDS.measurePoints,
+      )
+      expect(mocks.map.removeSource).toHaveBeenCalledWith(
+        OVERLAY_SOURCE_IDS.measureLine,
+      )
+      expect(mocks.map.removeSource).toHaveBeenCalledWith(
+        OVERLAY_SOURCE_IDS.measureCircle,
+      )
+      expect(mocks.map.removeSource).toHaveBeenCalledWith(
+        OVERLAY_SOURCE_IDS.measurePoints,
+      )
+    })
+    await waitFor(() => {
+      const line =
+        mocks.sources[OVERLAY_SOURCE_IDS.measureLine]?.setData.mock.calls.at(
+          -1,
+        )?.[0]
+      expect(line?.features).toHaveLength(0)
     })
   })
 

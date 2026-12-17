@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
+import { useLocation } from 'react-router-dom'
 import { toast } from 'sonner'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -11,7 +12,10 @@ import {
 import { WATCHDOG_VALIDATION_MESSAGES } from '@/features/watchdogs/WatchdogDialog'
 import { WATCHDOG_EVENT_GROUPS } from '@/lib/watchdogLabels'
 import App from '@/App'
-import { WatchdogsPage } from '@/features/watchdogs/WatchdogsPage'
+import {
+  WatchdogsPage,
+  parseWatchdogNewParams,
+} from '@/features/watchdogs/WatchdogsPage'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import type {
@@ -1788,5 +1792,111 @@ describe('WatchdogsPage', () => {
     expect(
       screen.queryByRole('menuitem', { name: 'Watchdogi' }),
     ).not.toBeInTheDocument()
+  })
+})
+
+function LocationProbe() {
+  const location = useLocation()
+  return (
+    <div data-testid="watchdogs-location-probe">
+      {location.pathname + location.search}
+    </div>
+  )
+}
+
+function renderPageAt(route: string, role: Role = 'user') {
+  server.use(meHandler(role))
+
+  return renderWithProviders(
+    <>
+      <WatchdogsPage />
+      <LocationProbe />
+    </>,
+    { route },
+  )
+}
+
+describe('WatchdogsPage URL prefill', () => {
+  it('parses and validates new-watchdog URL parameters', () => {
+    expect(parseWatchdogNewParams('')).toBeNull()
+    expect(parseWatchdogNewParams('?new=0&lat=52&lon=21')).toBeNull()
+    expect(
+      parseWatchdogNewParams('?new=1&lat=52.2297&lon=21.0122&radius_m=25000'),
+    ).toEqual({
+      center: { lat: 52.2297, lon: 21.0122 },
+      radiusMeters: 25000,
+    })
+    expect(
+      parseWatchdogNewParams('?new=1&lat=95&lon=21&radius_m=50'),
+    ).toEqual({
+      center: null,
+      radiusMeters: 50000,
+    })
+    expect(
+      parseWatchdogNewParams('?new=1&lat=52&lon=21&radius_m=500000'),
+    ).toEqual({
+      center: { lat: 52, lon: 21 },
+      radiusMeters: 500000,
+    })
+    expect(
+      parseWatchdogNewParams('?new=1&lat=52&lon=21&radius_m=500001'),
+    ).toEqual({
+      center: { lat: 52, lon: 21 },
+      radiusMeters: 50000,
+    })
+  })
+
+  it('opens the create dialog prefilled from the URL and clears only the new params on close', async () => {
+    server.use(watchdogsHandler([]), eventsHandler([]))
+    const user = userEvent.setup()
+
+    renderPageAt(
+      '/watchdogs?new=1&lat=52.2297&lon=21.0122&radius_m=25000&keep=1',
+    )
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Nowy watchdog',
+    })
+    expect(within(dialog).getByRole('checkbox', { name: 'Obszar' })).toBeChecked()
+    expect(
+      within(dialog).getByLabelText('Szerokość geograficzna'),
+    ).toHaveValue('52.2297')
+    expect(
+      within(dialog).getByLabelText('Długość geograficzna'),
+    ).toHaveValue('21.0122')
+    expect(within(dialog).getByLabelText('Promień (m)')).toHaveValue('25000')
+
+    await user.click(within(dialog).getByRole('button', { name: 'Anuluj' }))
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    expect(screen.getByTestId('watchdogs-location-probe')).toHaveTextContent(
+      '/watchdogs?keep=1',
+    )
+  })
+
+  it('ignores invalid prefill values, still opens the dialog, and clears params on Escape', async () => {
+    server.use(watchdogsHandler([]), eventsHandler([]))
+    const user = userEvent.setup()
+
+    renderPageAt('/watchdogs?new=1&lat=52&lon=21&radius_m=50')
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Nowy watchdog',
+    })
+    expect(
+      within(dialog).getByRole('checkbox', { name: 'Obszar' }),
+    ).toBeChecked()
+    expect(within(dialog).getByLabelText('Promień (m)')).toHaveValue('50000')
+
+    await user.keyboard('{Escape}')
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    expect(screen.getByTestId('watchdogs-location-probe')).toHaveTextContent(
+      /^\/watchdogs$/,
+    )
   })
 })

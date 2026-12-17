@@ -59,11 +59,17 @@ import { MapControls } from './MapControls'
 import { MapLayersButton } from './LayerManager'
 import { MapAttributionsButton } from './MapAttributions'
 import { MapFeatureObjectsButton } from './MapFeaturePanel'
+import {
+  addMeasureOverlay,
+  removeMeasureOverlay,
+  setMeasureOverlayData,
+} from './MapMeasureOverlay'
 import { canonicalFeatureLayerId } from './layerCatalog'
 import { useMapUiActions } from './MapUiProvider'
 import type {
   LiveSelection,
   MapFilters,
+  MeasureState,
   MapViewRequest,
 } from './mapUiState'
 import {
@@ -123,7 +129,9 @@ export interface MapViewProps {
   drapGrid: PropagationDrapFeatureCollection | null
   scanArea: ScanArea | null
   losLine: LosLine | null
-  tool: 'none' | 'scan' | 'los'
+  /** Ephemeral distance/radius measurement overlay; null when closed. */
+  measure?: MeasureState | null
+  tool: 'none' | 'scan' | 'los' | 'measure'
   onSelectStation: (id: string) => void
   onSelectLive: (selection: LiveSelection) => void
   onSelectBts: (siteKey: string) => void
@@ -627,6 +635,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
     drapGrid,
     scanArea,
     losLine,
+    measure = null,
     tool,
     onSelectStation,
     onSelectLive,
@@ -689,6 +698,8 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   const drapGridRef = useRef(drapGrid)
   const scanAreaRef = useRef(scanArea)
   const losLineRef = useRef(losLine)
+  const measureRef = useRef(measure)
+  const measureLayersAddedRef = useRef(false)
   const toolRef = useRef(tool)
   const callbacksRef = useRef({
     onSelectStation,
@@ -709,6 +720,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   drapGridRef.current = drapGrid
   scanAreaRef.current = scanArea
   losLineRef.current = losLine
+  measureRef.current = measure
   toolRef.current = tool
   callbacksRef.current = {
     onSelectStation,
@@ -1077,6 +1089,12 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 features: [],
               },
             )
+            measureLayersAddedRef.current = false
+            if (measureRef.current) {
+              addMeasureOverlay(instance, activePalette)
+              measureLayersAddedRef.current = true
+              setMeasureOverlayData(instance, measureRef.current)
+            }
             instance.getCanvas().style.cursor =
               toolRef.current === 'none' ? '' : 'crosshair'
 
@@ -1578,6 +1596,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       }
       subscriptions.length = 0
       styleReadyRef.current = false
+      measureLayersAddedRef.current = false
       popupRef.current?.remove()
       popupRef.current = null
       mapRef.current = null
@@ -1600,6 +1619,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
     }
 
     styleReadyRef.current = false
+    measureLayersAddedRef.current = false
     try {
       map.setStyle(getMapStyleUrl(theme))
     } catch (failure) {
@@ -1789,6 +1809,25 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       drapGrid ?? { type: 'FeatureCollection', features: [] },
     )
   }, [drapGrid, ready])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready || !styleReadyRef.current) {
+      return
+    }
+
+    if (measure) {
+      if (!measureLayersAddedRef.current) {
+        addMeasureOverlay(map, paletteRef.current)
+        measureLayersAddedRef.current = true
+      }
+      setMeasureOverlayData(map, measure)
+    } else if (measureLayersAddedRef.current) {
+      setMeasureOverlayData(map, null)
+      removeMeasureOverlay(map)
+      measureLayersAddedRef.current = false
+    }
+  }, [measure, ready])
 
   useEffect(() => {
     const map = mapRef.current

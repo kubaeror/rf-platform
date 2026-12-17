@@ -500,8 +500,8 @@ Git and must never be committed.
   or the “Szukaj” header/bottom-nav button in both shells. It queries the
   authenticated `GET /api/v1/search?q=&limit=5` endpoint after a 200 ms debounce
   for two or more characters, renders static pages and the matching Open Data
-  sections (plus existing admin routes for admins only, plus planned `/tools`
-  and `/about` routes), and maps every result to a deep link (station → map
+  sections (plus existing admin routes for admins only, plus the `/tools` and
+  planned `/about` routes), and maps every result to a deep link (station → map
   selection with the stations layer, BTS → `/bts?site=…`, operators/equipment/
   DAB/DVB/amateur → their Open Data section `?q=` search). Results are grouped
   as “Strony”, “Stacje”, “BTS”, “Operatorzy”, “Urządzenia”, “Radiofonia”, and
@@ -509,6 +509,18 @@ Git and must never be committed.
   arrows/Home/End/Enter, Escape and Polish “Zamknij”), inline loading/error with
   “Ponów”, an empty state, and up to five recent text queries in `localStorage`
   under `rf-search-recent`.
+- The `/tools` page (`src/features/tools/`) is a purely client-side RF toolbox:
+  Maidenhead locator conversion (lat/lon ↔ locator, 4/6/8 precision, map link),
+  decimal ↔ DMS coordinate conversion with copy, a free-space link-budget
+  calculator (ERP dBW or EIRP dBm, FSPL, received power, audibility badge with
+  the same formulas and 6 dB marginal margin as `backend/crates/rf-engine`), and
+  distance/azimuth between two coordinates or locators. No tool calls the API.
+  The map **Pomiar** tool measures distance/azimuth or a radius circle with
+  ephemeral GeoJSON overlays (`measure-line`, `measure-circle`,
+  `measure-points`), clears on tool/panel/Escape, can hand a measured radius to
+  the scanner, and links to a prefilled `/watchdogs?new=1&lat=&lon=&radius_m=`
+  dialog; the URL prefill is validated (lat ±90, lon ±180, radius 100–500000 m)
+  and removed with `replace` on close while other query parameters survive.
 - The `/propagation` page (`src/features/propagation/`) renders the NOAA SWPC
   now-cast: Kp estimated and 3-hour, R/S/G scales, solar wind/IMF, X-ray,
   ≥10 MeV proton, D-RAP Poland HAF, F10.7/solar cycle, and latest alerts. Every

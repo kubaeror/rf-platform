@@ -51,6 +51,11 @@ const WatchdogsPage = lazy(() =>
     default: module.WatchdogsPage,
   })),
 )
+const ToolsPage = lazy(() =>
+  import('@/features/tools/ToolsPage').then((module) => ({
+    default: module.ToolsPage,
+  })),
+)
 const AnalyticsPage = lazy(() =>
   import('@/features/analytics/AnalyticsPage').then((module) => ({
     default: module.AnalyticsPage,
@@ -293,6 +298,10 @@ export const appRoutes: RouteObject[] = [
               pageRoute('/watchdogs', <WatchdogsPage />, {
                 title: 'Watchdogi',
                 breadcrumb: 'Watchdogi',
+              }),
+              pageRoute('/tools', <ToolsPage />, {
+                title: 'Narzędzia',
+                breadcrumb: 'Narzędzia',
               }),
               {
                 path: '/open-data',
