@@ -18,6 +18,7 @@ pub mod health;
 pub mod maintenance;
 pub mod matcher;
 pub mod schedule;
+pub mod webpush;
 
 pub use cli::{Cli, Command, RunArgs};
 pub use config::Config;
@@ -33,3 +34,7 @@ pub use health::{HealthState, run_health, should_alert, worker_is_healthy};
 pub use maintenance::run_maintenance;
 pub use matcher::{AlertCandidate, EventKind, GeoPoint, WatchdogRow, matches};
 pub use schedule::{digest_due, is_quiet, local_minute, next_quiet_end};
+pub use webpush::{
+    PushOutcome, PushSender, PushSubscription, WebPushPayload, WebPushSender, build_alert_payload,
+    build_digest_payload, deliver_webpush, serialize_payload, validate_endpoint_allowlist,
+};

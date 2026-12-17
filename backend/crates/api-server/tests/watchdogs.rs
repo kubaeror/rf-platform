@@ -416,7 +416,7 @@ async fn watchdog_requires_at_least_one_target_filter(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn watchdog_rejects_webpush(pool: PgPool) {
+async fn watchdog_accepts_webpush_and_hides_endpoint(pool: PgPool) {
     let state = state(pool);
     let app = app(state.clone());
     let (jar, _) = login_as_user(
@@ -429,15 +429,55 @@ async fn watchdog_rejects_webpush(pool: PgPool) {
     )
     .await;
 
+    // A supplied target endpoint is ignored and normalized to an empty string.
     let mut body = watchdog_body("webpush");
     body["channel_type"] = json!("WEBPUSH");
     body["target_endpoint"] = json!("https://push.example.test/subscription");
 
-    let response = create_watchdog(&app, &jar, IP_CHANNEL, body).await;
+    let created = create_ok(&app, &jar, IP_CHANNEL, body).await;
+    let id = created["id"].as_str().expect("id").to_string();
+    assert_eq!(created["channel_type"], "WEBPUSH");
+    assert!(created["target_endpoint"].is_null());
+    assert_eq!(created["target_masked"], false);
+
+    let stored: String = sqlx::query_scalar("SELECT target_endpoint FROM watchdogs WHERE id = $1")
+        .bind(Uuid::parse_str(&id).expect("uuid"))
+        .fetch_one(&state.db)
+        .await
+        .expect("stored watchdog");
+    assert_eq!(
+        stored, "",
+        "WEBPUSH target_endpoint must be normalized to empty"
+    );
+
+    // Omitting target_endpoint is also valid for WEBPUSH.
+    let mut omitted = watchdog_body("webpush omitted");
+    omitted["channel_type"] = json!("WEBPUSH");
+    omitted
+        .as_object_mut()
+        .expect("object")
+        .remove("target_endpoint");
+    let created_omitted = create_ok(&app, &jar, IP_CHANNEL, omitted).await;
+    assert!(created_omitted["target_endpoint"].is_null());
+
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_CHANNEL,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"name": "webpush renamed", "target_endpoint": "ignored"}),
+    )
+    .await;
     let status = response.status();
-    let body = body_json(response).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert_eq!(body["error"]["code"], "unprocessable");
+    let updated = body_json(response).await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["name"], "webpush renamed");
+    assert!(updated["target_endpoint"].is_null());
+
+    let listed = get_json(&app, &jar, IP_CHANNEL, "/api/v1/watchdogs").await;
+    let webpush_row = item_named(&listed, "webpush renamed");
+    assert!(webpush_row["target_endpoint"].is_null());
+    assert!(!listed.to_string().contains("push.example.test"));
 
     let mut unknown = watchdog_body("unknown channel");
     unknown["channel_type"] = json!("EMAIL");

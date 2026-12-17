@@ -234,12 +234,23 @@ GRANT SELECT ON TABLE bts_site_events TO rf_api;
 -- 0049 watchdog_feed_tokens is API-owned: rf_api SELECT/INSERT/UPDATE/DELETE,
 -- rf_backup SELECT, PUBLIC and every other service role denied. The generic
 -- loops cover the same matrix; the explicit statements keep the new table's
--- contract visible here as well.
+-- contract visible here as well. 0050 push_subscriptions is pinned below with
+-- its asymmetric watchdog grant.
 REVOKE ALL ON TABLE watchdog_feed_tokens FROM PUBLIC;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE watchdog_feed_tokens TO rf_api;
 GRANT SELECT ON TABLE watchdog_feed_tokens TO rf_backup;
 REVOKE ALL ON TABLE watchdog_feed_tokens FROM
     rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0050 push_subscriptions is API-owned registration data with watchdog-written
+-- delivery statistics. rf_api keeps DML; rf_watchdog may read subscriptions and
+-- record success/failure or remove a stale endpoint, but never INSERT; rf_backup
+-- gets SELECT; every other service role is denied.
+REVOKE ALL ON TABLE push_subscriptions FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE push_subscriptions TO rf_api;
+GRANT SELECT ON TABLE push_subscriptions TO rf_backup;
+GRANT SELECT, UPDATE, DELETE ON TABLE push_subscriptions TO rf_watchdog;
+REVOKE ALL ON TABLE push_subscriptions FROM
+    rf_ingestor, rf_live, rf_maint, rf_bts_matcher;
 -- PostGIS gives PUBLIC SELECT on its informational catalog views. They are
 -- not part of any service role's matrix; rf_api/rf_backup get their grants
 -- from the relation loops above.

@@ -209,7 +209,7 @@ DVRef` attribution stay absent until then.
 ### Worker runtime runbook
 
 Each app is a separate Docker-image application with one replica, restart
-always, `ports_exposes=8080`, and no domain. Deploy migration `0049` first,
+always, `ports_exposes=8080`, and no domain. Deploy migration `0050` first,
 then the API/frontend release, then the twenty-four deployable apps (plus the
 gated LoRaWAN row). The derived matcher is `rf-bts-matcher`
 (`WORKER_SOURCE=bts-matcher`), DB-only and key-free; deploy it with the same
@@ -266,7 +266,7 @@ re-check the 90×90 grid, row order (row 0 = 89°N), longitude −178..178 step 
 the 0–100 MHz range, and the Poland bbox summary before deploying. Never relax
 validation or insert empty rows to make a moved endpoint look healthy. If the
 change also needs a migration, bump `EXPECTED_SCHEMA_VERSION`; `/ready` must
-report schema 49 for this release.
+report schema 50 for this release.
 
 **GIOŚ station count or AQI shape changed.** The worker reads the active station
 list once per hourly cycle and one index request per station with bounded
@@ -735,9 +735,19 @@ secret**: it reuses `rf-api`, `rf-frontend`, `rf-watchdog`, and the existing
 `rf-bts-matcher` `worker-runtime` app. Do not create a second BTS app, do not
 start the ingestor, and do not change the UKE/OpenCelliD ingest cadence.
 
-Deploy in this order: migration `0049` → `scripts/bootstrap-db-roles.sh` →
-`scripts/check-db-roles.sh` → API (`/ready` schema 49) → frontend → watchdog →
+Deploy in this order: migration `0050` → `scripts/bootstrap-db-roles.sh` →
+`scripts/check-db-roles.sh` → API (`/ready` schema 50) → frontend → watchdog →
 `rf-bts-matcher` (update the existing worker-fleet app only).
+
+Migration `0050_webpush_subscriptions.sql` adds the API-owned
+`push_subscriptions` table for browser WebPush registrations and delivery
+statistics (`rf_api` DML, `rf_watchdog` SELECT/UPDATE/DELETE without INSERT,
+`rf_backup` SELECT, all other roles and PUBLIC denied; no new roles or
+sequences). Configure the same `WEBPUSH_VAPID_PUBLIC_KEY` /
+`WEBPUSH_VAPID_PRIVATE_KEY` pair (and optional `WEBPUSH_SUBJECT`) on both
+`rf-api` and `rf-watchdog`; the frontend must be served over HTTPS for the
+browser Push API. Deploy the migration before the API so `/ready` reports
+schema 50.
 
 Migration `0049_watchdog_feed_tokens.sql` adds the API-owned
 `watchdog_feed_tokens` table for rotating per-user Atom alert feed tokens
@@ -745,7 +755,7 @@ Migration `0049_watchdog_feed_tokens.sql` adds the API-owned
 roles or sequences). The raw `rfwf_` token is returned only once by
 `POST /api/v1/watchdogs/feed-token`; only its SHA-256 hash is stored, and the
 public Atom feed at `/api/v1/feeds/watchdogs/{token}.atom` is outside
-auth/CSRF. Deploy the migration before the API so `/ready` reports schema 49.
+auth/CSRF. Deploy the migration before the API so `/ready` reports schema 50.
 
 Migration `0048_watchdog_schedule_digest.sql` adds paired nullable quiet-hour
 minutes (`quiet_hours_start_min`/`quiet_hours_end_min`), fixed
@@ -791,13 +801,13 @@ keeps the generic SELECT; `rf_ingestor`, `rf_live`, and `rf_maint` get nothing.
 Verify the migration before deploying the API:
 
 ```sql
-SELECT max(version) FROM _sqlx_migrations WHERE success; -- 49
+SELECT max(version) FROM _sqlx_migrations WHERE success; -- 50
 SELECT count(*) FROM alert_scan_state WHERE stream = 'bts_site_events'; -- 1
 SELECT last_id FROM alert_scan_state WHERE stream = 'bts_site_events'; -- 0 before the first run
 ```
 
 The API must be released before the frontend: `/ready` returns `503` until
-schema 49 is applied. Then check the dashboard and the API:
+schema 50 is applied. Then check the dashboard and the API:
 
 - `GET /api/v1/admin/bts/quality` (admin only) returns one current snapshot:
   `totals`, `ratios`, fixed `confidence` and `location_delta` buckets,
@@ -1420,7 +1430,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 49), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 50), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -1446,6 +1456,9 @@ state, using `/tmp` (`TMPDIR=/tmp`) for any scratch files.
 | `S3_BUCKET` | `rf-raw` |
 | `API_BIND` | `0.0.0.0:8080` |
 | `PUBLIC_BASE_URL` | Optional public origin (`https://<host>`) for absolute self and deep links in the Atom alert feed; leave unset to keep feed links relative. The watchdog uses its own validated `PUBLIC_BASE_URL` for alert deep links. |
+| `WEBPUSH_VAPID_PUBLIC_KEY` | Base64url VAPID public key (at least 80 characters); the same pair must also be set on `rf-watchdog`. Empty locally; Coolify only. |
+| `WEBPUSH_VAPID_PRIVATE_KEY` | Base64url VAPID private key; the same pair must also be set on `rf-watchdog`. Secret, Coolify only, redacted from logs and `Debug`; never commit a real value. |
+| `WEBPUSH_SUBJECT` | Optional VAPID contact URI (`mailto:admin@<host>`); not a secret. |
 | `RUST_LOG` | `info` (use `debug` only while diagnosing) |
 | `RF_ENV` | `production` — **required** in production; when set, the API validates the guards below at startup. An explicitly empty `RF_ENV=` is rejected rather than treated as unset. |
 | `COOKIE_SECURE` | `true` — required when `RF_ENV=production`; auth cookies must be `Secure` behind the HTTPS proxy |
@@ -1489,6 +1502,49 @@ API container, so the API process could otherwise connect as the cluster
 superuser. Migrations use a separate job with its own environment (see
 [Migrations](#migrations)).
 
+### WebPush VAPID keys
+
+WebPush requires one VAPID key pair. Generate it once in a trusted local shell
+and keep the values only in Coolify; never commit a real key, bake it into an
+image, or put it in CI logs:
+
+```bash
+npx web-push generate-vapid-keys
+```
+
+The command prints `Public Key` and `Private Key` values that are already
+unpadded base64url (the public key is about 87 characters). An openssl
+alternative that produces the same raw key format:
+
+```bash
+openssl ecparam -name prime256v1 -genkey -noout -out vapid_private.pem
+# Private key: 32-byte scalar, base64url without padding
+openssl ec -in vapid_private.pem -text -noout | awk '/priv:/{flag=1;next}/pub:/{flag=0}flag' \
+  | tr -d ' :\n' | xxd -r -p | base64 | tr '+/' '-_' | tr -d '=\n'
+# Public key: uncompressed point (65 bytes), base64url without padding
+openssl ec -in vapid_private.pem -pubout -outform DER | tail -c 65 \
+  | base64 | tr '+/' '-_' | tr -d '=\n'
+```
+
+(The openssl example is illustrative; `npx web-push generate-vapid-keys` is the
+supported path.) Set `WEBPUSH_VAPID_PUBLIC_KEY` and `WEBPUSH_VAPID_PRIVATE_KEY`
+to the same pair on both `rf-api` and `rf-watchdog`, and set
+`WEBPUSH_SUBJECT=mailto:admin@<host>` (optional, but recommended). If the keys
+are incomplete or malformed the API logs a warning without printing values and
+reports `{"enabled":false}` from `/api/v1/push/config`; the watchdog fails
+WebPush events with `webpush_not_configured` instead of crashing. The public
+key is safe to serve to authenticated clients; the private key is secret and
+is redacted from `Debug` and logs.
+
+Push subscriptions require a secure browser context and HTTPS endpoints. The
+frontend must be served over HTTPS in production; the API and watchdog accept
+only `https://` endpoints on `fcm.googleapis.com`,
+`updates.push.services.mozilla.com`, `web.push.apple.com`, or
+`*.notify.windows.com`, and re-validate the allowlist before every send. The
+`/api/v1/push/config`, `/api/v1/push/subscriptions`, and
+`/api/v1/push/unsubscribe` routes are session-authenticated and mutations
+require CSRF.
+
 ### Migrations
 
 Coolify has no "pre-deployment only" environment scope: every variable set on
@@ -1513,7 +1569,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0049`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0050`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
@@ -1561,9 +1617,11 @@ API-owned DML grants and no new roles, `0047_watchdog_targets.sql` for the
 watchdog station/BTS target columns, widened target check, and partial indexes
 with no grant changes, and `0048_watchdog_schedule_digest.sql` for the watchdog
 quiet-hours and daily-digest columns, defaults, and check constraints with no
-grant changes, and `0049_watchdog_feed_tokens.sql` for the API-owned rotating
+grant changes, `0049_watchdog_feed_tokens.sql` for the API-owned rotating
 Atom feed token table with API DML, backup SELECT, and explicit denials for all
-other roles). The
+other roles, and `0050_webpush_subscriptions.sql` for the API-owned
+`push_subscriptions` table with API DML, watchdog SELECT/UPDATE/DELETE (no
+INSERT), backup SELECT, and explicit denials for all other roles). The
 deploy script
 requires every deploy trigger to return a deployment UUID and waits for each deployment to finish; it never uses
 application status as a success signal. The migration deployment finishing is
@@ -2234,7 +2292,8 @@ alerts daily.
   [Converting a Git application to a Docker image](#converting-a-git-application-to-a-docker-image)).
 - **CI Dockerfile:** `backend/Dockerfile.watchdog`; Coolify does not build it.
 - **Ports/domains:** none. This resource has **no public port** and no domain;
-  it only makes outbound HTTPS requests to Discord, Telegram, and the API.
+  it only makes outbound HTTPS requests to Discord, Telegram, WebPush push
+  services, and the API.
 - **Restart policy:** always.
 - **Deployment:** manual deployments only.
 - **Replicas:** one. The matcher advances `alert_scan_state`, the dispatcher
@@ -2256,6 +2315,9 @@ every 60 s; these are configurable below.
 | `API_BASE_URL` | `http://<api-service>:8080`; internal API service name, not the public domain |
 | `PUBLIC_BASE_URL` | `https://<host>`; public frontend origin used in alert deep links. Production rejects empty, localhost, loopback, private, and plain-HTTP origins. |
 | `RF_ENV` | `production`; an explicitly empty `RF_ENV=` is rejected, and the watchdog refuses to start unless `PUBLIC_BASE_URL` is a public `https://` origin |
+| `WEBPUSH_VAPID_PUBLIC_KEY` | Same base64url VAPID public key as `rf-api`; Coolify only |
+| `WEBPUSH_VAPID_PRIVATE_KEY` | Same base64url VAPID private key as `rf-api` (secret, Coolify only, redacted from `Debug`) |
+| `WEBPUSH_SUBJECT` | Optional VAPID contact URI (`mailto:...`) used for the `sub` claim |
 | `WATCHDOG_HEALTHCHECK_URL` | External dead-man switch ping URL; one healthcheck per watchdog, separate from the backup jobs |
 | `TELEGRAM_BOT_TOKEN` | Bot token from BotFather; secret, Coolify only |
 | `WATCHDOG_ADMIN_DISCORD_WEBHOOK` | Admin health-alert Discord webhook; secret, Coolify only |
@@ -2273,12 +2335,19 @@ Use the limited `rf_watchdog` URL, never the `rf_owner` migration credentials.
 The watchdog has DML access only to `watchdogs`, `alert_events`, and
 `alert_scan_state`. It reads `worker_heartbeats`, `station_history`,
 `station_channel_state_history`, `live_repeater_history`, `live_repeaters`,
-`ingest_runs`, and `stations`; it has no write access to those tables, to the
-`*_state_history` tables, to `users`, `sessions`, or `watchdog_feed_tokens`.
-`TELEGRAM_BOT_TOKEN` and `WATCHDOG_ADMIN_DISCORD_WEBHOOK` are secrets; keep them
-in Coolify and never in the repository or build logs. If no admin channel is
-configured, the health loop logs a warning and continues. Telegram delivery
-needs both `TELEGRAM_BOT_TOKEN` and a numeric/`@channel` target on the watchdog.
+`ingest_runs`, and `stations`; it can read/update/delete
+`push_subscriptions` (delivery stats and stale-endpoint cleanup) but never
+`INSERT`. It has no write access to those tables, to the `*_state_history`
+tables, to `users`, `sessions`, or `watchdog_feed_tokens`.
+`TELEGRAM_BOT_TOKEN`, `WATCHDOG_ADMIN_DISCORD_WEBHOOK`, and
+`WEBPUSH_VAPID_PRIVATE_KEY` are secrets; keep them in Coolify and never in the
+repository or build logs. If no admin channel is configured, the health loop
+logs a warning and continues. Telegram delivery needs both
+`TELEGRAM_BOT_TOKEN` and a numeric/`@channel` target on the watchdog. WebPush
+watchdogs have no endpoint; the bot loads the owner's subscriptions, re-checks
+the push-service allowlist, encrypts the JSON payload, signs with VAPID, and
+deletes 404/410 subscriptions. Each user may register at most 10 subscriptions,
+and the frontend must be served over HTTPS for the browser Push API.
 
 The health loop checks the newest `ingest_runs` row for every source in
 `WATCHDOG_INGEST_SOURCES`. It alerts the admin channel when a source has no run,
@@ -3057,15 +3126,15 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 49). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 50). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
 `0041_bts_site_aliases.sql`, `0042_bts_operator_aliases.sql`,
 `0043_bts_match_overrides.sql`, `0044_bts_site_events.sql`,
 `0045_expansion_time_analytics.sql`, `0046_saved_views_favorites.sql`,
-`0047_watchdog_targets.sql`, `0048_watchdog_schedule_digest.sql`, and
-`0049_watchdog_feed_tokens.sql`.
+`0047_watchdog_targets.sql`, `0048_watchdog_schedule_digest.sql`,
+`0049_watchdog_feed_tokens.sql`, and `0050_webpush_subscriptions.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell

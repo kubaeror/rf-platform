@@ -161,7 +161,8 @@ rf-platform/
     │   ├── 0046_saved_views_favorites.sql
     │   ├── 0047_watchdog_targets.sql
     │   ├── 0048_watchdog_schedule_digest.sql
-    │   └── 0049_watchdog_feed_tokens.sql
+    │   ├── 0049_watchdog_feed_tokens.sql
+    │   └── 0050_webpush_subscriptions.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -906,6 +907,9 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `SONDEHUB_ONCE_SECS` | Duration of a `--once` SondeHub stream, default `30`. |
 | `API_BASE_URL` | API base URL used by the watchdog health loop, default `http://api:8080`. |
 | `PUBLIC_BASE_URL` | Public frontend origin used for absolute links in the Atom alert feed and watchdog alert deep links, default `http://localhost:5173` for the watchdog. On the API it is optional: when unset, the Atom feed uses relative self and entry links; set an `https://` origin to make them absolute. In production the watchdog requires a public `https://` origin; empty, localhost, loopback, and private addresses are rejected. |
+| `WEBPUSH_VAPID_PUBLIC_KEY` | Base64url VAPID public key (at least 80 characters) shared by `rf-api` and `rf-watchdog`. Generate with `npx web-push generate-vapid-keys`; leave empty locally, set it in Coolify only, and never commit a real key. |
+| `WEBPUSH_VAPID_PRIVATE_KEY` | Base64url VAPID private key for `rf-watchdog` (signing). Secret, Coolify only, redacted from `Debug`; never commit a real key. If either VAPID key is missing or the public key is malformed, `/api/v1/push/config` reports `enabled: false` and watchdog WebPush events fail with `webpush_not_configured` instead of crashing. |
+| `WEBPUSH_SUBJECT` | Optional VAPID contact URI, usually `mailto:admin@example.org`; not a secret. Used in the `sub` claim of signed push requests. |
 | `WATCHDOG_HEALTHCHECK_URL` | Optional external dead-man switch. The watchdog sends a `GET` after every completed health pass (5 s timeout); a failed ping only logs a warning. |
 | `TELEGRAM_BOT_TOKEN` | Telegram bot token for watchdog delivery; empty locally, Coolify secret in production. |
 | `WATCHDOG_ADMIN_DISCORD_WEBHOOK` | Discord webhook for watchdog health alerts; empty locally, Coolify secret in production. |
@@ -925,7 +929,7 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0049` (`EXPECTED_SCHEMA_VERSION` 49).
+The current schema is migration `0050` (`EXPECTED_SCHEMA_VERSION` 50).
 Migration `0045` adds only read-path indexes for the changes feed and
 historical station diff (snapshot/date/station indexes on the state-history
 tables and `bts_site_events`; no grant changes). Migration `0046` adds the
@@ -940,6 +944,10 @@ nullable paired `quiet_hours_start_min`/`quiet_hours_end_min` columns, fixed
 changes). Migration `0049` adds the API-owned `watchdog_feed_tokens` table
 (one rotating Atom feed token per user, storing only a SHA-256 token hash:
 `rf_api` DML, `rf_backup` SELECT, explicit denial for all other roles and
+PUBLIC; no new roles or sequences). Migration `0050` adds the API-owned
+`push_subscriptions` table (per-user WebPush endpoints with browser keys and
+delivery statistics: `rf_api` DML, `rf_watchdog` SELECT/UPDATE/DELETE without
+INSERT, `rf_backup` SELECT, explicit denial for every other service role and
 PUBLIC; no new roles or sequences).
 The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
 rows, and the `/admin/data-status` worker list has the same 39 rows; the
@@ -1564,7 +1572,7 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0049`
+secrets and must never be baked into the image or CI. Deploy migration `0050`
 first, then the API/frontend release, then the twenty-four deployable Phase B/C
 worker apps (including `rf-bts-matcher` with `WORKER_SOURCE=bts-matcher` — the
 DB-only derived matcher, image-only, key-free, no `OPENCELLID_API_KEY`). Deploy
@@ -1981,7 +1989,10 @@ make watchdog-once
 ```
 
 `watchdog-once` is a manual smoke/operations helper, not part of `make smoke`.
-The test suite uses local mock servers and never contacts Discord or Telegram.
+The test suite uses local mock servers and never contacts Discord, Telegram, or a
+real push service. WebPush tests generate throwaway VAPID/subscription keys at
+runtime and send through a test-only sender wrapper against localhost; the
+production endpoint allowlist is not weakened.
 
 Watchdog environment variables:
 
@@ -1991,6 +2002,9 @@ Watchdog environment variables:
 | `API_BASE_URL` | API base URL for health probes, default `http://api:8080`. |
 | `PUBLIC_BASE_URL` | Public frontend origin used in alert deep links, default `http://localhost:5173`; in production it must be a public `https://` origin, and empty, localhost, loopback, or private addresses are rejected. |
 | `RF_ENV` | `development` (default) or `production`. With `production`, the watchdog refuses to start unless `PUBLIC_BASE_URL` is a public `https://` origin. An explicitly empty `RF_ENV=` is rejected. |
+| `WEBPUSH_VAPID_PUBLIC_KEY` | Base64url VAPID public key shared with the API; empty locally, Coolify only in production. |
+| `WEBPUSH_VAPID_PRIVATE_KEY` | Base64url VAPID private key for signing push requests; secret, Coolify only, redacted from `Debug`. |
+| `WEBPUSH_SUBJECT` | Optional VAPID contact URI (`mailto:...`) used as the `sub` claim. |
 | `WATCHDOG_HEALTHCHECK_URL` | Optional external dead-man switch URL pinged after every completed health pass; a failed ping only warns. |
 | `TELEGRAM_BOT_TOKEN` | Bot token for Telegram delivery; secret, Coolify only. |
 | `WATCHDOG_ADMIN_DISCORD_WEBHOOK` | Admin health-alert Discord webhook; secret, Coolify only. |
@@ -2047,7 +2061,7 @@ data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `49`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `50`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is
@@ -2620,8 +2634,14 @@ stops when the tab is hidden.
 | `POST` | `/api/v1/watchdogs/feed-token` | Create or rotate the caller's Atom feed token; `201` with `{ token, feed_path, created_at }`, where `token` is returned only in this response. Requires session auth and CSRF. |
 | `DELETE` | `/api/v1/watchdogs/feed-token` | Revoke the caller's Atom feed token; `204`, idempotent. Requires session auth and CSRF. |
 | `GET` | `/api/v1/feeds/watchdogs/{token}.atom` | Public Atom 1.0 feed of up to 50 recent alerts for the token owner; no session/CSRF; `404` JSON error envelope for invalid, unknown, rotated, or revoked tokens; always `Cache-Control: no-store`. |
+| `GET` | `/api/v1/push/config` | `{ enabled, vapid_public_key }`; the public key is returned only when both VAPID keys are configured and valid. Requires session auth. |
+| `GET` | `/api/v1/push/subscriptions` | `{"items":[...]}` summaries `{ id, endpoint_host, created_at, last_success_at, last_failure_at, failure_count }`; never the full endpoint, p256dh, or auth. Requires session auth. |
+| `POST` | `/api/v1/push/subscriptions` | Register or refresh `{ endpoint, keys: { p256dh, auth }, user_agent? }`; `201` summary. `503 webpush_not_configured` when VAPID is disabled, `422 invalid_push_subscription` for a non-HTTPS/non-allowlisted endpoint or invalid keys, and `409 push_subscription_limit_reached` above 10 subscriptions per user. Requires session auth and CSRF. |
+| `DELETE` | `/api/v1/push/subscriptions/{id}` | Delete an owned subscription; `204`; another user's id is `404`. Requires session auth and CSRF. |
+| `POST` | `/api/v1/push/unsubscribe` | Delete the caller's subscription by `{ endpoint }` for logout; `204` idempotent. Requires session auth and CSRF. |
 
-Create/update accepts `name`, `channel_type` (`DISCORD_WEBHOOK` or `TELEGRAM`),
+Create/update accepts `name`, `channel_type` (`DISCORD_WEBHOOK`, `TELEGRAM`, or
+`WEBPUSH`),
 `target_endpoint`, `center`, `radius_meters`, `teryt_code`, `station_id`,
 `bts_site_key`, `freq_min_hz`, `freq_max_hz`, `event_types`, `is_active`,
 `quiet_hours_start_min`, `quiet_hours_end_min`, `quiet_hours_timezone`,
@@ -2639,14 +2659,53 @@ must exist in the current `bts_sites` layer otherwise `400 bts_site_not_found`.
 The targets compose with AND semantics; station and BTS targets may be combined
 or used alongside area/TERYT/frequency filters. On PATCH an omitted target
 stays unchanged and an explicit `null` clears it (clearing the last target is
-rejected). `WEBPUSH` is rejected with `422`. Summaries include `station_id`,
+rejected). `WEBPUSH` watchdogs have no `target_endpoint`: a supplied value is
+ignored and normalized to `""`, omitting it is valid, and summaries always
+return `target_endpoint: null` for `WEBPUSH`. Delivery goes to the owner's
+registered push subscriptions. Summaries include `station_id`,
 `station_name` (`COALESCE(station_name, callsign)` from the current station),
 `bts_site_key`, `bts_operator_key` from the current derived site,
 `quiet_hours_start_min`, `quiet_hours_end_min`, `quiet_hours_timezone`,
 `digest_enabled`, `digest_hour`, and `last_digest_at`, resolved without
-selecting raw source payloads. `target_endpoint` is returned only to the
-owner and is masked for other admins. Alert-event responses never include
-endpoints, payloads, or dedupe keys.
+selecting raw source payloads. For Discord/Telegram `target_endpoint` is
+returned only to the owner and is masked for other admins. Alert-event
+responses never include endpoints, payloads, or dedupe keys.
+
+### WebPush delivery and security
+
+WebPush uses VAPID (`WEBPUSH_VAPID_PUBLIC_KEY`, `WEBPUSH_VAPID_PRIVATE_KEY`,
+optional `WEBPUSH_SUBJECT`) with AES-128-GCM encrypted JSON payloads
+`{ title, body, url, tag }` (truncated to at most 2 KB with an ellipsis) and a
+300-second TTL. Generate one key pair for both the API and watchdog with
+`npx web-push generate-vapid-keys` (or openssl; see
+[`deploy/coolify.md`](deploy/coolify.md#webpush-vapid-keys)); never commit real
+keys. The API serves the public key only to authenticated sessions and returns
+`enabled: false` (with a warning, never a crash) when the keys are incomplete
+or malformed; the private key is redacted from `Debug` and logs.
+
+Push endpoints are accepted only when they are `https://` URLs with no
+userinfo, no non-standard port, no IP literal, length 12–2048, and a host from
+the exact allowlist `fcm.googleapis.com`,
+`updates.push.services.mozilla.com`, `web.push.apple.com`, or
+`*.notify.windows.com`. p256dh must be 16–256 and auth 8–128 unpadded base64url
+characters. The watchdog re-validates the endpoint allowlist immediately before
+every send (SSRF defense-in-depth), and never logs endpoints, keys, or VAPID
+secrets. Each user may store at most 10 subscriptions; registration, password,
+and endpoint material are never returned by list responses (only
+`endpoint_host`). The browser and service worker require a secure context, so
+the frontend must be served over HTTPS in production.
+
+A `WEBPUSH` alert is sent to every subscription of the watchdog owner: any 2xx
+marks the event `SENT` and updates `last_success_at` (resetting
+`failure_count`); 404/410 deletes the stale subscription and continues; 5xx,
+timeouts, and network failures retry on the shared schedule (60 s, 5 min,
+15 min, 1 h, 6 h); 429 honors the provider `Retry-After`; other 4xx fail
+permanently. If no subscription exists the event is `SKIPPED`
+(`webpush_no_subscription`), if all subscriptions are gone it is `SKIPPED`
+(`webpush_subscription_gone`), and missing VAPID configuration fails the event
+with `webpush_not_configured`. A daily digest is delivered as one combined
+notification per subscription with the same retry/failure rules; `TEST`
+alerts bypass quiet hours and digests and exercise the same WebPush path.
 
 ### Saved map views and favorites
 

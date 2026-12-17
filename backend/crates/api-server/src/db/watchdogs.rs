@@ -209,14 +209,19 @@ impl WatchdogRow {
     }
 
     /// Build the wire shape. The endpoint is populated only for its owner;
-    /// every other caller receives `target_masked: true`.
+    /// every other caller receives `target_masked: true`. WebPush watchdogs
+    /// have no endpoint (subscriptions are managed separately), so their
+    /// summary always carries `target_endpoint: null`.
     pub fn to_summary(&self, include_target_endpoint: bool) -> WatchdogSummary {
+        let has_endpoint =
+            !self.channel_type.eq_ignore_ascii_case("WEBPUSH") && !self.target_endpoint.is_empty();
         WatchdogSummary {
             id: self.id,
             name: self.name.clone(),
             channel_type: self.channel_type.clone(),
-            target_endpoint: include_target_endpoint.then(|| self.target_endpoint.clone()),
-            target_masked: !include_target_endpoint,
+            target_endpoint: (include_target_endpoint && has_endpoint)
+                .then(|| self.target_endpoint.clone()),
+            target_masked: !include_target_endpoint && has_endpoint,
             center: self.center(),
             radius_meters: self.radius_meters,
             teryt_code: self.teryt_code.clone(),

@@ -87,8 +87,9 @@ pub enum DeliveryOutcome {
     Permanent(String),
 }
 
-/// Map a watchdog row to its delivery target. `WEBPUSH` and unknown channel
-/// types are not deliverable in Step 6.
+/// Map a watchdog row to its Discord/Telegram delivery target. `WEBPUSH` is
+/// handled separately by the dispatcher through the user's subscriptions, and
+/// unknown channel types are not deliverable.
 pub fn target_from_watchdog(watchdog: &WatchdogRow) -> Option<DeliveryTarget> {
     target_from_channel(&watchdog.channel_type, &watchdog.target_endpoint)
 }
@@ -246,7 +247,7 @@ async fn classify_response(response: reqwest::Response) -> DeliveryOutcome {
 /// Read at most [`MAX_RESPONSE_BODY_BYTES`] of an error response. The body is
 /// only used for a short description, so an unbounded `text()` is unnecessary
 /// and lets a bad endpoint exhaust dispatcher memory.
-async fn read_response_body(mut response: reqwest::Response) -> String {
+pub(crate) async fn read_response_body(mut response: reqwest::Response) -> String {
     let mut body = Vec::new();
     loop {
         if body.len() >= MAX_RESPONSE_BODY_BYTES {
@@ -388,7 +389,7 @@ fn transport_failure(error: &reqwest::Error) -> DeliveryOutcome {
     }
 }
 
-fn parse_retry_after(body: &str, header: Option<&str>) -> Duration {
+pub(crate) fn parse_retry_after(body: &str, header: Option<&str>) -> Duration {
     let value = serde_json::from_str::<Value>(body).ok();
 
     if let Some(milliseconds) = value

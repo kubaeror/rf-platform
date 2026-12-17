@@ -425,28 +425,31 @@ fn validate_values(values: WatchdogValues) -> Result<WatchdogValues, ApiError> {
 
     let channel_type = values.channel_type.trim().to_ascii_uppercase();
     match channel_type.as_str() {
-        "DISCORD_WEBHOOK" | "TELEGRAM" => {}
-        "WEBPUSH" => {
-            return Err(ApiError::unprocessable(
-                "webpush watchdogs are not supported; use DISCORD_WEBHOOK or TELEGRAM",
-            ));
-        }
+        "DISCORD_WEBHOOK" | "TELEGRAM" | "WEBPUSH" => {}
         _ => {
             return Err(ApiError::unprocessable(
-                "channel_type must be DISCORD_WEBHOOK or TELEGRAM",
+                "channel_type must be DISCORD_WEBHOOK, TELEGRAM, or WEBPUSH",
             ));
         }
     }
 
-    let target_endpoint = values.target_endpoint.trim();
-    if target_endpoint.is_empty() {
-        return Err(ApiError::bad_request("target_endpoint must not be empty"));
-    }
-    match channel_type.as_str() {
-        "DISCORD_WEBHOOK" => validate_discord_webhook(target_endpoint)?,
-        "TELEGRAM" => validate_telegram_target(target_endpoint)?,
-        _ => unreachable!("channel type was validated above"),
-    }
+    let target_endpoint = if channel_type == "WEBPUSH" {
+        // WebPush watchdogs deliver to the owner's registered browser
+        // subscriptions; any supplied target endpoint is ignored and never
+        // persisted or returned in summaries.
+        ""
+    } else {
+        let endpoint = values.target_endpoint.trim();
+        if endpoint.is_empty() {
+            return Err(ApiError::bad_request("target_endpoint must not be empty"));
+        }
+        match channel_type.as_str() {
+            "DISCORD_WEBHOOK" => validate_discord_webhook(endpoint)?,
+            "TELEGRAM" => validate_telegram_target(endpoint)?,
+            _ => unreachable!("channel type was validated above"),
+        }
+        endpoint
+    };
 
     let center = match values.center {
         Some(point) => Some(validate_point(point)?),
@@ -772,8 +775,13 @@ mod tests {
     }
 
     #[test]
-    fn webpush_is_unprocessable_and_unknown_channels_are_rejected() {
-        assert!(validate_values(values("https://example.test/push", "WEBPUSH")).is_err());
+    fn webpush_is_accepted_with_ignored_endpoint_and_unknown_channels_are_rejected() {
+        let webpush = validate_values(values("https://example.test/push", "WEBPUSH"))
+            .expect("WebPush watchdogs are supported");
+        assert_eq!(webpush.channel_type, "WEBPUSH");
+        assert_eq!(webpush.target_endpoint, "");
+        let empty = validate_values(values("", "WEBPUSH")).expect("empty target is fine");
+        assert_eq!(empty.target_endpoint, "");
         assert!(validate_values(values("123", "EMAIL")).is_err());
     }
 

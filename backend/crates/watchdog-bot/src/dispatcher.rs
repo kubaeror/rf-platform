@@ -19,6 +19,10 @@ use uuid::Uuid;
 use crate::config::Config;
 use crate::delivery::{AlertEventRow, DeliveryOutcome, deliver, target_from_channel};
 use crate::schedule::{is_quiet, next_quiet_end};
+use crate::webpush::{
+    PushOutcome, PushSender, PushSubscription, WebPushSender, build_alert_payload,
+    serialize_payload,
+};
 
 /// Maximum events claimed by one dispatcher pass.
 pub const BATCH_SIZE: i64 = 50;
@@ -153,6 +157,18 @@ pub async fn run_dispatcher_with_shutdown_at(
     shutdown: &watch::Receiver<bool>,
     now: DateTime<Utc>,
 ) -> anyhow::Result<usize> {
+    let sender = WebPushSender { client, config };
+    run_dispatcher_with_shutdown_at_sender(pool, config, client, shutdown, now, &sender).await
+}
+
+async fn run_dispatcher_with_shutdown_at_sender(
+    pool: &PgPool,
+    config: &Config,
+    client: &reqwest::Client,
+    shutdown: &watch::Receiver<bool>,
+    now: DateTime<Utc>,
+    push_sender: &dyn PushSender,
+) -> anyhow::Result<usize> {
     let max_rows = usize::try_from(BATCH_SIZE).unwrap_or(usize::MAX);
     let mut processed = 0;
 
@@ -177,7 +193,7 @@ pub async fn run_dispatcher_with_shutdown_at(
             break;
         };
 
-        process_row(&mut tx, client, config, row, now).await?;
+        process_row(&mut tx, client, config, row, now, push_sender).await?;
         tx.commit()
             .await
             .context("committing dispatcher transaction")?;
@@ -193,6 +209,7 @@ async fn process_row(
     config: &Config,
     row: QueuedAlertRow,
     now: DateTime<Utc>,
+    push_sender: &dyn PushSender,
 ) -> anyhow::Result<()> {
     let event = row.event;
 
@@ -219,6 +236,14 @@ async fn process_row(
             "alert event deferred during quiet hours"
         );
         return Ok(());
+    }
+
+    let is_webpush = row
+        .channel_type
+        .as_deref()
+        .is_some_and(|channel_type| channel_type.eq_ignore_ascii_case("WEBPUSH"));
+    if is_webpush {
+        return process_webpush_event(tx, config, &event, push_sender, now).await;
     }
 
     let target = row
@@ -320,6 +345,212 @@ async fn process_row(
     Ok(())
 }
 
+async fn process_webpush_event(
+    tx: &mut Transaction<'_, Postgres>,
+    config: &Config,
+    event: &AlertEventRow,
+    sender: &dyn PushSender,
+    now: DateTime<Utc>,
+) -> anyhow::Result<()> {
+    if !config.webpush_enabled() {
+        let attempts = event.attempts.saturating_add(1);
+        sqlx::query(
+            "UPDATE alert_events \
+             SET status = 'FAILED', attempts = $2, error = $3 \
+             WHERE id = $1",
+        )
+        .bind(event.id)
+        .bind(attempts)
+        .bind("webpush_not_configured")
+        .execute(&mut **tx)
+        .await
+        .context("marking WebPush event failed without configuration")?;
+        tracing::warn!(
+            event_id = %event.id,
+            "WebPush alert failed: webpush_not_configured"
+        );
+        return Ok(());
+    }
+
+    let subscriptions: Vec<PushSubscription> = sqlx::query_as(
+        "SELECT id, endpoint, p256dh, auth FROM push_subscriptions \
+         WHERE user_id = $1 ORDER BY created_at, id",
+    )
+    .bind(event.user_id)
+    .fetch_all(&mut **tx)
+    .await
+    .context("loading user push subscriptions")?;
+
+    if subscriptions.is_empty() {
+        return skip_event(tx, event.id, "webpush_no_subscription").await;
+    }
+
+    let payload = serialize_payload(&build_alert_payload(event, &config.public_base_url));
+    let mut delivered = false;
+    let mut transient_reason: Option<String> = None;
+    let mut retry_after: Option<Duration> = None;
+    let mut permanent_reason: Option<String> = None;
+    let mut gone = false;
+
+    for subscription in &subscriptions {
+        match sender.send(&payload, subscription).await {
+            PushOutcome::Success => {
+                delivered = true;
+                sqlx::query(
+                    "UPDATE push_subscriptions \
+                     SET last_success_at = $2, failure_count = 0 WHERE id = $1",
+                )
+                .bind(subscription.id)
+                .bind(now)
+                .execute(&mut **tx)
+                .await
+                .context("recording WebPush success")?;
+            }
+            PushOutcome::Gone => {
+                gone = true;
+                sqlx::query("DELETE FROM push_subscriptions WHERE id = $1")
+                    .bind(subscription.id)
+                    .execute(&mut **tx)
+                    .await
+                    .context("removing stale WebPush subscription")?;
+                tracing::info!(
+                    subscription_id = %subscription.id,
+                    "removed stale WebPush subscription"
+                );
+            }
+            PushOutcome::RateLimited(after) => {
+                record_webpush_failure(tx, subscription.id, now).await?;
+                if after > Duration::ZERO {
+                    retry_after = Some(retry_after.map_or(after, |current| current.max(after)));
+                }
+                transient_reason.get_or_insert_with(|| "HTTP 429".to_string());
+            }
+            PushOutcome::TransientFailure(reason) => {
+                record_webpush_failure(tx, subscription.id, now).await?;
+                transient_reason.get_or_insert(reason);
+            }
+            PushOutcome::PermanentFailure(reason) => {
+                record_webpush_failure(tx, subscription.id, now).await?;
+                permanent_reason.get_or_insert(reason);
+            }
+        }
+    }
+
+    if delivered {
+        sqlx::query(
+            "UPDATE alert_events \
+             SET status = 'SENT', sent_at = clock_timestamp(), \
+                 attempts = attempts + 1, error = NULL \
+             WHERE id = $1",
+        )
+        .bind(event.id)
+        .execute(&mut **tx)
+        .await
+        .context("marking WebPush alert event sent")?;
+        tracing::debug!(event_id = %event.id, "WebPush alert event delivered");
+        return Ok(());
+    }
+
+    if let Some(reason) = transient_reason {
+        let attempts = event.attempts.saturating_add(1);
+        let after = retry_after.unwrap_or(Duration::ZERO);
+        match retry_decision(attempts, max_attempts(config), after) {
+            RetryDecision::Fail => {
+                let error = retry_error(&reason, true);
+                sqlx::query(
+                    "UPDATE alert_events \
+                     SET status = 'FAILED', attempts = $2, error = $3 \
+                     WHERE id = $1",
+                )
+                .bind(event.id)
+                .bind(attempts)
+                .bind(&error)
+                .execute(&mut **tx)
+                .await
+                .context("marking WebPush event failed")?;
+                tracing::warn!(
+                    event_id = %event.id,
+                    attempts,
+                    reason,
+                    "WebPush alert event exhausted delivery attempts"
+                );
+            }
+            RetryDecision::Retry(delay) => {
+                let next_attempt_at = now
+                    + chrono::Duration::from_std(delay)
+                        .unwrap_or_else(|_| chrono::Duration::hours(6));
+                let error = retry_error(&reason, false);
+                sqlx::query(
+                    "UPDATE alert_events \
+                     SET attempts = $2, next_attempt_at = $3, error = $4 \
+                     WHERE id = $1",
+                )
+                .bind(event.id)
+                .bind(attempts)
+                .bind(next_attempt_at)
+                .bind(&error)
+                .execute(&mut **tx)
+                .await
+                .context("scheduling WebPush alert retry")?;
+                tracing::warn!(
+                    event_id = %event.id,
+                    attempts,
+                    delay_secs = delay.as_secs_f64(),
+                    reason,
+                    "WebPush alert event scheduled for retry"
+                );
+            }
+        }
+        return Ok(());
+    }
+
+    if let Some(reason) = permanent_reason {
+        let attempts = event.attempts.saturating_add(1);
+        sqlx::query(
+            "UPDATE alert_events \
+             SET status = 'FAILED', attempts = $2, error = $3 \
+             WHERE id = $1",
+        )
+        .bind(event.id)
+        .bind(attempts)
+        .bind(&reason)
+        .execute(&mut **tx)
+        .await
+        .context("marking WebPush event permanently failed")?;
+        tracing::warn!(
+            event_id = %event.id,
+            attempts,
+            "WebPush alert event failed permanently"
+        );
+        return Ok(());
+    }
+
+    let reason = if gone {
+        "webpush_subscription_gone"
+    } else {
+        "webpush_no_subscription"
+    };
+    skip_event(tx, event.id, reason).await
+}
+
+async fn record_webpush_failure(
+    tx: &mut Transaction<'_, Postgres>,
+    subscription_id: Uuid,
+    now: DateTime<Utc>,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE push_subscriptions \
+         SET last_failure_at = $2, failure_count = failure_count + 1 \
+         WHERE id = $1",
+    )
+    .bind(subscription_id)
+    .bind(now)
+    .execute(&mut **tx)
+    .await
+    .context("recording WebPush failure")?;
+    Ok(())
+}
+
 async fn skip_event(
     tx: &mut Transaction<'_, Postgres>,
     event_id: Uuid,
@@ -355,11 +586,13 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use chrono::DateTime;
+    use serde_json::Value;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio::sync::watch;
 
     use super::*;
+    use crate::webpush::test_support::{LocalPushSender, generated_subscription_keys};
 
     struct MockReply {
         status: &'static str,
@@ -623,6 +856,49 @@ mod tests {
         .fetch_one(pool)
         .await
         .expect("alert event is loaded")
+    }
+
+    async fn insert_push_subscription(pool: &PgPool, user_id: Uuid, endpoint: &str) -> Uuid {
+        let (p256dh, auth) = generated_subscription_keys();
+        sqlx::query_scalar(
+            "INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth) \
+             VALUES ($1, $2, $3, $4) RETURNING id",
+        )
+        .bind(user_id)
+        .bind(endpoint)
+        .bind(p256dh)
+        .bind(auth)
+        .fetch_one(pool)
+        .await
+        .expect("push subscription is inserted")
+    }
+
+    async fn subscription_state(
+        pool: &PgPool,
+        id: Uuid,
+    ) -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>, i32) {
+        sqlx::query_as(
+            "SELECT last_success_at, last_failure_at, failure_count \
+             FROM push_subscriptions WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .expect("push subscription state query")
+        .unwrap_or((None, None, 0))
+    }
+
+    async fn run_dispatcher_sender(
+        pool: &PgPool,
+        config: &Config,
+        sender: &dyn PushSender,
+        now: DateTime<Utc>,
+    ) -> usize {
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let client = delivery_client().expect("delivery client");
+        run_dispatcher_with_shutdown_at_sender(pool, config, &client, &shutdown_rx, now, sender)
+            .await
+            .expect("WebPush dispatcher pass")
     }
 
     #[test]
@@ -1172,5 +1448,280 @@ mod tests {
         assert_eq!(status, "SENT");
         assert_eq!(attempts, 1);
         assert!(sent_at.is_some());
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn dispatcher_webpush_missing_config_fails_and_no_subscription_skips(pool: PgPool) {
+        let user = create_user(&pool, "dispatcher-webpush-config").await;
+        let watchdog = create_watchdog_with_channel(&pool, user, "WEBPUSH", "").await;
+        let (base, server) = spawn_server(Vec::new()).await;
+        let sender = LocalPushSender::new(base);
+
+        // Missing VAPID configuration fails permanently before any send.
+        let event = insert_event(&pool, watchdog, user, &"a1".repeat(32)).await;
+        let processed = run_dispatcher_sender(&pool, &test_config(), &sender, Utc::now()).await;
+        assert_eq!(processed, 1);
+        assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+        let (status, attempts, sent_at, _, error) = event_state(&pool, event).await;
+        assert_eq!(status, "FAILED");
+        assert_eq!(attempts, 1);
+        assert!(sent_at.is_none());
+        assert!(
+            error.unwrap_or_default().contains("webpush_not_configured"),
+            "error must identify the missing WebPush config"
+        );
+
+        // With VAPID configured but no browser subscription, the event is
+        // skipped with a clear reason.
+        let config = sender.config.clone();
+        let event = insert_event(&pool, watchdog, user, &"a2".repeat(32)).await;
+        let processed = run_dispatcher_sender(&pool, &config, &sender, Utc::now()).await;
+        assert_eq!(processed, 1);
+        let (status, attempts, sent_at, _, error) = event_state(&pool, event).await;
+        assert_eq!(status, "SKIPPED");
+        assert_eq!(attempts, 0);
+        assert!(sent_at.is_none());
+        assert_eq!(error.as_deref(), Some("webpush_no_subscription"));
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn dispatcher_webpush_success_updates_stats_and_410_removes_subscription(pool: PgPool) {
+        let user = create_user(&pool, "dispatcher-webpush-success").await;
+        let watchdog = create_watchdog_with_channel(&pool, user, "WEBPUSH", "").await;
+        let first = insert_push_subscription(
+            &pool,
+            user,
+            "https://fcm.googleapis.com/fcm/send/first-token",
+        )
+        .await;
+        let stale = insert_push_subscription(
+            &pool,
+            user,
+            "https://fcm.googleapis.com/fcm/send/stale-token",
+        )
+        .await;
+
+        let (base, server) = spawn_server(vec![
+            MockReply {
+                status: "201 Created",
+                body: "",
+            },
+            MockReply {
+                status: "410 Gone",
+                body: "{}",
+            },
+            MockReply {
+                status: "201 Created",
+                body: "",
+            },
+        ])
+        .await;
+        let sender = LocalPushSender::new(base);
+        let config = sender.config.clone();
+
+        let event = insert_event_due(&pool, watchdog, user, &"b1".repeat(32), -2.0).await;
+        let before = Utc::now();
+        let processed = run_dispatcher_sender(&pool, &config, &sender, before).await;
+        assert_eq!(processed, 1);
+        assert_eq!(server.requests.load(Ordering::SeqCst), 2);
+        let (status, attempts, sent_at, _, error) = event_state(&pool, event).await;
+        assert_eq!(status, "SENT");
+        assert_eq!(attempts, 1);
+        assert!(sent_at.is_some());
+        assert!(error.is_none());
+
+        let (success_at, failure_at, failure_count) = subscription_state(&pool, first).await;
+        assert!(
+            success_at.is_some(),
+            "successful subscription stats updated"
+        );
+        assert!(failure_at.is_none());
+        assert_eq!(failure_count, 0);
+        let stale_exists = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM push_subscriptions WHERE id = $1)",
+        )
+        .bind(stale)
+        .fetch_one(&pool)
+        .await
+        .expect("stale lookup");
+        assert!(!stale_exists, "410 must delete the stale subscription");
+
+        // A second event only targets the surviving subscription.
+        let second = insert_event_due(&pool, watchdog, user, &"b2".repeat(32), -1.0).await;
+        let processed = run_dispatcher_sender(&pool, &config, &sender, Utc::now()).await;
+        assert_eq!(processed, 1);
+        assert_eq!(server.requests.load(Ordering::SeqCst), 3);
+        let (status, attempts, _, _, _) = event_state(&pool, second).await;
+        assert_eq!(status, "SENT");
+        assert_eq!(attempts, 1);
+
+        let payloads = sender.payloads();
+        assert_eq!(payloads.len(), 3);
+        let payload: Value = serde_json::from_str(&payloads[0]).expect("WebPush JSON payload");
+        for key in ["title", "body", "url", "tag"] {
+            assert!(payload.get(key).is_some(), "missing payload key {key}");
+        }
+        assert!(payload["title"].as_str().unwrap().contains("Nowa stacja"));
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn dispatcher_webpush_transient_and_429_reschedule(pool: PgPool) {
+        let user = create_user(&pool, "dispatcher-webpush-retry").await;
+        let watchdog = create_watchdog_with_channel(&pool, user, "WEBPUSH", "").await;
+        let subscription = insert_push_subscription(
+            &pool,
+            user,
+            "https://fcm.googleapis.com/fcm/send/retry-token",
+        )
+        .await;
+        let (base, server) = spawn_server(vec![
+            MockReply {
+                status: "500 Internal Server Error",
+                body: "oops",
+            },
+            MockReply {
+                status: "429 Too Many Requests",
+                body: r#"{"retry_after": 90}"#,
+            },
+        ])
+        .await;
+        let sender = LocalPushSender::new(base);
+        let config = sender.config.clone();
+
+        let event = insert_event(&pool, watchdog, user, &"c1".repeat(32)).await;
+        let before = Utc::now();
+        let processed = run_dispatcher_sender(&pool, &config, &sender, before).await;
+        assert_eq!(processed, 1);
+        assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+        let (status, attempts, sent_at, next_attempt_at, error) = event_state(&pool, event).await;
+        assert_eq!(status, "PENDING");
+        assert_eq!(attempts, 1);
+        assert!(sent_at.is_none());
+        assert!(
+            next_attempt_at >= before + chrono::Duration::seconds(50),
+            "first retry uses the normal schedule, got {next_attempt_at}"
+        );
+        let error = error.unwrap_or_default();
+        assert!(error.contains("retryable delivery failure"), "{error}");
+        assert!(error.contains("HTTP 500"), "{error}");
+        let (_, failure_at, failure_count) = subscription_state(&pool, subscription).await;
+        assert!(failure_at.is_some());
+        assert_eq!(failure_count, 1);
+
+        sqlx::query("UPDATE alert_events SET next_attempt_at = now() WHERE id = $1")
+            .bind(event)
+            .execute(&pool)
+            .await
+            .expect("event due again");
+        let before_429 = Utc::now();
+        let processed = run_dispatcher_sender(&pool, &config, &sender, before_429).await;
+        assert_eq!(processed, 1);
+        assert_eq!(server.requests.load(Ordering::SeqCst), 2);
+        let (status, attempts, _, next_attempt_at, error) = event_state(&pool, event).await;
+        assert_eq!(status, "PENDING");
+        assert_eq!(attempts, 2);
+        assert!(
+            next_attempt_at >= before_429 + chrono::Duration::seconds(80),
+            "provider retry_after must override the schedule, got {next_attempt_at}"
+        );
+        assert!(
+            next_attempt_at <= Utc::now() + chrono::Duration::seconds(100),
+            "provider retry_after must not be extended, got {next_attempt_at}"
+        );
+        let error = error.unwrap_or_default();
+        assert!(error.contains("HTTP 429"), "{error}");
+        let (_, _, failure_count) = subscription_state(&pool, subscription).await;
+        assert_eq!(failure_count, 2);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn dispatcher_webpush_permanent_failure_all_gone_and_test_alert(pool: PgPool) {
+        let user = create_user(&pool, "dispatcher-webpush-terminal").await;
+        let watchdog = create_watchdog_with_channel(&pool, user, "WEBPUSH", "").await;
+        let first = insert_push_subscription(
+            &pool,
+            user,
+            "https://fcm.googleapis.com/fcm/send/permanent-token",
+        )
+        .await;
+
+        let (base, server) = spawn_server(vec![
+            MockReply {
+                status: "400 Bad Request",
+                body: "{}",
+            },
+            MockReply {
+                status: "404 Not Found",
+                body: "{}",
+            },
+            MockReply {
+                status: "202 Accepted",
+                body: "",
+            },
+        ])
+        .await;
+        let sender = LocalPushSender::new(base);
+        let config = sender.config.clone();
+
+        let event = insert_event(&pool, watchdog, user, &"d1".repeat(32)).await;
+        let processed = run_dispatcher_sender(&pool, &config, &sender, Utc::now()).await;
+        assert_eq!(processed, 1);
+        let (status, attempts, _, _, error) = event_state(&pool, event).await;
+        assert_eq!(status, "FAILED");
+        assert_eq!(attempts, 1);
+        assert!(error.unwrap_or_default().contains("HTTP 400"));
+        let (_, failure_at, failure_count) = subscription_state(&pool, first).await;
+        assert!(failure_at.is_some());
+        assert_eq!(failure_count, 1);
+
+        // A 404 with no other subscription removes the row and skips the event.
+        let event = insert_event(&pool, watchdog, user, &"d2".repeat(32)).await;
+        let processed = run_dispatcher_sender(&pool, &config, &sender, Utc::now()).await;
+        assert_eq!(processed, 1);
+        assert_eq!(server.requests.load(Ordering::SeqCst), 2);
+        let (status, attempts, _, _, error) = event_state(&pool, event).await;
+        assert_eq!(status, "SKIPPED");
+        assert_eq!(attempts, 0);
+        assert_eq!(error.as_deref(), Some("webpush_subscription_gone"));
+        let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM push_subscriptions")
+            .fetch_one(&pool)
+            .await
+            .expect("count subscriptions");
+        assert_eq!(remaining, 0);
+
+        // TEST alerts use the same WebPush path and deliver immediately.
+        let fresh = insert_push_subscription(
+            &pool,
+            user,
+            "https://fcm.googleapis.com/fcm/send/test-token",
+        )
+        .await;
+        let now = DateTime::parse_from_rfc3339("2026-12-17T23:30:00Z")
+            .expect("fixed now")
+            .with_timezone(&Utc);
+        set_watchdog_schedule(&pool, watchdog, Some(22 * 60), Some(7 * 60), false, 8).await;
+        let test_event = insert_event_with_type_at(
+            &pool,
+            watchdog,
+            user,
+            &"d3".repeat(32),
+            "TEST",
+            now - chrono::Duration::minutes(1),
+        )
+        .await;
+        let processed = run_dispatcher_sender(&pool, &config, &sender, now).await;
+        assert_eq!(processed, 1);
+        assert_eq!(server.requests.load(Ordering::SeqCst), 3);
+        let (status, attempts, sent_at, _, error) = event_state(&pool, test_event).await;
+        assert_eq!(status, "SENT");
+        assert_eq!(attempts, 1);
+        assert!(sent_at.is_some());
+        assert!(error.is_none());
+        let (success_at, _, _) = subscription_state(&pool, fresh).await;
+        assert!(success_at.is_some());
     }
 }

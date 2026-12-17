@@ -2529,6 +2529,9 @@ impl std::fmt::Debug for WatchdogSummary {
 pub struct WatchdogCreateRequest {
     pub name: String,
     pub channel_type: String,
+    /// Empty/omitted for `WEBPUSH` (subscriptions are managed separately);
+    /// required for Discord/Telegram and validated in the route.
+    #[serde(default)]
     pub target_endpoint: String,
     pub center: Option<GeoPoint>,
     pub radius_meters: Option<i32>,
@@ -2686,6 +2689,79 @@ pub struct WatchdogQuery {
 pub struct AlertEventQuery {
     pub limit: Option<u32>,
     pub offset: Option<u32>,
+}
+
+/// WebPush availability and public VAPID key exposed to signed-in clients.
+/// The public key is present only while WebPush is fully configured.
+#[derive(Debug, Serialize)]
+pub struct PushConfigResponse {
+    pub enabled: bool,
+    pub vapid_public_key: Option<String>,
+}
+
+/// One safe WebPush subscription summary. The full endpoint, p256dh, and auth
+/// values are never returned by the API.
+#[derive(Debug, Clone, Serialize)]
+pub struct PushSubscriptionSummary {
+    pub id: Uuid,
+    pub endpoint_host: String,
+    pub created_at: DateTime<Utc>,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub last_failure_at: Option<DateTime<Utc>>,
+    pub failure_count: i32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PushSubscriptionsResponse {
+    pub items: Vec<PushSubscriptionSummary>,
+}
+
+#[derive(Deserialize)]
+pub struct PushKeysRequest {
+    pub p256dh: String,
+    pub auth: String,
+}
+
+impl std::fmt::Debug for PushKeysRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PushKeysRequest")
+            .field("p256dh", &"<redacted>")
+            .field("auth", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Deserialize)]
+pub struct PushSubscriptionCreateRequest {
+    pub endpoint: String,
+    pub keys: PushKeysRequest,
+    pub user_agent: Option<String>,
+}
+
+impl std::fmt::Debug for PushSubscriptionCreateRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PushSubscriptionCreateRequest")
+            .field("endpoint", &"<redacted>")
+            .field("keys", &self.keys)
+            .field("user_agent", &self.user_agent)
+            .finish()
+    }
+}
+
+#[derive(Deserialize)]
+pub struct PushUnsubscribeRequest {
+    pub endpoint: String,
+}
+
+impl std::fmt::Debug for PushUnsubscribeRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PushUnsubscribeRequest")
+            .field("endpoint", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive(Debug, Deserialize)]

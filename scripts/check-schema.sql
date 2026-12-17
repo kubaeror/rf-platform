@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0049_watchdog_feed_tokens.sql.
+-- 0050_webpush_subscriptions.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -7628,6 +7628,150 @@ BEGIN
               'FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE%'
     ) THEN
         RAISE EXCEPTION 'watchdog_feed_tokens.user_id must reference users(id) with ON DELETE CASCADE';
+    END IF;
+END
+$$;
+
+-- 0050: WebPush subscriptions. One endpoint per user with browser keys and
+-- delivery statistics; endpoint must be https, key lengths are bounded, and
+-- deleting a user cascades away subscriptions.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'id:uuid:NO',
+        'user_id:uuid:NO',
+        'endpoint:text:NO',
+        'p256dh:text:NO',
+        'auth:text:NO',
+        'user_agent:text:YES',
+        'created_at:timestamp with time zone:NO',
+        'last_success_at:timestamp with time zone:YES',
+        'last_failure_at:timestamp with time zone:YES',
+        'failure_count:integer:NO'
+    ];
+    col text;
+    expected_type text;
+    expected_nullable text;
+BEGIN
+    IF to_regclass('public.push_subscriptions') IS NULL THEN
+        RAISE EXCEPTION 'missing table push_subscriptions';
+    END IF;
+
+    FOREACH spec IN ARRAY specs LOOP
+        col := split_part(spec, ':', 1);
+        expected_type := split_part(spec, ':', 2);
+        expected_nullable := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public'
+              AND c.table_name = 'push_subscriptions'
+              AND c.column_name = col
+              AND c.data_type = expected_type
+              AND c.is_nullable = expected_nullable
+        ) THEN
+            RAISE EXCEPTION 'push_subscriptions.% must be % nullable=%',
+                col, expected_type, expected_nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'push_subscriptions'
+          AND column_name = 'failure_count'
+          AND column_default = '0'
+    ) THEN
+        RAISE EXCEPTION 'push_subscriptions.failure_count must default to 0';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'push_subscriptions_pkey'
+          AND conrelid = to_regclass('public.push_subscriptions')
+          AND contype = 'p'
+          AND pg_get_constraintdef(oid) ILIKE
+              'PRIMARY KEY (id)%'
+    ) THEN
+        RAISE EXCEPTION 'push_subscriptions must use id as its primary key';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'push_subscriptions_user_endpoint_uq'
+          AND conrelid = to_regclass('public.push_subscriptions')
+          AND contype = 'u'
+          AND pg_get_constraintdef(oid) ILIKE 'UNIQUE (user_id, endpoint)%'
+    ) THEN
+        RAISE EXCEPTION 'push_subscriptions must be unique per (user_id, endpoint)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'push_subscriptions_endpoint_chk'
+          AND conrelid = to_regclass('public.push_subscriptions')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%https://%'
+          AND pg_get_constraintdef(oid) ILIKE '%char_length(endpoint)%'
+          AND pg_get_constraintdef(oid) ILIKE '%12%'
+          AND pg_get_constraintdef(oid) ILIKE '%2048%'
+    ) THEN
+        RAISE EXCEPTION 'missing constraint push_subscriptions.push_subscriptions_endpoint_chk';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'push_subscriptions_keys_chk'
+          AND conrelid = to_regclass('public.push_subscriptions')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%char_length(p256dh)%'
+          AND pg_get_constraintdef(oid) ILIKE '%char_length(auth)%'
+    ) THEN
+        RAISE EXCEPTION 'missing constraint push_subscriptions.push_subscriptions_keys_chk';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'push_subscriptions_failure_chk'
+          AND conrelid = to_regclass('public.push_subscriptions')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%failure_count >= 0%'
+    ) THEN
+        RAISE EXCEPTION 'missing constraint push_subscriptions.push_subscriptions_failure_chk';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conrelid = to_regclass('public.push_subscriptions')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.users')
+          AND confdeltype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE%'
+    ) THEN
+        RAISE EXCEPTION 'push_subscriptions.user_id must reference users(id) with ON DELETE CASCADE';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'push_subscriptions_user_idx'
+          AND tc.relname = 'push_subscriptions'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'user_id'
+    ) THEN
+        RAISE EXCEPTION 'push_subscriptions_user_idx must be an index on (user_id)';
     END IF;
 END
 $$;

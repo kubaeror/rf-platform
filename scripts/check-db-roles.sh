@@ -102,6 +102,9 @@ DECLARE
     watchdog_dml_tables text[] := ARRAY[
         'watchdogs', 'alert_events', 'alert_scan_state'
     ];
+    -- 0050 WebPush subscriptions: the watchdog reads and updates delivery
+    -- stats or deletes stale rows, but never inserts registrations.
+    watchdog_delete_tables text[] := ARRAY['push_subscriptions'];
     watchdog_read_tables text[] := ARRAY[
         'worker_heartbeats', 'station_history', 'station_channel_state_history',
         'live_repeater_history', 'live_repeaters', 'ingest_runs', 'stations',
@@ -446,6 +449,8 @@ BEGIN
         FOREACH relation_name IN ARRAY relation_names LOOP
             IF relation_name = ANY (watchdog_dml_tables) THEN
                 expected := ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
+            ELSIF relation_name = ANY (watchdog_delete_tables) THEN
+                expected := ARRAY['SELECT', 'UPDATE', 'DELETE'];
             ELSIF relation_name = ANY (watchdog_read_tables) THEN
                 expected := ARRAY['SELECT'];
             ELSE
@@ -682,7 +687,9 @@ BEGIN
     -- generic watchdog_dml_tables/rf_api/rf_backup loops above already pin
     -- DML to rf_api/rf_watchdog and SELECT to rf_backup, with all other roles
     -- denied. 0048 adds only columns/defaults/constraints on the same table.
-    -- 0049 adds the API-owned watchdog_feed_tokens relation, pinned below.
+    -- 0049 adds the API-owned watchdog_feed_tokens relation and 0050 adds the
+    -- push_subscriptions relation with watchdog UPDATE/DELETE but no INSERT;
+    -- both are pinned explicitly below.
     -- 0046: personal saved map views and user favorites are API-owned. The
     -- generic relation loops above already assert the matrix; pin the two
     -- tables explicitly so a future list edit cannot silently drop them.
@@ -742,6 +749,99 @@ BEGIN
                     );
                 END IF;
             END LOOP;
+        END LOOP;
+    END LOOP;
+
+    -- 0050: WebPush subscriptions are API-owned with watchdog-written
+    -- delivery stats. Pin the matrix explicitly: rf_api DML, rf_watchdog
+    -- SELECT/UPDATE/DELETE without INSERT, rf_backup SELECT, and every other
+    -- service role denied.
+    IF NOT ('rf_api' = ANY (missing_roles)) THEN
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'SELECT', 'INSERT', 'UPDATE', 'DELETE'
+        ] LOOP
+            IF NOT has_table_privilege(
+                'rf_api', 'public.push_subscriptions', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must have %s on push_subscriptions', privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_api', 'public.push_subscriptions', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must not have %s on push_subscriptions',
+                    privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    IF NOT ('rf_watchdog' = ANY (missing_roles)) THEN
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'SELECT', 'UPDATE', 'DELETE'
+        ] LOOP
+            IF NOT has_table_privilege(
+                'rf_watchdog', 'public.push_subscriptions', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_watchdog must have %s on push_subscriptions',
+                    privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'INSERT', 'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_watchdog', 'public.push_subscriptions', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_watchdog must not have %s on push_subscriptions',
+                    privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    IF NOT ('rf_backup' = ANY (missing_roles)) THEN
+        IF NOT has_table_privilege(
+            'rf_backup', 'public.push_subscriptions', 'SELECT'
+        ) THEN
+            failures := failures || 'rf_backup must have SELECT on push_subscriptions';
+        END IF;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_backup', 'public.push_subscriptions', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_backup must not have %s on push_subscriptions',
+                    privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_ingestor', 'rf_live', 'rf_maint', 'rf_bts_matcher'
+    ] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        FOREACH privilege_name IN ARRAY all_table_privileges LOOP
+            IF has_table_privilege(
+                role_name, 'public.push_subscriptions', privilege_name
+            ) THEN
+                failures := failures || format(
+                    '%s must not have %s on push_subscriptions',
+                    role_name, privilege_name
+                );
+            END IF;
         END LOOP;
     END LOOP;
 
