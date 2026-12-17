@@ -169,6 +169,38 @@ const BTS_EVENT_TYPES = [
 ]
 const BTS_SITE_KEY_RE = /^(uke:[0-9a-f]{16}|cell:[0-9]+)$/
 
+/** Validate/parse the shared coverage filters (used by /coverage and /regions). */
+function parseCoverageQuery(url) {
+  if (url.searchParams.has('as_of')) {
+    return { error: 'as_of is not supported for current data' }
+  }
+  const band = (url.searchParams.get('band') ?? '').trim().toUpperCase()
+  if (band && !['HF', 'VHF', 'UHF', 'SHF', 'EHF'].includes(band)) {
+    return { error: 'band must be one of HF, VHF, UHF, SHF, EHF' }
+  }
+  const region = (url.searchParams.get('region') ?? '').trim()
+  if (region && region !== 'none' && !/^\d{2}$/.test(region)) {
+    return { error: 'region must be a two-digit TERYT code or none' }
+  }
+  const operator = (url.searchParams.get('operator') ?? '').trim()
+  if (operator.length > 255) {
+    return { error: 'operator must be at most 255 characters' }
+  }
+  const source = (url.searchParams.get('source') ?? '').trim()
+  if (source.length > 30) {
+    return { error: 'source must be at most 30 characters' }
+  }
+
+  return {
+    filters: {
+      band: band || undefined,
+      region: region || undefined,
+      operator: operator || undefined,
+      source: source || undefined,
+    },
+  }
+}
+
 function isValidIsoDateValue(value) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
     return false
@@ -641,65 +673,23 @@ async function handleApi(request, response, url) {
     return
   }
 
+  if (path === '/api/v1/analytics/coverage/regions' && method === 'GET') {
+    const parsed = parseCoverageQuery(url)
+    if (parsed.error) {
+      sendError(response, 400, 'bad_request', parsed.error)
+      return
+    }
+    sendJson(response, fixtures.coverageRegionsFor(parsed.filters))
+    return
+  }
+
   if (path === '/api/v1/analytics/coverage' && method === 'GET') {
-    if (url.searchParams.has('as_of')) {
-      sendError(
-        response,
-        400,
-        'bad_request',
-        'as_of is not supported for current data',
-      )
+    const parsed = parseCoverageQuery(url)
+    if (parsed.error) {
+      sendError(response, 400, 'bad_request', parsed.error)
       return
     }
-    const bandRaw = (url.searchParams.get('band') ?? '').trim().toUpperCase()
-    if (bandRaw && !['HF', 'VHF', 'UHF', 'SHF', 'EHF'].includes(bandRaw)) {
-      sendError(
-        response,
-        400,
-        'bad_request',
-        'band must be one of HF, VHF, UHF, SHF, EHF',
-      )
-      return
-    }
-    const regionRaw = (url.searchParams.get('region') ?? '').trim()
-    if (regionRaw && regionRaw !== 'none' && !/^\d{2}$/.test(regionRaw)) {
-      sendError(
-        response,
-        400,
-        'bad_request',
-        'region must be a two-digit TERYT code or none',
-      )
-      return
-    }
-    const operatorRaw = (url.searchParams.get('operator') ?? '').trim()
-    if (operatorRaw.length > 255) {
-      sendError(
-        response,
-        400,
-        'bad_request',
-        'operator must be at most 255 characters',
-      )
-      return
-    }
-    const sourceRaw = (url.searchParams.get('source') ?? '').trim()
-    if (sourceRaw.length > 30) {
-      sendError(
-        response,
-        400,
-        'bad_request',
-        'source must be at most 30 characters',
-      )
-      return
-    }
-    sendJson(
-      response,
-      fixtures.coverageResponseFor({
-        band: bandRaw || undefined,
-        region: regionRaw || undefined,
-        operator: operatorRaw || undefined,
-        source: sourceRaw || undefined,
-      }),
-    )
+    sendJson(response, fixtures.coverageResponseFor(parsed.filters))
     return
   }
 

@@ -709,6 +709,26 @@ pub struct CoverageTrendsResponse {
     pub points: Vec<CoverageTrendPoint>,
 }
 
+/// Voivodeship choropleth features over the same filtered coverage set.
+#[derive(Debug, Clone, Serialize)]
+pub struct RegionChoroplethResponse {
+    pub generated_at: DateTime<Utc>,
+    pub features: Vec<RegionChoroplethFeature>,
+}
+
+/// One level-1 voivodeship boundary with its filtered coverage counts.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct RegionChoroplethFeature {
+    /// Two-digit TERYT voivodeship prefix (e.g. `14`).
+    pub teryt_code: String,
+    pub name: String,
+    pub stations: i64,
+    pub geolocated: i64,
+    pub channels: i64,
+    /// Simplified GeoJSON Polygon/MultiPolygon geometry.
+    pub geometry: serde_json::Value,
+}
+
 /// One `station_history` row as returned by the history endpoint.
 #[derive(Debug, Clone, Serialize)]
 pub struct HistoryItem {

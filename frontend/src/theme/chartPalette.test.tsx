@@ -301,6 +301,26 @@ describe('chartPalette', () => {
     }
   })
 
+  it('keeps five distinct choropleth classes at least 3:1 against both card backgrounds', () => {
+    for (const [theme, palette, card] of [
+      ['light', LIGHT_CHART_PALETTE, LIGHT_CARD],
+      ['dark', DARK_CHART_PALETTE, DARK_CARD],
+    ] as const) {
+      expect(palette.choropleth).toHaveLength(5)
+      expect(new Set(palette.choropleth).size).toBe(5)
+
+      for (const [index, colour] of palette.choropleth.entries()) {
+        expect(
+          contrastRatio(colour, card),
+          `${theme} choropleth[${index}]`,
+        ).toBeGreaterThanOrEqual(3)
+      }
+    }
+    expect(LIGHT_CHART_PALETTE.choropleth).not.toEqual(
+      DARK_CHART_PALETTE.choropleth,
+    )
+  })
+
   it('maps every Kp severity band and missing input to a palette token', () => {
     for (const palette of [LIGHT_CHART_PALETTE, DARK_CHART_PALETTE]) {
       expect(kpBandColour(null, palette)).toBe(palette.kp.missing)

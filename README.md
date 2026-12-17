@@ -659,10 +659,22 @@ Git and must never be committed.
   dependency-free accessible SVG line chart with a 6/12/24-month selector,
   “Stacje”/“Kanały” legend, and the same points in a table from
   `GET /api/v1/analytics/coverage/trends?months=12` (newest snapshot date per
-  month from the state-history mirrors, ascending, max 24 months). Both sections
-  use CSS bars/tables/own SVG (no chart library); the empty state is based on
-  zero active stations. The `/analytics` visual baseline is refreshed when this
-  layout changes.
+  month from the state-history mirrors, ascending, max 24 months). The page
+  uses CSS bars/tables/own SVG (no chart library); the empty state is based on
+  zero active stations. A “Choroplet województw” section renders an inline SVG
+  (no MapLibre) from `GET /api/v1/analytics/coverage/regions` (protected,
+  read-only, same optional `band`/`region`/`operator`/`source` filters and
+  `as_of` rejection as `/coverage`), joining filtered coverage stats to level-1
+  `admin_boundaries` with `left(teryt_code, 2)`, simplified geometry
+  (`ST_SimplifyPreserveTopology(geom, 0.02)`, 5 decimals), at most 16 features,
+  and `features: []` when no boundaries exist. It has a „Stacje”/„Kanały”
+  metric selector (default „Stacje”), a five-class theme-aware legend with
+  contrast-tested `chartPalette` tokens, `<title>` tooltips, and a keyboard-
+  accessible region button list; clicking a path or list button sets the
+  canonical `region` URL filter and „Wyczyść wybór regionu” removes only that
+  filter. Missing boundaries show „Brak granic administracyjnych w bazie —
+  pokazano tabelę regionów” while the static regions table stays visible. The
+  `/analytics` visual baseline is refreshed when this layout changes.
 - The station detail drawer shows **W pobliżu** for current data: a 5 km
   (bounded 100 m–50 km) cross-reference to OpenCelliD, UKE DAB+/DVB-T, PZK,
   OurAirports, OSM, SIPAM, and EMODnet Human Activities points. Each group is

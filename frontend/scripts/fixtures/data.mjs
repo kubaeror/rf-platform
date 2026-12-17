@@ -1491,14 +1491,60 @@ const COVERAGE_STATIONS = [
   { id: 'cov-12', source: 'SIIS', operator: null, region: null, geolocated: false, quality: 'HIGH', channels: ['UHF'] },
 ]
 
-export function coverageResponseFor(filters = {}) {
+const COVERAGE_BOUNDARIES = [
+  {
+    code: '02',
+    name: 'dolnośląskie',
+    geometry: {
+      type: 'MultiPolygon',
+      coordinates: [
+        [
+          [
+            [14.8, 50.8],
+            [17.8, 50.8],
+            [17.8, 51.8],
+            [14.8, 51.8],
+            [14.8, 50.8],
+          ],
+        ],
+      ],
+    },
+  },
+  {
+    code: '14',
+    name: 'mazowieckie',
+    geometry: {
+      type: 'MultiPolygon',
+      coordinates: [
+        [
+          [
+            [19.5, 51.2],
+            [22.8, 51.2],
+            [22.8, 53.2],
+            [19.5, 53.2],
+            [19.5, 51.2],
+          ],
+          [
+            [20.8, 52.0],
+            [21.2, 52.0],
+            [21.2, 52.4],
+            [20.8, 52.4],
+            [20.8, 52.0],
+          ],
+        ],
+      ],
+    },
+  },
+]
+
+function filteredCoverageStations(filters = {}) {
   const band = filters.band || undefined
   const source = filters.source || undefined
   const region = filters.region || undefined
   const operator =
     filters.operator === 'none' ? 'Nieprzypisane' : (filters.operator || undefined)
 
-  let stations = COVERAGE_STATIONS.filter((station) => {
+  return COVERAGE_STATIONS.filter((station) => {
     if (source && station.source !== source) {
       return false
     }
@@ -1518,14 +1564,39 @@ export function coverageResponseFor(filters = {}) {
       return false
     }
     return true
-  })
-
-  stations = stations.map((station) => ({
+  }).map((station) => ({
     ...station,
     channels: band
       ? station.channels.filter((channelBand) => channelBand === band)
       : station.channels,
   }))
+}
+
+/** Filtered voivodeship choropleth features for `/analytics/coverage/regions`. */
+export function coverageRegionsFor(filters = {}) {
+  const stations = filteredCoverageStations(filters)
+
+  return {
+    generated_at: FIXTURE_NOW,
+    features: COVERAGE_BOUNDARIES.map((boundary) => {
+      const rows = stations.filter((station) => station.region === boundary.code)
+      return {
+        teryt_code: boundary.code,
+        name: boundary.name,
+        stations: rows.length,
+        geolocated: rows.filter((station) => station.geolocated).length,
+        channels: rows.reduce(
+          (total, station) => total + station.channels.length,
+          0,
+        ),
+        geometry: boundary.geometry,
+      }
+    }),
+  }
+}
+
+export function coverageResponseFor(filters = {}) {
+  const stations = filteredCoverageStations(filters)
 
   const channels = stations.flatMap((station) =>
     station.channels.map((channelBand) => ({

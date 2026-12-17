@@ -42,6 +42,7 @@ import {
 } from './analyticsSearch'
 import { CoverageFilters } from './CoverageFilters'
 import { CoverageTrendChart } from './CoverageTrendChart'
+import { RegionChoropleth } from './RegionChoropleth'
 import { useCoverage, useCoverageOptions } from './useAnalytics'
 
 function freshnessSourceLabel(value: string): string {
@@ -332,7 +333,15 @@ function Section({
   )
 }
 
-function CoverageContent({ coverage }: { coverage: CoverageResponse }) {
+function CoverageContent({
+  coverage,
+  filters,
+  onSelectRegion,
+}: {
+  coverage: CoverageResponse
+  filters: CoverageFilterState
+  onSelectRegion: (code: string | undefined) => void
+}) {
   const qualityItems: MetricListItem[] = [
     {
       label: 'Stacje bez lokalizacji',
@@ -397,6 +406,17 @@ function CoverageContent({ coverage }: { coverage: CoverageResponse }) {
           warn={coverage.quality.stale_sources > 0}
         />
       </div>
+
+      <Section
+        title="Choroplet województw"
+        description="Aktywne stacje lub kanały według województw. Kliknięcie regionu ustawia filtr regionu; lista obok jest dostępną alternatywą klawiaturową."
+      >
+        <RegionChoropleth
+          filters={filters}
+          selectedRegion={filters.region}
+          onSelectRegion={onSelectRegion}
+        />
+      </Section>
 
       <div className="grid min-w-0 gap-4 @5xl:grid-cols-2">
         <Section
@@ -502,6 +522,19 @@ export function AnalyticsPage() {
     parsed.invalidKeys,
   ])
 
+  const selectRegion = useCallback(
+    (code: string | undefined) => {
+      const next: CoverageFilterState = { ...filters }
+      if (code) {
+        next.region = code
+      } else {
+        delete next.region
+      }
+      writeSearch(next)
+    },
+    [filters, writeSearch],
+  )
+
   const { data, isPending, isError, error, refetch } = useCoverage(filters)
   const baseCoverage = useCoverageOptions()
 
@@ -574,7 +607,11 @@ export function AnalyticsPage() {
               />
             ) : null}
             {data.totals.stations > 0 ? (
-              <CoverageContent coverage={data} />
+              <CoverageContent
+                coverage={data}
+                filters={filters}
+                onSelectRegion={selectRegion}
+              />
             ) : hasActiveFilters ? (
               <EmptyState
                 title="Brak danych dla wybranych filtrów"

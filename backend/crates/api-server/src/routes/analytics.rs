@@ -1,12 +1,15 @@
-//! Phase D1 coverage analytics endpoints.
+//! Phase D1/Wave 2 coverage analytics endpoints.
 //!
 //! `GET /api/v1/analytics/coverage` is authenticated and read-only. It returns
 //! the current UKE aggregate snapshot: active stations/channels per source,
 //! band, operator, and voivodeship, plus quality gaps and enabled/approved
 //! worker freshness, optionally narrowed by `band`, `region`, `operator`, and
 //! `source`. `GET /api/v1/analytics/coverage/trends` returns monthly active
-//! station/channel counts from the state-history mirrors. Neither endpoint
-//! queries an external layer or `raw`, and current-data `as_of` is rejected.
+//! station/channel counts from the state-history mirrors.
+//! `GET /api/v1/analytics/coverage/regions` returns the same filtered region
+//! stats with simplified level-1 boundary GeoJSON for the choropleth. None of
+//! the endpoints queries an external layer or `raw`, and current-data `as_of`
+//! is rejected.
 
 use axum::Json;
 use axum::Router;
@@ -16,7 +19,10 @@ use axum::routing::get;
 use crate::AppState;
 use crate::db::analytics::{self, CoverageFilters, RegionFilter};
 use crate::error::ApiError;
-use crate::models::{CoverageQuery, CoverageResponse, CoverageTrendsQuery, CoverageTrendsResponse};
+use crate::models::{
+    CoverageQuery, CoverageResponse, CoverageTrendsQuery, CoverageTrendsResponse,
+    RegionChoroplethResponse,
+};
 use crate::routes::normalize;
 
 /// Default number of months returned by the trends endpoint.
@@ -37,6 +43,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/analytics/coverage/trends",
             get(get_coverage_trends),
+        )
+        .route(
+            "/api/v1/analytics/coverage/regions",
+            get(get_coverage_regions),
         )
 }
 
@@ -61,6 +71,19 @@ pub async fn get_coverage_trends(
 
     Ok(Json(
         analytics::load_coverage_trends(&state.db, months).await?,
+    ))
+}
+
+/// Voivodeship choropleth features over the same filtered coverage set.
+pub async fn get_coverage_regions(
+    State(state): State<AppState>,
+    Query(query): Query<CoverageQuery>,
+) -> Result<Json<RegionChoroplethResponse>, ApiError> {
+    reject_as_of(query.as_of.as_deref())?;
+    let filters = parse_coverage_filters(query)?;
+
+    Ok(Json(
+        analytics::load_coverage_regions(&state.db, &filters).await?,
     ))
 }
 

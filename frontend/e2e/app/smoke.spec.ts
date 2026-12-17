@@ -384,6 +384,60 @@ test.describe('fixture route smoke and axe', () => {
     issues.expectClean()
   })
 
+  test('analytics choropleth selects a region, switches metric, and clears the region', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/analytics')
+    await waitForRouteReady(page, { heading: 'Pokrycie' })
+
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Choroplet województw' }),
+    ).toBeVisible()
+    const map = page.getByRole('img', { name: /Mapa pokrycia województw/ })
+    await expect(map).toBeVisible()
+    await expect(page.getByTestId('choropleth-region-02')).toBeVisible()
+    await expect(page.getByTestId('choropleth-region-14')).toBeVisible()
+    await expect(
+      page.getByTestId('choropleth-legend').locator('[data-choropleth-class]'),
+    ).toHaveCount(5)
+
+    const regionList = page.getByTestId('choropleth-region-list')
+    const mazowieckie = regionList.getByRole('button', {
+      name: /mazowieckie/,
+    })
+    await mazowieckie.click()
+    await expect(page).toHaveURL(/\/analytics\?region=14$/)
+    await expect(mazowieckie).toHaveAttribute('aria-pressed', 'true')
+    await expect(
+      page.getByTestId('analytics-filter-count'),
+    ).toContainText('Wyniki: 7 stacji')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByRole('radio', { name: 'Kanały', exact: true }).click()
+    await expect(
+      page.getByRole('radio', { name: 'Kanały', exact: true }),
+    ).toHaveAttribute('aria-checked', 'true')
+    await expect(
+      page.getByRole('img', { name: /Mapa pokrycia województw — Kanały/ }),
+    ).toBeVisible()
+
+    await page.getByRole('button', { name: 'Wyczyść wybór regionu' }).click()
+    await expect(page).toHaveURL(/\/analytics$/)
+    await expect(
+      page.getByRole('button', { name: 'Wyczyść wybór regionu' }),
+    ).toHaveCount(0)
+    await expect(
+      page.getByTestId('analytics-card-stations'),
+    ).toContainText('12')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
   test('analytics page filters coverage, switches trend range, and clears filters', async ({
     page,
   }) => {

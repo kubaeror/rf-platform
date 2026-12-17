@@ -322,6 +322,36 @@ export interface CoverageTrendsResponse {
   points: CoverageTrendPoint[]
 }
 
+export type GeoPosition = [number, number]
+
+export interface PolygonGeometry {
+  type: 'Polygon'
+  coordinates: GeoPosition[][]
+}
+
+export interface MultiPolygonGeometry {
+  type: 'MultiPolygon'
+  coordinates: GeoPosition[][][]
+}
+
+export type ChoroplethGeometry = PolygonGeometry | MultiPolygonGeometry
+
+/** One voivodeship feature from `/analytics/coverage/regions`. */
+export interface RegionChoroplethFeature {
+  teryt_code: string
+  name: string
+  stations: number
+  geolocated: number
+  channels: number
+  geometry: ChoroplethGeometry
+}
+
+/** Voivodeship choropleth features over the filtered coverage set. */
+export interface RegionChoroplethResponse {
+  generated_at: string
+  features: RegionChoroplethFeature[]
+}
+
 export interface ScanItem {
   station: StationSummary
   channel: ChannelSummary

@@ -7,11 +7,17 @@ import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { RequireAuth } from '@/features/auth/RequireAuth'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
-import type { CoverageResponse, CoverageTrendsResponse } from '@/types/api'
+import type {
+  CoverageResponse,
+  CoverageTrendsResponse,
+  RegionChoroplethFeature,
+  RegionChoroplethResponse,
+} from '@/types/api'
 
 import { AnalyticsPage as AnalyticsView } from './AnalyticsPage'
 
 const coverageRequests: URL[] = []
+const regionRequests: URL[] = []
 
 beforeAll(() => {
   Element.prototype.hasPointerCapture = () => false
@@ -48,9 +54,72 @@ function trendsHandler() {
   )
 }
 
+function makeRegionFeature(
+  overrides: Partial<RegionChoroplethFeature> = {},
+): RegionChoroplethFeature {
+  return {
+    teryt_code: '02',
+    name: 'dolnośląskie',
+    stations: 4,
+    geolocated: 3,
+    channels: 8,
+    geometry: {
+      type: 'Polygon',
+      coordinates: [
+        [
+          [14, 50],
+          [16, 50],
+          [16, 52],
+          [14, 52],
+          [14, 50],
+        ],
+      ],
+    },
+    ...overrides,
+  }
+}
+
+function makeRegions(
+  features: RegionChoroplethFeature[] = [
+    makeRegionFeature(),
+    makeRegionFeature({
+      teryt_code: '14',
+      name: 'mazowieckie',
+      stations: 7,
+      geolocated: 6,
+      channels: 11,
+      geometry: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [19, 51],
+            [22, 51],
+            [22, 54],
+            [19, 54],
+            [19, 51],
+          ],
+        ],
+      },
+    }),
+  ],
+): RegionChoroplethResponse {
+  return {
+    generated_at: '2026-12-14T12:00:00Z',
+    features,
+  }
+}
+
+function regionsHandler(build: () => RegionChoroplethResponse = makeRegions) {
+  return http.get('/api/v1/analytics/coverage/regions', ({ request }) => {
+    regionRequests.push(new URL(request.url))
+    return HttpResponse.json(build())
+  })
+}
+
 beforeEach(() => {
   coverageRequests.length = 0
-  server.use(trendsHandler())
+  regionRequests.length = 0
+  server.use(trendsHandler(), regionsHandler())
 })
 
 function LocationDisplay() {
@@ -555,5 +624,114 @@ describe('AnalyticsPage', () => {
     expect(screen.getByRole('combobox', { name: 'Pasmo' })).toHaveTextContent(
       'Wszystkie pasma',
     )
+  })
+
+  it('selects a choropleth region into the URL filter and clears only the region selection', async () => {
+    const user = userEvent.setup()
+    server.use(coverageHandler(), regionsHandler())
+
+    renderPage('/analytics?band=VHF')
+    await screen.findByRole('img', { name: /Mapa pokrycia województw/ })
+
+    const list = screen.getByTestId('choropleth-region-list')
+    await user.click(
+      within(list).getByRole('button', { name: /mazowieckie/ }),
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        '/analytics?band=VHF&region=14',
+      )
+    })
+    await waitFor(() => {
+      expect(
+        regionRequests.some((url) => {
+          const params = url.searchParams
+          return params.get('band') === 'VHF' && params.get('region') === '14'
+        }),
+      ).toBe(true)
+      expect(
+        coverageRequests.some((url) => {
+          const params = url.searchParams
+          return params.get('band') === 'VHF' && params.get('region') === '14'
+        }),
+      ).toBe(true)
+    })
+    await waitFor(() => {
+      expect(
+        within(screen.getByTestId('choropleth-region-list')).getByRole(
+          'button',
+          { name: /mazowieckie/ },
+        ),
+      ).toHaveAttribute('aria-pressed', 'true')
+    })
+    expect(screen.getByTestId('analytics-regions')).toBeInTheDocument()
+
+    await user.click(
+      screen.getByRole('button', { name: 'Wyczyść wybór regionu' }),
+    )
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        '/analytics?band=VHF',
+      )
+    })
+    expect(
+      screen.queryByRole('button', { name: 'Wyczyść wybór regionu' }),
+    ).not.toBeInTheDocument()
+    await waitFor(() => {
+      expect(
+        within(screen.getByTestId('choropleth-region-list')).getByRole(
+          'button',
+          { name: /mazowieckie/ },
+        ),
+      ).toHaveAttribute('aria-pressed', 'false')
+    })
+  })
+
+  it('highlights a URL-selected region and allows clicking SVG paths', async () => {
+    const user = userEvent.setup()
+    server.use(coverageHandler(), regionsHandler())
+
+    renderPage('/analytics?region=14')
+    const path = await screen.findByTestId('choropleth-region-14')
+    expect(path).toHaveAttribute('data-selected', 'true')
+    expect(
+      within(screen.getByTestId('choropleth-region-list')).getByRole(
+        'button',
+        { name: /mazowieckie/ },
+      ),
+    ).toHaveAttribute('aria-pressed', 'true')
+
+    await user.click(screen.getByTestId('choropleth-region-02'))
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        '/analytics?region=02',
+      )
+    })
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('choropleth-region-02'),
+      ).toHaveAttribute('data-selected', 'true')
+    })
+  })
+
+  it('shows the empty boundaries message while keeping the static regions table', async () => {
+    server.use(
+      coverageHandler(),
+      regionsHandler(() => makeRegions([])),
+    )
+
+    renderPage()
+
+    expect(
+      await screen.findByText(
+        'Brak granic administracyjnych w bazie — pokazano tabelę regionów',
+      ),
+    ).toBeInTheDocument()
+    const regions = screen.getByTestId('analytics-regions')
+    expect(within(regions).getByText('dolnośląskie')).toBeInTheDocument()
+    expect(within(regions).getByText('mazowieckie')).toBeInTheDocument()
+    expect(within(regions).getByText('Nieprzypisane')).toBeInTheDocument()
+    expect(screen.queryByTestId('region-choropleth-svg')).not.toBeInTheDocument()
   })
 })

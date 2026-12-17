@@ -37,6 +37,8 @@ export interface ChartPalette {
     storm: string
     severe: string
   }
+  /** Five sequential choropleth classes, from lowest to highest. */
+  choropleth: readonly [string, string, string, string, string]
 }
 
 export const LIGHT_CHART_PALETTE: ChartPalette = {
@@ -64,6 +66,7 @@ export const LIGHT_CHART_PALETTE: ChartPalette = {
     storm: '#c2410c',
     severe: '#dc2626',
   },
+  choropleth: ['#4f93b0', '#2a7a99', '#0e7490', '#155e75', '#164e63'],
 }
 
 export const DARK_CHART_PALETTE: ChartPalette = {
@@ -91,6 +94,7 @@ export const DARK_CHART_PALETTE: ChartPalette = {
     storm: '#f97316',
     severe: '#ef4444',
   },
+  choropleth: ['#0e7490', '#0ea5e9', '#22d3ee', '#67e8f9', '#cffafe'],
 }
 
 /** Resolve the chart palette for the active UI theme. */

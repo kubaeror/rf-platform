@@ -19,7 +19,8 @@
 //! stays global. Trends select the latest snapshot date in each of the newest
 //! `months` months present in `station_state_history` and count active stations,
 //! geolocated stations, and active channels under active stations on that
-//! exact date.
+//! exact date. The choropleth query joins the same filtered region stats to
+//! level-1 `admin_boundaries` (simplified GeoJSON, at most 16 features).
 
 use std::collections::HashMap;
 
@@ -31,7 +32,8 @@ use super::query_error;
 use crate::error::ApiError;
 use crate::models::{
     BandCoverage, CoverageResponse, CoverageTotals, CoverageTrendPoint, CoverageTrendsResponse,
-    OperatorCoverage, QualityCoverage, RegionCoverage, SourceCoverage, SourceFreshness,
+    OperatorCoverage, QualityCoverage, RegionChoroplethFeature, RegionChoroplethResponse,
+    RegionCoverage, SourceCoverage, SourceFreshness,
 };
 
 /// Fallback stale threshold when both the runtime and catalog columns are NULL.
@@ -219,6 +221,46 @@ const FRESHNESS_SQL: &str = "\
     WHERE sc.enabled AND sc.license_status = 'approved' \
       AND f.last_attempt_at IS NOT NULL \
     ORDER BY f.source_key";
+
+/// Choropleth query over the shared filtered coverage CTE plus level-1
+/// administrative boundaries.
+///
+/// The suffix starts with a comma so it extends `COVERAGE_CTE`. Every
+/// level-1 boundary is kept (regions with zero filtered stations are still
+/// part of the map with zero stats); regions without a boundary are omitted,
+/// and “Nieprzypisane” never matches a boundary. `left(teryt_code, 2)` accepts
+/// both two-digit and full TERYT boundary codes, `DISTINCT ON` keeps one
+/// boundary per voivodeship, and `LIMIT 16` bounds the response. Geometry is
+/// simplified before 5-decimal GeoJSON serialization.
+const REGION_CHOROPLETH_SQL: &str = "\
+    , region_stats AS ( \
+        SELECT left(s.teryt_code, 2) AS code, \
+               count(DISTINCT s.id) AS stations, \
+               count(DISTINCT s.id) FILTER (WHERE s.location IS NOT NULL) AS geolocated, \
+               count(ac.id) AS channels \
+        FROM active_stations s \
+        LEFT JOIN active_channels ac ON ac.station_id = s.id \
+        WHERE left(s.teryt_code, 2) IS NOT NULL \
+        GROUP BY left(s.teryt_code, 2) \
+    ), region_boundaries AS ( \
+        SELECT DISTINCT ON (left(b.teryt_code, 2)) \
+               left(b.teryt_code, 2) AS code, \
+               b.name, \
+               ST_AsGeoJSON(ST_SimplifyPreserveTopology(b.geom, 0.02), 5)::jsonb AS geometry \
+        FROM admin_boundaries b \
+        WHERE b.level = 1 AND left(b.teryt_code, 2) IS NOT NULL \
+        ORDER BY left(b.teryt_code, 2), b.teryt_code \
+    ) \
+    SELECT b.code AS teryt_code, \
+           b.name, \
+           COALESCE(rs.stations, 0)::bigint AS stations, \
+           COALESCE(rs.geolocated, 0)::bigint AS geolocated, \
+           COALESCE(rs.channels, 0)::bigint AS channels, \
+           b.geometry \
+    FROM region_boundaries b \
+    LEFT JOIN region_stats rs ON rs.code = b.code \
+    ORDER BY b.code \
+    LIMIT 16";
 
 /// Monthly coverage trend query over the append-only state-history mirrors.
 ///
@@ -423,6 +465,25 @@ pub async fn load_coverage(
             stale_sources,
         },
         freshness,
+    })
+}
+
+/// Loads choropleth features for the level-1 voivodeships with boundaries over
+/// the shared filtered coverage set. Boundaries are already simplified and
+/// bounded to at most 16 features.
+pub async fn load_coverage_regions(
+    pool: &PgPool,
+    filters: &CoverageFilters,
+) -> Result<RegionChoroplethResponse, ApiError> {
+    let generated_at = Utc::now();
+    let features = coverage_query::<RegionChoroplethFeature>(REGION_CHOROPLETH_SQL, filters)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| analytics_error("analytics region choropleth", error))?;
+
+    Ok(RegionChoroplethResponse {
+        generated_at,
+        features,
     })
 }
 
