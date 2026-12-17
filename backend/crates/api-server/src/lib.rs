@@ -124,6 +124,7 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::analytics::router())
         .merge(routes::nearby::router())
         .merge(routes::search::router())
+        .merge(routes::data_sources::router())
         .merge(admin)
         .route_layer(middleware::from_fn(require_csrf))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));

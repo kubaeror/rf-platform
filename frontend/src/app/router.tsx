@@ -56,6 +56,11 @@ const ToolsPage = lazy(() =>
     default: module.ToolsPage,
   })),
 )
+const AboutPage = lazy(() =>
+  import('@/features/about/AboutPage').then((module) => ({
+    default: module.AboutPage,
+  })),
+)
 const AnalyticsPage = lazy(() =>
   import('@/features/analytics/AnalyticsPage').then((module) => ({
     default: module.AnalyticsPage,
@@ -302,6 +307,10 @@ export const appRoutes: RouteObject[] = [
               pageRoute('/tools', <ToolsPage />, {
                 title: 'Narzędzia',
                 breadcrumb: 'Narzędzia',
+              }),
+              pageRoute('/about', <AboutPage />, {
+                title: 'O platformie',
+                breadcrumb: 'O platformie',
               }),
               {
                 path: '/open-data',

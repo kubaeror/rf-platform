@@ -8,11 +8,12 @@ import {
 } from '@/app/navigation'
 
 describe('navigation configuration', () => {
-  it('defines the Przegląd, Mapa, Dane, and Administracja sections with their destinations', () => {
+  it('defines the Przegląd, Mapa, Dane, Informacje, and Administracja sections with their destinations', () => {
     expect(NAV_GROUPS.map((group) => group.label)).toEqual([
       'Przegląd',
       'Mapa',
       'Dane',
+      'Informacje',
       'Administracja',
     ])
 
@@ -37,7 +38,13 @@ describe('navigation configuration', () => {
       ['Narzędzia', '/tools'],
     ])
 
-    const adminGroup = NAV_GROUPS[3]
+    const infoGroup = NAV_GROUPS[3]
+    expect(infoGroup.id).toBe('info')
+    expect(infoGroup.items.map((item) => [item.label, item.to])).toEqual([
+      ['O platformie', '/about'],
+    ])
+
+    const adminGroup = NAV_GROUPS[4]
     expect(adminGroup.adminOnly).toBe(true)
     expect(adminGroup.subgroups?.map((group) => group.label)).toEqual([
       'System',
@@ -74,20 +81,23 @@ describe('navigation configuration', () => {
       'Przegląd',
       'Mapa',
       'Dane',
+      'Informacje',
     ])
     expect(adminGroups.map((group) => group.label)).toEqual([
       'Przegląd',
       'Mapa',
       'Dane',
+      'Informacje',
       'Administracja',
     ])
     expect(getVisibleNavGroups(null).map((group) => group.label)).toEqual([
       'Przegląd',
       'Mapa',
       'Dane',
+      'Informacje',
     ])
-    expect(NAV_GROUPS).toHaveLength(4)
-    expect(NAV_GROUPS[3].subgroups).toHaveLength(3)
+    expect(NAV_GROUPS).toHaveLength(5)
+    expect(NAV_GROUPS[4].subgroups).toHaveLength(3)
   })
 
   it('matches route prefixes only on path boundaries', () => {

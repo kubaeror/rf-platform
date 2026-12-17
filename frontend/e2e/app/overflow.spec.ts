@@ -34,6 +34,16 @@ async function checkAllRoutes(page: import('@playwright/test').Page) {
 
     await expectResponsiveNavigation(page)
 
+    if (route.path === '/about') {
+      await gotoFixture(page, '/about?sekcja=zrodla')
+      await waitForRouteReady(page, { heading: 'O platformie' })
+      await expect(
+        page.getByRole('heading', { level: 2, name: 'Źródła i licencje' }),
+      ).toBeVisible()
+      await expect(page.getByTestId('about-source-RRL')).toBeVisible()
+      await expectNoHorizontalOverflow(page)
+    }
+
     if (route.path === '/map') {
       await expect(page.getByTestId('map-date-chip')).toBeVisible()
       await expect(page.getByTestId('time-travel-control')).toBeVisible()

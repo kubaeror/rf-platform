@@ -202,6 +202,45 @@ test.describe('fixture route smoke and axe', () => {
     issues.expectClean()
   })
 
+  test('about sources tab shows licences, statuses, attribution, and safe links', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/about?sekcja=zrodla')
+    await waitForRouteReady(page, { heading: 'O platformie' })
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Źródła i licencje' }),
+    ).toBeVisible()
+
+    await expect(page.getByText('Cell tower data from OpenCellID')).toBeVisible()
+    await expect(page.getByTestId('about-source-RRL')).toContainText(
+      'RRL registry',
+    )
+    await expect(page.getByTestId('about-source-PEERINGDB')).toContainText(
+      'Oczekuje na zgodę',
+    )
+    await expect(page.getByTestId('about-source-DVREF')).not.toContainText(
+      'javascript:',
+    )
+    await expect(
+      page.getByText('Dane referencyjne — nie do nawigacji').first(),
+    ).toBeVisible()
+    await expect(
+      page.getByRole('link', {
+        name: 'Regulamin źródła: RRL registry',
+      }),
+    ).toHaveAttribute('href', 'https://dane.gov.pl/pl/dataset/1070')
+    await expect(
+      page.getByRole('link', { name: /listę linków zewnętrznych/i }),
+    ).toHaveAttribute('href', '/open-data/external')
+
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
   test('open-data index redirect reaches its default route', async ({
     page,
   }) => {

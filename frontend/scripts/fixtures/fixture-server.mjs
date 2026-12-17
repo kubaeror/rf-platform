@@ -395,6 +395,15 @@ async function handleApi(request, response, url) {
     return
   }
 
+  // --- Data sources / About ----------------------------------------------
+  if (path === '/api/v1/data-sources' && method === 'GET') {
+    sendJson(response, {
+      generated_at: fixtures.FIXTURE_NOW,
+      sources: fixtures.dataSources,
+    })
+    return
+  }
+
   // --- Live ---------------------------------------------------------------
   if (path === '/api/v1/live/summary' && method === 'GET') {
     sendJson(response, fixtures.liveSummary)

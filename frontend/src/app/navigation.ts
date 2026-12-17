@@ -7,6 +7,7 @@ import {
   Compass,
   Database,
   Gauge,
+  Info,
   LayoutDashboard,
   ListChecks,
   Map as MapIcon,
@@ -56,6 +57,11 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: '/propagation', label: 'Propagacja', icon: Sun },
       { to: '/tools', label: 'Narzędzia', icon: Compass },
     ],
+  },
+  {
+    id: 'info',
+    label: 'Informacje',
+    items: [{ to: '/about', label: 'O platformie', icon: Info }],
   },
   {
     id: 'admin',
