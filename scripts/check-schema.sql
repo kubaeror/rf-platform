@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0046_saved_views_favorites.sql.
+-- 0047_watchdog_targets.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -7308,6 +7308,103 @@ BEGIN
           AND (t.tgtype & 16) = 16
     ) THEN
         RAISE EXCEPTION 'missing BEFORE UPDATE trigger saved_map_views_set_updated_at on saved_map_views';
+    END IF;
+END
+$$;
+
+-- 0047: watchdog station and derived BTS site targets. Both columns are
+-- nullable; station_id clears on station delete, bts_site_key has no foreign
+-- key because bts_sites is rebuilt by the matcher, and the target check still
+-- requires at least one filter alongside the new columns.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'watchdogs:station_id:uuid:YES',
+        'watchdogs:bts_site_key:text:YES'
+    ];
+    tbl text;
+    col text;
+    expected_type text;
+    expected_nullable text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        col := split_part(spec, ':', 2);
+        expected_type := split_part(spec, ':', 3);
+        expected_nullable := split_part(spec, ':', 4);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public'
+              AND c.table_name = tbl
+              AND c.column_name = col
+              AND c.data_type = expected_type
+              AND c.is_nullable = expected_nullable
+        ) THEN
+            RAISE EXCEPTION 'watchdogs.% must be % nullable=%', col, expected_type, expected_nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'watchdogs_station_id_fkey'
+          AND conrelid = to_regclass('public.watchdogs')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.stations')
+          AND confdeltype = 'n'
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (station_id) REFERENCES stations(id)%'
+    ) THEN
+        RAISE EXCEPTION 'missing foreign key watchdogs.station_id -> stations.id with ON DELETE SET NULL';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'watchdogs_target_chk'
+          AND conrelid = to_regclass('public.watchdogs')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%center_point IS NOT NULL%'
+          AND pg_get_constraintdef(oid) ILIKE '%teryt_code IS NOT NULL%'
+          AND pg_get_constraintdef(oid) ILIKE '%freq_min_hz IS NOT NULL%'
+          AND pg_get_constraintdef(oid) ILIKE '%station_id IS NOT NULL%'
+          AND pg_get_constraintdef(oid) ILIKE '%bts_site_key IS NOT NULL%'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs_target_chk must accept center, TERYT, frequency, station, or BTS site targets';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'watchdogs_station_idx'
+          AND tc.relname = 'watchdogs'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND i.indpred IS NOT NULL
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'station_id'
+          AND pg_get_expr(i.indpred, i.indrelid) ILIKE '%station_id IS NOT NULL%'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs_station_idx must be a partial index on (station_id) WHERE station_id IS NOT NULL';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'watchdogs_bts_site_idx'
+          AND tc.relname = 'watchdogs'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND i.indpred IS NOT NULL
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'bts_site_key'
+          AND pg_get_expr(i.indpred, i.indrelid) ILIKE '%bts_site_key IS NOT NULL%'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs_bts_site_idx must be a partial index on (bts_site_key) WHERE bts_site_key IS NOT NULL';
     END IF;
 END
 $$;

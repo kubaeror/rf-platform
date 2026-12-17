@@ -2438,6 +2438,10 @@ pub struct WatchdogSummary {
     pub center: Option<GeoPoint>,
     pub radius_meters: Option<i32>,
     pub teryt_code: Option<String>,
+    pub station_id: Option<Uuid>,
+    pub station_name: Option<String>,
+    pub bts_site_key: Option<String>,
+    pub bts_operator_key: Option<String>,
     pub freq_min_hz: Option<i64>,
     pub freq_max_hz: Option<i64>,
     pub event_types: Vec<String>,
@@ -2462,6 +2466,10 @@ impl std::fmt::Debug for WatchdogSummary {
             .field("center", &self.center)
             .field("radius_meters", &self.radius_meters)
             .field("teryt_code", &self.teryt_code)
+            .field("station_id", &self.station_id)
+            .field("station_name", &self.station_name)
+            .field("bts_site_key", &self.bts_site_key)
+            .field("bts_operator_key", &self.bts_operator_key)
             .field("freq_min_hz", &self.freq_min_hz)
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
@@ -2481,6 +2489,8 @@ pub struct WatchdogCreateRequest {
     pub center: Option<GeoPoint>,
     pub radius_meters: Option<i32>,
     pub teryt_code: Option<String>,
+    pub station_id: Option<Uuid>,
+    pub bts_site_key: Option<String>,
     pub freq_min_hz: Option<i64>,
     pub freq_max_hz: Option<i64>,
     pub event_types: Vec<String>,
@@ -2497,6 +2507,8 @@ impl std::fmt::Debug for WatchdogCreateRequest {
             .field("center", &self.center)
             .field("radius_meters", &self.radius_meters)
             .field("teryt_code", &self.teryt_code)
+            .field("station_id", &self.station_id)
+            .field("bts_site_key", &self.bts_site_key)
             .field("freq_min_hz", &self.freq_min_hz)
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
@@ -2521,6 +2533,10 @@ pub struct WatchdogUpdateRequest {
     #[serde(default, deserialize_with = "deserialize_some")]
     pub teryt_code: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_some")]
+    pub station_id: Option<Option<Uuid>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub bts_site_key: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
     pub freq_min_hz: Option<Option<i64>>,
     #[serde(default, deserialize_with = "deserialize_some")]
     pub freq_max_hz: Option<Option<i64>>,
@@ -2541,6 +2557,8 @@ impl std::fmt::Debug for WatchdogUpdateRequest {
             .field("center", &self.center)
             .field("radius_meters", &self.radius_meters)
             .field("teryt_code", &self.teryt_code)
+            .field("station_id", &self.station_id)
+            .field("bts_site_key", &self.bts_site_key)
             .field("freq_min_hz", &self.freq_min_hz)
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
@@ -2557,6 +2575,8 @@ impl WatchdogUpdateRequest {
             && self.center.is_none()
             && self.radius_meters.is_none()
             && self.teryt_code.is_none()
+            && self.station_id.is_none()
+            && self.bts_site_key.is_none()
             && self.freq_min_hz.is_none()
             && self.freq_max_hz.is_none()
             && self.event_types.is_none()
@@ -3661,6 +3681,10 @@ mod tests {
             center: None,
             radius_meters: None,
             teryt_code: None,
+            station_id: None,
+            station_name: None,
+            bts_site_key: None,
+            bts_operator_key: None,
             freq_min_hz: None,
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
@@ -3678,6 +3702,8 @@ mod tests {
             center: None,
             radius_meters: None,
             teryt_code: None,
+            station_id: None,
+            bts_site_key: None,
             freq_min_hz: Some(145_000_000),
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
@@ -3692,6 +3718,8 @@ mod tests {
             center: None,
             radius_meters: None,
             teryt_code: None,
+            station_id: None,
+            bts_site_key: None,
             freq_min_hz: None,
             freq_max_hz: None,
             event_types: None,

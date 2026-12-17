@@ -19,7 +19,9 @@ migration `0044` adds the append-only `bts_site_events` history stream, its
 `alert_scan_state` cursor, and the `BTS_SITE` alert entity type (matcher
 append/prune, watchdog and API SELECT only); migration `0046` adds the
 API-owned personal `saved_map_views` and `user_favorites` tables (API DML,
-backup SELECT, all other roles denied). The
+backup SELECT, all other roles denied); migration `0047` adds the nullable
+`watchdogs.station_id`/`bts_site_key` target columns and partial indexes with
+no grant changes (existing `watchdogs` privileges still apply). The
 Coolify
 owner is the PostGIS superuser, so this works there; a managed owner without
 `CREATEROLE` fails the migration.
@@ -94,7 +96,24 @@ change stream: `BTS_NEW`, `BTS_CHANGED`, `BTS_MATCH_CHANGED`, and
   and `check-db-roles.sh` converge and assert the same matrix with no new roles
   or sequences.
 
-## Role convergence
+## Watchdog station and BTS targets (migration 0047)
+
+Migration `0047_watchdog_targets.sql` extends the existing `watchdogs` table:
+
+- `station_id uuid REFERENCES stations(id) ON DELETE SET NULL` targets one
+  licensed station; `bts_site_key text` targets one derived BTS site using the
+  canonical `uke:<16 hex>` / `cell:<id>` shape. `bts_site_key` deliberately has
+  no foreign key because `bts_sites` is a rebuildable derived layer; the API
+  validates the target against the current layer at write time.
+- `watchdogs_target_chk` is replaced so a watchdog still requires at least one
+  of `center_point`, `teryt_code`, `freq_min_hz`, `station_id`, or
+  `bts_site_key`. Partial indexes `watchdogs_station_idx` and
+  `watchdogs_bts_site_idx` cover the nullable target columns.
+- Grants are unchanged: `rf_api` and `rf_watchdog` keep DML on `watchdogs`,
+  `rf_backup` keeps SELECT, and all other service roles keep their existing
+  denials. No new tables, sequences, or roles are created, so
+  `bootstrap-db-roles.sh` and `check-db-roles.sh` need no grant changes.
+
 ## Role convergence
 
 Every run creates a missing role with `\gexec` and converges an existing one

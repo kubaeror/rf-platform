@@ -126,6 +126,8 @@ pub struct WatchdogRow {
     pub center: Option<GeoPoint>,
     pub radius_meters: Option<i32>,
     pub teryt_code: Option<String>,
+    pub station_id: Option<Uuid>,
+    pub bts_site_key: Option<String>,
     pub freq_min_hz: Option<i64>,
     pub freq_max_hz: Option<i64>,
     pub event_types: Vec<String>,
@@ -144,6 +146,8 @@ impl std::fmt::Debug for WatchdogRow {
             .field("center", &self.center)
             .field("radius_meters", &self.radius_meters)
             .field("teryt_code", &self.teryt_code)
+            .field("station_id", &self.station_id)
+            .field("bts_site_key", &self.bts_site_key)
             .field("freq_min_hz", &self.freq_min_hz)
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
@@ -163,6 +167,7 @@ pub struct AlertCandidate {
     pub payload: Value,
     pub location: Option<GeoPoint>,
     pub teryt_code: Option<String>,
+    pub station_id: Option<Uuid>,
     pub frequencies: Vec<i64>,
     pub change_id: i64,
 }
@@ -242,6 +247,22 @@ pub fn matches(watchdog: &WatchdogRow, candidate: &AlertCandidate) -> bool {
         .event_types
         .iter()
         .any(|event| event == candidate.event_kind.as_str())
+    {
+        return false;
+    }
+
+    if let Some(station_id) = watchdog.station_id
+        && candidate.station_id != Some(station_id)
+    {
+        return false;
+    }
+
+    if let Some(site_key) = watchdog
+        .bts_site_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        && (candidate.entity_type != "BTS_SITE" || candidate.entity_id != site_key)
     {
         return false;
     }
@@ -439,6 +460,10 @@ mod tests {
             EventKind::RepeaterNew,
             EventKind::RepeaterChanged,
             EventKind::RepeaterStatus,
+            EventKind::BtsNew,
+            EventKind::BtsChanged,
+            EventKind::BtsMatchChanged,
+            EventKind::BtsExpired,
         ]
         .into_iter()
         .map(|kind| kind.as_str().to_string())
@@ -461,6 +486,8 @@ mod tests {
             center,
             radius_meters,
             teryt_code: teryt_code.map(str::to_string),
+            station_id: None,
+            bts_site_key: None,
             freq_min_hz,
             freq_max_hz,
             event_types: all_event_types(),
@@ -478,6 +505,7 @@ mod tests {
             payload: json!({}),
             location: Some(location),
             teryt_code: None,
+            station_id: Some(Uuid::nil()),
             frequencies: vec![frequency],
             change_id: 1,
         }
@@ -493,6 +521,7 @@ mod tests {
             payload: json!({}),
             location: Some(warsaw()),
             teryt_code: Some(teryt.to_string()),
+            station_id: Some(Uuid::nil()),
             frequencies: vec![145_500_000],
             change_id: 1,
         }
@@ -508,7 +537,24 @@ mod tests {
             payload: json!({}),
             location: Some(warsaw()),
             teryt_code: None,
+            station_id: None,
             frequencies: vec![439_000_000],
+            change_id: 1,
+        }
+    }
+
+    fn bts_candidate_with_key(site_key: &str) -> AlertCandidate {
+        AlertCandidate {
+            event_kind: EventKind::BtsNew,
+            entity_type: "BTS_SITE",
+            entity_id: site_key.to_string(),
+            title: format!("Nowy BTS: {site_key}"),
+            body: "Treść".to_string(),
+            payload: json!({}),
+            location: Some(warsaw()),
+            teryt_code: None,
+            station_id: None,
+            frequencies: Vec::new(),
             change_id: 1,
         }
     }
@@ -595,6 +641,119 @@ mod tests {
         let mut watchdog = watchdog_with(None, None, None, Some(145_000_000), Some(146_000_000));
         watchdog.is_active = false;
         assert!(!matches(&watchdog, &candidate_at(warsaw(), 145_500_000)));
+
+        let mut targeted = watchdog_with(None, None, None, None, None);
+        targeted.station_id = Some(Uuid::nil());
+        targeted.is_active = false;
+        assert!(!matches(&targeted, &candidate_at(warsaw(), 145_500_000)));
+
+        let mut bts_targeted = watchdog_with(None, None, None, None, None);
+        bts_targeted.bts_site_key = Some("uke:0123456789abcdef".to_string());
+        bts_targeted.is_active = false;
+        assert!(!matches(
+            &bts_targeted,
+            &bts_candidate_with_key("uke:0123456789abcdef")
+        ));
+    }
+
+    #[test]
+    fn station_target_matches_only_that_stations_events() {
+        let station_id = Uuid::from_u128(1);
+        let other_station = Uuid::from_u128(2);
+        let mut watchdog = watchdog_with(None, None, None, None, None);
+        watchdog.station_id = Some(station_id);
+
+        let mut station = candidate_at(warsaw(), 145_500_000);
+        station.station_id = Some(station_id);
+        assert!(matches(&watchdog, &station));
+
+        let mut other_station_candidate = station.clone();
+        other_station_candidate.entity_id = "other".to_string();
+        other_station_candidate.station_id = Some(other_station);
+        assert!(!matches(&watchdog, &other_station_candidate));
+
+        let mut channel = station.clone();
+        channel.event_kind = EventKind::ChannelNew;
+        channel.entity_type = "CHANNEL";
+        channel.station_id = Some(station_id);
+        assert!(
+            matches(&watchdog, &channel),
+            "a channel event belongs to its parent station target"
+        );
+
+        let mut other_channel = channel.clone();
+        other_channel.station_id = Some(other_station);
+        assert!(!matches(&watchdog, &other_channel));
+
+        let mut channel_without_station = channel.clone();
+        channel_without_station.station_id = None;
+        assert!(!matches(&watchdog, &channel_without_station));
+
+        assert!(!matches(&watchdog, &repeater_candidate_without_teryt()));
+        assert!(!matches(
+            &watchdog,
+            &bts_candidate_with_key("uke:0123456789abcdef")
+        ));
+    }
+
+    #[test]
+    fn bts_target_matches_exact_bts_site_key_only() {
+        let mut watchdog = watchdog_with(None, None, None, None, None);
+        watchdog.bts_site_key = Some("uke:0123456789abcdef".to_string());
+
+        assert!(matches(
+            &watchdog,
+            &bts_candidate_with_key("uke:0123456789abcdef")
+        ));
+        assert!(!matches(&watchdog, &bts_candidate_with_key("cell:42")));
+
+        let mut station_spoof = candidate_at(warsaw(), 145_500_000);
+        station_spoof.entity_id = "uke:0123456789abcdef".to_string();
+        assert!(
+            !matches(&watchdog, &station_spoof),
+            "a BTS target requires the BTS_SITE entity type"
+        );
+
+        let mut trimmed = watchdog.clone();
+        trimmed.bts_site_key = Some("  uke:0123456789abcdef  ".to_string());
+        assert!(matches(
+            &trimmed,
+            &bts_candidate_with_key("uke:0123456789abcdef")
+        ));
+    }
+
+    #[test]
+    fn station_target_composes_with_teryt_frequency_and_area_filters() {
+        let station_id = Uuid::from_u128(7);
+        let other_station = Uuid::from_u128(8);
+        let mut watchdog = watchdog_with(
+            Some(warsaw()),
+            Some(50_000),
+            Some("1465"),
+            Some(145_000_000),
+            Some(146_000_000),
+        );
+        watchdog.station_id = Some(station_id);
+
+        let mut matching = uke_candidate_with_teryt("146501");
+        matching.station_id = Some(station_id);
+        assert!(matches(&watchdog, &matching));
+
+        let mut wrong_teryt = matching.clone();
+        wrong_teryt.teryt_code = Some("149901".to_string());
+        assert!(!matches(&watchdog, &wrong_teryt));
+
+        let mut wrong_frequency = matching.clone();
+        wrong_frequency.frequencies = vec![430_000_000];
+        assert!(!matches(&watchdog, &wrong_frequency));
+
+        let mut wrong_station = matching.clone();
+        wrong_station.station_id = Some(other_station);
+        assert!(!matches(&watchdog, &wrong_station));
+
+        let mut wrong_area = matching.clone();
+        wrong_area.location = Some(krakow());
+        assert!(!matches(&watchdog, &wrong_area));
     }
 
     #[test]

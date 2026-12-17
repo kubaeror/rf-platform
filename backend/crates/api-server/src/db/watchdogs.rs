@@ -19,43 +19,66 @@ use crate::models::{AlertEventSummary, GeoPoint, Page, WatchdogSummary};
 pub const MAX_WATCHDOGS_PER_USER: i64 = 20;
 
 /// The one watchdog projection used by every query that returns a row.
+///
+/// Station labels fall back to the callsign, and the BTS operator comes from
+/// the current derived site. Both joins are nullable because a target may be
+/// cleared or a derived BTS site rebuilt away.
 const WATCHDOG_COLUMNS: &str = "\
-    id, user_id, name, channel_type, target_endpoint, \
-    ST_Y(center_point::geometry)::float8 AS center_lat, \
-    ST_X(center_point::geometry)::float8 AS center_lon, \
-    radius_meters, teryt_code, freq_min_hz, freq_max_hz, \
-    event_types, is_active, last_fired_at, created_at, updated_at";
+    w.id, w.user_id, w.name, w.channel_type, w.target_endpoint, \
+    ST_Y(w.center_point::geometry)::float8 AS center_lat, \
+    ST_X(w.center_point::geometry)::float8 AS center_lon, \
+    w.radius_meters, w.teryt_code, w.station_id, w.bts_site_key, \
+    w.freq_min_hz, w.freq_max_hz, w.event_types, w.is_active, \
+    w.last_fired_at, w.created_at, w.updated_at, \
+    COALESCE(s.station_name, s.callsign) AS station_name, \
+    b.operator_key AS bts_operator_key";
 
-static GET_WATCHDOG_SQL: LazyLock<String> =
-    LazyLock::new(|| format!("SELECT {WATCHDOG_COLUMNS} FROM watchdogs WHERE id = $1"));
+const WATCHDOG_JOINS: &str = " LEFT JOIN stations s ON s.id = w.station_id \
+    LEFT JOIN bts_sites b ON b.site_key = w.bts_site_key";
+
+const WATCHDOG_RETURNING: &str = "\
+    id, user_id, name, channel_type, target_endpoint, center_point, \
+    radius_meters, teryt_code, station_id, bts_site_key, \
+    freq_min_hz, freq_max_hz, event_types, is_active, \
+    last_fired_at, created_at, updated_at";
+
+static GET_WATCHDOG_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!("SELECT {WATCHDOG_COLUMNS} FROM watchdogs w{WATCHDOG_JOINS} WHERE w.id = $1")
+});
 
 static INSERT_WATCHDOG_SQL: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "INSERT INTO watchdogs (\
-             user_id, name, channel_type, target_endpoint, center_point, \
-             radius_meters, teryt_code, freq_min_hz, freq_max_hz, event_types, is_active\
-         ) VALUES (\
-             $1, $2, $3, $4, \
-             CASE WHEN $5::float8 IS NULL OR $6::float8 IS NULL \
-                  THEN NULL \
-                  ELSE ST_SetSRID(ST_MakePoint($6::float8, $5::float8), 4326)::geography \
-             END, \
-             $7, $8, $9, $10, $11, $12\
-         ) RETURNING {WATCHDOG_COLUMNS}"
+        "WITH w AS (\
+             INSERT INTO watchdogs (\
+                 user_id, name, channel_type, target_endpoint, center_point, \
+                 radius_meters, teryt_code, freq_min_hz, freq_max_hz, event_types, is_active, \
+                 station_id, bts_site_key\
+             ) VALUES (\
+                 $1, $2, $3, $4, \
+                 CASE WHEN $5::float8 IS NULL OR $6::float8 IS NULL \
+                      THEN NULL \
+                      ELSE ST_SetSRID(ST_MakePoint($6::float8, $5::float8), 4326)::geography \
+                 END, \
+                 $7, $8, $9, $10, $11, $12, $13, $14\
+             ) RETURNING {WATCHDOG_RETURNING}\
+         ) SELECT {WATCHDOG_COLUMNS} FROM w{WATCHDOG_JOINS}"
     )
 });
 
 static UPDATE_WATCHDOG_SQL: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "UPDATE watchdogs SET \
-             name = $2, channel_type = $3, target_endpoint = $4, \
-             center_point = CASE WHEN $5::float8 IS NULL OR $6::float8 IS NULL \
-                  THEN NULL \
-                  ELSE ST_SetSRID(ST_MakePoint($6::float8, $5::float8), 4326)::geography \
-             END, \
-             radius_meters = $7, teryt_code = $8, freq_min_hz = $9, \
-             freq_max_hz = $10, event_types = $11, is_active = $12 \
-         WHERE id = $1 RETURNING {WATCHDOG_COLUMNS}"
+        "WITH w AS (\
+             UPDATE watchdogs SET \
+                 name = $2, channel_type = $3, target_endpoint = $4, \
+                 center_point = CASE WHEN $5::float8 IS NULL OR $6::float8 IS NULL \
+                      THEN NULL \
+                      ELSE ST_SetSRID(ST_MakePoint($6::float8, $5::float8), 4326)::geography \
+                 END, \
+                 radius_meters = $7, teryt_code = $8, freq_min_hz = $9, \
+                 freq_max_hz = $10, event_types = $11, is_active = $12, \
+                 station_id = $13, bts_site_key = $14 \
+             WHERE id = $1 RETURNING {WATCHDOG_RETURNING}\
+         ) SELECT {WATCHDOG_COLUMNS} FROM w{WATCHDOG_JOINS}"
     )
 });
 
@@ -68,6 +91,8 @@ pub struct WatchdogValues {
     pub center: Option<GeoPoint>,
     pub radius_meters: Option<i32>,
     pub teryt_code: Option<String>,
+    pub station_id: Option<Uuid>,
+    pub bts_site_key: Option<String>,
     pub freq_min_hz: Option<i64>,
     pub freq_max_hz: Option<i64>,
     pub event_types: Vec<String>,
@@ -84,6 +109,8 @@ impl std::fmt::Debug for WatchdogValues {
             .field("center", &self.center)
             .field("radius_meters", &self.radius_meters)
             .field("teryt_code", &self.teryt_code)
+            .field("station_id", &self.station_id)
+            .field("bts_site_key", &self.bts_site_key)
             .field("freq_min_hz", &self.freq_min_hz)
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
@@ -103,6 +130,10 @@ pub struct WatchdogRow {
     center_lon: Option<f64>,
     pub radius_meters: Option<i32>,
     pub teryt_code: Option<String>,
+    pub station_id: Option<Uuid>,
+    pub station_name: Option<String>,
+    pub bts_site_key: Option<String>,
+    pub bts_operator_key: Option<String>,
     pub freq_min_hz: Option<i64>,
     pub freq_max_hz: Option<i64>,
     pub event_types: Vec<String>,
@@ -125,6 +156,10 @@ impl std::fmt::Debug for WatchdogRow {
             .field("center_lon", &self.center_lon)
             .field("radius_meters", &self.radius_meters)
             .field("teryt_code", &self.teryt_code)
+            .field("station_id", &self.station_id)
+            .field("station_name", &self.station_name)
+            .field("bts_site_key", &self.bts_site_key)
+            .field("bts_operator_key", &self.bts_operator_key)
             .field("freq_min_hz", &self.freq_min_hz)
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
@@ -156,6 +191,10 @@ impl WatchdogRow {
             center: self.center(),
             radius_meters: self.radius_meters,
             teryt_code: self.teryt_code.clone(),
+            station_id: self.station_id,
+            station_name: self.station_name.clone(),
+            bts_site_key: self.bts_site_key.clone(),
+            bts_operator_key: self.bts_operator_key.clone(),
             freq_min_hz: self.freq_min_hz,
             freq_max_hz: self.freq_max_hz,
             event_types: self.event_types.clone(),
@@ -195,9 +234,11 @@ pub async fn list_watchdogs(
 
     let mut query = QueryBuilder::<Postgres>::new("SELECT ");
     query.push(WATCHDOG_COLUMNS);
-    query.push(" FROM watchdogs WHERE TRUE");
+    query.push(" FROM watchdogs w");
+    query.push(WATCHDOG_JOINS);
+    query.push(" WHERE TRUE");
     push_owner_filter(&mut query, owner);
-    query.push(" ORDER BY created_at DESC, id DESC LIMIT ");
+    query.push(" ORDER BY w.created_at DESC, w.id DESC LIMIT ");
     query.push_bind(page.limit);
     query.push(" OFFSET ");
     query.push_bind(page.offset);
@@ -208,7 +249,7 @@ pub async fn list_watchdogs(
         .await
         .map_err(|error| query_error("watchdog list", error))?;
 
-    let mut count = QueryBuilder::<Postgres>::new("SELECT count(*) FROM watchdogs WHERE TRUE");
+    let mut count = QueryBuilder::<Postgres>::new("SELECT count(*) FROM watchdogs w WHERE TRUE");
     push_owner_filter(&mut count, owner);
     let total = count
         .build_query_scalar::<i64>()
@@ -226,7 +267,7 @@ pub async fn list_watchdogs(
 
 fn push_owner_filter(builder: &mut QueryBuilder<Postgres>, owner: Option<Uuid>) {
     if let Some(owner) = owner {
-        builder.push(" AND user_id = ");
+        builder.push(" AND w.user_id = ");
         builder.push_bind(owner);
     }
 }
@@ -237,6 +278,24 @@ pub async fn get_watchdog(pool: &PgPool, id: Uuid) -> Result<Option<WatchdogRow>
         .fetch_optional(pool)
         .await
         .map_err(|error| query_error("watchdog get", error))
+}
+
+/// Whether a station target currently exists.
+pub async fn station_exists(pool: &PgPool, id: Uuid) -> Result<bool, ApiError> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM stations WHERE id = $1)")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .map_err(|error| query_error("watchdog station target", error))
+}
+
+/// Whether a derived BTS site target currently exists.
+pub async fn bts_site_exists(pool: &PgPool, site_key: &str) -> Result<bool, ApiError> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM bts_sites WHERE site_key = $1)")
+        .bind(site_key)
+        .fetch_one(pool)
+        .await
+        .map_err(|error| query_error("watchdog bts target", error))
 }
 
 /// Insert a watchdog while holding a per-user advisory lock.
@@ -287,6 +346,8 @@ pub async fn create_watchdog(
         .bind(values.freq_max_hz)
         .bind(&values.event_types)
         .bind(values.is_active)
+        .bind(values.station_id)
+        .bind(values.bts_site_key.as_deref())
         .fetch_one(&mut *transaction)
         .await
         .map_err(|error| query_error("watchdog create", error))?;
@@ -317,6 +378,8 @@ pub async fn update_watchdog(
         .bind(values.freq_max_hz)
         .bind(&values.event_types)
         .bind(values.is_active)
+        .bind(values.station_id)
+        .bind(values.bts_site_key.as_deref())
         .fetch_optional(pool)
         .await
         .map_err(|error| query_error("watchdog update", error))
@@ -556,6 +619,8 @@ mod tests {
             center: None,
             radius_meters: None,
             teryt_code: None,
+            station_id: None,
+            bts_site_key: None,
             freq_min_hz: Some(145_000_000),
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
@@ -573,6 +638,10 @@ mod tests {
             center_lon: None,
             radius_meters: None,
             teryt_code: None,
+            station_id: None,
+            station_name: None,
+            bts_site_key: None,
+            bts_operator_key: None,
             freq_min_hz: Some(145_000_000),
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],

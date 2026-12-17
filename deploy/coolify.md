@@ -209,7 +209,7 @@ DVRef` attribution stay absent until then.
 ### Worker runtime runbook
 
 Each app is a separate Docker-image application with one replica, restart
-always, `ports_exposes=8080`, and no domain. Deploy migration `0046` first,
+always, `ports_exposes=8080`, and no domain. Deploy migration `0047` first,
 then the API/frontend release, then the twenty-four deployable apps (plus the
 gated LoRaWAN row). The derived matcher is `rf-bts-matcher`
 (`WORKER_SOURCE=bts-matcher`), DB-only and key-free; deploy it with the same
@@ -266,7 +266,7 @@ re-check the 90×90 grid, row order (row 0 = 89°N), longitude −178..178 step 
 the 0–100 MHz range, and the Poland bbox summary before deploying. Never relax
 validation or insert empty rows to make a moved endpoint look healthy. If the
 change also needs a migration, bump `EXPECTED_SCHEMA_VERSION`; `/ready` must
-report schema 46 for this release.
+report schema 47 for this release.
 
 **GIOŚ station count or AQI shape changed.** The worker reads the active station
 list once per hourly cycle and one index request per station with bounded
@@ -735,9 +735,15 @@ secret**: it reuses `rf-api`, `rf-frontend`, `rf-watchdog`, and the existing
 `rf-bts-matcher` `worker-runtime` app. Do not create a second BTS app, do not
 start the ingestor, and do not change the UKE/OpenCelliD ingest cadence.
 
-Deploy in this order: migration `0046` → `scripts/bootstrap-db-roles.sh` →
-`scripts/check-db-roles.sh` → API (`/ready` schema 46) → frontend → watchdog →
+Deploy in this order: migration `0047` → `scripts/bootstrap-db-roles.sh` →
+`scripts/check-db-roles.sh` → API (`/ready` schema 47) → frontend → watchdog →
 `rf-bts-matcher` (update the existing worker-fleet app only).
+
+Migration `0047_watchdog_targets.sql` adds the nullable `watchdogs.station_id`
+(foreign key to `stations(id)` with `ON DELETE SET NULL`) and
+`watchdogs.bts_site_key` columns, widens `watchdogs_target_chk`, and adds their
+partial indexes. Grants on `watchdogs` are unchanged (no new tables, sequences,
+or roles).
 
 Migration `0046_saved_views_favorites.sql` adds the API-owned personal
 `saved_map_views` and `user_favorites` tables with their per-user indexes, the
@@ -771,13 +777,13 @@ keeps the generic SELECT; `rf_ingestor`, `rf_live`, and `rf_maint` get nothing.
 Verify the migration before deploying the API:
 
 ```sql
-SELECT max(version) FROM _sqlx_migrations WHERE success; -- 46
+SELECT max(version) FROM _sqlx_migrations WHERE success; -- 47
 SELECT count(*) FROM alert_scan_state WHERE stream = 'bts_site_events'; -- 1
 SELECT last_id FROM alert_scan_state WHERE stream = 'bts_site_events'; -- 0 before the first run
 ```
 
 The API must be released before the frontend: `/ready` returns `503` until
-schema 46 is applied. Then check the dashboard and the API:
+schema 47 is applied. Then check the dashboard and the API:
 
 - `GET /api/v1/admin/bts/quality` (admin only) returns one current snapshot:
   `totals`, `ratios`, fixed `confidence` and `location_delta` buckets,
@@ -1400,7 +1406,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 46), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 47), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -1492,7 +1498,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0046`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0047`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
@@ -1534,9 +1540,11 @@ decisions (API CRUD, matcher SELECT only) and its grants, and
 stream, its `alert_scan_state` cursor, the `BTS_SITE` alert entity type, and the
 matcher/watchdog/API grants, and `0045_expansion_time_analytics.sql` for the
 time-analytics read-path indexes on the state-history tables and
-`bts_site_events` with no grant changes, and `0046_saved_views_favorites.sql`
+`bts_site_events` with no grant changes, `0046_saved_views_favorites.sql`
 for the personal `saved_map_views` and `user_favorites` tables with their
-API-owned DML grants and no new roles). The
+API-owned DML grants and no new roles, and `0047_watchdog_targets.sql` for the
+watchdog station/BTS target columns, widened target check, and partial indexes
+with no grant changes). The
 deploy script
 requires every deploy trigger to return a deployment UUID and waits for each deployment to finish; it never uses
 application status as a success signal. The migration deployment finishing is
@@ -3030,13 +3038,14 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 46). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 47). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
 `0041_bts_site_aliases.sql`, `0042_bts_operator_aliases.sql`,
 `0043_bts_match_overrides.sql`, `0044_bts_site_events.sql`,
-`0045_expansion_time_analytics.sql`, and `0046_saved_views_favorites.sql`.
+`0045_expansion_time_analytics.sql`, `0046_saved_views_favorites.sql`, and
+`0047_watchdog_targets.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell

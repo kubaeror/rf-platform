@@ -567,6 +567,8 @@ mod tests {
             center: None,
             radius_meters: None,
             teryt_code: None,
+            station_id: None,
+            bts_site_key: None,
             freq_min_hz: Some(145_000_000),
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],

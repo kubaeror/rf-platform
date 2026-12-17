@@ -158,7 +158,8 @@ rf-platform/
     │   ├── 0043_bts_match_overrides.sql
     │   ├── 0044_bts_site_events.sql
     │   ├── 0045_expansion_time_analytics.sql
-    │   └── 0046_saved_views_favorites.sql
+    │   ├── 0046_saved_views_favorites.sql
+    │   └── 0047_watchdog_targets.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -922,13 +923,15 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0046` (`EXPECTED_SCHEMA_VERSION` 46).
+The current schema is migration `0047` (`EXPECTED_SCHEMA_VERSION` 47).
 Migration `0045` adds only read-path indexes for the changes feed and
 historical station diff (snapshot/date/station indexes on the state-history
 tables and `bts_site_events`; no grant changes). Migration `0046` adds the
 personal `saved_map_views` and `user_favorites` tables with their per-user
 indexes, the `saved_map_views` `updated_at` trigger, and API-owned DML grants
-(no new roles or sequences).
+(no new roles or sequences). Migration `0047` adds nullable `station_id` and
+`bts_site_key` target columns to `watchdogs`, widens `watchdogs_target_chk`,
+and adds their partial indexes (no grant changes).
 The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
 rows, and the `/admin/data-status` worker list has the same 39 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
@@ -1552,7 +1555,7 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0046`
+secrets and must never be baked into the image or CI. Deploy migration `0047`
 first, then the API/frontend release, then the twenty-four deployable Phase B/C
 worker apps (including `rf-bts-matcher` with `WORKER_SOURCE=bts-matcher` — the
 DB-only derived matcher, image-only, key-free, no `OPENCELLID_API_KEY`). Deploy
@@ -1798,20 +1801,29 @@ until the worker reports its first usable success.
 ## Watchdogs
 
 Step 6b adds per-user watchdogs. A watchdog combines one or more target filters
-(area, TERYT code, frequency range) with an event-type filter and delivers
-matching platform events to a Discord webhook or Telegram chat. All specified
-filters are ANDed; if a watchdog specifies a filter and the entity lacks that
-value, it does not match. TERYT watchdogs match UKE stations/channels only,
-because live repeaters have no TERYT code.
+(area, TERYT code, frequency range, exact station, exact derived BTS site) with
+an event-type filter and delivers matching platform events to a Discord webhook
+or Telegram chat. All specified filters are ANDed; if a watchdog specifies a
+filter and the entity lacks that value, it does not match. TERYT watchdogs match
+UKE stations/channels only, because live repeaters have no TERYT code. A
+`station_id` target matches only STATION and CHANNEL events for that station
+(the channel candidate carries its parent station), never another station,
+repeaters, or BTS sites. A `bts_site_key` target matches only `BTS_SITE`
+alerts for that exact canonical `uke:<16 lowercase hex>` / `cell:<digits>` key;
+it is trimmed and validated against the current derived `bts_sites` layer on
+write. Station and BTS targets may coexist with each other and with the area,
+TERYT, and frequency filters. Legacy payloads without the new fields remain
+valid.
 
 Supported events are station new/changed/expired, channel new/changed/expired,
 repeater new/changed/status, and BTS new/changed/match-changed/expired
 (`BTS_NEW`, `BTS_CHANGED`, `BTS_MATCH_CHANGED`, `BTS_EXPIRED`), grouped in the
 UI under **BTS (warstwa pochodna)**. Sondes and WebSDR availability do not
 generate alerts in Step 6. Channel expiry caused by a mass station expiry is
-suppressed. BTS alerts are **area-only**: a derived BTS site has no TERYT code
-and no channel frequency, so a watchdog with only a TERYT or frequency filter
-never matches a BTS event. Give a BTS watchdog an area filter (or a very large
+suppressed. An area-only BTS watchdog still works as before: a derived BTS site
+has no TERYT code and no channel frequency, so a watchdog with only a TERYT or
+frequency filter never matches a BTS event. Use `bts_site_key` to target one
+BTS site, or give an area-only BTS watchdog an area filter (or a very large
 radius for nationwide coverage); the UI states this limitation.
 
 ### Delivery and retries
@@ -1961,7 +1973,7 @@ data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `46`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `47`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is
@@ -2532,12 +2544,23 @@ stops when the tab is hidden.
 | `GET` | `/api/v1/watchdogs/events` | Recent alert events across the caller's watchdogs. |
 
 Create/update accepts `name`, `channel_type` (`DISCORD_WEBHOOK` or `TELEGRAM`),
-`target_endpoint`, `center`, `radius_meters`, `teryt_code`, `freq_min_hz`,
-`freq_max_hz`, `event_types`, and `is_active`. At least one target filter is
-required; radius is 100–500,000 m; TERYT is 2–7 digits; frequency bounds are
-positive and ordered. `WEBPUSH` is rejected with `422`. `target_endpoint` is
-returned only to the owner and is masked for other admins. Alert-event
-responses never include endpoints, payloads, or dedupe keys.
+`target_endpoint`, `center`, `radius_meters`, `teryt_code`, `station_id`,
+`bts_site_key`, `freq_min_hz`, `freq_max_hz`, `event_types`, and `is_active`.
+At least one target filter (`center`, `teryt_code`, `freq_min_hz`, `station_id`,
+or `bts_site_key`) is required; radius is 100–500,000 m; TERYT is 2–7 digits;
+frequency bounds are positive and ordered. `station_id` must exist in `stations`
+otherwise `400 station_not_found`; `bts_site_key` is trimmed, must match
+`^(uke:[0-9a-f]{16}|cell:[0-9]+)$` otherwise `422 invalid_bts_site_key`, and
+must exist in the current `bts_sites` layer otherwise `400 bts_site_not_found`.
+The targets compose with AND semantics; station and BTS targets may be combined
+or used alongside area/TERYT/frequency filters. On PATCH an omitted target
+stays unchanged and an explicit `null` clears it (clearing the last target is
+rejected). `WEBPUSH` is rejected with `422`. Summaries include `station_id`,
+`station_name` (`COALESCE(station_name, callsign)` from the current station),
+`bts_site_key`, and `bts_operator_key` from the current derived site, resolved
+without selecting raw source payloads. `target_endpoint` is returned only to the
+owner and is masked for other admins. Alert-event responses never include
+endpoints, payloads, or dedupe keys.
 
 ### Saved map views and favorites
 

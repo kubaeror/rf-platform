@@ -227,6 +227,9 @@ GRANT SELECT ON TABLE bts_site_events TO rf_api;
 -- generic rf_api DML loop above grants SELECT/INSERT/UPDATE/DELETE on both
 -- tables and the rf_backup loop grants SELECT; every other service role is
 -- denied by its explicit list below. No new roles or sequences are needed.
+-- 0047 adds only columns and partial indexes to the existing watchdogs table;
+-- the existing watchdogs grants (rf_api/rf_watchdog DML, rf_backup SELECT)
+-- already cover them, so no additional grants are introduced.
 -- PostGIS gives PUBLIC SELECT on its informational catalog views. They are
 -- not part of any service role's matrix; rf_api/rf_backup get their grants
 -- from the relation loops above.

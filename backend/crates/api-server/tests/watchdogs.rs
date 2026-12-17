@@ -42,6 +42,7 @@ const IP_LEGACY: &str = "203.0.113.108";
 const IP_REDIS: &str = "203.0.113.109";
 const IP_CONCURRENT: &str = "203.0.113.110";
 const IP_BTS_EVENTS: &str = "203.0.113.121";
+const IP_TARGET_TESTS: &str = "203.0.113.122";
 
 const DISCORD_WEBHOOK: &str =
     "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz_123456";
@@ -255,6 +256,10 @@ async fn create_list_update_delete_watchdog(pool: PgPool) {
         json!(["STATION_NEW", "REPEATER_STATUS"])
     );
     assert_eq!(created["is_active"], true);
+    assert!(created["station_id"].is_null());
+    assert!(created["station_name"].is_null());
+    assert!(created["bts_site_key"].is_null());
+    assert!(created["bts_operator_key"].is_null());
     assert!(created["last_fired_at"].is_null());
     assert!(created["created_at"].is_string());
     assert!(created["updated_at"].is_string());
@@ -1829,6 +1834,301 @@ async fn concurrent_creates_cannot_exceed_the_watchdog_limit(pool: PgPool) {
         .await
         .expect("watchdog count");
     assert_eq!(count, 20);
+}
+
+async fn seed_watchdog_station(
+    pool: &PgPool,
+    station_name: Option<&str>,
+    callsign: Option<&str>,
+) -> Uuid {
+    let key = Uuid::new_v4().simple().to_string().repeat(2);
+    sqlx::query_scalar(
+        "INSERT INTO stations
+             (business_key, source_type, station_name, station_kind, callsign,
+              location_precision, row_hash)
+         VALUES ($1, 'TEST', $2, 'FB', $3, 'UNKNOWN', $1)
+         RETURNING id",
+    )
+    .bind(&key)
+    .bind(station_name)
+    .bind(callsign)
+    .fetch_one(pool)
+    .await
+    .expect("station fixture is inserted")
+}
+
+async fn seed_watchdog_bts_site(pool: &PgPool, site_key: &str, operator_key: &str) {
+    sqlx::query(
+        "INSERT INTO bts_sites
+             (site_key, operator_key, location_precision, match_state, confidence,
+              refreshed_at)
+         VALUES ($1, $2, 'UKE_PERMIT', 'UKE_ONLY', 100, now())",
+    )
+    .bind(site_key)
+    .bind(operator_key)
+    .execute(pool)
+    .await
+    .expect("bts site fixture is inserted");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn watchdog_station_and_bts_targets_return_labels(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_user(
+        &state.db,
+        &state,
+        &app,
+        IP_TARGET_TESTS,
+        "watchdog-target-labels",
+        "watchdog target labels password",
+    )
+    .await;
+
+    let station = seed_watchdog_station(&state.db, Some("Stacja Testowa"), None).await;
+    let callsign_station = seed_watchdog_station(&state.db, None, Some("SP5ABC")).await;
+    let site_key = "uke:0123456789abcdef";
+    seed_watchdog_bts_site(&state.db, site_key, "orange").await;
+
+    let mut body = watchdog_body("station target");
+    body["center"] = Value::Null;
+    body["radius_meters"] = Value::Null;
+    body["teryt_code"] = Value::Null;
+    body["freq_min_hz"] = Value::Null;
+    body["freq_max_hz"] = Value::Null;
+    body["station_id"] = json!(station);
+
+    let created = create_ok(&app, &jar, IP_TARGET_TESTS, body).await;
+    let id = created["id"].as_str().expect("id").to_string();
+    assert_eq!(created["station_id"], station.to_string());
+    assert_eq!(created["station_name"], "Stacja Testowa");
+    assert!(created["bts_site_key"].is_null());
+    assert!(created["bts_operator_key"].is_null());
+
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_TARGET_TESTS,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"station_id": callsign_station}),
+    )
+    .await;
+    let status = response.status();
+    let patched = body_json(response).await;
+    assert_eq!(status, StatusCode::OK, "patch failed: {patched}");
+    assert_eq!(patched["station_id"], callsign_station.to_string());
+    assert_eq!(
+        patched["station_name"], "SP5ABC",
+        "station_name must fall back to callsign"
+    );
+
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_TARGET_TESTS,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"station_id": null, "bts_site_key": format!("  {site_key}  ")}),
+    )
+    .await;
+    let status = response.status();
+    let patched = body_json(response).await;
+    assert_eq!(status, StatusCode::OK, "patch failed: {patched}");
+    assert!(patched["station_id"].is_null());
+    assert!(patched["station_name"].is_null());
+    assert_eq!(patched["bts_site_key"], site_key);
+    assert_eq!(patched["bts_operator_key"], "orange");
+
+    let listed = get_json(&app, &jar, IP_TARGET_TESTS, "/api/v1/watchdogs").await;
+    assert_eq!(listed["total"], 1);
+    let row = &items(&listed)[0];
+    assert_eq!(row["bts_site_key"], site_key);
+    assert_eq!(row["bts_operator_key"], "orange");
+
+    let mut combined = watchdog_body("station and bts");
+    combined["station_id"] = json!(station);
+    combined["bts_site_key"] = json!(site_key);
+    let combined = create_ok(&app, &jar, IP_TARGET_TESTS, combined).await;
+    assert_eq!(combined["station_id"], station.to_string());
+    assert_eq!(combined["station_name"], "Stacja Testowa");
+    assert_eq!(combined["bts_site_key"], site_key);
+    assert_eq!(combined["bts_operator_key"], "orange");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn watchdog_target_validation_rejects_unknown_and_malformed_targets(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_user(
+        &state.db,
+        &state,
+        &app,
+        IP_TARGET_TESTS,
+        "watchdog-target-validation",
+        "watchdog target validation password",
+    )
+    .await;
+
+    let mut unknown_station = watchdog_body("unknown station");
+    unknown_station["station_id"] = json!(Uuid::new_v4());
+    let response = create_watchdog(&app, &jar, IP_TARGET_TESTS, unknown_station).await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "station_not_found");
+
+    let mut unknown_bts = watchdog_body("unknown bts");
+    unknown_bts["bts_site_key"] = json!("uke:0123456789abcdef");
+    let response = create_watchdog(&app, &jar, IP_TARGET_TESTS, unknown_bts).await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "bts_site_not_found");
+
+    for site_key in [
+        "",
+        "   ",
+        "uke:0123456789abcde",
+        "uke:0123456789abcdef0",
+        "uke:0123456789ABCDEF",
+        "uke:zzzzzzzzzzzzzzzz",
+        "cell:",
+        "cell:-1",
+        "cell:12a",
+        "site:123",
+    ] {
+        let mut malformed = watchdog_body("malformed bts");
+        malformed["bts_site_key"] = json!(site_key);
+        let response = create_watchdog(&app, &jar, IP_TARGET_TESTS, malformed).await;
+        let status = response.status();
+        let body = body_json(response).await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{site_key:?}: {body}"
+        );
+        assert_eq!(
+            body["error"]["code"], "invalid_bts_site_key",
+            "{site_key:?}: {body}"
+        );
+    }
+
+    let site_key = "cell:4103";
+    seed_watchdog_bts_site(&state.db, site_key, "plus").await;
+    let mut only_bts = watchdog_body("bts only");
+    only_bts["center"] = Value::Null;
+    only_bts["radius_meters"] = Value::Null;
+    only_bts["teryt_code"] = Value::Null;
+    only_bts["freq_min_hz"] = Value::Null;
+    only_bts["freq_max_hz"] = Value::Null;
+    only_bts["bts_site_key"] = json!(site_key);
+    let created = create_ok(&app, &jar, IP_TARGET_TESTS, only_bts.clone()).await;
+    let id = created["id"].as_str().expect("id");
+
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_TARGET_TESTS,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"station_id": Uuid::new_v4()}),
+    )
+    .await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "station_not_found");
+
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_TARGET_TESTS,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"bts_site_key": "uke:ffffffffffffffff"}),
+    )
+    .await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "bts_site_not_found");
+
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_TARGET_TESTS,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"bts_site_key": "cell:not-a-number"}),
+    )
+    .await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["code"], "invalid_bts_site_key");
+
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_TARGET_TESTS,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"bts_site_key": null}),
+    )
+    .await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "bad_request");
+
+    let listed = get_json(&app, &jar, IP_TARGET_TESTS, "/api/v1/watchdogs").await;
+    assert_eq!(items(&listed)[0]["bts_site_key"], site_key);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn watchdog_station_target_is_owner_scoped(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (owner_jar, _) = login_as_user(
+        &state.db,
+        &state,
+        &app,
+        IP_TARGET_TESTS,
+        "watchdog-target-owner",
+        "watchdog target owner password",
+    )
+    .await;
+    let (other_jar, _) = login_as_user(
+        &state.db,
+        &state,
+        &app,
+        IP_TARGET_TESTS,
+        "watchdog-target-other",
+        "watchdog target other password",
+    )
+    .await;
+    let station = seed_watchdog_station(&state.db, Some("Owned station"), None).await;
+
+    let mut body = watchdog_body("owned station watchdog");
+    body["center"] = Value::Null;
+    body["radius_meters"] = Value::Null;
+    body["teryt_code"] = Value::Null;
+    body["freq_min_hz"] = Value::Null;
+    body["freq_max_hz"] = Value::Null;
+    body["station_id"] = json!(station);
+    let created = create_ok(&app, &owner_jar, IP_TARGET_TESTS, body).await;
+    let id = created["id"].as_str().expect("id");
+
+    let other_list = get_json(&app, &other_jar, IP_TARGET_TESTS, "/api/v1/watchdogs").await;
+    assert_eq!(other_list["total"], 0);
+
+    let response = patch_json(
+        &app,
+        &other_jar,
+        IP_TARGET_TESTS,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"name": "stolen"}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 const ALERT_ENDPOINT: &str =
