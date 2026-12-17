@@ -36,7 +36,9 @@ async fn seed_iss_with_tle(pool: &PgPool) {
              (norad_cat_id, name, status, tle_line1, tle_line2, tle_epoch, tle_source)
          VALUES
              (25544, 'ISS', 'IN_ORBIT', $1, $2, $3, 'CELESTRAK'),
-             (7530, 'OSCAR 7', 'IN_ORBIT', NULL, NULL, NULL, NULL)",
+             (7530, 'OSCAR 7', 'IN_ORBIT', NULL, NULL, NULL, NULL),
+             (11111, 'BROKEN TLE', 'IN_ORBIT',
+              '1 ' || repeat('X', 67), '2 ' || repeat('X', 67), $3, 'CELESTRAK')",
     )
     .bind(ISS_LINE1)
     .bind(ISS_LINE2)
@@ -127,6 +129,17 @@ async fn satellite_passes_validate_query_and_satellite_state(pool: PgPool) {
     assert_eq!(no_tle.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let no_tle_body = body_json(no_tle).await;
     assert_eq!(no_tle_body["error"]["code"], "satellite_has_no_tle");
+
+    let malformed_tle = get(
+        &app,
+        "/api/v1/satellites/11111/passes?lat=52.2297&lon=21.0122",
+        &jar,
+        IP_VALIDATION,
+    )
+    .await;
+    assert_eq!(malformed_tle.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let malformed_body = body_json(malformed_tle).await;
+    assert_eq!(malformed_body["error"]["code"], "satellite_has_no_tle");
 }
 
 #[sqlx::test(migrations = "../../migrations")]

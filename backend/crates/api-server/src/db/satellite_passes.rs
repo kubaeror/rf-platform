@@ -105,6 +105,20 @@ pub fn compute_passes(
     min_elevation_deg: f64,
     limit: usize,
 ) -> Vec<SatellitePass> {
+    let Some(propagate) = tle_propagator(tle.line1, tle.line2) else {
+        return Vec::new();
+    };
+    compute_passes_with_propagator(&propagate, observer, start, hours, min_elevation_deg, limit)
+}
+
+fn compute_passes_with_propagator(
+    propagate: &impl Fn(DateTime<Utc>) -> Option<[f64; 3]>,
+    observer: GeoPoint,
+    start: DateTime<Utc>,
+    hours: i32,
+    min_elevation_deg: f64,
+    limit: usize,
+) -> Vec<SatellitePass> {
     if hours <= 0
         || limit == 0
         || !min_elevation_deg.is_finite()
@@ -113,9 +127,6 @@ pub fn compute_passes(
         return Vec::new();
     }
     let Some(observer) = Observer::new(observer) else {
-        return Vec::new();
-    };
-    let Some(propagate) = tle_propagator(tle.line1, tle.line2) else {
         return Vec::new();
     };
 
@@ -369,16 +380,16 @@ pub async fn get_passes(
             "satellite has no active TLE",
         ));
     };
-    if tle_propagator(&tle_line1, &tle_line2).is_none() {
+    let Some(propagate) = tle_propagator(&tle_line1, &tle_line2) else {
         return Err(ApiError::unprocessable_with_code(
             "satellite_has_no_tle",
             "satellite has no active TLE",
         ));
-    }
+    };
 
     let generated_at = Utc::now();
-    let passes = compute_passes(
-        SatelliteTle::new(&tle_line1, &tle_line2),
+    let passes = compute_passes_with_propagator(
+        &propagate,
         observer,
         generated_at,
         hours,
