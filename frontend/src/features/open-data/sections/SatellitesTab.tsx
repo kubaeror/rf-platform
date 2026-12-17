@@ -12,6 +12,7 @@ import { QueryState } from '@/components/data/query-state'
 import { SearchField } from '@/components/data/search-field'
 import { StatusBadge } from '@/components/data/status-badge'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import {
@@ -52,75 +53,96 @@ import {
   useDebouncedUrlField,
   useSectionSearch,
 } from '../useOpenDataSearch'
+import { SatelliteDetailDrawer } from './SatelliteDetailDrawer'
 
-const columns: DataTableColumn<SatelliteSummary>[] = [
-  {
-    id: 'name',
-    header: 'Nazwa',
-    mobile: 'title',
-    cell: (satellite) => (
-      <div className="flex min-w-0 flex-col gap-0.5 whitespace-normal">
-        <span className="font-medium break-words">{satellite.name}</span>
-        {satellite.alt_names ? (
-          <span className="text-xs break-words text-muted-foreground">
-            {satellite.alt_names}
-          </span>
-        ) : null}
-      </div>
-    ),
-  },
-  {
-    id: 'norad',
-    header: 'NORAD',
-    mobile: 'meta',
-    cell: (satellite) => (
-      <code className="font-mono text-sm">{satellite.norad_cat_id}</code>
-    ),
-  },
-  {
-    id: 'status',
-    header: 'Status',
-    mobile: 'meta',
-    cell: (satellite) => (
-      <StatusBadge tone={satelliteStatusTone(satellite.status)}>
-        {satelliteStatusLabel(satellite.status)}
-      </StatusBadge>
-    ),
-  },
-  {
-    id: 'categories',
-    header: 'Kategorie',
-    mobile: 'body',
-    cell: (satellite) => (
-      <div className="flex min-w-0 flex-wrap gap-1">
-        {satellite.categories.length > 0
-          ? satellite.categories.map((category) => (
-              <Badge key={category} variant="outline">
-                {satelliteCategoryLabel(category)}
-              </Badge>
-            ))
-          : EMPTY_VALUE}
-      </div>
-    ),
-  },
-  {
-    id: 'transponders',
-    header: 'Transpondery',
-    align: 'right',
-    mobile: 'meta',
-    cell: (satellite) => formatCount(satellite.active_transponder_count),
-  },
-  {
-    id: 'tleEpoch',
-    header: 'Epoka TLE',
-    mobile: 'body',
-    cell: (satellite) => (
-      <span className="text-muted-foreground">
-        {formatDate(satellite.tle_epoch)}
-      </span>
-    ),
-  },
-]
+function satelliteColumns(
+  onOpenDetails: (noradId: number) => void,
+): DataTableColumn<SatelliteSummary>[] {
+  return [
+    {
+      id: 'name',
+      header: 'Nazwa',
+      mobile: 'title',
+      cell: (satellite) => (
+        <div className="flex min-w-0 flex-col gap-0.5 whitespace-normal">
+          <span className="font-medium break-words">{satellite.name}</span>
+          {satellite.alt_names ? (
+            <span className="text-xs break-words text-muted-foreground">
+              {satellite.alt_names}
+            </span>
+          ) : null}
+        </div>
+      ),
+    },
+    {
+      id: 'norad',
+      header: 'NORAD',
+      mobile: 'meta',
+      cell: (satellite) => (
+        <code className="font-mono text-sm">{satellite.norad_cat_id}</code>
+      ),
+    },
+    {
+      id: 'status',
+      header: 'Status',
+      mobile: 'meta',
+      cell: (satellite) => (
+        <StatusBadge tone={satelliteStatusTone(satellite.status)}>
+          {satelliteStatusLabel(satellite.status)}
+        </StatusBadge>
+      ),
+    },
+    {
+      id: 'categories',
+      header: 'Kategorie',
+      mobile: 'body',
+      cell: (satellite) => (
+        <div className="flex min-w-0 flex-wrap gap-1">
+          {satellite.categories.length > 0
+            ? satellite.categories.map((category) => (
+                <Badge key={category} variant="outline">
+                  {satelliteCategoryLabel(category)}
+                </Badge>
+              ))
+            : EMPTY_VALUE}
+        </div>
+      ),
+    },
+    {
+      id: 'transponders',
+      header: 'Transpondery',
+      align: 'right',
+      mobile: 'meta',
+      cell: (satellite) => formatCount(satellite.active_transponder_count),
+    },
+    {
+      id: 'tleEpoch',
+      header: 'Epoka TLE',
+      mobile: 'body',
+      cell: (satellite) => (
+        <span className="text-muted-foreground">
+          {formatDate(satellite.tle_epoch)}
+        </span>
+      ),
+    },
+    {
+      id: 'actions',
+      header: 'Akcje',
+      align: 'right',
+      mobile: 'actions',
+      cell: (satellite) => (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() => onOpenDetails(satellite.norad_cat_id)}
+        >
+          Szczegóły
+        </Button>
+      ),
+    },
+  ]
+}
 
 function normalizeFrequency(value: string): string | null {
   const trimmed = value.trim()
@@ -179,6 +201,7 @@ export function SatellitesTab() {
     refetch,
   } = useSatellites(params)
   const satellites = data?.items ?? []
+  const columns = satelliteColumns(openDetails)
   const hasActiveFilters =
     value.category !== OPEN_DATA_ALL ||
     value.status !== OPEN_DATA_ALL ||
@@ -191,7 +214,15 @@ export function SatellitesTab() {
   function clearFilters() {
     searchField.reset('')
     frequencyField.reset('')
-    writeSearch(emptySatellitesSearch())
+    writeSearch({ ...emptySatellitesSearch(), sat: value.sat })
+  }
+
+  function openDetails(noradId: number) {
+    writeSearch({ ...value, sat: noradId }, { replace: true })
+  }
+
+  function closeDetails() {
+    writeSearch({ ...value, sat: null }, { replace: true })
   }
 
   return (
@@ -333,6 +364,7 @@ export function SatellitesTab() {
                 columns={columns}
                 rowKey={(satellite) => satellite.id}
                 ariaLabel="Katalog satelitów"
+                onRowClick={(satellite) => openDetails(satellite.norad_cat_id)}
               />
             </div>
           ) : null}
@@ -348,6 +380,8 @@ export function SatellitesTab() {
           ) : null}
         </div>
       </QueryState>
+
+      <SatelliteDetailDrawer noradId={value.sat} onClose={closeDetails} />
     </div>
   )
 }

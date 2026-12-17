@@ -156,7 +156,8 @@ rf-platform/
     │   ├── 0041_bts_site_aliases.sql
     │   ├── 0042_bts_operator_aliases.sql
     │   ├── 0043_bts_match_overrides.sql
-    │   └── 0044_bts_site_events.sql
+    │   ├── 0044_bts_site_events.sql
+    │   └── 0045_expansion_time_analytics.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -414,8 +415,9 @@ every route and error screen (top-level and nested 404, auth `/auth/me`
 failure, lazy route chunk failure), responsive navigation at 360/390/768/1024/
 1440 (desktop sidebar replaces the mobile bottom nav at 1024px), tablet map
 popover geometry, light/dark theme toggles, keyboard navigation and focus
-restoration in dialogs/sheets, map keyboard controls, time-travel controls,
-and visual baselines in `frontend/e2e/app/visual.spec.ts-snapshots/` (desktop,
+restoration in dialogs/sheets, map keyboard controls, time-travel controls
+(playback steps, pause, stop at today), and visual baselines in
+`frontend/e2e/app/visual.spec.ts-snapshots/` (desktop,
 tablet and mobile; regenerate with `--update-snapshots`, or delete the PNGs and
 use `--update-snapshots=missing` to force a full rewrite below the 1% pixel
 tolerance). The only skipped visual cases are project-specific by layout:
@@ -527,6 +529,50 @@ Git and must never be committed.
   A comparison panel opens from the map for up to three ephemerally selected
   stations side by side (status, operator, permit, location, channels, and
   frequencies), and never mixes historical and current snapshots.
+- **Eksporty w UI i raporty do druku.** The station list and station detail
+  expose an **Eksportuj** menu (`src/features/export/`) for UKE stations in
+  GeoJSON, CSV, KML and GPX; it forwards the current filters (`q`, `status`,
+  `kind`, `source_type`, `as_of`, map bbox with `POLAND_BOUNDS` as the
+  nationwide fallback; the unpacked detail exports by `q` = station name or
+  callsign because the export API has no station-id filter) and sets the
+  format-specific `Accept` header. The Live repeater list offers the same menu
+  for repeaters with `q`, `source_type`, `status` and map bbox (never `as_of`,
+  since live data is current-only). Downloads reuse the blob/anchor mechanism
+  and show Polish success/error toasts. BTS has no file-export menu or
+  endpoint under the export policy.
+  Printable reports live outside the app shells under `RequireAuth`:
+  `/stations/:id/print` (optional `?as_of=` historical snapshot; station data,
+  channels table, current-only **W pobliżu** with a historical note, sources
+  without `raw`, attribution/licenses, and the footer “Wygenerowano w RF
+  Platform — dane referencyjne”) and `/bts/:siteKey/print` (canonical BTS data,
+  UKE permits, OpenCelliD observations with the estimated-position caveat,
+  exact UKE CC BY 4.0 and OpenCelliD CC BY-SA 4.0 attribution, and the footer
+  “Brak eksportu plikowego BTS — raport do użytku wewnętrznego”). Both pages
+  have **Drukuj** (Polish “Wróć” fallback when opened directly) controls hidden
+  in `@media print`, which also sets `print-color-adjust` and keeps tables
+  readable without clipping. See the
+  [data export policy](docs/runbooks/data-export-policy.md) and the
+  `export/stations` / `export/repeaters` endpoints below.
+  The authenticated `/export` page (**Zrzut danych**, lazy-loaded in the app
+  shell, **Dane** navigation group, and **Menu użytkownika**) loads
+  `GET /api/v1/export/manifest` and renders a manifest-driven form: resource
+  select (unavailable resources disabled with reason, including BTS), format
+  select bounded to the resource formats, dynamic Polish-labelled filter inputs
+  (text/number/date/enum/bbox with client validation), a `limit` input
+  (1–5000, default `default_rows`), and the **Pobierz zrzut** action using
+  `apiDownload('/api/v1/export/dataset', …)` with format `Accept` headers,
+  Polish toast success/error mapping (`export_unavailable` included), and
+  `saveBlob`. It shows the resource description, full licence/attribution,
+  the limit hint „Maksymalnie 5000 wierszy — zawęź filtry, jeśli wynik jest
+  większy”, the RODO note, and a working link to the in-app policy route
+  `/export/policy` (**Polityka eksportu danych**, lazy-loaded in the app shell)
+  which renders the policy summary (scope/limits, source gates,
+  `analytics/coverage` ungated parity note, BTS-D08 hold, PZK authenticated
+  private/non-commercial exception, RODO/no `raw`) mirroring the runbook
+  `docs/runbooks/data-export-policy.md` as the source of truth; URL state
+  (`resource`, `format`, `limit`, simple filters) is canonicalized by
+  `src/features/export/exportSearch.ts`. The static search palette includes
+  `/export` as „Zrzut danych”.
 - The `/about` page (`src/features/about/`) has four tabs whose active section
   is stored in the URL (`?sekcja=zrodla`, `?sekcja=metodologia`,
   `?sekcja=rodo`; the default is the overview): **O platformie** (purpose,
@@ -559,6 +605,24 @@ Git and must never be committed.
   current stations and opens a popup with overall AQI, pollutant sub-indices,
   source time, and the same attribution. Both are current-only and never render
   historical `as_of` data.
+- The `/open-data` **Satelity** tab lists the CelesTrak/SatNOGS catalog with
+  search by name/NORAD, category/status/frequency filters, and 50-row paging.
+  Rows and „Szczegóły” open a right-hand detail drawer through the `?sat=`
+  URL parameter (preserving list filters; closing clears `sat` and malformed
+  ids are dropped with the canonical URL). The drawer shows metadata with
+  Polish category/status labels, operator, countries, launch/decay dates, TLE
+  epoch with a >7-day age warning, provenance, a safe external website link
+  only after `safeExternalUrl`, and active transponders (mode, uplink/downlink
+  MHz, status, licence/attribution, and `unconfirmed`/`frequency_violation`
+  badges; never raw fields or TLE lines). The „Przeloty” panel defaults to
+  Warszawa (52.2297, 21.0122), 24 hours, and 10° minimum elevation, supports
+  “Użyj mojej lokalizacji” with permission/error handling, validates
+  observer/window ranges in Polish before querying, and renders SGP4 passes in
+  local `pl-PL` time with maximum elevation, AOS/LOS azimuths, and duration.
+  It shows „Brak przelotów w wybranym oknie” for an empty window, a dedicated
+  Polish message for `422 satellite_has_no_tle`, retry for transient errors,
+  and the caveat that positions and passes are SGP4 predictions from TLE, not
+  ephemerides.
 - The `/open-data` **Radiofonia DAB+** and **Telewizja DVB-T** tabs list current
   UKE permit sites with search, voivodeship/network/scope filters, a stale
   badge, and the exact UKE attribution. The default-off `broadcast_sites` and
@@ -605,13 +669,56 @@ Git and must never be committed.
   Admins get a read-only quality dashboard at `/admin/bts/quality` with the
   unmatched/ambiguous ratios, confidence and location-delta buckets, freshness,
   and the recent matcher runs; it serves aggregates only and never raw fields.
+- The `/changes` page (`src/features/changes/`, menu item **Zmiany** under
+  **Dane**) has two URL-owned tabs: **Stacje** (`?tab=stations`, default) and
+  **BTS** (`?tab=bts`). The station tab calls
+  `GET /api/v1/stations/diff` with two date inputs defaulting to today and 30
+  days earlier, validates `YYYY-MM-DD` and `from <= to` with a Polish message
+  before querying, shows totals cards (Dodane, Usunięte, Zmienione, Bez
+  zmian), and renders a paginated table/mobile cards (change badge, changed
+  fields, status transition, TERYT/operator). Its „Pokaż na mapie” link targets
+  `mapHref({ station, asOf: to, layers: ['stations'] })`, using `from` as
+  `as_of` for REMOVED stations; the empty state is „Brak różnic między
+  wybranymi datami”. The BTS tab calls `GET /api/v1/bts/events` with an
+  allowlisted event-type select and a debounced (250 ms) `site_key` input that
+  validates the documented `uke:`/`cell:` shape client-side while accepting an
+  empty value, renders date, type badge, site link to `/bts?site=…`, operator,
+  match state, and confidence, and paginates with empty/error/retry states.
+  Both tabs canonicalize `tab`, `from`, `to`, `page`, `eventType`, and
+  `siteKey` in the URL (invalid/unknown parameters are replaced) and keep
+  previous data while the next page loads. The static search palette includes
+  `/changes` as „Zmiany”.
 - The authenticated `/analytics` page (**Pokrycie**) shows current UKE coverage
-  only: active stations/channels per source, band, top operator, and the static
-  TERYT voivodeship map plus “Nieprzypisane”, with quality gaps and
-  enabled/approved worker freshness. It uses CSS bars and tables (no chart
-  library), and the empty state is based on zero active stations. The API is
-  `GET /api/v1/analytics/coverage`; historical `as_of` data and external layers
-  are out of scope.
+  with URL-canonicalized optional filters `band` (`HF`–`EHF`), `region` (16
+  TERYT voivodeships or `none` for “Nieprzypisane”), `operator` (top 20 names
+  or `none`) and `source`, a “Pokazano dane dla wybranych filtrów” banner with
+  a result counter, and a “Wyczyść filtry” action. Aggregates cover active
+  stations/channels per source, band, top operator, and the static TERYT
+  voivodeship map plus “Nieprzypisane”, with quality gaps and global
+  enabled/approved worker freshness; invalid/blank parameters are dropped and
+  replaced in the URL. The API is `GET /api/v1/analytics/coverage` (filtering
+  restricts stations for `source`/`region`/`operator` and requires at least one
+  active channel in `band`, with `as_of` rejected); historical `as_of` snapshots
+  and external layers are out of scope. A “Trendy” section renders a
+  dependency-free accessible SVG line chart with a 6/12/24-month selector,
+  “Stacje”/“Kanały” legend, and the same points in a table from
+  `GET /api/v1/analytics/coverage/trends?months=12` (newest snapshot date per
+  month from the state-history mirrors, ascending, max 24 months). The page
+  uses CSS bars/tables/own SVG (no chart library); the empty state is based on
+  zero active stations. A “Choroplet województw” section renders an inline SVG
+  (no MapLibre) from `GET /api/v1/analytics/coverage/regions` (protected,
+  read-only, same optional `band`/`region`/`operator`/`source` filters and
+  `as_of` rejection as `/coverage`), joining filtered coverage stats to level-1
+  `admin_boundaries` with `left(teryt_code, 2)`, simplified geometry
+  (`ST_SimplifyPreserveTopology(geom, 0.02)`, 5 decimals), at most 16 features,
+  and `features: []` when no boundaries exist. It has a „Stacje”/„Kanały”
+  metric selector (default „Stacje”), a five-class theme-aware legend with
+  contrast-tested `chartPalette` tokens, `<title>` tooltips, and a keyboard-
+  accessible region button list; clicking a path or list button sets the
+  canonical `region` URL filter and „Wyczyść wybór regionu” removes only that
+  filter. Missing boundaries show „Brak granic administracyjnych w bazie —
+  pokazano tabelę regionów” while the static regions table stays visible. The
+  `/analytics` visual baseline is refreshed when this layout changes.
 - The station detail drawer shows **W pobliżu** for current data: a 5 km
   (bounded 100 m–50 km) cross-reference to OpenCelliD, UKE DAB+/DVB-T, PZK,
   OurAirports, OSM, SIPAM, and EMODnet Human Activities points. Each group is
@@ -631,6 +738,19 @@ Git and must never be committed.
   also holds ephemeral map-session state and resets on unmount/logout. Server
   state uses TanStack Query; the frontend has no direct Zustand dependency
   (Zustand remains only as a transitive dependency of MapLibre GL).
+- The floating map time-travel pill drives URL-owned `as_of` snapshots and
+  playback: date input, bounded slider, previous/next-day buttons, step sizes
+  of 1, 7 (default), and 30 days, and Odtwórz/Zatrzymaj controls with
+  `aria-pressed` Polish labels. Playback advances every 800 ms from the last
+  emitted date without crossing today; on reaching today it stops and emits
+  `as_of = null` („Teraz”). Playback pauses on Zatrzymaj, Teraz, manual date
+  changes and any external `as_of` change (deep link or back/forward), always
+  replaces the current history entry, and only changes the `as_of` query
+  parameter. Playback never starts automatically; with
+  `prefers-reduced-motion: reduce` explicit Odtwórz/Zatrzymaj playback stays
+  available (it changes dates in discrete jumps without animation and disables
+  the control's CSS transitions). The live date chip and badge show „Teraz”;
+  historical labels use `dd.MM.yyyy`.
 - Auth uses the API's `rf_session` and `rf_csrf` cookies. State-changing
   requests echo the CSRF cookie in the `x-csrf-token` header.
 - `vite.config.ts` splits MapLibre and the React vendor code into separate
@@ -801,7 +921,10 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0044` (`EXPECTED_SCHEMA_VERSION` 44).
+The current schema is migration `0045` (`EXPECTED_SCHEMA_VERSION` 45).
+Migration `0045` adds only read-path indexes for the changes feed and
+historical station diff (snapshot/date/station indexes on the state-history
+tables and `bts_site_events`; no grant changes).
 The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
 rows, and the `/admin/data-status` worker list has the same 39 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
@@ -1425,7 +1548,7 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0044`
+secrets and must never be baked into the image or CI. Deploy migration `0045`
 first, then the API/frontend release, then the twenty-four deployable Phase B/C
 worker apps (including `rf-bts-matcher` with `WORKER_SOURCE=bts-matcher` — the
 DB-only derived matcher, image-only, key-free, no `OPENCELLID_API_KEY`). Deploy
@@ -1834,7 +1957,7 @@ data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `44`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `45`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is
@@ -2011,10 +2134,42 @@ case-insensitive). A rejected request returns `400` and no account or session is
 | `GET` | `/api/v1/stations` | Paginated station list. Query: `q`, `kind`, `status`, `source_type`, `bbox=min_lon,min_lat,max_lon,max_lat`, `as_of`, `limit` (1–200), `offset`. |
 | `GET` | `/api/v1/stations/{id}` | Station detail with channels and provenance metadata (never raw source records). |
 | `GET` | `/api/v1/stations/{id}/history` | Paginated `station_history` change log. Query: `limit`, `offset`. |
+| `GET` | `/api/v1/stations/diff` | Historical diff between two snapshots. Required `from`/`to` (`YYYY-MM-DD`, `from <= to`, range ≤ 3660 days); `limit` (1–200, default 50) and `offset`. Returns `from`, `to`, totals (`added`, `removed`, `changed`, `unchanged`), and paginated `items` excluding unchanged stations. |
 
 `as_of=YYYY-MM-DD` (on or after `2026-01-01`) reads the latest
 `station_state_history` row at or before that date, giving exact historical
 state rather than the current row. Omit it for live data.
+
+### Changes feed and station diff
+
+Both endpoints require a session and return JSON with `Cache-Control: no-store`.
+`GET /api/v1/bts/events` exposes the append-only BTS site-event history
+(`BTS_NEW`, `BTS_CHANGED`, `BTS_MATCH_CHANGED`, `BTS_EXPIRED`) as
+`Page<BtsSiteEventSummary>`, sorted `created_at DESC, id DESC`. Optional
+filters are `event_type` (the four-value allowlist, otherwise `400`) and
+`site_key` (`^(uke:[0-9a-f]{16}|cell:[0-9]+)$`, otherwise `400`), with `limit`
+(1–200, default 50) and `offset`. Each item carries `id`, `event_type`,
+`site_key`, `operator_key`, `match_state`, `confidence`, `match_method`,
+`location`, and `created_at`; the stored `summary` JSON and raw payloads are
+never selected or returned. Like `/api/v1/bts`, a disabled, pending, or
+unapproved `BTS_MATCH` source returns an empty page with `total=0` rather than
+an error.
+
+`GET /api/v1/stations/diff` reconstructs each station's latest
+`station_state_history` row at or before `from` and `to` (`DISTINCT ON
+(station_id)` ordered by `snapshot_date DESC, id DESC`), full-joins the two
+snapshots, and classifies ADDED, REMOVED, CHANGED, or UNCHANGED. A transition
+to `EXPIRED` at `to` (the ingestor's marker for a station missing from the
+source) is REMOVED, so a deleted/expired station remains visible in the
+historical diff with its `from` description; expired stations already expired
+at `from` remain UNCHANGED. `items` excludes UNCHANGED rows, is sorted by
+`station_id`, and reports `changed_fields` in `status`, `station_name`,
+`operator_id`, `teryt_code`, `location`, `network_type`, `callsign`,
+`source_type` order (location matches within 1 m). `total` is
+`added + removed + changed`; `totals.unchanged` still counts every unchanged
+station. Identical dates return an empty item list with zero
+added/removed/changed counts. Missing or malformed dates, `from > to`, and
+ranges above 3660 days return `400`.
 
 ### External open data
 
@@ -2037,6 +2192,7 @@ endpoints return the same paginated `Page` envelope as the other list routes
 | `GET` | `/api/v1/airspaces` | Approved airspaces. Query: `q`, `class`, `type`, `bbox`, `limit`, `offset`. |
 | `GET` | `/api/v1/satellites` | Satellite catalog. Query: `q` (name/NORAD), `category` (comma-separated `active`/`amateur`/`weather`/`stations`), `status`, `norad_id`, `freq_hz` or `freq_min_hz`/`freq_max_hz`, `direction` (`any`/`uplink`/`downlink`), `mode`, `has_transponders`, `limit`, `offset`. |
 | `GET` | `/api/v1/satellites/{norad_id}` | One satellite with metadata and up to 500 current transponders, active first. |
+| `GET` | `/api/v1/satellites/{norad_id}/passes` | Protected SGP4 pass predictions for an observer. Required `lat` (−90..90) and `lon` (−180..180); optional `hours` (1–72, default 24), `min_elevation_deg` (0–90, default 10), `limit` (1–50, default 20). `as_of`, unknown, or invalid parameters return `400`; an unknown satellite returns `404`; a missing or unusable TLE returns `422` with code `satellite_has_no_tle`. Returns `observer`, window metadata, and pass fields `aos_at`, `los_at`, `max_elevation_at`, `max_elevation_deg`, `aos_azimuth_deg`, `los_azimuth_deg`, `max_azimuth_deg`, and `duration_secs`; TLE lines are never returned and predictions are not ephemerides. |
 | `GET` | `/api/v1/lorawan/gateways` | Current LoRaWAN gateways grouped by physical gateway: EUI when present, otherwise the `pb:{netID}:{tenantID}:{id}` registration key. Query: `q`, `bbox`, `online`, `tenant`, `placement`, `limit` (default 200, max 2000), `offset`; returns an empty page while `LORAWAN` is disabled/pending. Never returns `raw` or administrative/technical contacts. |
 | `GET` | `/api/v1/lorawan/gateways/{external_id}` | One gateway by its `pb:{netID}:{tenantID}:{id}` key; `404` while the source is pending, or when the row is hidden, retired, or unknown. |
 
@@ -2046,6 +2202,9 @@ operator `status` and numbering `category` are allowlists and an invalid value
 returns `400`. Numbering values such as `01` and `12(5,7)` are returned verbatim.
 Satellite frequency search uses active, non-withdrawn transponders and the
 generated `int8range` columns; positions and map tiles are deferred to C4b.
+Satellite pass predictions are computed locally from the stored active TLE
+with SGP4 over the requested observer window; they are predictions, not
+ephemerides, and the TLE lines themselves are never exposed.
 
 ### Broadcast permits (UKE DAB+ / DVB-T/T2)
 
@@ -2402,6 +2561,80 @@ power, audibility, Earth-curvature drop, Fresnel radius, and `los_clear`.
 `rf-chirp-YYYYMMDD.csv`. Filters: `bbox`, `station_ids` (comma-separated
 UUIDs), `freq_min_hz`, `freq_max_hz`, `as_of`, and `limit` (1–5000, default
 `1000`).
+
+### Universal dataset export (manifest and `/export/dataset`)
+
+`GET /api/v1/export/manifest` is an authenticated, read-only JSON manifest
+(`generated_at`, `resources`) describing the closed export allowlist:
+`stations`, `live-repeaters`, `live-sondes`, `live-aprs`, `live-mesh`,
+`web-sdrs`, `open-data/operators`, `open-data/equipment`,
+`open-data/numbering`, `open-data/dab`, `open-data/dvb`,
+`open-data/air-quality`, `open-data/amateur`, `open-data/maritime`,
+`open-data/atlas`, `satellites`, `analytics/coverage`, plus `bts` with
+`available=false`, `formats=[]`, and `unavailable_reason` citing the legal
+BTS-D08 hold. Every resource advertises its Polish label, `formats`,
+`max_rows` (5000), `default_rows` (1000), `geometry`, `license`,
+`attribution`, and `params` (`name`, `kind` `string`/`number`/`date`/`enum`/
+`bbox`, `required`, `values`). `json` and `csv` are available for every
+available resource; `geojson`, `kml`, and `gpx` only for point-geometry
+resources (`stations`, `live-*`, `web-sdrs`, `open-data/dab`,
+`open-data/dvb`, `open-data/air-quality`, `open-data/amateur`,
+`open-data/maritime`, `open-data/atlas`); `satellites` and
+`analytics/coverage` are `json`/`csv` only.
+
+`GET /api/v1/export/dataset?resource=<key>&format=<json|csv|geojson|kml|gpx>&limit=<1..5000>&…`
+is an authenticated download. Unknown resources return `400` with code
+`unknown_export_resource`; `resource=bts` returns `409` `export_unavailable`;
+unsupported formats, unknown parameters, invalid filters (the same validators
+as the existing list endpoints), or `limit` outside `1..5000` return `400`.
+`as_of` is accepted only for historical `stations`; current-only resources
+reject it with `400`. The query enforces a hard `LIMIT limit` (default 1000)
+and detects truncation with `limit + 1`. JSON returns
+`{ resource, generated_at, row_count, limit, truncated, license, attribution,
+gated, items }`; CSV uses explicit safe headers with RFC 4180 quoting and
+`license,attribution` columns where they are not already in rows; GeoJSON is a
+`FeatureCollection` with safe properties; KML/GPX use the shared `export.rs`
+renderer. `analytics/coverage` exports flat aggregate rows with an explicit
+`section` column (`totals`, `by_source`, `by_band`, `by_region`,
+`by_operator`, `quality`, `freshness`) and remains ungated of `source_catalog`
+mirroring `GET /api/v1/analytics/coverage` Task 6 semantics. Other
+disabled/pending/rejected sources are gated like the list endpoints (empty
+`200` with `gated: true` in JSON); `open-data/amateur` keeps per-network
+licences/attribution and includes PZK rows only for authenticated private,
+internal, non-commercial use with the PZK gate approved and opt-outs honored
+(not a public export). No projection ever includes `raw`, source files/URLs,
+APRS comments/weather/telemetry, repeater descriptions/websites, contact data,
+or PII. Responses use the format `Content-Type`,
+`Content-Disposition: attachment; filename="rf-<slug>-YYYYMMDD.<ext>"`,
+`Cache-Control: no-store`, and `X-Content-Type-Options: nosniff`. The full
+resource list, limits, attribution/RODO rules, PZK/RIPE notes, and BTS-D08 hold
+are documented in the [data export policy](docs/runbooks/data-export-policy.md)
+and summarized in the in-app `/export/policy` page.
+
+### Station and repeater exports
+
+`GET /api/v1/export/stations` and `GET /api/v1/export/repeaters` are
+authenticated downloads in `geojson` (default), `csv`, `kml`, or `gpx` format.
+Both accept `format`, `bbox`, `q`, `source_type`, `status`, and `limit`
+(1–5000, default 1000; out-of-range returns `400`); stations additionally
+accept `kind`, `freq_min_hz`/`freq_max_hz`, and `as_of`. Repeaters are
+current-only and reject `as_of` with `400`.
+
+Responses are attachments named `rf-stations-YYYYMMDD.<ext>` or
+`rf-repeaters-YYYYMMDD.<ext>` (the station filename uses `as_of` when
+present), with `Cache-Control: no-store` and `X-Content-Type-Options:
+nosniff`. Station exports reuse the `/api/v1/stations` filters and historical
+`as_of` snapshots (including historical channel states for the frequency
+filter); repeater exports reuse the live repeater filters. Both respect
+`source_catalog`: only enabled, approved sources are exported, so disabled or
+pending sources return no rows. CSV/KML/GPX data is escaped, and only the
+documented safe allowlists are selected — never `raw`, source files/URLs,
+operator/contact data, or repeater descriptions/websites. Station exports
+cover UKE stations only and repeater exports cover live BrandMeister/FM Poland
+repeaters; external layers are excluded. There is deliberately **no BTS export**
+pending legal sign-off (BTS-D08). Full rules, attribution, RODO, and the BTS
+share-alike/raw-source-isolation rationale are in the
+[data export policy](docs/runbooks/data-export-policy.md).
 
 ### API tests
 

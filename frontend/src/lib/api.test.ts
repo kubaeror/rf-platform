@@ -141,4 +141,49 @@ describe('apiDownload', () => {
     expect(filename).toBe('rf-chirp-20260930.csv')
     expect(await blob.text()).toBe('freq,name\n145.5,Warsaw\n')
   })
+
+  it('sends the default Accept header when no accept option is provided', async () => {
+    let accept: string | null = null
+    server.use(
+      http.get('/api/v1/export/chirp', ({ request }) => {
+        accept = request.headers.get('accept')
+        return new HttpResponse('csv', {
+          headers: {
+            'Content-Disposition': 'attachment; filename="rf-chirp.csv"',
+          },
+        })
+      }),
+    )
+
+    await apiDownload('/api/v1/export/chirp')
+
+    expect(accept).toBe('text/csv, application/octet-stream')
+  })
+
+  it('sends an explicit accept option for export formats', async () => {
+    let accept: string | null = null
+    server.use(
+      http.get('/api/v1/export/stations', ({ request }) => {
+        accept = request.headers.get('accept')
+        expect(new URL(request.url).searchParams.get('format')).toBe('kml')
+        return new HttpResponse('<kml/>', {
+          headers: {
+            'Content-Type': 'application/vnd.google-earth.kml+xml',
+            'Content-Disposition':
+              'attachment; filename="rf-stations-20261214.kml"',
+          },
+        })
+      }),
+    )
+
+    const { blob, filename } = await apiDownload(
+      '/api/v1/export/stations',
+      { format: 'kml' },
+      { accept: 'application/vnd.google-earth.kml+xml' },
+    )
+
+    expect(accept).toBe('application/vnd.google-earth.kml+xml')
+    expect(filename).toBe('rf-stations-20261214.kml')
+    expect(await blob.text()).toBe('<kml/>')
+  })
 })

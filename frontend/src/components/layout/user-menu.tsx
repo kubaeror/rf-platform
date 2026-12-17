@@ -1,6 +1,12 @@
 import { useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { ChevronDown, KeyRound, LogOut, UserRound } from 'lucide-react'
+import {
+  ChevronDown,
+  FileDown,
+  KeyRound,
+  LogOut,
+  UserRound,
+} from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -77,6 +83,14 @@ export function UserMenu() {
           >
             <KeyRound aria-hidden="true" />
             Zmień hasło
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => {
+              navigate('/export')
+            }}
+          >
+            <FileDown aria-hidden="true" />
+            Zrzut danych
           </DropdownMenuItem>
           <DropdownMenuItem
             variant="destructive"

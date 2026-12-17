@@ -1062,6 +1062,111 @@ describe('LivePanel', () => {
     ).toBeInTheDocument()
   })
 
+  it('uses the export menu for the current repeater filters without as_of', async () => {
+    installLiveHandlers()
+    let exportRequest: URL | null = null
+    let acceptHeader: string | null = null
+    server.use(
+      http.get('/api/v1/export/repeaters', ({ request }) => {
+        exportRequest = new URL(request.url)
+        acceptHeader = request.headers.get('accept')
+        return new HttpResponse('{"type":"FeatureCollection","features":[]}', {
+          headers: {
+            'content-type': 'application/geo+json',
+            'content-disposition':
+              'attachment; filename="rf-repeaters-20261214.geojson"',
+          },
+        })
+      }),
+    )
+    seedRenderedMapUi({
+      mapView: { lat: 52, lon: 19, zoom: 6, bbox: '14,49,24,55' },
+    })
+    const originalCreateObjectUrl = Object.getOwnPropertyDescriptor(
+      URL,
+      'createObjectURL',
+    )
+    const originalRevokeObjectUrl = Object.getOwnPropertyDescriptor(
+      URL,
+      'revokeObjectURL',
+    )
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: vi.fn(() => 'blob:export'),
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: vi.fn(),
+    })
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {})
+
+    try {
+      const user = userEvent.setup()
+      renderWithProviders(<LivePanel />)
+
+      await screen.findByText('SP1ABC')
+      await user.click(
+        screen.getByRole('combobox', { name: 'Źródło przemiennika' }),
+      )
+      await user.click(
+        await screen.findByRole('option', { name: 'BrandMeister' }),
+      )
+      await user.click(
+        screen.getByRole('combobox', { name: 'Status przemiennika' }),
+      )
+      await user.click(await screen.findByRole('option', { name: 'Online' }))
+      await user.type(
+        screen.getByRole('searchbox', { name: 'Szukaj przemienników' }),
+        'SP1',
+      )
+      await waitFor(
+        () => {
+          expect(
+            requests.some(
+              (url) =>
+                url.pathname === '/api/v1/live/repeaters' &&
+                url.searchParams.get('q') === 'SP1',
+            ),
+          ).toBe(true)
+        },
+        { timeout: 1500 },
+      )
+
+      await user.click(screen.getByRole('button', { name: 'Eksportuj' }))
+      await user.click(await screen.findByRole('menuitem', { name: 'GeoJSON' }))
+
+      await waitFor(() => {
+        expect(exportRequest).not.toBeNull()
+      })
+      expect(exportRequest!.pathname).toBe('/api/v1/export/repeaters')
+      expect(acceptHeader).toBe('application/geo+json')
+      const params = exportRequest!.searchParams
+      expect(params.get('format')).toBe('geojson')
+      expect(params.get('q')).toBe('SP1')
+      expect(params.get('source_type')).toBe('BRANDMEISTER')
+      expect(params.get('status')).toBe('ONLINE')
+      expect(params.get('bbox')).toBe('14,49,24,55')
+      expect(params.has('as_of')).toBe(false)
+      expect(clickSpy).toHaveBeenCalled()
+    } finally {
+      clickSpy.mockRestore()
+      if (originalCreateObjectUrl) {
+        Object.defineProperty(URL, 'createObjectURL', originalCreateObjectUrl)
+      } else {
+        Reflect.deleteProperty(URL, 'createObjectURL')
+      }
+      if (originalRevokeObjectUrl) {
+        Object.defineProperty(URL, 'revokeObjectURL', originalRevokeObjectUrl)
+      } else {
+        Reflect.deleteProperty(URL, 'revokeObjectURL')
+      }
+    }
+  })
+
   it('closes the mobile sheet after selecting a live item', async () => {
     installLiveHandlers()
     seedRenderedMapUi({ panelOpen: true })

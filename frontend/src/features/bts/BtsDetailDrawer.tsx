@@ -1,4 +1,6 @@
 import type { ReactNode } from 'react'
+import { Printer } from 'lucide-react'
+import { Link } from 'react-router-dom'
 
 import {
   DataTable,
@@ -9,6 +11,7 @@ import { ErrorState } from '@/components/data/error-state'
 import { LoadingState } from '@/components/data/loading-state'
 import { StatusBadge } from '@/components/data/status-badge'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import {
   Sheet,
   SheetContent,
@@ -241,18 +244,26 @@ function DetailBody({ detail }: { detail: BtsSiteDetail }) {
 
   return (
     <div className="flex min-w-0 flex-col gap-5 px-4 pb-6">
-      <div className="flex flex-wrap items-center gap-2">
-        <StatusBadge tone={btsMatchTone(site.match_state)}>
-          {btsMatchLabel(site.match_state)}
-        </StatusBadge>
-        <StatusBadge tone={btsStatusTone(site.status)}>
-          {btsStatusLabel(site.status)}
-        </StatusBadge>
-        {sourceBadges.map((badge) => (
-          <Badge key={badge} variant="secondary">
-            {badge}
-          </Badge>
-        ))}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusBadge tone={btsMatchTone(site.match_state)}>
+            {btsMatchLabel(site.match_state)}
+          </StatusBadge>
+          <StatusBadge tone={btsStatusTone(site.status)}>
+            {btsStatusLabel(site.status)}
+          </StatusBadge>
+          {sourceBadges.map((badge) => (
+            <Badge key={badge} variant="secondary">
+              {badge}
+            </Badge>
+          ))}
+        </div>
+        <Button asChild variant="outline" size="sm">
+          <Link to={`/bts/${encodeURIComponent(site.site_key)}/print`}>
+            <Printer aria-hidden="true" />
+            Raport BTS do druku
+          </Link>
+        </Button>
       </div>
 
       <dl className="grid gap-3 sm:grid-cols-2">

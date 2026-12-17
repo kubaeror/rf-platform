@@ -24,6 +24,7 @@ import type {
   MaritimeFeature,
   MaritimeHabitat,
   NumberingPlan,
+  SatelliteDetail,
   SatelliteSummary,
 } from '@/types/api'
 import { DAB_ATTRIBUTION } from '@/features/broadcast/dab'
@@ -48,6 +49,7 @@ const operatorRequests: URL[] = []
 const equipmentRequests: URL[] = []
 const numberingRequests: URL[] = []
 const satelliteRequests: URL[] = []
+const satelliteDetailRequests: URL[] = []
 const detailRequests: URL[] = []
 const atlasProbeRequests: URL[] = []
 
@@ -65,6 +67,7 @@ beforeEach(() => {
   equipmentRequests.length = 0
   numberingRequests.length = 0
   satelliteRequests.length = 0
+  satelliteDetailRequests.length = 0
   detailRequests.length = 0
   atlasProbeRequests.length = 0
 })
@@ -238,10 +241,53 @@ function numberingHandler(getItems: () => NumberingPlan[] = () => []) {
   })
 }
 
+function makeSatelliteDetail(
+  overrides: Partial<SatelliteDetail> = {},
+): SatelliteDetail {
+  return {
+    id: '33333333-3333-4333-8333-333333333333',
+    norad_cat_id: 25544,
+    name: 'ISS',
+    alt_names: 'ZARYA, RS0ISS',
+    status: 'IN_ORBIT',
+    categories: ['active', 'amateur', 'stations'],
+    launched: '1998-11-20',
+    decayed: null,
+    operator: 'NASA',
+    countries: 'US,RU',
+    website: 'https://example.test/iss',
+    tle_epoch: '2026-12-03T14:29:06Z',
+    tle_age_hours: 12.5,
+    tle_license: 'USSF GP public data',
+    tle_attribution: 'CelesTrak / Dr. T.S. Kelso',
+    metadata_license: 'CC BY-SA 4.0',
+    metadata_attribution: 'SatNOGS DB contributors / Libre Space Foundation',
+    transponders: [],
+    ...overrides,
+  }
+}
+
 function satelliteHandler(getItems: () => SatelliteSummary[] = () => []) {
   return http.get('/api/v1/satellites', ({ request }) => {
     satelliteRequests.push(new URL(request.url))
     return HttpResponse.json(page(getItems()))
+  })
+}
+
+function satelliteDetailHandler(
+  getDetail: () => SatelliteDetail = () => makeSatelliteDetail(),
+) {
+  return http.get('/api/v1/satellites/:noradId', ({ request, params }) => {
+    const url = new URL(request.url)
+    satelliteDetailRequests.push(url)
+    const detail = getDetail()
+    if (String(params.noradId) !== String(detail.norad_cat_id)) {
+      return HttpResponse.json(
+        { error: { code: 'not_found', message: 'satellite not found' } },
+        { status: 404 },
+      )
+    }
+    return HttpResponse.json(detail)
   })
 }
 
@@ -1038,6 +1084,7 @@ describe('OpenDataPage', () => {
       equipmentRequests,
       numberingRequests,
       satelliteRequests,
+      satelliteDetailRequests,
       detailRequests,
       atlasProbeRequests,
     ]
@@ -1247,6 +1294,82 @@ describe('OpenDataPage', () => {
         '145825000',
       )
     })
+  })
+
+  it('opens satellite details from ?sat=, closes back to the preserved list URL, and canonicalizes bad sat params', async () => {
+    const user = userEvent.setup()
+    server.use(
+      satelliteHandler(() => [makeSatellite()]),
+      satelliteDetailHandler(),
+    )
+
+    const { router } = renderPage('/open-data/satellites?q=ISS&sat=25544')
+
+    const drawer = await screen.findByTestId('satellite-detail-drawer')
+    expect(
+      await within(drawer).findByRole('heading', { name: 'ISS' }),
+    ).toBeInTheDocument()
+    expect(satelliteDetailRequests.at(-1)?.pathname).toBe(
+      '/api/v1/satellites/25544',
+    )
+    expect(await screen.findByText('25544')).toBeInTheDocument()
+
+    await user.click(within(drawer).getByRole('button', { name: 'Zamknij' }))
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('?q=ISS')
+    })
+    expect(screen.queryByTestId('satellite-detail-drawer')).not.toBeInTheDocument()
+  })
+
+  it('opens satellite details from the row and the Szczegóły button', async () => {
+    const user = userEvent.setup()
+    server.use(
+      satelliteHandler(() => [makeSatellite()]),
+      satelliteDetailHandler(),
+    )
+
+    const { router } = renderPage('/open-data/satellites?q=ISS')
+    const name = await screen.findByText('ISS')
+
+    await user.click(name)
+    const drawer = await screen.findByTestId('satellite-detail-drawer')
+    expect(
+      await within(drawer).findByRole('heading', { name: 'ISS' }),
+    ).toBeInTheDocument()
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('?q=ISS&sat=25544')
+    })
+
+    await user.click(within(drawer).getByRole('button', { name: 'Zamknij' }))
+    await waitFor(() => {
+      expect(screen.queryByTestId('satellite-detail-drawer')).not.toBeInTheDocument()
+    })
+
+    const row = screen.getByText('ISS').closest('tr, li')
+    expect(row).not.toBeNull()
+    await user.click(
+      within(row as HTMLElement).getByRole('button', { name: 'Szczegóły' }),
+    )
+    expect(await screen.findByTestId('satellite-detail-drawer')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('?q=ISS&sat=25544')
+    })
+  })
+
+  it('drops an invalid sat param and never fetches satellite details', async () => {
+    server.use(
+      satelliteHandler(() => [makeSatellite()]),
+      satelliteDetailHandler(),
+    )
+
+    const { router } = renderPage('/open-data/satellites?sat=abc')
+
+    expect(await screen.findByText('ISS')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('')
+    })
+    expect(screen.queryByTestId('satellite-detail-drawer')).not.toBeInTheDocument()
+    expect(satelliteDetailRequests).toHaveLength(0)
   })
 
   it('shows the not-yet-run empty state on the first-group sections', async () => {

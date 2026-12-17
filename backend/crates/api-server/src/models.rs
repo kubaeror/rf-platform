@@ -671,6 +671,64 @@ pub struct SourceFreshness {
     pub stale: bool,
 }
 
+/// Query parameters accepted by the current-state coverage endpoint.
+#[derive(Debug, Deserialize)]
+pub struct CoverageQuery {
+    pub band: Option<String>,
+    pub region: Option<String>,
+    pub operator: Option<String>,
+    pub source: Option<String>,
+    /// Current-state endpoint: a present value is rejected with 400.
+    pub as_of: Option<String>,
+}
+
+/// Query parameters accepted by the historical coverage trends endpoint.
+#[derive(Debug, Deserialize)]
+pub struct CoverageTrendsQuery {
+    pub months: Option<String>,
+    /// Current-state snapshot endpoint: a present value is rejected with 400.
+    pub as_of: Option<String>,
+}
+
+/// One point in the historical coverage trend series.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct CoverageTrendPoint {
+    /// Calendar month formatted as `YYYY-MM`.
+    pub month: String,
+    /// Latest station snapshot date selected inside that month.
+    pub snapshot_date: NaiveDate,
+    pub stations: i64,
+    pub geolocated: i64,
+    pub channels: i64,
+}
+
+/// Historical coverage counts per month for the latest requested months.
+#[derive(Debug, Clone, Serialize)]
+pub struct CoverageTrendsResponse {
+    pub generated_at: DateTime<Utc>,
+    pub points: Vec<CoverageTrendPoint>,
+}
+
+/// Voivodeship choropleth features over the same filtered coverage set.
+#[derive(Debug, Clone, Serialize)]
+pub struct RegionChoroplethResponse {
+    pub generated_at: DateTime<Utc>,
+    pub features: Vec<RegionChoroplethFeature>,
+}
+
+/// One level-1 voivodeship boundary with its filtered coverage counts.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct RegionChoroplethFeature {
+    /// Two-digit TERYT voivodeship prefix (e.g. `14`).
+    pub teryt_code: String,
+    pub name: String,
+    pub stations: i64,
+    pub geolocated: i64,
+    pub channels: i64,
+    /// Simplified GeoJSON Polygon/MultiPolygon geometry.
+    pub geometry: serde_json::Value,
+}
+
 /// One `station_history` row as returned by the history endpoint.
 #[derive(Debug, Clone, Serialize)]
 pub struct HistoryItem {
@@ -1006,6 +1064,45 @@ pub struct SatelliteQuery {
     pub has_transponders: Option<bool>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
+}
+
+/// Query parameters for `GET /api/v1/satellites/{norad_id}/passes`.
+///
+/// Unknown parameters are rejected during deserialization; `as_of` is called
+/// out explicitly so the route can return the standard error envelope.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SatellitePassesQuery {
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub hours: Option<i32>,
+    pub min_elevation_deg: Option<f64>,
+    pub limit: Option<u32>,
+    pub as_of: Option<String>,
+}
+
+/// One predicted pass of a satellite above an observer's minimum elevation.
+#[derive(Debug, Clone, Serialize)]
+pub struct SatellitePass {
+    pub aos_at: DateTime<Utc>,
+    pub los_at: DateTime<Utc>,
+    pub max_elevation_at: DateTime<Utc>,
+    pub max_elevation_deg: f64,
+    pub aos_azimuth_deg: f64,
+    pub los_azimuth_deg: f64,
+    pub max_azimuth_deg: f64,
+    pub duration_secs: i64,
+}
+
+/// SGP4 pass predictions for one satellite and observer over a time window.
+#[derive(Debug, Clone, Serialize)]
+pub struct SatellitePassesResponse {
+    pub norad_cat_id: i64,
+    pub observer: GeoPoint,
+    pub generated_at: DateTime<Utc>,
+    pub hours: i32,
+    pub min_elevation_deg: f64,
+    pub passes: Vec<SatellitePass>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1732,6 +1829,31 @@ pub struct StationListQuery {
 #[derive(Debug, Deserialize)]
 pub struct StationDetailQuery {
     pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StationExportQuery {
+    pub format: Option<String>,
+    pub bbox: Option<String>,
+    pub source_type: Option<String>,
+    pub status: Option<String>,
+    pub kind: Option<String>,
+    pub q: Option<String>,
+    pub freq_min_hz: Option<i64>,
+    pub freq_max_hz: Option<i64>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RepeaterExportQuery {
+    pub format: Option<String>,
+    pub bbox: Option<String>,
+    pub q: Option<String>,
+    pub source_type: Option<String>,
+    pub status: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -3345,6 +3467,118 @@ pub struct SearchResponse {
     pub equipment: Vec<Equipment>,
     pub broadcast_sites: Vec<SearchBroadcastSite>,
     pub amateur_nodes: Vec<AmateurNode>,
+}
+
+/// One row of the append-only BTS site-event feed.
+///
+/// The stored `summary` JSONB and any raw source payload are never selected or
+/// serialized by the API.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsSiteEventSummary {
+    pub id: i64,
+    pub event_type: String,
+    pub site_key: String,
+    pub operator_key: String,
+    pub match_state: String,
+    pub confidence: i16,
+    pub match_method: Option<String>,
+    pub location: Option<GeoPoint>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BtsEventsQuery {
+    pub event_type: Option<String>,
+    pub site_key: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StationDiffQuery {
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+/// Aggregate counts over every station state at `from` versus `to`.
+#[derive(Debug, Clone, Copy, Default, Serialize, sqlx::FromRow)]
+pub struct StationDiffTotals {
+    pub added: i64,
+    pub removed: i64,
+    pub changed: i64,
+    pub unchanged: i64,
+}
+
+/// One changed, added, or removed station in a historical diff response.
+///
+/// `station_name`, `teryt_code`, `operator_id`, and `source_type` come from the
+/// `to` snapshot for ADDED/CHANGED items and from the `from` snapshot for
+/// REMOVED items. `changed_fields` is empty for ADDED/REMOVED and lists the
+/// snake_case field names that differ for CHANGED items.
+#[derive(Debug, Clone, Serialize)]
+pub struct StationDiffItem {
+    pub station_id: Uuid,
+    pub station_name: Option<String>,
+    pub change_kind: String,
+    pub changed_fields: Vec<String>,
+    pub from_status: Option<String>,
+    pub to_status: Option<String>,
+    pub from_location: Option<GeoPoint>,
+    pub to_location: Option<GeoPoint>,
+    pub teryt_code: Option<String>,
+    pub operator_id: Option<i32>,
+    pub source_type: Option<String>,
+}
+
+/// Historical station diff between two snapshot dates.
+///
+/// `items` excludes UNCHANGED stations, is sorted by `station_id`, and is
+/// paginated by `limit`/`offset`; `total` is `added + removed + changed`.
+#[derive(Debug, Clone, Serialize)]
+pub struct StationDiffResponse {
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    pub totals: StationDiffTotals,
+    pub items: Vec<StationDiffItem>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+/// The authenticated universal dataset export manifest.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportManifestResponse {
+    pub generated_at: DateTime<Utc>,
+    pub resources: Vec<ExportResource>,
+}
+
+/// One allowlisted export resource advertised by the manifest.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportResource {
+    pub key: String,
+    /// Polish display label.
+    pub label: String,
+    pub formats: Vec<String>,
+    pub max_rows: i64,
+    pub default_rows: i64,
+    pub params: Vec<ExportParam>,
+    pub geometry: bool,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub available: bool,
+    pub unavailable_reason: Option<String>,
+}
+
+/// One allowed query parameter for an export resource.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportParam {
+    pub name: String,
+    /// One of `string`, `number`, `date`, `enum`, or `bbox`.
+    pub kind: String,
+    pub required: bool,
+    pub values: Vec<String>,
 }
 
 #[cfg(test)]

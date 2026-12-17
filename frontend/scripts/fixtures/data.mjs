@@ -152,7 +152,29 @@ export const nearbyResponse = {
   station_id: 'station-1',
   radius_m: 5000,
   station_location: { lat: 52.2297, lon: 21.0122 },
-  groups: [],
+  groups: [
+    {
+      kind: 'CELL_SITES',
+      source: 'OPENCELLID',
+      license: 'CC BY-SA 4.0',
+      attribution: 'OpenCelliD contributors',
+      count: 1,
+      truncated: false,
+      items: [
+        {
+          id: 'cell-nearby-1',
+          name: 'Orange LTE — Warszawa',
+          distance_m: 350,
+          source_url: 'https://opencellid.org',
+          license: 'CC BY-SA 4.0',
+          attribution: 'OpenCelliD contributors',
+          precision: 'estimated',
+          range_m: 500,
+          samples: 42,
+        },
+      ],
+    },
+  ],
 }
 
 export const liveRepeaters = [
@@ -491,6 +513,113 @@ export const btsDetails = {
 }
 
 // ---------------------------------------------------------------------------
+// Changes: station diff and BTS site events
+// ---------------------------------------------------------------------------
+
+export const stationDiff = {
+  totals: { added: 1, removed: 1, changed: 1, unchanged: 8 },
+  items: [
+    {
+      station_id: 'station-1',
+      station_name: 'Warszawa RRL',
+      change_kind: 'CHANGED',
+      changed_fields: ['status', 'location'],
+      from_status: 'ACTIVE',
+      to_status: 'EXPIRED',
+      from_location: { lat: 52.2297, lon: 21.0122 },
+      to_location: { lat: 52.2397, lon: 21.0222 },
+      teryt_code: '146501',
+      operator_id: 1,
+      source_type: 'RRL',
+    },
+    {
+      station_id: 'station-2',
+      station_name: 'Kraków RRL',
+      change_kind: 'ADDED',
+      changed_fields: [],
+      from_status: null,
+      to_status: 'ACTIVE',
+      from_location: null,
+      to_location: { lat: 50.0647, lon: 19.945 },
+      teryt_code: '126101',
+      operator_id: 2,
+      source_type: 'RRL',
+    },
+    {
+      station_id: 'station-3',
+      station_name: 'Gdańsk RRL',
+      change_kind: 'REMOVED',
+      changed_fields: [],
+      from_status: 'ACTIVE',
+      to_status: 'EXPIRED',
+      from_location: { lat: 54.352, lon: 18.6466 },
+      to_location: { lat: 54.352, lon: 18.6466 },
+      teryt_code: '226101',
+      operator_id: 3,
+      source_type: 'GSM',
+    },
+  ],
+}
+
+export const btsEvents = [
+  {
+    id: 5,
+    event_type: 'BTS_MATCH_CHANGED',
+    site_key: 'cell:42',
+    operator_key: 'play',
+    match_state: 'MATCHED',
+    confidence: 92,
+    match_method: 'operator_alias',
+    location: { lat: 51.1079, lon: 17.0385 },
+    created_at: '2026-12-14T11:30:00Z',
+  },
+  {
+    id: 4,
+    event_type: 'BTS_EXPIRED',
+    site_key: 'cell:7',
+    operator_key: 't-mobile',
+    match_state: 'OPENCELLID_ONLY',
+    confidence: 0,
+    match_method: null,
+    location: null,
+    created_at: '2026-12-14T10:45:00Z',
+  },
+  {
+    id: 3,
+    event_type: 'BTS_CHANGED',
+    site_key: 'uke:fedcba9876543210',
+    operator_key: 'plus',
+    match_state: 'AMBIGUOUS',
+    confidence: 40,
+    match_method: null,
+    location: { lat: 52.4, lon: 21.2 },
+    created_at: '2026-12-14T09:15:00Z',
+  },
+  {
+    id: 2,
+    event_type: 'BTS_CHANGED',
+    site_key: 'cell:42',
+    operator_key: 'play',
+    match_state: 'MATCHED',
+    confidence: 87,
+    match_method: 'distance',
+    location: { lat: 51.1079, lon: 17.0385 },
+    created_at: '2026-12-13T18:00:00Z',
+  },
+  {
+    id: 1,
+    event_type: 'BTS_NEW',
+    site_key: 'uke:1111111111111111',
+    operator_key: 'orange',
+    match_state: 'UKE_ONLY',
+    confidence: 100,
+    match_method: 'uke_only',
+    location: { lat: 52.2, lon: 21.0 },
+    created_at: '2026-12-13T12:00:00Z',
+  },
+]
+
+// ---------------------------------------------------------------------------
 // Open data
 // ---------------------------------------------------------------------------
 
@@ -697,6 +826,123 @@ export const satellites = [
     tle_age_hours: 16,
     active_transponder_count: 1,
     has_transponders: true,
+  },
+]
+
+export const satelliteDetails = {
+  25544: {
+    ...satellites[0],
+    launched: '1998-11-20',
+    decayed: null,
+    operator: 'NASA',
+    countries: 'US,RU',
+    website: 'https://www.nasa.gov/station/',
+    tle_license: 'USSF GP public data',
+    tle_attribution: 'CelesTrak / Dr. T.S. Kelso',
+    metadata_license: 'CC BY-SA 4.0',
+    metadata_attribution: 'SatNOGS DB contributors / Libre Space Foundation',
+    transponders: [
+      {
+        id: '77777777-7777-4777-8777-777777777771',
+        description: 'Mode V/A Lin SSB',
+        transmitter_type: 'Transponder',
+        mode: 'FM',
+        mode_id: 1,
+        uplink_low_hz: 145990000,
+        uplink_high_hz: null,
+        downlink_low_hz: 437800000,
+        downlink_high_hz: null,
+        baud: null,
+        invert: false,
+        status: 'active',
+        service: null,
+        frequency_violation: false,
+        unconfirmed: false,
+        license: 'CC BY-SA 4.0',
+        attribution: 'SatNOGS DB contributors / Libre Space Foundation',
+        citation: null,
+        updated_at: FIXTURE_NOW,
+      },
+      {
+        id: '77777777-7777-4777-8777-777777777772',
+        description: 'APRS digipeater',
+        transmitter_type: 'Transceiver',
+        mode: 'AFSK',
+        mode_id: 2,
+        uplink_low_hz: 145825000,
+        uplink_high_hz: null,
+        downlink_low_hz: 145825000,
+        downlink_high_hz: null,
+        baud: 1200,
+        invert: false,
+        status: 'active',
+        service: null,
+        frequency_violation: false,
+        unconfirmed: true,
+        license: 'CC BY-SA 4.0',
+        attribution: 'SatNOGS DB contributors / Libre Space Foundation',
+        citation: null,
+        updated_at: FIXTURE_NOW,
+      },
+    ],
+  },
+  43017: {
+    ...satellites[1],
+    launched: '2017-11-18',
+    decayed: null,
+    operator: 'NOAA / NASA',
+    countries: 'US',
+    website: 'https://www.noaa.gov/jpss',
+    tle_license: 'USSF GP public data',
+    tle_attribution: 'CelesTrak / Dr. T.S. Kelso',
+    metadata_license: 'CC BY-SA 4.0',
+    metadata_attribution: 'SatNOGS DB contributors / Libre Space Foundation',
+    transponders: [
+      {
+        id: '77777777-7777-4777-8777-777777777773',
+        description: 'HRPT downlink',
+        transmitter_type: 'Transmitter',
+        mode: 'HRPT',
+        mode_id: 3,
+        uplink_low_hz: null,
+        uplink_high_hz: null,
+        downlink_low_hz: 1698000000,
+        downlink_high_hz: null,
+        baud: null,
+        invert: false,
+        status: 'active',
+        service: null,
+        frequency_violation: false,
+        unconfirmed: false,
+        license: 'CC BY-SA 4.0',
+        attribution: 'SatNOGS DB contributors / Libre Space Foundation',
+        citation: null,
+        updated_at: FIXTURE_NOW,
+      },
+    ],
+  },
+}
+
+export const satellitePasses = [
+  {
+    aos_at: '2026-12-14T12:12:00Z',
+    los_at: '2026-12-14T12:20:32Z',
+    max_elevation_at: '2026-12-14T12:16:15Z',
+    max_elevation_deg: 62.4,
+    aos_azimuth_deg: 215.1,
+    los_azimuth_deg: 41.8,
+    max_azimuth_deg: 284.7,
+    duration_secs: 512,
+  },
+  {
+    aos_at: '2026-12-14T14:02:00Z',
+    los_at: '2026-12-14T14:10:00Z',
+    max_elevation_at: '2026-12-14T14:06:00Z',
+    max_elevation_deg: 34.7,
+    aos_azimuth_deg: 274.2,
+    los_azimuth_deg: 96.1,
+    max_azimuth_deg: 180,
+    duration_secs: 480,
   },
 ]
 
@@ -1214,56 +1460,301 @@ export const atlasProbes = [
 // Analytics, propagation, watchdogs
 // ---------------------------------------------------------------------------
 
-export const coverageResponse = {
-  generated_at: FIXTURE_NOW,
-  totals: {
-    stations: 12,
-    geolocated: 9,
-    channels: 20,
-    operators: 3,
-    sources: 2,
+const COVERAGE_BANDS = ['HF', 'VHF', 'UHF', 'SHF', 'EHF']
+const COVERAGE_REGIONS = [
+  ['02', 'dolnośląskie'],
+  ['04', 'kujawsko-pomorskie'],
+  ['06', 'lubelskie'],
+  ['08', 'lubuskie'],
+  ['10', 'łódzkie'],
+  ['12', 'małopolskie'],
+  ['14', 'mazowieckie'],
+  ['16', 'opolskie'],
+  ['18', 'podkarpackie'],
+  ['20', 'podlaskie'],
+  ['22', 'pomorskie'],
+  ['24', 'śląskie'],
+  ['26', 'świętokrzyskie'],
+  ['28', 'warmińsko-mazurskie'],
+  ['30', 'wielkopolskie'],
+  ['32', 'zachodniopomorskie'],
+]
+const COVERAGE_REGION_CODES = new Set(
+  COVERAGE_REGIONS.map(([code]) => code),
+)
+const COVERAGE_FRESHNESS = [
+  {
+    source: 'OPENCELLID',
+    data_freshness: 'DAILY',
+    last_success_at: FIXTURE_NOW,
+    stale: false,
   },
-  by_source: [
-    { source: 'RRL', stations: 8, geolocated: 6, channels: 14 },
-    { source: 'SIIS', stations: 4, geolocated: 3, channels: 6 },
-  ],
-  by_band: [
-    { band: 'HF', stations: 2, channels: 3 },
-    { band: 'VHF', stations: 7, channels: 9 },
-    { band: 'UHF', stations: 5, channels: 5 },
-    { band: 'SHF', stations: 3, channels: 3 },
-    { band: 'EHF', stations: 0, channels: 0 },
-  ],
-  by_operator: [
-    { operator: 'Operator A', stations: 8, channels: 14 },
-    { operator: 'Operator B', stations: 3, channels: 5 },
-    { operator: 'Nieprzypisane', stations: 1, channels: 1 },
-  ],
-  by_region: [
-    { teryt_code: '02', name: 'dolnośląskie', stations: 4, geolocated: 3 },
-    { teryt_code: '14', name: 'mazowieckie', stations: 7, geolocated: 6 },
-    { teryt_code: null, name: 'Nieprzypisane', stations: 1, geolocated: 0 },
-  ],
-  quality: {
-    missing_location: 3,
-    missing_operator: 1,
-    unknown_quality: 2,
-    stale_sources: 1,
+  {
+    source: 'OSM',
+    data_freshness: 'WEEKLY',
+    last_success_at: '2026-11-01T09:00:00Z',
+    stale: true,
   },
-  freshness: [
-    {
-      source: 'OPENCELLID',
-      data_freshness: 'DAILY',
-      last_success_at: FIXTURE_NOW,
-      stale: false,
+]
+// Synthetic active UKE station rows whose unfiltered aggregates equal the
+// documented analytics fixture totals (12 stations, 9 geolocated, 20 channels).
+const COVERAGE_STATIONS = [
+  { id: 'cov-01', source: 'RRL', operator: 'Operator A', region: '02', geolocated: true, quality: 'HIGH', channels: ['HF', 'HF', 'UHF'] },
+  { id: 'cov-02', source: 'RRL', operator: 'Operator A', region: '02', geolocated: true, quality: 'HIGH', channels: ['HF'] },
+  { id: 'cov-03', source: 'RRL', operator: 'Operator A', region: '02', geolocated: false, quality: 'UNKNOWN', channels: ['VHF', 'VHF'] },
+  { id: 'cov-04', source: 'RRL', operator: 'Operator A', region: '02', geolocated: true, quality: 'HIGH', channels: ['VHF'] },
+  { id: 'cov-05', source: 'RRL', operator: 'Operator A', region: '14', geolocated: false, quality: 'HIGH', channels: ['VHF'] },
+  { id: 'cov-06', source: 'RRL', operator: 'Operator A', region: '14', geolocated: true, quality: 'MEDIUM', channels: ['VHF', 'VHF'] },
+  { id: 'cov-07', source: 'RRL', operator: 'Operator A', region: '14', geolocated: true, quality: 'HIGH', channels: ['UHF', 'SHF'] },
+  { id: 'cov-08', source: 'RRL', operator: 'Operator A', region: '14', geolocated: true, quality: 'HIGH', channels: ['UHF', 'SHF'] },
+  { id: 'cov-09', source: 'SIIS', operator: 'Operator B', region: '14', geolocated: true, quality: 'HIGH', channels: ['VHF'] },
+  { id: 'cov-10', source: 'SIIS', operator: 'Operator B', region: '14', geolocated: true, quality: 'HIGH', channels: ['VHF', 'UHF'] },
+  { id: 'cov-11', source: 'SIIS', operator: 'Operator B', region: '14', geolocated: true, quality: 'UNKNOWN', channels: ['SHF', 'VHF'] },
+  { id: 'cov-12', source: 'SIIS', operator: null, region: null, geolocated: false, quality: 'HIGH', channels: ['UHF'] },
+]
+
+const COVERAGE_BOUNDARIES = [
+  {
+    code: '02',
+    name: 'dolnośląskie',
+    geometry: {
+      type: 'MultiPolygon',
+      coordinates: [
+        [
+          [
+            [14.8, 50.8],
+            [17.8, 50.8],
+            [17.8, 51.8],
+            [14.8, 51.8],
+            [14.8, 50.8],
+          ],
+        ],
+      ],
     },
-    {
-      source: 'OSM',
-      data_freshness: 'WEEKLY',
-      last_success_at: '2026-11-01T09:00:00Z',
-      stale: true,
+  },
+  {
+    code: '14',
+    name: 'mazowieckie',
+    geometry: {
+      type: 'MultiPolygon',
+      coordinates: [
+        [
+          [
+            [19.5, 51.2],
+            [22.8, 51.2],
+            [22.8, 53.2],
+            [19.5, 53.2],
+            [19.5, 51.2],
+          ],
+          [
+            [20.8, 52.0],
+            [21.2, 52.0],
+            [21.2, 52.4],
+            [20.8, 52.4],
+            [20.8, 52.0],
+          ],
+        ],
+      ],
     },
-  ],
+  },
+]
+
+function filteredCoverageStations(filters = {}) {
+  const band = filters.band || undefined
+  const source = filters.source || undefined
+  const region = filters.region || undefined
+  const operator =
+    filters.operator === 'none' ? 'Nieprzypisane' : (filters.operator || undefined)
+
+  return COVERAGE_STATIONS.filter((station) => {
+    if (source && station.source !== source) {
+      return false
+    }
+    if (region) {
+      if (region === 'none') {
+        if (station.region && COVERAGE_REGION_CODES.has(station.region)) {
+          return false
+        }
+      } else if (station.region !== region) {
+        return false
+      }
+    }
+    if (operator && (station.operator ?? 'Nieprzypisane') !== operator) {
+      return false
+    }
+    if (band && !station.channels.includes(band)) {
+      return false
+    }
+    return true
+  }).map((station) => ({
+    ...station,
+    channels: band
+      ? station.channels.filter((channelBand) => channelBand === band)
+      : station.channels,
+  }))
+}
+
+/** Filtered voivodeship choropleth features for `/analytics/coverage/regions`. */
+export function coverageRegionsFor(filters = {}) {
+  const stations = filteredCoverageStations(filters)
+
+  return {
+    generated_at: FIXTURE_NOW,
+    features: COVERAGE_BOUNDARIES.map((boundary) => {
+      const rows = stations.filter((station) => station.region === boundary.code)
+      return {
+        teryt_code: boundary.code,
+        name: boundary.name,
+        stations: rows.length,
+        geolocated: rows.filter((station) => station.geolocated).length,
+        channels: rows.reduce(
+          (total, station) => total + station.channels.length,
+          0,
+        ),
+        geometry: boundary.geometry,
+      }
+    }),
+  }
+}
+
+export function coverageResponseFor(filters = {}) {
+  const stations = filteredCoverageStations(filters)
+
+  const channels = stations.flatMap((station) =>
+    station.channels.map((channelBand) => ({
+      band: channelBand,
+      stationId: station.id,
+    })),
+  )
+  const stationChannels = (rows) =>
+    rows.reduce((total, station) => total + station.channels.length, 0)
+
+  const bySource = [...new Set(stations.map((station) => station.source))]
+    .sort()
+    .map((name) => {
+      const rows = stations.filter((station) => station.source === name)
+      return {
+        source: name,
+        stations: rows.length,
+        geolocated: rows.filter((station) => station.geolocated).length,
+        channels: stationChannels(rows),
+      }
+    })
+
+  const byBand = COVERAGE_BANDS.map((name) => {
+    const rows = channels.filter((channel) => channel.band === name)
+    return {
+      band: name,
+      stations: new Set(rows.map((channel) => channel.stationId)).size,
+      channels: rows.length,
+    }
+  })
+
+  const operatorMap = new Map()
+  for (const station of stations) {
+    const name = station.operator ?? 'Nieprzypisane'
+    const entry = operatorMap.get(name) ?? { stations: 0, channels: 0 }
+    entry.stations += 1
+    entry.channels += station.channels.length
+    operatorMap.set(name, entry)
+  }
+  const byOperator = [...operatorMap.entries()]
+    .map(([name, entry]) => ({
+      operator: name,
+      stations: entry.stations,
+      channels: entry.channels,
+    }))
+    .sort((first, second) => {
+      if (first.stations !== second.stations) {
+        return second.stations - first.stations
+      }
+      return first.operator < second.operator
+        ? -1
+        : first.operator > second.operator
+          ? 1
+          : 0
+    })
+    .slice(0, 20)
+
+  const byRegion = COVERAGE_REGIONS.map(([code, name]) => {
+    const rows = stations.filter((station) => station.region === code)
+    return {
+      teryt_code: code,
+      name,
+      stations: rows.length,
+      geolocated: rows.filter((station) => station.geolocated).length,
+    }
+  })
+  const unassigned = stations.filter(
+    (station) =>
+      !station.region || !COVERAGE_REGION_CODES.has(station.region),
+  )
+  byRegion.push({
+    teryt_code: null,
+    name: 'Nieprzypisane',
+    stations: unassigned.length,
+    geolocated: unassigned.filter((station) => station.geolocated).length,
+  })
+
+  return {
+    generated_at: FIXTURE_NOW,
+    totals: {
+      stations: stations.length,
+      geolocated: stations.filter((station) => station.geolocated).length,
+      channels: channels.length,
+      operators: new Set(
+        stations.map((station) => station.operator ?? 'Nieprzypisane'),
+      ).size,
+      sources: new Set(stations.map((station) => station.source)).size,
+    },
+    by_source: bySource,
+    by_band: byBand,
+    by_operator: byOperator,
+    by_region: byRegion,
+    quality: {
+      missing_location: stations.filter((station) => !station.geolocated)
+        .length,
+      missing_operator: stations.filter((station) => station.operator === null)
+        .length,
+      unknown_quality: stations.filter(
+        (station) => station.quality === 'UNKNOWN',
+      ).length,
+      stale_sources: COVERAGE_FRESHNESS.filter((row) => row.stale).length,
+    },
+    freshness: COVERAGE_FRESHNESS.map((row) => ({ ...row })),
+  }
+}
+
+export const coverageResponse = coverageResponseFor()
+
+const TREND_STATIONS = [
+  3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 11, 12, 12, 12,
+  12, 12,
+]
+const TREND_GEOLOCATED = [
+  2, 2, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 7, 7, 7, 8, 8, 8, 8, 9, 9, 9, 9, 9,
+]
+const TREND_CHANNELS = [
+  4, 5, 6, 6, 8, 8, 9, 10, 11, 11, 13, 13, 15, 15, 16, 17, 18, 18, 18, 20, 20,
+  20, 20, 20,
+]
+
+/** Deterministic monthly coverage points for `/analytics/coverage/trends`. */
+export function coverageTrends(months = 12) {
+  const points = Array.from({ length: 24 }, (_, index) => {
+    const monthIndex = 2025 * 12 + index
+    const year = Math.floor(monthIndex / 12)
+    const month = String((monthIndex % 12) + 1).padStart(2, '0')
+    return {
+      month: `${year}-${month}`,
+      snapshot_date: `${year}-${month}-14`,
+      stations: TREND_STATIONS[index],
+      geolocated: TREND_GEOLOCATED[index],
+      channels: TREND_CHANNELS[index],
+    }
+  }).slice(-months)
+
+  return { generated_at: FIXTURE_NOW, points }
 }
 
 export const propagationSummary = {
@@ -2036,3 +2527,460 @@ export const btsAmbiguousCells = [
     ],
   },
 ]
+
+// ---------------------------------------------------------------------------
+// Universal dataset export fixture
+// ---------------------------------------------------------------------------
+
+const EXPORT_POINT_FORMATS = ['json', 'csv', 'geojson', 'kml', 'gpx']
+const EXPORT_TABULAR_FORMATS = ['json', 'csv']
+
+function exportParam(name, kind = 'string', values = []) {
+  return { name, kind, required: false, values }
+}
+
+const EXPORT_PARAMS = {
+  limit: exportParam('limit', 'number'),
+  bbox: exportParam('bbox', 'bbox'),
+  q: exportParam('q'),
+}
+
+export const exportManifest = {
+  generated_at: FIXTURE_NOW,
+  resources: [
+    {
+      key: 'stations',
+      label: 'Stacje UKE',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'CC BY 4.0',
+      attribution:
+        'Źródło danych: Urząd Komunikacji Elektronicznej (UKE), CC BY 4.0; dane przetworzone przez RF Platform.',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        EXPORT_PARAMS.bbox,
+        EXPORT_PARAMS.q,
+        exportParam('kind'),
+        exportParam('status'),
+        exportParam('source_type'),
+        exportParam('freq_min_hz', 'number'),
+        exportParam('freq_max_hz', 'number'),
+        exportParam('as_of', 'date'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'live-repeaters',
+      label: 'Przemienniki (live)',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'BrandMeister / FM Poland public data',
+      attribution:
+        'Dane: BrandMeister (https://brandmeister.network/); FM Poland (https://fm-poland.pl/)',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        EXPORT_PARAMS.bbox,
+        EXPORT_PARAMS.q,
+        exportParam('source_type'),
+        exportParam('status'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'live-sondes',
+      label: 'Sondy meteo (live)',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'SondeHub public data',
+      attribution: 'Dane: SondeHub (https://sondehub.org/)',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        EXPORT_PARAMS.bbox,
+        EXPORT_PARAMS.q,
+        exportParam('status'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'live-aprs',
+      label: 'APRS (live)',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'Amateur radio / APRS-IS',
+      attribution: 'APRS-IS / T2POLAND',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        EXPORT_PARAMS.bbox,
+        EXPORT_PARAMS.q,
+        exportParam('packet_type', 'enum', [
+          'POSITION',
+          'WEATHER',
+          'TELEMETRY',
+          'STATUS',
+          'OBJECT',
+          'ITEM',
+          'OTHER',
+        ]),
+        exportParam('since', 'number'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'live-mesh',
+      label: 'Węzły mesh (live)',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'Public MQTT metadata (MeshMap.net / MeshCore Map)',
+      attribution:
+        'Meshtastic MQTT via MeshMap.net (https://meshmap.net/); MeshCore Map (https://map.meshcore.io/)',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        EXPORT_PARAMS.bbox,
+        EXPORT_PARAMS.q,
+        exportParam('source', 'enum', ['MESHTASTIC', 'MESHCORE']),
+        exportParam('role', 'enum', [
+          'CLIENT',
+          'CLIENT_BASE',
+          'CLIENT_MUTE',
+          'CLIENT_HIDDEN',
+          'ROUTER',
+          'ROUTER_CLIENT',
+          'ROUTER_LATE',
+          'REPEATER',
+          'ROOM_SERVER',
+          'TRACKER',
+          'SENSOR',
+          'TAK',
+          'REPEATER_LATE',
+          'LOST_AND_FOUND',
+          'UNKNOWN',
+        ]),
+        exportParam('status', 'enum', [
+          'CLIENT',
+          'CLIENT_BASE',
+          'CLIENT_MUTE',
+          'CLIENT_HIDDEN',
+          'ROUTER',
+          'ROUTER_CLIENT',
+          'ROUTER_LATE',
+          'REPEATER',
+          'ROOM_SERVER',
+          'TRACKER',
+          'SENSOR',
+          'TAK',
+          'REPEATER_LATE',
+          'LOST_AND_FOUND',
+          'UNKNOWN',
+        ]),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'web-sdrs',
+      label: 'Odbiorniki WebSDR',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'Receiver metadata; directory reuse requires permission',
+      attribution: 'WebSDR.org / PA3FWM / KiwiSDR / receiver operator',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        EXPORT_PARAMS.bbox,
+        exportParam('status'),
+        exportParam('sdr_type'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'open-data/operators',
+      label: 'Operatorzy telekomunikacyjni',
+      formats: EXPORT_TABULAR_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: false,
+      license: 'CC0 1.0',
+      attribution: 'Urząd Komunikacji Elektronicznej',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        exportParam('source'),
+        exportParam('status', 'enum', ['active', 'removed']),
+        EXPORT_PARAMS.q,
+        exportParam('nip'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'open-data/equipment',
+      label: 'Rejestr urządzeń radiowych',
+      formats: EXPORT_TABULAR_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: false,
+      license: 'CC BY 4.0',
+      attribution: 'Urząd Komunikacji Elektronicznej',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        exportParam('source'),
+        exportParam('status'),
+        EXPORT_PARAMS.q,
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'open-data/numbering',
+      label: 'Plany numeracji UKE',
+      formats: EXPORT_TABULAR_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: false,
+      license: 'CC0 1.0',
+      attribution: 'Urząd Komunikacji Elektronicznej',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        exportParam('category', 'enum', ['PSTN', 'PLMN', 'MNC']),
+        exportParam('provider'),
+        exportParam('zone'),
+        EXPORT_PARAMS.q,
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'open-data/dab',
+      label: 'Radiofonia DAB+',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'CC BY 4.0',
+      attribution:
+        'Źródło danych: Urząd Komunikacji Elektronicznej (UKE) — Wykazy pozwoleń radiowych dla stacji radiofonicznych pracujących w służbie radiodyfuzyjnej (DAB+), CC BY 4.0; dane przetworzone przez RF Platform.',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        EXPORT_PARAMS.q,
+        EXPORT_PARAMS.bbox,
+        exportParam('voivodeship'),
+        exportParam('network'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'open-data/dvb',
+      label: 'Telewizja DVB-T',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'CC BY 4.0',
+      attribution:
+        'Źródło danych: Urząd Komunikacji Elektronicznej (UKE) — Wykazy pozwoleń radiowych dla stacji telewizyjnych pracujących w służbie radiodyfuzyjnej (DVB-T/T2), CC BY 4.0; dane przetworzone przez RF Platform.',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        EXPORT_PARAMS.q,
+        EXPORT_PARAMS.bbox,
+        exportParam('voivodeship'),
+        exportParam('network'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'open-data/air-quality',
+      label: 'Jakość powietrza GIOŚ',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'CC BY 4.0',
+      attribution: 'Źródło danych: GIOŚ - EKOINFONET',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        EXPORT_PARAMS.q,
+        EXPORT_PARAMS.bbox,
+        exportParam('aqi', 'number'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'open-data/amateur',
+      label: 'Sieci amatorskie',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'Zależna od sieci (PZK / AllStarLink / BrandMeister / M17)',
+      attribution:
+        'Dane: przemienniki.net / PZK; AllStarLink (CC BY-SA 4.0); BrandMeister; M17 Project / DVRef',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        exportParam('network'),
+        exportParam('mode'),
+        EXPORT_PARAMS.bbox,
+        EXPORT_PARAMS.q,
+        exportParam('status'),
+        exportParam('country'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'open-data/maritime',
+      label: 'Dane morskie (SIPAM)',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'CC BY 3.0 PL',
+      attribution:
+        'Źródło: SIPAM – System Informacji Przestrzennej Administracji Morskiej (CC BY 3.0 PL)',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        exportParam('type', 'enum', [
+          'wreck',
+          'restricted_zone',
+          'traffic_route',
+          'cable_pipeline',
+          'safety_zone',
+          'wind_farm',
+          'investment_permit',
+        ]),
+        EXPORT_PARAMS.q,
+        EXPORT_PARAMS.bbox,
+        exportParam('status'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'open-data/atlas',
+      label: 'Sondy RIPE Atlas',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'RIPE Atlas Service Terms v3.5',
+      attribution: 'RIPE Atlas, RIPE NCC',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        exportParam('status', 'enum', [
+          'connected',
+          'disconnected',
+          'abandoned',
+          'never_connected',
+          'written_off',
+          'all',
+        ]),
+        exportParam('country'),
+        EXPORT_PARAMS.bbox,
+        EXPORT_PARAMS.q,
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'satellites',
+      label: 'Katalog satelitów',
+      formats: EXPORT_TABULAR_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: false,
+      license: 'CelesTrak GP usage policy / SatNOGS DB CC BY-SA 4.0',
+      attribution:
+        'CelesTrak / Dr. T.S. Kelso; SatNOGS DB contributors / Libre Space Foundation',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        EXPORT_PARAMS.q,
+        exportParam('category'),
+        exportParam('status', 'enum', [
+          'IN_ORBIT',
+          'FUTURE',
+          'RE_ENTERED',
+          'LAUNCH_FAILED',
+          'UNKNOWN',
+        ]),
+        exportParam('norad_id', 'number'),
+        exportParam('freq_hz', 'number'),
+        exportParam('freq_min_hz', 'number'),
+        exportParam('freq_max_hz', 'number'),
+        exportParam('direction', 'enum', ['any', 'uplink', 'downlink']),
+        exportParam('mode'),
+        exportParam('has_transponders', 'enum', ['true', 'false']),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'analytics/coverage',
+      label: 'Pokrycie (analityka)',
+      formats: EXPORT_TABULAR_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: false,
+      license: 'CC BY 4.0',
+      attribution:
+        'Źródło danych: Urząd Komunikacji Elektronicznej (UKE), CC BY 4.0; dane przetworzone przez RF Platform.',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        exportParam('band', 'enum', ['HF', 'VHF', 'UHF', 'SHF', 'EHF']),
+        exportParam('region', 'enum', [
+          '02',
+          '04',
+          '06',
+          '08',
+          '10',
+          '12',
+          '14',
+          '16',
+          '18',
+          '20',
+          '22',
+          '24',
+          '26',
+          '28',
+          '30',
+          '32',
+          'none',
+        ]),
+        exportParam('operator'),
+        exportParam('source'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'bts',
+      label: 'Stacje bazowe BTS',
+      formats: [],
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: false,
+      license: null,
+      attribution: null,
+      available: false,
+      unavailable_reason:
+        'Eksport plikowy BTS jest wstrzymany do czasu prawnej decyzji BTS-D08 (licencja CC BY-SA 4.0 i zasada izolacji surowych źródeł).',
+      params: [],
+    },
+  ],
+}

@@ -8,10 +8,12 @@ import { StatusBadge, type StatusTone } from '@/components/data/status-badge'
 import { LoadingState } from '@/components/data/loading-state'
 import { Button } from '@/components/ui/button'
 import { Field } from '@/components/ui/field'
+import { ExportMenu } from '@/features/export/ExportMenu'
 import {
   useAnalysisPanelClose,
   useMobileSheet,
 } from '@/features/map/analysisPanelContext'
+import { POLAND_BOUNDS } from '@/features/map/mapConfig'
 import {
   Select,
   SelectContent,
@@ -174,6 +176,25 @@ export function StationList({ asOf, onFlyTo }: StationListProps) {
     ],
   )
 
+  const exportParams = useMemo(
+    () => ({
+      q: trimmedQuery || undefined,
+      kind: filters.kind || undefined,
+      status: filters.status || undefined,
+      source_type: filters.sourceType || undefined,
+      bbox: trimmedQuery ? undefined : bbox || POLAND_BOUNDS.join(','),
+      as_of: asOf ?? undefined,
+    }),
+    [
+      asOf,
+      bbox,
+      filters.kind,
+      filters.sourceType,
+      filters.status,
+      trimmedQuery,
+    ],
+  )
+
   useEffect(() => {
     setOffset(0)
   }, [filterKey])
@@ -308,6 +329,7 @@ export function StationList({ asOf, onFlyTo }: StationListProps) {
             </Select>
           )}
         </Field>
+        <ExportMenu resource="stations" params={exportParams} />
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">

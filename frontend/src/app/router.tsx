@@ -66,6 +66,21 @@ const AnalyticsPage = lazy(() =>
     default: module.AnalyticsPage,
   })),
 )
+const ChangesPage = lazy(() =>
+  import('@/features/changes/ChangesPage').then((module) => ({
+    default: module.ChangesPage,
+  })),
+)
+const DataDumpPage = lazy(() =>
+  import('@/features/export/DataDumpPage').then((module) => ({
+    default: module.DataDumpPage,
+  })),
+)
+const ExportPolicyPage = lazy(() =>
+  import('@/features/export/ExportPolicyPage').then((module) => ({
+    default: module.ExportPolicyPage,
+  })),
+)
 const OpenDataLayout = lazy(() =>
   import('@/features/open-data/OpenDataLayout').then((module) => ({
     default: module.OpenDataLayout,
@@ -74,6 +89,16 @@ const OpenDataLayout = lazy(() =>
 const BtsPage = lazy(() =>
   import('@/features/bts/BtsPage').then((module) => ({
     default: module.BtsPage,
+  })),
+)
+const StationReportPage = lazy(() =>
+  import('@/features/reports/StationReportPage').then((module) => ({
+    default: module.StationReportPage,
+  })),
+)
+const BtsReportPage = lazy(() =>
+  import('@/features/reports/BtsReportPage').then((module) => ({
+    default: module.BtsReportPage,
   })),
 )
 const PropagationPage = lazy(() =>
@@ -278,6 +303,12 @@ export const appRoutes: RouteObject[] = [
         element: <RequireAuth />,
         errorElement: <RouteErrorPage />,
         children: [
+          pageRoute('/stations/:id/print', <StationReportPage />, {
+            title: 'Raport stacji',
+          }),
+          pageRoute('/bts/:siteKey/print', <BtsReportPage />, {
+            title: 'Raport BTS',
+          }),
           {
             element: lazyRoute(<MapShell />),
             errorElement: <RouteErrorPage />,
@@ -299,6 +330,18 @@ export const appRoutes: RouteObject[] = [
               pageRoute('/analytics', <AnalyticsPage />, {
                 title: 'Pokrycie',
                 breadcrumb: 'Pokrycie',
+              }),
+              pageRoute('/changes', <ChangesPage />, {
+                title: 'Zmiany',
+                breadcrumb: 'Zmiany',
+              }),
+              pageRoute('/export', <DataDumpPage />, {
+                title: 'Zrzut danych',
+                breadcrumb: 'Zrzut danych',
+              }),
+              pageRoute('/export/policy', <ExportPolicyPage />, {
+                title: 'Polityka eksportu danych',
+                breadcrumb: 'Polityka eksportu',
               }),
               pageRoute('/watchdogs', <WatchdogsPage />, {
                 title: 'Watchdogi',

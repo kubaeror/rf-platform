@@ -366,6 +366,13 @@ test.describe('keyboard navigation and focus management', () => {
     await expect(badge).toHaveText('Teraz')
     const nowButton = page.getByRole('button', { name: 'Teraz', exact: true })
     await expect(nowButton).toHaveAttribute('aria-pressed', 'true')
+    const stepSelect = page.getByLabel('Krok odtwarzania')
+    await expect(stepSelect).toHaveValue('7')
+    await expect(stepSelect.locator('option')).toHaveText([
+      '1 dzień',
+      '7 dni',
+      '30 dni',
+    ])
 
     await dateInput.fill('2026-12-10')
     await expect(dateInput).toHaveValue('2026-12-10')
@@ -382,6 +389,69 @@ test.describe('keyboard navigation and focus management', () => {
     await expect(badge).toHaveText('Teraz')
     await expect(nowButton).toHaveAttribute('aria-pressed', 'true')
 
+    // Reduced motion (the fixture project default) never auto-starts playback
+    // but keeps explicit user-initiated playback available with a hint.
+    await dateInput.fill('2026-12-10')
+    const playButton = page.getByRole('button', { name: 'Odtwórz' })
+    await expect(playButton).toBeEnabled()
+    const hintId = await playButton.getAttribute('aria-describedby')
+    expect(hintId).toBeTruthy()
+    await expect(page.locator(`#${hintId}`)).toContainText(
+      /ograniczonego ruchu/i,
+    )
+    await expect(page.locator(`#${hintId}`)).toContainText(/bez animacji/i)
+    await expect(page.getByRole('button', { name: 'Zatrzymaj' })).toHaveCount(0)
+
+    // Playback advances the date (and only `as_of` in the URL) on its tick
+    // and pauses on Zatrzymaj without further URL updates.
+    await dateInput.fill('2026-11-20')
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('as_of'))
+      .toBe('2026-11-20')
+    const beforePlayback = new URL(page.url()).searchParams
+    await playButton.click()
+    await expect(
+      page.getByRole('button', { name: 'Zatrzymaj' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('as_of'), {
+        timeout: 3_000,
+      })
+      .not.toBe('2026-11-20')
+    const advancedAsOf = new URL(page.url()).searchParams.get('as_of')
+    await page.getByRole('button', { name: 'Zatrzymaj' }).click()
+    await expect(playButton).toHaveAttribute('aria-pressed', 'false')
+    const pausedSearch = new URL(page.url()).search
+
+    expect(advancedAsOf).not.toBeNull()
+    for (const [key, value] of beforePlayback) {
+      if (key !== 'as_of') {
+        expect(new URL(page.url()).searchParams.get(key)).toBe(value)
+      }
+    }
+    await expect(dateInput).toHaveValue(advancedAsOf ?? '')
+    await expect(badge).not.toHaveText('Teraz')
+    await page.waitForTimeout(1_000)
+    expect(new URL(page.url()).search).toBe(pausedSearch)
+
+    // Reaching today stops playback, clears `as_of`, and returns to live.
+    await stepSelect.selectOption('7')
+    await dateInput.fill('2026-12-10')
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('as_of'))
+      .toBe('2026-12-10')
+    await playButton.click()
+    await expect(badge).toHaveText('Teraz', { timeout: 3_000 })
+    await expect(playButton).toBeDisabled()
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('as_of'))
+      .toBeNull()
+    await page.waitForTimeout(1_000)
+    await expect(badge).toHaveText('Teraz')
+    expect(new URL(page.url()).searchParams.get('as_of')).toBeNull()
+    await expect(nowButton).toHaveAttribute('aria-pressed', 'true')
+
+    await page.emulateMedia({ reducedMotion: 'reduce' })
     await expectNoHorizontalOverflow(page)
     issues.expectClean()
   })

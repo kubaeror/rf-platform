@@ -715,6 +715,107 @@ describe('StationList', () => {
       await screen.findByRole('heading', { name: 'Alpha FM' }),
     ).toBeInTheDocument()
   })
+
+  it('exports the current list filters, map bbox and as_of', async () => {
+    const exportRequests: URL[] = []
+    server.use(
+      stationListHandler(() => page([makeStation()])),
+      http.get('/api/v1/export/stations', ({ request }) => {
+        exportRequests.push(new URL(request.url))
+        return new HttpResponse('{"type":"FeatureCollection","features":[]}', {
+          headers: {
+            'content-type': 'application/geo+json',
+            'content-disposition':
+              'attachment; filename="rf-stations-20260930.geojson"',
+          },
+        })
+      }),
+    )
+    seedRenderedMapUi({
+      asOf: '2026-09-30',
+      mapView: {
+        lat: 52,
+        lon: 19,
+        zoom: 6,
+        bbox: '14,49,24.2,54.9',
+      },
+    })
+    const user = userEvent.setup()
+    renderStationPanel()
+
+    await screen.findByText('Alpha FM')
+    await chooseOption(user, 'Rodzaj stacji', 'Stacja bazowa')
+    await chooseOption(user, 'Status', 'Aktywna')
+    await chooseOption(user, 'Źródło', 'Rejestr RRL (UKE)')
+
+    await user.click(screen.getByRole('button', { name: 'Eksportuj' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'GeoJSON' }))
+
+    await waitFor(() => {
+      expect(exportRequests).toHaveLength(1)
+    })
+    const params = exportRequests[0]!.searchParams
+    expect(params.get('format')).toBe('geojson')
+    expect(params.get('kind')).toBe('FB')
+    expect(params.get('status')).toBe('ACTIVE')
+    expect(params.get('source_type')).toBe('RRL')
+    expect(params.get('bbox')).toBe('14,49,24.2,54.9')
+    expect(params.get('as_of')).toBe('2026-09-30')
+    expect(toast.success).toHaveBeenCalledWith('Wyeksportowano plik GeoJSON')
+  })
+
+  it('falls back to Poland bounds and drops bbox while searching', async () => {
+    const listRequests: URL[] = []
+    const exportRequests: URL[] = []
+    server.use(
+      stationListHandler(() => page([makeStation()]), listRequests),
+      http.get('/api/v1/export/stations', ({ request }) => {
+        exportRequests.push(new URL(request.url))
+        return new HttpResponse('id,station_name\n', {
+          headers: {
+            'content-type': 'text/csv; charset=utf-8',
+            'content-disposition':
+              'attachment; filename="rf-stations-20261214.csv"',
+          },
+        })
+      }),
+    )
+    const user = userEvent.setup()
+    renderStationPanel()
+
+    await screen.findByText('Alpha FM')
+    await user.click(screen.getByRole('button', { name: 'Eksportuj' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'CSV' }))
+
+    await waitFor(() => {
+      expect(exportRequests).toHaveLength(1)
+    })
+    expect(exportRequests[0]!.searchParams.get('bbox')).toBe(
+      '14.1,49,24.2,54.9',
+    )
+
+    await user.type(screen.getByLabelText('Szukaj stacji'), 'Alpha')
+    await waitFor(
+      () => {
+        expect(
+          listRequests.some(
+            (url) => url.searchParams.get('q') === 'Alpha',
+          ),
+        ).toBe(true)
+      },
+      { timeout: 1500 },
+    )
+    await user.click(screen.getByRole('button', { name: 'Eksportuj' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'CSV' }))
+
+    await waitFor(() => {
+      expect(exportRequests).toHaveLength(2)
+    })
+    const params = exportRequests[1]!.searchParams
+    expect(params.get('q')).toBe('Alpha')
+    expect(params.has('bbox')).toBe(false)
+    expect(params.get('format')).toBe('csv')
+  })
 })
 
 describe('StationDetailPanel', () => {
@@ -1133,6 +1234,50 @@ describe('StationDetailPanel', () => {
       expect(exportRequest?.searchParams.get('as_of')).toBe('2026-09-30')
     })
     expect(toast.success).toHaveBeenCalled()
+  })
+
+  it('links to the printable report with as_of and exports the single station', async () => {
+    const exportRequests: URL[] = []
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => page([])),
+      http.get('/api/v1/export/stations', ({ request }) => {
+        exportRequests.push(new URL(request.url))
+        return new HttpResponse('<kml/>', {
+          headers: {
+            'content-type': 'application/vnd.google-earth.kml+xml',
+            'content-disposition':
+              'attachment; filename="rf-stations-20260930.kml"',
+          },
+        })
+      }),
+    )
+    seedRenderedMapUi({
+      selectedStationId: 'station-1',
+      asOf: '2026-09-30',
+    })
+    const user = userEvent.setup()
+    renderStationPanel()
+
+    await screen.findByRole('heading', { name: 'Alpha FM' })
+    expect(
+      screen.getByRole('link', { name: 'Raport do druku' }),
+    ).toHaveAttribute(
+      'href',
+      '/stations/station-1/print?as_of=2026-09-30',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Eksportuj' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'KML' }))
+
+    await waitFor(() => {
+      expect(exportRequests).toHaveLength(1)
+    })
+    const params = exportRequests[0]!.searchParams
+    expect(params.get('format')).toBe('kml')
+    expect(params.get('q')).toBe('Alpha FM')
+    expect(params.get('as_of')).toBe('2026-09-30')
+    expect(toast.success).toHaveBeenCalledWith('Wyeksportowano plik KML')
   })
 
   it('shows a not-found state when the detail returns 404', async () => {

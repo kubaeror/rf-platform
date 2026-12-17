@@ -305,6 +305,53 @@ export interface SourceFreshness {
   stale: boolean
 }
 
+/** One monthly point from `/api/v1/analytics/coverage/trends`. */
+export interface CoverageTrendPoint {
+  /** Calendar month formatted as `YYYY-MM`. */
+  month: string
+  /** Snapshot date selected inside that month (`YYYY-MM-DD`). */
+  snapshot_date: string
+  stations: number
+  geolocated: number
+  channels: number
+}
+
+/** Monthly historical coverage counts from `/analytics/coverage/trends`. */
+export interface CoverageTrendsResponse {
+  generated_at: string
+  points: CoverageTrendPoint[]
+}
+
+export type GeoPosition = [number, number]
+
+export interface PolygonGeometry {
+  type: 'Polygon'
+  coordinates: GeoPosition[][]
+}
+
+export interface MultiPolygonGeometry {
+  type: 'MultiPolygon'
+  coordinates: GeoPosition[][][]
+}
+
+export type ChoroplethGeometry = PolygonGeometry | MultiPolygonGeometry
+
+/** One voivodeship feature from `/analytics/coverage/regions`. */
+export interface RegionChoroplethFeature {
+  teryt_code: string
+  name: string
+  stations: number
+  geolocated: number
+  channels: number
+  geometry: ChoroplethGeometry
+}
+
+/** Voivodeship choropleth features over the filtered coverage set. */
+export interface RegionChoroplethResponse {
+  generated_at: string
+  features: RegionChoroplethFeature[]
+}
+
 export interface ScanItem {
   station: StationSummary
   channel: ChannelSummary
@@ -1378,6 +1425,28 @@ export interface SatelliteDetail {
   transponders: SatelliteTransponder[]
 }
 
+/** One predicted SGP4 pass above the observer's minimum elevation. */
+export interface SatellitePass {
+  aos_at: string
+  los_at: string
+  max_elevation_at: string
+  max_elevation_deg: number
+  aos_azimuth_deg: number
+  los_azimuth_deg: number
+  max_azimuth_deg: number
+  duration_secs: number
+}
+
+/** SGP4 pass predictions for one satellite and observer window. */
+export interface SatellitePassesResponse {
+  norad_cat_id: number
+  observer: GeoPoint
+  generated_at: string
+  hours: number
+  min_elevation_deg: number
+  passes: SatellitePass[]
+}
+
 /** Database versions and size shown on the admin data-status page. */
 export interface DataStatusDatabase {
   postgres_version: string
@@ -2406,4 +2475,113 @@ export interface SearchResponse {
   equipment: Equipment[]
   broadcast_sites: SearchBroadcastSite[]
   amateur_nodes: AmateurNode[]
+}
+
+// ---------------------------------------------------------------------------
+// Wave 2 changes feed and historical station diff
+// ---------------------------------------------------------------------------
+
+/** Classification of one station between the `from` and `to` snapshots. */
+export type StationDiffChangeKind = 'ADDED' | 'REMOVED' | 'CHANGED'
+
+/** Aggregate counts over every station state at `from` versus `to`. */
+export interface StationDiffTotals {
+  added: number
+  removed: number
+  changed: number
+  unchanged: number
+}
+
+/**
+ * One changed, added, or removed station in a historical diff response.
+ *
+ * `station_name`, `teryt_code`, `operator_id`, and `source_type` come from the
+ * `to` snapshot for ADDED/CHANGED items and from the `from` snapshot for
+ * REMOVED items. `changed_fields` is empty for ADDED/REMOVED and lists the
+ * snake_case field names that differ for CHANGED items.
+ */
+export interface StationDiffItem {
+  station_id: string
+  station_name: string | null
+  /** `ADDED`, `REMOVED`, or `CHANGED`; rendered with a Polish fallback. */
+  change_kind: string
+  changed_fields: string[]
+  from_status: string | null
+  to_status: string | null
+  from_location: GeoPoint | null
+  to_location: GeoPoint | null
+  teryt_code: string | null
+  operator_id: number | null
+  source_type: string | null
+}
+
+/** Historical station diff between two snapshot dates. */
+export interface StationDiffResponse {
+  from: string
+  to: string
+  totals: StationDiffTotals
+  /** Items excluding UNCHANGED stations, sorted by `station_id`. */
+  items: StationDiffItem[]
+  /** `added + removed + changed`. */
+  total: number
+  limit: number
+  offset: number
+}
+
+export interface StationDiffParams {
+  from: string
+  to: string
+  limit?: number
+  offset?: number
+}
+
+/** One row of the append-only BTS site-event feed. */
+export interface BtsSiteEventSummary {
+  id: number
+  event_type: string
+  site_key: string
+  operator_key: string
+  match_state: string
+  confidence: number
+  match_method: string | null
+  location: GeoPoint | null
+  created_at: string
+}
+
+export type BtsEventsResponse = Page<BtsSiteEventSummary>
+
+export interface BtsEventsParams {
+  event_type?: string
+  site_key?: string
+  limit?: number
+  offset?: number
+}
+
+/** Allowed kind of a manifest-driven export filter input. */
+export type ExportParamKind = 'string' | 'number' | 'date' | 'enum' | 'bbox'
+
+export interface ExportParam {
+  name: string
+  kind: ExportParamKind
+  required: boolean
+  values: string[]
+}
+
+export interface ExportResource {
+  key: string
+  label: string
+  formats: string[]
+  max_rows: number
+  default_rows: number
+  params: ExportParam[]
+  geometry: boolean
+  license: string | null
+  attribution: string | null
+  available: boolean
+  unavailable_reason: string | null
+}
+
+export interface ExportManifestResponse {
+  generated_at: string
+  resources: ExportResource[]
 }

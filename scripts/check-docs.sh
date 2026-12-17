@@ -278,6 +278,12 @@ require docs/runbooks/restore-drill.md "rf-owner-password"
 require docs/runbooks/restore-drill.md "pg_get_expr"
 require docs/runbooks/restore-drill.md "--user \"\$(id -u):\$(id -g)\""
 
+require docs/runbooks/data-export-policy.md "BTS-D08"
+require docs/runbooks/data-export-policy.md "CC BY-SA 4.0"
+require docs/runbooks/data-export-policy.md "ShareAlike"
+require docs/runbooks/data-export-policy.md "RODO"
+require README.md "data-export-policy.md"
+
 require docs/runbooks/post-launch-backlog.md "## MFA, SSO, and OIDC"
 require docs/runbooks/post-launch-backlog.md "## Admin audit log"
 require docs/runbooks/post-launch-backlog.md "## Structured logs, metrics, and OpenTelemetry"

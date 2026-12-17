@@ -12,6 +12,7 @@ import {
   expectResponsiveNavigation,
   expectSingleH1,
   gotoFixture,
+  isDesktopViewport,
   prepareFixturePage,
   waitForRouteReady,
   watchPageIssues,
@@ -140,6 +141,93 @@ test.describe('fixture route smoke and axe', () => {
     issues.expectClean()
   })
 
+  test('changes page is reachable from the Pulpit menu and exercises station diff and BTS filters', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/')
+    await waitForRouteReady(page, { heading: 'Pulpit' })
+
+    if (isDesktopViewport(page)) {
+      await page
+        .getByRole('navigation', { name: 'Menu główne', exact: true })
+        .getByRole('link', { name: 'Zmiany', exact: true })
+        .click()
+    } else {
+      await page.getByRole('button', { name: 'Więcej' }).click()
+      const sheet = page.getByRole('dialog', { name: 'Więcej' })
+      await expect(sheet).toBeVisible()
+      await sheet.getByRole('link', { name: 'Zmiany', exact: true }).click()
+      await expect(sheet).toHaveCount(0)
+    }
+
+    await expect(page).toHaveURL(/\/changes$/)
+    await waitForRouteReady(page, { heading: 'Zmiany' })
+    await expect(page.getByLabel('Data od')).toHaveValue('2026-11-14')
+    await expect(page.getByLabel('Data do')).toHaveValue('2026-12-14')
+    await expect(page.getByTestId('station-diff-row-station-1')).toContainText(
+      'Warszawa RRL',
+    )
+
+    await page.getByLabel('Data od').fill('2026-12-20')
+    await expect(page.getByTestId('changes-date-error')).toContainText(
+      'Data „Od” nie może być późniejsza niż data „Do”.',
+    )
+    await expect(page).toHaveURL(/\/changes$/)
+
+    await page.getByLabel('Data do').fill('2026-12-25')
+    await expect(page.getByTestId('changes-date-error')).toHaveCount(0)
+    await expect
+      .poll(() => {
+        const url = new URL(page.url())
+        return `${url.searchParams.get('from')}|${url.searchParams.get('to')}`
+      })
+      .toBe('2026-12-20|2026-12-25')
+    await expect(page.getByTestId('station-diff-row-station-1')).toBeVisible()
+
+    await page.getByRole('tab', { name: 'BTS', exact: true }).click()
+    await expect(page).toHaveURL(/\/changes\?tab=bts$/)
+    await expect(page.getByTestId('bts-event-row-5')).toContainText(
+      'Zmiana dopasowania BTS',
+    )
+    await expect(
+      page
+        .getByTestId('bts-event-row-5')
+        .getByRole('link', { name: 'cell:42', exact: true }),
+    ).toHaveAttribute('href', '/bts?site=cell%3A42')
+    await expect(page.getByTestId('bts-event-row-1')).toContainText(
+      'uke:1111111111111111',
+    )
+
+    await page
+      .getByRole('combobox', { name: 'Typ zdarzenia', exact: true })
+      .click()
+    await page.getByRole('option', { name: 'Nowy BTS', exact: true }).click()
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('eventType'))
+      .toBe('BTS_NEW')
+    await expect(page.getByTestId('bts-event-row-1')).toBeVisible()
+    await expect(page.getByTestId('bts-event-row-5')).toHaveCount(0)
+
+    const siteKeyInput = page.getByLabel('Klucz stacji (site_key)')
+    await siteKeyInput.fill('office:12')
+    await expect(page.getByRole('alert')).toContainText(
+      'Nieprawidłowy format klucza stacji',
+    )
+    expect(new URL(page.url()).searchParams.get('siteKey')).toBeNull()
+
+    await siteKeyInput.fill('uke:1111111111111111')
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('siteKey'))
+      .toBe('uke:1111111111111111')
+    await expect(page.getByTestId('bts-event-row-1')).toBeVisible()
+
+    await expectNoHorizontalOverflow(page)
+    issues.expectClean()
+  })
+
   test('tools page computes Maidenhead locator, link budget, and map link client-side', async ({
     page,
   }) => {
@@ -255,6 +343,154 @@ test.describe('fixture route smoke and axe', () => {
     })
     await expectNoHorizontalOverflow(page)
 
+    issues.expectClean()
+  })
+
+  test('satellite detail drawer opens from ?sat=, computes passes, closes cleanly, and passes axe', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/open-data/satellites?sat=25544')
+
+    const drawer = page.getByRole('dialog', { name: 'ISS' })
+    await expect(drawer).toBeVisible()
+    await expect(page).toHaveURL(/\/open-data\/satellites\?sat=25544$/)
+    await expect(drawer.getByText(/NORAD 25544/)).toBeVisible()
+    await expect(drawer.getByText('Na orbicie')).toBeVisible()
+    await expect(drawer.getByTestId('satellite-transponders-table')).toContainText(
+      '437,800 MHz',
+    )
+    await expect(drawer.getByTestId('satellite-prediction-note')).toContainText(
+      'SGP4',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await drawer.getByRole('button', { name: 'Oblicz przeloty' }).click()
+    await expect(drawer.getByTestId('satellite-passes-table')).toBeVisible()
+    await expect(drawer.getByTestId('satellite-passes-table')).toContainText(
+      /min/,
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await drawer.getByRole('button', { name: 'Zamknij' }).click()
+    await expect(page.getByRole('dialog', { name: 'ISS' })).toHaveCount(0)
+    await expect(page).not.toHaveURL(/[?&]sat=/)
+    await expectNoHorizontalOverflow(page)
+
+    issues.expectClean()
+  })
+
+  test('analytics choropleth selects a region, switches metric, and clears the region', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/analytics')
+    await waitForRouteReady(page, { heading: 'Pokrycie' })
+
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Choroplet województw' }),
+    ).toBeVisible()
+    const map = page.getByRole('img', { name: /Mapa pokrycia województw/ })
+    await expect(map).toBeVisible()
+    await expect(page.getByTestId('choropleth-region-02')).toBeVisible()
+    await expect(page.getByTestId('choropleth-region-14')).toBeVisible()
+    await expect(
+      page.getByTestId('choropleth-legend').locator('[data-choropleth-class]'),
+    ).toHaveCount(5)
+
+    const regionList = page.getByTestId('choropleth-region-list')
+    const mazowieckie = regionList.getByRole('button', {
+      name: /mazowieckie/,
+    })
+    await mazowieckie.click()
+    await expect(page).toHaveURL(/\/analytics\?region=14$/)
+    await expect(mazowieckie).toHaveAttribute('aria-pressed', 'true')
+    await expect(
+      page.getByTestId('analytics-filter-count'),
+    ).toContainText('Wyniki: 7 stacji')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByRole('radio', { name: 'Kanały', exact: true }).click()
+    await expect(
+      page.getByRole('radio', { name: 'Kanały', exact: true }),
+    ).toHaveAttribute('aria-checked', 'true')
+    await expect(
+      page.getByRole('img', { name: /Mapa pokrycia województw — Kanały/ }),
+    ).toBeVisible()
+
+    await page.getByRole('button', { name: 'Wyczyść wybór regionu' }).click()
+    await expect(page).toHaveURL(/\/analytics$/)
+    await expect(
+      page.getByRole('button', { name: 'Wyczyść wybór regionu' }),
+    ).toHaveCount(0)
+    await expect(
+      page.getByTestId('analytics-card-stations'),
+    ).toContainText('12')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
+  test('analytics page filters coverage, switches trend range, and clears filters', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/analytics')
+    await waitForRouteReady(page, { heading: 'Pokrycie' })
+
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Trendy' }),
+    ).toBeVisible()
+    await expect(
+      page.getByRole('img', {
+        name: 'Trendy pokrycia — stacje i kanały (12 miesięcy)',
+      }),
+    ).toBeVisible()
+    await expect(page.getByTestId('analytics-trend-row-2026-12')).toBeVisible()
+
+    await page.getByRole('combobox', { name: 'Pasmo', exact: true }).click()
+    await page.getByRole('option', { name: 'HF', exact: true }).click()
+    await expect(page).toHaveURL(/\/analytics\?band=HF$/)
+    await expect(
+      page.getByText('Pokazano dane dla wybranych filtrów', { exact: true }),
+    ).toBeVisible()
+    await expect(page.getByTestId('analytics-filter-count')).toContainText(
+      'Wyniki: 2 stacji, 3 kanałów',
+    )
+    await expect(
+      page.getByRole('button', { name: 'Wyczyść filtry' }),
+    ).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page
+      .getByRole('radio', { name: '24 miesiące', exact: true })
+      .click()
+    await expect(
+      page.getByRole('img', {
+        name: 'Trendy pokrycia — stacje i kanały (24 miesiące)',
+      }),
+    ).toBeVisible()
+
+    await page.getByRole('button', { name: 'Wyczyść filtry' }).click()
+    await expect(page).toHaveURL(/\/analytics$/)
+    await expect(
+      page.getByText('Pokazano dane dla wybranych filtrów', { exact: true }),
+    ).toHaveCount(0)
+    await expect(page.getByTestId('analytics-card-stations')).toContainText(
+      '12',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
     issues.expectClean()
   })
 })

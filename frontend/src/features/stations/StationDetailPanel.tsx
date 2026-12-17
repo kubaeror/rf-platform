@@ -1,5 +1,6 @@
-import { ArrowLeft, Copy, Download, GitCompare, Link2, MapPin } from 'lucide-react'
+import { ArrowLeft, Copy, Download, GitCompare, Link2, MapPin, Printer } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import { DataTable, type DataTableColumn } from '@/components/data/data-table'
@@ -10,6 +11,7 @@ import { StatusBadge, type StatusTone } from '@/components/data/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { exportChirp } from '@/features/chirp/exportChirp'
+import { ExportMenu } from '@/features/export/ExportMenu'
 import {
   useAnalysisPanelClose,
   useMobileSheet,
@@ -477,6 +479,16 @@ export function StationDetailPanel({
     },
   ]
 
+  const singleStationQuery =
+    station.station_name?.trim() || station.callsign?.trim() || ''
+  const singleStationExportParams = {
+    q: singleStationQuery || undefined,
+    as_of: asOf ?? undefined,
+  }
+  const reportHref = `/stations/${encodeURIComponent(stationId)}/print${
+    asOf ? `?as_of=${encodeURIComponent(asOf)}` : ''
+  }`
+
   return (
     <div className="flex min-w-0 flex-col gap-4">
       {backButton}
@@ -539,6 +551,17 @@ export function StationDetailPanel({
         >
           <Download aria-hidden="true" />
           Eksport CHIRP
+        </Button>
+        <ExportMenu
+          resource="stations"
+          params={singleStationExportParams}
+          disabled={!singleStationQuery}
+        />
+        <Button asChild size="sm" variant="outline">
+          <Link to={reportHref}>
+            <Printer aria-hidden="true" />
+            Raport do druku
+          </Link>
         </Button>
         <Button
           type="button"

@@ -403,3 +403,74 @@
     min-height: 44px;
   }
 }
+
+/* Printable station/BTS reports: keep token colours and table content intact. */
+.rf-print-page {
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+
+@media print {
+  @page {
+    margin: 12mm;
+  }
+
+  html,
+  body,
+  #root {
+    height: auto;
+  }
+
+  body {
+    background: white;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  .rf-print-controls {
+    display: none !important;
+  }
+
+  .rf-print-page {
+    max-width: none !important;
+    min-height: 0 !important;
+    padding: 0 !important;
+    background: white !important;
+    color: black !important;
+  }
+
+  .rf-print-page .rf-report-table-wrapper {
+    overflow: visible !important;
+    border-color: #000;
+  }
+
+  .rf-print-page .rf-report-table {
+    width: 100% !important;
+    min-width: 0 !important;
+    table-layout: fixed;
+    font-size: 9pt;
+  }
+
+  .rf-print-page .rf-report-table th,
+  .rf-print-page .rf-report-table td {
+    padding: 4px 6px;
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .rf-print-page .rf-report-table thead {
+    display: table-header-group;
+  }
+
+  .rf-print-page .rf-report-table tr,
+  .rf-print-page .rf-print-break-avoid {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .rf-print-page a {
+    color: inherit;
+    text-decoration: underline;
+  }
+}
