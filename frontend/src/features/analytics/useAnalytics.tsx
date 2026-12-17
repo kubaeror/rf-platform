@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 
 import { apiFetch } from '@/lib/api'
 import type {
@@ -46,6 +46,7 @@ export function useCoverage(
         signal,
       }),
     enabled: options.enabled ?? true,
+    placeholderData: keepPreviousData,
   })
 }
 
@@ -81,6 +82,7 @@ export function useCoverageRegions(filters: CoverageFilters = {}) {
           signal,
         },
       ),
+    placeholderData: keepPreviousData,
   })
 }
 

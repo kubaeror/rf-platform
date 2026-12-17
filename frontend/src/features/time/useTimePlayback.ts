@@ -17,8 +17,9 @@ export interface UseTimePlaybackOptions {
   /** Days advanced per tick. */
   stepDays: TimeStep
   /**
-   * Optional gate. When `false`, playback cannot run (for example when
-   * `prefers-reduced-motion` disables the control).
+   * Optional caller gate. When `false`, playback cannot run. The control does
+   * not tie this to `prefers-reduced-motion`: playback only starts on an
+   * explicit user action and advances in discrete date jumps.
    */
   isPlaying?: boolean
 }

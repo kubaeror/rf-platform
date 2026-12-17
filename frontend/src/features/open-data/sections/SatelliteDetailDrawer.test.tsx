@@ -494,6 +494,80 @@ describe('SatelliteDetailDrawer', () => {
     ).toHaveTextContent(/nie jest dostępna/i)
   })
 
+  it('resets the passes panel when a cached satellite is switched while the drawer stays open', async () => {
+    const user = userEvent.setup()
+    const issDetail = makeDetail()
+    const noaaDetail = makeDetail({
+      id: '33333333-3333-4333-8333-333333333334',
+      norad_cat_id: 43017,
+      name: 'NOAA 20',
+      alt_names: 'JPSS-1',
+    })
+    const details: Record<number, SatelliteDetail> = {
+      25544: issDetail,
+      43017: noaaDetail,
+    }
+    const noaaPass = makePass({
+      aos_at: '2026-12-14T18:00:00Z',
+      los_at: '2026-12-14T18:06:00Z',
+      duration_secs: 360,
+    })
+    server.use(
+      http.get('/api/v1/satellites/:noradId', ({ request, params }) => {
+        detailRequests.push(new URL(request.url))
+        const detail = details[Number(params.noradId)]
+        if (!detail) {
+          return HttpResponse.json(
+            { error: { code: 'not_found', message: 'satellite not found' } },
+            { status: 404 },
+          )
+        }
+        return HttpResponse.json(detail)
+      }),
+      http.get('/api/v1/satellites/:noradId/passes', ({ request, params }) => {
+        passRequests.push(new URL(request.url))
+        const noradId = Number(params.noradId)
+        const pass = noradId === 43017 ? noaaPass : makePass()
+        return HttpResponse.json(
+          makePassesResponse([pass], { norad_cat_id: noradId }),
+        )
+      }),
+    )
+
+    const onClose = vi.fn()
+    const { rerender } = renderWithProviders(
+      <SatelliteDetailDrawer noradId={25544} onClose={onClose} />,
+      { route: '/open-data/satellites?sat=25544' },
+    )
+
+    await screen.findByRole('heading', { name: 'ISS' })
+    await user.click(screen.getByRole('button', { name: 'Oblicz przeloty' }))
+    const issTable = await screen.findByTestId('satellite-passes-table')
+    expect(issTable).toHaveTextContent(formatPassDateTime(makePass().aos_at))
+
+    // Load the second satellite once, then submit its passes.
+    rerender(<SatelliteDetailDrawer noradId={43017} onClose={onClose} />)
+    await screen.findByRole('heading', { name: 'NOAA 20' })
+    await user.click(screen.getByRole('button', { name: 'Oblicz przeloty' }))
+    const noaaTable = await screen.findByTestId('satellite-passes-table')
+    expect(noaaTable).toHaveTextContent(formatPassDateTime(noaaPass.aos_at))
+
+    // Switching back to ISS uses the cached detail in place; the previous
+    // satellite's submitted passes must not leak into the new panel.
+    rerender(<SatelliteDetailDrawer noradId={25544} onClose={onClose} />)
+    expect(
+      await screen.findByRole('heading', { name: 'ISS' }),
+    ).toBeInTheDocument()
+    const panel = screen.getByTestId('satellite-passes-panel')
+    expect(panel).toHaveTextContent('Wybierz obserwatora')
+    expect(panel).not.toHaveTextContent(
+      formatPassDateTime(noaaPass.aos_at),
+    )
+    expect(
+      within(panel).queryByTestId('satellite-passes-table'),
+    ).not.toBeInTheDocument()
+  })
+
   it('shows a not-found state for an unknown NORAD id and a retry for detail errors', async () => {
     let calls = 0
     server.use(

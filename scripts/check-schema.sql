@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0044_bts_site_events.sql.
+-- 0045_expansion_time_analytics.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -691,14 +691,18 @@ DECLARE
         'watchdogs_active_idx:watchdogs:btree',
         'station_state_history_station_date_idx:station_state_history:btree',
         'station_state_history_date_idx:station_state_history:btree',
+        'station_state_history_snapshot_station_idx:station_state_history:btree',
         'station_state_history_location_gist:station_state_history:gist',
         'station_state_history_point_b_gist:station_state_history:gist',
         'station_channel_state_history_station_date_idx:station_channel_state_history:btree',
         'station_channel_state_history_date_idx:station_channel_state_history:btree',
+        'station_channel_state_history_snapshot_station_idx:station_channel_state_history:btree',
         'station_channel_state_history_freq_idx:station_channel_state_history:btree',
         'network_site_state_history_site_date_idx:network_site_state_history:btree',
         'network_site_state_history_date_idx:network_site_state_history:btree',
-        'network_site_state_history_location_gist:network_site_state_history:gist'
+        'network_site_state_history_location_gist:network_site_state_history:gist',
+        'bts_site_events_created_id_idx:bts_site_events:btree',
+        'bts_site_events_type_created_idx:bts_site_events:btree'
     ];
     idx text;
     tbl text;
@@ -7303,8 +7307,9 @@ BEGIN
 END
 $$;
 
--- 0040-0044: derived BTS canonical tables, admin operator aliases, admin match
--- overrides, the append-only site-event log, matcher role, and seeds.
+-- 0040-0045: derived BTS canonical tables, admin operator aliases, admin match
+-- overrides, the append-only site-event log, matcher role, and seeds. The
+-- 0045 time-analytics indexes are asserted with their key order below.
 DO $$
 DECLARE
     spec text;
@@ -8028,6 +8033,81 @@ BEGIN
               ) = '(revoked_at IS NULL)'
     ) THEN
         RAISE EXCEPTION 'missing the active-cell partial unique index bts_match_overrides_active_cell_uq';
+    END IF;
+
+    -- 0045: time-analytics read-path indexes must keep the column order the
+    -- changes feed and snapshot diff queries rely on.
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'station_state_history_snapshot_station_idx'
+          AND tc.relname = 'station_state_history'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'snapshot_date'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'station_id'
+    ) THEN
+        RAISE EXCEPTION 'station_state_history_snapshot_station_idx must be (snapshot_date, station_id)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'station_channel_state_history_snapshot_station_idx'
+          AND tc.relname = 'station_channel_state_history'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'snapshot_date'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'station_id'
+    ) THEN
+        RAISE EXCEPTION 'station_channel_state_history_snapshot_station_idx must be (snapshot_date, station_id)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'station_history_snapshot_date_idx'
+          AND tc.relname = 'station_history'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'snapshot_date'
+          AND pg_get_indexdef(i.indexrelid) NOT LIKE '%DESC%'
+    ) THEN
+        RAISE EXCEPTION 'station_history_snapshot_date_idx must be ascending (snapshot_date)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'bts_site_events_created_id_idx'
+          AND tc.relname = 'bts_site_events'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND pg_get_indexdef(i.indexrelid) LIKE '%(created_at DESC, id DESC)%'
+    ) THEN
+        RAISE EXCEPTION 'bts_site_events_created_id_idx must be (created_at DESC, id DESC)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'bts_site_events_type_created_idx'
+          AND tc.relname = 'bts_site_events'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND pg_get_indexdef(i.indexrelid) LIKE '%(event_type, created_at DESC, id DESC)%'
+    ) THEN
+        RAISE EXCEPTION 'bts_site_events_type_created_idx must be (event_type, created_at DESC, id DESC)';
     END IF;
 END
 $$;

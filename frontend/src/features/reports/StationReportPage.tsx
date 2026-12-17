@@ -24,7 +24,12 @@ import {
   formatKm,
   safeExternalUrl,
 } from '@/lib/format'
-import { labelOf } from '@/lib/labels'
+import {
+  UNKNOWN_LABEL,
+  isKnownLabel,
+  labelOf,
+  type LabelGroup,
+} from '@/lib/labels'
 import type {
   ChannelSummary,
   NearbyGroup,
@@ -37,6 +42,59 @@ import { PrintControls } from './PrintControls'
 
 function stationName(station: StationDetail): string {
   return station.station_name ?? station.callsign ?? station.id
+}
+
+/**
+ * Resolve a source identifier (`source_type` from `sourceType`, nearby group
+ * source keys from `freshnessSource`) through the shared Polish label maps,
+ * case-insensitively for lowercase keys.
+ */
+function sourceLabel(
+  value: string,
+  groups: readonly LabelGroup[] = ['sourceType', 'freshnessSource'],
+): string {
+  const trimmed = value.trim()
+  const upper = trimmed.toUpperCase()
+
+  for (const group of groups) {
+    if (isKnownLabel(group, trimmed)) {
+      return labelOf(group, trimmed)
+    }
+    if (isKnownLabel(group, upper)) {
+      return labelOf(group, upper)
+    }
+  }
+
+  return UNKNOWN_LABEL
+}
+
+/**
+ * Primary Polish label for a source identifier; only an unknown code keeps the
+ * raw identifier as muted secondary text.
+ */
+function SourceLabel({
+  value,
+  groups,
+}: {
+  value: string
+  groups?: readonly LabelGroup[]
+}) {
+  const raw = value.trim()
+  if (!raw) {
+    return <>{EMPTY_VALUE}</>
+  }
+
+  const label = sourceLabel(raw, groups)
+  return (
+    <span className="inline-flex min-w-0 flex-wrap items-baseline gap-1">
+      <span>{label}</span>
+      {label === UNKNOWN_LABEL ? (
+        <code className="min-w-0 font-mono text-[10px] break-all text-muted-foreground">
+          {raw}
+        </code>
+      ) : null}
+    </span>
+  )
 }
 
 function channelFrequency(channel: ChannelSummary): string {
@@ -158,7 +216,12 @@ function NearbyReportGroup({ group }: { group: NearbyGroup }) {
       <h4 className="text-sm font-semibold break-words">
         {nearbyKindLabel(group.kind)}
       </h4>
-      <p className="text-xs break-all text-muted-foreground">{group.source}</p>
+      <p className="text-xs break-words text-muted-foreground">
+        <SourceLabel
+          value={group.source}
+          groups={['freshnessSource', 'sourceType']}
+        />
+      </p>
       <p className="text-xs text-muted-foreground">
         Liczba: {formatCount(group.count)}
       </p>
@@ -304,10 +367,7 @@ function SourcesSection({ sources }: { sources: SourceSummary[] }) {
                 className="rf-print-break-avoid min-w-0 rounded-lg border border-border p-2 text-sm"
               >
                 <p className="flex min-w-0 flex-wrap items-baseline gap-1 font-medium">
-                  <span>{labelOf('sourceType', source.source_type)}</span>
-                  <code className="font-mono text-[10px] text-muted-foreground">
-                    {source.source_type}
-                  </code>
+                  <SourceLabel value={source.source_type} />
                 </p>
                 {source.source_dataset || source.source_file ? (
                   <p className="text-xs break-words text-muted-foreground">
@@ -376,11 +436,13 @@ function StationReportBody({
         <h2 className="text-xl font-semibold break-words">
           {stationName(station)}
         </h2>
-        <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-xs text-muted-foreground">
+        <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
           {station.callsign ? (
-            <span className="break-all">{station.callsign}</span>
+            <span className="font-mono break-all">{station.callsign}</span>
           ) : null}
-          <span className="break-all">{station.source_type}</span>
+          <span className="break-words">
+            <SourceLabel value={station.source_type} />
+          </span>
         </p>
       </header>
 
@@ -399,7 +461,7 @@ function StationReportBody({
             {labelOf('stationKind', station.station_kind)}
           </Fact>
           <Fact label="Źródło">
-            {labelOf('sourceType', station.source_type)}
+            <SourceLabel value={station.source_type} />
           </Fact>
           <Fact label="Jakość danych">
             {labelOf('dataQuality', station.data_quality)}
@@ -410,9 +472,8 @@ function StationReportBody({
           <Fact label="Pozwolenie">
             <span>{station.permit_number ?? EMPTY_VALUE}</span>
             {station.permit_status ? (
-              <span className="text-xs text-muted-foreground">
-                {' '}
-                ({station.permit_status})
+              <span className="block text-xs break-words text-muted-foreground">
+                Status pozwolenia: {station.permit_status}
               </span>
             ) : null}
           </Fact>

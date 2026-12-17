@@ -34,6 +34,7 @@ const IP_VALIDATION: &str = "198.51.100.245";
 const IP_TRENDS_EMPTY: &str = "198.51.100.246";
 const IP_TRENDS_DATA: &str = "198.51.100.247";
 const IP_TRENDS_AUTH: &str = "198.51.100.248";
+const IP_TRENDS_GAPS: &str = "198.51.100.249";
 
 const REGION_CODES: [&str; 16] = [
     "02", "04", "06", "08", "10", "12", "14", "16", "18", "20", "22", "24", "26", "28", "30", "32",
@@ -1131,4 +1132,69 @@ async fn trends_select_latest_snapshot_per_month_and_respect_month_limit(pool: P
 
     let max = get_json_uri(&app, &format!("{TRENDS}?months=24"), &jar, IP_TRENDS_DATA).await;
     assert_eq!(max["points"].as_array().expect("points").len(), 3);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn trends_omit_month_gaps_and_cap_the_latest_months_with_history(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_TRENDS_GAPS,
+        "analytics-trends-gaps-admin",
+        "analytics trends gaps password",
+    )
+    .await;
+
+    let s1 = Uuid::parse_str("66666666-6666-4666-8666-666666666666").expect("uuid");
+    let s2 = Uuid::parse_str("77777777-7777-4777-8777-777777777777").expect("uuid");
+
+    // November 2025: one active geolocated station and one active channel.
+    insert_history_station(&state.db, s1, "2025-11-03", "ACTIVE", Some((21.0, 52.2))).await;
+    insert_history_channel(&state.db, s1, "2025-11-03", "c1", "ACTIVE").await;
+
+    // Gap of several months; February 2026 has one active station, no channels.
+    insert_history_station(&state.db, s1, "2026-02-17", "ACTIVE", Some((21.0, 52.2))).await;
+
+    // May 2026 has only an EXPIRED station, so the month is present but its
+    // counts are zero (it must still be returned as a point, not skipped).
+    insert_history_station(&state.db, s2, "2026-05-09", "EXPIRED", None).await;
+
+    let two = get_json_uri(&app, &format!("{TRENDS}?months=2"), &jar, IP_TRENDS_GAPS).await;
+    assert_no_raw(&two);
+    let two_points = two["points"].as_array().expect("points");
+    assert_eq!(two_points.len(), 2, "{two}");
+    assert_eq!(two_points[0]["month"], "2026-02");
+    assert_eq!(two_points[0]["snapshot_date"], "2026-02-17");
+    assert_eq!(two_points[0]["stations"], 1);
+    assert_eq!(two_points[0]["geolocated"], 1);
+    assert_eq!(two_points[0]["channels"], 0);
+    assert_eq!(two_points[1]["month"], "2026-05");
+    assert_eq!(two_points[1]["snapshot_date"], "2026-05-09");
+    assert_eq!(two_points[1]["stations"], 0);
+    assert_eq!(two_points[1]["geolocated"], 0);
+    assert_eq!(two_points[1]["channels"], 0);
+
+    let one = get_json_uri(&app, &format!("{TRENDS}?months=1"), &jar, IP_TRENDS_GAPS).await;
+    let one_points = one["points"].as_array().expect("points");
+    assert_eq!(one_points.len(), 1, "{one}");
+    assert_eq!(one_points[0]["month"], "2026-05");
+    assert_eq!(one_points[0]["stations"], 0);
+
+    let three = get_json_uri(&app, &format!("{TRENDS}?months=3"), &jar, IP_TRENDS_GAPS).await;
+    let three_points = three["points"].as_array().expect("points");
+    assert_eq!(three_points.len(), 3, "{three}");
+    assert_eq!(three_points[0]["month"], "2025-11");
+    assert_eq!(three_points[0]["snapshot_date"], "2025-11-03");
+    assert_eq!(three_points[0]["stations"], 1);
+    assert_eq!(three_points[0]["geolocated"], 1);
+    assert_eq!(three_points[0]["channels"], 1);
+    assert_eq!(three_points[1]["month"], "2026-02");
+    assert_eq!(three_points[2]["month"], "2026-05");
+
+    let capped = get_json_uri(&app, &format!("{TRENDS}?months=24"), &jar, IP_TRENDS_GAPS).await;
+    assert_eq!(capped["points"].as_array().expect("points").len(), 3);
 }

@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -216,7 +216,10 @@ describe('StationReportPage', () => {
 
     expect(screen.getByText('Operator A')).toBeInTheDocument()
     expect(screen.getByText('RRL/1')).toBeInTheDocument()
+    expect(screen.getByText('Status pozwolenia: Ważne')).toBeInTheDocument()
     expect(screen.getAllByText('Rejestr RRL (UKE)').length).toBeGreaterThan(0)
+    expect(screen.queryByText('RRL')).not.toBeInTheDocument()
+    expect(screen.queryByText('(Ważne)')).not.toBeInTheDocument()
     expect(screen.getByText('chan-a')).toBeInTheDocument()
     expect(screen.getByText('145,500 MHz')).toBeInTheDocument()
     expect(screen.getByText('16K0F3E')).toBeInTheDocument()
@@ -233,7 +236,10 @@ describe('StationReportPage', () => {
       screen.getByText(/Urząd Komunikacji Elektronicznej/i),
     ).toBeInTheDocument()
 
-    expect(screen.getByTestId('nearby-group-OPENCELLID')).toBeInTheDocument()
+    const nearbyGroup = screen.getByTestId('nearby-group-OPENCELLID')
+    expect(nearbyGroup).toBeInTheDocument()
+    expect(within(nearbyGroup).getByText('OpenCelliD')).toBeInTheDocument()
+    expect(within(nearbyGroup).queryByText('OPENCELLID')).not.toBeInTheDocument()
     expect(screen.getByText('Orange LTE')).toBeInTheDocument()
     expect(screen.getByText('350 m')).toBeInTheDocument()
     expect(screen.getByText('Pozycja szacowana')).toBeInTheDocument()

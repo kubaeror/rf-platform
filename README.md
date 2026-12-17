@@ -746,9 +746,11 @@ Git and must never be committed.
   `as_of = null` („Teraz”). Playback pauses on Zatrzymaj, Teraz, manual date
   changes and any external `as_of` change (deep link or back/forward), always
   replaces the current history entry, and only changes the `as_of` query
-  parameter. With `prefers-reduced-motion: reduce` playback is disabled with
-  an explanation. The live date chip and badge show „Teraz”; historical
-  labels use `dd.MM.yyyy`.
+  parameter. Playback never starts automatically; with
+  `prefers-reduced-motion: reduce` explicit Odtwórz/Zatrzymaj playback stays
+  available (it changes dates in discrete jumps without animation and disables
+  the control's CSS transitions). The live date chip and badge show „Teraz”;
+  historical labels use `dd.MM.yyyy`.
 - Auth uses the API's `rf_session` and `rf_csrf` cookies. State-changing
   requests echo the CSRF cookie in the `x-csrf-token` header.
 - `vite.config.ts` splits MapLibre and the React vendor code into separate
@@ -1955,7 +1957,7 @@ data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `44`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `45`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is

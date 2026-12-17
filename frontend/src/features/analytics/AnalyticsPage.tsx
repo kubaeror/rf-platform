@@ -535,7 +535,8 @@ export function AnalyticsPage() {
     [filters, writeSearch],
   )
 
-  const { data, isPending, isError, error, refetch } = useCoverage(filters)
+  const { data, isPending, isFetching, isError, error, refetch } =
+    useCoverage(filters)
   const baseCoverage = useCoverageOptions()
 
   return (
@@ -576,6 +577,17 @@ export function AnalyticsPage() {
             ) : null}
           </div>
         </div>
+      ) : null}
+
+      {isFetching && data ? (
+        <p
+          role="status"
+          aria-live="polite"
+          data-testid="analytics-updating"
+          className="text-xs text-muted-foreground"
+        >
+          Aktualizowanie wyników…
+        </p>
       ) : null}
 
       <QueryState

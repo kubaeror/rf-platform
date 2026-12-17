@@ -114,6 +114,178 @@ describe('datasetRows Polish labels and descriptions', () => {
       'mazowieckie',
     )
   })
+
+  it('maps every manifest enum param value to its Polish label', () => {
+    const expectations: Array<{
+      resourceKey: string
+      paramName: string
+      labels: Record<string, string>
+    }> = [
+      {
+        resourceKey: 'live-aprs',
+        paramName: 'packet_type',
+        labels: {
+          POSITION: 'Pozycja',
+          WEATHER: 'Pogoda',
+          TELEMETRY: 'Telemetria',
+          STATUS: 'Status',
+          OBJECT: 'Obiekt',
+          ITEM: 'Element',
+          OTHER: 'Inny',
+        },
+      },
+      {
+        resourceKey: 'live-mesh',
+        paramName: 'source',
+        labels: { MESHTASTIC: 'Meshtastic', MESHCORE: 'MeshCore' },
+      },
+      {
+        resourceKey: 'live-mesh',
+        paramName: 'role',
+        labels: {
+          CLIENT: 'Klient',
+          CLIENT_BASE: 'Klient bazowy',
+          CLIENT_MUTE: 'Klient wyciszony',
+          CLIENT_HIDDEN: 'Klient ukryty',
+          ROUTER: 'Router',
+          ROUTER_CLIENT: 'Router z klientem',
+          ROUTER_LATE: 'Router opóźniony',
+          REPEATER: 'Przemiennik',
+          ROOM_SERVER: 'Serwer pokoju',
+          TRACKER: 'Tracker',
+          SENSOR: 'Sensor',
+          TAK: 'TAK',
+          REPEATER_LATE: 'Przemiennik opóźniony',
+          LOST_AND_FOUND: 'Zagubiony i znaleziony',
+          UNKNOWN: 'Nieznany',
+        },
+      },
+      {
+        resourceKey: 'live-mesh',
+        paramName: 'status',
+        labels: {
+          CLIENT_BASE: 'Klient bazowy',
+          ROUTER_LATE: 'Router opóźniony',
+          REPEATER: 'Przemiennik',
+          UNKNOWN: 'Nieznany',
+        },
+      },
+      {
+        resourceKey: 'open-data/operators',
+        paramName: 'status',
+        labels: { active: 'Aktywny', removed: 'Usunięty' },
+      },
+      {
+        resourceKey: 'open-data/numbering',
+        paramName: 'category',
+        labels: {
+          PSTN: 'Telefonia stacjonarna',
+          PLMN: 'Telefonia komórkowa',
+          MNC: 'Kody sieci komórkowej',
+          NDSI: 'Usługi transmisji danych',
+          AUS: 'Usługi dostępu',
+          HESC: 'Usługi hurtowe',
+          NDIN: 'Usługi transmisji danych (NDIN)',
+          NDS: 'Usługi danych',
+          ISPC: 'Dostęp do internetu',
+          NSPC: 'Usługi specjalne',
+          VOIP: 'Telefonia internetowa',
+          NRNP: 'Numery niegeograficzne',
+          M2M: 'Komunikacja maszynowa',
+          ORVC: 'Usługi głosowe',
+        },
+      },
+      {
+        resourceKey: 'open-data/maritime',
+        paramName: 'type',
+        labels: {
+          wreck: 'Wrak',
+          restricted_zone: 'Strefa ograniczeń',
+          traffic_route: 'Szlak żeglugowy',
+          cable_pipeline: 'Kabel/rurociąg',
+          safety_zone: 'Strefa bezpieczeństwa',
+          wind_farm: 'Morska farma wiatrowa',
+          investment_permit: 'Pozwolenie inwestycyjne',
+        },
+      },
+      {
+        resourceKey: 'open-data/atlas',
+        paramName: 'status',
+        labels: {
+          connected: 'Połączony',
+          disconnected: 'Rozłączony',
+          abandoned: 'Porzucony',
+          never_connected: 'Nigdy niepołączony',
+          written_off: 'Wycofany',
+          all: 'Wszystkie',
+        },
+      },
+      {
+        resourceKey: 'satellites',
+        paramName: 'status',
+        labels: {
+          IN_ORBIT: 'Na orbicie',
+          FUTURE: 'Przyszły',
+          RE_ENTERED: 'Wrócił do atmosfery',
+          LAUNCH_FAILED: 'Nieudany start',
+          UNKNOWN: 'Nieznany',
+        },
+      },
+      {
+        resourceKey: 'satellites',
+        paramName: 'direction',
+        labels: { any: 'Dowolny', uplink: 'Uplink', downlink: 'Downlink' },
+      },
+      {
+        resourceKey: 'satellites',
+        paramName: 'has_transponders',
+        labels: { true: 'Tak', false: 'Nie' },
+      },
+      {
+        resourceKey: 'analytics/coverage',
+        paramName: 'band',
+        labels: { HF: 'HF', VHF: 'VHF', UHF: 'UHF', SHF: 'SHF', EHF: 'EHF' },
+      },
+      {
+        resourceKey: 'analytics/coverage',
+        paramName: 'region',
+        labels: {
+          '02': 'dolnośląskie',
+          '04': 'kujawsko-pomorskie',
+          '06': 'lubelskie',
+          '08': 'lubuskie',
+          '10': 'łódzkie',
+          '12': 'małopolskie',
+          '14': 'mazowieckie',
+          '16': 'opolskie',
+          '18': 'podkarpackie',
+          '20': 'podlaskie',
+          '22': 'pomorskie',
+          '24': 'śląskie',
+          '26': 'świętokrzyskie',
+          '28': 'warmińsko-mazurskie',
+          '30': 'wielkopolskie',
+          '32': 'zachodniopomorskie',
+          none: 'Nieprzypisane',
+        },
+      },
+    ]
+
+    for (const { resourceKey, paramName, labels } of expectations) {
+      const definition = param(paramName, 'enum', Object.keys(labels))
+      for (const [value, expected] of Object.entries(labels)) {
+        expect(
+          paramValueLabel(resourceKey, definition, value),
+          `${resourceKey}:${paramName}=${value}`,
+        ).toBe(expected)
+      }
+    }
+
+    // Unknown codes keep the raw manifest value as a safe fallback.
+    expect(
+      paramValueLabel('live-mesh', param('role', 'enum'), 'FUTURE_ROLE'),
+    ).toBe('FUTURE_ROLE')
+  })
 })
 
 describe('validateParamValue ranges and formats', () => {

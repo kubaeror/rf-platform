@@ -235,7 +235,10 @@ function DetailBody({ detail }: { detail: SatelliteDetail }) {
         )}
       </section>
 
-      <SatellitePassesPanel noradId={detail.norad_cat_id} />
+      <SatellitePassesPanel
+        key={detail.norad_cat_id}
+        noradId={detail.norad_cat_id}
+      />
     </div>
   )
 }

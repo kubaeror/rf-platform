@@ -379,7 +379,7 @@ describe('TimeTravelControl', () => {
     expect(onChange).not.toHaveBeenCalled()
   })
 
-  it('disables playback with an explanation when reduced motion is preferred', () => {
+  it('allows explicit playback under reduced motion without auto-starting it', () => {
     vi.stubGlobal(
       'matchMedia',
       vi.fn((query: string) => ({
@@ -397,14 +397,34 @@ describe('TimeTravelControl', () => {
 
     render(<TimeTravelControl asOf="2026-03-15" onChange={onChange} />)
 
+    // Reduced motion never starts playback on its own.
+    act(() => {
+      vi.advanceTimersByTime(1600)
+    })
+    expect(onChange).not.toHaveBeenCalled()
+
     const play = screen.getByRole('button', { name: 'Odtwórz' })
-    expect(play).toBeDisabled()
+    expect(play).toBeEnabled()
     expect(play).toHaveAttribute('aria-describedby')
 
     const hint = document.getElementById(
       play.getAttribute('aria-describedby') ?? '',
     )
     expect(hint).toHaveTextContent(/ograniczonego ruchu/i)
+    expect(hint).toHaveTextContent(/bez animacji/i)
+
+    fireEvent.click(play)
+    expect(screen.getByRole('button', { name: 'Zatrzymaj' })).toBeEnabled()
+    act(() => {
+      vi.advanceTimersByTime(800)
+    })
+    expect(onChange).toHaveBeenLastCalledWith('2026-03-22')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Zatrzymaj' }))
+    expect(screen.getByRole('button', { name: 'Odtwórz' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    )
   })
 
   it('stays within a narrow mobile viewport without horizontal overflow', () => {

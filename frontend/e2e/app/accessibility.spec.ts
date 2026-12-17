@@ -389,18 +389,18 @@ test.describe('keyboard navigation and focus management', () => {
     await expect(badge).toHaveText('Teraz')
     await expect(nowButton).toHaveAttribute('aria-pressed', 'true')
 
-    // Reduced motion disables user-triggered playback with an explanation;
-    // the fixture project defaults to `reduce`, so opt out for playback checks.
+    // Reduced motion (the fixture project default) never auto-starts playback
+    // but keeps explicit user-initiated playback available with a hint.
     await dateInput.fill('2026-12-10')
     const playButton = page.getByRole('button', { name: 'Odtwórz' })
-    await expect(playButton).toBeDisabled()
+    await expect(playButton).toBeEnabled()
     const hintId = await playButton.getAttribute('aria-describedby')
     expect(hintId).toBeTruthy()
     await expect(page.locator(`#${hintId}`)).toContainText(
       /ograniczonego ruchu/i,
     )
-    await page.emulateMedia({ reducedMotion: 'no-preference' })
-    await expect(playButton).toBeEnabled()
+    await expect(page.locator(`#${hintId}`)).toContainText(/bez animacji/i)
+    await expect(page.getByRole('button', { name: 'Zatrzymaj' })).toHaveCount(0)
 
     // Playback advances the date (and only `as_of` in the URL) on its tick
     // and pauses on Zatrzymaj without further URL updates.

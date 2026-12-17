@@ -87,7 +87,8 @@ export function RegionChoropleth({
 }: RegionChoroplethProps) {
   const [metric, setMetric] = useState<ChoroplethMetric>('stations')
   const palette = useChartPalette()
-  const { data, isPending, isError, error, refetch } = useCoverageRegions(filters)
+  const { data, isPending, isFetching, isError, error, refetch } =
+    useCoverageRegions(filters)
   const features = data?.features ?? EMPTY_FEATURES
 
   const maximum = useMemo(
@@ -134,6 +135,7 @@ export function RegionChoropleth({
   return (
     <div
       data-testid="region-choropleth"
+      aria-busy={isFetching || undefined}
       className="flex min-w-0 flex-col gap-3"
     >
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
@@ -157,6 +159,17 @@ export function RegionChoropleth({
           </Button>
         ) : null}
       </div>
+
+      {isFetching && data ? (
+        <p
+          role="status"
+          aria-live="polite"
+          data-testid="choropleth-updating"
+          className="text-xs text-muted-foreground"
+        >
+          Aktualizowanie choropletu…
+        </p>
+      ) : null}
 
       <QueryState
         isPending={isPending && !data}

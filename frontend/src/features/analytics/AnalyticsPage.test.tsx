@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { Route, Routes, useLocation } from 'react-router-dom'
@@ -624,6 +624,89 @@ describe('AnalyticsPage', () => {
     expect(screen.getByRole('combobox', { name: 'Pasmo' })).toHaveTextContent(
       'Wszystkie pasma',
     )
+  })
+
+  it('keeps previous cards and choropleth visible while filtered requests are pending', async () => {
+    const user = userEvent.setup()
+    let releaseCoverage: (() => void) | undefined
+    let releaseRegions: (() => void) | undefined
+    const coverageGate = new Promise<void>((resolve) => {
+      releaseCoverage = resolve
+    })
+    const regionsGate = new Promise<void>((resolve) => {
+      releaseRegions = resolve
+    })
+    server.use(
+      http.get('/api/v1/analytics/coverage', async ({ request }) => {
+        const url = new URL(request.url)
+        coverageRequests.push(url)
+        if (url.searchParams.get('band') === 'VHF') {
+          await coverageGate
+        }
+        return HttpResponse.json(makeCoverage())
+      }),
+      http.get('/api/v1/analytics/coverage/regions', async ({ request }) => {
+        const url = new URL(request.url)
+        regionRequests.push(url)
+        if (url.searchParams.get('band') === 'VHF') {
+          await regionsGate
+        }
+        return HttpResponse.json(makeRegions())
+      }),
+    )
+
+    renderPage()
+    expect(await screen.findByTestId('analytics-card-stations')).toBeInTheDocument()
+    expect(
+      await screen.findByTestId('region-choropleth-svg'),
+    ).toBeInTheDocument()
+    expect(
+      await screen.findByRole('img', { name: /Trendy pokrycia/ }),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('combobox', { name: 'Pasmo' }))
+    await user.click(await screen.findByRole('option', { name: 'VHF' }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent('band=VHF')
+      expect(
+        coverageRequests.some(
+          (url) => url.searchParams.get('band') === 'VHF',
+        ),
+      ).toBe(true)
+      expect(
+        regionRequests.some(
+          (url) => url.searchParams.get('band') === 'VHF',
+        ),
+      ).toBe(true)
+    })
+
+    expect(screen.getByTestId('analytics-updating')).toHaveTextContent(
+      'Aktualizowanie wyników…',
+    )
+    expect(screen.getByTestId('choropleth-updating')).toHaveTextContent(
+      'Aktualizowanie choropletu…',
+    )
+    expect(screen.getByTestId('analytics-card-stations')).toBeInTheDocument()
+    expect(screen.getByTestId('region-choropleth-svg')).toBeInTheDocument()
+    expect(
+      screen.queryByRole('status', { name: 'Ładowanie…' }),
+    ).not.toBeInTheDocument()
+
+    act(() => {
+      releaseCoverage?.()
+      releaseRegions?.()
+    })
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId('analytics-updating'),
+      ).not.toBeInTheDocument()
+      expect(
+        screen.queryByTestId('choropleth-updating'),
+      ).not.toBeInTheDocument()
+    })
+    expect(screen.getByTestId('analytics-card-stations')).toBeInTheDocument()
+    expect(screen.getByTestId('region-choropleth-svg')).toBeInTheDocument()
   })
 
   it('selects a choropleth region into the URL filter and clears only the region selection', async () => {

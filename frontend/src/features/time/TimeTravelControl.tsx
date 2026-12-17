@@ -108,11 +108,14 @@ export function TimeTravelControl({
     onChange(next)
   }
 
+  // Playback is always explicit (the hook starts paused) and each tick is a
+  // discrete date jump, so `prefers-reduced-motion` must not remove it. The
+  // hook's gate stays available for callers that need one, while reduced
+  // motion only disables this control's CSS transitions below.
   const { isPlaying, canPlay, pause, toggle } = useTimePlayback({
     asOf,
     onChange: handlePlaybackChange,
     stepDays,
-    isPlaying: !reducedMotion,
   })
 
   // Mirror the externally controlled value while rendering, so the slider
@@ -204,7 +207,7 @@ export function TimeTravelControl({
       role="group"
       aria-label="Podróż w czasie"
       className={cn(
-        'pointer-events-auto flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-2xl border border-border bg-background/95 px-2 py-1.5 shadow-lg backdrop-blur supports-backdrop-filter:bg-background/80 sm:flex-nowrap sm:rounded-full',
+        'pointer-events-auto flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-2xl border border-border bg-background/95 px-2 py-1.5 shadow-lg backdrop-blur motion-reduce:transition-none supports-backdrop-filter:bg-background/80 motion-reduce:[&_button]:transition-none sm:flex-nowrap sm:rounded-full',
         className,
       )}
     >
@@ -311,15 +314,13 @@ export function TimeTravelControl({
         aria-pressed={isPlaying}
         aria-describedby={reducedMotionHintId}
         title={
-          reducedMotion
-            ? 'Odtwarzanie jest wyłączone przy ograniczonym ruchu'
-            : !canPlay
-              ? 'Wybierz datę z przeszłości, aby odtworzyć'
-              : isPlaying
-                ? 'Zatrzymaj'
-                : 'Odtwórz'
+          !canPlay
+            ? 'Wybierz datę z przeszłości, aby odtworzyć'
+            : isPlaying
+              ? 'Zatrzymaj'
+              : 'Odtwórz'
         }
-        disabled={reducedMotion || !canPlay}
+        disabled={!canPlay}
         onClick={() => {
           cancelDebounce()
           toggle()
@@ -334,8 +335,8 @@ export function TimeTravelControl({
 
       {reducedMotion ? (
         <span id={reducedMotionHintId} className="sr-only">
-          Odtwarzanie jest wyłączone, ponieważ systemowy tryb ograniczonego
-          ruchu jest włączony.
+          Tryb ograniczonego ruchu: odtwarzanie zmienia daty skokowo, bez
+          animacji.
         </span>
       ) : null}
     </div>

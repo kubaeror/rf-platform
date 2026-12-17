@@ -3,6 +3,7 @@
  * manifest. Resource labels and enum values come from the API; this module
  * adds human-readable Polish copy around the technical keys.
  */
+import { isKnownLabel, labelOf, type LabelGroup } from '@/lib/labels'
 import type { ExportParam, ExportResource } from '@/types/api'
 
 export type DatasetFormat = 'json' | 'csv' | 'geojson' | 'kml' | 'gpx'
@@ -215,6 +216,31 @@ const REGION_LABELS: Record<string, string> = {
   '32': 'zachodniopomorskie',
 }
 
+interface EnumLabelDomain {
+  group: LabelGroup
+  normalize?: (value: string) => string
+}
+
+/**
+ * Label domains for resource-specific enum params whose values do not map
+ * directly through the shared value-label table. Values missing from the
+ * domain (for example `all` or `UNKNOWN`) still fall back to VALUE_LABELS.
+ */
+const ENUM_LABEL_DOMAINS: Record<string, EnumLabelDomain> = {
+  'live-aprs:packet_type': { group: 'aprsPacketType' },
+  'live-mesh:source': { group: 'meshSource' },
+  'live-mesh:role': { group: 'meshRole' },
+  'live-mesh:status': { group: 'meshRole' },
+  'open-data/operators:status': { group: 'operatorStatus' },
+  'open-data/numbering:category': { group: 'numberingCategory' },
+  'open-data/maritime:type': {
+    group: 'maritimeFeatureType',
+    normalize: (value) => value.toUpperCase(),
+  },
+  'open-data/atlas:status': { group: 'atlasStatus' },
+  'satellites:status': { group: 'satelliteStatus' },
+}
+
 export function paramValueLabel(
   resourceKey: string,
   param: ExportParam,
@@ -223,6 +249,15 @@ export function paramValueLabel(
   if (resourceKey === 'analytics/coverage' && param.name === 'region') {
     return REGION_LABELS[value] ?? VALUE_LABELS[value] ?? value
   }
+
+  const domain = ENUM_LABEL_DOMAINS[`${resourceKey}:${param.name}`]
+  if (domain) {
+    const candidate = domain.normalize ? domain.normalize(value) : value
+    if (isKnownLabel(domain.group, candidate)) {
+      return labelOf(domain.group, candidate)
+    }
+  }
+
   return VALUE_LABELS[value] ?? value
 }
 

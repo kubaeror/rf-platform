@@ -264,17 +264,39 @@ const REGION_CHOROPLETH_SQL: &str = "\
 
 /// Monthly coverage trend query over the append-only state-history mirrors.
 ///
-/// `$1` is the requested month limit (1..=24). `available_months` picks the
-/// newest distinct months present in `station_state_history` (using the 0045
-/// snapshot-date covering index), then `month_snapshots` selects the newest
-/// snapshot date inside each month. Per-snapshot rows are deduplicated with
-/// `DISTINCT ON` just like the historical diff so repeated writes in one
-/// snapshot cannot double-count a station or channel.
+/// `$1` is the requested month limit (1..=24). `bounds` reads the indexed
+/// `min(snapshot_date)`/`max(snapshot_date)` endpoints; `candidate_months`
+/// expands only the in-memory month range between them, and each candidate is
+/// checked with an index-range `EXISTS` probe over `snapshot_date` (0045's
+/// `(snapshot_date, station_id)` index), so the table is never scanned
+/// unbounded. `available_months` keeps the newest `$1` months that actually
+/// have history rows (ascending output omits gaps), then `month_snapshots`
+/// selects the newest snapshot date inside each month. Per-snapshot rows are
+/// deduplicated with `DISTINCT ON` just like the historical diff so repeated
+/// writes in one snapshot cannot double-count a station or channel.
 const TRENDS_SQL: &str = "\
-    WITH available_months AS ( \
-        SELECT DISTINCT date_trunc('month', snapshot_date)::date AS month_start \
+    WITH bounds AS ( \
+        SELECT min(snapshot_date) AS first_snapshot_date, \
+               max(snapshot_date) AS latest_snapshot_date \
         FROM station_state_history \
-        ORDER BY month_start DESC \
+    ), candidate_months AS ( \
+        SELECT series.month_start::date AS month_start \
+        FROM bounds b, \
+             LATERAL generate_series( \
+                 date_trunc('month', b.first_snapshot_date::timestamp), \
+                 date_trunc('month', b.latest_snapshot_date::timestamp), \
+                 INTERVAL '1 month' \
+             ) AS series(month_start) \
+        WHERE b.first_snapshot_date IS NOT NULL \
+    ), available_months AS ( \
+        SELECT c.month_start \
+        FROM candidate_months c \
+        WHERE EXISTS ( \
+            SELECT 1 FROM station_state_history h \
+            WHERE h.snapshot_date >= c.month_start \
+              AND h.snapshot_date < (c.month_start + INTERVAL '1 month')::date \
+        ) \
+        ORDER BY c.month_start DESC \
         LIMIT $1 \
     ), month_snapshots AS ( \
         SELECT m.month_start, max(h.snapshot_date) AS snapshot_date \
