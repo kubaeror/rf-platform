@@ -1378,6 +1378,28 @@ export interface SatelliteDetail {
   transponders: SatelliteTransponder[]
 }
 
+/** One predicted SGP4 pass above the observer's minimum elevation. */
+export interface SatellitePass {
+  aos_at: string
+  los_at: string
+  max_elevation_at: string
+  max_elevation_deg: number
+  aos_azimuth_deg: number
+  los_azimuth_deg: number
+  max_azimuth_deg: number
+  duration_secs: number
+}
+
+/** SGP4 pass predictions for one satellite and observer window. */
+export interface SatellitePassesResponse {
+  norad_cat_id: number
+  observer: GeoPoint
+  generated_at: string
+  hours: number
+  min_elevation_deg: number
+  passes: SatellitePass[]
+}
+
 /** Database versions and size shown on the admin data-status page. */
 export interface DataStatusDatabase {
   postgres_version: string

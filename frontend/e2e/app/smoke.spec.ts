@@ -257,4 +257,42 @@ test.describe('fixture route smoke and axe', () => {
 
     issues.expectClean()
   })
+
+  test('satellite detail drawer opens from ?sat=, computes passes, closes cleanly, and passes axe', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/open-data/satellites?sat=25544')
+
+    const drawer = page.getByRole('dialog', { name: 'ISS' })
+    await expect(drawer).toBeVisible()
+    await expect(page).toHaveURL(/\/open-data\/satellites\?sat=25544$/)
+    await expect(drawer.getByText(/NORAD 25544/)).toBeVisible()
+    await expect(drawer.getByText('Na orbicie')).toBeVisible()
+    await expect(drawer.getByTestId('satellite-transponders-table')).toContainText(
+      '437,800 MHz',
+    )
+    await expect(drawer.getByTestId('satellite-prediction-note')).toContainText(
+      'SGP4',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await drawer.getByRole('button', { name: 'Oblicz przeloty' }).click()
+    await expect(drawer.getByTestId('satellite-passes-table')).toBeVisible()
+    await expect(drawer.getByTestId('satellite-passes-table')).toContainText(
+      /min/,
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await drawer.getByRole('button', { name: 'Zamknij' }).click()
+    await expect(page.getByRole('dialog', { name: 'ISS' })).toHaveCount(0)
+    await expect(page).not.toHaveURL(/[?&]sat=/)
+    await expectNoHorizontalOverflow(page)
+
+    issues.expectClean()
+  })
 })

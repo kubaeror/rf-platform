@@ -165,13 +165,14 @@ describe('openDataSearch parsers/builders', () => {
   })
 
   describe('satellites', () => {
-    it('round-trips all filters including frequency and page', () => {
+    it('round-trips all filters including frequency, page, and detail norad id', () => {
       const value = {
         q: 'ISS',
         category: 'amateur',
         status: 'IN_ORBIT',
         freqHz: 145_825_000,
         page: 2,
+        sat: 25544,
       }
       const params = buildSatellitesSearch(value)
 
@@ -179,15 +180,30 @@ describe('openDataSearch parsers/builders', () => {
         ...SATELLITES_SEARCH_PARAM_KEYS,
       ])
       expect(params.get('freq_hz')).toBe('145825000')
+      expect(params.get('sat')).toBe('25544')
       expect(parseSatellitesSearch(`?${params.toString()}`)).toEqual({
         value,
         invalidKeys: [],
       })
     })
 
-    it('drops invalid category, status, frequency and page', () => {
+    it('parses a standalone sat parameter and omits it from defaults', () => {
+      expect(parseSatellitesSearch('?sat=43017')).toEqual({
+        value: { ...emptySatellitesSearch(), sat: 43017 },
+        invalidKeys: [],
+      })
+      expect(emptySatellitesSearch().sat).toBeNull()
+      expect(buildSatellitesSearch(emptySatellitesSearch()).toString()).toBe(
+        '',
+      )
+      expect(buildSatellitesSearch({ ...emptySatellitesSearch(), sat: 43017 }).toString()).toBe(
+        'sat=43017',
+      )
+    })
+
+    it('drops invalid category, status, frequency, page and sat', () => {
       const parsed = parseSatellitesSearch(
-        '?category=weather2&status=DEAD&freq_hz=abc&page=1.5',
+        '?category=weather2&status=DEAD&freq_hz=abc&page=1.5&sat=abc',
       )
 
       expect(parsed.value).toEqual(emptySatellitesSearch())
@@ -196,6 +212,7 @@ describe('openDataSearch parsers/builders', () => {
         'status',
         'freq_hz',
         'page',
+        'sat',
       ])
 
       for (const raw of ['0', '-2', '1.5', '9007199254740992']) {
@@ -204,6 +221,14 @@ describe('openDataSearch parsers/builders', () => {
         )
         expect(result.value.freqHz).toBeNull()
         expect(result.invalidKeys).toEqual(['freq_hz'])
+      }
+
+      for (const raw of ['0', '-2', '1.5', 'abc', '9007199254740992']) {
+        const result = parseSatellitesSearch(
+          `?sat=${encodeURIComponent(raw)}`,
+        )
+        expect(result.value.sat).toBeNull()
+        expect(result.invalidKeys).toEqual(['sat'])
       }
     })
 
@@ -215,6 +240,7 @@ describe('openDataSearch parsers/builders', () => {
           status: 'all',
           freqHz: 0,
           page: 1,
+          sat: 0,
         }).toString(),
       ).toBe('')
       expect(
@@ -224,6 +250,7 @@ describe('openDataSearch parsers/builders', () => {
           status: 'bad',
           freqHz: Number.NaN,
           page: Number.NaN,
+          sat: Number.NaN,
         }).toString(),
       ).toBe('q=ISS')
     })

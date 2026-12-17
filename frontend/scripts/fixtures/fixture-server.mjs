@@ -616,6 +616,85 @@ async function handleApi(request, response, url) {
     return
   }
 
+  match = /^\/api\/v1\/satellites\/(\d+)$/.exec(path)
+  if (match && method === 'GET') {
+    const detail = fixtures.satelliteDetails[Number(match[1])]
+    if (!detail) {
+      sendError(response, 404, 'not_found', 'satellite not found')
+      return
+    }
+    sendJson(response, detail)
+    return
+  }
+
+  match = /^\/api\/v1\/satellites\/(\d+)\/passes$/.exec(path)
+  if (match && method === 'GET') {
+    const noradId = Number(match[1])
+    const detail = fixtures.satelliteDetails[noradId]
+    if (!detail) {
+      sendError(response, 404, 'not_found', 'satellite not found')
+      return
+    }
+
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for satellite passes')
+      return
+    }
+
+    const rawLat = url.searchParams.get('lat')
+    const rawLon = url.searchParams.get('lon')
+    if (rawLat === null || rawLon === null) {
+      sendError(response, 400, 'bad_request', 'lat and lon are required')
+      return
+    }
+    const lat = Number(rawLat)
+    const lon = Number(rawLon)
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+      sendError(response, 400, 'bad_request', 'lat must be between -90 and 90')
+      return
+    }
+    if (!Number.isFinite(lon) || lon < -180 || lon > 180) {
+      sendError(response, 400, 'bad_request', 'lon must be between -180 and 180')
+      return
+    }
+
+    const rawHours = url.searchParams.get('hours')
+    const hours = rawHours === null ? 24 : Number(rawHours)
+    if (!Number.isInteger(hours) || hours < 1 || hours > 72) {
+      sendError(response, 400, 'bad_request', 'hours must be between 1 and 72')
+      return
+    }
+
+    const rawMinElevation = url.searchParams.get('min_elevation_deg')
+    const minElevation = rawMinElevation === null ? 10 : Number(rawMinElevation)
+    if (!Number.isFinite(minElevation) || minElevation < 0 || minElevation > 90) {
+      sendError(response, 400, 'bad_request', 'min_elevation_deg must be between 0 and 90')
+      return
+    }
+
+    const rawLimit = url.searchParams.get('limit')
+    const limit = rawLimit === null ? 20 : Number(rawLimit)
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
+      sendError(response, 400, 'bad_request', 'limit must be between 1 and 50')
+      return
+    }
+
+    if (!detail.tle_epoch) {
+      sendError(response, 422, 'satellite_has_no_tle', 'satellite has no active TLE')
+      return
+    }
+
+    sendJson(response, {
+      norad_cat_id: noradId,
+      observer: { lat, lon },
+      generated_at: fixtures.FIXTURE_NOW,
+      hours,
+      min_elevation_deg: minElevation,
+      passes: fixtures.satellitePasses.slice(0, limit),
+    })
+    return
+  }
+
   if (path === '/api/v1/satellites' && method === 'GET') {
     sendJson(response, filterPage(fixtures.satellites, url))
     return

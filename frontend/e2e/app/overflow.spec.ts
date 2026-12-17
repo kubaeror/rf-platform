@@ -17,6 +17,23 @@ import {
   watchPageIssues,
 } from './helpers'
 
+async function openSatelliteDrawer(
+  page: import('@playwright/test').Page,
+) {
+  await gotoFixture(page, '/open-data/satellites?sat=25544')
+  const dialog = page.getByRole('dialog', { name: 'ISS' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByTestId('satellite-transponders-table')).toBeVisible()
+  await expectNoHorizontalOverflow(page)
+  await expectNoSeriousAxeViolations(page)
+
+  await dialog.getByRole('button', { name: 'Oblicz przeloty' }).click()
+  await expect(dialog.getByTestId('satellite-passes-table')).toBeVisible()
+  await expectNoHorizontalOverflow(page)
+  await expectNoSeriousAxeViolations(page)
+  return dialog
+}
+
 async function checkAllRoutes(page: import('@playwright/test').Page) {
   for (const route of APP_ROUTES) {
     await gotoFixture(page, route.path)
@@ -185,6 +202,36 @@ test.describe('hard viewport overflow coverage', () => {
     const dialog = await openComparePanel(page)
     await expectNoHorizontalOverflow(page)
     await expectNoSeriousAxeViolations(page)
+    await dialog.getByRole('button', { name: 'Zamknij' }).click()
+    await expect(dialog).toHaveCount(0)
+    issues.expectClean()
+  })
+
+  test('satellite detail drawer fits at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    const dialog = await openSatelliteDrawer(page)
+    await dialog.getByRole('button', { name: 'Zamknij' }).click()
+    await expect(dialog).toHaveCount(0)
+    issues.expectClean()
+  })
+
+  test('satellite detail drawer fits at 1024x768', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-desktop-1024',
+      'Runs in the dedicated 1024px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    const dialog = await openSatelliteDrawer(page)
     await dialog.getByRole('button', { name: 'Zamknij' }).click()
     await expect(dialog).toHaveCount(0)
     issues.expectClean()

@@ -559,6 +559,24 @@ Git and must never be committed.
   current stations and opens a popup with overall AQI, pollutant sub-indices,
   source time, and the same attribution. Both are current-only and never render
   historical `as_of` data.
+- The `/open-data` **Satelity** tab lists the CelesTrak/SatNOGS catalog with
+  search by name/NORAD, category/status/frequency filters, and 50-row paging.
+  Rows and „Szczegóły” open a right-hand detail drawer through the `?sat=`
+  URL parameter (preserving list filters; closing clears `sat` and malformed
+  ids are dropped with the canonical URL). The drawer shows metadata with
+  Polish category/status labels, operator, countries, launch/decay dates, TLE
+  epoch with a >7-day age warning, provenance, a safe external website link
+  only after `safeExternalUrl`, and active transponders (mode, uplink/downlink
+  MHz, status, licence/attribution, and `unconfirmed`/`frequency_violation`
+  badges; never raw fields or TLE lines). The „Przeloty” panel defaults to
+  Warszawa (52.2297, 21.0122), 24 hours, and 10° minimum elevation, supports
+  “Użyj mojej lokalizacji” with permission/error handling, validates
+  observer/window ranges in Polish before querying, and renders SGP4 passes in
+  local `pl-PL` time with maximum elevation, AOS/LOS azimuths, and duration.
+  It shows „Brak przelotów w wybranym oknie” for an empty window, a dedicated
+  Polish message for `422 satellite_has_no_tle`, retry for transient errors,
+  and the caveat that positions and passes are SGP4 predictions from TLE, not
+  ephemerides.
 - The `/open-data` **Radiofonia DAB+** and **Telewizja DVB-T** tabs list current
   UKE permit sites with search, voivodeship/network/scope filters, a stale
   badge, and the exact UKE attribution. The default-off `broadcast_sites` and
