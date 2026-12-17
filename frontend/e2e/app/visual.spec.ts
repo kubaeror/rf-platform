@@ -32,6 +32,15 @@ test.describe('visual baselines', () => {
     issues.expectClean({ allowAnonymousAuthCheck: true })
   })
 
+  test('dashboard baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/')
+    await waitForRouteReady(page, { heading: 'Pulpit' })
+    await capture(page, 'dashboard')
+    issues.expectClean()
+  })
+
   test('map screen baseline', async ({ page }) => {
     await prepareFixturePage(page, { auth: true })
     const issues = watchPageIssues(page)

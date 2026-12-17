@@ -14,6 +14,7 @@ export const LOGIN_PATH = '/login'
 export const LOGIN_HEADING = 'Zaloguj się'
 
 export const APP_ROUTES: readonly AppRouteCase[] = [
+  { path: '/', heading: 'Pulpit' },
   { path: '/map', region: 'Mapa stacji' },
   { path: '/bts', heading: 'BTS — stacje bazowe' },
   { path: '/open-data/operators', heading: 'Dane otwarte', sectionHeading: 'Operatorzy' },

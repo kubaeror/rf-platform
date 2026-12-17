@@ -85,16 +85,11 @@ test.describe('fixture route smoke and axe', () => {
     await expectNoSeriousAxeViolations(page)
   })
 
-  test('root and open-data index redirects reach their default routes', async ({
+  test('open-data index redirect reaches its default route', async ({
     page,
   }) => {
     await prepareFixturePage(page, { auth: true })
     const issues = watchPageIssues(page)
-
-    await gotoFixture(page, '/')
-    await expect(page).toHaveURL(/\/map$/)
-    await waitForRouteReady(page, { region: 'Mapa stacji' })
-    await expectNoHorizontalOverflow(page)
 
     await gotoFixture(page, '/open-data')
     await expect(page).toHaveURL(/\/open-data\/operators$/)

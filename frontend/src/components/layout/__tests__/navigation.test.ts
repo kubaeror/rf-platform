@@ -8,19 +8,26 @@ import {
 } from '@/app/navigation'
 
 describe('navigation configuration', () => {
-  it('defines the Mapa, Dane, and Administracja sections with their destinations', () => {
+  it('defines the Przegląd, Mapa, Dane, and Administracja sections with their destinations', () => {
     expect(NAV_GROUPS.map((group) => group.label)).toEqual([
+      'Przegląd',
       'Mapa',
       'Dane',
       'Administracja',
     ])
 
-    const mapGroup = NAV_GROUPS[0]
+    const overviewGroup = NAV_GROUPS[0]
+    expect(overviewGroup.id).toBe('overview')
+    expect(overviewGroup.items.map((item) => [item.label, item.to])).toEqual([
+      ['Pulpit', '/'],
+    ])
+
+    const mapGroup = NAV_GROUPS[1]
     expect(mapGroup.items.map((item) => [item.label, item.to])).toEqual([
       ['Mapa', '/map'],
     ])
 
-    const dataGroup = NAV_GROUPS[1]
+    const dataGroup = NAV_GROUPS[2]
     expect(dataGroup.items.map((item) => [item.label, item.to])).toEqual([
       ['BTS', '/bts'],
       ['Dane otwarte', '/open-data'],
@@ -29,7 +36,7 @@ describe('navigation configuration', () => {
       ['Propagacja', '/propagation'],
     ])
 
-    const adminGroup = NAV_GROUPS[2]
+    const adminGroup = NAV_GROUPS[3]
     expect(adminGroup.adminOnly).toBe(true)
     expect(adminGroup.subgroups?.map((group) => group.label)).toEqual([
       'System',
@@ -62,18 +69,24 @@ describe('navigation configuration', () => {
     const userGroups = getVisibleNavGroups('user')
     const adminGroups = getVisibleNavGroups('admin')
 
-    expect(userGroups.map((group) => group.label)).toEqual(['Mapa', 'Dane'])
+    expect(userGroups.map((group) => group.label)).toEqual([
+      'Przegląd',
+      'Mapa',
+      'Dane',
+    ])
     expect(adminGroups.map((group) => group.label)).toEqual([
+      'Przegląd',
       'Mapa',
       'Dane',
       'Administracja',
     ])
     expect(getVisibleNavGroups(null).map((group) => group.label)).toEqual([
+      'Przegląd',
       'Mapa',
       'Dane',
     ])
-    expect(NAV_GROUPS).toHaveLength(3)
-    expect(NAV_GROUPS[2].subgroups).toHaveLength(3)
+    expect(NAV_GROUPS).toHaveLength(4)
+    expect(NAV_GROUPS[3].subgroups).toHaveLength(3)
   })
 
   it('matches route prefixes only on path boundaries', () => {
@@ -82,6 +95,15 @@ describe('navigation configuration', () => {
     expect(isPathActive('/bts-extra', '/bts')).toBe(false)
     expect(isPathActive('/admin/bts/quality', '/admin/bts')).toBe(true)
     expect(isPathActive('/admin/bts', '/admin/bts/quality')).toBe(false)
+  })
+
+  it('distinguishes the root dashboard from /map and other nested destinations', () => {
+    expect(findActiveNavPath('/', 'user')).toBe('/')
+    expect(findActiveNavPath('/', 'admin')).toBe('/')
+    expect(findActiveNavPath('/map', 'user')).toBe('/map')
+    expect(findActiveNavPath('/map', 'admin')).toBe('/map')
+    expect(isPathActive('/map', '/')).toBe(false)
+    expect(isPathActive('/', '/map')).toBe(false)
   })
 
   it('picks the longest matching destination for nested routes', () => {

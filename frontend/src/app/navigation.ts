@@ -35,6 +35,11 @@ export interface NavGroup {
 
 export const NAV_GROUPS: NavGroup[] = [
   {
+    id: 'overview',
+    label: 'Przegląd',
+    items: [{ to: '/', label: 'Pulpit', icon: LayoutDashboard }],
+  },
+  {
     id: 'map',
     label: 'Mapa',
     items: [{ to: '/map', label: 'Mapa', icon: MapIcon }],

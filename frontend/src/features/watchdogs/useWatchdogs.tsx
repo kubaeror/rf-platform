@@ -46,15 +46,18 @@ export function useWatchdogs(all = false) {
 }
 
 /** Recent alert events across all of the user's watchdogs, or for one. */
-export function useWatchdogEvents(id?: string) {
+export function useWatchdogEvents(id?: string, limit?: number) {
   return useQuery<AlertEventsResponse>({
-    queryKey: [...WATCHDOG_EVENTS_QUERY_KEY, id],
+    queryKey:
+      limit === undefined
+        ? [...WATCHDOG_EVENTS_QUERY_KEY, id]
+        : [...WATCHDOG_EVENTS_QUERY_KEY, id, { limit }],
     queryFn: ({ signal }) =>
       apiFetch<AlertEventsResponse>(
         id
           ? `/api/v1/watchdogs/${id}/events`
           : '/api/v1/watchdogs/events',
-        { signal },
+        { query: limit === undefined ? undefined : { limit }, signal },
       ),
   })
 }

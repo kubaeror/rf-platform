@@ -41,6 +41,11 @@ const MapShell = lazy(() =>
 const MapPage = lazy(() =>
   import('@/routes/MapPage').then((module) => ({ default: module.MapPage })),
 )
+const DashboardPage = lazy(() =>
+  import('@/features/dashboard/DashboardPage').then((module) => ({
+    default: module.DashboardPage,
+  })),
+)
 const WatchdogsPage = lazy(() =>
   import('@/features/watchdogs/WatchdogsPage').then((module) => ({
     default: module.WatchdogsPage,
@@ -264,10 +269,6 @@ export const appRoutes: RouteObject[] = [
         errorElement: <RouteErrorPage />,
         children: [
           {
-            index: true,
-            element: <Navigate to="/map" replace />,
-          },
-          {
             element: lazyRoute(<MapShell />),
             errorElement: <RouteErrorPage />,
             children: [
@@ -281,6 +282,10 @@ export const appRoutes: RouteObject[] = [
             element: lazyRoute(<AppShell />),
             errorElement: <RouteErrorPage />,
             children: [
+              pageRoute('', <DashboardPage />, {
+                title: 'Pulpit',
+                breadcrumb: 'Pulpit',
+              }),
               pageRoute('/analytics', <AnalyticsPage />, {
                 title: 'Pokrycie',
                 breadcrumb: 'Pokrycie',

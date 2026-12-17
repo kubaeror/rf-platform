@@ -1,0 +1,470 @@
+import { screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
+import { describe, expect, it } from 'vitest'
+
+import { useAuth } from '@/features/auth/useAuth'
+import { expectHeadingHierarchy } from '@/test/accessibility'
+import { server } from '@/test/msw'
+import { renderWithProviders } from '@/test/render'
+import type {
+  AlertEventSummary,
+  AuthUser,
+  CoverageResponse,
+  LiveSummary,
+  PropagationSummary,
+  Role,
+} from '@/types/api'
+
+import { DashboardPage } from './DashboardPage'
+
+const FIXTURE_NOW = '2026-12-14T12:00:00Z'
+
+const ADMIN: AuthUser = {
+  id: 'admin-1',
+  username: 'anna',
+  role: 'admin',
+}
+
+const REGULAR: AuthUser = {
+  id: 'user-1',
+  username: 'marek',
+  role: 'user',
+}
+
+function mockUser(role: Role) {
+  const user: AuthUser = role === 'admin' ? ADMIN : REGULAR
+
+  server.use(
+    http.get('/api/v1/auth/me', () => HttpResponse.json({ user })),
+  )
+}
+
+function makeCoverage(): CoverageResponse {
+  return {
+    generated_at: FIXTURE_NOW,
+    totals: {
+      stations: 12,
+      geolocated: 9,
+      channels: 20,
+      operators: 3,
+      sources: 2,
+    },
+    by_source: [],
+    by_band: [],
+    by_operator: [],
+    by_region: [],
+    quality: {
+      missing_location: 3,
+      missing_operator: 1,
+      unknown_quality: 2,
+      stale_sources: 1,
+    },
+    freshness: [
+      {
+        source: 'OPENCELLID',
+        data_freshness: 'DAILY',
+        last_success_at: FIXTURE_NOW,
+        stale: false,
+      },
+      {
+        source: 'OSM',
+        data_freshness: 'WEEKLY',
+        last_success_at: '2026-11-01T09:00:00Z',
+        stale: true,
+      },
+    ],
+  }
+}
+
+function makePropagation(): PropagationSummary {
+  return {
+    source_key: 'NOAA_SWPC',
+    generated_at: FIXTURE_NOW,
+    geomagnetic: {
+      source_key: 'NOAA_SWPC',
+      as_of: FIXTURE_NOW,
+      stale: false,
+      kp_estimated: 5.33,
+      kp_estimated_at: FIXTURE_NOW,
+      kp_3h: 4.67,
+      kp_3h_valid_at: '2026-12-14T06:00:00Z',
+    },
+    scales: {
+      source_key: 'NOAA_SWPC',
+      as_of: FIXTURE_NOW,
+      stale: false,
+      valid_on: '2026-12-14',
+      lead_day: 0,
+      r_scale: 0,
+      r_text: 'none',
+      s_scale: 0,
+      s_text: 'none',
+      g_scale: 0,
+      g_text: 'none',
+    },
+    solar_wind: {
+      source_key: 'NOAA_SWPC',
+      as_of: FIXTURE_NOW,
+      stale: false,
+      speed_kms: 558,
+      density_pcm3: 6.4,
+      bt_nt: 10,
+      bz_nt: -5.2,
+    },
+    xray: {
+      source_key: 'NOAA_SWPC',
+      as_of: FIXTURE_NOW,
+      stale: false,
+      class: 'B7.6',
+      flux_wm2: 6e-7,
+    },
+    proton: {
+      source_key: 'NOAA_SWPC',
+      as_of: FIXTURE_NOW,
+      stale: false,
+      ge10mev_pfu: 0.228,
+    },
+    drap: {
+      source_key: 'NOAA_SWPC',
+      as_of: FIXTURE_NOW,
+      stale: false,
+      poland_haf_max_mhz: 12.5,
+      poland_haf_mean_mhz: 7.5,
+    },
+    f107: {
+      source_key: 'NOAA_SWPC',
+      as_of: '2026-12-13T20:00:00Z',
+      stale: false,
+      sfu: 127,
+    },
+    alerts: {
+      source_key: 'NOAA_SWPC',
+      as_of: FIXTURE_NOW,
+      stale: false,
+      alerts: [
+        {
+          id: 1,
+          product_id: 'ALTTP2',
+          issue_datetime: '2026-12-14T08:45:00Z',
+          message_code: 'ALT',
+          serial_number: '123',
+          message: 'Spokojne warunki HF',
+          fetched_at: '2026-12-14T08:46:00Z',
+        },
+      ],
+    },
+  }
+}
+
+function makeLiveSummary(): LiveSummary {
+  return {
+    repeaters: 4,
+    sondes: 2,
+    web_sdrs: 7,
+    mesh_nodes: { total: 9, meshtastic: 5, meshcore: 4 },
+    last_repeater_update: FIXTURE_NOW,
+    last_sonde_update: FIXTURE_NOW,
+    last_web_sdr_check: FIXTURE_NOW,
+  }
+}
+
+function makeEvent(
+  overrides: Partial<AlertEventSummary> = {},
+): AlertEventSummary {
+  return {
+    id: 'event-1',
+    watchdog_id: 'watchdog-1',
+    user_id: 'user-1',
+    event_type: 'STATION_NEW',
+    entity_type: 'STATION',
+    entity_id: 'station-1',
+    title: 'Nowa stacja SP5ABC',
+    body: 'Stacja SP5ABC została dodana.',
+    status: 'SENT',
+    attempts: 1,
+    sent_at: '2026-12-14T11:00:00Z',
+    error: null,
+    created_at: '2026-12-14T10:59:00Z',
+    ...overrides,
+  }
+}
+
+interface DashboardFixtures {
+  coverage?: CoverageResponse
+  propagation?: PropagationSummary
+  live?: LiveSummary
+  events?: AlertEventSummary[]
+}
+
+function installDashboardHandlers({
+  coverage = makeCoverage(),
+  propagation = makePropagation(),
+  live = makeLiveSummary(),
+  events = [makeEvent()],
+}: DashboardFixtures = {}) {
+  const requests = {
+    coverage: [] as URL[],
+    propagation: [] as URL[],
+    live: [] as URL[],
+    events: [] as URL[],
+  }
+
+  server.use(
+    http.get('/api/v1/analytics/coverage', ({ request }) => {
+      requests.coverage.push(new URL(request.url))
+      return HttpResponse.json(coverage)
+    }),
+    http.get('/api/v1/propagation/summary', ({ request }) => {
+      requests.propagation.push(new URL(request.url))
+      return HttpResponse.json(propagation)
+    }),
+    http.get('/api/v1/live/summary', ({ request }) => {
+      requests.live.push(new URL(request.url))
+      return HttpResponse.json(live)
+    }),
+    http.get('/api/v1/watchdogs/events', ({ request }) => {
+      const url = new URL(request.url)
+      requests.events.push(url)
+      return HttpResponse.json({
+        items: events,
+        total: events.length,
+        limit: Number(url.searchParams.get('limit') ?? 50),
+        offset: 0,
+      })
+    }),
+  )
+
+  return requests
+}
+
+function renderDashboard() {
+  return renderWithProviders(<DashboardPage />, { route: '/' })
+}
+
+function RoleProbe() {
+  const { user } = useAuth()
+
+  return <span data-testid="role">{user?.role ?? 'loading'}</span>
+}
+
+describe('DashboardPage', () => {
+  it('renders KPI cards, widgets, shortcuts, and freshness from fixture data', async () => {
+    mockUser('admin')
+    const requests = installDashboardHandlers()
+
+    renderDashboard()
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Pulpit' }),
+    ).toBeInTheDocument()
+    expectHeadingHierarchy()
+
+    const stations = await screen.findByTestId('dashboard-kpi-stations')
+    expect(within(stations).getByText('Aktywne stacje')).toBeInTheDocument()
+    expect(within(stations).getByText('12')).toBeInTheDocument()
+
+    const channels = screen.getByTestId('dashboard-kpi-channels')
+    expect(within(channels).getByText('Kanały')).toBeInTheDocument()
+    expect(within(channels).getByText('20')).toBeInTheDocument()
+
+    const operators = screen.getByTestId('dashboard-kpi-operators')
+    expect(within(operators).getByText('Operatorzy')).toBeInTheDocument()
+    expect(within(operators).getByText('3')).toBeInTheDocument()
+
+    const fresh = screen.getByTestId('dashboard-kpi-fresh')
+    expect(within(fresh).getByText('Źródła w normie')).toBeInTheDocument()
+    expect(within(fresh).getByText('1')).toBeInTheDocument()
+
+    const stale = screen.getByTestId('dashboard-kpi-stale')
+    expect(within(stale).getByText('Przestarzałe źródła')).toBeInTheDocument()
+    expect(within(stale).getByText('1')).toBeInTheDocument()
+
+    expect(
+      screen.getByRole('link', { name: 'Otwórz mapę' }),
+    ).toHaveAttribute('href', '/map')
+
+    const shortcuts = screen.getByTestId('dashboard-shortcuts')
+    const expectedShortcuts: Array<[string, string]> = [
+      ['BTS', '/bts'],
+      ['Skaner', '/map?panel=scanner'],
+      ['LOS', '/map?panel=los'],
+      ['Propagacja', '/propagation'],
+      ['Watchdogi', '/watchdogs'],
+      ['Dane otwarte', '/open-data'],
+      ['Narzędzia', '/tools'],
+    ]
+    for (const [label, href] of expectedShortcuts) {
+      expect(
+        within(shortcuts).getByRole('link', { name: label }),
+      ).toHaveAttribute('href', href)
+    }
+
+    const live = await screen.findByTestId('dashboard-live')
+    await waitFor(() => {
+      expect(within(live).getByText('Przemienniki')).toBeInTheDocument()
+    })
+    expect(within(live).getByText('4')).toBeInTheDocument()
+    expect(within(live).getByText('Sondy')).toBeInTheDocument()
+    expect(within(live).getByText('2')).toBeInTheDocument()
+    expect(within(live).getByText('WebSDR')).toBeInTheDocument()
+    expect(within(live).getByText('7')).toBeInTheDocument()
+    expect(within(live).getByText('Węzły mesh')).toBeInTheDocument()
+    expect(within(live).getByText('9')).toBeInTheDocument()
+    expect(
+      within(live).getByText(/Meshtastic: 5 · MeshCore: 4/),
+    ).toBeInTheDocument()
+
+    const propagation = await screen.findByTestId('dashboard-propagation')
+    expect(within(propagation).getByText('Kp')).toBeInTheDocument()
+    expect(within(propagation).getByText('4,7')).toBeInTheDocument()
+    expect(
+      within(propagation).getByText('Wiatr słoneczny'),
+    ).toBeInTheDocument()
+    expect(within(propagation).getByText('558 km/s')).toBeInTheDocument()
+    expect(within(propagation).getByText('Alerty kosmiczne')).toBeInTheDocument()
+    expect(within(propagation).getByText('1')).toBeInTheDocument()
+    expect(
+      within(propagation).getByRole('link', {
+        name: 'Szczegóły propagacji',
+      }),
+    ).toHaveAttribute('href', '/propagation')
+
+    const alerts = await screen.findByTestId('dashboard-alerts-list')
+    expect(
+      within(alerts).getByText('Nowa stacja SP5ABC'),
+    ).toBeInTheDocument()
+    expect(within(alerts).getByText('Wysłany')).toBeInTheDocument()
+    expect(
+      within(alerts).getByText(/Nowa stacja ·/),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'Wszystkie watchdogi' }),
+    ).toHaveAttribute('href', '/watchdogs')
+
+    const freshness = await screen.findByTestId('dashboard-freshness-table')
+    expect(within(freshness).getByText('OpenCelliD')).toBeInTheDocument()
+    expect(within(freshness).getByText('OpenStreetMap')).toBeInTheDocument()
+    expect(within(freshness).getByText('Aktualne')).toBeInTheDocument()
+    expect(within(freshness).getByText('Nieaktualne')).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'Pełna analiza' }),
+    ).toHaveAttribute('href', '/analytics')
+
+    expect(requests.live).toHaveLength(1)
+    expect(requests.live[0]?.pathname).toBe('/api/v1/live/summary')
+    expect(requests.coverage).toHaveLength(1)
+    expect(requests.propagation).toHaveLength(1)
+    expect(requests.events).toHaveLength(1)
+    expect(requests.events[0]?.searchParams.get('limit')).toBe('5')
+  })
+
+  it('shows "Brak alertów" when the recent alerts list is empty', async () => {
+    mockUser('admin')
+    installDashboardHandlers({ events: [] })
+
+    renderDashboard()
+
+    expect(await screen.findByText('Brak alertów')).toBeInTheDocument()
+    expect(
+      screen.queryByTestId('dashboard-alerts-list'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('shows an error with retry when the live summary request fails', async () => {
+    mockUser('admin')
+    let calls = 0
+
+    const requests = installDashboardHandlers()
+    server.use(
+      http.get('/api/v1/live/summary', ({ request }) => {
+        calls += 1
+        requests.live.push(new URL(request.url))
+
+        if (calls === 1) {
+          return HttpResponse.json(
+            {
+              error: {
+                code: 'teapot',
+                message: 'raw live failure',
+              },
+            },
+            { status: 418 },
+          )
+        }
+
+        return HttpResponse.json(makeLiveSummary())
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderDashboard()
+
+    const live = await screen.findByTestId('dashboard-live')
+    expect(
+      await within(live).findByText('Nie udało się pobrać danych na żywo.'),
+    ).toBeInTheDocument()
+    expect(
+      within(live).queryByText('raw live failure'),
+    ).not.toBeInTheDocument()
+    expect(
+      within(live).queryByText('Przemienniki'),
+    ).not.toBeInTheDocument()
+
+    await user.click(
+      within(live).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
+
+    expect(
+      await within(live).findByText('Przemienniki'),
+    ).toBeInTheDocument()
+    expect(within(live).getByText('4')).toBeInTheDocument()
+    expect(calls).toBe(2)
+  })
+
+  it('shows admin links only to admins', async () => {
+    mockUser('admin')
+    installDashboardHandlers()
+
+    const adminRender = renderWithProviders(
+      <>
+        <DashboardPage />
+        <RoleProbe />
+      </>,
+      { route: '/' },
+    )
+
+    const statusLink = await screen.findByRole('link', {
+      name: 'Status danych',
+    })
+    expect(statusLink).toHaveAttribute('href', '/admin/data-status')
+    expect(screen.getByRole('link', { name: 'Workery' })).toHaveAttribute(
+      'href',
+      '/admin/workers',
+    )
+    expect(screen.queryByRole('link', { name: /Audyt/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /SLO/i })).not.toBeInTheDocument()
+
+    adminRender.unmount()
+
+    mockUser('user')
+    renderWithProviders(
+      <>
+        <DashboardPage />
+        <RoleProbe />
+      </>,
+      { route: '/' },
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('role')).toHaveTextContent('user')
+    })
+    expect(screen.queryByTestId('dashboard-admin')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('link', { name: 'Status danych' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('link', { name: 'Workery' }),
+    ).not.toBeInTheDocument()
+  })
+})

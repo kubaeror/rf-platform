@@ -327,6 +327,11 @@ async function handleApi(request, response, url) {
   }
 
   // --- Live ---------------------------------------------------------------
+  if (path === '/api/v1/live/summary' && method === 'GET') {
+    sendJson(response, fixtures.liveSummary)
+    return
+  }
+
   if (path === '/api/v1/live/repeaters' && method === 'GET') {
     sendJson(response, filterPage(fixtures.liveRepeaters, url))
     return

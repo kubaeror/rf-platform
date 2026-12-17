@@ -323,6 +323,20 @@ export const liveWebSdrs = [
   },
 ]
 
+export const liveSummary = {
+  repeaters: liveRepeaters.length,
+  sondes: liveSondes.length,
+  web_sdrs: liveWebSdrs.length,
+  mesh_nodes: {
+    total: liveMeshNodes.length,
+    meshtastic: liveMeshNodes.filter((node) => node.source === 'MESHTASTIC').length,
+    meshcore: liveMeshNodes.filter((node) => node.source === 'MESHCORE').length,
+  },
+  last_repeater_update: FIXTURE_NOW,
+  last_sonde_update: FIXTURE_NOW,
+  last_web_sdr_check: FIXTURE_NOW,
+}
+
 export const adminWebSdrs = [
   {
     id: 'sdr-1',

@@ -486,6 +486,16 @@ Git and must never be committed.
   the router provider and `src/features/` holds the feature pages and views.
 - `src/features/` holds the map, station, scanner, line-of-sight, export, and
   propagation views. `src/components/ui/` contains the shadcn/ui primitives.
+- The authenticated `/` **Pulpit** (`src/features/dashboard/`) is the start
+  page and no longer redirects to `/map`. It composes existing read-only APIs —
+  `/api/v1/analytics/coverage`, `/api/v1/propagation/summary`,
+  `/api/v1/watchdogs/events?limit=5`, and `/api/v1/live/summary` — into a hero
+  with “Otwórz mapę” plus shortcuts (BTS, scanner, LOS, propagation, watchdogs,
+  open data, tools), KPI cards (active stations, channels, operators,
+  fresh/stale sources), live-feed counts, a propagation card (Kp, solar wind,
+  space-weather alerts), recent watchdog alerts, and a source-freshness table.
+  Every data widget has its own loading, error-with-retry, and empty state, and
+  admins also get shortcuts to `/admin/data-status` and `/admin/workers`.
 - The `/propagation` page (`src/features/propagation/`) renders the NOAA SWPC
   now-cast: Kp estimated and 3-hour, R/S/G scales, solar wind/IMF, X-ray,
   ≥10 MeV proton, D-RAP Poland HAF, F10.7/solar cycle, and latest alerts. Every
