@@ -1,6 +1,12 @@
 import { useState } from 'react'
 import { QueryClient } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import {
@@ -287,6 +293,75 @@ describe('SearchPalette', () => {
       await screen.findByRole('dialog', { name: 'Wyszukiwanie globalne' }),
     ).toBeInTheDocument()
     expect(screen.getByRole('combobox')).toHaveFocus()
+  })
+
+  it('ignores Ctrl+Shift+K and repeated keydown events while plain Ctrl+K still opens', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<PaletteHarness />, { route: '/map' })
+
+    await user.keyboard('{Control>}{Shift>}k{/Shift}{/Control}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true, repeat: true })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    await user.keyboard('{Control>}k{/Control}')
+    expect(
+      await screen.findByRole('dialog', { name: 'Wyszukiwanie globalne' }),
+    ).toBeInTheDocument()
+  })
+
+  it('points aria-controls at the listbox with a unique id', async () => {
+    const user = userEvent.setup()
+    mockSearch((url) => fullResponse(url.searchParams.get('q') ?? ''))
+    renderWithProviders(<PaletteHarness />, { route: '/map' })
+
+    await user.click(
+      screen.getByRole('button', { name: 'Otwórz wyszukiwanie' }),
+    )
+    const combobox = screen.getByRole('combobox')
+    await user.type(combobox, 'Warszawa')
+    await screen.findByRole('option', { name: /Warszawa RRL/ })
+
+    const controls = combobox.getAttribute('aria-controls')
+    expect(controls).toBeTruthy()
+    const controlled = document.getElementById(controls ?? '')
+    expect(controlled).not.toBeNull()
+    expect(controlled).toHaveAttribute('role', 'listbox')
+    expect(controlled).toBe(screen.getByRole('listbox'))
+    expect(
+      document.querySelectorAll(`[id="${controls}"]`),
+    ).toHaveLength(1)
+    expect(controlled?.parentElement?.id).not.toBe(controls)
+
+    const group = within(controlled as HTMLElement).getByRole('group', {
+      name: 'Stacje',
+    })
+    expect(group).toBeInTheDocument()
+  })
+
+  it('keeps loading and error status siblings outside the listbox', async () => {
+    const user = userEvent.setup()
+    mockSearch(() =>
+      HttpResponse.json(
+        { error: { code: 'internal', message: 'boom' } },
+        { status: 500 },
+      ),
+    )
+    renderWithProviders(<PaletteHarness />, { route: '/map' })
+
+    await user.click(
+      screen.getByRole('button', { name: 'Otwórz wyszukiwanie' }),
+    )
+    const combobox = screen.getByRole('combobox')
+    await user.type(combobox, 'ma')
+
+    const alert = await screen.findByRole('alert')
+    const listbox = screen.getByRole('listbox')
+    expect(combobox).toHaveAttribute('aria-controls', listbox.id)
+    expect(listbox).not.toContainElement(alert)
+    expect(listbox.parentElement).toContainElement(alert)
+    expect(listbox.parentElement).not.toBe(listbox)
   })
 
   it('queries the backend for two or more characters, shows groups, and navigates with arrows + Enter', async () => {

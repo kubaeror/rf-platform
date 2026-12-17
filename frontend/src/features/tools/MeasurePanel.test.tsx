@@ -147,6 +147,56 @@ describe('MeasurePanel', () => {
     expect(getRenderedMapUi().mapTool).toBe('none')
   })
 
+  it('does not clear when Escape closes an open modal sheet or dialog', () => {
+    renderMeasure({
+      measure: { mode: 'distance', points: [WARSAW], radiusKm: null },
+    })
+
+    for (const [slot, state] of [
+      ['sheet-content', 'open'],
+      ['dialog-content', 'open'],
+      ['alert-dialog-content', 'open'],
+    ] as const) {
+      const modal = document.createElement('div')
+      modal.dataset.slot = slot
+      modal.dataset.state = state
+      document.body.appendChild(modal)
+      try {
+        fireEvent.keyDown(window, { key: 'Escape' })
+        expect(getRenderedMapUi().measure).not.toBeNull()
+      } finally {
+        modal.remove()
+      }
+    }
+
+    // A closed modal must not shield the measurement from bare Escape.
+    const closed = document.createElement('div')
+    closed.dataset.slot = 'dialog-content'
+    closed.dataset.state = 'closed'
+    document.body.appendChild(closed)
+    try {
+      fireEvent.keyDown(window, { key: 'Escape' })
+      expect(getRenderedMapUi().measure).toBeNull()
+    } finally {
+      closed.remove()
+    }
+  })
+
+  it('ignores Escape already handled by another surface', () => {
+    renderMeasure({
+      measure: { mode: 'distance', points: [WARSAW], radiusKm: null },
+    })
+
+    const event = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      cancelable: true,
+    })
+    event.preventDefault()
+    window.dispatchEvent(event)
+
+    expect(getRenderedMapUi().measure).not.toBeNull()
+  })
+
   it('switches between distance and radius modes', async () => {
     const user = userEvent.setup()
     renderMeasure({

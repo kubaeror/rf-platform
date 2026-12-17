@@ -6153,6 +6153,35 @@ describe('Station compare bar', () => {
     })
     expect(screen.queryByTestId('compare-bar')).not.toBeInTheDocument()
   })
+
+  it('hides the compare bar while measuring and restores it without losing the selection', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<MapShellControls />, {
+      mapUi: {
+        compareStationIds: ['station-1'],
+        compareStationLabels: { 'station-1': 'Alpha FM' },
+        mapTool: 'measure',
+        measure: { mode: 'distance', points: [], radiusKm: null },
+      },
+    })
+
+    expect(screen.getByTestId('measure-panel')).toBeInTheDocument()
+    expect(screen.queryByTestId('compare-bar')).not.toBeInTheDocument()
+
+    await user.click(
+      within(screen.getByTestId('measure-panel')).getByRole('button', {
+        name: 'Wyczyść',
+      }),
+    )
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('measure-panel')).not.toBeInTheDocument()
+    })
+    const bar = screen.getByTestId('compare-bar')
+    expect(within(bar).getByText('Alpha FM')).toBeInTheDocument()
+    expect(getRenderedMapUi().compareStationIds).toEqual(['station-1'])
+    expect(getRenderedMapUi().measure).toBeNull()
+  })
 })
 
 describe('MapView theme, palette, controls, accessibility and failures', () => {

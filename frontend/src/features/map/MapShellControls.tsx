@@ -11,6 +11,7 @@ import { MapLayersButton } from './LayerManager'
 import {
   useMapUiActions,
   useMapUiCompare,
+  useMapUiMeasure,
   useMapUiSelection,
 } from './MapUiProvider'
 import { MapAttributionsButton } from './MapAttributions'
@@ -30,6 +31,7 @@ import { MapFeatureObjectsButton } from './MapFeaturePanel'
 export function MapShellControls() {
   const { asOf } = useMapUiSelection()
   const compare = useMapUiCompare()
+  const measure = useMapUiMeasure()
   const [compareOpen, setCompareOpen] = useState(false)
   const {
     setAsOf,
@@ -102,7 +104,7 @@ export function MapShellControls() {
         />
       </div>
 
-      {compare.ids.length > 0 ? (
+      {compare.ids.length > 0 && measure === null ? (
         <div
           data-testid="compare-bar"
           role="region"

@@ -60,8 +60,15 @@ describe('ChannelSpectrum', () => {
 
     const ticks = Array.from(plot.querySelectorAll('text'))
     expect(ticks).toHaveLength(4)
+    const viewBoxWidth = Number(plot.getAttribute('viewBox')?.split(' ')[2])
     for (const tick of ticks) {
       expect(tick.textContent).toMatch(/MHz|GHz/)
+      // At the narrowest 360px sheet the chart is ~336px wide; labels must
+      // still render at roughly 11-12 CSS px instead of ~6px.
+      const fontSize = Number(tick.getAttribute('font-size'))
+      const renderedPx = (fontSize * 336) / viewBoxWidth
+      expect(renderedPx).toBeGreaterThanOrEqual(11)
+      expect(renderedPx).toBeLessThanOrEqual(13)
     }
 
     const bars = Array.from(
@@ -128,6 +135,10 @@ describe('ChannelSpectrum', () => {
     )
 
     const plot = screen.getByRole('img', { name: /Widmo kanałów/ })
+    expect(plot).toHaveAttribute(
+      'aria-label',
+      'Widmo kanałów: liczba kanałów 2, zakres 2,4 GHz – 2,45 GHz',
+    )
     const ticks = Array.from(plot.querySelectorAll('text')).map(
       (tick) => tick.textContent ?? '',
     )

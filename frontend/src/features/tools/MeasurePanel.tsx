@@ -9,6 +9,7 @@ import {
   useMapUiActions,
   useMapUiMeasure,
 } from '@/features/map/MapUiProvider'
+import { MAP_POPOVER_OPEN_SHEET_SELECTOR } from '@/features/map/mapPopover'
 import { formatBearing, formatKm, formatMeters } from '@/lib/format'
 import type { GeoPoint } from '@/types/api'
 
@@ -18,6 +19,13 @@ const MEASURE_MODES = [
   { value: 'distance' as const, label: 'Odległość' },
   { value: 'radius' as const, label: 'Promień' },
 ]
+
+/** Open modal surfaces that own their own Escape handling. */
+const OPEN_MODAL_SELECTOR = [
+  MAP_POPOVER_OPEN_SHEET_SELECTOR,
+  '[data-slot="dialog-content"][data-state="open"]',
+  '[data-slot="alert-dialog-content"][data-state="open"]',
+].join(', ')
 
 function formatCoordinate(point: GeoPoint): string {
   return `${point.lat.toFixed(5)}, ${point.lon.toFixed(5)}`
@@ -116,9 +124,15 @@ export function MeasurePanel() {
     }
 
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key !== 'Escape') {
+      if (event.key !== 'Escape' || event.defaultPrevented) {
         return
       }
+
+      // Let an open modal Sheet/Dialog consume its own Escape first.
+      if (document.querySelector(OPEN_MODAL_SELECTOR)) {
+        return
+      }
+
       event.preventDefault()
       clearMeasure()
     }
@@ -214,7 +228,7 @@ export function MeasurePanel() {
     <section
       data-testid="measure-panel"
       aria-label="Pomiar na mapie"
-      className="pointer-events-auto absolute inset-x-3 bottom-[calc(8.75rem+env(safe-area-inset-bottom))] z-30 flex max-h-[min(55dvh,calc(100dvh-24rem))] min-w-0 flex-col gap-2 overflow-y-auto rounded-xl border border-border bg-card/95 p-3 text-card-foreground shadow-lg backdrop-blur supports-backdrop-filter:bg-card/85 sm:inset-x-auto sm:bottom-16 sm:left-3 sm:w-80"
+      className="pointer-events-auto absolute inset-x-3 bottom-[calc(12rem+env(safe-area-inset-bottom))] z-30 flex max-h-[min(55dvh,calc(100dvh-24rem))] min-w-0 flex-col gap-2 overflow-y-auto rounded-xl border border-border bg-card/95 p-3 text-card-foreground shadow-lg backdrop-blur supports-backdrop-filter:bg-card/85 sm:inset-x-auto sm:bottom-[calc(8.75rem+env(safe-area-inset-bottom))] sm:left-3 sm:w-80 lg:bottom-[calc(5.5rem+env(safe-area-inset-bottom))]"
     >
       <div className="flex min-w-0 items-start justify-between gap-2">
         <div className="min-w-0">

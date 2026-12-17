@@ -224,7 +224,12 @@ function buildApiGroups(response: SearchResponse): RawGroup[] {
 export function useSearchPaletteShortcut(onOpen: () => void): void {
   useEffect(() => {
     function handleKeyDown(event: globalThis.KeyboardEvent) {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey) {
+      if (
+        !(event.ctrlKey || event.metaKey) ||
+        event.altKey ||
+        event.shiftKey ||
+        event.repeat
+      ) {
         return
       }
       if (event.key.toLocaleLowerCase('pl') !== 'k') {
@@ -446,10 +451,7 @@ export function SearchPalette({ open, onOpenChange }: SearchPaletteProps) {
           </div>
         </div>
 
-        <div
-          id={listboxId}
-          className="min-h-0 max-h-[60dvh] flex-1 overflow-y-auto overscroll-contain p-1.5"
-        >
+        <div className="min-h-0 max-h-[60dvh] flex-1 overflow-y-auto overscroll-contain p-1.5">
           {apiLoading ? (
             <div
               role="status"
@@ -481,6 +483,7 @@ export function SearchPalette({ open, onOpenChange }: SearchPaletteProps) {
 
           {flatOptions.length > 0 ? (
             <div
+              id={listboxId}
               role="listbox"
               aria-label="Wyniki wyszukiwania"
               className="flex flex-col gap-1"

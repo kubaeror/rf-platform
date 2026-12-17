@@ -1,5 +1,5 @@
 import { EmptyState } from '@/components/data/empty-state'
-import { formatFrequencyHz } from '@/lib/format'
+import { formatFrequencyCompactHz } from '@/lib/format'
 import { useChartPalette, type ChartPalette } from '@/theme/chartPalette'
 import type { ChannelSummary } from '@/types/api'
 
@@ -17,13 +17,14 @@ const STATUS_ORDER: readonly SpectrumStatus[] = [
 ]
 
 const VIEWBOX_WIDTH = 640
-const VIEWBOX_HEIGHT = 148
+const VIEWBOX_HEIGHT = 160
 const PLOT_LEFT = 20
 const PLOT_RIGHT = 620
 const PLOT_TOP = 14
-const PLOT_BOTTOM = 106
-const AXIS_Y = 112
-const TICK_Y = 130
+const PLOT_BOTTOM = 104
+const AXIS_Y = 110
+const TICK_Y = 138
+const TICK_FONT_SIZE = 22
 const TICK_COUNT = 4
 
 function statusCategory(status: string): SpectrumStatus {
@@ -65,18 +66,6 @@ function statusLabel(status: SpectrumStatus): string {
     default:
       return 'Inny'
   }
-}
-
-function formatAxisFrequency(hz: number): string {
-  if (hz >= 1_000_000_000) {
-    const ghz = new Intl.NumberFormat('pl-PL', {
-      maximumFractionDigits: 3,
-    }).format(hz / 1_000_000_000)
-
-    return `${ghz} GHz`
-  }
-
-  return formatFrequencyHz(hz)
 }
 
 function barWidthPx(
@@ -141,9 +130,9 @@ export function ChannelSpectrum({ channels }: ChannelSpectrumProps) {
     ),
   )
 
-  const ariaLabel = `Widmo kanałów: liczba kanałów ${validChannels.length}, zakres ${formatFrequencyHz(
+  const ariaLabel = `Widmo kanałów: liczba kanałów ${validChannels.length}, zakres ${formatFrequencyCompactHz(
     minFrequency,
-  )} – ${formatFrequencyHz(maxFrequency)}`
+  )} – ${formatFrequencyCompactHz(maxFrequency)}`
 
   return (
     <div className="flex min-w-0 flex-col gap-2">
@@ -221,10 +210,10 @@ export function ChannelSpectrum({ channels }: ChannelSpectrumProps) {
                 x={x}
                 y={TICK_Y}
                 textAnchor={anchor}
-                fontSize={11}
+                fontSize={TICK_FONT_SIZE}
                 fill={palette.baseline}
               >
-                {formatAxisFrequency(tick.value)}
+                {formatFrequencyCompactHz(tick.value)}
               </text>
             </g>
           )

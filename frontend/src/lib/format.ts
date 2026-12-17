@@ -8,6 +8,10 @@ const FREQUENCY_FORMAT = new Intl.NumberFormat('pl-PL', {
   maximumFractionDigits: 6,
 })
 
+const FREQUENCY_GHZ_FORMAT = new Intl.NumberFormat('pl-PL', {
+  maximumFractionDigits: 3,
+})
+
 const DECIMAL_FORMAT = new Intl.NumberFormat('pl-PL', {
   minimumFractionDigits: 1,
   maximumFractionDigits: 1,
@@ -39,6 +43,25 @@ export function formatFrequencyHz(hz: number | null | undefined): string {
   }
 
   return `${FREQUENCY_FORMAT.format(hz / 1_000_000)} MHz`
+}
+
+/**
+ * Format a frequency in hertz using MHz below 1 GHz and GHz at or above it.
+ * Shared by compact display surfaces such as the spectrum axis and its
+ * accessible range so both always use the same unit.
+ */
+export function formatFrequencyCompactHz(
+  hz: number | null | undefined,
+): string {
+  if (hz === null || hz === undefined || !Number.isFinite(hz)) {
+    return EMPTY_VALUE
+  }
+
+  if (hz >= 1_000_000_000) {
+    return `${FREQUENCY_GHZ_FORMAT.format(hz / 1_000_000_000)} GHz`
+  }
+
+  return formatFrequencyHz(hz)
 }
 
 /** Format a raw hertz value, used for narrowband values such as CTCSS. */
