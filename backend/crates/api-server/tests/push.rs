@@ -422,10 +422,12 @@ async fn push_subscriptions_validate_endpoint_allowlist_and_keys(pool: PgPool) {
             create_subscription(&app, &jar, IP_VALIDATION, subscription_body(endpoint)).await;
         let status = response.status();
         let body = body_json(response).await;
-        assert!(
-            status == StatusCode::UNPROCESSABLE_ENTITY || status == StatusCode::BAD_REQUEST,
-            "{endpoint:?} must be rejected, got {status}: {body}"
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{endpoint:?} must be rejected with 422: {body}"
         );
+        assert_eq!(body["error"]["code"], "invalid_push_subscription");
     }
 
     for keys in [
@@ -444,10 +446,12 @@ async fn push_subscriptions_validate_endpoint_allowlist_and_keys(pool: PgPool) {
         .await;
         let status = response.status();
         let body = body_json(response).await;
-        assert!(
-            status == StatusCode::UNPROCESSABLE_ENTITY || status == StatusCode::BAD_REQUEST,
-            "bad keys {keys} must be rejected, got {status}: {body}"
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "bad keys {keys} must be rejected with 422: {body}"
         );
+        assert_eq!(body["error"]["code"], "invalid_push_subscription");
     }
 
     let count: i64 =

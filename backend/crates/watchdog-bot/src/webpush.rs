@@ -17,6 +17,7 @@ use web_push::{ContentEncoding, SubscriptionInfo, VapidSignatureBuilder, WebPush
 
 use crate::config::Config;
 use crate::delivery::{AlertEventRow, parse_retry_after, read_response_body};
+use crate::matcher::{bts_deep_link, repeater_deep_link, station_deep_link};
 
 /// WebPush TTL: push services keep an undelivered alert for five minutes.
 pub const WEBPUSH_TTL_SECS: u32 = 300;
@@ -207,38 +208,29 @@ pub fn build_digest_payload(
 }
 
 /// Same entity-to-deep-link mapping as the API Atom feed and watchdog bodies.
+/// Station/channel, repeater, and BTS links delegate to the shared matcher
+/// helpers so payload URLs stay identical to alert bodies.
 pub fn alert_deep_link(public_base_url: &str, entity_type: &str, entity_id: &str) -> String {
-    let path = match entity_type.trim().to_ascii_uppercase().as_str() {
+    let entity_id = entity_id.trim();
+    match entity_type.trim().to_ascii_uppercase().as_str() {
         "STATION" | "CHANNEL" => {
-            let trimmed = entity_id.trim();
-            let station_id = Uuid::parse_str(trimmed).ok().or_else(|| {
-                trimmed
+            let station_id = Uuid::parse_str(entity_id).ok().or_else(|| {
+                entity_id
                     .split_once(':')
                     .and_then(|(prefix, _)| Uuid::parse_str(prefix).ok())
             });
             match station_id {
-                Some(id) => format!("/map?station={id}"),
-                None => FALLBACK_PATH.to_string(),
+                Some(id) => station_deep_link(public_base_url, id),
+                None => with_base(public_base_url, FALLBACK_PATH),
             }
         }
-        "REPEATER" => match Uuid::parse_str(entity_id.trim()) {
-            Ok(id) => format!("/map?live=repeater%3A{id}"),
-            Err(_) => FALLBACK_PATH.to_string(),
+        "REPEATER" => match Uuid::parse_str(entity_id) {
+            Ok(id) => repeater_deep_link(public_base_url, id),
+            Err(_) => with_base(public_base_url, FALLBACK_PATH),
         },
-        "BTS_SITE" => {
-            let site_key = entity_id.trim();
-            if site_key.is_empty() {
-                FALLBACK_PATH.to_string()
-            } else {
-                let encoded: String =
-                    url::form_urlencoded::byte_serialize(site_key.as_bytes()).collect();
-                format!("/bts?site={encoded}")
-            }
-        }
-        _ => FALLBACK_PATH.to_string(),
-    };
-
-    with_base(public_base_url, &path)
+        "BTS_SITE" if !entity_id.is_empty() => bts_deep_link(public_base_url, entity_id),
+        _ => with_base(public_base_url, FALLBACK_PATH),
+    }
 }
 
 fn with_base(public_base_url: &str, path: &str) -> String {
@@ -270,19 +262,13 @@ fn bounded_payload(title: String, body: String, url: String, tag: String) -> Web
         url,
         tag,
     };
+    if body.is_empty() {
+        trim_fixed_fields(&mut payload, MAX_PAYLOAD_BYTES);
+        return payload;
+    }
 
     // Leave room for the ellipsis replacement in `body` (`"…"` is 3 bytes).
-    while serialized_len(&payload) + 3 > MAX_PAYLOAD_BYTES {
-        if !payload.title.is_empty() {
-            payload.title.pop();
-        } else if !payload.url.is_empty() {
-            payload.url.pop();
-        } else if !payload.tag.is_empty() {
-            payload.tag.pop();
-        } else {
-            break;
-        }
-    }
+    trim_fixed_fields(&mut payload, MAX_PAYLOAD_BYTES - 3);
 
     let chars: Vec<char> = body.chars().collect();
     let mut low = 0usize;
@@ -322,6 +308,20 @@ fn bounded_payload(title: String, body: String, url: String, tag: String) -> Web
         payload.body = truncated;
     }
     payload
+}
+
+fn trim_fixed_fields(payload: &mut WebPushPayload, budget: usize) {
+    while serialized_len(payload) > budget {
+        if !payload.title.is_empty() {
+            payload.title.pop();
+        } else if !payload.url.is_empty() {
+            payload.url.pop();
+        } else if !payload.tag.is_empty() {
+            payload.tag.pop();
+        } else {
+            break;
+        }
+    }
 }
 
 fn serialized_len(payload: &WebPushPayload) -> usize {
@@ -857,6 +857,23 @@ mod tests {
     }
 
     #[test]
+    fn empty_body_stays_empty_when_oversized_fixed_fields_need_trimming() {
+        let payload = bounded_payload(
+            "T".repeat(3000),
+            String::new(),
+            format!("https://rf.example/{}", "u".repeat(3000)),
+            "tag".to_string(),
+        );
+        assert!(payload.body.is_empty());
+        let serialized = serialize_payload(&payload);
+        assert!(
+            serialized.len() <= MAX_PAYLOAD_BYTES,
+            "{}",
+            serialized.len()
+        );
+    }
+
+    #[test]
     fn short_payload_is_not_changed_and_link_falls_back_to_entity_mapping() {
         let mut short = event();
         short.body = "Krótka treść".to_string();
@@ -878,6 +895,20 @@ mod tests {
         assert_eq!(
             alert_deep_link("https://rf.example", "BTS_SITE", &site.entity_id),
             "https://rf.example/bts?site=uke%3A0123456789abcdef"
+        );
+        let station_id = Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap();
+        assert_eq!(
+            alert_deep_link(
+                "https://rf.example",
+                "CHANNEL",
+                &format!("{station_id}:145500000-FM")
+            ),
+            format!("https://rf.example/map?station={station_id}")
+        );
+        let repeater_id = Uuid::parse_str("00000000-0000-0000-0000-000000000002").unwrap();
+        assert_eq!(
+            alert_deep_link("https://rf.example", "REPEATER", &repeater_id.to_string()),
+            repeater_deep_link("https://rf.example", repeater_id)
         );
         assert_eq!(
             alert_deep_link("https://rf.example", "TEST", "x"),

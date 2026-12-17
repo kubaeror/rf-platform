@@ -104,7 +104,7 @@ DECLARE
     ];
     -- 0050 WebPush subscriptions: the watchdog reads and updates delivery
     -- stats or deletes stale rows, but never inserts registrations.
-    watchdog_delete_tables text[] := ARRAY['push_subscriptions'];
+    watchdog_update_delete_tables text[] := ARRAY['push_subscriptions'];
     watchdog_read_tables text[] := ARRAY[
         'worker_heartbeats', 'station_history', 'station_channel_state_history',
         'live_repeater_history', 'live_repeaters', 'ingest_runs', 'stations',
@@ -449,7 +449,7 @@ BEGIN
         FOREACH relation_name IN ARRAY relation_names LOOP
             IF relation_name = ANY (watchdog_dml_tables) THEN
                 expected := ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
-            ELSIF relation_name = ANY (watchdog_delete_tables) THEN
+            ELSIF relation_name = ANY (watchdog_update_delete_tables) THEN
                 expected := ARRAY['SELECT', 'UPDATE', 'DELETE'];
             ELSIF relation_name = ANY (watchdog_read_tables) THEN
                 expected := ARRAY['SELECT'];

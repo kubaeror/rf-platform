@@ -136,7 +136,7 @@ impl ApiConfig {
         else {
             return false;
         };
-        let Some(_private_key) = self
+        let Some(private_key) = self
             .webpush_private_key
             .as_deref()
             .map(str::trim)
@@ -144,7 +144,7 @@ impl ApiConfig {
         else {
             return false;
         };
-        valid_vapid_public_key(public_key)
+        valid_vapid_public_key(public_key) && valid_vapid_private_key(private_key)
     }
 
     /// Reject configurations that are unsafe for the selected environment and
@@ -258,6 +258,15 @@ pub(crate) fn valid_vapid_public_key(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
+/// A VAPID private key is a raw 32-byte P-256 scalar encoded as unpadded
+/// base64url (43 characters), matching `npx web-push generate-vapid-keys`.
+pub(crate) fn valid_vapid_private_key(value: &str) -> bool {
+    value.len() == 43
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
 fn env_parse<T>(name: &str) -> Result<Option<T>>
 where
     T: FromStr,
@@ -355,10 +364,11 @@ mod tests {
     #[test]
     fn api_config_debug_redacts_webpush_private_key() {
         let public = "B".repeat(87);
-        let private = "SUPER_SECRET_VAPID_PRIVATE_KEY_VALUE_1234567890";
+        let private = format!("SUPERSECRET{}", "A".repeat(32));
+        assert_eq!(private.len(), 43);
         let config = ApiConfig {
             webpush_public_key: Some(public.clone()),
-            webpush_private_key: Some(private.to_string()),
+            webpush_private_key: Some(private.clone()),
             webpush_subject: Some("mailto:admin@example.test".to_string()),
             ..ApiConfig::for_test()
         };
@@ -366,11 +376,11 @@ mod tests {
         let debug = format!("{config:?}");
         assert!(debug.contains("<redacted>"));
         assert!(
-            !debug.contains(private),
+            !debug.contains(&private),
             "Debug must not expose the VAPID private key"
         );
         assert!(
-            !format!("{:?}", config).contains("PRIVATE_KEY_VALUE"),
+            !format!("{:?}", config).contains("SUPERSECRET"),
             "Debug must not expose any part of the private key"
         );
         assert!(config.webpush_enabled());
@@ -379,6 +389,7 @@ mod tests {
     #[test]
     fn webpush_requires_valid_complete_public_and_private_keys() {
         let valid_public = "B".repeat(87);
+        let valid_private = "P".repeat(43);
         let short_public = "B".repeat(79);
         let invalid_chars = format!("{}=", "B".repeat(86));
 
@@ -392,14 +403,14 @@ mod tests {
         );
 
         config.webpush_public_key = None;
-        config.webpush_private_key = Some("private".to_string());
+        config.webpush_private_key = Some(valid_private.clone());
         assert!(
             !config.webpush_enabled(),
             "a private key alone is incomplete"
         );
 
         config.webpush_public_key = Some(short_public);
-        config.webpush_private_key = Some("private".to_string());
+        config.webpush_private_key = Some(valid_private.clone());
         assert!(
             !config.webpush_enabled(),
             "a short public key must disable WebPush"
@@ -417,8 +428,24 @@ mod tests {
             );
         }
 
+        config.webpush_public_key = Some(valid_public.clone());
+        for invalid_private in [
+            String::new(),
+            "short".to_string(),
+            "P".repeat(42),
+            "P".repeat(44),
+            format!("{}=", "P".repeat(42)),
+            format!("{} {}", "P".repeat(21), "P".repeat(21)),
+        ] {
+            config.webpush_private_key = Some(invalid_private);
+            assert!(
+                !config.webpush_enabled(),
+                "invalid private keys must disable WebPush"
+            );
+        }
+
         config.webpush_public_key = Some(valid_public);
-        config.webpush_private_key = Some("private".to_string());
+        config.webpush_private_key = Some(valid_private);
         assert!(config.webpush_enabled());
     }
 

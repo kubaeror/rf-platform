@@ -171,7 +171,7 @@ impl Config {
         else {
             return false;
         };
-        let Some(_private_key) = self
+        let Some(private_key) = self
             .webpush_vapid_private_key
             .as_deref()
             .map(str::trim)
@@ -179,7 +179,7 @@ impl Config {
         else {
             return false;
         };
-        valid_vapid_public_key(public_key)
+        valid_vapid_public_key(public_key) && valid_vapid_private_key(private_key)
     }
 
     /// Whether alert deep links still point at the localhost development UI.
@@ -319,6 +319,15 @@ impl Config {
 pub(crate) fn valid_vapid_public_key(value: &str) -> bool {
     let length = value.len();
     (80..=512).contains(&length)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+/// A VAPID private key is a raw 32-byte P-256 scalar encoded as unpadded
+/// base64url (43 characters), matching `npx web-push generate-vapid-keys`.
+pub(crate) fn valid_vapid_private_key(value: &str) -> bool {
+    value.len() == 43
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
@@ -836,10 +845,11 @@ mod tests {
     #[test]
     fn webpush_config_requires_valid_complete_vapid_keys_and_redacts_private() {
         let public = "B".repeat(87);
-        let private = "SECRET_VAPID_PRIVATE_KEY_1234567890";
+        let private = format!("SUPERSECRET{}", "A".repeat(32));
+        assert_eq!(private.len(), 43);
         let config = Config::from_lookup(lookup_from(&[
             ("WEBPUSH_VAPID_PUBLIC_KEY", public.as_str()),
-            ("WEBPUSH_VAPID_PRIVATE_KEY", private),
+            ("WEBPUSH_VAPID_PRIVATE_KEY", private.as_str()),
             ("WEBPUSH_SUBJECT", "mailto:admin@example.test"),
         ]))
         .expect("webpush config");
@@ -850,14 +860,19 @@ mod tests {
         );
         let debug = format!("{config:?}");
         assert!(debug.contains("<redacted>"));
-        assert!(!debug.contains(private));
+        assert!(!debug.contains(private.as_str()));
+        assert!(!debug.contains("SUPERSECRET"));
 
         let cases = [
             ("", ""),
             (public.as_str(), ""),
-            ("", private),
-            ("short", private),
-            (&"B".repeat(79), private),
+            ("", private.as_str()),
+            ("short", private.as_str()),
+            (&"B".repeat(79), private.as_str()),
+            (public.as_str(), "short"),
+            (public.as_str(), &"P".repeat(42)),
+            (public.as_str(), &"P".repeat(44)),
+            (public.as_str(), &format!("{}=", "P".repeat(42))),
         ];
         for (public_value, private_value) in cases {
             let config = Config::from_lookup(lookup_from(&[
@@ -873,7 +888,7 @@ mod tests {
 
         let invalid = Config::from_lookup(lookup_from(&[
             ("WEBPUSH_VAPID_PUBLIC_KEY", &format!("{}=", "B".repeat(86))),
-            ("WEBPUSH_VAPID_PRIVATE_KEY", private),
+            ("WEBPUSH_VAPID_PRIVATE_KEY", private.as_str()),
         ]))
         .expect("invalid keys must not fail parsing");
         assert!(!invalid.webpush_enabled());
