@@ -76,6 +76,11 @@ const DataDumpPage = lazy(() =>
     default: module.DataDumpPage,
   })),
 )
+const ExportPolicyPage = lazy(() =>
+  import('@/features/export/ExportPolicyPage').then((module) => ({
+    default: module.ExportPolicyPage,
+  })),
+)
 const OpenDataLayout = lazy(() =>
   import('@/features/open-data/OpenDataLayout').then((module) => ({
     default: module.OpenDataLayout,
@@ -333,6 +338,10 @@ export const appRoutes: RouteObject[] = [
               pageRoute('/export', <DataDumpPage />, {
                 title: 'Zrzut danych',
                 breadcrumb: 'Zrzut danych',
+              }),
+              pageRoute('/export/policy', <ExportPolicyPage />, {
+                title: 'Polityka eksportu danych',
+                breadcrumb: 'Polityka eksportu',
               }),
               pageRoute('/watchdogs', <WatchdogsPage />, {
                 title: 'Watchdogi',

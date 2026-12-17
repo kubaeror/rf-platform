@@ -296,4 +296,54 @@ test.describe('export menus and printable reports', () => {
     issues.expectClean()
   })
 
+  test('opens the in-app export policy from /export with rendered rules and returns', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/export')
+    await waitForRouteReady(page, { heading: 'Zrzut danych' })
+    await page.getByRole('link', { name: 'Polityka eksportu danych' }).click()
+    await expect(page).toHaveURL(/\/export\/policy$/)
+    await waitForRouteReady(page, { heading: 'Polityka eksportu danych' })
+
+    await expect(page.getByTestId('policy-scope')).toContainText(
+      '/api/v1/export/manifest',
+    )
+    await expect(page.getByTestId('policy-limits')).toContainText('5000')
+    await expect(page.getByTestId('policy-limits')).toContainText('1000')
+    await expect(page.getByTestId('policy-bts-d08')).toContainText('BTS-D08')
+    await expect(page.getByTestId('policy-bts-d08')).toContainText(
+      'export_unavailable',
+    )
+    await expect(page.getByTestId('policy-pzk')).toContainText('PZK')
+    await expect(page.getByTestId('policy-pzk')).toContainText(
+      'niekomercyjnego',
+    )
+    await expect(page.getByTestId('policy-coverage-gate').locator('..')).toContainText(
+      'niebramkowany',
+    )
+    await expect(page.getByTestId('policy-coverage-gate').locator('..')).toContainText(
+      '/api/v1/analytics/coverage',
+    )
+    await expect(page.getByTestId('policy-rodo')).toContainText(
+      'bez raw i danych osobowych',
+    )
+    await expect(page.getByTestId('policy-rodo')).toContainText(
+      'komentarze/pogoda/telemetria APRS',
+    )
+
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await page.getByRole('link', { name: 'Wróć do zrzutu danych' }).click()
+    await expect(page).toHaveURL(/\/export\?/)
+    await waitForRouteReady(page, { heading: 'Zrzut danych' })
+    await expect(
+      page.getByRole('form', { name: 'Formularz zrzutu danych' }),
+    ).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+    issues.expectClean()
+  })
+
 })

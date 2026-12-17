@@ -226,21 +226,6 @@ export function paramValueLabel(
   return VALUE_LABELS[value] ?? value
 }
 
-export function paramKindLabel(param: ExportParam): string {
-  switch (param.kind) {
-    case 'string':
-      return 'tekst'
-    case 'number':
-      return 'liczba'
-    case 'date':
-      return 'data'
-    case 'enum':
-      return 'lista'
-    case 'bbox':
-      return 'bbox'
-  }
-}
-
 export const BBOX_FORMAT_ERROR =
   'Podaj bbox w formacie min_lon,min_lat,max_lon,max_lat.'
 export const BBOX_RANGE_ERROR =
@@ -248,6 +233,9 @@ export const BBOX_RANGE_ERROR =
 export const BBOX_ORDER_ERROR =
   'Wartości minimalne bbox nie mogą przekraczać maksymalnych.'
 export const NUMBER_ERROR = 'Podaj liczbę całkowitą.'
+export const AQI_RANGE_ERROR = 'AQI musi być liczbą całkowitą od 0 do 5.'
+export const SINCE_RANGE_ERROR =
+  'Pole since musi być liczbą całkowitą od 1 do 48.'
 export const DATE_ERROR = 'Podaj datę w formacie RRRR-MM-DD.'
 export const DATE_MIN_ERROR = 'Data as_of nie może być wcześniejsza niż 2026-01-01.'
 
@@ -320,8 +308,19 @@ export function validateParamValue(
   switch (param.kind) {
     case 'string':
       return null
-    case 'number':
-      return /^-?\d+$/.test(value) ? null : NUMBER_ERROR
+    case 'number': {
+      if (!/^-?\d+$/.test(value)) {
+        return NUMBER_ERROR
+      }
+      const parsed = Number(value)
+      if (param.name === 'aqi' && (parsed < 0 || parsed > 5)) {
+        return AQI_RANGE_ERROR
+      }
+      if (param.name === 'since' && (parsed < 1 || parsed > 48)) {
+        return SINCE_RANGE_ERROR
+      }
+      return null
+    }
     case 'date':
       if (!isValidIsoDate(value)) {
         return DATE_ERROR

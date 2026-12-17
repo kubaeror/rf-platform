@@ -6,7 +6,7 @@ import {
   useState,
   type FormEvent,
 } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import { EmptyState } from '@/components/data/empty-state'
@@ -685,14 +685,12 @@ export function DataDumpPage() {
               {RODO_NOTE}
             </p>
             <p className="text-xs break-words">
-              <a
-                href="/docs/runbooks/data-export-policy.md"
-                target="_blank"
-                rel="noreferrer"
+              <Link
+                to="/export/policy"
                 className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center font-medium text-primary underline underline-offset-4 hover:text-primary/80"
               >
                 Polityka eksportu danych
-              </a>
+              </Link>
             </p>
           </CardContent>
         </Card>

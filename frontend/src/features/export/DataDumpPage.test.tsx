@@ -1,7 +1,7 @@
 import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { useLocation } from 'react-router-dom'
+import { Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'sonner'
 
@@ -10,6 +10,8 @@ import { renderWithProviders } from '@/test/render'
 import type { ExportManifestResponse } from '@/types/api'
 
 import { DataDumpPage } from './DataDumpPage'
+import { AQI_RANGE_ERROR, SINCE_RANGE_ERROR } from './datasetRows'
+import { ExportPolicyPage } from './ExportPolicyPage'
 
 vi.mock('sonner', () => ({
   toast: {
@@ -90,6 +92,48 @@ function manifestFixture(): ExportManifestResponse {
         ],
       },
       {
+        key: 'open-data/air-quality',
+        label: 'Jakość powietrza GIOŚ',
+        formats: FORMATS,
+        max_rows: 5000,
+        default_rows: 1000,
+        geometry: true,
+        license: 'CC BY 4.0',
+        attribution: 'Źródło danych: GIOŚ - EKOINFONET',
+        available: true,
+        unavailable_reason: null,
+        params: [
+          { name: 'q', kind: 'string', required: false, values: [] },
+          { name: 'bbox', kind: 'bbox', required: false, values: [] },
+          { name: 'aqi', kind: 'number', required: false, values: [] },
+          { name: 'limit', kind: 'number', required: false, values: [] },
+        ],
+      },
+      {
+        key: 'live-aprs',
+        label: 'APRS (live)',
+        formats: FORMATS,
+        max_rows: 5000,
+        default_rows: 1000,
+        geometry: true,
+        license: 'Amateur radio / APRS-IS',
+        attribution: 'APRS-IS / T2POLAND',
+        available: true,
+        unavailable_reason: null,
+        params: [
+          { name: 'bbox', kind: 'bbox', required: false, values: [] },
+          { name: 'q', kind: 'string', required: false, values: [] },
+          {
+            name: 'packet_type',
+            kind: 'enum',
+            required: false,
+            values: ['POSITION', 'WEATHER', 'TELEMETRY', 'STATUS', 'OBJECT', 'ITEM', 'OTHER'],
+          },
+          { name: 'since', kind: 'number', required: false, values: [] },
+          { name: 'limit', kind: 'number', required: false, values: [] },
+        ],
+      },
+      {
         key: 'bts',
         label: 'Stacje bazowe BTS',
         formats: [],
@@ -117,7 +161,10 @@ function LocationDisplay() {
 function renderPage(route = '/export') {
   return renderWithProviders(
     <>
-      <DataDumpPage />
+      <Routes>
+        <Route path="/export" element={<DataDumpPage />} />
+        <Route path="/export/policy" element={<ExportPolicyPage />} />
+      </Routes>
       <LocationDisplay />
     </>,
     { route },
@@ -200,7 +247,7 @@ describe('DataDumpPage', () => {
     )
     expect(
       screen.getByRole('link', { name: 'Polityka eksportu danych' }),
-    ).toHaveAttribute('href', '/docs/runbooks/data-export-policy.md')
+    ).toHaveAttribute('href', '/export/policy')
     expect(screen.getByTestId('export-unavailable-note')).toHaveTextContent(
       'BTS-D08',
     )
@@ -423,4 +470,96 @@ describe('DataDumpPage', () => {
       expect.stringContaining('BTS-D08'),
     )
   })
+  it('navigates from /export to the rendered in-app policy with limits, coverage, BTS-D08, PZK, and RODO rules', async () => {
+    const user = userEvent.setup()
+    renderPage('/export')
+    await screen.findByRole('form', { name: 'Formularz zrzutu danych' })
+
+    await user.click(
+      screen.getByRole('link', { name: 'Polityka eksportu danych' }),
+    )
+    expect(
+      await screen.findByRole('heading', {
+        level: 1,
+        name: 'Polityka eksportu danych',
+      }),
+    ).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        '/export/policy',
+      )
+    })
+
+    expect(screen.getByTestId('policy-scope')).toHaveTextContent(
+      '/api/v1/export/manifest',
+    )
+    expect(screen.getByTestId('policy-limits')).toHaveTextContent('5000')
+    expect(screen.getByTestId('policy-limits')).toHaveTextContent('1000')
+    expect(screen.getByTestId('policy-bts-d08')).toHaveTextContent('BTS-D08')
+    expect(screen.getByTestId('policy-bts-d08')).toHaveTextContent(
+      'export_unavailable',
+    )
+    expect(screen.getByTestId('policy-pzk')).toHaveTextContent(
+      'niekomercyjnego',
+    )
+    expect(screen.getByTestId('policy-pzk')).toHaveTextContent(
+      'nie jest eksportem publicznym',
+    )
+    const coverageParagraph = screen.getByTestId('policy-coverage-gate')
+    expect(coverageParagraph.closest('p')).toHaveTextContent('niebramkowany')
+    expect(coverageParagraph.closest('p')).toHaveTextContent(
+      '/api/v1/analytics/coverage',
+    )
+    expect(screen.getByTestId('policy-rodo')).toHaveTextContent(
+      'bez raw i danych osobowych',
+    )
+    expect(screen.getByTestId('policy-rodo')).toHaveTextContent(
+      'komentarze/pogoda/telemetria APRS',
+    )
+
+    await user.click(
+      screen.getByRole('link', { name: 'Wróć do zrzutu danych' }),
+    )
+    await screen.findByRole('form', { name: 'Formularz zrzutu danych' })
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        '/export?resource=stations',
+      )
+    })
+  })
+
+  it('rejects out-of-range aqi and since values before calling the API', async () => {
+    const requests: URL[] = []
+    server.use(
+      http.get('/api/v1/export/dataset', ({ request }) => {
+        requests.push(new URL(request.url))
+        return HttpResponse.json({ items: [] })
+      }),
+    )
+    const user = userEvent.setup()
+
+    const airQuality = renderPage(
+      '/export?resource=open-data/air-quality&format=json&limit=1000&aqi=6',
+    )
+    await screen.findByRole('form', { name: 'Formularz zrzutu danych' })
+    await waitFor(() => {
+      expect(screen.getByLabelText('AQI (0–5)')).toHaveValue(6)
+    })
+    await user.click(screen.getByRole('button', { name: 'Pobierz zrzut' }))
+    expect(await screen.findByText(AQI_RANGE_ERROR)).toBeInTheDocument()
+    expect(requests).toHaveLength(0)
+    airQuality.unmount()
+
+    renderPage(
+      '/export?resource=live-aprs&format=json&limit=1000&since=49',
+    )
+    await screen.findByRole('form', { name: 'Formularz zrzutu danych' })
+    await waitFor(() => {
+      expect(screen.getByLabelText('Ostatnie godziny')).toHaveValue(49)
+    })
+    await user.click(screen.getByRole('button', { name: 'Pobierz zrzut' }))
+    expect(await screen.findByText(SINCE_RANGE_ERROR)).toBeInTheDocument()
+    expect(requests).toHaveLength(0)
+  })
+
 })

@@ -323,6 +323,16 @@ async fn dataset_validates_resource_format_params_limit_and_as_of(pool: PgPool) 
             "bad_request",
         ),
         (
+            "/api/v1/export/dataset?resource=open-data/air-quality&format=json&aqi=6",
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+        ),
+        (
+            "/api/v1/export/dataset?resource=live-aprs&format=json&since=abc",
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+        ),
+        (
             "/api/v1/export/dataset?resource=stations&format=json&as_of=2026-99-99",
             StatusCode::BAD_REQUEST,
             "bad_request",
@@ -1215,6 +1225,10 @@ async fn remaining_live_resources_use_safe_projections_and_source_gates(pool: Pg
         .await;
         assert_eq!(body["row_count"], 1, "{resource}: {body}");
         assert!(body["items"][0].get(expected_field).is_some(), "{resource}");
+        if resource == "live-aprs" {
+            assert_eq!(body["items"][0]["license"], "Amateur radio / APRS-IS");
+            assert_eq!(body["items"][0]["attribution"], "APRS-IS / T2POLAND");
+        }
         let serialized = body.to_string();
         assert_absent(
             &serialized,

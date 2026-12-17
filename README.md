@@ -564,7 +564,12 @@ Git and must never be committed.
   Polish toast success/error mapping (`export_unavailable` included), and
   `saveBlob`. It shows the resource description, full licence/attribution,
   the limit hint „Maksymalnie 5000 wierszy — zawęź filtry, jeśli wynik jest
-  większy”, the RODO note, and a link to the export policy; URL state
+  większy”, the RODO note, and a working link to the in-app policy route
+  `/export/policy` (**Polityka eksportu danych**, lazy-loaded in the app shell)
+  which renders the policy summary (scope/limits, source gates,
+  `analytics/coverage` ungated parity note, BTS-D08 hold, PZK authenticated
+  private/non-commercial exception, RODO/no `raw`) mirroring the runbook
+  `docs/runbooks/data-export-policy.md` as the source of truth; URL state
   (`resource`, `format`, `limit`, simple filters) is canonicalized by
   `src/features/export/exportSearch.ts`. The static search palette includes
   `/export` as „Zrzut danych”.
@@ -2589,14 +2594,20 @@ gated, items }`; CSV uses explicit safe headers with RFC 4180 quoting and
 `FeatureCollection` with safe properties; KML/GPX use the shared `export.rs`
 renderer. `analytics/coverage` exports flat aggregate rows with an explicit
 `section` column (`totals`, `by_source`, `by_band`, `by_region`,
-`by_operator`, `quality`, `freshness`). Disabled/pending/rejected sources are
-gated like the list endpoints (empty `200` with `gated: true` in JSON), and no
-projection ever includes `raw`, source files/URLs, APRS comments, contact
-data, or PII. Responses use the format `Content-Type`,
+`by_operator`, `quality`, `freshness`) and remains ungated of `source_catalog`
+mirroring `GET /api/v1/analytics/coverage` Task 6 semantics. Other
+disabled/pending/rejected sources are gated like the list endpoints (empty
+`200` with `gated: true` in JSON); `open-data/amateur` keeps per-network
+licences/attribution and includes PZK rows only for authenticated private,
+internal, non-commercial use with the PZK gate approved and opt-outs honored
+(not a public export). No projection ever includes `raw`, source files/URLs,
+APRS comments/weather/telemetry, repeater descriptions/websites, contact data,
+or PII. Responses use the format `Content-Type`,
 `Content-Disposition: attachment; filename="rf-<slug>-YYYYMMDD.<ext>"`,
 `Cache-Control: no-store`, and `X-Content-Type-Options: nosniff`. The full
-resource list, limits, attribution/RODO rules, and BTS-D08 hold are documented
-in the [data export policy](docs/runbooks/data-export-policy.md).
+resource list, limits, attribution/RODO rules, PZK/RIPE notes, and BTS-D08 hold
+are documented in the [data export policy](docs/runbooks/data-export-policy.md)
+and summarized in the in-app `/export/policy` page.
 
 ### Station and repeater exports
 

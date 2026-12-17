@@ -823,14 +823,12 @@ struct DatasetResult {
 
 impl DatasetResult {
     fn points(
-        spec: &ResourceSpec,
         columns: Vec<&'static str>,
         rows: Vec<PointExportRow>,
         truncated: bool,
         gated: bool,
         filename_date: Option<NaiveDate>,
     ) -> Self {
-        let _ = spec;
         Self {
             payload: DatasetPayload::Points { columns, rows },
             truncated,
@@ -1177,11 +1175,7 @@ async fn dispatch(
     }
 }
 
-fn empty_points(
-    spec: &ResourceSpec,
-    columns: &'static [&'static str],
-    gated: bool,
-) -> DatasetResult {
+fn empty_points(columns: &'static [&'static str], gated: bool) -> DatasetResult {
     let mut cols = columns.to_vec();
     if !cols.contains(&"license") {
         cols.push("license");
@@ -1189,8 +1183,7 @@ fn empty_points(
     if !cols.contains(&"attribution") {
         cols.push("attribution");
     }
-    let _ = spec;
-    DatasetResult::points(spec, cols, Vec::new(), false, gated, None)
+    DatasetResult::points(cols, Vec::new(), false, gated, None)
 }
 
 fn truncate_points(mut rows: Vec<PointExportRow>, limit: i64) -> (Vec<PointExportRow>, bool) {
@@ -1436,7 +1429,6 @@ async fn stations_dataset(
     let (rows, truncated) = truncate_points(rows, limit);
     let gated = any_closed_source_in_category(pool, "UKE_PL").await?;
     Ok(DatasetResult::points(
-        spec,
         append_provenance(STATION_EXPORT_COLUMNS),
         rows,
         truncated,
@@ -1464,7 +1456,7 @@ fn repeater_provenance(source_type: &str) -> (&'static str, &'static str) {
 
 async fn repeaters_dataset(
     pool: &PgPool,
-    spec: &ResourceSpec,
+    _spec: &ResourceSpec,
     query: &HashMap<String, String>,
     limit: i64,
     fetch_limit: i64,
@@ -1497,7 +1489,6 @@ async fn repeaters_dataset(
     let gated =
         !(source_open(pool, "BRANDMEISTER").await? && source_open(pool, "FM_POLAND").await?);
     Ok(DatasetResult::points(
-        spec,
         append_provenance(REPEATER_EXPORT_COLUMNS),
         rows,
         truncated,
@@ -1536,7 +1527,7 @@ async fn sondes_dataset(
         bbox: bbox_param(query)?,
     };
     if !source_open(pool, "SONDEHUB").await? {
-        return Ok(empty_points(spec, SONDE_COLUMNS, true));
+        return Ok(empty_points(SONDE_COLUMNS, true));
     }
     let page = live::list_sondes(
         pool,
@@ -1557,7 +1548,6 @@ async fn sondes_dataset(
     )?;
     let (rows, truncated) = truncate_points(rows, limit);
     Ok(DatasetResult::points(
-        spec,
         SONDE_COLUMNS.to_vec(),
         rows,
         truncated,
@@ -1611,7 +1601,7 @@ async fn aprs_dataset(
         since_hours,
     };
     if !source_open(pool, "APRS_IS").await? {
-        return Ok(empty_points(spec, APRS_COLUMNS, true));
+        return Ok(empty_points(APRS_COLUMNS, true));
     }
     let page = aprs::list_aprs(
         pool,
@@ -1628,11 +1618,10 @@ async fn aprs_dataset(
         &["callsign"],
         &["callsign"],
         &["packet_type", "confidence"],
-        &[("license", "AMATEUR_RADIO_PUBLIC")],
+        &[("license", spec.license), ("attribution", spec.attribution)],
     )?;
     let (rows, truncated) = truncate_points(rows, limit);
     Ok(DatasetResult::points(
-        spec,
         APRS_COLUMNS.to_vec(),
         rows,
         truncated,
@@ -1671,7 +1660,7 @@ const MESH_COLUMNS: &[&str] = &[
 
 async fn mesh_dataset(
     pool: &PgPool,
-    spec: &ResourceSpec,
+    _spec: &ResourceSpec,
     query: &HashMap<String, String>,
     limit: i64,
     fetch_limit: i64,
@@ -1707,12 +1696,12 @@ async fn mesh_dataset(
             _ => false,
         };
         if !open {
-            return Ok(empty_points(spec, MESH_COLUMNS, true));
+            return Ok(empty_points(MESH_COLUMNS, true));
         }
     }
     let allowed_count = usize::from(meshtastic_open) + usize::from(meshcore_open);
     if allowed_count == 0 {
-        return Ok(empty_points(spec, MESH_COLUMNS, true));
+        return Ok(empty_points(MESH_COLUMNS, true));
     }
     let effective_source = if let Some(source) = requested_source {
         Some(source)
@@ -1748,7 +1737,6 @@ async fn mesh_dataset(
     )?;
     let (rows, truncated) = truncate_points(rows, limit);
     Ok(DatasetResult::points(
-        spec,
         MESH_COLUMNS.to_vec(),
         rows,
         truncated,
@@ -1788,7 +1776,7 @@ async fn web_sdrs_dataset(
         bbox: bbox_param(query)?,
     };
     if !source_open(pool, "WEBSDR").await? {
-        return Ok(empty_points(spec, WEB_SDR_COLUMNS, true));
+        return Ok(empty_points(WEB_SDR_COLUMNS, true));
     }
     let page = live::list_web_sdrs(
         pool,
@@ -1809,7 +1797,6 @@ async fn web_sdrs_dataset(
     )?;
     let (rows, truncated) = truncate_points(rows, limit);
     Ok(DatasetResult::points(
-        spec,
         WEB_SDR_COLUMNS.to_vec(),
         rows,
         truncated,
@@ -1827,7 +1814,6 @@ const OPERATOR_COLUMNS: &[&str] = &[
     "legal_form",
     "region",
     "status",
-    "website",
     "entry_date",
     "removal_date",
     "license",
@@ -2034,7 +2020,7 @@ const BROADCAST_SITE_COLUMNS: &[&str] = &[
 
 async fn broadcast_dataset(
     pool: &PgPool,
-    spec: &ResourceSpec,
+    _spec: &ResourceSpec,
     service: BroadcastService,
     source_key: &str,
     query: &HashMap<String, String>,
@@ -2048,7 +2034,7 @@ async fn broadcast_dataset(
         network: param(query, "network"),
     };
     if !source_open(pool, source_key).await? {
-        return Ok(empty_points(spec, BROADCAST_SITE_COLUMNS, true));
+        return Ok(empty_points(BROADCAST_SITE_COLUMNS, true));
     }
     let page = broadcast::list_sites(
         pool,
@@ -2070,7 +2056,6 @@ async fn broadcast_dataset(
     )?;
     let (rows, truncated) = truncate_points(rows, limit);
     Ok(DatasetResult::points(
-        spec,
         BROADCAST_SITE_COLUMNS.to_vec(),
         rows,
         truncated,
@@ -2099,7 +2084,7 @@ const AIR_QUALITY_COLUMNS: &[&str] = &[
 
 async fn air_quality_dataset(
     pool: &PgPool,
-    spec: &ResourceSpec,
+    _spec: &ResourceSpec,
     query: &HashMap<String, String>,
     limit: i64,
     fetch_limit: i64,
@@ -2124,7 +2109,7 @@ async fn air_quality_dataset(
         aqi,
     };
     if !source_open(pool, environment::SOURCE_KEY).await? {
-        return Ok(empty_points(spec, AIR_QUALITY_COLUMNS, true));
+        return Ok(empty_points(AIR_QUALITY_COLUMNS, true));
     }
     let page = environment::list_stations(
         pool,
@@ -2145,7 +2130,6 @@ async fn air_quality_dataset(
     )?;
     let (rows, truncated) = truncate_points(rows, limit);
     Ok(DatasetResult::points(
-        spec,
         AIR_QUALITY_COLUMNS.to_vec(),
         rows,
         truncated,
@@ -2182,7 +2166,7 @@ const AMATEUR_COLUMNS: &[&str] = &[
 
 async fn amateur_dataset(
     pool: &PgPool,
-    spec: &ResourceSpec,
+    _spec: &ResourceSpec,
     query: &HashMap<String, String>,
     limit: i64,
     fetch_limit: i64,
@@ -2203,7 +2187,7 @@ async fn amateur_dataset(
     let pzk_open = source_open(pool, "PZK").await?;
     let allstar_open = source_open(pool, "ALLSTAR").await?;
     if !pzk_open && !allstar_open {
-        return Ok(empty_points(spec, AMATEUR_COLUMNS, true));
+        return Ok(empty_points(AMATEUR_COLUMNS, true));
     }
     let gated = !(pzk_open && allstar_open);
     let page = amateur::list_nodes(
@@ -2225,7 +2209,6 @@ async fn amateur_dataset(
     )?;
     let (rows, truncated) = truncate_points(rows, limit);
     Ok(DatasetResult::points(
-        spec,
         AMATEUR_COLUMNS.to_vec(),
         rows,
         truncated,
@@ -2258,7 +2241,7 @@ const MARITIME_COLUMNS: &[&str] = &[
 
 async fn maritime_dataset(
     pool: &PgPool,
-    spec: &ResourceSpec,
+    _spec: &ResourceSpec,
     query: &HashMap<String, String>,
     limit: i64,
     fetch_limit: i64,
@@ -2282,7 +2265,7 @@ async fn maritime_dataset(
         status: param(query, "status").map(|value| value.to_ascii_lowercase()),
     };
     if !source_open(pool, "SIPAM").await? {
-        return Ok(empty_points(spec, MARITIME_COLUMNS, true));
+        return Ok(empty_points(MARITIME_COLUMNS, true));
     }
     let page = maritime::list_features(
         pool,
@@ -2308,7 +2291,6 @@ async fn maritime_dataset(
     )?;
     let (rows, truncated) = truncate_points(rows, limit);
     Ok(DatasetResult::points(
-        spec,
         MARITIME_COLUMNS.to_vec(),
         rows,
         truncated,
@@ -2368,7 +2350,7 @@ const ATLAS_COLUMNS: &[&str] = &[
 
 async fn atlas_dataset(
     pool: &PgPool,
-    spec: &ResourceSpec,
+    _spec: &ResourceSpec,
     query: &HashMap<String, String>,
     limit: i64,
     fetch_limit: i64,
@@ -2394,7 +2376,7 @@ async fn atlas_dataset(
         q: param(query, "q"),
     };
     if !source_open(pool, infra::SOURCE).await? {
-        return Ok(empty_points(spec, ATLAS_COLUMNS, true));
+        return Ok(empty_points(ATLAS_COLUMNS, true));
     }
     let page = infra::list_probes(
         pool,
@@ -2415,7 +2397,6 @@ async fn atlas_dataset(
     )?;
     let (rows, truncated) = truncate_points(rows, limit);
     Ok(DatasetResult::points(
-        spec,
         ATLAS_COLUMNS.to_vec(),
         rows,
         truncated,
@@ -2799,6 +2780,21 @@ mod tests {
                 "empty label {}",
                 resource.key
             );
+            assert_ne!(
+                resource.label, resource.key,
+                "{} label must be human readable",
+                resource.key
+            );
+            assert!(
+                resource.label.chars().any(char::is_alphabetic),
+                "{} label must contain letters",
+                resource.key
+            );
+            assert!(
+                resource.label.chars().any(char::is_whitespace),
+                "{} label must be a multi-word Polish name",
+                resource.key
+            );
             let formats = formats_for(resource);
             if resource.key == "bts" {
                 assert!(!resource.available);
@@ -2872,6 +2868,20 @@ mod tests {
         ] {
             assert!(keys.contains(&required), "missing {required}");
         }
+        for (key, label) in [
+            ("stations", "Stacje UKE"),
+            ("live-repeaters", "Przemienniki (live)"),
+            ("open-data/dab", "Radiofonia DAB+"),
+            ("open-data/air-quality", "Jakość powietrza GIOŚ"),
+            ("open-data/amateur", "Sieci amatorskie"),
+            ("analytics/coverage", "Pokrycie (analityka)"),
+        ] {
+            let resource = RESOURCES
+                .iter()
+                .find(|resource| resource.key == key)
+                .expect("resource");
+            assert_eq!(resource.label, label, "Polish label for {key}");
+        }
     }
 
     #[test]
@@ -2898,7 +2908,18 @@ mod tests {
 
     #[test]
     fn projections_never_include_raw_or_pii_columns() {
-        let forbidden = ["raw", "payload", "source_file", "email", "phone"];
+        let forbidden = [
+            "raw",
+            "payload",
+            "source_file",
+            "email",
+            "phone",
+            "comment",
+            "weather",
+            "telemetry",
+            "description",
+            "website",
+        ];
         for columns in [
             STATION_EXPORT_COLUMNS,
             REPEATER_EXPORT_COLUMNS,
@@ -2921,6 +2942,27 @@ mod tests {
                 for word in forbidden {
                     assert_ne!(*column, word, "forbidden column {column}");
                 }
+            }
+        }
+        for column in APRS_COLUMNS {
+            for word in ["comment", "weather", "telemetry", "raw"] {
+                assert_ne!(*column, word, "APRS projection must not include {word}");
+            }
+        }
+        for column in [STATION_EXPORT_COLUMNS, REPEATER_EXPORT_COLUMNS] {
+            for word in [
+                "raw",
+                "payload",
+                "source_file",
+                "source_url",
+                "source_record_id",
+                "description",
+                "website",
+            ] {
+                assert!(
+                    !column.contains(&word),
+                    "export projection must not include {word}"
+                );
             }
         }
     }

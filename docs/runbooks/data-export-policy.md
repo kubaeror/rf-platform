@@ -195,7 +195,11 @@ Walidacja i kontrakt `GET /api/v1/export/dataset`:
   ze wspólnego renderera `export.rs` (bez duplikowania writerów i escapowania).
 - Dla `analytics/coverage` JSON/CSV to płaska lista wierszy agregatów z jawną
   kolumną `section` (`totals`, `by_source`, `by_band`, `by_region`,
-  `by_operator`, `quality`, `freshness`).
+  `by_operator`, `quality`, `freshness`). **`analytics/coverage` pozostaje
+  niebramkowany**: jest pochodnym agregatem aktywnych stacji UKE i celowo
+  odzwierciedla semantykę `GET /api/v1/analytics/coverage` z Task 6 (opcjonalne
+  filtry `band`, `region`, `operator`, `source`; brak bramki
+  `source_catalog` na poziomie wierszy agregatu).
 - Nagłówki odpowiedzi: `Content-Type` wg formatu,
   `Content-Disposition: attachment; filename="rf-<slug>-YYYYMMDD.<ext>"`,
   `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`.
@@ -207,10 +211,15 @@ Walidacja i kontrakt `GET /api/v1/export/dataset`:
 
 Uwagi licencyjne dla zasobów otwartych danych:
 
-- `open-data/amateur` zachowuje licencje i atrybucje per sieć/źródło w wierszach;
-  PZK pozostaje ograniczone do prywatnego, niekomercyjnego użycia (bez
-  publicznego eksportu), a AllStarLink jest objęty CC BY-SA 4.0 (atrybucja i
-  ShareAlike przy dalszym rozpowszechnianiu).
+- `open-data/amateur` zachowuje licencje i atrybucje per sieć/źródło w wierszach.
+  PZK jest dostępny wyłącznie w prywatnym, wewnętrznym i niekomercyjnym
+  wdrożeniu: eksport przez uwierzytelniony endpoint `open-data/amateur` **nie
+  jest eksportem publicznym** ani nie służy monetyzacji, a wiersze PZK są
+  uwzględniane tylko wtedy, gdy bramka źródła PZK jest zatwierdzona i
+  respektowane są opt-outy. Przy publicznym lub komercyjnym użyciu należy
+  wyłączyć PZK i usunąć jego warstwę; plików nie wolno udostępniać publicznie.
+  AllStarLink jest objęty CC BY-SA 4.0 (atrybucja i ShareAlike przy dalszym
+  rozpowszechnianiu).
 - `open-data/atlas` (RIPE Atlas) jest przeznaczony do badań i użycia
   niekomercyjnego; użycie komercyjne wymaga uprzedniej zgody RIPE NCC.
 - `open-data/maritime` obejmuje wyłącznie bezpieczne cechy SIPAM (CC BY 3.0 PL)
@@ -220,3 +229,9 @@ Uwagi licencyjne dla zasobów otwartych danych:
   wyłącznie jako `json`/`csv`.
 - `bts` pozostaje niedostępny w manifeście i na endpointcie (`409`
   `export_unavailable`) do decyzji BTS-D08.
+
+W aplikacji ten dokument ma odzwierciedlenie w trasie `/export/policy`
+(„Polityka eksportu danych”), linkowanej z `/export`; `docs/runbooks/data-export-policy.md`
+pozostaje źródłem prawdy, a widok w aplikacji renderuje jego streszczenie
+(zakres, limity, bramki, `analytics/coverage` bez bramki, BTS-D08, PZK,
+RODO/brak `raw`).

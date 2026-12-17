@@ -283,7 +283,7 @@ const DATASET_SAMPLES = {
         attribution: 'Urząd Komunikacji Elektronicznej',
       },
     ],
-    csv: 'id,source,external_id,name,nip,legal_form,region,status,website,entry_date,removal_date,license,attribution,confidence,fetched_at\nop-1,UKE_TELECOM_OPERATORS,OP-1,Orange Polska S.A.,5261040828,Spółka Akcyjna,mazowieckie,active,https://www.orange.pl,2006-01-01,,CC0 1.0,Urząd Komunikacji Elektronicznej,HIGH,2026-12-14T12:00:00Z\n',
+    csv: 'id,source,external_id,name,nip,legal_form,region,status,entry_date,removal_date,license,attribution,confidence,fetched_at\nop-1,UKE_TELECOM_OPERATORS,OP-1,Orange Polska S.A.,5261040828,Spółka Akcyjna,mazowieckie,active,2006-01-01,,CC0 1.0,Urząd Komunikacji Elektronicznej,HIGH,2026-12-14T12:00:00Z\n',
   },
   'live-repeaters': {
     items: [
