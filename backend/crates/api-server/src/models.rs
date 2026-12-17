@@ -1832,6 +1832,31 @@ pub struct StationDetailQuery {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct StationExportQuery {
+    pub format: Option<String>,
+    pub bbox: Option<String>,
+    pub source_type: Option<String>,
+    pub status: Option<String>,
+    pub kind: Option<String>,
+    pub q: Option<String>,
+    pub freq_min_hz: Option<i64>,
+    pub freq_max_hz: Option<i64>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RepeaterExportQuery {
+    pub format: Option<String>,
+    pub bbox: Option<String>,
+    pub q: Option<String>,
+    pub source_type: Option<String>,
+    pub status: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct StationHistoryQuery {
     pub limit: Option<u32>,
     pub offset: Option<u32>,

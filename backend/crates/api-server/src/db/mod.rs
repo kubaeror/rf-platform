@@ -12,6 +12,7 @@ pub mod chirp;
 pub mod data_sources;
 pub mod data_status;
 pub mod environment;
+pub mod exports;
 pub mod external;
 pub mod infra;
 pub mod ingest;

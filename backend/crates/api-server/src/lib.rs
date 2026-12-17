@@ -3,6 +3,7 @@ pub mod auth;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod export;
 pub mod manual_store;
 pub mod models;
 pub mod routes;
@@ -108,6 +109,7 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::scan::router())
         .merge(routes::los::router())
         .merge(routes::chirp::router())
+        .merge(routes::exports::router())
         .merge(routes::external::router())
         .merge(routes::aviation::router())
         .merge(routes::broadcast::router())

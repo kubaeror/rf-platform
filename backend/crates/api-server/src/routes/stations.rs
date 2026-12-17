@@ -83,7 +83,7 @@ fn parse_sort(value: Option<&str>) -> Result<StationSort, ApiError> {
     })
 }
 
-fn parse_as_of(value: Option<&str>) -> Result<Option<NaiveDate>, ApiError> {
+pub(crate) fn parse_as_of(value: Option<&str>) -> Result<Option<NaiveDate>, ApiError> {
     let Some(raw) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };

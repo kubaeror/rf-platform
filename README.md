@@ -2516,6 +2516,31 @@ power, audibility, Earth-curvature drop, Fresnel radius, and `los_clear`.
 UUIDs), `freq_min_hz`, `freq_max_hz`, `as_of`, and `limit` (1–5000, default
 `1000`).
 
+### Station and repeater exports
+
+`GET /api/v1/export/stations` and `GET /api/v1/export/repeaters` are
+authenticated downloads in `geojson` (default), `csv`, `kml`, or `gpx` format.
+Both accept `format`, `bbox`, `q`, `source_type`, `status`, and `limit`
+(1–5000, default 1000; out-of-range returns `400`); stations additionally
+accept `kind`, `freq_min_hz`/`freq_max_hz`, and `as_of`. Repeaters are
+current-only and reject `as_of` with `400`.
+
+Responses are attachments named `rf-stations-YYYYMMDD.<ext>` or
+`rf-repeaters-YYYYMMDD.<ext>` (the station filename uses `as_of` when
+present), with `Cache-Control: no-store` and `X-Content-Type-Options:
+nosniff`. Station exports reuse the `/api/v1/stations` filters and historical
+`as_of` snapshots (including historical channel states for the frequency
+filter); repeater exports reuse the live repeater filters. Both respect
+`source_catalog`: only enabled, approved sources are exported, so disabled or
+pending sources return no rows. CSV/KML/GPX data is escaped, and only the
+documented safe allowlists are selected — never `raw`, source files/URLs,
+operator/contact data, or repeater descriptions/websites. Station exports
+cover UKE stations only and repeater exports cover live BrandMeister/FM Poland
+repeaters; external layers are excluded. There is deliberately **no BTS export**
+pending legal sign-off (BTS-D08). Full rules, attribution, RODO, and the BTS
+share-alike/raw-source-isolation rationale are in the
+[data export policy](docs/runbooks/data-export-policy.md).
+
 ### API tests
 
 ```bash
