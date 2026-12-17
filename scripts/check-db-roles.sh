@@ -678,6 +678,68 @@ BEGIN
         END LOOP;
     END LOOP;
 
+    -- 0046: personal saved map views and user favorites are API-owned. The
+    -- generic relation loops above already assert the matrix; pin the two
+    -- tables explicitly so a future list edit cannot silently drop them.
+    IF NOT ('rf_api' = ANY (missing_roles)) THEN
+        FOREACH relation_name IN ARRAY ARRAY[
+            'saved_map_views', 'user_favorites'
+        ] LOOP
+            FOREACH privilege_name IN ARRAY ARRAY[
+                'SELECT', 'INSERT', 'UPDATE', 'DELETE'
+            ] LOOP
+                IF NOT has_table_privilege(
+                    'rf_api', format('public.%I', relation_name), privilege_name
+                ) THEN
+                    failures := failures || format(
+                        'rf_api must have %s on %s', privilege_name, relation_name
+                    );
+                END IF;
+            END LOOP;
+            IF has_table_privilege(
+                'rf_api', format('public.%I', relation_name), 'TRUNCATE'
+            ) THEN
+                failures := failures || format(
+                    'rf_api must not have TRUNCATE on %s', relation_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    IF NOT ('rf_backup' = ANY (missing_roles)) THEN
+        FOREACH relation_name IN ARRAY ARRAY[
+            'saved_map_views', 'user_favorites'
+        ] LOOP
+            IF NOT has_table_privilege(
+                'rf_backup', format('public.%I', relation_name), 'SELECT'
+            ) THEN
+                failures := failures || format(
+                    'rf_backup must have SELECT on %s', relation_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_maint', 'rf_bts_matcher'
+    ] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        FOREACH relation_name IN ARRAY ARRAY[
+            'saved_map_views', 'user_favorites'
+        ] LOOP
+            FOREACH privilege_name IN ARRAY all_table_privileges LOOP
+                IF has_table_privilege(
+                    role_name, format('public.%I', relation_name), privilege_name
+                ) THEN
+                    failures := failures || format(
+                        '%s must not have %s on %s',
+                        role_name, privilege_name, relation_name
+                    );
+                END IF;
+            END LOOP;
+        END LOOP;
+    END LOOP;
+
     IF array_length(failures, 1) IS NOT NULL THEN
         RAISE EXCEPTION 'database role checks failed: %',
             array_to_string(failures, '; ');

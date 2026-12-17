@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0045_expansion_time_analytics.sql.
+-- 0046_saved_views_favorites.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -7195,6 +7195,120 @@ BEGIN
             RAISE EXCEPTION 'constraint %.% must be %', tbl, con, def;
         END IF;
     END LOOP;
+END
+$$;
+
+-- 0046: personal saved map views and user favorites.
+DO $$
+DECLARE
+    tbl text;
+    con text;
+    specs text[] := ARRAY[
+        'saved_map_views:saved_map_views_pkey:p',
+        'saved_map_views:saved_map_views_name_chk:c',
+        'saved_map_views:saved_map_views_query_len_chk:c',
+        'saved_map_views:saved_map_views_user_id_fkey:f',
+        'user_favorites:user_favorites_pkey:p',
+        'user_favorites:user_favorites_type_chk:c',
+        'user_favorites:user_favorites_key_chk:c',
+        'user_favorites:user_favorites_user_id_fkey:f'
+    ];
+    spec text;
+BEGIN
+    FOREACH tbl IN ARRAY ARRAY['saved_map_views', 'user_favorites'] LOOP
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+    END LOOP;
+
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND contype = split_part(spec, ':', 3)::"char"
+        ) THEN
+            RAISE EXCEPTION 'missing constraint %.%', tbl, con;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'saved_map_views_user_id_fkey'
+          AND conrelid = to_regclass('public.saved_map_views')
+          AND confrelid = to_regclass('public.users')
+          AND confdeltype = 'c'
+    ) OR NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'user_favorites_user_id_fkey'
+          AND conrelid = to_regclass('public.user_favorites')
+          AND confrelid = to_regclass('public.users')
+          AND confdeltype = 'c'
+    ) THEN
+        RAISE EXCEPTION 'saved view and favorite user foreign keys must cascade on delete';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'saved_map_views_user_name_lower_uq'
+          AND tc.relname = 'saved_map_views'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisunique
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'user_id'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%lower%'
+    ) THEN
+        RAISE EXCEPTION 'missing unique index saved_map_views_user_name_lower_uq on (user_id, lower(name))';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'saved_map_views_user_idx'
+          AND tc.relname = 'saved_map_views'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND pg_get_indexdef(i.indexrelid) LIKE '%(user_id, created_at DESC)%'
+    ) THEN
+        RAISE EXCEPTION 'missing index saved_map_views_user_idx on (user_id, created_at DESC)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'user_favorites_user_created_idx'
+          AND tc.relname = 'user_favorites'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND pg_get_indexdef(i.indexrelid) LIKE '%(user_id, created_at DESC)%'
+    ) THEN
+        RAISE EXCEPTION 'missing index user_favorites_user_created_idx on (user_id, created_at DESC)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger t
+        WHERE t.tgname = 'saved_map_views_set_updated_at'
+          AND t.tgrelid = to_regclass('public.saved_map_views')
+          AND NOT t.tgisinternal
+          AND t.tgfoid = 'public.set_updated_at()'::regprocedure
+          AND (t.tgtype & 1) = 1
+          AND (t.tgtype & 2) = 2
+          AND (t.tgtype & 16) = 16
+    ) THEN
+        RAISE EXCEPTION 'missing BEFORE UPDATE trigger saved_map_views_set_updated_at on saved_map_views';
+    END IF;
 END
 $$;
 

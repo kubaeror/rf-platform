@@ -3581,6 +3581,57 @@ pub struct ExportParam {
     pub values: Vec<String>,
 }
 
+/// One saved map view owned by the current user. `query` is the map query
+/// string without a leading `?`.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct SavedMapView {
+    pub id: Uuid,
+    pub name: String,
+    pub query: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SavedMapViewsResponse {
+    pub items: Vec<SavedMapView>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateSavedMapViewRequest {
+    pub name: String,
+    pub query: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateSavedMapViewRequest {
+    pub name: Option<String>,
+    pub query: Option<String>,
+}
+
+/// One favorite owned by the current user. `label`, `subtitle`, and
+/// `available` are resolved at read time from the current entity; `raw` source
+/// payloads are never selected.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct FavoriteItem {
+    pub entity_type: String,
+    pub entity_key: String,
+    pub label: Option<String>,
+    pub subtitle: Option<String>,
+    pub available: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FavoritesResponse {
+    pub items: Vec<FavoriteItem>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FavoritesQuery {
+    pub entity_type: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

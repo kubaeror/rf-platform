@@ -157,7 +157,8 @@ rf-platform/
     │   ├── 0042_bts_operator_aliases.sql
     │   ├── 0043_bts_match_overrides.sql
     │   ├── 0044_bts_site_events.sql
-    │   └── 0045_expansion_time_analytics.sql
+    │   ├── 0045_expansion_time_analytics.sql
+    │   └── 0046_saved_views_favorites.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -921,10 +922,13 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0045` (`EXPECTED_SCHEMA_VERSION` 45).
+The current schema is migration `0046` (`EXPECTED_SCHEMA_VERSION` 46).
 Migration `0045` adds only read-path indexes for the changes feed and
 historical station diff (snapshot/date/station indexes on the state-history
-tables and `bts_site_events`; no grant changes).
+tables and `bts_site_events`; no grant changes). Migration `0046` adds the
+personal `saved_map_views` and `user_favorites` tables with their per-user
+indexes, the `saved_map_views` `updated_at` trigger, and API-owned DML grants
+(no new roles or sequences).
 The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
 rows, and the `/admin/data-status` worker list has the same 39 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
@@ -1548,7 +1552,7 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0045`
+secrets and must never be baked into the image or CI. Deploy migration `0046`
 first, then the API/frontend release, then the twenty-four deployable Phase B/C
 worker apps (including `rf-bts-matcher` with `WORKER_SOURCE=bts-matcher` — the
 DB-only derived matcher, image-only, key-free, no `OPENCELLID_API_KEY`). Deploy
@@ -1957,7 +1961,7 @@ data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `45`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `46`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is
@@ -2534,6 +2538,55 @@ required; radius is 100–500,000 m; TERYT is 2–7 digits; frequency bounds are
 positive and ordered. `WEBPUSH` is rejected with `422`. `target_endpoint` is
 returned only to the owner and is masked for other admins. Alert-event
 responses never include endpoints, payloads, or dedupe keys.
+
+### Saved map views and favorites
+
+Both groups are authenticated personal data owned by the current user and
+return JSON with `Cache-Control: no-store`. Rows are scoped by the session
+user; another user's map-view id is a `404 map_view_not_found`, and favorites
+are keyed by `(user_id, entity_type, entity_key)` so two users can favorite the
+same entity independently. All mutations require the CSRF header.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/me/map-views` | List the current user's saved map views as `{"items":[...]}` ordered case-insensitively by name. |
+| `POST` | `/api/v1/me/map-views` | Create a view from `{"name","query"}`; `201` with the saved view. |
+| `PATCH` | `/api/v1/me/map-views/{id}` | Update `name` and/or `query`; `200` with the saved view. |
+| `DELETE` | `/api/v1/me/map-views/{id}` | Delete an owned view; `204`. |
+| `GET` | `/api/v1/me/favorites?entity_type=` | List the current user's favorites as `{"items":[...]}`; optional `entity_type` filter. |
+| `PUT` | `/api/v1/me/favorites/{entity_type}/{entity_key}` | Add a favorite idempotently (`201` created, `200` already present). |
+| `DELETE` | `/api/v1/me/favorites/{entity_type}/{entity_key}` | Remove a favorite idempotently (`204`, also when absent). |
+
+A saved view is `{id, name, query, created_at, updated_at}`. `name` is trimmed
+and must be 1–80 characters; duplicate names are rejected case-insensitively
+with `409 map_view_name_taken`. `query` must be at most 2000 characters, must
+not start with `?`, and may contain only the `MAP_SEARCH_PARAM_KEYS` allowlist
+from `frontend/src/features/map/mapSearch.ts`: `as_of`, `panel`, `station`,
+`live`, `bts`, `lat`, `lon`, `z`, `layers`, and `panel_closed` (the BTS `site`
+detail selection is session-only and not accepted). Unknown or duplicate keys
+return `422 invalid_view_query`; invalid names return `422 invalid_view_name`;
+an empty PATCH returns `422 invalid_view_update`; invalid fields on PATCH use
+the same codes as create. Each user may save at most 50 views; exceeding the
+cap returns `409 map_view_limit_reached`.
+
+A favorite is `{entity_type, entity_key, label, subtitle, available,
+created_at}`. `entity_type` must be `STATION`, `BTS_SITE`, or `REPEATER`
+(otherwise `422 invalid_entity_type`). Keys are validated and normalized at
+write time: `STATION` and `REPEATER` use UUIDs (canonical lowercase), and
+`BTS_SITE` uses `^(uke:[0-9a-f]{16}|cell:[0-9]+)$`; malformed keys return
+`422 invalid_favorite_entity_key`. `PUT` requires the entity to currently exist
+in `stations`, `bts_sites`, or `live_repeaters` respectively, otherwise it
+returns `404 favorite_entity_not_found`. Repeating a `PUT` is idempotent
+(`200`, original `created_at`); each user may hold at most 200 favorites, with
+`409 favorite_limit_reached` for a new row past the cap. Labels are resolved at
+read time without selecting raw payloads: `STATION` uses
+`COALESCE(station_name, callsign, id)`, `BTS_SITE` uses `site_key` with
+`operator_key` as `subtitle`, and `REPEATER` uses
+`COALESCE(callsign, name, id)`; `subtitle` is `location_name` for stations and
+repeaters (nullable). If the underlying entity disappears (for example an
+expired/deleted live repeater or rebuilt BTS site), the favorite remains
+listed with `available=false` and `label`/`subtitle` null until the owner
+removes it. Favorites and views cascade when the owning user is deleted.
 
 ### Channel scanner
 

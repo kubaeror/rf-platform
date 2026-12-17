@@ -223,6 +223,10 @@ GRANT SELECT ON TABLE bts_site_events TO rf_api;
 -- matcher only reads the table (see its grant list below). The D01 admin
 -- match overrides follow the same shape: API-owned CRUD (including the soft
 -- revoke UPDATE) with the generic-loop DML grant, matcher SELECT only.
+-- 0046 personal saved map views and user favorites are API-owned. The
+-- generic rf_api DML loop above grants SELECT/INSERT/UPDATE/DELETE on both
+-- tables and the rf_backup loop grants SELECT; every other service role is
+-- denied by its explicit list below. No new roles or sequences are needed.
 -- PostGIS gives PUBLIC SELECT on its informational catalog views. They are
 -- not part of any service role's matrix; rf_api/rf_backup get their grants
 -- from the relation loops above.

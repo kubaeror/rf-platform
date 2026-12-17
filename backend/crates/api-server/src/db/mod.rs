@@ -21,6 +21,7 @@ pub mod lorawan;
 pub mod los;
 pub mod manual_imports;
 pub mod maritime;
+pub mod me;
 pub mod mesh;
 pub mod nearby;
 pub mod propagation;

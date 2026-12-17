@@ -17,7 +17,9 @@ matcher SELECT only); migration `0043` adds the API-owned
 `bts_match_overrides` review decisions (API CRUD, matcher SELECT only);
 migration `0044` adds the append-only `bts_site_events` history stream, its
 `alert_scan_state` cursor, and the `BTS_SITE` alert entity type (matcher
-append/prune, watchdog and API SELECT only). The
+append/prune, watchdog and API SELECT only); migration `0046` adds the
+API-owned personal `saved_map_views` and `user_favorites` tables (API DML,
+backup SELECT, all other roles denied). The
 Coolify
 owner is the PostGIS superuser, so this works there; a managed owner without
 `CREATEROLE` fails the migration.
@@ -26,7 +28,7 @@ owner is the PostGIS superuser, so this works there; a managed owner without
 
 | Role | Used by | Access |
 | --- | --- | --- |
-| `rf_api` | API server | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on every public table, view, and materialized view except the bookkeeping tables, the SELECT-only `bts_site_aliases` alias table (migration 0041), and the SELECT-only `bts_site_events` history stream (migration 0044); the DML set includes the API-owned `bts_operator_mnc_aliases` admin map (migration 0042) and the API-owned `bts_match_overrides` review decisions (migration 0043); `SELECT` on `_sqlx_migrations` and `spatial_ref_sys`; `USAGE/SELECT` on sequences. No `CREATE`, no `TRUNCATE`, no `TEMP`. |
+| `rf_api` | API server | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on every public table, view, and materialized view except the bookkeeping tables, the SELECT-only `bts_site_aliases` alias table (migration 0041), and the SELECT-only `bts_site_events` history stream (migration 0044); the DML set includes the API-owned `bts_operator_mnc_aliases` admin map (migration 0042) and the API-owned `bts_match_overrides` review decisions (migration 0043) and the API-owned personal `saved_map_views` and `user_favorites` tables (migration 0046); `SELECT` on `_sqlx_migrations` and `spatial_ref_sys`; `USAGE/SELECT` on sequences. No `CREATE`, no `TRUNCATE`, no `TEMP`. |
 | `rf_ingestor` | Scheduled ingest | `CONNECT`; `USAGE` on `public`; `TEMP`; DML on `stations`, `station_channels`, `station_sources`, `station_history`, `network_sites`, `operators`, `admin_boundaries`, `ingest_runs`, `registry_entries`, `reference_channels`, `reference_sectors`, `pkp_lines`, `pkp_gsm_r_segments`; `INSERT` on `station_state_history`, `station_channel_state_history`, `network_site_state_history`, `station_source_state_history`; `SELECT` on `city_centroids`, `city_centroid_unique`, and `spatial_ref_sys` (the PostGIS SRID catalog used to transform RADIOLINK permit coordinates); `USAGE/SELECT` on sequences. No access to `users`, `sessions`, or `watchdogs`. |
 | `rf_live` | Live workers | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on `live_repeaters`, `live_repeater_history`, `live_sondes`, `sonde_positions`, `web_sdr_receivers`, `web_sdr_checks`, `worker_heartbeats`; `SELECT` on `worker_catalog`; `SELECT/INSERT/DELETE` on `worker_runs`; `USAGE/SELECT` on sequences. No access to `source_catalog`, `users`, or `sessions`; no station history writes. |
 | `rf_watchdog` | Watchdog | `CONNECT`; `USAGE` on `public`; DML on `watchdogs`, `alert_events`, `alert_scan_state`; `SELECT` on `worker_heartbeats`, `station_history`, `station_channel_state_history`, `live_repeater_history`, `live_repeaters`, `ingest_runs`, `stations` (channel alerts read the current station row), and `bts_site_events` (migration 0044); `USAGE/SELECT` on sequences. No writes to `users` or `sessions`; no history, BTS-event, or heartbeat writes. |
@@ -73,6 +75,26 @@ change stream: `BTS_NEW`, `BTS_CHANGED`, `BTS_MATCH_CHANGED`, and
   `bts_site_events` for the changes feed and station diff. No table, sequence,
   or privilege changes are introduced, so the role matrix above is unchanged.
 
+## Saved map views and favorites (migration 0046)
+
+`saved_map_views` and `user_favorites` are API-owned personal tables:
+
+- `saved_map_views` stores up to 50 named map queries per user (case-insensitive
+  unique name per user, `btrim(name) <> ''`, query length ≤ 2000). A
+  `BEFORE UPDATE` trigger uses the shared `set_updated_at()` function.
+- `user_favorites` stores up to 200 idempotent favorites per user keyed by
+  `(user_id, entity_type, entity_key)` with `entity_type` in
+  `STATION`/`BTS_SITE`/`REPEATER` and key length 1–128. It has no foreign key
+  to the current entity tables; the API resolves labels and availability at
+  read time and removes both tables' rows on user delete via cascade.
+- `rf_api` gets `SELECT/INSERT/UPDATE/DELETE` on both tables (guarded by
+  `pg_roles` in the migration because bootstrap may run later). `rf_backup`
+  gets `SELECT` from the generic relation loop. `rf_ingestor`, `rf_live`,
+  `rf_watchdog`, `rf_maint`, and `rf_bts_matcher` have no access; the bootstrap
+  and `check-db-roles.sh` converge and assert the same matrix with no new roles
+  or sequences.
+
+## Role convergence
 ## Role convergence
 
 Every run creates a missing role with `\gexec` and converges an existing one
