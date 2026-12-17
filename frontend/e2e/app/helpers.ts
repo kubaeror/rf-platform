@@ -336,3 +336,61 @@ export function isDesktopViewport(page: Page): boolean {
   const viewport = page.viewportSize()
   return (viewport?.width ?? 0) >= 1024
 }
+
+/**
+ * Adds both fixture stations to the ephemeral comparison and opens the
+ * comparison sheet. Returns the visible dialog for further assertions.
+ */
+export async function openComparePanel(page: Page) {
+  await gotoFixture(page, '/map?station=station-1&panel=stations')
+  await expect(page.getByTestId('map-shell')).toBeVisible()
+  await expect(page.getByTestId('map-loading')).toHaveCount(0, {
+    timeout: 15_000,
+  })
+  await expect(page.getByTestId('map-error')).toHaveCount(0)
+
+  await expect(
+    page.getByRole('button', { name: 'Dodaj do porównania' }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Dodaj do porównania' }).click()
+  await expect(
+    page.getByRole('button', { name: 'Usuń z porównania' }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Zamknij panel' }).click()
+  await expect(
+    page.getByRole('dialog', { name: 'Panel analizy' }),
+  ).toHaveCount(0)
+
+  await page.keyboard.press('Control+k')
+  const palette = page.getByRole('dialog', {
+    name: 'Wyszukiwanie globalne',
+  })
+  await expect(palette).toBeVisible()
+  await palette.getByRole('combobox').fill('Kraków')
+  const option = palette.getByRole('option', { name: /Kraków RRL/ })
+  await expect(option).toBeVisible()
+  await option.click()
+
+  await expect(
+    page.getByRole('heading', { level: 2, name: 'Kraków RRL' }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Dodaj do porównania' }).click()
+  await expect(
+    page.getByRole('button', { name: 'Usuń z porównania' }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Zamknij panel' }).click()
+  await expect(
+    page.getByRole('dialog', { name: 'Panel analizy' }),
+  ).toHaveCount(0)
+
+  const bar = page.getByTestId('compare-bar')
+  await expect(bar).toBeVisible()
+  await bar.getByRole('button', { name: 'Porównaj (2)' }).click()
+
+  const dialog = page.getByRole('dialog', { name: 'Porównanie stacji' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByText('Warszawa RRL')).toBeVisible()
+  await expect(dialog.getByText('Kraków RRL')).toBeVisible()
+  await expect(dialog.getByText(/145,500 MHz/)).toBeVisible()
+  return dialog
+}

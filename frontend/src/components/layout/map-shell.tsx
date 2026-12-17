@@ -1,12 +1,13 @@
-import { useState, type ReactNode } from 'react'
+import { useCallback, useState, type ReactNode } from 'react'
 import { Link, Outlet } from 'react-router-dom'
-import { PanelLeftClose, PanelLeftOpen, RadioTower } from 'lucide-react'
+import { PanelLeftClose, PanelLeftOpen, RadioTower, Search } from 'lucide-react'
 
 import { MobileBottomNav } from '@/components/layout/mobile-bottom-nav'
 import { SidebarNav } from '@/components/layout/sidebar-nav'
 import { ShellMainContext } from '@/components/layout/shell-main-context'
 import { UserMenu } from '@/components/layout/user-menu'
 import { Button } from '@/components/ui/button'
+import { SearchPalette, useSearchPaletteShortcut } from '@/features/search/SearchPalette'
 import { ThemeToggle } from '@/theme/ThemeToggle'
 import { useTheme } from '@/theme/ThemeProvider'
 import { cn } from '@/lib/utils'
@@ -27,7 +28,10 @@ export interface MapShellProps {
 
 export function MapShell({ children, overlay, className }: MapShellProps) {
   const [collapsed, setCollapsed] = useState(true)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const openSearch = useCallback(() => setSearchOpen(true), [])
   const { theme } = useTheme()
+  useSearchPaletteShortcut(openSearch)
 
   return (
     <div
@@ -109,6 +113,16 @@ export function MapShell({ children, overlay, className }: MapShellProps) {
           role="banner"
           className="absolute top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-30 flex items-center gap-1 rounded-lg border border-border bg-background/90 p-1 shadow-sm backdrop-blur supports-backdrop-filter:bg-background/75"
         >
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-label="Szukaj (Ctrl+K)"
+            onClick={openSearch}
+          >
+            <Search aria-hidden="true" />
+            <span className="hidden sm:inline">Szukaj</span>
+          </Button>
           <ThemeToggle />
           <UserMenu />
         </header>
@@ -133,7 +147,8 @@ export function MapShell({ children, overlay, className }: MapShellProps) {
         </ShellMainContext.Provider>
       </div>
 
-      <MobileBottomNav />
+      <MobileBottomNav onSearchOpen={openSearch} />
+      <SearchPalette open={searchOpen} onOpenChange={setSearchOpen} />
     </div>
   )
 }

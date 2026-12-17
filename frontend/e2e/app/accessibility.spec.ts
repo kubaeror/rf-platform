@@ -6,6 +6,7 @@ import {
   gotoFixture,
   isDesktopViewport,
   isMobileViewport,
+  openComparePanel,
   prepareFixturePage,
   waitForRouteReady,
   watchPageIssues,
@@ -251,6 +252,27 @@ test.describe('keyboard navigation and focus management', () => {
     await expect(sheet).toHaveCount(0)
     await expect(trigger).toBeFocused()
 
+    issues.expectClean()
+  })
+
+  test('station comparison sheet fits the viewport and passes axe', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    const dialog = await openComparePanel(page)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await expect(
+      dialog.getByRole('button', { name: 'Zamknij', exact: true }),
+    ).toBeVisible()
+    await expect(
+      dialog.getByRole('button', { name: 'Wyczyść porównanie' }),
+    ).toBeVisible()
+
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
     issues.expectClean()
   })
 

@@ -41,9 +41,24 @@ const MapShell = lazy(() =>
 const MapPage = lazy(() =>
   import('@/routes/MapPage').then((module) => ({ default: module.MapPage })),
 )
+const DashboardPage = lazy(() =>
+  import('@/features/dashboard/DashboardPage').then((module) => ({
+    default: module.DashboardPage,
+  })),
+)
 const WatchdogsPage = lazy(() =>
   import('@/features/watchdogs/WatchdogsPage').then((module) => ({
     default: module.WatchdogsPage,
+  })),
+)
+const ToolsPage = lazy(() =>
+  import('@/features/tools/ToolsPage').then((module) => ({
+    default: module.ToolsPage,
+  })),
+)
+const AboutPage = lazy(() =>
+  import('@/features/about/AboutPage').then((module) => ({
+    default: module.AboutPage,
   })),
 )
 const AnalyticsPage = lazy(() =>
@@ -264,10 +279,6 @@ export const appRoutes: RouteObject[] = [
         errorElement: <RouteErrorPage />,
         children: [
           {
-            index: true,
-            element: <Navigate to="/map" replace />,
-          },
-          {
             element: lazyRoute(<MapShell />),
             errorElement: <RouteErrorPage />,
             children: [
@@ -281,6 +292,10 @@ export const appRoutes: RouteObject[] = [
             element: lazyRoute(<AppShell />),
             errorElement: <RouteErrorPage />,
             children: [
+              pageRoute('', <DashboardPage />, {
+                title: 'Pulpit',
+                breadcrumb: 'Pulpit',
+              }),
               pageRoute('/analytics', <AnalyticsPage />, {
                 title: 'Pokrycie',
                 breadcrumb: 'Pokrycie',
@@ -288,6 +303,14 @@ export const appRoutes: RouteObject[] = [
               pageRoute('/watchdogs', <WatchdogsPage />, {
                 title: 'Watchdogi',
                 breadcrumb: 'Watchdogi',
+              }),
+              pageRoute('/tools', <ToolsPage />, {
+                title: 'Narzędzia',
+                breadcrumb: 'Narzędzia',
+              }),
+              pageRoute('/about', <AboutPage />, {
+                title: 'O platformie',
+                breadcrumb: 'O platformie',
               }),
               {
                 path: '/open-data',

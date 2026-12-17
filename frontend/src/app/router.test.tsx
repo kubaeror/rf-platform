@@ -337,6 +337,150 @@ describe('app router error handling', () => {
   })
 })
 
+describe('app router dashboard route', () => {
+  function installDashboardHandlers() {
+    server.use(
+      http.get('/api/v1/analytics/coverage', () =>
+        HttpResponse.json({
+          generated_at: '2026-12-14T12:00:00Z',
+          totals: {
+            stations: 12,
+            geolocated: 9,
+            channels: 20,
+            operators: 3,
+            sources: 2,
+          },
+          by_source: [],
+          by_band: [],
+          by_operator: [],
+          by_region: [],
+          quality: {
+            missing_location: 3,
+            missing_operator: 1,
+            unknown_quality: 2,
+            stale_sources: 1,
+          },
+          freshness: [
+            {
+              source: 'OPENCELLID',
+              data_freshness: 'DAILY',
+              last_success_at: '2026-12-14T12:00:00Z',
+              stale: false,
+            },
+          ],
+        }),
+      ),
+      http.get('/api/v1/propagation/summary', () =>
+        HttpResponse.json({
+          source_key: 'NOAA_SWPC',
+          generated_at: '2026-12-14T12:00:00Z',
+          geomagnetic: {
+            source_key: 'NOAA_SWPC',
+            as_of: '2026-12-14T12:00:00Z',
+            stale: false,
+            kp_estimated: 5.33,
+            kp_estimated_at: '2026-12-14T12:00:00Z',
+            kp_3h: 4.67,
+            kp_3h_valid_at: '2026-12-14T06:00:00Z',
+          },
+          scales: {
+            source_key: 'NOAA_SWPC',
+            as_of: '2026-12-14T12:00:00Z',
+            stale: false,
+            valid_on: '2026-12-14',
+            lead_day: 0,
+            r_scale: 0,
+            r_text: 'none',
+            s_scale: 0,
+            s_text: 'none',
+            g_scale: 0,
+            g_text: 'none',
+          },
+          solar_wind: {
+            source_key: 'NOAA_SWPC',
+            as_of: '2026-12-14T12:00:00Z',
+            stale: false,
+            speed_kms: 558,
+            density_pcm3: 6.4,
+            bt_nt: 10,
+            bz_nt: -5.2,
+          },
+          xray: {
+            source_key: 'NOAA_SWPC',
+            as_of: '2026-12-14T12:00:00Z',
+            stale: false,
+            class: 'B7.6',
+            flux_wm2: 6e-7,
+          },
+          proton: {
+            source_key: 'NOAA_SWPC',
+            as_of: '2026-12-14T12:00:00Z',
+            stale: false,
+            ge10mev_pfu: 0.228,
+          },
+          drap: {
+            source_key: 'NOAA_SWPC',
+            as_of: '2026-12-14T12:00:00Z',
+            stale: false,
+            poland_haf_max_mhz: 12.5,
+            poland_haf_mean_mhz: 7.5,
+          },
+          f107: {
+            source_key: 'NOAA_SWPC',
+            as_of: '2026-12-13T20:00:00Z',
+            stale: false,
+            sfu: 127,
+          },
+          alerts: {
+            source_key: 'NOAA_SWPC',
+            as_of: '2026-12-14T12:00:00Z',
+            stale: false,
+            alerts: [],
+          },
+        }),
+      ),
+      http.get('/api/v1/live/summary', () =>
+        HttpResponse.json({
+          repeaters: 4,
+          sondes: 2,
+          web_sdrs: 7,
+          mesh_nodes: { total: 9, meshtastic: 5, meshcore: 4 },
+          last_repeater_update: '2026-12-14T12:00:00Z',
+          last_sonde_update: '2026-12-14T12:00:00Z',
+          last_web_sdr_check: '2026-12-14T12:00:00Z',
+        }),
+      ),
+      http.get('/api/v1/watchdogs/events', () =>
+        HttpResponse.json({ items: [], total: 0, limit: 5, offset: 0 }),
+      ),
+    )
+  }
+
+  it('renders the Pulpit dashboard at / without redirecting to /map', async () => {
+    installDashboardHandlers()
+    const { router } = renderApp({ route: '/', user: USER })
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Pulpit' }),
+    ).toBeInTheDocument()
+    expect(await screen.findByTestId('dashboard-kpi-stations')).toBeInTheDocument()
+    expect(router.state.location.pathname).toBe('/')
+    await waitFor(() => {
+      expect(document.title).toBe('Pulpit — RF Platform')
+    })
+  })
+
+  it('keeps /map rendering the map shell', async () => {
+    const { router } = renderApp({ route: '/map', user: USER })
+
+    expect(await screen.findByTestId('map-shell')).toBeInTheDocument()
+    expect(router.state.location.pathname).toBe('/map')
+    await waitFor(() => {
+      expect(document.title).toBe('Mapa — RF Platform')
+    })
+  })
+})
+
 describe('app router metadata and 404', () => {
   it('updates document.title on navigation using route handles', async () => {
     const { router } = renderApp({ route: '/admin/users', user: USER })

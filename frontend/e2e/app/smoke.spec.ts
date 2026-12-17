@@ -85,16 +85,167 @@ test.describe('fixture route smoke and axe', () => {
     await expectNoSeriousAxeViolations(page)
   })
 
-  test('root and open-data index redirects reach their default routes', async ({
+  test('global search palette opens with Ctrl+K on /map and /bts, navigates to a result, and passes axe', async ({
     page,
   }) => {
     await prepareFixturePage(page, { auth: true })
     const issues = watchPageIssues(page)
 
-    await gotoFixture(page, '/')
-    await expect(page).toHaveURL(/\/map$/)
-    await waitForRouteReady(page, { region: 'Mapa stacji' })
+    for (const path of ['/map', '/bts']) {
+      await gotoFixture(page, path)
+      if (path === '/map') {
+        await waitForRouteReady(page, { region: 'Mapa stacji' })
+      } else {
+        await waitForRouteReady(page, { heading: 'BTS — stacje bazowe' })
+      }
+
+      await expect(
+        page.getByRole('button', { name: 'Szukaj (Ctrl+K)' }),
+      ).toBeVisible()
+
+      await page.keyboard.press('Control+k')
+      const dialog = page.getByRole('dialog', {
+        name: 'Wyszukiwanie globalne',
+      })
+      await expect(dialog).toBeVisible()
+      const combobox = dialog.getByRole('combobox', {
+        name: 'Szukaj w portalu',
+      })
+      await expect(combobox).toBeFocused()
+      await expectNoHorizontalOverflow(page)
+
+      await combobox.fill('Warszawa')
+      await expect(
+        dialog.getByRole('option', { name: /Warszawa RRL/ }),
+      ).toBeVisible()
+      await expect(
+        dialog.getByRole('group', { name: 'Stacje' }),
+      ).toBeVisible()
+      await expect(dialog.getByRole('group', { name: 'BTS' })).toBeVisible()
+      await expect(
+        dialog.getByRole('group', { name: 'Radiofonia' }),
+      ).toBeVisible()
+      await expect(
+        dialog.getByRole('group', { name: 'Sieci amatorskie' }),
+      ).toBeVisible()
+      await expectNoSeriousAxeViolations(page)
+
+      await combobox.press('Enter')
+      await expect(dialog).toHaveCount(0)
+      await expect(page).toHaveURL(
+        /\/map\?station=station-1&layers=stations$/,
+      )
+    }
+
+    issues.expectClean()
+  })
+
+  test('tools page computes Maidenhead locator, link budget, and map link client-side', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/tools')
+    await waitForRouteReady(page, { heading: 'Narzędzia' })
+
+    await expect(page.getByTestId('tools-locator-output')).toHaveText(
+      'KO02mf',
+    )
+    await expect(page.getByTestId('tools-coord-dms')).toHaveText(
+      `52°13'46.9"N 21°00'43.9"E`,
+    )
+    await expect(page.getByTestId('tools-link-audibility')).toHaveText(
+      'W zasięgu',
+    )
+    await expect(page.getByTestId('tools-distance')).toContainText(/252/)
+    await expect(
+      page.getByRole('link', { name: 'Pokaż na mapie' }),
+    ).toHaveAttribute('href', '/map?lat=52.2297&lon=21.0122&z=11')
+
+    await page.getByLabel('Lokator Maidenhead').fill('JO90xb')
+    await expect(page.getByTestId('tools-locator-center')).toContainText(/50/)
+
     await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
+  test('map measurement tool measures the distance between two clicks', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/map')
+    await waitForRouteReady(page, { region: 'Mapa stacji' })
+
+    await page.getByRole('button', { name: 'Pomiar' }).click()
+    const panel = page.getByTestId('measure-panel')
+    await expect(panel).toBeVisible()
+    await expect(
+      panel.getByRole('radiogroup', { name: 'Tryb pomiaru' }),
+    ).toBeVisible()
+
+    const canvas = page.getByTestId('map-canvas')
+    const box = await canvas.boundingBox()
+    expect(box).not.toBeNull()
+    await page.mouse.click(box!.x + box!.width * 0.52, box!.y + box!.height * 0.3)
+    await expect(panel).toContainText(/punkt B/i)
+    await page.mouse.click(box!.x + box!.width * 0.6, box!.y + box!.height * 0.42)
+    await expect(page.getByTestId('measure-distance')).toBeVisible()
+    await expect(page.getByTestId('measure-distance')).toContainText(/km|m/i)
+    await expect(page.getByTestId('measure-azimuth-ab')).toContainText('°')
+
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
+  test('about sources tab shows licences, statuses, attribution, and safe links', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/about?sekcja=zrodla')
+    await waitForRouteReady(page, { heading: 'O platformie' })
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Źródła i licencje' }),
+    ).toBeVisible()
+
+    await expect(page.getByText('Cell tower data from OpenCellID')).toBeVisible()
+    await expect(page.getByTestId('about-source-RRL')).toContainText(
+      'RRL registry',
+    )
+    await expect(page.getByTestId('about-source-PEERINGDB')).toContainText(
+      'Oczekuje na zgodę',
+    )
+    await expect(page.getByTestId('about-source-DVREF')).not.toContainText(
+      'javascript:',
+    )
+    await expect(
+      page.getByText('Dane referencyjne — nie do nawigacji').first(),
+    ).toBeVisible()
+    await expect(
+      page.getByRole('link', {
+        name: 'Regulamin źródła: RRL registry',
+      }),
+    ).toHaveAttribute('href', 'https://dane.gov.pl/pl/dataset/1070')
+    await expect(
+      page.getByRole('link', { name: /listę linków zewnętrznych/i }),
+    ).toHaveAttribute('href', '/open-data/external')
+
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
+  test('open-data index redirect reaches its default route', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
 
     await gotoFixture(page, '/open-data')
     await expect(page).toHaveURL(/\/open-data\/operators$/)

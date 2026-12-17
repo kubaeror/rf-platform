@@ -10,14 +10,15 @@ import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
  * right corner (with a 352px cap on wider screens).
  *
  * Vertical reservations:
- * - top: below the top-left map controls on narrow screens (11rem), below the
- *   search button once the panel no longer overlaps the left controls (md);
+ * - top: below the stacked top-left map controls on narrow screens (14rem,
+ *   including the coarse-pointer 44px tool buttons), below the search button
+ *   once the panel no longer overlaps the left controls (md);
  * - bottom: above the mobile time-travel pill and 56px bottom nav (12rem),
  *   above the single-row time-travel pill on tablet (sm), and above the
  *   desktop time-travel pill once the bottom nav hides (lg).
  */
 export const MAP_POPOVER_SAFE_AREA_CLASS =
-  'pointer-events-none absolute inset-x-3 top-[11rem] bottom-[calc(12rem+env(safe-area-inset-bottom))] z-40 flex items-end justify-end sm:bottom-[calc(9.5rem+env(safe-area-inset-bottom))] md:top-[7rem] lg:bottom-[4.75rem]'
+  'pointer-events-none absolute inset-x-3 top-[14rem] bottom-[calc(12rem+env(safe-area-inset-bottom))] z-40 flex items-end justify-end sm:bottom-[calc(9.5rem+env(safe-area-inset-bottom))] md:top-[7rem] lg:bottom-[4.75rem]'
 
 /** Scrollable popover panel; the header and close button stay visible. */
 export const MAP_POPOVER_PANEL_CLASS =

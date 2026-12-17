@@ -89,7 +89,7 @@ import {
 } from '@/lib/lorawan'
 import { formatDateTime } from '@/lib/format'
 import { server } from '@/test/msw'
-import { renderWithProviders } from '@/test/render'
+import { getRenderedMapUi, renderWithProviders } from '@/test/render'
 import { ThemeProvider, useTheme } from '@/theme/ThemeProvider'
 import type {
   BtsSiteDetail,
@@ -99,6 +99,7 @@ import type {
   StationDetail,
 } from '@/types/api'
 
+import { MapShellControls } from './MapShellControls'
 import { MapView, type MapHandle, type MapViewProps } from './MapView'
 import {
   BTS_SITES_LAYER_MIN_ZOOM,
@@ -485,6 +486,18 @@ beforeEach(() => {
   mocks.sources['scan-area'] = { setTiles: vi.fn(), setData: vi.fn() }
   mocks.sources['los-line'] = { setTiles: vi.fn(), setData: vi.fn() }
   mocks.sources['sonde-track'] = { setTiles: vi.fn(), setData: vi.fn() }
+  mocks.sources[OVERLAY_SOURCE_IDS.measureLine] = {
+    setTiles: vi.fn(),
+    setData: vi.fn(),
+  }
+  mocks.sources[OVERLAY_SOURCE_IDS.measureCircle] = {
+    setTiles: vi.fn(),
+    setData: vi.fn(),
+  }
+  mocks.sources[OVERLAY_SOURCE_IDS.measurePoints] = {
+    setTiles: vi.fn(),
+    setData: vi.fn(),
+  }
   mocks.sources[OVERLAY_SOURCE_IDS.drapHaf] = {
     setTiles: vi.fn(),
     setData: vi.fn(),
@@ -2386,6 +2399,189 @@ describe('MapView', () => {
       const last =
         mocks.sources['sonde-track']?.setData.mock.calls.at(-1)?.[0]
       expect(last?.features).toHaveLength(0)
+    })
+  })
+
+  it('lets the armed measure tool own clicks without opening popups', async () => {
+    const onMapPoint = vi.fn()
+    const onSelectStation = vi.fn()
+    const onSelectLive = vi.fn()
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { id: 'station-1' },
+        layer: { id: LAYER_IDS.stationCircles },
+      },
+    ])
+
+    render(
+      <MapView
+        {...makeProps({
+          tool: 'measure',
+          measure: { mode: 'distance', points: [], radiusKm: null },
+          onMapPoint,
+          onSelectStation,
+          onSelectLive,
+        })}
+      />,
+    )
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.1, lng: 21.3 },
+    })
+
+    expect(onMapPoint).toHaveBeenCalledWith({ lat: 52.1, lon: 21.3 })
+    expect(onSelectStation).not.toHaveBeenCalled()
+    expect(onSelectLive).not.toHaveBeenCalled()
+    expect(mocks.popup.addTo).not.toHaveBeenCalled()
+  })
+
+  it('adds, updates and removes the measurement overlay without touching the base layers', async () => {
+    const props = makeProps()
+    const { rerender } = render(<MapView {...props} />)
+    await waitForMap()
+
+    expect(mocks.map.addSource).not.toHaveBeenCalledWith(
+      OVERLAY_SOURCE_IDS.measureLine,
+      expect.anything(),
+    )
+
+    rerender(
+      <MapView
+        {...props}
+        tool="measure"
+        measure={{
+          mode: 'distance',
+          points: [
+            { lat: 52.1, lon: 21.1 },
+            { lat: 52.3, lon: 21.4 },
+          ],
+          radiusKm: null,
+        }}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.addSource).toHaveBeenCalledWith(
+        OVERLAY_SOURCE_IDS.measureLine,
+        expect.objectContaining({ type: 'geojson' }),
+      )
+    })
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      OVERLAY_SOURCE_IDS.measureCircle,
+      expect.objectContaining({ type: 'geojson' }),
+    )
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      OVERLAY_SOURCE_IDS.measurePoints,
+      expect.objectContaining({ type: 'geojson' }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.measureLine,
+        type: 'line',
+        source: OVERLAY_SOURCE_IDS.measureLine,
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.measureCircle,
+        type: 'line',
+        source: OVERLAY_SOURCE_IDS.measureCircle,
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.measurePoints,
+        type: 'circle',
+        source: OVERLAY_SOURCE_IDS.measurePoints,
+      }),
+    )
+
+    await waitFor(() => {
+      const line =
+        mocks.sources[OVERLAY_SOURCE_IDS.measureLine]?.setData.mock.calls.at(
+          -1,
+        )?.[0]
+      expect(line?.features).toHaveLength(1)
+      expect(line?.features[0]?.geometry).toEqual({
+        type: 'LineString',
+        coordinates: [
+          [21.1, 52.1],
+          [21.4, 52.3],
+        ],
+      })
+      const points =
+        mocks.sources[OVERLAY_SOURCE_IDS.measurePoints]?.setData.mock.calls.at(
+          -1,
+        )?.[0]
+      expect(points?.features).toHaveLength(2)
+      const circle =
+        mocks.sources[OVERLAY_SOURCE_IDS.measureCircle]?.setData.mock.calls.at(
+          -1,
+        )?.[0]
+      expect(circle?.features).toHaveLength(0)
+    })
+
+    rerender(
+      <MapView
+        {...props}
+        tool="measure"
+        measure={{
+          mode: 'radius',
+          points: [{ lat: 52.1, lon: 21.1 }],
+          radiusKm: 10,
+        }}
+      />,
+    )
+
+    await waitFor(() => {
+      const circle =
+        mocks.sources[OVERLAY_SOURCE_IDS.measureCircle]?.setData.mock.calls.at(
+          -1,
+        )?.[0]
+      expect(circle?.features).toHaveLength(1)
+      expect(circle?.features[0]?.geometry.coordinates[0]).toHaveLength(65)
+      const line =
+        mocks.sources[OVERLAY_SOURCE_IDS.measureLine]?.setData.mock.calls.at(
+          -1,
+        )?.[0]
+      expect(line?.features).toHaveLength(0)
+      const points =
+        mocks.sources[OVERLAY_SOURCE_IDS.measurePoints]?.setData.mock.calls.at(
+          -1,
+        )?.[0]
+      expect(points?.features).toHaveLength(1)
+    })
+
+    rerender(<MapView {...props} tool="none" measure={null} />)
+
+    await waitFor(() => {
+      expect(mocks.map.removeLayer).toHaveBeenCalledWith(
+        LAYER_IDS.measureLine,
+      )
+      expect(mocks.map.removeLayer).toHaveBeenCalledWith(
+        LAYER_IDS.measureCircle,
+      )
+      expect(mocks.map.removeLayer).toHaveBeenCalledWith(
+        LAYER_IDS.measurePoints,
+      )
+      expect(mocks.map.removeSource).toHaveBeenCalledWith(
+        OVERLAY_SOURCE_IDS.measureLine,
+      )
+      expect(mocks.map.removeSource).toHaveBeenCalledWith(
+        OVERLAY_SOURCE_IDS.measureCircle,
+      )
+      expect(mocks.map.removeSource).toHaveBeenCalledWith(
+        OVERLAY_SOURCE_IDS.measurePoints,
+      )
+    })
+    await waitFor(() => {
+      const line =
+        mocks.sources[OVERLAY_SOURCE_IDS.measureLine]?.setData.mock.calls.at(
+          -1,
+        )?.[0]
+      expect(line?.features).toHaveLength(0)
     })
   })
 
@@ -5867,6 +6063,124 @@ describe('BTS map deep link', () => {
     await waitFor(() => {
       expect(new URLSearchParams(currentSearch()).has('bts')).toBe(false)
     })
+  })
+})
+
+describe('Station compare bar', () => {
+  function compareDetail(id: string): StationDetail {
+    return {
+      id,
+      station_name: id === 'station-1' ? 'Alpha FM' : 'Beta FM',
+      callsign: id === 'station-1' ? 'SP5ABC' : 'SQ9XYZ',
+      station_kind: 'FB',
+      network_type: 'FM',
+      source_type: 'RRL',
+      status: 'ACTIVE',
+      location: { lat: 52.2297, lon: 21.0122 },
+      location_name: 'Warszawa',
+      location_precision: 'EXACT',
+      valid_to: '2027-01-01',
+      data_quality: 'HIGH',
+      permit_number: 'RRL/1',
+      permit_status: 'Ważne',
+      operator_name: id === 'station-1' ? 'Operator A' : 'Operator B',
+      teryt_code: '146501',
+      coverage_radius_km: 5,
+      point_b_location: null,
+      link_group_key: null,
+      link_length_km: null,
+      link_bearing_deg: null,
+      first_seen_snapshot: '2026-01-01',
+      last_seen_snapshot: '2026-09-30',
+      channels: [],
+      sources: [],
+    }
+  }
+
+  it('hides the compare bar when nothing is selected', () => {
+    renderWithProviders(<MapShellControls />)
+
+    expect(screen.queryByTestId('compare-bar')).not.toBeInTheDocument()
+  })
+
+  it('shows selected labels, opens the compare sheet and clears the selection', async () => {
+    server.use(
+      http.get('/api/v1/stations/:id', ({ params }) =>
+        HttpResponse.json(compareDetail(String(params.id))),
+      ),
+    )
+    const user = userEvent.setup()
+    renderWithProviders(<MapShellControls />, {
+      mapUi: {
+        asOf: '2026-09-30',
+        compareStationIds: ['station-1', 'station-2'],
+        compareStationLabels: {
+          'station-1': 'Alpha FM',
+          'station-2': 'Beta FM',
+        },
+      },
+    })
+
+    const bar = screen.getByTestId('compare-bar')
+    expect(within(bar).getByText('Alpha FM')).toBeInTheDocument()
+    expect(within(bar).getByText('Beta FM')).toBeInTheDocument()
+
+    await user.click(
+      within(bar).getByRole('button', { name: 'Porównaj (2)' }),
+    )
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Porównanie stacji',
+    })
+    expect(
+      await within(dialog).findByText(
+        'Tryb historyczny: dane na dzień 30.09.2026.',
+      ),
+    ).toBeInTheDocument()
+
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Zamknij' }),
+    )
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('dialog', { name: 'Porównanie stacji' }),
+      ).not.toBeInTheDocument()
+    })
+    expect(screen.getByTestId('compare-bar')).toBeInTheDocument()
+
+    await user.click(within(bar).getByRole('button', { name: 'Wyczyść' }))
+    await waitFor(() => {
+      expect(getRenderedMapUi().compareStationIds).toEqual([])
+    })
+    expect(screen.queryByTestId('compare-bar')).not.toBeInTheDocument()
+  })
+
+  it('hides the compare bar while measuring and restores it without losing the selection', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<MapShellControls />, {
+      mapUi: {
+        compareStationIds: ['station-1'],
+        compareStationLabels: { 'station-1': 'Alpha FM' },
+        mapTool: 'measure',
+        measure: { mode: 'distance', points: [], radiusKm: null },
+      },
+    })
+
+    expect(screen.getByTestId('measure-panel')).toBeInTheDocument()
+    expect(screen.queryByTestId('compare-bar')).not.toBeInTheDocument()
+
+    await user.click(
+      within(screen.getByTestId('measure-panel')).getByRole('button', {
+        name: 'Wyczyść',
+      }),
+    )
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('measure-panel')).not.toBeInTheDocument()
+    })
+    const bar = screen.getByTestId('compare-bar')
+    expect(within(bar).getByText('Alpha FM')).toBeInTheDocument()
+    expect(getRenderedMapUi().compareStationIds).toEqual(['station-1'])
+    expect(getRenderedMapUi().measure).toBeNull()
   })
 })
 

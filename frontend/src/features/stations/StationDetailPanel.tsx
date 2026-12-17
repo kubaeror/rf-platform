@@ -1,5 +1,6 @@
-import { ArrowLeft, Download, MapPin } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { ArrowLeft, Copy, Download, GitCompare, Link2, MapPin } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
+import { toast } from 'sonner'
 
 import { DataTable, type DataTableColumn } from '@/components/data/data-table'
 import { EmptyState } from '@/components/data/empty-state'
@@ -29,7 +30,11 @@ import {
   labelOf,
   type LabelGroup,
 } from '@/lib/labels'
-import { useMapUiActions } from '@/features/map/MapUiProvider'
+import {
+  MAX_COMPARE_STATIONS,
+  useMapUiActions,
+  useMapUiCompare,
+} from '@/features/map/MapUiProvider'
 import type {
   ChannelSummary,
   GeoPoint,
@@ -37,12 +42,17 @@ import type {
   StationDetail,
 } from '@/types/api'
 
+import { ChannelSpectrum } from './ChannelSpectrum'
 import { StationHistory } from './StationHistory'
 import {
   formatNearbyDistance,
   formatNearbyRadius,
   nearbyKindLabel,
 } from './nearby'
+import {
+  formatStationCoordinates,
+  stationPermalink,
+} from './stationLinks'
 import { useNearby, useStationDetail } from './useStations'
 
 export interface StationDetailPanelProps {
@@ -280,9 +290,12 @@ export function StationDetailPanel({
     setLosStationId,
     setLosChannelKey,
     setPanelOpen,
+    toggleCompareStation,
   } = useMapUiActions()
+  const compare = useMapUiCompare()
   const mobileSheet = useMobileSheet()
   const closePanel = useAnalysisPanelClose(() => setPanelOpen(false))
+  const [copyFeedback, setCopyFeedback] = useState('')
 
   const {
     data: station,
@@ -291,6 +304,8 @@ export function StationDetailPanel({
     error,
     refetch,
   } = useStationDetail(stationId, asOf)
+
+  const inCompare = compare.ids.includes(stationId)
 
   function handleLos(channelKey: string) {
     setLosStationId(stationId)
@@ -303,6 +318,24 @@ export function StationDetailPanel({
       station_ids: stationId,
       as_of: asOf ?? undefined,
     })
+  }
+
+  async function copyText(
+    text: string,
+    successMessage: string,
+    errorMessage: string,
+  ) {
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('clipboard unavailable')
+      }
+      await navigator.clipboard.writeText(text)
+      setCopyFeedback(successMessage)
+      toast.success(successMessage)
+    } catch {
+      setCopyFeedback(errorMessage)
+      toast.error(errorMessage)
+    }
   }
 
   const backButton = (
@@ -507,6 +540,58 @@ export function StationDetailPanel({
           <Download aria-hidden="true" />
           Eksport CHIRP
         </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={!station.location}
+          onClick={() => {
+            if (station.location) {
+              void copyText(
+                formatStationCoordinates(station.location),
+                'Skopiowano współrzędne.',
+                'Nie udało się skopiować współrzędnych.',
+              )
+            }
+          }}
+        >
+          <Copy aria-hidden="true" />
+          Kopiuj współrzędne
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            void copyText(
+              stationPermalink(stationId, asOf),
+              'Skopiowano link.',
+              'Nie udało się skopiować linku.',
+            )
+          }}
+        >
+          <Link2 aria-hidden="true" />
+          Kopiuj link
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant={inCompare ? 'default' : 'outline'}
+          aria-pressed={inCompare}
+          onClick={() => toggleCompareStation(stationId, stationName(station))}
+        >
+          <GitCompare aria-hidden="true" />
+          {inCompare ? 'Usuń z porównania' : 'Dodaj do porównania'}
+        </Button>
+        <span
+          data-testid="compare-count"
+          className="pointer-coarse:min-h-11 inline-flex items-center text-xs text-muted-foreground"
+        >
+          W porównaniu: {compare.ids.length}/{MAX_COMPARE_STATIONS}
+        </span>
+        <span role="status" aria-live="polite" className="sr-only">
+          {copyFeedback}
+        </span>
       </div>
 
       <dl className="grid min-w-0 grid-cols-1 gap-x-3 gap-y-2 rounded-lg border border-border p-3 sm:grid-cols-2">
@@ -564,6 +649,11 @@ export function StationDetailPanel({
           ariaLabel="Kanały stacji"
           empty={<EmptyState title="Brak kanałów." />}
         />
+      </section>
+
+      <section className="flex min-w-0 flex-col gap-2">
+        <h3 className="text-sm font-semibold">Widmo kanałów</h3>
+        <ChannelSpectrum channels={station.channels} />
       </section>
 
       <section className="flex min-w-0 flex-col gap-2">

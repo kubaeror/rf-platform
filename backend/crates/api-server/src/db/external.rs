@@ -90,6 +90,10 @@ pub struct ExternalOperatorFilters {
     pub status: Option<String>,
     pub q: Option<String>,
     pub nip: Option<String>,
+    /// When true, only rows whose `source_catalog` entry is enabled and
+    /// licence-approved are returned. Opt-in for unified search; the existing
+    /// list route keeps its legacy behavior.
+    pub source_gated: bool,
 }
 
 /// Filters for the unlicensed-equipment list.
@@ -98,6 +102,10 @@ pub struct EquipmentFilters {
     pub source: Option<String>,
     pub status: Option<String>,
     pub q: Option<String>,
+    /// When true, only rows whose `source_catalog` entry is enabled and
+    /// licence-approved are returned. Opt-in for unified search; the existing
+    /// list route keeps its legacy behavior.
+    pub source_gated: bool,
 }
 
 /// Filters for the broadband-archive list.
@@ -719,6 +727,14 @@ fn push_site_filters(query: &mut QueryBuilder<Postgres>, filters: &ExternalSiteF
 }
 
 fn push_operator_filters(query: &mut QueryBuilder<Postgres>, filters: &ExternalOperatorFilters) {
+    if filters.source_gated {
+        query.push(
+            " AND EXISTS ( \
+                 SELECT 1 FROM source_catalog sc \
+                 WHERE sc.key = source AND sc.enabled AND sc.license_status = 'approved' \
+             )",
+        );
+    }
     if let Some(source) = &filters.source {
         query.push(" AND source = ");
         query.push_bind(source);
@@ -741,6 +757,14 @@ fn push_operator_filters(query: &mut QueryBuilder<Postgres>, filters: &ExternalO
 }
 
 fn push_equipment_filters(query: &mut QueryBuilder<Postgres>, filters: &EquipmentFilters) {
+    if filters.source_gated {
+        query.push(
+            " AND EXISTS ( \
+                 SELECT 1 FROM source_catalog sc \
+                 WHERE sc.key = source AND sc.enabled AND sc.license_status = 'approved' \
+             )",
+        );
+    }
     if let Some(source) = &filters.source {
         query.push(" AND source = ");
         query.push_bind(source);

@@ -25,6 +25,7 @@ import { apiErrorMessage } from '@/lib/apiErrors'
 import { labelOf } from '@/lib/labels'
 import { WATCHDOG_EVENT_GROUPS } from '@/lib/watchdogLabels'
 import type {
+  GeoPoint,
   WatchdogChannelType,
   WatchdogCreateInput,
   WatchdogEventType,
@@ -134,15 +135,23 @@ type WatchdogField =
 
 type WatchdogFieldErrors = Partial<Record<WatchdogField, string>>
 
+/** Optional create-form prefill, e.g. from the map measurement panel. */
+export interface WatchdogDialogPrefill {
+  center: GeoPoint | null
+  radiusMeters: number
+}
+
 export interface WatchdogDialogProps {
   open: boolean
   watchdog?: WatchdogSummary | null
+  prefill?: WatchdogDialogPrefill | null
   onOpenChange: (open: boolean) => void
 }
 
 export function WatchdogDialog({
   open,
   watchdog,
+  prefill = null,
   onOpenChange,
 }: WatchdogDialogProps) {
   const createWatchdog = useCreateWatchdog()
@@ -191,6 +200,7 @@ export function WatchdogDialog({
   const [previousSync, setPreviousSync] = useState<{
     open: boolean
     watchdog: typeof watchdog
+    prefill: typeof prefill
   } | null>(null)
 
   // Reset the form for the record being edited, during render so the first
@@ -198,9 +208,10 @@ export function WatchdogDialog({
   if (
     !previousSync ||
     previousSync.open !== open ||
-    previousSync.watchdog !== watchdog
+    previousSync.watchdog !== watchdog ||
+    previousSync.prefill !== prefill
   ) {
-    setPreviousSync({ open, watchdog })
+    setPreviousSync({ open, watchdog, prefill })
     setError(null)
     setFieldErrors({})
     setTargetDirty(false)
@@ -244,13 +255,16 @@ export function WatchdogDialog({
         )
         setActive(watchdog.is_active)
       } else {
+        const prefillCenter = prefill?.center ?? null
         setName('')
         setChannelType('DISCORD_WEBHOOK')
         setTargetEndpoint('')
-        setAreaEnabled(false)
-        setLatitude('')
-        setLongitude('')
-        setRadiusMeters(String(DEFAULT_RADIUS_METERS))
+        setAreaEnabled(prefillCenter !== null)
+        setLatitude(prefillCenter ? String(prefillCenter.lat) : '')
+        setLongitude(prefillCenter ? String(prefillCenter.lon) : '')
+        setRadiusMeters(
+          String(prefill?.radiusMeters ?? DEFAULT_RADIUS_METERS),
+        )
         setTerytEnabled(false)
         setTerytCode('')
         setFrequencyEnabled(false)

@@ -52,8 +52,10 @@ describe('SidebarNav', () => {
     await within(nav).findByRole('group', { name: 'Administracja' })
 
     for (const groupName of [
+      'Przegląd',
       'Mapa',
       'Dane',
+      'Informacje',
       'Administracja',
       'System',
       'BTS',
@@ -65,12 +67,14 @@ describe('SidebarNav', () => {
     }
 
     const expectedLinks: Array<[string, string]> = [
+      ['Pulpit', '/'],
       ['Mapa', '/map'],
       ['BTS', '/bts'],
       ['Dane otwarte', '/open-data'],
       ['Pokrycie', '/analytics'],
       ['Watchdogi', '/watchdogs'],
       ['Propagacja', '/propagation'],
+      ['O platformie', '/about'],
       ['Status danych', '/admin/data-status'],
       ['Historia importów', '/admin/ingest-runs'],
       ['Źródła', '/admin/sources'],
@@ -98,6 +102,7 @@ describe('SidebarNav', () => {
   })
 
   it.each([
+    ['/', 'Pulpit'],
     ['/map', 'Mapa'],
     ['/bts', 'BTS'],
     ['/open-data/operators', 'Dane otwarte'],

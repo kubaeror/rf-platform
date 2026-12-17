@@ -1199,6 +1199,192 @@ describe('StationDetailPanel', () => {
       screen.getByRole('heading', { name: 'New Snapshot' }),
     ).toBeInTheDocument()
   })
+
+  it('renders the channel spectrum section alongside the textual channel table', async () => {
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => page([])),
+    )
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
+
+    renderStationPanel()
+
+    expect(
+      await screen.findByRole('heading', { name: 'Widmo kanałów' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('img', {
+        name: 'Widmo kanałów: liczba kanałów 1, zakres 448,6875 MHz – 448,6875 MHz',
+      }),
+    ).toBeInTheDocument()
+    expect(screen.getByText('chan-a')).toBeInTheDocument()
+  })
+
+  it('copies the formatted coordinates and as_of permalink with toast feedback', async () => {
+    const user = userEvent.setup()
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => page([])),
+    )
+    seedRenderedMapUi({
+      selectedStationId: 'station-1',
+      asOf: '2026-09-30',
+    })
+
+    try {
+      renderStationPanel()
+
+      await screen.findByRole('heading', { name: 'Alpha FM' })
+      await user.click(
+        screen.getByRole('button', { name: 'Kopiuj współrzędne' }),
+      )
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledWith(
+          '52.2297, 21.0122 · KO02mf',
+        )
+        expect(toast.success).toHaveBeenCalledWith(
+          'Skopiowano współrzędne.',
+        )
+      })
+
+      await user.click(screen.getByRole('button', { name: 'Kopiuj link' }))
+      await waitFor(() => {
+        expect(writeText).toHaveBeenLastCalledWith(
+          `${window.location.origin}/map?as_of=2026-09-30&station=station-1&layers=stations`,
+        )
+        expect(toast.success).toHaveBeenCalledWith('Skopiowano link.')
+      })
+    } finally {
+      Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
+  it('reports clipboard failures with a Polish error toast', async () => {
+    const user = userEvent.setup()
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: vi.fn().mockRejectedValue(new Error('denied')),
+      },
+    })
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => page([])),
+    )
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
+
+    try {
+      renderStationPanel()
+
+      await screen.findByRole('heading', { name: 'Alpha FM' })
+      await user.click(screen.getByRole('button', { name: 'Kopiuj link' }))
+      await waitFor(() => {
+        expect(toast.error).toHaveBeenCalledWith(
+          'Nie udało się skopiować linku.',
+        )
+      })
+    } finally {
+      Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
+  it('disables coordinate copying when the station has no location', async () => {
+    server.use(
+      stationDetailHandler(() =>
+        makeDetail({ location: null, location_name: null }),
+      ),
+      stationHistoryHandler(() => page([])),
+    )
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
+
+    renderStationPanel()
+
+    await screen.findByRole('heading', { name: 'Alpha FM' })
+    expect(
+      screen.getByRole('button', { name: 'Kopiuj współrzędne' }),
+    ).toBeDisabled()
+  })
+
+  it('adds and removes the station from the comparison with aria-pressed and a counter', async () => {
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => page([])),
+    )
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
+    const user = userEvent.setup()
+
+    renderStationPanel()
+
+    await screen.findByRole('heading', { name: 'Alpha FM' })
+    const addButton = screen.getByRole('button', {
+      name: 'Dodaj do porównania',
+    })
+    expect(addButton).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByTestId('compare-count')).toHaveTextContent(
+      'W porównaniu: 0/3',
+    )
+
+    await user.click(addButton)
+    expect(getRenderedMapUi().compareStationIds).toEqual(['station-1'])
+    expect(getRenderedMapUi().compareStationLabels).toEqual({
+      'station-1': 'Alpha FM',
+    })
+    const removeButton = screen.getByRole('button', {
+      name: 'Usuń z porównania',
+    })
+    expect(removeButton).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('compare-count')).toHaveTextContent(
+      'W porównaniu: 1/3',
+    )
+
+    await user.click(removeButton)
+    expect(getRenderedMapUi().compareStationIds).toEqual([])
+    expect(
+      screen.getByRole('button', { name: 'Dodaj do porównania' }),
+    ).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('links each history snapshot date to the map at that date', async () => {
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() =>
+        page(
+          [
+            makeHistory({ id: 2, snapshot_date: '2026-10-05' }),
+            makeHistory({ id: 1, snapshot_date: '2026-09-30' }),
+          ],
+          { total: 3 },
+        ),
+      ),
+    )
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
+
+    renderStationPanel()
+
+    const history = await screen.findByTestId('station-history')
+    const links = await within(history).findAllByRole('link', {
+      name: 'Mapa z tego dnia',
+    })
+    expect(links).toHaveLength(2)
+    expect(links[0]).toHaveAttribute(
+      'href',
+      '/map?as_of=2026-10-05&station=station-1&layers=stations',
+    )
+    expect(links[1]).toHaveAttribute(
+      'href',
+      '/map?as_of=2026-09-30&station=station-1&layers=stations',
+    )
+    expect(
+      within(history).getByRole('button', {
+        name: 'Wczytaj starsze zmiany',
+      }),
+    ).toBeInTheDocument()
+  })
 })
 
 describe('StationHistory', () => {

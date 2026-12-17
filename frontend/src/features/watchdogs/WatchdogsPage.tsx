@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { Ellipsis } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -43,7 +44,10 @@ import {
 import { labelOf } from '@/lib/labels'
 import type { WatchdogSummary } from '@/types/api'
 
-import { WatchdogDialog } from './WatchdogDialog'
+import {
+  WatchdogDialog,
+  type WatchdogDialogPrefill,
+} from './WatchdogDialog'
 import { WatchdogEvents } from './WatchdogEvents'
 import {
   DEFAULT_RADIUS_METERS,
@@ -56,6 +60,64 @@ const COORDINATE_FORMAT = new Intl.NumberFormat('pl-PL', {
   minimumFractionDigits: 3,
   maximumFractionDigits: 5,
 })
+
+const NEW_WATCHDOG_PARAM_KEYS = [
+  'new',
+  'lat',
+  'lon',
+  'radius_m',
+] as const
+
+function parseOptionalNumber(raw: string | null): number | null {
+  if (raw === null || raw.trim() === '') {
+    return null
+  }
+
+  const value = Number(raw.trim().replace(',', '.'))
+
+  return Number.isFinite(value) ? value : null
+}
+
+/**
+ * Parse the map-measurement deep link `/watchdogs?new=1&lat=&lon=&radius_m=`.
+ * Invalid coordinates disable the area prefill; an invalid radius falls back
+ * to the default 50 km. Returns `null` unless `new=1` is present.
+ */
+export function parseWatchdogNewParams(
+  search: string,
+): WatchdogDialogPrefill | null {
+  const params = new URLSearchParams(search)
+
+  if (params.get('new') !== '1') {
+    return null
+  }
+
+  const lat = parseOptionalNumber(params.get('lat'))
+  const lon = parseOptionalNumber(params.get('lon'))
+  const center =
+    lat !== null &&
+    lon !== null &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lon >= -180 &&
+    lon <= 180
+      ? { lat, lon }
+      : null
+
+  const radiusRaw = params.get('radius_m')
+  const radiusValue =
+    radiusRaw !== null && radiusRaw.trim() !== ''
+      ? Number(radiusRaw.trim())
+      : Number.NaN
+  const radiusMeters =
+    Number.isInteger(radiusValue) &&
+    radiusValue >= 100 &&
+    radiusValue <= 500_000
+      ? radiusValue
+      : DEFAULT_RADIUS_METERS
+
+  return { center, radiusMeters }
+}
 
 function frequencySummary(watchdog: WatchdogSummary): string {
   const min = watchdog.freq_min_hz
@@ -247,6 +309,8 @@ function WatchdogTable({
 
 export function WatchdogsPage() {
   const { user } = useAuth()
+  const location = useLocation()
+  const navigate = useNavigate()
   const isAdmin = user?.role === 'admin'
   const [showAll, setShowAll] = useState(false)
   const { data, isPending, isError, error, refetch } = useWatchdogs(
@@ -257,23 +321,72 @@ export function WatchdogsPage() {
 
   const watchdogs = data?.items ?? []
 
-  const [dialogOpen, setDialogOpen] = useState(false)
+  const [initialNewPrefill] = useState(() =>
+    parseWatchdogNewParams(location.search),
+  )
+  const [dialogOpen, setDialogOpen] = useState(initialNewPrefill !== null)
   const [editing, setEditing] = useState<WatchdogSummary | null>(null)
+  const [createPrefill, setCreatePrefill] =
+    useState<WatchdogDialogPrefill | null>(initialNewPrefill)
   const [deleteTarget, setDeleteTarget] = useState<WatchdogSummary | null>(
     null,
   )
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [previousSearch, setPreviousSearch] = useState(location.search)
+
+  // Handle in-page navigation to a fresh `?new=1&lat=&lon=&radius_m=` link
+  // during render so the first paint already has the prefilled dialog.
+  if (previousSearch !== location.search) {
+    setPreviousSearch(location.search)
+    const parsed = parseWatchdogNewParams(location.search)
+    if (parsed) {
+      setActionError(null)
+      setEditing(null)
+      setCreatePrefill(parsed)
+      setDialogOpen(true)
+    }
+  }
+
+  function clearNewWatchdogParams() {
+    const params = new URLSearchParams(location.search)
+    if (!NEW_WATCHDOG_PARAM_KEYS.some((key) => params.has(key))) {
+      return
+    }
+    for (const key of NEW_WATCHDOG_PARAM_KEYS) {
+      params.delete(key)
+    }
+    const next = params.toString()
+    navigate(
+      {
+        pathname: location.pathname,
+        search: next ? `?${next}` : '',
+        hash: location.hash,
+      },
+      { replace: true },
+    )
+  }
+
+  function handleDialogOpenChange(open: boolean) {
+    setDialogOpen(open)
+    if (!open) {
+      setEditing(null)
+      setCreatePrefill(null)
+      clearNewWatchdogParams()
+    }
+  }
 
   function openCreate() {
     setActionError(null)
     setEditing(null)
+    setCreatePrefill(null)
     setDialogOpen(true)
   }
 
   function openEdit(watchdog: WatchdogSummary) {
     setActionError(null)
     setEditing(watchdog)
+    setCreatePrefill(null)
     setDialogOpen(true)
   }
 
@@ -384,12 +497,8 @@ export function WatchdogsPage() {
       <WatchdogDialog
         open={dialogOpen}
         watchdog={editing}
-        onOpenChange={(open) => {
-          setDialogOpen(open)
-          if (!open) {
-            setEditing(null)
-          }
-        }}
+        prefill={createPrefill}
+        onOpenChange={handleDialogOpenChange}
       />
 
       <AlertDialog

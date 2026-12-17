@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 
 import { EmptyState } from '@/components/data/empty-state'
 import { ErrorState } from '@/components/data/error-state'
@@ -17,6 +18,7 @@ import {
   isIngestBookkeepingField,
   isKnownHistoryAction,
 } from './historyFormat'
+import { stationMapLink } from './stationLinks'
 import { useStationHistory } from './useStations'
 
 export const HISTORY_PAGE_SIZE = 20
@@ -288,6 +290,14 @@ export function StationHistory({ stationId }: StationHistoryProps) {
                 <span className="text-xs text-muted-foreground">
                   {formatDateTime(item.created_at)}
                 </span>
+                {item.snapshot_date ? (
+                  <Link
+                    to={stationMapLink(stationId, item.snapshot_date)}
+                    className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center text-xs font-medium text-primary underline-offset-4 hover:underline"
+                  >
+                    Mapa z tego dnia
+                  </Link>
+                ) : null}
               </div>
               <DiffView item={item} />
             </li>

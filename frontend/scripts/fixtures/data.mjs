@@ -323,6 +323,20 @@ export const liveWebSdrs = [
   },
 ]
 
+export const liveSummary = {
+  repeaters: liveRepeaters.length,
+  sondes: liveSondes.length,
+  web_sdrs: liveWebSdrs.length,
+  mesh_nodes: {
+    total: liveMeshNodes.length,
+    meshtastic: liveMeshNodes.filter((node) => node.source === 'MESHTASTIC').length,
+    meshcore: liveMeshNodes.filter((node) => node.source === 'MESHCORE').length,
+  },
+  last_repeater_update: FIXTURE_NOW,
+  last_sonde_update: FIXTURE_NOW,
+  last_web_sdr_check: FIXTURE_NOW,
+}
+
 export const adminWebSdrs = [
   {
     id: 'sdr-1',
@@ -1101,6 +1115,71 @@ export const atlasSources = {
     },
   ],
 }
+
+export const dataSources = [
+  {
+    key: 'RRL',
+    name: 'RRL registry',
+    category: 'UKE_PL',
+    license: 'CC BY 4.0',
+    attribution: 'Źródło danych: Urząd Komunikacji Elektronicznej (UKE)',
+    terms_url: 'https://dane.gov.pl/pl/dataset/1070',
+    enabled: true,
+    license_status: 'approved',
+    data_freshness: 'DAILY',
+    last_success_at: '2026-12-14T06:00:00Z',
+  },
+  {
+    key: 'OPENCELLID',
+    name: 'OpenCelliD cell sites',
+    category: 'CELLULAR',
+    license: 'CC BY-SA 4.0',
+    attribution:
+      'Cell tower data from OpenCellID (https://opencellid.org), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID.',
+    terms_url: 'https://opencellid.org',
+    enabled: true,
+    license_status: 'approved',
+    data_freshness: 'DAILY',
+    last_success_at: FIXTURE_NOW,
+  },
+  {
+    key: 'PEERINGDB',
+    name: 'PeeringDB infrastructure (pending permission)',
+    category: 'GEOSPATIAL',
+    license: 'PeeringDB AUP',
+    attribution: 'PeeringDB',
+    terms_url: 'https://www.peeringdb.com/aup',
+    enabled: false,
+    license_status: 'pending',
+    data_freshness: 'DAILY',
+    last_success_at: null,
+  },
+  {
+    key: 'EMODNET_BATHY',
+    name: 'EMODnet Bathymetry (DTM 2024 contours)',
+    category: 'MARITIME',
+    license: 'CC BY 4.0',
+    attribution:
+      'EMODnet Bathymetry Consortium (2024). EMODnet Digital Bathymetry (DTM 2024). CC BY 4.0. Not for navigation.',
+    terms_url: null,
+    enabled: true,
+    license_status: 'approved',
+    data_freshness: 'QUARTERLY',
+    last_success_at: '2026-10-01T04:00:00Z',
+  },
+  {
+    key: 'DVREF',
+    name: 'DVRef YSF reflectors',
+    category: 'AMATEUR',
+    license: 'CC BY 4.0',
+    attribution: 'Reflector data provided by DVRef',
+    terms_url: 'javascript:alert(1)',
+    enabled: false,
+    license_status: 'approved',
+    data_freshness: 'MANUAL',
+    last_success_at: null,
+  },
+]
 
 export const atlasProbes = [
   {

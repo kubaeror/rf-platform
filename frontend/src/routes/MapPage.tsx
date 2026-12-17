@@ -40,6 +40,7 @@ import {
   useMapUiActions,
   useMapUiFilters,
   useMapUiLosLine,
+  useMapUiMeasure,
   useMapUiScan,
   useMapUiSelection,
   useMapUiState,
@@ -575,6 +576,7 @@ export const MapPageContent = memo(function MapPageContent() {
   const mapTool = useMapUiTool()
   const { scanPoint, scanRadiusKm } = useMapUiScan()
   const losLine = useMapUiLosLine()
+  const measure = useMapUiMeasure()
   const mapViewRequest = useMapUiViewRequest()
   const {
     setAsOf,
@@ -584,6 +586,7 @@ export const MapPageContent = memo(function MapPageContent() {
     setSelectedBtsSiteKey,
     setScanPoint,
     setLosTarget,
+    addMeasurePoint,
     setMapTool,
     setPanel,
     setPanelOpen,
@@ -816,6 +819,7 @@ export const MapPageContent = memo(function MapPageContent() {
           scanPoint ? { ...scanPoint, radiusKm: scanRadiusKm } : null
         }
         losLine={losLine}
+        measure={measure}
         tool={mapTool}
         onSelectStation={handleSelectStation}
         onSelectLive={handleSelectLive}
@@ -830,6 +834,10 @@ export const MapPageContent = memo(function MapPageContent() {
             setLosTarget(point)
             // The LOS target is a single point too; re-arm to pick another.
             setMapTool('none')
+          } else if (mapTool === 'measure') {
+            // The measure tool stays armed so a second click completes the
+            // distance or radius gesture.
+            addMeasurePoint(point)
           }
         }}
         onViewChange={handleViewChange}

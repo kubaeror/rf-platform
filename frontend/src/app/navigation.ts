@@ -4,8 +4,10 @@ import {
   Bell,
   BellRing,
   ChartColumn,
+  Compass,
   Database,
   Gauge,
+  Info,
   LayoutDashboard,
   ListChecks,
   Map as MapIcon,
@@ -35,6 +37,11 @@ export interface NavGroup {
 
 export const NAV_GROUPS: NavGroup[] = [
   {
+    id: 'overview',
+    label: 'Przegląd',
+    items: [{ to: '/', label: 'Pulpit', icon: LayoutDashboard }],
+  },
+  {
     id: 'map',
     label: 'Mapa',
     items: [{ to: '/map', label: 'Mapa', icon: MapIcon }],
@@ -48,7 +55,13 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: '/analytics', label: 'Pokrycie', icon: ChartColumn },
       { to: '/watchdogs', label: 'Watchdogi', icon: Bell },
       { to: '/propagation', label: 'Propagacja', icon: Sun },
+      { to: '/tools', label: 'Narzędzia', icon: Compass },
     ],
+  },
+  {
+    id: 'info',
+    label: 'Informacje',
+    items: [{ to: '/about', label: 'O platformie', icon: Info }],
   },
   {
     id: 'admin',

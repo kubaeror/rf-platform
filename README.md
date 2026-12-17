@@ -486,6 +486,67 @@ Git and must never be committed.
   the router provider and `src/features/` holds the feature pages and views.
 - `src/features/` holds the map, station, scanner, line-of-sight, export, and
   propagation views. `src/components/ui/` contains the shadcn/ui primitives.
+- The authenticated `/` **Pulpit** (`src/features/dashboard/`) is the start
+  page and no longer redirects to `/map`. It composes existing read-only APIs —
+  `/api/v1/analytics/coverage`, `/api/v1/propagation/summary`,
+  `/api/v1/watchdogs/events?limit=5`, and `/api/v1/live/summary` — into a hero
+  with “Otwórz mapę” plus shortcuts (BTS, scanner, LOS, propagation, watchdogs,
+  open data, tools), KPI cards (active stations, channels, operators,
+  fresh/stale sources), live-feed counts, a propagation card (Kp, solar wind,
+  space-weather alerts), recent watchdog alerts, and a source-freshness table.
+  Every data widget has its own loading, error-with-retry, and empty state, and
+  admins also get shortcuts to `/admin/data-status` and `/admin/workers`.
+- The global search palette (`src/features/search/`) opens with Ctrl+K / Cmd+K
+  or the “Szukaj” header/bottom-nav button in both shells. It queries the
+  authenticated `GET /api/v1/search?q=&limit=5` endpoint after a 200 ms debounce
+  for two or more characters, renders static pages and the matching Open Data
+  sections (plus existing admin routes for admins only, plus the `/tools` and
+  `/about` routes), and maps every result to a deep link (station → map
+  selection with the stations layer, BTS → `/bts?site=…`, operators/equipment/
+  DAB/DVB/amateur → their Open Data section `?q=` search). Results are grouped
+  as “Strony”, “Stacje”, “BTS”, “Operatorzy”, “Urządzenia”, “Radiofonia”, and
+  “Sieci amatorskie”, with a keyboard-driven combobox/listbox (`aria-activedescendant`,
+  arrows/Home/End/Enter, Escape and Polish “Zamknij”), inline loading/error with
+  “Ponów”, an empty state, and up to five recent text queries in `localStorage`
+  under `rf-search-recent`.
+- The `/tools` page (`src/features/tools/`) is a purely client-side RF toolbox:
+  Maidenhead locator conversion (lat/lon ↔ locator, 4/6/8 precision, map link),
+  decimal ↔ DMS coordinate conversion with copy, a free-space link-budget
+  calculator (ERP dBW or EIRP dBm, FSPL, received power, audibility badge with
+  the same formulas and 6 dB marginal margin as `backend/crates/rf-engine`), and
+  distance/azimuth between two coordinates or locators. No tool calls the API.
+  The map **Pomiar** tool measures distance/azimuth or a radius circle with
+  ephemeral GeoJSON overlays (`measure-line`, `measure-circle`,
+  `measure-points`), clears on tool/panel/Escape, can hand a measured radius to
+  the scanner, and links to a prefilled `/watchdogs?new=1&lat=&lon=&radius_m=`
+  dialog; the URL prefill is validated (lat ±90, lon ±180, radius 100–500000 m)
+  and removed with `replace` on close while other query parameters survive.
+- The station detail panel enriches a selected station with a channel spectrum
+  overview, coordinates plus Maidenhead locator, and a copyable permalink
+  (`/map?station=…&layers=stations`, including `as_of` when viewing a snapshot).
+  A comparison panel opens from the map for up to three ephemerally selected
+  stations side by side (status, operator, permit, location, channels, and
+  frequencies), and never mixes historical and current snapshots.
+- The `/about` page (`src/features/about/`) has four tabs whose active section
+  is stored in the URL (`?sekcja=zrodla`, `?sekcja=metodologia`,
+  `?sekcja=rodo`; the default is the overview): **O platformie** (purpose,
+  privacy, architecture, shortcuts to `/map`, `/bts`, and `/tools`),
+  **Źródła i licencje** (catalog from `GET /api/v1/data-sources` grouped by
+  category with name and key, licence, full attribution, a safe http/https
+  terms link only after `safeExternalUrl`, status „Aktywne” / „Wyłączone” /
+  „Oczekuje na zgodę”, freshness and last success, the banners “Dane
+  referencyjne — nie do nawigacji” for maritime and aviation layers, and an
+  attribution annex linking to `/open-data/external`), **Metodologia**
+  (`as_of` snapshots rather than live data, estimated OpenCelliD positions,
+  BTS as a derivative of UKE + OpenCelliD, SGP4 satellite predictions rather
+  than ephemerides, geometric LOS without terrain, audibility thresholds), and
+  **RODO i prywatność** (data minimisation, no names/addresses from club
+  records, mesh/amateur opt-outs, no raw community submissions, account data
+  used only for authentication, `rf_session`/`rf_csrf` cookies, no external
+  analytics). The sources tab uses `QueryState` with loading, error/retry,
+  and empty states. The catalog endpoint is available to every authenticated
+  user, not only admins; pending and disabled sources stay listed with their
+  status and never expose data.
 - The `/propagation` page (`src/features/propagation/`) renders the NOAA SWPC
   now-cast: Kp estimated and 3-hour, R/S/G scales, solar wind/IMF, X-ray,
   ≥10 MeV proton, D-RAP Poland HAF, F10.7/solar cycle, and latest alerts. Every
@@ -1820,6 +1881,20 @@ curl -sS -c /tmp/rf-cookies.txt -H 'content-type: application/json' \
 
 curl -sS -b /tmp/rf-cookies.txt http://localhost:8080/api/v1/auth/me
 ```
+
+### Public data-source catalog
+
+`GET /api/v1/data-sources` is available to every authenticated user. It returns
+`{"generated_at":"...","sources":[...]}` ordered by `category`, `name`, and
+`key`, with only the explicit allowlist `key`, `name`, `category`, `license`,
+`attribution`, `terms_url`, `enabled`, `license_status`, `data_freshness`, and
+`last_success_at`. `terms_url` is emitted only when it parses as an absolute
+`http` or `https` URL; any other value becomes `null`. The query joins
+`source_catalog` with `source_freshness` and never selects `api_key_env`,
+`bulk_source_url`, `privacy_review`, `confidence`, `refresh_interval_secs`,
+`daily_budget`, or `auth_mode`, nor any secret value or data table row.
+Pending and disabled catalog entries remain visible for the About page so
+their status is explicit. The endpoint returns `401` without a session.
 
 ### Admin bootstrap and maintenance
 

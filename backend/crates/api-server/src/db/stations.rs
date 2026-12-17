@@ -113,6 +113,10 @@ pub struct StationFilters {
     pub bbox: Option<Bbox>,
     pub sort: StationSort,
     pub as_of: Option<NaiveDate>,
+    /// When true, `q` also matches the operator name and permit number. The
+    /// station list keeps its original name/callsign/location fields; unified
+    /// search opts in to the wider match set.
+    pub extended_q: bool,
 }
 
 const SUMMARY_COLUMNS: &str = "\
@@ -609,7 +613,7 @@ fn historical_summary_query(filters: &StationFilters) -> QueryBuilder<Postgres> 
              SELECT DISTINCT ON (station_id) \
                     station_id, station_name, callsign, station_kind, network_type, \
                     source_type, status, location, location_geom, location_name, \
-                    location_precision, valid_to, data_quality \
+                    location_precision, permit_number, operator_id, valid_to, data_quality \
              FROM station_state_history \
              WHERE snapshot_date <= ",
     );
@@ -627,7 +631,7 @@ fn historical_count_query(filters: &StationFilters) -> QueryBuilder<Postgres> {
              SELECT DISTINCT ON (station_id) \
                     station_id, station_name, callsign, station_kind, network_type, \
                     source_type, status, location, location_geom, location_name, \
-                    location_precision, valid_to, data_quality \
+                    location_precision, permit_number, operator_id, valid_to, data_quality \
              FROM station_state_history \
              WHERE snapshot_date <= ",
     );
@@ -696,8 +700,20 @@ fn push_summary_filters(builder: &mut QueryBuilder<Postgres>, filters: &StationF
         builder.push(" ESCAPE '\\' OR s.callsign ILIKE ");
         builder.push_bind(pattern.clone());
         builder.push(" ESCAPE '\\' OR s.location_name ILIKE ");
-        builder.push_bind(pattern);
-        builder.push(" ESCAPE '\\')");
+        builder.push_bind(pattern.clone());
+        if filters.extended_q {
+            builder.push(" ESCAPE '\\' OR s.permit_number ILIKE ");
+            builder.push_bind(pattern.clone());
+            builder.push(
+                " ESCAPE '\\' OR EXISTS ( \
+                     SELECT 1 FROM operators o \
+                     WHERE o.id = s.operator_id AND o.name ILIKE ",
+            );
+            builder.push_bind(pattern);
+            builder.push(" ESCAPE '\\'))");
+        } else {
+            builder.push(" ESCAPE '\\')");
+        }
     }
 
     if let Some(kind) = filters.kind.as_deref() {

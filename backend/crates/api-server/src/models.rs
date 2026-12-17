@@ -424,6 +424,31 @@ pub struct SourcesResponse {
     pub sources: Vec<SourceStatus>,
 }
 
+/// One public data-source catalog entry for the About page.
+///
+/// This is the safe allowlist only: no API-key environment name, bulk URL,
+/// privacy review, confidence, budget, refresh cadence, or auth mode is
+/// selected or serialized.
+#[derive(Debug, Clone, Serialize)]
+pub struct DataSourceInfo {
+    pub key: String,
+    pub name: String,
+    pub category: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub terms_url: Option<String>,
+    pub enabled: bool,
+    pub license_status: String,
+    pub data_freshness: String,
+    pub last_success_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DataSourcesResponse {
+    pub generated_at: DateTime<Utc>,
+    pub sources: Vec<DataSourceInfo>,
+}
+
 /// One uploaded manual-import file and its processing state.
 #[derive(Debug, Clone, Serialize)]
 pub struct ManualImportSummary {
@@ -3293,6 +3318,33 @@ pub struct MaritimeHumanActivityQuery {
     pub as_of: Option<String>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
+}
+
+/// Query parameters for the unified search endpoint.
+#[derive(Debug, Deserialize)]
+pub struct SearchQuery {
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+}
+
+/// One broadcast site match tagged with the service that owns it.
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchBroadcastSite {
+    /// `"DAB"` or `"DVB"`.
+    pub service: String,
+    pub site: BroadcastSite,
+}
+
+/// Unified authenticated search response across the visible data groups.
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchResponse {
+    pub query: String,
+    pub stations: Vec<StationSummary>,
+    pub bts_sites: Vec<BtsSiteSummary>,
+    pub operators: Vec<ExternalOperator>,
+    pub equipment: Vec<Equipment>,
+    pub broadcast_sites: Vec<SearchBroadcastSite>,
+    pub amateur_nodes: Vec<AmateurNode>,
 }
 
 #[cfg(test)]

@@ -11,6 +11,7 @@ import {
   expectResponsiveNavigation,
   expectSingleH1,
   gotoFixture,
+  openComparePanel,
   prepareFixturePage,
   waitForRouteReady,
   watchPageIssues,
@@ -32,6 +33,16 @@ async function checkAllRoutes(page: import('@playwright/test').Page) {
     }
 
     await expectResponsiveNavigation(page)
+
+    if (route.path === '/about') {
+      await gotoFixture(page, '/about?sekcja=zrodla')
+      await waitForRouteReady(page, { heading: 'O platformie' })
+      await expect(
+        page.getByRole('heading', { level: 2, name: 'Źródła i licencje' }),
+      ).toBeVisible()
+      await expect(page.getByTestId('about-source-RRL')).toBeVisible()
+      await expectNoHorizontalOverflow(page)
+    }
 
     if (route.path === '/map') {
       await expect(page.getByTestId('map-date-chip')).toBeVisible()
@@ -63,10 +74,24 @@ async function checkLogin(page: import('@playwright/test').Page) {
   await expectNoSeriousAxeViolations(page)
 }
 
+async function checkSearchPalette(page: import('@playwright/test').Page) {
+  await gotoFixture(page, '/bts')
+  await waitForRouteReady(page, { heading: 'BTS — stacje bazowe' })
+  await page.keyboard.press('Control+k')
+  const dialog = page.getByRole('dialog', { name: 'Wyszukiwanie globalne' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole('combobox')).toBeFocused()
+  await expectNoHorizontalOverflow(page)
+  await dialog.getByRole('combobox').fill('Warszawa')
+  await expect(dialog.getByRole('option').first()).toBeVisible()
+  await expectNoHorizontalOverflow(page)
+}
+
 test.describe('hard viewport overflow coverage', () => {
   test('360x800 covers every app route without horizontal overflow', async ({
     page,
   }, testInfo) => {
+    test.setTimeout(120_000)
     test.skip(
       testInfo.project.name !== 'app-mobile-360',
       'Runs in the dedicated 360px project.',
@@ -81,6 +106,7 @@ test.describe('hard viewport overflow coverage', () => {
   test('1024x768 covers every app route without horizontal overflow', async ({
     page,
   }, testInfo) => {
+    test.setTimeout(120_000)
     test.skip(
       testInfo.project.name !== 'app-desktop-1024',
       'Runs in the dedicated 1024px project.',
@@ -110,5 +136,57 @@ test.describe('hard viewport overflow coverage', () => {
 
     await prepareFixturePage(page, { auth: false })
     await checkLogin(page)
+  })
+
+  test('search palette fits at 360x800', async ({ page }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    await checkSearchPalette(page)
+  })
+
+  test('search palette fits at 1024x768', async ({ page }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-desktop-1024',
+      'Runs in the dedicated 1024px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    await checkSearchPalette(page)
+  })
+
+  test('station comparison panel fits at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    const dialog = await openComparePanel(page)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await dialog.getByRole('button', { name: 'Zamknij' }).click()
+    await expect(dialog).toHaveCount(0)
+    issues.expectClean()
+  })
+
+  test('station comparison panel fits at 1024x768', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-desktop-1024',
+      'Runs in the dedicated 1024px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    const dialog = await openComparePanel(page)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await dialog.getByRole('button', { name: 'Zamknij' }).click()
+    await expect(dialog).toHaveCount(0)
+    issues.expectClean()
   })
 })
