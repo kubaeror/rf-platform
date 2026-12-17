@@ -1,5 +1,8 @@
 import { EmptyState } from '@/components/data/empty-state'
-import { formatFrequencyCompactHz } from '@/lib/format'
+import {
+  formatFrequencyAxisHz,
+  formatFrequencyCompactHz,
+} from '@/lib/format'
 import { useChartPalette, type ChartPalette } from '@/theme/chartPalette'
 import type { ChannelSummary } from '@/types/api'
 
@@ -24,8 +27,47 @@ const PLOT_TOP = 14
 const PLOT_BOTTOM = 104
 const AXIS_Y = 110
 const TICK_Y = 138
-const TICK_FONT_SIZE = 22
+export const SPECTRUM_TICK_FONT_SIZE = 22
+export const SPECTRUM_VIEWBOX_WIDTH = VIEWBOX_WIDTH
 const TICK_COUNT = 4
+
+export interface SpectrumAxisTick {
+  ratio: number
+  value: number
+  x: number
+  anchor: 'start' | 'middle' | 'end'
+  label: string
+}
+
+/**
+ * Deterministic axis tick layout shared with layout regression tests.
+ * Labels are concise (max one decimal digit) so four ticks stay separated at
+ * the narrowest sheet width without reducing the readable font size.
+ */
+export function computeSpectrumAxisTicks(
+  domainMin: number,
+  domainMax: number,
+  tickCount = TICK_COUNT,
+): SpectrumAxisTick[] {
+  const span = domainMax - domainMin || 1
+  const plotWidth = PLOT_RIGHT - PLOT_LEFT
+
+  return Array.from({ length: tickCount }, (_, index) => {
+    const ratio = tickCount === 1 ? 0 : index / (tickCount - 1)
+    const value = domainMin + ratio * span
+    const x = PLOT_LEFT + ratio * plotWidth
+    const anchor =
+      index === 0 ? 'start' : index === tickCount - 1 ? 'end' : 'middle'
+
+    return {
+      ratio,
+      value,
+      x,
+      anchor,
+      label: formatFrequencyAxisHz(value),
+    }
+  })
+}
 
 function statusCategory(status: string): SpectrumStatus {
   if (
@@ -116,13 +158,7 @@ export function ChannelSpectrum({ channels }: ChannelSpectrumProps) {
   const plotWidth = PLOT_RIGHT - PLOT_LEFT
   const plotHeight = PLOT_BOTTOM - PLOT_TOP
 
-  const ticks = Array.from({ length: TICK_COUNT }, (_, index) => {
-    const ratio = index / (TICK_COUNT - 1)
-    return {
-      ratio,
-      value: domainMin + ratio * domainSpan,
-    }
-  })
+  const ticks = computeSpectrumAxisTicks(domainMin, domainMax)
 
   const statusesPresent = STATUS_ORDER.filter((status) =>
     validChannels.some(
@@ -187,13 +223,7 @@ export function ChannelSpectrum({ channels }: ChannelSpectrumProps) {
           )
         })}
         {ticks.map((tick, index) => {
-          const x = PLOT_LEFT + tick.ratio * plotWidth
-          const anchor =
-            index === 0
-              ? 'start'
-              : index === TICK_COUNT - 1
-                ? 'end'
-                : 'middle'
+          const x = tick.x
 
           return (
             <g key={index}>
@@ -209,11 +239,11 @@ export function ChannelSpectrum({ channels }: ChannelSpectrumProps) {
               <text
                 x={x}
                 y={TICK_Y}
-                textAnchor={anchor}
-                fontSize={TICK_FONT_SIZE}
+                textAnchor={tick.anchor}
+                fontSize={SPECTRUM_TICK_FONT_SIZE}
                 fill={palette.baseline}
               >
-                {formatFrequencyCompactHz(tick.value)}
+                {tick.label}
               </text>
             </g>
           )
