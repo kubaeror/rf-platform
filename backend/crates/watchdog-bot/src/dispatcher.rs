@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use anyhow::Context;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use reqwest::redirect::Policy;
 use sqlx::{PgPool, Postgres, Transaction};
 use tokio::sync::watch;
@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use crate::config::Config;
 use crate::delivery::{AlertEventRow, DeliveryOutcome, deliver, target_from_channel};
+use crate::schedule::{is_quiet, next_quiet_end};
 
 /// Maximum events claimed by one dispatcher pass.
 pub const BATCH_SIZE: i64 = 50;
@@ -69,11 +70,13 @@ const DISPATCH_ROW_SQL: &str = r"
 SELECT e.id, e.watchdog_id, e.user_id, e.event_type, e.entity_type,
        e.entity_id, e.title, e.body, e.payload, e.status, e.attempts,
        e.next_attempt_at, e.sent_at, e.error, e.created_at,
-       w.channel_type, w.target_endpoint, w.is_active AS watchdog_active
+       w.channel_type, w.target_endpoint, w.is_active AS watchdog_active,
+       w.quiet_hours_start_min, w.quiet_hours_end_min, w.digest_enabled
 FROM alert_events e
 LEFT JOIN watchdogs w ON w.id = e.watchdog_id
 WHERE e.status = 'PENDING'
-  AND e.next_attempt_at <= now()
+  AND e.next_attempt_at <= $1
+  AND NOT (COALESCE(w.digest_enabled, false) AND e.event_type <> 'TEST')
 ORDER BY e.next_attempt_at, e.created_at
 LIMIT 1
 FOR UPDATE OF e SKIP LOCKED
@@ -86,6 +89,9 @@ struct QueuedAlertRow {
     channel_type: Option<String>,
     target_endpoint: Option<String>,
     watchdog_active: Option<bool>,
+    quiet_hours_start_min: Option<i16>,
+    quiet_hours_end_min: Option<i16>,
+    digest_enabled: Option<bool>,
 }
 
 impl std::fmt::Debug for QueuedAlertRow {
@@ -96,6 +102,9 @@ impl std::fmt::Debug for QueuedAlertRow {
             .field("channel_type", &self.channel_type)
             .field("target_endpoint", &"<redacted>")
             .field("watchdog_active", &self.watchdog_active)
+            .field("quiet_hours_start_min", &self.quiet_hours_start_min)
+            .field("quiet_hours_end_min", &self.quiet_hours_end_min)
+            .field("digest_enabled", &self.digest_enabled)
             .finish()
     }
 }
@@ -132,6 +141,18 @@ pub async fn run_dispatcher_with_shutdown(
     client: &reqwest::Client,
     shutdown: &watch::Receiver<bool>,
 ) -> anyhow::Result<usize> {
+    run_dispatcher_with_shutdown_at(pool, config, client, shutdown, Utc::now()).await
+}
+
+/// Deterministic-clock variant of [`run_dispatcher_with_shutdown`] used by
+/// tests and callers that already captured the pass timestamp.
+pub async fn run_dispatcher_with_shutdown_at(
+    pool: &PgPool,
+    config: &Config,
+    client: &reqwest::Client,
+    shutdown: &watch::Receiver<bool>,
+    now: DateTime<Utc>,
+) -> anyhow::Result<usize> {
     let max_rows = usize::try_from(BATCH_SIZE).unwrap_or(usize::MAX);
     let mut processed = 0;
 
@@ -145,6 +166,7 @@ pub async fn run_dispatcher_with_shutdown(
             .await
             .context("starting dispatcher transaction")?;
         let row: Option<QueuedAlertRow> = sqlx::query_as(DISPATCH_ROW_SQL)
+            .bind(now)
             .fetch_optional(&mut *tx)
             .await
             .context("claiming a pending alert event")?;
@@ -155,7 +177,7 @@ pub async fn run_dispatcher_with_shutdown(
             break;
         };
 
-        process_row(&mut tx, client, config, row).await?;
+        process_row(&mut tx, client, config, row, now).await?;
         tx.commit()
             .await
             .context("committing dispatcher transaction")?;
@@ -170,11 +192,33 @@ async fn process_row(
     client: &reqwest::Client,
     config: &Config,
     row: QueuedAlertRow,
+    now: DateTime<Utc>,
 ) -> anyhow::Result<()> {
     let event = row.event;
 
     if row.watchdog_active != Some(true) {
         return skip_event(tx, event.id, "watchdog is inactive or deleted").await;
+    }
+
+    // TEST alerts are the owner's connectivity check: they ignore quiet hours
+    // and daily-digest grouping and are delivered immediately.
+    if event.event_type != "TEST"
+        && is_quiet(row.quiet_hours_start_min, row.quiet_hours_end_min, now)
+        && let (Some(start), Some(end)) = (row.quiet_hours_start_min, row.quiet_hours_end_min)
+    {
+        let next_attempt_at = next_quiet_end(start, end, now);
+        sqlx::query("UPDATE alert_events SET next_attempt_at = $2 WHERE id = $1")
+            .bind(event.id)
+            .bind(next_attempt_at)
+            .execute(&mut **tx)
+            .await
+            .context("deferring alert event during quiet hours")?;
+        tracing::debug!(
+            event_id = %event.id,
+            next_attempt_at = %next_attempt_at,
+            "alert event deferred during quiet hours"
+        );
+        return Ok(());
     }
 
     let target = row
@@ -226,7 +270,7 @@ async fn process_row(
                     );
                 }
                 RetryDecision::Retry(delay) => {
-                    let next_attempt_at = Utc::now()
+                    let next_attempt_at = now
                         + chrono::Duration::from_std(delay)
                             .unwrap_or_else(|_| chrono::Duration::hours(6));
                     let error = retry_error(&reason, false);
@@ -292,7 +336,7 @@ async fn skip_event(
 }
 
 /// Sanitized operator-facing retry reason for the outbox.
-fn retry_error(reason: &str, exhausted: bool) -> String {
+pub(crate) fn retry_error(reason: &str, exhausted: bool) -> String {
     if exhausted {
         format!("retryable delivery failure ({reason}); attempts exhausted")
     } else {
@@ -300,7 +344,7 @@ fn retry_error(reason: &str, exhausted: bool) -> String {
     }
 }
 
-fn max_attempts(config: &Config) -> i32 {
+pub(crate) fn max_attempts(config: &Config) -> i32 {
     i32::try_from(config.max_attempts).unwrap_or(i32::MAX)
 }
 
@@ -494,6 +538,73 @@ mod tests {
         id
     }
 
+    async fn set_watchdog_schedule(
+        pool: &PgPool,
+        watchdog_id: Uuid,
+        quiet_start: Option<i16>,
+        quiet_end: Option<i16>,
+        digest_enabled: bool,
+        digest_hour: i16,
+    ) {
+        sqlx::query(
+            "UPDATE watchdogs \
+             SET quiet_hours_start_min = $2, quiet_hours_end_min = $3, \
+                 digest_enabled = $4, digest_hour = $5 \
+             WHERE id = $1",
+        )
+        .bind(watchdog_id)
+        .bind(quiet_start)
+        .bind(quiet_end)
+        .bind(digest_enabled)
+        .bind(digest_hour)
+        .execute(pool)
+        .await
+        .expect("watchdog schedule is updated");
+    }
+
+    async fn insert_event_with_type_at(
+        pool: &PgPool,
+        watchdog_id: Uuid,
+        user_id: Uuid,
+        dedupe_key: &str,
+        event_type: &str,
+        next_attempt_at: DateTime<Utc>,
+    ) -> Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO alert_events \
+             (watchdog_id, user_id, event_type, entity_type, entity_id, title, body, \
+              dedupe_key, next_attempt_at) \
+             VALUES ($1, $2, $3, 'TEST', 'entity-1', 'Test alert', 'Treść testu', $4, $5) \
+             RETURNING id",
+        )
+        .bind(watchdog_id)
+        .bind(user_id)
+        .bind(event_type)
+        .bind(dedupe_key)
+        .bind(next_attempt_at)
+        .fetch_one(pool)
+        .await
+        .expect("typed alert event is inserted")
+    }
+
+    async fn insert_event_at(
+        pool: &PgPool,
+        watchdog_id: Uuid,
+        user_id: Uuid,
+        dedupe_key: &str,
+        next_attempt_at: DateTime<Utc>,
+    ) -> Uuid {
+        insert_event_with_type_at(
+            pool,
+            watchdog_id,
+            user_id,
+            dedupe_key,
+            "STATION_NEW",
+            next_attempt_at,
+        )
+        .await
+    }
+
     async fn event_state(
         pool: &PgPool,
         id: Uuid,
@@ -537,6 +648,9 @@ mod tests {
             channel_type: Some("DISCORD_WEBHOOK".to_string()),
             target_endpoint: Some("https://discord.com/api/webhooks/1/secret-token".to_string()),
             watchdog_active: Some(true),
+            quiet_hours_start_min: None,
+            quiet_hours_end_min: None,
+            digest_enabled: Some(false),
         };
 
         let debug = format!("{row:?}");
@@ -926,5 +1040,137 @@ mod tests {
             "the sanitized transport reason is stored: {error}"
         );
         assert!(!error.contains("127.0.0.1"), "{error}");
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn dispatcher_defers_non_test_event_during_quiet_hours(pool: PgPool) {
+        let user = create_user(&pool, "dispatcher-quiet").await;
+        let (base, server) = spawn_server(vec![MockReply {
+            status: "204 No Content",
+            body: "",
+        }])
+        .await;
+        let watchdog = create_watchdog(&pool, user, &format!("{base}/webhook")).await;
+        set_watchdog_schedule(&pool, watchdog, Some(22 * 60), Some(7 * 60), false, 8).await;
+
+        // 23:30 UTC on Dec 17 is 00:30 CET on Dec 18, inside 22:00-07:00.
+        let now = DateTime::parse_from_rfc3339("2026-12-17T23:30:00Z")
+            .expect("fixed now")
+            .with_timezone(&Utc);
+        let event = insert_event_at(
+            &pool,
+            watchdog,
+            user,
+            &"1".repeat(64),
+            now - chrono::Duration::minutes(1),
+        )
+        .await;
+
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let client = delivery_client().expect("delivery client");
+        let processed =
+            run_dispatcher_with_shutdown_at(&pool, &test_config(), &client, &shutdown_rx, now)
+                .await
+                .expect("quiet dispatcher pass");
+        assert_eq!(
+            processed, 1,
+            "the deferred row is claimed and rescheduled once"
+        );
+        assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+
+        let (status, attempts, sent_at, next_attempt_at, error) = event_state(&pool, event).await;
+        assert_eq!(status, "PENDING");
+        assert_eq!(attempts, 0, "quiet deferral is not a delivery attempt");
+        assert!(sent_at.is_none());
+        assert_eq!(
+            next_attempt_at,
+            DateTime::parse_from_rfc3339("2026-12-18T06:00:00Z")
+                .expect("expected quiet end")
+                .with_timezone(&Utc),
+            "next_attempt_at must jump to 07:00 CET (06:00 UTC)"
+        );
+        assert!(error.is_none());
+
+        // A TEST alert bypasses quiet hours and is delivered immediately.
+        let test_event = insert_event_with_type_at(
+            &pool,
+            watchdog,
+            user,
+            &"2".repeat(64),
+            "TEST",
+            now - chrono::Duration::minutes(1),
+        )
+        .await;
+        let processed =
+            run_dispatcher_with_shutdown_at(&pool, &test_config(), &client, &shutdown_rx, now)
+                .await
+                .expect("test dispatch during quiet hours");
+        assert_eq!(processed, 1);
+        assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+
+        let (status, attempts, sent_at, _, error) = event_state(&pool, test_event).await;
+        assert_eq!(status, "SENT");
+        assert_eq!(attempts, 1);
+        assert!(sent_at.is_some());
+        assert!(error.is_none());
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn dispatcher_skips_digest_events_but_sends_test_immediately(pool: PgPool) {
+        let user = create_user(&pool, "dispatcher-digest-skip").await;
+        let (base, server) = spawn_server(vec![MockReply {
+            status: "204 No Content",
+            body: "",
+        }])
+        .await;
+        let watchdog = create_watchdog(&pool, user, &format!("{base}/webhook")).await;
+        set_watchdog_schedule(&pool, watchdog, None, None, true, 8).await;
+
+        let now = DateTime::parse_from_rfc3339("2026-12-17T12:00:00Z")
+            .expect("fixed now")
+            .with_timezone(&Utc);
+        let pending = insert_event_at(
+            &pool,
+            watchdog,
+            user,
+            &"3".repeat(64),
+            now - chrono::Duration::minutes(1),
+        )
+        .await;
+
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let client = delivery_client().expect("delivery client");
+        let processed =
+            run_dispatcher_with_shutdown_at(&pool, &test_config(), &client, &shutdown_rx, now)
+                .await
+                .expect("digest-skipping dispatcher pass");
+        assert_eq!(processed, 0, "digest events are left for the digest pass");
+        assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+        let (status, attempts, sent_at, _, _) = event_state(&pool, pending).await;
+        assert_eq!(status, "PENDING");
+        assert_eq!(attempts, 0);
+        assert!(sent_at.is_none());
+
+        let test_event = insert_event_with_type_at(
+            &pool,
+            watchdog,
+            user,
+            &"4".repeat(64),
+            "TEST",
+            now - chrono::Duration::minutes(1),
+        )
+        .await;
+        let processed =
+            run_dispatcher_with_shutdown_at(&pool, &test_config(), &client, &shutdown_rx, now)
+                .await
+                .expect("test alert on digest watchdog");
+        assert_eq!(processed, 1);
+        assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+        let (status, attempts, sent_at, _, _) = event_state(&pool, test_event).await;
+        assert_eq!(status, "SENT");
+        assert_eq!(attempts, 1);
+        assert!(sent_at.is_some());
     }
 }

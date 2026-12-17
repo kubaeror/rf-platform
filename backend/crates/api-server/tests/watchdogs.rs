@@ -43,6 +43,7 @@ const IP_REDIS: &str = "203.0.113.109";
 const IP_CONCURRENT: &str = "203.0.113.110";
 const IP_BTS_EVENTS: &str = "203.0.113.121";
 const IP_TARGET_TESTS: &str = "203.0.113.122";
+const IP_SCHEDULE: &str = "203.0.113.123";
 
 const DISCORD_WEBHOOK: &str =
     "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz_123456";
@@ -260,6 +261,12 @@ async fn create_list_update_delete_watchdog(pool: PgPool) {
     assert!(created["station_name"].is_null());
     assert!(created["bts_site_key"].is_null());
     assert!(created["bts_operator_key"].is_null());
+    assert!(created["quiet_hours_start_min"].is_null());
+    assert!(created["quiet_hours_end_min"].is_null());
+    assert_eq!(created["quiet_hours_timezone"], "Europe/Warsaw");
+    assert_eq!(created["digest_enabled"], false);
+    assert_eq!(created["digest_hour"], 8);
+    assert!(created["last_digest_at"].is_null());
     assert!(created["last_fired_at"].is_null());
     assert!(created["created_at"].is_string());
     assert!(created["updated_at"].is_string());
@@ -1834,6 +1841,257 @@ async fn concurrent_creates_cannot_exceed_the_watchdog_limit(pool: PgPool) {
         .await
         .expect("watchdog count");
     assert_eq!(count, 20);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn watchdog_schedule_fields_persist_clear_and_validate(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_user(
+        &state.db,
+        &state,
+        &app,
+        IP_SCHEDULE,
+        "watchdog-schedule",
+        "watchdog schedule password",
+    )
+    .await;
+
+    // Legacy payloads keep the documented schedule defaults.
+    let legacy = create_ok(&app, &jar, IP_SCHEDULE, watchdog_body("legacy schedule")).await;
+    assert!(legacy["quiet_hours_start_min"].is_null());
+    assert!(legacy["quiet_hours_end_min"].is_null());
+    assert_eq!(legacy["quiet_hours_timezone"], "Europe/Warsaw");
+    assert_eq!(legacy["digest_enabled"], false);
+    assert_eq!(legacy["digest_hour"], 8);
+    assert!(legacy["last_digest_at"].is_null());
+
+    let mut body = watchdog_body("scheduled watchdog");
+    body["quiet_hours_start_min"] = json!(22 * 60);
+    body["quiet_hours_end_min"] = json!(7 * 60);
+    body["quiet_hours_timezone"] = json!("Europe/Warsaw");
+    body["digest_enabled"] = json!(true);
+    body["digest_hour"] = json!(6);
+    let created = create_ok(&app, &jar, IP_SCHEDULE, body).await;
+    assert_eq!(created["quiet_hours_start_min"], 1320);
+    assert_eq!(created["quiet_hours_end_min"], 420);
+    assert_eq!(created["quiet_hours_timezone"], "Europe/Warsaw");
+    assert_eq!(created["digest_enabled"], true);
+    assert_eq!(created["digest_hour"], 6);
+    assert!(created["last_digest_at"].is_null());
+    let id = created["id"].as_str().expect("id").to_string();
+
+    let listed = get_json(&app, &jar, IP_SCHEDULE, "/api/v1/watchdogs").await;
+    let row = item_named(&listed, "scheduled watchdog");
+    assert_eq!(row["quiet_hours_start_min"], 1320);
+    assert_eq!(row["quiet_hours_end_min"], 420);
+    assert_eq!(row["digest_enabled"], true);
+    assert_eq!(row["digest_hour"], 6);
+    assert!(row["last_digest_at"].is_null());
+
+    // Clearing both quiet bounds and changing the digest settings persists.
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_SCHEDULE,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({
+            "quiet_hours_start_min": null,
+            "quiet_hours_end_min": null,
+            "digest_enabled": false,
+            "digest_hour": 9
+        }),
+    )
+    .await;
+    let status = response.status();
+    let updated = body_json(response).await;
+    assert_eq!(status, StatusCode::OK, "patch failed: {updated}");
+    assert!(updated["quiet_hours_start_min"].is_null());
+    assert!(updated["quiet_hours_end_min"].is_null());
+    assert_eq!(updated["quiet_hours_timezone"], "Europe/Warsaw");
+    assert_eq!(updated["digest_enabled"], false);
+    assert_eq!(updated["digest_hour"], 9);
+    assert!(updated["last_digest_at"].is_null());
+
+    // Restore a quiet window, then verify clearing only one half is rejected.
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_SCHEDULE,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"quiet_hours_start_min": 1320, "quiet_hours_end_min": 420}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_SCHEDULE,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"quiet_hours_start_min": null}),
+    )
+    .await;
+    let status = response.status();
+    let error = body_json(response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    assert_eq!(error["error"]["code"], "bad_request");
+
+    let mut invalid_cases: Vec<(&str, Value)> = Vec::new();
+    let extra = |mutations: Value| {
+        let mut body = watchdog_body("invalid schedule");
+        for (key, value) in mutations.as_object().expect("mutations object") {
+            body[key] = value.clone();
+        }
+        body
+    };
+    invalid_cases.push(("start only", extra(json!({"quiet_hours_start_min": 1320}))));
+    invalid_cases.push(("end only", extra(json!({"quiet_hours_end_min": 420}))));
+    invalid_cases.push((
+        "same bounds",
+        extra(json!({"quiet_hours_start_min": 420, "quiet_hours_end_min": 420})),
+    ));
+    invalid_cases.push((
+        "start out of range",
+        extra(json!({"quiet_hours_start_min": 1440, "quiet_hours_end_min": 420})),
+    ));
+    invalid_cases.push((
+        "negative end",
+        extra(json!({"quiet_hours_start_min": 1320, "quiet_hours_end_min": -1})),
+    ));
+    invalid_cases.push((
+        "unsupported timezone",
+        extra(json!({
+            "quiet_hours_start_min": 1320,
+            "quiet_hours_end_min": 420,
+            "quiet_hours_timezone": "UTC"
+        })),
+    ));
+    invalid_cases.push(("digest hour too low", extra(json!({"digest_hour": -1}))));
+    invalid_cases.push(("digest hour too high", extra(json!({"digest_hour": 24}))));
+
+    for (label, body) in invalid_cases {
+        let response = create_watchdog(&app, &jar, IP_SCHEDULE, body).await;
+        let status = response.status();
+        let error = body_json(response).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{label}: {error}");
+        assert_eq!(error["error"]["code"], "bad_request", "{label}");
+    }
+
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_SCHEDULE,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"quiet_hours_timezone": "UTC"}),
+    )
+    .await;
+    let status = response.status();
+    let error = body_json(response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    assert_eq!(error["error"]["code"], "bad_request");
+
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_SCHEDULE,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"digest_hour": 24}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn watchdog_schedule_constraints_reject_invalid_rows(pool: PgPool) {
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO watchdogs \
+             (name, channel_type, target_endpoint, freq_min_hz, event_types) \
+         VALUES ('Legacy schedule', 'DISCORD_WEBHOOK', \
+                 'https://discord.com/api/webhooks/1/token', 145000000, \
+                 ARRAY['STATION_NEW']) \
+         RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("legacy watchdog row is inserted with schedule defaults");
+
+    #[derive(sqlx::FromRow)]
+    struct ScheduleDefaults {
+        quiet_hours_start_min: Option<i16>,
+        quiet_hours_end_min: Option<i16>,
+        quiet_hours_timezone: String,
+        digest_enabled: bool,
+        digest_hour: i16,
+        last_digest_at: Option<chrono::DateTime<chrono::Utc>>,
+    }
+
+    let defaults: ScheduleDefaults = sqlx::query_as(
+        "SELECT quiet_hours_start_min, quiet_hours_end_min, quiet_hours_timezone, \
+                digest_enabled, digest_hour, last_digest_at \
+         FROM watchdogs WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .expect("schedule defaults are loaded");
+    assert_eq!(defaults.quiet_hours_start_min, None);
+    assert_eq!(defaults.quiet_hours_end_min, None);
+    assert_eq!(defaults.quiet_hours_timezone, "Europe/Warsaw");
+    assert!(!defaults.digest_enabled);
+    assert_eq!(defaults.digest_hour, 8);
+    assert!(defaults.last_digest_at.is_none());
+
+    let invalid_updates = [
+        (
+            "UPDATE watchdogs SET quiet_hours_start_min = 1320 WHERE id = $1",
+            "watchdogs_quiet_pair_chk",
+        ),
+        (
+            "UPDATE watchdogs SET quiet_hours_start_min = 1440, quiet_hours_end_min = 420 \
+             WHERE id = $1",
+            "watchdogs_quiet_range_chk",
+        ),
+        (
+            "UPDATE watchdogs SET quiet_hours_start_min = 420, quiet_hours_end_min = 420 \
+             WHERE id = $1",
+            "watchdogs_quiet_diff_chk",
+        ),
+        (
+            "UPDATE watchdogs SET quiet_hours_timezone = 'UTC' WHERE id = $1",
+            "watchdogs_quiet_tz_chk",
+        ),
+        (
+            "UPDATE watchdogs SET digest_hour = 24 WHERE id = $1",
+            "watchdogs_digest_hour_chk",
+        ),
+    ];
+
+    for (sql, constraint) in invalid_updates {
+        let error = sqlx::query(sql)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .expect_err("invalid schedule row must violate a check constraint");
+        let message = error.to_string();
+        assert!(
+            message.contains(constraint),
+            "expected {constraint} violation, got: {message}"
+        );
+    }
+
+    // A valid wrap-around window and timezone still update normally.
+    sqlx::query(
+        "UPDATE watchdogs \
+         SET quiet_hours_start_min = 1320, quiet_hours_end_min = 420, \
+             quiet_hours_timezone = 'Europe/Warsaw', digest_enabled = true, digest_hour = 23 \
+         WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .expect("valid schedule update succeeds");
 }
 
 async fn seed_watchdog_station(

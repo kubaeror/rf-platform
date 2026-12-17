@@ -29,6 +29,8 @@ const WATCHDOG_COLUMNS: &str = "\
     ST_X(w.center_point::geometry)::float8 AS center_lon, \
     w.radius_meters, w.teryt_code, w.station_id, w.bts_site_key, \
     w.freq_min_hz, w.freq_max_hz, w.event_types, w.is_active, \
+    w.quiet_hours_start_min, w.quiet_hours_end_min, w.quiet_hours_timezone, \
+    w.digest_enabled, w.digest_hour, w.last_digest_at, \
     w.last_fired_at, w.created_at, w.updated_at, \
     COALESCE(s.station_name, s.callsign) AS station_name, \
     b.operator_key AS bts_operator_key";
@@ -40,6 +42,8 @@ const WATCHDOG_RETURNING: &str = "\
     id, user_id, name, channel_type, target_endpoint, center_point, \
     radius_meters, teryt_code, station_id, bts_site_key, \
     freq_min_hz, freq_max_hz, event_types, is_active, \
+    quiet_hours_start_min, quiet_hours_end_min, quiet_hours_timezone, \
+    digest_enabled, digest_hour, last_digest_at, \
     last_fired_at, created_at, updated_at";
 
 static GET_WATCHDOG_SQL: LazyLock<String> = LazyLock::new(|| {
@@ -52,14 +56,15 @@ static INSERT_WATCHDOG_SQL: LazyLock<String> = LazyLock::new(|| {
              INSERT INTO watchdogs (\
                  user_id, name, channel_type, target_endpoint, center_point, \
                  radius_meters, teryt_code, freq_min_hz, freq_max_hz, event_types, is_active, \
-                 station_id, bts_site_key\
+                 station_id, bts_site_key, quiet_hours_start_min, quiet_hours_end_min, \
+                 quiet_hours_timezone, digest_enabled, digest_hour\
              ) VALUES (\
                  $1, $2, $3, $4, \
                  CASE WHEN $5::float8 IS NULL OR $6::float8 IS NULL \
                       THEN NULL \
                       ELSE ST_SetSRID(ST_MakePoint($6::float8, $5::float8), 4326)::geography \
                  END, \
-                 $7, $8, $9, $10, $11, $12, $13, $14\
+                 $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19\
              ) RETURNING {WATCHDOG_RETURNING}\
          ) SELECT {WATCHDOG_COLUMNS} FROM w{WATCHDOG_JOINS}"
     )
@@ -76,7 +81,9 @@ static UPDATE_WATCHDOG_SQL: LazyLock<String> = LazyLock::new(|| {
                  END, \
                  radius_meters = $7, teryt_code = $8, freq_min_hz = $9, \
                  freq_max_hz = $10, event_types = $11, is_active = $12, \
-                 station_id = $13, bts_site_key = $14 \
+                 station_id = $13, bts_site_key = $14, \
+                 quiet_hours_start_min = $15, quiet_hours_end_min = $16, \
+                 quiet_hours_timezone = $17, digest_enabled = $18, digest_hour = $19 \
              WHERE id = $1 RETURNING {WATCHDOG_RETURNING}\
          ) SELECT {WATCHDOG_COLUMNS} FROM w{WATCHDOG_JOINS}"
     )
@@ -97,6 +104,11 @@ pub struct WatchdogValues {
     pub freq_max_hz: Option<i64>,
     pub event_types: Vec<String>,
     pub is_active: bool,
+    pub quiet_hours_start_min: Option<i16>,
+    pub quiet_hours_end_min: Option<i16>,
+    pub quiet_hours_timezone: String,
+    pub digest_enabled: bool,
+    pub digest_hour: i16,
 }
 
 impl std::fmt::Debug for WatchdogValues {
@@ -115,6 +127,11 @@ impl std::fmt::Debug for WatchdogValues {
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
             .field("is_active", &self.is_active)
+            .field("quiet_hours_start_min", &self.quiet_hours_start_min)
+            .field("quiet_hours_end_min", &self.quiet_hours_end_min)
+            .field("quiet_hours_timezone", &self.quiet_hours_timezone)
+            .field("digest_enabled", &self.digest_enabled)
+            .field("digest_hour", &self.digest_hour)
             .finish()
     }
 }
@@ -126,8 +143,8 @@ pub struct WatchdogRow {
     pub name: String,
     pub channel_type: String,
     pub target_endpoint: String,
-    center_lat: Option<f64>,
-    center_lon: Option<f64>,
+    pub(crate) center_lat: Option<f64>,
+    pub(crate) center_lon: Option<f64>,
     pub radius_meters: Option<i32>,
     pub teryt_code: Option<String>,
     pub station_id: Option<Uuid>,
@@ -138,6 +155,12 @@ pub struct WatchdogRow {
     pub freq_max_hz: Option<i64>,
     pub event_types: Vec<String>,
     pub is_active: bool,
+    pub quiet_hours_start_min: Option<i16>,
+    pub quiet_hours_end_min: Option<i16>,
+    pub quiet_hours_timezone: String,
+    pub digest_enabled: bool,
+    pub digest_hour: i16,
+    pub last_digest_at: Option<DateTime<Utc>>,
     pub last_fired_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -164,6 +187,12 @@ impl std::fmt::Debug for WatchdogRow {
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
             .field("is_active", &self.is_active)
+            .field("quiet_hours_start_min", &self.quiet_hours_start_min)
+            .field("quiet_hours_end_min", &self.quiet_hours_end_min)
+            .field("quiet_hours_timezone", &self.quiet_hours_timezone)
+            .field("digest_enabled", &self.digest_enabled)
+            .field("digest_hour", &self.digest_hour)
+            .field("last_digest_at", &self.last_digest_at)
             .field("last_fired_at", &self.last_fired_at)
             .field("created_at", &self.created_at)
             .field("updated_at", &self.updated_at)
@@ -199,6 +228,12 @@ impl WatchdogRow {
             freq_max_hz: self.freq_max_hz,
             event_types: self.event_types.clone(),
             is_active: self.is_active,
+            quiet_hours_start_min: self.quiet_hours_start_min,
+            quiet_hours_end_min: self.quiet_hours_end_min,
+            quiet_hours_timezone: self.quiet_hours_timezone.clone(),
+            digest_enabled: self.digest_enabled,
+            digest_hour: self.digest_hour,
+            last_digest_at: self.last_digest_at,
             last_fired_at: self.last_fired_at,
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -348,6 +383,11 @@ pub async fn create_watchdog(
         .bind(values.is_active)
         .bind(values.station_id)
         .bind(values.bts_site_key.as_deref())
+        .bind(values.quiet_hours_start_min)
+        .bind(values.quiet_hours_end_min)
+        .bind(&values.quiet_hours_timezone)
+        .bind(values.digest_enabled)
+        .bind(values.digest_hour)
         .fetch_one(&mut *transaction)
         .await
         .map_err(|error| query_error("watchdog create", error))?;
@@ -380,6 +420,11 @@ pub async fn update_watchdog(
         .bind(values.is_active)
         .bind(values.station_id)
         .bind(values.bts_site_key.as_deref())
+        .bind(values.quiet_hours_start_min)
+        .bind(values.quiet_hours_end_min)
+        .bind(&values.quiet_hours_timezone)
+        .bind(values.digest_enabled)
+        .bind(values.digest_hour)
         .fetch_optional(pool)
         .await
         .map_err(|error| query_error("watchdog update", error))
@@ -625,6 +670,11 @@ mod tests {
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
             is_active: true,
+            quiet_hours_start_min: None,
+            quiet_hours_end_min: None,
+            quiet_hours_timezone: "Europe/Warsaw".to_string(),
+            digest_enabled: false,
+            digest_hour: 8,
         };
         assert_redacted(&format!("{values:?}"));
 
@@ -646,6 +696,12 @@ mod tests {
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
             is_active: true,
+            quiet_hours_start_min: None,
+            quiet_hours_end_min: None,
+            quiet_hours_timezone: "Europe/Warsaw".to_string(),
+            digest_enabled: false,
+            digest_hour: 8,
+            last_digest_at: None,
             last_fired_at: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),

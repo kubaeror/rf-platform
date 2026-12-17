@@ -135,6 +135,58 @@ test.describe('station and BTS watchdogs', () => {
     issues.expectClean()
   })
 
+  test('creates a watchdog with quiet hours and a daily digest schedule', async ({
+    page,
+  }, testInfo) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    const name = `E2E harmonogram ${testInfo.project.name}`
+
+    await gotoFixture(page, '/watchdogs')
+    await waitForRouteReady(page, { heading: 'Watchdogi' })
+    await page.getByRole('button', { name: 'Nowy watchdog' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Nowy watchdog' })
+    await expect(dialog).toBeVisible()
+
+    await dialog.getByLabel('Nazwa', { exact: true }).fill(name)
+    await dialog.getByLabel('Adres docelowy').fill(WEBHOOK)
+    await dialog.getByRole('checkbox', { name: 'TERYT' }).click()
+    await dialog.getByLabel('Kod TERYT').fill('1465')
+
+    await dialog
+      .getByRole('checkbox', { name: 'Cisza nocna (Europe/Warsaw)' })
+      .click()
+    await dialog.getByLabel('Cisza od').fill('22:00')
+    await dialog.getByLabel('Cisza do').fill('07:00')
+    await dialog.getByRole('checkbox', { name: 'Dzienny digest' }).click()
+    await dialog.getByRole('combobox', { name: 'Godzina digestu' }).click()
+    await page.getByRole('option', { name: 'o 09:00' }).click()
+
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await dialog.getByRole('button', { name: 'Utwórz watchdoga' }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(page.getByText('Utworzono watchdog')).toBeVisible()
+
+    const row = page.getByTestId('watchdog-row').filter({ hasText: name })
+    await expect(row).toBeVisible()
+    await expect(row).toContainText('Cisza 22:00–07:00')
+    await expect(row).toContainText('Digest 09:00')
+    // Move the pointer away so Sonner does not pause its timer on hover, then
+    // wait for the transient toast so it cannot race the accessibility audit.
+    await page.mouse.move(0, 0)
+    await expect(page.getByText('Utworzono watchdog')).toHaveCount(0, {
+      timeout: 10_000,
+    })
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await deleteWatchdog(page, name)
+    await expect(row).toHaveCount(0)
+    issues.expectClean()
+  })
+
   test('preserves the map measurement prefill deep link', async ({ page }) => {
     await prepareFixturePage(page, { auth: true })
     const issues = watchPageIssues(page)

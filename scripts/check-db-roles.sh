@@ -681,7 +681,8 @@ BEGIN
     -- 0047 adds only columns/indexes to the existing watchdogs table; the
     -- generic watchdog_dml_tables/rf_api/rf_backup loops above already pin
     -- DML to rf_api/rf_watchdog and SELECT to rf_backup, with all other roles
-    -- denied. No new relation appears in the matrix.
+    -- denied. 0048 adds only columns/defaults/constraints on the same table.
+    -- No new relation appears in the matrix.
     -- 0046: personal saved map views and user favorites are API-owned. The
     -- generic relation loops above already assert the matrix; pin the two
     -- tables explicitly so a future list edit cannot silently drop them.

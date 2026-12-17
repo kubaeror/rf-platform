@@ -7,6 +7,7 @@
 
 use std::fmt::{self, Display, Formatter};
 
+use chrono::{DateTime, Utc};
 use core_models::coords::Coordinate;
 use core_models::geo::haversine_km;
 use serde_json::Value;
@@ -132,6 +133,12 @@ pub struct WatchdogRow {
     pub freq_max_hz: Option<i64>,
     pub event_types: Vec<String>,
     pub is_active: bool,
+    pub quiet_hours_start_min: Option<i16>,
+    pub quiet_hours_end_min: Option<i16>,
+    pub quiet_hours_timezone: String,
+    pub digest_enabled: bool,
+    pub digest_hour: i16,
+    pub last_digest_at: Option<DateTime<Utc>>,
 }
 
 impl std::fmt::Debug for WatchdogRow {
@@ -152,6 +159,12 @@ impl std::fmt::Debug for WatchdogRow {
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
             .field("is_active", &self.is_active)
+            .field("quiet_hours_start_min", &self.quiet_hours_start_min)
+            .field("quiet_hours_end_min", &self.quiet_hours_end_min)
+            .field("quiet_hours_timezone", &self.quiet_hours_timezone)
+            .field("digest_enabled", &self.digest_enabled)
+            .field("digest_hour", &self.digest_hour)
+            .field("last_digest_at", &self.last_digest_at)
             .finish()
     }
 }
@@ -492,6 +505,12 @@ mod tests {
             freq_max_hz,
             event_types: all_event_types(),
             is_active: true,
+            quiet_hours_start_min: None,
+            quiet_hours_end_min: None,
+            quiet_hours_timezone: "Europe/Warsaw".to_string(),
+            digest_enabled: false,
+            digest_hour: 8,
+            last_digest_at: None,
         }
     }
 

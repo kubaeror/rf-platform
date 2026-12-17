@@ -159,7 +159,8 @@ rf-platform/
     │   ├── 0044_bts_site_events.sql
     │   ├── 0045_expansion_time_analytics.sql
     │   ├── 0046_saved_views_favorites.sql
-    │   └── 0047_watchdog_targets.sql
+    │   ├── 0047_watchdog_targets.sql
+    │   └── 0048_watchdog_schedule_digest.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -923,7 +924,7 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0047` (`EXPECTED_SCHEMA_VERSION` 47).
+The current schema is migration `0048` (`EXPECTED_SCHEMA_VERSION` 48).
 Migration `0045` adds only read-path indexes for the changes feed and
 historical station diff (snapshot/date/station indexes on the state-history
 tables and `bts_site_events`; no grant changes). Migration `0046` adds the
@@ -931,7 +932,11 @@ personal `saved_map_views` and `user_favorites` tables with their per-user
 indexes, the `saved_map_views` `updated_at` trigger, and API-owned DML grants
 (no new roles or sequences). Migration `0047` adds nullable `station_id` and
 `bts_site_key` target columns to `watchdogs`, widens `watchdogs_target_chk`,
-and adds their partial indexes (no grant changes).
+and adds their partial indexes (no grant changes). Migration `0048` adds
+nullable paired `quiet_hours_start_min`/`quiet_hours_end_min` columns, fixed
+`Europe/Warsaw` `quiet_hours_timezone`, `digest_enabled`, `digest_hour`,
+`last_digest_at`, and their check constraints to `watchdogs` (no grant
+changes).
 The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
 rows, and the `/admin/data-status` worker list has the same 39 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
@@ -1555,7 +1560,7 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0047`
+secrets and must never be baked into the image or CI. Deploy migration `0048`
 first, then the API/frontend release, then the twenty-four deployable Phase B/C
 worker apps (including `rf-bts-matcher` with `WORKER_SOURCE=bts-matcher` — the
 DB-only derived matcher, image-only, key-free, no `OPENCELLID_API_KEY`). Deploy
@@ -1826,10 +1831,29 @@ frequency filter never matches a BTS event. Use `bts_site_key` to target one
 BTS site, or give an area-only BTS watchdog an area filter (or a very large
 radius for nationwide coverage); the UI states this limitation.
 
+Each watchdog can also configure nightly quiet hours and a daily digest.
+`quiet_hours_start_min`/`quiet_hours_end_min` are local minutes since midnight
+in `Europe/Warsaw` (either both null or both set, distinct, 0–1439; a window
+with start > end wraps past midnight). During quiet hours the dispatcher
+defers non-test events by setting `next_attempt_at` to the next local quiet-end
+instant (correct across midnight and DST) without changing status or attempt
+count; `TEST` alerts bypass quiet hours. With `digest_enabled` and
+`digest_hour` (0–23, default 8), non-test events stay `PENDING` for the bot's
+digest pass instead of individual delivery, and `TEST` alerts are still sent
+immediately. Once per local calendar day at or after `digest_hour`, the digest
+pass groups up to 100 due events into one message titled
+`Podsumowanie dzienne: <watchdog name>` listing up to 20 entries with deep
+links and `… i N więcej` when more are grouped; success marks the grouped
+events `SENT` and records `last_digest_at`, while failure leaves them pending
+and reschedules them through the normal retry policy (a missing Telegram token
+or permanent response marks them `FAILED`). A due watchdog with no events
+simply advances `last_digest_at`.
+
 ### Delivery and retries
 
-`watchdog-bot` runs a matcher (60 s), dispatcher (10 s), health loop (60 s),
-and daily retention. The matcher writes deduplicated rows to the `alert_events`
+`watchdog-bot` runs a matcher (60 s), dispatcher (10 s) followed by the digest
+pass on the same interval, health loop (60 s), and daily retention. The matcher
+writes deduplicated rows to the `alert_events`
 outbox; the dispatcher sends them and retries transient failures on the
 **1 min, 5 min, 15 min, 1 h, 6 h** schedule. It makes up to 5 retries; the next
 failed delivery marks the event `FAILED`. Discord 429 responses honor
@@ -1893,8 +1917,13 @@ create/edit dialog lets you pick a station (`Stacja`, debounced search over
 `/api/v1/search`) and a BTS site (`BTS`, operator and site key), clear either
 target, and edit the event-type selection; selecting a station or BTS target is
 enough to satisfy the target requirement, and clearing an edited target sends
-`null` so the stored target is removed. The filter summary shows station and BTS
-targets as links to `/map?station=<id>` and `/bts?site=<key>`. Station detail
+`null` so the stored target is removed. The **Harmonogram** section has a
+`Cisza nocna (Europe/Warsaw)` checkbox with `type="time"` start/end inputs
+(validated to differ, converted to/from minutes) and a `Dzienny digest`
+checkbox with an hour selector (`o 08:00`); disabling quiet hours sends both
+bounds as `null`. The filter summary shows station and BTS
+targets as links to `/map?station=<id>` and `/bts?site=<key>`, plus
+`Cisza 22:00–07:00` and `Digest 08:00` when configured. Station detail
 has an **Obserwuj stację** button and BTS detail has an **Obserwuj BTS** button;
 both open the watchdog dialog prefilled with that target and sensible default
 event types, then show an **Utworzono watchdog** toast whose action navigates to
@@ -1983,7 +2012,7 @@ data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `47`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `48`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is
@@ -2555,7 +2584,13 @@ stops when the tab is hidden.
 
 Create/update accepts `name`, `channel_type` (`DISCORD_WEBHOOK` or `TELEGRAM`),
 `target_endpoint`, `center`, `radius_meters`, `teryt_code`, `station_id`,
-`bts_site_key`, `freq_min_hz`, `freq_max_hz`, `event_types`, and `is_active`.
+`bts_site_key`, `freq_min_hz`, `freq_max_hz`, `event_types`, `is_active`,
+`quiet_hours_start_min`, `quiet_hours_end_min`, `quiet_hours_timezone`,
+`digest_enabled`, and `digest_hour`. Quiet hours must be both set or both null,
+0–1439 with distinct start and end; `quiet_hours_timezone` only accepts
+`Europe/Warsaw` (the default); `digest_hour` is 0–23 (default 8) and
+`digest_enabled` defaults to false. On PATCH both quiet bounds set to `null`
+clear the window and omitted keys stay unchanged.
 At least one target filter (`center`, `teryt_code`, `freq_min_hz`, `station_id`,
 or `bts_site_key`) is required; radius is 100–500,000 m; TERYT is 2–7 digits;
 frequency bounds are positive and ordered. `station_id` must exist in `stations`
@@ -2567,8 +2602,10 @@ or used alongside area/TERYT/frequency filters. On PATCH an omitted target
 stays unchanged and an explicit `null` clears it (clearing the last target is
 rejected). `WEBPUSH` is rejected with `422`. Summaries include `station_id`,
 `station_name` (`COALESCE(station_name, callsign)` from the current station),
-`bts_site_key`, and `bts_operator_key` from the current derived site, resolved
-without selecting raw source payloads. `target_endpoint` is returned only to the
+`bts_site_key`, `bts_operator_key` from the current derived site,
+`quiet_hours_start_min`, `quiet_hours_end_min`, `quiet_hours_timezone`,
+`digest_enabled`, `digest_hour`, and `last_digest_at`, resolved without
+selecting raw source payloads. `target_endpoint` is returned only to the
 owner and is masked for other admins. Alert-event responses never include
 endpoints, payloads, or dedupe keys.
 

@@ -795,6 +795,12 @@ export interface WatchdogSummary {
   freq_max_hz: number | null
   event_types: string[]
   is_active: boolean
+  quiet_hours_start_min: number | null
+  quiet_hours_end_min: number | null
+  quiet_hours_timezone: string
+  digest_enabled: boolean
+  digest_hour: number
+  last_digest_at: string | null
   last_fired_at: string | null
   created_at: string
   updated_at: string
@@ -813,6 +819,11 @@ export interface WatchdogCreateInput {
   freq_max_hz: number | null
   event_types: WatchdogEventType[]
   is_active: boolean
+  quiet_hours_start_min: number | null
+  quiet_hours_end_min: number | null
+  quiet_hours_timezone: string
+  digest_enabled: boolean
+  digest_hour: number
 }
 
 /**
@@ -832,6 +843,11 @@ export interface WatchdogUpdateInput {
   freq_max_hz?: number | null
   event_types?: WatchdogEventType[]
   is_active?: boolean
+  quiet_hours_start_min?: number | null
+  quiet_hours_end_min?: number | null
+  quiet_hours_timezone?: string
+  digest_enabled?: boolean
+  digest_hour?: number
 }
 
 /** One row from the alert outbox as exposed to its owner or an admin. */

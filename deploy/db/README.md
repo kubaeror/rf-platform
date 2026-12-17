@@ -20,8 +20,11 @@ migration `0044` adds the append-only `bts_site_events` history stream, its
 append/prune, watchdog and API SELECT only); migration `0046` adds the
 API-owned personal `saved_map_views` and `user_favorites` tables (API DML,
 backup SELECT, all other roles denied); migration `0047` adds the nullable
-`watchdogs.station_id`/`bts_site_key` target columns and partial indexes with
-no grant changes (existing `watchdogs` privileges still apply). The
+`watchdogs.station_id`/`bts_site_key` target columns and partial indexes;
+migration `0048` adds the nullable quiet-hour pair, fixed `Europe/Warsaw`
+timezone, `digest_enabled`, `digest_hour`, and `last_digest_at` columns with
+their check constraints, also with no grant changes (existing `watchdogs`
+privileges still apply). The
 Coolify
 owner is the PostGIS superuser, so this works there; a managed owner without
 `CREATEROLE` fails the migration.
@@ -109,6 +112,26 @@ Migration `0047_watchdog_targets.sql` extends the existing `watchdogs` table:
   of `center_point`, `teryt_code`, `freq_min_hz`, `station_id`, or
   `bts_site_key`. Partial indexes `watchdogs_station_idx` and
   `watchdogs_bts_site_idx` cover the nullable target columns.
+- Grants are unchanged: `rf_api` and `rf_watchdog` keep DML on `watchdogs`,
+  `rf_backup` keeps SELECT, and all other service roles keep their existing
+  denials. No new tables, sequences, or roles are created, so
+  `bootstrap-db-roles.sh` and `check-db-roles.sh` need no grant changes.
+
+## Watchdog quiet hours and daily digest (migration 0048)
+
+Migration `0048_watchdog_schedule_digest.sql` extends the existing `watchdogs`
+table with scheduling and digest settings:
+
+- `quiet_hours_start_min` and `quiet_hours_end_min` are paired nullable
+  `smallint` minutes since local midnight (`Europe/Warsaw`): both null or both
+  in 0–1439 and distinct. `quiet_hours_timezone` is `text NOT NULL DEFAULT
+  'Europe/Warsaw'` and is pinned to that value by `watchdogs_quiet_tz_chk`.
+- `digest_enabled` is `boolean NOT NULL DEFAULT false`, `digest_hour` is
+  `smallint NOT NULL DEFAULT 8` with a 0–23 check, and `last_digest_at` is a
+  nullable `timestamptz` written by the watchdog bot.
+- Constraints `watchdogs_quiet_pair_chk`, `watchdogs_quiet_range_chk`,
+  `watchdogs_quiet_diff_chk`, `watchdogs_quiet_tz_chk`, and
+  `watchdogs_digest_hour_chk` enforce the invariants at the database boundary.
 - Grants are unchanged: `rf_api` and `rf_watchdog` keep DML on `watchdogs`,
   `rf_backup` keeps SELECT, and all other service roles keep their existing
   denials. No new tables, sequences, or roles are created, so

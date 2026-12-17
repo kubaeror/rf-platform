@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { useLocation } from 'react-router-dom'
@@ -9,7 +9,12 @@ import {
   WATCHDOG_EVENT_LABELS,
   WATCHDOG_EVENT_TYPES,
 } from '@/features/watchdogs/useWatchdogs'
-import { WATCHDOG_VALIDATION_MESSAGES } from '@/features/watchdogs/WatchdogDialog'
+import {
+  WATCHDOG_VALIDATION_MESSAGES,
+  formatDigestHour,
+  minutesToTime,
+  timeToMinutes,
+} from '@/features/watchdogs/WatchdogDialog'
 import { WATCHDOG_EVENT_GROUPS } from '@/lib/watchdogLabels'
 import App from '@/App'
 import {
@@ -143,6 +148,12 @@ function makeWatchdog(overrides: Partial<WatchdogSummary> = {}): WatchdogSummary
     freq_max_hz: null,
     event_types: ['STATION_NEW', 'CHANNEL_CHANGED'],
     is_active: true,
+    quiet_hours_start_min: null,
+    quiet_hours_end_min: null,
+    quiet_hours_timezone: 'Europe/Warsaw',
+    digest_enabled: false,
+    digest_hour: 8,
+    last_digest_at: null,
     last_fired_at: '2026-11-01T12:00:00Z',
     created_at: '2026-10-01T10:00:00Z',
     updated_at: '2026-10-01T10:00:00Z',
@@ -624,6 +635,11 @@ describe('WatchdogsPage', () => {
         freq_max_hz: null,
         event_types: [...WATCHDOG_EVENT_TYPES],
         is_active: true,
+        quiet_hours_start_min: null,
+        quiet_hours_end_min: null,
+        quiet_hours_timezone: 'Europe/Warsaw',
+        digest_enabled: false,
+        digest_hour: 8,
       })
     })
     await waitFor(() => expect(getCount).toBeGreaterThan(initialGets))
@@ -1446,6 +1462,11 @@ describe('WatchdogsPage', () => {
           freq_max_hz: null,
           event_types: ['STATION_NEW', 'CHANNEL_CHANGED'],
           is_active: true,
+          quiet_hours_start_min: null,
+          quiet_hours_end_min: null,
+          quiet_hours_timezone: 'Europe/Warsaw',
+          digest_enabled: false,
+          digest_hour: 8,
         },
       })
     })
@@ -1528,6 +1549,11 @@ describe('WatchdogsPage', () => {
           freq_max_hz: null,
           event_types: ['STATION_NEW', 'CHANNEL_CHANGED'],
           is_active: false,
+          quiet_hours_start_min: null,
+          quiet_hours_end_min: null,
+          quiet_hours_timezone: 'Europe/Warsaw',
+          digest_enabled: false,
+          digest_hour: 8,
         },
       })
     })
@@ -1993,6 +2019,11 @@ describe('WatchdogsPage', () => {
         freq_max_hz: null,
         event_types: [...WATCHDOG_EVENT_TYPES],
         is_active: true,
+        quiet_hours_start_min: null,
+        quiet_hours_end_min: null,
+        quiet_hours_timezone: 'Europe/Warsaw',
+        digest_enabled: false,
+        digest_hour: 8,
       })
     })
     expect(
@@ -2127,7 +2158,255 @@ describe('WatchdogsPage', () => {
           freq_max_hz: null,
           event_types: ['STATION_NEW', 'BTS_NEW'],
           is_active: true,
+          quiet_hours_start_min: null,
+          quiet_hours_end_min: null,
+          quiet_hours_timezone: 'Europe/Warsaw',
+          digest_enabled: false,
+          digest_hour: 8,
         },
+      })
+    })
+  })
+
+  it('converts between HH:MM time inputs and schedule minutes', () => {
+    expect(minutesToTime(0)).toBe('00:00')
+    expect(minutesToTime(1320)).toBe('22:00')
+    expect(minutesToTime(420)).toBe('07:00')
+    expect(minutesToTime(1439)).toBe('23:59')
+    expect(minutesToTime(-5)).toBe('00:00')
+
+    expect(timeToMinutes('00:00')).toBe(0)
+    expect(timeToMinutes('22:00')).toBe(1320)
+    expect(timeToMinutes('07:00')).toBe(420)
+    expect(timeToMinutes('23:59')).toBe(1439)
+    expect(timeToMinutes('24:00')).toBeNull()
+    expect(timeToMinutes('7:00')).toBeNull()
+    expect(timeToMinutes('22:60')).toBeNull()
+    expect(timeToMinutes('')).toBeNull()
+
+    expect(formatDigestHour(0)).toBe('00:00')
+    expect(formatDigestHour(8)).toBe('08:00')
+    expect(formatDigestHour(23)).toBe('23:00')
+  })
+
+  it('shows quiet hours and daily digest summary in the watchdog table', async () => {
+    server.use(
+      watchdogsHandler([
+        makeWatchdog({
+          quiet_hours_start_min: 1320,
+          quiet_hours_end_min: 420,
+          digest_enabled: true,
+          digest_hour: 8,
+        }),
+      ]),
+      eventsHandler([]),
+    )
+
+    renderPage()
+
+    const row = await screen.findByTestId('watchdog-row')
+    expect(within(row).getByText(/Cisza 22:00–07:00/)).toBeInTheDocument()
+    expect(within(row).getByText(/Digest 08:00/)).toBeInTheDocument()
+  })
+
+  it('creates a watchdog with quiet hours and a daily digest hour', async () => {
+    let posted: Record<string, unknown> | null = null
+
+    server.use(
+      watchdogsHandler([]),
+      eventsHandler([]),
+      http.post('/api/v1/watchdogs', async ({ request }) => {
+        posted = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json(
+          makeWatchdog({
+            quiet_hours_start_min: 22 * 60 + 30,
+            quiet_hours_end_min: 6 * 60 + 45,
+            digest_enabled: true,
+            digest_hour: 9,
+          }),
+          { status: 201 },
+        )
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    await user.type(screen.getByLabelText('Nazwa'), 'Watchdog harmonogram')
+    await user.type(screen.getByLabelText('Adres docelowy'), DISCORD_WEBHOOK)
+    await user.click(screen.getByRole('checkbox', { name: 'Obszar' }))
+    await user.type(screen.getByLabelText('Szerokość geograficzna'), '52.2297')
+    await user.type(screen.getByLabelText('Długość geograficzna'), '21.0122')
+
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Cisza nocna (Europe/Warsaw)' }),
+    )
+    expect(screen.getByLabelText('Cisza od')).toHaveValue('22:00')
+    expect(screen.getByLabelText('Cisza do')).toHaveValue('07:00')
+    fireEvent.change(screen.getByLabelText('Cisza od'), {
+      target: { value: '22:30' },
+    })
+    fireEvent.change(screen.getByLabelText('Cisza do'), {
+      target: { value: '06:45' },
+    })
+
+    await user.click(screen.getByRole('checkbox', { name: 'Dzienny digest' }))
+    await user.click(screen.getByRole('combobox', { name: 'Godzina digestu' }))
+    expect(
+      screen.getByRole('option', { name: 'o 08:00' }),
+    ).toBeInTheDocument()
+    await user.click(screen.getByRole('option', { name: 'o 09:00' }))
+
+    await user.click(screen.getByRole('button', { name: 'Utwórz watchdoga' }))
+
+    await waitFor(() => {
+      expect(posted).toMatchObject({
+        name: 'Watchdog harmonogram',
+        quiet_hours_start_min: 22 * 60 + 30,
+        quiet_hours_end_min: 6 * 60 + 45,
+        quiet_hours_timezone: 'Europe/Warsaw',
+        digest_enabled: true,
+        digest_hour: 9,
+      })
+    })
+  })
+
+  it('validates quiet hours start and end', async () => {
+    let posted: unknown = null
+
+    server.use(
+      watchdogsHandler([]),
+      eventsHandler([]),
+      http.post('/api/v1/watchdogs', async ({ request }) => {
+        posted = await request.json()
+        return HttpResponse.json(makeWatchdog(), { status: 201 })
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    await user.type(screen.getByLabelText('Nazwa'), 'Watchdog cisza')
+    await user.type(screen.getByLabelText('Adres docelowy'), DISCORD_WEBHOOK)
+    await user.click(screen.getByRole('checkbox', { name: 'Obszar' }))
+    await user.type(screen.getByLabelText('Szerokość geograficzna'), '52.2')
+    await user.type(screen.getByLabelText('Długość geograficzna'), '21.0')
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Cisza nocna (Europe/Warsaw)' }),
+    )
+
+    fireEvent.change(screen.getByLabelText('Cisza do'), {
+      target: { value: '22:00' },
+    })
+    await user.click(screen.getByRole('button', { name: 'Utwórz watchdoga' }))
+
+    expect(
+      await screen.findByText(WATCHDOG_VALIDATION_MESSAGES.quietSame),
+    ).toBeInTheDocument()
+    const endField = screen.getByLabelText('Cisza do')
+    expect(endField).toHaveAttribute('aria-invalid', 'true')
+    expect(endField).toHaveAttribute(
+      'aria-describedby',
+      'watchdog-quiet-end-error',
+    )
+    expect(document.getElementById('watchdog-quiet-end-error')).toHaveTextContent(
+      WATCHDOG_VALIDATION_MESSAGES.quietSame,
+    )
+    expect(posted).toBeNull()
+
+    fireEvent.change(screen.getByLabelText('Cisza od'), {
+      target: { value: '' },
+    })
+    await user.click(screen.getByRole('button', { name: 'Utwórz watchdoga' }))
+    expect(
+      await screen.findByText(WATCHDOG_VALIDATION_MESSAGES.quietStartRequired),
+    ).toBeInTheDocument()
+    expect(posted).toBeNull()
+
+    fireEvent.change(screen.getByLabelText('Cisza od'), {
+      target: { value: '22:00' },
+    })
+    fireEvent.change(screen.getByLabelText('Cisza do'), {
+      target: { value: '07:00' },
+    })
+    await user.click(screen.getByRole('button', { name: 'Utwórz watchdoga' }))
+
+    await waitFor(() => {
+      expect(posted).toMatchObject({
+        quiet_hours_start_min: 1320,
+        quiet_hours_end_min: 420,
+        quiet_hours_timezone: 'Europe/Warsaw',
+      })
+    })
+  })
+
+  it('prefills schedule on edit, clears quiet hours with null, and updates digest hour', async () => {
+    let patched: { id: string; body: Record<string, unknown> } | null = null
+
+    server.use(
+      watchdogsHandler([
+        makeWatchdog({
+          quiet_hours_start_min: 1320,
+          quiet_hours_end_min: 420,
+          digest_enabled: true,
+          digest_hour: 8,
+        }),
+      ]),
+      eventsHandler([]),
+      http.patch('/api/v1/watchdogs/:id', async ({ request, params }) => {
+        patched = {
+          id: String(params.id),
+          body: (await request.json()) as Record<string, unknown>,
+        }
+        return HttpResponse.json(
+          makeWatchdog({ digest_hour: 10 }),
+        )
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Watchdog Warszawa')
+
+    await openAction(user, 'Watchdog Warszawa', 'Edytuj')
+    const quietCheckbox = screen.getByRole('checkbox', {
+      name: 'Cisza nocna (Europe/Warsaw)',
+    })
+    const digestCheckbox = screen.getByRole('checkbox', {
+      name: 'Dzienny digest',
+    })
+    expect(quietCheckbox).toBeChecked()
+    expect(digestCheckbox).toBeChecked()
+    expect(screen.getByLabelText('Cisza od')).toHaveValue('22:00')
+    expect(screen.getByLabelText('Cisza do')).toHaveValue('07:00')
+    expect(
+      screen.getByRole('combobox', { name: 'Godzina digestu' }),
+    ).toHaveTextContent('o 08:00')
+
+    await user.click(quietCheckbox)
+    expect(screen.queryByLabelText('Cisza od')).not.toBeInTheDocument()
+    await user.click(
+      screen.getByRole('combobox', { name: 'Godzina digestu' }),
+    )
+    await user.click(screen.getByRole('option', { name: 'o 10:00' }))
+    await user.click(screen.getByRole('button', { name: 'Zapisz zmiany' }))
+
+    await waitFor(() => {
+      expect(patched).not.toBeNull()
+      expect(patched?.body).toMatchObject({
+        quiet_hours_start_min: null,
+        quiet_hours_end_min: null,
+        quiet_hours_timezone: 'Europe/Warsaw',
+        digest_enabled: true,
+        digest_hour: 10,
       })
     })
   })

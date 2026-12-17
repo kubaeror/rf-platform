@@ -694,6 +694,11 @@ const WATCHDOG_BODY_KEYS = [
   'freq_max_hz',
   'event_types',
   'is_active',
+  'quiet_hours_start_min',
+  'quiet_hours_end_min',
+  'quiet_hours_timezone',
+  'digest_enabled',
+  'digest_hour',
 ]
 
 function hasWatchdogTarget(watchdog) {
@@ -726,6 +731,12 @@ function mergeWatchdogBody(existing, body, isCreate) {
         freq_max_hz: null,
         event_types: [],
         is_active: true,
+        quiet_hours_start_min: null,
+        quiet_hours_end_min: null,
+        quiet_hours_timezone: 'Europe/Warsaw',
+        digest_enabled: false,
+        digest_hour: 8,
+        last_digest_at: null,
         last_fired_at: null,
         created_at: fixtures.FIXTURE_NOW,
         updated_at: fixtures.FIXTURE_NOW,
@@ -850,6 +861,92 @@ function mergeWatchdogBody(existing, body, isCreate) {
     )
     if (site) {
       next.bts_operator_key = site.operator_key
+    }
+  }
+
+  if (
+    typeof next.quiet_hours_timezone !== 'string' ||
+    next.quiet_hours_timezone.trim() !== 'Europe/Warsaw'
+  ) {
+    return {
+      error: {
+        status: 400,
+        code: 'bad_request',
+        message: 'quiet_hours_timezone must be Europe/Warsaw',
+      },
+    }
+  }
+  next.quiet_hours_timezone = 'Europe/Warsaw'
+
+  const hasQuietStart =
+    next.quiet_hours_start_min !== null &&
+    next.quiet_hours_start_min !== undefined
+  const hasQuietEnd =
+    next.quiet_hours_end_min !== null && next.quiet_hours_end_min !== undefined
+  if (hasQuietStart !== hasQuietEnd) {
+    return {
+      error: {
+        status: 400,
+        code: 'bad_request',
+        message:
+          'quiet_hours_start_min and quiet_hours_end_min must both be set or both null',
+      },
+    }
+  }
+  if (hasQuietStart && hasQuietEnd) {
+    const start = next.quiet_hours_start_min
+    const end = next.quiet_hours_end_min
+    if (
+      !Number.isInteger(start) ||
+      !Number.isInteger(end) ||
+      start < 0 ||
+      start > 1439 ||
+      end < 0 ||
+      end > 1439
+    ) {
+      return {
+        error: {
+          status: 400,
+          code: 'bad_request',
+          message:
+            'quiet_hours_start_min and quiet_hours_end_min must be between 0 and 1439',
+        },
+      }
+    }
+    if (start === end) {
+      return {
+        error: {
+          status: 400,
+          code: 'bad_request',
+          message: 'quiet_hours_start_min must differ from quiet_hours_end_min',
+        },
+      }
+    }
+  } else {
+    next.quiet_hours_start_min = null
+    next.quiet_hours_end_min = null
+  }
+
+  if (typeof next.digest_enabled !== 'boolean') {
+    return {
+      error: {
+        status: 400,
+        code: 'bad_request',
+        message: 'digest_enabled must be a boolean',
+      },
+    }
+  }
+  if (
+    !Number.isInteger(next.digest_hour) ||
+    next.digest_hour < 0 ||
+    next.digest_hour > 23
+  ) {
+    return {
+      error: {
+        status: 400,
+        code: 'bad_request',
+        message: 'digest_hour must be between 0 and 23',
+      },
     }
   }
 

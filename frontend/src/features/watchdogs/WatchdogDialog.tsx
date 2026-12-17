@@ -73,7 +73,37 @@ export const WATCHDOG_VALIDATION_MESSAGES = {
   frequencyOrder:
     'Częstotliwość minimalna nie może przekraczać maksymalnej.',
   eventTypeRequired: 'Wybierz co najmniej jeden typ zdarzenia.',
+  quietStartRequired: 'Podaj godzinę rozpoczęcia ciszy nocnej.',
+  quietEndRequired: 'Podaj godzinę zakończenia ciszy nocnej.',
+  quietSame: 'Godzina zakończenia ciszy nocnej musi różnić się od początku.',
 } as const
+
+export const QUIET_HOURS_TIMEZONE = 'Europe/Warsaw'
+
+/** Convert minutes since local midnight (0..1439) to an HH:MM time input value. */
+export function minutesToTime(minutes: number): string {
+  if (!Number.isFinite(minutes)) {
+    return '00:00'
+  }
+  const clamped = Math.min(1439, Math.max(0, Math.trunc(minutes)))
+  const hours = Math.floor(clamped / 60)
+  const mins = clamped % 60
+  return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`
+}
+
+/** Parse an HTML `type="time"` HH:MM value into minutes since midnight. */
+export function timeToMinutes(value: string): number | null {
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value.trim())
+  if (!match) {
+    return null
+  }
+  return Number(match[1]) * 60 + Number(match[2])
+}
+
+/** Local hour (0..23) as the HH:MM label used in the digest selector. */
+export function formatDigestHour(hour: number): string {
+  return minutesToTime(hour * 60)
+}
 
 export function validateDiscordWebhook(raw: string): boolean {
   try {
@@ -356,8 +386,10 @@ type WatchdogField =
   | 'freqMin'
   | 'freqMax'
   | 'eventTypes'
+  | 'quietStart'
+  | 'quietEnd'
 
-type WatchdogFieldErrors = Partial<Record<WatchdogField, string>>
+export type WatchdogFieldErrors = Partial<Record<WatchdogField, string>>
 
 /** Optional create-form prefill, e.g. from the map measurement panel. */
 export interface WatchdogDialogPrefill {
@@ -424,6 +456,11 @@ export function WatchdogDialog({
     ...WATCHDOG_EVENT_TYPES,
   ])
   const [active, setActive] = useState(true)
+  const [quietEnabled, setQuietEnabled] = useState(false)
+  const [quietStart, setQuietStart] = useState('22:00')
+  const [quietEnd, setQuietEnd] = useState('07:00')
+  const [digestEnabled, setDigestEnabled] = useState(false)
+  const [digestHour, setDigestHour] = useState('8')
   const [error, setError] = useState<string | null>(null)
   const [fieldErrors, setFieldErrors] = useState<WatchdogFieldErrors>({})
 
@@ -437,6 +474,8 @@ export function WatchdogDialog({
   const freqMinRef = useRef<HTMLInputElement>(null)
   const freqMaxRef = useRef<HTMLInputElement>(null)
   const eventTypesRef = useRef<HTMLFieldSetElement>(null)
+  const quietStartRef = useRef<HTMLInputElement>(null)
+  const quietEndRef = useRef<HTMLInputElement>(null)
   const errorRef = useRef<HTMLParagraphElement>(null)
 
   const isEdit = watchdog !== null && watchdog !== undefined
@@ -542,6 +581,16 @@ export function WatchdogDialog({
           ),
         )
         setActive(watchdog.is_active)
+        const hasQuietHours =
+          watchdog.quiet_hours_start_min !== null &&
+          watchdog.quiet_hours_end_min !== null
+        setQuietEnabled(hasQuietHours)
+        setQuietStart(
+          minutesToTime(watchdog.quiet_hours_start_min ?? 22 * 60),
+        )
+        setQuietEnd(minutesToTime(watchdog.quiet_hours_end_min ?? 7 * 60))
+        setDigestEnabled(watchdog.digest_enabled)
+        setDigestHour(String(watchdog.digest_hour ?? 8))
       } else {
         const prefillCenter = prefill?.center ?? null
         const prefillStation = initialStationId
@@ -586,6 +635,11 @@ export function WatchdogDialog({
         setBtsTarget(prefillBts)
         setEventTypes(defaultEventTypes)
         setActive(true)
+        setQuietEnabled(false)
+        setQuietStart('22:00')
+        setQuietEnd('07:00')
+        setDigestEnabled(false)
+        setDigestHour('8')
       }
     }
   }
@@ -872,6 +926,46 @@ export function WatchdogDialog({
       return
     }
 
+    let quietStartMinutes: number | null = null
+    let quietEndMinutes: number | null = null
+    if (quietEnabled) {
+      const parsedStart = timeToMinutes(quietStart)
+      if (parsedStart === null) {
+        fail(
+          'quietStart',
+          WATCHDOG_VALIDATION_MESSAGES.quietStartRequired,
+          quietStartRef.current,
+        )
+        return
+      }
+      const parsedEnd = timeToMinutes(quietEnd)
+      if (parsedEnd === null) {
+        fail(
+          'quietEnd',
+          WATCHDOG_VALIDATION_MESSAGES.quietEndRequired,
+          quietEndRef.current,
+        )
+        return
+      }
+      if (parsedStart === parsedEnd) {
+        fail(
+          'quietEnd',
+          WATCHDOG_VALIDATION_MESSAGES.quietSame,
+          quietEndRef.current,
+        )
+        return
+      }
+      quietStartMinutes = parsedStart
+      quietEndMinutes = parsedEnd
+    }
+    const parsedDigestHour = Number(digestHour)
+    const safeDigestHour =
+      Number.isInteger(parsedDigestHour) &&
+      parsedDigestHour >= 0 &&
+      parsedDigestHour <= 23
+        ? parsedDigestHour
+        : 8
+
     const values = {
       name: trimmedName,
       channel_type: channelType,
@@ -884,6 +978,11 @@ export function WatchdogDialog({
       freq_max_hz: freqMax,
       event_types: orderedEventTypes,
       is_active: active,
+      quiet_hours_start_min: quietStartMinutes,
+      quiet_hours_end_min: quietEndMinutes,
+      quiet_hours_timezone: QUIET_HOURS_TIMEZONE,
+      digest_enabled: digestEnabled,
+      digest_hour: safeDigestHour,
     }
 
     try {
@@ -1342,6 +1441,98 @@ export function WatchdogDialog({
               >
                 {fieldErrors.eventTypes}
               </p>
+            ) : null}
+          </fieldset>
+
+          <fieldset className="flex min-w-0 flex-col gap-2">
+            <legend className="mb-1 text-sm font-medium">Harmonogram</legend>
+            <Checkbox
+              id="watchdog-quiet"
+              label="Cisza nocna (Europe/Warsaw)"
+              description="W godzinach ciszy zwykłe alerty są wstrzymywane i dostarczane po jej zakończeniu. Alert testowy przechodzi zawsze."
+              checked={quietEnabled}
+              onCheckedChange={(checked) => {
+                setQuietEnabled(checked)
+                clearFieldErrors('quietStart', 'quietEnd')
+              }}
+            />
+            {quietEnabled ? (
+              <div className="grid min-w-0 gap-3 pl-6 sm:grid-cols-2">
+                <Field
+                  id="watchdog-quiet-start"
+                  label="Cisza od"
+                  error={fieldErrors.quietStart}
+                  errorId="watchdog-quiet-start-error"
+                >
+                  {({ id, ...controlProps }) => (
+                    <Input
+                      ref={quietStartRef}
+                      {...controlProps}
+                      id={id}
+                      type="time"
+                      value={quietStart}
+                      onChange={(event) => {
+                        setQuietStart(event.target.value)
+                        clearFieldErrors('quietStart', 'quietEnd')
+                      }}
+                    />
+                  )}
+                </Field>
+                <Field
+                  id="watchdog-quiet-end"
+                  label="Cisza do"
+                  error={fieldErrors.quietEnd}
+                  errorId="watchdog-quiet-end-error"
+                >
+                  {({ id, ...controlProps }) => (
+                    <Input
+                      ref={quietEndRef}
+                      {...controlProps}
+                      id={id}
+                      type="time"
+                      value={quietEnd}
+                      onChange={(event) => {
+                        setQuietEnd(event.target.value)
+                        clearFieldErrors('quietStart', 'quietEnd')
+                      }}
+                    />
+                  )}
+                </Field>
+              </div>
+            ) : null}
+            <Checkbox
+              id="watchdog-digest"
+              label="Dzienny digest"
+              description="Połącz zwykłe alerty w jedną wiadomość dziennie o wybranej godzinie. Alert testowy jest wysyłany od razu."
+              checked={digestEnabled}
+              onCheckedChange={setDigestEnabled}
+            />
+            {digestEnabled ? (
+              <div className="min-w-0 pl-6">
+                <Field id="watchdog-digest-hour" label="Godzina digestu">
+                  {({ id, ...controlProps }) => (
+                    <Select
+                      value={digestHour}
+                      onValueChange={setDigestHour}
+                    >
+                      <SelectTrigger
+                        id={id}
+                        {...controlProps}
+                        className="w-full min-w-0"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {Array.from({ length: 24 }, (_, hour) => (
+                          <SelectItem key={hour} value={String(hour)}>
+                            {`o ${formatDigestHour(hour)}`}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
+                </Field>
+              </div>
             ) : null}
           </fieldset>
 

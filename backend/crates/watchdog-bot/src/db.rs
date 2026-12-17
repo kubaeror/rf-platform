@@ -137,7 +137,13 @@ SELECT id,
        freq_min_hz,
        freq_max_hz,
        event_types,
-       is_active
+       is_active,
+       quiet_hours_start_min,
+       quiet_hours_end_min,
+       quiet_hours_timezone,
+       digest_enabled,
+       digest_hour,
+       last_digest_at
 FROM watchdogs
 WHERE is_active
   AND user_id IS NOT NULL
@@ -258,6 +264,12 @@ struct WatchdogDbRow {
     freq_max_hz: Option<i64>,
     event_types: Vec<String>,
     is_active: bool,
+    quiet_hours_start_min: Option<i16>,
+    quiet_hours_end_min: Option<i16>,
+    quiet_hours_timezone: String,
+    digest_enabled: bool,
+    digest_hour: i16,
+    last_digest_at: Option<DateTime<Utc>>,
 }
 
 impl std::fmt::Debug for WatchdogDbRow {
@@ -303,6 +315,12 @@ impl WatchdogDbRow {
             freq_max_hz: self.freq_max_hz,
             event_types: self.event_types,
             is_active: self.is_active,
+            quiet_hours_start_min: self.quiet_hours_start_min,
+            quiet_hours_end_min: self.quiet_hours_end_min,
+            quiet_hours_timezone: self.quiet_hours_timezone,
+            digest_enabled: self.digest_enabled,
+            digest_hour: self.digest_hour,
+            last_digest_at: self.last_digest_at,
         }
     }
 }
@@ -999,6 +1017,12 @@ mod tests {
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
             is_active: true,
+            quiet_hours_start_min: None,
+            quiet_hours_end_min: None,
+            quiet_hours_timezone: "Europe/Warsaw".to_string(),
+            digest_enabled: false,
+            digest_hour: 8,
+            last_digest_at: None,
         };
         let candidate = AlertCandidate {
             event_kind: EventKind::StationNew,
@@ -1078,6 +1102,12 @@ mod tests {
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
             is_active: true,
+            quiet_hours_start_min: None,
+            quiet_hours_end_min: None,
+            quiet_hours_timezone: "Europe/Warsaw".to_string(),
+            digest_enabled: false,
+            digest_hour: 8,
+            last_digest_at: None,
         };
 
         let debug = format!("{row:?}");

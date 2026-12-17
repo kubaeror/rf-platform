@@ -2446,6 +2446,12 @@ pub struct WatchdogSummary {
     pub freq_max_hz: Option<i64>,
     pub event_types: Vec<String>,
     pub is_active: bool,
+    pub quiet_hours_start_min: Option<i16>,
+    pub quiet_hours_end_min: Option<i16>,
+    pub quiet_hours_timezone: String,
+    pub digest_enabled: bool,
+    pub digest_hour: i16,
+    pub last_digest_at: Option<DateTime<Utc>>,
     pub last_fired_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -2474,6 +2480,12 @@ impl std::fmt::Debug for WatchdogSummary {
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
             .field("is_active", &self.is_active)
+            .field("quiet_hours_start_min", &self.quiet_hours_start_min)
+            .field("quiet_hours_end_min", &self.quiet_hours_end_min)
+            .field("quiet_hours_timezone", &self.quiet_hours_timezone)
+            .field("digest_enabled", &self.digest_enabled)
+            .field("digest_hour", &self.digest_hour)
+            .field("last_digest_at", &self.last_digest_at)
             .field("last_fired_at", &self.last_fired_at)
             .field("created_at", &self.created_at)
             .field("updated_at", &self.updated_at)
@@ -2495,6 +2507,11 @@ pub struct WatchdogCreateRequest {
     pub freq_max_hz: Option<i64>,
     pub event_types: Vec<String>,
     pub is_active: Option<bool>,
+    pub quiet_hours_start_min: Option<i16>,
+    pub quiet_hours_end_min: Option<i16>,
+    pub quiet_hours_timezone: Option<String>,
+    pub digest_enabled: Option<bool>,
+    pub digest_hour: Option<i16>,
 }
 
 impl std::fmt::Debug for WatchdogCreateRequest {
@@ -2513,6 +2530,11 @@ impl std::fmt::Debug for WatchdogCreateRequest {
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
             .field("is_active", &self.is_active)
+            .field("quiet_hours_start_min", &self.quiet_hours_start_min)
+            .field("quiet_hours_end_min", &self.quiet_hours_end_min)
+            .field("quiet_hours_timezone", &self.quiet_hours_timezone)
+            .field("digest_enabled", &self.digest_enabled)
+            .field("digest_hour", &self.digest_hour)
             .finish()
     }
 }
@@ -2542,6 +2564,13 @@ pub struct WatchdogUpdateRequest {
     pub freq_max_hz: Option<Option<i64>>,
     pub event_types: Option<Vec<String>>,
     pub is_active: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub quiet_hours_start_min: Option<Option<i16>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub quiet_hours_end_min: Option<Option<i16>>,
+    pub quiet_hours_timezone: Option<String>,
+    pub digest_enabled: Option<bool>,
+    pub digest_hour: Option<i16>,
 }
 
 impl std::fmt::Debug for WatchdogUpdateRequest {
@@ -2563,6 +2592,11 @@ impl std::fmt::Debug for WatchdogUpdateRequest {
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
             .field("is_active", &self.is_active)
+            .field("quiet_hours_start_min", &self.quiet_hours_start_min)
+            .field("quiet_hours_end_min", &self.quiet_hours_end_min)
+            .field("quiet_hours_timezone", &self.quiet_hours_timezone)
+            .field("digest_enabled", &self.digest_enabled)
+            .field("digest_hour", &self.digest_hour)
             .finish()
     }
 }
@@ -2581,6 +2615,11 @@ impl WatchdogUpdateRequest {
             && self.freq_max_hz.is_none()
             && self.event_types.is_none()
             && self.is_active.is_none()
+            && self.quiet_hours_start_min.is_none()
+            && self.quiet_hours_end_min.is_none()
+            && self.quiet_hours_timezone.is_none()
+            && self.digest_enabled.is_none()
+            && self.digest_hour.is_none()
     }
 }
 
@@ -3689,6 +3728,12 @@ mod tests {
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
             is_active: true,
+            quiet_hours_start_min: None,
+            quiet_hours_end_min: None,
+            quiet_hours_timezone: "Europe/Warsaw".to_string(),
+            digest_enabled: false,
+            digest_hour: 8,
+            last_digest_at: None,
             last_fired_at: None,
             created_at: now,
             updated_at: now,
@@ -3708,6 +3753,11 @@ mod tests {
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
             is_active: None,
+            quiet_hours_start_min: None,
+            quiet_hours_end_min: None,
+            quiet_hours_timezone: None,
+            digest_enabled: None,
+            digest_hour: None,
         };
         assert_redacted(&format!("{create:?}"));
 
@@ -3724,6 +3774,11 @@ mod tests {
             freq_max_hz: None,
             event_types: None,
             is_active: None,
+            quiet_hours_start_min: None,
+            quiet_hours_end_min: None,
+            quiet_hours_timezone: None,
+            digest_enabled: None,
+            digest_hour: None,
         };
         assert_redacted(&format!("{update:?}"));
     }

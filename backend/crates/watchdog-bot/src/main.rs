@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use anyhow::Context;
+use chrono::Utc;
 use clap::Parser;
 use reqwest::Client;
 use sqlx::PgPool;
@@ -13,8 +14,8 @@ use tracing_subscriber::EnvFilter;
 use watchdog_bot::cli::{Cli, Command, RunArgs};
 use watchdog_bot::config::{Config, DEFAULT_PUBLIC_BASE_URL};
 use watchdog_bot::{
-    HealthState, delivery_client, run_dispatcher, run_dispatcher_with_shutdown, run_health,
-    run_maintenance, run_matcher,
+    HealthState, delivery_client, run_digest, run_digest_with_shutdown, run_dispatcher,
+    run_dispatcher_with_shutdown, run_health, run_maintenance, run_matcher,
 };
 
 const POOL_MAX_CONNECTIONS: u32 = 5;
@@ -73,6 +74,8 @@ async fn run(args: RunArgs, config: Config) -> anyhow::Result<()> {
         println!("inserted {inserted} alert event(s)");
         let processed = run_dispatcher(&pool, &config).await?;
         println!("processed {processed} alert event(s)");
+        let digests = run_digest(&pool, &config, &dispatcher_client, Utc::now()).await?;
+        println!("processed {digests} daily digest(s)");
 
         let mut health = HealthState::default();
         run_health(&pool, &health_client, &config, &mut health).await?;
@@ -202,6 +205,14 @@ async fn dispatcher_loop(
                     }
                     Err(error) => {
                         tracing::error!(error = %error, "dispatcher pass failed");
+                    }
+                }
+                match run_digest_with_shutdown(&pool, &config, &client, &pass_shutdown, Utc::now()).await {
+                    Ok(processed) => {
+                        tracing::info!(processed, "digest pass complete");
+                    }
+                    Err(error) => {
+                        tracing::error!(error = %error, "digest pass failed");
                     }
                 }
             }

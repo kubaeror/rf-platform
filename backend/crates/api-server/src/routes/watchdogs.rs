@@ -48,6 +48,10 @@ const TEST_ALERT_WINDOW_SECS: u64 = 60;
 /// Per-user create limit from the design's security section.
 const CREATE_WINDOW_SECS: u64 = 60 * 60;
 const MAX_CREATES_PER_WINDOW: i64 = 10;
+/// Quiet hours are evaluated in this fixed timezone (the UI labels it too).
+const QUIET_TIMEZONE: &str = "Europe/Warsaw";
+/// Default local hour for an enabled daily digest.
+const DEFAULT_DIGEST_HOUR: i16 = 8;
 
 /// Atomically increments the per-user create counter and ensures it has a TTL.
 ///
@@ -339,6 +343,13 @@ fn validate_create(payload: WatchdogCreateRequest) -> Result<WatchdogValues, Api
         freq_max_hz: payload.freq_max_hz,
         event_types: payload.event_types,
         is_active: payload.is_active.unwrap_or(true),
+        quiet_hours_start_min: payload.quiet_hours_start_min,
+        quiet_hours_end_min: payload.quiet_hours_end_min,
+        quiet_hours_timezone: payload
+            .quiet_hours_timezone
+            .unwrap_or_else(|| QUIET_TIMEZONE.to_string()),
+        digest_enabled: payload.digest_enabled.unwrap_or(false),
+        digest_hour: payload.digest_hour.unwrap_or(DEFAULT_DIGEST_HOUR),
     })
 }
 
@@ -366,6 +377,17 @@ fn apply_update(existing: &WatchdogRow, payload: WatchdogUpdateRequest) -> Watch
             .event_types
             .unwrap_or_else(|| existing.event_types.clone()),
         is_active: payload.is_active.unwrap_or(existing.is_active),
+        quiet_hours_start_min: payload
+            .quiet_hours_start_min
+            .unwrap_or(existing.quiet_hours_start_min),
+        quiet_hours_end_min: payload
+            .quiet_hours_end_min
+            .unwrap_or(existing.quiet_hours_end_min),
+        quiet_hours_timezone: payload
+            .quiet_hours_timezone
+            .unwrap_or_else(|| existing.quiet_hours_timezone.clone()),
+        digest_enabled: payload.digest_enabled.unwrap_or(existing.digest_enabled),
+        digest_hour: payload.digest_hour.unwrap_or(existing.digest_hour),
     }
 }
 
@@ -479,6 +501,38 @@ fn validate_values(values: WatchdogValues) -> Result<WatchdogValues, ApiError> {
         }
     }
 
+    let quiet_hours_timezone = values.quiet_hours_timezone.trim();
+    if quiet_hours_timezone != QUIET_TIMEZONE {
+        return Err(ApiError::bad_request(
+            "quiet_hours_timezone must be Europe/Warsaw",
+        ));
+    }
+    match (values.quiet_hours_start_min, values.quiet_hours_end_min) {
+        (None, None) => {}
+        (Some(_), None) | (None, Some(_)) => {
+            return Err(ApiError::bad_request(
+                "quiet_hours_start_min and quiet_hours_end_min must both be set or both null",
+            ));
+        }
+        (Some(start), Some(end)) => {
+            if !(0..=1439).contains(&start) || !(0..=1439).contains(&end) {
+                return Err(ApiError::bad_request(
+                    "quiet_hours_start_min and quiet_hours_end_min must be between 0 and 1439",
+                ));
+            }
+            if start == end {
+                return Err(ApiError::bad_request(
+                    "quiet_hours_start_min must differ from quiet_hours_end_min",
+                ));
+            }
+        }
+    }
+    if !(0..=23).contains(&values.digest_hour) {
+        return Err(ApiError::bad_request(
+            "digest_hour must be between 0 and 23",
+        ));
+    }
+
     if center.is_none()
         && teryt_code.is_none()
         && values.freq_min_hz.is_none()
@@ -503,6 +557,11 @@ fn validate_values(values: WatchdogValues) -> Result<WatchdogValues, ApiError> {
         freq_max_hz: values.freq_max_hz,
         event_types,
         is_active: values.is_active,
+        quiet_hours_start_min: values.quiet_hours_start_min,
+        quiet_hours_end_min: values.quiet_hours_end_min,
+        quiet_hours_timezone: quiet_hours_timezone.to_string(),
+        digest_enabled: values.digest_enabled,
+        digest_hour: values.digest_hour,
     })
 }
 
@@ -636,6 +695,8 @@ fn validate_telegram_target(raw: &str) -> Result<(), ApiError> {
 
 #[cfg(test)]
 mod tests {
+    use chrono::Utc;
+
     use super::*;
 
     fn values(target: &str, channel_type: &str) -> WatchdogValues {
@@ -655,6 +716,11 @@ mod tests {
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
             is_active: true,
+            quiet_hours_start_min: None,
+            quiet_hours_end_min: None,
+            quiet_hours_timezone: "Europe/Warsaw".to_string(),
+            digest_enabled: false,
+            digest_hour: 8,
         }
     }
 
@@ -799,6 +865,188 @@ mod tests {
         merged.freq_min_hz = Some(0);
         merged.freq_max_hz = None;
         assert!(validate_values(merged).is_err());
+    }
+
+    #[test]
+    fn quiet_hours_and_digest_validation_enforces_pairs_ranges_timezone_and_hour() {
+        let mut merged = values(DISCORD_WEBHOOK_FOR_TESTS, "DISCORD_WEBHOOK");
+        assert!(validate_values(merged.clone()).is_ok());
+
+        merged.quiet_hours_start_min = Some(22 * 60);
+        assert!(
+            validate_values(merged.clone()).is_err(),
+            "start without end must be rejected"
+        );
+        merged.quiet_hours_start_min = None;
+        merged.quiet_hours_end_min = Some(7 * 60);
+        assert!(
+            validate_values(merged.clone()).is_err(),
+            "end without start must be rejected"
+        );
+
+        merged.quiet_hours_start_min = Some(22 * 60);
+        merged.quiet_hours_end_min = Some(22 * 60);
+        assert!(
+            validate_values(merged.clone()).is_err(),
+            "equal start and end must be rejected"
+        );
+        merged.quiet_hours_start_min = Some(1440);
+        merged.quiet_hours_end_min = Some(7 * 60);
+        assert!(
+            validate_values(merged.clone()).is_err(),
+            "minutes above 1439 must be rejected"
+        );
+        merged.quiet_hours_start_min = Some(-1);
+        assert!(
+            validate_values(merged.clone()).is_err(),
+            "negative minutes must be rejected"
+        );
+        merged.quiet_hours_start_min = Some(22 * 60);
+        merged.quiet_hours_end_min = Some(7 * 60);
+        let validated = validate_values(merged.clone()).expect("valid wrap-around window");
+        assert_eq!(validated.quiet_hours_start_min, Some(22 * 60));
+        assert_eq!(validated.quiet_hours_end_min, Some(7 * 60));
+        assert_eq!(validated.quiet_hours_timezone, "Europe/Warsaw");
+
+        merged.quiet_hours_timezone = "UTC".to_string();
+        assert!(
+            validate_values(merged.clone()).is_err(),
+            "non-Warsaw timezone must be rejected"
+        );
+        merged.quiet_hours_timezone = " Europe/Warsaw ".to_string();
+        let validated = validate_values(merged.clone()).expect("timezone is trimmed");
+        assert_eq!(validated.quiet_hours_timezone, "Europe/Warsaw");
+
+        merged.digest_hour = -1;
+        assert!(validate_values(merged.clone()).is_err());
+        merged.digest_hour = 24;
+        assert!(validate_values(merged.clone()).is_err());
+        merged.digest_hour = 0;
+        assert!(validate_values(merged.clone()).is_ok());
+        merged.digest_hour = 23;
+        assert!(validate_values(merged).is_ok());
+    }
+
+    #[test]
+    fn apply_update_preserves_or_clears_quiet_hours_and_digest_fields() {
+        let existing = WatchdogRow {
+            id: Uuid::nil(),
+            user_id: Some(Uuid::nil()),
+            name: "Watchdog".to_string(),
+            channel_type: "DISCORD_WEBHOOK".to_string(),
+            target_endpoint: DISCORD_WEBHOOK_FOR_TESTS.to_string(),
+            center_lat: Some(52.2297),
+            center_lon: Some(21.0122),
+            radius_meters: Some(50_000),
+            teryt_code: None,
+            station_id: None,
+            station_name: None,
+            bts_site_key: None,
+            bts_operator_key: None,
+            freq_min_hz: None,
+            freq_max_hz: None,
+            event_types: vec!["STATION_NEW".to_string()],
+            is_active: true,
+            quiet_hours_start_min: Some(22 * 60),
+            quiet_hours_end_min: Some(7 * 60),
+            quiet_hours_timezone: "Europe/Warsaw".to_string(),
+            digest_enabled: true,
+            digest_hour: 8,
+            last_digest_at: None,
+            last_fired_at: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+
+        let unchanged = apply_update(
+            &existing,
+            WatchdogUpdateRequest {
+                name: None,
+                channel_type: None,
+                target_endpoint: None,
+                center: None,
+                radius_meters: None,
+                teryt_code: None,
+                station_id: None,
+                bts_site_key: None,
+                freq_min_hz: None,
+                freq_max_hz: None,
+                event_types: None,
+                is_active: None,
+                quiet_hours_start_min: None,
+                quiet_hours_end_min: None,
+                quiet_hours_timezone: None,
+                digest_enabled: None,
+                digest_hour: None,
+            },
+        );
+        assert_eq!(unchanged.quiet_hours_start_min, Some(22 * 60));
+        assert_eq!(unchanged.quiet_hours_end_min, Some(7 * 60));
+        assert!(unchanged.digest_enabled);
+        assert_eq!(unchanged.digest_hour, 8);
+
+        let cleared = apply_update(
+            &existing,
+            WatchdogUpdateRequest {
+                name: None,
+                channel_type: None,
+                target_endpoint: None,
+                center: None,
+                radius_meters: None,
+                teryt_code: None,
+                station_id: None,
+                bts_site_key: None,
+                freq_min_hz: None,
+                freq_max_hz: None,
+                event_types: None,
+                is_active: None,
+                quiet_hours_start_min: Some(None),
+                quiet_hours_end_min: Some(None),
+                quiet_hours_timezone: None,
+                digest_enabled: Some(false),
+                digest_hour: Some(9),
+            },
+        );
+        assert_eq!(cleared.quiet_hours_start_min, None);
+        assert_eq!(cleared.quiet_hours_end_min, None);
+        assert!(!cleared.digest_enabled);
+        assert_eq!(cleared.digest_hour, 9);
+        assert!(
+            validate_values(cleared).is_ok(),
+            "clearing both quiet bounds must validate"
+        );
+    }
+
+    #[test]
+    fn validate_create_applies_schedule_defaults() {
+        let created = validate_create(WatchdogCreateRequest {
+            name: "Watchdog".to_string(),
+            channel_type: "DISCORD_WEBHOOK".to_string(),
+            target_endpoint: DISCORD_WEBHOOK_FOR_TESTS.to_string(),
+            center: Some(GeoPoint {
+                lat: 52.2297,
+                lon: 21.0122,
+            }),
+            radius_meters: Some(50_000),
+            teryt_code: None,
+            station_id: None,
+            bts_site_key: None,
+            freq_min_hz: None,
+            freq_max_hz: None,
+            event_types: vec!["STATION_NEW".to_string()],
+            is_active: None,
+            quiet_hours_start_min: None,
+            quiet_hours_end_min: None,
+            quiet_hours_timezone: None,
+            digest_enabled: None,
+            digest_hour: None,
+        })
+        .expect("legacy create payload is valid");
+        assert_eq!(created.quiet_hours_start_min, None);
+        assert_eq!(created.quiet_hours_end_min, None);
+        assert_eq!(created.quiet_hours_timezone, "Europe/Warsaw");
+        assert!(!created.digest_enabled);
+        assert_eq!(created.digest_hour, 8);
     }
 
     const DISCORD_WEBHOOK_FOR_TESTS: &str =

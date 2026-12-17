@@ -865,6 +865,11 @@ describe('BtsPage', () => {
           'BTS_EXPIRED',
         ],
         is_active: true,
+        quiet_hours_start_min: null,
+        quiet_hours_end_min: null,
+        quiet_hours_timezone: 'Europe/Warsaw',
+        digest_enabled: false,
+        digest_hour: 8,
       })
     })
     expect(toast.success).toHaveBeenCalledWith(

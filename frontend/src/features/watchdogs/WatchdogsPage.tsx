@@ -48,7 +48,9 @@ import type { WatchdogSummary } from '@/types/api'
 import {
   WatchdogDialog,
   type WatchdogDialogPrefill,
+  formatDigestHour,
   formatWatchdogBtsTargetLabel,
+  minutesToTime,
 } from './WatchdogDialog'
 import { WatchdogEvents } from './WatchdogEvents'
 import {
@@ -183,6 +185,25 @@ function watchdogFilterSegments(
           watchdog.bts_site_key,
         ),
       href: `/bts?site=${encodeURIComponent(watchdog.bts_site_key)}`,
+    })
+  }
+
+  if (
+    watchdog.quiet_hours_start_min !== null &&
+    watchdog.quiet_hours_end_min !== null
+  ) {
+    segments.push({
+      key: 'quiet',
+      text:
+        `Cisza ${minutesToTime(watchdog.quiet_hours_start_min)}–` +
+        minutesToTime(watchdog.quiet_hours_end_min),
+    })
+  }
+
+  if (watchdog.digest_enabled) {
+    segments.push({
+      key: 'digest',
+      text: `Digest ${formatDigestHour(watchdog.digest_hour)}`,
     })
   }
 

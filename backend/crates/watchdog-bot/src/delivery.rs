@@ -123,6 +123,26 @@ pub async fn deliver(
     deliver_with_telegram_base(client, target, event, config, TELEGRAM_API_BASE).await
 }
 
+/// Deliver one pre-composed digest message through the same channel and
+/// retry/error classifier as a single alert.
+pub async fn deliver_digest(
+    client: &reqwest::Client,
+    target: &DeliveryTarget,
+    text: &str,
+    config: &Config,
+) -> DeliveryOutcome {
+    deliver_text(client, target, text, config).await
+}
+
+async fn deliver_text(
+    client: &reqwest::Client,
+    target: &DeliveryTarget,
+    text: &str,
+    config: &Config,
+) -> DeliveryOutcome {
+    deliver_text_with_telegram_base(client, target, text, config, TELEGRAM_API_BASE).await
+}
+
 async fn deliver_with_telegram_base(
     client: &reqwest::Client,
     target: &DeliveryTarget,
@@ -131,11 +151,20 @@ async fn deliver_with_telegram_base(
     telegram_api_base: &str,
 ) -> DeliveryOutcome {
     let text = message_text(event);
+    deliver_text_with_telegram_base(client, target, &text, config, telegram_api_base).await
+}
 
+async fn deliver_text_with_telegram_base(
+    client: &reqwest::Client,
+    target: &DeliveryTarget,
+    text: &str,
+    config: &Config,
+    telegram_api_base: &str,
+) -> DeliveryOutcome {
     match target {
         DeliveryTarget::Discord { webhook_url } => {
             let payload = json!({
-                "content": truncate_utf16(&text, DISCORD_MESSAGE_LIMIT),
+                "content": truncate_utf16(text, DISCORD_MESSAGE_LIMIT),
                 "allowed_mentions": {"parse": []},
             });
             match client.post(webhook_url).json(&payload).send().await {
@@ -161,7 +190,7 @@ async fn deliver_with_telegram_base(
             );
             let payload = json!({
                 "chat_id": chat_id,
-                "text": truncate_utf16(&text, TELEGRAM_MESSAGE_LIMIT),
+                "text": truncate_utf16(text, TELEGRAM_MESSAGE_LIMIT),
                 "disable_web_page_preview": true,
             });
             match client.post(endpoint).json(&payload).send().await {
@@ -573,6 +602,12 @@ mod tests {
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
             is_active: true,
+            quiet_hours_start_min: None,
+            quiet_hours_end_min: None,
+            quiet_hours_timezone: "Europe/Warsaw".to_string(),
+            digest_enabled: false,
+            digest_hour: 8,
+            last_digest_at: None,
         }
     }
 

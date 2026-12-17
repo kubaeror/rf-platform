@@ -58,7 +58,8 @@ API at `http://127.0.0.1:8080`.
   desktop sidebar active at 1024px), both themes, keyboard navigation,
   dialogs/sheets with Polish close and focus restore, map keyboard/time-travel
   controls, saved view/preset and favorite flows, station/BTS watchdog creation
-  from detail panels and the measurement deep link, map views menu geometry,
+  from detail panels, the measurement deep link, and quiet-hours/daily-digest
+  scheduling, map views menu geometry,
   tablet map popover geometry, and visual baselines in
   `e2e/app/visual.spec.ts-snapshots/` (desktop, tablet and mobile; update with
   `npx playwright test e2e/app/visual.spec.ts --update-snapshots`, or delete

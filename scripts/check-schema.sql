@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0047_watchdog_targets.sql.
+-- 0048_watchdog_schedule_digest.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -584,7 +584,12 @@ DECLARE
         'watchdogs:watchdogs_channel_type_chk',
         'watchdogs:watchdogs_target_chk',
         'watchdogs:watchdogs_freq_chk',
-        'watchdogs:watchdogs_radius_chk'
+        'watchdogs:watchdogs_radius_chk',
+        'watchdogs:watchdogs_quiet_pair_chk',
+        'watchdogs:watchdogs_quiet_range_chk',
+        'watchdogs:watchdogs_quiet_diff_chk',
+        'watchdogs:watchdogs_quiet_tz_chk',
+        'watchdogs:watchdogs_digest_hour_chk'
     ];
     tbl text;
     con text;
@@ -7405,6 +7410,139 @@ BEGIN
           AND pg_get_expr(i.indpred, i.indrelid) ILIKE '%bts_site_key IS NOT NULL%'
     ) THEN
         RAISE EXCEPTION 'watchdogs_bts_site_idx must be a partial index on (bts_site_key) WHERE bts_site_key IS NOT NULL';
+    END IF;
+END
+$$;
+
+-- 0048: watchdog quiet hours and daily digest schedule. Quiet start/end are a
+-- paired nullable window of local minutes in Europe/Warsaw; digest settings
+-- default to disabled / 08:00 and last_digest_at is nullable until the bot's
+-- first due digest pass.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'watchdogs:quiet_hours_start_min:smallint:YES',
+        'watchdogs:quiet_hours_end_min:smallint:YES',
+        'watchdogs:quiet_hours_timezone:text:NO',
+        'watchdogs:digest_enabled:boolean:NO',
+        'watchdogs:digest_hour:smallint:NO',
+        'watchdogs:last_digest_at:timestamp with time zone:YES'
+    ];
+    tbl text;
+    col text;
+    expected_type text;
+    expected_nullable text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        col := split_part(spec, ':', 2);
+        expected_type := split_part(spec, ':', 3);
+        expected_nullable := split_part(spec, ':', 4);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public'
+              AND c.table_name = tbl
+              AND c.column_name = col
+              AND c.data_type = expected_type
+              AND c.is_nullable = expected_nullable
+        ) THEN
+            RAISE EXCEPTION 'watchdogs.% must be % nullable=%', col, expected_type, expected_nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'watchdogs'
+          AND column_name = 'quiet_hours_timezone'
+          AND column_default = '''Europe/Warsaw''::text'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs.quiet_hours_timezone must default to Europe/Warsaw';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'watchdogs'
+          AND column_name = 'digest_enabled'
+          AND column_default = 'false'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs.digest_enabled must default to false';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'watchdogs'
+          AND column_name = 'digest_hour'
+          AND column_default = '8'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs.digest_hour must default to 8';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'watchdogs_quiet_pair_chk'
+          AND conrelid = to_regclass('public.watchdogs')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%quiet_hours_start_min IS NULL%'
+          AND pg_get_constraintdef(oid) ILIKE '%quiet_hours_end_min IS NULL%'
+    ) THEN
+        RAISE EXCEPTION 'missing check constraint watchdogs_quiet_pair_chk';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'watchdogs_quiet_range_chk'
+          AND conrelid = to_regclass('public.watchdogs')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%quiet_hours_start_min >= 0%'
+          AND pg_get_constraintdef(oid) ILIKE '%quiet_hours_start_min <= 1439%'
+          AND pg_get_constraintdef(oid) ILIKE '%quiet_hours_end_min >= 0%'
+          AND pg_get_constraintdef(oid) ILIKE '%quiet_hours_end_min <= 1439%'
+    ) THEN
+        RAISE EXCEPTION 'missing check constraint watchdogs_quiet_range_chk';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'watchdogs_quiet_diff_chk'
+          AND conrelid = to_regclass('public.watchdogs')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%quiet_hours_start_min <> quiet_hours_end_min%'
+    ) THEN
+        RAISE EXCEPTION 'missing check constraint watchdogs_quiet_diff_chk';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'watchdogs_quiet_tz_chk'
+          AND conrelid = to_regclass('public.watchdogs')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%Europe/Warsaw%'
+    ) THEN
+        RAISE EXCEPTION 'missing check constraint watchdogs_quiet_tz_chk';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'watchdogs_digest_hour_chk'
+          AND conrelid = to_regclass('public.watchdogs')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%digest_hour >= 0%'
+          AND pg_get_constraintdef(oid) ILIKE '%digest_hour <= 23%'
+    ) THEN
+        RAISE EXCEPTION 'missing check constraint watchdogs_digest_hour_chk';
     END IF;
 END
 $$;
