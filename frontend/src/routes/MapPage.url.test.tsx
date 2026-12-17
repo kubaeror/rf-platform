@@ -4,6 +4,7 @@ import { http, HttpResponse } from 'msw'
 import type { ForwardedRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { formatAsOfLabel } from '@/features/time/date'
 import { server } from '@/test/msw'
 import { renderApp } from '@/test/render'
 
@@ -514,6 +515,84 @@ describe('MapPage URL as source of truth', () => {
       expect(mapProps.current?.asOf).toBe('2026-03-16')
       expect(mapParams(router).get('as_of')).toBe('2026-03-16')
     })
+  })
+
+  it('plays as_of with replace, preserves other params and pauses on external navigation', async () => {
+    const start = '2026-01-01'
+    const next = '2026-01-08'
+    const external = '2026-02-01'
+    const { router } = renderApp({
+      route: `/map?as_of=${start}&layers=stations,aprs`,
+    })
+
+    expect(await screen.findByTestId('map-page')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(mapProps.current?.asOf).toBe(start)
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Odtwórz' }))
+
+    await waitFor(
+      () => {
+        expect(mapProps.current?.asOf).toBe(next)
+        expect(mapParams(router).get('as_of')).toBe(next)
+      },
+      { timeout: 3_000 },
+    )
+    expect(router.state.historyAction).toBe('REPLACE')
+    expect(Array.from(mapParams(router).keys()).sort()).toEqual([
+      'as_of',
+      'layers',
+    ])
+    expect(mapParams(router).get('layers')).toBe('stations,aprs')
+    expect(screen.getByTestId('map-date-chip')).toHaveTextContent(
+      formatAsOfLabel(next),
+    )
+
+    // A deep link (push) or back/forward entry changes as_of externally:
+    // playback must pause instead of overwriting the navigation.
+    await act(async () => {
+      await router.navigate(`/map?as_of=${external}&layers=stations,aprs`)
+    })
+    await waitFor(() => {
+      expect(mapProps.current?.asOf).toBe(external)
+      expect(mapParams(router).get('as_of')).toBe(external)
+    })
+    expect(screen.getByRole('button', { name: 'Odtwórz' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    )
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 900))
+    })
+    expect(mapParams(router).get('as_of')).toBe(external)
+    expect(mapProps.current?.asOf).toBe(external)
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+    await waitFor(() => {
+      expect(mapProps.current?.asOf).toBe(next)
+      expect(mapParams(router).get('as_of')).toBe(next)
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 900))
+    })
+    expect(mapParams(router).get('as_of')).toBe(next)
+    expect(mapProps.current?.asOf).toBe(next)
+
+    await act(async () => {
+      await router.navigate(1)
+    })
+    await waitFor(() => {
+      expect(mapProps.current?.asOf).toBe(external)
+      expect(mapParams(router).get('as_of')).toBe(external)
+    })
+    expect(screen.getByRole('button', { name: 'Odtwórz' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    )
   })
 
   it('renders full-area map with floating controls and no persistent side panel', async () => {

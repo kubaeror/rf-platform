@@ -414,8 +414,9 @@ every route and error screen (top-level and nested 404, auth `/auth/me`
 failure, lazy route chunk failure), responsive navigation at 360/390/768/1024/
 1440 (desktop sidebar replaces the mobile bottom nav at 1024px), tablet map
 popover geometry, light/dark theme toggles, keyboard navigation and focus
-restoration in dialogs/sheets, map keyboard controls, time-travel controls,
-and visual baselines in `frontend/e2e/app/visual.spec.ts-snapshots/` (desktop,
+restoration in dialogs/sheets, map keyboard controls, time-travel controls
+(playback steps, pause, stop at today), and visual baselines in
+`frontend/e2e/app/visual.spec.ts-snapshots/` (desktop,
 tablet and mobile; regenerate with `--update-snapshots`, or delete the PNGs and
 use `--update-snapshots=missing` to force a full rewrite below the 1% pixel
 tolerance). The only skipped visual cases are project-specific by layout:
@@ -649,6 +650,17 @@ Git and must never be committed.
   also holds ephemeral map-session state and resets on unmount/logout. Server
   state uses TanStack Query; the frontend has no direct Zustand dependency
   (Zustand remains only as a transitive dependency of MapLibre GL).
+- The floating map time-travel pill drives URL-owned `as_of` snapshots and
+  playback: date input, bounded slider, previous/next-day buttons, step sizes
+  of 1, 7 (default), and 30 days, and Odtwórz/Zatrzymaj controls with
+  `aria-pressed` Polish labels. Playback advances every 800 ms from the last
+  emitted date without crossing today; on reaching today it stops and emits
+  `as_of = null` („Teraz”). Playback pauses on Zatrzymaj, Teraz, manual date
+  changes and any external `as_of` change (deep link or back/forward), always
+  replaces the current history entry, and only changes the `as_of` query
+  parameter. With `prefers-reduced-motion: reduce` playback is disabled with
+  an explanation. The live date chip and badge show „Teraz”; historical
+  labels use `dd.MM.yyyy`.
 - Auth uses the API's `rf_session` and `rf_csrf` cookies. State-changing
   requests echo the CSRF cookie in the `x-csrf-token` header.
 - `vite.config.ts` splits MapLibre and the React vendor code into separate

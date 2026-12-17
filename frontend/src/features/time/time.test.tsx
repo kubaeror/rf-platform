@@ -1,8 +1,14 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { differenceInCalendarDays, parseISO } from 'date-fns'
+import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { MIN_AS_OF, dateToAsOf, normalizeAsOf } from './date'
+import {
+  MIN_AS_OF,
+  dateToAsOf,
+  formatAsOfLabel,
+  normalizeAsOf,
+} from './date'
 import { TimeTravelControl } from './TimeTravelControl'
 
 const TODAY = new Date(2026, 9, 28, 12, 0, 0)
@@ -35,6 +41,11 @@ describe('date helpers', () => {
     expect(normalizeAsOf('garbage')).toBeNull()
     expect(normalizeAsOf('2025-12-01')).toBe(MIN_AS_OF)
     expect(normalizeAsOf('2027-01-01')).toBe('2026-10-28')
+  })
+
+  it('formats Polish chip labels and uses Teraz for the live state', () => {
+    expect(formatAsOfLabel(null)).toBe('Teraz')
+    expect(formatAsOfLabel('2026-03-15')).toBe('15.03.2026')
   })
 })
 
@@ -156,48 +167,216 @@ describe('TimeTravelControl', () => {
     ).toBeDisabled()
   })
 
-  it('plays forward one month per interval and stops on pause', () => {
+  it('offers 1, 7 and 30 day steps with 7 days selected by default', () => {
+    render(<TimeTravelControl asOf="2026-03-15" onChange={vi.fn()} />)
+
+    const select = screen.getByLabelText('Krok odtwarzania')
+    expect(select).toHaveValue('7')
+    expect(
+      screen.getByRole('option', { name: '1 dzień' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: '7 dni' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: '30 dni' })).toBeInTheDocument()
+
+    fireEvent.change(select, { target: { value: '1' } })
+    expect(select).toHaveValue('1')
+    fireEvent.change(select, { target: { value: '30' } })
+    expect(select).toHaveValue('30')
+  })
+
+  it('plays forward by the default 7-day step every 800ms and stops on pause', () => {
+    const onChange = vi.fn()
+
+    render(<TimeTravelControl asOf="2026-03-15" onChange={onChange} />)
+
+    const play = screen.getByRole('button', { name: 'Odtwórz' })
+    expect(play).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(play)
+
+    const pause = screen.getByRole('button', { name: 'Zatrzymaj' })
+    expect(pause).toHaveAttribute('aria-pressed', 'true')
+
+    act(() => {
+      vi.advanceTimersByTime(799)
+    })
+    expect(onChange).not.toHaveBeenCalled()
+
+    act(() => {
+      vi.advanceTimersByTime(1)
+    })
+    expect(onChange).toHaveBeenLastCalledWith('2026-03-22')
+    expect(screen.getByTestId('time-badge')).toHaveTextContent('22.03.2026')
+
+    act(() => {
+      vi.advanceTimersByTime(800)
+    })
+    expect(onChange).toHaveBeenLastCalledWith('2026-03-29')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Zatrzymaj' }))
+
+    act(() => {
+      vi.advanceTimersByTime(1600)
+    })
+    expect(onChange).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('button', { name: 'Odtwórz' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    )
+  })
+
+  it('plays by a selected 1-day or 30-day step', () => {
+    const onChange = vi.fn()
+
+    const { rerender } = render(
+      <TimeTravelControl asOf="2026-03-15" onChange={onChange} />,
+    )
+
+    fireEvent.change(screen.getByLabelText('Krok odtwarzania'), {
+      target: { value: '1' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Odtwórz' }))
+    act(() => {
+      vi.advanceTimersByTime(800)
+    })
+    expect(onChange).toHaveBeenLastCalledWith('2026-03-16')
+
+    rerender(<TimeTravelControl asOf="2026-03-15" onChange={onChange} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Zatrzymaj' }))
+    fireEvent.change(screen.getByLabelText('Krok odtwarzania'), {
+      target: { value: '30' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Odtwórz' }))
+    act(() => {
+      vi.advanceTimersByTime(800)
+    })
+    expect(onChange).toHaveBeenLastCalledWith('2026-04-14')
+  })
+
+  it('stops playing at today and switches to Teraz (asOf null)', () => {
+    function ControlledTimeTravel() {
+      const [asOf, setAsOf] = useState<string | null>('2026-10-26')
+      return <TimeTravelControl asOf={asOf} onChange={setAsOf} />
+    }
+
+    render(<ControlledTimeTravel />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Odtwórz' }))
+
+    act(() => {
+      vi.advanceTimersByTime(800)
+    })
+    expect(screen.getByTestId('time-badge')).toHaveTextContent('Teraz')
+
+    act(() => {
+      vi.advanceTimersByTime(1600)
+    })
+    expect(screen.getByRole('button', { name: 'Teraz' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(screen.getByRole('button', { name: 'Odtwórz' })).toBeDisabled()
+  })
+
+  it('disables play at Teraz and today because there is no future to play into', () => {
+    const { rerender } = render(
+      <TimeTravelControl asOf={null} onChange={vi.fn()} />,
+    )
+
+    expect(screen.getByRole('button', { name: 'Odtwórz' })).toBeDisabled()
+
+    rerender(<TimeTravelControl asOf="2026-10-28" onChange={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Odtwórz' })).toBeDisabled()
+  })
+
+  it('pauses when asOf changes externally', () => {
+    const onChange = vi.fn()
+
+    const { rerender } = render(
+      <TimeTravelControl asOf="2026-03-15" onChange={onChange} />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Odtwórz' }))
+    rerender(<TimeTravelControl asOf="2026-04-01" onChange={onChange} />)
+
+    expect(screen.getByRole('button', { name: 'Odtwórz' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    )
+    act(() => {
+      vi.advanceTimersByTime(1600)
+    })
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('pauses when the user returns to Teraz or changes the date manually', () => {
+    const onChange = vi.fn()
+
+    const { unmount } = render(
+      <TimeTravelControl asOf="2026-03-15" onChange={onChange} />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Odtwórz' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Teraz' }))
+    expect(onChange).toHaveBeenCalledWith(null)
+    expect(screen.getByRole('button', { name: 'Odtwórz' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    )
+
+    act(() => {
+      vi.advanceTimersByTime(1600)
+    })
+    expect(onChange).toHaveBeenCalledTimes(1)
+
+    unmount()
+
+    render(<TimeTravelControl asOf="2026-03-15" onChange={onChange} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Odtwórz' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Poprzedni dzień' }))
+    expect(onChange).toHaveBeenLastCalledWith('2026-03-14')
+    act(() => {
+      vi.advanceTimersByTime(1600)
+    })
+    expect(onChange).toHaveBeenCalledTimes(2)
+  })
+
+  it('pauses and returns to live when clearing the date input', () => {
     const onChange = vi.fn()
 
     render(<TimeTravelControl asOf="2026-03-15" onChange={onChange} />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Odtwórz' }))
-
-    act(() => {
-      vi.advanceTimersByTime(1500)
+    fireEvent.change(screen.getByLabelText('Wybierz datę'), {
+      target: { value: '' },
     })
-    expect(onChange).toHaveBeenLastCalledWith('2026-04-15')
 
+    expect(onChange).toHaveBeenLastCalledWith(null)
+    expect(screen.getByRole('button', { name: 'Odtwórz' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    )
     act(() => {
-      vi.advanceTimersByTime(1500)
-    })
-    expect(onChange).toHaveBeenLastCalledWith('2026-05-15')
-
-    fireEvent.click(screen.getByRole('button', { name: 'Zatrzymaj' }))
-
-    act(() => {
-      vi.advanceTimersByTime(1500)
-    })
-    expect(onChange).toHaveBeenCalledTimes(2)
-  })
-
-  it('stops playing when it reaches today', () => {
-    const onChange = vi.fn()
-
-    render(<TimeTravelControl asOf="2026-09-28" onChange={onChange} />)
-
-    fireEvent.click(screen.getByRole('button', { name: 'Odtwórz' }))
-
-    act(() => {
-      vi.advanceTimersByTime(1500)
-    })
-    expect(onChange).toHaveBeenLastCalledWith('2026-10-28')
-
-    act(() => {
-      vi.advanceTimersByTime(1500)
+      vi.advanceTimersByTime(1600)
     })
     expect(onChange).toHaveBeenCalledTimes(1)
-    expect(screen.getByRole('button', { name: 'Odtwórz' })).toBeInTheDocument()
+  })
+
+  it('clears the playback timer on unmount', () => {
+    const onChange = vi.fn()
+
+    const { unmount } = render(
+      <TimeTravelControl asOf="2026-03-15" onChange={onChange} />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Odtwórz' }))
+    expect(vi.getTimerCount()).toBe(1)
+
+    unmount()
+    expect(vi.getTimerCount()).toBe(0)
+    act(() => {
+      vi.advanceTimersByTime(1600)
+    })
+    expect(onChange).not.toHaveBeenCalled()
   })
 
   it('disables playback with an explanation when reduced motion is preferred', () => {
@@ -257,6 +436,9 @@ describe('TimeTravelControl', () => {
       'pointer-coarse:min-w-11',
     )
     expect(screen.getByLabelText('Wybierz datę')).toHaveClass(
+      'pointer-coarse:min-h-11',
+    )
+    expect(screen.getByLabelText('Krok odtwarzania')).toHaveClass(
       'pointer-coarse:min-h-11',
     )
 

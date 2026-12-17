@@ -91,9 +91,9 @@ export function maxAsOfOffset(): number {
   return differenceInCalendarDays(today(), minAsOfDate())
 }
 
-/** Human-readable badge text; `Live` means "follow the current data". */
+/** Human-readable chip/badge text; `null` means follow the current data. */
 export function formatAsOfLabel(asOf: string | null): string {
-  return asOf ? format(asOfToDate(asOf), LABEL_FORMAT) : 'Live'
+  return asOf ? format(asOfToDate(asOf), LABEL_FORMAT) : 'Teraz'
 }
 
 /** Advance an `as_of` value by whole months, clamped to today. */

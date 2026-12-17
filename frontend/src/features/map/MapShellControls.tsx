@@ -64,7 +64,7 @@ export function MapShellControls() {
             className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-border bg-background/95 px-3 text-xs font-medium shadow-sm backdrop-blur supports-backdrop-filter:bg-background/80"
           >
             <CalendarClock aria-hidden="true" className="size-3.5" />
-            {asOf ? formatAsOfLabel(asOf) : 'Teraz'}
+            {formatAsOfLabel(asOf)}
           </span>
 
           <MapLayersButton />
