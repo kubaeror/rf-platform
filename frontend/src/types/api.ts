@@ -867,6 +867,20 @@ export interface AlertEventSummary {
   created_at: string
 }
 
+/** Status of the rotating per-user Atom alert feed token (never the token). */
+export interface WatchdogFeedTokenStatus {
+  enabled: boolean
+  created_at: string | null
+  last_used_at: string | null
+}
+
+/** One-time response from creating or rotating the Atom feed token. */
+export interface WatchdogFeedTokenCreated {
+  token: string
+  feed_path: string
+  created_at: string
+}
+
 export type WatchdogsResponse = Page<WatchdogSummary>
 
 export type AlertEventsResponse = Page<AlertEventSummary>

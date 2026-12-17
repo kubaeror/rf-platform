@@ -42,6 +42,11 @@ pub struct ApiConfig {
     /// re-validates every DNS answer and redirect hop with the same flag.
     pub websdr_allow_private: bool,
     pub environment: Environment,
+    /// Optional public frontend/API origin used for absolute links in the
+    /// Atom alert feed (`PUBLIC_BASE_URL`). When unset, feed links stay
+    /// relative paths. The watchdog has its own validated copy of this
+    /// variable for alert deep links.
+    pub public_base_url: Option<String>,
 }
 
 impl std::fmt::Debug for ApiConfig {
@@ -56,6 +61,7 @@ impl std::fmt::Debug for ApiConfig {
             .field("login_window_secs", &self.login_window_secs)
             .field("websdr_allow_private", &self.websdr_allow_private)
             .field("environment", &self.environment)
+            .field("public_base_url", &self.public_base_url)
             .finish()
     }
 }
@@ -82,6 +88,9 @@ impl ApiConfig {
             login_window_secs: env_parse("LOGIN_WINDOW_SECS")?.unwrap_or(900),
             websdr_allow_private: env_bool("WEBSDR_ALLOW_PRIVATE")?.unwrap_or(false),
             environment,
+            public_base_url: env_string("PUBLIC_BASE_URL")
+                .map(|value| value.trim().trim_end_matches('/').to_string())
+                .filter(|value| !value.is_empty()),
         };
         config.validate_for_environment()?;
         Ok(config)
@@ -133,6 +142,7 @@ impl ApiConfig {
             login_window_secs: 900,
             websdr_allow_private: false,
             environment: Environment::Development,
+            public_base_url: None,
         }
     }
 
@@ -222,6 +232,7 @@ mod tests {
             login_window_secs: _,
             websdr_allow_private: _,
             environment: _,
+            public_base_url: _,
         } = &config;
 
         let debug = format!("{config:?}");

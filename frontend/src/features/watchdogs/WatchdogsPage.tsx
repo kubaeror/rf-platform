@@ -53,6 +53,7 @@ import {
   minutesToTime,
 } from './WatchdogDialog'
 import { WatchdogEvents } from './WatchdogEvents'
+import { WatchdogFeedCard } from './WatchdogFeedCard'
 import {
   DEFAULT_RADIUS_METERS,
   useDeleteWatchdog,
@@ -528,6 +529,8 @@ export function WatchdogsPage() {
           </Button>
         }
       />
+
+      <WatchdogFeedCard />
 
       {isAdmin ? (
         <FilterBar>

@@ -564,6 +564,8 @@ function fixtureMapStyle(theme) {
 const savedViewState = fixtures.savedMapViews.map((view) => ({ ...view }))
 const favoriteState = fixtures.favorites.map((item) => ({ ...item }))
 const watchdogState = fixtures.watchdogs.map((watchdog) => ({ ...watchdog }))
+let feedTokenState = null
+let feedTokenSequence = 0
 const FAVORITE_ENTITY_TYPES = ['STATION', 'BTS_SITE', 'REPEATER']
 const ALLOWED_VIEW_KEYS = new Set([
   'as_of',
@@ -1712,6 +1714,41 @@ async function handleApi(request, response, url) {
   }
 
   // --- Watchdogs ----------------------------------------------------------
+  if (path === '/api/v1/watchdogs/feed-token' && method === 'GET') {
+    sendJson(response, {
+      enabled: feedTokenState !== null,
+      created_at: feedTokenState?.created_at ?? null,
+      last_used_at: feedTokenState?.last_used_at ?? null,
+    })
+    return
+  }
+
+  if (path === '/api/v1/watchdogs/feed-token' && method === 'POST') {
+    feedTokenSequence += 1
+    const token = `rfwf_${`e2e-feed-${feedTokenSequence}`.padEnd(43, 'x')}`
+    feedTokenState = {
+      token,
+      created_at: fixtures.FIXTURE_NOW,
+      last_used_at: null,
+    }
+    sendJson(
+      response,
+      {
+        token,
+        feed_path: `/api/v1/feeds/watchdogs/${token}.atom`,
+        created_at: feedTokenState.created_at,
+      },
+      201,
+    )
+    return
+  }
+
+  if (path === '/api/v1/watchdogs/feed-token' && method === 'DELETE') {
+    feedTokenState = null
+    sendNoContent(response)
+    return
+  }
+
   if (path === '/api/v1/watchdogs/events' && method === 'GET') {
     sendJson(response, filterPage(fixtures.watchdogEvents, url))
     return

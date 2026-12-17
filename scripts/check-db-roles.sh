@@ -682,7 +682,7 @@ BEGIN
     -- generic watchdog_dml_tables/rf_api/rf_backup loops above already pin
     -- DML to rf_api/rf_watchdog and SELECT to rf_backup, with all other roles
     -- denied. 0048 adds only columns/defaults/constraints on the same table.
-    -- No new relation appears in the matrix.
+    -- 0049 adds the API-owned watchdog_feed_tokens relation, pinned below.
     -- 0046: personal saved map views and user favorites are API-owned. The
     -- generic relation loops above already assert the matrix; pin the two
     -- tables explicitly so a future list edit cannot silently drop them.
@@ -742,6 +742,71 @@ BEGIN
                     );
                 END IF;
             END LOOP;
+        END LOOP;
+    END LOOP;
+
+    -- 0049: Atom feed tokens are API-owned. Pin the matrix explicitly so a
+    -- future relation-list edit cannot silently widen access to raw-token
+    -- hashes: rf_api DML, rf_backup SELECT, all other roles and PUBLIC denied.
+    IF NOT ('rf_api' = ANY (missing_roles)) THEN
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'SELECT', 'INSERT', 'UPDATE', 'DELETE'
+        ] LOOP
+            IF NOT has_table_privilege(
+                'rf_api', 'public.watchdog_feed_tokens', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must have %s on watchdog_feed_tokens', privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_api', 'public.watchdog_feed_tokens', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must not have %s on watchdog_feed_tokens',
+                    privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    IF NOT ('rf_backup' = ANY (missing_roles)) THEN
+        IF NOT has_table_privilege(
+            'rf_backup', 'public.watchdog_feed_tokens', 'SELECT'
+        ) THEN
+            failures := failures || 'rf_backup must have SELECT on watchdog_feed_tokens';
+        END IF;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_backup', 'public.watchdog_feed_tokens', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_backup must not have %s on watchdog_feed_tokens',
+                    privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_maint', 'rf_bts_matcher'
+    ] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        FOREACH privilege_name IN ARRAY all_table_privileges LOOP
+            IF has_table_privilege(
+                role_name, 'public.watchdog_feed_tokens', privilege_name
+            ) THEN
+                failures := failures || format(
+                    '%s must not have %s on watchdog_feed_tokens',
+                    role_name, privilege_name
+                );
+            END IF;
         END LOOP;
     END LOOP;
 

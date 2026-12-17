@@ -2234,4 +2234,49 @@ BEGIN
   END;
 END $$;
 
+-- 0049 Atom feed tokens: one row per user, unique token hash, and cascade on
+-- user deletion (the owner row is deleted only in this rolled-back block).
+DO $$
+DECLARE
+  v_user uuid;
+  v_other_user uuid;
+  v_hash constant text := repeat('c', 64);
+  v_other_hash constant text := repeat('d', 64);
+BEGIN
+  INSERT INTO users (username, password_hash, role)
+  VALUES ('feed-token-check-a', 'not-a-real-hash', 'user')
+  RETURNING id INTO v_user;
+  INSERT INTO users (username, password_hash, role)
+  VALUES ('feed-token-check-b', 'not-a-real-hash', 'user')
+  RETURNING id INTO v_other_user;
+
+  INSERT INTO watchdog_feed_tokens (user_id, token_hash)
+  VALUES (v_user, v_hash);
+
+  BEGIN
+    INSERT INTO watchdog_feed_tokens (user_id, token_hash)
+    VALUES (v_user, v_other_hash);
+    RAISE EXCEPTION 'second feed token for one user accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO watchdog_feed_tokens (user_id, token_hash)
+    VALUES (v_other_user, v_hash);
+    RAISE EXCEPTION 'duplicate feed token hash accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO watchdog_feed_tokens (user_id, token_hash)
+  VALUES (v_other_user, v_other_hash);
+  DELETE FROM users WHERE id = v_other_user;
+  IF EXISTS (
+    SELECT 1 FROM watchdog_feed_tokens WHERE user_id = v_other_user
+  ) THEN
+    RAISE EXCEPTION 'deleting a user did not cascade to its feed token';
+  END IF;
+END $$;
+
 ROLLBACK;

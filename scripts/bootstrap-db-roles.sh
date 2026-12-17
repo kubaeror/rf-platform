@@ -231,6 +231,15 @@ GRANT SELECT ON TABLE bts_site_events TO rf_api;
 -- the existing watchdogs grants (rf_api/rf_watchdog DML, rf_backup SELECT)
 -- already cover them, so no additional grants are introduced. 0048 likewise
 -- only adds columns, defaults, and check constraints on watchdogs.
+-- 0049 watchdog_feed_tokens is API-owned: rf_api SELECT/INSERT/UPDATE/DELETE,
+-- rf_backup SELECT, PUBLIC and every other service role denied. The generic
+-- loops cover the same matrix; the explicit statements keep the new table's
+-- contract visible here as well.
+REVOKE ALL ON TABLE watchdog_feed_tokens FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE watchdog_feed_tokens TO rf_api;
+GRANT SELECT ON TABLE watchdog_feed_tokens TO rf_backup;
+REVOKE ALL ON TABLE watchdog_feed_tokens FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
 -- PostGIS gives PUBLIC SELECT on its informational catalog views. They are
 -- not part of any service role's matrix; rf_api/rf_backup get their grants
 -- from the relation loops above.

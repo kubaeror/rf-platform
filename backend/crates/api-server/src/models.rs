@@ -2424,6 +2424,38 @@ pub struct LiveAprsDetailQuery {
     pub as_of: Option<String>,
 }
 
+/// Management status for the rotating Atom alert feed token.
+///
+/// This response never contains the raw token or its hash.
+#[derive(Debug, Clone, Serialize)]
+pub struct WatchdogFeedTokenStatus {
+    pub enabled: bool,
+    pub created_at: Option<DateTime<Utc>>,
+    pub last_used_at: Option<DateTime<Utc>>,
+}
+
+/// The one-time response from creating or rotating the Atom feed token.
+///
+/// `token` is the raw bearer secret and is returned only here. Debug output
+/// redacts it so accidental logging cannot leak the secret.
+#[derive(Clone, Serialize)]
+pub struct WatchdogFeedTokenCreated {
+    pub token: String,
+    pub feed_path: String,
+    pub created_at: DateTime<Utc>,
+}
+
+impl std::fmt::Debug for WatchdogFeedTokenCreated {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WatchdogFeedTokenCreated")
+            .field("token", &"<redacted>")
+            .field("feed_path", &"/api/v1/feeds/watchdogs/<redacted>.atom")
+            .field("created_at", &self.created_at)
+            .finish()
+    }
+}
+
 /// One watchdog as returned by the API.
 ///
 /// `target_endpoint` is sensitive: it is populated only when the caller owns

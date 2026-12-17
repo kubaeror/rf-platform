@@ -55,6 +55,9 @@ export const personalHandlers = [
   http.get('/api/v1/me/favorites', () =>
     HttpResponse.json({ items: [] }),
   ),
+  http.get('/api/v1/watchdogs/feed-token', () =>
+    HttpResponse.json({ enabled: false, created_at: null, last_used_at: null }),
+  ),
 ]
 
 /**

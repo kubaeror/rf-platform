@@ -160,7 +160,8 @@ rf-platform/
     │   ├── 0045_expansion_time_analytics.sql
     │   ├── 0046_saved_views_favorites.sql
     │   ├── 0047_watchdog_targets.sql
-    │   └── 0048_watchdog_schedule_digest.sql
+    │   ├── 0048_watchdog_schedule_digest.sql
+    │   └── 0049_watchdog_feed_tokens.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -904,7 +905,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `SONDEHUB_MAX_RECONNECT_SECS` | SondeHub reconnect backoff cap, default `60`. |
 | `SONDEHUB_ONCE_SECS` | Duration of a `--once` SondeHub stream, default `30`. |
 | `API_BASE_URL` | API base URL used by the watchdog health loop, default `http://api:8080`. |
-| `PUBLIC_BASE_URL` | Public frontend origin used in watchdog alert deep links, default `http://localhost:5173`. In production it must be a public `https://` origin; empty, localhost, loopback, and private addresses are rejected. |
+| `PUBLIC_BASE_URL` | Public frontend origin used for absolute links in the Atom alert feed and watchdog alert deep links, default `http://localhost:5173` for the watchdog. On the API it is optional: when unset, the Atom feed uses relative self and entry links; set an `https://` origin to make them absolute. In production the watchdog requires a public `https://` origin; empty, localhost, loopback, and private addresses are rejected. |
 | `WATCHDOG_HEALTHCHECK_URL` | Optional external dead-man switch. The watchdog sends a `GET` after every completed health pass (5 s timeout); a failed ping only logs a warning. |
 | `TELEGRAM_BOT_TOKEN` | Telegram bot token for watchdog delivery; empty locally, Coolify secret in production. |
 | `WATCHDOG_ADMIN_DISCORD_WEBHOOK` | Discord webhook for watchdog health alerts; empty locally, Coolify secret in production. |
@@ -924,7 +925,7 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0048` (`EXPECTED_SCHEMA_VERSION` 48).
+The current schema is migration `0049` (`EXPECTED_SCHEMA_VERSION` 49).
 Migration `0045` adds only read-path indexes for the changes feed and
 historical station diff (snapshot/date/station indexes on the state-history
 tables and `bts_site_events`; no grant changes). Migration `0046` adds the
@@ -936,7 +937,10 @@ and adds their partial indexes (no grant changes). Migration `0048` adds
 nullable paired `quiet_hours_start_min`/`quiet_hours_end_min` columns, fixed
 `Europe/Warsaw` `quiet_hours_timezone`, `digest_enabled`, `digest_hour`,
 `last_digest_at`, and their check constraints to `watchdogs` (no grant
-changes).
+changes). Migration `0049` adds the API-owned `watchdog_feed_tokens` table
+(one rotating Atom feed token per user, storing only a SHA-256 token hash:
+`rf_api` DML, `rf_backup` SELECT, explicit denial for all other roles and
+PUBLIC; no new roles or sequences).
 The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
 rows, and the `/admin/data-status` worker list has the same 39 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
@@ -1560,7 +1564,7 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0048`
+secrets and must never be baked into the image or CI. Deploy migration `0049`
 first, then the API/frontend release, then the twenty-four deployable Phase B/C
 worker apps (including `rf-bts-matcher` with `WORKER_SOURCE=bts-matcher` — the
 DB-only derived matcher, image-only, key-free, no `OPENCELLID_API_KEY`). Deploy
@@ -1931,6 +1935,37 @@ event types, then show an **Utworzono watchdog** toast whose action navigates to
 attempts, never the endpoint. `/admin/alerts` is the read-only admin outbox
 view.
 
+Each user can also expose their recent alerts as a public Atom 1.0 feed. The
+section **Kanał Atom (RSS/Atom)** at `/watchdogs` shows whether an address is
+active, its creation and last-use times, and buttons to **Wygeneruj adres
+Atom**, **Obróć adres**, or **Odwołaj** (rotation and revocation ask for
+confirmation). The raw address is displayed only once, right after creation or
+rotation, in a readonly field with **Kopiuj**; it is never returned by a later
+GET or kept in the query cache, so reloading the page cannot reveal it again.
+The warning tells the owner to copy the address immediately because the secret
+cannot be shown again. One token per user can be active: rotation replaces the
+stored hash and invalidates the previous feed URL immediately; revocation
+deletes it and is idempotent. The token is 32 random bytes encoded as base64url
+with the `rfwf_` prefix, and only its SHA-256 hex digest is stored in
+`watchdog_feed_tokens`; the raw token and hash are never logged. The public feed
+is intentionally outside session auth and CSRF, validates the token shape
+(`^rfwf_[A-Za-z0-9_-]{40,100}$`), answers `404` with the JSON error envelope
+for invalid, unknown, rotated, or revoked tokens, updates `last_used_at`, and
+returns at most 50 recent alert events for the owner, newest first. It never
+includes `target_endpoint`, `payload`, `dedupe_key`, or `user_id`. The response
+is Atom 1.0 XML (`application/atom+xml; charset=utf-8`,
+`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`) with `<feed
+xml:lang="pl">`, `<title>RF Platform — alerty</title>`,
+`<id>urn:rf-platform:feeds:watchdogs</id>`, a self link, and entries with
+`<id>urn:rf-platform:alert:{uuid}</id>`, escaped title/body, RFC3339 timestamp,
+`<author><name>RF Platform</name></author>`, and an alternate deep link:
+`STATION`/`CHANNEL` → `/map?station=<id>`, `REPEATER` →
+`/map?live=repeater%3A<id>`, `BTS_SITE` → `/bts?site=<encoded site_key>`, and
+`TEST`/other → `/watchdogs`. XML escaping drops XML 1.0-invalid control
+characters before applying the shared `xml_escape` helper. When the API has
+`PUBLIC_BASE_URL` configured, the self and alternate links are absolute with
+that origin; otherwise they remain relative paths.
+
 ### Local watchdog commands
 
 ```bash
@@ -2012,7 +2047,7 @@ data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `48`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `49`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is
@@ -2581,6 +2616,10 @@ stops when the tab is hidden.
 | `POST` | `/api/v1/watchdogs/{id}/test` | Queue a `TEST` alert; `202`; at most once per minute. |
 | `GET` | `/api/v1/watchdogs/{id}/events` | Recent alert events for one watchdog; owner or admin. |
 | `GET` | `/api/v1/watchdogs/events` | Recent alert events across the caller's watchdogs. |
+| `GET` | `/api/v1/watchdogs/feed-token` | Atom feed token status `{ enabled, created_at, last_used_at }`; never returns the token or hash. Requires session auth. |
+| `POST` | `/api/v1/watchdogs/feed-token` | Create or rotate the caller's Atom feed token; `201` with `{ token, feed_path, created_at }`, where `token` is returned only in this response. Requires session auth and CSRF. |
+| `DELETE` | `/api/v1/watchdogs/feed-token` | Revoke the caller's Atom feed token; `204`, idempotent. Requires session auth and CSRF. |
+| `GET` | `/api/v1/feeds/watchdogs/{token}.atom` | Public Atom 1.0 feed of up to 50 recent alerts for the token owner; no session/CSRF; `404` JSON error envelope for invalid, unknown, rotated, or revoked tokens; always `Cache-Control: no-store`. |
 
 Create/update accepts `name`, `channel_type` (`DISCORD_WEBHOOK` or `TELEGRAM`),
 `target_endpoint`, `center`, `radius_meters`, `teryt_code`, `station_id`,

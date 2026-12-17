@@ -33,6 +33,7 @@ pub mod search;
 pub mod sources;
 pub mod stations;
 pub mod tiles;
+pub mod watchdog_feed;
 pub mod watchdogs;
 
 use crate::error::ApiError;

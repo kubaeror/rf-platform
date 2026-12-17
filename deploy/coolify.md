@@ -209,7 +209,7 @@ DVRef` attribution stay absent until then.
 ### Worker runtime runbook
 
 Each app is a separate Docker-image application with one replica, restart
-always, `ports_exposes=8080`, and no domain. Deploy migration `0048` first,
+always, `ports_exposes=8080`, and no domain. Deploy migration `0049` first,
 then the API/frontend release, then the twenty-four deployable apps (plus the
 gated LoRaWAN row). The derived matcher is `rf-bts-matcher`
 (`WORKER_SOURCE=bts-matcher`), DB-only and key-free; deploy it with the same
@@ -266,7 +266,7 @@ re-check the 90×90 grid, row order (row 0 = 89°N), longitude −178..178 step 
 the 0–100 MHz range, and the Poland bbox summary before deploying. Never relax
 validation or insert empty rows to make a moved endpoint look healthy. If the
 change also needs a migration, bump `EXPECTED_SCHEMA_VERSION`; `/ready` must
-report schema 48 for this release.
+report schema 49 for this release.
 
 **GIOŚ station count or AQI shape changed.** The worker reads the active station
 list once per hourly cycle and one index request per station with bounded
@@ -735,9 +735,17 @@ secret**: it reuses `rf-api`, `rf-frontend`, `rf-watchdog`, and the existing
 `rf-bts-matcher` `worker-runtime` app. Do not create a second BTS app, do not
 start the ingestor, and do not change the UKE/OpenCelliD ingest cadence.
 
-Deploy in this order: migration `0048` → `scripts/bootstrap-db-roles.sh` →
-`scripts/check-db-roles.sh` → API (`/ready` schema 48) → frontend → watchdog →
+Deploy in this order: migration `0049` → `scripts/bootstrap-db-roles.sh` →
+`scripts/check-db-roles.sh` → API (`/ready` schema 49) → frontend → watchdog →
 `rf-bts-matcher` (update the existing worker-fleet app only).
+
+Migration `0049_watchdog_feed_tokens.sql` adds the API-owned
+`watchdog_feed_tokens` table for rotating per-user Atom alert feed tokens
+(`rf_api` DML, `rf_backup` SELECT, all other roles and PUBLIC denied; no new
+roles or sequences). The raw `rfwf_` token is returned only once by
+`POST /api/v1/watchdogs/feed-token`; only its SHA-256 hash is stored, and the
+public Atom feed at `/api/v1/feeds/watchdogs/{token}.atom` is outside
+auth/CSRF. Deploy the migration before the API so `/ready` reports schema 49.
 
 Migration `0048_watchdog_schedule_digest.sql` adds paired nullable quiet-hour
 minutes (`quiet_hours_start_min`/`quiet_hours_end_min`), fixed
@@ -783,13 +791,13 @@ keeps the generic SELECT; `rf_ingestor`, `rf_live`, and `rf_maint` get nothing.
 Verify the migration before deploying the API:
 
 ```sql
-SELECT max(version) FROM _sqlx_migrations WHERE success; -- 48
+SELECT max(version) FROM _sqlx_migrations WHERE success; -- 49
 SELECT count(*) FROM alert_scan_state WHERE stream = 'bts_site_events'; -- 1
 SELECT last_id FROM alert_scan_state WHERE stream = 'bts_site_events'; -- 0 before the first run
 ```
 
 The API must be released before the frontend: `/ready` returns `503` until
-schema 48 is applied. Then check the dashboard and the API:
+schema 49 is applied. Then check the dashboard and the API:
 
 - `GET /api/v1/admin/bts/quality` (admin only) returns one current snapshot:
   `totals`, `ratios`, fixed `confidence` and `location_delta` buckets,
@@ -1412,7 +1420,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 48), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 49), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -1437,6 +1445,7 @@ state, using `/tmp` (`TMPDIR=/tmp`) for any scratch files.
 | `S3_SECRET_KEY` | SeaweedFS secret for `rf-raw`; required in production, never in CI |
 | `S3_BUCKET` | `rf-raw` |
 | `API_BIND` | `0.0.0.0:8080` |
+| `PUBLIC_BASE_URL` | Optional public origin (`https://<host>`) for absolute self and deep links in the Atom alert feed; leave unset to keep feed links relative. The watchdog uses its own validated `PUBLIC_BASE_URL` for alert deep links. |
 | `RUST_LOG` | `info` (use `debug` only while diagnosing) |
 | `RF_ENV` | `production` — **required** in production; when set, the API validates the guards below at startup. An explicitly empty `RF_ENV=` is rejected rather than treated as unset. |
 | `COOKIE_SECURE` | `true` — required when `RF_ENV=production`; auth cookies must be `Secure` behind the HTTPS proxy |
@@ -1504,7 +1513,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0048`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0049`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
@@ -1552,7 +1561,9 @@ API-owned DML grants and no new roles, `0047_watchdog_targets.sql` for the
 watchdog station/BTS target columns, widened target check, and partial indexes
 with no grant changes, and `0048_watchdog_schedule_digest.sql` for the watchdog
 quiet-hours and daily-digest columns, defaults, and check constraints with no
-grant changes). The
+grant changes, and `0049_watchdog_feed_tokens.sql` for the API-owned rotating
+Atom feed token table with API DML, backup SELECT, and explicit denials for all
+other roles). The
 deploy script
 requires every deploy trigger to return a deployment UUID and waits for each deployment to finish; it never uses
 application status as a success signal. The migration deployment finishing is
@@ -2263,7 +2274,7 @@ The watchdog has DML access only to `watchdogs`, `alert_events`, and
 `alert_scan_state`. It reads `worker_heartbeats`, `station_history`,
 `station_channel_state_history`, `live_repeater_history`, `live_repeaters`,
 `ingest_runs`, and `stations`; it has no write access to those tables, to the
-`*_state_history` tables, to `users`, or to `sessions`.
+`*_state_history` tables, to `users`, `sessions`, or `watchdog_feed_tokens`.
 `TELEGRAM_BOT_TOKEN` and `WATCHDOG_ADMIN_DISCORD_WEBHOOK` are secrets; keep them
 in Coolify and never in the repository or build logs. If no admin channel is
 configured, the health loop logs a warning and continues. Telegram delivery
@@ -3046,14 +3057,15 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 48). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 49). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
 `0041_bts_site_aliases.sql`, `0042_bts_operator_aliases.sql`,
 `0043_bts_match_overrides.sql`, `0044_bts_site_events.sql`,
 `0045_expansion_time_analytics.sql`, `0046_saved_views_favorites.sql`,
-`0047_watchdog_targets.sql`, and `0048_watchdog_schedule_digest.sql`.
+`0047_watchdog_targets.sql`, `0048_watchdog_schedule_digest.sql`, and
+`0049_watchdog_feed_tokens.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell

@@ -38,7 +38,7 @@ pub use models::{CurrentUser, Role};
 /// `/ready` refuses to report ready while the database is behind it, so an API
 /// is never sent traffic against an older schema. Update this constant in the
 /// same change that adds a migration under `backend/migrations`.
-pub const EXPECTED_SCHEMA_VERSION: i64 = 48;
+pub const EXPECTED_SCHEMA_VERSION: i64 = 49;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -124,6 +124,7 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::satellites::router())
         .merge(routes::propagation::router())
         .merge(routes::watchdogs::router())
+        .merge(routes::watchdog_feed::management_router())
         .merge(routes::environment::router())
         .merge(routes::analytics::router())
         .merge(routes::nearby::router())
@@ -138,6 +139,7 @@ pub fn app(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/ready", get(ready))
         .merge(routes::auth::public_router())
+        .merge(routes::watchdog_feed::public_router())
         .merge(protected)
         .with_state(state)
         .layer(TraceLayer::new_for_http())

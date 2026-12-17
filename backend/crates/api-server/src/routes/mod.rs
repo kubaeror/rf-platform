@@ -33,6 +33,7 @@ pub mod scan;
 pub mod search;
 pub mod sources;
 pub mod stations;
+pub mod watchdog_feed;
 pub mod watchdogs;
 
 use crate::db::stations::Pagination;

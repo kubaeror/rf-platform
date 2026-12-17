@@ -187,6 +187,92 @@ test.describe('station and BTS watchdogs', () => {
     issues.expectClean()
   })
 
+  test('generates, copies, rotates, and revokes the Atom feed address', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+    await page.request.delete('/api/v1/watchdogs/feed-token')
+
+    await gotoFixture(page, '/watchdogs')
+    await waitForRouteReady(page, { heading: 'Watchdogi' })
+    const card = page.getByTestId('watchdog-feed-card')
+    await expect(
+      card.getByRole('heading', { level: 2, name: 'Kanał Atom (RSS/Atom)' }),
+    ).toBeVisible()
+
+    const generate = card.getByRole('button', {
+      name: 'Wygeneruj adres Atom',
+    })
+    await expect(generate).toBeVisible()
+    await generate.click()
+
+    const input = card.getByTestId('watchdog-feed-url')
+    await expect(input).toBeVisible()
+    const firstUrl = await input.inputValue()
+    expect(firstUrl).toMatch(
+      /^http:\/\/127\.0\.0\.1:4173\/api\/v1\/feeds\/watchdogs\/rfwf_[A-Za-z0-9_-]{40,100}\.atom$/,
+    )
+    await expect(input).toHaveAttribute('readonly')
+    await expect(
+      card.getByText(
+        'Adres zawiera sekret — skopiuj go teraz; po zamknięciu nie będzie pokazany ponownie.',
+      ),
+    ).toBeVisible()
+    await card.getByRole('button', { name: 'Kopiuj' }).click()
+    await expect(page.getByText('Skopiowano adres Atom.')).toBeVisible()
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+      firstUrl,
+    )
+    await page.mouse.move(0, 0)
+    await expect(page.getByText('Skopiowano adres Atom.')).toHaveCount(0, {
+      timeout: 10_000,
+    })
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await card.getByRole('button', { name: 'Obróć adres' }).click()
+    let dialog = page.getByRole('alertdialog', { name: 'Obróć adres Atom' })
+    await expect(dialog).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await dialog.getByRole('button', { name: 'Obróć adres' }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(input).not.toHaveValue(firstUrl)
+    const secondUrl = await input.inputValue()
+    expect(secondUrl).toMatch(
+      /^http:\/\/127\.0\.0\.1:4173\/api\/v1\/feeds\/watchdogs\/rfwf_[A-Za-z0-9_-]{40,100}\.atom$/,
+    )
+    expect(secondUrl).not.toBe(firstUrl)
+    await expect(
+      page.getByText('Wygenerowano nowy adres Atom.'),
+    ).toBeVisible()
+    await page.mouse.move(0, 0)
+    await expect(page.getByText('Wygenerowano nowy adres Atom.')).toHaveCount(
+      0,
+      { timeout: 10_000 },
+    )
+
+    await card.getByRole('button', { name: 'Odwołaj' }).click()
+    dialog = page.getByRole('alertdialog', { name: 'Odwołaj adres Atom' })
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole('button', { name: 'Odwołaj' }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(
+      card.getByRole('button', { name: 'Wygeneruj adres Atom' }),
+    ).toBeVisible()
+    await expect(card.getByTestId('watchdog-feed-url')).toHaveCount(0)
+    await expect(page.getByText('Adres Atom został odwołany.')).toBeVisible()
+    await page.mouse.move(0, 0)
+    await expect(page.getByText('Adres Atom został odwołany.')).toHaveCount(0, {
+      timeout: 10_000,
+    })
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
   test('preserves the map measurement prefill deep link', async ({ page }) => {
     await prepareFixturePage(page, { auth: true })
     const issues = watchPageIssues(page)

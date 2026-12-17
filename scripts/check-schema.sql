@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0048_watchdog_schedule_digest.sql.
+-- 0049_watchdog_feed_tokens.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -7543,6 +7543,91 @@ BEGIN
           AND pg_get_constraintdef(oid) ILIKE '%digest_hour <= 23%'
     ) THEN
         RAISE EXCEPTION 'missing check constraint watchdogs_digest_hour_chk';
+    END IF;
+END
+$$;
+
+-- 0049: one rotating Atom feed token per user. Only the SHA-256 hex digest is
+-- stored; the primary key is user_id, token_hash is a unique char(64), and
+-- deleting a user cascades away the token.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'user_id:uuid:NO',
+        'token_hash:character:NO',
+        'created_at:timestamp with time zone:NO',
+        'last_used_at:timestamp with time zone:YES'
+    ];
+    col text;
+    expected_type text;
+    expected_nullable text;
+BEGIN
+    IF to_regclass('public.watchdog_feed_tokens') IS NULL THEN
+        RAISE EXCEPTION 'missing table watchdog_feed_tokens';
+    END IF;
+
+    FOREACH spec IN ARRAY specs LOOP
+        col := split_part(spec, ':', 1);
+        expected_type := split_part(spec, ':', 2);
+        expected_nullable := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public'
+              AND c.table_name = 'watchdog_feed_tokens'
+              AND c.column_name = col
+              AND c.data_type = expected_type
+              AND c.is_nullable = expected_nullable
+        ) THEN
+            RAISE EXCEPTION 'watchdog_feed_tokens.% must be % nullable=%',
+                col, expected_type, expected_nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'watchdog_feed_tokens'
+          AND column_name = 'token_hash'
+          AND character_maximum_length = 64
+    ) THEN
+        RAISE EXCEPTION 'watchdog_feed_tokens.token_hash must be char(64)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'watchdog_feed_tokens_pkey'
+          AND conrelid = to_regclass('public.watchdog_feed_tokens')
+          AND contype = 'p'
+          AND pg_get_constraintdef(oid) ILIKE 'PRIMARY KEY (user_id)%'
+    ) THEN
+        RAISE EXCEPTION 'watchdog_feed_tokens must use user_id as its primary key';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conrelid = to_regclass('public.watchdog_feed_tokens')
+          AND contype = 'u'
+          AND pg_get_constraintdef(oid) ILIKE 'UNIQUE (token_hash)%'
+    ) THEN
+        RAISE EXCEPTION 'watchdog_feed_tokens.token_hash must be unique';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conrelid = to_regclass('public.watchdog_feed_tokens')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.users')
+          AND confdeltype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE%'
+    ) THEN
+        RAISE EXCEPTION 'watchdog_feed_tokens.user_id must reference users(id) with ON DELETE CASCADE';
     END IF;
 END
 $$;
