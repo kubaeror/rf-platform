@@ -242,4 +242,58 @@ test.describe('export menus and printable reports', () => {
     await expectNoHorizontalOverflow(page)
     issues.expectClean()
   })
+
+  test('downloads a dataset from the universal /export page with manifest-driven params', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/export')
+    await waitForRouteReady(page, { heading: 'Zrzut danych' })
+    await expect(
+      page.getByRole('form', { name: 'Formularz zrzutu danych' }),
+    ).toBeVisible()
+    await expect(page.getByTestId('export-rodo-note')).toContainText(
+      'bez raw i danych osobowych',
+    )
+    await expect(page.getByTestId('export-unavailable-note')).toContainText(
+      'BTS-D08',
+    )
+
+    await page.getByRole('combobox', { name: 'Zasób' }).click()
+    await page.getByRole('option', { name: 'Radiofonia DAB+' }).click()
+    await expect(page.getByRole('combobox', { name: 'Format' })).toContainText(
+      'JSON',
+    )
+    await page.getByRole('combobox', { name: 'Format' }).click()
+    await page.getByRole('option', { name: 'CSV', exact: true }).click()
+    await page.getByRole('textbox', { name: 'Szukaj' }).fill('Warszawa')
+
+    const requestPromise = page.waitForRequest((request) =>
+      request.url().includes('/api/v1/export/dataset'),
+    )
+    const downloadPromise = page.waitForEvent('download')
+    await page.getByRole('button', { name: 'Pobierz zrzut' }).click()
+
+    const [download, request] = await Promise.all([
+      downloadPromise,
+      requestPromise,
+    ])
+    expect(download.suggestedFilename()).toBe('rf-open-data-dab-20261214.csv')
+    const params = new URL(request.url()).searchParams
+    expect(params.get('resource')).toBe('open-data/dab')
+    expect(params.get('format')).toBe('csv')
+    expect(params.get('limit')).toBe('1000')
+    expect(params.get('q')).toBe('Warszawa')
+
+    const content = await readDownloadText(download)
+    expect(content).toContain('id,source_key,external_id,name')
+    expect(content).toContain('DAB-42')
+    expect(content).toContain('license,attribution')
+
+    await expectNoHorizontalOverflow(page)
+    issues.expectClean()
+  })
+
 })

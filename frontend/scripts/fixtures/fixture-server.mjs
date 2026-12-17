@@ -221,6 +221,265 @@ function sendExportFile(response, url, resource) {
   response.end(body)
 }
 
+const DATASET_SAMPLES = {
+  stations: {
+    items: [
+      {
+        id: 'station-1',
+        station_name: 'Warszawa RRL',
+        callsign: 'SP5ABC',
+        station_kind: 'FB',
+        network_type: 'RRL',
+        source_type: 'RRL',
+        status: 'ACTIVE',
+        lat: '52.2297',
+        lon: '21.0122',
+        location_name: 'Warszawa',
+        location_precision: 'EXACT',
+        teryt_code: '146501',
+        valid_to: '',
+        data_quality: 'HIGH',
+        license: 'CC BY 4.0',
+        attribution: 'Źródło danych: Urząd Komunikacji Elektronicznej (UKE), CC BY 4.0; dane przetworzone przez RF Platform.',
+      },
+    ],
+    csv: 'id,station_name,callsign,station_kind,network_type,source_type,status,lat,lon,location_name,location_precision,teryt_code,valid_to,data_quality,license,attribution\nstation-1,Warszawa RRL,SP5ABC,FB,RRL,RRL,ACTIVE,52.2297,21.0122,Warszawa,EXACT,146501,,HIGH,CC BY 4.0,Źródło danych: Urząd Komunikacji Elektronicznej (UKE), CC BY 4.0; dane przetworzone przez RF Platform.\n',
+  },
+  'open-data/dab': {
+    items: [
+      {
+        id: '42',
+        source_key: 'UKE_DAB',
+        external_id: 'DAB-42',
+        name: 'Warszawa, al. Jana Pawła II 22',
+        city: 'Warszawa',
+        address: 'al. Jana Pawła II 22',
+        voivodeship: 'mazowieckie',
+        site_type: 'RTCN',
+        height_amsl_m: '120.5',
+        lat: '52.239',
+        lon: '20.991',
+        transmitter_count: '2',
+        networks: 'MUXR3',
+        blocks: '11A',
+        license: 'CC BY 4.0',
+        attribution: 'Źródło danych: Urząd Komunikacji Elektronicznej (UKE) — Wykazy pozwoleń radiowych dla stacji radiofonicznych pracujących w służbie radiodyfuzyjnej (DAB+), CC BY 4.0; dane przetworzone przez RF Platform.',
+      },
+    ],
+    csv: 'id,source_key,external_id,name,city,address,voivodeship,site_type,height_amsl_m,lat,lon,transmitter_count,networks,blocks,license,attribution\n42,UKE_DAB,DAB-42,"Warszawa, al. Jana Pawła II 22",Warszawa,al. Jana Pawła II 22,mazowieckie,RTCN,120.5,52.239,20.991,2,MUXR3,11A,CC BY 4.0,"Źródło danych: Urząd Komunikacji Elektronicznej (UKE) — Wykazy pozwoleń radiowych dla stacji radiofonicznych pracujących w służbie radiodyfuzyjnej (DAB+), CC BY 4.0; dane przetworzone przez RF Platform."\n',
+  },
+  'open-data/operators': {
+    items: [
+      {
+        id: 'op-1',
+        source: 'UKE_TELECOM_OPERATORS',
+        external_id: 'OP-1',
+        name: 'Orange Polska S.A.',
+        nip: '5261040828',
+        legal_form: 'Spółka Akcyjna',
+        region: 'mazowieckie',
+        status: 'active',
+        license: 'CC0 1.0',
+        attribution: 'Urząd Komunikacji Elektronicznej',
+      },
+    ],
+    csv: 'id,source,external_id,name,nip,legal_form,region,status,website,entry_date,removal_date,license,attribution,confidence,fetched_at\nop-1,UKE_TELECOM_OPERATORS,OP-1,Orange Polska S.A.,5261040828,Spółka Akcyjna,mazowieckie,active,https://www.orange.pl,2006-01-01,,CC0 1.0,Urząd Komunikacji Elektronicznej,HIGH,2026-12-14T12:00:00Z\n',
+  },
+  'live-repeaters': {
+    items: [
+      {
+        id: 'repeater-1',
+        callsign: 'SP5E2E',
+        name: 'Warszawa',
+        source_type: 'BRANDMEISTER',
+        freq_tx_hz: '439375000',
+        freq_rx_hz: '431775000',
+        mode: 'DMR',
+        status: 'ONLINE',
+        lat: '52.2297',
+        lon: '21.0122',
+        location_name: 'Warszawa',
+        last_seen_at: '2026-12-14T12:00:00Z',
+        license: 'BrandMeister public data',
+        attribution: 'Dane: BrandMeister (https://brandmeister.network/)',
+      },
+    ],
+    csv: 'id,callsign,name,source_type,freq_tx_hz,freq_rx_hz,mode,status,lat,lon,location_name,last_seen_at,license,attribution\nrepeater-1,SP5E2E,Warszawa,BRANDMEISTER,439375000,431775000,DMR,ONLINE,52.2297,21.0122,Warszawa,2026-12-14T12:00:00Z,BrandMeister public data,Dane: BrandMeister (https://brandmeister.network/)\n',
+  },
+  satellites: {
+    items: [
+      {
+        id: 'sat-1',
+        norad_cat_id: 25544,
+        name: 'ISS',
+        alt_names: 'ZARYA',
+        status: 'IN_ORBIT',
+        categories: ['active', 'amateur'],
+        tle_epoch: '2026-12-03T14:29:06Z',
+        tle_age_hours: 120.5,
+        active_transponder_count: 1,
+        has_transponders: true,
+        license: 'CelesTrak GP usage policy / SatNOGS DB CC BY-SA 4.0',
+        attribution: 'CelesTrak / Dr. T.S. Kelso; SatNOGS DB contributors / Libre Space Foundation',
+      },
+    ],
+    csv: 'id,norad_cat_id,name,alt_names,status,categories,tle_epoch,tle_age_hours,active_transponder_count,has_transponders,license,attribution\nsat-1,25544,ISS,ZARYA,IN_ORBIT,active; amateur,2026-12-03T14:29:06Z,120.5,1,true,CelesTrak GP usage policy / SatNOGS DB CC BY-SA 4.0,CelesTrak / Dr. T.S. Kelso; SatNOGS DB contributors / Libre Space Foundation\n',
+  },
+  'analytics/coverage': {
+    items: [
+      {
+        section: 'totals',
+        key: 'all',
+        label: 'Razem',
+        stations: 2,
+        geolocated: 2,
+        channels: 3,
+        operators: 1,
+        sources: 1,
+        value: null,
+        source: null,
+        data_freshness: null,
+        last_success_at: null,
+        stale: null,
+        license: 'CC BY 4.0',
+        attribution: 'Źródło danych: Urząd Komunikacji Elektronicznej (UKE), CC BY 4.0; dane przetworzone przez RF Platform.',
+      },
+    ],
+    csv: 'section,key,label,stations,geolocated,channels,operators,sources,value,source,data_freshness,last_success_at,stale,license,attribution\ntotals,all,Razem,2,2,3,1,1,,,,,,CC BY 4.0,"Źródło danych: Urząd Komunikacji Elektronicznej (UKE), CC BY 4.0; dane przetworzone przez RF Platform."\n',
+  },
+}
+
+function datasetSample(resource) {
+  if (DATASET_SAMPLES[resource]) {
+    return DATASET_SAMPLES[resource]
+  }
+  return {
+    items: [{ id: 'sample-1', name: `Przykładowy wiersz ${resource}` }],
+    csv: `id,name\nsample-1,Przykładowy wiersz ${resource}\n`,
+  }
+}
+
+function sendDatasetFile(response, url) {
+  const resourceKey = (url.searchParams.get('resource') ?? '').trim()
+  const resource = fixtures.exportManifest.resources.find(
+    (candidate) => candidate.key === resourceKey,
+  )
+  if (!resourceKey || !resource) {
+    sendError(response, 400, 'unknown_export_resource', 'unknown export resource')
+    return
+  }
+  if (!resource.available) {
+    sendError(
+      response,
+      409,
+      'export_unavailable',
+      resource.unavailable_reason ?? 'export unavailable',
+    )
+    return
+  }
+  if (resourceKey !== 'stations' && url.searchParams.has('as_of')) {
+    sendError(response, 400, 'bad_request', 'as_of is not supported for this resource')
+    return
+  }
+  const allowedKeys = new Set([
+    'resource',
+    'format',
+    'limit',
+    ...resource.params.map((param) => param.name),
+  ])
+  for (const key of url.searchParams.keys()) {
+    if (!allowedKeys.has(key)) {
+      sendError(response, 400, 'bad_request', `unknown query parameter: ${key}`)
+      return
+    }
+  }
+  const rawLimit = url.searchParams.get('limit')
+  let limit = resource.default_rows
+  if (rawLimit !== null) {
+    if (!/^\d+$/.test(rawLimit.trim())) {
+      sendError(response, 400, 'bad_request', 'limit must be between 1 and 5000')
+      return
+    }
+    limit = Number(rawLimit)
+    if (!Number.isInteger(limit) || limit < 1 || limit > resource.max_rows) {
+      sendError(response, 400, 'bad_request', 'limit must be between 1 and 5000')
+      return
+    }
+  }
+  const rawFormat = (url.searchParams.get('format') ?? '').trim()
+  const format = rawFormat === '' ? 'json' : rawFormat
+  if (!resource.formats.includes(format)) {
+    sendError(response, 400, 'bad_request', 'format is not supported for this resource')
+    return
+  }
+  const meta = {
+    ...EXPORT_TYPE_META[format],
+  }
+  if (format === 'json') {
+    meta.contentType = 'application/json; charset=utf-8'
+    meta.extension = 'json'
+  }
+  if (!meta.contentType) {
+    sendError(response, 400, 'bad_request', 'format is not supported for this resource')
+    return
+  }
+  const sample = datasetSample(resourceKey)
+  const items = format === 'json' ? sample.items.slice(0, limit) : []
+  let body
+  if (format === 'json') {
+    body = JSON.stringify({
+      resource: resourceKey,
+      generated_at: fixtures.FIXTURE_NOW,
+      row_count: items.length,
+      limit,
+      truncated: false,
+      license: resource.license,
+      attribution: resource.attribution,
+      gated: false,
+      items,
+    })
+  } else if (format === 'csv') {
+    body = sample.csv
+  } else if (format === 'geojson') {
+    const first = sample.items[0] ?? {}
+    body = JSON.stringify({
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          geometry:
+            first.lat && first.lon
+              ? { type: 'Point', coordinates: [Number(first.lon), Number(first.lat)] }
+              : null,
+          properties: first,
+        },
+      ],
+    })
+  } else if (format === 'kml') {
+    const first = sample.items[0] ?? {}
+    body = `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>RF Platform</name><Placemark><name>${first.name ?? resource.label}</name><description>${resource.attribution ?? ''}</description><Point><coordinates>${first.lon ?? ''},${first.lat ?? ''},0</coordinates></Point></Placemark></Document></kml>\n`
+  } else {
+    const first = sample.items[0] ?? {}
+    body = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="RF Platform" xmlns="http://www.topografix.com/GPX/1/1"><wpt lat="${first.lat ?? ''}" lon="${first.lon ?? ''}"><name>${first.name ?? resource.label}</name><desc>${resource.attribution ?? ''}</desc></wpt></gpx>\n`
+  }
+  const asOf =
+    resourceKey === 'stations' ? (url.searchParams.get('as_of') ?? '').trim() : ''
+  const filenameDate =
+    /^\d{4}-\d{2}-\d{2}$/.test(asOf)
+      ? asOf.replaceAll('-', '')
+      : fixtures.FIXTURE_DATE.replaceAll('-', '')
+  const slug = resourceKey.replaceAll('/', '-')
+  const filename = `rf-${slug}-${filenameDate}.${meta.extension}`
+  response.writeHead(200, {
+    'Content-Type': meta.contentType,
+    'Content-Disposition': `attachment; filename="${filename}"`,
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  })
+  response.end(body)
+}
+
 function filterPage(items, url) {
   const limit = Number(url.searchParams.get('limit') ?? 50)
   const offset = Number(url.searchParams.get('offset') ?? 0)
@@ -543,6 +802,16 @@ async function handleApi(request, response, url) {
       fresnel_radius_m: 18.4,
       los_clear: true,
     })
+    return
+  }
+
+  if (path === '/api/v1/export/manifest' && method === 'GET') {
+    sendJson(response, fixtures.exportManifest)
+    return
+  }
+
+  if (path === '/api/v1/export/dataset' && method === 'GET') {
+    sendDatasetFile(response, url)
     return
   }
 

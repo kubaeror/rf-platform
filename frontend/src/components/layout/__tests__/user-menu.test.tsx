@@ -49,6 +49,9 @@ describe('UserMenu', () => {
     expect(within(menu).getByText('anna')).toBeInTheDocument()
     expect(within(menu).getByText('Administrator')).toBeInTheDocument()
     expect(
+      within(menu).getByRole('menuitem', { name: 'Zrzut danych' }),
+    ).toBeInTheDocument()
+    expect(
       within(menu).getByRole('menuitem', { name: 'Zmień hasło' }),
     ).toBeInTheDocument()
     expect(
@@ -186,4 +189,27 @@ describe('UserMenu', () => {
       expect(screen.queryByRole('menu')).not.toBeInTheDocument()
     })
   })
+  it('navigates to /export from the Zrzut danych menu item', async () => {
+    mockMe(REGULAR_USER)
+    const user = userEvent.setup()
+    const { router } = renderWithDataRouter(
+      [
+        { path: '/bts', element: <UserMenu /> },
+        { path: '/export', element: <div data-testid="export-route">Eksport</div> },
+      ],
+      { initialEntries: ['/bts'], user: REGULAR_USER },
+    )
+
+    await user.click(
+      await screen.findByRole('button', { name: /Menu użytkownika/ }),
+    )
+    await user.click(
+      await screen.findByRole('menuitem', { name: 'Zrzut danych' }),
+    )
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/export')
+    })
+    expect(screen.getByTestId('export-route')).toBeInTheDocument()
+  })
+
 })

@@ -27,6 +27,10 @@ pub const NUMBERING_CATEGORIES: [&str; 14] = [
 /// Operator statuses written by the telecom-register worker.
 pub const OPERATOR_STATUSES: [&str; 2] = ["active", "removed"];
 
+/// Source-catalog keys for the UKE open-data registers.
+pub const TELECOM_OPERATORS_SOURCE: &str = "UKE_TELECOM_OPERATORS";
+pub const EQUIPMENT_SOURCE: &str = "UKE_UNLICENSED_EQUIPMENT";
+
 /// A detail response never returns more than this many station conditions.
 const EQUIPMENT_STATION_LIMIT: i64 = 500;
 

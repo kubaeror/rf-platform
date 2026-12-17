@@ -73,6 +73,7 @@ describe('SidebarNav', () => {
       ['Dane otwarte', '/open-data'],
       ['Pokrycie', '/analytics'],
       ['Zmiany', '/changes'],
+      ['Zrzut danych', '/export'],
       ['Watchdogi', '/watchdogs'],
       ['Propagacja', '/propagation'],
       ['O platformie', '/about'],

@@ -9,6 +9,8 @@ ograniczone twardym limitem wierszy i nigdy nie zawierają surowych payloadów
 
 | Endpoint | Zakres | Formaty | Filtr `as_of` |
 | --- | --- | --- | --- |
+| `GET /api/v1/export/manifest` | allowlista zasobów, formatów, parametrów, limitów, licencji i atrybucji (z `bts` jako niedostępnym) | JSON | brak |
+| `GET /api/v1/export/dataset` | uniwersalny zrzut jednego zasobu z allowlisty | `json`, `csv`, oraz `geojson`/`kml`/`gpx` dla zasobów z geometrią punktową | tylko `stations`; zasoby bieżące odrzucają `400` |
 | `GET /api/v1/export/stations` | stacje UKE z bezpiecznej listy pól | `geojson` (domyślnie), `csv`, `kml`, `gpx` | obsługiwany: snapshot historyczny z `station_state_history` / `station_channel_state_history` |
 | `GET /api/v1/export/repeaters` | bieżące live repeaters (BrandMeister / FM Poland) | `geojson` (domyślnie), `csv`, `kml`, `gpx` | odrzucany `400` (`as_of is not supported for live data`) |
 | `GET /api/v1/export/chirp` | kanały nadawcze stacji w formacie CHIRP CSV | `csv` | obsługiwany jak wcześniej |
@@ -136,3 +138,85 @@ operatorów, adresów e-mail, telefonów, adresów IP ani surowych rekordów
 bezpiecznymi `GET`), odpowiedzi mają `Cache-Control: no-store` i
 `X-Content-Type-Options: nosniff`, a treść eksportu nie jest logowana. Limity
 `1..5000` i filtry przestrzenne/czasowe ograniczają zakres pobierania danych.
+
+## Uniwersalny zrzut danych (manifest + `/export/dataset`)
+
+`GET /api/v1/export/manifest` zwraca `ExportManifestResponse`
+(`generated_at`, `resources`). Każdy zasób ma `key`, polską etykietę `label`,
+`formats`, `max_rows: 5000`, `default_rows: 1000`, listę `params`
+(`name`, `kind`: `string`/`number`/`date`/`enum`/`bbox`, `required`, `values`),
+`geometry`, `license`, `attribution`, `available` oraz `unavailable_reason`.
+Manifest jest dostępny wyłącznie po uwierzytelnieniu i nie zwraca danych
+wierszowych.
+
+Allowlista zasobów (`GET /api/v1/export/dataset?resource=<key>`):
+
+| Zasób | Etykieta | Formaty | Filtr `as_of` / źródło |
+| --- | --- | --- | --- |
+| `stations` | Stacje UKE | `json`, `csv`, `geojson`, `kml`, `gpx` | tylko `stations`: migawka historyczna; bramka źródeł UKE |
+| `live-repeaters` | Przemienniki (live) | `json`, `csv`, `geojson`, `kml`, `gpx` | bieżące; BrandMeister/FM Poland |
+| `live-sondes` | Sondy meteo (live) | `json`, `csv`, `geojson`, `kml`, `gpx` | bieżące; SondeHub |
+| `live-aprs` | APRS (live) | `json`, `csv`, `geojson`, `kml`, `gpx` | bieżące; APRS-IS (bez komentarzy, pogody i telemetrii) |
+| `live-mesh` | Węzły mesh (live) | `json`, `csv`, `geojson`, `kml`, `gpx` | bieżące; Meshtastic/MeshCore |
+| `web-sdrs` | Odbiorniki WebSDR | `json`, `csv`, `geojson`, `kml`, `gpx` | bieżące; WebSDR |
+| `open-data/operators` | Operatorzy telekomunikacyjni | `json`, `csv` | bieżące; UKE_TELECOM_OPERATORS (CC0 1.0) |
+| `open-data/equipment` | Rejestr urządzeń radiowych | `json`, `csv` | bieżące; UKE_UNLICENSED_EQUIPMENT (CC BY 4.0) |
+| `open-data/numbering` | Plany numeracji UKE | `json`, `csv` | bieżące; UKE_NUMBERING (CC0 1.0) |
+| `open-data/dab` | Radiofonia DAB+ | `json`, `csv`, `geojson`, `kml`, `gpx` | bieżące; UKE_DAB (CC BY 4.0) |
+| `open-data/dvb` | Telewizja DVB-T | `json`, `csv`, `geojson`, `kml`, `gpx` | bieżące; UKE_DVB; eksperyment 5G ukryty |
+| `open-data/air-quality` | Jakość powietrza GIOŚ | `json`, `csv`, `geojson`, `kml`, `gpx` | bieżące; GIOS (CC BY 4.0) |
+| `open-data/amateur` | Sieci amatorskie | `json`, `csv`, `geojson`, `kml`, `gpx` | bieżące; PZK/AllStarLink z opt-outami |
+| `open-data/maritime` | Dane morskie (SIPAM) | `json`, `csv`, `geojson`, `kml`, `gpx` | bieżące; SIPAM (CC BY 3.0 PL) |
+| `open-data/atlas` | Sondy RIPE Atlas | `json`, `csv`, `geojson`, `kml`, `gpx` | bieżące; RIPE_ATLAS |
+| `satellites` | Katalog satelitów | `json`, `csv` | bieżące; CelesTrak/SatNOGS |
+| `analytics/coverage` | Pokrycie (analityka) | `json`, `csv` | bieżące; agregaty UKE z kolumną `section` |
+| `bts` | Stacje bazowe BTS | brak (`formats: []`) | **niedostępny** — eksport wstrzymany do decyzji prawnej BTS-D08 |
+
+Walidacja i kontrakt `GET /api/v1/export/dataset`:
+
+- `resource` musi należeć do allowlisty; inaczej `400` z kodem
+  `unknown_export_resource`. Zasób `bts` zwraca `409` z kodem
+  `export_unavailable` i powodu BTS-D08, bez żadnych danych.
+- `format` musi być obsługiwany przez zasób (inaczej `400`). `satellites` i
+  `analytics/coverage` obsługują wyłącznie `json` i `csv` (bez geometrii).
+- `limit`: liczba całkowita `1..5000`, domyślnie `1000`; zapytanie ma twardy
+  `LIMIT limit` i pobiera co najwyżej `limit + 1` wierszy do wykrycia
+  przycięcia. JSON zawiera metadane `{ resource, generated_at, row_count,
+  limit, truncated, license, attribution, gated, items }`.
+- Parametry filtrów odpowiadają istniejącym endpointom listującym (walidowane
+  tymi samymi regułami: bbox, zakresy częstotliwości, enumy, daty, limity
+  znaków). Nieznane klucze zwracają `400`. `as_of` jest przyjmowany tylko dla
+  `stations`; zasoby bieżące odrzucają `as_of` z `400`. Dla `stations` wynik z
+  `as_of` pochodzi wyłącznie z migawek historii.
+- CSV ma nagłówek z jawną listą kolumn, cytowanie pól przez wspólny
+  `csv_field` (RFC 4180) i kolumny `license,attribution`, jeśli nie występują
+  już w wierszach (dla źródeł wieloźródłowych licencja/atrybucja są per wiersz).
+  GeoJSON to `FeatureCollection` z bezpiecznymi `properties`, a KML/GPX korzysta
+  ze wspólnego renderera `export.rs` (bez duplikowania writerów i escapowania).
+- Dla `analytics/coverage` JSON/CSV to płaska lista wierszy agregatów z jawną
+  kolumną `section` (`totals`, `by_source`, `by_band`, `by_region`,
+  `by_operator`, `quality`, `freshness`).
+- Nagłówki odpowiedzi: `Content-Type` wg formatu,
+  `Content-Disposition: attachment; filename="rf-<slug>-YYYYMMDD.<ext>"`,
+  `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`.
+- Źródła wyłączone, oczekujące (`pending`) lub odrzucone są bramkowane tak jak
+  listy: eksport zwraca wtedy puste dane (`200`, pusta lista/CSV z nagłówkiem) z
+  `gated: true` w metadanych JSON. Żadna projekcja nie zawiera `raw`, source
+  files/URLs, komentarzy APRS, danych kontaktowych ani pól osobowych; `raw`
+  nigdy nie jest wybierane z bazy.
+
+Uwagi licencyjne dla zasobów otwartych danych:
+
+- `open-data/amateur` zachowuje licencje i atrybucje per sieć/źródło w wierszach;
+  PZK pozostaje ograniczone do prywatnego, niekomercyjnego użycia (bez
+  publicznego eksportu), a AllStarLink jest objęty CC BY-SA 4.0 (atrybucja i
+  ShareAlike przy dalszym rozpowszechnianiu).
+- `open-data/atlas` (RIPE Atlas) jest przeznaczony do badań i użycia
+  niekomercyjnego; użycie komercyjne wymaga uprzedniej zgody RIPE NCC.
+- `open-data/maritime` obejmuje wyłącznie bezpieczne cechy SIPAM (CC BY 3.0 PL)
+  bez tekstów CC BY-NC-SA; warstwy EMODnet można dodać osobną decyzją.
+- `satellites` łączy metadane CelesTrak (usage policy) i SatNOGS (CC BY-SA
+  4.0); `satellites` i `analytics/coverage` nie mają geometrii i są dostępne
+  wyłącznie jako `json`/`csv`.
+- `bts` pozostaje niedostępny w manifeście i na endpointcie (`409`
+  `export_unavailable`) do decyzji BTS-D08.

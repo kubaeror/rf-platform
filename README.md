@@ -553,6 +553,21 @@ Git and must never be committed.
   readable without clipping. See the
   [data export policy](docs/runbooks/data-export-policy.md) and the
   `export/stations` / `export/repeaters` endpoints below.
+  The authenticated `/export` page (**Zrzut danych**, lazy-loaded in the app
+  shell, **Dane** navigation group, and **Menu użytkownika**) loads
+  `GET /api/v1/export/manifest` and renders a manifest-driven form: resource
+  select (unavailable resources disabled with reason, including BTS), format
+  select bounded to the resource formats, dynamic Polish-labelled filter inputs
+  (text/number/date/enum/bbox with client validation), a `limit` input
+  (1–5000, default `default_rows`), and the **Pobierz zrzut** action using
+  `apiDownload('/api/v1/export/dataset', …)` with format `Accept` headers,
+  Polish toast success/error mapping (`export_unavailable` included), and
+  `saveBlob`. It shows the resource description, full licence/attribution,
+  the limit hint „Maksymalnie 5000 wierszy — zawęź filtry, jeśli wynik jest
+  większy”, the RODO note, and a link to the export policy; URL state
+  (`resource`, `format`, `limit`, simple filters) is canonicalized by
+  `src/features/export/exportSearch.ts`. The static search palette includes
+  `/export` as „Zrzut danych”.
 - The `/about` page (`src/features/about/`) has four tabs whose active section
   is stored in the URL (`?sekcja=zrodla`, `?sekcja=metodologia`,
   `?sekcja=rodo`; the default is the overview): **O platformie** (purpose,
@@ -2539,6 +2554,49 @@ power, audibility, Earth-curvature drop, Fresnel radius, and `los_clear`.
 `rf-chirp-YYYYMMDD.csv`. Filters: `bbox`, `station_ids` (comma-separated
 UUIDs), `freq_min_hz`, `freq_max_hz`, `as_of`, and `limit` (1–5000, default
 `1000`).
+
+### Universal dataset export (manifest and `/export/dataset`)
+
+`GET /api/v1/export/manifest` is an authenticated, read-only JSON manifest
+(`generated_at`, `resources`) describing the closed export allowlist:
+`stations`, `live-repeaters`, `live-sondes`, `live-aprs`, `live-mesh`,
+`web-sdrs`, `open-data/operators`, `open-data/equipment`,
+`open-data/numbering`, `open-data/dab`, `open-data/dvb`,
+`open-data/air-quality`, `open-data/amateur`, `open-data/maritime`,
+`open-data/atlas`, `satellites`, `analytics/coverage`, plus `bts` with
+`available=false`, `formats=[]`, and `unavailable_reason` citing the legal
+BTS-D08 hold. Every resource advertises its Polish label, `formats`,
+`max_rows` (5000), `default_rows` (1000), `geometry`, `license`,
+`attribution`, and `params` (`name`, `kind` `string`/`number`/`date`/`enum`/
+`bbox`, `required`, `values`). `json` and `csv` are available for every
+available resource; `geojson`, `kml`, and `gpx` only for point-geometry
+resources (`stations`, `live-*`, `web-sdrs`, `open-data/dab`,
+`open-data/dvb`, `open-data/air-quality`, `open-data/amateur`,
+`open-data/maritime`, `open-data/atlas`); `satellites` and
+`analytics/coverage` are `json`/`csv` only.
+
+`GET /api/v1/export/dataset?resource=<key>&format=<json|csv|geojson|kml|gpx>&limit=<1..5000>&…`
+is an authenticated download. Unknown resources return `400` with code
+`unknown_export_resource`; `resource=bts` returns `409` `export_unavailable`;
+unsupported formats, unknown parameters, invalid filters (the same validators
+as the existing list endpoints), or `limit` outside `1..5000` return `400`.
+`as_of` is accepted only for historical `stations`; current-only resources
+reject it with `400`. The query enforces a hard `LIMIT limit` (default 1000)
+and detects truncation with `limit + 1`. JSON returns
+`{ resource, generated_at, row_count, limit, truncated, license, attribution,
+gated, items }`; CSV uses explicit safe headers with RFC 4180 quoting and
+`license,attribution` columns where they are not already in rows; GeoJSON is a
+`FeatureCollection` with safe properties; KML/GPX use the shared `export.rs`
+renderer. `analytics/coverage` exports flat aggregate rows with an explicit
+`section` column (`totals`, `by_source`, `by_band`, `by_region`,
+`by_operator`, `quality`, `freshness`). Disabled/pending/rejected sources are
+gated like the list endpoints (empty `200` with `gated: true` in JSON), and no
+projection ever includes `raw`, source files/URLs, APRS comments, contact
+data, or PII. Responses use the format `Content-Type`,
+`Content-Disposition: attachment; filename="rf-<slug>-YYYYMMDD.<ext>"`,
+`Cache-Control: no-store`, and `X-Content-Type-Options: nosniff`. The full
+resource list, limits, attribution/RODO rules, and BTS-D08 hold are documented
+in the [data export policy](docs/runbooks/data-export-policy.md).
 
 ### Station and repeater exports
 

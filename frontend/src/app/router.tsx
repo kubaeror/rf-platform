@@ -71,6 +71,11 @@ const ChangesPage = lazy(() =>
     default: module.ChangesPage,
   })),
 )
+const DataDumpPage = lazy(() =>
+  import('@/features/export/DataDumpPage').then((module) => ({
+    default: module.DataDumpPage,
+  })),
+)
 const OpenDataLayout = lazy(() =>
   import('@/features/open-data/OpenDataLayout').then((module) => ({
     default: module.OpenDataLayout,
@@ -324,6 +329,10 @@ export const appRoutes: RouteObject[] = [
               pageRoute('/changes', <ChangesPage />, {
                 title: 'Zmiany',
                 breadcrumb: 'Zmiany',
+              }),
+              pageRoute('/export', <DataDumpPage />, {
+                title: 'Zrzut danych',
+                breadcrumb: 'Zrzut danych',
               }),
               pageRoute('/watchdogs', <WatchdogsPage />, {
                 title: 'Watchdogi',

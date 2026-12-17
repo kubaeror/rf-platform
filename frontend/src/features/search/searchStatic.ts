@@ -30,6 +30,7 @@ const STATIC_ENTRIES: readonly StaticSearchEntry[] = [
   })),
   { id: 'page-analytics', label: 'Pokrycie', to: '/analytics', group: 'pages' },
   { id: 'page-changes', label: 'Zmiany', to: '/changes', group: 'pages' },
+  { id: 'page-export', label: 'Zrzut danych', to: '/export', group: 'pages' },
   {
     id: 'page-watchdogs',
     label: 'Watchdogi',

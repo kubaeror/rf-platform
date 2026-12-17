@@ -38,6 +38,7 @@ describe('searchStatic', () => {
         '/open-data/external',
         '/analytics',
         '/changes',
+        '/export',
         '/watchdogs',
         '/propagation',
         '/tools',
@@ -52,6 +53,9 @@ describe('searchStatic', () => {
     )
     expect(results.find((item) => item.to === '/changes')?.label).toBe(
       'Zmiany',
+    )
+    expect(results.find((item) => item.to === '/export')?.label).toBe(
+      'Zrzut danych',
     )
     expect(results.every((item) => item.group === 'pages')).toBe(true)
   })
@@ -123,6 +127,9 @@ describe('searchStatic', () => {
       '/about',
     ])
     expect(searchStatic('zmiany').map((item) => item.to)).toEqual(['/changes'])
+    expect(searchStatic('zrzut danych').map((item) => item.to)).toEqual([
+      '/export',
+    ])
   })
 
   it('matches open-data sections and returns no results for unknown text', () => {

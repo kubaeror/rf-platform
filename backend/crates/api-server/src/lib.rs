@@ -4,6 +4,7 @@ pub mod config;
 pub mod db;
 pub mod error;
 pub mod export;
+pub mod export_datasets;
 pub mod manual_store;
 pub mod models;
 pub mod routes;

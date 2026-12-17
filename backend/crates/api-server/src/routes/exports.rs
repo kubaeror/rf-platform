@@ -10,15 +10,17 @@ use axum::body::Body;
 use axum::extract::{Query, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::http::{HeaderName, HeaderValue};
-use axum::response::Response;
+use axum::response::{Json, Response};
 use axum::routing::get;
 use chrono::Utc;
+use std::collections::HashMap;
 
 use crate::AppState;
 use crate::db::exports::{self, RepeaterExportFilters, StationExportFilters};
 use crate::error::ApiError;
 use crate::export::{self, ExportFormat, REPEATER_EXPORT_COLUMNS, STATION_EXPORT_COLUMNS};
-use crate::models::{RepeaterExportQuery, StationExportQuery};
+use crate::export_datasets;
+use crate::models::{ExportManifestResponse, RepeaterExportQuery, StationExportQuery};
 use crate::routes::live::{parse_bbox, reject_as_of};
 use crate::routes::normalize;
 use crate::routes::stations::parse_as_of;
@@ -30,6 +32,22 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/export/stations", get(export_stations))
         .route("/api/v1/export/repeaters", get(export_repeaters))
+        .route("/api/v1/export/manifest", get(export_manifest))
+        .route("/api/v1/export/dataset", get(export_dataset))
+}
+
+/// Complete allowlisted export manifest.
+pub async fn export_manifest() -> Json<ExportManifestResponse> {
+    Json(export_datasets::manifest(Utc::now()))
+}
+
+/// Universal dataset download for one allowlisted resource and format.
+pub async fn export_dataset(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, ApiError> {
+    let download = export_datasets::download_dataset(&state.db, &query, Utc::now()).await?;
+    export_response(&download.content_type, &download.filename, download.body)
 }
 
 pub async fn export_stations(
@@ -83,7 +101,7 @@ pub async fn export_repeaters(
     export_response(&content_type, &filename, body)
 }
 
-fn parse_frequencies(
+pub(crate) fn parse_frequencies(
     min: Option<i64>,
     max: Option<i64>,
 ) -> Result<(Option<i64>, Option<i64>), ApiError> {

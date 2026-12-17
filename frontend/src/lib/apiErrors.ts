@@ -26,6 +26,9 @@ const CODE_MESSAGES: Record<string, string> = {
   payload_too_large: 'Przesłane dane są zbyt duże.',
   satellite_has_no_tle:
     'Ten satelita nie ma aktualnych danych TLE — nie można obliczyć przelotów.',
+  export_unavailable:
+    'Eksport tego zasobu jest chwilowo niedostępny.',
+  unknown_export_resource: 'Nieznany zasób eksportu.',
   internal: 'Wystąpił błąd serwera. Spróbuj ponownie później.',
   server_error: 'Wystąpił błąd serwera. Spróbuj ponownie później.',
   network_error:

@@ -2556,3 +2556,32 @@ export interface BtsEventsParams {
   limit?: number
   offset?: number
 }
+
+/** Allowed kind of a manifest-driven export filter input. */
+export type ExportParamKind = 'string' | 'number' | 'date' | 'enum' | 'bbox'
+
+export interface ExportParam {
+  name: string
+  kind: ExportParamKind
+  required: boolean
+  values: string[]
+}
+
+export interface ExportResource {
+  key: string
+  label: string
+  formats: string[]
+  max_rows: number
+  default_rows: number
+  params: ExportParam[]
+  geometry: boolean
+  license: string | null
+  attribution: string | null
+  available: boolean
+  unavailable_reason: string | null
+}
+
+export interface ExportManifestResponse {
+  generated_at: string
+  resources: ExportResource[]
+}

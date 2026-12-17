@@ -3547,6 +3547,40 @@ pub struct StationDiffResponse {
     pub offset: i64,
 }
 
+/// The authenticated universal dataset export manifest.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportManifestResponse {
+    pub generated_at: DateTime<Utc>,
+    pub resources: Vec<ExportResource>,
+}
+
+/// One allowlisted export resource advertised by the manifest.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportResource {
+    pub key: String,
+    /// Polish display label.
+    pub label: String,
+    pub formats: Vec<String>,
+    pub max_rows: i64,
+    pub default_rows: i64,
+    pub params: Vec<ExportParam>,
+    pub geometry: bool,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub available: bool,
+    pub unavailable_reason: Option<String>,
+}
+
+/// One allowed query parameter for an export resource.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportParam {
+    pub name: String,
+    /// One of `string`, `number`, `date`, `enum`, or `bbox`.
+    pub kind: String,
+    pub required: bool,
+    pub values: Vec<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
