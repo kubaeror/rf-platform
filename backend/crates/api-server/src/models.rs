@@ -1008,6 +1008,45 @@ pub struct SatelliteQuery {
     pub offset: Option<u32>,
 }
 
+/// Query parameters for `GET /api/v1/satellites/{norad_id}/passes`.
+///
+/// Unknown parameters are rejected during deserialization; `as_of` is called
+/// out explicitly so the route can return the standard error envelope.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SatellitePassesQuery {
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub hours: Option<i32>,
+    pub min_elevation_deg: Option<f64>,
+    pub limit: Option<u32>,
+    pub as_of: Option<String>,
+}
+
+/// One predicted pass of a satellite above an observer's minimum elevation.
+#[derive(Debug, Clone, Serialize)]
+pub struct SatellitePass {
+    pub aos_at: DateTime<Utc>,
+    pub los_at: DateTime<Utc>,
+    pub max_elevation_at: DateTime<Utc>,
+    pub max_elevation_deg: f64,
+    pub aos_azimuth_deg: f64,
+    pub los_azimuth_deg: f64,
+    pub max_azimuth_deg: f64,
+    pub duration_secs: i64,
+}
+
+/// SGP4 pass predictions for one satellite and observer over a time window.
+#[derive(Debug, Clone, Serialize)]
+pub struct SatellitePassesResponse {
+    pub norad_cat_id: i64,
+    pub observer: GeoPoint,
+    pub generated_at: DateTime<Utc>,
+    pub hours: i32,
+    pub min_elevation_deg: f64,
+    pub passes: Vec<SatellitePass>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct AirportQuery {
     pub q: Option<String>,

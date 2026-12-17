@@ -7,6 +7,60 @@ use chrono::{DateTime, Utc};
 
 const WGS84_A_KM: f64 = 6378.137;
 const WGS84_F: f64 = 1.0 / 298.257223563;
+const WGS84_E2: f64 = WGS84_F * (2.0 - WGS84_F);
+
+/// The two TLE lines required to initialize SGP4 propagation.
+///
+/// The lines are consumed locally for prediction and are never serialized by
+/// the API.
+#[derive(Debug, Clone, Copy)]
+pub struct SatelliteTle<'a> {
+    pub line1: &'a str,
+    pub line2: &'a str,
+}
+
+impl<'a> SatelliteTle<'a> {
+    pub fn new(line1: &'a str, line2: &'a str) -> Self {
+        Self { line1, line2 }
+    }
+}
+
+/// Parsed TLE plus SGP4 constants, reusable across many timestamps.
+struct TlePropagator {
+    elements: sgp4::Elements,
+    constants: sgp4::Constants,
+}
+
+impl TlePropagator {
+    fn from_tle(name: Option<&str>, line1: &str, line2: &str) -> Option<Self> {
+        let elements =
+            sgp4::Elements::from_tle(name.map(str::to_string), line1.as_bytes(), line2.as_bytes())
+                .ok()?;
+        let constants = sgp4::Constants::from_elements(&elements).ok()?;
+        Some(Self {
+            elements,
+            constants,
+        })
+    }
+
+    /// Propagates to `at` and returns TEME-rotated ECEF position in km plus
+    /// the inertial speed in km/s. Malformed or divergent states return `None`.
+    fn propagate_ecef(&self, at: DateTime<Utc>) -> Option<([f64; 3], f64)> {
+        let minutes = self
+            .elements
+            .datetime_to_minutes_since_epoch(&at.naive_utc())
+            .ok()?;
+        let prediction = self.constants.propagate(minutes).ok()?;
+
+        let [x, y, z] = prediction.position;
+        let theta = gmst_radians(at);
+        let (sin, cos) = theta.sin_cos();
+        let ecef = [x * cos + y * sin, -x * sin + y * cos, z];
+        let [vx, vy, vz] = prediction.velocity;
+        let velocity_km_s = (vx * vx + vy * vy + vz * vz).sqrt();
+        Some((ecef, velocity_km_s))
+    }
+}
 
 /// One propagated satellite position on WGS84.
 #[derive(Debug, Clone)]
@@ -30,23 +84,9 @@ pub fn position_from_tle(
     tle_epoch: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> Option<SatellitePosition> {
-    let elements =
-        sgp4::Elements::from_tle(Some(name.to_string()), line1.as_bytes(), line2.as_bytes())
-            .ok()?;
-    let constants = sgp4::Constants::from_elements(&elements).ok()?;
-    let minutes = elements
-        .datetime_to_minutes_since_epoch(&now.naive_utc())
-        .ok()?;
-    let prediction = constants.propagate(minutes).ok()?;
-
-    let [x, y, z] = prediction.position;
-    let theta = gmst_radians(now);
-    let (sin, cos) = theta.sin_cos();
-    let x_ecef = x * cos + y * sin;
-    let y_ecef = -x * sin + y * cos;
-    let (lat, lon, altitude_km) = ecef_to_geodetic(x_ecef, y_ecef, z);
-    let [vx, vy, vz] = prediction.velocity;
-    let velocity_km_s = (vx * vx + vy * vy + vz * vz).sqrt();
+    let propagator = TlePropagator::from_tle(Some(name), line1, line2)?;
+    let ([x_ecef, y_ecef, z_ecef], velocity_km_s) = propagator.propagate_ecef(now)?;
+    let (lat, lon, altitude_km) = ecef_to_geodetic(x_ecef, y_ecef, z_ecef);
     let tle_age_hours = (now - tle_epoch).num_seconds().max(0) as f64 / 3600.0;
 
     Some(SatellitePosition {
@@ -83,7 +123,7 @@ fn ecef_to_geodetic(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
         return (lat, lon.to_degrees(), altitude);
     }
 
-    let e2 = WGS84_F * (2.0 - WGS84_F);
+    let e2 = WGS84_E2;
     let mut lat = z.atan2(p * (1.0 - e2));
     let mut altitude = 0.0;
 
@@ -95,6 +135,31 @@ fn ecef_to_geodetic(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
     }
 
     (lat.to_degrees(), lon.to_degrees(), altitude)
+}
+
+/// Converts WGS84 geodetic degrees to ECEF kilometres at zero altitude.
+/// Shared by observer look-angle calculations for pass predictions.
+pub(crate) fn geodetic_to_ecef(lat_deg: f64, lon_deg: f64) -> [f64; 3] {
+    let lat = lat_deg.to_radians();
+    let lon = lon_deg.to_radians();
+    let (sin_lat, cos_lat) = lat.sin_cos();
+    let prime_vertical = WGS84_A_KM / (1.0 - WGS84_E2 * sin_lat * sin_lat).sqrt();
+
+    [
+        prime_vertical * cos_lat * lon.cos(),
+        prime_vertical * cos_lat * lon.sin(),
+        prime_vertical * (1.0 - WGS84_E2) * sin_lat,
+    ]
+}
+
+/// Parses a TLE into a reusable SGP4 propagator, or returns `None` when the
+/// lines are malformed or the elements cannot initialize SGP4.
+pub(crate) fn tle_propagator(
+    line1: &str,
+    line2: &str,
+) -> Option<impl Fn(DateTime<Utc>) -> Option<[f64; 3]>> {
+    let propagator = TlePropagator::from_tle(None, line1, line2)?;
+    Some(move |at| propagator.propagate_ecef(at).map(|(ecef, _)| ecef))
 }
 
 #[cfg(test)]
