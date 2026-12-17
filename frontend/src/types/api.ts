@@ -2585,3 +2585,51 @@ export interface ExportManifestResponse {
   generated_at: string
   resources: ExportResource[]
 }
+
+// ---------------------------------------------------------------------------
+// Wave 3 personal saved map views and favorites
+// ---------------------------------------------------------------------------
+
+/** One saved map view owned by the current user. `query` has no leading `?`. */
+export interface SavedMapView {
+  id: string
+  name: string
+  query: string
+  created_at: string
+  updated_at: string
+}
+
+export interface SavedMapViewsResponse {
+  items: SavedMapView[]
+}
+
+export interface CreateSavedMapViewInput {
+  name: string
+  query: string
+}
+
+export interface UpdateSavedMapViewInput {
+  name?: string
+  query?: string
+}
+
+/** Entity kinds that support personal favorites. */
+export type FavoriteEntityType = 'STATION' | 'BTS_SITE' | 'REPEATER'
+
+/**
+ * One favorite owned by the current user. `label`, `subtitle`, and `available`
+ * are resolved at read time from the current entity; raw source payloads are
+ * never returned. An unavailable entity keeps its row until removed.
+ */
+export interface FavoriteItem {
+  entity_type: FavoriteEntityType
+  entity_key: string
+  label: string | null
+  subtitle: string | null
+  available: boolean
+  created_at: string
+}
+
+export interface FavoritesResponse {
+  items: FavoriteItem[]
+}

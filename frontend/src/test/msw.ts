@@ -47,10 +47,24 @@ export const stationHandlers = [
   ),
 ]
 
+/** Default personal data handlers for unrelated map/shell tests. */
+export const personalHandlers = [
+  http.get('/api/v1/me/map-views', () =>
+    HttpResponse.json({ items: [] }),
+  ),
+  http.get('/api/v1/me/favorites', () =>
+    HttpResponse.json({ items: [] }),
+  ),
+]
+
 /**
  * Shared MSW server for component and hook tests.
  *
  * Feature tasks add handlers per test with `server.use(...)`; unexpected
  * requests fail loudly.
  */
-export const server = setupServer(...authHandlers, ...stationHandlers)
+export const server = setupServer(
+  ...authHandlers,
+  ...stationHandlers,
+  ...personalHandlers,
+)

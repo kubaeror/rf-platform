@@ -6,6 +6,7 @@ import { StationComparePanel } from '@/features/stations/StationComparePanel'
 import { MeasurePanel } from '@/features/tools/MeasurePanel'
 import { TimeTravelControl } from '@/features/time/TimeTravelControl'
 import { formatAsOfLabel } from '@/features/time/date'
+import { MapViewsMenu } from '@/features/views/MapViewsMenu'
 
 import { MapLayersButton } from './LayerManager'
 import {
@@ -56,7 +57,7 @@ export function MapShellControls() {
     >
       <div
         data-testid="map-top-left-controls"
-        className="pointer-events-auto absolute top-3 left-3 z-30 flex max-w-[calc(100%-1.5rem)] flex-col gap-2"
+        className="pointer-events-none absolute top-3 left-3 z-30 flex max-w-[calc(100%-1.5rem)] flex-col gap-2"
       >
         <div className="flex flex-wrap items-center gap-1.5">
           <span
@@ -68,6 +69,7 @@ export function MapShellControls() {
           </span>
 
           <MapLayersButton />
+          <MapViewsMenu />
           <MapFeatureObjectsButton />
           <MapAttributionsButton />
         </div>

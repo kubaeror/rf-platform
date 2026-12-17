@@ -453,6 +453,9 @@ describe('app router dashboard route', () => {
       http.get('/api/v1/watchdogs/events', () =>
         HttpResponse.json({ items: [], total: 0, limit: 5, offset: 0 }),
       ),
+      http.get('/api/v1/me/favorites', () =>
+        HttpResponse.json({ items: [] }),
+      ),
     )
   }
 

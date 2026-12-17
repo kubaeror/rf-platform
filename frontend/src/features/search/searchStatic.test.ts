@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest'
 import { searchStatic } from './searchStatic'
 
 const LATER_WAVE_EXCLUDED_PATHS = [
-  '/favorites',
   '/settings',
   '/notifications',
   '/changelog',
@@ -23,6 +22,7 @@ describe('searchStatic', () => {
         '/',
         '/map',
         '/bts',
+        '/favorites',
         '/open-data',
         '/open-data/operators',
         '/open-data/equipment',
@@ -50,6 +50,9 @@ describe('searchStatic', () => {
     expect(results.find((item) => item.to === '/')?.label).toBe('Pulpit')
     expect(results.find((item) => item.to === '/open-data/dab')?.label).toBe(
       'Radiofonia DAB+',
+    )
+    expect(results.find((item) => item.to === '/favorites')?.label).toBe(
+      'Ulubione',
     )
     expect(results.find((item) => item.to === '/changes')?.label).toBe(
       'Zmiany',
@@ -125,6 +128,9 @@ describe('searchStatic', () => {
     ])
     expect(searchStatic('o platformie').map((item) => item.to)).toEqual([
       '/about',
+    ])
+    expect(searchStatic('ulubione').map((item) => item.to)).toEqual([
+      '/favorites',
     ])
     expect(searchStatic('zmiany').map((item) => item.to)).toEqual(['/changes'])
     expect(searchStatic('zrzut danych').map((item) => item.to)).toEqual([

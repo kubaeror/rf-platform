@@ -2588,6 +2588,13 @@ expired/deleted live repeater or rebuilt BTS site), the favorite remains
 listed with `available=false` and `label`/`subtitle` null until the owner
 removes it. Favorites and views cascade when the owning user is deleted.
 
+The frontend exposes these APIs through the map top-left **Widoki** menu
+(save/rename/delete saved views plus BTS, Live, open-data, and amateur layer
+presets), star toggles on station, BTS, and repeater detail surfaces, the
+`/favorites` page under **Dane → Ulubione**, and a **Ulubione** card on the
+dashboard. Logout and session expiry clear the `['me', 'map-views']` and
+`['me', 'favorites']` query caches together with other non-auth data.
+
 ### Channel scanner
 
 `GET /api/v1/scan` returns channels near a receiver with a free-space link

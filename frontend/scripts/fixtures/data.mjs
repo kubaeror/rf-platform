@@ -2984,3 +2984,59 @@ export const exportManifest = {
     },
   ],
 }
+
+// ---------------------------------------------------------------------------
+// Wave 3 personal saved map views and favorites
+// ---------------------------------------------------------------------------
+
+export const savedMapViews = [
+  {
+    id: 'view-krakow',
+    name: 'Kraków — stacje',
+    query: 'station=station-2&layers=stations&panel=stations',
+    created_at: FIXTURE_NOW,
+    updated_at: FIXTURE_NOW,
+  },
+  {
+    id: 'view-bts',
+    name: 'BTS — warstwa',
+    query: 'layers=bts',
+    created_at: '2026-12-13T12:00:00Z',
+    updated_at: '2026-12-13T12:00:00Z',
+  },
+]
+
+export const favorites = [
+  {
+    entity_type: 'STATION',
+    entity_key: 'station-1',
+    label: 'Warszawa RRL',
+    subtitle: 'Warszawa',
+    available: true,
+    created_at: FIXTURE_NOW,
+  },
+  {
+    entity_type: 'BTS_SITE',
+    entity_key: 'uke:1111111111111111',
+    label: 'uke:1111111111111111',
+    subtitle: 'orange',
+    available: true,
+    created_at: '2026-12-14T11:30:00Z',
+  },
+  {
+    entity_type: 'REPEATER',
+    entity_key: 'repeater-1',
+    label: 'SP5E2E',
+    subtitle: 'Warszawa',
+    available: true,
+    created_at: '2026-12-14T11:00:00Z',
+  },
+  {
+    entity_type: 'STATION',
+    entity_key: 'station-stale',
+    label: null,
+    subtitle: null,
+    available: false,
+    created_at: '2026-12-12T12:00:00Z',
+  },
+]

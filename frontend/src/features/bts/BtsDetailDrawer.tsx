@@ -23,6 +23,7 @@ import {
   cellRadioLabel,
   formatCellNumber,
 } from '@/features/cells/cells'
+import { FavoriteToggleButton } from '@/features/favorites/FavoriteToggleButton'
 import { ApiError } from '@/lib/api'
 import { apiErrorMessage } from '@/lib/apiErrors'
 import { EMPTY_VALUE, formatCount, formatDateTime } from '@/lib/format'
@@ -258,12 +259,19 @@ function DetailBody({ detail }: { detail: BtsSiteDetail }) {
             </Badge>
           ))}
         </div>
-        <Button asChild variant="outline" size="sm">
-          <Link to={`/bts/${encodeURIComponent(site.site_key)}/print`}>
-            <Printer aria-hidden="true" />
-            Raport BTS do druku
-          </Link>
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <FavoriteToggleButton
+            entityType="BTS_SITE"
+            entityKey={site.site_key}
+            label={btsOperatorLabel(site.operator_key, site.operator_name)}
+          />
+          <Button asChild variant="outline" size="sm">
+            <Link to={`/bts/${encodeURIComponent(site.site_key)}/print`}>
+              <Printer aria-hidden="true" />
+              Raport BTS do druku
+            </Link>
+          </Button>
+        </div>
       </div>
 
       <dl className="grid gap-3 sm:grid-cols-2">

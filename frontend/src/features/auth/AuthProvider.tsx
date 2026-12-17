@@ -53,18 +53,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isRetrying, setIsRetrying] = useState(false)
 
   /**
-   * Drop every cached payload from the previous session while keeping the
-   * `me` query itself so the auth state can settle to "logged out" without a
-   * refetch. Without this, a new login could briefly paint the old user's
-   * stations, scans, or admin rows. Map UI state is scoped to the `/map`
-   * provider mount and therefore disappears when logout redirects away from
-   * the map; the router URL cleanup below removes any durable session params.
+   * Drop every cached payload from the previous session while keeping only the
+   * root `me` auth query itself so auth state can settle to "logged out"
+   * without a refetch. Personal `['me', ...]` subtrees (map views, favorites,
+   * preferences) are cleared too because they belong to the previous user.
+   * Without this, a new login could briefly paint the old user's stations,
+   * scans, saved views, favorites, or admin rows. Map UI state is scoped to
+   * the `/map` provider mount and therefore disappears when logout redirects
+   * away from the map; the router URL cleanup below removes any durable
+   * session params.
    */
   const resetSessionCache = useCallback(
     (clearDeepLink = true) => {
       void queryClient.cancelQueries()
       queryClient.removeQueries({
-        predicate: (query) => query.queryKey[0] !== ME_QUERY_KEY[0],
+        predicate: (query) =>
+          query.queryKey[0] !== ME_QUERY_KEY[0] || query.queryKey.length > 1,
       })
       if (clearDeepLink) {
         setSessionEnded(true)

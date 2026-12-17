@@ -57,7 +57,8 @@ API at `http://127.0.0.1:8080`.
   horizontal overflow, responsive navigation (mobile bottom nav hidden and
   desktop sidebar active at 1024px), both themes, keyboard navigation,
   dialogs/sheets with Polish close and focus restore, map keyboard/time-travel
-  controls, tablet map popover geometry, and visual baselines in
+  controls, saved view/preset and favorite flows, map views menu geometry,
+  tablet map popover geometry, and visual baselines in
   `e2e/app/visual.spec.ts-snapshots/` (desktop, tablet and mobile; update with
   `npx playwright test e2e/app/visual.spec.ts --update-snapshots`, or delete
   the PNGs and use `--update-snapshots=missing` to force a full rewrite below
@@ -130,6 +131,18 @@ default. `API_UPSTREAM` is a runtime-only variable for the Nginx container
   resets all state; there is no module-level UI store.
 - Server data is cached by TanStack Query. Zustand was removed from direct
   dependencies; it remains only as a transitive dependency of MapLibre GL.
+- Personal saved map views, layer presets, and favorites live in
+  `src/features/views/` and `src/features/favorites/`. The map top-left
+  **Widoki** menu saves the canonical `stripMapSessionParams(location.search)`
+  query (without a leading `?`), applies saved views through the router URL
+  bridge, and applies the BTS/Live/open-data/amateur `LAYER_PRESETS` while
+  preserving the current `as_of`. Favorites appear as star toggles in station,
+  BTS, and repeater detail surfaces, on the lazy `/favorites` page (nav group
+  **Dane**, breadcrumb **Ulubione**), and in the dashboard **Ulubione** card.
+  Mutations use Polish toasts, optimistic favorite cache updates, and clear
+  duplicate-name conflicts as field errors. The fixture server keeps saved
+  views and favorites in memory (with sample data) and mirrors backend
+  validation/status codes for e2e scenarios.
 
 ## Testing
 

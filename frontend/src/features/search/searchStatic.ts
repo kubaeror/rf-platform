@@ -17,6 +17,12 @@ const STATIC_ENTRIES: readonly StaticSearchEntry[] = [
   { id: 'page-map', label: 'Mapa', to: '/map', group: 'pages' },
   { id: 'page-bts', label: 'BTS', to: '/bts', group: 'pages' },
   {
+    id: 'page-favorites',
+    label: 'Ulubione',
+    to: '/favorites',
+    group: 'pages',
+  },
+  {
     id: 'page-open-data',
     label: 'Dane otwarte',
     to: '/open-data',

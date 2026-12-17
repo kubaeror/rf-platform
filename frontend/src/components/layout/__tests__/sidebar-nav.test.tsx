@@ -70,6 +70,7 @@ describe('SidebarNav', () => {
       ['Pulpit', '/'],
       ['Mapa', '/map'],
       ['BTS', '/bts'],
+      ['Ulubione', '/favorites'],
       ['Dane otwarte', '/open-data'],
       ['Pokrycie', '/analytics'],
       ['Zmiany', '/changes'],

@@ -31,11 +31,19 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { useAuth } from '@/features/auth/useAuth'
+import {
+  favoriteDisplayLabel,
+  favoriteHref,
+} from '@/features/favorites/useFavorites'
 import { formatKp, formatSpeed } from '@/features/propagation/format'
 import { formatCount, formatDateTime } from '@/lib/format'
 import { labelOf, UNKNOWN_LABEL } from '@/lib/labels'
 import { cn } from '@/lib/utils'
-import type { AlertEventSummary, SourceFreshness } from '@/types/api'
+import type {
+  AlertEventSummary,
+  FavoriteItem,
+  SourceFreshness,
+} from '@/types/api'
 
 import { useDashboardSummary } from './useDashboard'
 
@@ -54,6 +62,8 @@ const SHORTCUTS: readonly Shortcut[] = [
   { to: '/open-data', label: 'Dane otwarte', icon: Database },
   { to: '/tools', label: 'Narzędzia', icon: Compass },
 ]
+
+const DASHBOARD_FAVORITES_LIMIT = 5
 
 const SHORTCUT_LINK_CLASS =
   'inline-flex min-w-0 items-center gap-2 rounded-lg border border-border bg-background px-3 py-2 text-sm font-medium text-foreground outline-none transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11 pointer-coarse:min-w-11'
@@ -229,9 +239,42 @@ function AlertItem({ event }: { event: AlertEventSummary }) {
   )
 }
 
+function DashboardFavoriteRow({ item }: { item: FavoriteItem }) {
+  const label = favoriteDisplayLabel(item)
+  const href = favoriteHref(item)
+
+  return (
+    <li
+      data-testid="dashboard-favorite-row"
+      className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-border p-2.5"
+    >
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        {href ? (
+          <Link
+            className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center w-fit max-w-full rounded-md text-sm font-medium break-words text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+            to={href}
+          >
+            {label}
+          </Link>
+        ) : (
+          <span className="text-sm font-medium break-words">{label}</span>
+        )}
+        {item.subtitle ? (
+          <span className="text-xs break-words text-muted-foreground">
+            {item.subtitle}
+          </span>
+        ) : null}
+      </div>
+      {!item.available ? (
+        <StatusBadge tone="warning">Niedostępne</StatusBadge>
+      ) : null}
+    </li>
+  )
+}
+
 export function DashboardPage() {
   const { user } = useAuth()
-  const { coverage, propagation, liveSummary, watchdogEvents } =
+  const { coverage, propagation, liveSummary, watchdogEvents, favorites } =
     useDashboardSummary()
   const isAdmin = user?.role === 'admin'
 
@@ -239,6 +282,10 @@ export function DashboardPage() {
   const live = liveSummary.data
   const propagationData = propagation.data
   const events = watchdogEvents.data?.items ?? []
+  const favoriteItems = (favorites.data?.items ?? []).slice(
+    0,
+    DASHBOARD_FAVORITES_LIMIT,
+  )
 
   const freshSources =
     coverageData?.freshness.filter((source) => !source.stale).length ?? 0
@@ -527,6 +574,44 @@ export function DashboardPage() {
           >
             {events.map((event) => (
               <AlertItem key={event.id} event={event} />
+            ))}
+          </ul>
+        </QueryState>
+      </DashboardCard>
+
+      <DashboardCard
+        testId="dashboard-favorites"
+        title="Ulubione"
+        description="Szybkie linki do zapisanych stacji, BTS i przemienników."
+        action={
+          <Link className={CARD_LINK_CLASS} to="/favorites">
+            Wszystkie ulubione
+          </Link>
+        }
+      >
+        <QueryState
+          isPending={favorites.isPending && !favorites.data}
+          isError={favorites.isError && !favorites.data}
+          error={favorites.error}
+          onRetry={() => favorites.refetch({ throwOnError: true })}
+          errorFallback="Nie udało się pobrać ulubionych."
+          isEmpty={
+            !favorites.isError && favorites.data !== undefined && favoriteItems.length === 0
+          }
+          loading={<LoadingState variant="table" />}
+          empty={
+            <EmptyState title="Brak ulubionych — dodaj stację z karty stacji" />
+          }
+        >
+          <ul
+            data-testid="dashboard-favorites-list"
+            className="flex min-w-0 flex-col gap-2"
+          >
+            {favoriteItems.map((item) => (
+              <DashboardFavoriteRow
+                key={`${item.entity_type}:${item.entity_key}`}
+                item={item}
+              />
             ))}
           </ul>
         </QueryState>

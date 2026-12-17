@@ -31,6 +31,7 @@ describe('navigation configuration', () => {
     const dataGroup = NAV_GROUPS[2]
     expect(dataGroup.items.map((item) => [item.label, item.to])).toEqual([
       ['BTS', '/bts'],
+      ['Ulubione', '/favorites'],
       ['Dane otwarte', '/open-data'],
       ['Pokrycie', '/analytics'],
       ['Zmiany', '/changes'],

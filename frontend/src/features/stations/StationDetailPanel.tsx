@@ -12,6 +12,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { exportChirp } from '@/features/chirp/exportChirp'
 import { ExportMenu } from '@/features/export/ExportMenu'
+import { FavoriteToggleButton } from '@/features/favorites/FavoriteToggleButton'
 import {
   useAnalysisPanelClose,
   useMobileSheet,
@@ -526,6 +527,11 @@ export function StationDetailPanel({
       </header>
 
       <div className="flex flex-wrap gap-2">
+        <FavoriteToggleButton
+          entityType="STATION"
+          entityKey={stationId}
+          label={stationName(station)}
+        />
         <Button
           type="button"
           size="sm"

@@ -71,6 +71,11 @@ const ChangesPage = lazy(() =>
     default: module.ChangesPage,
   })),
 )
+const FavoritesPage = lazy(() =>
+  import('@/features/favorites/FavoritesPage').then((module) => ({
+    default: module.FavoritesPage,
+  })),
+)
 const DataDumpPage = lazy(() =>
   import('@/features/export/DataDumpPage').then((module) => ({
     default: module.DataDumpPage,
@@ -334,6 +339,10 @@ export const appRoutes: RouteObject[] = [
               pageRoute('/changes', <ChangesPage />, {
                 title: 'Zmiany',
                 breadcrumb: 'Zmiany',
+              }),
+              pageRoute('/favorites', <FavoritesPage />, {
+                title: 'Ulubione',
+                breadcrumb: 'Ulubione',
               }),
               pageRoute('/export', <DataDumpPage />, {
                 title: 'Zrzut danych',

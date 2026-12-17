@@ -1,0 +1,197 @@
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
+import { toast } from 'sonner'
+
+import { mapHref } from '@/features/map/mapLinks'
+import { apiFetch, type ApiError } from '@/lib/api'
+import { apiErrorMessage } from '@/lib/apiErrors'
+import type {
+  FavoriteEntityType,
+  FavoriteItem,
+  FavoritesResponse,
+} from '@/types/api'
+
+export const FAVORITES_QUERY_KEY = ['me', 'favorites'] as const
+
+export function favoritesQueryKey(entityType?: FavoriteEntityType) {
+  return [...FAVORITES_QUERY_KEY, entityType ?? 'all'] as const
+}
+
+/** Current user's favorites, optionally filtered to one entity type. */
+export function useFavorites(entityType?: FavoriteEntityType) {
+  return useQuery<FavoritesResponse>({
+    queryKey: favoritesQueryKey(entityType),
+    queryFn: ({ signal }) =>
+      apiFetch<FavoritesResponse>('/api/v1/me/favorites', {
+        query: entityType ? { entity_type: entityType } : undefined,
+        signal,
+      }),
+  })
+}
+
+export interface AddFavoriteInput {
+  entityType: FavoriteEntityType
+  entityKey: string
+  label?: string
+}
+
+export interface RemoveFavoriteInput {
+  entityType: FavoriteEntityType
+  entityKey: string
+}
+
+function sameFavorite(
+  item: Pick<FavoriteItem, 'entity_type' | 'entity_key'>,
+  entityType: FavoriteEntityType,
+  entityKey: string,
+) {
+  return item.entity_type === entityType && item.entity_key === entityKey
+}
+
+type FavoritesSnapshot = Array<
+  [ReturnType<typeof favoritesQueryKey>, FavoritesResponse | undefined]
+>
+
+function snapshotFavorites(
+  queryClient: ReturnType<typeof useQueryClient>,
+): FavoritesSnapshot {
+  return queryClient
+    .getQueriesData<FavoritesResponse>({ queryKey: FAVORITES_QUERY_KEY })
+    .map(([key, data]) => [
+      key as ReturnType<typeof favoritesQueryKey>,
+      data,
+    ])
+}
+
+export function useAddFavorite() {
+  const queryClient = useQueryClient()
+
+  return useMutation<FavoriteItem, ApiError, AddFavoriteInput, { previous: FavoritesSnapshot }>({
+    mutationFn: ({ entityType, entityKey }) =>
+      apiFetch<FavoriteItem>(
+        `/api/v1/me/favorites/${entityType}/${encodeURIComponent(entityKey)}`,
+        { method: 'PUT' },
+      ),
+    onMutate: async ({ entityType, entityKey, label }) => {
+      await queryClient.cancelQueries({ queryKey: FAVORITES_QUERY_KEY })
+      const previous = snapshotFavorites(queryClient)
+      const optimistic: FavoriteItem = {
+        entity_type: entityType,
+        entity_key: entityKey,
+        label: label ?? null,
+        subtitle: null,
+        available: true,
+        created_at: new Date().toISOString(),
+      }
+
+      for (const [key, data] of previous) {
+        if (!data) continue
+        const filter = key[2]
+        if (filter !== 'all' && filter !== entityType) continue
+        if (data.items.some((item) => sameFavorite(item, entityType, entityKey))) {
+          continue
+        }
+        queryClient.setQueryData<FavoritesResponse>(key, {
+          ...data,
+          items: [optimistic, ...data.items],
+        })
+      }
+
+      return { previous }
+    },
+    onSuccess: () => {
+      toast.success('Dodano do ulubionych.')
+    },
+    onError: (error, _variables, context) => {
+      if (context?.previous) {
+        for (const [key, data] of context.previous) {
+          queryClient.setQueryData(key, data)
+        }
+      }
+      toast.error(apiErrorMessage(error, 'Nie udało się dodać do ulubionych.'))
+    },
+    onSettled: async () => {
+      await queryClient.invalidateQueries({ queryKey: FAVORITES_QUERY_KEY })
+    },
+  })
+}
+
+export function useRemoveFavorite() {
+  const queryClient = useQueryClient()
+
+  return useMutation<void, ApiError, RemoveFavoriteInput, { previous: FavoritesSnapshot }>({
+    mutationFn: ({ entityType, entityKey }) =>
+      apiFetch<void>(
+        `/api/v1/me/favorites/${entityType}/${encodeURIComponent(entityKey)}`,
+        { method: 'DELETE' },
+      ),
+    onMutate: async ({ entityType, entityKey }) => {
+      await queryClient.cancelQueries({ queryKey: FAVORITES_QUERY_KEY })
+      const previous = snapshotFavorites(queryClient)
+
+      for (const [key, data] of previous) {
+        if (!data) continue
+        if (!data.items.some((item) => sameFavorite(item, entityType, entityKey))) {
+          continue
+        }
+        queryClient.setQueryData<FavoritesResponse>(key, {
+          ...data,
+          items: data.items.filter(
+            (item) => !sameFavorite(item, entityType, entityKey),
+          ),
+        })
+      }
+
+      return { previous }
+    },
+    onSuccess: () => {
+      toast.success('Usunięto z ulubionych.')
+    },
+    onError: (error, _variables, context) => {
+      if (context?.previous) {
+        for (const [key, data] of context.previous) {
+          queryClient.setQueryData(key, data)
+        }
+      }
+      toast.error(apiErrorMessage(error, 'Nie udało się usunąć z ulubionych.'))
+    },
+    onSettled: async () => {
+      await queryClient.invalidateQueries({ queryKey: FAVORITES_QUERY_KEY })
+    },
+  })
+}
+
+/** Link target for an available favorite; `null` when it cannot be opened. */
+export function favoriteHref(item: FavoriteItem): string | null {
+  if (!item.available) {
+    return null
+  }
+
+  switch (item.entity_type) {
+    case 'STATION':
+      return mapHref({ station: item.entity_key, layers: ['stations'] })
+    case 'BTS_SITE':
+      return `/bts?site=${encodeURIComponent(item.entity_key)}`
+    case 'REPEATER':
+      return mapHref({ live: { kind: 'repeater', id: item.entity_key } })
+  }
+}
+
+export function favoriteDisplayLabel(item: FavoriteItem): string {
+  return item.label?.trim() || item.entity_key
+}
+
+export const FAVORITE_GROUP_ORDER: readonly FavoriteEntityType[] = [
+  'STATION',
+  'BTS_SITE',
+  'REPEATER',
+]
+
+export const FAVORITE_GROUP_LABELS: Record<FavoriteEntityType, string> = {
+  STATION: 'Stacje',
+  BTS_SITE: 'BTS',
+  REPEATER: 'Przemienniki',
+}

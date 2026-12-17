@@ -71,6 +71,9 @@ async function checkAllRoutes(page: import('@playwright/test').Page) {
       await expect(
         page.getByRole('button', { name: 'Szukaj i filtruj' }),
       ).toBeVisible()
+      await expect(
+        page.getByRole('button', { name: 'Widoki' }),
+      ).toBeVisible()
     }
 
     await expectNoHorizontalOverflow(page)

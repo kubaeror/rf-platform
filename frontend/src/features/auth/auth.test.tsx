@@ -755,6 +755,9 @@ describe('AuthProvider session cache', () => {
     ['stations', { q: 'alpha' }],
     ['scan', { lat: 52.2, lon: 21 }],
     ['admin', 'users'],
+    ['me', 'map-views'],
+    ['me', 'favorites', 'all'],
+    ['me', 'favorites', 'STATION'],
   ] as const
 
   const SEEDED_FILTERS = {

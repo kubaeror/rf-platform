@@ -15,6 +15,7 @@ import {
   Map as MapIcon,
   Radio,
   RadioTower,
+  Star,
   Sun,
   Upload,
   Users,
@@ -53,6 +54,7 @@ export const NAV_GROUPS: NavGroup[] = [
     label: 'Dane',
     items: [
       { to: '/bts', label: 'BTS', icon: RadioTower },
+      { to: '/favorites', label: 'Ulubione', icon: Star },
       { to: '/open-data', label: 'Dane otwarte', icon: Database },
       { to: '/analytics', label: 'Pokrycie', icon: ChartColumn },
       { to: '/changes', label: 'Zmiany', icon: GitCompareArrows },

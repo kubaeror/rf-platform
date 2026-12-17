@@ -17,6 +17,7 @@ export const APP_ROUTES: readonly AppRouteCase[] = [
   { path: '/', heading: 'Pulpit' },
   { path: '/map', region: 'Mapa stacji' },
   { path: '/bts', heading: 'BTS — stacje bazowe' },
+  { path: '/favorites', heading: 'Ulubione' },
   { path: '/open-data/operators', heading: 'Dane otwarte', sectionHeading: 'Operatorzy' },
   { path: '/open-data/equipment', heading: 'Dane otwarte', sectionHeading: 'Urządzenia' },
   { path: '/open-data/numbering', heading: 'Dane otwarte', sectionHeading: 'Numeracja' },
