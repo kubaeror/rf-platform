@@ -293,6 +293,75 @@ async function handleApi(request, response, url) {
     return
   }
 
+  if (path === '/api/v1/search' && method === 'GET') {
+    const q = (url.searchParams.get('q') ?? '').trim()
+    if (q.length < 2 || q.length > 100) {
+      sendError(response, 400, 'bad_request', 'q must be between 2 and 100 characters')
+      return
+    }
+    const rawLimit = url.searchParams.get('limit')
+    const limit = rawLimit === null ? 5 : Number(rawLimit)
+    if (!Number.isInteger(limit) || limit < 1 || limit > 10) {
+      sendError(response, 400, 'bad_request', 'limit must be between 1 and 10')
+      return
+    }
+
+    const needle = q.toLowerCase()
+    const matches = (...values) =>
+      values.some(
+        (value) => typeof value === 'string' && value.toLowerCase().includes(needle),
+      )
+    const matchesStation = (station) => {
+      const detail = fixtures.stationDetails[station.id]
+      return matches(
+        station.station_name,
+        station.callsign,
+        station.location_name,
+        detail?.operator_name,
+        detail?.permit_number,
+      )
+    }
+    const matchesBroadcast = (site) =>
+      matches(site.name, site.city, site.address, site.external_id, site.voivodeship)
+
+    const stations = fixtures.stations.filter(matchesStation).slice(0, limit)
+    const bts_sites = fixtures.btsSites
+      .filter((site) => matches(site.site_key, site.operator_name, site.location_name))
+      .slice(0, limit)
+    const operators = fixtures.externalOperators
+      .filter((operator) => matches(operator.name, operator.nip))
+      .slice(0, limit)
+    const equipment = fixtures.equipmentItems
+      .filter((item) => matches(item.entity_name))
+      .slice(0, limit)
+    const broadcast_sites = [
+      ...fixtures.dabSites
+        .filter(matchesBroadcast)
+        .slice(0, limit)
+        .map((site) => ({ service: 'DAB', site })),
+      ...fixtures.dvbSites
+        .filter(matchesBroadcast)
+        .slice(0, limit)
+        .map((site) => ({ service: 'DVB', site })),
+    ].slice(0, limit)
+    const amateur_nodes = fixtures.amateurNodes
+      .filter((node) =>
+        matches(node.callsign, node.name, node.location_text, node.external_id),
+      )
+      .slice(0, limit)
+
+    sendJson(response, {
+      query: q,
+      stations,
+      bts_sites,
+      operators,
+      equipment,
+      broadcast_sites,
+      amateur_nodes,
+    })
+    return
+  }
+
   if (path === '/api/v1/scan' && method === 'GET') {
     sendJson(response, filterPage([], url))
     return

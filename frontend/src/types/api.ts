@@ -2364,3 +2364,23 @@ export interface InfraSource {
 export interface InfraSourcesResponse {
   sources: InfraSource[]
 }
+
+/** Service tag on a unified search broadcast result. */
+export type SearchBroadcastService = 'DAB' | 'DVB'
+
+/** One broadcast site match tagged with its owning service. */
+export interface SearchBroadcastSite {
+  service: SearchBroadcastService
+  site: BroadcastSite
+}
+
+/** Unified authenticated search response from `GET /api/v1/search`. */
+export interface SearchResponse {
+  query: string
+  stations: StationSummary[]
+  bts_sites: BtsSiteSummary[]
+  operators: ExternalOperator[]
+  equipment: Equipment[]
+  broadcast_sites: SearchBroadcastSite[]
+  amateur_nodes: AmateurNode[]
+}

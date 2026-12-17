@@ -26,6 +26,7 @@ pub mod nearby;
 pub mod propagation;
 pub mod satellites;
 pub mod scan;
+pub mod search;
 pub mod sources;
 pub mod stations;
 pub mod watchdogs;

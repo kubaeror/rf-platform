@@ -3295,6 +3295,33 @@ pub struct MaritimeHumanActivityQuery {
     pub offset: Option<u32>,
 }
 
+/// Query parameters for the unified search endpoint.
+#[derive(Debug, Deserialize)]
+pub struct SearchQuery {
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+}
+
+/// One broadcast site match tagged with the service that owns it.
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchBroadcastSite {
+    /// `"DAB"` or `"DVB"`.
+    pub service: String,
+    pub site: BroadcastSite,
+}
+
+/// Unified authenticated search response across the visible data groups.
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchResponse {
+    pub query: String,
+    pub stations: Vec<StationSummary>,
+    pub bts_sites: Vec<BtsSiteSummary>,
+    pub operators: Vec<ExternalOperator>,
+    pub equipment: Vec<Equipment>,
+    pub broadcast_sites: Vec<SearchBroadcastSite>,
+    pub amateur_nodes: Vec<AmateurNode>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

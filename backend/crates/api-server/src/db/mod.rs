@@ -24,6 +24,7 @@ pub mod propagation;
 pub mod satellite_positions;
 pub mod satellites;
 pub mod scan;
+pub mod search;
 pub mod sources;
 pub mod stations;
 pub mod tiles;
