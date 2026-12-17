@@ -85,6 +85,61 @@ test.describe('fixture route smoke and axe', () => {
     await expectNoSeriousAxeViolations(page)
   })
 
+  test('global search palette opens with Ctrl+K on /map and /bts, navigates to a result, and passes axe', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    for (const path of ['/map', '/bts']) {
+      await gotoFixture(page, path)
+      if (path === '/map') {
+        await waitForRouteReady(page, { region: 'Mapa stacji' })
+      } else {
+        await waitForRouteReady(page, { heading: 'BTS — stacje bazowe' })
+      }
+
+      await expect(
+        page.getByRole('button', { name: 'Szukaj (Ctrl+K)' }),
+      ).toBeVisible()
+
+      await page.keyboard.press('Control+k')
+      const dialog = page.getByRole('dialog', {
+        name: 'Wyszukiwanie globalne',
+      })
+      await expect(dialog).toBeVisible()
+      const combobox = dialog.getByRole('combobox', {
+        name: 'Szukaj w portalu',
+      })
+      await expect(combobox).toBeFocused()
+      await expectNoHorizontalOverflow(page)
+
+      await combobox.fill('Warszawa')
+      await expect(
+        dialog.getByRole('option', { name: /Warszawa RRL/ }),
+      ).toBeVisible()
+      await expect(
+        dialog.getByRole('group', { name: 'Stacje' }),
+      ).toBeVisible()
+      await expect(dialog.getByRole('group', { name: 'BTS' })).toBeVisible()
+      await expect(
+        dialog.getByRole('group', { name: 'Radiofonia' }),
+      ).toBeVisible()
+      await expect(
+        dialog.getByRole('group', { name: 'Sieci amatorskie' }),
+      ).toBeVisible()
+      await expectNoSeriousAxeViolations(page)
+
+      await combobox.press('Enter')
+      await expect(dialog).toHaveCount(0)
+      await expect(page).toHaveURL(
+        /\/map\?station=station-1&layers=stations$/,
+      )
+    }
+
+    issues.expectClean()
+  })
+
   test('open-data index redirect reaches its default route', async ({
     page,
   }) => {

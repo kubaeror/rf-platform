@@ -1,6 +1,6 @@
-import { useState, type ReactNode } from 'react'
+import { useCallback, useState, type ReactNode } from 'react'
 import { Link, Outlet } from 'react-router-dom'
-import { PanelLeftClose, PanelLeftOpen, RadioTower } from 'lucide-react'
+import { PanelLeftClose, PanelLeftOpen, RadioTower, Search } from 'lucide-react'
 
 import { Breadcrumbs } from '@/components/layout/breadcrumbs'
 import { MobileBottomNav } from '@/components/layout/mobile-bottom-nav'
@@ -8,6 +8,7 @@ import { SidebarNav } from '@/components/layout/sidebar-nav'
 import { ShellMainContext } from '@/components/layout/shell-main-context'
 import { UserMenu } from '@/components/layout/user-menu'
 import { Button } from '@/components/ui/button'
+import { SearchPalette, useSearchPaletteShortcut } from '@/features/search/SearchPalette'
 import { ThemeToggle } from '@/theme/ThemeToggle'
 import { useTheme } from '@/theme/ThemeProvider'
 import { cn } from '@/lib/utils'
@@ -48,7 +49,10 @@ export interface AppShellProps {
 
 export function AppShell({ children }: AppShellProps) {
   const [collapsed, setCollapsed] = useState(readSidebarCollapsed)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const openSearch = useCallback(() => setSearchOpen(true), [])
   const { theme } = useTheme()
+  useSearchPaletteShortcut(openSearch)
 
   function handleToggleSidebar() {
     setCollapsed((current) => {
@@ -139,6 +143,16 @@ export function AppShell({ children }: AppShellProps) {
             <Breadcrumbs />
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-label="Szukaj (Ctrl+K)"
+              onClick={openSearch}
+            >
+              <Search aria-hidden="true" />
+              <span className="hidden sm:inline">Szukaj</span>
+            </Button>
             <ThemeToggle />
             <UserMenu />
           </div>
@@ -155,7 +169,8 @@ export function AppShell({ children }: AppShellProps) {
         </ShellMainContext.Provider>
       </div>
 
-      <MobileBottomNav />
+      <MobileBottomNav onSearchOpen={openSearch} />
+      <SearchPalette open={searchOpen} onOpenChange={setSearchOpen} />
     </div>
   )
 }

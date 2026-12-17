@@ -1,0 +1,141 @@
+import { describe, expect, it } from 'vitest'
+
+import { searchStatic } from './searchStatic'
+
+const WAVE_1_EXCLUDED_PATHS = [
+  '/changes',
+  '/favorites',
+  '/settings',
+  '/notifications',
+  '/changelog',
+  '/admin/audit',
+  '/admin/slo',
+  '/admin/request-log',
+  '/admin/flags',
+]
+
+describe('searchStatic', () => {
+  it('returns every Wave 1 page and open-data section for a regular user, without admin routes', () => {
+    const results = searchStatic('', 'user')
+    const paths = results.map((item) => item.to)
+
+    expect(paths).toEqual(
+      expect.arrayContaining([
+        '/',
+        '/map',
+        '/bts',
+        '/open-data',
+        '/open-data/operators',
+        '/open-data/equipment',
+        '/open-data/numbering',
+        '/open-data/satellites',
+        '/open-data/lorawan',
+        '/open-data/air-quality',
+        '/open-data/dab',
+        '/open-data/dvb',
+        '/open-data/amateur',
+        '/open-data/maritime',
+        '/open-data/atlas',
+        '/open-data/external',
+        '/analytics',
+        '/watchdogs',
+        '/propagation',
+        '/tools',
+        '/about',
+      ]),
+    )
+
+    expect(paths.some((path) => path.startsWith('/admin'))).toBe(false)
+    expect(results.find((item) => item.to === '/')?.label).toBe('Pulpit')
+    expect(results.find((item) => item.to === '/open-data/dab')?.label).toBe(
+      'Radiofonia DAB+',
+    )
+    expect(results.every((item) => item.group === 'pages')).toBe(true)
+  })
+
+  it('omits route entries that do not exist in Wave 1 even for admins', () => {
+    const paths = searchStatic('', 'admin').map((item) => item.to)
+
+    for (const excluded of WAVE_1_EXCLUDED_PATHS) {
+      expect(paths, excluded).not.toContain(excluded)
+    }
+  })
+
+  it('includes the existing admin routes only for admins', () => {
+    const adminPaths = searchStatic('', 'admin').map((item) => item.to)
+    const regularPaths = searchStatic('', 'user').map((item) => item.to)
+    const anonymousPaths = searchStatic('', null).map((item) => item.to)
+
+    expect(adminPaths).toEqual(
+      expect.arrayContaining([
+        '/admin/data-status',
+        '/admin/ingest-runs',
+        '/admin/sources',
+        '/admin/workers',
+        '/admin/manual-imports',
+        '/admin/web-sdrs',
+        '/admin/alerts',
+        '/admin/bts',
+        '/admin/bts/quality',
+        '/admin/bts/operator-aliases',
+        '/admin/bts/review-queue',
+        '/admin/users',
+      ]),
+    )
+
+    for (const path of [
+      '/admin/data-status',
+      '/admin/ingest-runs',
+      '/admin/sources',
+      '/admin/workers',
+      '/admin/manual-imports',
+      '/admin/web-sdrs',
+      '/admin/alerts',
+      '/admin/bts',
+      '/admin/bts/quality',
+      '/admin/bts/operator-aliases',
+      '/admin/bts/review-queue',
+      '/admin/users',
+    ]) {
+      expect(regularPaths, path).not.toContain(path)
+      expect(anonymousPaths, path).not.toContain(path)
+    }
+  })
+
+  it('matches Polish labels case- and diacritic-insensitively', () => {
+    expect(searchStatic('  PULPIT  ').map((item) => item.to)).toEqual(['/'])
+    expect(searchStatic('zrodla', 'admin').map((item) => item.to)).toContain(
+      '/admin/sources',
+    )
+    expect(
+      searchStatic('jakosc powietrza').map((item) => item.to),
+    ).toEqual(['/open-data/air-quality'])
+    expect(searchStatic('uzytkownicy', 'admin').map((item) => item.to)).toContain(
+      '/admin/users',
+    )
+    expect(searchStatic('RADIOFONIA dab').map((item) => item.to)).toEqual([
+      '/open-data/dab',
+    ])
+    expect(searchStatic('o platformie').map((item) => item.to)).toEqual([
+      '/about',
+    ])
+  })
+
+  it('matches open-data sections and returns no results for unknown text', () => {
+    expect(searchStatic('operatorzy').map((item) => item.to)).toEqual([
+      '/open-data/operators',
+    ])
+    expect(searchStatic('morze').map((item) => item.to)).toEqual([
+      '/open-data/maritime',
+    ])
+    expect(searchStatic('zupełnie nieznana fraza')).toEqual([])
+  })
+
+  it('does not expose admin entries when a regular user searches an admin label', () => {
+    expect(searchStatic('status danych', 'user')).toEqual([])
+    expect(searchStatic('workery', 'user')).toEqual([])
+    expect(searchStatic('workery', 'admin').map((item) => item.to)).toEqual([
+      '/admin/workers',
+    ])
+  })
+})

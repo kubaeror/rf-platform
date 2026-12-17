@@ -63,6 +63,19 @@ async function checkLogin(page: import('@playwright/test').Page) {
   await expectNoSeriousAxeViolations(page)
 }
 
+async function checkSearchPalette(page: import('@playwright/test').Page) {
+  await gotoFixture(page, '/bts')
+  await waitForRouteReady(page, { heading: 'BTS — stacje bazowe' })
+  await page.keyboard.press('Control+k')
+  const dialog = page.getByRole('dialog', { name: 'Wyszukiwanie globalne' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole('combobox')).toBeFocused()
+  await expectNoHorizontalOverflow(page)
+  await dialog.getByRole('combobox').fill('Warszawa')
+  await expect(dialog.getByRole('option').first()).toBeVisible()
+  await expectNoHorizontalOverflow(page)
+}
+
 test.describe('hard viewport overflow coverage', () => {
   test('360x800 covers every app route without horizontal overflow', async ({
     page,
@@ -110,5 +123,23 @@ test.describe('hard viewport overflow coverage', () => {
 
     await prepareFixturePage(page, { auth: false })
     await checkLogin(page)
+  })
+
+  test('search palette fits at 360x800', async ({ page }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    await checkSearchPalette(page)
+  })
+
+  test('search palette fits at 1024x768', async ({ page }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-desktop-1024',
+      'Runs in the dedicated 1024px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    await checkSearchPalette(page)
   })
 })

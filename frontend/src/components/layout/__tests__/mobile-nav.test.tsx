@@ -32,7 +32,7 @@ function AuthProbe() {
 }
 
 describe('MobileBottomNav', () => {
-  it('renders the five mobile destinations with active state and coarse touch targets', async () => {
+  it('renders the primary mobile destinations and search/More actions with active state and coarse touch targets', async () => {
     mockMe(ADMIN_USER)
     const user = userEvent.setup()
 
@@ -66,6 +66,9 @@ describe('MobileBottomNav', () => {
       'aria-current',
       'page',
     )
+
+    const search = within(nav).getByRole('button', { name: 'Szukaj' })
+    expect(search).toHaveAttribute('aria-haspopup', 'dialog')
 
     const more = within(nav).getByRole('button', { name: 'Więcej' })
     expect(more).toHaveAttribute('aria-haspopup', 'dialog')

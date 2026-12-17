@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import type { LucideIcon } from 'lucide-react'
-import { Bell, Database, Map as MapIcon, MoreHorizontal, RadioTower } from 'lucide-react'
+import { Bell, Database, Map as MapIcon, MoreHorizontal, RadioTower, Search } from 'lucide-react'
 
 import { findActiveNavPath, isPathActive } from '@/app/navigation'
 import { useAuth } from '@/features/auth/useAuth'
@@ -25,7 +25,11 @@ const MOBILE_PRIMARY_ITEMS: MobilePrimaryItem[] = [
 const MOBILE_ITEM_CLASS =
   'flex min-h-14 flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-medium outline-none transition-colors pointer-coarse:min-h-11 pointer-coarse:min-w-11 focus-visible:bg-accent focus-visible:text-accent-foreground'
 
-export function MobileBottomNav() {
+export interface MobileBottomNavProps {
+  onSearchOpen?: () => void
+}
+
+export function MobileBottomNav({ onSearchOpen }: MobileBottomNavProps = {}) {
   const [moreOpen, setMoreOpen] = useState(false)
   const { pathname } = useLocation()
   const { user } = useAuth()
@@ -40,7 +44,7 @@ export function MobileBottomNav() {
         aria-label="Nawigacja mobilna"
         className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-card/95 pb-[env(safe-area-inset-bottom)] backdrop-blur supports-backdrop-filter:bg-card/80 lg:hidden"
       >
-        <ul className="grid grid-cols-5">
+        <ul className="grid grid-cols-6">
           {MOBILE_PRIMARY_ITEMS.map((item) => {
             const Icon = item.icon
             const active = activePath === item.to
@@ -63,6 +67,21 @@ export function MobileBottomNav() {
               </li>
             )
           })}
+
+          <li>
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              onClick={onSearchOpen}
+              className={cn(
+                MOBILE_ITEM_CLASS,
+                'w-full text-muted-foreground hover:text-foreground',
+              )}
+            >
+              <Search aria-hidden="true" className="size-5 shrink-0" />
+              <span className="truncate">Szukaj</span>
+            </button>
+          </li>
 
           <li>
             <button

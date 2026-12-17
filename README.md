@@ -496,6 +496,19 @@ Git and must never be committed.
   space-weather alerts), recent watchdog alerts, and a source-freshness table.
   Every data widget has its own loading, error-with-retry, and empty state, and
   admins also get shortcuts to `/admin/data-status` and `/admin/workers`.
+- The global search palette (`src/features/search/`) opens with Ctrl+K / Cmd+K
+  or the “Szukaj” header/bottom-nav button in both shells. It queries the
+  authenticated `GET /api/v1/search?q=&limit=5` endpoint after a 200 ms debounce
+  for two or more characters, renders static pages and the matching Open Data
+  sections (plus existing admin routes for admins only, plus planned `/tools`
+  and `/about` routes), and maps every result to a deep link (station → map
+  selection with the stations layer, BTS → `/bts?site=…`, operators/equipment/
+  DAB/DVB/amateur → their Open Data section `?q=` search). Results are grouped
+  as “Strony”, “Stacje”, “BTS”, “Operatorzy”, “Urządzenia”, “Radiofonia”, and
+  “Sieci amatorskie”, with a keyboard-driven combobox/listbox (`aria-activedescendant`,
+  arrows/Home/End/Enter, Escape and Polish “Zamknij”), inline loading/error with
+  “Ponów”, an empty state, and up to five recent text queries in `localStorage`
+  under `rf-search-recent`.
 - The `/propagation` page (`src/features/propagation/`) renders the NOAA SWPC
   now-cast: Kp estimated and 3-hour, R/S/G scales, solar wind/IMF, X-ray,
   ≥10 MeV proton, D-RAP Poland HAF, F10.7/solar cycle, and latest alerts. Every
