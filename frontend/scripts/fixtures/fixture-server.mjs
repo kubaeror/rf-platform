@@ -1343,6 +1343,35 @@ async function handleApi(request, response, url) {
       return
     }
     const rawKey = decodeURIComponent(match[2])
+
+    if (method === 'DELETE') {
+      // Unavailable favorites stay removable even when the entity no longer
+      // resolves; accept any stored key before applying new-write validation.
+      const storedIndex = favoriteState.findIndex(
+        (item) =>
+          item.entity_type === entityType &&
+          (item.entity_key === rawKey ||
+            item.entity_key === rawKey.toLowerCase()),
+      )
+      if (storedIndex !== -1) {
+        favoriteState.splice(storedIndex, 1)
+        sendNoContent(response)
+        return
+      }
+      const validatedKey = validateFavoriteKey(entityType, rawKey)
+      if (validatedKey.error) {
+        sendError(
+          response,
+          422,
+          'invalid_favorite_entity_key',
+          validatedKey.error,
+        )
+        return
+      }
+      sendNoContent(response)
+      return
+    }
+
     const validatedKey = validateFavoriteKey(entityType, rawKey)
     if (validatedKey.error) {
       sendError(
@@ -1354,18 +1383,6 @@ async function handleApi(request, response, url) {
       return
     }
     const entityKey = validatedKey.value
-
-    if (method === 'DELETE') {
-      const index = favoriteState.findIndex(
-        (item) =>
-          item.entity_type === entityType && item.entity_key === entityKey,
-      )
-      if (index !== -1) {
-        favoriteState.splice(index, 1)
-      }
-      sendNoContent(response)
-      return
-    }
 
     const resolved = resolveFavorite(entityType, entityKey)
     if (!resolved) {

@@ -263,7 +263,7 @@ function DetailBody({ detail }: { detail: BtsSiteDetail }) {
           <FavoriteToggleButton
             entityType="BTS_SITE"
             entityKey={site.site_key}
-            label={btsOperatorLabel(site.operator_key, site.operator_name)}
+            label={site.site_key}
           />
           <Button asChild variant="outline" size="sm">
             <Link to={`/bts/${encodeURIComponent(site.site_key)}/print`}>

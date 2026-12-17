@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { EmptyState } from '@/components/data/empty-state'
 import { LoadingState } from '@/components/data/loading-state'
 import { QueryState } from '@/components/data/query-state'
+import { StatusBadge } from '@/components/data/status-badge'
 import { PageHeader } from '@/components/layout/page-header'
 import { Button } from '@/components/ui/button'
 import type { FavoriteEntityType, FavoriteItem } from '@/types/api'
@@ -48,9 +49,9 @@ function FavoriteRow({ item }: { item: FavoriteItem }) {
           </span>
         ) : null}
         {!item.available ? (
-          <span className="w-fit rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning">
+          <StatusBadge tone="warning" className="w-fit">
             Niedostępne
-          </span>
+          </StatusBadge>
         ) : null}
       </div>
       <Button

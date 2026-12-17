@@ -478,7 +478,7 @@ describe('DashboardPage', () => {
     ).not.toBeInTheDocument()
   })
 
-  it('shows an unavailable favorite without a link and reports favorites errors', async () => {
+  it('shows an unavailable favorite without a link', async () => {
     mockUser('admin')
     installDashboardHandlers({
       favorites: [
@@ -506,6 +506,52 @@ describe('DashboardPage', () => {
     expect(
       within(card).queryByRole('link', { name: 'station-missing' }),
     ).not.toBeInTheDocument()
+  })
+
+  it('shows a favorites error state and retries', async () => {
+    mockUser('admin')
+    let calls = 0
+    installDashboardHandlers()
+    server.use(
+      http.get('/api/v1/me/favorites', () => {
+        calls += 1
+        if (calls === 1) {
+          return HttpResponse.json(
+            {
+              error: {
+                code: 'internal',
+                message: 'raw favorites failure',
+              },
+            },
+            { status: 500 },
+          )
+        }
+        return HttpResponse.json({ items: [makeFavorite()] })
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderDashboard()
+
+    const card = await screen.findByTestId('dashboard-favorites')
+    expect(
+      await within(card).findByText(
+        'Wystąpił błąd serwera. Spróbuj ponownie później.',
+      ),
+    ).toBeInTheDocument()
+    expect(
+      within(card).queryByText('raw favorites failure'),
+    ).not.toBeInTheDocument()
+    expect(
+      within(card).queryByTestId('dashboard-favorites-list'),
+    ).not.toBeInTheDocument()
+
+    await user.click(
+      within(card).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
+
+    expect(await within(card).findByText('Warszawa RRL')).toBeInTheDocument()
+    expect(calls).toBe(2)
   })
 
   it('shows an error with retry when the live summary request fails', async () => {
