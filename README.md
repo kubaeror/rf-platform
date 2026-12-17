@@ -625,6 +625,25 @@ Git and must never be committed.
   Admins get a read-only quality dashboard at `/admin/bts/quality` with the
   unmatched/ambiguous ratios, confidence and location-delta buckets, freshness,
   and the recent matcher runs; it serves aggregates only and never raw fields.
+- The `/changes` page (`src/features/changes/`, menu item **Zmiany** under
+  **Dane**) has two URL-owned tabs: **Stacje** (`?tab=stations`, default) and
+  **BTS** (`?tab=bts`). The station tab calls
+  `GET /api/v1/stations/diff` with two date inputs defaulting to today and 30
+  days earlier, validates `YYYY-MM-DD` and `from <= to` with a Polish message
+  before querying, shows totals cards (Dodane, Usunięte, Zmienione, Bez
+  zmian), and renders a paginated table/mobile cards (change badge, changed
+  fields, status transition, TERYT/operator). Its „Pokaż na mapie” link targets
+  `mapHref({ station, asOf: to, layers: ['stations'] })`, using `from` as
+  `as_of` for REMOVED stations; the empty state is „Brak różnic między
+  wybranymi datami”. The BTS tab calls `GET /api/v1/bts/events` with an
+  allowlisted event-type select and a debounced (250 ms) `site_key` input that
+  validates the documented `uke:`/`cell:` shape client-side while accepting an
+  empty value, renders date, type badge, site link to `/bts?site=…`, operator,
+  match state, and confidence, and paginates with empty/error/retry states.
+  Both tabs canonicalize `tab`, `from`, `to`, `page`, `eventType`, and
+  `siteKey` in the URL (invalid/unknown parameters are replaced) and keep
+  previous data while the next page loads. The static search palette includes
+  `/changes` as „Zmiany”.
 - The authenticated `/analytics` page (**Pokrycie**) shows current UKE coverage
   only: active stations/channels per source, band, top operator, and the static
   TERYT voivodeship map plus “Nieprzypisane”, with quality gaps and

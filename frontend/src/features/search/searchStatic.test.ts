@@ -2,8 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { searchStatic } from './searchStatic'
 
-const WAVE_1_EXCLUDED_PATHS = [
-  '/changes',
+const LATER_WAVE_EXCLUDED_PATHS = [
   '/favorites',
   '/settings',
   '/notifications',
@@ -38,6 +37,7 @@ describe('searchStatic', () => {
         '/open-data/atlas',
         '/open-data/external',
         '/analytics',
+        '/changes',
         '/watchdogs',
         '/propagation',
         '/tools',
@@ -50,13 +50,16 @@ describe('searchStatic', () => {
     expect(results.find((item) => item.to === '/open-data/dab')?.label).toBe(
       'Radiofonia DAB+',
     )
+    expect(results.find((item) => item.to === '/changes')?.label).toBe(
+      'Zmiany',
+    )
     expect(results.every((item) => item.group === 'pages')).toBe(true)
   })
 
-  it('omits route entries that do not exist in Wave 1 even for admins', () => {
+  it('omits route entries that do not exist yet even for admins', () => {
     const paths = searchStatic('', 'admin').map((item) => item.to)
 
-    for (const excluded of WAVE_1_EXCLUDED_PATHS) {
+    for (const excluded of LATER_WAVE_EXCLUDED_PATHS) {
       expect(paths, excluded).not.toContain(excluded)
     }
   })
@@ -119,6 +122,7 @@ describe('searchStatic', () => {
     expect(searchStatic('o platformie').map((item) => item.to)).toEqual([
       '/about',
     ])
+    expect(searchStatic('zmiany').map((item) => item.to)).toEqual(['/changes'])
   })
 
   it('matches open-data sections and returns no results for unknown text', () => {

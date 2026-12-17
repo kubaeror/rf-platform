@@ -30,6 +30,7 @@ export const APP_ROUTES: readonly AppRouteCase[] = [
   { path: '/open-data/atlas', heading: 'Dane otwarte', sectionHeading: 'Infrastruktura sieci' },
   { path: '/open-data/external', heading: 'Dane otwarte', sectionHeading: 'Linki zewnętrzne' },
   { path: '/analytics', heading: 'Pokrycie' },
+  { path: '/changes', heading: 'Zmiany' },
   { path: '/watchdogs', heading: 'Watchdogi' },
   { path: '/propagation', heading: 'Propagacja' },
   { path: '/tools', heading: 'Narzędzia' },

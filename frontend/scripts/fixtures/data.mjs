@@ -491,6 +491,113 @@ export const btsDetails = {
 }
 
 // ---------------------------------------------------------------------------
+// Changes: station diff and BTS site events
+// ---------------------------------------------------------------------------
+
+export const stationDiff = {
+  totals: { added: 1, removed: 1, changed: 1, unchanged: 8 },
+  items: [
+    {
+      station_id: 'station-1',
+      station_name: 'Warszawa RRL',
+      change_kind: 'CHANGED',
+      changed_fields: ['status', 'location'],
+      from_status: 'ACTIVE',
+      to_status: 'EXPIRED',
+      from_location: { lat: 52.2297, lon: 21.0122 },
+      to_location: { lat: 52.2397, lon: 21.0222 },
+      teryt_code: '146501',
+      operator_id: 1,
+      source_type: 'RRL',
+    },
+    {
+      station_id: 'station-2',
+      station_name: 'Kraków RRL',
+      change_kind: 'ADDED',
+      changed_fields: [],
+      from_status: null,
+      to_status: 'ACTIVE',
+      from_location: null,
+      to_location: { lat: 50.0647, lon: 19.945 },
+      teryt_code: '126101',
+      operator_id: 2,
+      source_type: 'RRL',
+    },
+    {
+      station_id: 'station-3',
+      station_name: 'Gdańsk RRL',
+      change_kind: 'REMOVED',
+      changed_fields: [],
+      from_status: 'ACTIVE',
+      to_status: 'EXPIRED',
+      from_location: { lat: 54.352, lon: 18.6466 },
+      to_location: { lat: 54.352, lon: 18.6466 },
+      teryt_code: '226101',
+      operator_id: 3,
+      source_type: 'GSM',
+    },
+  ],
+}
+
+export const btsEvents = [
+  {
+    id: 5,
+    event_type: 'BTS_MATCH_CHANGED',
+    site_key: 'cell:42',
+    operator_key: 'play',
+    match_state: 'MATCHED',
+    confidence: 92,
+    match_method: 'operator_alias',
+    location: { lat: 51.1079, lon: 17.0385 },
+    created_at: '2026-12-14T11:30:00Z',
+  },
+  {
+    id: 4,
+    event_type: 'BTS_EXPIRED',
+    site_key: 'cell:7',
+    operator_key: 't-mobile',
+    match_state: 'OPENCELLID_ONLY',
+    confidence: 0,
+    match_method: null,
+    location: null,
+    created_at: '2026-12-14T10:45:00Z',
+  },
+  {
+    id: 3,
+    event_type: 'BTS_CHANGED',
+    site_key: 'uke:fedcba9876543210',
+    operator_key: 'plus',
+    match_state: 'AMBIGUOUS',
+    confidence: 40,
+    match_method: null,
+    location: { lat: 52.4, lon: 21.2 },
+    created_at: '2026-12-14T09:15:00Z',
+  },
+  {
+    id: 2,
+    event_type: 'BTS_CHANGED',
+    site_key: 'cell:42',
+    operator_key: 'play',
+    match_state: 'MATCHED',
+    confidence: 87,
+    match_method: 'distance',
+    location: { lat: 51.1079, lon: 17.0385 },
+    created_at: '2026-12-13T18:00:00Z',
+  },
+  {
+    id: 1,
+    event_type: 'BTS_NEW',
+    site_key: 'uke:1111111111111111',
+    operator_key: 'orange',
+    match_state: 'UKE_ONLY',
+    confidence: 100,
+    match_method: 'uke_only',
+    location: { lat: 52.2, lon: 21.0 },
+    created_at: '2026-12-13T12:00:00Z',
+  },
+]
+
+// ---------------------------------------------------------------------------
 // Open data
 // ---------------------------------------------------------------------------
 

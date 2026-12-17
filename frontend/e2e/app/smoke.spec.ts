@@ -12,6 +12,7 @@ import {
   expectResponsiveNavigation,
   expectSingleH1,
   gotoFixture,
+  isDesktopViewport,
   prepareFixturePage,
   waitForRouteReady,
   watchPageIssues,
@@ -137,6 +138,93 @@ test.describe('fixture route smoke and axe', () => {
       )
     }
 
+    issues.expectClean()
+  })
+
+  test('changes page is reachable from the Pulpit menu and exercises station diff and BTS filters', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/')
+    await waitForRouteReady(page, { heading: 'Pulpit' })
+
+    if (isDesktopViewport(page)) {
+      await page
+        .getByRole('navigation', { name: 'Menu główne', exact: true })
+        .getByRole('link', { name: 'Zmiany', exact: true })
+        .click()
+    } else {
+      await page.getByRole('button', { name: 'Więcej' }).click()
+      const sheet = page.getByRole('dialog', { name: 'Więcej' })
+      await expect(sheet).toBeVisible()
+      await sheet.getByRole('link', { name: 'Zmiany', exact: true }).click()
+      await expect(sheet).toHaveCount(0)
+    }
+
+    await expect(page).toHaveURL(/\/changes$/)
+    await waitForRouteReady(page, { heading: 'Zmiany' })
+    await expect(page.getByLabel('Data od')).toHaveValue('2026-11-14')
+    await expect(page.getByLabel('Data do')).toHaveValue('2026-12-14')
+    await expect(page.getByTestId('station-diff-row-station-1')).toContainText(
+      'Warszawa RRL',
+    )
+
+    await page.getByLabel('Data od').fill('2026-12-20')
+    await expect(page.getByTestId('changes-date-error')).toContainText(
+      'Data „Od” nie może być późniejsza niż data „Do”.',
+    )
+    await expect(page).toHaveURL(/\/changes$/)
+
+    await page.getByLabel('Data do').fill('2026-12-25')
+    await expect(page.getByTestId('changes-date-error')).toHaveCount(0)
+    await expect
+      .poll(() => {
+        const url = new URL(page.url())
+        return `${url.searchParams.get('from')}|${url.searchParams.get('to')}`
+      })
+      .toBe('2026-12-20|2026-12-25')
+    await expect(page.getByTestId('station-diff-row-station-1')).toBeVisible()
+
+    await page.getByRole('tab', { name: 'BTS', exact: true }).click()
+    await expect(page).toHaveURL(/\/changes\?tab=bts$/)
+    await expect(page.getByTestId('bts-event-row-5')).toContainText(
+      'Zmiana dopasowania BTS',
+    )
+    await expect(
+      page
+        .getByTestId('bts-event-row-5')
+        .getByRole('link', { name: 'cell:42', exact: true }),
+    ).toHaveAttribute('href', '/bts?site=cell%3A42')
+    await expect(page.getByTestId('bts-event-row-1')).toContainText(
+      'uke:1111111111111111',
+    )
+
+    await page
+      .getByRole('combobox', { name: 'Typ zdarzenia', exact: true })
+      .click()
+    await page.getByRole('option', { name: 'Nowy BTS', exact: true }).click()
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('eventType'))
+      .toBe('BTS_NEW')
+    await expect(page.getByTestId('bts-event-row-1')).toBeVisible()
+    await expect(page.getByTestId('bts-event-row-5')).toHaveCount(0)
+
+    const siteKeyInput = page.getByLabel('Klucz stacji (site_key)')
+    await siteKeyInput.fill('office:12')
+    await expect(page.getByRole('alert')).toContainText(
+      'Nieprawidłowy format klucza stacji',
+    )
+    expect(new URL(page.url()).searchParams.get('siteKey')).toBeNull()
+
+    await siteKeyInput.fill('uke:1111111111111111')
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('siteKey'))
+      .toBe('uke:1111111111111111')
+    await expect(page.getByTestId('bts-event-row-1')).toBeVisible()
+
+    await expectNoHorizontalOverflow(page)
     issues.expectClean()
   })
 

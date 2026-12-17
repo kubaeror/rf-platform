@@ -161,6 +161,25 @@ function filterPage(items, url) {
   )
 }
 
+const BTS_EVENT_TYPES = [
+  'BTS_NEW',
+  'BTS_CHANGED',
+  'BTS_MATCH_CHANGED',
+  'BTS_EXPIRED',
+]
+const BTS_SITE_KEY_RE = /^(uke:[0-9a-f]{16}|cell:[0-9]+)$/
+
+function isValidIsoDateValue(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false
+  }
+
+  const date = new Date(`${value}T00:00:00Z`)
+  return (
+    !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
+  )
+}
+
 function fixtureMapStyle(theme) {
   return {
     version: 8,
@@ -264,6 +283,46 @@ async function handleApi(request, response, url) {
         )
       : fixtures.stations
     sendJson(response, filterPage(items, url))
+    return
+  }
+
+  if (path === '/api/v1/stations/diff' && method === 'GET') {
+    const from = (url.searchParams.get('from') ?? '').trim()
+    const to = (url.searchParams.get('to') ?? '').trim()
+    if (!from) {
+      sendError(response, 400, 'bad_request', 'from is required')
+      return
+    }
+    if (!to) {
+      sendError(response, 400, 'bad_request', 'to is required')
+      return
+    }
+    if (!isValidIsoDateValue(from)) {
+      sendError(response, 400, 'bad_request', 'from must be a YYYY-MM-DD date')
+      return
+    }
+    if (!isValidIsoDateValue(to)) {
+      sendError(response, 400, 'bad_request', 'to must be a YYYY-MM-DD date')
+      return
+    }
+    if (from > to) {
+      sendError(response, 400, 'bad_request', 'from must be on or before to')
+      return
+    }
+
+    const base =
+      from === to
+        ? {
+            totals: { added: 0, removed: 0, changed: 0, unchanged: 0 },
+            items: [],
+          }
+        : fixtures.stationDiff
+    sendJson(response, {
+      from,
+      to,
+      totals: base.totals,
+      ...filterPage(base.items, url),
+    })
     return
   }
 
@@ -470,6 +529,38 @@ async function handleApi(request, response, url) {
   }
 
   // --- BTS ----------------------------------------------------------------
+  if (path === '/api/v1/bts/events' && method === 'GET') {
+    const eventTypeRaw = (url.searchParams.get('event_type') ?? '').trim()
+    const eventType = eventTypeRaw ? eventTypeRaw.toUpperCase() : ''
+    const siteKey = (url.searchParams.get('site_key') ?? '').trim()
+    if (eventType && !BTS_EVENT_TYPES.includes(eventType)) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        `event_type must be one of ${BTS_EVENT_TYPES.join(', ')}`,
+      )
+      return
+    }
+    if (siteKey && !BTS_SITE_KEY_RE.test(siteKey)) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'site_key must match ^(uke:[0-9a-f]{16}|cell:[0-9]+)$',
+      )
+      return
+    }
+
+    const items = fixtures.btsEvents.filter((event) => {
+      if (eventType && event.event_type !== eventType) return false
+      if (siteKey && event.site_key !== siteKey) return false
+      return true
+    })
+    sendJson(response, filterPage(items, url))
+    return
+  }
+
   if (path === '/api/v1/bts' && method === 'GET') {
     const q = (url.searchParams.get('q') ?? '').trim().toLowerCase()
     const source = url.searchParams.get('source')

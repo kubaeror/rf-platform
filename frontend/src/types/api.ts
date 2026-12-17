@@ -2429,3 +2429,83 @@ export interface SearchResponse {
   broadcast_sites: SearchBroadcastSite[]
   amateur_nodes: AmateurNode[]
 }
+
+// ---------------------------------------------------------------------------
+// Wave 2 changes feed and historical station diff
+// ---------------------------------------------------------------------------
+
+/** Classification of one station between the `from` and `to` snapshots. */
+export type StationDiffChangeKind = 'ADDED' | 'REMOVED' | 'CHANGED'
+
+/** Aggregate counts over every station state at `from` versus `to`. */
+export interface StationDiffTotals {
+  added: number
+  removed: number
+  changed: number
+  unchanged: number
+}
+
+/**
+ * One changed, added, or removed station in a historical diff response.
+ *
+ * `station_name`, `teryt_code`, `operator_id`, and `source_type` come from the
+ * `to` snapshot for ADDED/CHANGED items and from the `from` snapshot for
+ * REMOVED items. `changed_fields` is empty for ADDED/REMOVED and lists the
+ * snake_case field names that differ for CHANGED items.
+ */
+export interface StationDiffItem {
+  station_id: string
+  station_name: string | null
+  /** `ADDED`, `REMOVED`, or `CHANGED`; rendered with a Polish fallback. */
+  change_kind: string
+  changed_fields: string[]
+  from_status: string | null
+  to_status: string | null
+  from_location: GeoPoint | null
+  to_location: GeoPoint | null
+  teryt_code: string | null
+  operator_id: number | null
+  source_type: string | null
+}
+
+/** Historical station diff between two snapshot dates. */
+export interface StationDiffResponse {
+  from: string
+  to: string
+  totals: StationDiffTotals
+  /** Items excluding UNCHANGED stations, sorted by `station_id`. */
+  items: StationDiffItem[]
+  /** `added + removed + changed`. */
+  total: number
+  limit: number
+  offset: number
+}
+
+export interface StationDiffParams {
+  from: string
+  to: string
+  limit?: number
+  offset?: number
+}
+
+/** One row of the append-only BTS site-event feed. */
+export interface BtsSiteEventSummary {
+  id: number
+  event_type: string
+  site_key: string
+  operator_key: string
+  match_state: string
+  confidence: number
+  match_method: string | null
+  location: GeoPoint | null
+  created_at: string
+}
+
+export type BtsEventsResponse = Page<BtsSiteEventSummary>
+
+export interface BtsEventsParams {
+  event_type?: string
+  site_key?: string
+  limit?: number
+  offset?: number
+}

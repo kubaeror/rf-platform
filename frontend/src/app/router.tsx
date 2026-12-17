@@ -66,6 +66,11 @@ const AnalyticsPage = lazy(() =>
     default: module.AnalyticsPage,
   })),
 )
+const ChangesPage = lazy(() =>
+  import('@/features/changes/ChangesPage').then((module) => ({
+    default: module.ChangesPage,
+  })),
+)
 const OpenDataLayout = lazy(() =>
   import('@/features/open-data/OpenDataLayout').then((module) => ({
     default: module.OpenDataLayout,
@@ -299,6 +304,10 @@ export const appRoutes: RouteObject[] = [
               pageRoute('/analytics', <AnalyticsPage />, {
                 title: 'Pokrycie',
                 breadcrumb: 'Pokrycie',
+              }),
+              pageRoute('/changes', <ChangesPage />, {
+                title: 'Zmiany',
+                breadcrumb: 'Zmiany',
               }),
               pageRoute('/watchdogs', <WatchdogsPage />, {
                 title: 'Watchdogi',
