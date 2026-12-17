@@ -3,6 +3,7 @@ import { expect, test, type Page } from '@playwright/test'
 import {
   expectNoHorizontalOverflow,
   gotoFixture,
+  openComparePanel,
   prepareFixturePage,
   waitForRouteReady,
   watchPageIssues,
@@ -147,6 +148,28 @@ test.describe('visual baselines', () => {
       page.getByRole('dialog', { name: 'Menedżer warstw' }),
     ).toBeVisible()
     await capture(page, 'layer-manager-dialog')
+    issues.expectClean()
+  })
+
+  test('station detail panel baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/map?station=station-1&panel=stations')
+    await expect(page.getByTestId('map-loading')).toHaveCount(0, {
+      timeout: 15_000,
+    })
+    await expect(
+      page.getByRole('button', { name: 'Dodaj do porównania' }),
+    ).toBeVisible()
+    await capture(page, 'station-detail-panel')
+    issues.expectClean()
+  })
+
+  test('station comparison panel baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await openComparePanel(page)
+    await capture(page, 'station-compare-panel')
     issues.expectClean()
   })
 

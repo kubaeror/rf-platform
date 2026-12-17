@@ -3,6 +3,9 @@ import type { GeoPoint } from '@/types/api'
 export type PanelTab = 'stations' | 'live' | 'scanner' | 'los'
 export type MapTool = 'none' | 'scan' | 'los' | 'measure'
 
+/** Maximum number of stations that can be compared side by side. */
+export const MAX_COMPARE_STATIONS = 3
+
 export type MeasureMode = 'distance' | 'radius'
 
 /** Ephemeral measurement overlay state while the map measure tool is active. */
@@ -154,6 +157,10 @@ export interface MapUiState {
   searchFocusNonce: number
   /** Whether the map's layer toggles are expanded. */
   layersOpen: boolean
+  /** Ephemeral station comparison selection, capped at MAX_COMPARE_STATIONS. */
+  compareStationIds: string[]
+  /** Display labels kept with the comparison selection without extra fetches. */
+  compareStationLabels: Record<string, string>
 }
 
 /**
@@ -223,5 +230,7 @@ export function createDefaultMapUiState(): MapUiState {
     mapTool: 'none',
     searchFocusNonce: 0,
     layersOpen: false,
+    compareStationIds: [],
+    compareStationLabels: {},
   }
 }

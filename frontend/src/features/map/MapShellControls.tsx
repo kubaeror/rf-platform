@@ -1,6 +1,8 @@
-import { CalendarClock, Search } from 'lucide-react'
+import { CalendarClock, GitCompare, Search } from 'lucide-react'
+import { useState } from 'react'
 
 import { Button } from '@/components/ui/button'
+import { StationComparePanel } from '@/features/stations/StationComparePanel'
 import { MeasurePanel } from '@/features/tools/MeasurePanel'
 import { TimeTravelControl } from '@/features/time/TimeTravelControl'
 import { formatAsOfLabel } from '@/features/time/date'
@@ -8,6 +10,7 @@ import { formatAsOfLabel } from '@/features/time/date'
 import { MapLayersButton } from './LayerManager'
 import {
   useMapUiActions,
+  useMapUiCompare,
   useMapUiSelection,
 } from './MapUiProvider'
 import { MapAttributionsButton } from './MapAttributions'
@@ -26,12 +29,15 @@ import { MapFeatureObjectsButton } from './MapFeaturePanel'
  */
 export function MapShellControls() {
   const { asOf } = useMapUiSelection()
+  const compare = useMapUiCompare()
+  const [compareOpen, setCompareOpen] = useState(false)
   const {
     setAsOf,
     setPanel,
     setPanelOpen,
     setSelectedStationId,
     requestSearchFocus,
+    clearCompareStations,
   } = useMapUiActions()
 
   function handleSearch() {
@@ -96,7 +102,53 @@ export function MapShellControls() {
         />
       </div>
 
+      {compare.ids.length > 0 ? (
+        <div
+          data-testid="compare-bar"
+          role="region"
+          aria-label="Porównanie stacji"
+          className="pointer-events-auto absolute inset-x-3 bottom-[calc(9.5rem+env(safe-area-inset-bottom))] z-30 flex justify-center lg:inset-x-auto lg:bottom-20 lg:left-1/2 lg:-translate-x-1/2"
+        >
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-center gap-2 rounded-xl border border-border bg-card/95 p-2 shadow-lg backdrop-blur supports-backdrop-filter:bg-card/85 sm:rounded-full sm:px-3">
+            <span className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 text-xs">
+              <span className="text-muted-foreground">Porównanie:</span>
+              {compare.ids.map((id) => (
+                <span
+                  key={id}
+                  className="inline-flex max-w-full min-w-0 items-center rounded-full bg-muted px-2 py-0.5 font-medium"
+                >
+                  <span className="max-w-40 truncate">
+                    {compare.labels[id] ?? id}
+                  </span>
+                </span>
+              ))}
+            </span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                className="pointer-coarse:min-h-11"
+                onClick={() => setCompareOpen(true)}
+              >
+                <GitCompare aria-hidden="true" />
+                Porównaj ({compare.ids.length})
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="pointer-coarse:min-h-11"
+                onClick={clearCompareStations}
+              >
+                Wyczyść
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       <MeasurePanel />
+      <StationComparePanel open={compareOpen} onOpenChange={setCompareOpen} />
     </div>
   )
 }

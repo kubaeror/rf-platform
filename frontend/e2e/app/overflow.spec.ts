@@ -11,6 +11,7 @@ import {
   expectResponsiveNavigation,
   expectSingleH1,
   gotoFixture,
+  openComparePanel,
   prepareFixturePage,
   waitForRouteReady,
   watchPageIssues,
@@ -141,5 +142,39 @@ test.describe('hard viewport overflow coverage', () => {
     )
     await prepareFixturePage(page, { auth: true })
     await checkSearchPalette(page)
+  })
+
+  test('station comparison panel fits at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    const dialog = await openComparePanel(page)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await dialog.getByRole('button', { name: 'Zamknij' }).click()
+    await expect(dialog).toHaveCount(0)
+    issues.expectClean()
+  })
+
+  test('station comparison panel fits at 1024x768', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-desktop-1024',
+      'Runs in the dedicated 1024px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    const dialog = await openComparePanel(page)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await dialog.getByRole('button', { name: 'Zamknij' }).click()
+    await expect(dialog).toHaveCount(0)
+    issues.expectClean()
   })
 })

@@ -89,7 +89,7 @@ import {
 } from '@/lib/lorawan'
 import { formatDateTime } from '@/lib/format'
 import { server } from '@/test/msw'
-import { renderWithProviders } from '@/test/render'
+import { getRenderedMapUi, renderWithProviders } from '@/test/render'
 import { ThemeProvider, useTheme } from '@/theme/ThemeProvider'
 import type {
   BtsSiteDetail,
@@ -99,6 +99,7 @@ import type {
   StationDetail,
 } from '@/types/api'
 
+import { MapShellControls } from './MapShellControls'
 import { MapView, type MapHandle, type MapViewProps } from './MapView'
 import {
   BTS_SITES_LAYER_MIN_ZOOM,
@@ -6062,6 +6063,95 @@ describe('BTS map deep link', () => {
     await waitFor(() => {
       expect(new URLSearchParams(currentSearch()).has('bts')).toBe(false)
     })
+  })
+})
+
+describe('Station compare bar', () => {
+  function compareDetail(id: string): StationDetail {
+    return {
+      id,
+      station_name: id === 'station-1' ? 'Alpha FM' : 'Beta FM',
+      callsign: id === 'station-1' ? 'SP5ABC' : 'SQ9XYZ',
+      station_kind: 'FB',
+      network_type: 'FM',
+      source_type: 'RRL',
+      status: 'ACTIVE',
+      location: { lat: 52.2297, lon: 21.0122 },
+      location_name: 'Warszawa',
+      location_precision: 'EXACT',
+      valid_to: '2027-01-01',
+      data_quality: 'HIGH',
+      permit_number: 'RRL/1',
+      permit_status: 'Ważne',
+      operator_name: id === 'station-1' ? 'Operator A' : 'Operator B',
+      teryt_code: '146501',
+      coverage_radius_km: 5,
+      point_b_location: null,
+      link_group_key: null,
+      link_length_km: null,
+      link_bearing_deg: null,
+      first_seen_snapshot: '2026-01-01',
+      last_seen_snapshot: '2026-09-30',
+      channels: [],
+      sources: [],
+    }
+  }
+
+  it('hides the compare bar when nothing is selected', () => {
+    renderWithProviders(<MapShellControls />)
+
+    expect(screen.queryByTestId('compare-bar')).not.toBeInTheDocument()
+  })
+
+  it('shows selected labels, opens the compare sheet and clears the selection', async () => {
+    server.use(
+      http.get('/api/v1/stations/:id', ({ params }) =>
+        HttpResponse.json(compareDetail(String(params.id))),
+      ),
+    )
+    const user = userEvent.setup()
+    renderWithProviders(<MapShellControls />, {
+      mapUi: {
+        asOf: '2026-09-30',
+        compareStationIds: ['station-1', 'station-2'],
+        compareStationLabels: {
+          'station-1': 'Alpha FM',
+          'station-2': 'Beta FM',
+        },
+      },
+    })
+
+    const bar = screen.getByTestId('compare-bar')
+    expect(within(bar).getByText('Alpha FM')).toBeInTheDocument()
+    expect(within(bar).getByText('Beta FM')).toBeInTheDocument()
+
+    await user.click(
+      within(bar).getByRole('button', { name: 'Porównaj (2)' }),
+    )
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Porównanie stacji',
+    })
+    expect(
+      await within(dialog).findByText(
+        'Tryb historyczny: dane na dzień 30.09.2026.',
+      ),
+    ).toBeInTheDocument()
+
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Zamknij' }),
+    )
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('dialog', { name: 'Porównanie stacji' }),
+      ).not.toBeInTheDocument()
+    })
+    expect(screen.getByTestId('compare-bar')).toBeInTheDocument()
+
+    await user.click(within(bar).getByRole('button', { name: 'Wyczyść' }))
+    await waitFor(() => {
+      expect(getRenderedMapUi().compareStationIds).toEqual([])
+    })
+    expect(screen.queryByTestId('compare-bar')).not.toBeInTheDocument()
   })
 })
 

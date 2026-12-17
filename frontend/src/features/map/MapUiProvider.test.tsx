@@ -1,6 +1,7 @@
 import { act, render, renderHook } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { describe, expect, it } from 'vitest'
+import { toast } from 'sonner'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   MapUiProvider,
@@ -26,6 +27,13 @@ import {
   createDefaultMapFilters,
   createDefaultMapUiState,
 } from './mapUiState'
+
+vi.mock('sonner', () => ({
+  toast: {
+    success: vi.fn(),
+    error: vi.fn(),
+  },
+}))
 
 function renderMapUi(initialState?: MapUiInitialState) {
   return renderHook(() => useMapUi(), {
@@ -627,5 +635,80 @@ describe('MapUiProvider', () => {
 
     act(() => actions?.setLayersOpen(true))
     expect(renders).toBe(4)
+  })
+
+  it('manages an ephemeral station comparison selection with labels, limit, toggle and reset', () => {
+    vi.mocked(toast.error).mockClear()
+    const { result } = renderMapUi()
+
+    expect(result.current.compareStationIds).toEqual([])
+    expect(result.current.compareStationLabels).toEqual({})
+
+    act(() => result.current.toggleCompareStation('station-1', 'Alpha FM'))
+    expect(result.current.compareStationIds).toEqual(['station-1'])
+    expect(result.current.compareStationLabels).toEqual({
+      'station-1': 'Alpha FM',
+    })
+
+    act(() => result.current.toggleCompareStation('station-2'))
+    expect(result.current.compareStationLabels['station-2']).toBe('station-2')
+
+    act(() => result.current.toggleCompareStation('station-3', 'Gamma FM'))
+    expect(result.current.compareStationIds).toEqual([
+      'station-1',
+      'station-2',
+      'station-3',
+    ])
+
+    act(() => result.current.toggleCompareStation('station-4', 'Delta FM'))
+    expect(result.current.compareStationIds).toEqual([
+      'station-1',
+      'station-2',
+      'station-3',
+    ])
+    expect(toast.error).toHaveBeenCalledWith(
+      'Można porównać maksymalnie 3 stacje.',
+    )
+
+    act(() => result.current.toggleCompareStation('station-2'))
+    expect(result.current.compareStationIds).toEqual([
+      'station-1',
+      'station-3',
+    ])
+    expect(result.current.compareStationLabels).not.toHaveProperty(
+      'station-2',
+    )
+
+    act(() => result.current.toggleCompareStation('station-4', 'Delta FM'))
+    expect(result.current.compareStationIds).toEqual([
+      'station-1',
+      'station-3',
+      'station-4',
+    ])
+
+    act(() => result.current.clearCompareStations())
+    expect(result.current.compareStationIds).toEqual([])
+    expect(result.current.compareStationLabels).toEqual({})
+
+    act(() => {
+      result.current.toggleCompareStation('station-1', 'Alpha FM')
+      result.current.resetUiState()
+    })
+    expect(result.current.compareStationIds).toEqual([])
+    expect(result.current.compareStationLabels).toEqual({})
+  })
+
+  it('normalizes seeded comparison state: dedupes, limits to three and drops orphan labels', () => {
+    const { result } = renderMapUi({
+      compareStationIds: ['a', 'a', 'b', 'c', 'd'],
+      compareStationLabels: { a: 'A', b: 'B', orphan: 'X' },
+    })
+
+    expect(result.current.compareStationIds).toEqual(['a', 'b', 'c'])
+    expect(result.current.compareStationLabels).toEqual({
+      a: 'A',
+      b: 'B',
+      c: 'c',
+    })
   })
 })
