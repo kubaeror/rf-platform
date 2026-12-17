@@ -1,25 +1,37 @@
-//! Phase D1 coverage analytics.
+//! Phase D1 coverage analytics and Wave 2 coverage trends.
 //!
 //! A read-only, current-state aggregate over the UKE `stations` and
-//! `station_channels` tables plus the enabled/approved worker freshness view.
-//! It never reads `raw`, never joins an external layer, and adds no migration.
+//! `station_channels` tables plus the enabled/approved worker freshness view,
+//! extended with optional station/channel filters and a monthly historical
+//! trend series from the state-history mirrors. It never reads `raw`, never
+//! joins an external layer, and adds no migration.
 //!
 //! Active means `stations.status = 'ACTIVE'` and, for channels, an
 //! `station_channels.status = 'ACTIVE'` row under such a station. Regions are a
 //! static 16-entry TERYT map (never `admin_boundaries`) plus one final
 //! “Nieprzypisane” row; an unknown or null code joins that row instead of being
 //! dropped. Frequency boundaries belong to the upper band.
+//!
+//! Coverage filters share one CTE pair (`active_stations`/`active_channels`):
+//! `source`, `region`, and `operator` restrict stations; `band` restricts
+//! channels to the band and stations to those with at least one active channel
+//! in it. Every aggregate runs over the filtered set while worker freshness
+//! stays global. Trends select the latest snapshot date in each of the newest
+//! `months` months present in `station_state_history` and count active stations,
+//! geolocated stations, and active channels under active stations on that
+//! exact date.
 
 use std::collections::HashMap;
 
 use chrono::Utc;
 use sqlx::PgPool;
+use sqlx::postgres::{PgArguments, PgRow, Postgres};
 
 use super::query_error;
 use crate::error::ApiError;
 use crate::models::{
-    BandCoverage, CoverageResponse, CoverageTotals, OperatorCoverage, QualityCoverage,
-    RegionCoverage, SourceCoverage, SourceFreshness,
+    BandCoverage, CoverageResponse, CoverageTotals, CoverageTrendPoint, CoverageTrendsResponse,
+    OperatorCoverage, QualityCoverage, RegionCoverage, SourceCoverage, SourceFreshness,
 };
 
 /// Fallback stale threshold when both the runtime and catalog columns are NULL.
@@ -51,49 +63,106 @@ pub const TERYT_VOIVODESHIPS: [(&str, &str); 16] = [
 /// The label of the final region row for a null or unknown TERYT code.
 pub const UNASSIGNED_REGION: &str = "Nieprzypisane";
 
-const TOTALS_SQL: &str = "\
-    WITH active_channels AS ( \
-        SELECT c.id, c.station_id \
+/// The display label of stations without an assigned operator.
+pub const UNASSIGNED_OPERATOR: &str = "Nieprzypisane";
+
+/// Region predicate parsed by the route and bound into the shared coverage CTE.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegionFilter {
+    /// Exact two-digit voivodeship prefix.
+    Code(String),
+    /// Stations that fall into the final “Nieprzypisane” bucket.
+    Unassigned,
+}
+
+/// Optional filters accepted by the coverage snapshot query.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CoverageFilters {
+    pub band: Option<String>,
+    pub region: Option<RegionFilter>,
+    /// Exact operator label already normalized (`none` becomes
+    /// `Nieprzypisane`).
+    pub operator: Option<String>,
+    pub source: Option<String>,
+}
+
+impl CoverageFilters {
+    /// True when no optional predicate is set, keeping the legacy snapshot.
+    pub fn is_empty(&self) -> bool {
+        self.band.is_none()
+            && self.region.is_none()
+            && self.operator.is_none()
+            && self.source.is_none()
+    }
+}
+
+/// Shared filtered CTE pair.
+///
+/// Binds: `$1` band, `$2` source, `$3` two-digit region code, `$4` region
+/// unassigned flag, `$5` exact operator label. With all binds NULL/false the
+/// CTE pair is semantically identical to the original unfiltered query:
+/// `active_stations` is every active station and `active_channels` is every
+/// active channel under an active station.
+const COVERAGE_CTE: &str = "\
+    WITH band_channels AS ( \
+        SELECT c.id, c.station_id, c.freq_tx_hz \
         FROM station_channels c \
         JOIN stations s ON s.id = c.station_id AND s.status = 'ACTIVE' \
         WHERE c.status = 'ACTIVE' \
+          AND ($1::text IS NULL OR (CASE \
+               WHEN c.freq_tx_hz < 30_000_000 THEN 'HF' \
+               WHEN c.freq_tx_hz < 300_000_000 THEN 'VHF' \
+               WHEN c.freq_tx_hz < 3_000_000_000 THEN 'UHF' \
+               WHEN c.freq_tx_hz < 30_000_000_000 THEN 'SHF' \
+               ELSE 'EHF' END) = $1) \
+    ), active_stations AS ( \
+        SELECT s.id, s.source_type, s.location, s.operator_id, s.teryt_code, \
+               s.data_quality, \
+               COALESCE(o.name, 'Nieprzypisane') AS operator_name \
+        FROM stations s \
+        LEFT JOIN operators o ON o.id = s.operator_id \
+        WHERE s.status = 'ACTIVE' \
+          AND ($2::text IS NULL OR s.source_type = $2) \
+          AND ( \
+              ($3::text IS NULL AND NOT $4::boolean) \
+              OR ($3::text IS NOT NULL AND left(s.teryt_code, 2) = $3) \
+              OR ($4::boolean AND (left(s.teryt_code, 2) IS NULL OR left(s.teryt_code, 2) NOT IN ( \
+                  '02', '04', '06', '08', '10', '12', '14', '16', \
+                  '18', '20', '22', '24', '26', '28', '30', '32'))) \
+          ) \
+          AND ($5::text IS NULL OR COALESCE(o.name, 'Nieprzypisane') = $5) \
+          AND ($1::text IS NULL OR EXISTS ( \
+              SELECT 1 FROM band_channels bc WHERE bc.station_id = s.id \
+          )) \
+    ), active_channels AS ( \
+        SELECT bc.id, bc.station_id, bc.freq_tx_hz \
+        FROM band_channels bc \
+        JOIN active_stations s ON s.id = bc.station_id \
     ) \
+";
+
+const TOTALS_SQL: &str = "\
     SELECT \
-        (SELECT count(*) FROM stations WHERE status = 'ACTIVE') AS stations, \
-        (SELECT count(*) FROM stations \
-         WHERE status = 'ACTIVE' AND location IS NOT NULL) AS geolocated, \
+        (SELECT count(*) FROM active_stations) AS stations, \
+        (SELECT count(*) FROM active_stations \
+         WHERE location IS NOT NULL) AS geolocated, \
         (SELECT count(*) FROM active_channels) AS channels, \
-        (SELECT count(DISTINCT operator_id) FROM stations \
-         WHERE status = 'ACTIVE' AND operator_id IS NOT NULL) AS operators, \
-        (SELECT count(DISTINCT source_type) FROM stations \
-         WHERE status = 'ACTIVE') AS sources";
+        (SELECT count(DISTINCT operator_id) FROM active_stations \
+         WHERE operator_id IS NOT NULL) AS operators, \
+        (SELECT count(DISTINCT source_type) FROM active_stations) AS sources";
 
 /// Active station/channel counts per UKE source type, ungated.
 const SOURCES_SQL: &str = "\
-    WITH active_channels AS ( \
-        SELECT s.source_type, count(*) AS channels \
-        FROM station_channels c \
-        JOIN stations s ON s.id = c.station_id AND s.status = 'ACTIVE' \
-        WHERE c.status = 'ACTIVE' \
-        GROUP BY s.source_type \
-    ) \
-    SELECT s.source_type AS source, count(*) AS stations, \
-           count(*) FILTER (WHERE s.location IS NOT NULL) AS geolocated, \
-           COALESCE(ac.channels, 0) AS channels \
-    FROM stations s \
-    LEFT JOIN active_channels ac ON ac.source_type = s.source_type \
-    WHERE s.status = 'ACTIVE' \
-    GROUP BY s.source_type, ac.channels \
+    SELECT s.source_type AS source, count(DISTINCT s.id) AS stations, \
+           count(DISTINCT s.id) FILTER (WHERE s.location IS NOT NULL) AS geolocated, \
+           count(ac.id) AS channels \
+    FROM active_stations s \
+    LEFT JOIN active_channels ac ON ac.station_id = s.id \
+    GROUP BY s.source_type \
     ORDER BY s.source_type";
 
 /// Active channel counts per band. Boundaries land in the upper band.
 const BANDS_SQL: &str = "\
-    WITH active_channels AS ( \
-        SELECT c.station_id, c.freq_tx_hz \
-        FROM station_channels c \
-        JOIN stations s ON s.id = c.station_id AND s.status = 'ACTIVE' \
-        WHERE c.status = 'ACTIVE' \
-    ) \
     SELECT CASE \
                WHEN freq_tx_hz < 30_000_000 THEN 'HF' \
                WHEN freq_tx_hz < 300_000_000 THEN 'VHF' \
@@ -108,21 +177,12 @@ const BANDS_SQL: &str = "\
 
 /// Top 20 operators by active stations, with a non-null “Nieprzypisane” row.
 const OPERATORS_SQL: &str = "\
-    WITH active_channels AS ( \
-        SELECT c.station_id, count(*) AS channels \
-        FROM station_channels c \
-        JOIN stations s ON s.id = c.station_id AND s.status = 'ACTIVE' \
-        WHERE c.status = 'ACTIVE' \
-        GROUP BY c.station_id \
-    ) \
-    SELECT COALESCE(o.name, 'Nieprzypisane') AS operator, \
+    SELECT s.operator_name AS operator, \
            count(DISTINCT s.id) AS stations, \
-           COALESCE(sum(ac.channels), 0)::bigint AS channels \
-    FROM stations s \
-    LEFT JOIN operators o ON o.id = s.operator_id \
+           COALESCE(count(ac.id), 0)::bigint AS channels \
+    FROM active_stations s \
     LEFT JOIN active_channels ac ON ac.station_id = s.id \
-    WHERE s.status = 'ACTIVE' \
-    GROUP BY COALESCE(o.name, 'Nieprzypisane') \
+    GROUP BY s.operator_name \
     ORDER BY stations DESC, operator ASC \
     LIMIT 20";
 
@@ -131,25 +191,24 @@ const REGIONS_SQL: &str = "\
     SELECT left(teryt_code, 2) AS code, \
            count(*) AS stations, \
            count(*) FILTER (WHERE location IS NOT NULL) AS geolocated \
-    FROM stations \
-    WHERE status = 'ACTIVE' \
+    FROM active_stations \
     GROUP BY left(teryt_code, 2)";
 
 const QUALITY_SQL: &str = "\
     SELECT \
-        (SELECT count(*) FROM stations \
-         WHERE status = 'ACTIVE' AND location IS NULL) AS missing_location, \
-        (SELECT count(*) FROM stations \
-         WHERE status = 'ACTIVE' AND operator_id IS NULL) AS missing_operator, \
-        (SELECT count(*) FROM stations \
-         WHERE status = 'ACTIVE' AND data_quality = 'UNKNOWN') AS unknown_quality";
+        (SELECT count(*) FROM active_stations \
+         WHERE location IS NULL) AS missing_location, \
+        (SELECT count(*) FROM active_stations \
+         WHERE operator_id IS NULL) AS missing_operator, \
+        (SELECT count(*) FROM active_stations \
+         WHERE data_quality = 'UNKNOWN') AS unknown_quality";
 
 /// Enabled/approved sources that an actual worker writer has attempted.
 ///
 /// The seeded core UKE freshness rows have `last_attempt_at = NULL` and stay
 /// on `/admin/data-status`; they are not worker sources here. Staleness uses
 /// the runtime threshold, then the catalog threshold, then 30 days; no success
-/// at all is stale.
+/// at all is stale. Freshness stays global regardless of coverage filters.
 const FRESHNESS_SQL: &str = "\
     SELECT f.source_key AS source, f.data_freshness, f.last_success_at, \
            (f.last_success_at IS NULL OR f.last_success_at < now() - make_interval( \
@@ -160,6 +219,65 @@ const FRESHNESS_SQL: &str = "\
     WHERE sc.enabled AND sc.license_status = 'approved' \
       AND f.last_attempt_at IS NOT NULL \
     ORDER BY f.source_key";
+
+/// Monthly coverage trend query over the append-only state-history mirrors.
+///
+/// `$1` is the requested month limit (1..=24). `available_months` picks the
+/// newest distinct months present in `station_state_history` (using the 0045
+/// snapshot-date covering index), then `month_snapshots` selects the newest
+/// snapshot date inside each month. Per-snapshot rows are deduplicated with
+/// `DISTINCT ON` just like the historical diff so repeated writes in one
+/// snapshot cannot double-count a station or channel.
+const TRENDS_SQL: &str = "\
+    WITH available_months AS ( \
+        SELECT DISTINCT date_trunc('month', snapshot_date)::date AS month_start \
+        FROM station_state_history \
+        ORDER BY month_start DESC \
+        LIMIT $1 \
+    ), month_snapshots AS ( \
+        SELECT m.month_start, max(h.snapshot_date) AS snapshot_date \
+        FROM available_months m \
+        JOIN station_state_history h \
+          ON h.snapshot_date >= m.month_start \
+         AND h.snapshot_date < (m.month_start + INTERVAL '1 month')::date \
+        GROUP BY m.month_start \
+    ), station_snapshot AS ( \
+        SELECT DISTINCT ON (h.snapshot_date, h.station_id) \
+               h.snapshot_date, h.station_id, h.status, h.location \
+        FROM station_state_history h \
+        JOIN month_snapshots ms ON ms.snapshot_date = h.snapshot_date \
+        ORDER BY h.snapshot_date, h.station_id, h.id DESC \
+    ), station_counts AS ( \
+        SELECT ms.month_start, ms.snapshot_date, \
+               count(ss.station_id) FILTER (WHERE ss.status = 'ACTIVE') AS stations, \
+               count(ss.station_id) FILTER ( \
+                   WHERE ss.status = 'ACTIVE' AND ss.location IS NOT NULL \
+               ) AS geolocated \
+        FROM month_snapshots ms \
+        LEFT JOIN station_snapshot ss ON ss.snapshot_date = ms.snapshot_date \
+        GROUP BY ms.month_start, ms.snapshot_date \
+    ), channel_snapshot AS ( \
+        SELECT DISTINCT ON (h.snapshot_date, h.station_id, h.channel_key) \
+               h.snapshot_date, h.station_id, h.channel_key, h.status \
+        FROM station_channel_state_history h \
+        JOIN month_snapshots ms ON ms.snapshot_date = h.snapshot_date \
+        ORDER BY h.snapshot_date, h.station_id, h.channel_key, h.id DESC \
+    ), channel_counts AS ( \
+        SELECT cs.snapshot_date, count(*) AS channels \
+        FROM channel_snapshot cs \
+        JOIN station_snapshot ss \
+          ON ss.snapshot_date = cs.snapshot_date AND ss.station_id = cs.station_id \
+        WHERE cs.status = 'ACTIVE' AND ss.status = 'ACTIVE' \
+        GROUP BY cs.snapshot_date \
+    ) \
+    SELECT to_char(sc.month_start, 'YYYY-MM') AS month, \
+           sc.snapshot_date, \
+           sc.stations, \
+           sc.geolocated, \
+           COALESCE(cc.channels, 0) AS channels \
+    FROM station_counts sc \
+    LEFT JOIN channel_counts cc ON cc.snapshot_date = sc.snapshot_date \
+    ORDER BY sc.snapshot_date ASC";
 
 #[derive(Debug, sqlx::FromRow)]
 struct TotalsRow {
@@ -200,21 +318,49 @@ fn analytics_error(context: &'static str, error: sqlx::Error) -> ApiError {
     )
 }
 
+/// Builds one aggregate query over the shared filtered CTE with safe binds.
+///
+/// `suffix` is always a fixed SQL literal from this module; user input is
+/// passed only through bind parameters.
+fn coverage_query<'q, O>(
+    suffix: &'static str,
+    filters: &'q CoverageFilters,
+) -> sqlx::query::QueryAs<'q, Postgres, O, PgArguments>
+where
+    O: for<'r> sqlx::FromRow<'r, PgRow>,
+{
+    let (region_code, region_unassigned) = match filters.region.as_ref() {
+        Some(RegionFilter::Code(code)) => (Some(code.as_str()), false),
+        Some(RegionFilter::Unassigned) => (None, true),
+        None => (None, false),
+    };
+
+    sqlx::query_as::<Postgres, O>(sqlx::AssertSqlSafe(format!("{COVERAGE_CTE}{suffix}")))
+        .bind(filters.band.as_deref())
+        .bind(filters.source.as_deref())
+        .bind(region_code)
+        .bind(region_unassigned)
+        .bind(filters.operator.as_deref())
+}
+
 /// Loads the complete current-state coverage snapshot.
-pub async fn load_coverage(pool: &PgPool) -> Result<CoverageResponse, ApiError> {
+pub async fn load_coverage(
+    pool: &PgPool,
+    filters: &CoverageFilters,
+) -> Result<CoverageResponse, ApiError> {
     let generated_at = Utc::now();
 
-    let totals = sqlx::query_as::<_, TotalsRow>(TOTALS_SQL)
+    let totals = coverage_query::<TotalsRow>(TOTALS_SQL, filters)
         .fetch_one(pool)
         .await
         .map_err(|error| analytics_error("analytics totals", error))?;
 
-    let by_source = sqlx::query_as::<_, SourceCoverage>(SOURCES_SQL)
+    let by_source = coverage_query::<SourceCoverage>(SOURCES_SQL, filters)
         .fetch_all(pool)
         .await
         .map_err(|error| analytics_error("analytics sources", error))?;
 
-    let band_rows = sqlx::query_as::<_, BandRow>(BANDS_SQL)
+    let band_rows = coverage_query::<BandRow>(BANDS_SQL, filters)
         .fetch_all(pool)
         .await
         .map_err(|error| analytics_error("analytics bands", error))?;
@@ -234,18 +380,18 @@ pub async fn load_coverage(pool: &PgPool) -> Result<CoverageResponse, ApiError> 
         })
         .collect();
 
-    let by_operator = sqlx::query_as::<_, OperatorCoverage>(OPERATORS_SQL)
+    let by_operator = coverage_query::<OperatorCoverage>(OPERATORS_SQL, filters)
         .fetch_all(pool)
         .await
         .map_err(|error| analytics_error("analytics operators", error))?;
 
-    let region_rows = sqlx::query_as::<_, RegionRow>(REGIONS_SQL)
+    let region_rows = coverage_query::<RegionRow>(REGIONS_SQL, filters)
         .fetch_all(pool)
         .await
         .map_err(|error| analytics_error("analytics regions", error))?;
     let by_region = build_regions(region_rows);
 
-    let quality = sqlx::query_as::<_, QualityRow>(QUALITY_SQL)
+    let quality = coverage_query::<QualityRow>(QUALITY_SQL, filters)
         .fetch_one(pool)
         .await
         .map_err(|error| analytics_error("analytics quality", error))?;
@@ -277,6 +423,24 @@ pub async fn load_coverage(pool: &PgPool) -> Result<CoverageResponse, ApiError> 
             stale_sources,
         },
         freshness,
+    })
+}
+
+/// Loads monthly historical coverage trend points (ascending by snapshot date).
+pub async fn load_coverage_trends(
+    pool: &PgPool,
+    months: i64,
+) -> Result<CoverageTrendsResponse, ApiError> {
+    let generated_at = Utc::now();
+    let points = sqlx::query_as::<_, CoverageTrendPoint>(TRENDS_SQL)
+        .bind(months)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| analytics_error("analytics trends", error))?;
+
+    Ok(CoverageTrendsResponse {
+        generated_at,
+        points,
     })
 }
 
@@ -335,7 +499,10 @@ fn build_regions(rows: Vec<RegionRow>) -> Vec<RegionCoverage> {
 
 #[cfg(test)]
 mod tests {
-    use super::{RegionRow, STALE_AFTER_FALLBACK_SECS, TERYT_VOIVODESHIPS, build_regions};
+    use super::{
+        CoverageFilters, RegionFilter, RegionRow, STALE_AFTER_FALLBACK_SECS, TERYT_VOIVODESHIPS,
+        UNASSIGNED_OPERATOR, build_regions,
+    };
 
     #[test]
     fn region_map_is_sorted_and_complete() {
@@ -350,6 +517,21 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(STALE_AFTER_FALLBACK_SECS, 30 * 24 * 3600);
+        assert_eq!(UNASSIGNED_OPERATOR, "Nieprzypisane");
+    }
+
+    #[test]
+    fn empty_filters_only_match_the_unfiltered_default() {
+        let filters = CoverageFilters::default();
+        assert!(filters.is_empty());
+
+        let filtered = CoverageFilters {
+            band: Some("HF".to_string()),
+            region: Some(RegionFilter::Code("14".to_string())),
+            operator: Some("Operator A".to_string()),
+            source: Some("RRL".to_string()),
+        };
+        assert!(!filtered.is_empty());
     }
 
     #[test]

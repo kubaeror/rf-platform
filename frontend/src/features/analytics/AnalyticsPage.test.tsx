@@ -1,16 +1,65 @@
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { Route, Routes } from 'react-router-dom'
-import { describe, expect, it } from 'vitest'
+import { Route, Routes, useLocation } from 'react-router-dom'
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { RequireAuth } from '@/features/auth/RequireAuth'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
-import type { CoverageResponse } from '@/types/api'
+import type { CoverageResponse, CoverageTrendsResponse } from '@/types/api'
 
 import { AnalyticsPage as AnalyticsView } from './AnalyticsPage'
 
 const coverageRequests: URL[] = []
+
+beforeAll(() => {
+  Element.prototype.hasPointerCapture = () => false
+  Element.prototype.setPointerCapture = () => {}
+  Element.prototype.releasePointerCapture = () => {}
+  Element.prototype.scrollIntoView = () => {}
+})
+
+function makeTrends(): CoverageTrendsResponse {
+  return {
+    generated_at: '2026-12-09T10:00:00Z',
+    points: [
+      {
+        month: '2026-11',
+        snapshot_date: '2026-11-14',
+        stations: 8,
+        geolocated: 6,
+        channels: 12,
+      },
+      {
+        month: '2026-12',
+        snapshot_date: '2026-12-09',
+        stations: 12,
+        geolocated: 9,
+        channels: 20,
+      },
+    ],
+  }
+}
+
+function trendsHandler() {
+  return http.get('/api/v1/analytics/coverage/trends', () =>
+    HttpResponse.json(makeTrends()),
+  )
+}
+
+beforeEach(() => {
+  coverageRequests.length = 0
+  server.use(trendsHandler())
+})
+
+function LocationDisplay() {
+  const location = useLocation()
+
+  return (
+    <div data-testid="location">{`${location.pathname}${location.search}`}</div>
+  )
+}
 
 function makeCoverage(
   overrides: Partial<CoverageResponse> = {},
@@ -91,8 +140,14 @@ function coverageHandler(build: () => CoverageResponse = makeCoverage) {
   })
 }
 
-function renderPage() {
-  return renderWithProviders(<AnalyticsView />, { route: '/analytics' })
+function renderPage(route = '/analytics') {
+  return renderWithProviders(
+    <>
+      <AnalyticsView />
+      <LocationDisplay />
+    </>,
+    { route },
+  )
 }
 
 describe('AnalyticsPage', () => {
@@ -349,5 +404,156 @@ describe('AnalyticsPage', () => {
       screen.queryByRole('heading', { name: 'Pokrycie' }),
     ).not.toBeInTheDocument()
     expect(coverageRequests).toHaveLength(0)
+  })
+
+  it('canonicalizes filter query parameters, dropping invalid values with replace', async () => {
+    server.use(coverageHandler())
+
+    renderPage('/analytics?source=RRL&band=BAD&region=14&operator=')
+
+    await screen.findByTestId('analytics-card-stations')
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        '/analytics?region=14&source=RRL',
+      )
+    })
+    expect(
+      coverageRequests.some((url) => {
+        const params = url.searchParams
+        return (
+          params.get('region') === '14' &&
+          params.get('source') === 'RRL' &&
+          !params.has('band') &&
+          !params.has('operator')
+        )
+      }),
+    ).toBe(true)
+    expect(
+      screen.getByText('Pokazano dane dla wybranych filtrów'),
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('analytics-filter-count')).toHaveTextContent(
+      'Wyniki: 12 stacji',
+    )
+  })
+
+  it('populates region, operator, and source select options from allowlists and the base snapshot', async () => {
+    const user = userEvent.setup()
+    server.use(coverageHandler())
+
+    renderPage()
+    await screen.findByTestId('analytics-card-stations')
+
+    await user.click(screen.getByRole('combobox', { name: 'Region' }))
+    const regionOptions = await screen.findAllByRole('option')
+    expect(regionOptions).toHaveLength(18)
+    expect(regionOptions.map((option) => option.textContent)).toEqual(
+      expect.arrayContaining([
+        'Wszystkie regiony',
+        'dolnośląskie',
+        'mazowieckie',
+        'Nieprzypisane',
+      ]),
+    )
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('option', { name: 'dolnośląskie' }),
+      ).not.toBeInTheDocument()
+    })
+
+    await user.click(screen.getByRole('combobox', { name: 'Operator' }))
+    const operatorOptions = await screen.findAllByRole('option')
+    expect(operatorOptions).toHaveLength(4)
+    expect(operatorOptions.map((option) => option.textContent)).toEqual(
+      expect.arrayContaining([
+        'Wszyscy operatorzy',
+        'Operator A',
+        'Operator B',
+        'Nieprzypisane',
+      ]),
+    )
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('option', { name: 'Operator A' }),
+      ).not.toBeInTheDocument()
+    })
+
+    await user.click(screen.getByRole('combobox', { name: 'Źródło' }))
+    const sourceOptions = await screen.findAllByRole('option')
+    expect(sourceOptions).toHaveLength(3)
+    expect(sourceOptions.map((option) => option.textContent)).toEqual(
+      expect.arrayContaining(['Wszystkie źródła', 'RRL', 'SIIS']),
+    )
+  })
+
+  it('sends selected filters to the API, shows the filter banner, and clears via Wyczyść filtry', async () => {
+    const user = userEvent.setup()
+    server.use(coverageHandler())
+
+    renderPage()
+    await screen.findByTestId('analytics-card-stations')
+
+    async function choose(combobox: string, option: string) {
+      await user.click(screen.getByRole('combobox', { name: combobox }))
+      await user.click(await screen.findByRole('option', { name: option }))
+    }
+
+    await choose('Pasmo', 'VHF')
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent('band=VHF')
+    })
+    await choose('Region', 'mazowieckie')
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent('region=14')
+    })
+    await choose('Operator', 'Operator B')
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        'operator=Operator+B',
+      )
+    })
+    await choose('Źródło', 'RRL')
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        '/analytics?band=VHF&region=14&operator=Operator+B&source=RRL',
+      )
+    })
+
+    await waitFor(() => {
+      expect(
+        coverageRequests.some((url) => {
+          const params = url.searchParams
+          return (
+            params.get('band') === 'VHF' &&
+            params.get('region') === '14' &&
+            params.get('operator') === 'Operator B' &&
+            params.get('source') === 'RRL'
+          )
+        }),
+      ).toBe(true)
+    })
+    expect(
+      await screen.findByText('Pokazano dane dla wybranych filtrów'),
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('analytics-filter-count')).toHaveTextContent(
+      'Wyniki: 12 stacji, 20 kanałów',
+    )
+    expect(
+      screen.getByRole('button', { name: 'Wyczyść filtry' }),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Wyczyść filtry' }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent('/analytics')
+      expect(screen.getByTestId('location')).not.toHaveTextContent('?')
+    })
+    expect(
+      screen.queryByText('Pokazano dane dla wybranych filtrów'),
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Pasmo' })).toHaveTextContent(
+      'Wszystkie pasma',
+    )
   })
 })

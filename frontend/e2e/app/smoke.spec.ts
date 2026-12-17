@@ -383,4 +383,60 @@ test.describe('fixture route smoke and axe', () => {
 
     issues.expectClean()
   })
+
+  test('analytics page filters coverage, switches trend range, and clears filters', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/analytics')
+    await waitForRouteReady(page, { heading: 'Pokrycie' })
+
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Trendy' }),
+    ).toBeVisible()
+    await expect(
+      page.getByRole('img', {
+        name: 'Trendy pokrycia — stacje i kanały (12 miesięcy)',
+      }),
+    ).toBeVisible()
+    await expect(page.getByTestId('analytics-trend-row-2026-12')).toBeVisible()
+
+    await page.getByRole('combobox', { name: 'Pasmo', exact: true }).click()
+    await page.getByRole('option', { name: 'HF', exact: true }).click()
+    await expect(page).toHaveURL(/\/analytics\?band=HF$/)
+    await expect(
+      page.getByText('Pokazano dane dla wybranych filtrów', { exact: true }),
+    ).toBeVisible()
+    await expect(page.getByTestId('analytics-filter-count')).toContainText(
+      'Wyniki: 2 stacji, 3 kanałów',
+    )
+    await expect(
+      page.getByRole('button', { name: 'Wyczyść filtry' }),
+    ).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page
+      .getByRole('radio', { name: '24 miesiące', exact: true })
+      .click()
+    await expect(
+      page.getByRole('img', {
+        name: 'Trendy pokrycia — stacje i kanały (24 miesiące)',
+      }),
+    ).toBeVisible()
+
+    await page.getByRole('button', { name: 'Wyczyść filtry' }).click()
+    await expect(page).toHaveURL(/\/analytics$/)
+    await expect(
+      page.getByText('Pokazano dane dla wybranych filtrów', { exact: true }),
+    ).toHaveCount(0)
+    await expect(page.getByTestId('analytics-card-stations')).toContainText(
+      '12',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
 })

@@ -671,6 +671,44 @@ pub struct SourceFreshness {
     pub stale: bool,
 }
 
+/// Query parameters accepted by the current-state coverage endpoint.
+#[derive(Debug, Deserialize)]
+pub struct CoverageQuery {
+    pub band: Option<String>,
+    pub region: Option<String>,
+    pub operator: Option<String>,
+    pub source: Option<String>,
+    /// Current-state endpoint: a present value is rejected with 400.
+    pub as_of: Option<String>,
+}
+
+/// Query parameters accepted by the historical coverage trends endpoint.
+#[derive(Debug, Deserialize)]
+pub struct CoverageTrendsQuery {
+    pub months: Option<String>,
+    /// Current-state snapshot endpoint: a present value is rejected with 400.
+    pub as_of: Option<String>,
+}
+
+/// One point in the historical coverage trend series.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct CoverageTrendPoint {
+    /// Calendar month formatted as `YYYY-MM`.
+    pub month: String,
+    /// Latest station snapshot date selected inside that month.
+    pub snapshot_date: NaiveDate,
+    pub stations: i64,
+    pub geolocated: i64,
+    pub channels: i64,
+}
+
+/// Historical coverage counts per month for the latest requested months.
+#[derive(Debug, Clone, Serialize)]
+pub struct CoverageTrendsResponse {
+    pub generated_at: DateTime<Utc>,
+    pub points: Vec<CoverageTrendPoint>,
+}
+
 /// One `station_history` row as returned by the history endpoint.
 #[derive(Debug, Clone, Serialize)]
 pub struct HistoryItem {

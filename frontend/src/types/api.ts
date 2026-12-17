@@ -305,6 +305,23 @@ export interface SourceFreshness {
   stale: boolean
 }
 
+/** One monthly point from `/api/v1/analytics/coverage/trends`. */
+export interface CoverageTrendPoint {
+  /** Calendar month formatted as `YYYY-MM`. */
+  month: string
+  /** Snapshot date selected inside that month (`YYYY-MM-DD`). */
+  snapshot_date: string
+  stations: number
+  geolocated: number
+  channels: number
+}
+
+/** Monthly historical coverage counts from `/analytics/coverage/trends`. */
+export interface CoverageTrendsResponse {
+  generated_at: string
+  points: CoverageTrendPoint[]
+}
+
 export interface ScanItem {
   station: StationSummary
   channel: ChannelSummary

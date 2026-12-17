@@ -1438,56 +1438,230 @@ export const atlasProbes = [
 // Analytics, propagation, watchdogs
 // ---------------------------------------------------------------------------
 
-export const coverageResponse = {
-  generated_at: FIXTURE_NOW,
-  totals: {
-    stations: 12,
-    geolocated: 9,
-    channels: 20,
-    operators: 3,
-    sources: 2,
+const COVERAGE_BANDS = ['HF', 'VHF', 'UHF', 'SHF', 'EHF']
+const COVERAGE_REGIONS = [
+  ['02', 'dolnośląskie'],
+  ['04', 'kujawsko-pomorskie'],
+  ['06', 'lubelskie'],
+  ['08', 'lubuskie'],
+  ['10', 'łódzkie'],
+  ['12', 'małopolskie'],
+  ['14', 'mazowieckie'],
+  ['16', 'opolskie'],
+  ['18', 'podkarpackie'],
+  ['20', 'podlaskie'],
+  ['22', 'pomorskie'],
+  ['24', 'śląskie'],
+  ['26', 'świętokrzyskie'],
+  ['28', 'warmińsko-mazurskie'],
+  ['30', 'wielkopolskie'],
+  ['32', 'zachodniopomorskie'],
+]
+const COVERAGE_REGION_CODES = new Set(
+  COVERAGE_REGIONS.map(([code]) => code),
+)
+const COVERAGE_FRESHNESS = [
+  {
+    source: 'OPENCELLID',
+    data_freshness: 'DAILY',
+    last_success_at: FIXTURE_NOW,
+    stale: false,
   },
-  by_source: [
-    { source: 'RRL', stations: 8, geolocated: 6, channels: 14 },
-    { source: 'SIIS', stations: 4, geolocated: 3, channels: 6 },
-  ],
-  by_band: [
-    { band: 'HF', stations: 2, channels: 3 },
-    { band: 'VHF', stations: 7, channels: 9 },
-    { band: 'UHF', stations: 5, channels: 5 },
-    { band: 'SHF', stations: 3, channels: 3 },
-    { band: 'EHF', stations: 0, channels: 0 },
-  ],
-  by_operator: [
-    { operator: 'Operator A', stations: 8, channels: 14 },
-    { operator: 'Operator B', stations: 3, channels: 5 },
-    { operator: 'Nieprzypisane', stations: 1, channels: 1 },
-  ],
-  by_region: [
-    { teryt_code: '02', name: 'dolnośląskie', stations: 4, geolocated: 3 },
-    { teryt_code: '14', name: 'mazowieckie', stations: 7, geolocated: 6 },
-    { teryt_code: null, name: 'Nieprzypisane', stations: 1, geolocated: 0 },
-  ],
-  quality: {
-    missing_location: 3,
-    missing_operator: 1,
-    unknown_quality: 2,
-    stale_sources: 1,
+  {
+    source: 'OSM',
+    data_freshness: 'WEEKLY',
+    last_success_at: '2026-11-01T09:00:00Z',
+    stale: true,
   },
-  freshness: [
-    {
-      source: 'OPENCELLID',
-      data_freshness: 'DAILY',
-      last_success_at: FIXTURE_NOW,
-      stale: false,
+]
+// Synthetic active UKE station rows whose unfiltered aggregates equal the
+// documented analytics fixture totals (12 stations, 9 geolocated, 20 channels).
+const COVERAGE_STATIONS = [
+  { id: 'cov-01', source: 'RRL', operator: 'Operator A', region: '02', geolocated: true, quality: 'HIGH', channels: ['HF', 'HF', 'UHF'] },
+  { id: 'cov-02', source: 'RRL', operator: 'Operator A', region: '02', geolocated: true, quality: 'HIGH', channels: ['HF'] },
+  { id: 'cov-03', source: 'RRL', operator: 'Operator A', region: '02', geolocated: false, quality: 'UNKNOWN', channels: ['VHF', 'VHF'] },
+  { id: 'cov-04', source: 'RRL', operator: 'Operator A', region: '02', geolocated: true, quality: 'HIGH', channels: ['VHF'] },
+  { id: 'cov-05', source: 'RRL', operator: 'Operator A', region: '14', geolocated: false, quality: 'HIGH', channels: ['VHF'] },
+  { id: 'cov-06', source: 'RRL', operator: 'Operator A', region: '14', geolocated: true, quality: 'MEDIUM', channels: ['VHF', 'VHF'] },
+  { id: 'cov-07', source: 'RRL', operator: 'Operator A', region: '14', geolocated: true, quality: 'HIGH', channels: ['UHF', 'SHF'] },
+  { id: 'cov-08', source: 'RRL', operator: 'Operator A', region: '14', geolocated: true, quality: 'HIGH', channels: ['UHF', 'SHF'] },
+  { id: 'cov-09', source: 'SIIS', operator: 'Operator B', region: '14', geolocated: true, quality: 'HIGH', channels: ['VHF'] },
+  { id: 'cov-10', source: 'SIIS', operator: 'Operator B', region: '14', geolocated: true, quality: 'HIGH', channels: ['VHF', 'UHF'] },
+  { id: 'cov-11', source: 'SIIS', operator: 'Operator B', region: '14', geolocated: true, quality: 'UNKNOWN', channels: ['SHF', 'VHF'] },
+  { id: 'cov-12', source: 'SIIS', operator: null, region: null, geolocated: false, quality: 'HIGH', channels: ['UHF'] },
+]
+
+export function coverageResponseFor(filters = {}) {
+  const band = filters.band || undefined
+  const source = filters.source || undefined
+  const region = filters.region || undefined
+  const operator =
+    filters.operator === 'none' ? 'Nieprzypisane' : (filters.operator || undefined)
+
+  let stations = COVERAGE_STATIONS.filter((station) => {
+    if (source && station.source !== source) {
+      return false
+    }
+    if (region) {
+      if (region === 'none') {
+        if (station.region && COVERAGE_REGION_CODES.has(station.region)) {
+          return false
+        }
+      } else if (station.region !== region) {
+        return false
+      }
+    }
+    if (operator && (station.operator ?? 'Nieprzypisane') !== operator) {
+      return false
+    }
+    if (band && !station.channels.includes(band)) {
+      return false
+    }
+    return true
+  })
+
+  stations = stations.map((station) => ({
+    ...station,
+    channels: band
+      ? station.channels.filter((channelBand) => channelBand === band)
+      : station.channels,
+  }))
+
+  const channels = stations.flatMap((station) =>
+    station.channels.map((channelBand) => ({
+      band: channelBand,
+      stationId: station.id,
+    })),
+  )
+  const stationChannels = (rows) =>
+    rows.reduce((total, station) => total + station.channels.length, 0)
+
+  const bySource = [...new Set(stations.map((station) => station.source))]
+    .sort()
+    .map((name) => {
+      const rows = stations.filter((station) => station.source === name)
+      return {
+        source: name,
+        stations: rows.length,
+        geolocated: rows.filter((station) => station.geolocated).length,
+        channels: stationChannels(rows),
+      }
+    })
+
+  const byBand = COVERAGE_BANDS.map((name) => {
+    const rows = channels.filter((channel) => channel.band === name)
+    return {
+      band: name,
+      stations: new Set(rows.map((channel) => channel.stationId)).size,
+      channels: rows.length,
+    }
+  })
+
+  const operatorMap = new Map()
+  for (const station of stations) {
+    const name = station.operator ?? 'Nieprzypisane'
+    const entry = operatorMap.get(name) ?? { stations: 0, channels: 0 }
+    entry.stations += 1
+    entry.channels += station.channels.length
+    operatorMap.set(name, entry)
+  }
+  const byOperator = [...operatorMap.entries()]
+    .map(([name, entry]) => ({
+      operator: name,
+      stations: entry.stations,
+      channels: entry.channels,
+    }))
+    .sort((first, second) => {
+      if (first.stations !== second.stations) {
+        return second.stations - first.stations
+      }
+      return first.operator < second.operator
+        ? -1
+        : first.operator > second.operator
+          ? 1
+          : 0
+    })
+    .slice(0, 20)
+
+  const byRegion = COVERAGE_REGIONS.map(([code, name]) => {
+    const rows = stations.filter((station) => station.region === code)
+    return {
+      teryt_code: code,
+      name,
+      stations: rows.length,
+      geolocated: rows.filter((station) => station.geolocated).length,
+    }
+  })
+  const unassigned = stations.filter(
+    (station) =>
+      !station.region || !COVERAGE_REGION_CODES.has(station.region),
+  )
+  byRegion.push({
+    teryt_code: null,
+    name: 'Nieprzypisane',
+    stations: unassigned.length,
+    geolocated: unassigned.filter((station) => station.geolocated).length,
+  })
+
+  return {
+    generated_at: FIXTURE_NOW,
+    totals: {
+      stations: stations.length,
+      geolocated: stations.filter((station) => station.geolocated).length,
+      channels: channels.length,
+      operators: new Set(
+        stations.map((station) => station.operator ?? 'Nieprzypisane'),
+      ).size,
+      sources: new Set(stations.map((station) => station.source)).size,
     },
-    {
-      source: 'OSM',
-      data_freshness: 'WEEKLY',
-      last_success_at: '2026-11-01T09:00:00Z',
-      stale: true,
+    by_source: bySource,
+    by_band: byBand,
+    by_operator: byOperator,
+    by_region: byRegion,
+    quality: {
+      missing_location: stations.filter((station) => !station.geolocated)
+        .length,
+      missing_operator: stations.filter((station) => station.operator === null)
+        .length,
+      unknown_quality: stations.filter(
+        (station) => station.quality === 'UNKNOWN',
+      ).length,
+      stale_sources: COVERAGE_FRESHNESS.filter((row) => row.stale).length,
     },
-  ],
+    freshness: COVERAGE_FRESHNESS.map((row) => ({ ...row })),
+  }
+}
+
+export const coverageResponse = coverageResponseFor()
+
+const TREND_STATIONS = [
+  3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 11, 12, 12, 12,
+  12, 12,
+]
+const TREND_GEOLOCATED = [
+  2, 2, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 7, 7, 7, 8, 8, 8, 8, 9, 9, 9, 9, 9,
+]
+const TREND_CHANNELS = [
+  4, 5, 6, 6, 8, 8, 9, 10, 11, 11, 13, 13, 15, 15, 16, 17, 18, 18, 18, 20, 20,
+  20, 20, 20,
+]
+
+/** Deterministic monthly coverage points for `/analytics/coverage/trends`. */
+export function coverageTrends(months = 12) {
+  const points = Array.from({ length: 24 }, (_, index) => {
+    const monthIndex = 2025 * 12 + index
+    const year = Math.floor(monthIndex / 12)
+    const month = String((monthIndex % 12) + 1).padStart(2, '0')
+    return {
+      month: `${year}-${month}`,
+      snapshot_date: `${year}-${month}-14`,
+      stations: TREND_STATIONS[index],
+      geolocated: TREND_GEOLOCATED[index],
+      channels: TREND_CHANNELS[index],
+    }
+  }).slice(-months)
+
+  return { generated_at: FIXTURE_NOW, points }
 }
 
 export const propagationSummary = {

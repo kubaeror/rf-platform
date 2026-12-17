@@ -645,12 +645,24 @@ Git and must never be committed.
   previous data while the next page loads. The static search palette includes
   `/changes` as „Zmiany”.
 - The authenticated `/analytics` page (**Pokrycie**) shows current UKE coverage
-  only: active stations/channels per source, band, top operator, and the static
-  TERYT voivodeship map plus “Nieprzypisane”, with quality gaps and
-  enabled/approved worker freshness. It uses CSS bars and tables (no chart
-  library), and the empty state is based on zero active stations. The API is
-  `GET /api/v1/analytics/coverage`; historical `as_of` data and external layers
-  are out of scope.
+  with URL-canonicalized optional filters `band` (`HF`–`EHF`), `region` (16
+  TERYT voivodeships or `none` for “Nieprzypisane”), `operator` (top 20 names
+  or `none`) and `source`, a “Pokazano dane dla wybranych filtrów” banner with
+  a result counter, and a “Wyczyść filtry” action. Aggregates cover active
+  stations/channels per source, band, top operator, and the static TERYT
+  voivodeship map plus “Nieprzypisane”, with quality gaps and global
+  enabled/approved worker freshness; invalid/blank parameters are dropped and
+  replaced in the URL. The API is `GET /api/v1/analytics/coverage` (filtering
+  restricts stations for `source`/`region`/`operator` and requires at least one
+  active channel in `band`, with `as_of` rejected); historical `as_of` snapshots
+  and external layers are out of scope. A “Trendy” section renders a
+  dependency-free accessible SVG line chart with a 6/12/24-month selector,
+  “Stacje”/“Kanały” legend, and the same points in a table from
+  `GET /api/v1/analytics/coverage/trends?months=12` (newest snapshot date per
+  month from the state-history mirrors, ascending, max 24 months). Both sections
+  use CSS bars/tables/own SVG (no chart library); the empty state is based on
+  zero active stations. The `/analytics` visual baseline is refreshed when this
+  layout changes.
 - The station detail drawer shows **W pobliżu** for current data: a 5 km
   (bounded 100 m–50 km) cross-reference to OpenCelliD, UKE DAB+/DVB-T, PZK,
   OurAirports, OSM, SIPAM, and EMODnet Human Activities points. Each group is
