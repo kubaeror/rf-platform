@@ -81,6 +81,16 @@ const BtsPage = lazy(() =>
     default: module.BtsPage,
   })),
 )
+const StationReportPage = lazy(() =>
+  import('@/features/reports/StationReportPage').then((module) => ({
+    default: module.StationReportPage,
+  })),
+)
+const BtsReportPage = lazy(() =>
+  import('@/features/reports/BtsReportPage').then((module) => ({
+    default: module.BtsReportPage,
+  })),
+)
 const PropagationPage = lazy(() =>
   import('@/features/propagation/PropagationPage').then((module) => ({
     default: module.PropagationPage,
@@ -283,6 +293,12 @@ export const appRoutes: RouteObject[] = [
         element: <RequireAuth />,
         errorElement: <RouteErrorPage />,
         children: [
+          pageRoute('/stations/:id/print', <StationReportPage />, {
+            title: 'Raport stacji',
+          }),
+          pageRoute('/bts/:siteKey/print', <BtsReportPage />, {
+            title: 'Raport BTS',
+          }),
           {
             element: lazyRoute(<MapShell />),
             errorElement: <RouteErrorPage />,

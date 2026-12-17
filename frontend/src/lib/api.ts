@@ -191,6 +191,11 @@ export async function apiUpload<T>(path: string, body: FormData): Promise<T> {
   return (await response.json()) as T
 }
 
+export interface ApiDownloadOptions {
+  /** Override the default download Accept header (for example a format media type). */
+  accept?: string
+}
+
 /**
  * Download a file from the API and read its filename from
  * `Content-Disposition`.
@@ -198,10 +203,13 @@ export async function apiUpload<T>(path: string, body: FormData): Promise<T> {
 export async function apiDownload(
   path: string,
   query?: object,
+  options: ApiDownloadOptions = {},
 ): Promise<{ blob: Blob; filename: string }> {
   const response = await fetch(buildUrl(path, query), {
     method: 'GET',
-    headers: { Accept: 'text/csv, application/octet-stream' },
+    headers: {
+      Accept: options.accept ?? 'text/csv, application/octet-stream',
+    },
     credentials: 'same-origin',
   })
 

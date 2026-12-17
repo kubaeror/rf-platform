@@ -152,7 +152,29 @@ export const nearbyResponse = {
   station_id: 'station-1',
   radius_m: 5000,
   station_location: { lat: 52.2297, lon: 21.0122 },
-  groups: [],
+  groups: [
+    {
+      kind: 'CELL_SITES',
+      source: 'OPENCELLID',
+      license: 'CC BY-SA 4.0',
+      attribution: 'OpenCelliD contributors',
+      count: 1,
+      truncated: false,
+      items: [
+        {
+          id: 'cell-nearby-1',
+          name: 'Orange LTE — Warszawa',
+          distance_m: 350,
+          source_url: 'https://opencellid.org',
+          license: 'CC BY-SA 4.0',
+          attribution: 'OpenCelliD contributors',
+          precision: 'estimated',
+          range_m: 500,
+          samples: 42,
+        },
+      ],
+    },
+  ],
 }
 
 export const liveRepeaters = [

@@ -6,6 +6,7 @@ import {
   LOGIN_PATH,
 } from './routes'
 import {
+  expectHeadingOrder,
   expectNoHorizontalOverflow,
   expectNoSeriousAxeViolations,
   expectResponsiveNavigation,
@@ -76,6 +77,32 @@ async function checkAllRoutes(page: import('@playwright/test').Page) {
   }
 }
 
+async function checkReportRoutes(page: import('@playwright/test').Page) {
+  await gotoFixture(page, '/stations/station-1/print')
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Raport stacji' }),
+  ).toBeVisible()
+  await expect(page.locator('main')).toBeVisible()
+  await expectSingleH1(page, 'Raport stacji')
+  await expectHeadingOrder(page)
+  await expect(page.getByText('Warszawa RRL')).toBeVisible()
+  await expect(page.getByTestId('report-footer')).toBeVisible()
+  await expectNoHorizontalOverflow(page)
+  await expectNoSeriousAxeViolations(page)
+
+  await gotoFixture(page, '/bts/uke%3A1111111111111111/print')
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Raport BTS' }),
+  ).toBeVisible()
+  await expect(page.locator('main')).toBeVisible()
+  await expectSingleH1(page, 'Raport BTS')
+  await expectHeadingOrder(page)
+  await expect(page.getByText('PERMIT-ORANGE-LTE')).toBeVisible()
+  await expect(page.getByTestId('report-footer')).toBeVisible()
+  await expectNoHorizontalOverflow(page)
+  await expectNoSeriousAxeViolations(page)
+}
+
 async function checkLogin(page: import('@playwright/test').Page) {
   const issues = watchPageIssues(page)
 
@@ -132,6 +159,32 @@ test.describe('hard viewport overflow coverage', () => {
     await prepareFixturePage(page, { auth: true })
     const issues = watchPageIssues(page)
     await checkAllRoutes(page)
+    issues.expectClean()
+  })
+
+  test('station and BTS print reports fit at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await checkReportRoutes(page)
+    issues.expectClean()
+  })
+
+  test('station and BTS print reports fit at 1024x768', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-desktop-1024',
+      'Runs in the dedicated 1024px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await checkReportRoutes(page)
     issues.expectClean()
   })
 

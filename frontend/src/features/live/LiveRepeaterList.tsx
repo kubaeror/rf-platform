@@ -7,6 +7,7 @@ import { SearchField } from '@/components/data/search-field'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Field } from '@/components/ui/field'
+import { ExportMenu } from '@/features/export/ExportMenu'
 import {
   Select,
   SelectContent,
@@ -93,6 +94,16 @@ export function LiveRepeaterList() {
       offset,
     }),
     [bbox, offset, sourceType, status, trimmedSearch],
+  )
+
+  const exportParams = useMemo(
+    () => ({
+      bbox: bbox || undefined,
+      q: trimmedSearch || undefined,
+      source_type: sourceType || undefined,
+      status: status || undefined,
+    }),
+    [bbox, sourceType, status, trimmedSearch],
   )
 
   const {
@@ -195,12 +206,17 @@ export function LiveRepeaterList() {
         </Field>
       </div>
 
-      <LiveListStatus
-        total={total}
-        isPending={isPending}
-        isFetching={isFetching}
-        hasBbox={Boolean(bbox)}
-      />
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <LiveListStatus
+            total={total}
+            isPending={isPending}
+            isFetching={isFetching}
+            hasBbox={Boolean(bbox)}
+          />
+        </div>
+        <ExportMenu resource="repeaters" params={exportParams} />
+      </div>
 
       <QueryState
         isPending={queryPending}

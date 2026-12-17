@@ -529,6 +529,30 @@ Git and must never be committed.
   A comparison panel opens from the map for up to three ephemerally selected
   stations side by side (status, operator, permit, location, channels, and
   frequencies), and never mixes historical and current snapshots.
+- **Eksporty w UI i raporty do druku.** The station list and station detail
+  expose an **Eksportuj** menu (`src/features/export/`) for UKE stations in
+  GeoJSON, CSV, KML and GPX; it forwards the current filters (`q`, `status`,
+  `kind`, `source_type`, `as_of`, map bbox with `POLAND_BOUNDS` as the
+  nationwide fallback; the unpacked detail exports by `q` = station name or
+  callsign because the export API has no station-id filter) and sets the
+  format-specific `Accept` header. The Live repeater list offers the same menu
+  for repeaters with `q`, `source_type`, `status` and map bbox (never `as_of`,
+  since live data is current-only). Downloads reuse the blob/anchor mechanism
+  and show Polish success/error toasts. BTS has no file-export menu or
+  endpoint under the export policy.
+  Printable reports live outside the app shells under `RequireAuth`:
+  `/stations/:id/print` (optional `?as_of=` historical snapshot; station data,
+  channels table, current-only **W pobliżu** with a historical note, sources
+  without `raw`, attribution/licenses, and the footer “Wygenerowano w RF
+  Platform — dane referencyjne”) and `/bts/:siteKey/print` (canonical BTS data,
+  UKE permits, OpenCelliD observations with the estimated-position caveat,
+  exact UKE CC BY 4.0 and OpenCelliD CC BY-SA 4.0 attribution, and the footer
+  “Brak eksportu plikowego BTS — raport do użytku wewnętrznego”). Both pages
+  have **Drukuj** (Polish “Wróć” fallback when opened directly) controls hidden
+  in `@media print`, which also sets `print-color-adjust` and keeps tables
+  readable without clipping. See the
+  [data export policy](docs/runbooks/data-export-policy.md) and the
+  `export/stations` / `export/repeaters` endpoints below.
 - The `/about` page (`src/features/about/`) has four tabs whose active section
   is stored in the URL (`?sekcja=zrodla`, `?sekcja=metodologia`,
   `?sekcja=rodo`; the default is the overview): **O platformie** (purpose,

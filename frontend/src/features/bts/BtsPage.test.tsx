@@ -1315,6 +1315,33 @@ describe('BtsPage', () => {
     }
   })
 
+  it('links the detail drawer to the printable BTS report and offers no file export', async () => {
+    const user = userEvent.setup()
+    const site = makeSite()
+    server.use(
+      btsListHandler(makeList([site])),
+      btsDetailHandler(makeDetail(site)),
+    )
+
+    renderPage()
+
+    const row = await findRow(ORANGE_KEY)
+    await user.click(within(row).getByRole('button', { name: 'Szczegóły' }))
+
+    const drawer = await screen.findByTestId('bts-detail-drawer')
+    expect(
+      await within(drawer).findByRole('link', {
+        name: 'Raport BTS do druku',
+      }),
+    ).toHaveAttribute(
+      'href',
+      `/bts/${encodeURIComponent(ORANGE_KEY)}/print`,
+    )
+    expect(
+      within(drawer).queryByRole('button', { name: /Eksportuj/i }),
+    ).not.toBeInTheDocument()
+  })
+
   it('copies the raw site key from the secondary copy control', async () => {
     const user = userEvent.setup()
     const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard')

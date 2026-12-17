@@ -150,6 +150,77 @@ function readJsonBody(request) {
   })
 }
 
+const EXPORT_TYPE_META = {
+  geojson: { contentType: 'application/geo+json', extension: 'geojson' },
+  csv: { contentType: 'text/csv; charset=utf-8', extension: 'csv' },
+  kml: {
+    contentType: 'application/vnd.google-earth.kml+xml',
+    extension: 'kml',
+  },
+  gpx: { contentType: 'application/gpx+xml', extension: 'gpx' },
+}
+
+const EXPORT_BODIES = {
+  stations: {
+    geojson:
+      '{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[21.0122,52.2297]},"properties":{"id":"station-1","station_name":"Warszawa RRL","callsign":"SP5ABC","station_kind":"FB","network_type":"RRL","source_type":"RRL","status":"ACTIVE","lat":52.2297,"lon":21.0122,"location_name":"Warszawa","location_precision":"EXACT","teryt_code":"146501","valid_to":"","data_quality":"HIGH"}}]}',
+    csv: 'id,station_name,callsign,station_kind,network_type,source_type,status,lat,lon,location_name,location_precision,teryt_code,valid_to,data_quality\nstation-1,Warszawa RRL,SP5ABC,FB,RRL,RRL,ACTIVE,52.2297,21.0122,Warszawa,EXACT,146501,,HIGH\n',
+    kml: '<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><Placemark><name>Warszawa RRL</name><description>kind=FB; status=ACTIVE</description><Point><coordinates>21.0122,52.2297,0</coordinates></Point></Placemark></Document></kml>',
+    gpx: '<?xml version="1.0" encoding="UTF-8"?><gpx version="1.1" creator="RF Platform" xmlns="http://www.topografix.com/GPX/1/1"><wpt lat="52.2297" lon="21.0122"><name>Warszawa RRL</name><desc>kind=FB; status=ACTIVE</desc></wpt></gpx>',
+  },
+  repeaters: {
+    geojson:
+      '{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[21.0122,52.2297]},"properties":{"id":"repeater-1","callsign":"SP5E2E","name":"Warszawa","source_type":"BRANDMEISTER","freq_tx_hz":439375000,"freq_rx_hz":431775000,"mode":"DMR","status":"ONLINE","lat":52.2297,"lon":21.0122,"location_name":"Warszawa","last_seen_at":"2026-12-14T12:00:00Z"}}]}',
+    csv: 'id,callsign,name,source_type,freq_tx_hz,freq_rx_hz,mode,status,lat,lon,location_name,last_seen_at\nrepeater-1,SP5E2E,Warszawa,BRANDMEISTER,439375000,431775000,DMR,ONLINE,52.2297,21.0122,Warszawa,2026-12-14T12:00:00Z\n',
+    kml: '<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><Placemark><name>Warszawa</name><description>mode=DMR; status=ONLINE; freq_tx_hz=439375000; freq_rx_hz=431775000</description><Point><coordinates>21.0122,52.2297,0</coordinates></Point></Placemark></Document></kml>',
+    gpx: '<?xml version="1.0" encoding="UTF-8"?><gpx version="1.1" creator="RF Platform" xmlns="http://www.topografix.com/GPX/1/1"><wpt lat="52.2297" lon="21.0122"><name>Warszawa</name><desc>mode=DMR; status=ONLINE; freq_tx_hz=439375000; freq_rx_hz=431775000</desc></wpt></gpx>',
+  },
+}
+
+function sendExportFile(response, url, resource) {
+  if (resource === 'repeaters' && url.searchParams.has('as_of')) {
+    sendError(
+      response,
+      400,
+      'bad_request',
+      'as_of is not supported for live data',
+    )
+    return
+  }
+
+  const rawFormat = (url.searchParams.get('format') ?? '').trim()
+  const format = rawFormat === '' ? 'geojson' : rawFormat
+  const meta = EXPORT_TYPE_META[format]
+  const body = EXPORT_BODIES[resource][format]
+
+  if (!meta || !body) {
+    sendError(
+      response,
+      400,
+      'bad_request',
+      'format must be one of geojson, csv, kml, gpx',
+    )
+    return
+  }
+
+  const asOf =
+    resource === 'stations' ? (url.searchParams.get('as_of') ?? '').trim() : ''
+  const filenameDate =
+    /^\d{4}-\d{2}-\d{2}$/.test(asOf)
+      ? asOf.replaceAll('-', '')
+      : fixtures.FIXTURE_DATE.replaceAll('-', '')
+  const filename = `rf-${resource}-${filenameDate}.${meta.extension}`
+
+  response.writeHead(200, {
+    'Content-Type': meta.contentType,
+    'Content-Disposition': `attachment; filename="${filename}"`,
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  })
+  response.end(body)
+}
+
 function filterPage(items, url) {
   const limit = Number(url.searchParams.get('limit') ?? 50)
   const offset = Number(url.searchParams.get('offset') ?? 0)
@@ -483,6 +554,19 @@ async function handleApi(request, response, url) {
       'Content-Length': Buffer.byteLength(csv),
     })
     response.end(csv)
+    return
+  }
+
+  if (
+    (path === '/api/v1/export/stations' ||
+      path === '/api/v1/export/repeaters') &&
+    method === 'GET'
+  ) {
+    sendExportFile(
+      response,
+      url,
+      path === '/api/v1/export/stations' ? 'stations' : 'repeaters',
+    )
     return
   }
 
