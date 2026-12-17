@@ -120,7 +120,9 @@ describe('PWA manifest and static shell', () => {
     expect(nginx).toMatch(
       /~\^\/sw\\\.js\$\s+"no-cache, no-store, must-revalidate"/,
     )
-    expect(nginx).toContain('~^/manifest\\.webmanifest$')
+    expect(nginx).toMatch(
+      /~\^\/manifest\\\.webmanifest\$\s+"no-cache, must-revalidate"/,
+    )
     expect(nginx).toContain('default_type application/manifest+json;')
     const csp = nginx.match(
       /add_header Content-Security-Policy "([^"]+)"/,

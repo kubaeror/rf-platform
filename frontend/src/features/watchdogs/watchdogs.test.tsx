@@ -1302,6 +1302,41 @@ describe('WatchdogsPage', () => {
     ).toBeInTheDocument()
   })
 
+  it('shows the unsupported browser note for WEBPUSH without fetching push config', async () => {
+    let configRequests = 0
+    server.use(
+      watchdogsHandler([]),
+      eventsHandler([]),
+      http.get('/api/v1/push/config', () => {
+        configRequests += 1
+        return HttpResponse.json({ enabled: true, vapid_public_key: 'A'.repeat(87) })
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Nowy watchdog',
+    })
+    await user.click(screen.getByRole('combobox', { name: 'Kanał' }))
+    await user.click(
+      await screen.findByRole('option', {
+        name: 'Powiadomienie w przeglądarce (WebPush)',
+      }),
+    )
+
+    expect(
+      await within(dialog).findByText(
+        'Powiadomienia w przeglądarce wymagają HTTPS i obsługi Web Push w tej przeglądarce.',
+      ),
+    ).toBeInTheDocument()
+    expect(configRequests).toBe(0)
+  })
+
   it('edits a WEBPUSH watchdog without a target endpoint and submits an empty endpoint', async () => {
     installPushSupport()
     let patched: { id: string; body: Record<string, unknown> } | null = null

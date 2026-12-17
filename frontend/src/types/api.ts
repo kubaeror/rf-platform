@@ -870,16 +870,6 @@ export interface PushSubscriptionsResponse {
   items: PushSubscriptionSummary[]
 }
 
-/** Payload accepted by `POST /api/v1/push/subscriptions`. */
-export interface PushSubscriptionCreateInput {
-  endpoint: string
-  keys: {
-    p256dh: string
-    auth: string
-  }
-  user_agent?: string
-}
-
 /** One row from the alert outbox as exposed to its owner or an admin. */
 export interface AlertEventSummary {
   id: string

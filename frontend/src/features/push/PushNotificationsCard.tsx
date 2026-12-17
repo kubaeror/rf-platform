@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
+import { ErrorState } from '@/components/data/error-state'
 import { LoadingState } from '@/components/data/loading-state'
 import { QueryState } from '@/components/data/query-state'
 import { Button } from '@/components/ui/button'
@@ -12,6 +13,7 @@ import {
   PUSH_MESSAGES,
   PushError,
   currentNotificationPermission,
+  hasLocalPushSubscription,
   isPushSupported,
   pushErrorMessage,
   subscribeToPush,
@@ -22,6 +24,8 @@ import {
   usePushConfig,
   usePushSubscriptions,
 } from './usePush'
+
+type LocalSubscriptionState = 'checking' | 'active' | 'inactive'
 
 function latestTimestamp(values: Array<string | null>): string | null {
   let latest: string | null = null
@@ -41,7 +45,29 @@ function latestTimestamp(values: Array<string | null>): string | null {
   return latest
 }
 
-function GrantedPushPanel() {
+function EnablePushAction({
+  description,
+  enabling,
+  onEnable,
+}: {
+  description: string
+  enabling: boolean
+  onEnable: () => void
+}) {
+  return (
+    <div className="flex min-w-0 flex-col items-start gap-3">
+      <p className="text-sm break-words text-muted-foreground">{description}</p>
+      <Button type="button" disabled={enabling} onClick={onEnable}>
+        {enabling ? 'Włączanie…' : 'Włącz powiadomienia w przeglądarce'}
+      </Button>
+      <p role="note" className="text-xs break-words text-muted-foreground">
+        {PUSH_MESSAGES.securityNote}
+      </p>
+    </div>
+  )
+}
+
+function GrantedPushPanel({ onUnsubscribed }: { onUnsubscribed: () => void }) {
   const subscriptionsQuery = usePushSubscriptions()
   const watchdogsQuery = useWatchdogs()
   const testWatchdog = useTestWatchdog()
@@ -77,14 +103,22 @@ function GrantedPushPanel() {
     try {
       await unsubscribeFromPush({ deleteServer: true })
       toast.success('Powiadomienia na tym urządzeniu zostały wyłączone.')
-      await queryClient.invalidateQueries({
-        queryKey: PUSH_SUBSCRIPTIONS_QUERY_KEY,
-      })
     } catch (error) {
-      toast.error(apiErrorMessage(error, PUSH_MESSAGES.unsubscribeFallback))
+      // The browser subscription is removed before the server cleanup call, so
+      // the device is locally disabled even when the API delete failed.
+      toast.error(
+        error instanceof PushError
+          ? PUSH_MESSAGES.unsubscribeFallback
+          : apiErrorMessage(error, PUSH_MESSAGES.unsubscribeFallback),
+      )
     } finally {
       setUnsubscribing(false)
     }
+
+    onUnsubscribed()
+    await queryClient
+      .invalidateQueries({ queryKey: PUSH_SUBSCRIPTIONS_QUERY_KEY })
+      .catch(() => undefined)
   }
 
   return (
@@ -120,30 +154,47 @@ function GrantedPushPanel() {
           </div>
         </dl>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {activeWebpushWatchdog ? (
+        <div className="flex min-w-0 flex-col gap-2">
+          {watchdogsQuery.isPending ? (
+            <LoadingState variant="inline" />
+          ) : watchdogsQuery.isError ? (
+            <ErrorState
+              message={apiErrorMessage(
+                watchdogsQuery.error,
+                'Nie udało się pobrać listy watchdogów.',
+              )}
+              onRetry={() =>
+                watchdogsQuery.refetch({ throwOnError: true })
+              }
+            />
+          ) : null}
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            {!watchdogsQuery.isPending && !watchdogsQuery.isError ? (
+              activeWebpushWatchdog ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={testWatchdog.isPending}
+                  onClick={() => void handleTest()}
+                >
+                  Wyślij testowe powiadomienie
+                </Button>
+              ) : (
+                <p className="text-sm break-words text-muted-foreground">
+                  {PUSH_MESSAGES.createWatchdogHint}
+                </p>
+              )
+            ) : null}
             <Button
               type="button"
+              variant="outline"
               size="sm"
-              disabled={testWatchdog.isPending}
-              onClick={() => void handleTest()}
+              disabled={unsubscribing}
+              onClick={() => void handleUnsubscribe()}
             >
-              Wyślij testowe powiadomienie
+              {unsubscribing ? 'Wyłączanie…' : 'Wyłącz na tym urządzeniu'}
             </Button>
-          ) : (
-            <p className="text-sm break-words text-muted-foreground">
-              {PUSH_MESSAGES.createWatchdogHint}
-            </p>
-          )}
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={unsubscribing}
-            onClick={() => void handleUnsubscribe()}
-          >
-            {unsubscribing ? 'Wyłączanie…' : 'Wyłącz na tym urządzeniu'}
-          </Button>
+          </div>
         </div>
 
         <p role="note" className="text-xs break-words text-muted-foreground">
@@ -160,7 +211,28 @@ function SupportedPushCard() {
   const [permission, setPermission] = useState<NotificationPermission>(() =>
     currentNotificationPermission(),
   )
+  const [localState, setLocalState] = useState<LocalSubscriptionState>(() =>
+    currentNotificationPermission() === 'granted' ? 'checking' : 'inactive',
+  )
   const [enabling, setEnabling] = useState(false)
+  const configEnabled = configQuery.data?.enabled === true
+
+  useEffect(() => {
+    if (!configEnabled || permission !== 'granted' || localState !== 'checking') {
+      return
+    }
+
+    let cancelled = false
+    void hasLocalPushSubscription().then((active) => {
+      if (!cancelled) {
+        setLocalState(active ? 'active' : 'inactive')
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [configEnabled, permission, localState])
 
   async function handleEnable() {
     setEnabling(true)
@@ -174,18 +246,29 @@ function SupportedPushCard() {
       }
       await subscribeToPush(key)
       setPermission('granted')
+      setLocalState('active')
       toast.success('Powiadomienia w przeglądarce zostały włączone.')
       await queryClient.invalidateQueries({
         queryKey: PUSH_SUBSCRIPTIONS_QUERY_KEY,
       })
     } catch (error) {
-      const message = pushErrorMessage(error)
-      if (error instanceof PushError && error.code === 'permission_denied') {
+      const permissionDenied =
+        (error instanceof PushError && error.code === 'permission_denied') ||
+        currentNotificationPermission() === 'denied'
+
+      if (permissionDenied) {
         setPermission('denied')
       } else if (isPushSupported()) {
-        setPermission(currentNotificationPermission())
+        setPermission(
+          currentNotificationPermission() === 'granted'
+            ? 'granted'
+            : 'default',
+        )
       }
-      toast.error(message)
+      // A failed registration (or dismissed prompt) leaves the enable action
+      // available so the user can retry without a granted-only dead end.
+      setLocalState('inactive')
+      toast.error(pushErrorMessage(error))
     } finally {
       setEnabling(false)
     }
@@ -208,25 +291,24 @@ function SupportedPushCard() {
         <p className="text-sm break-words text-muted-foreground">
           {PUSH_MESSAGES.denied}
         </p>
-      ) : permission === 'default' ? (
-        <div className="flex min-w-0 flex-col items-start gap-3">
-          <p className="text-sm break-words text-muted-foreground">
-            Włącz powiadomienia, aby otrzymywać alerty watchdoga na tym
-            urządzeniu.
-          </p>
-          <Button
-            type="button"
-            disabled={enabling}
-            onClick={() => void handleEnable()}
-          >
-            {enabling ? 'Włączanie…' : 'Włącz powiadomienia w przeglądarce'}
-          </Button>
-          <p role="note" className="text-xs break-words text-muted-foreground">
-            {PUSH_MESSAGES.securityNote}
-          </p>
-        </div>
+      ) : permission === 'granted' && localState === 'checking' ? (
+        <LoadingState variant="inline" />
+      ) : permission === 'granted' && localState === 'active' ? (
+        <GrantedPushPanel
+          onUnsubscribed={() => {
+            setLocalState('inactive')
+          }}
+        />
       ) : (
-        <GrantedPushPanel />
+        <EnablePushAction
+          description={
+            permission === 'default'
+              ? 'Włącz powiadomienia, aby otrzymywać alerty watchdoga na tym urządzeniu.'
+              : 'Powiadomienia na tym urządzeniu są wyłączone. Włącz je ponownie, aby otrzymywać alerty.'
+          }
+          enabling={enabling}
+          onEnable={() => void handleEnable()}
+        />
       )}
     </QueryState>
   )

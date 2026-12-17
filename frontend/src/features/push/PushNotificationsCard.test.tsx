@@ -106,9 +106,19 @@ function installPushEnvironment({
   supported = true,
 } = {}) {
   const subscription = makePushSubscription()
+  let current = existing
+  if (existing) {
+    existing.unsubscribe = vi.fn(async () => {
+      current = null
+      return true
+    })
+  }
   const pushManager = {
-    getSubscription: vi.fn(async () => existing),
-    subscribe: vi.fn(async () => subscription),
+    getSubscription: vi.fn(async () => current),
+    subscribe: vi.fn(async () => {
+      current = subscription
+      return subscription
+    }),
   }
   const registration = { pushManager }
   const requestPermission = vi.fn(async () => permissionResult)
@@ -211,7 +221,22 @@ afterEach(() => {
 
 describe('PushNotificationsCard', () => {
   it('shows the unsupported/insecure message without calling the API', async () => {
+    let requests = 0
     installPushEnvironment({ supported: false })
+    server.use(
+      http.get('/api/v1/push/config', () => {
+        requests += 1
+        return HttpResponse.json(DISABLED_CONFIG)
+      }),
+      http.get('/api/v1/push/subscriptions', () => {
+        requests += 1
+        return HttpResponse.json({ items: [] })
+      }),
+      http.get('/api/v1/watchdogs', () => {
+        requests += 1
+        return HttpResponse.json({ items: [], total: 0, limit: 50, offset: 0 })
+      }),
+    )
 
     renderCard()
 
@@ -231,6 +256,8 @@ describe('PushNotificationsCard', () => {
         name: 'Włącz powiadomienia w przeglądarce',
       }),
     ).not.toBeInTheDocument()
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(requests).toBe(0)
   })
 
   it('shows a loading indicator while the server config is pending', async () => {
@@ -367,6 +394,38 @@ describe('PushNotificationsCard', () => {
     ).toBeInTheDocument()
   })
 
+  it('keeps the enable action when the permission prompt is dismissed', async () => {
+    installPushEnvironment({
+      permission: 'default',
+      permissionResult: 'default',
+    })
+    server.use(configHandler(ENABLED_CONFIG))
+
+    renderCard()
+
+    const enable = await screen.findByRole('button', {
+      name: 'Włącz powiadomienia w przeglądarce',
+    })
+    const user = userEvent.setup()
+    await user.click(enable)
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith(
+        'Nie przyznano zgody na powiadomienia. Kliknij ponownie, aby zaakceptować prośbę przeglądarki.',
+      )
+    })
+    expect(
+      screen.getByRole('button', {
+        name: 'Włącz powiadomienia w przeglądarce',
+      }),
+    ).toBeEnabled()
+    expect(
+      screen.queryByText(
+        'Zablokowano powiadomienia w tej przeglądarce — zmień uprawnienia w ustawieniach przeglądarki.',
+      ),
+    ).not.toBeInTheDocument()
+  })
+
   it('shows a Polish error toast and denied state when permission is refused', async () => {
     installPushEnvironment({
       permission: 'default',
@@ -485,6 +544,150 @@ describe('PushNotificationsCard', () => {
     })
   })
 
+  it('shows the enable action when permission is granted but no browser subscription exists', async () => {
+    const env = installPushEnvironment({
+      permission: 'granted',
+      existing: null,
+    })
+    const items: PushSubscriptionSummary[] = []
+    server.use(
+      configHandler(ENABLED_CONFIG),
+      http.get('/api/v1/push/subscriptions', () =>
+        HttpResponse.json({ items }),
+      ),
+      http.post('/api/v1/push/subscriptions', () => {
+        items.push(SUMMARY_ONE)
+        return HttpResponse.json(SUMMARY_ONE, { status: 201 })
+      }),
+      watchdogsHandler([]),
+    )
+
+    renderCard()
+
+    expect(
+      await screen.findByText(
+        'Powiadomienia na tym urządzeniu są wyłączone. Włącz je ponownie, aby otrzymywać alerty.',
+      ),
+    ).toBeInTheDocument()
+    const user = userEvent.setup()
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Włącz powiadomienia w przeglądarce',
+      }),
+    )
+
+    await waitFor(() => {
+      expect(toast.success).toHaveBeenCalledWith(
+        'Powiadomienia w przeglądarce zostały włączone.',
+      )
+    })
+    expect(env.pushManager.subscribe).toHaveBeenCalledTimes(1)
+    expect(
+      await screen.findByTestId('push-subscription-count'),
+    ).toHaveTextContent('1')
+  })
+
+  it('keeps the enable action after a failed registration and allows retry', async () => {
+    const env = installPushEnvironment({
+      permission: 'granted',
+      existing: null,
+    })
+    let posts = 0
+    const items: PushSubscriptionSummary[] = []
+    server.use(
+      configHandler(ENABLED_CONFIG),
+      http.get('/api/v1/push/subscriptions', () =>
+        HttpResponse.json({ items }),
+      ),
+      watchdogsHandler([]),
+      http.post('/api/v1/push/subscriptions', () => {
+        posts += 1
+        if (posts === 1) {
+          return HttpResponse.json(
+            { error: { code: 'internal_error', message: 'registration boom' } },
+            { status: 500 },
+          )
+        }
+        items.push(SUMMARY_ONE)
+        return HttpResponse.json(SUMMARY_ONE, { status: 201 })
+      }),
+    )
+
+    renderCard()
+
+    const user = userEvent.setup()
+    await user.click(
+      await screen.findByRole('button', {
+        name: 'Włącz powiadomienia w przeglądarce',
+      }),
+    )
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith(
+        'Wystąpił błąd serwera. Spróbuj ponownie później.',
+      )
+    })
+    const retry = await screen.findByRole('button', {
+      name: 'Włącz powiadomienia w przeglądarce',
+    })
+    expect(retry).toBeEnabled()
+    await user.click(retry)
+
+    await waitFor(() => expect(posts).toBe(2))
+    expect(
+      await screen.findByTestId('push-subscription-count'),
+    ).toHaveTextContent('1')
+    expect(env.pushManager.subscribe).toHaveBeenCalledTimes(1)
+  })
+
+  it('handles a watchdogs list error with retry without showing the create hint', async () => {
+    installPushEnvironment({
+      permission: 'granted',
+      existing: makePushSubscription(),
+    })
+    let calls = 0
+    server.use(
+      configHandler(ENABLED_CONFIG),
+      subscriptionsHandler([SUMMARY_ONE]),
+      http.get('/api/v1/watchdogs', () => {
+        calls += 1
+        if (calls === 1) {
+          return HttpResponse.json(
+            { error: { code: 'internal_error', message: 'watchdogs boom' } },
+            { status: 500 },
+          )
+        }
+        return HttpResponse.json({
+          items: [makeWebpushWatchdog()],
+          total: 1,
+          limit: 50,
+          offset: 0,
+        })
+      }),
+    )
+
+    renderCard()
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
+    )
+    expect(
+      screen.queryByText(
+        'Utwórz watchdoga z kanałem Powiadomienie w przeglądarce',
+      ),
+    ).not.toBeInTheDocument()
+    const user = userEvent.setup()
+    await user.click(
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
+    expect(
+      await screen.findByRole('button', {
+        name: 'Wyślij testowe powiadomienie',
+      }),
+    ).toBeInTheDocument()
+  })
+
   it('shows a Polish error when queueing the test alert fails', async () => {
     installPushEnvironment({ permission: 'granted', existing: makePushSubscription() })
     server.use(
@@ -515,17 +718,23 @@ describe('PushNotificationsCard', () => {
     })
   })
 
-  it('unsubscribes on this device and deletes the server subscription', async () => {
+  it('unsubscribes on this device, deletes the server subscription, and allows re-enabling', async () => {
     const existing = makePushSubscription()
-    installPushEnvironment({ permission: 'granted', existing })
+    const env = installPushEnvironment({ permission: 'granted', existing })
     let items: PushSubscriptionSummary[] = [SUMMARY_ONE]
     let deletedEndpoint: unknown = null
+    let subscribes = 0
     server.use(
       configHandler(ENABLED_CONFIG),
       http.get('/api/v1/push/subscriptions', () =>
         HttpResponse.json({ items }),
       ),
       watchdogsHandler([]),
+      http.post('/api/v1/push/subscriptions', () => {
+        subscribes += 1
+        items = [SUMMARY_ONE]
+        return HttpResponse.json(SUMMARY_ONE, { status: 201 })
+      }),
       http.post('/api/v1/push/unsubscribe', async ({ request }) => {
         deletedEndpoint = await request.json()
         items = []
@@ -544,14 +753,61 @@ describe('PushNotificationsCard', () => {
 
     await waitFor(() => expect(deletedEndpoint).toEqual({ endpoint: ENDPOINT }))
     expect(existing.unsubscribe).toHaveBeenCalledTimes(1)
-    await waitFor(() => {
-      expect(
-        screen.getByTestId('push-subscription-count'),
-      ).toHaveTextContent('0')
-    })
     expect(toast.success).toHaveBeenCalledWith(
       'Powiadomienia na tym urządzeniu zostały wyłączone.',
     )
+    const enableAgain = await screen.findByRole('button', {
+      name: 'Włącz powiadomienia w przeglądarce',
+    })
+    expect(enableAgain).toBeEnabled()
+    expect(
+      screen.queryByRole('button', { name: 'Wyłącz na tym urządzeniu' }),
+    ).not.toBeInTheDocument()
+
+    await user.click(enableAgain)
+    await waitFor(() => expect(subscribes).toBe(1))
+    expect(
+      await screen.findByTestId('push-subscription-count'),
+    ).toHaveTextContent('1')
+    expect(env.pushManager.subscribe).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports a server cleanup failure instead of a false success and stays re-enableable', async () => {
+    const existing = makePushSubscription()
+    installPushEnvironment({ permission: 'granted', existing })
+    server.use(
+      configHandler(ENABLED_CONFIG),
+      subscriptionsHandler([SUMMARY_ONE]),
+      watchdogsHandler([]),
+      http.post('/api/v1/push/unsubscribe', () =>
+        HttpResponse.json(
+          { error: { code: 'internal_error', message: 'delete boom' } },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    renderCard()
+
+    const user = userEvent.setup()
+    await user.click(
+      await screen.findByRole('button', {
+        name: 'Wyłącz na tym urządzeniu',
+      }),
+    )
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith(
+        'Wystąpił błąd serwera. Spróbuj ponownie później.',
+      )
+    })
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(existing.unsubscribe).toHaveBeenCalledTimes(1)
+    expect(
+      await screen.findByRole('button', {
+        name: 'Włącz powiadomienia w przeglądarce',
+      }),
+    ).toBeEnabled()
   })
 
   it('shows a retry state when the subscriptions request fails', async () => {

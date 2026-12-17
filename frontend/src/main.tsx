@@ -7,7 +7,10 @@ import App from './App.tsx'
 import { AppProviders } from '@/app/AppProviders'
 import { RootErrorBoundary } from '@/app/RootErrorBoundary'
 import { createAppRouter } from '@/app/router'
-import { handlePushSubscriptionChange } from '@/features/push/push'
+import {
+  handlePushNavigationMessages,
+  handlePushSubscriptionChange,
+} from '@/features/push/push'
 import { registerServiceWorker } from '@/pwa/register'
 import { useTheme } from '@/theme/ThemeProvider'
 
@@ -19,6 +22,7 @@ function RootToaster() {
 
 registerServiceWorker()
 handlePushSubscriptionChange()
+handlePushNavigationMessages()
 
 const router = createAppRouter()
 

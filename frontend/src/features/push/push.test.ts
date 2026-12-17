@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { server } from '../../test/msw'
 import {
   PushError,
+  handlePushNavigationMessages,
   handlePushSubscriptionChange,
   isPushSupported,
   subscribeToPush,
@@ -87,17 +88,19 @@ function installPushEnvironment({
   registration,
   supported = true,
   secureContext = true,
+  ready,
 }: {
   permission?: NotificationPermission
   permissionResult?: NotificationPermission
   registration?: Record<string, unknown>
   supported?: boolean
   secureContext?: boolean
+  ready?: Promise<unknown>
 } = {}) {
   const requestPermission = vi.fn(async () => permissionResult)
   const listeners = new Map<string, Set<(event: MessageEvent) => void>>()
   const serviceWorker = {
-    ready: Promise.resolve(registration),
+    ready: ready ?? Promise.resolve(registration),
     addEventListener: vi.fn(
       (type: string, listener: (event: MessageEvent) => void) => {
         const set = listeners.get(type) ?? new Set()
@@ -321,6 +324,34 @@ describe('subscribeToPush', () => {
     })
   })
 
+  it('distinguishes a dismissed permission prompt from a denied one', async () => {
+    const registration = makeRegistration({})
+    installPushEnvironment({
+      registration,
+      permissionResult: 'default',
+    })
+
+    await expect(subscribeToPush(VAPID_PUBLIC_KEY)).rejects.toMatchObject({
+      name: 'PushError',
+      code: 'permission_not_granted',
+    })
+    expect(registration.pushManager.getSubscription).not.toHaveBeenCalled()
+  })
+
+  it('fails promptly when no service worker registration ever becomes ready', async () => {
+    installPushEnvironment({
+      registration: makeRegistration({}),
+      ready: new Promise(() => {}),
+    })
+
+    const started = Date.now()
+    await expect(subscribeToPush(VAPID_PUBLIC_KEY)).rejects.toMatchObject({
+      name: 'PushError',
+      code: 'service_worker_unavailable',
+    })
+    expect(Date.now() - started).toBeLessThan(2_000)
+  })
+
   it('rejects an invalid VAPID key before requesting permission', async () => {
     const registration = makeRegistration({})
     const { requestPermission } = installPushEnvironment({ registration })
@@ -426,7 +457,7 @@ describe('unsubscribeFromPush', () => {
     ).resolves.toBeUndefined()
   })
 
-  it('tolerates a server error or 401 during logout cleanup', async () => {
+  it('tolerates a 401 during logout cleanup', async () => {
     const subscription = makePushSubscription()
     const registration = makeRegistration({ existing: subscription })
     installPushEnvironment({ registration, permission: 'granted' })
@@ -442,6 +473,48 @@ describe('unsubscribeFromPush', () => {
     await expect(
       unsubscribeFromPush({ deleteServer: true }),
     ).resolves.toBeUndefined()
+  })
+
+  it('tolerates a network failure during logout cleanup', async () => {
+    const subscription = makePushSubscription()
+    const registration = makeRegistration({ existing: subscription })
+    installPushEnvironment({ registration, permission: 'granted' })
+    server.use(http.post('/api/v1/push/unsubscribe', () => HttpResponse.error()))
+
+    await expect(
+      unsubscribeFromPush({ deleteServer: true }),
+    ).resolves.toBeUndefined()
+  })
+
+  it('surfaces non-tolerated server cleanup errors to the caller', async () => {
+    const subscription = makePushSubscription()
+    const registration = makeRegistration({ existing: subscription })
+    installPushEnvironment({ registration, permission: 'granted' })
+    server.use(
+      http.post('/api/v1/push/unsubscribe', () =>
+        HttpResponse.json(
+          { error: { code: 'internal_error', message: 'delete boom' } },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    await expect(
+      unsubscribeFromPush({ deleteServer: true }),
+    ).rejects.toMatchObject({ status: 500 })
+  })
+
+  it('resolves promptly when the service worker ready promise never settles', async () => {
+    installPushEnvironment({
+      registration: makeRegistration({}),
+      ready: new Promise(() => {}),
+    })
+
+    const started = Date.now()
+    await expect(
+      unsubscribeFromPush({ deleteServer: true }),
+    ).resolves.toBeUndefined()
+    expect(Date.now() - started).toBeLessThan(2_000)
   })
 })
 
@@ -501,6 +574,47 @@ describe('handlePushSubscriptionChange', () => {
   it('does nothing when the service worker API is unavailable', () => {
     Reflect.deleteProperty(navigator, 'serviceWorker')
     const cleanup = handlePushSubscriptionChange()
+    expect(() => cleanup()).not.toThrow()
+  })
+})
+
+
+describe('handlePushNavigationMessages', () => {
+  it('navigates to validated same-origin paths and ignores unsafe targets', () => {
+    const { serviceWorker } = installPushEnvironment({
+      registration: makeRegistration({}),
+    })
+    const navigate = vi.fn()
+    const cleanup = handlePushNavigationMessages(navigate)
+
+    serviceWorker.dispatch('message', {
+      data: { type: 'rf-push-navigate', url: '/watchdogs?station=1' },
+    } as MessageEvent)
+    expect(navigate).toHaveBeenCalledWith('/watchdogs?station=1')
+
+    navigate.mockClear()
+    for (const url of [
+      'https://evil.example/phish',
+      '//evil.example/phish',
+      'javascript:alert(1)',
+      'data:text/html,boom',
+    ]) {
+      serviceWorker.dispatch('message', {
+        data: { type: 'rf-push-navigate', url },
+      } as MessageEvent)
+    }
+    expect(navigate).not.toHaveBeenCalled()
+
+    cleanup()
+    expect(serviceWorker.removeEventListener).toHaveBeenCalledWith(
+      'message',
+      expect.any(Function),
+    )
+  })
+
+  it('does nothing without service worker support', () => {
+    Reflect.deleteProperty(navigator, 'serviceWorker')
+    const cleanup = handlePushNavigationMessages(vi.fn())
     expect(() => cleanup()).not.toThrow()
   })
 })

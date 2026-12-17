@@ -1,4 +1,4 @@
-import { apiFetch } from '@/lib/api'
+import { ApiError, apiFetch } from '@/lib/api'
 import { apiErrorMessage } from '@/lib/apiErrors'
 import type {
   PushConfigResponse,
@@ -11,6 +11,8 @@ export const PUSH_MESSAGES = {
   disabled: 'Powiadomienia WebPush nie są skonfigurowane na serwerze.',
   denied:
     'Zablokowano powiadomienia w tej przeglądarce — zmień uprawnienia w ustawieniach przeglądarki.',
+  permissionDismissed:
+    'Nie przyznano zgody na powiadomienia. Kliknij ponownie, aby zaakceptować prośbę przeglądarki.',
   securityNote: 'Wylogowanie wyłącza subskrypcję na tym urządzeniu',
   createWatchdogHint:
     'Utwórz watchdoga z kanałem Powiadomienie w przeglądarce',
@@ -29,6 +31,88 @@ export class PushError extends Error {
     this.name = 'PushError'
     this.code = code
   }
+}
+
+export const SERVICE_WORKER_TIMEOUT_MS = 500
+
+function settleWithTimeout<T>(
+  operation: Promise<T>,
+  timeoutMs: number,
+): Promise<T | null> {
+  return new Promise((resolve) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true
+        resolve(null)
+      }
+    }, timeoutMs)
+
+    operation.then(
+      (value) => {
+        if (!settled) {
+          settled = true
+          clearTimeout(timer)
+          resolve(value)
+        }
+      },
+      () => {
+        if (!settled) {
+          settled = true
+          clearTimeout(timer)
+          resolve(null)
+        }
+      },
+    )
+  })
+}
+
+/**
+ * Resolve a ready service worker registration without ever waiting forever.
+ * When no worker is registered (dev, fixture builds, failed registration),
+ * `getRegistration()` returns undefined promptly and we skip the indefinitely
+ * pending `ready` promise; otherwise `ready` is raced against a short timeout.
+ */
+async function getServiceWorkerRegistration(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return null
+  }
+
+  const container = navigator.serviceWorker
+  if (typeof container.getRegistration === 'function') {
+    try {
+      const registration = await settleWithTimeout(
+        Promise.resolve(container.getRegistration()),
+        SERVICE_WORKER_TIMEOUT_MS,
+      )
+      if (registration) {
+        return registration
+      }
+      // No registration exists yet: awaiting `ready` would hang indefinitely.
+      return null
+    } catch {
+      return null
+    }
+  }
+
+  if (!container.ready || typeof container.ready.then !== 'function') {
+    return null
+  }
+
+  return settleWithTimeout(
+    Promise.resolve(container.ready),
+    SERVICE_WORKER_TIMEOUT_MS,
+  )
+}
+
+function isToleratedUnsubscribeError(error: unknown): boolean {
+  if (error instanceof ApiError) {
+    return error.status === 401
+  }
+  if (error instanceof Error) {
+    return error.name === 'TypeError' || error.name === 'AbortError'
+  }
+  return false
 }
 
 export function isPushSupported(): boolean {
@@ -130,17 +214,23 @@ export async function subscribeToPush(
 
   const applicationServerKey = urlBase64ToUint8Array(vapidPublicKey)
   const permission = await window.Notification.requestPermission()
-  if (permission !== 'granted') {
+  if (permission === 'denied') {
     throw new PushError(
       'permission_denied',
       `Notification permission was ${permission}`,
     )
   }
-
-  const registration = await navigator.serviceWorker.ready
-  if (!registration.pushManager) {
+  if (permission !== 'granted') {
     throw new PushError(
-      'unsupported',
+      'permission_not_granted',
+      `Notification permission was ${permission}`,
+    )
+  }
+
+  const registration = await getServiceWorkerRegistration()
+  if (!registration?.pushManager) {
+    throw new PushError(
+      'service_worker_unavailable',
       'PushManager is unavailable for this service worker',
     )
   }
@@ -178,36 +268,60 @@ export async function unsubscribeFromPush({
     return
   }
 
+  const registration = await getServiceWorkerRegistration()
+  if (!registration?.pushManager) {
+    return
+  }
+
+  const subscription = await registration.pushManager
+    .getSubscription()
+    .catch(() => null)
+  if (!subscription) {
+    return
+  }
+
+  const endpoint = subscription.endpoint
   try {
-    const registration = await navigator.serviceWorker.ready
-    if (!registration?.pushManager) {
-      return
-    }
+    await subscription.unsubscribe()
+  } catch {
+    // Best effort: continue to the server cleanup with the captured endpoint.
+  }
 
-    const subscription = await registration.pushManager.getSubscription()
-    if (!subscription) {
-      return
-    }
-
-    const endpoint = subscription.endpoint
+  if (deleteServer) {
     try {
-      await subscription.unsubscribe()
-    } catch {
-      // Best effort: continue to the server cleanup with the captured endpoint.
-    }
-
-    if (deleteServer) {
-      try {
-        await apiFetch<void>('/api/v1/push/unsubscribe', {
-          method: 'POST',
-          body: { endpoint },
-        })
-      } catch {
-        // Logout must proceed even if the session expired or the network failed.
+      await apiFetch<void>('/api/v1/push/unsubscribe', {
+        method: 'POST',
+        body: { endpoint },
+      })
+    } catch (error) {
+      // Logout and expired sessions tolerate network/401 failures. Other API
+      // errors surface to the card so it does not report a false success.
+      if (!isToleratedUnsubscribeError(error)) {
+        throw error
       }
     }
+  }
+}
+
+/** Whether this browser currently holds an active PushSubscription. */
+export async function hasLocalPushSubscription(): Promise<boolean> {
+  if (!isPushSupported()) {
+    return false
+  }
+
+  const registration = await getServiceWorkerRegistration()
+  if (!registration?.pushManager) {
+    return false
+  }
+
+  try {
+    const subscription = await settleWithTimeout(
+      Promise.resolve(registration.pushManager.getSubscription()),
+      SERVICE_WORKER_TIMEOUT_MS,
+    )
+    return Boolean(subscription)
   } catch {
-    // No ready registration or push manager; nothing to clean up locally.
+    return false
   }
 }
 
@@ -256,10 +370,76 @@ export function handlePushSubscriptionChange(): () => void {
   }
 }
 
+function resolveSameOriginPath(raw: unknown): string | null {
+  if (typeof raw !== 'string' || typeof window === 'undefined') {
+    return null
+  }
+
+  const trimmed = raw.trim()
+  if (!trimmed || /^(?:javascript|data|vbscript):/i.test(trimmed)) {
+    return null
+  }
+
+  try {
+    const resolved = new URL(trimmed, window.location.origin)
+    if (resolved.origin !== window.location.origin) {
+      return null
+    }
+    return `${resolved.pathname}${resolved.search}${resolved.hash}`
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Handle the service worker's `rf-push-navigate` fallback message when a
+ * window client did not support `navigate()`. Only same-origin paths are
+ * accepted; cross-origin and script URLs are ignored.
+ */
+export function handlePushNavigationMessages(
+  navigate?: (url: string) => void,
+): () => void {
+  if (
+    typeof window === 'undefined' ||
+    typeof navigator === 'undefined' ||
+    !('serviceWorker' in navigator) ||
+    typeof navigator.serviceWorker.addEventListener !== 'function'
+  ) {
+    return () => {}
+  }
+
+  const listener = (event: MessageEvent) => {
+    const data = event.data as { type?: unknown; url?: unknown } | null
+    if (!data || data.type !== 'rf-push-navigate') {
+      return
+    }
+
+    const target = resolveSameOriginPath(data.url)
+    if (!target) {
+      return
+    }
+
+    if (navigate) {
+      navigate(target)
+    } else {
+      window.location.assign(target)
+    }
+  }
+
+  navigator.serviceWorker.addEventListener('message', listener)
+
+  return () => {
+    navigator.serviceWorker.removeEventListener('message', listener)
+  }
+}
+
 export function pushErrorMessage(error: unknown): string {
   if (error instanceof PushError) {
     if (error.code === 'permission_denied') {
       return PUSH_MESSAGES.denied
+    }
+    if (error.code === 'permission_not_granted') {
+      return PUSH_MESSAGES.permissionDismissed
     }
     if (error.code === 'unsupported') {
       return PUSH_MESSAGES.unsupported

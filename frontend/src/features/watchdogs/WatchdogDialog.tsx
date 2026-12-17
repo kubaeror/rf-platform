@@ -432,11 +432,13 @@ export function WatchdogDialog({
   const navigate = useNavigate()
   const createWatchdog = useCreateWatchdog()
   const updateWatchdog = useUpdateWatchdog()
-  const pushConfig = usePushConfig()
-
   const [name, setName] = useState('')
   const [channelType, setChannelType] =
     useState<WatchdogChannelType>('DISCORD_WEBHOOK')
+  const pushSupported = isPushSupported()
+  const pushConfig = usePushConfig({
+    enabled: open && channelType === 'WEBPUSH' && pushSupported,
+  })
   const [targetEndpoint, setTargetEndpoint] = useState('')
   const [targetDirty, setTargetDirty] = useState(false)
   const [areaEnabled, setAreaEnabled] = useState(false)
@@ -1110,11 +1112,15 @@ export function WatchdogDialog({
             >
               <p className="font-medium">Powiadomienie w przeglądarce</p>
               <p className="text-xs break-words text-muted-foreground">
-                {!isPushSupported()
+                {!pushSupported
                   ? PUSH_MESSAGES.unsupported
-                  : pushConfig.data?.enabled === false
-                    ? PUSH_MESSAGES.disabled
-                    : 'Włącz powiadomienia w sekcji «Powiadomienia przeglądarki» powyżej'}
+                  : pushConfig.isPending
+                    ? 'Sprawdzanie konfiguracji powiadomień…'
+                    : pushConfig.isError
+                      ? 'Nie udało się sprawdzić konfiguracji powiadomień. Spróbuj ponownie później.'
+                      : pushConfig.data?.enabled === false
+                        ? PUSH_MESSAGES.disabled
+                        : 'Włącz powiadomienia w sekcji «Powiadomienia przeglądarki» powyżej'}
               </p>
             </div>
           ) : (
