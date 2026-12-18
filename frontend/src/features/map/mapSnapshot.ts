@@ -14,6 +14,8 @@ const FALLBACK_ATTRIBUTION = '© autorzy OpenStreetMap (ODbL)'
 const SNAPSHOT_BAR_BACKGROUND = 'rgba(15, 23, 42, 0.78)'
 const SNAPSHOT_TEXT_COLOR = 'rgba(248, 250, 252, 1)'
 const RENDER_FALLBACK_MS = 500
+const NORTH_COLUMN_WIDTH = 40
+const MIN_FOOTER_MAP_FRACTION = 0.5
 
 function pad2(value: number): string {
   return String(value).padStart(2, '0')
@@ -47,11 +49,13 @@ export function formatSnapshotTimestamp(date: Date = new Date()): string {
 
 interface RenderableMap {
   once?: (type: string, listener: () => void) => unknown
+  off?: (type: string, listener: () => void) => unknown
   triggerRepaint?: () => void
   getCanvas: () => HTMLCanvasElement
   getCenter?: () => { lat: number; lng: number }
   getZoom?: () => number
   getPixelRatio?: () => number
+  getBearing?: () => number
 }
 
 function waitForRenderedFrame(map: RenderableMap): Promise<void> {
@@ -62,6 +66,7 @@ function waitForRenderedFrame(map: RenderableMap): Promise<void> {
   return new Promise((resolve) => {
     let settled = false
     let timer: ReturnType<typeof setTimeout> | null = null
+    let subscription: { unsubscribe?: () => void } | undefined
 
     const finish = () => {
       if (settled) {
@@ -70,18 +75,62 @@ function waitForRenderedFrame(map: RenderableMap): Promise<void> {
       settled = true
       if (timer !== null) {
         clearTimeout(timer)
+        timer = null
+      }
+      try {
+        map.off?.('render', finish)
+      } catch {
+        // Cleanup is best-effort.
+      }
+      try {
+        const unsubscribe = subscription?.unsubscribe
+        if (typeof unsubscribe === 'function') {
+          unsubscribe.call(subscription)
+        }
+      } catch {
+        // Cleanup is best-effort.
       }
       resolve()
     }
 
     timer = setTimeout(finish, RENDER_FALLBACK_MS)
     try {
-      map.once?.('render', finish)
+      subscription = map.once?.('render', finish) as
+        | { unsubscribe?: () => void }
+        | undefined
       map.triggerRepaint?.()
     } catch {
       finish()
     }
   })
+}
+
+function breakLongWord(
+  ctx: CanvasRenderingContext2D,
+  word: string,
+  maxWidth: number,
+): string[] {
+  const chunks: string[] = []
+  let chunk = ''
+
+  for (const character of word) {
+    const candidate = chunk + character
+    if (
+      chunk !== '' &&
+      ctx.measureText(candidate).width > maxWidth
+    ) {
+      chunks.push(chunk)
+      chunk = character
+    } else {
+      chunk = candidate
+    }
+  }
+
+  if (chunk) {
+    chunks.push(chunk)
+  }
+
+  return chunks
 }
 
 function wrapText(
@@ -98,6 +147,20 @@ function wrapText(
   let current = ''
 
   for (const word of words) {
+    if (ctx.measureText(word).width > maxWidth) {
+      if (current) {
+        lines.push(current)
+        current = ''
+      }
+
+      const chunks = breakLongWord(ctx, word, maxWidth)
+      if (chunks.length > 0) {
+        lines.push(...chunks.slice(0, -1))
+        current = chunks[chunks.length - 1]!
+      }
+      continue
+    }
+
     const candidate = current ? `${current} ${word}` : word
     if (current === '' || ctx.measureText(candidate).width <= maxWidth) {
       current = candidate
@@ -133,9 +196,12 @@ function truncateText(
 
 /**
  * Capture the rendered MapLibre canvas as a PNG blob with a semi-transparent
- * footer (attributions, local timestamp, scale bar and north arrow) plus an
- * optional title. The map is created with `preserveDrawingBuffer: true` so the
- * WebGL canvas stays readable between frames.
+ * footer (all active attributions, local timestamp, scale bar and bearing-aware
+ * north arrow) plus an optional title. The map is created with
+ * `preserveDrawingBuffer: true` so the WebGL canvas stays readable between
+ * frames. Every attribution line is kept: if the footer becomes taller than
+ * half the source canvas, the PNG is extended downward instead of truncating
+ * legal text.
  */
 export async function captureMapSnapshot(
   map: MapLibreMap,
@@ -172,6 +238,11 @@ export async function captureMapSnapshot(
     typeof rawRatio === 'number' && Number.isFinite(rawRatio) && rawRatio > 0
       ? rawRatio
       : 1
+  const rawBearing = renderable.getBearing?.()
+  const bearing =
+    typeof rawBearing === 'number' && Number.isFinite(rawBearing)
+      ? ((rawBearing % 360) + 360) % 360
+      : 0
 
   const output = document.createElement('canvas')
   output.width = width
@@ -189,14 +260,12 @@ export async function captureMapSnapshot(
     const attributionFont = 11 * pixelRatio
     const metaFont = 11 * pixelRatio
     const lineHeight = 15 * pixelRatio
-
-    ctx.drawImage(sourceCanvas, 0, 0, width, height)
-
-    const northColumnWidth = 32 * pixelRatio
+    const northColumnWidth = NORTH_COLUMN_WIDTH * pixelRatio
     const maxAttributionWidth = Math.max(
       40,
       width - padding * 2 - northColumnWidth,
     )
+
     ctx.font = `${attributionFont}px system-ui, sans-serif`
     const attributionText =
       options.attributions
@@ -207,7 +276,7 @@ export async function captureMapSnapshot(
       ctx,
       attributionText,
       maxAttributionWidth,
-    ).slice(0, 4)
+    )
 
     const metaHeight = 36 * pixelRatio
     const barHeight =
@@ -215,8 +284,17 @@ export async function captureMapSnapshot(
       attributionLines.length * lineHeight +
       metaHeight +
       padding
-    const barTop = height - barHeight
+    // Keep the map readable: extend the PNG below the map if the full legal
+    // footer would cover more than half of the source canvas.
+    const expandCanvas = barHeight > height * MIN_FOOTER_MAP_FRACTION
+    const outputHeight = expandCanvas ? height + barHeight : height
+    if (outputHeight !== height) {
+      output.height = outputHeight
+    }
 
+    ctx.drawImage(sourceCanvas, 0, 0, width, height)
+
+    const barTop = outputHeight - barHeight
     ctx.fillStyle = SNAPSHOT_BAR_BACKGROUND
     ctx.fillRect(0, barTop, width, barHeight)
 
@@ -232,7 +310,8 @@ export async function captureMapSnapshot(
       )
     })
 
-    const metaY = barTop + padding + attributionLines.length * lineHeight + 4 * pixelRatio
+    const metaY =
+      barTop + padding + attributionLines.length * lineHeight + 4 * pixelRatio
 
     ctx.font = `${metaFont}px system-ui, sans-serif`
     ctx.fillStyle = SNAPSHOT_TEXT_COLOR
@@ -279,22 +358,46 @@ export async function captureMapSnapshot(
       )
     }
 
-    // Simple north arrow on the right side of the bar.
-    const northX = width - padding - 10 * pixelRatio
-    const northTop = metaY + 2 * pixelRatio
+    // North arrow rotated to match MapLibre's map bearing (0 = north up).
+    const northX = width - padding - 16 * pixelRatio
+    const northCenterY = metaY + 24 * pixelRatio
+    const bearingRadians = (bearing * Math.PI) / 180
+    const northDx = -Math.sin(bearingRadians)
+    const northDy = -Math.cos(bearingRadians)
+    const perpDx = -northDy
+    const perpDy = northDx
+    const arrowHalfLength = 11 * pixelRatio
+    const tipX = northX + northDx * arrowHalfLength
+    const tipY = northCenterY + northDy * arrowHalfLength
+    const tailX = northX - northDx * arrowHalfLength
+    const tailY = northCenterY - northDy * arrowHalfLength
+    const headBaseX = tipX - northDx * 8 * pixelRatio
+    const headBaseY = tipY - northDy * 8 * pixelRatio
+    const headHalfWidth = 5 * pixelRatio
+
     ctx.fillStyle = SNAPSHOT_TEXT_COLOR
     ctx.strokeStyle = SNAPSHOT_TEXT_COLOR
     ctx.font = `bold ${metaFont}px system-ui, sans-serif`
     ctx.textAlign = 'center'
-    ctx.textBaseline = 'alphabetic'
-    ctx.fillText('N', northX, northTop + 10 * pixelRatio)
+    ctx.textBaseline = 'middle'
+    ctx.fillText(
+      'N',
+      northX + northDx * 17 * pixelRatio,
+      northCenterY + northDy * 17 * pixelRatio,
+    )
     ctx.beginPath()
-    ctx.moveTo(northX, northTop + 14 * pixelRatio)
-    ctx.lineTo(northX, northTop + 34 * pixelRatio)
-    ctx.moveTo(northX, northTop + 14 * pixelRatio)
-    ctx.lineTo(northX - 5 * pixelRatio, northTop + 22 * pixelRatio)
-    ctx.moveTo(northX, northTop + 14 * pixelRatio)
-    ctx.lineTo(northX + 5 * pixelRatio, northTop + 22 * pixelRatio)
+    ctx.moveTo(tailX, tailY)
+    ctx.lineTo(tipX, tipY)
+    ctx.moveTo(tipX, tipY)
+    ctx.lineTo(
+      headBaseX + perpDx * headHalfWidth,
+      headBaseY + perpDy * headHalfWidth,
+    )
+    ctx.moveTo(tipX, tipY)
+    ctx.lineTo(
+      headBaseX - perpDx * headHalfWidth,
+      headBaseY - perpDy * headHalfWidth,
+    )
     ctx.stroke()
 
     if (options.title?.trim()) {

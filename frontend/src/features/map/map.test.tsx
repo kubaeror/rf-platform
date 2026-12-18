@@ -6,7 +6,10 @@ import {
   waitFor,
   within,
 } from '@testing-library/react'
-import { createExpression } from '@maplibre/maplibre-gl-style-spec'
+import {
+  createExpression,
+  validateStyleMin,
+} from '@maplibre/maplibre-gl-style-spec'
 import { http, HttpResponse } from 'msw'
 import { createRef, useEffect, useState, type ReactNode } from 'react'
 import userEvent from '@testing-library/user-event'
@@ -208,6 +211,7 @@ const mocks = vi.hoisted(() => {
     unproject: vi.fn(() => ({ lat: 52, lon: 19 })),
     getCenter: vi.fn(() => ({ lat: 52.2, lng: 21.0 })),
     getZoom: vi.fn(() => 7),
+    getBearing: vi.fn(() => 0),
     getBounds: vi.fn(() => ({
       toArray: () => [
         [14, 49],
@@ -6063,6 +6067,71 @@ describe('BTS density layers', () => {
       const compiled = createExpression(expression as never, type)
       expect(compiled.result, type).toBe('success')
     }
+  })
+
+  it('validates the built BTS cluster layers with the full MapLibre style validator', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const layers = addedLayers()
+    const circles = layers.find(
+      (layer) => layer.id === LAYER_IDS.btsClusterCircles,
+    )
+    const labels = layers.find(
+      (layer) => layer.id === LAYER_IDS.btsClusterLabels,
+    )
+    expect(circles).toBeDefined()
+    expect(labels).toBeDefined()
+
+    const style = {
+      version: 8,
+      glyphs: 'https://example.test/{fontstack}/{range}.pbf',
+      sources: {
+        [SOURCE_IDS.btsClusters]: {
+          type: 'vector',
+          tiles: ['https://example.test/bts_clusters/{z}/{x}/{y}.mvt'],
+          tileSize: 512,
+          minzoom: BTS_CLUSTERS_MIN_ZOOM,
+          maxzoom: 9,
+        },
+      },
+      layers: [
+        { id: 'background', type: 'background' },
+        circles,
+        labels,
+      ],
+    }
+    const errors = validateStyleMin(style as never)
+    expect(errors.map((error) => error.message)).toEqual([])
+
+    // The pre-fix nested-zoom circle-radius shape must be rejected.
+    const invalid = {
+      ...style,
+      layers: [
+        { id: 'background', type: 'background' },
+        {
+          ...circles,
+          id: 'invalid-cluster-circles',
+          paint: {
+            ...circles?.paint,
+            'circle-radius': [
+              '+',
+              ['interpolate', ['linear'], ['zoom'], 5, 7, 9, 11],
+              [
+                'min',
+                12,
+                ['*', 2, ['sqrt', ['coalesce', ['get', 'count'], 1]]],
+              ],
+            ],
+          },
+        },
+      ],
+    }
+    const invalidErrors = validateStyleMin(invalid as never)
+    expect(invalidErrors.length).toBeGreaterThan(0)
+    expect(invalidErrors.map((error) => error.message).join(' ')).toMatch(
+      /zoom.*interpolate|interpolate|step/i,
+    )
   })
 
   it('orders the heatmap below clusters and the individual BTS sites', () => {

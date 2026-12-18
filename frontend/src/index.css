@@ -388,10 +388,15 @@
   max-width: 100%;
 }
 
+.rf-popup__link-icon {
+  flex-shrink: 0;
+}
+
 .rf-popup__links a {
   display: inline-flex;
   max-width: 100%;
   align-items: center;
+  gap: 0.3rem;
   padding: 0.2rem 0.45rem;
   border: 1px solid var(--border);
   border-radius: calc(var(--radius) * 0.6);

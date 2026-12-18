@@ -1052,7 +1052,15 @@ function renderContextLinksHtml(
         `<li><a href="${escapeHtml(href)}" target="_blank" ` +
           `rel="noopener noreferrer" ` +
           `aria-label="${escapeHtml(`${link.label} (otwiera nową kartę)`)}">` +
-          `${label}</a></li>`,
+          `<span>${label}</span>` +
+          '<svg class="rf-popup__link-icon" aria-hidden="true" ' +
+          'focusable="false" width="12" height="12" viewBox="0 0 24 24" ' +
+          'fill="none" stroke="currentColor" stroke-width="2" ' +
+          'stroke-linecap="round" stroke-linejoin="round">' +
+          '<path d="M15 3h6v6"></path>' +
+          '<path d="M10 14 21 3"></path>' +
+          '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>' +
+          '</svg></a></li>',
       ]
     })
     .join('')
@@ -1062,10 +1070,11 @@ function renderContextLinksHtml(
   }
 
   return (
-    '<div class="rf-popup__links">' +
+    '<section class="rf-popup__links" data-popup-context-links="true" ' +
+    'aria-label="Linki zewnętrzne">' +
     '<p class="rf-popup__links-title">Linki zewnętrzne</p>' +
     `<ul>${items}</ul>` +
-    '</div>'
+    '</section>'
   )
 }
 
@@ -1078,7 +1087,7 @@ export function withPopupContextLinks(
   html: string,
   options: { point?: { lat: number; lon: number } | null; zoom?: number } = {},
 ): string {
-  if (html.includes('rf-popup__links')) {
+  if (html.includes('data-popup-context-links="true"')) {
     return html
   }
 

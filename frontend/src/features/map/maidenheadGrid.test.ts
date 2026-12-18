@@ -163,7 +163,28 @@ describe('maidenheadGridForViewport', () => {
     }
   })
 
-  it('clamps bounds touching the poles and antimeridian safely', () => {
+  it('rejects wrapped or out-of-range antimeridian bounds instead of clamping', () => {
+    expect(
+      maidenheadGridForViewport(
+        { west: 179, south: 49, east: 181, north: 50 },
+        7,
+      ),
+    ).toEqual({ cells: [], lineFeatures: [] })
+    expect(
+      maidenheadGridForViewport(
+        { west: -190, south: 49, east: -170, north: 50 },
+        7,
+      ),
+    ).toEqual({ cells: [], lineFeatures: [] })
+    expect(
+      maidenheadGridForViewport(
+        { west: 14, south: 49, east: 24, north: 91 },
+        7,
+      ),
+    ).toEqual({ cells: [], lineFeatures: [] })
+  })
+
+  it('accepts bounds touching the poles and the 180° meridian safely', () => {
     const result = maidenheadGridForViewport(
       { west: 179.5, south: 89, east: 180, north: 90 },
       7,

@@ -35,6 +35,9 @@ function setupSnapshot(options: {
   now?: Date
   fireRender?: boolean
   pixelRatio?: number
+  bearing?: number
+  width?: number
+  height?: number
 } = {}) {
   const ctx = createContextMock()
   const blob = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], {
@@ -43,9 +46,11 @@ function setupSnapshot(options: {
   const outputCanvas = {
     width: 0,
     height: 0,
+    renderedHeight: 0,
     getContext: vi.fn(() => ctx),
     toBlob: vi.fn((callback: (value: Blob | null) => void, type: string) => {
       expect(type).toBe('image/png')
+      outputCanvas.renderedHeight = outputCanvas.height
       callback(blob)
     }),
   }
@@ -59,12 +64,16 @@ function setupSnapshot(options: {
     }) as typeof document.createElement,
   )
 
-  const sourceCanvas = { width: 800, height: 600 } as HTMLCanvasElement
+  const sourceCanvas = {
+    width: options.width ?? 800,
+    height: options.height ?? 600,
+  } as HTMLCanvasElement
   const renderCallbacks: Array<() => void> = []
   const map = {
     once: vi.fn((_type: string, callback: () => void) => {
       renderCallbacks.push(callback)
     }),
+    off: vi.fn(),
     triggerRepaint: vi.fn(() => {
       if (options.fireRender !== false) {
         renderCallbacks.shift()?.()
@@ -74,9 +83,10 @@ function setupSnapshot(options: {
     getCenter: vi.fn(() => ({ lat: 52.2297, lng: 21.0122 })),
     getZoom: vi.fn(() => 8),
     getPixelRatio: vi.fn(() => options.pixelRatio ?? 1),
+    getBearing: vi.fn(() => options.bearing ?? 0),
   } as unknown as MapLibreMap
 
-  return { ctx, blob, outputCanvas, sourceCanvas, map }
+  return { ctx, blob, outputCanvas, sourceCanvas, map, renderCallbacks }
 }
 
 afterEach(() => {
@@ -121,6 +131,7 @@ describe('captureMapSnapshot', () => {
 
     expect(result).toBe(blob)
     expect(map.once).toHaveBeenCalledWith('render', expect.any(Function))
+    expect(map.off).toHaveBeenCalledWith('render', expect.any(Function))
     expect(map.triggerRepaint).toHaveBeenCalledTimes(1)
     expect(ctx.drawImage).toHaveBeenCalledWith(
       sourceCanvas,
@@ -156,8 +167,8 @@ describe('captureMapSnapshot', () => {
     expect(outputCanvas.height).toBe(0)
   })
 
-  it('uses a fallback OpenStreetMap attribution and scales for device pixel ratio', async () => {
-    const { ctx, outputCanvas, map } = setupSnapshot({
+  it('uses a fallback OpenStreetMap attribution and scales for device pixel ratio, detaching the render listener on timeout', async () => {
+    const { ctx, outputCanvas, map, renderCallbacks } = setupSnapshot({
       pixelRatio: 2,
       fireRender: false,
     })
@@ -168,16 +179,126 @@ describe('captureMapSnapshot', () => {
       now: new Date(2026, 11, 14, 12, 5, 9),
     })
 
-    // Render event never fires; the fallback timeout still resolves.
+    // Render event never fires; the fallback timeout still resolves and cleans up.
     await vi.advanceTimersByTimeAsync(500)
     await expect(pending).resolves.toBeInstanceOf(Blob)
 
+    expect(map.off).toHaveBeenCalledWith('render', renderCallbacks[0])
     const allText = ctx.fillText.mock.calls
       .map((call) => String(call[0]))
       .join(' ')
     expect(allText).toContain('© autorzy OpenStreetMap (ODbL)')
+    expect(ctx.fillText.mock.calls[0]?.[1]).toBe(24)
+    expect(outputCanvas.renderedHeight).toBe(600)
     expect(outputCanvas.width).toBe(0)
     expect(outputCanvas.height).toBe(0)
+  })
+
+  it('wraps every long attribution without truncation and grows the PNG when the footer is tall', async () => {
+    const entries = Array.from(
+      { length: 8 },
+      (_, index) => `ENTRY_${index}_` + 'X'.repeat(120),
+    )
+    const { ctx, outputCanvas, map } = setupSnapshot({
+      width: 320,
+      height: 400,
+    })
+
+    await captureMapSnapshot(map, {
+      attributions: entries,
+      now: new Date(2026, 11, 14, 12, 5, 9),
+    })
+
+    const allText = ctx.fillText.mock.calls
+      .map((call) => String(call[0]))
+      .join('')
+    for (const entry of entries) {
+      expect(allText).toContain(entry)
+    }
+    expect(ctx.fillText.mock.calls.length).toBeGreaterThan(4)
+
+    const barCall = ctx.fillRect.mock.calls.find(
+      (call) => call[0] === 0 && call[2] === 320,
+    ) as [number, number, number, number] | undefined
+    expect(barCall).toBeDefined()
+    const barTop = barCall![1]
+    const barHeight = barCall![3]
+    expect(barHeight).toBeGreaterThan(4 * 15)
+    expect(barTop + barHeight).toBeLessThanOrEqual(outputCanvas.renderedHeight)
+    expect(outputCanvas.renderedHeight).toBeGreaterThan(400)
+    for (const call of ctx.fillText.mock.calls) {
+      const y = Number(call[2])
+      expect(y).toBeGreaterThanOrEqual(barTop)
+      expect(y).toBeLessThanOrEqual(outputCanvas.renderedHeight)
+    }
+    expect(outputCanvas.width).toBe(0)
+    expect(outputCanvas.height).toBe(0)
+  })
+
+  it('keeps every attribution on a narrow device-pixel-ratio-2 canvas', async () => {
+    const entries = Array.from(
+      { length: 6 },
+      (_, index) => `DPR2_${index}_` + 'Y'.repeat(90),
+    )
+    const { ctx, outputCanvas, map } = setupSnapshot({
+      width: 280,
+      height: 360,
+      pixelRatio: 2,
+    })
+
+    await captureMapSnapshot(map, {
+      attributions: entries,
+    })
+
+    const allText = ctx.fillText.mock.calls
+      .map((call) => String(call[0]))
+      .join('')
+    for (const entry of entries) {
+      expect(allText).toContain(entry)
+    }
+    expect(ctx.fillText.mock.calls[0]?.[1]).toBe(24)
+    expect(outputCanvas.renderedHeight).toBeGreaterThan(360)
+    expect(outputCanvas.width).toBe(0)
+    expect(outputCanvas.height).toBe(0)
+  })
+
+  it('keeps the north arrow upright at bearing 0 and rotates it for a non-zero bearing', async () => {
+    const upright = setupSnapshot({ bearing: 0 })
+    await captureMapSnapshot(upright.map, {
+      attributions: ['A'],
+    })
+    const uprightN = upright.ctx.fillText.mock.calls.find(
+      (call) => call[0] === 'N',
+    )
+    expect(uprightN?.[1]).toBeCloseTo(772, 5)
+    expect(uprightN?.[2]).toBeCloseTo(563, 5)
+
+    const rotated = setupSnapshot({ bearing: 90 })
+    await captureMapSnapshot(rotated.map, {
+      attributions: ['A'],
+    })
+    const rotatedN = rotated.ctx.fillText.mock.calls.find(
+      (call) => call[0] === 'N',
+    )
+    expect(rotatedN?.[1]).toBeCloseTo(755, 5)
+    expect(rotatedN?.[2]).toBeCloseTo(580, 5)
+
+    const linePoints = rotated.ctx.lineTo.mock.calls as Array<
+      [number, number]
+    >
+    const movePoints = rotated.ctx.moveTo.mock.calls as Array<
+      [number, number]
+    >
+    expect(
+      linePoints.some(
+        ([x, y]) => Math.abs(x - 761) < 1e-5 && Math.abs(y - 580) < 1e-5,
+      ),
+    ).toBe(true)
+    expect(
+      movePoints.some(
+        ([x, y]) => Math.abs(x - 783) < 1e-5 && Math.abs(y - 580) < 1e-5,
+      ),
+    ).toBe(true)
   })
 
   it('rejects when the canvas has no drawable size or toBlob returns null', async () => {

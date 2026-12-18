@@ -710,6 +710,11 @@ describe('context links in popups', () => {
     )
 
     expect(html).toContain('class="rf-popup__links"')
+    expect(html).toContain('data-popup-context-links="true"')
+    expect(html).toContain('<section class="rf-popup__links"')
+    expect(html).toContain('aria-label="Linki zewnętrzne"')
+    expect(html).toContain('class="rf-popup__link-icon"')
+    expect(html).toContain('aria-hidden="true"')
     expect(html).toContain('Linki zewnętrzne')
     expect(html).toContain(
       'href="https://gpsjam.org/?lat=52.22970&amp;lon=21.01220&amp;z=9"',
@@ -753,6 +758,7 @@ describe('withPopupContextLinks', () => {
     expect(once).toContain('Linki zewnętrzne')
     expect(once).toContain('https://gpsjam.org/?lat=52.22970&amp;lon=21.01220&amp;z=9')
     expect(once.match(/class="rf-popup__links"/g)).toHaveLength(1)
+    expect(once).toContain('data-popup-context-links="true"')
 
     expect(
       withPopupContextLinks(once, {
@@ -763,5 +769,14 @@ describe('withPopupContextLinks', () => {
     expect(withPopupContextLinks(base, { point: { lat: 95, lon: 0 } })).toBe(
       base,
     )
+
+    // Arbitrary text containing the class name must not suppress the section.
+    const tricky =
+      '<div class="rf-popup"><p>rf-popup__links mentioned in data</p></div>'
+    expect(
+      withPopupContextLinks(tricky, {
+        point: { lat: 52.2297, lon: 21.0122 },
+      }),
+    ).toContain('data-popup-context-links="true"')
   })
 })

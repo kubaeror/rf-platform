@@ -95,8 +95,8 @@ function lineKey(
 
 /**
  * Build the visible Maidenhead cells and the deduplicated grid lines for a
- * viewport. Invalid, degenerate, antimeridian-crossing or oversized bounds
- * return an empty grid.
+ * viewport. Invalid, out-of-range, degenerate, antimeridian-wrapping or
+ * oversized bounds return an empty grid.
  */
 export function maidenheadGridForViewport(
   bounds: MaidenheadBounds,
@@ -117,13 +117,17 @@ export function maidenheadGridForViewport(
     return emptyGrid()
   }
 
-  const clampedWest = Math.max(-180, west)
-  const clampedEast = Math.min(180, east)
-  const clampedSouth = Math.max(-90, south)
-  const clampedNorth = Math.min(90, north)
   if (
-    clampedWest >= clampedEast ||
-    clampedSouth >= clampedNorth
+    west < -180 ||
+    west > 180 ||
+    east < -180 ||
+    east > 180 ||
+    south < -90 ||
+    south > 90 ||
+    north < -90 ||
+    north > 90 ||
+    west >= east ||
+    south >= north
   ) {
     return emptyGrid()
   }
@@ -132,19 +136,19 @@ export function maidenheadGridForViewport(
   const epsilon = 1e-9
   const startCol = Math.max(
     0,
-    Math.floor((clampedWest + 180) / spec.cellWidth),
+    Math.floor((west + 180) / spec.cellWidth),
   )
   const endCol = Math.min(
     spec.cols - 1,
-    Math.max(0, Math.floor((clampedEast + 180 - epsilon) / spec.cellWidth)),
+    Math.max(0, Math.floor((east + 180 - epsilon) / spec.cellWidth)),
   )
   const startRow = Math.max(
     0,
-    Math.floor((clampedSouth + 90) / spec.cellHeight),
+    Math.floor((south + 90) / spec.cellHeight),
   )
   const endRow = Math.min(
     spec.rows - 1,
-    Math.max(0, Math.floor((clampedNorth + 90 - epsilon) / spec.cellHeight)),
+    Math.max(0, Math.floor((north + 90 - epsilon) / spec.cellHeight)),
   )
   if (startCol > endCol || startRow > endRow) {
     return emptyGrid()
