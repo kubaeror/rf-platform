@@ -36,6 +36,24 @@ for readability, and the digest is what Docker resolves. SeaweedFS is a
 Coolify one-click service, not a locally pinned database image; record the
 resolved SeaweedFS image digest in the release ticket when it changes.
 
+## Source onboarding
+
+Adding or enabling a data source requires the mandatory checklist in
+[`docs/runbooks/source-onboarding.md`](../docs/runbooks/source-onboarding.md):
+legal gate (`license_status` stays `pending` until written consent or verified
+terms are recorded), RODO minimization, isolated tables/worker/grant updates,
+API/MVT/UI gating on `enabled = true` and `license_status = 'approved'`, tests,
+and deployment review. New sources start with `enabled = false` and
+`license_status = 'pending'`; never enable a pending source.
+
+The `migrations` CI job runs `./scripts/check-source-catalog.sh` in the
+`Check source catalog gates` step after migrations and role bootstrap, using
+`OWNER_DATABASE_URL` (the script prefers `OWNER_DATABASE_URL` and falls back to
+`DATABASE_URL`). Run it locally with `make check-source-catalog`. Store
+`api_key_env` secrets only in the Coolify application environment, use a
+contactable user agent, and keep refresh intervals and daily budgets within
+the source's terms.
+
 ## CI-built images (deploy-only)
 
 The `images` job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)

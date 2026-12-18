@@ -417,6 +417,39 @@ require deploy/coolify.md "DRILL_DB"
 require deploy/coolify.md "does not use this endpoint"
 require deploy/coolify.md "post-launch-backlog.md"
 
+# Source onboarding runbook, catalog gate documentation, and Makefile target.
+require README.md "source-onboarding.md"
+require README.md "check-source-catalog.sh"
+require README.md "Check source catalog gates"
+require README.md "make check-source-catalog"
+require deploy/coolify.md "source-onboarding.md"
+require deploy/coolify.md "check-source-catalog.sh"
+require deploy/coolify.md "Check source catalog gates"
+require deploy/coolify.md "make check-source-catalog"
+require Makefile "check-source-catalog:"
+require docs/runbooks/source-onboarding.md "source_catalog"
+require docs/runbooks/source-onboarding.md "Bramka prawna"
+require docs/runbooks/source-onboarding.md "RODO"
+require docs/runbooks/source-onboarding.md "Architektura"
+require docs/runbooks/source-onboarding.md "API/MVT/UI"
+require docs/runbooks/source-onboarding.md "Testy"
+require docs/runbooks/source-onboarding.md "Deploy"
+require docs/runbooks/source-onboarding.md "Definition of done"
+require docs/runbooks/source-onboarding.md "- [ ]"
+require docs/runbooks/source-onboarding.md "enabled = false"
+require docs/runbooks/source-onboarding.md "license_status"
+require docs/runbooks/source-onboarding.md "privacy_review"
+require docs/runbooks/source-onboarding.md "api_key_env"
+require docs/runbooks/source-onboarding.md "fetch-runtime"
+require docs/runbooks/source-onboarding.md "worker-runtime"
+require docs/runbooks/source-onboarding.md "live-workers"
+require docs/runbooks/source-onboarding.md "#[sqlx::test]"
+require docs/runbooks/source-onboarding.md "Vitest"
+require docs/runbooks/source-onboarding.md "Playwright"
+require docs/runbooks/source-onboarding.md "axe"
+require docs/runbooks/source-onboarding.md "check-source-catalog.sh"
+require docs/runbooks/source-onboarding.md "OWNER_DATABASE_URL"
+
 # SESSION_SECRET and MAP_STYLE_URL were never read by the backend and were
 # removed. Keep them out of live docs; VITE_MAP_STYLE_LIGHT_URL and
 # VITE_MAP_STYLE_DARK_URL are the only allowed map-style variables because
@@ -451,6 +484,7 @@ check_links \
   docs/runbooks/restore-drill.md \
   docs/runbooks/ingest-operations.md \
   docs/runbooks/admin-audit.md \
+  docs/runbooks/source-onboarding.md \
   docs/runbooks/post-launch-backlog.md \
   frontend/README.md \
   data/geonames-pl-cities.README.md

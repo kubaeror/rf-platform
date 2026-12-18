@@ -260,6 +260,11 @@ jobs:
         env:
           OWNER_DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
 
+      - name: Check source catalog gates
+        run: ./scripts/check-source-catalog.sh
+        env:
+          OWNER_DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
+
       - name: Build API server for role smokes
         run: (cd backend && cargo build -p api-server)
 

@@ -71,6 +71,7 @@ rf-platform/
 ├── docs/
 │   └── runbooks/
 │       ├── post-launch-backlog.md # deferred production hardening + priority
+│       ├── source-onboarding.md # mandatory new-source onboarding checklist
 │       └── restore-drill.md # quarterly PostGIS/SeaweedFS restore drill
 ├── frontend/
 │   ├── Dockerfile          # Node 24 build -> Nginx runtime
@@ -87,6 +88,7 @@ rf-platform/
 │   ├── check-db-url.sh       # URL option parsing regression check
 │   ├── check-schema.sql
 │   ├── check-constraints.sql
+│   ├── check-source-catalog.sh # source_catalog onboarding gate
 │   ├── check-docs.sh
 │   ├── frontend-e2e.sh     # Playwright harness (API + preview build)
 │   ├── ingest-smoke.sh     # ingestor fixture smoke test
@@ -191,11 +193,19 @@ runner labels are required. The jobs are:
 | `test` | Rust formatting, clippy with `-D warnings`, workspace tests, build, `scripts/check-docs.sh`, and `scripts/backup-s3-verify-smoke.sh`. |
 | `frontend` | `npm ci`, lint (including jsx-a11y and colour rules), type-check, unit tests, production build, bundle budgets, and the fixture Playwright/axe suite (desktop, tablet, mobile, plus 360x800 and 1024x768 overflow projects). |
 | `lighthouse` | Fixture bundle built once with `VITE_FIXTURE_MODE=true`, Playwright Chromium, and Lighthouse CI performance/accessibility budgets for `/login`, `/map`, and `/bts` in desktop and mobile profiles (three runs, median assertions). |
-| `migrations` | Migrations, schema and constraint checks, least-privilege role bootstrap and smokes, and the ignored DB suites. |
+| `migrations` | Migrations, schema and constraint checks, least-privilege role bootstrap and smokes, `scripts/check-source-catalog.sh` source catalog gates, and the ignored DB suites. |
 | `docker` | Builds the API, frontend, ingestor, live workers, and watchdog images; asserts the API runs as uid 10001 and validates the frontend nginx configuration. |
 | `e2e` | PostGIS and Redis services, migrations, Playwright Chromium, and `make frontend-e2e`. |
 | `audit` | `cargo audit` with the documented `rustls-webpki` and optional-SQLite ignores, plus `npm audit --omit=dev`. |
 | `dependency-review` | Reviews dependency changes on pull requests and fails on high-severity additions; advisory until promoted to the required set. |
+
+The `migrations` job runs `./scripts/check-source-catalog.sh` in the
+`Check source catalog gates` step after migrations and role bootstrap, using
+`OWNER_DATABASE_URL`; the script prefers `OWNER_DATABASE_URL` and falls back to
+`DATABASE_URL`. Follow the mandatory
+[source onboarding runbook](docs/runbooks/source-onboarding.md) before adding
+or enabling any source, and run the same gate locally with
+`make check-source-catalog`.
 
 The `backup-restore` job also runs the PostGIS backup/restore smoke on every
 pull request and push to `Master` but is not part of the required
@@ -947,7 +957,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | Key | Purpose |
 | --- | --- |
 | `DATABASE_URL` | PostgreSQL connection string used by the API, `sqlx`, and scripts. In production each service uses its own role URL. |
-| `OWNER_DATABASE_URL` | Owner/migration connection string; used only by migrations, `scripts/bootstrap-db-roles.sh`, and `scripts/check-db-roles.sh`. |
+| `OWNER_DATABASE_URL` | Owner/migration connection string; used by migrations, `scripts/bootstrap-db-roles.sh`, `scripts/check-db-roles.sh`, and `scripts/check-source-catalog.sh` (preferred over `DATABASE_URL`). |
 | `RF_API_DATABASE_URL` | `rf_api` connection string used by `scripts/role-smoke.sh`. |
 | `RF_MAINT_DATABASE_URL` | `rf_maint` connection string for `api-server admin backfill-state`. |
 | `BACKUP_DATABASE_URL` | `rf_backup` connection string for the automated `pg_dump` backup job; the script refuses any other role. |
@@ -3093,7 +3103,8 @@ use Redis for the login limiter.
 Every regulatory station dataset keeps its license and source URL in
 `station_sources`; the Phase B open-data sources keep provenance in their own
 tables and the shared `source_catalog`. Derived output must preserve
-attribution.
+attribution. Before adding or enabling a source, complete the mandatory
+[source onboarding runbook](docs/runbooks/source-onboarding.md).
 
 | Source | Use | License / attribution |
 | --- | --- | --- |
