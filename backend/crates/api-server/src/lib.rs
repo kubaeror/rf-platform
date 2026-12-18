@@ -47,6 +47,10 @@ pub const EXPECTED_SCHEMA_VERSION: i64 = 53;
 #[derive(Clone)]
 pub struct AppState {
     pub db: sqlx::PgPool,
+    /// Single-connection pool reserved for `/ready` so request bursts cannot
+    /// starve readiness checks (or trigger a deploy rollback) by exhausting
+    /// the main request pool.
+    pub ready_db: sqlx::PgPool,
     pub redis: deadpool_redis::Pool,
     pub config: Arc<ApiConfig>,
     pub manual_store: manual_store::ManualImportStore,
@@ -77,7 +81,8 @@ impl AppState {
             .unwrap_or_else(|| ApiConfig::for_test().redis_url);
 
         let mut state = Self::from_config(Arc::new(ApiConfig::for_test_with_redis(redis_url)));
-        state.db = db;
+        state.db = db.clone();
+        state.ready_db = db;
         state
     }
 
@@ -87,6 +92,11 @@ impl AppState {
                 .acquire_timeout(Duration::from_millis(200))
                 .connect_lazy(&config.database_url)
                 .expect("lazy postgres pool"),
+            ready_db: sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .acquire_timeout(Duration::from_millis(200))
+                .connect_lazy(&config.database_url)
+                .expect("lazy readiness postgres pool"),
             redis: deadpool_redis::Config::from_url(&config.redis_url)
                 .create_pool(Some(deadpool_redis::Runtime::Tokio1))
                 .expect("redis pool"),
@@ -226,7 +236,7 @@ async fn health() -> Json<Value> {
 
 async fn ready(State(state): State<AppState>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let check = async {
-        sqlx::query("SELECT 1").execute(&state.db).await?;
+        sqlx::query("SELECT 1").execute(&state.ready_db).await?;
 
         // Readiness includes the schema version: traffic must never reach an
         // API whose binary expects migrations the database has not applied.
@@ -234,7 +244,7 @@ async fn ready(State(state): State<AppState>) -> Result<Json<Value>, (StatusCode
         // distinguish a migration-table problem from an unreachable database.
         let version: Option<i64> =
             sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations WHERE success")
-                .fetch_one(&state.db)
+                .fetch_one(&state.ready_db)
                 .await
                 .map_err(|error| {
                     tracing::error!(%error, "database schema version query failed");
@@ -256,7 +266,7 @@ async fn ready(State(state): State<AppState>) -> Result<Json<Value>, (StatusCode
         Ok::<(), anyhow::Error>(())
     };
 
-    match tokio::time::timeout(Duration::from_secs(2), check).await {
+    match tokio::time::timeout(Duration::from_secs(4), check).await {
         Ok(Ok(())) => Ok(Json(json!({"status": "ready", "db": "ok", "redis": "ok"}))),
         _ => Err((
             StatusCode::SERVICE_UNAVAILABLE,
