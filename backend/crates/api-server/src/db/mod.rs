@@ -3,6 +3,7 @@ pub mod amateur;
 pub mod analytics;
 pub mod aprs;
 pub mod aviation;
+pub mod backup_runs;
 pub mod broadcast;
 pub mod bts;
 pub mod bts_admin;

@@ -1152,13 +1152,14 @@ async fn gauges_report_seeded_sources_workers_ingest_and_pending_alerts(pool: Pg
         .expect("insert alert event");
     }
 
-    // Task 9 has not added backup_runs yet; gauge collection must not require it.
+    // Migration 0057 creates backup_runs; an empty table emits 0 for both
+    // kinds so the stale-backup alert fires when no successful run exists.
     let backup_table: Option<String> =
         sqlx::query_scalar("SELECT to_regclass('public.backup_runs')::text")
             .fetch_one(&pool)
             .await
             .expect("check backup_runs table");
-    assert_eq!(backup_table, None);
+    assert_eq!(backup_table.as_deref(), Some("backup_runs"));
 
     let body = scrape(&router, TOKEN).await;
 
@@ -1193,10 +1194,77 @@ async fn gauges_report_seeded_sources_workers_ingest_and_pending_alerts(pool: Pg
         sample_value(&body, "rf_alert_events_pending_total", &[]),
         Some(2.0)
     );
+    for kind in ["POSTGIS", "SEAWEEDFS"] {
+        assert_eq!(
+            sample_value(&body, BACKUP_LAST_SUCCESS_METRIC, &[("kind", kind)]),
+            Some(0.0),
+            "missing successful {kind} backup must report 0"
+        );
+    }
 
     // Gauge labels stay low-cardinality (no source/worker names or user data).
     assert!(!body.contains("METRICS_FRESH"));
     assert!(!body.contains("metrics_worker_healthy"));
     assert!(!body.contains("metrics-gauge-user"));
     assert!(!body.contains(watchdog_id.to_string().as_str()));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn backup_gauges_report_latest_success_per_kind_and_zero_when_missing(pool: PgPool) {
+    let _guard = serial_metrics_test().await;
+    let handle = metrics::install_recorder().expect("install recorder");
+    let now = Utc
+        .with_ymd_and_hms(2026, 12, 18, 12, 0, 0)
+        .single()
+        .expect("timestamp");
+
+    sqlx::query("DELETE FROM backup_runs")
+        .execute(&pool)
+        .await
+        .expect("clear backup runs");
+
+    let insert_run = |kind: &'static str, status: &'static str, finished: chrono::DateTime<Utc>| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO backup_runs
+                     (backup_kind, status, started_at, finished_at, size_bytes, error)
+                 VALUES ($1, $2, $3 - interval '5 minutes', $3, 1024, NULL)",
+            )
+            .bind(kind)
+            .bind(status)
+            .bind(finished)
+            .execute(&pool)
+            .await
+            .expect("insert backup run");
+        }
+    };
+
+    let latest_postgis_success = now - chrono::Duration::hours(2);
+    insert_run("POSTGIS", "SUCCESS", now - chrono::Duration::hours(10)).await;
+    insert_run("POSTGIS", "SUCCESS", latest_postgis_success).await;
+    // Newer failures and a never-succeeded kind must not change the latest
+    // SUCCESS timestamp; a never-succeeded kind reports 0.
+    insert_run("POSTGIS", "FAILED", now - chrono::Duration::hours(1)).await;
+    insert_run("SEAWEEDFS", "FAILED", now - chrono::Duration::minutes(30)).await;
+
+    metrics::collect_backup_gauges(&pool, now).await;
+    let rendered = handle.render();
+    assert_eq!(
+        sample_value(
+            &rendered,
+            BACKUP_LAST_SUCCESS_METRIC,
+            &[("kind", "POSTGIS")]
+        ),
+        Some(latest_postgis_success.timestamp() as f64)
+    );
+    assert_eq!(
+        sample_value(
+            &rendered,
+            BACKUP_LAST_SUCCESS_METRIC,
+            &[("kind", "SEAWEEDFS")]
+        ),
+        Some(0.0)
+    );
 }

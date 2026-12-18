@@ -106,6 +106,13 @@ interface SloFixture {
     success_percent: number | null
     recent_failures: Array<Record<string, unknown>>
   }
+  backups: {
+    rpo_hours: number
+    stale_after_secs: number
+    postgis: Record<string, unknown> | null
+    seaweedfs: Record<string, unknown> | null
+    recent_runs: Array<Record<string, unknown>>
+  }
 }
 
 describe('fixture server admin SLO endpoint', () => {
@@ -139,6 +146,7 @@ describe('fixture server admin SLO endpoint', () => {
     const payload = response.body as SloFixture
 
     expect(Object.keys(payload).sort()).toEqual([
+      'backups',
       'generated_at',
       'ingest',
       'sources',
@@ -244,6 +252,46 @@ describe('fixture server admin SLO endpoint', () => {
       'id',
       'snapshot_date',
       'source_type',
+    ])
+
+    expect(Object.keys(payload.backups).sort()).toEqual([
+      'postgis',
+      'recent_runs',
+      'rpo_hours',
+      'seaweedfs',
+      'stale_after_secs',
+    ])
+    expect(payload.backups.rpo_hours).toBe(24)
+    expect(payload.backups.stale_after_secs).toBe(93_600)
+    expect(payload.backups.postgis).toMatchObject({
+      kind: 'POSTGIS',
+      status: 'SUCCESS',
+      stale: false,
+    })
+    expect(payload.backups.seaweedfs).toMatchObject({
+      kind: 'SEAWEEDFS',
+      status: 'SUCCESS',
+      stale: true,
+    })
+    expect(Object.keys(payload.backups.postgis ?? {}).sort()).toEqual([
+      'age_seconds',
+      'error',
+      'finished_at',
+      'kind',
+      'size_bytes',
+      'stale',
+      'started_at',
+      'status',
+    ])
+    expect(payload.backups.recent_runs).toHaveLength(3)
+    expect(Object.keys(payload.backups.recent_runs[0]).sort()).toEqual([
+      'error',
+      'finished_at',
+      'id',
+      'kind',
+      'size_bytes',
+      'started_at',
+      'status',
     ])
 
     const serialized = JSON.stringify(payload)

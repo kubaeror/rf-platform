@@ -102,7 +102,7 @@ the restored data came from production.
       plus the restored database, and at least twice the SeaweedFS archive for
       the extraction.
 - [ ] The image and migrations match the dump. Migrations are forward-only;
-      the API binary reports `EXPECTED_SCHEMA_VERSION` (currently 56) and
+      the API binary reports `EXPECTED_SCHEMA_VERSION` (currently 57) and
       refuses readiness when the database is behind.
 - [ ] The restored PostgreSQL major version matches production (18). The
       schema checks assert exact `pg_get_expr` strings for generated columns
@@ -240,6 +240,7 @@ UNION ALL SELECT 'bts_site_members', count(*) FROM bts_site_members
 UNION ALL SELECT 'bts_site_aliases', count(*) FROM bts_site_aliases
 UNION ALL SELECT 'bts_operator_mnc_aliases', count(*) FROM bts_operator_mnc_aliases
 UNION ALL SELECT 'bts_match_overrides', count(*) FROM bts_match_overrides
+UNION ALL SELECT 'backup_runs', count(*) FROM backup_runs
 UNION ALL SELECT 'users', count(*) FROM users;
 SQL
 ```
@@ -298,7 +299,7 @@ Accept the restore only when:
 
 - `postgis_full_version()` returns a PostGIS 3.7 build;
 - the newest `_sqlx_migrations` row is the version the deployed binary expects
-  (currently 56) and `success` is true;
+  (currently 57) and `success` is true;
 - table counts are plausible for the dump date or match the source counts
   recorded before the drill. A zero count on every table means the wrong dump
   or a partial restore;
@@ -370,6 +371,16 @@ Accept the restore only when:
 - `DVREF` is present with `enabled=false` and no `amateur_*` rows. Zero DVRef
   rows are expected because the source is callsign-gated; do not "fix" the
   restore by enabling it or inventing data.
+
+`backup_runs` (migration `0057`) is the append-only backup status history. A
+restored database from a fresh backup should contain earlier POSTGIS/SEAWEEDFS
+status rows; the dump is taken before the job appends its own terminal row, so
+an empty table is valid only for a dump taken before backup status recording
+was deployed. The status history is operational metadata only and does not
+replace the object-store and healthcheck checks in
+[`deploy/coolify.md`](../../deploy/coolify.md#backups). The restored staging
+API's `/admin/slo` page should render the backup cards and recent-runs table
+once the runtime role can read `backup_runs`.
 
 Do not copy production users, sessions, watchdog targets, community reports,
 or alert bodies into a shared record. The counts are enough.

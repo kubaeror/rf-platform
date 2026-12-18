@@ -65,7 +65,8 @@ rf-platform/
 │   │   ├── backup-postgis.sh
 │   │   ├── restore-postgis.sh
 │   │   ├── backup-seaweedfs.sh
-│   │   └── lib-db.sh       # synced copy of scripts/lib-db.sh
+│   │   ├── lib-db.sh       # synced copy of scripts/lib-db.sh
+│   │   └── lib-status.sh   # fail-open backup_runs status recorder
 │   └── db/
 │       └── README.md       # per-service roles and grant matrix
 ├── docs/
@@ -173,7 +174,8 @@ rf-platform/
     │   ├── 0053_api_request_log.sql
     │   ├── 0054_notification_center.sql
     │   ├── 0055_satellite_pass_watch.sql
-    │   └── 0056_search_indexes.sql
+    │   ├── 0056_search_indexes.sql
+    │   └── 0057_backup_runs.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -214,9 +216,11 @@ The `migrations` job runs `./scripts/check-source-catalog.sh` in the
 or enabling any source, and run the same gate locally with
 `make check-source-catalog`.
 
-The `backup-restore` job also runs the PostGIS backup/restore smoke on every
-pull request and push to `Master` but is not part of the required
-branch-protection set.
+The `backup-restore` job also runs the PostGIS backup/restore smoke and
+SeaweedFS smoke on every pull request and push to `Master` but is not part of
+the required branch-protection set; the smoke asserts PostGIS/SeaweedFS
+`backup_runs` SUCCESS/FAILED recording, error truncation/redaction, and
+fail-open behavior when status insertion is denied.
 
 The `lighthouse` job runs on every pull request and push to `Master`. It builds
 the fixture bundle once with `VITE_FIXTURE_MODE=true`, then runs the desktop and
@@ -1057,7 +1061,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `OWNER_DATABASE_URL` | Owner/migration connection string; used by migrations, `scripts/bootstrap-db-roles.sh`, `scripts/check-db-roles.sh`, and `scripts/check-source-catalog.sh` (preferred over `DATABASE_URL`). |
 | `RF_API_DATABASE_URL` | `rf_api` connection string used by `scripts/role-smoke.sh`. |
 | `RF_MAINT_DATABASE_URL` | `rf_maint` connection string for `api-server admin backfill-state`. |
-| `BACKUP_DATABASE_URL` | `rf_backup` connection string for the automated `pg_dump` backup job; the script refuses any other role. |
+| `BACKUP_DATABASE_URL` | `rf_backup` connection string for the automated `pg_dump`/SeaweedFS backup jobs and their append-only `backup_runs` status inserts; the scripts refuse any other role for the dump. |
 | `BACKUP_S3_ENDPOINT` | S3-compatible endpoint for PostGIS and SeaweedFS backups (separate bucket/prefix from `rf-raw`). |
 | `BACKUP_S3_REGION` | S3 region for backups; falls back to `AWS_DEFAULT_REGION`. |
 | `BACKUP_S3_BUCKET` | Off-host bucket for backups, for example `rf-backups`. |
@@ -1149,7 +1153,7 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0056` (`EXPECTED_SCHEMA_VERSION` 56).
+The current schema is migration `0057` (`EXPECTED_SCHEMA_VERSION` 57).
 Migration `0045` adds only read-path indexes for the changes feed and
 historical station diff (snapshot/date/station indexes on the state-history
 tables and `bts_site_events`; no grant changes). Migration `0046` adds the
@@ -1223,6 +1227,22 @@ functions with the writing role's privileges, while `rf_api` also executes
 INDEX` builds inside the SQLx transaction, so schedule a maintenance window on
 a populated database (especially for `stations`); no new tables, roles, or
 sequences are introduced. The benchmark helper is `scripts/bench-search.sh`.
+Migration `0057_backup_runs.sql` adds the append-only `backup_runs` table
+(`backup_kind` POSTGIS/SEAWEEDFS, `status` RUNNING/SUCCESS/FAILED,
+`started_at`/`finished_at`, `size_bytes`, bounded `error` ≤ 1000 chars,
+`created_at`, and `backup_runs_kind_finished_idx`). `rf_backup` may `SELECT`
+and `INSERT` only (never `UPDATE`/`DELETE`/`TRUNCATE`) plus `USAGE`/`SELECT`
+on `backup_runs_id_seq`; `rf_api` may `SELECT` only; `rf_ingestor`, `rf_live`,
+`rf_watchdog`, `rf_maint`, `rf_bts_matcher`, and PUBLIC are denied on table
+and sequence. `deploy/backup/lib-status.sh` records one final row per run
+(SUCCESS after upload/write+verification with measured size, FAILED with a
+safe truncated/redacted error) and is fail-open: a status failure logs a
+warning and never changes the backup exit status or logs `BACKUP_DATABASE_URL`.
+`/api/v1/admin/slo` exposes the latest SUCCESS per kind (24 h RPO, stale after
+26 h = `93600` s), and up to ten recent runs; no successful run returns
+`null` per kind. `/metrics` emits
+`rf_backup_last_success_timestamp_seconds{kind}` from the latest SUCCESS per
+kind (or `0` when none exists). No new roles are introduced.
 The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
 rows, and the `/admin/data-status` worker list has the same 39 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
@@ -1411,7 +1431,10 @@ service role with `TEMP`; every other role has it revoked, as does `PUBLIC`.
 `rf_unaccent(text)` (migration 0056; expression-index writes for stations and
 `bts_sites` need it), while `similarity()` is used by `rf_api` ranking and
 `rf_live`, `rf_watchdog`, `rf_backup`, `rf_maint`, and `PUBLIC` have no
-EXECUTE on `rf_unaccent`.
+EXECUTE on `rf_unaccent`. For migration 0057, `rf_backup` may append to
+`backup_runs` (`SELECT`/`INSERT` only, no `UPDATE`/`DELETE`/`TRUNCATE`) and use
+`backup_runs_id_seq` (`USAGE`/`SELECT`); `rf_api` reads it `SELECT` only;
+every other service role and PUBLIC are denied both.
 
 | Role | Used by |
 | --- | --- |
@@ -1419,7 +1442,7 @@ EXECUTE on `rf_unaccent`.
 | `rf_ingestor` | Scheduled UKE/PLK ingestor. |
 | `rf_live` | Live workers. |
 | `rf_watchdog` | Watchdog matcher and dispatcher. |
-| `rf_backup` | Read-only `pg_dump` job (`BACKUP_DATABASE_URL`). |
+| `rf_backup` | Read-only `pg_dump` + append-only `backup_runs` status job (`BACKUP_DATABASE_URL`). |
 | `rf_maint` | `api-server admin backfill-state` and state-history truncation. |
 | `rf_bts_matcher` | DB-only derived `bts-matcher` worker. Reads the raw UKE/OpenCelliD inputs, catalogs, `bts_operator_mnc_aliases` and `bts_match_overrides` (SELECT only), and the PostGIS `spatial_ref_sys` SRID catalog (required by `ST_Transform`/`ST_ClusterDBSCAN`); writes only `bts_sites`, `bts_site_members`, `bts_site_aliases`, `worker_heartbeats`, `worker_runs`, and `source_freshness`. No DML on `network_sites`, `cell_sites`, `bts_operator_mnc_aliases`, `bts_match_overrides`, or `spatial_ref_sys`. |
 
@@ -1475,16 +1498,18 @@ PostGIS is the system of record and SeaweedFS holds raw snapshots that may not
 be re-downloadable, so both have automated backups. PostGIS has an automated
 restore round-trip smoke; SeaweedFS has a documented manual restore drill.
 The backup image lives in `deploy/backup/` and is based on the pinned
-`postgres:18.7` client, and its Docker client fallback uses the same
-digest-pinned `postgis/postgis:18-3.7` image as production, so
-`pg_dump`/`pg_restore` and the server cannot drift apart silently.
+`postgres:18.7` client (which supplies `pg_dump`, `pg_restore`, and `psql` for
+status rows), and its Docker client fallback uses the same digest-pinned
+`postgis/postgis:18-3.7` image as production, so `pg_dump`/`pg_restore` and
+the server cannot drift apart silently.
 
 ```bash
 docker build -t rf-backup deploy/backup
 
 # Local/CI smoke: three scratch databases (source, restore target, empty
 # negative control), a seeded station, dump as rf_backup, restore,
-# schema/constraints, seeded-row assertion, cleanup.
+# schema/constraints, seeded-row assertion, PostGIS/SeaweedFS backup_runs
+# SUCCESS+FAILED status, error truncation/redaction, fail-open check, cleanup.
 OWNER_DATABASE_URL="$OWNER_DATABASE_URL" \
   RF_BACKUP_PASSWORD="$RF_BACKUP_PASSWORD" \
   ./scripts/backup-restore-smoke.sh
@@ -1564,6 +1589,11 @@ Operational rules:
 - RPO is 24 h for PostGIS and 24 h for SeaweedFS (daily schedule). The RTO
   target is under 4 h for PostGIS and under 4 h for SeaweedFS, measured in the
   drill.
+- `/admin/slo` shows the latest SUCCESS per kind (stale after 26 h = 24 h RPO
+  + 2 h tolerance) and the ten newest runs; `null` means no backup record yet,
+  shown as “Brak zapisu backupu”. `/metrics` emits
+  `rf_backup_last_success_timestamp_seconds{kind}` (0 when a kind has no
+  successful run) for the `RfBackupLastSuccessStale` alert.
 - An external monitor alerts when the healthcheck ping stops; also verify
   object timestamps after deploy changes.
 
@@ -2106,8 +2136,14 @@ All pages require the `admin` role and are linked from the user menu:
   with summary cards for sources in norm %, healthy workers %, and successful
   24 h imports (thresholds `>= 95` success, `>= 80` warning, `< 80` danger;
   `None` renders as neutral `Brak danych`), detail tables for sources, workers,
-  and recent ingest failures, and `Zobacz szczegóły` links to
-  `/admin/data-status`, `/admin/workers`, and `/admin/ingest-runs`. Source rows
+  and recent ingest failures, plus a **Backupy** section with “Backup PostGIS”
+  and “Backup SeaweedFS” cards (last SUCCESS, age, size, `Aktualny`/
+  `Nieaktualny` stale badge; missing rows render “Brak zapisu backupu” and no
+  recent-runs table rows render an empty state) and the ten newest runs
+  (kind/status/times/size/error). The backup section reports 24 h RPO, a 26 h
+  (`93600` s) stale threshold, and a restore-drill note; `Zobacz szczegóły`
+  links point to `/admin/data-status`, `/admin/workers`, and
+  `/admin/ingest-runs`. Source rows
   are enabled + license-approved catalog entries; `UNTRIED` (no attempted
   freshness) is counted in `total` and separately, so
   `fresh_percent = fresh / total * 100` (`None` when `total = 0`). Worker
@@ -2115,8 +2151,8 @@ All pages require the `admin` role and are linked from the user menu:
   Ingest counters cover runs started in the trailing 24 h;
   `success_percent = succeeded / (succeeded + failed) * 100` (`None` without
   finished runs), and up to five recent failed runs expose only the existing
-  admin error field. Backup/Healthchecks and network status are intentionally
-  outside the API and covered by the runbook and external monitoring.
+  admin error field. Healthchecks and network status remain outside the API and
+  are covered by the runbook and external monitoring.
 
 A worker is stale when `last_success_at` is older than
 `expected_interval_secs * 2 + 60`; the 6b watchdog health loop uses the same
@@ -2531,7 +2567,7 @@ All admin routes require the `admin` role. They never return `password_hash`.
 | `GET` | `/api/v1/admin/audit` | Read-only admin audit log, sorted `created_at DESC, id DESC`. Query: `action` (exact), `actor` (exact username), `from`/`to` (inclusive RFC3339, `from <= to`), `limit` (1–200), `offset`. |
 | `GET` | `/api/v1/admin/request-log` | Read-only API request log, sorted `created_at DESC, id DESC`. Query: `username` (exact case-insensitive, max 128 chars), `method` (exact allowlist `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD`/`OPTIONS`), `route` (literal case-insensitive substring, max 120 chars), `status` (100–599), `from`/`to` (inclusive RFC3339, `from <= to`), `limit` (clamped 1–200, default 50), `offset`. Returns `Page<RequestLogEntry>`; redacted log columns only. |
 | `GET` | `/api/v1/admin/request-log/export` | Admin-only attachment export with the same filters. Required `format=csv|json`; `limit` (1–50,000, default 10,000). CSV header `id,created_at,username,method,route,query,query_keys,status,duration_ms,response_bytes,source_ip,user_agent`; JSON `{generated_at,filters,row_count,limit,truncated,items}`. Headers include `Content-Disposition: attachment; filename="rf-request-log-YYYYMMDD.<ext>"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `X-Export-Truncated: true|false`. |
-| `GET` | `/api/v1/admin/slo` | Read-only SLO/health snapshot: enabled+approved source freshness (`FRESH`/`STALE`/`UNTRIED`, `fresh_percent` over all monitored sources), worker health (`HEALTHY`/`UNHEALTHY`/`UNKNOWN`/`NEVER_RUN`), and trailing-24h ingest counters with up to five recent failures. Admin-only, read-only, no migration. |
+| `GET` | `/api/v1/admin/slo` | Read-only SLO/health snapshot: enabled+approved source freshness (`FRESH`/`STALE`/`UNTRIED`, `fresh_percent` over all monitored sources), worker health (`HEALTHY`/`UNHEALTHY`/`UNKNOWN`/`NEVER_RUN`), trailing-24h ingest counters with up to five recent failures, and `backups` (`rpo_hours: 24`, `stale_after_secs: 93600`, latest SUCCESS `postgis`/`seaweedfs` rows with kind/status/started_at/finished_at/age_seconds/size_bytes/stale/error or `null`, plus ten newest `recent_runs` with id/kind/status/started_at/finished_at/size_bytes/error). Admin-only, read-only; reads migration 0057 `backup_runs` via `rf_api` SELECT. |
 | `GET` | `/api/v1/admin/workers` | Worker heartbeats with derived `healthy` and `age_seconds`. |
 | `GET` | `/api/v1/admin/web-sdrs` | All WebSDR receivers, including inactive. |
 | `POST` | `/api/v1/admin/web-sdrs` | Create a receiver; URL is validated and must be http/https. |
@@ -2637,9 +2673,12 @@ Metrics:
   background and on demand with a 15 s cache (2 s timeout). Gauge query errors
   are logged with `tracing::error!` without sensitive data; `/metrics` still
   returns `200` with available metrics.
-- `rf_backup_last_success_timestamp_seconds{kind}` — hook reserved for Task 9
-  (backup status migration 0057); not emitted yet and no backup table is
-  created by this task.
+- `rf_backup_last_success_timestamp_seconds{kind}` — latest successful backup
+  timestamp per kind (`POSTGIS`/`SEAWEEDFS`) from `backup_runs` (migration
+  0057, only SUCCESS rows with `finished_at`; newest wins). Both kinds always
+  emit a series; a kind with no successful run reports `0` so the 26 h stale
+  alert also catches a never-succeeded backup. If collection fails the error is
+  logged and the scrape still returns `200`.
 
 Example alert rules (5xx ratio > 5%, p95 > 2 s, scrape missing, sources stale,
 unhealthy workers, request-log drops, backup age > 26 h) live in

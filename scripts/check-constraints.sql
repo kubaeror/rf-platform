@@ -2802,4 +2802,63 @@ BEGIN
   END IF;
 END $$;
 
+-- 0057 backup_runs: terminal rows require finished_at; kind/status allowlists,
+-- nonnegative size, and the 1000-character error bound are enforced. RUNNING
+-- rows with a null finished_at remain allowed for a future long-running writer.
+DO $$
+BEGIN
+  INSERT INTO backup_runs
+      (backup_kind, status, started_at, finished_at, size_bytes, error)
+  VALUES ('POSTGIS', 'SUCCESS', now(), now(), 0, NULL);
+
+  INSERT INTO backup_runs
+      (backup_kind, status, started_at, finished_at, size_bytes, error)
+  VALUES ('SEAWEEDFS', 'FAILED', now(), now(), NULL, repeat('e', 1000));
+
+  INSERT INTO backup_runs (backup_kind, status, started_at)
+  VALUES ('POSTGIS', 'RUNNING', now());
+
+  BEGIN
+    INSERT INTO backup_runs (backup_kind, status, started_at, finished_at)
+    VALUES ('MYSQL', 'SUCCESS', now(), now());
+    RAISE EXCEPTION 'invalid backup kind accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO backup_runs (backup_kind, status, started_at, finished_at)
+    VALUES ('POSTGIS', 'DONE', now(), now());
+    RAISE EXCEPTION 'invalid backup status accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO backup_runs (backup_kind, status, started_at)
+    VALUES ('POSTGIS', 'SUCCESS', now());
+    RAISE EXCEPTION 'terminal SUCCESS without finished_at accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO backup_runs
+        (backup_kind, status, started_at, finished_at, size_bytes)
+    VALUES ('SEAWEEDFS', 'FAILED', now(), now(), -1);
+    RAISE EXCEPTION 'negative backup size accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO backup_runs
+        (backup_kind, status, started_at, finished_at, error)
+    VALUES ('SEAWEEDFS', 'FAILED', now(), now(), repeat('e', 1001));
+    RAISE EXCEPTION 'backup error longer than 1000 characters accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END $$;
+
 ROLLBACK;

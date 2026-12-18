@@ -80,7 +80,7 @@ użytkowników, adresów IP, query stringów, ciał ani nagłówków.
 | `rf_workers_total` | gauge; `state` = `healthy`/`unhealthy`/`unknown`/`never_run` | Liczba pracowników z tej samej oceny zdrowia co `/api/v1/admin/workers` i `/api/v1/admin/slo`. Zawsze emitowane są cztery stany (także z wartością `0`), o ile zapytanie się powiodło. |
 | `rf_ingest_runs_24h` | gauge; `status` = `RUNNING`/`SUCCEEDED`/`FAILED` | Liczba przebiegów `ingest_runs` rozpoczętych w ostatnich 24 godzinach, pogrupowana po statusie. |
 | `rf_alert_events_pending_total` | gauge bez etykiet | Liczba wierszy `alert_events` ze statusem `PENDING`. |
-| `rf_backup_last_success_timestamp_seconds` | gauge; `kind` | Zarezerwowana metryka Task 9 (backup): znacznik czasu ostatniego udanego backupu w sekundach. W Task 8 istnieje hook `record_backup_last_success`/`collect_backup_gauges` i reguła alertu, ale tabela `backup_runs` ani ta seria nie są jeszcze tworzone; reguła pozostaje cicha do czasu wdrożenia Task 9. Próg alertu: 26 h = `93600` s. |
+| `rf_backup_last_success_timestamp_seconds` | gauge; `kind` = `POSTGIS`/`SEAWEEDFS` | Znacznik czasu (sekundy epoki) ostatniego udanego backupu danego rodzaju z tabeli `backup_runs` (migracja 0057; tylko wiersze `SUCCESS` z `finished_at`, najnowszy wygrywa). Gdy dla rodzaju nie ma jeszcze żadnego `SUCCESS`, gauge jest emitowany z wartością `0`, więc reguła `time() - timestamp > 93600` (26 h) obejmuje także backup, który nigdy się nie udał. Próg alertu: 26 h = `93600` s (24 h RPO + 2 h tolerancji). |
 
 ### Normalizacja i kardynalność
 
@@ -104,10 +104,11 @@ histogramu.
   najmniej 15 s (`GAUGE_CACHE_TTL`); wywołanie jest ograniczone timeoutem 2 s
   (`GAUGE_REFRESH_TIMEOUT`), żeby niedostępna baza nie blokowała scrape'a.
 - Każde zapytanie gauge jest tylko do odczytu (istniejące uprawnienia
-  `rf_api`). Błąd zapytania jest logowany przez `tracing::error!` bez danych
-  wrażliwych; pozostałe metryki i HTTP nadal są renderowane, a `/metrics`
-  zwraca `200` z tym, co jest dostępne. Awarie zbierania gauge nie zwracają
-  `500` i nie zatrzymują procesu ani zadania w tle.
+  `rf_api`, w tym `SELECT` na `backup_runs` z migracji 0057). Błąd zapytania
+  jest logowany przez `tracing::error!` bez danych wrażliwych; pozostałe
+  metryki i HTTP nadal są renderowane, a `/metrics` zwraca `200` z tym, co jest
+  dostępne. Awarie zbierania gauge nie zwracają `500` i nie zatrzymują procesu
+  ani zadania w tle.
 - Gdy baza jest niedostępna, nieudane próby odświeżenia też są cache'owane na
   15 s, więc kolejne scrape'y nie powtarzają natychmiast serii błędnych zapytań.
 
@@ -123,8 +124,17 @@ Reguły w `deploy/prometheus/alerts.yml` obejmują:
 - `RfSourcesStale` — `rf_sources_stale_total > 0` przez 15 min,
 - `RfWorkersUnhealthy` — `rf_workers_total{state="unhealthy"} > 0`,
 - `RfRequestLogDrops` — wzrost `rf_request_log_dropped_total` w 5 min > 0,
-- `RfBackupLastSuccessStale` — wiek ostatniego backupu > 26 h (gotowe po
-  Task 9, gdy pojawi się seria `rf_backup_last_success_timestamp_seconds`).
+- `RfBackupLastSuccessStale` — `time() - max by (kind)
+  (rf_backup_last_success_timestamp_seconds) > 93600` (26 h) przez 10 min.
+  Gdy API poprawnie odpytuje `backup_runs`, brak jakiegokolwiek udanego
+  backupu danego rodzaju jest raportowany jako `0` i również uruchamia alert.
+  Jeżeli seria jest w ogóle nieobecna (np. target nie był jeszcze scrapowany
+  albo pierwszy scrape nie połączył się z bazą), `max by (kind)` nie zwróci
+  próbek dla tego rodzaju i ta reguła nie zadziała — dlatego paruj ją z
+  `RfApiMetricsTargetDown`/`RfApiMetricsScrapeMissing` oraz zewnętrznym
+  dead-man switchem Healthchecks (osobny `BACKUP_HEALTHCHECK_URL` per job).
+  Po wcześniejszym wyemitowaniu serii nieudane odświeżenie gauge zostawia
+  ostatni znacznik czasu, więc wiek nadal rośnie i alert może się pojawić.
 
 Dodaj plik do `rule_files:` w `prometheus.yml` i sprawdź składnię:
 

@@ -289,6 +289,17 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE user_preferences TO rf_api;
 GRANT SELECT ON TABLE user_preferences TO rf_backup;
 REVOKE ALL ON TABLE user_preferences FROM
     rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0057 backup_runs is append-only backup status history. The generic rf_api
+-- DML loop above is narrowed to SELECT only (used by /admin/slo and /metrics);
+-- rf_backup gets SELECT + INSERT with no UPDATE/DELETE/TRUNCATE and still
+-- writes no other table; every other service role and PUBLIC are denied on
+-- the table and its sequence.
+REVOKE ALL ON TABLE backup_runs FROM PUBLIC;
+REVOKE ALL ON TABLE backup_runs FROM rf_api;
+GRANT SELECT ON TABLE backup_runs TO rf_api;
+GRANT SELECT, INSERT ON TABLE backup_runs TO rf_backup;
+REVOKE ALL ON TABLE backup_runs FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
 -- PostGIS gives PUBLIC SELECT on its informational catalog views. They are
 -- not part of any service role's matrix; rf_api/rf_backup get their grants
 -- from the relation loops above.
@@ -452,6 +463,13 @@ REVOKE ALL ON SEQUENCE admin_audit_log_id_seq FROM
 REVOKE ALL ON SEQUENCE api_request_log_id_seq FROM PUBLIC;
 REVOKE ALL ON SEQUENCE api_request_log_id_seq FROM
     rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0057 backup_runs_id_seq is only used by rf_backup's append-only status
+-- INSERT (USAGE) and pg_dump sequence-state read (SELECT). Revoke the generic
+-- sequence grant from every other service role and PUBLIC.
+REVOKE ALL ON SEQUENCE backup_runs_id_seq FROM PUBLIC;
+REVOKE ALL ON SEQUENCE backup_runs_id_seq FROM
+    rf_api, rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+GRANT USAGE, SELECT ON SEQUENCE backup_runs_id_seq TO rf_backup;
 
 -- The history trigger functions stay exactly as migrations 0007 and 0011
 -- define them: SECURITY INVOKER. rf_ingestor holds INSERT on the derived

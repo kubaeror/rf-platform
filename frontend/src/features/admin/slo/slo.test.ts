@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  backupKindLabel,
   formatSloDuration,
+  SLO_BACKUP_RPO_HOURS,
+  SLO_BACKUP_STALE_AFTER_SECS,
+  sloBackupStaleLabel,
+  sloBackupStaleTone,
+  sloBackupStatusLabel,
+  sloBackupStatusTone,
   sloPercentLabel,
   sloPercentTone,
   sloSourceStateLabel,
@@ -86,5 +93,35 @@ describe('formatSloDuration', () => {
     expect(formatSloDuration(undefined)).toBe('—')
     expect(formatSloDuration(Number.NaN)).toBe('—')
     expect(formatSloDuration(-5)).toBe('—')
+  })
+})
+
+describe('SLO backup helpers and thresholds', () => {
+  it('pins the 24 h RPO and 26 h stale threshold', () => {
+    expect(SLO_BACKUP_RPO_HOURS).toBe(24)
+    expect(SLO_BACKUP_STALE_AFTER_SECS).toBe(93_600)
+    expect(SLO_BACKUP_STALE_AFTER_SECS).toBe(
+      SLO_BACKUP_RPO_HOURS * 3600 + 2 * 3600,
+    )
+  })
+
+  it('labels backup kinds and statuses in Polish with safe fallbacks', () => {
+    expect(backupKindLabel('POSTGIS')).toBe('Backup PostGIS')
+    expect(backupKindLabel('SEAWEEDFS')).toBe('Backup SeaweedFS')
+    expect(backupKindLabel('OTHER')).toBe('OTHER')
+
+    expect(sloBackupStatusLabel('SUCCESS')).toBe('Sukces')
+    expect(sloBackupStatusLabel('FAILED')).toBe('Błąd')
+    expect(sloBackupStatusLabel('RUNNING')).toBe('W toku')
+    expect(sloBackupStatusLabel('SOMETHING_ELSE')).toBe('Nieznany stan')
+    expect(sloBackupStatusTone('SUCCESS')).toBe('success')
+    expect(sloBackupStatusTone('FAILED')).toBe('danger')
+    expect(sloBackupStatusTone('RUNNING')).toBe('info')
+    expect(sloBackupStatusTone('SOMETHING_ELSE')).toBe('neutral')
+
+    expect(sloBackupStaleLabel(true)).toBe('Nieaktualny')
+    expect(sloBackupStaleLabel(false)).toBe('Aktualny')
+    expect(sloBackupStaleTone(true)).toBe('danger')
+    expect(sloBackupStaleTone(false)).toBe('success')
   })
 })

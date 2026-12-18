@@ -2839,11 +2839,41 @@ export interface SloIngest {
   recent_failures: SloIngestFailure[]
 }
 
+export interface BackupSloRow {
+  kind: string
+  status: string
+  started_at: string
+  finished_at: string
+  age_seconds: number
+  size_bytes: number | null
+  stale: boolean
+  error: string | null
+}
+
+export interface BackupRunSummary {
+  id: number
+  kind: string
+  status: string
+  started_at: string
+  finished_at: string | null
+  size_bytes: number | null
+  error: string | null
+}
+
+export interface SloBackups {
+  rpo_hours: number
+  postgis: BackupSloRow | null
+  seaweedfs: BackupSloRow | null
+  stale_after_secs: number
+  recent_runs: BackupRunSummary[]
+}
+
 export interface SloResponse {
   generated_at: string
   sources: SloSources
   workers: SloWorkers
   ingest: SloIngest
+  backups: SloBackups
 }
 
 // ---------------------------------------------------------------------------

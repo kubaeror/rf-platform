@@ -26,6 +26,9 @@ import {
 } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import type {
+  BackupRunSummary,
+  BackupSloRow,
+  SloBackups,
   SloIngest,
   SloIngestFailure,
   SloResponse,
@@ -36,11 +39,17 @@ import type {
 } from '@/types/api'
 
 import { RawCode } from '../adminLabels'
+import { formatByteSize } from '../data-status/useDataStatus'
 import { formatWorkerAge } from '../workers/useWorkers'
 import {
+  backupKindLabel,
   formatSloDuration,
   SLO_BACKUP_STATUS_NOTE,
   SLO_SOURCES_NOTE,
+  sloBackupStaleLabel,
+  sloBackupStaleTone,
+  sloBackupStatusLabel,
+  sloBackupStatusTone,
   sloPercentLabel,
   sloPercentTone,
   sloSourceStateLabel,
@@ -439,6 +448,182 @@ function IngestSection({ ingest }: { ingest: SloIngest }) {
   )
 }
 
+function BackupCard({
+  kind,
+  row,
+  testId,
+}: {
+  kind: string
+  row: BackupSloRow | null
+  testId: string
+}) {
+  return (
+    <Card
+      data-testid={testId}
+      data-stale={row ? String(row.stale) : 'missing'}
+      data-kind={kind}
+      className="min-w-0"
+    >
+      <CardHeader className="gap-2">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <CardTitle as="h3" className="text-base font-medium">
+            {backupKindLabel(kind)}
+          </CardTitle>
+          {row ? (
+            <StatusBadge tone={sloBackupStaleTone(row.stale)}>
+              {sloBackupStaleLabel(row.stale)}
+            </StatusBadge>
+          ) : (
+            <StatusBadge tone="neutral">Brak danych</StatusBadge>
+          )}
+        </div>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-1 text-sm">
+        {row ? (
+          <>
+            <p className="break-words">
+              <span className="text-muted-foreground">Ostatni sukces: </span>
+              {formatDateTime(row.finished_at)}
+            </p>
+            <p className="break-words">
+              <span className="text-muted-foreground">Wiek: </span>
+              {formatWorkerAge(row.age_seconds)}
+            </p>
+            <p className="break-words">
+              <span className="text-muted-foreground">Rozmiar: </span>
+              {formatByteSize(row.size_bytes)}
+            </p>
+          </>
+        ) : (
+          <p className="break-words text-muted-foreground">
+            Brak zapisu backupu
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+function BackupRunsTable({ rows }: { rows: BackupRunSummary[] }) {
+  const columns: DataTableColumn<BackupRunSummary>[] = [
+    {
+      id: 'kind',
+      header: 'Rodzaj',
+      mobile: 'title',
+      cell: (row) => (
+        <span className="font-medium break-words">
+          {backupKindLabel(row.kind)}
+        </span>
+      ),
+    },
+    {
+      id: 'status',
+      header: 'Status',
+      mobile: 'meta',
+      cell: (row) => (
+        <StatusBadge tone={sloBackupStatusTone(row.status)}>
+          {sloBackupStatusLabel(row.status)}
+        </StatusBadge>
+      ),
+    },
+    {
+      id: 'started',
+      header: 'Rozpoczęto',
+      mobile: 'meta',
+      cell: (row) => (
+        <span className="text-muted-foreground">
+          {formatDateTime(row.started_at)}
+        </span>
+      ),
+    },
+    {
+      id: 'finished',
+      header: 'Zakończono',
+      mobile: 'meta',
+      cell: (row) => (
+        <span className="text-muted-foreground">
+          {formatDateTime(row.finished_at)}
+        </span>
+      ),
+    },
+    {
+      id: 'size',
+      header: 'Rozmiar',
+      mobile: 'meta',
+      cell: (row) => formatByteSize(row.size_bytes),
+    },
+    {
+      id: 'error',
+      header: 'Błąd',
+      mobile: 'body',
+      cell: (row) =>
+        row.error ? (
+          <span
+            className="block max-w-full break-words text-destructive"
+            title={row.error}
+          >
+            {row.error}
+          </span>
+        ) : (
+          <span className="text-muted-foreground">{EMPTY_VALUE}</span>
+        ),
+    },
+  ]
+
+  return (
+    <div data-testid="slo-backup-runs-table" className="min-w-0">
+      <DataTable
+        rows={rows}
+        columns={columns}
+        rowKey={(row) => row.id}
+        rowTestId={() => 'slo-backup-run-row'}
+        rowAttributes={(row) => ({
+          'data-kind': row.kind,
+          'data-status': row.status,
+        })}
+        ariaLabel="Ostatnie przebiegi backupów"
+      />
+    </div>
+  )
+}
+
+function BackupsSection({ backups }: { backups: SloBackups }) {
+  return (
+    <section
+      data-testid="slo-backups-section"
+      aria-labelledby="slo-backups-title"
+      className="flex min-w-0 flex-col gap-2"
+    >
+      <div className="flex min-w-0 flex-col gap-1">
+        <h2 id="slo-backups-title" className="text-base font-semibold">
+          Backupy
+        </h2>
+        <p className="text-sm break-words text-muted-foreground">
+          {`Status ostatnich udanych backupów PostGIS i SeaweedFS (RPO ${formatCount(backups.rpo_hours)} h, nieaktualność po ${formatCount(backups.stale_after_secs / 3600)} h).`}
+        </p>
+      </div>
+      <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+        <BackupCard
+          kind="POSTGIS"
+          row={backups.postgis}
+          testId="slo-backup-postgis"
+        />
+        <BackupCard
+          kind="SEAWEEDFS"
+          row={backups.seaweedfs}
+          testId="slo-backup-seaweedfs"
+        />
+      </div>
+      <h3 className="text-sm font-semibold">Ostatnie przebiegi backupów</h3>
+      {backups.recent_runs.length === 0 ? (
+        <EmptyState title="Brak zarejestrowanych przebiegów backupu." />
+      ) : (
+        <BackupRunsTable rows={backups.recent_runs} />
+      )}
+    </section>
+  )
+}
+
 function SloContent({ data }: { data: SloResponse }) {
   return (
     <div className="flex min-w-0 flex-col gap-5">
@@ -487,6 +672,7 @@ function SloContent({ data }: { data: SloResponse }) {
       <SourcesSection sources={data.sources} />
       <WorkersSection workers={data.workers} />
       <IngestSection ingest={data.ingest} />
+      <BackupsSection backups={data.backups} />
 
       <p
         data-testid="slo-backup-note"
@@ -512,7 +698,7 @@ export function SloPage() {
     >
       <PageHeader
         title="SLO i zdrowie"
-        description="Operacyjny przegląd zdrowia źródeł, workerów i importów. Widok tylko do odczytu, odświeżany co 60 sekund."
+        description="Operacyjny przegląd zdrowia źródeł, workerów, importów i backupów. Widok tylko do odczytu, odświeżany co 60 sekund."
       />
 
       <QueryState

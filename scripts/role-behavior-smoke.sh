@@ -3,7 +3,8 @@
 #   - rf_ingestor inserts a station/channel/source/network site and the
 #     SECURITY INVOKER triggers write the four derived history tables.
 #   - rf_backup, rf_live, and rf_watchdog cannot write those history tables.
-#   - rf_backup can dump the public schema.
+#   - rf_backup can append one backup_runs status row but cannot UPDATE/DELETE/
+#     TRUNCATE it, and rf_backup can dump the public schema.
 #
 # All connection strings and passwords stay in child-process environments;
 # psql/pg_dump use scoped PG* variables.
@@ -208,6 +209,47 @@ for role in rf_backup rf_live rf_watchdog; do
     exit 1
   fi
 done
+
+# --- append-only backup status row as rf_backup ----------------------------
+backup_status_sql() {
+  cat <<'SQL'
+BEGIN;
+INSERT INTO backup_runs (backup_kind, status, started_at, finished_at, size_bytes)
+VALUES ('POSTGIS', 'SUCCESS', now(), now(), 0);
+DO $$
+BEGIN
+  BEGIN
+    UPDATE backup_runs SET status = 'FAILED' WHERE backup_kind = 'POSTGIS';
+    RAISE EXCEPTION 'unexpected UPDATE allowed on backup_runs';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+
+  BEGIN
+    DELETE FROM backup_runs WHERE backup_kind = 'POSTGIS';
+    RAISE EXCEPTION 'unexpected DELETE allowed on backup_runs';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+
+  BEGIN
+    TRUNCATE backup_runs;
+    RAISE EXCEPTION 'unexpected TRUNCATE allowed on backup_runs';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+END
+$$;
+ROLLBACK;
+SQL
+}
+if run_psql_as rf_backup "$RF_BACKUP_PASSWORD" -q -v ON_ERROR_STOP=1 \
+  <<<"$(backup_status_sql)" >/dev/null; then
+  echo "backup_runs append-only checks passed for rf_backup"
+else
+  echo "backup_runs role behavior failed for rf_backup" >&2
+  exit 1
+fi
 
 # --- pg_dump as rf_backup --------------------------------------------------
 dump_file="$tmp_dir/rf-public.dump"

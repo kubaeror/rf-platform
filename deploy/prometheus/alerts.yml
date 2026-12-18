@@ -108,9 +108,13 @@ groups:
             responses are not blocked by drops.
 
       # Backup age above 26 h (24 h RPO + 2 h tolerance = 93600 s).
-      # This rule is ready for Task 9, which adds migration 0057 (backup_runs)
-      # and emits rf_backup_last_success_timestamp_seconds{kind}. It stays
-      # silent until that series exists, so it is safe to deploy now.
+      # Migration 0057 (backup_runs) feeds
+      # rf_backup_last_success_timestamp_seconds{kind} from the latest SUCCESS
+      # row per kind. The API emits 0 for a kind with no successful run, so
+      # this rule also fires for a never-succeeded backup. If the series is
+      # absent entirely (target never scraped), pair this rule with
+      # RfApiMetricsTargetDown/RfApiMetricsScrapeMissing and the external
+      # Healthchecks dead-man switch; see docs/runbooks/metrics.md.
       - alert: RfBackupLastSuccessStale
         expr: |
           time() - max by (kind) (
@@ -123,4 +127,6 @@ groups:
           summary: "RF backup is older than 26 hours"
           description: >-
             The latest successful {{ $labels.kind }} backup is more than 26
-            hours old (see docs/runbooks/restore-drill.md).
+            hours old, or no successful {{ $labels.kind }} backup is recorded
+            (0 timestamp). See /admin/slo, /metrics, and
+            docs/runbooks/restore-drill.md.

@@ -4071,13 +4071,16 @@ where
 /// sources stay in `total` and are also reported separately. Worker health
 /// mirrors `/admin/workers`. Ingest counters cover the trailing 24 hours and
 /// expose only the same `error` field as `/admin/ingest-runs`; no new sensitive
-/// fields are added.
+/// fields are added. Backup status comes from the append-only `backup_runs`
+/// table (migration 0057): the latest SUCCESS per kind, a 24 h RPO with a
+/// 26 h stale tolerance, and the ten newest runs.
 #[derive(Debug, Clone, Serialize)]
 pub struct SloResponse {
     pub generated_at: DateTime<Utc>,
     pub sources: SloSources,
     pub workers: SloWorkers,
     pub ingest: SloIngest,
+    pub backups: SloBackups,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -4146,6 +4149,50 @@ pub struct SloIngestFailure {
     pub source_type: String,
     pub snapshot_date: Option<NaiveDate>,
     pub finished_at: Option<DateTime<Utc>>,
+    pub error: Option<String>,
+}
+
+/// Backup SLO summary embedded in [`SloResponse`].
+#[derive(Debug, Clone, Serialize)]
+pub struct SloBackups {
+    /// Recovery point objective in hours (24 h for both backup kinds).
+    pub rpo_hours: i64,
+    /// Latest successful PostGIS backup, or `None` when none was recorded.
+    pub postgis: Option<BackupSloRow>,
+    /// Latest successful SeaweedFS backup, or `None` when none was recorded.
+    pub seaweedfs: Option<BackupSloRow>,
+    /// Age above which a backup is stale (26 h = 24 h RPO + 2 h tolerance).
+    pub stale_after_secs: i64,
+    /// Ten newest backup runs across both kinds, newest first.
+    pub recent_runs: Vec<BackupRunSummary>,
+}
+
+/// Latest successful backup row shown on the SLO dashboard.
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupSloRow {
+    /// `POSTGIS` or `SEAWEEDFS`.
+    pub kind: String,
+    pub status: String,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: DateTime<Utc>,
+    pub age_seconds: i64,
+    pub size_bytes: Option<i64>,
+    /// `age_seconds > stale_after_secs` (exact boundary stays fresh).
+    pub stale: bool,
+    /// Bounded, redacted error text (normally `None` for a SUCCESS row).
+    pub error: Option<String>,
+}
+
+/// One entry in the recent backup-runs table.
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupRunSummary {
+    pub id: i64,
+    /// `POSTGIS` or `SEAWEEDFS`.
+    pub kind: String,
+    pub status: String,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub size_bytes: Option<i64>,
     pub error: Option<String>,
 }
 

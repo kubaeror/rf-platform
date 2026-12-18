@@ -1,17 +1,23 @@
 //! Read-only SLO/data-health snapshot for the admin API.
 //!
-//! Aggregates the existing source catalog/freshness, worker health, and ingest
-//! run tables without a migration or any new grants. The loader takes an
-//! injected `now` so tests are deterministic; the route passes `Utc::now()`.
+//! Aggregates the existing source catalog/freshness, worker health, ingest
+//! run tables, and the append-only `backup_runs` history (migration 0057).
+//! The loader takes an injected `now` so tests are deterministic; the route
+//! passes `Utc::now()`.
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use sqlx::PgPool;
 
 use super::analytics::STALE_AFTER_FALLBACK_SECS;
+use super::backup_runs::{
+    self, BACKUP_RPO_HOURS, BACKUP_STALE_AFTER_SECS, LATEST_SUCCESS_SQL, RECENT_BACKUP_RUNS_LIMIT,
+    RECENT_RUNS_SQL,
+};
 use super::live;
 use crate::error::ApiError;
 use crate::models::{
-    SloIngest, SloIngestFailure, SloResponse, SloSourceRow, SloSources, SloWorkerRow, SloWorkers,
+    SloBackups, SloIngest, SloIngestFailure, SloResponse, SloSourceRow, SloSources, SloWorkerRow,
+    SloWorkers,
 };
 
 /// The trailing window for ingest counters and recent failures.
@@ -247,11 +253,47 @@ pub async fn load_slo(pool: &PgPool, now: DateTime<Utc>) -> Result<SloResponse, 
         recent_failures,
     };
 
+    let latest_backup_rows = sqlx::query_as::<_, backup_runs::BackupRunRow>(LATEST_SUCCESS_SQL)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| query_error("slo backup latest success", error))?;
+
+    let mut postgis = None;
+    let mut seaweedfs = None;
+    for row in latest_backup_rows {
+        let kind = row.backup_kind.clone();
+        let slo_row = backup_runs::slo_row_from_latest(row, now);
+        match kind.as_str() {
+            "POSTGIS" => postgis = slo_row,
+            "SEAWEEDFS" => seaweedfs = slo_row,
+            _ => {}
+        }
+    }
+
+    let recent_backup_rows = sqlx::query_as::<_, backup_runs::BackupRunRow>(RECENT_RUNS_SQL)
+        .bind(RECENT_BACKUP_RUNS_LIMIT)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| query_error("slo recent backup runs", error))?;
+    let recent_runs = recent_backup_rows
+        .into_iter()
+        .map(backup_runs::summary_from_row)
+        .collect();
+
+    let backups = SloBackups {
+        rpo_hours: BACKUP_RPO_HOURS,
+        postgis,
+        seaweedfs,
+        stale_after_secs: BACKUP_STALE_AFTER_SECS,
+        recent_runs,
+    };
+
     Ok(SloResponse {
         generated_at: now,
         sources,
         workers,
         ingest,
+        backups,
     })
 }
 

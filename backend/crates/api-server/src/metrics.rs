@@ -64,8 +64,10 @@ pub const SOURCES_STALE_TOTAL: &str = "rf_sources_stale_total";
 pub const WORKERS_TOTAL: &str = "rf_workers_total";
 pub const INGEST_RUNS_24H: &str = "rf_ingest_runs_24h";
 pub const ALERT_EVENTS_PENDING_TOTAL: &str = "rf_alert_events_pending_total";
-/// Emitted by Task 9 once the backup status table exists; the hook and alert
-/// rule are ready in this task but no table is created here.
+/// Latest successful backup timestamp per kind, sourced from the append-only
+/// `backup_runs` table (migration 0057). A kind without any successful run
+/// reports `0` so `RfBackupLastSuccessStale` also fires for never-succeeded
+/// backups instead of silently omitting the series.
 pub const BACKUP_LAST_SUCCESS_METRIC: &str = "rf_backup_last_success_timestamp_seconds";
 
 /// Worker health labels aligned with `/admin/workers` and `/admin/slo`.
@@ -589,16 +591,43 @@ async fn refresh_alert_gauges(pool: &PgPool) {
     }
 }
 
-/// Task 9 extension hook for `rf_backup_last_success_timestamp_seconds{kind}`.
+/// Collect `rf_backup_last_success_timestamp_seconds{kind}` from `backup_runs`.
 ///
-/// Kept as a no-op in Task 8 so this change never requires or creates the
-/// `backup_runs` table (migration 0057). Task 9 should query the latest
-/// successful backup per kind here and emit it through
-/// [`record_backup_last_success`].
-pub async fn collect_backup_gauges(_pool: &PgPool, _now: DateTime<Utc>) {}
+/// Only SUCCESS rows with a `finished_at` participate; the newest one per kind
+/// wins. Both `POSTGIS` and `SEAWEEDFS` always emit a series: a kind with no
+/// successful run reports `0` so the stale-backup alert catches a never-working
+/// backup job. Any query error is logged and skips these gauges like the other
+/// best-effort database gauges.
+pub async fn collect_backup_gauges(pool: &PgPool, _now: DateTime<Utc>) {
+    let rows = match sqlx::query_as::<_, crate::db::backup_runs::BackupRunRow>(
+        crate::db::backup_runs::LATEST_SUCCESS_SQL,
+    )
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            log_gauge_error("backup_runs", error);
+            return;
+        }
+    };
 
-/// Record the latest successful backup timestamp for `kind` (Task 9 uses this
-/// hook; the alert rule is already present in `deploy/prometheus/alerts.yml`).
+    for kind in crate::db::backup_runs::BACKUP_KINDS {
+        let latest = rows
+            .iter()
+            .find(|row| row.backup_kind == kind)
+            .and_then(|row| row.finished_at);
+        match latest {
+            Some(timestamp) => record_backup_last_success(kind, timestamp),
+            None => {
+                gauge!(BACKUP_LAST_SUCCESS_METRIC, "kind" => kind.to_string()).set(0.0);
+            }
+        }
+    }
+}
+
+/// Record the latest successful backup timestamp for `kind`. The alert rule in
+/// `deploy/prometheus/alerts.yml` fires when `time() - timestamp > 93600`.
 pub fn record_backup_last_success(kind: &str, timestamp: DateTime<Utc>) {
     gauge!(
         BACKUP_LAST_SUCCESS_METRIC,

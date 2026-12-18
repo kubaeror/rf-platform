@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0056_search_indexes.sql.
+-- 0057_backup_runs.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -9751,6 +9751,189 @@ BEGIN
                 idx_names[idx], tbl_names[idx];
         END IF;
     END LOOP;
+END
+$$;
+
+-- 0057: append-only backup_runs history. Columns, defaults, allowlist and
+-- terminal-finished/error-length checks, and the (backup_kind, finished_at
+-- DESC) read-path index are asserted here.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'id:bigint:NO',
+        'backup_kind:character varying:NO',
+        'status:character varying:NO',
+        'started_at:timestamp with time zone:NO',
+        'finished_at:timestamp with time zone:YES',
+        'size_bytes:bigint:YES',
+        'error:text:YES',
+        'created_at:timestamp with time zone:NO'
+    ];
+    col text;
+    expected_type text;
+    expected_nullable text;
+BEGIN
+    IF to_regclass('public.backup_runs') IS NULL THEN
+        RAISE EXCEPTION 'missing table backup_runs';
+    END IF;
+
+    FOREACH spec IN ARRAY specs LOOP
+        col := split_part(spec, ':', 1);
+        expected_type := split_part(spec, ':', 2);
+        expected_nullable := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public'
+              AND c.table_name = 'backup_runs'
+              AND c.column_name = col
+              AND c.data_type = expected_type
+              AND c.is_nullable = expected_nullable
+        ) THEN
+            RAISE EXCEPTION 'backup_runs.% must be % nullable=%',
+                col, expected_type, expected_nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'backup_runs'
+          AND column_name = 'backup_kind'
+          AND character_maximum_length = 20
+    ) THEN
+        RAISE EXCEPTION 'backup_runs.backup_kind must be varchar(20)';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'backup_runs'
+          AND column_name = 'status'
+          AND character_maximum_length = 20
+    ) THEN
+        RAISE EXCEPTION 'backup_runs.status must be varchar(20)';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'backup_runs'
+          AND column_name = 'id'
+          AND column_default = 'nextval(''backup_runs_id_seq''::regclass)'
+    ) THEN
+        RAISE EXCEPTION 'backup_runs.id must default to backup_runs_id_seq';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'backup_runs'
+          AND column_name = 'started_at'
+          AND column_default = 'now()'
+    ) THEN
+        RAISE EXCEPTION 'backup_runs.started_at must default to now()';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'backup_runs'
+          AND column_name = 'created_at'
+          AND column_default = 'now()'
+    ) THEN
+        RAISE EXCEPTION 'backup_runs.created_at must default to now()';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'backup_runs_pkey'
+          AND conrelid = to_regclass('public.backup_runs')
+          AND contype = 'p'
+          AND pg_get_constraintdef(oid) = 'PRIMARY KEY (id)'
+    ) THEN
+        RAISE EXCEPTION 'backup_runs must use id as its primary key';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint c
+        WHERE c.conname = 'backup_runs_kind_chk'
+          AND c.conrelid = to_regclass('public.backup_runs')
+          AND c.contype = 'c'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(pg_get_constraintdef(c.oid), '''([A-Z]+)''', 'g') AS m
+          ) = ARRAY['POSTGIS', 'SEAWEEDFS']
+    ) THEN
+        RAISE EXCEPTION 'backup_runs_kind_chk must allow exactly POSTGIS and SEAWEEDFS';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint c
+        WHERE c.conname = 'backup_runs_status_chk'
+          AND c.conrelid = to_regclass('public.backup_runs')
+          AND c.contype = 'c'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(pg_get_constraintdef(c.oid), '''([A-Z]+)''', 'g') AS m
+          ) = ARRAY['FAILED', 'RUNNING', 'SUCCESS']
+    ) THEN
+        RAISE EXCEPTION 'backup_runs_status_chk must allow exactly RUNNING, SUCCESS, and FAILED';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'backup_runs_finished_chk'
+          AND conrelid = to_regclass('public.backup_runs')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%''RUNNING''%'
+          AND pg_get_constraintdef(oid) ILIKE '%finished_at IS NOT NULL%'
+    ) THEN
+        RAISE EXCEPTION 'backup_runs_finished_chk must require finished_at unless status is RUNNING';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'backup_runs_size_chk'
+          AND conrelid = to_regclass('public.backup_runs')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%size_bytes IS NULL%'
+          AND pg_get_constraintdef(oid) ILIKE '%size_bytes >= 0%'
+    ) THEN
+        RAISE EXCEPTION 'backup_runs_size_chk must require nonnegative size_bytes or NULL';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'backup_runs_error_len_chk'
+          AND conrelid = to_regclass('public.backup_runs')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%error IS NULL%'
+          AND pg_get_constraintdef(oid) ILIKE '%char_length(error)%'
+          AND pg_get_constraintdef(oid) ILIKE '%1000%'
+    ) THEN
+        RAISE EXCEPTION 'backup_runs_error_len_chk must bound error to 1000 characters or NULL';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'backup_runs_kind_finished_idx'
+          AND tc.relname = 'backup_runs'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND i.indnkeyatts = 2
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'backup_kind'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'finished_at'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%finished_at DESC%'
+    ) THEN
+        RAISE EXCEPTION 'backup_runs_kind_finished_idx must be (backup_kind, finished_at DESC)';
+    END IF;
 END
 $$;
 
