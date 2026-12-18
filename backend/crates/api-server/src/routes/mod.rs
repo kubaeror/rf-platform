@@ -1,5 +1,6 @@
 pub mod admin;
 pub mod admin_alerts;
+pub mod admin_audit;
 pub mod amateur;
 pub mod analytics;
 pub mod aprs;

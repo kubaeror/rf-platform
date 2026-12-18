@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0051_realtime_notify.sql.
+-- 0052_admin_audit_log.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -8837,6 +8837,210 @@ BEGIN
           AND t.tgattr::text = status_attnum::text
     ) THEN
         RAISE EXCEPTION 'missing AFTER UPDATE OF status trigger alert_events_notify_update on public.alert_events';
+    END IF;
+END
+$$;
+
+-- 0052: append-only admin audit log. `detail` is a JSON object (never secrets
+-- or raw request bodies), `outcome` is the three-value enum, action/actor are
+-- bounded, actor deletion only nulls the FK, and the read-path indexes match
+-- the API sort/filter columns.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'id:bigint:NO',
+        'actor_user_id:uuid:YES',
+        'actor_username:text:NO',
+        'action:text:NO',
+        'target_type:text:NO',
+        'target_id:text:YES',
+        'outcome:text:NO',
+        'detail:jsonb:NO',
+        'source_ip:inet:YES',
+        'created_at:timestamp with time zone:NO'
+    ];
+    col text;
+    expected_type text;
+    expected_nullable text;
+BEGIN
+    IF to_regclass('public.admin_audit_log') IS NULL THEN
+        RAISE EXCEPTION 'missing table admin_audit_log';
+    END IF;
+
+    FOREACH spec IN ARRAY specs LOOP
+        col := split_part(spec, ':', 1);
+        expected_type := split_part(spec, ':', 2);
+        expected_nullable := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public'
+              AND c.table_name = 'admin_audit_log'
+              AND c.column_name = col
+              AND c.data_type = expected_type
+              AND c.is_nullable = expected_nullable
+        ) THEN
+            RAISE EXCEPTION 'admin_audit_log.% must be % nullable=%',
+                col, expected_type, expected_nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'admin_audit_log'
+          AND column_name = 'id'
+          AND column_default = 'nextval(''admin_audit_log_id_seq''::regclass)'
+    ) THEN
+        RAISE EXCEPTION 'admin_audit_log.id must default to admin_audit_log_id_seq';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'admin_audit_log'
+          AND column_name = 'detail'
+          AND column_default = '''{}''::jsonb'
+    ) THEN
+        RAISE EXCEPTION 'admin_audit_log.detail must default to ''{}''::jsonb';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'admin_audit_log'
+          AND column_name = 'created_at'
+          AND column_default = 'now()'
+    ) THEN
+        RAISE EXCEPTION 'admin_audit_log.created_at must default to now()';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'admin_audit_log_pkey'
+          AND conrelid = to_regclass('public.admin_audit_log')
+          AND contype = 'p'
+          AND pg_get_constraintdef(oid) = 'PRIMARY KEY (id)'
+    ) THEN
+        RAISE EXCEPTION 'admin_audit_log must use id as its primary key';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint c
+        WHERE c.conname = 'admin_audit_log_outcome_chk'
+          AND c.conrelid = to_regclass('public.admin_audit_log')
+          AND c.contype = 'c'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(pg_get_constraintdef(c.oid), '''([A-Z_]+)''', 'g') AS m
+          ) = ARRAY['DENIED', 'ERROR', 'SUCCESS']
+    ) THEN
+        RAISE EXCEPTION 'admin_audit_log_outcome_chk must allow exactly SUCCESS, DENIED, and ERROR';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'admin_audit_log_detail_object_chk'
+          AND conrelid = to_regclass('public.admin_audit_log')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%jsonb_typeof(detail)%'
+          AND pg_get_constraintdef(oid) ILIKE '%object%'
+    ) THEN
+        RAISE EXCEPTION 'admin_audit_log_detail_object_chk must require a JSON object';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'admin_audit_log_action_chk'
+          AND conrelid = to_regclass('public.admin_audit_log')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%char_length(action)%'
+          AND pg_get_constraintdef(oid) ILIKE '%120%'
+    ) THEN
+        RAISE EXCEPTION 'admin_audit_log_action_chk must bound action to 120 characters';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'admin_audit_log_actor_chk'
+          AND conrelid = to_regclass('public.admin_audit_log')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%char_length(actor_username)%'
+          AND pg_get_constraintdef(oid) ILIKE '%128%'
+    ) THEN
+        RAISE EXCEPTION 'admin_audit_log_actor_chk must bound actor_username to 128 characters';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'admin_audit_log_actor_user_id_fkey'
+          AND conrelid = to_regclass('public.admin_audit_log')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.users')
+          AND confdeltype = 'n'
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (actor_user_id) REFERENCES users(id) ON DELETE SET NULL%'
+    ) THEN
+        RAISE EXCEPTION 'admin_audit_log.actor_user_id must reference users(id) ON DELETE SET NULL';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'admin_audit_log_created_idx'
+          AND tc.relname = 'admin_audit_log'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND i.indnkeyatts = 2
+          AND pg_get_indexdef(i.indexrelid) LIKE '%(created_at DESC, id DESC)%'
+    ) THEN
+        RAISE EXCEPTION 'admin_audit_log_created_idx must be (created_at DESC, id DESC)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'admin_audit_log_actor_idx'
+          AND tc.relname = 'admin_audit_log'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND i.indnkeyatts = 2
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'actor_user_id'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'created_at'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%created_at DESC%'
+    ) THEN
+        RAISE EXCEPTION 'admin_audit_log_actor_idx must be (actor_user_id, created_at DESC)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'admin_audit_log_action_idx'
+          AND tc.relname = 'admin_audit_log'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND i.indnkeyatts = 2
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'action'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'created_at'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%created_at DESC%'
+    ) THEN
+        RAISE EXCEPTION 'admin_audit_log_action_idx must be (action, created_at DESC)';
     END IF;
 END
 $$;

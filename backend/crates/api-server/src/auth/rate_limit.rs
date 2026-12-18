@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::HeaderMap;
@@ -24,15 +24,25 @@ where
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
         let connect_info = parts.extensions.get::<ConnectInfo<SocketAddr>>();
-        Ok(Self(client_ip(&parts.headers, connect_info)))
+        Ok(Self(
+            client_ip(&parts.headers, connect_info)
+                .map(|address| address.to_string())
+                .unwrap_or_else(|| "unknown".to_string()),
+        ))
     }
 }
 
-pub fn client_ip(headers: &HeaderMap, connect_info: Option<&ConnectInfo<SocketAddr>>) -> String {
-    // The trusted proxy appends the address it observed, so the last non-empty
-    // hop is the only one the client cannot forge. Looking at the first hop
-    // would let a client rotate `X-Forwarded-For` and get a fresh counter per
-    // value. All header lines are considered for the same reason.
+/// The trusted client IP, or `None` when neither a valid forwarded hop nor a
+/// socket peer is available (for example in tests without `ConnectInfo`).
+///
+/// The trusted proxy appends the address it observed to `X-Forwarded-For`, so
+/// the last non-empty hop is the only one the client cannot forge. Looking at
+/// the first hop would let a client rotate `X-Forwarded-For` and get a fresh
+/// counter per value. All header lines are considered for the same reason.
+pub(crate) fn client_ip(
+    headers: &HeaderMap,
+    connect_info: Option<&ConnectInfo<SocketAddr>>,
+) -> Option<IpAddr> {
     if let Some(hop) = headers
         .get_all("x-forwarded-for")
         .iter()
@@ -40,14 +50,12 @@ pub fn client_ip(headers: &HeaderMap, connect_info: Option<&ConnectInfo<SocketAd
         .flat_map(|value| value.split(','))
         .map(str::trim)
         .rfind(|hop| !hop.is_empty())
-        && let Ok(address) = hop.parse::<std::net::IpAddr>()
+        && let Ok(address) = hop.parse::<IpAddr>()
     {
-        return address.to_string();
+        return Some(address);
     }
 
-    connect_info
-        .map(|ConnectInfo(address)| address.ip().to_string())
-        .unwrap_or_else(|| "unknown".to_string())
+    connect_info.map(|ConnectInfo(address)| address.ip())
 }
 
 /// Maximum login attempts per source IP, independent of the username.
@@ -160,16 +168,33 @@ mod tests {
         ConnectInfo(SocketAddr::new(IpAddr::V4(Ipv4Addr::from(ip)), 12345))
     }
 
+    fn client_ip_string(
+        headers: &HeaderMap,
+        connect_info: Option<&ConnectInfo<SocketAddr>>,
+    ) -> String {
+        client_ip(headers, connect_info)
+            .map(|address| address.to_string())
+            .unwrap_or_else(|| "unknown".to_string())
+    }
+
     #[test]
     fn client_ip_uses_the_last_xff_hop() {
         let headers = xff("198.51.100.10, 203.0.113.7");
-        assert_eq!(client_ip(&headers, None), "203.0.113.7");
+        assert_eq!(
+            client_ip(&headers, None),
+            Some("203.0.113.7".parse().unwrap())
+        );
+        assert_eq!(client_ip_string(&headers, None), "203.0.113.7");
     }
 
     #[test]
     fn client_ip_skips_trailing_empty_hops() {
         let headers = xff("198.51.100.10, 203.0.113.7, ");
-        assert_eq!(client_ip(&headers, None), "203.0.113.7");
+        assert_eq!(
+            client_ip(&headers, None),
+            Some("203.0.113.7".parse().unwrap())
+        );
+        assert_eq!(client_ip_string(&headers, None), "203.0.113.7");
     }
 
     #[test]
@@ -177,14 +202,18 @@ mod tests {
         let mut headers = xff("198.51.100.10");
         headers.append("x-forwarded-for", HeaderValue::from_static("203.0.113.7"));
 
-        assert_eq!(client_ip(&headers, None), "203.0.113.7");
+        assert_eq!(
+            client_ip(&headers, None),
+            Some("203.0.113.7".parse().unwrap())
+        );
+        assert_eq!(client_ip_string(&headers, None), "203.0.113.7");
     }
 
     #[test]
     fn client_ip_shares_one_counter_across_forged_first_hops() {
         let connect_info = connect_info([192, 0, 2, 5]);
-        let first = client_ip(&xff("1.2.3.4, 203.0.113.7"), Some(&connect_info));
-        let second = client_ip(&xff("5.6.7.8, 203.0.113.7"), Some(&connect_info));
+        let first = client_ip_string(&xff("1.2.3.4, 203.0.113.7"), Some(&connect_info));
+        let second = client_ip_string(&xff("5.6.7.8, 203.0.113.7"), Some(&connect_info));
 
         assert_eq!(first, "203.0.113.7");
         assert_eq!(first, second);
@@ -196,18 +225,19 @@ mod tests {
         let connect_info = connect_info([192, 0, 2, 5]);
 
         assert_eq!(
-            client_ip(&HeaderMap::new(), Some(&connect_info)),
+            client_ip_string(&HeaderMap::new(), Some(&connect_info)),
             "192.0.2.5"
         );
         assert_eq!(
-            client_ip(&xff("not-an-ip, also-not-an-ip"), Some(&connect_info)),
+            client_ip_string(&xff("not-an-ip, also-not-an-ip"), Some(&connect_info)),
             "192.0.2.5"
         );
     }
 
     #[test]
-    fn client_ip_is_unknown_without_xff_or_socket() {
-        assert_eq!(client_ip(&HeaderMap::new(), None), "unknown");
+    fn client_ip_is_none_without_xff_or_socket() {
+        assert_eq!(client_ip(&HeaderMap::new(), None), None);
+        assert_eq!(client_ip_string(&HeaderMap::new(), None), "unknown");
     }
 
     /// A counter left without a TTL models a crash between `INCR` and

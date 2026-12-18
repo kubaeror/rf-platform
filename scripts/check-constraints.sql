@@ -2383,4 +2383,108 @@ BEGIN
   END IF;
 END $$;
 
+-- 0052 append-only admin audit log: closed outcome set, object-only detail,
+-- bounded action and actor, defaults, and actor FK that preserves history when
+-- the user is deleted.
+DO $$
+DECLARE
+  v_user uuid;
+  v_audit_id bigint;
+BEGIN
+  INSERT INTO users (username, password_hash, role)
+  VALUES ('audit-log-check', 'not-a-real-hash', 'admin')
+  RETURNING id INTO v_user;
+
+  INSERT INTO admin_audit_log
+      (actor_user_id, actor_username, action, target_type, outcome)
+  VALUES (v_user, 'audit-log-check', 'POST /api/v1/admin/users', 'users', 'SUCCESS')
+  RETURNING id INTO v_audit_id;
+
+  IF NOT EXISTS (
+      SELECT 1
+      FROM admin_audit_log
+      WHERE id = v_audit_id
+        AND detail = '{}'::jsonb
+        AND target_id IS NULL
+        AND source_ip IS NULL
+        AND created_at IS NOT NULL
+  ) THEN
+    RAISE EXCEPTION 'admin audit defaults are incomplete';
+  END IF;
+
+  -- Boundary lengths are accepted.
+  INSERT INTO admin_audit_log
+      (actor_username, action, target_type, outcome, detail)
+  VALUES
+      (repeat('a', 128), repeat('b', 120), 'users', 'ERROR',
+       '{"method":"POST","path":"/api/v1/admin/users"}'::jsonb);
+
+  BEGIN
+    INSERT INTO admin_audit_log
+        (actor_username, action, target_type, outcome)
+    VALUES ('audit-log-check', 'POST /api/v1/admin/users', 'users', 'UNKNOWN');
+    RAISE EXCEPTION 'unknown audit outcome accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO admin_audit_log
+        (actor_username, action, target_type, outcome, detail)
+    VALUES ('audit-log-check', 'POST /api/v1/admin/users', 'users', 'SUCCESS',
+            '[]'::jsonb);
+    RAISE EXCEPTION 'non-object audit detail accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO admin_audit_log
+        (actor_username, action, target_type, outcome)
+    VALUES ('audit-log-check', '', 'users', 'SUCCESS');
+    RAISE EXCEPTION 'empty audit action accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO admin_audit_log
+        (actor_username, action, target_type, outcome)
+    VALUES ('audit-log-check', repeat('x', 121), 'users', 'SUCCESS');
+    RAISE EXCEPTION 'too-long audit action accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO admin_audit_log
+        (actor_username, action, target_type, outcome)
+    VALUES ('', 'POST /api/v1/admin/users', 'users', 'SUCCESS');
+    RAISE EXCEPTION 'empty audit actor accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO admin_audit_log
+        (actor_username, action, target_type, outcome)
+    VALUES (repeat('x', 129), 'POST /api/v1/admin/users', 'users', 'SUCCESS');
+    RAISE EXCEPTION 'too-long audit actor accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  -- Deleting the user preserves the audit row and its historical username.
+  DELETE FROM users WHERE id = v_user;
+  IF NOT EXISTS (
+      SELECT 1
+      FROM admin_audit_log
+      WHERE id = v_audit_id
+        AND actor_user_id IS NULL
+        AND actor_username = 'audit-log-check'
+  ) THEN
+    RAISE EXCEPTION 'deleting an audit actor must null only actor_user_id';
+  END IF;
+END $$;
+
 ROLLBACK;

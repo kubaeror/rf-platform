@@ -1,4 +1,5 @@
 pub mod admin;
+pub mod audit;
 pub mod auth;
 pub mod config;
 pub mod db;
@@ -40,7 +41,7 @@ pub use models::{CurrentUser, Role};
 /// `/ready` refuses to report ready while the database is behind it, so an API
 /// is never sent traffic against an older schema. Update this constant in the
 /// same change that adds a migration under `backend/migrations`.
-pub const EXPECTED_SCHEMA_VERSION: i64 = 51;
+pub const EXPECTED_SCHEMA_VERSION: i64 = 52;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -102,7 +103,15 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::manual_imports::router())
         .merge(routes::bts_admin::router())
         .merge(routes::bts_quality::router())
-        .route_layer(middleware::from_fn_with_state(state.clone(), require_admin));
+        .merge(routes::admin_audit::router())
+        // Admin middleware order (bottom to top): require_admin runs inside the
+        // audit middleware so its 403 denials are recorded with the actor,
+        // while require_csrf/require_auth wrap the whole protected router.
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_admin))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            audit::audit_admin_middleware,
+        ));
 
     let protected = Router::new()
         .merge(routes::auth::protected_router())

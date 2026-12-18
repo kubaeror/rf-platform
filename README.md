@@ -163,7 +163,8 @@ rf-platform/
     │   ├── 0048_watchdog_schedule_digest.sql
     │   ├── 0049_watchdog_feed_tokens.sql
     │   ├── 0050_webpush_subscriptions.sql
-    │   └── 0051_realtime_notify.sql
+    │   ├── 0051_realtime_notify.sql
+    │   └── 0052_admin_audit_log.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -1035,7 +1036,7 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0051` (`EXPECTED_SCHEMA_VERSION` 51).
+The current schema is migration `0052` (`EXPECTED_SCHEMA_VERSION` 52).
 Migration `0045` adds only read-path indexes for the changes feed and
 historical station diff (snapshot/date/station indexes on the state-history
 tables and `bts_site_events`; no grant changes). Migration `0046` adds the
@@ -1061,7 +1062,11 @@ small public alert envelope on `rf_alert_events` (id, user_id, watchdog_id,
 event_type, entity_type, entity_id, status, title, created_at; never body,
 payload, dedupe_key, or endpoints). PUBLIC EXECUTE is revoked and only
 `rf_api` and `rf_watchdog` may execute it; table grants and roles are
-unchanged.
+unchanged. Migration `0052_admin_audit_log.sql` adds the append-only
+`admin_audit_log` table for admin mutations (`rf_api` SELECT/INSERT only,
+`rf_backup` SELECT, explicit denials for every other service role and PUBLIC;
+three read-path indexes; no new roles). See the
+[admin audit runbook](docs/runbooks/admin-audit.md).
 The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
 rows, and the `/admin/data-status` worker list has the same 39 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
@@ -1685,7 +1690,7 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0051`
+secrets and must never be baked into the image or CI. Deploy migration `0052`
 first, then the API/frontend release, then the twenty-four deployable Phase B/C
 worker apps (including `rf-bts-matcher` with `WORKER_SOURCE=bts-matcher` — the
 DB-only derived matcher, image-only, key-free, no `OPENCELLID_API_KEY`). Deploy
@@ -2182,7 +2187,7 @@ tokens return `404`. There is no other public data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `51`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `52`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is
@@ -2323,6 +2328,7 @@ All admin routes require the `admin` role. They never return `password_hash`.
 | `PATCH` | `/api/v1/admin/users/{id}` | Update `role`, `is_active`, or `password`; password resets and deactivation revoke sessions. |
 | `GET` | `/api/v1/admin/ingest-runs` | Read-only ingest status. Query: `status` (`RUNNING`, `SUCCEEDED`, `FAILED`), `source_type`, `limit`, `offset`. |
 | `GET` | `/api/v1/admin/data-status` | Read-only data snapshot: database versions, counts, active-only quality, source freshness, active runs, and workers. |
+| `GET` | `/api/v1/admin/audit` | Read-only admin audit log, sorted `created_at DESC, id DESC`. Query: `action` (exact), `actor` (exact username), `from`/`to` (inclusive RFC3339, `from <= to`), `limit` (1–200), `offset`. |
 | `GET` | `/api/v1/admin/workers` | Worker heartbeats with derived `healthy` and `age_seconds`. |
 | `GET` | `/api/v1/admin/web-sdrs` | All WebSDR receivers, including inactive. |
 | `POST` | `/api/v1/admin/web-sdrs` | Create a receiver; URL is validated and must be http/https. |
@@ -2351,6 +2357,22 @@ must be current `uke:` sites compatible with the cell operator and technology.
 Password create/update/reset paths enforce 12–128 characters, reject a blank
 password, and reject a password equal to the target username (Unicode-aware,
 case-insensitive). A rejected request returns `400` and no account or session is changed.
+
+### Admin audit log
+
+Every state-changing admin request under `/api/v1/admin/` (`POST`, `PUT`,
+`PATCH`, `DELETE`) is appended by middleware to `admin_audit_log` with the
+authenticated actor (`actor_user_id`/`actor_username`), normalized
+`action` (`METHOD /api/v1/admin/...` with UUID/numeric/`uke:`/`cell:`
+segments replaced by `:id`, max 120 chars), `target_type`/`target_id`,
+outcome (`SUCCESS`, `DENIED`, `ERROR`), a small `detail` object containing
+only `method` and `path`, `source_ip`, and `created_at`. `403` denials from
+the admin guard are recorded as `DENIED` with the actor; unauthenticated
+`401`s and `GET`/`HEAD`/`OPTIONS` reads are not recorded. Request bodies, query
+strings, headers, cookies, passwords, and tokens never enter the audit log.
+The table is append-only (`rf_api` SELECT/INSERT only, never UPDATE/DELETE or
+TRUNCATE); retention is 365 days with owner-only manual cleanup. See the
+[admin audit runbook](docs/runbooks/admin-audit.md).
 
 ### Stations and time travel
 

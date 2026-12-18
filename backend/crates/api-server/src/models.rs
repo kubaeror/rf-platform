@@ -114,6 +114,38 @@ pub struct ListUsersQuery {
     pub q: Option<String>,
 }
 
+/// Query parameters for `GET /api/v1/admin/audit`.
+///
+/// `from`/`to` stay strings so malformed RFC3339 values get the standard API
+/// error envelope, and `action`/`actor` are exact-match filters.
+#[derive(Debug, Deserialize)]
+pub struct AdminAuditQuery {
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub action: Option<String>,
+    pub actor: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+/// One append-only admin audit row as exposed by the admin API.
+///
+/// `detail` is the stored small JSON object (`method` and `path` only);
+/// request bodies, query strings, headers, and secrets are never persisted.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct AdminAuditEntry {
+    pub id: i64,
+    pub actor_user_id: Option<Uuid>,
+    pub actor_username: String,
+    pub action: String,
+    pub target_type: String,
+    pub target_id: Option<String>,
+    pub outcome: String,
+    pub detail: Value,
+    pub source_ip: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct LoginResponse {
     pub user: LoginUser,

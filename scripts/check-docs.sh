@@ -202,6 +202,7 @@ require deploy/coolify.md "WEBPUSH_SUBJECT"
 require deploy/coolify.md "npx web-push generate-vapid-keys"
 require deploy/coolify.md "0050_webpush_subscriptions.sql"
 require deploy/coolify.md "0051_realtime_notify.sql"
+require deploy/coolify.md "0052_admin_audit_log.sql"
 require deploy/coolify.md "proxy_buffering off"
 require deploy/coolify.md "Healthchecks.io"
 require deploy/coolify.md "dead-man switch"
@@ -323,6 +324,8 @@ require deploy/db/README.md "python3"
 require deploy/db/README.md "rf_api"
 require deploy/db/README.md "rf_maint"
 require deploy/db/README.md "push_subscriptions"
+require deploy/db/README.md "admin_audit_log"
+require deploy/db/README.md "admin-audit.md"
 require deploy/db/README.md "SECURITY INVOKER"
 require deploy/db/README.md "notify_alert_event"
 
@@ -394,6 +397,11 @@ require README.md "three runs, median assertions"
 require README.md "post-launch-backlog.md"
 require README.md "pg_get_expr"
 require README.md "0051_realtime_notify.sql"
+require README.md "0052_admin_audit_log.sql"
+require README.md "admin-audit.md"
+require README.md "/api/v1/admin/audit"
+require docs/runbooks/admin-audit.md "365 days"
+require docs/runbooks/admin-audit.md "DELETE FROM admin_audit_log WHERE created_at < now() - interval '365 days'"
 require README.md "/api/v1/events/stream"
 require README.md "proxy_buffering off"
 require README.md "S3 access key ID for the scheduled ingestor"
@@ -442,6 +450,7 @@ check_links \
   deploy/scheduler/README.md \
   docs/runbooks/restore-drill.md \
   docs/runbooks/ingest-operations.md \
+  docs/runbooks/admin-audit.md \
   docs/runbooks/post-launch-backlog.md \
   frontend/README.md \
   data/geonames-pl-cities.README.md

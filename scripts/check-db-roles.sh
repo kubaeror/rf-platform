@@ -142,6 +142,9 @@ DECLARE
     api_read_only_tables text[] := ARRAY[
         'bts_site_aliases', 'bts_site_events'
     ];
+    -- 0052 append-only audit log: rf_api may SELECT and INSERT only, never
+    -- UPDATE/DELETE/TRUNCATE.
+    api_append_only_tables text[] := ARRAY['admin_audit_log'];
     -- Reference data the ingestor may read; `spatial_ref_sys` is the PostGIS
     -- SRID catalog behind the permit-coordinate transform in RADIOLINK.
     ingestor_read_tables text[] := ARRAY[
@@ -345,12 +348,15 @@ BEGIN
     -- rf_api: DML on every application relation, including the API-owned
     -- `bts_operator_mnc_aliases` admin map and the API-owned
     -- `bts_match_overrides` review decisions; SELECT-only bookkeeping and the
-    -- matcher-owned stable cluster aliases and site-event log.
+    -- matcher-owned stable cluster aliases and site-event log; SELECT/INSERT
+    -- only on the append-only `admin_audit_log`.
     IF NOT ('rf_api' = ANY (missing_roles)) THEN
         FOREACH relation_name IN ARRAY relation_names LOOP
             IF relation_name = ANY (bookkeeping_tables)
                OR relation_name = ANY (api_read_only_tables) THEN
                 expected := ARRAY['SELECT'];
+            ELSIF relation_name = ANY (api_append_only_tables) THEN
+                expected := ARRAY['SELECT', 'INSERT'];
             ELSE
                 expected := ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
             END IF;
@@ -936,6 +942,78 @@ BEGIN
             END IF;
         END LOOP;
     END LOOP;
+
+    -- 0052: admin_audit_log is append-only. Pin the matrix explicitly so a
+    -- future relation-list edit cannot silently widen access to audit history:
+    -- rf_api SELECT/INSERT only (never UPDATE/DELETE/TRUNCATE), rf_backup
+    -- SELECT, every other service role and PUBLIC denied.
+    IF NOT ('rf_api' = ANY (missing_roles)) THEN
+        FOREACH privilege_name IN ARRAY ARRAY['SELECT', 'INSERT'] LOOP
+            IF NOT has_table_privilege(
+                'rf_api', 'public.admin_audit_log', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must have %s on admin_audit_log', privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_api', 'public.admin_audit_log', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must not have %s on admin_audit_log', privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    IF NOT ('rf_backup' = ANY (missing_roles)) THEN
+        IF NOT has_table_privilege(
+            'rf_backup', 'public.admin_audit_log', 'SELECT'
+        ) THEN
+            failures := failures || 'rf_backup must have SELECT on admin_audit_log';
+        END IF;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_backup', 'public.admin_audit_log', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_backup must not have %s on admin_audit_log', privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_maint', 'rf_bts_matcher'
+    ] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        FOREACH privilege_name IN ARRAY all_table_privileges LOOP
+            IF has_table_privilege(
+                role_name, 'public.admin_audit_log', privilege_name
+            ) THEN
+                failures := failures || format(
+                    '%s must not have %s on admin_audit_log',
+                    role_name, privilege_name
+                );
+            END IF;
+        END LOOP;
+    END LOOP;
+
+    IF EXISTS (
+        SELECT 1
+        FROM pg_class c,
+             aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) acl
+        WHERE c.oid = to_regclass('public.admin_audit_log')
+          AND acl.grantee = 0
+    ) THEN
+        failures := failures || 'PUBLIC must not have privileges on admin_audit_log'::text;
+    END IF;
 
     IF array_length(failures, 1) IS NOT NULL THEN
         RAISE EXCEPTION 'database role checks failed: %',

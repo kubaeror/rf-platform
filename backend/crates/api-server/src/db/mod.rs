@@ -1,3 +1,4 @@
+pub mod admin_audit;
 pub mod amateur;
 pub mod analytics;
 pub mod aprs;

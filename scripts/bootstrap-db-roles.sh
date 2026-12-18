@@ -251,6 +251,17 @@ GRANT SELECT ON TABLE push_subscriptions TO rf_backup;
 GRANT SELECT, UPDATE, DELETE ON TABLE push_subscriptions TO rf_watchdog;
 REVOKE ALL ON TABLE push_subscriptions FROM
     rf_ingestor, rf_live, rf_maint, rf_bts_matcher;
+-- 0052 admin_audit_log is an append-only audit trail. The generic rf_api DML
+-- loop above is narrowed to SELECT/INSERT only (never UPDATE, DELETE, or
+-- TRUNCATE); rf_backup gets SELECT; every other service role and PUBLIC are
+-- denied so no runtime writer can rewrite or erase audit history. Retention is
+-- an owner-only manual cleanup (365 days), never an API operation.
+REVOKE ALL ON TABLE admin_audit_log FROM PUBLIC;
+REVOKE ALL ON TABLE admin_audit_log FROM rf_api;
+GRANT SELECT, INSERT ON TABLE admin_audit_log TO rf_api;
+GRANT SELECT ON TABLE admin_audit_log TO rf_backup;
+REVOKE ALL ON TABLE admin_audit_log FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
 -- PostGIS gives PUBLIC SELECT on its informational catalog views. They are
 -- not part of any service role's matrix; rf_api/rf_backup get their grants
 -- from the relation loops above.
