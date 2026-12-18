@@ -285,6 +285,16 @@ describe('AboutPage', () => {
     expect(screen.getByText(/rf_session/)).toBeInTheDocument()
     expect(screen.getByText(/rf_csrf/)).toBeInTheDocument()
     expect(screen.getByText(/brak analityki zewnętrznej/i)).toBeInTheDocument()
+    expect(
+      screen.getByText(/lokalny cache danych referencyjnych/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/nie zawiera danych osobowych.*wylogowaniu.*Dane lokalne/i),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/eksport cache/i)).toBeInTheDocument()
+    expect(
+      screen.getByText(/rf-cache-YYYYMMDD\.json/i),
+    ).toBeInTheDocument()
   })
 
   it('falls back to the default tab for an unknown section value', async () => {

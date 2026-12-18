@@ -445,6 +445,56 @@ HTTPS (`http://127.0.0.1` is treated as secure for local development); VAPID
 keys are configured as described in
 [WebPush delivery and security](#webpush-delivery-and-security).
 
+### Local API cache (IndexedDB) and „Dane lokalne”
+
+The SPA keeps a small, explicit allowlist of reference/operational API
+responses in browser IndexedDB (`rf-platform-offline` database, `responses`
+object store, schema version 1) so read-only screens remain useful during
+network or API outages. This is an app-level layer in `frontend/src/lib/api.ts`,
+`offlineCachePolicy.ts`, and `offlineCache.ts`; the PWA service worker still
+does not cache API responses, tiles, assets, or fonts, and only falls back to
+`/offline.html` for full-page navigations.
+
+- **Allowlist and TTL:** station list/detail/history/diff (7 days; nearby and
+  diff 24 h), BTS list/detail (7 days; events 24 h), live repeaters/sondes/
+  APRS/mesh-nodes/web-SDRs/summary (24 h max age offline; online fetches always
+  refresh), propagation (6 h), analytics coverage (24 h), open/reference data
+  (`external-*`, `equipment*`, `numbering-plans`, `satellites*`, `lorawan*`,
+  `environment/*`, `broadcast/*`, `amateur/*`, `maritime/*`, `/api/infra/v1/*`,
+  `data-sources`) for 7 days. Query parameters are part of the sorted cache key.
+- **Always excluded:** `/api/v1/auth/*`, `/api/v1/me/*`, `/api/v1/watchdogs*`,
+  `/api/v1/push*`, `/api/v1/admin/*`, `/api/v1/events/*`, `/api/v1/feeds/*`,
+  `/api/v1/search*`, `/api/v1/export/*`, `/api/v1/map/tiles/*`, everything
+  outside `/api/`, and every non-GET mutation (POST/PATCH/PUT/DELETE never read
+  or write the cache). `rf_session`/`rf_csrf` stay in cookies and are never
+  stored in IndexedDB.
+- **Request flow:** online GETs fetch fresh data and store only `200` JSON
+  responses (fire-and-forget) up to 2 MB per entry; errors, HTML, blobs, MVT
+  tiles, and oversized payloads are not cached. The cache enforces 2 MB per
+  entry, 25 MB total, and 500 entries, evicting least-recently-accessed/oldest
+  records. When the browser is offline, a fresh cached entry is returned without
+  a fetch. Network `TypeError` failures and HTTP `502`/`503`/`504` responses
+  fall back to a fresh cache entry; `400`/`401`/`403`/`404`/`409`/`422`/`429`/
+  `500` never do, and a `401` always dispatches `rf:unauthorized`. Requests use
+  a combined 9-second timeout; caller aborts are always rethrown and never
+  masked by cached data.
+- **Security note:** the API sends `Cache-Control: no-store` on JSON
+  responses. The app-level cache intentionally ignores that header only for the
+  allowlisted safe GETs above; it is not a general HTTP cache and never exposes
+  excluded data. All cache read/write failures are swallowed with at most one
+  warning so they never break a request.
+- **UI and clearing:** an `OfflineBanner` in the app/map shells shows either
+  „Jesteś offline — część danych może być niedostępna” or the cached-data notice
+  with the last update time, and hides after `rf:network-ok`/`online`. The user
+  menu item **Dane lokalne** opens a dialog with entry/byte statistics, the
+  allowlist policy, **Wyczyść dane offline** (confirmation alert dialog), and
+  **Eksportuj cache do JSON** (`rf-cache-YYYYMMDD.json`, disabled for an empty
+  cache). Logout and `UNAUTHORIZED_EVENT` clear the cache alongside TanStack
+  Query and browser-push cleanup. Without IndexedDB the UI reports „Ta
+  przeglądarka nie obsługuje lokalnego cache” and cache calls are safe no-ops.
+  The `/about` RODO section documents the scope, absence of personal data,
+  logout/manual clearing, and cache export.
+
 ### End-to-end browser tests
 
 #### Deterministic fixture suite (default)
@@ -636,8 +686,10 @@ Git and must never be committed.
   **RODO i prywatność** (data minimisation, no names/addresses from club
   records, mesh/amateur opt-outs, no raw community submissions, account data
   used only for authentication, `rf_session`/`rf_csrf` cookies, no external
-  analytics). The sources tab uses `QueryState` with loading, error/retry,
-  and empty states. The catalog endpoint is available to every authenticated
+  analytics, the local reference-data cache scope with no personal data and
+  logout/manual clearing in „Dane lokalne”, and cache export to
+  `rf-cache-YYYYMMDD.json`). The sources tab uses `QueryState` with loading,
+  error/retry, and empty states. The catalog endpoint is available to every authenticated
   user, not only admins; pending and disabled sources stay listed with their
   status and never expose data.
 - The `/propagation` page (`src/features/propagation/`) renders the NOAA SWPC

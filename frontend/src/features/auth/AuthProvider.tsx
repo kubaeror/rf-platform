@@ -27,6 +27,19 @@ function isUnauthorizedError(error: unknown): boolean {
   return error instanceof ApiError && error.status === 401
 }
 
+/**
+ * Clear the app-level offline API cache without pulling IndexedDB code into the
+ * entry bundle. Failures are best-effort and never block session cleanup.
+ */
+async function clearOfflineCacheBestEffort(): Promise<void> {
+  try {
+    const { clearOfflineCache } = await import('@/lib/offlineCache')
+    await clearOfflineCache()
+  } catch {
+    // Best effort; session cleanup must still proceed.
+  }
+}
+
 export const AuthContext = createContext<AuthContextValue | null>(null)
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -110,6 +123,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } catch {
         // Best effort; session cleanup must still proceed.
       }
+      void clearOfflineCacheBestEffort()
 
       // An initial 401 is an anonymous visit, not an expired session: keeping
       // the deep link in `returnTo` lets the user land on it after login. A
@@ -158,6 +172,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // An expired session still logs the user out locally.
     } finally {
       resetSessionCache()
+      void clearOfflineCacheBestEffort()
     }
   }, [resetSessionCache])
 

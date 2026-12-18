@@ -163,6 +163,16 @@ export const ABOUT_RODO = {
       title: 'Brak analityki zewnętrznej',
       body: 'Nie korzystamy z zewnętrznych narzędzi analitycznych, reklamowych ani trackerów.',
     },
+    {
+      id: 'local-cache',
+      title: 'Lokalny cache danych referencyjnych',
+      body: 'Przeglądarka może zapisywać w IndexedDB wyłącznie wybrane dane referencyjne i operacyjne (stacje, BTS, dane otwarte, live, propagację, pokrycie) na potrzeby pracy offline. Cache nie zawiera danych osobowych, konta, watchdogów, alertów ani danych administracyjnych i jest czyszczony przy wylogowaniu oraz ręcznie w panelu „Dane lokalne”.',
+    },
+    {
+      id: 'cache-export',
+      title: 'Eksport cache',
+      body: 'Panel „Dane lokalne” umożliwia eksport zapisanego cache do pliku JSON (rf-cache-YYYYMMDD.json) oraz ręczne wyczyszczenie danych offline. Eksport zawiera wyłącznie lokalnie zapisane odpowiedzi API i można go usunąć w każdej chwili.',
+    },
   ],
 } as const
 

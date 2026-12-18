@@ -55,6 +55,9 @@ describe('UserMenu', () => {
       within(menu).getByRole('menuitem', { name: 'Zmień hasło' }),
     ).toBeInTheDocument()
     expect(
+      within(menu).getByRole('menuitem', { name: 'Dane lokalne' }),
+    ).toBeInTheDocument()
+    expect(
       within(menu).getByRole('menuitem', { name: 'Wyloguj' }),
     ).toBeInTheDocument()
     expect(
@@ -189,6 +192,39 @@ describe('UserMenu', () => {
       expect(screen.queryByRole('menu')).not.toBeInTheDocument()
     })
   })
+  it('opens the Dane lokalne dialog from the menu and restores focus on close', async () => {
+    mockMe(REGULAR_USER)
+    const user = userEvent.setup()
+
+    renderWithDataRouter(
+      [{ path: '/bts', element: <UserMenu /> }],
+      { initialEntries: ['/bts'], user: REGULAR_USER },
+    )
+
+    const trigger = await screen.findByRole('button', {
+      name: 'Menu użytkownika: anna, Użytkownik',
+    })
+    await user.click(trigger)
+    await user.click(
+      await screen.findByRole('menuitem', { name: 'Dane lokalne' }),
+    )
+
+    const dialog = await screen.findByRole('dialog', { name: 'Dane lokalne' })
+    expect(
+      within(dialog).getByText(
+        'Cache zawiera wyłącznie wybrane dane referencyjne: stacje, BTS, dane otwarte, live, propagację, pokrycie. Nie zapisuje konta, watchdogów, alertów, danych admina ani sesji.',
+      ),
+    ).toBeInTheDocument()
+
+    await user.click(within(dialog).getByRole('button', { name: 'Zamknij' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    await waitFor(() => {
+      expect(trigger).toHaveFocus()
+    })
+  })
+
   it('navigates to /export from the Zrzut danych menu item', async () => {
     mockMe(REGULAR_USER)
     const user = userEvent.setup()
