@@ -12,7 +12,7 @@ use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
 use uuid::Uuid;
 
-use super::like_pattern;
+use super::{push_search_contains, push_search_rank_order, search_term};
 use crate::error::ApiError;
 use crate::models::{
     ChannelSummary, GeoPoint, HistoryItem, Page, SourceSummary, StationDetail, StationSummary,
@@ -103,6 +103,28 @@ fn push_station_order(builder: &mut QueryBuilder<Postgres>, sort: StationSort, i
     builder.push(sort.direction());
 }
 
+/// Relevance ordering for unified search when a query is present.
+fn push_station_search_order(
+    builder: &mut QueryBuilder<Postgres>,
+    filters: &StationFilters,
+    id_column: &str,
+) {
+    if filters.rank_by_relevance
+        && let Some(q) = filters.q.as_deref()
+    {
+        let term = search_term(q);
+        push_search_rank_order(
+            builder,
+            SEARCH_EXPR,
+            &term,
+            "s.station_name COLLATE \"pl-PL-x-icu\"",
+            id_column,
+        );
+        return;
+    }
+    push_station_order(builder, filters.sort, id_column);
+}
+
 /// Filters shared by the current and historical station list.
 #[derive(Debug, Clone, Default)]
 pub struct StationFilters {
@@ -117,6 +139,9 @@ pub struct StationFilters {
     /// station list keeps its original name/callsign/location fields; unified
     /// search opts in to the wider match set.
     pub extended_q: bool,
+    /// When true and `q` is set, unified search orders rows by prefix match,
+    /// trigram similarity, then station name and id instead of `sort`.
+    pub rank_by_relevance: bool,
 }
 
 const SUMMARY_COLUMNS: &str = "\
@@ -126,6 +151,12 @@ const SUMMARY_COLUMNS: &str = "\
     ST_X(s.location::geometry)::float8 AS lon, \
     s.location_name, s.location_precision::text AS location_precision, \
     s.valid_to, s.data_quality::text AS data_quality";
+
+/// Exact expression of `stations_search_trgm_idx` (migration 0056). Keep the
+/// `COALESCE` order and `rf_unaccent(lower(...))` wrapper identical to the
+/// index definition so the trigram GIN index can serve the search predicate.
+const SEARCH_EXPR: &str = "rf_unaccent(lower(coalesce(s.station_name,'') || ' ' || coalesce(s.callsign,'') || ' ' || coalesce(s.location_name,'') || ' ' || coalesce(s.permit_number,'')))";
+const OPERATOR_SEARCH_EXPR: &str = "rf_unaccent(lower(coalesce(o.name,'')))";
 
 const DETAIL_COLUMNS: &str = "\
     s.station_name, s.callsign, s.station_kind, s.network_type, s.source_type, \
@@ -421,7 +452,7 @@ pub async fn list_stations(
     let (rows, total) = match filters.as_of {
         Some(_) => {
             let mut query = historical_summary_query(filters);
-            push_station_order(&mut query, filters.sort, "s.station_id");
+            push_station_search_order(&mut query, filters, "s.station_id");
             query.push(" LIMIT ");
             query.push_bind(page.limit);
             query.push(" OFFSET ");
@@ -443,7 +474,7 @@ pub async fn list_stations(
         }
         None => {
             let mut query = current_summary_query(filters);
-            push_station_order(&mut query, filters.sort, "s.id");
+            push_station_search_order(&mut query, filters, "s.id");
             query.push(" LIMIT ");
             query.push_bind(page.limit);
             query.push(" OFFSET ");
@@ -591,6 +622,15 @@ pub async fn list_station_history(
 }
 
 fn current_summary_query(filters: &StationFilters) -> QueryBuilder<Postgres> {
+    if let Some(q) = filters.q.as_deref().filter(|_| filters.extended_q) {
+        let term = search_term(q);
+        let mut builder = QueryBuilder::new("SELECT * FROM (");
+        push_station_search_branch(&mut builder, filters, &term, true, false);
+        builder.push(" UNION ");
+        push_station_search_branch(&mut builder, filters, &term, true, true);
+        builder.push(") s");
+        return builder;
+    }
     let mut builder = QueryBuilder::new("SELECT s.id, ");
     builder.push(SUMMARY_COLUMNS);
     builder.push(" FROM stations s WHERE TRUE");
@@ -599,9 +639,53 @@ fn current_summary_query(filters: &StationFilters) -> QueryBuilder<Postgres> {
 }
 
 fn current_count_query(filters: &StationFilters) -> QueryBuilder<Postgres> {
+    if let Some(q) = filters.q.as_deref().filter(|_| filters.extended_q) {
+        let term = search_term(q);
+        let mut builder = QueryBuilder::new("SELECT count(*) FROM (");
+        push_station_search_branch(&mut builder, filters, &term, false, false);
+        builder.push(" UNION ");
+        push_station_search_branch(&mut builder, filters, &term, false, true);
+        builder.push(") counted");
+        return builder;
+    }
     let mut builder = QueryBuilder::new("SELECT count(*) FROM stations s WHERE TRUE");
     push_summary_filters(&mut builder, filters);
     builder
+}
+
+/// One arm of the unified-search station query. The indexed expression arm is
+/// separate from the operator-name arm so PostgreSQL can use
+/// `stations_search_trgm_idx` without an unindexed `OR` branch.
+fn push_station_search_branch(
+    builder: &mut QueryBuilder<Postgres>,
+    filters: &StationFilters,
+    term: &str,
+    include_summary: bool,
+    operator_branch: bool,
+) {
+    builder.push("SELECT s.id");
+    if include_summary {
+        builder.push(", ");
+        builder.push(SUMMARY_COLUMNS);
+        builder.push(", s.permit_number");
+    }
+    builder.push(" FROM stations s WHERE TRUE");
+    push_summary_non_q_filters(builder, filters);
+    builder.push(" AND ");
+    if operator_branch {
+        builder.push("EXISTS (SELECT 1 FROM operators o WHERE o.id = s.operator_id AND ");
+        push_search_contains(builder, OPERATOR_SEARCH_EXPR, term);
+        builder.push(")");
+    } else {
+        push_search_contains(builder, SEARCH_EXPR, term);
+    }
+}
+
+/// Keeps the operator-name branch shared by non-union station paths.
+fn push_operator_match(builder: &mut QueryBuilder<Postgres>, term: &str) {
+    builder.push("EXISTS (SELECT 1 FROM operators o WHERE o.id = s.operator_id AND ");
+    push_search_contains(builder, OPERATOR_SEARCH_EXPR, term);
+    builder.push(")");
 }
 
 fn historical_summary_query(filters: &StationFilters) -> QueryBuilder<Postgres> {
@@ -693,29 +777,36 @@ fn push_envelope(builder: &mut QueryBuilder<Postgres>, bbox: Bbox) {
 /// bbox predicate runs after `DISTINCT ON` for exact final filtering and is not
 /// itself index-backed.
 fn push_summary_filters(builder: &mut QueryBuilder<Postgres>, filters: &StationFilters) {
-    if let Some(query) = filters.q.as_deref() {
-        let pattern = like_pattern(query);
-        builder.push(" AND (s.station_name ILIKE ");
-        builder.push_bind(pattern.clone());
-        builder.push(" ESCAPE '\\' OR s.callsign ILIKE ");
-        builder.push_bind(pattern.clone());
-        builder.push(" ESCAPE '\\' OR s.location_name ILIKE ");
-        builder.push_bind(pattern.clone());
+    if let Some(q) = filters.q.as_deref() {
+        let term = search_term(q);
+        builder.push(" AND (");
         if filters.extended_q {
-            builder.push(" ESCAPE '\\' OR s.permit_number ILIKE ");
-            builder.push_bind(pattern.clone());
-            builder.push(
-                " ESCAPE '\\' OR EXISTS ( \
-                     SELECT 1 FROM operators o \
-                     WHERE o.id = s.operator_id AND o.name ILIKE ",
-            );
-            builder.push_bind(pattern);
-            builder.push(" ESCAPE '\\'))");
+            push_search_contains(builder, SEARCH_EXPR, &term);
+            builder.push(" OR ");
+            push_operator_match(builder, &term);
         } else {
-            builder.push(" ESCAPE '\\')");
+            for (index, expr) in [
+                "rf_unaccent(lower(coalesce(s.station_name,'')))",
+                "rf_unaccent(lower(coalesce(s.callsign,'')))",
+                "rf_unaccent(lower(coalesce(s.location_name,'')))",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if index > 0 {
+                    builder.push(" OR ");
+                }
+                push_search_contains(builder, expr, &term);
+            }
         }
+        builder.push(")");
     }
+    push_summary_non_q_filters(builder, filters);
+}
 
+/// Pushes all station filters except `q`; shared by the ordinary and the
+/// indexed-plus-operator `UNION` search query paths.
+fn push_summary_non_q_filters(builder: &mut QueryBuilder<Postgres>, filters: &StationFilters) {
     if let Some(kind) = filters.kind.as_deref() {
         builder.push(" AND s.station_kind = ");
         builder.push_bind(kind);

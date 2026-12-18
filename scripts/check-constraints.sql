@@ -2789,4 +2789,17 @@ BEGIN
   END;
 END $$;
 
+-- 0056 search normalization wrapper: Polish diacritics fold to ASCII and the
+-- STRICT SQL wrapper preserves NULL for expression indexes.
+DO $$
+BEGIN
+  IF public.rf_unaccent('Łódź Kraków') IS DISTINCT FROM 'Lodz Krakow' THEN
+    RAISE EXCEPTION 'rf_unaccent did not fold Polish diacritics: %',
+      public.rf_unaccent('Łódź Kraków');
+  END IF;
+  IF public.rf_unaccent(NULL) IS NOT NULL THEN
+    RAISE EXCEPTION 'rf_unaccent must be STRICT and return NULL for NULL input';
+  END IF;
+END $$;
+
 ROLLBACK;

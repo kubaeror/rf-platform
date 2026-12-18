@@ -39,6 +39,7 @@ pub async fn list_stations(
         sort: parse_sort(query.sort.as_deref())?,
         as_of: parse_as_of(query.as_of.as_deref())?,
         extended_q: false,
+        rank_by_relevance: false,
     };
     let page = pagination(query.limit, query.offset);
 

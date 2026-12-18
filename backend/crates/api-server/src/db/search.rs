@@ -2,7 +2,9 @@
 //!
 //! Every group delegates to its existing list query so source gates, PZK
 //! opt-outs, ordering, and the no-`raw` projection stay in one place. Each
-//! group is capped by the requested limit independently.
+//! group is capped by the requested limit independently. List queries share
+//! `rf_unaccent(lower(...))` normalization, escaped LIKE patterns, and the
+//! prefix/similarity ranking that matches the migration 0056 trigram indexes.
 
 use sqlx::PgPool;
 
@@ -31,6 +33,7 @@ pub async fn search(pool: &PgPool, q: &str, limit: i64) -> Result<SearchResponse
     let station_filters = StationFilters {
         q: query.clone(),
         extended_q: true,
+        rank_by_relevance: true,
         ..StationFilters::default()
     };
     let stations = stations::list_stations(pool, &station_filters, page)
@@ -40,6 +43,7 @@ pub async fn search(pool: &PgPool, q: &str, limit: i64) -> Result<SearchResponse
     let bts_filters = BtsFilters {
         bbox: Some(POLAND_BBOX),
         q: query.clone(),
+        rank_by_relevance: true,
         ..BtsFilters::default()
     };
     let bts_sites = bts::list_bts_sites(pool, &bts_filters, page).await?.items;
@@ -47,6 +51,7 @@ pub async fn search(pool: &PgPool, q: &str, limit: i64) -> Result<SearchResponse
     let operator_filters = ExternalOperatorFilters {
         q: query.clone(),
         source_gated: true,
+        rank_by_relevance: true,
         ..ExternalOperatorFilters::default()
     };
     let operators = external::list_external_operators(pool, &operator_filters, page)
@@ -56,6 +61,7 @@ pub async fn search(pool: &PgPool, q: &str, limit: i64) -> Result<SearchResponse
     let equipment_filters = EquipmentFilters {
         q: query.clone(),
         source_gated: true,
+        rank_by_relevance: true,
         ..EquipmentFilters::default()
     };
     let equipment = external::list_equipment(pool, &equipment_filters, page)
@@ -69,6 +75,7 @@ pub async fn search(pool: &PgPool, q: &str, limit: i64) -> Result<SearchResponse
     ] {
         let site_filters = BroadcastSiteFilters {
             q: query.clone(),
+            rank_by_relevance: true,
             ..BroadcastSiteFilters::default()
         };
         let page_result = broadcast::list_sites(pool, service, &site_filters, page).await?;
@@ -87,6 +94,7 @@ pub async fn search(pool: &PgPool, q: &str, limit: i64) -> Result<SearchResponse
 
     let amateur_filters = AmateurNodeFilters {
         q: query,
+        rank_by_relevance: true,
         ..AmateurNodeFilters::default()
     };
     let amateur_nodes = amateur::list_nodes(pool, &amateur_filters, page)

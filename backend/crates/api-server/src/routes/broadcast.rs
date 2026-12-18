@@ -91,6 +91,7 @@ pub async fn list_sites(
         bbox: parse_bbox(query.bbox.as_deref())?,
         voivodeship: normalize(query.voivodeship),
         network: normalize(query.network),
+        rank_by_relevance: false,
     };
     let page = pagination(query.limit, query.offset);
 

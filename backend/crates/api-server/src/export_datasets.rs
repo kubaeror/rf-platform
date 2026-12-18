@@ -1844,6 +1844,7 @@ async fn operators_dataset(
         q: param(query, "q"),
         nip: param(query, "nip"),
         source_gated: true,
+        rank_by_relevance: false,
     };
     let gated = !source_open(pool, TELECOM_OPERATORS_SOURCE).await?;
     let page = external::list_external_operators(
@@ -1897,6 +1898,7 @@ async fn equipment_dataset(
         status: param(query, "status"),
         q: param(query, "q"),
         source_gated: true,
+        rank_by_relevance: false,
     };
     let gated = !source_open(pool, EQUIPMENT_SOURCE).await?;
     let page = external::list_equipment(
@@ -2032,6 +2034,7 @@ async fn broadcast_dataset(
         bbox: bbox_param(query)?,
         voivodeship: param(query, "voivodeship"),
         network: param(query, "network"),
+        rank_by_relevance: false,
     };
     if !source_open(pool, source_key).await? {
         return Ok(empty_points(BROADCAST_SITE_COLUMNS, true));
@@ -2183,6 +2186,7 @@ async fn amateur_dataset(
         q: param(query, "q"),
         status: param(query, "status").map(|value| value.to_ascii_lowercase()),
         country,
+        rank_by_relevance: false,
     };
     let pzk_open = source_open(pool, "PZK").await?;
     let allstar_open = source_open(pool, "ALLSTAR").await?;

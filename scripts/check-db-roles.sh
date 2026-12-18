@@ -1330,6 +1330,79 @@ BEGIN
         END LOOP;
     END IF;
 
+    -- 0056 global search: rf_unaccent(text) must stay SECURITY INVOKER,
+    -- IMMUTABLE PARALLEL SAFE STRICT (expression-index usable), and only the
+    -- API plus the two expression-index writer roles may execute it.
+    -- similarity() ranks unified search results and unaccent(regdictionary,
+    -- text) backs the wrapper; their EXECUTE must be present for the roles
+    -- that run those expressions.
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_proc p
+        WHERE p.oid = to_regprocedure('public.rf_unaccent(text)')
+          AND p.provolatile = 'i'
+          AND p.proparallel = 's'
+          AND p.proisstrict
+          AND NOT p.prosecdef
+          AND pg_get_functiondef(p.oid) ILIKE '%public.unaccent%'
+          AND pg_get_functiondef(p.oid) ILIKE '%public.unaccent''::regdictionary%'
+    ) THEN
+        failures := failures || 'rf_unaccent(text) must be an IMMUTABLE PARALLEL SAFE STRICT SECURITY INVOKER SQL wrapper around public.unaccent'::text;
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace,
+             aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) acl
+        WHERE n.nspname = 'public'
+          AND p.proname = 'rf_unaccent'
+          AND pg_get_function_identity_arguments(p.oid) = 'text'
+          AND acl.grantee = 0
+          AND acl.privilege_type = 'EXECUTE'
+    ) THEN
+        failures := failures || 'PUBLIC must not EXECUTE rf_unaccent(text)'::text;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY['rf_api', 'rf_ingestor', 'rf_bts_matcher'] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        IF NOT has_function_privilege(
+            role_name, 'public.rf_unaccent(text)', 'EXECUTE'
+        ) THEN
+            failures := failures || format(
+                '%s must have EXECUTE on rf_unaccent(text)', role_name
+            );
+        END IF;
+        IF NOT has_function_privilege(
+            role_name, 'public.unaccent(regdictionary, text)', 'EXECUTE'
+        ) THEN
+            failures := failures || format(
+                '%s must have EXECUTE on unaccent(regdictionary, text)', role_name
+            );
+        END IF;
+    END LOOP;
+
+    IF NOT ('rf_api' = ANY (missing_roles)) THEN
+        IF NOT has_function_privilege(
+            'rf_api', 'public.similarity(text, text)', 'EXECUTE'
+        ) THEN
+            failures := failures || 'rf_api must have EXECUTE on similarity(text, text)'::text;
+        END IF;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_live', 'rf_watchdog', 'rf_backup', 'rf_maint'
+    ] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        IF has_function_privilege(
+            role_name, 'public.rf_unaccent(text)', 'EXECUTE'
+        ) THEN
+            failures := failures || format(
+                '%s must not have EXECUTE on rf_unaccent(text)', role_name
+            );
+        END IF;
+    END LOOP;
+
     IF NOT ('rf_backup' = ANY (missing_roles)) THEN
         FOREACH relation_name IN ARRAY ARRAY[
             'alert_events', 'user_preferences'

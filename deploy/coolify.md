@@ -227,7 +227,7 @@ DVRef` attribution stay absent until then.
 ### Worker runtime runbook
 
 Each app is a separate Docker-image application with one replica, restart
-always, `ports_exposes=8080`, and no domain. Deploy migration `0055` first,
+always, `ports_exposes=8080`, and no domain. Deploy migration `0056` first,
 then the API/frontend release, then the twenty-four deployable apps (plus the
 gated LoRaWAN row). The derived matcher is `rf-bts-matcher`
 (`WORKER_SOURCE=bts-matcher`), DB-only and key-free; deploy it with the same
@@ -284,7 +284,7 @@ re-check the 90×90 grid, row order (row 0 = 89°N), longitude −178..178 step 
 the 0–100 MHz range, and the Poland bbox summary before deploying. Never relax
 validation or insert empty rows to make a moved endpoint look healthy. If the
 change also needs a migration, bump `EXPECTED_SCHEMA_VERSION`; `/ready` must
-report schema 55 for this release.
+report schema 56 for this release.
 
 **GIOŚ station count or AQI shape changed.** The worker reads the active station
 list once per hourly cycle and one index request per station with bounded
@@ -753,8 +753,8 @@ secret**: it reuses `rf-api`, `rf-frontend`, `rf-watchdog`, and the existing
 `rf-bts-matcher` `worker-runtime` app. Do not create a second BTS app, do not
 start the ingestor, and do not change the UKE/OpenCelliD ingest cadence.
 
-Deploy in this order: migration `0055` → `scripts/bootstrap-db-roles.sh` →
-`scripts/check-db-roles.sh` → API (`/ready` schema 55) → frontend → watchdog →
+Deploy in this order: migration `0056` → `scripts/bootstrap-db-roles.sh` →
+`scripts/check-db-roles.sh` → API (`/ready` schema 56) → frontend → watchdog →
 `rf-bts-matcher` (update the existing worker-fleet app only).
 
 Migration `0052_admin_audit_log.sql` adds the append-only `admin_audit_log`
@@ -767,7 +767,7 @@ gets `SELECT`, and `rf_watchdog`, `rf_ingestor`, `rf_live`, `rf_maint`,
 the admin API exposes `GET /api/v1/admin/audit`. Retention is 365 days with
 owner-only manual cleanup documented in the
 [admin audit runbook](../docs/runbooks/admin-audit.md). Deploy the migration
-before the API so `/ready` reports schema 55.
+before the API so `/ready` reports schema 56.
 
 Migration `0053_api_request_log.sql` adds the retention-prunable
 `api_request_log` table for operational API request metadata (`rf_api`
@@ -781,7 +781,7 @@ and sensitive query values redacted. The server writes batches of 100 rows or
 batches of 10,000; `API_REQUEST_LOG_QUEUE_CAPACITY` defaults to 1024 (clamp
 64–16384), and `API_REQUEST_LOG_ENABLED=false` disables the middleware, writer,
 and pruner. Run `scripts/bootstrap-db-roles.sh` after the migration. Deploy the
-migration before the API so `/ready` reports schema 55. See the
+migration before the API so `/ready` reports schema 56. See the
 [API request log runbook](../docs/runbooks/api-request-log.md).
 
 Migration `0055_satellite_pass_watch.sql` adds nullable
@@ -796,7 +796,7 @@ after the migration and verify with `scripts/check-db-roles.sh`. The API adds
 `GET /api/v1/satellites/{norad_id}/passes.ics` (RFC 5545, CRLF, 75-octet
 folding, no-store) and the watchdog bot runs the pass reminder loop configured
 by `PASS_REMINDER_INTERVAL_SECS`. Deploy the migration before the API so
-`/ready` reports schema 55.
+`/ready` reports schema 56.
 
 Migration `0054_notification_center.sql` adds the notification center
 read/dismiss timestamps on `alert_events` (existing rows backfilled as read
@@ -809,7 +809,7 @@ including INSERT, `rf_backup` gets `SELECT` on both tables, and `rf_api` gets
 `SELECT/INSERT/UPDATE/DELETE` on `user_preferences`; every other service role
 and PUBLIC is explicitly denied. Run `scripts/bootstrap-db-roles.sh` after the
 migration and verify with `scripts/check-db-roles.sh`. Deploy the migration
-before the API so `/ready` reports schema 55. The authenticated API exposes
+before the API so `/ready` reports schema 56. The authenticated API exposes
 `/api/v1/notifications`, `/api/v1/notifications/unread-count`,
 `/api/v1/notifications/{id}/read`, `/api/v1/notifications/read-all`,
 `/api/v1/notifications/{id}/dismiss`, and `/api/v1/me/preferences`; the SPA
@@ -824,7 +824,7 @@ trigger publishes only the small public alert envelope on `rf_alert_events`
 only `rf_api` and `rf_watchdog` receive EXECUTE, with table grants and roles
 unchanged. Run `scripts/bootstrap-db-roles.sh` after the migration to converge
 the function grant. Deploy the migration before the API so `/ready` reports
-schema 55.
+schema 56.
 
 Migration `0050_webpush_subscriptions.sql` adds the API-owned
 `push_subscriptions` table for browser WebPush registrations and delivery
@@ -834,7 +834,7 @@ sequences). Configure the same `WEBPUSH_VAPID_PUBLIC_KEY` /
 `WEBPUSH_VAPID_PRIVATE_KEY` pair (and optional `WEBPUSH_SUBJECT`) on both
 `rf-api` and `rf-watchdog`; the frontend must be served over HTTPS for the
 browser Push API. Deploy the migration before the API so `/ready` reports
-schema 55.
+schema 56.
 
 Migration `0049_watchdog_feed_tokens.sql` adds the API-owned
 `watchdog_feed_tokens` table for rotating per-user Atom alert feed tokens
@@ -842,7 +842,7 @@ Migration `0049_watchdog_feed_tokens.sql` adds the API-owned
 roles or sequences). The raw `rfwf_` token is returned only once by
 `POST /api/v1/watchdogs/feed-token`; only its SHA-256 hash is stored, and the
 public Atom feed at `/api/v1/feeds/watchdogs/{token}.atom` is outside
-auth/CSRF. Deploy the migration before the API so `/ready` reports schema 55.
+auth/CSRF. Deploy the migration before the API so `/ready` reports schema 56.
 
 Migration `0048_watchdog_schedule_digest.sql` adds paired nullable quiet-hour
 minutes (`quiet_hours_start_min`/`quiet_hours_end_min`), fixed
@@ -888,13 +888,13 @@ keeps the generic SELECT; `rf_ingestor`, `rf_live`, and `rf_maint` get nothing.
 Verify the migration before deploying the API:
 
 ```sql
-SELECT max(version) FROM _sqlx_migrations WHERE success; -- 55
+SELECT max(version) FROM _sqlx_migrations WHERE success; -- 56
 SELECT count(*) FROM alert_scan_state WHERE stream = 'bts_site_events'; -- 1
 SELECT last_id FROM alert_scan_state WHERE stream = 'bts_site_events'; -- 0 before the first run
 ```
 
 The API must be released before the frontend: `/ready` returns `503` until
-schema 55 is applied. Then check the dashboard and the API:
+schema 56 is applied. Then check the dashboard and the API:
 
 - `GET /api/v1/admin/bts/quality` (admin only) returns one current snapshot:
   `totals`, `ratios`, fixed `confidence` and `location_delta` buckets,
@@ -1517,7 +1517,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 55), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 56), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -1686,7 +1686,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0055`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0056`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
@@ -1757,7 +1757,14 @@ the API-owned `user_preferences` table with check constraints and updated_at
 trigger, `rf_api` SELECT + column-level `UPDATE (read_at, dismissed_at)` only
 on `alert_events` (no table-level UPDATE/INSERT/DELETE), `rf_watchdog` DML
 unchanged, `rf_backup` SELECT on both, `rf_api` DML on `user_preferences`, and
-explicit denials for every other service role and PUBLIC (no new roles). The
+explicit denials for every other service role and PUBLIC (no new roles),
+`0055_satellite_pass_watch.sql` for the satellite pass-watchdog columns,
+partial index, `SATELLITE` entity type, and `rf_watchdog` SELECT on
+`satellites`, and `0056_search_indexes.sql` for the `rf_unaccent(text)` IMMUTABLE wrapper and
+the trigram GIN expression indexes for unified search (the six search
+tables plus broadcast/amateur detail-field expressions), with EXECUTE on `rf_unaccent` restricted to `rf_api`, `rf_ingestor`,
+and `rf_bts_matcher` and `similarity()` granted to `rf_api` (no new tables,
+roles, or sequences). The
 deploy script
 requires every deploy trigger to return a deployment UUID and waits for each deployment to finish; it never uses
 application status as a success signal. The migration deployment finishing is
@@ -1803,6 +1810,16 @@ Schedule the migration job in a maintenance window on a large database:
 - `0016_station_source_identity.sql` drops and recreates
   `station_sources_identity_uq` non-concurrently; it takes a short write lock
   on `station_sources`.
+- `0056_search_indexes.sql` builds eight plain, non-concurrent trigram GIN
+  expression indexes (`stations_search_trgm_idx`, `bts_sites_search_trgm_idx`,
+  `external_operators_search_trgm_idx`, `external_equipment_search_trgm_idx`,
+  `broadcast_sites_search_trgm_idx`, `amateur_nodes_search_trgm_idx`, plus
+  `broadcast_sites_search_details_trgm_idx` and
+  `amateur_nodes_search_details_trgm_idx` for the legacy detail fields). They
+  block writes on those tables while building (reads continue); `stations`
+  may be large, so schedule the migration job in a maintenance window and
+  avoid starting it alongside an ingest or matcher run. Plan a manual
+  `./scripts/bench-search.sh` check after the migration on populated data.
 - `0015_city_centroids.sql` creates an empty reference table. City geocoding
   remains inert until the dataset import in
   [City centroid reference data](#city-centroid-reference-data) runs.
@@ -3285,7 +3302,7 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 55). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 56). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
@@ -3295,7 +3312,7 @@ then the PostGIS and Redis resources, then confirm the migration job ran
 `0047_watchdog_targets.sql`, `0048_watchdog_schedule_digest.sql`,
 `0049_watchdog_feed_tokens.sql`, `0050_webpush_subscriptions.sql`,
 `0051_realtime_notify.sql`, `0052_admin_audit_log.sql`,
-`0053_api_request_log.sql`, `0054_notification_center.sql`, and `0055_satellite_pass_watch.sql`.
+`0053_api_request_log.sql`, `0054_notification_center.sql`, `0055_satellite_pass_watch.sql`, and `0056_search_indexes.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell

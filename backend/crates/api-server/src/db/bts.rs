@@ -18,8 +18,8 @@ use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
 use uuid::Uuid;
 
-use super::query_error;
 use super::stations::{Bbox, Pagination};
+use super::{push_search_contains, push_search_rank_order, query_error, search_term};
 use crate::error::ApiError;
 use crate::models::{
     BtsCellMember, BtsListResponse, BtsSiteDetail, BtsSiteSummary, BtsSourceLicense, BtsUkeMember,
@@ -41,6 +41,13 @@ pub const UKE_LICENSE_FALLBACK: &str = "CC BY 4.0";
 pub const UKE_ATTRIBUTION_FALLBACK: &str = "Urząd Komunikacji Elektronicznej";
 /// OpenCelliD coordinates are community estimates, never exact tower positions.
 pub const CELL_PRECISION: &str = "estimated";
+
+/// Exact expression of `bts_sites_search_trgm_idx` (migration 0056).
+const BTS_SEARCH_EXPR: &str =
+    "rf_unaccent(lower(coalesce(bs.site_key,'') || ' ' || coalesce(bs.operator_key,'')))";
+/// The same expression over the outer `sites` CTE for relevance ordering.
+const BTS_RANK_EXPR: &str =
+    "rf_unaccent(lower(coalesce(s.site_key,'') || ' ' || coalesce(s.operator_key,'')))";
 
 /// The visible-cell cap for one detail response. The full count is still
 /// reported so the UI can say "Pokazano 1000 z N".
@@ -68,6 +75,9 @@ pub struct BtsFilters {
     pub status: Option<&'static str>,
     pub source: BtsSourceFilter,
     pub site_key: Option<String>,
+    /// When true and `q` is set, unified search orders by prefix match,
+    /// trigram similarity, then operator name and site_key.
+    pub rank_by_relevance: bool,
 }
 
 impl Default for BtsFilters {
@@ -80,6 +90,7 @@ impl Default for BtsFilters {
             status: None,
             source: BtsSourceFilter::All,
             site_key: None,
+            rank_by_relevance: false,
         }
     }
 }
@@ -300,7 +311,22 @@ async fn fetch_site_rows(
 ) -> Result<Vec<BtsSiteRow>, ApiError> {
     let mut query = QueryBuilder::<Postgres>::new("");
     push_sites_query(&mut query, filters);
-    query.push(" ORDER BY s.site_key ASC");
+    if filters.rank_by_relevance {
+        if let Some(q) = filters.q.as_deref() {
+            let term = search_term(q);
+            push_search_rank_order(
+                &mut query,
+                BTS_RANK_EXPR,
+                &term,
+                "s.operator_name",
+                "s.site_key",
+            );
+        } else {
+            query.push(" ORDER BY s.site_key ASC");
+        }
+    } else {
+        query.push(" ORDER BY s.site_key ASC");
+    }
     if let Some(page) = page {
         query.push(" LIMIT ");
         query.push_bind(page.limit);
@@ -530,18 +556,23 @@ fn push_search_predicate(query: &mut QueryBuilder<Postgres>, q: Option<&str>) {
         query.push("false");
         return;
     };
-    let pattern = super::like_pattern(q);
-    query.push("o.name ILIKE ");
-    query.push_bind(pattern.clone());
-    query.push(" ESCAPE '\\' OR n.site_ref ILIKE ");
-    query.push_bind(pattern.clone());
-    query.push(" ESCAPE '\\' OR n.permit_number ILIKE ");
-    query.push_bind(pattern.clone());
-    query.push(" ESCAPE '\\' OR c.external_id ILIKE ");
-    query.push_bind(pattern.clone());
-    query.push(" ESCAPE '\\' OR c.cid::text ILIKE ");
-    query.push_bind(pattern);
-    query.push(" ESCAPE '\\'");
+    let term = search_term(q);
+    for (index, expr) in [
+        BTS_SEARCH_EXPR,
+        "rf_unaccent(lower(coalesce(o.name,'')))",
+        "rf_unaccent(lower(coalesce(n.site_ref,'')))",
+        "rf_unaccent(lower(coalesce(n.permit_number,'')))",
+        "rf_unaccent(lower(coalesce(c.external_id,'')))",
+        "rf_unaccent(lower(coalesce(c.cid::text,'')))",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if index > 0 {
+            query.push(" OR ");
+        }
+        push_search_contains(query, expr, &term);
+    }
 }
 
 async fn fetch_uke_members(pool: &PgPool, site_key: &str) -> Result<Vec<BtsUkeMember>, ApiError> {

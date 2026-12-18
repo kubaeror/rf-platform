@@ -30,6 +30,8 @@ const IP_GROUPS: &str = "198.51.100.42";
 const IP_LIMITS: &str = "198.51.100.43";
 const IP_GATES: &str = "198.51.100.44";
 const IP_ESCAPE: &str = "198.51.100.45";
+const IP_DIACRITICS: &str = "198.51.100.46";
+const IP_RANKING: &str = "198.51.100.47";
 
 const RAW_SENTINEL: &str = "RAW_SECRET_SEARCH";
 
@@ -547,4 +549,149 @@ async fn search_escapes_like_wildcards(pool: PgPool) {
 
     let body = get_json(&app, "/api/v1/search?q=100_Radio", &jar, IP_ESCAPE).await;
     assert!(array(&body, "equipment").is_empty());
+
+    insert_equipment(&pool, "EQ-BACKSLASH", "C:\\Radio").await;
+    let body = get_json(&app, "/api/v1/search?q=C%3A%5CRadio", &jar, IP_ESCAPE).await;
+    assert!(
+        contains_value(array(&body, "equipment"), "entity_name", "C:\\Radio"),
+        "a literal backslash in the query must match: {body}"
+    );
+    let body = get_json(&app, "/api/v1/search?q=C%3A_Radio", &jar, IP_ESCAPE).await;
+    assert!(
+        array(&body, "equipment").is_empty(),
+        "an underscore must not match the backslash wildcard-style: {body}"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn search_normalizes_diacritics_across_groups(pool: PgPool) {
+    let fixtures = seed_fixtures(&pool).await;
+    let operator_id: i32 =
+        sqlx::query_scalar("SELECT id FROM operators WHERE name = 'Orange Polska S.A.'")
+            .fetch_one(&pool)
+            .await
+            .expect("station operator id");
+
+    let lodz_station_id = insert_station(
+        &pool,
+        operator_id,
+        "Łódź Radio",
+        "SP7TST",
+        "PERMIT-TEST-1",
+        "Łódź",
+    )
+    .await;
+    insert_external_operator(&pool, "OP-LODZ", "Łódź Telekom").await;
+    insert_equipment(&pool, "EQ-LODZ", "Urządzenia Łódź").await;
+    sqlx::query(
+        "INSERT INTO amateur_nodes
+             (network_id, external_id, callsign, name, modes, location_text,
+              country_code, status, source_key, license, attribution, confidence,
+              fetched_at, raw)
+         VALUES ('PZK', 'LODZ-TEST-1', 'SP7LODZ', 'Łódź Repeater', ARRAY['FM'],
+                 'Łódź', 'PL', 'on_air', 'PZK', 'CC BY 4.0',
+                 'Polski Związek Krótkofalowców', 'HIGH', now(), '{}'::jsonb)",
+    )
+    .execute(&pool)
+    .await
+    .expect("diacritic amateur node");
+
+    // The derived BTS site keeps operator_key=orange while the joined
+    // display operator name exercises unaccent normalization in the BTS
+    // member search predicate.
+    sqlx::query("UPDATE operators SET name = 'Oránge' WHERE name = 'Orange'")
+        .execute(&pool)
+        .await
+        .expect("diacritic BTS operator name");
+
+    let (jar, app) = admin(&pool, IP_DIACRITICS, "search-diacritics-admin").await;
+
+    for query in ["lodz", "LODZ", "%C5%81%C3%B3d%C5%BA"] {
+        let body = get_json(
+            &app,
+            &format!("/api/v1/search?q={query}&limit=10"),
+            &jar,
+            IP_DIACRITICS,
+        )
+        .await;
+        assert!(
+            contains_value(array(&body, "stations"), "id", &lodz_station_id.to_string()),
+            "station name/location must match {query}: {body}"
+        );
+        assert!(
+            contains_value(array(&body, "operators"), "name", "Łódź Telekom"),
+            "operator must match {query}: {body}"
+        );
+        assert!(
+            contains_value(array(&body, "equipment"), "entity_name", "Urządzenia Łódź"),
+            "equipment must match {query}: {body}"
+        );
+        assert!(
+            contains_value(array(&body, "amateur_nodes"), "callsign", "SP7LODZ"),
+            "amateur node must match {query}: {body}"
+        );
+        assert!(
+            array(&body, "broadcast_sites").iter().any(|entry| {
+                entry["service"] == "DVB" && entry["site"]["city"].as_str() == Some("Łódź")
+            }),
+            "broadcast site must match {query}: {body}"
+        );
+        assert_no_raw(&body);
+    }
+
+    let body = get_json(
+        &app,
+        "/api/v1/search?q=orange&limit=10",
+        &jar,
+        IP_DIACRITICS,
+    )
+    .await;
+    assert!(
+        contains_value(
+            array(&body, "bts_sites"),
+            "site_key",
+            &fixtures.orange_bts_key
+        ),
+        "BTS operator name Oránge must match orange: {body}"
+    );
+
+    let body = get_json(
+        &app,
+        "/api/v1/search?q=KRAKOW&limit=10",
+        &jar,
+        IP_DIACRITICS,
+    )
+    .await;
+    assert!(
+        array(&body, "stations")
+            .iter()
+            .any(|station| station["location_name"].as_str() == Some("Kraków")),
+        "krakow must match Kraków location names: {body}"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn search_ranks_prefix_before_substring_then_similarity_and_name(pool: PgPool) {
+    seed_fixtures(&pool).await;
+    insert_equipment(&pool, "EQ-TIE-A", "Foo Beta").await;
+    insert_equipment(&pool, "EQ-TIE-B", "Beta Foo").await;
+    insert_equipment(&pool, "EQ-TIE-C", "Zeta Foo").await;
+
+    let (jar, app) = admin(&pool, IP_RANKING, "search-ranking-admin").await;
+    let body = get_json(&app, "/api/v1/search?q=foo&limit=10", &jar, IP_RANKING).await;
+    let names: Vec<&str> = array(&body, "equipment")
+        .iter()
+        .map(|item| item["entity_name"].as_str().expect("entity_name"))
+        .collect();
+    assert_eq!(
+        names,
+        vec!["Foo Beta", "Beta Foo", "Zeta Foo"],
+        "prefix match first, then equal-similarity tie by name ASC: {body}"
+    );
+
+    let limited = get_json(&app, "/api/v1/search?q=foo&limit=1", &jar, IP_RANKING).await;
+    assert_eq!(array(&limited, "equipment").len(), 1);
+    assert_eq!(array(&limited, "equipment")[0]["entity_name"], "Foo Beta");
 }

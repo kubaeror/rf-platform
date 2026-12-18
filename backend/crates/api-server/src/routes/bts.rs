@@ -54,6 +54,7 @@ pub async fn list_bts_sites(
         status: parse_status_filter(query.status)?,
         source: parse_source_filter(query.source)?,
         site_key: None,
+        rank_by_relevance: false,
     };
     let page = pagination(query.limit, query.offset);
 

@@ -476,6 +476,21 @@ REVOKE EXECUTE ON FUNCTION public.notify_alert_event() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.notify_alert_event() TO rf_api, rf_watchdog;
 REVOKE EXECUTE ON FUNCTION public.notify_alert_event() FROM
     rf_ingestor, rf_live, rf_backup, rf_maint, rf_bts_matcher;
+-- 0056 global search: rf_unaccent(text) is the IMMUTABLE expression-index
+-- wrapper around the pinned public.unaccent dictionary. Only its callers and
+-- the writers of the indexed tables may execute it (PostgreSQL evaluates
+-- expression-index functions with the writing role's privileges on
+-- INSERT/UPDATE into stations and bts_sites); every other runtime role and
+-- PUBLIC stays denied. similarity() ranks results and unaccent() backs the
+-- wrapper; grant EXECUTE for them to the search roles explicitly.
+REVOKE ALL ON FUNCTION public.rf_unaccent(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.rf_unaccent(text) TO
+    rf_api, rf_ingestor, rf_bts_matcher;
+REVOKE ALL ON FUNCTION public.rf_unaccent(text) FROM
+    rf_live, rf_watchdog, rf_backup, rf_maint;
+GRANT EXECUTE ON FUNCTION public.unaccent(regdictionary, text) TO
+    rf_api, rf_ingestor, rf_bts_matcher;
+GRANT EXECUTE ON FUNCTION public.similarity(text, text) TO rf_api;
 SQL
 
 echo "database roles bootstrapped"

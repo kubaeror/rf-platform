@@ -171,7 +171,8 @@ rf-platform/
     │   ├── 0052_admin_audit_log.sql
     │   ├── 0053_api_request_log.sql
     │   ├── 0054_notification_center.sql
-    │   └── 0055_satellite_pass_watch.sql
+    │   ├── 0055_satellite_pass_watch.sql
+    │   └── 0056_search_indexes.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -637,7 +638,13 @@ Git and must never be committed.
   “Sieci amatorskie”, with a keyboard-driven combobox/listbox (`aria-activedescendant`,
   arrows/Home/End/Enter, Escape and Polish “Zamknij”), inline loading/error with
   “Ponów”, an empty state, and up to five recent text queries in `localStorage`
-  under `rf-search-recent`.
+  under `rf-search-recent`. Backend search normalizes Polish diacritics and
+  case with `rf_unaccent(lower(...))` on both sides (so `lodz` finds `Łódź`),
+  escapes literal `%`/`_`/`\`, and ranks prefix matches before substring
+  matches, then `similarity(...)` descending and name/identifier ascending.
+  Migration `0056_search_indexes.sql` backs the six search groups with
+  trigram GIN expression indexes; run `./scripts/bench-search.sh` against a
+  local migrated database to inspect the plans and timings.
 - The `/tools` page (`src/features/tools/`) is a purely client-side RF toolbox:
   Maidenhead locator conversion (lat/lon ↔ locator, 4/6/8 precision, map link),
   decimal ↔ DMS coordinate conversion with copy, a free-space link-budget
@@ -1108,7 +1115,7 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0055` (`EXPECTED_SCHEMA_VERSION` 55).
+The current schema is migration `0056` (`EXPECTED_SCHEMA_VERSION` 56).
 Migration `0045` adds only read-path indexes for the changes feed and
 historical station diff (snapshot/date/station indexes on the state-history
 tables and `bts_site_events`; no grant changes). Migration `0046` adds the
@@ -1163,7 +1170,25 @@ other service role and PUBLIC; no new roles or sequences. Migration
 requires observer `center_point`), creates the partial
 `watchdogs_satellite_idx`, extends `alert_events_entity_chk` with
 `SATELLITE`, and grants `rf_watchdog` SELECT on `satellites` for the pass
-reminder scheduler; no new roles or sequences.
+reminder scheduler; no new roles or sequences. Migration
+`0056_search_indexes.sql` adds `rf_unaccent(text)`, an IMMUTABLE PARALLEL SAFE
+STRICT SQL wrapper around `public.unaccent('public.unaccent'::regdictionary,
+$1)`, and trigram GIN expression indexes for the six search tables
+(`stations_search_trgm_idx`, `bts_sites_search_trgm_idx`,
+`external_operators_search_trgm_idx`, `external_equipment_search_trgm_idx`,
+`broadcast_sites_search_trgm_idx`, `amateur_nodes_search_trgm_idx`, plus the
+`broadcast_sites_search_details_trgm_idx` and
+`amateur_nodes_search_details_trgm_idx` legacy detail-field expressions) whose
+expressions match the normalized
+`rf_unaccent(lower(...))` queries in `backend/crates/api-server/src/db/`.
+PUBLIC and the non-search runtime roles are denied EXECUTE on `rf_unaccent`;
+`rf_api`, `rf_ingestor` (stations writer), and `rf_bts_matcher` (`bts_sites`
+writer) receive EXECUTE because PostgreSQL evaluates expression-index
+functions with the writing role's privileges, while `rf_api` also executes
+`similarity()` for ranking. The indexes are plain non-concurrent `CREATE
+INDEX` builds inside the SQLx transaction, so schedule a maintenance window on
+a populated database (especially for `stations`); no new tables, roles, or
+sequences are introduced. The benchmark helper is `scripts/bench-search.sh`.
 The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
 rows, and the `/admin/data-status` worker list has the same 39 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
@@ -1333,6 +1358,7 @@ set -a && . ./.env && set +a
 (cd backend && sqlx migrate info)          # applied vs pending migrations
 psql "$DATABASE_URL" -c '\dt'              # list tables
 psql "$DATABASE_URL" -f scripts/check-schema.sql
+./scripts/bench-search.sh                  # manual EXPLAIN ANALYZE search benchmark
 ```
 
 ### Database roles
@@ -1347,6 +1373,11 @@ and removes role memberships, uses `CREATE ROLE ... \gexec` and
 `ALTER ROLE ... PASSWORD :'var'`, runs in one transaction, and must be re-run
 after every migration job so new tables are covered. `rf_ingestor` is the only
 service role with `TEMP`; every other role has it revoked, as does `PUBLIC`.
+`rf_api`, `rf_ingestor`, and `rf_bts_matcher` may execute the search wrapper
+`rf_unaccent(text)` (migration 0056; expression-index writes for stations and
+`bts_sites` need it), while `similarity()` is used by `rf_api` ranking and
+`rf_live`, `rf_watchdog`, `rf_backup`, `rf_maint`, and `PUBLIC` have no
+EXECUTE on `rf_unaccent`.
 
 | Role | Used by |
 | --- | --- |

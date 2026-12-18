@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0054_notification_center.sql.
+-- 0056_search_indexes.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -9661,6 +9661,96 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'watchdogs_satellite_idx must be a partial index on (satellite_norad_id) WHERE satellite_norad_id IS NOT NULL';
     END IF;
+END
+$$;
+
+-- 0056: global search indexes. `rf_unaccent(text)` must stay an IMMUTABLE
+-- PARALLEL SAFE STRICT SECURITY INVOKER wrapper around the explicit
+-- `public.unaccent` dictionary so it is usable in expression GIN indexes.
+-- Each trigram index expression must remain identical to the predicate in
+-- `db/search.rs` (COALESCE order, lower, and wrapper included), including the
+-- broadcast/amateur detail-field indexes.
+DO $$
+DECLARE
+    fn_def text;
+    fn_volatile "char";
+    fn_parallel "char";
+    fn_strict boolean;
+    fn_security_definer boolean;
+    idx_names text[] := ARRAY[
+        'stations_search_trgm_idx',
+        'bts_sites_search_trgm_idx',
+        'external_operators_search_trgm_idx',
+        'external_equipment_search_trgm_idx',
+        'broadcast_sites_search_trgm_idx',
+        'amateur_nodes_search_trgm_idx',
+        'broadcast_sites_search_details_trgm_idx',
+        'amateur_nodes_search_details_trgm_idx'
+    ];
+    tbl_names text[] := ARRAY[
+        'stations',
+        'bts_sites',
+        'external_operators',
+        'external_equipment',
+        'broadcast_sites',
+        'amateur_nodes',
+        'broadcast_sites',
+        'amateur_nodes'
+    ];
+    idx_exprs text[] := ARRAY[
+        $idx$rf_unaccent(lower((((((COALESCE(station_name, ''::character varying)::text || ' '::text) || COALESCE(callsign, ''::character varying)::text) || ' '::text) || COALESCE(location_name, ''::character varying)::text) || ' '::text) || COALESCE(permit_number, ''::character varying)::text))$idx$,
+        $idx$rf_unaccent(lower((COALESCE(site_key, ''::text) || ' '::text) || COALESCE(operator_key, ''::text)))$idx$,
+        $idx$rf_unaccent(lower((COALESCE(name, ''::text) || ' '::text) || COALESCE(nip, ''::text)))$idx$,
+        $idx$rf_unaccent(lower((COALESCE(entity_name, ''::text) || ' '::text) || COALESCE(external_id, ''::text)))$idx$,
+        $idx$rf_unaccent(lower((COALESCE(name, ''::text) || ' '::text) || COALESCE(city, ''::text)))$idx$,
+        $idx$rf_unaccent(lower((COALESCE(callsign, ''::text) || ' '::text) || COALESCE(name, ''::text)))$idx$,
+        $idx$rf_unaccent(lower((((COALESCE(address, ''::text) || ' '::text) || COALESCE(external_id, ''::text)) || ' '::text) || COALESCE(voivodeship, ''::text)))$idx$,
+        $idx$rf_unaccent(lower((COALESCE(location_text, ''::text) || ' '::text) || COALESCE(external_id, ''::text)))$idx$
+    ];
+    idx integer;
+BEGIN
+    SELECT p.provolatile, p.proparallel, p.proisstrict, p.prosecdef,
+           pg_get_functiondef(p.oid)
+    INTO fn_volatile, fn_parallel, fn_strict, fn_security_definer, fn_def
+    FROM pg_proc p
+    WHERE p.oid = to_regprocedure('public.rf_unaccent(text)');
+
+    IF fn_def IS NULL THEN
+        RAISE EXCEPTION 'missing function public.rf_unaccent(text)';
+    END IF;
+    IF fn_volatile <> 'i'
+       OR fn_parallel <> 's'
+       OR NOT fn_strict
+       OR fn_security_definer THEN
+        RAISE EXCEPTION 'rf_unaccent(text) must be IMMUTABLE PARALLEL SAFE STRICT SECURITY INVOKER';
+    END IF;
+    IF position('public.unaccent' in fn_def) = 0
+       OR position('''public.unaccent''::regdictionary' in fn_def) = 0 THEN
+        RAISE EXCEPTION 'rf_unaccent(text) must pin public.unaccent(regdictionary, text) with the public.unaccent dictionary';
+    END IF;
+
+    FOR idx IN 1..array_length(idx_names, 1) LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            JOIN pg_opclass oc ON oc.oid = i.indclass[0]
+            WHERE ic.relname = idx_names[idx]
+              AND tc.relname = tbl_names[idx]
+              AND tc.relnamespace = 'public'::regnamespace
+              AND i.indisvalid
+              AND i.indexprs IS NOT NULL
+              AND i.indnkeyatts = 1
+              AND am.amname = 'gin'
+              AND oc.opcname = 'gin_trgm_ops'
+              AND pg_get_indexdef(i.indexrelid, 1, true) = idx_exprs[idx]
+        ) THEN
+            RAISE EXCEPTION 'index % on public.% must be a valid gin_trgm_ops expression index using rf_unaccent(lower(...)) matching the search query',
+                idx_names[idx], tbl_names[idx];
+        END IF;
+    END LOOP;
 END
 $$;
 

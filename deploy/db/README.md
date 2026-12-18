@@ -49,7 +49,11 @@ and indexes, the API-owned `user_preferences` table with checks and the shared
 `UPDATE (read_at, dismissed_at)` only on `alert_events` (no table-level
 UPDATE/INSERT/DELETE), `rf_watchdog` DML unchanged, `rf_backup` SELECT on both,
 `rf_api` DML on `user_preferences`, and explicit denials for all other service
-roles and PUBLIC. The
+roles and PUBLIC; migration `0055` adds the satellite pass-watchdog columns,
+partial index, `SATELLITE` alert entity, and `rf_watchdog` SELECT on
+`satellites`; migration `0056` adds the IMMUTABLE `rf_unaccent(text)` wrapper
+and trigram GIN search indexes with EXECUTE restricted to `rf_api`,
+`rf_ingestor`, and `rf_bts_matcher` (plus `similarity()` for `rf_api`). The
 Coolify
 owner is the PostGIS superuser, so this works there; a managed owner without
 `CREATEROLE` fails the migration.
@@ -58,19 +62,23 @@ owner is the PostGIS superuser, so this works there; a managed owner without
 
 | Role | Used by | Access |
 | --- | --- | --- |
-| `rf_api` | API server | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on every public table, view, and materialized view except the bookkeeping tables, the SELECT-only `bts_site_aliases` alias table (migration 0041), the SELECT-only `bts_site_events` history stream (migration 0044), the append-only `admin_audit_log` table (migration 0052: only `SELECT`/`INSERT`, never `UPDATE`/`DELETE`/`TRUNCATE`), the retention-prunable `api_request_log` table (migration 0053: `SELECT`/`INSERT`/`DELETE`, never `UPDATE`/`TRUNCATE`), and `alert_events` (migration 0054: only `SELECT` plus column-level `UPDATE (read_at, dismissed_at)`, never table-level `UPDATE`/`INSERT`/`DELETE` or other columns); the DML set includes the API-owned `bts_operator_mnc_aliases` admin map (migration 0042) and the API-owned `bts_match_overrides` review decisions (migration 0043), the API-owned personal `saved_map_views` and `user_favorites` tables (migration 0046), the API-owned `watchdog_feed_tokens` table (migration 0049), the API-owned `push_subscriptions` table (migration 0050), and the API-owned `user_preferences` table (migration 0054); `EXECUTE` on the SECURITY INVOKER trigger function `notify_alert_event()` (migration 0051); `SELECT` on `_sqlx_migrations` and `spatial_ref_sys`; `USAGE/SELECT` on sequences. No `CREATE`, no `TRUNCATE`, no `TEMP`. |
-| `rf_ingestor` | Scheduled ingest | `CONNECT`; `USAGE` on `public`; `TEMP`; DML on `stations`, `station_channels`, `station_sources`, `station_history`, `network_sites`, `operators`, `admin_boundaries`, `ingest_runs`, `registry_entries`, `reference_channels`, `reference_sectors`, `pkp_lines`, `pkp_gsm_r_segments`; `INSERT` on `station_state_history`, `station_channel_state_history`, `network_site_state_history`, `station_source_state_history`; `SELECT` on `city_centroids`, `city_centroid_unique`, and `spatial_ref_sys` (the PostGIS SRID catalog used to transform RADIOLINK permit coordinates); `USAGE/SELECT` on sequences except the API-only `admin_audit_log_id_seq` (migration 0052) and `api_request_log_id_seq` (migration 0053); no access to `admin_audit_log` (migration 0052) or `api_request_log` (migration 0053). No access to `users`, `sessions`, or `watchdogs`. |
+| `rf_api` | API server | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on every public table, view, and materialized view except the bookkeeping tables, the SELECT-only `bts_site_aliases` alias table (migration 0041), the SELECT-only `bts_site_events` history stream (migration 0044), the append-only `admin_audit_log` table (migration 0052: only `SELECT`/`INSERT`, never `UPDATE`/`DELETE`/`TRUNCATE`), the retention-prunable `api_request_log` table (migration 0053: `SELECT`/`INSERT`/`DELETE`, never `UPDATE`/`TRUNCATE`), and `alert_events` (migration 0054: only `SELECT` plus column-level `UPDATE (read_at, dismissed_at)`, never table-level `UPDATE`/`INSERT`/`DELETE` or other columns); the DML set includes the API-owned `bts_operator_mnc_aliases` admin map (migration 0042) and the API-owned `bts_match_overrides` review decisions (migration 0043), the API-owned personal `saved_map_views` and `user_favorites` tables (migration 0046), the API-owned `watchdog_feed_tokens` table (migration 0049), the API-owned `push_subscriptions` table (migration 0050), and the API-owned `user_preferences` table (migration 0054); `EXECUTE` on the SECURITY INVOKER trigger function `notify_alert_event()` (migration 0051), the search wrapper `rf_unaccent(text)` (migration 0056), and the ranking function `similarity(text, text)` (migration 0056); `SELECT` on `_sqlx_migrations` and `spatial_ref_sys`; `USAGE/SELECT` on sequences. No `CREATE`, no `TRUNCATE`, no `TEMP`. |
+| `rf_ingestor` | Scheduled ingest | `CONNECT`; `USAGE` on `public`; `TEMP`; DML on `stations`, `station_channels`, `station_sources`, `station_history`, `network_sites`, `operators`, `admin_boundaries`, `ingest_runs`, `registry_entries`, `reference_channels`, `reference_sectors`, `pkp_lines`, `pkp_gsm_r_segments`; `INSERT` on `station_state_history`, `station_channel_state_history`, `network_site_state_history`, `station_source_state_history`; `SELECT` on `city_centroids`, `city_centroid_unique`, and `spatial_ref_sys` (the PostGIS SRID catalog used to transform RADIOLINK permit coordinates); `USAGE/SELECT` on sequences except the API-only `admin_audit_log_id_seq` (migration 0052) and `api_request_log_id_seq` (migration 0053); `EXECUTE` on `rf_unaccent(text)` and `unaccent(regdictionary, text)` (migration 0056, needed when inserting/updating `stations` expression-index rows); no access to `admin_audit_log` (migration 0052) or `api_request_log` (migration 0053). No access to `users`, `sessions`, or `watchdogs`. |
 | `rf_live` | Live workers | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on `live_repeaters`, `live_repeater_history`, `live_sondes`, `sonde_positions`, `web_sdr_receivers`, `web_sdr_checks`, `worker_heartbeats`; `SELECT` on `worker_catalog`; `SELECT/INSERT/DELETE` on `worker_runs`; `USAGE/SELECT` on sequences except the API-only `admin_audit_log_id_seq` (migration 0052) and `api_request_log_id_seq` (migration 0053); no access to `admin_audit_log` or `api_request_log`. No access to `source_catalog`, `users`, or `sessions`; no station history writes. |
 | `rf_watchdog` | Watchdog | `CONNECT`; `USAGE` on `public`; DML on `watchdogs`, `alert_events`, `alert_scan_state` (alert_events DML including INSERT unchanged by migration 0054); `EXECUTE` on the SECURITY INVOKER trigger function `notify_alert_event()` (migration 0051); no access to `user_preferences` (migration 0054); `SELECT/UPDATE/DELETE` (never `INSERT`) on `push_subscriptions` (migration 0050: read subscriptions, update delivery stats, delete stale 404/410 rows); `SELECT` on `worker_heartbeats`, `station_history`, `station_channel_state_history`, `live_repeater_history`, `live_repeaters`, `ingest_runs`, `stations` (channel alerts read the current station row), `bts_site_events` (migration 0044), and `satellites` (migration 0055: TLE pass predictions; the bot never returns or logs TLE lines); no access to `admin_audit_log` or `admin_audit_log_id_seq` (migration 0052) or `api_request_log` or `api_request_log_id_seq` (migration 0053); `USAGE/SELECT` on sequences except those API-only sequences. No writes to `users` or `sessions`; no access to `watchdog_feed_tokens` (migration 0049); no history, BTS-event, or heartbeat writes. |
 | `rf_backup` | `pg_dump` | `CONNECT`; `USAGE` on `public`; `SELECT` on every public table, view, and materialized view; `USAGE/SELECT` on sequences. No writes, no `TEMP`. |
 | `rf_maint` | State-history backfill | `CONNECT`; `USAGE` on `public`; DML on `station_history`, `station_state_history`, `station_channel_state_history`, `network_site_state_history`, `alert_scan_state`; `TRUNCATE` on the three state-history tables; `SELECT` on `operators`, `station_history`, `network_sites`; `USAGE/SELECT` on sequences except the API-only `admin_audit_log_id_seq` (migration 0052) and `api_request_log_id_seq` (migration 0053); no access to `admin_audit_log` or `api_request_log`. No `TEMP`. |
-| `rf_bts_matcher` | DB-only derived `bts-matcher` worker | `CONNECT`; `USAGE` on `public`; `SELECT` on `network_sites`, `cell_sites`, `operators`, `spatial_ref_sys` (the PostGIS SRID catalog behind `ST_Transform`/`ST_ClusterDBSCAN`), `source_catalog`, `source_freshness`, `worker_catalog`, `worker_heartbeats` (the runtime upsert preserves `last_success_at`), `bts_operator_mnc_aliases` (SELECT only, migration 0042), `bts_match_overrides` (SELECT only, migration 0043), and `alert_scan_state` (SELECT only, migration 0044); `INSERT/UPDATE` on `worker_heartbeats`, `worker_runs`, `source_freshness`; `SELECT/INSERT/UPDATE/DELETE` on `bts_sites`, `bts_site_members`, `bts_site_aliases` (migration 0041); append-only `SELECT/INSERT/DELETE` on `bts_site_events` (migration 0044, never `UPDATE`); `USAGE` on `bts_site_members_id_seq`, `bts_site_events_id_seq`, and `worker_runs_id_seq` only. No DML on `network_sites`/`cell_sites`/`bts_operator_mnc_aliases`/`bts_match_overrides`/`alert_scan_state`/`spatial_ref_sys`, no `TEMP`, no other sequence privileges. |
+| `rf_bts_matcher` | DB-only derived `bts-matcher` worker | `CONNECT`; `USAGE` on `public`; `SELECT` on `network_sites`, `cell_sites`, `operators`, `spatial_ref_sys` (the PostGIS SRID catalog behind `ST_Transform`/`ST_ClusterDBSCAN`), `source_catalog`, `source_freshness`, `worker_catalog`, `worker_heartbeats` (the runtime upsert preserves `last_success_at`), `bts_operator_mnc_aliases` (SELECT only, migration 0042), `bts_match_overrides` (SELECT only, migration 0043), and `alert_scan_state` (SELECT only, migration 0044); `INSERT/UPDATE` on `worker_heartbeats`, `worker_runs`, `source_freshness`; `SELECT/INSERT/UPDATE/DELETE` on `bts_sites`, `bts_site_members`, `bts_site_aliases` (migration 0041); append-only `SELECT/INSERT/DELETE` on `bts_site_events` (migration 0044, never `UPDATE`); `USAGE` on `bts_site_members_id_seq`, `bts_site_events_id_seq`, and `worker_runs_id_seq` only; `EXECUTE` on `rf_unaccent(text)` and `unaccent(regdictionary, text)` (migration 0056, needed when rebuilding `bts_sites` expression-index rows). No DML on `network_sites`/`cell_sites`/`bts_operator_mnc_aliases`/`bts_match_overrides`/`alert_scan_state`/`spatial_ref_sys`, no `TEMP`, no other sequence privileges. |
 
 `rf_ingestor` also reads the `city_centroid_unique` view used by geocoding.
 `rf_watchdog` reads `stations` for channel alert titles and coordinates.
 Everything else follows the platform grant matrix, including the denials; the
 checker iterates every public relation (`r`, `p`, `v`, `f`, `m`), so a missing
-or extra privilege fails CI.
+or extra privilege fails CI. For search functions (migration 0056), `rf_api`,
+`rf_ingestor`, and `rf_bts_matcher` have `EXECUTE` on `rf_unaccent(text)` and
+its underlying `unaccent(regdictionary, text)`; `rf_api` also has `EXECUTE` on
+`similarity(text, text)` for ranking. `rf_live`, `rf_watchdog`, `rf_backup`,
+`rf_maint`, and PUBLIC are denied `rf_unaccent`.
 
 ## BTS site events
 
@@ -558,3 +566,46 @@ The watchdog bot's reminder loop (`PASS_REMINDER_INTERVAL_SECS`, default 300,
 minimum 60) and the API's RFC 5545 `GET /api/v1/satellites/{norad_id}/passes.ics`
 endpoint use the shared `rf_engine::satellite_pass` implementation; see the
 root `README.md` for the full behavior.
+
+## Search indexes and unaccent (migration 0056)
+
+Migration `0056_search_indexes.sql` adds diacritic-insensitive global search
+support without new tables, sequences, or roles:
+
+- `rf_unaccent(text)` is a `LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT`
+  SECURITY INVOKER wrapper around
+  `public.unaccent('public.unaccent'::regdictionary, $1)`. The extension's
+  `unaccent(regdictionary, text)` is only `STABLE`; pinning the explicitly
+  verified `public.unaccent` dictionary makes the wrapper usable in expression
+  indexes.
+- `gin_trgm_ops` expression indexes cover the unified search groups:
+  `stations_search_trgm_idx` (`station_name`, `callsign`, `location_name`,
+  `permit_number`), `bts_sites_search_trgm_idx` (`site_key`, `operator_key`),
+  `external_operators_search_trgm_idx` (`name`, `nip`),
+  `external_equipment_search_trgm_idx` (`entity_name`, `external_id`),
+  `broadcast_sites_search_trgm_idx` (`name`, `city`), and
+  `amateur_nodes_search_trgm_idx` (`callsign`, `name`); two additional
+  detail-field indexes (`broadcast_sites_search_details_trgm_idx` on
+  address/external_id/voivodeship and `amateur_nodes_search_details_trgm_idx`
+  on location_text/external_id) keep the legacy OR branches indexable.
+  Expressions use the same `rf_unaccent(lower(coalesce(...)))` text as the
+  query predicates so the planner can use the GIN indexes for
+  `LIKE '%' || rf_unaccent(lower($q)) || '%'`.
+- Grants: `rf_unaccent` is revoked from PUBLIC and granted only to `rf_api`,
+  `rf_ingestor` (inserts/updates `stations`), and `rf_bts_matcher` (rebuilds
+  `bts_sites`), because PostgreSQL evaluates expression-index functions with
+  the writing role's privileges. `rf_live`, `rf_watchdog`, `rf_backup`, and
+  `rf_maint` are explicitly denied. `rf_api` also has `EXECUTE` on
+  `public.similarity(text, text)` for ranking (and `unaccent(regdictionary,
+  text)` is granted to the three expression-index writers). The migration
+  guards role grants with `pg_roles`; `bootstrap-db-roles.sh` converges the
+  same matrix and `check-db-roles.sh` asserts it. `check-schema.sql` asserts
+  the function volatility/body and each index's exact expression, table, and
+  `gin_trgm_ops` opclass; `check-constraints.sql` checks diacritic folding and
+  strict NULL behavior of `rf_unaccent`.
+- The indexes use plain `CREATE INDEX` (not `CONCURRENTLY`) because SQLx runs
+  migrations in a transaction; building them blocks writes while reads
+  continue. Schedule the migration in a maintenance window on populated
+  databases, especially for `stations`. After migration, run
+  `./scripts/bench-search.sh` for `EXPLAIN (ANALYZE, BUFFERS)` timings against
+  a local migrated database.

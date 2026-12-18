@@ -19,7 +19,7 @@ use chrono::{DateTime, Duration, NaiveDate, Utc};
 use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
 
-use super::like_pattern;
+use super::{like_pattern, push_search_contains, push_search_rank_order, search_term};
 use crate::db::stations::{Bbox, Pagination};
 use crate::error::ApiError;
 use crate::models::{
@@ -91,6 +91,9 @@ pub struct BroadcastSiteFilters {
     pub bbox: Option<Bbox>,
     pub voivodeship: Option<String>,
     pub network: Option<String>,
+    /// When true and `q` is set, unified search orders by prefix match,
+    /// trigram similarity, then lower(name) and id.
+    pub rank_by_relevance: bool,
 }
 
 /// Aggregate counts for one service. The visible-network CTE applies the source
@@ -178,6 +181,13 @@ const TRANSMITTER_COLUMNS: &str = "\
     JOIN broadcast_networks n ON n.id = m.network_id \
     JOIN source_catalog sc ON sc.key = t.source_key \
      AND sc.enabled AND sc.license_status = 'approved'";
+
+/// Exact expression of `broadcast_sites_search_trgm_idx` (migration 0056).
+const SITE_SEARCH_EXPR: &str =
+    "rf_unaccent(lower(coalesce(s.name,'') || ' ' || coalesce(s.city,'')))";
+/// Exact expression of `broadcast_sites_search_details_trgm_idx` (migration
+/// 0056) for the legacy address/external_id/voivodeship OR branch.
+const SITE_DETAILS_SEARCH_EXPR: &str = "rf_unaccent(lower(coalesce(s.address,'') || ' ' || coalesce(s.external_id,'') || ' ' || coalesce(s.voivodeship,'')))";
 
 // The network join hides the stored 5G experiment while keeping the site row
 // null-extended. Filtering 5G in WHERE would drop a site whose only current
@@ -610,7 +620,17 @@ pub async fn list_sites(
     push_site_scope(&mut query, service);
     push_site_filters(&mut query, service, filters);
     query.push(" GROUP BY s.id, catalog.license, catalog.attribution");
-    query.push(" ORDER BY lower(s.name), s.id LIMIT ");
+    if filters.rank_by_relevance {
+        if let Some(q) = filters.q.as_deref() {
+            let term = search_term(q);
+            push_search_rank_order(&mut query, SITE_SEARCH_EXPR, &term, "lower(s.name)", "s.id");
+        } else {
+            query.push(" ORDER BY lower(s.name), s.id");
+        }
+    } else {
+        query.push(" ORDER BY lower(s.name), s.id");
+    }
+    query.push(" LIMIT ");
     query.push_bind(page.limit);
     query.push(" OFFSET ");
     query.push_bind(page.offset);
@@ -784,18 +804,13 @@ fn push_site_filters(
     service: BroadcastService,
     filters: &BroadcastSiteFilters,
 ) {
-    if let Some(pattern) = filters.q.as_deref().map(like_pattern) {
-        query.push(" AND (s.name ILIKE ");
-        query.push_bind(pattern.clone());
-        query.push(" ESCAPE '\\' OR s.city ILIKE ");
-        query.push_bind(pattern.clone());
-        query.push(" ESCAPE '\\' OR s.address ILIKE ");
-        query.push_bind(pattern.clone());
-        query.push(" ESCAPE '\\' OR s.external_id ILIKE ");
-        query.push_bind(pattern.clone());
-        query.push(" ESCAPE '\\' OR s.voivodeship ILIKE ");
-        query.push_bind(pattern);
-        query.push(" ESCAPE '\\')");
+    if let Some(q) = filters.q.as_deref() {
+        let term = search_term(q);
+        query.push(" AND (");
+        push_search_contains(query, SITE_SEARCH_EXPR, &term);
+        query.push(" OR ");
+        push_search_contains(query, SITE_DETAILS_SEARCH_EXPR, &term);
+        query.push(")");
     }
     if let Some(bbox) = filters.bbox {
         query.push(
