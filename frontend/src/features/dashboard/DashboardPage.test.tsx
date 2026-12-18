@@ -11,6 +11,7 @@ import type {
   AlertEventSummary,
   AuthUser,
   CoverageResponse,
+  FavoriteItem,
   LiveSummary,
   PropagationSummary,
   Role,
@@ -190,11 +191,26 @@ function makeEvent(
   }
 }
 
+function makeFavorite(
+  overrides: Partial<FavoriteItem> = {},
+): FavoriteItem {
+  return {
+    entity_type: 'STATION',
+    entity_key: 'station-1',
+    label: 'Warszawa RRL',
+    subtitle: 'Warszawa',
+    available: true,
+    created_at: '2026-12-14T11:00:00Z',
+    ...overrides,
+  }
+}
+
 interface DashboardFixtures {
   coverage?: CoverageResponse
   propagation?: PropagationSummary
   live?: LiveSummary
   events?: AlertEventSummary[]
+  favorites?: FavoriteItem[]
 }
 
 function installDashboardHandlers({
@@ -202,12 +218,14 @@ function installDashboardHandlers({
   propagation = makePropagation(),
   live = makeLiveSummary(),
   events = [makeEvent()],
+  favorites = [],
 }: DashboardFixtures = {}) {
   const requests = {
     coverage: [] as URL[],
     propagation: [] as URL[],
     live: [] as URL[],
     events: [] as URL[],
+    favorites: [] as URL[],
   }
 
   server.use(
@@ -232,6 +250,10 @@ function installDashboardHandlers({
         limit: Number(url.searchParams.get('limit') ?? 50),
         offset: 0,
       })
+    }),
+    http.get('/api/v1/me/favorites', ({ request }) => {
+      requests.favorites.push(new URL(request.url))
+      return HttpResponse.json({ items: favorites })
     }),
   )
 
@@ -369,6 +391,167 @@ describe('DashboardPage', () => {
     expect(
       screen.queryByTestId('dashboard-alerts-list'),
     ).not.toBeInTheDocument()
+  })
+
+  it('shows the first five favorites with links and an all-favorites link', async () => {
+    mockUser('admin')
+    const favorites = [
+      makeFavorite(),
+      makeFavorite({
+        entity_type: 'BTS_SITE',
+        entity_key: 'uke:1111111111111111',
+        label: 'Orange BTS',
+        subtitle: 'orange',
+      }),
+      makeFavorite({
+        entity_type: 'REPEATER',
+        entity_key: 'repeater-1',
+        label: 'SP5E2E',
+        subtitle: 'Warszawa',
+      }),
+      makeFavorite({
+        entity_key: 'station-2',
+        label: 'Kraków RRL',
+        subtitle: 'Kraków',
+      }),
+      makeFavorite({
+        entity_key: 'station-3',
+        label: 'Poznań RRL',
+        subtitle: 'Poznań',
+      }),
+      makeFavorite({
+        entity_key: 'station-4',
+        label: 'Gdańsk RRL',
+        subtitle: 'Gdańsk',
+      }),
+      makeFavorite({
+        entity_key: 'station-missing',
+        label: null,
+        subtitle: null,
+        available: false,
+      }),
+    ]
+    installDashboardHandlers({ favorites })
+
+    renderDashboard()
+
+    const card = await screen.findByTestId('dashboard-favorites')
+    await waitFor(() => {
+      expect(
+        within(card).getAllByTestId('dashboard-favorite-row'),
+      ).toHaveLength(5)
+    })
+    expect(
+      within(card).getByRole('link', { name: 'Warszawa RRL' }),
+    ).toHaveAttribute(
+      'href',
+      '/map?station=station-1&layers=stations',
+    )
+    expect(
+      within(card).getByRole('link', { name: 'Orange BTS' }),
+    ).toHaveAttribute('href', '/bts?site=uke%3A1111111111111111')
+    expect(
+      within(card).getByRole('link', { name: 'SP5E2E' }),
+    ).toHaveAttribute('href', '/map?live=repeater%3Arepeater-1')
+    expect(
+      within(card).queryByText('Gdańsk RRL'),
+    ).not.toBeInTheDocument()
+    expect(
+      within(card).getByRole('link', { name: 'Wszystkie ulubione' }),
+    ).toHaveAttribute('href', '/favorites')
+  })
+
+  it('shows the favorites empty state with a prompt to add a station', async () => {
+    mockUser('admin')
+    installDashboardHandlers({ favorites: [] })
+
+    renderDashboard()
+
+    const card = await screen.findByTestId('dashboard-favorites')
+    expect(
+      await within(card).findByText(
+        'Brak ulubionych — dodaj stację z karty stacji',
+      ),
+    ).toBeInTheDocument()
+    expect(
+      within(card).queryByTestId('dashboard-favorites-list'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('shows an unavailable favorite without a link', async () => {
+    mockUser('admin')
+    installDashboardHandlers({
+      favorites: [
+        makeFavorite({
+          entity_key: 'station-missing',
+          label: null,
+          subtitle: null,
+          available: false,
+        }),
+      ],
+    })
+
+    renderDashboard()
+
+    const card = await screen.findByTestId('dashboard-favorites')
+    await waitFor(() => {
+      expect(
+        within(card).getByTestId('dashboard-favorite-row'),
+      ).toBeInTheDocument()
+    })
+    expect(within(card).getByText('Niedostępne')).toBeInTheDocument()
+    expect(
+      within(card).getByText('station-missing'),
+    ).toBeInTheDocument()
+    expect(
+      within(card).queryByRole('link', { name: 'station-missing' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('shows a favorites error state and retries', async () => {
+    mockUser('admin')
+    let calls = 0
+    installDashboardHandlers()
+    server.use(
+      http.get('/api/v1/me/favorites', () => {
+        calls += 1
+        if (calls === 1) {
+          return HttpResponse.json(
+            {
+              error: {
+                code: 'internal',
+                message: 'raw favorites failure',
+              },
+            },
+            { status: 500 },
+          )
+        }
+        return HttpResponse.json({ items: [makeFavorite()] })
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderDashboard()
+
+    const card = await screen.findByTestId('dashboard-favorites')
+    expect(
+      await within(card).findByText(
+        'Wystąpił błąd serwera. Spróbuj ponownie później.',
+      ),
+    ).toBeInTheDocument()
+    expect(
+      within(card).queryByText('raw favorites failure'),
+    ).not.toBeInTheDocument()
+    expect(
+      within(card).queryByTestId('dashboard-favorites-list'),
+    ).not.toBeInTheDocument()
+
+    await user.click(
+      within(card).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
+
+    expect(await within(card).findByText('Warszawa RRL')).toBeInTheDocument()
+    expect(calls).toBe(2)
   })
 
   it('shows an error with retry when the live summary request fails', async () => {

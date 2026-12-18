@@ -4,6 +4,7 @@ import { http, HttpResponse } from 'msw'
 import type { ForwardedRef } from 'react'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Route, Routes, useLocation } from 'react-router-dom'
+import { toast } from 'sonner'
 
 import { BtsPage } from '@/features/bts/BtsPage'
 import { BtsDetailDrawer } from '@/features/bts/BtsDetailDrawer'
@@ -22,6 +23,13 @@ import type {
 
 const mapViewProps = vi.hoisted(() => ({
   current: null as Record<string, unknown> | null,
+}))
+
+vi.mock('sonner', () => ({
+  toast: {
+    success: vi.fn(),
+    error: vi.fn(),
+  },
 }))
 
 vi.mock('@/features/map/MapView', async () => {
@@ -778,6 +786,105 @@ describe('BtsPage', () => {
       await within(drawer).findByRole('heading', { name: 'Pozwolenia UKE' }),
     ).toBeInTheDocument()
     expect(detailRequests).toContain(ORANGE_KEY)
+  })
+
+  it('opens the watchdog dialog from BTS detail and creates a BTS watchdog', async () => {
+    const user = userEvent.setup()
+    const webhook =
+      'https://discord.com/api/webhooks/123456789012345678/token'
+    let posted: Record<string, unknown> | null = null
+    const site = makeSite()
+    vi.mocked(toast.success).mockClear()
+
+    server.use(
+      btsListHandler(makeList([site])),
+      btsDetailHandler(makeDetail(site)),
+      http.post('/api/v1/watchdogs', async ({ request }) => {
+        posted = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json(
+          { id: 'watchdog-new', name: 'Obserwuj BTS' },
+          { status: 201 },
+        )
+      }),
+    )
+
+    renderPage()
+    const row = await findRow(ORANGE_KEY)
+    await user.click(within(row).getByRole('button', { name: 'Szczegóły' }))
+    const drawer = await screen.findByTestId('bts-detail-drawer')
+    await within(drawer).findByRole('heading', { name: 'Pozwolenia UKE' })
+    await user.click(
+      within(drawer).getByRole('button', { name: 'Obserwuj BTS' }),
+    )
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Nowy watchdog',
+    })
+    expect(within(dialog).getByTestId('watchdog-bts-target')).toHaveTextContent(
+      'Orange · uke:1111111111111111',
+    )
+    for (const label of [
+      'Nowy BTS',
+      'Zmiana BTS',
+      'Zmiana dopasowania BTS',
+      'BTS wygasł',
+    ]) {
+      expect(
+        within(dialog).getByRole('checkbox', { name: label }),
+      ).toBeChecked()
+    }
+    expect(
+      within(dialog).getByRole('checkbox', { name: 'Nowa stacja' }),
+    ).not.toBeChecked()
+    expect(
+      within(dialog).getByRole('checkbox', { name: 'Nowy przemiennik' }),
+    ).not.toBeChecked()
+
+    await user.type(within(dialog).getByLabelText('Nazwa'), 'Obserwuj BTS')
+    await user.type(within(dialog).getByLabelText('Adres docelowy'), webhook)
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Utwórz watchdoga' }),
+    )
+
+    await waitFor(() => {
+      expect(posted).toEqual({
+        name: 'Obserwuj BTS',
+        channel_type: 'DISCORD_WEBHOOK',
+        target_endpoint: webhook,
+        center: null,
+        radius_meters: null,
+        teryt_code: null,
+        station_id: null,
+        bts_site_key: ORANGE_KEY,
+        freq_min_hz: null,
+        freq_max_hz: null,
+        event_types: [
+          'BTS_NEW',
+          'BTS_CHANGED',
+          'BTS_MATCH_CHANGED',
+          'BTS_EXPIRED',
+        ],
+        is_active: true,
+        quiet_hours_start_min: null,
+        quiet_hours_end_min: null,
+        quiet_hours_timezone: 'Europe/Warsaw',
+        digest_enabled: false,
+        digest_hour: 8,
+      })
+    })
+    expect(toast.success).toHaveBeenCalledWith(
+      'Utworzono watchdog',
+      expect.objectContaining({
+        action: expect.objectContaining({
+          label: 'Przejdź do watchdogów',
+        }),
+      }),
+    )
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('dialog', { name: 'Nowy watchdog' }),
+      ).not.toBeInTheDocument()
+    })
   })
 
   it('opens a deep-linked site even when list filters do not include it', async () => {

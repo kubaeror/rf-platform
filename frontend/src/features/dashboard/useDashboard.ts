@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 
 import { useCoverage } from '@/features/analytics/useAnalytics'
+import { useFavorites } from '@/features/favorites/useFavorites'
 import { usePropagationSummary } from '@/features/propagation/usePropagation'
 import { useWatchdogEvents } from '@/features/watchdogs/useWatchdogs'
 import { apiFetch } from '@/lib/api'
@@ -24,6 +25,7 @@ export function useDashboardSummary() {
   const propagation = usePropagationSummary()
   const liveSummary = useLiveSummary()
   const watchdogEvents = useWatchdogEvents(undefined, DASHBOARD_ALERTS_LIMIT)
+  const favorites = useFavorites()
 
-  return { coverage, propagation, liveSummary, watchdogEvents }
+  return { coverage, propagation, liveSummary, watchdogEvents, favorites }
 }

@@ -71,6 +71,18 @@ describe('apiErrorMessage', () => {
       'Zbyt wiele żądań. Spróbuj ponownie za chwilę.',
     ],
     [new ApiError(400, 'bad_request', 'invalid APRS callsign'), 'Nieprawidłowe dane żądania.'],
+    [
+      new ApiError(400, 'station_not_found', 'station_id does not exist'),
+      'Nie znaleziono wybranej stacji.',
+    ],
+    [
+      new ApiError(400, 'bts_site_not_found', 'bts_site_key does not exist'),
+      'Nie znaleziono wybranej stacji bazowej BTS.',
+    ],
+    [
+      new ApiError(422, 'invalid_bts_site_key', 'invalid site key'),
+      'Nieprawidłowy identyfikator stacji bazowej BTS.',
+    ],
   ])('maps known API codes to Polish before status', (error, expected) => {
     const message = apiErrorMessage(error, 'Fallback PL')
 

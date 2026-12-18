@@ -1,7 +1,8 @@
-import { useRef, useState } from 'react'
+import { lazy, Suspense, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
   ChevronDown,
+  Database,
   FileDown,
   KeyRound,
   LogOut,
@@ -21,11 +22,19 @@ import {
 import { ChangePasswordDialog } from '@/features/auth/ChangePasswordDialog'
 import { useAuth } from '@/features/auth/useAuth'
 
+const CacheSettingsDialog = lazy(() =>
+  import('@/features/cache/CacheSettingsDialog').then((module) => ({
+    default: module.CacheSettingsDialog,
+  })),
+)
+
 export function UserMenu() {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
   const [passwordOpen, setPasswordOpen] = useState(false)
+  const [cacheMounted, setCacheMounted] = useState(false)
+  const [cacheOpen, setCacheOpen] = useState(false)
   const userMenuTriggerRef = useRef<HTMLButtonElement>(null)
 
   if (!user) {
@@ -86,6 +95,15 @@ export function UserMenu() {
           </DropdownMenuItem>
           <DropdownMenuItem
             onSelect={() => {
+              setCacheMounted(true)
+              setCacheOpen(true)
+            }}
+          >
+            <Database aria-hidden="true" />
+            Dane lokalne
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => {
               navigate('/export')
             }}
           >
@@ -112,6 +130,19 @@ export function UserMenu() {
           userMenuTriggerRef.current?.focus({ preventScroll: true })
         }}
       />
+
+      {cacheMounted ? (
+        <Suspense fallback={null}>
+          <CacheSettingsDialog
+            open={cacheOpen}
+            onOpenChange={setCacheOpen}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault()
+              userMenuTriggerRef.current?.focus({ preventScroll: true })
+            }}
+          />
+        </Suspense>
+      ) : null}
     </>
   )
 }

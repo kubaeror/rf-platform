@@ -2424,6 +2424,38 @@ pub struct LiveAprsDetailQuery {
     pub as_of: Option<String>,
 }
 
+/// Management status for the rotating Atom alert feed token.
+///
+/// This response never contains the raw token or its hash.
+#[derive(Debug, Clone, Serialize)]
+pub struct WatchdogFeedTokenStatus {
+    pub enabled: bool,
+    pub created_at: Option<DateTime<Utc>>,
+    pub last_used_at: Option<DateTime<Utc>>,
+}
+
+/// The one-time response from creating or rotating the Atom feed token.
+///
+/// `token` is the raw bearer secret and is returned only here. Debug output
+/// redacts it so accidental logging cannot leak the secret.
+#[derive(Clone, Serialize)]
+pub struct WatchdogFeedTokenCreated {
+    pub token: String,
+    pub feed_path: String,
+    pub created_at: DateTime<Utc>,
+}
+
+impl std::fmt::Debug for WatchdogFeedTokenCreated {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WatchdogFeedTokenCreated")
+            .field("token", &"<redacted>")
+            .field("feed_path", &"/api/v1/feeds/watchdogs/<redacted>.atom")
+            .field("created_at", &self.created_at)
+            .finish()
+    }
+}
+
 /// One watchdog as returned by the API.
 ///
 /// `target_endpoint` is sensitive: it is populated only when the caller owns
@@ -2438,10 +2470,20 @@ pub struct WatchdogSummary {
     pub center: Option<GeoPoint>,
     pub radius_meters: Option<i32>,
     pub teryt_code: Option<String>,
+    pub station_id: Option<Uuid>,
+    pub station_name: Option<String>,
+    pub bts_site_key: Option<String>,
+    pub bts_operator_key: Option<String>,
     pub freq_min_hz: Option<i64>,
     pub freq_max_hz: Option<i64>,
     pub event_types: Vec<String>,
     pub is_active: bool,
+    pub quiet_hours_start_min: Option<i16>,
+    pub quiet_hours_end_min: Option<i16>,
+    pub quiet_hours_timezone: String,
+    pub digest_enabled: bool,
+    pub digest_hour: i16,
+    pub last_digest_at: Option<DateTime<Utc>>,
     pub last_fired_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -2462,10 +2504,20 @@ impl std::fmt::Debug for WatchdogSummary {
             .field("center", &self.center)
             .field("radius_meters", &self.radius_meters)
             .field("teryt_code", &self.teryt_code)
+            .field("station_id", &self.station_id)
+            .field("station_name", &self.station_name)
+            .field("bts_site_key", &self.bts_site_key)
+            .field("bts_operator_key", &self.bts_operator_key)
             .field("freq_min_hz", &self.freq_min_hz)
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
             .field("is_active", &self.is_active)
+            .field("quiet_hours_start_min", &self.quiet_hours_start_min)
+            .field("quiet_hours_end_min", &self.quiet_hours_end_min)
+            .field("quiet_hours_timezone", &self.quiet_hours_timezone)
+            .field("digest_enabled", &self.digest_enabled)
+            .field("digest_hour", &self.digest_hour)
+            .field("last_digest_at", &self.last_digest_at)
             .field("last_fired_at", &self.last_fired_at)
             .field("created_at", &self.created_at)
             .field("updated_at", &self.updated_at)
@@ -2477,14 +2529,24 @@ impl std::fmt::Debug for WatchdogSummary {
 pub struct WatchdogCreateRequest {
     pub name: String,
     pub channel_type: String,
+    /// Empty/omitted for `WEBPUSH` (subscriptions are managed separately);
+    /// required for Discord/Telegram and validated in the route.
+    #[serde(default)]
     pub target_endpoint: String,
     pub center: Option<GeoPoint>,
     pub radius_meters: Option<i32>,
     pub teryt_code: Option<String>,
+    pub station_id: Option<Uuid>,
+    pub bts_site_key: Option<String>,
     pub freq_min_hz: Option<i64>,
     pub freq_max_hz: Option<i64>,
     pub event_types: Vec<String>,
     pub is_active: Option<bool>,
+    pub quiet_hours_start_min: Option<i16>,
+    pub quiet_hours_end_min: Option<i16>,
+    pub quiet_hours_timezone: Option<String>,
+    pub digest_enabled: Option<bool>,
+    pub digest_hour: Option<i16>,
 }
 
 impl std::fmt::Debug for WatchdogCreateRequest {
@@ -2497,10 +2559,17 @@ impl std::fmt::Debug for WatchdogCreateRequest {
             .field("center", &self.center)
             .field("radius_meters", &self.radius_meters)
             .field("teryt_code", &self.teryt_code)
+            .field("station_id", &self.station_id)
+            .field("bts_site_key", &self.bts_site_key)
             .field("freq_min_hz", &self.freq_min_hz)
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
             .field("is_active", &self.is_active)
+            .field("quiet_hours_start_min", &self.quiet_hours_start_min)
+            .field("quiet_hours_end_min", &self.quiet_hours_end_min)
+            .field("quiet_hours_timezone", &self.quiet_hours_timezone)
+            .field("digest_enabled", &self.digest_enabled)
+            .field("digest_hour", &self.digest_hour)
             .finish()
     }
 }
@@ -2521,11 +2590,22 @@ pub struct WatchdogUpdateRequest {
     #[serde(default, deserialize_with = "deserialize_some")]
     pub teryt_code: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_some")]
+    pub station_id: Option<Option<Uuid>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub bts_site_key: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
     pub freq_min_hz: Option<Option<i64>>,
     #[serde(default, deserialize_with = "deserialize_some")]
     pub freq_max_hz: Option<Option<i64>>,
     pub event_types: Option<Vec<String>>,
     pub is_active: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub quiet_hours_start_min: Option<Option<i16>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub quiet_hours_end_min: Option<Option<i16>>,
+    pub quiet_hours_timezone: Option<String>,
+    pub digest_enabled: Option<bool>,
+    pub digest_hour: Option<i16>,
 }
 
 impl std::fmt::Debug for WatchdogUpdateRequest {
@@ -2541,10 +2621,17 @@ impl std::fmt::Debug for WatchdogUpdateRequest {
             .field("center", &self.center)
             .field("radius_meters", &self.radius_meters)
             .field("teryt_code", &self.teryt_code)
+            .field("station_id", &self.station_id)
+            .field("bts_site_key", &self.bts_site_key)
             .field("freq_min_hz", &self.freq_min_hz)
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
             .field("is_active", &self.is_active)
+            .field("quiet_hours_start_min", &self.quiet_hours_start_min)
+            .field("quiet_hours_end_min", &self.quiet_hours_end_min)
+            .field("quiet_hours_timezone", &self.quiet_hours_timezone)
+            .field("digest_enabled", &self.digest_enabled)
+            .field("digest_hour", &self.digest_hour)
             .finish()
     }
 }
@@ -2557,10 +2644,17 @@ impl WatchdogUpdateRequest {
             && self.center.is_none()
             && self.radius_meters.is_none()
             && self.teryt_code.is_none()
+            && self.station_id.is_none()
+            && self.bts_site_key.is_none()
             && self.freq_min_hz.is_none()
             && self.freq_max_hz.is_none()
             && self.event_types.is_none()
             && self.is_active.is_none()
+            && self.quiet_hours_start_min.is_none()
+            && self.quiet_hours_end_min.is_none()
+            && self.quiet_hours_timezone.is_none()
+            && self.digest_enabled.is_none()
+            && self.digest_hour.is_none()
     }
 }
 
@@ -2584,6 +2678,42 @@ pub struct AlertEventSummary {
     pub created_at: DateTime<Utc>,
 }
 
+/// One alert notification parsed from the `rf_alert_events` PostgreSQL NOTIFY
+/// payload.
+///
+/// The trigger sends only this small envelope; `body`, `payload`, `dedupe_key`,
+/// and watchdog endpoints are never part of the channel payload. `user_id` is
+/// used for in-memory fan-out filtering and is removed before serialization to
+/// SSE clients.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlertNotification {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub watchdog_id: Uuid,
+    pub event_type: String,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub status: String,
+    pub title: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// The public per-user SSE alert event shape.
+///
+/// Deliberately omits `user_id`, `body`, `payload`, `dedupe_key`, and any
+/// watchdog endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlertStreamEvent {
+    pub id: Uuid,
+    pub watchdog_id: Uuid,
+    pub event_type: String,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub status: String,
+    pub title: String,
+    pub created_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct WatchdogQuery {
     pub all: Option<bool>,
@@ -2595,6 +2725,79 @@ pub struct WatchdogQuery {
 pub struct AlertEventQuery {
     pub limit: Option<u32>,
     pub offset: Option<u32>,
+}
+
+/// WebPush availability and public VAPID key exposed to signed-in clients.
+/// The public key is present only while WebPush is fully configured.
+#[derive(Debug, Serialize)]
+pub struct PushConfigResponse {
+    pub enabled: bool,
+    pub vapid_public_key: Option<String>,
+}
+
+/// One safe WebPush subscription summary. The full endpoint, p256dh, and auth
+/// values are never returned by the API.
+#[derive(Debug, Clone, Serialize)]
+pub struct PushSubscriptionSummary {
+    pub id: Uuid,
+    pub endpoint_host: String,
+    pub created_at: DateTime<Utc>,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub last_failure_at: Option<DateTime<Utc>>,
+    pub failure_count: i32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PushSubscriptionsResponse {
+    pub items: Vec<PushSubscriptionSummary>,
+}
+
+#[derive(Deserialize)]
+pub struct PushKeysRequest {
+    pub p256dh: String,
+    pub auth: String,
+}
+
+impl std::fmt::Debug for PushKeysRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PushKeysRequest")
+            .field("p256dh", &"<redacted>")
+            .field("auth", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Deserialize)]
+pub struct PushSubscriptionCreateRequest {
+    pub endpoint: String,
+    pub keys: PushKeysRequest,
+    pub user_agent: Option<String>,
+}
+
+impl std::fmt::Debug for PushSubscriptionCreateRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PushSubscriptionCreateRequest")
+            .field("endpoint", &"<redacted>")
+            .field("keys", &self.keys)
+            .field("user_agent", &self.user_agent)
+            .finish()
+    }
+}
+
+#[derive(Deserialize)]
+pub struct PushUnsubscribeRequest {
+    pub endpoint: String,
+}
+
+impl std::fmt::Debug for PushUnsubscribeRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PushUnsubscribeRequest")
+            .field("endpoint", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -3581,6 +3784,57 @@ pub struct ExportParam {
     pub values: Vec<String>,
 }
 
+/// One saved map view owned by the current user. `query` is the map query
+/// string without a leading `?`.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct SavedMapView {
+    pub id: Uuid,
+    pub name: String,
+    pub query: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SavedMapViewsResponse {
+    pub items: Vec<SavedMapView>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateSavedMapViewRequest {
+    pub name: String,
+    pub query: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateSavedMapViewRequest {
+    pub name: Option<String>,
+    pub query: Option<String>,
+}
+
+/// One favorite owned by the current user. `label`, `subtitle`, and
+/// `available` are resolved at read time from the current entity; `raw` source
+/// payloads are never selected.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct FavoriteItem {
+    pub entity_type: String,
+    pub entity_key: String,
+    pub label: Option<String>,
+    pub subtitle: Option<String>,
+    pub available: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FavoritesResponse {
+    pub items: Vec<FavoriteItem>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FavoritesQuery {
+    pub entity_type: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3610,10 +3864,20 @@ mod tests {
             center: None,
             radius_meters: None,
             teryt_code: None,
+            station_id: None,
+            station_name: None,
+            bts_site_key: None,
+            bts_operator_key: None,
             freq_min_hz: None,
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
             is_active: true,
+            quiet_hours_start_min: None,
+            quiet_hours_end_min: None,
+            quiet_hours_timezone: "Europe/Warsaw".to_string(),
+            digest_enabled: false,
+            digest_hour: 8,
+            last_digest_at: None,
             last_fired_at: None,
             created_at: now,
             updated_at: now,
@@ -3627,10 +3891,17 @@ mod tests {
             center: None,
             radius_meters: None,
             teryt_code: None,
+            station_id: None,
+            bts_site_key: None,
             freq_min_hz: Some(145_000_000),
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
             is_active: None,
+            quiet_hours_start_min: None,
+            quiet_hours_end_min: None,
+            quiet_hours_timezone: None,
+            digest_enabled: None,
+            digest_hour: None,
         };
         assert_redacted(&format!("{create:?}"));
 
@@ -3641,10 +3912,17 @@ mod tests {
             center: None,
             radius_meters: None,
             teryt_code: None,
+            station_id: None,
+            bts_site_key: None,
             freq_min_hz: None,
             freq_max_hz: None,
             event_types: None,
             is_active: None,
+            quiet_hours_start_min: None,
+            quiet_hours_end_min: None,
+            quiet_hours_timezone: None,
+            digest_enabled: None,
+            digest_hour: None,
         };
         assert_redacted(&format!("{update:?}"));
     }

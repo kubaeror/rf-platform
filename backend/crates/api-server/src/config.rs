@@ -42,6 +42,20 @@ pub struct ApiConfig {
     /// re-validates every DNS answer and redirect hop with the same flag.
     pub websdr_allow_private: bool,
     pub environment: Environment,
+    /// Optional public frontend/API origin used for absolute links in the
+    /// Atom alert feed (`PUBLIC_BASE_URL`). When unset, feed links stay
+    /// relative paths. The watchdog has its own validated copy of this
+    /// variable for alert deep links.
+    pub public_base_url: Option<String>,
+    /// WebPush VAPID public key (`WEBPUSH_VAPID_PUBLIC_KEY`). Served to
+    /// authenticated clients only when WebPush is enabled.
+    pub webpush_public_key: Option<String>,
+    /// WebPush VAPID private key (`WEBPUSH_VAPID_PRIVATE_KEY`). The API only
+    /// reports whether WebPush is enabled; the key is never returned or
+    /// logged and is redacted in `Debug`.
+    pub webpush_private_key: Option<String>,
+    /// WebPush VAPID subject (`WEBPUSH_SUBJECT`, usually a `mailto:` URI).
+    pub webpush_subject: Option<String>,
 }
 
 impl std::fmt::Debug for ApiConfig {
@@ -56,6 +70,13 @@ impl std::fmt::Debug for ApiConfig {
             .field("login_window_secs", &self.login_window_secs)
             .field("websdr_allow_private", &self.websdr_allow_private)
             .field("environment", &self.environment)
+            .field("public_base_url", &self.public_base_url)
+            .field("webpush_public_key", &self.webpush_public_key)
+            .field(
+                "webpush_private_key",
+                &self.webpush_private_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("webpush_subject", &self.webpush_subject)
             .finish()
     }
 }
@@ -82,9 +103,48 @@ impl ApiConfig {
             login_window_secs: env_parse("LOGIN_WINDOW_SECS")?.unwrap_or(900),
             websdr_allow_private: env_bool("WEBSDR_ALLOW_PRIVATE")?.unwrap_or(false),
             environment,
+            public_base_url: env_string("PUBLIC_BASE_URL")
+                .map(|value| value.trim().trim_end_matches('/').to_string())
+                .filter(|value| !value.is_empty()),
+            webpush_public_key: trimmed_env("WEBPUSH_VAPID_PUBLIC_KEY"),
+            webpush_private_key: trimmed_env("WEBPUSH_VAPID_PRIVATE_KEY"),
+            webpush_subject: trimmed_env("WEBPUSH_SUBJECT"),
         };
         config.validate_for_environment()?;
+        if (config.webpush_public_key.is_some() || config.webpush_private_key.is_some())
+            && !config.webpush_enabled()
+        {
+            // Never log the key values; an incomplete or malformed pair simply
+            // leaves WebPush disabled and makes the config endpoint report
+            // `enabled: false`.
+            tracing::warn!(
+                "WebPush VAPID configuration is incomplete or invalid; WebPush is disabled"
+            );
+        }
         Ok(config)
+    }
+
+    /// Whether WebPush registration is available. Both the public and private
+    /// VAPID keys must be present and the public key must be a plausible
+    /// base64url uncompressed P-256 key (>= 80 characters).
+    pub fn webpush_enabled(&self) -> bool {
+        let Some(public_key) = self
+            .webpush_public_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            return false;
+        };
+        let Some(private_key) = self
+            .webpush_private_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            return false;
+        };
+        valid_vapid_public_key(public_key) && valid_vapid_private_key(private_key)
     }
 
     /// Reject configurations that are unsafe for the selected environment and
@@ -133,6 +193,10 @@ impl ApiConfig {
             login_window_secs: 900,
             websdr_allow_private: false,
             environment: Environment::Development,
+            public_base_url: None,
+            webpush_public_key: None,
+            webpush_private_key: None,
+            webpush_subject: None,
         }
     }
 
@@ -174,6 +238,33 @@ fn env_string(name: &str) -> Option<String> {
         Ok(value) if !value.trim().is_empty() => Some(value),
         _ => None,
     }
+}
+
+fn trimmed_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// Minimal VAPID public key shape check shared by the API config: base64url
+/// without padding and at least 80 characters (a P-256 uncompressed point is
+/// 65 bytes / 87 characters).
+pub(crate) fn valid_vapid_public_key(value: &str) -> bool {
+    let length = value.len();
+    (80..=512).contains(&length)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+/// A VAPID private key is a raw 32-byte P-256 scalar encoded as unpadded
+/// base64url (43 characters), matching `npx web-push generate-vapid-keys`.
+pub(crate) fn valid_vapid_private_key(value: &str) -> bool {
+    value.len() == 43
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 fn env_parse<T>(name: &str) -> Result<Option<T>>
@@ -222,6 +313,10 @@ mod tests {
             login_window_secs: _,
             websdr_allow_private: _,
             environment: _,
+            public_base_url: _,
+            webpush_public_key: _,
+            webpush_private_key: _,
+            webpush_subject: _,
         } = &config;
 
         let debug = format!("{config:?}");
@@ -264,6 +359,94 @@ mod tests {
             );
         }
         assert!(debug.contains("0.0.0.0:8080"));
+    }
+
+    #[test]
+    fn api_config_debug_redacts_webpush_private_key() {
+        let public = "B".repeat(87);
+        let private = format!("SUPERSECRET{}", "A".repeat(32));
+        assert_eq!(private.len(), 43);
+        let config = ApiConfig {
+            webpush_public_key: Some(public.clone()),
+            webpush_private_key: Some(private.clone()),
+            webpush_subject: Some("mailto:admin@example.test".to_string()),
+            ..ApiConfig::for_test()
+        };
+
+        let debug = format!("{config:?}");
+        assert!(debug.contains("<redacted>"));
+        assert!(
+            !debug.contains(&private),
+            "Debug must not expose the VAPID private key"
+        );
+        assert!(
+            !format!("{:?}", config).contains("SUPERSECRET"),
+            "Debug must not expose any part of the private key"
+        );
+        assert!(config.webpush_enabled());
+    }
+
+    #[test]
+    fn webpush_requires_valid_complete_public_and_private_keys() {
+        let valid_public = "B".repeat(87);
+        let valid_private = "P".repeat(43);
+        let short_public = "B".repeat(79);
+        let invalid_chars = format!("{}=", "B".repeat(86));
+
+        let mut config = ApiConfig::for_test();
+        assert!(!config.webpush_enabled(), "unset keys disable WebPush");
+
+        config.webpush_public_key = Some(valid_public.clone());
+        assert!(
+            !config.webpush_enabled(),
+            "a public key alone is incomplete"
+        );
+
+        config.webpush_public_key = None;
+        config.webpush_private_key = Some(valid_private.clone());
+        assert!(
+            !config.webpush_enabled(),
+            "a private key alone is incomplete"
+        );
+
+        config.webpush_public_key = Some(short_public);
+        config.webpush_private_key = Some(valid_private.clone());
+        assert!(
+            !config.webpush_enabled(),
+            "a short public key must disable WebPush"
+        );
+
+        for invalid in [
+            invalid_chars,
+            format!("{} {}", "B".repeat(43), "B".repeat(43)),
+            "not+base64/url".to_string() + &"A".repeat(80),
+        ] {
+            config.webpush_public_key = Some(invalid);
+            assert!(
+                !config.webpush_enabled(),
+                "invalid base64url public keys must disable WebPush"
+            );
+        }
+
+        config.webpush_public_key = Some(valid_public.clone());
+        for invalid_private in [
+            String::new(),
+            "short".to_string(),
+            "P".repeat(42),
+            "P".repeat(44),
+            format!("{}=", "P".repeat(42)),
+            format!("{} {}", "P".repeat(21), "P".repeat(21)),
+        ] {
+            config.webpush_private_key = Some(invalid_private);
+            assert!(
+                !config.webpush_enabled(),
+                "invalid private keys must disable WebPush"
+            );
+        }
+
+        config.webpush_public_key = Some(valid_public);
+        config.webpush_private_key = Some(valid_private);
+        assert!(config.webpush_enabled());
     }
 
     fn production_config() -> ApiConfig {

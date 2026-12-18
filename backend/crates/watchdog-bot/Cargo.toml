@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1.0.104"
 chrono = { version = "0.4.45", features = ["serde"] }
+chrono-tz = "0.10.4"
 clap = { version = "4.6.7", features = ["derive"] }
 core-models = { path = "../core-models" }
 dotenvy = "0.15.7"
@@ -29,3 +30,4 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = { version = "1.29.0", features = ["v4", "serde"] }
 url = "2.5.8"
+web-push = { package = "sad-web-push", version = "0.12.0", default-features = false }

@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { Fragment, useState } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Ellipsis } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -34,6 +34,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { useAuth } from '@/features/auth/useAuth'
+import { mapHref } from '@/features/map/mapLinks'
+import { PushNotificationsCard } from '@/features/push/PushNotificationsCard'
 import { apiErrorMessage } from '@/lib/apiErrors'
 import {
   EMPTY_VALUE,
@@ -47,8 +49,12 @@ import type { WatchdogSummary } from '@/types/api'
 import {
   WatchdogDialog,
   type WatchdogDialogPrefill,
+  formatDigestHour,
+  formatWatchdogBtsTargetLabel,
+  minutesToTime,
 } from './WatchdogDialog'
 import { WatchdogEvents } from './WatchdogEvents'
+import { WatchdogFeedCard } from './WatchdogFeedCard'
 import {
   DEFAULT_RADIUS_METERS,
   useDeleteWatchdog,
@@ -133,27 +139,113 @@ function frequencySummary(watchdog: WatchdogSummary): string {
   return `do ${formatFrequencyHz(max)}`
 }
 
-export function watchdogFilterSummary(watchdog: WatchdogSummary): string {
-  const parts: string[] = []
+interface WatchdogFilterSegment {
+  key: string
+  text: string
+  href?: string
+}
+
+function watchdogFilterSegments(
+  watchdog: WatchdogSummary,
+): WatchdogFilterSegment[] {
+  const segments: WatchdogFilterSegment[] = []
 
   if (watchdog.center) {
     const radius = watchdog.radius_meters ?? DEFAULT_RADIUS_METERS
-    parts.push(
-      `Obszar ${COORDINATE_FORMAT.format(watchdog.center.lat)}, ` +
+    segments.push({
+      key: 'area',
+      text:
+        `Obszar ${COORDINATE_FORMAT.format(watchdog.center.lat)}, ` +
         `${COORDINATE_FORMAT.format(watchdog.center.lon)} · ` +
         formatKm(radius / 1000),
-    )
+    })
   }
 
   if (watchdog.teryt_code) {
-    parts.push(`TERYT ${watchdog.teryt_code}`)
+    segments.push({ key: 'teryt', text: `TERYT ${watchdog.teryt_code}` })
   }
 
   if (watchdog.freq_min_hz !== null || watchdog.freq_max_hz !== null) {
-    parts.push(frequencySummary(watchdog))
+    segments.push({ key: 'frequency', text: frequencySummary(watchdog) })
   }
 
-  return parts.join(' · ') || EMPTY_VALUE
+  if (watchdog.station_id) {
+    segments.push({
+      key: 'station',
+      text: `Stacja: ${watchdog.station_name?.trim() || watchdog.station_id}`,
+      href: mapHref({ station: watchdog.station_id }),
+    })
+  }
+
+  if (watchdog.bts_site_key) {
+    segments.push({
+      key: 'bts',
+      text:
+        'BTS: ' +
+        formatWatchdogBtsTargetLabel(
+          watchdog.bts_operator_key,
+          watchdog.bts_site_key,
+        ),
+      href: `/bts?site=${encodeURIComponent(watchdog.bts_site_key)}`,
+    })
+  }
+
+  if (
+    watchdog.quiet_hours_start_min !== null &&
+    watchdog.quiet_hours_end_min !== null
+  ) {
+    segments.push({
+      key: 'quiet',
+      text:
+        `Cisza ${minutesToTime(watchdog.quiet_hours_start_min)}–` +
+        minutesToTime(watchdog.quiet_hours_end_min),
+    })
+  }
+
+  if (watchdog.digest_enabled) {
+    segments.push({
+      key: 'digest',
+      text: `Digest ${formatDigestHour(watchdog.digest_hour)}`,
+    })
+  }
+
+  return segments
+}
+
+export function watchdogFilterSummary(watchdog: WatchdogSummary): string {
+  return (
+    watchdogFilterSegments(watchdog)
+      .map((segment) => segment.text)
+      .join(' · ') || EMPTY_VALUE
+  )
+}
+
+function WatchdogFilterSummary({ watchdog }: { watchdog: WatchdogSummary }) {
+  const segments = watchdogFilterSegments(watchdog)
+
+  if (segments.length === 0) {
+    return <>{EMPTY_VALUE}</>
+  }
+
+  return (
+    <span className="break-words">
+      {segments.map((segment, index) => (
+        <Fragment key={segment.key}>
+          {index > 0 ? ' · ' : null}
+          {segment.href ? (
+            <Link
+              to={segment.href}
+              className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              {segment.text}
+            </Link>
+          ) : (
+            segment.text
+          )}
+        </Fragment>
+      ))}
+    </span>
+  )
 }
 
 function WatchdogTable({
@@ -218,9 +310,7 @@ function WatchdogTable({
       id: 'filters',
       header: 'Filtry',
       mobile: 'body',
-      cell: (watchdog) => (
-        <span className="break-words">{watchdogFilterSummary(watchdog)}</span>
-      ),
+      cell: (watchdog) => <WatchdogFilterSummary watchdog={watchdog} />,
     },
     {
       id: 'eventTypes',
@@ -433,13 +523,17 @@ export function WatchdogsPage() {
     >
       <PageHeader
         title="Watchdogi"
-        description="Otrzymuj alerty Discord lub Telegram o zmianach stacji, kanałów i przemienników."
+        description="Otrzymuj alerty Discord, Telegram lub w przeglądarce o zmianach stacji, kanałów i przemienników."
         actions={
           <Button type="button" onClick={openCreate}>
             Nowy watchdog
           </Button>
         }
       />
+
+      <PushNotificationsCard />
+
+      <WatchdogFeedCard />
 
       {isAdmin ? (
         <FilterBar>

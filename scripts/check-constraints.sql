@@ -2234,4 +2234,153 @@ BEGIN
   END;
 END $$;
 
+-- 0049 Atom feed tokens: one row per user, unique token hash, and cascade on
+-- user deletion (the owner row is deleted only in this rolled-back block).
+DO $$
+DECLARE
+  v_user uuid;
+  v_other_user uuid;
+  v_hash constant text := repeat('c', 64);
+  v_other_hash constant text := repeat('d', 64);
+BEGIN
+  INSERT INTO users (username, password_hash, role)
+  VALUES ('feed-token-check-a', 'not-a-real-hash', 'user')
+  RETURNING id INTO v_user;
+  INSERT INTO users (username, password_hash, role)
+  VALUES ('feed-token-check-b', 'not-a-real-hash', 'user')
+  RETURNING id INTO v_other_user;
+
+  INSERT INTO watchdog_feed_tokens (user_id, token_hash)
+  VALUES (v_user, v_hash);
+
+  BEGIN
+    INSERT INTO watchdog_feed_tokens (user_id, token_hash)
+    VALUES (v_user, v_other_hash);
+    RAISE EXCEPTION 'second feed token for one user accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO watchdog_feed_tokens (user_id, token_hash)
+    VALUES (v_other_user, v_hash);
+    RAISE EXCEPTION 'duplicate feed token hash accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO watchdog_feed_tokens (user_id, token_hash)
+  VALUES (v_other_user, v_other_hash);
+  DELETE FROM users WHERE id = v_other_user;
+  IF EXISTS (
+    SELECT 1 FROM watchdog_feed_tokens WHERE user_id = v_other_user
+  ) THEN
+    RAISE EXCEPTION 'deleting a user did not cascade to its feed token';
+  END IF;
+END $$;
+
+-- 0050 WebPush subscriptions: https-only endpoint bounds, key lengths,
+-- non-negative failure_count, per-user endpoint uniqueness, and user cascade.
+DO $$
+DECLARE
+  v_user uuid;
+  v_other_user uuid;
+  v_endpoint constant text :=
+      'https://fcm.googleapis.com/fcm/send/subscription-token';
+  v_p256dh constant text := repeat('p', 87);
+  v_auth constant text := repeat('a', 22);
+BEGIN
+  INSERT INTO users (username, password_hash, role)
+  VALUES ('push-sub-check-a', 'not-a-real-hash', 'user')
+  RETURNING id INTO v_user;
+  INSERT INTO users (username, password_hash, role)
+  VALUES ('push-sub-check-b', 'not-a-real-hash', 'user')
+  RETURNING id INTO v_other_user;
+
+  INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, user_agent)
+  VALUES (v_user, v_endpoint, v_p256dh, v_auth, 'test-agent');
+
+  BEGIN
+    INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
+    VALUES (v_user, v_endpoint, v_p256dh, v_auth);
+    RAISE EXCEPTION 'duplicate user endpoint accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
+    VALUES (v_user, 'http://fcm.googleapis.com/fcm/send/token', v_p256dh, v_auth);
+    RAISE EXCEPTION 'non-https push endpoint accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
+    VALUES (v_user, 'https://', v_p256dh, v_auth);
+    RAISE EXCEPTION 'too-short push endpoint accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
+    VALUES (v_user, 'https://fcm.googleapis.com/fcm/send/' || repeat('x', 2048),
+            v_p256dh, v_auth);
+    RAISE EXCEPTION 'too-long push endpoint accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
+    VALUES (v_other_user, v_endpoint || '-short-key', 'short', v_auth);
+    RAISE EXCEPTION 'short p256dh key accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
+    VALUES (v_other_user, v_endpoint || '-long-key', repeat('p', 257), v_auth);
+    RAISE EXCEPTION 'long p256dh key accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
+    VALUES (v_other_user, v_endpoint || '-short-auth', v_p256dh, 'short');
+    RAISE EXCEPTION 'short auth key accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
+    VALUES (v_other_user, v_endpoint || '-long-auth', v_p256dh, repeat('a', 129));
+    RAISE EXCEPTION 'long auth key accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, failure_count)
+    VALUES (v_other_user, v_endpoint, v_p256dh, v_auth, -1);
+    RAISE EXCEPTION 'negative push failure_count accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
+  VALUES (v_other_user, v_endpoint, v_p256dh, v_auth);
+  DELETE FROM users WHERE id = v_other_user;
+  IF EXISTS (
+    SELECT 1 FROM push_subscriptions WHERE user_id = v_other_user
+  ) THEN
+    RAISE EXCEPTION 'deleting a user did not cascade to its push subscriptions';
+  END IF;
+END $$;
+
 ROLLBACK;

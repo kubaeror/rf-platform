@@ -42,6 +42,8 @@ const IP_LEGACY: &str = "203.0.113.108";
 const IP_REDIS: &str = "203.0.113.109";
 const IP_CONCURRENT: &str = "203.0.113.110";
 const IP_BTS_EVENTS: &str = "203.0.113.121";
+const IP_TARGET_TESTS: &str = "203.0.113.122";
+const IP_SCHEDULE: &str = "203.0.113.123";
 
 const DISCORD_WEBHOOK: &str =
     "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz_123456";
@@ -255,6 +257,16 @@ async fn create_list_update_delete_watchdog(pool: PgPool) {
         json!(["STATION_NEW", "REPEATER_STATUS"])
     );
     assert_eq!(created["is_active"], true);
+    assert!(created["station_id"].is_null());
+    assert!(created["station_name"].is_null());
+    assert!(created["bts_site_key"].is_null());
+    assert!(created["bts_operator_key"].is_null());
+    assert!(created["quiet_hours_start_min"].is_null());
+    assert!(created["quiet_hours_end_min"].is_null());
+    assert_eq!(created["quiet_hours_timezone"], "Europe/Warsaw");
+    assert_eq!(created["digest_enabled"], false);
+    assert_eq!(created["digest_hour"], 8);
+    assert!(created["last_digest_at"].is_null());
     assert!(created["last_fired_at"].is_null());
     assert!(created["created_at"].is_string());
     assert!(created["updated_at"].is_string());
@@ -404,7 +416,7 @@ async fn watchdog_requires_at_least_one_target_filter(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn watchdog_rejects_webpush(pool: PgPool) {
+async fn watchdog_accepts_webpush_and_hides_endpoint(pool: PgPool) {
     let state = state(pool);
     let app = app(state.clone());
     let (jar, _) = login_as_user(
@@ -417,15 +429,55 @@ async fn watchdog_rejects_webpush(pool: PgPool) {
     )
     .await;
 
+    // A supplied target endpoint is ignored and normalized to an empty string.
     let mut body = watchdog_body("webpush");
     body["channel_type"] = json!("WEBPUSH");
     body["target_endpoint"] = json!("https://push.example.test/subscription");
 
-    let response = create_watchdog(&app, &jar, IP_CHANNEL, body).await;
+    let created = create_ok(&app, &jar, IP_CHANNEL, body).await;
+    let id = created["id"].as_str().expect("id").to_string();
+    assert_eq!(created["channel_type"], "WEBPUSH");
+    assert!(created["target_endpoint"].is_null());
+    assert_eq!(created["target_masked"], false);
+
+    let stored: String = sqlx::query_scalar("SELECT target_endpoint FROM watchdogs WHERE id = $1")
+        .bind(Uuid::parse_str(&id).expect("uuid"))
+        .fetch_one(&state.db)
+        .await
+        .expect("stored watchdog");
+    assert_eq!(
+        stored, "",
+        "WEBPUSH target_endpoint must be normalized to empty"
+    );
+
+    // Omitting target_endpoint is also valid for WEBPUSH.
+    let mut omitted = watchdog_body("webpush omitted");
+    omitted["channel_type"] = json!("WEBPUSH");
+    omitted
+        .as_object_mut()
+        .expect("object")
+        .remove("target_endpoint");
+    let created_omitted = create_ok(&app, &jar, IP_CHANNEL, omitted).await;
+    assert!(created_omitted["target_endpoint"].is_null());
+
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_CHANNEL,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"name": "webpush renamed", "target_endpoint": "ignored"}),
+    )
+    .await;
     let status = response.status();
-    let body = body_json(response).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert_eq!(body["error"]["code"], "unprocessable");
+    let updated = body_json(response).await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["name"], "webpush renamed");
+    assert!(updated["target_endpoint"].is_null());
+
+    let listed = get_json(&app, &jar, IP_CHANNEL, "/api/v1/watchdogs").await;
+    let webpush_row = item_named(&listed, "webpush renamed");
+    assert!(webpush_row["target_endpoint"].is_null());
+    assert!(!listed.to_string().contains("push.example.test"));
 
     let mut unknown = watchdog_body("unknown channel");
     unknown["channel_type"] = json!("EMAIL");
@@ -1829,6 +1881,552 @@ async fn concurrent_creates_cannot_exceed_the_watchdog_limit(pool: PgPool) {
         .await
         .expect("watchdog count");
     assert_eq!(count, 20);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn watchdog_schedule_fields_persist_clear_and_validate(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_user(
+        &state.db,
+        &state,
+        &app,
+        IP_SCHEDULE,
+        "watchdog-schedule",
+        "watchdog schedule password",
+    )
+    .await;
+
+    // Legacy payloads keep the documented schedule defaults.
+    let legacy = create_ok(&app, &jar, IP_SCHEDULE, watchdog_body("legacy schedule")).await;
+    assert!(legacy["quiet_hours_start_min"].is_null());
+    assert!(legacy["quiet_hours_end_min"].is_null());
+    assert_eq!(legacy["quiet_hours_timezone"], "Europe/Warsaw");
+    assert_eq!(legacy["digest_enabled"], false);
+    assert_eq!(legacy["digest_hour"], 8);
+    assert!(legacy["last_digest_at"].is_null());
+
+    let mut body = watchdog_body("scheduled watchdog");
+    body["quiet_hours_start_min"] = json!(22 * 60);
+    body["quiet_hours_end_min"] = json!(7 * 60);
+    body["quiet_hours_timezone"] = json!("Europe/Warsaw");
+    body["digest_enabled"] = json!(true);
+    body["digest_hour"] = json!(6);
+    let created = create_ok(&app, &jar, IP_SCHEDULE, body).await;
+    assert_eq!(created["quiet_hours_start_min"], 1320);
+    assert_eq!(created["quiet_hours_end_min"], 420);
+    assert_eq!(created["quiet_hours_timezone"], "Europe/Warsaw");
+    assert_eq!(created["digest_enabled"], true);
+    assert_eq!(created["digest_hour"], 6);
+    assert!(created["last_digest_at"].is_null());
+    let id = created["id"].as_str().expect("id").to_string();
+
+    let listed = get_json(&app, &jar, IP_SCHEDULE, "/api/v1/watchdogs").await;
+    let row = item_named(&listed, "scheduled watchdog");
+    assert_eq!(row["quiet_hours_start_min"], 1320);
+    assert_eq!(row["quiet_hours_end_min"], 420);
+    assert_eq!(row["digest_enabled"], true);
+    assert_eq!(row["digest_hour"], 6);
+    assert!(row["last_digest_at"].is_null());
+
+    // Clearing both quiet bounds and changing the digest settings persists.
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_SCHEDULE,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({
+            "quiet_hours_start_min": null,
+            "quiet_hours_end_min": null,
+            "digest_enabled": false,
+            "digest_hour": 9
+        }),
+    )
+    .await;
+    let status = response.status();
+    let updated = body_json(response).await;
+    assert_eq!(status, StatusCode::OK, "patch failed: {updated}");
+    assert!(updated["quiet_hours_start_min"].is_null());
+    assert!(updated["quiet_hours_end_min"].is_null());
+    assert_eq!(updated["quiet_hours_timezone"], "Europe/Warsaw");
+    assert_eq!(updated["digest_enabled"], false);
+    assert_eq!(updated["digest_hour"], 9);
+    assert!(updated["last_digest_at"].is_null());
+
+    // Restore a quiet window, then verify clearing only one half is rejected.
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_SCHEDULE,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"quiet_hours_start_min": 1320, "quiet_hours_end_min": 420}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_SCHEDULE,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"quiet_hours_start_min": null}),
+    )
+    .await;
+    let status = response.status();
+    let error = body_json(response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    assert_eq!(error["error"]["code"], "bad_request");
+
+    let mut invalid_cases: Vec<(&str, Value)> = Vec::new();
+    let extra = |mutations: Value| {
+        let mut body = watchdog_body("invalid schedule");
+        for (key, value) in mutations.as_object().expect("mutations object") {
+            body[key] = value.clone();
+        }
+        body
+    };
+    invalid_cases.push(("start only", extra(json!({"quiet_hours_start_min": 1320}))));
+    invalid_cases.push(("end only", extra(json!({"quiet_hours_end_min": 420}))));
+    invalid_cases.push((
+        "same bounds",
+        extra(json!({"quiet_hours_start_min": 420, "quiet_hours_end_min": 420})),
+    ));
+    invalid_cases.push((
+        "start out of range",
+        extra(json!({"quiet_hours_start_min": 1440, "quiet_hours_end_min": 420})),
+    ));
+    invalid_cases.push((
+        "negative end",
+        extra(json!({"quiet_hours_start_min": 1320, "quiet_hours_end_min": -1})),
+    ));
+    invalid_cases.push((
+        "unsupported timezone",
+        extra(json!({
+            "quiet_hours_start_min": 1320,
+            "quiet_hours_end_min": 420,
+            "quiet_hours_timezone": "UTC"
+        })),
+    ));
+    invalid_cases.push(("digest hour too low", extra(json!({"digest_hour": -1}))));
+    invalid_cases.push(("digest hour too high", extra(json!({"digest_hour": 24}))));
+
+    for (label, body) in invalid_cases {
+        let response = create_watchdog(&app, &jar, IP_SCHEDULE, body).await;
+        let status = response.status();
+        let error = body_json(response).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{label}: {error}");
+        assert_eq!(error["error"]["code"], "bad_request", "{label}");
+    }
+
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_SCHEDULE,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"quiet_hours_timezone": "UTC"}),
+    )
+    .await;
+    let status = response.status();
+    let error = body_json(response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    assert_eq!(error["error"]["code"], "bad_request");
+
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_SCHEDULE,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"digest_hour": 24}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn watchdog_schedule_constraints_reject_invalid_rows(pool: PgPool) {
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO watchdogs \
+             (name, channel_type, target_endpoint, freq_min_hz, event_types) \
+         VALUES ('Legacy schedule', 'DISCORD_WEBHOOK', \
+                 'https://discord.com/api/webhooks/1/token', 145000000, \
+                 ARRAY['STATION_NEW']) \
+         RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("legacy watchdog row is inserted with schedule defaults");
+
+    #[derive(sqlx::FromRow)]
+    struct ScheduleDefaults {
+        quiet_hours_start_min: Option<i16>,
+        quiet_hours_end_min: Option<i16>,
+        quiet_hours_timezone: String,
+        digest_enabled: bool,
+        digest_hour: i16,
+        last_digest_at: Option<chrono::DateTime<chrono::Utc>>,
+    }
+
+    let defaults: ScheduleDefaults = sqlx::query_as(
+        "SELECT quiet_hours_start_min, quiet_hours_end_min, quiet_hours_timezone, \
+                digest_enabled, digest_hour, last_digest_at \
+         FROM watchdogs WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .expect("schedule defaults are loaded");
+    assert_eq!(defaults.quiet_hours_start_min, None);
+    assert_eq!(defaults.quiet_hours_end_min, None);
+    assert_eq!(defaults.quiet_hours_timezone, "Europe/Warsaw");
+    assert!(!defaults.digest_enabled);
+    assert_eq!(defaults.digest_hour, 8);
+    assert!(defaults.last_digest_at.is_none());
+
+    let invalid_updates = [
+        (
+            "UPDATE watchdogs SET quiet_hours_start_min = 1320 WHERE id = $1",
+            "watchdogs_quiet_pair_chk",
+        ),
+        (
+            "UPDATE watchdogs SET quiet_hours_start_min = 1440, quiet_hours_end_min = 420 \
+             WHERE id = $1",
+            "watchdogs_quiet_range_chk",
+        ),
+        (
+            "UPDATE watchdogs SET quiet_hours_start_min = 420, quiet_hours_end_min = 420 \
+             WHERE id = $1",
+            "watchdogs_quiet_diff_chk",
+        ),
+        (
+            "UPDATE watchdogs SET quiet_hours_timezone = 'UTC' WHERE id = $1",
+            "watchdogs_quiet_tz_chk",
+        ),
+        (
+            "UPDATE watchdogs SET digest_hour = 24 WHERE id = $1",
+            "watchdogs_digest_hour_chk",
+        ),
+    ];
+
+    for (sql, constraint) in invalid_updates {
+        let error = sqlx::query(sql)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .expect_err("invalid schedule row must violate a check constraint");
+        let message = error.to_string();
+        assert!(
+            message.contains(constraint),
+            "expected {constraint} violation, got: {message}"
+        );
+    }
+
+    // A valid wrap-around window and timezone still update normally.
+    sqlx::query(
+        "UPDATE watchdogs \
+         SET quiet_hours_start_min = 1320, quiet_hours_end_min = 420, \
+             quiet_hours_timezone = 'Europe/Warsaw', digest_enabled = true, digest_hour = 23 \
+         WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .expect("valid schedule update succeeds");
+}
+
+async fn seed_watchdog_station(
+    pool: &PgPool,
+    station_name: Option<&str>,
+    callsign: Option<&str>,
+) -> Uuid {
+    let key = Uuid::new_v4().simple().to_string().repeat(2);
+    sqlx::query_scalar(
+        "INSERT INTO stations
+             (business_key, source_type, station_name, station_kind, callsign,
+              location_precision, row_hash)
+         VALUES ($1, 'TEST', $2, 'FB', $3, 'UNKNOWN', $1)
+         RETURNING id",
+    )
+    .bind(&key)
+    .bind(station_name)
+    .bind(callsign)
+    .fetch_one(pool)
+    .await
+    .expect("station fixture is inserted")
+}
+
+async fn seed_watchdog_bts_site(pool: &PgPool, site_key: &str, operator_key: &str) {
+    sqlx::query(
+        "INSERT INTO bts_sites
+             (site_key, operator_key, location_precision, match_state, confidence,
+              refreshed_at)
+         VALUES ($1, $2, 'UKE_PERMIT', 'UKE_ONLY', 100, now())",
+    )
+    .bind(site_key)
+    .bind(operator_key)
+    .execute(pool)
+    .await
+    .expect("bts site fixture is inserted");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn watchdog_station_and_bts_targets_return_labels(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_user(
+        &state.db,
+        &state,
+        &app,
+        IP_TARGET_TESTS,
+        "watchdog-target-labels",
+        "watchdog target labels password",
+    )
+    .await;
+
+    let station = seed_watchdog_station(&state.db, Some("Stacja Testowa"), None).await;
+    let callsign_station = seed_watchdog_station(&state.db, None, Some("SP5ABC")).await;
+    let site_key = "uke:0123456789abcdef";
+    seed_watchdog_bts_site(&state.db, site_key, "orange").await;
+
+    let mut body = watchdog_body("station target");
+    body["center"] = Value::Null;
+    body["radius_meters"] = Value::Null;
+    body["teryt_code"] = Value::Null;
+    body["freq_min_hz"] = Value::Null;
+    body["freq_max_hz"] = Value::Null;
+    body["station_id"] = json!(station);
+
+    let created = create_ok(&app, &jar, IP_TARGET_TESTS, body).await;
+    let id = created["id"].as_str().expect("id").to_string();
+    assert_eq!(created["station_id"], station.to_string());
+    assert_eq!(created["station_name"], "Stacja Testowa");
+    assert!(created["bts_site_key"].is_null());
+    assert!(created["bts_operator_key"].is_null());
+
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_TARGET_TESTS,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"station_id": callsign_station}),
+    )
+    .await;
+    let status = response.status();
+    let patched = body_json(response).await;
+    assert_eq!(status, StatusCode::OK, "patch failed: {patched}");
+    assert_eq!(patched["station_id"], callsign_station.to_string());
+    assert_eq!(
+        patched["station_name"], "SP5ABC",
+        "station_name must fall back to callsign"
+    );
+
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_TARGET_TESTS,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"station_id": null, "bts_site_key": format!("  {site_key}  ")}),
+    )
+    .await;
+    let status = response.status();
+    let patched = body_json(response).await;
+    assert_eq!(status, StatusCode::OK, "patch failed: {patched}");
+    assert!(patched["station_id"].is_null());
+    assert!(patched["station_name"].is_null());
+    assert_eq!(patched["bts_site_key"], site_key);
+    assert_eq!(patched["bts_operator_key"], "orange");
+
+    let listed = get_json(&app, &jar, IP_TARGET_TESTS, "/api/v1/watchdogs").await;
+    assert_eq!(listed["total"], 1);
+    let row = &items(&listed)[0];
+    assert_eq!(row["bts_site_key"], site_key);
+    assert_eq!(row["bts_operator_key"], "orange");
+
+    let mut combined = watchdog_body("station and bts");
+    combined["station_id"] = json!(station);
+    combined["bts_site_key"] = json!(site_key);
+    let combined = create_ok(&app, &jar, IP_TARGET_TESTS, combined).await;
+    assert_eq!(combined["station_id"], station.to_string());
+    assert_eq!(combined["station_name"], "Stacja Testowa");
+    assert_eq!(combined["bts_site_key"], site_key);
+    assert_eq!(combined["bts_operator_key"], "orange");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn watchdog_target_validation_rejects_unknown_and_malformed_targets(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_user(
+        &state.db,
+        &state,
+        &app,
+        IP_TARGET_TESTS,
+        "watchdog-target-validation",
+        "watchdog target validation password",
+    )
+    .await;
+
+    let mut unknown_station = watchdog_body("unknown station");
+    unknown_station["station_id"] = json!(Uuid::new_v4());
+    let response = create_watchdog(&app, &jar, IP_TARGET_TESTS, unknown_station).await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "station_not_found");
+
+    let mut unknown_bts = watchdog_body("unknown bts");
+    unknown_bts["bts_site_key"] = json!("uke:0123456789abcdef");
+    let response = create_watchdog(&app, &jar, IP_TARGET_TESTS, unknown_bts).await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "bts_site_not_found");
+
+    for site_key in [
+        "",
+        "   ",
+        "uke:0123456789abcde",
+        "uke:0123456789abcdef0",
+        "uke:0123456789ABCDEF",
+        "uke:zzzzzzzzzzzzzzzz",
+        "cell:",
+        "cell:-1",
+        "cell:12a",
+        "site:123",
+    ] {
+        let mut malformed = watchdog_body("malformed bts");
+        malformed["bts_site_key"] = json!(site_key);
+        let response = create_watchdog(&app, &jar, IP_TARGET_TESTS, malformed).await;
+        let status = response.status();
+        let body = body_json(response).await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{site_key:?}: {body}"
+        );
+        assert_eq!(
+            body["error"]["code"], "invalid_bts_site_key",
+            "{site_key:?}: {body}"
+        );
+    }
+
+    let site_key = "cell:4103";
+    seed_watchdog_bts_site(&state.db, site_key, "plus").await;
+    let mut only_bts = watchdog_body("bts only");
+    only_bts["center"] = Value::Null;
+    only_bts["radius_meters"] = Value::Null;
+    only_bts["teryt_code"] = Value::Null;
+    only_bts["freq_min_hz"] = Value::Null;
+    only_bts["freq_max_hz"] = Value::Null;
+    only_bts["bts_site_key"] = json!(site_key);
+    let created = create_ok(&app, &jar, IP_TARGET_TESTS, only_bts.clone()).await;
+    let id = created["id"].as_str().expect("id");
+
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_TARGET_TESTS,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"station_id": Uuid::new_v4()}),
+    )
+    .await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "station_not_found");
+
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_TARGET_TESTS,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"bts_site_key": "uke:ffffffffffffffff"}),
+    )
+    .await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "bts_site_not_found");
+
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_TARGET_TESTS,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"bts_site_key": "cell:not-a-number"}),
+    )
+    .await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["code"], "invalid_bts_site_key");
+
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_TARGET_TESTS,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"bts_site_key": null}),
+    )
+    .await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "bad_request");
+
+    let listed = get_json(&app, &jar, IP_TARGET_TESTS, "/api/v1/watchdogs").await;
+    assert_eq!(items(&listed)[0]["bts_site_key"], site_key);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn watchdog_station_target_is_owner_scoped(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (owner_jar, _) = login_as_user(
+        &state.db,
+        &state,
+        &app,
+        IP_TARGET_TESTS,
+        "watchdog-target-owner",
+        "watchdog target owner password",
+    )
+    .await;
+    let (other_jar, _) = login_as_user(
+        &state.db,
+        &state,
+        &app,
+        IP_TARGET_TESTS,
+        "watchdog-target-other",
+        "watchdog target other password",
+    )
+    .await;
+    let station = seed_watchdog_station(&state.db, Some("Owned station"), None).await;
+
+    let mut body = watchdog_body("owned station watchdog");
+    body["center"] = Value::Null;
+    body["radius_meters"] = Value::Null;
+    body["teryt_code"] = Value::Null;
+    body["freq_min_hz"] = Value::Null;
+    body["freq_max_hz"] = Value::Null;
+    body["station_id"] = json!(station);
+    let created = create_ok(&app, &owner_jar, IP_TARGET_TESTS, body).await;
+    let id = created["id"].as_str().expect("id");
+
+    let other_list = get_json(&app, &other_jar, IP_TARGET_TESTS, "/api/v1/watchdogs").await;
+    assert_eq!(other_list["total"], 0);
+
+    let response = patch_json(
+        &app,
+        &other_jar,
+        IP_TARGET_TESTS,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"name": "stolen"}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 const ALERT_ENDPOINT: &str =

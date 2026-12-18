@@ -209,7 +209,7 @@ DVRef` attribution stay absent until then.
 ### Worker runtime runbook
 
 Each app is a separate Docker-image application with one replica, restart
-always, `ports_exposes=8080`, and no domain. Deploy migration `0045` first,
+always, `ports_exposes=8080`, and no domain. Deploy migration `0051` first,
 then the API/frontend release, then the twenty-four deployable apps (plus the
 gated LoRaWAN row). The derived matcher is `rf-bts-matcher`
 (`WORKER_SOURCE=bts-matcher`), DB-only and key-free; deploy it with the same
@@ -266,7 +266,7 @@ re-check the 90×90 grid, row order (row 0 = 89°N), longitude −178..178 step 
 the 0–100 MHz range, and the Poland bbox summary before deploying. Never relax
 validation or insert empty rows to make a moved endpoint look healthy. If the
 change also needs a migration, bump `EXPECTED_SCHEMA_VERSION`; `/ready` must
-report schema 45 for this release.
+report schema 51 for this release.
 
 **GIOŚ station count or AQI shape changed.** The worker reads the active station
 list once per hourly cycle and one index request per station with bounded
@@ -735,9 +735,54 @@ secret**: it reuses `rf-api`, `rf-frontend`, `rf-watchdog`, and the existing
 `rf-bts-matcher` `worker-runtime` app. Do not create a second BTS app, do not
 start the ingestor, and do not change the UKE/OpenCelliD ingest cadence.
 
-Deploy in this order: migration `0045` → `scripts/bootstrap-db-roles.sh` →
-`scripts/check-db-roles.sh` → API (`/ready` schema 45) → frontend → watchdog →
+Deploy in this order: migration `0051` → `scripts/bootstrap-db-roles.sh` →
+`scripts/check-db-roles.sh` → API (`/ready` schema 51) → frontend → watchdog →
 `rf-bts-matcher` (update the existing worker-fleet app only).
+
+Migration `0051_realtime_notify.sql` adds the SECURITY INVOKER
+`notify_alert_event()` trigger function and AFTER INSERT / AFTER UPDATE OF
+status triggers on `alert_events` for the realtime alert SSE stream. The
+trigger publishes only the small public alert envelope on `rf_alert_events`
+(no body, payload, dedupe key, or endpoint); PUBLIC EXECUTE is revoked and
+only `rf_api` and `rf_watchdog` receive EXECUTE, with table grants and roles
+unchanged. Run `scripts/bootstrap-db-roles.sh` after the migration to converge
+the function grant. Deploy the migration before the API so `/ready` reports
+schema 51.
+
+Migration `0050_webpush_subscriptions.sql` adds the API-owned
+`push_subscriptions` table for browser WebPush registrations and delivery
+statistics (`rf_api` DML, `rf_watchdog` SELECT/UPDATE/DELETE without INSERT,
+`rf_backup` SELECT, all other roles and PUBLIC denied; no new roles or
+sequences). Configure the same `WEBPUSH_VAPID_PUBLIC_KEY` /
+`WEBPUSH_VAPID_PRIVATE_KEY` pair (and optional `WEBPUSH_SUBJECT`) on both
+`rf-api` and `rf-watchdog`; the frontend must be served over HTTPS for the
+browser Push API. Deploy the migration before the API so `/ready` reports
+schema 51.
+
+Migration `0049_watchdog_feed_tokens.sql` adds the API-owned
+`watchdog_feed_tokens` table for rotating per-user Atom alert feed tokens
+(`rf_api` DML, `rf_backup` SELECT, all other roles and PUBLIC denied; no new
+roles or sequences). The raw `rfwf_` token is returned only once by
+`POST /api/v1/watchdogs/feed-token`; only its SHA-256 hash is stored, and the
+public Atom feed at `/api/v1/feeds/watchdogs/{token}.atom` is outside
+auth/CSRF. Deploy the migration before the API so `/ready` reports schema 51.
+
+Migration `0048_watchdog_schedule_digest.sql` adds paired nullable quiet-hour
+minutes (`quiet_hours_start_min`/`quiet_hours_end_min`), fixed
+`quiet_hours_timezone` (`Europe/Warsaw`), `digest_enabled`, `digest_hour`, and
+`last_digest_at` to `watchdogs` with their check constraints. Grants on
+`watchdogs` are unchanged (no new tables, sequences, or roles).
+
+Migration `0047_watchdog_targets.sql` adds the nullable `watchdogs.station_id`
+(foreign key to `stations(id)` with `ON DELETE SET NULL`) and
+`watchdogs.bts_site_key` columns, widens `watchdogs_target_chk`, and adds their
+partial indexes. Grants on `watchdogs` are unchanged (no new tables, sequences,
+or roles).
+
+Migration `0046_saved_views_favorites.sql` adds the API-owned personal
+`saved_map_views` and `user_favorites` tables with their per-user indexes, the
+saved-view `updated_at` trigger, and `rf_api` DML grants (no new roles or
+sequences).
 
 Migration `0045_expansion_time_analytics.sql` adds read-path indexes only
 (`(snapshot_date, station_id)` on the state-history mirrors and
@@ -766,13 +811,13 @@ keeps the generic SELECT; `rf_ingestor`, `rf_live`, and `rf_maint` get nothing.
 Verify the migration before deploying the API:
 
 ```sql
-SELECT max(version) FROM _sqlx_migrations WHERE success; -- 45
+SELECT max(version) FROM _sqlx_migrations WHERE success; -- 51
 SELECT count(*) FROM alert_scan_state WHERE stream = 'bts_site_events'; -- 1
 SELECT last_id FROM alert_scan_state WHERE stream = 'bts_site_events'; -- 0 before the first run
 ```
 
 The API must be released before the frontend: `/ready` returns `503` until
-schema 45 is applied. Then check the dashboard and the API:
+schema 51 is applied. Then check the dashboard and the API:
 
 - `GET /api/v1/admin/bts/quality` (admin only) returns one current snapshot:
   `totals`, `ratios`, fixed `confidence` and `location_delta` buckets,
@@ -1395,7 +1440,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 45), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 51), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -1420,7 +1465,11 @@ state, using `/tmp` (`TMPDIR=/tmp`) for any scratch files.
 | `S3_SECRET_KEY` | SeaweedFS secret for `rf-raw`; required in production, never in CI |
 | `S3_BUCKET` | `rf-raw` |
 | `API_BIND` | `0.0.0.0:8080` |
-| `RUST_LOG` | `info` (use `debug` only while diagnosing) |
+| `PUBLIC_BASE_URL` | Optional public origin (`https://<host>`) for absolute self and deep links in the Atom alert feed; leave unset to keep feed links relative. The watchdog uses its own validated `PUBLIC_BASE_URL` for alert deep links. |
+| `WEBPUSH_VAPID_PUBLIC_KEY` | Base64url VAPID public key (at least 80 characters); the same pair must also be set on `rf-watchdog`. Empty locally; Coolify only. |
+| `WEBPUSH_VAPID_PRIVATE_KEY` | Base64url VAPID private key; the same pair must also be set on `rf-watchdog`. Secret, Coolify only, redacted from logs and `Debug`; never commit a real value. |
+| `WEBPUSH_SUBJECT` | Optional VAPID contact URI (`mailto:admin@<host>`); not a secret. |
+| `RUST_LOG` | `info` (use `debug` only while diagnosing; API request spans redact the Atom feed token) |
 | `RF_ENV` | `production` — **required** in production; when set, the API validates the guards below at startup. An explicitly empty `RF_ENV=` is rejected rather than treated as unset. |
 | `COOKIE_SECURE` | `true` — required when `RF_ENV=production`; auth cookies must be `Secure` behind the HTTPS proxy |
 | `SESSION_TTL_DAYS` | `30` (must be 1–365) |
@@ -1431,6 +1480,19 @@ state, using `/tmp` (`TMPDIR=/tmp`) for any scratch files.
 
 Set every secret in Coolify's environment UI. Never commit production values,
 and never reuse the throwaway credentials from `.env.example`.
+
+Feed-token log hygiene: the API's HTTP request tracing span and the frontend
+Nginx access log both replace a public Atom feed URL with
+`/api/v1/feeds/watchdogs/<redacted>.atom` (the Nginx `rf_main` format logs
+`$rf_loggable_uri` and omits the raw request line and `Referer`). The frontend
+feed location also disables Nginx error logging (`error_log /dev/null crit;`)
+because Nginx error messages echo the request and upstream URL on proxy
+failures, while the access log still records status and upstream status.
+Coolify's Traefik proxy access logs and any log shipper or reverse proxy in
+front of the frontend container are not masked by the template and can still
+record the raw request path. Restrict access to those
+logs, mask `/api/v1/feeds/watchdogs/` in any shared log pipeline, and rotate a
+feed token if its URL appears in shared logs.
 
 `OPENCELLID_API_KEY` is a worker-only runtime secret. It belongs in the
 `rf-opencellid-worker` app environment; only that app
@@ -1463,6 +1525,63 @@ API container, so the API process could otherwise connect as the cluster
 superuser. Migrations use a separate job with its own environment (see
 [Migrations](#migrations)).
 
+### WebPush VAPID keys
+
+WebPush requires one VAPID key pair. Generate it once in a trusted local shell
+and keep the values only in Coolify; never commit a real key, bake it into an
+image, or put it in CI logs:
+
+```bash
+npx web-push generate-vapid-keys
+```
+
+The command prints `Public Key` and `Private Key` values that are already
+unpadded base64url (the public key is about 87 characters). An openssl
+alternative that produces the same raw key format:
+
+```bash
+openssl ecparam -name prime256v1 -genkey -noout -out vapid_private.pem
+# Private key: 32-byte scalar, base64url without padding
+openssl ec -in vapid_private.pem -text -noout | awk '/priv:/{flag=1;next}/pub:/{flag=0}flag' \
+  | tr -d ' :\n' | xxd -r -p | base64 | tr '+/' '-_' | tr -d '=\n'
+# Public key: uncompressed point (65 bytes), base64url without padding
+openssl ec -in vapid_private.pem -pubout -outform DER | tail -c 65 \
+  | base64 | tr '+/' '-_' | tr -d '=\n'
+```
+
+(The openssl example is illustrative; `npx web-push generate-vapid-keys` is the
+supported path.) Set `WEBPUSH_VAPID_PUBLIC_KEY` and `WEBPUSH_VAPID_PRIVATE_KEY`
+to the same pair on both `rf-api` and `rf-watchdog`, and set
+`WEBPUSH_SUBJECT=mailto:admin@<host>` (optional, but recommended). If the keys
+are incomplete or malformed the API logs a warning without printing values and
+reports `{"enabled":false}` from `/api/v1/push/config`; the watchdog fails
+WebPush events with `webpush_not_configured` instead of crashing. The public
+key is safe to serve to authenticated clients; the private key is secret and
+is redacted from `Debug` and logs.
+
+Push subscriptions require a secure browser context and HTTPS endpoints. The
+frontend must be served over HTTPS in production; the API and watchdog accept
+only `https://` endpoints on `fcm.googleapis.com`,
+`updates.push.services.mozilla.com`, `web.push.apple.com`, or
+`*.notify.windows.com`, and re-validate the allowlist before every send. The
+`/api/v1/push/config`, `/api/v1/push/subscriptions`, and
+`/api/v1/push/unsubscribe` routes are session-authenticated and mutations
+require CSRF.
+
+The frontend image also ships the installable PWA shell
+(`/manifest.webmanifest`, generated 192/512/maskable icons,
+`/offline.html`) and `/sw.js`. Keep the frontend behind HTTPS: browsers only
+allow service worker registration and the Push API in a secure context
+(`http://127.0.0.1` is exempt for local development). Nginx marks `/sw.js`
+`no-cache, no-store, must-revalidate` and the manifest `no-cache`, while the
+CSP allows `worker-src 'self' blob:` and `manifest-src 'self'`. The service
+worker is registered only for production builds (never fixture builds) and
+caches only `/offline.html` for navigation failures; it never caches API
+responses or assets. The `/watchdogs` **Powiadomienia przeglądarki** card lets
+signed-in users enable/disable this device, inspect subscription statistics,
+and queue a test alert through an active `WEBPUSH` watchdog; logout removes
+the browser subscription and server row while the session is valid.
+
 ### Migrations
 
 Coolify has no "pre-deployment only" environment scope: every variable set on
@@ -1487,7 +1606,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0045`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0051`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
@@ -1529,7 +1648,22 @@ decisions (API CRUD, matcher SELECT only) and its grants, and
 stream, its `alert_scan_state` cursor, the `BTS_SITE` alert entity type, and the
 matcher/watchdog/API grants, and `0045_expansion_time_analytics.sql` for the
 time-analytics read-path indexes on the state-history tables and
-`bts_site_events` with no grant changes). The
+`bts_site_events` with no grant changes, `0046_saved_views_favorites.sql`
+for the personal `saved_map_views` and `user_favorites` tables with their
+API-owned DML grants and no new roles, `0047_watchdog_targets.sql` for the
+watchdog station/BTS target columns, widened target check, and partial indexes
+with no grant changes, and `0048_watchdog_schedule_digest.sql` for the watchdog
+quiet-hours and daily-digest columns, defaults, and check constraints with no
+grant changes, `0049_watchdog_feed_tokens.sql` for the API-owned rotating
+Atom feed token table with API DML, backup SELECT, and explicit denials for all
+other roles, `0050_webpush_subscriptions.sql` for the API-owned
+`push_subscriptions` table with API DML, watchdog SELECT/UPDATE/DELETE (no
+INSERT), backup SELECT, and explicit denials for all other roles, and
+`0051_realtime_notify.sql` for the `notify_alert_event()` SECURITY INVOKER
+trigger and its AFTER INSERT / AFTER UPDATE OF status triggers on
+`alert_events`, publishing only the small public alert envelope on
+`rf_alert_events` with PUBLIC EXECUTE revoked and EXECUTE granted only to
+`rf_api` and `rf_watchdog` (no table-grant, role, or sequence changes). The
 deploy script
 requires every deploy trigger to return a deployment UUID and waits for each deployment to finish; it never uses
 application status as a success signal. The migration deployment finishing is
@@ -1775,6 +1909,16 @@ At container start, `docker-entrypoint.sh` renders `nginx.conf.template` with
 API resource's internal service name and port. Use the internal Docker name,
 not the public API domain.
 
+The template overrides the inherited default access log at the `server` level
+with `rf_main`, which logs `$request_method $rf_loggable_uri $server_protocol`
+and masks `/api/v1/feeds/watchdogs/<token>.atom` as
+`/api/v1/feeds/watchdogs/<redacted>.atom`; `Referer` is omitted so a feed URL
+cannot be echoed there. The feed prefix location also sets
+`error_log /dev/null crit;` so upstream failures cannot echo the token to
+stderr while status and `$upstream_status` remain in the access log. Coolify's
+Traefik proxy access logs and any log shipper outside the frontend container
+are outside this mask; see [4. API](#4-api) for the residual-log handling.
+
 The template resolves the upstream through Docker's embedded DNS
 (`127.0.0.11`), so the container must run on a user-defined Coolify network
 (the default for Coolify applications). Keep `API_UPSTREAM` as an `http://`
@@ -1786,6 +1930,13 @@ Attach the public domain to the frontend resource, not the API:
 
 - `https://<host>/` serves the SPA with history fallback.
 - `https://<host>/api/...` proxies to `API_UPSTREAM`.
+- `https://<host>/api/v1/events/stream` proxies the authenticated SSE alert
+  stream with `proxy_buffering off`, `proxy_cache off`, HTTP/1.1 `Connection ""`,
+  and `proxy_read_timeout`/`proxy_send_timeout` set to 1 h. The API sends
+  `X-Accel-Buffering: no`, keeps `text/event-stream` uncompressed (the
+  compression predicate excludes SSE), and emits a 15 s keep-alive comment; the
+  location re-declares the security headers because Nginx disables
+  `add_header` inheritance when a location defines its own.
 - `https://<host>/health` and `https://<host>/ready` proxy to the API.
 
 The frontend sends `Strict-Transport-Security: max-age=31536000;
@@ -1825,10 +1976,13 @@ through the workflow when frontend code or the API contract changes.
 # The SPA shell is served.
 curl -fsS https://<host>/ | grep -F '<div id="root">'
 
-# Hashed assets are immutable; the shell is not cached.
+# Hashed assets are immutable; the shell, service worker, and manifest are not cached.
 asset=$(curl -fsS https://<host>/ | grep -o '/assets/[^"]*\.js' | head -n1)
 curl -sSI "https://<host>${asset}" | grep -i 'cache-control: public, max-age=31536000, immutable'
 curl -sSI https://<host>/index.html | grep -i 'cache-control: no-cache'
+curl -sSI https://<host>/sw.js | grep -i 'cache-control: no-cache, no-store, must-revalidate'
+curl -sSI https://<host>/manifest.webmanifest | grep -i 'cache-control: no-cache'
+curl -fsS https://<host>/manifest.webmanifest | grep -F '"RF Platform"'
 
 # HSTS is present on HTTPS responses.
 curl -sSI https://<host>/ | grep -i 'strict-transport-security: max-age=31536000; includeSubDomains'
@@ -2200,7 +2354,8 @@ alerts daily.
   [Converting a Git application to a Docker image](#converting-a-git-application-to-a-docker-image)).
 - **CI Dockerfile:** `backend/Dockerfile.watchdog`; Coolify does not build it.
 - **Ports/domains:** none. This resource has **no public port** and no domain;
-  it only makes outbound HTTPS requests to Discord, Telegram, and the API.
+  it only makes outbound HTTPS requests to Discord, Telegram, WebPush push
+  services, and the API.
 - **Restart policy:** always.
 - **Deployment:** manual deployments only.
 - **Replicas:** one. The matcher advances `alert_scan_state`, the dispatcher
@@ -2222,6 +2377,9 @@ every 60 s; these are configurable below.
 | `API_BASE_URL` | `http://<api-service>:8080`; internal API service name, not the public domain |
 | `PUBLIC_BASE_URL` | `https://<host>`; public frontend origin used in alert deep links. Production rejects empty, localhost, loopback, private, and plain-HTTP origins. |
 | `RF_ENV` | `production`; an explicitly empty `RF_ENV=` is rejected, and the watchdog refuses to start unless `PUBLIC_BASE_URL` is a public `https://` origin |
+| `WEBPUSH_VAPID_PUBLIC_KEY` | Same base64url VAPID public key as `rf-api`; Coolify only |
+| `WEBPUSH_VAPID_PRIVATE_KEY` | Same base64url VAPID private key as `rf-api` (secret, Coolify only, redacted from `Debug`) |
+| `WEBPUSH_SUBJECT` | Optional VAPID contact URI (`mailto:...`) used for the `sub` claim |
 | `WATCHDOG_HEALTHCHECK_URL` | External dead-man switch ping URL; one healthcheck per watchdog, separate from the backup jobs |
 | `TELEGRAM_BOT_TOKEN` | Bot token from BotFather; secret, Coolify only |
 | `WATCHDOG_ADMIN_DISCORD_WEBHOOK` | Admin health-alert Discord webhook; secret, Coolify only |
@@ -2239,12 +2397,19 @@ Use the limited `rf_watchdog` URL, never the `rf_owner` migration credentials.
 The watchdog has DML access only to `watchdogs`, `alert_events`, and
 `alert_scan_state`. It reads `worker_heartbeats`, `station_history`,
 `station_channel_state_history`, `live_repeater_history`, `live_repeaters`,
-`ingest_runs`, and `stations`; it has no write access to those tables, to the
-`*_state_history` tables, to `users`, or to `sessions`.
-`TELEGRAM_BOT_TOKEN` and `WATCHDOG_ADMIN_DISCORD_WEBHOOK` are secrets; keep them
-in Coolify and never in the repository or build logs. If no admin channel is
-configured, the health loop logs a warning and continues. Telegram delivery
-needs both `TELEGRAM_BOT_TOKEN` and a numeric/`@channel` target on the watchdog.
+`ingest_runs`, and `stations`; it can read/update/delete
+`push_subscriptions` (delivery stats and stale-endpoint cleanup) but never
+`INSERT`. It has no write access to those tables, to the `*_state_history`
+tables, to `users`, `sessions`, or `watchdog_feed_tokens`.
+`TELEGRAM_BOT_TOKEN`, `WATCHDOG_ADMIN_DISCORD_WEBHOOK`, and
+`WEBPUSH_VAPID_PRIVATE_KEY` are secrets; keep them in Coolify and never in the
+repository or build logs. If no admin channel is configured, the health loop
+logs a warning and continues. Telegram delivery needs both
+`TELEGRAM_BOT_TOKEN` and a numeric/`@channel` target on the watchdog. WebPush
+watchdogs have no endpoint; the bot loads the owner's subscriptions, re-checks
+the push-service allowlist, encrypts the JSON payload, signs with VAPID, and
+deletes 404/410 subscriptions. Each user may register at most 10 subscriptions,
+and the frontend must be served over HTTPS for the browser Push API.
 
 The health loop checks the newest `ingest_runs` row for every source in
 `WATCHDOG_INGEST_SOURCES`. It alerts the admin channel when a source has no run,
@@ -3023,13 +3188,16 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 45). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 51). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
 `0041_bts_site_aliases.sql`, `0042_bts_operator_aliases.sql`,
-`0043_bts_match_overrides.sql`, `0044_bts_site_events.sql`, and
-`0045_expansion_time_analytics.sql`.
+`0043_bts_match_overrides.sql`, `0044_bts_site_events.sql`,
+`0045_expansion_time_analytics.sql`, `0046_saved_views_favorites.sql`,
+`0047_watchdog_targets.sql`, `0048_watchdog_schedule_digest.sql`,
+`0049_watchdog_feed_tokens.sql`, `0050_webpush_subscriptions.sql`, and
+`0051_realtime_notify.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell

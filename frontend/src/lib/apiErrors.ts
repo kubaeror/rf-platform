@@ -34,6 +34,26 @@ const CODE_MESSAGES: Record<string, string> = {
   network_error:
     'Brak połączenia z serwerem. Sprawdź połączenie z siecią i spróbuj ponownie.',
   timeout: 'Operacja trwała zbyt długo. Spróbuj ponownie.',
+  map_view_name_taken: 'Widok o tej nazwie już istnieje.',
+  map_view_limit_reached: 'Osiągnięto limit 50 zapisanych widoków.',
+  map_view_not_found: 'Nie znaleziono zapisanego widoku.',
+  invalid_view_name: 'Podaj nazwę widoku (1–80 znaków).',
+  invalid_view_query: 'Nieprawidłowe parametry widoku mapy.',
+  invalid_view_update: 'Nie wybrano zmian do zapisania.',
+  invalid_entity_type: 'Nieobsługiwany typ ulubionych.',
+  invalid_favorite_entity_key: 'Nieprawidłowy identyfikator ulubionego elementu.',
+  favorite_entity_not_found: 'Nie znaleziono elementu do dodania do ulubionych.',
+  favorite_limit_reached: 'Osiągnięto limit 200 ulubionych.',
+  station_not_found: 'Nie znaleziono wybranej stacji.',
+  bts_site_not_found: 'Nie znaleziono wybranej stacji bazowej BTS.',
+  invalid_bts_site_key:
+    'Nieprawidłowy identyfikator stacji bazowej BTS.',
+  webpush_not_configured:
+    'Powiadomienia WebPush nie są skonfigurowane na serwerze.',
+  invalid_push_subscription:
+    'Nie udało się zarejestrować subskrypcji powiadomień.',
+  push_subscription_limit_reached:
+    'Osiągnięto limit 10 subskrypcji powiadomień.',
 }
 
 const STATUS_MESSAGES: Record<number, string> = {

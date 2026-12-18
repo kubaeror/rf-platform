@@ -48,6 +48,10 @@ const TEST_ALERT_WINDOW_SECS: u64 = 60;
 /// Per-user create limit from the design's security section.
 const CREATE_WINDOW_SECS: u64 = 60 * 60;
 const MAX_CREATES_PER_WINDOW: i64 = 10;
+/// Quiet hours are evaluated in this fixed timezone (the UI labels it too).
+const QUIET_TIMEZONE: &str = "Europe/Warsaw";
+/// Default local hour for an enabled daily digest.
+const DEFAULT_DIGEST_HOUR: i16 = 8;
 
 /// Atomically increments the per-user create counter and ensures it has a TTL.
 ///
@@ -105,6 +109,7 @@ pub async fn create_watchdog(
     Json(payload): Json<WatchdogCreateRequest>,
 ) -> Result<(StatusCode, Json<WatchdogSummary>), ApiError> {
     let values = validate_create(payload)?;
+    validate_target_existence(&state.db, &values).await?;
     enforce_create_rate_limit(&state, user.id).await?;
 
     let row = watchdogs::create_watchdog(&state.db, user.id, &values)
@@ -133,6 +138,7 @@ pub async fn update_watchdog(
 
     let existing = load_manageable(&state.db, id, &user).await?;
     let values = validate_values(apply_update(&existing, payload))?;
+    validate_target_existence(&state.db, &values).await?;
     let row = watchdogs::update_watchdog(&state.db, id, &values)
         .await?
         .ok_or_else(|| ApiError::not_found("watchdog not found"))?;
@@ -331,10 +337,19 @@ fn validate_create(payload: WatchdogCreateRequest) -> Result<WatchdogValues, Api
         center: payload.center,
         radius_meters: payload.radius_meters,
         teryt_code: payload.teryt_code,
+        station_id: payload.station_id,
+        bts_site_key: payload.bts_site_key,
         freq_min_hz: payload.freq_min_hz,
         freq_max_hz: payload.freq_max_hz,
         event_types: payload.event_types,
         is_active: payload.is_active.unwrap_or(true),
+        quiet_hours_start_min: payload.quiet_hours_start_min,
+        quiet_hours_end_min: payload.quiet_hours_end_min,
+        quiet_hours_timezone: payload
+            .quiet_hours_timezone
+            .unwrap_or_else(|| QUIET_TIMEZONE.to_string()),
+        digest_enabled: payload.digest_enabled.unwrap_or(false),
+        digest_hour: payload.digest_hour.unwrap_or(DEFAULT_DIGEST_HOUR),
     })
 }
 
@@ -352,13 +367,51 @@ fn apply_update(existing: &WatchdogRow, payload: WatchdogUpdateRequest) -> Watch
         teryt_code: payload
             .teryt_code
             .unwrap_or_else(|| existing.teryt_code.clone()),
+        station_id: payload.station_id.unwrap_or(existing.station_id),
+        bts_site_key: payload
+            .bts_site_key
+            .unwrap_or_else(|| existing.bts_site_key.clone()),
         freq_min_hz: payload.freq_min_hz.unwrap_or(existing.freq_min_hz),
         freq_max_hz: payload.freq_max_hz.unwrap_or(existing.freq_max_hz),
         event_types: payload
             .event_types
             .unwrap_or_else(|| existing.event_types.clone()),
         is_active: payload.is_active.unwrap_or(existing.is_active),
+        quiet_hours_start_min: payload
+            .quiet_hours_start_min
+            .unwrap_or(existing.quiet_hours_start_min),
+        quiet_hours_end_min: payload
+            .quiet_hours_end_min
+            .unwrap_or(existing.quiet_hours_end_min),
+        quiet_hours_timezone: payload
+            .quiet_hours_timezone
+            .unwrap_or_else(|| existing.quiet_hours_timezone.clone()),
+        digest_enabled: payload.digest_enabled.unwrap_or(existing.digest_enabled),
+        digest_hour: payload.digest_hour.unwrap_or(existing.digest_hour),
     }
+}
+
+async fn validate_target_existence(
+    pool: &sqlx::PgPool,
+    values: &WatchdogValues,
+) -> Result<(), ApiError> {
+    if let Some(station_id) = values.station_id
+        && !watchdogs::station_exists(pool, station_id).await?
+    {
+        return Err(ApiError::bad_request_with_code(
+            "station_not_found",
+            "station_id does not reference an existing station",
+        ));
+    }
+    if let Some(site_key) = values.bts_site_key.as_deref()
+        && !watchdogs::bts_site_exists(pool, site_key).await?
+    {
+        return Err(ApiError::bad_request_with_code(
+            "bts_site_not_found",
+            "bts_site_key does not reference an existing BTS site",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_values(values: WatchdogValues) -> Result<WatchdogValues, ApiError> {
@@ -372,28 +425,31 @@ fn validate_values(values: WatchdogValues) -> Result<WatchdogValues, ApiError> {
 
     let channel_type = values.channel_type.trim().to_ascii_uppercase();
     match channel_type.as_str() {
-        "DISCORD_WEBHOOK" | "TELEGRAM" => {}
-        "WEBPUSH" => {
-            return Err(ApiError::unprocessable(
-                "webpush watchdogs are not supported; use DISCORD_WEBHOOK or TELEGRAM",
-            ));
-        }
+        "DISCORD_WEBHOOK" | "TELEGRAM" | "WEBPUSH" => {}
         _ => {
             return Err(ApiError::unprocessable(
-                "channel_type must be DISCORD_WEBHOOK or TELEGRAM",
+                "channel_type must be DISCORD_WEBHOOK, TELEGRAM, or WEBPUSH",
             ));
         }
     }
 
-    let target_endpoint = values.target_endpoint.trim();
-    if target_endpoint.is_empty() {
-        return Err(ApiError::bad_request("target_endpoint must not be empty"));
-    }
-    match channel_type.as_str() {
-        "DISCORD_WEBHOOK" => validate_discord_webhook(target_endpoint)?,
-        "TELEGRAM" => validate_telegram_target(target_endpoint)?,
-        _ => unreachable!("channel type was validated above"),
-    }
+    let target_endpoint = if channel_type == "WEBPUSH" {
+        // WebPush watchdogs deliver to the owner's registered browser
+        // subscriptions; any supplied target endpoint is ignored and never
+        // persisted or returned in summaries.
+        ""
+    } else {
+        let endpoint = values.target_endpoint.trim();
+        if endpoint.is_empty() {
+            return Err(ApiError::bad_request("target_endpoint must not be empty"));
+        }
+        match channel_type.as_str() {
+            "DISCORD_WEBHOOK" => validate_discord_webhook(endpoint)?,
+            "TELEGRAM" => validate_telegram_target(endpoint)?,
+            _ => unreachable!("channel type was validated above"),
+        }
+        endpoint
+    };
 
     let center = match values.center {
         Some(point) => Some(validate_point(point)?),
@@ -409,6 +465,7 @@ fn validate_values(values: WatchdogValues) -> Result<WatchdogValues, ApiError> {
     }
 
     let teryt_code = normalize_teryt(values.teryt_code)?;
+    let bts_site_key = normalize_bts_site_key(values.bts_site_key)?;
 
     for (field, value) in [
         ("freq_min_hz", values.freq_min_hz),
@@ -447,9 +504,46 @@ fn validate_values(values: WatchdogValues) -> Result<WatchdogValues, ApiError> {
         }
     }
 
-    if center.is_none() && teryt_code.is_none() && values.freq_min_hz.is_none() {
+    let quiet_hours_timezone = values.quiet_hours_timezone.trim();
+    if quiet_hours_timezone != QUIET_TIMEZONE {
         return Err(ApiError::bad_request(
-            "at least one of center, teryt_code, or freq_min_hz is required",
+            "quiet_hours_timezone must be Europe/Warsaw",
+        ));
+    }
+    match (values.quiet_hours_start_min, values.quiet_hours_end_min) {
+        (None, None) => {}
+        (Some(_), None) | (None, Some(_)) => {
+            return Err(ApiError::bad_request(
+                "quiet_hours_start_min and quiet_hours_end_min must both be set or both null",
+            ));
+        }
+        (Some(start), Some(end)) => {
+            if !(0..=1439).contains(&start) || !(0..=1439).contains(&end) {
+                return Err(ApiError::bad_request(
+                    "quiet_hours_start_min and quiet_hours_end_min must be between 0 and 1439",
+                ));
+            }
+            if start == end {
+                return Err(ApiError::bad_request(
+                    "quiet_hours_start_min must differ from quiet_hours_end_min",
+                ));
+            }
+        }
+    }
+    if !(0..=23).contains(&values.digest_hour) {
+        return Err(ApiError::bad_request(
+            "digest_hour must be between 0 and 23",
+        ));
+    }
+
+    if center.is_none()
+        && teryt_code.is_none()
+        && values.freq_min_hz.is_none()
+        && values.station_id.is_none()
+        && bts_site_key.is_none()
+    {
+        return Err(ApiError::bad_request(
+            "at least one of center, teryt_code, freq_min_hz, station_id, or bts_site_key is required",
         ));
     }
 
@@ -460,10 +554,17 @@ fn validate_values(values: WatchdogValues) -> Result<WatchdogValues, ApiError> {
         center,
         radius_meters: values.radius_meters,
         teryt_code,
+        station_id: values.station_id,
+        bts_site_key,
         freq_min_hz: values.freq_min_hz,
         freq_max_hz: values.freq_max_hz,
         event_types,
         is_active: values.is_active,
+        quiet_hours_start_min: values.quiet_hours_start_min,
+        quiet_hours_end_min: values.quiet_hours_end_min,
+        quiet_hours_timezone: quiet_hours_timezone.to_string(),
+        digest_enabled: values.digest_enabled,
+        digest_hour: values.digest_hour,
     })
 }
 
@@ -496,6 +597,36 @@ fn normalize_teryt(raw: Option<String>) -> Result<Option<String>, ApiError> {
     }
 
     Ok(Some(teryt.to_string()))
+}
+
+fn normalize_bts_site_key(raw: Option<String>) -> Result<Option<String>, ApiError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let key = raw.trim();
+    if !valid_bts_site_key(key) {
+        return Err(ApiError::unprocessable_with_code(
+            "invalid_bts_site_key",
+            "bts_site_key must match uke:<16 lowercase hex> or cell:<digits>",
+        ));
+    }
+
+    Ok(Some(key.to_string()))
+}
+
+/// Mirrors the `bts_sites.site_key` shape: `uke:` plus 16 lowercase hex
+/// characters or `cell:` plus one or more decimal digits.
+fn valid_bts_site_key(value: &str) -> bool {
+    if let Some(hex) = value.strip_prefix("uke:") {
+        return hex.len() == 16
+            && hex
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    }
+    if let Some(digits) = value.strip_prefix("cell:") {
+        return !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
+    }
+    false
 }
 
 fn validate_discord_webhook(raw: &str) -> Result<(), ApiError> {
@@ -567,6 +698,8 @@ fn validate_telegram_target(raw: &str) -> Result<(), ApiError> {
 
 #[cfg(test)]
 mod tests {
+    use chrono::Utc;
+
     use super::*;
 
     fn values(target: &str, channel_type: &str) -> WatchdogValues {
@@ -580,10 +713,17 @@ mod tests {
             }),
             radius_meters: Some(50_000),
             teryt_code: None,
+            station_id: None,
+            bts_site_key: None,
             freq_min_hz: None,
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
             is_active: true,
+            quiet_hours_start_min: None,
+            quiet_hours_end_min: None,
+            quiet_hours_timezone: "Europe/Warsaw".to_string(),
+            digest_enabled: false,
+            digest_hour: 8,
         }
     }
 
@@ -635,8 +775,13 @@ mod tests {
     }
 
     #[test]
-    fn webpush_is_unprocessable_and_unknown_channels_are_rejected() {
-        assert!(validate_values(values("https://example.test/push", "WEBPUSH")).is_err());
+    fn webpush_is_accepted_with_ignored_endpoint_and_unknown_channels_are_rejected() {
+        let webpush = validate_values(values("https://example.test/push", "WEBPUSH"))
+            .expect("WebPush watchdogs are supported");
+        assert_eq!(webpush.channel_type, "WEBPUSH");
+        assert_eq!(webpush.target_endpoint, "");
+        let empty = validate_values(values("", "WEBPUSH")).expect("empty target is fine");
+        assert_eq!(empty.target_endpoint, "");
         assert!(validate_values(values("123", "EMAIL")).is_err());
     }
 
@@ -651,7 +796,50 @@ mod tests {
 
         merged.teryt_code = None;
         merged.freq_min_hz = Some(145_000_000);
+        assert!(validate_values(merged.clone()).is_ok());
+
+        merged.freq_min_hz = None;
+        merged.station_id = Some(Uuid::nil());
+        assert!(validate_values(merged.clone()).is_ok());
+
+        merged.station_id = None;
+        merged.bts_site_key = Some("uke:0123456789abcdef".to_string());
         assert!(validate_values(merged).is_ok());
+    }
+
+    #[test]
+    fn bts_site_keys_are_trimmed_and_strictly_validated() {
+        let mut merged = values(DISCORD_WEBHOOK_FOR_TESTS, "DISCORD_WEBHOOK");
+        merged.center = None;
+        for valid in [
+            "uke:0123456789abcdef",
+            "uke:ffffffffffffffff",
+            "cell:0",
+            "cell:4103",
+        ] {
+            merged.bts_site_key = Some(format!("  {valid}  "));
+            let validated = validate_values(merged.clone()).expect("valid site key");
+            assert_eq!(validated.bts_site_key.as_deref(), Some(valid));
+        }
+
+        for invalid in [
+            "",
+            "   ",
+            "uke:0123456789abcde",
+            "uke:0123456789abcdef0",
+            "uke:0123456789ABCDEF",
+            "uke:zzzzzzzzzzzzzzzz",
+            "cell:",
+            "cell:-1",
+            "cell:12a",
+            "site:123",
+        ] {
+            merged.bts_site_key = Some(invalid.to_string());
+            assert!(
+                validate_values(merged.clone()).is_err(),
+                "{invalid:?} must be rejected"
+            );
+        }
     }
 
     #[test]
@@ -685,6 +873,188 @@ mod tests {
         merged.freq_min_hz = Some(0);
         merged.freq_max_hz = None;
         assert!(validate_values(merged).is_err());
+    }
+
+    #[test]
+    fn quiet_hours_and_digest_validation_enforces_pairs_ranges_timezone_and_hour() {
+        let mut merged = values(DISCORD_WEBHOOK_FOR_TESTS, "DISCORD_WEBHOOK");
+        assert!(validate_values(merged.clone()).is_ok());
+
+        merged.quiet_hours_start_min = Some(22 * 60);
+        assert!(
+            validate_values(merged.clone()).is_err(),
+            "start without end must be rejected"
+        );
+        merged.quiet_hours_start_min = None;
+        merged.quiet_hours_end_min = Some(7 * 60);
+        assert!(
+            validate_values(merged.clone()).is_err(),
+            "end without start must be rejected"
+        );
+
+        merged.quiet_hours_start_min = Some(22 * 60);
+        merged.quiet_hours_end_min = Some(22 * 60);
+        assert!(
+            validate_values(merged.clone()).is_err(),
+            "equal start and end must be rejected"
+        );
+        merged.quiet_hours_start_min = Some(1440);
+        merged.quiet_hours_end_min = Some(7 * 60);
+        assert!(
+            validate_values(merged.clone()).is_err(),
+            "minutes above 1439 must be rejected"
+        );
+        merged.quiet_hours_start_min = Some(-1);
+        assert!(
+            validate_values(merged.clone()).is_err(),
+            "negative minutes must be rejected"
+        );
+        merged.quiet_hours_start_min = Some(22 * 60);
+        merged.quiet_hours_end_min = Some(7 * 60);
+        let validated = validate_values(merged.clone()).expect("valid wrap-around window");
+        assert_eq!(validated.quiet_hours_start_min, Some(22 * 60));
+        assert_eq!(validated.quiet_hours_end_min, Some(7 * 60));
+        assert_eq!(validated.quiet_hours_timezone, "Europe/Warsaw");
+
+        merged.quiet_hours_timezone = "UTC".to_string();
+        assert!(
+            validate_values(merged.clone()).is_err(),
+            "non-Warsaw timezone must be rejected"
+        );
+        merged.quiet_hours_timezone = " Europe/Warsaw ".to_string();
+        let validated = validate_values(merged.clone()).expect("timezone is trimmed");
+        assert_eq!(validated.quiet_hours_timezone, "Europe/Warsaw");
+
+        merged.digest_hour = -1;
+        assert!(validate_values(merged.clone()).is_err());
+        merged.digest_hour = 24;
+        assert!(validate_values(merged.clone()).is_err());
+        merged.digest_hour = 0;
+        assert!(validate_values(merged.clone()).is_ok());
+        merged.digest_hour = 23;
+        assert!(validate_values(merged).is_ok());
+    }
+
+    #[test]
+    fn apply_update_preserves_or_clears_quiet_hours_and_digest_fields() {
+        let existing = WatchdogRow {
+            id: Uuid::nil(),
+            user_id: Some(Uuid::nil()),
+            name: "Watchdog".to_string(),
+            channel_type: "DISCORD_WEBHOOK".to_string(),
+            target_endpoint: DISCORD_WEBHOOK_FOR_TESTS.to_string(),
+            center_lat: Some(52.2297),
+            center_lon: Some(21.0122),
+            radius_meters: Some(50_000),
+            teryt_code: None,
+            station_id: None,
+            station_name: None,
+            bts_site_key: None,
+            bts_operator_key: None,
+            freq_min_hz: None,
+            freq_max_hz: None,
+            event_types: vec!["STATION_NEW".to_string()],
+            is_active: true,
+            quiet_hours_start_min: Some(22 * 60),
+            quiet_hours_end_min: Some(7 * 60),
+            quiet_hours_timezone: "Europe/Warsaw".to_string(),
+            digest_enabled: true,
+            digest_hour: 8,
+            last_digest_at: None,
+            last_fired_at: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+
+        let unchanged = apply_update(
+            &existing,
+            WatchdogUpdateRequest {
+                name: None,
+                channel_type: None,
+                target_endpoint: None,
+                center: None,
+                radius_meters: None,
+                teryt_code: None,
+                station_id: None,
+                bts_site_key: None,
+                freq_min_hz: None,
+                freq_max_hz: None,
+                event_types: None,
+                is_active: None,
+                quiet_hours_start_min: None,
+                quiet_hours_end_min: None,
+                quiet_hours_timezone: None,
+                digest_enabled: None,
+                digest_hour: None,
+            },
+        );
+        assert_eq!(unchanged.quiet_hours_start_min, Some(22 * 60));
+        assert_eq!(unchanged.quiet_hours_end_min, Some(7 * 60));
+        assert!(unchanged.digest_enabled);
+        assert_eq!(unchanged.digest_hour, 8);
+
+        let cleared = apply_update(
+            &existing,
+            WatchdogUpdateRequest {
+                name: None,
+                channel_type: None,
+                target_endpoint: None,
+                center: None,
+                radius_meters: None,
+                teryt_code: None,
+                station_id: None,
+                bts_site_key: None,
+                freq_min_hz: None,
+                freq_max_hz: None,
+                event_types: None,
+                is_active: None,
+                quiet_hours_start_min: Some(None),
+                quiet_hours_end_min: Some(None),
+                quiet_hours_timezone: None,
+                digest_enabled: Some(false),
+                digest_hour: Some(9),
+            },
+        );
+        assert_eq!(cleared.quiet_hours_start_min, None);
+        assert_eq!(cleared.quiet_hours_end_min, None);
+        assert!(!cleared.digest_enabled);
+        assert_eq!(cleared.digest_hour, 9);
+        assert!(
+            validate_values(cleared).is_ok(),
+            "clearing both quiet bounds must validate"
+        );
+    }
+
+    #[test]
+    fn validate_create_applies_schedule_defaults() {
+        let created = validate_create(WatchdogCreateRequest {
+            name: "Watchdog".to_string(),
+            channel_type: "DISCORD_WEBHOOK".to_string(),
+            target_endpoint: DISCORD_WEBHOOK_FOR_TESTS.to_string(),
+            center: Some(GeoPoint {
+                lat: 52.2297,
+                lon: 21.0122,
+            }),
+            radius_meters: Some(50_000),
+            teryt_code: None,
+            station_id: None,
+            bts_site_key: None,
+            freq_min_hz: None,
+            freq_max_hz: None,
+            event_types: vec!["STATION_NEW".to_string()],
+            is_active: None,
+            quiet_hours_start_min: None,
+            quiet_hours_end_min: None,
+            quiet_hours_timezone: None,
+            digest_enabled: None,
+            digest_hour: None,
+        })
+        .expect("legacy create payload is valid");
+        assert_eq!(created.quiet_hours_start_min, None);
+        assert_eq!(created.quiet_hours_end_min, None);
+        assert_eq!(created.quiet_hours_timezone, "Europe/Warsaw");
+        assert!(!created.digest_enabled);
+        assert_eq!(created.digest_hour, 8);
     }
 
     const DISCORD_WEBHOOK_FOR_TESTS: &str =

@@ -381,7 +381,7 @@ export function MapLayersButton({
         onClick={() => setLayersOpen(!layersOpen)}
       >
         <Layers aria-hidden="true" />
-        <span>Warstwy</span>
+        <span className="sr-only sm:not-sr-only">Warstwy</span>
         <span
           data-testid="active-layer-count"
           aria-hidden="true"

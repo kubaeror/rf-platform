@@ -14,6 +14,7 @@
  *
  * Usage: node scripts/fixtures/fixture-server.mjs [--port 4173] [--host 127.0.0.1]
  */
+import { randomUUID } from 'node:crypto'
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, extname, join, normalize, resolve } from 'node:path'
@@ -71,6 +72,7 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
   '.map': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
 }
 
 function parseCookies(header = '') {
@@ -560,6 +562,439 @@ function fixtureMapStyle(theme) {
   }
 }
 
+const savedViewState = fixtures.savedMapViews.map((view) => ({ ...view }))
+const favoriteState = fixtures.favorites.map((item) => ({ ...item }))
+const watchdogState = fixtures.watchdogs.map((watchdog) => ({ ...watchdog }))
+let feedTokenState = null
+let feedTokenSequence = 0
+const pushSubscriptionState = []
+const pushSubscriptionEndpoints = new Map()
+const pushSubscriptionSummaries = new Map()
+const FAVORITE_ENTITY_TYPES = ['STATION', 'BTS_SITE', 'REPEATER']
+const ALLOWED_VIEW_KEYS = new Set([
+  'as_of',
+  'panel',
+  'station',
+  'live',
+  'bts',
+  'lat',
+  'lon',
+  'z',
+  'layers',
+  'panel_closed',
+])
+const FAVORITE_BTS_KEY_RE = /^(uke:[0-9a-f]{16}|cell:[0-9]+)$/
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function sortedMapViews() {
+  return [...savedViewState].sort((left, right) => {
+    const byName = left.name.toLowerCase().localeCompare(right.name.toLowerCase())
+    return byName !== 0 ? byName : left.id.localeCompare(right.id)
+  })
+}
+
+function validateViewName(raw) {
+  if (typeof raw !== 'string') {
+    return { error: 'name must be 1 to 80 characters', code: 'invalid_view_name' }
+  }
+  const trimmed = raw.trim()
+  const length = [...trimmed].length
+  if (length === 0 || length > 80) {
+    return { error: 'name must be 1 to 80 characters', code: 'invalid_view_name' }
+  }
+  return { value: trimmed }
+}
+
+function validateViewQuery(raw) {
+  if (typeof raw !== 'string') {
+    return { error: 'query must be a string' }
+  }
+  if (raw.startsWith('?')) {
+    return { error: "query must not start with a leading '?'" }
+  }
+  if ([...raw].length > 2000) {
+    return { error: 'query must be at most 2000 characters' }
+  }
+  const seen = new Set()
+  for (const [key] of new URLSearchParams(raw)) {
+    if (!ALLOWED_VIEW_KEYS.has(key)) {
+      return { error: `query parameter '${key}' is not allowed` }
+    }
+    if (seen.has(key)) {
+      return { error: 'query parameters must not repeat' }
+    }
+    seen.add(key)
+  }
+  return { value: raw }
+}
+
+function validateFavoriteKey(entityType, raw) {
+  if (typeof raw !== 'string' || raw.length === 0 || [...raw].length > 128) {
+    return { error: 'entity_key is invalid for this entity_type' }
+  }
+  if (entityType === 'BTS_SITE') {
+    return FAVORITE_BTS_KEY_RE.test(raw)
+      ? { value: raw }
+      : { error: 'entity_key is invalid for this entity_type' }
+  }
+  // Fixture entity ids are short stable strings rather than UUIDs; accept a
+  // known fixture key as-is while still validating UUID shapes like the API.
+  const known = resolveFavorite(entityType, raw)
+  if (known) {
+    return { value: raw }
+  }
+  if (UUID_RE.test(raw)) {
+    return { value: raw.toLowerCase() }
+  }
+  return { error: 'entity_key is invalid for this entity_type' }
+}
+
+function resolveFavorite(entityType, entityKey) {
+  if (entityType === 'STATION') {
+    const station = fixtures.stations.find((item) => item.id === entityKey)
+    if (!station) return null
+    return {
+      entity_type: entityType,
+      entity_key: entityKey,
+      label: station.station_name ?? station.callsign ?? station.id,
+      subtitle: station.location_name ?? null,
+      available: true,
+    }
+  }
+  if (entityType === 'BTS_SITE') {
+    const site = fixtures.btsSites.find((item) => item.site_key === entityKey)
+    if (!site) return null
+    return {
+      entity_type: entityType,
+      entity_key: entityKey,
+      label: site.site_key,
+      subtitle: site.operator_key ?? null,
+      available: true,
+    }
+  }
+  if (entityType === 'REPEATER') {
+    const repeater = fixtures.liveRepeaters.find((item) => item.id === entityKey)
+    if (!repeater) return null
+    return {
+      entity_type: entityType,
+      entity_key: entityKey,
+      label: repeater.callsign ?? repeater.name ?? repeater.id,
+      subtitle: repeater.location_name ?? null,
+      available: true,
+    }
+  }
+  return null
+}
+
+const WATCHDOG_BODY_KEYS = [
+  'name',
+  'channel_type',
+  'target_endpoint',
+  'center',
+  'radius_meters',
+  'teryt_code',
+  'station_id',
+  'bts_site_key',
+  'freq_min_hz',
+  'freq_max_hz',
+  'event_types',
+  'is_active',
+  'quiet_hours_start_min',
+  'quiet_hours_end_min',
+  'quiet_hours_timezone',
+  'digest_enabled',
+  'digest_hour',
+]
+
+function hasWatchdogTarget(watchdog) {
+  return (
+    watchdog.center != null ||
+    watchdog.teryt_code != null ||
+    watchdog.freq_min_hz != null ||
+    watchdog.freq_max_hz != null ||
+    watchdog.station_id != null ||
+    watchdog.bts_site_key != null
+  )
+}
+
+function mergeWatchdogBody(existing, body, isCreate) {
+  const next = isCreate
+    ? {
+        id: `watchdog-${randomUUID()}`,
+        name: '',
+        channel_type: 'DISCORD_WEBHOOK',
+        target_endpoint: null,
+        target_masked: false,
+        center: null,
+        radius_meters: null,
+        teryt_code: null,
+        station_id: null,
+        station_name: null,
+        bts_site_key: null,
+        bts_operator_key: null,
+        freq_min_hz: null,
+        freq_max_hz: null,
+        event_types: [],
+        is_active: true,
+        quiet_hours_start_min: null,
+        quiet_hours_end_min: null,
+        quiet_hours_timezone: 'Europe/Warsaw',
+        digest_enabled: false,
+        digest_hour: 8,
+        last_digest_at: null,
+        last_fired_at: null,
+        created_at: fixtures.FIXTURE_NOW,
+        updated_at: fixtures.FIXTURE_NOW,
+      }
+    : { ...existing, updated_at: fixtures.FIXTURE_NOW }
+
+  if (body && typeof body === 'object' && !Array.isArray(body)) {
+    for (const key of WATCHDOG_BODY_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(body, key)) {
+        next[key] = body[key]
+      }
+    }
+  }
+
+  if (typeof next.name === 'string') {
+    next.name = next.name.trim()
+  }
+  const name = typeof next.name === 'string' ? next.name : ''
+  if (!name || [...name].length > 100) {
+    return {
+      error: {
+        status: 400,
+        code: 'validation_error',
+        message: 'name is required and must be at most 100 characters',
+      },
+    }
+  }
+  next.name = name
+
+  if (typeof next.channel_type !== 'string') {
+    return {
+      error: {
+        status: 400,
+        code: 'validation_error',
+        message: 'channel_type is required',
+      },
+    }
+  }
+  if (!['DISCORD_WEBHOOK', 'TELEGRAM', 'WEBPUSH'].includes(next.channel_type)) {
+    return {
+      error: {
+        status: 422,
+        code: 'validation_error',
+        message:
+          'channel_type must be DISCORD_WEBHOOK, TELEGRAM, or WEBPUSH',
+      },
+    }
+  }
+  if (next.channel_type === 'WEBPUSH') {
+    // WebPush watchdogs have no endpoint; subscriptions are managed separately.
+    next.target_endpoint = null
+    next.target_masked = false
+  }
+
+  if (Object.prototype.hasOwnProperty.call(body ?? {}, 'station_id')) {
+    const raw = next.station_id
+    if (raw === null || (typeof raw === 'string' && raw.trim() === '')) {
+      next.station_id = null
+      next.station_name = null
+    } else if (typeof raw === 'string') {
+      const station = fixtures.stations.find((item) => item.id === raw.trim())
+      if (!station) {
+        return {
+          error: {
+            status: 400,
+            code: 'station_not_found',
+            message: 'station_id does not reference an existing station',
+          },
+        }
+      }
+      next.station_id = station.id
+      next.station_name =
+        station.station_name ?? station.callsign ?? station.id
+    } else {
+      return {
+        error: {
+          status: 422,
+          code: 'validation_error',
+          message: 'station_id must be a station id or null',
+        },
+      }
+    }
+  } else if (isCreate || !next.station_id) {
+    next.station_name = null
+  } else {
+    const station = fixtures.stations.find((item) => item.id === next.station_id)
+    if (station) {
+      next.station_name =
+        station.station_name ?? station.callsign ?? station.id
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(body ?? {}, 'bts_site_key')) {
+    const raw = next.bts_site_key
+    if (raw === null || (typeof raw === 'string' && raw.trim() === '')) {
+      next.bts_site_key = null
+      next.bts_operator_key = null
+    } else if (typeof raw === 'string') {
+      const key = raw.trim()
+      if (!BTS_SITE_KEY_RE.test(key)) {
+        return {
+          error: {
+            status: 422,
+            code: 'invalid_bts_site_key',
+            message:
+              'bts_site_key must match uke:<16 lowercase hex> or cell:<digits>',
+          },
+        }
+      }
+      const site = fixtures.btsSites.find((item) => item.site_key === key)
+      if (!site) {
+        return {
+          error: {
+            status: 400,
+            code: 'bts_site_not_found',
+            message: 'bts_site_key does not reference an existing BTS site',
+          },
+        }
+      }
+      next.bts_site_key = site.site_key
+      next.bts_operator_key = site.operator_key
+    } else {
+      return {
+        error: {
+          status: 422,
+          code: 'invalid_bts_site_key',
+          message:
+            'bts_site_key must match uke:<16 lowercase hex> or cell:<digits>',
+        },
+      }
+    }
+  } else if (isCreate || !next.bts_site_key) {
+    next.bts_operator_key = null
+  } else {
+    const site = fixtures.btsSites.find(
+      (item) => item.site_key === next.bts_site_key,
+    )
+    if (site) {
+      next.bts_operator_key = site.operator_key
+    }
+  }
+
+  if (
+    typeof next.quiet_hours_timezone !== 'string' ||
+    next.quiet_hours_timezone.trim() !== 'Europe/Warsaw'
+  ) {
+    return {
+      error: {
+        status: 400,
+        code: 'bad_request',
+        message: 'quiet_hours_timezone must be Europe/Warsaw',
+      },
+    }
+  }
+  next.quiet_hours_timezone = 'Europe/Warsaw'
+
+  const hasQuietStart =
+    next.quiet_hours_start_min !== null &&
+    next.quiet_hours_start_min !== undefined
+  const hasQuietEnd =
+    next.quiet_hours_end_min !== null && next.quiet_hours_end_min !== undefined
+  if (hasQuietStart !== hasQuietEnd) {
+    return {
+      error: {
+        status: 400,
+        code: 'bad_request',
+        message:
+          'quiet_hours_start_min and quiet_hours_end_min must both be set or both null',
+      },
+    }
+  }
+  if (hasQuietStart && hasQuietEnd) {
+    const start = next.quiet_hours_start_min
+    const end = next.quiet_hours_end_min
+    if (
+      !Number.isInteger(start) ||
+      !Number.isInteger(end) ||
+      start < 0 ||
+      start > 1439 ||
+      end < 0 ||
+      end > 1439
+    ) {
+      return {
+        error: {
+          status: 400,
+          code: 'bad_request',
+          message:
+            'quiet_hours_start_min and quiet_hours_end_min must be between 0 and 1439',
+        },
+      }
+    }
+    if (start === end) {
+      return {
+        error: {
+          status: 400,
+          code: 'bad_request',
+          message: 'quiet_hours_start_min must differ from quiet_hours_end_min',
+        },
+      }
+    }
+  } else {
+    next.quiet_hours_start_min = null
+    next.quiet_hours_end_min = null
+  }
+
+  if (typeof next.digest_enabled !== 'boolean') {
+    return {
+      error: {
+        status: 400,
+        code: 'bad_request',
+        message: 'digest_enabled must be a boolean',
+      },
+    }
+  }
+  if (
+    !Number.isInteger(next.digest_hour) ||
+    next.digest_hour < 0 ||
+    next.digest_hour > 23
+  ) {
+    return {
+      error: {
+        status: 400,
+        code: 'bad_request',
+        message: 'digest_hour must be between 0 and 23',
+      },
+    }
+  }
+
+  if (!hasWatchdogTarget(next)) {
+    return {
+      error: {
+        status: 400,
+        code: 'validation_error',
+        message:
+          'at least one of center, teryt_code, freq_min_hz, station_id, or bts_site_key is required',
+      },
+    }
+  }
+
+  if (!Array.isArray(next.event_types) || next.event_types.length === 0) {
+    return {
+      error: {
+        status: 400,
+        code: 'validation_error',
+        message: 'event_types must not be empty',
+      },
+    }
+  }
+
+  return { value: next }
+}
+
 async function handleApi(request, response, url) {
   const { pathname } = url
   const method = request.method ?? 'GET'
@@ -619,6 +1054,14 @@ async function handleApi(request, response, url) {
   }
 
   if (path === '/api/v1/auth/change-password' && method === 'POST') {
+    sendNoContent(response)
+    return
+  }
+
+  // Fixture builds never open the real-time alert stream (VITE_FIXTURE_MODE),
+  // but a stray EventSource gets 204 so it stops reconnecting instead of
+  // falling through to the JSON default.
+  if (path === '/api/v1/events/stream' && method === 'GET') {
     sendNoContent(response)
     return
   }
@@ -1063,14 +1506,397 @@ async function handleApi(request, response, url) {
     return
   }
 
+  // --- Personal saved map views & favorites -------------------------------
+  if (path === '/api/v1/me/map-views' && method === 'GET') {
+    sendJson(response, { items: sortedMapViews() })
+    return
+  }
+
+  if (path === '/api/v1/me/map-views' && method === 'POST') {
+    let body = {}
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      sendError(response, 400, 'invalid_json', 'invalid JSON body')
+      return
+    }
+    const name = validateViewName(body.name)
+    if (name.error) {
+      sendError(response, 422, name.code, name.error)
+      return
+    }
+    const query = validateViewQuery(body.query)
+    if (query.error) {
+      sendError(response, 422, 'invalid_view_query', query.error)
+      return
+    }
+    if (savedViewState.length >= 50) {
+      sendError(response, 409, 'map_view_limit_reached', 'map view limit reached')
+      return
+    }
+    if (
+      savedViewState.some(
+        (view) => view.name.toLowerCase() === name.value.toLowerCase(),
+      )
+    ) {
+      sendError(
+        response,
+        409,
+        'map_view_name_taken',
+        'a map view with this name already exists',
+      )
+      return
+    }
+    const created = {
+      id: randomUUID(),
+      name: name.value,
+      query: query.value,
+      created_at: fixtures.FIXTURE_NOW,
+      updated_at: fixtures.FIXTURE_NOW,
+    }
+    savedViewState.push(created)
+    sendJson(response, created, 201)
+    return
+  }
+
+  match = /^\/api\/v1\/me\/map-views\/([^/]+)$/.exec(path)
+  if (match && method === 'PATCH') {
+    let body = {}
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      sendError(response, 400, 'invalid_json', 'invalid JSON body')
+      return
+    }
+    if (body.name === undefined && body.query === undefined) {
+      sendError(
+        response,
+        422,
+        'invalid_view_update',
+        'at least one of name or query is required',
+      )
+      return
+    }
+    const id = decodeURIComponent(match[1])
+    const target = savedViewState.find((view) => view.id === id)
+    if (!target) {
+      sendError(response, 404, 'map_view_not_found', 'map view not found')
+      return
+    }
+    let nextName
+    if (body.name !== undefined) {
+      const name = validateViewName(body.name)
+      if (name.error) {
+        sendError(response, 422, name.code, name.error)
+        return
+      }
+      if (
+        savedViewState.some(
+          (view) =>
+            view.id !== id &&
+            view.name.toLowerCase() === name.value.toLowerCase(),
+        )
+      ) {
+        sendError(
+          response,
+          409,
+          'map_view_name_taken',
+          'a map view with this name already exists',
+        )
+        return
+      }
+      nextName = name.value
+    }
+    let nextQuery
+    if (body.query !== undefined) {
+      const query = validateViewQuery(body.query)
+      if (query.error) {
+        sendError(response, 422, 'invalid_view_query', query.error)
+        return
+      }
+      nextQuery = query.value
+    }
+    if (nextName !== undefined) target.name = nextName
+    if (nextQuery !== undefined) target.query = nextQuery
+    target.updated_at = fixtures.FIXTURE_NOW
+    sendJson(response, target)
+    return
+  }
+
+  if (match && method === 'DELETE') {
+    const id = decodeURIComponent(match[1])
+    const index = savedViewState.findIndex((view) => view.id === id)
+    if (index === -1) {
+      sendError(response, 404, 'map_view_not_found', 'map view not found')
+      return
+    }
+    savedViewState.splice(index, 1)
+    sendNoContent(response)
+    return
+  }
+
+  if (path === '/api/v1/me/favorites' && method === 'GET') {
+    const rawType = (url.searchParams.get('entity_type') ?? '').trim()
+    if (rawType && !FAVORITE_ENTITY_TYPES.includes(rawType)) {
+      sendError(
+        response,
+        422,
+        'invalid_entity_type',
+        'entity_type must be one of STATION, BTS_SITE, REPEATER',
+      )
+      return
+    }
+    const items = rawType
+      ? favoriteState.filter((item) => item.entity_type === rawType)
+      : favoriteState
+    sendJson(response, { items })
+    return
+  }
+
+  match = /^\/api\/v1\/me\/favorites\/([^/]+)\/([^/]+)$/.exec(path)
+  if (match && (method === 'PUT' || method === 'DELETE')) {
+    const entityType = decodeURIComponent(match[1])
+    if (!FAVORITE_ENTITY_TYPES.includes(entityType)) {
+      sendError(
+        response,
+        422,
+        'invalid_entity_type',
+        'entity_type must be one of STATION, BTS_SITE, REPEATER',
+      )
+      return
+    }
+    const rawKey = decodeURIComponent(match[2])
+
+    if (method === 'DELETE') {
+      // Unavailable favorites stay removable even when the entity no longer
+      // resolves; accept any stored key before applying new-write validation.
+      const storedIndex = favoriteState.findIndex(
+        (item) =>
+          item.entity_type === entityType &&
+          (item.entity_key === rawKey ||
+            item.entity_key === rawKey.toLowerCase()),
+      )
+      if (storedIndex !== -1) {
+        favoriteState.splice(storedIndex, 1)
+        sendNoContent(response)
+        return
+      }
+      const validatedKey = validateFavoriteKey(entityType, rawKey)
+      if (validatedKey.error) {
+        sendError(
+          response,
+          422,
+          'invalid_favorite_entity_key',
+          validatedKey.error,
+        )
+        return
+      }
+      sendNoContent(response)
+      return
+    }
+
+    const validatedKey = validateFavoriteKey(entityType, rawKey)
+    if (validatedKey.error) {
+      sendError(
+        response,
+        422,
+        'invalid_favorite_entity_key',
+        validatedKey.error,
+      )
+      return
+    }
+    const entityKey = validatedKey.value
+
+    const resolved = resolveFavorite(entityType, entityKey)
+    if (!resolved) {
+      sendError(
+        response,
+        404,
+        'favorite_entity_not_found',
+        'favorite entity not found',
+      )
+      return
+    }
+    const existing = favoriteState.find(
+      (item) =>
+        item.entity_type === entityType && item.entity_key === entityKey,
+    )
+    if (existing) {
+      sendJson(response, existing, 200)
+      return
+    }
+    if (favoriteState.length >= 200) {
+      sendError(
+        response,
+        409,
+        'favorite_limit_reached',
+        'favorite limit reached',
+      )
+      return
+    }
+    const created = { ...resolved, created_at: fixtures.FIXTURE_NOW }
+    favoriteState.unshift(created)
+    sendJson(response, created, 201)
+    return
+  }
+
+  // --- Push notifications -------------------------------------------------
+  if (path === '/api/v1/push/config' && method === 'GET') {
+    sendJson(response, { enabled: false, vapid_public_key: null })
+    return
+  }
+
+  if (path === '/api/v1/push/subscriptions' && method === 'GET') {
+    sendJson(response, { items: pushSubscriptionState })
+    return
+  }
+
+  if (path === '/api/v1/push/subscriptions' && method === 'POST') {
+    let body = {}
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      sendError(response, 400, 'bad_request', 'invalid JSON body')
+      return
+    }
+    const endpoint =
+      typeof body.endpoint === 'string' ? body.endpoint.trim() : ''
+    const p256dh =
+      typeof body.keys?.p256dh === 'string' ? body.keys.p256dh.trim() : ''
+    const auth =
+      typeof body.keys?.auth === 'string' ? body.keys.auth.trim() : ''
+    if (!endpoint || !p256dh || !auth) {
+      sendError(
+        response,
+        422,
+        'invalid_push_subscription',
+        'endpoint and keys are required',
+      )
+      return
+    }
+    const existingId = [...pushSubscriptionEndpoints.entries()].find(
+      ([, stored]) => stored === endpoint,
+    )?.[0]
+    if (existingId) {
+      const existing = pushSubscriptionSummaries.get(existingId)
+      sendJson(response, existing, 201)
+      return
+    }
+    if (pushSubscriptionState.length >= 10) {
+      sendError(
+        response,
+        409,
+        'push_subscription_limit_reached',
+        'push subscription limit reached',
+      )
+      return
+    }
+    let endpointHost = ''
+    try {
+      endpointHost = new URL(endpoint).hostname
+    } catch {
+      endpointHost = ''
+    }
+    const summary = {
+      id: `push-${randomUUID()}`,
+      endpoint_host: endpointHost,
+      created_at: fixtures.FIXTURE_NOW,
+      last_success_at: null,
+      last_failure_at: null,
+      failure_count: 0,
+    }
+    pushSubscriptionEndpoints.set(summary.id, endpoint)
+    pushSubscriptionSummaries.set(summary.id, summary)
+    pushSubscriptionState.unshift(summary)
+    sendJson(response, summary, 201)
+    return
+  }
+
+  match = /^\/api\/v1\/push\/subscriptions\/([^/]+)$/.exec(path)
+  if (match && method === 'DELETE') {
+    const id = decodeURIComponent(match[1])
+    const index = pushSubscriptionState.findIndex((item) => item.id === id)
+    if (index === -1) {
+      sendError(response, 404, 'not_found', 'push subscription not found')
+      return
+    }
+    pushSubscriptionState.splice(index, 1)
+    pushSubscriptionEndpoints.delete(id)
+    pushSubscriptionSummaries.delete(id)
+    sendNoContent(response)
+    return
+  }
+
+  if (path === '/api/v1/push/unsubscribe' && method === 'POST') {
+    let body = {}
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      body = {}
+    }
+    const endpoint =
+      typeof body.endpoint === 'string' ? body.endpoint.trim() : ''
+    if (endpoint) {
+      for (const [id, stored] of [...pushSubscriptionEndpoints.entries()]) {
+        if (stored === endpoint) {
+          pushSubscriptionEndpoints.delete(id)
+          pushSubscriptionSummaries.delete(id)
+          const index = pushSubscriptionState.findIndex(
+            (item) => item.id === id,
+          )
+          if (index !== -1) {
+            pushSubscriptionState.splice(index, 1)
+          }
+        }
+      }
+    }
+    sendNoContent(response)
+    return
+  }
+
   // --- Watchdogs ----------------------------------------------------------
+  if (path === '/api/v1/watchdogs/feed-token' && method === 'GET') {
+    sendJson(response, {
+      enabled: feedTokenState !== null,
+      created_at: feedTokenState?.created_at ?? null,
+      last_used_at: feedTokenState?.last_used_at ?? null,
+    })
+    return
+  }
+
+  if (path === '/api/v1/watchdogs/feed-token' && method === 'POST') {
+    feedTokenSequence += 1
+    const token = `rfwf_${`e2e-feed-${feedTokenSequence}`.padEnd(43, 'x')}`
+    feedTokenState = {
+      token,
+      created_at: fixtures.FIXTURE_NOW,
+      last_used_at: null,
+    }
+    sendJson(
+      response,
+      {
+        token,
+        feed_path: `/api/v1/feeds/watchdogs/${token}.atom`,
+        created_at: feedTokenState.created_at,
+      },
+      201,
+    )
+    return
+  }
+
+  if (path === '/api/v1/watchdogs/feed-token' && method === 'DELETE') {
+    feedTokenState = null
+    sendNoContent(response)
+    return
+  }
+
   if (path === '/api/v1/watchdogs/events' && method === 'GET') {
     sendJson(response, filterPage(fixtures.watchdogEvents, url))
     return
   }
 
   if (path === '/api/v1/watchdogs' && method === 'GET') {
-    sendJson(response, filterPage(fixtures.watchdogs, url))
+    sendJson(response, filterPage(watchdogState, url))
     return
   }
 
@@ -1079,19 +1905,21 @@ async function handleApi(request, response, url) {
     try {
       body = await readJsonBody(request)
     } catch {
-      body = {}
+      sendError(response, 400, 'bad_request', 'invalid JSON body')
+      return
     }
-    sendJson(
-      response,
-      {
-        ...fixtures.watchdogs[0],
-        ...body,
-        id: 'watchdog-created',
-        created_at: fixtures.FIXTURE_NOW,
-        updated_at: fixtures.FIXTURE_NOW,
-      },
-      201,
-    )
+    const merged = mergeWatchdogBody(null, body, true)
+    if (merged.error) {
+      sendError(
+        response,
+        merged.error.status,
+        merged.error.code,
+        merged.error.message,
+      )
+      return
+    }
+    watchdogState.unshift(merged.value)
+    sendJson(response, merged.value, 201)
     return
   }
 
@@ -1113,12 +1941,37 @@ async function handleApi(request, response, url) {
     try {
       body = await readJsonBody(request)
     } catch {
-      body = {}
+      sendError(response, 400, 'bad_request', 'invalid JSON body')
+      return
     }
-    sendJson(response, { ...fixtures.watchdogs[0], ...body, id: decodeURIComponent(match[1]) })
+    const id = decodeURIComponent(match[1])
+    const index = watchdogState.findIndex((watchdog) => watchdog.id === id)
+    if (index === -1) {
+      sendError(response, 404, 'not_found', 'watchdog not found')
+      return
+    }
+    const merged = mergeWatchdogBody(watchdogState[index], body, false)
+    if (merged.error) {
+      sendError(
+        response,
+        merged.error.status,
+        merged.error.code,
+        merged.error.message,
+      )
+      return
+    }
+    watchdogState[index] = merged.value
+    sendJson(response, merged.value)
     return
   }
   if (match && method === 'DELETE') {
+    const id = decodeURIComponent(match[1])
+    const index = watchdogState.findIndex((watchdog) => watchdog.id === id)
+    if (index === -1) {
+      sendError(response, 404, 'not_found', 'watchdog not found')
+      return
+    }
+    watchdogState.splice(index, 1)
     sendNoContent(response)
     return
   }

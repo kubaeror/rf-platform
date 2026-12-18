@@ -1530,6 +1530,110 @@ describe('StationDetailPanel', () => {
       }),
     ).toBeInTheDocument()
   })
+
+  it('opens the watchdog dialog from station detail and creates a station watchdog', async () => {
+    let posted: Record<string, unknown> | null = null
+    const webhook =
+      'https://discord.com/api/webhooks/123456789012345678/token'
+
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => page([])),
+      http.post('/api/v1/watchdogs', async ({ request }) => {
+        posted = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json(
+          { id: 'watchdog-new', name: 'Obserwuj Alpha FM' },
+          { status: 201 },
+        )
+      }),
+    )
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
+
+    const user = userEvent.setup()
+    renderStationPanel()
+
+    expect(
+      await screen.findByRole('heading', { name: 'Alpha FM' }),
+    ).toBeInTheDocument()
+    await user.click(
+      screen.getByRole('button', { name: 'Obserwuj stację' }),
+    )
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Nowy watchdog',
+    })
+    expect(within(dialog).getByTestId('watchdog-station-target')).toHaveTextContent(
+      'Alpha FM',
+    )
+
+    for (const label of [
+      'Nowa stacja',
+      'Zmiana stacji',
+      'Wygaśnięcie stacji',
+      'Nowy kanał',
+      'Zmiana kanału',
+      'Wygaśnięcie kanału',
+    ]) {
+      expect(
+        within(dialog).getByRole('checkbox', { name: label }),
+      ).toBeChecked()
+    }
+    expect(
+      within(dialog).getByRole('checkbox', { name: 'Nowy BTS' }),
+    ).not.toBeChecked()
+    expect(
+      within(dialog).getByRole('checkbox', { name: 'Nowy przemiennik' }),
+    ).not.toBeChecked()
+
+    await user.click(
+      within(dialog).getByRole('checkbox', { name: 'Wygaśnięcie kanału' }),
+    )
+    await user.type(within(dialog).getByLabelText('Nazwa'), 'Obserwuj Alpha FM')
+    await user.type(within(dialog).getByLabelText('Adres docelowy'), webhook)
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Utwórz watchdoga' }),
+    )
+
+    await waitFor(() => {
+      expect(posted).toEqual({
+        name: 'Obserwuj Alpha FM',
+        channel_type: 'DISCORD_WEBHOOK',
+        target_endpoint: webhook,
+        center: null,
+        radius_meters: null,
+        teryt_code: null,
+        station_id: 'station-1',
+        bts_site_key: null,
+        freq_min_hz: null,
+        freq_max_hz: null,
+        event_types: [
+          'STATION_NEW',
+          'STATION_CHANGED',
+          'STATION_EXPIRED',
+          'CHANNEL_NEW',
+          'CHANNEL_CHANGED',
+        ],
+        is_active: true,
+        quiet_hours_start_min: null,
+        quiet_hours_end_min: null,
+        quiet_hours_timezone: 'Europe/Warsaw',
+        digest_enabled: false,
+        digest_hour: 8,
+      })
+    })
+    expect(toast.success).toHaveBeenCalledWith(
+      'Utworzono watchdog',
+      expect.objectContaining({
+        action: expect.objectContaining({
+          label: 'Przejdź do watchdogów',
+        }),
+      }),
+    )
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('dialog', { name: 'Nowy watchdog' }),
+      ).not.toBeInTheDocument()
+    })
+  })
 })
 
 describe('StationHistory', () => {

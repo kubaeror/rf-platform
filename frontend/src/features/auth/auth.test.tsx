@@ -5,6 +5,12 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
+import {
+  getOfflineCacheStats,
+  setOfflineCacheBackendForTests,
+  writeCachedResponse,
+} from '@/lib/offlineCache'
+import { createMemoryOfflineCacheBackend } from '@/test/memoryOfflineCacheBackend'
 import { server } from '../../test/msw'
 import {
   getRenderedMapUi,
@@ -17,6 +23,19 @@ import { LoginPage } from './LoginPage'
 import { RequireAdmin } from './RequireAdmin'
 import { RequireAuth } from './RequireAuth'
 import { useAuth } from './useAuth'
+
+const pushMocks = vi.hoisted(() => ({
+  unsubscribeFromPush: vi.fn(async () => undefined),
+}))
+
+vi.mock('@/features/push/push', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@/features/push/push')>()
+  return {
+    ...actual,
+    unsubscribeFromPush: pushMocks.unsubscribeFromPush,
+  }
+})
 
 function LocationDisplay() {
   const location = useLocation()
@@ -93,6 +112,10 @@ afterEach(() => {
   document.cookie = 'rf_csrf=; Max-Age=0; path=/'
   window.localStorage.removeItem('ui-theme')
   window.history.replaceState(null, '', '/')
+})
+
+beforeEach(() => {
+  pushMocks.unsubscribeFromPush.mockClear()
 })
 
 describe('route guards', () => {
@@ -755,6 +778,9 @@ describe('AuthProvider session cache', () => {
     ['stations', { q: 'alpha' }],
     ['scan', { lat: 52.2, lon: 21 }],
     ['admin', 'users'],
+    ['me', 'map-views'],
+    ['me', 'favorites', 'all'],
+    ['me', 'favorites', 'STATION'],
   ] as const
 
   const SEEDED_FILTERS = {
@@ -1108,3 +1134,165 @@ describe('AuthProvider session cache', () => {
     assertSessionCacheCleared(queryClient)
   })
 })
+
+describe('AuthProvider browser push cleanup', () => {
+  it('unsubscribes browser push on this device before explicit logout', async () => {
+    const events: string[] = []
+    pushMocks.unsubscribeFromPush.mockImplementationOnce(async () => {
+      events.push('unsubscribe')
+    })
+    let logoutCalls = 0
+    server.use(
+      http.post('/api/v1/auth/logout', () => {
+        logoutCalls += 1
+        events.push('logout')
+        return new HttpResponse(null, { status: 204 })
+      }),
+    )
+
+    const { queryClient } = renderWithProviders(<AuthProbe />)
+    expect(await screen.findByText('tester')).toBeInTheDocument()
+    seedSessionCacheForCleanup(queryClient)
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Test logout' }))
+
+    expect(await screen.findByText('anonymous')).toBeInTheDocument()
+    expect(pushMocks.unsubscribeFromPush).toHaveBeenCalledWith({
+      deleteServer: true,
+    })
+    expect(logoutCalls).toBe(1)
+    expect(events).toEqual(['unsubscribe', 'logout'])
+    expect(
+      queryClient.getQueryData(['me', 'favorites', 'all']),
+    ).toBeUndefined()
+  })
+
+  it('does not block logout when browser push cleanup fails', async () => {
+    pushMocks.unsubscribeFromPush.mockRejectedValueOnce(
+      new Error('push unavailable'),
+    )
+    let logoutCalls = 0
+    server.use(
+      http.post('/api/v1/auth/logout', () => {
+        logoutCalls += 1
+        return new HttpResponse(null, { status: 204 })
+      }),
+    )
+
+    const { queryClient } = renderWithProviders(<AuthProbe />)
+    expect(await screen.findByText('tester')).toBeInTheDocument()
+    seedSessionCacheForCleanup(queryClient)
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Test logout' }))
+
+    expect(await screen.findByText('anonymous')).toBeInTheDocument()
+    expect(logoutCalls).toBe(1)
+    expect(queryClient.getQueryData(ME_QUERY_KEY)).toBeNull()
+    expect(
+      queryClient.getQueryData(['me', 'favorites', 'all']),
+    ).toBeUndefined()
+  })
+
+  it('unsubscribes only locally when a session expires with UNAUTHORIZED_EVENT', async () => {
+    const { queryClient } = renderWithProviders(<AuthProbe />)
+    expect(await screen.findByText('tester')).toBeInTheDocument()
+    seedSessionCacheForCleanup(queryClient)
+
+    act(() => {
+      window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
+    })
+
+    expect(await screen.findByText('anonymous')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(pushMocks.unsubscribeFromPush).toHaveBeenCalledWith({
+        deleteServer: false,
+      })
+    })
+    expect(pushMocks.unsubscribeFromPush).not.toHaveBeenCalledWith({
+      deleteServer: true,
+    })
+    expect(
+      queryClient.getQueryData(['me', 'favorites', 'all']),
+    ).toBeUndefined()
+  })
+})
+
+describe('AuthProvider local offline cache cleanup', () => {
+  beforeEach(() => {
+    setOfflineCacheBackendForTests(createMemoryOfflineCacheBackend())
+  })
+
+  afterEach(() => {
+    setOfflineCacheBackendForTests(null)
+  })
+
+  async function seedOfflineCache() {
+    await writeCachedResponse(
+      '/api/v1/stations',
+      { path: '/api/v1/stations', url: '/api/v1/stations' },
+      { items: [{ id: 'station-1' }] },
+    )
+    expect(await getOfflineCacheStats()).toMatchObject({ entries: 1 })
+  }
+
+  it('clears the local offline cache on explicit logout and still cleans browser push', async () => {
+    server.use(
+      http.post('/api/v1/auth/logout', () => new HttpResponse(null, { status: 204 })),
+    )
+    const { queryClient } = renderWithProviders(<AuthProbe />)
+    expect(await screen.findByText('tester')).toBeInTheDocument()
+    seedSessionCacheForCleanup(queryClient)
+    await seedOfflineCache()
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Test logout' }))
+
+    expect(await screen.findByText('anonymous')).toBeInTheDocument()
+    await waitFor(async () => {
+      expect(await getOfflineCacheStats()).toEqual({
+        supported: true,
+        entries: 0,
+        bytes: 0,
+      })
+    })
+    expect(pushMocks.unsubscribeFromPush).toHaveBeenCalledWith({
+      deleteServer: true,
+    })
+    expect(
+      queryClient.getQueryData(['stations', { q: 'alpha' }]),
+    ).toBeUndefined()
+  })
+
+  it('clears the local offline cache on UNAUTHORIZED_EVENT and still unsubscribes push locally', async () => {
+    renderWithProviders(<AuthProbe />)
+    expect(await screen.findByText('tester')).toBeInTheDocument()
+    await seedOfflineCache()
+
+    act(() => {
+      window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
+    })
+
+    expect(await screen.findByText('anonymous')).toBeInTheDocument()
+    await waitFor(async () => {
+      expect(await getOfflineCacheStats()).toEqual({
+        supported: true,
+        entries: 0,
+        bytes: 0,
+      })
+    })
+    await waitFor(() => {
+      expect(pushMocks.unsubscribeFromPush).toHaveBeenCalledWith({
+        deleteServer: false,
+      })
+    })
+  })
+})
+
+function seedSessionCacheForCleanup(
+  queryClient: ReturnType<typeof renderWithProviders>['queryClient'],
+) {
+  queryClient.setQueryData(['me', 'favorites', 'all'], { items: ['old'] })
+  queryClient.setQueryData(['stations', { q: 'alpha' }], { items: ['old'] })
+}

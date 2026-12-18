@@ -61,6 +61,15 @@ async function visibleBox(locator: Locator): Promise<Rect | null> {
   return locator.boundingBox()
 }
 
+async function requiredBox(
+  locator: Locator,
+  label: string,
+): Promise<Rect> {
+  const box = await visibleBox(locator)
+  expect(box, `${label} bounding box`).not.toBeNull()
+  return box as Rect
+}
+
 async function expectTopmostInsideDialog(locator: Locator): Promise<void> {
   const topmost = await locator.evaluate((element) => {
     const rect = element.getBoundingClientRect()
@@ -263,6 +272,101 @@ test.describe('map attribution panel geometry', () => {
     for (const viewport of viewports) {
       await page.setViewportSize(viewport)
       await checkAttributionPanel(page, `${viewport.width}x${viewport.height}`)
+    }
+
+    issues.expectClean()
+  })
+})
+
+test.describe('map chrome geometry', () => {
+  test('top-left controls stay clear of the header and search pill across viewports', async ({
+    page,
+  }, testInfo) => {
+    const project = testInfo.project.name
+    const viewports =
+      project === 'app-mobile'
+        ? [
+            { width: 360, height: 800 },
+            { width: 390, height: 844 },
+          ]
+        : project === 'app-tablet'
+          ? [{ width: 768, height: 1024 }]
+          : project === 'app-desktop'
+            ? [
+                { width: 1024, height: 768 },
+                { width: 1440, height: 900 },
+              ]
+            : []
+    test.skip(
+      viewports.length === 0,
+      'Runs in the responsive fixture projects.',
+    )
+
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    for (const viewport of viewports) {
+      await page.setViewportSize(viewport)
+      await gotoFixture(page, '/map')
+      await waitForRouteReady(page, { region: 'Mapa stacji' })
+
+      const label = `${viewport.width}x${viewport.height}`
+      const headerBox = await requiredBox(
+        page.getByRole('banner'),
+        `${label} header`,
+      )
+      const topLeftBox = await requiredBox(
+        page.getByTestId('map-top-left-controls'),
+        `${label} top-left controls`,
+      )
+      const searchBox = await requiredBox(
+        page.getByTestId('map-search-controls'),
+        `${label} search controls`,
+      )
+
+      expect(
+        intersects(topLeftBox, headerBox),
+        `${label} top-left controls overlap header`,
+      ).toBe(false)
+      expect(
+        intersects(topLeftBox, searchBox),
+        `${label} top-left controls overlap search controls`,
+      ).toBe(false)
+      expect(
+        intersects(headerBox, searchBox),
+        `${label} header overlaps search controls`,
+      ).toBe(false)
+
+      if (project === 'app-mobile' || project === 'app-tablet') {
+        const targets = [
+          page.getByTestId('map-top-left-controls').getByRole('button'),
+          page.getByRole('banner').getByRole('button'),
+          page.getByRole('button', { name: 'Szukaj i filtruj' }),
+        ]
+        for (const group of targets) {
+          const count = await group.count()
+          for (let index = 0; index < count; index += 1) {
+            const target = group.nth(index)
+            if (!(await target.isVisible())) {
+              continue
+            }
+            const box = await requiredBox(
+              target,
+              `${label} coarse target ${index}`,
+            )
+            expect(
+              box.width,
+              `${label} coarse target ${index} width`,
+            ).toBeGreaterThanOrEqual(44)
+            expect(
+              box.height,
+              `${label} coarse target ${index} height`,
+            ).toBeGreaterThanOrEqual(44)
+          }
+        }
+      }
+
+      await expectNoHorizontalOverflow(page)
     }
 
     issues.expectClean()

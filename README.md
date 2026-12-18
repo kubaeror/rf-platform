@@ -157,7 +157,13 @@ rf-platform/
     │   ├── 0042_bts_operator_aliases.sql
     │   ├── 0043_bts_match_overrides.sql
     │   ├── 0044_bts_site_events.sql
-    │   └── 0045_expansion_time_analytics.sql
+    │   ├── 0045_expansion_time_analytics.sql
+    │   ├── 0046_saved_views_favorites.sql
+    │   ├── 0047_watchdog_targets.sql
+    │   ├── 0048_watchdog_schedule_digest.sql
+    │   ├── 0049_watchdog_feed_tokens.sql
+    │   ├── 0050_webpush_subscriptions.sql
+    │   └── 0051_realtime_notify.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -398,6 +404,97 @@ deterministic fixture server for the desktop and mobile profiles and audits
 Playwright's Chromium when `CHROME_PATH` is unset; install it with
 `npx playwright install chromium` or point `CHROME_PATH` at a system Chrome.
 
+### PWA and WebPush notifications UI
+
+The production bundle is an installable PWA. `/manifest.webmanifest` declares
+the Polish name/description, standalone display, token-derived background and
+theme colours, and 192/512/maskable icons checked in under
+`frontend/public/icons/`; `index.html` links the manifest and Apple touch icon.
+`/offline.html` is a minimal Polish offline page with no scripts or external
+assets. `frontend/src/pwa/register.ts` registers `/sw.js` only for production
+builds when `VITE_FIXTURE_MODE` is unset and `serviceWorker` is available; a
+failed registration is logged without breaking the SPA.
+
+The service worker only intercepts full-page navigations: it tries the network
+and falls back to the cached `/offline.html` when offline. It never caches API
+responses, hashed assets, tiles, or fonts. It also handles WebPush payloads
+`{ title, body, url, tag }` with a Polish fallback title
+(`Nowe powiadomienie RF Platform`) and tag (`rf-alert`), a same-origin-only
+notification target, and focus/navigate-or-open behavior on click;
+`pushsubscriptionchange` posts `{ type: 'rf-push-subscription-change' }` to open
+clients so `handlePushSubscriptionChange()` can resubscribe from
+`/api/v1/push/config`. Nginx serves `/sw.js` with
+`Cache-Control: no-cache, no-store, must-revalidate` and the manifest with
+`no-cache`; the CSP allows same-origin workers (`worker-src 'self' blob:`) and
+the manifest (`manifest-src 'self'`).
+
+The `/watchdogs` page renders the **Powiadomienia przeglądarki** card
+(`src/features/push/PushNotificationsCard.tsx`). It explains insecure or
+unsupported browsers, shows when WebPush is disabled server-side, handles the
+`default`/`denied`/`granted` Notification permission states in Polish, and for
+granted permission registers or removes this device's subscription through the
+API, shows the subscription count and latest success/failure timestamps, and
+offers a test alert through the first active `WEBPUSH` watchdog (or the hint to
+create one). The watchdog dialog offers the **Powiadomienie w przeglądarce
+(WebPush)** channel, hides the target endpoint field and submits an empty
+`target_endpoint`. Logout unsubscribes and deletes the server row while the
+session/CSRF token is still valid; an `UNAUTHORIZED_EVENT` only unsubscribes
+locally (the server removes stale endpoints after a 410). Browser Push and
+service workers require a secure context, so production must be served over
+HTTPS (`http://127.0.0.1` is treated as secure for local development); VAPID
+keys are configured as described in
+[WebPush delivery and security](#webpush-delivery-and-security).
+
+### Local API cache (IndexedDB) and „Dane lokalne”
+
+The SPA keeps a small, explicit allowlist of reference/operational API
+responses in browser IndexedDB (`rf-platform-offline` database, `responses`
+object store, schema version 1) so read-only screens remain useful during
+network or API outages. This is an app-level layer in `frontend/src/lib/api.ts`,
+`offlineCachePolicy.ts`, and `offlineCache.ts`; the PWA service worker still
+does not cache API responses, tiles, assets, or fonts, and only falls back to
+`/offline.html` for full-page navigations.
+
+- **Allowlist and TTL:** station list/detail/history/diff (7 days; nearby and
+  diff 24 h), BTS list/detail (7 days; events 24 h), live repeaters/sondes/
+  APRS/mesh-nodes/web-SDRs/summary (24 h max age offline; online fetches always
+  refresh), propagation (6 h), analytics coverage (24 h), open/reference data
+  (`external-*`, `equipment*`, `numbering-plans`, `satellites*`, `lorawan*`,
+  `environment/*`, `broadcast/*`, `amateur/*`, `maritime/*`, `/api/infra/v1/*`,
+  `data-sources`) for 7 days. Query parameters are part of the sorted cache key.
+- **Always excluded:** `/api/v1/auth/*`, `/api/v1/me/*`, `/api/v1/watchdogs*`,
+  `/api/v1/push*`, `/api/v1/admin/*`, `/api/v1/events/*`, `/api/v1/feeds/*`,
+  `/api/v1/search*`, `/api/v1/export/*`, `/api/v1/map/tiles/*`, everything
+  outside `/api/`, and every non-GET mutation (POST/PATCH/PUT/DELETE never read
+  or write the cache). `rf_session`/`rf_csrf` stay in cookies and are never
+  stored in IndexedDB.
+- **Request flow:** online GETs fetch fresh data and store only `200` JSON
+  responses (fire-and-forget) up to 2 MB per entry; errors, HTML, blobs, MVT
+  tiles, and oversized payloads are not cached. The cache enforces 2 MB per
+  entry, 25 MB total, and 500 entries, evicting least-recently-accessed/oldest
+  records. When the browser is offline, a fresh cached entry is returned without
+  a fetch. Network `TypeError` failures and HTTP `502`/`503`/`504` responses
+  fall back to a fresh cache entry; `400`/`401`/`403`/`404`/`409`/`422`/`429`/
+  `500` never do, and a `401` always dispatches `rf:unauthorized`. Requests use
+  a combined 9-second timeout; caller aborts are always rethrown and never
+  masked by cached data.
+- **Security note:** the API sends `Cache-Control: no-store` on JSON
+  responses. The app-level cache intentionally ignores that header only for the
+  allowlisted safe GETs above; it is not a general HTTP cache and never exposes
+  excluded data. All cache read/write failures are swallowed with at most one
+  warning so they never break a request.
+- **UI and clearing:** an `OfflineBanner` in the app/map shells shows either
+  „Jesteś offline — część danych może być niedostępna” or the cached-data notice
+  with the last update time, and hides after `rf:network-ok`/`online`. The user
+  menu item **Dane lokalne** opens a dialog with entry/byte statistics, the
+  allowlist policy, **Wyczyść dane offline** (confirmation alert dialog), and
+  **Eksportuj cache do JSON** (`rf-cache-YYYYMMDD.json`, disabled for an empty
+  cache). Logout and `UNAUTHORIZED_EVENT` clear the cache alongside TanStack
+  Query and browser-push cleanup. Without IndexedDB the UI reports „Ta
+  przeglądarka nie obsługuje lokalnego cache” and cache calls are safe no-ops.
+  The `/about` RODO section documents the scope, absence of personal data,
+  logout/manual clearing, and cache export.
+
 ### End-to-end browser tests
 
 #### Deterministic fixture suite (default)
@@ -589,8 +686,10 @@ Git and must never be committed.
   **RODO i prywatność** (data minimisation, no names/addresses from club
   records, mesh/amateur opt-outs, no raw community submissions, account data
   used only for authentication, `rf_session`/`rf_csrf` cookies, no external
-  analytics). The sources tab uses `QueryState` with loading, error/retry,
-  and empty states. The catalog endpoint is available to every authenticated
+  analytics, the local reference-data cache scope with no personal data and
+  logout/manual clearing in „Dane lokalne”, and cache export to
+  `rf-cache-YYYYMMDD.json`). The sources tab uses `QueryState` with loading,
+  error/retry, and empty states. The catalog endpoint is available to every authenticated
   user, not only admins; pending and disabled sources stay listed with their
   status and never expose data.
 - The `/propagation` page (`src/features/propagation/`) renders the NOAA SWPC
@@ -792,14 +891,26 @@ Nginx.
 
 The runtime image:
 
-- serves the SPA with history fallback and marks `index.html` no-cache;
+- serves the SPA with history fallback and marks `index.html`, `/sw.js`, and
+  `/manifest.webmanifest` no-cache (the service worker is `no-store`);
 - caches hashed `/assets/*` files for one year as immutable;
 - gzips text responses (gzip only) and sets a CSP that allows MapLibre blob
-  workers and OpenFreeMap tiles, with `frame-ancestors 'none'`;
+  workers, the same-origin manifest, and OpenFreeMap tiles, with
+  `frame-ancestors 'none'`;
 - sends `Strict-Transport-Security: max-age=31536000; includeSubDomains` when
   the request arrived over HTTPS (`X-Forwarded-Proto: https`) and omits it for
   plain HTTP;
-- proxies `/api/`, `/health`, and `/ready` to `API_UPSTREAM`.
+- proxies `/api/`, `/health`, and `/ready` to `API_UPSTREAM`;
+- proxies `/api/v1/events/stream` with `proxy_buffering off`, `proxy_cache off`,
+  and one-hour read/send timeouts so SSE alerts stream immediately without
+  buffering; the API sends `X-Accel-Buffering: no` and leaves
+  `text/event-stream` uncompressed;
+- masks the public Atom feed token in the Nginx access log with a custom
+  `rf_main` format, logging `/api/v1/feeds/watchdogs/<redacted>.atom` instead
+  of the raw request line and omitting `Referer`; the feed location disables
+  Nginx error logging so proxy failures cannot echo the token to stderr (the
+  Coolify/Traefik proxy access logs are outside this mask; see
+  [`deploy/coolify.md`](deploy/coolify.md#4-api)).
 
 Brotli is not enabled. The deployed `nginx:alpine` base is Nginx 1.31.8. An
 attempt to pin `nginx:1.30.6-alpine` found that Alpine 3.24.4's image ships
@@ -901,7 +1012,10 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `SONDEHUB_MAX_RECONNECT_SECS` | SondeHub reconnect backoff cap, default `60`. |
 | `SONDEHUB_ONCE_SECS` | Duration of a `--once` SondeHub stream, default `30`. |
 | `API_BASE_URL` | API base URL used by the watchdog health loop, default `http://api:8080`. |
-| `PUBLIC_BASE_URL` | Public frontend origin used in watchdog alert deep links, default `http://localhost:5173`. In production it must be a public `https://` origin; empty, localhost, loopback, and private addresses are rejected. |
+| `PUBLIC_BASE_URL` | Public frontend origin used for absolute links in the Atom alert feed and watchdog alert deep links, default `http://localhost:5173` for the watchdog. On the API it is optional: when unset, the Atom feed uses relative self and entry links; set an `https://` origin to make them absolute. In production the watchdog requires a public `https://` origin; empty, localhost, loopback, and private addresses are rejected. |
+| `WEBPUSH_VAPID_PUBLIC_KEY` | Base64url VAPID public key (at least 80 characters) shared by `rf-api` and `rf-watchdog`. Generate with `npx web-push generate-vapid-keys`; leave empty locally, set it in Coolify only, and never commit a real key. |
+| `WEBPUSH_VAPID_PRIVATE_KEY` | Base64url VAPID private key for `rf-watchdog` (signing). Secret, Coolify only, redacted from `Debug`; never commit a real key. If either VAPID key is missing or the public key is malformed, `/api/v1/push/config` reports `enabled: false` and watchdog WebPush events fail with `webpush_not_configured` instead of crashing. |
+| `WEBPUSH_SUBJECT` | Optional VAPID contact URI, usually `mailto:admin@example.org`; not a secret. Used in the `sub` claim of signed push requests. |
 | `WATCHDOG_HEALTHCHECK_URL` | Optional external dead-man switch. The watchdog sends a `GET` after every completed health pass (5 s timeout); a failed ping only logs a warning. |
 | `TELEGRAM_BOT_TOKEN` | Telegram bot token for watchdog delivery; empty locally, Coolify secret in production. |
 | `WATCHDOG_ADMIN_DISCORD_WEBHOOK` | Discord webhook for watchdog health alerts; empty locally, Coolify secret in production. |
@@ -921,10 +1035,33 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0045` (`EXPECTED_SCHEMA_VERSION` 45).
+The current schema is migration `0051` (`EXPECTED_SCHEMA_VERSION` 51).
 Migration `0045` adds only read-path indexes for the changes feed and
 historical station diff (snapshot/date/station indexes on the state-history
-tables and `bts_site_events`; no grant changes).
+tables and `bts_site_events`; no grant changes). Migration `0046` adds the
+personal `saved_map_views` and `user_favorites` tables with their per-user
+indexes, the `saved_map_views` `updated_at` trigger, and API-owned DML grants
+(no new roles or sequences). Migration `0047` adds nullable `station_id` and
+`bts_site_key` target columns to `watchdogs`, widens `watchdogs_target_chk`,
+and adds their partial indexes (no grant changes). Migration `0048` adds
+nullable paired `quiet_hours_start_min`/`quiet_hours_end_min` columns, fixed
+`Europe/Warsaw` `quiet_hours_timezone`, `digest_enabled`, `digest_hour`,
+`last_digest_at`, and their check constraints to `watchdogs` (no grant
+changes). Migration `0049` adds the API-owned `watchdog_feed_tokens` table
+(one rotating Atom feed token per user, storing only a SHA-256 token hash:
+`rf_api` DML, `rf_backup` SELECT, explicit denial for all other roles and
+PUBLIC; no new roles or sequences). Migration `0050` adds the API-owned
+`push_subscriptions` table (per-user WebPush endpoints with browser keys and
+delivery statistics: `rf_api` DML, `rf_watchdog` SELECT/UPDATE/DELETE without
+INSERT, `rf_backup` SELECT, explicit denial for every other service role and
+PUBLIC; no new roles or sequences). Migration `0051` adds the real-time alert
+NOTIFY trigger: `notify_alert_event()` is a SECURITY INVOKER trigger function
+on `alert_events` (AFTER INSERT and AFTER UPDATE OF status) that publishes the
+small public alert envelope on `rf_alert_events` (id, user_id, watchdog_id,
+event_type, entity_type, entity_id, status, title, created_at; never body,
+payload, dedupe_key, or endpoints). PUBLIC EXECUTE is revoked and only
+`rf_api` and `rf_watchdog` may execute it; table grants and roles are
+unchanged.
 The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
 rows, and the `/admin/data-status` worker list has the same 39 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
@@ -1548,7 +1685,7 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0045`
+secrets and must never be baked into the image or CI. Deploy migration `0051`
 first, then the API/frontend release, then the twenty-four deployable Phase B/C
 worker apps (including `rf-bts-matcher` with `WORKER_SOURCE=bts-matcher` — the
 DB-only derived matcher, image-only, key-free, no `OPENCELLID_API_KEY`). Deploy
@@ -1794,26 +1931,54 @@ until the worker reports its first usable success.
 ## Watchdogs
 
 Step 6b adds per-user watchdogs. A watchdog combines one or more target filters
-(area, TERYT code, frequency range) with an event-type filter and delivers
-matching platform events to a Discord webhook or Telegram chat. All specified
-filters are ANDed; if a watchdog specifies a filter and the entity lacks that
-value, it does not match. TERYT watchdogs match UKE stations/channels only,
-because live repeaters have no TERYT code.
+(area, TERYT code, frequency range, exact station, exact derived BTS site) with
+an event-type filter and delivers matching platform events to a Discord webhook
+or Telegram chat. All specified filters are ANDed; if a watchdog specifies a
+filter and the entity lacks that value, it does not match. TERYT watchdogs match
+UKE stations/channels only, because live repeaters have no TERYT code. A
+`station_id` target matches only STATION and CHANNEL events for that station
+(the channel candidate carries its parent station), never another station,
+repeaters, or BTS sites. A `bts_site_key` target matches only `BTS_SITE`
+alerts for that exact canonical `uke:<16 lowercase hex>` / `cell:<digits>` key;
+it is trimmed and validated against the current derived `bts_sites` layer on
+write. Station and BTS targets may coexist with each other and with the area,
+TERYT, and frequency filters. Legacy payloads without the new fields remain
+valid.
 
 Supported events are station new/changed/expired, channel new/changed/expired,
 repeater new/changed/status, and BTS new/changed/match-changed/expired
 (`BTS_NEW`, `BTS_CHANGED`, `BTS_MATCH_CHANGED`, `BTS_EXPIRED`), grouped in the
 UI under **BTS (warstwa pochodna)**. Sondes and WebSDR availability do not
 generate alerts in Step 6. Channel expiry caused by a mass station expiry is
-suppressed. BTS alerts are **area-only**: a derived BTS site has no TERYT code
-and no channel frequency, so a watchdog with only a TERYT or frequency filter
-never matches a BTS event. Give a BTS watchdog an area filter (or a very large
+suppressed. An area-only BTS watchdog still works as before: a derived BTS site
+has no TERYT code and no channel frequency, so a watchdog with only a TERYT or
+frequency filter never matches a BTS event. Use `bts_site_key` to target one
+BTS site, or give an area-only BTS watchdog an area filter (or a very large
 radius for nationwide coverage); the UI states this limitation.
+
+Each watchdog can also configure nightly quiet hours and a daily digest.
+`quiet_hours_start_min`/`quiet_hours_end_min` are local minutes since midnight
+in `Europe/Warsaw` (either both null or both set, distinct, 0–1439; a window
+with start > end wraps past midnight). During quiet hours the dispatcher
+defers non-test events by setting `next_attempt_at` to the next local quiet-end
+instant (correct across midnight and DST) without changing status or attempt
+count; `TEST` alerts bypass quiet hours. With `digest_enabled` and
+`digest_hour` (0–23, default 8), non-test events stay `PENDING` for the bot's
+digest pass instead of individual delivery, and `TEST` alerts are still sent
+immediately. Once per local calendar day at or after `digest_hour`, the digest
+pass groups up to 100 due events into one message titled
+`Podsumowanie dzienne: <watchdog name>` listing up to 20 entries with deep
+links and `… i N więcej` when more are grouped; success marks the grouped
+events `SENT` and records `last_digest_at`, while failure leaves them pending
+and reschedules them through the normal retry policy (a missing Telegram token
+or permanent response marks them `FAILED`). A due watchdog with no events
+simply advances `last_digest_at`.
 
 ### Delivery and retries
 
-`watchdog-bot` runs a matcher (60 s), dispatcher (10 s), health loop (60 s),
-and daily retention. The matcher writes deduplicated rows to the `alert_events`
+`watchdog-bot` runs a matcher (60 s), dispatcher (10 s) followed by the digest
+pass on the same interval, health loop (60 s), and daily retention. The matcher
+writes deduplicated rows to the `alert_events`
 outbox; the dispatcher sends them and retries transient failures on the
 **1 min, 5 min, 15 min, 1 h, 6 h** schedule. It makes up to 5 retries; the next
 failed delivery marks the event `FAILED`. Discord 429 responses honor
@@ -1873,8 +2038,60 @@ ids or `@channel` names; Discord targets must start with
 
 The UI at `/watchdogs` lists name, channel, target type, filters, event types,
 active state, and last alert, with create/edit, test, and delete actions. The
-recent-alerts table shows time, event, title, status, and attempts, never the
-endpoint. `/admin/alerts` is the read-only admin outbox view.
+create/edit dialog lets you pick a station (`Stacja`, debounced search over
+`/api/v1/search`) and a BTS site (`BTS`, operator and site key), clear either
+target, and edit the event-type selection; selecting a station or BTS target is
+enough to satisfy the target requirement, and clearing an edited target sends
+`null` so the stored target is removed. The **Harmonogram** section has a
+`Cisza nocna (Europe/Warsaw)` checkbox with `type="time"` start/end inputs
+(validated to differ, converted to/from minutes) and a `Dzienny digest`
+checkbox with an hour selector (`o 08:00`); disabling quiet hours sends both
+bounds as `null`. The filter summary shows station and BTS
+targets as links to `/map?station=<id>` and `/bts?site=<key>`, plus
+`Cisza 22:00–07:00` and `Digest 08:00` when configured. Station detail
+has an **Obserwuj stację** button and BTS detail has an **Obserwuj BTS** button;
+both open the watchdog dialog prefilled with that target and sensible default
+event types, then show an **Utworzono watchdog** toast whose action navigates to
+`/watchdogs`. The recent-alerts table shows time, event, title, status, and
+attempts, never the endpoint. `/admin/alerts` is the read-only admin outbox
+view.
+
+Each user can also expose their recent alerts as a public Atom 1.0 feed. The
+section **Kanał Atom (RSS/Atom)** at `/watchdogs` shows whether an address is
+active, its creation and last-use times, and buttons to **Wygeneruj adres
+Atom**, **Obróć adres**, or **Odwołaj** (rotation and revocation ask for
+confirmation). The raw address is displayed only once, right after creation or
+rotation, in a readonly field with **Kopiuj**; it is never returned by a later
+GET or kept in the query cache, so reloading the page cannot reveal it again.
+The warning tells the owner to copy the address immediately because the secret
+cannot be shown again. One token per user can be active: rotation replaces the
+stored hash and invalidates the previous feed URL immediately; revocation
+deletes it and is idempotent. The token is 32 random bytes encoded as base64url
+with the `rfwf_` prefix, and only its SHA-256 hex digest is stored in
+`watchdog_feed_tokens`; the raw token and hash are never logged. The frontend
+Nginx access log masks the feed path as
+`/api/v1/feeds/watchdogs/<redacted>.atom`, the feed location disables Nginx
+error logging to avoid echoing the token on upstream failures, and API request
+tracing spans also redact the token; proxy logs outside those layers must be
+restricted and masked as noted in
+[`deploy/coolify.md`](deploy/coolify.md#4-api). The public feed
+is intentionally outside session auth and CSRF, validates the token shape
+(`^rfwf_[A-Za-z0-9_-]{40,100}$`), answers `404` with the JSON error envelope
+for invalid, unknown, rotated, or revoked tokens, updates `last_used_at`, and
+returns at most 50 recent alert events for the owner, newest first. It never
+includes `target_endpoint`, `payload`, `dedupe_key`, or `user_id`. The response
+is Atom 1.0 XML (`application/atom+xml; charset=utf-8`,
+`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`) with `<feed
+xml:lang="pl">`, `<title>RF Platform — alerty</title>`,
+`<id>urn:rf-platform:feeds:watchdogs</id>`, a self link, and entries with
+`<id>urn:rf-platform:alert:{uuid}</id>`, escaped title/body, RFC3339 timestamp,
+`<author><name>RF Platform</name></author>`, and an alternate deep link:
+`STATION`/`CHANNEL` → `/map?station=<id>`, `REPEATER` →
+`/map?live=repeater%3A<id>`, `BTS_SITE` → `/bts?site=<encoded site_key>`, and
+`TEST`/other → `/watchdogs`. XML escaping drops XML 1.0-invalid control
+characters before applying the shared `xml_escape` helper. When the API has
+`PUBLIC_BASE_URL` configured, the self and alternate links are absolute with
+that origin; otherwise they remain relative paths.
 
 ### Local watchdog commands
 
@@ -1891,7 +2108,10 @@ make watchdog-once
 ```
 
 `watchdog-once` is a manual smoke/operations helper, not part of `make smoke`.
-The test suite uses local mock servers and never contacts Discord or Telegram.
+The test suite uses local mock servers and never contacts Discord, Telegram, or a
+real push service. WebPush tests generate throwaway VAPID/subscription keys at
+runtime and send through a test-only sender wrapper against localhost; the
+production endpoint allowlist is not weakened.
 
 Watchdog environment variables:
 
@@ -1901,6 +2121,9 @@ Watchdog environment variables:
 | `API_BASE_URL` | API base URL for health probes, default `http://api:8080`. |
 | `PUBLIC_BASE_URL` | Public frontend origin used in alert deep links, default `http://localhost:5173`; in production it must be a public `https://` origin, and empty, localhost, loopback, or private addresses are rejected. |
 | `RF_ENV` | `development` (default) or `production`. With `production`, the watchdog refuses to start unless `PUBLIC_BASE_URL` is a public `https://` origin. An explicitly empty `RF_ENV=` is rejected. |
+| `WEBPUSH_VAPID_PUBLIC_KEY` | Base64url VAPID public key shared with the API; empty locally, Coolify only in production. |
+| `WEBPUSH_VAPID_PRIVATE_KEY` | Base64url VAPID private key for signing push requests; secret, Coolify only, redacted from `Debug`. |
+| `WEBPUSH_SUBJECT` | Optional VAPID contact URI (`mailto:...`) used as the `sub` claim. |
 | `WATCHDOG_HEALTHCHECK_URL` | Optional external dead-man switch URL pinged after every completed health pass; a failed ping only warns. |
 | `TELEGRAM_BOT_TOKEN` | Bot token for Telegram delivery; secret, Coolify only. |
 | `WATCHDOG_ADMIN_DISCORD_WEBHOOK` | Admin health-alert Discord webhook; secret, Coolify only. |
@@ -1946,8 +2169,10 @@ Secrets belong in Coolify, never in the repository. See
 ## API
 
 The API is private: **all routes require an authenticated session**, except
-`GET /health`, `GET /ready`, and `POST /api/v1/auth/login`. There is no public
-data endpoint.
+`GET /health`, `GET /ready`, `POST /api/v1/auth/login`, and the public
+token-gated Atom feed `GET /api/v1/feeds/watchdogs/{token}.atom`. The token in
+the feed path is the only credential; invalid, unknown, rotated, or revoked
+tokens return `404`. There is no other public data endpoint.
 
 ### Health and readiness
 
@@ -1957,7 +2182,7 @@ data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `45`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `51`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is
@@ -2526,14 +2751,181 @@ stops when the tab is hidden.
 | `POST` | `/api/v1/watchdogs/{id}/test` | Queue a `TEST` alert; `202`; at most once per minute. |
 | `GET` | `/api/v1/watchdogs/{id}/events` | Recent alert events for one watchdog; owner or admin. |
 | `GET` | `/api/v1/watchdogs/events` | Recent alert events across the caller's watchdogs. |
+| `GET` | `/api/v1/watchdogs/feed-token` | Atom feed token status `{ enabled, created_at, last_used_at }`; never returns the token or hash. Requires session auth. |
+| `POST` | `/api/v1/watchdogs/feed-token` | Create or rotate the caller's Atom feed token; `201` with `{ token, feed_path, created_at }`, where `token` is returned only in this response. Requires session auth and CSRF. |
+| `DELETE` | `/api/v1/watchdogs/feed-token` | Revoke the caller's Atom feed token; `204`, idempotent. Requires session auth and CSRF. |
+| `GET` | `/api/v1/feeds/watchdogs/{token}.atom` | Public Atom 1.0 feed of up to 50 recent alerts for the token owner; no session/CSRF; `404` JSON error envelope for invalid, unknown, rotated, or revoked tokens; always `Cache-Control: no-store`. |
+| `GET` | `/api/v1/push/config` | `{ enabled, vapid_public_key }`; the public key is returned only when both VAPID keys are configured and valid. Requires session auth. |
+| `GET` | `/api/v1/push/subscriptions` | `{"items":[...]}` summaries `{ id, endpoint_host, created_at, last_success_at, last_failure_at, failure_count }`; never the full endpoint, p256dh, or auth. Requires session auth. |
+| `POST` | `/api/v1/push/subscriptions` | Register or refresh `{ endpoint, keys: { p256dh, auth }, user_agent? }`; `201` summary. `503 webpush_not_configured` when VAPID is disabled, `422 invalid_push_subscription` for a non-HTTPS/non-allowlisted endpoint or invalid keys, and `409 push_subscription_limit_reached` above 10 subscriptions per user. Requires session auth and CSRF. |
+| `DELETE` | `/api/v1/push/subscriptions/{id}` | Delete an owned subscription; `204`; another user's id is `404`. Requires session auth and CSRF. |
+| `POST` | `/api/v1/push/unsubscribe` | Delete the caller's subscription by `{ endpoint }` for logout; `204` idempotent. Requires session auth and CSRF. |
+| `GET` | `/api/v1/events/stream` | Authenticated SSE stream (`text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`, never compressed): first `event: ready` with `{"connected":true}`, then `event: alert` with the caller's own alerts `{ id, watchdog_id, event_type, entity_type, entity_id, status, title, created_at }` (no `user_id`, `body`, `payload`, `dedupe_key`, or endpoints); slow consumers receive `event: lagged` with `{}`; 15 s keep-alive comments. Requires session auth. |
 
-Create/update accepts `name`, `channel_type` (`DISCORD_WEBHOOK` or `TELEGRAM`),
-`target_endpoint`, `center`, `radius_meters`, `teryt_code`, `freq_min_hz`,
-`freq_max_hz`, `event_types`, and `is_active`. At least one target filter is
-required; radius is 100–500,000 m; TERYT is 2–7 digits; frequency bounds are
-positive and ordered. `WEBPUSH` is rejected with `422`. `target_endpoint` is
+Create/update accepts `name`, `channel_type` (`DISCORD_WEBHOOK`, `TELEGRAM`, or
+`WEBPUSH`),
+`target_endpoint`, `center`, `radius_meters`, `teryt_code`, `station_id`,
+`bts_site_key`, `freq_min_hz`, `freq_max_hz`, `event_types`, `is_active`,
+`quiet_hours_start_min`, `quiet_hours_end_min`, `quiet_hours_timezone`,
+`digest_enabled`, and `digest_hour`. Quiet hours must be both set or both null,
+0–1439 with distinct start and end; `quiet_hours_timezone` only accepts
+`Europe/Warsaw` (the default); `digest_hour` is 0–23 (default 8) and
+`digest_enabled` defaults to false. On PATCH both quiet bounds set to `null`
+clear the window and omitted keys stay unchanged.
+At least one target filter (`center`, `teryt_code`, `freq_min_hz`, `station_id`,
+or `bts_site_key`) is required; radius is 100–500,000 m; TERYT is 2–7 digits;
+frequency bounds are positive and ordered. `station_id` must exist in `stations`
+otherwise `400 station_not_found`; `bts_site_key` is trimmed, must match
+`^(uke:[0-9a-f]{16}|cell:[0-9]+)$` otherwise `422 invalid_bts_site_key`, and
+must exist in the current `bts_sites` layer otherwise `400 bts_site_not_found`.
+The targets compose with AND semantics; station and BTS targets may be combined
+or used alongside area/TERYT/frequency filters. On PATCH an omitted target
+stays unchanged and an explicit `null` clears it (clearing the last target is
+rejected). `WEBPUSH` watchdogs have no `target_endpoint`: a supplied value is
+ignored and normalized to `""`, omitting it is valid, and summaries always
+return `target_endpoint: null` for `WEBPUSH`. Delivery goes to the owner's
+registered push subscriptions. Summaries include `station_id`,
+`station_name` (`COALESCE(station_name, callsign)` from the current station),
+`bts_site_key`, `bts_operator_key` from the current derived site,
+`quiet_hours_start_min`, `quiet_hours_end_min`, `quiet_hours_timezone`,
+`digest_enabled`, `digest_hour`, and `last_digest_at`, resolved without
+selecting raw source payloads. For Discord/Telegram `target_endpoint` is
 returned only to the owner and is masked for other admins. Alert-event
 responses never include endpoints, payloads, or dedupe keys.
+
+### Real-time alert stream (SSE)
+
+`GET /api/v1/events/stream` keeps an authenticated same-origin `EventSource`
+open for the signed-in user. The API process runs one PostgreSQL `PgListener`
+(`spawn_alert_listener`, started in `main` and never in test `app()`) that
+subscribes to the `rf_alert_events` channel and reconnects with exponential
+backoff from 1 s to 30 s on errors. The 0051 trigger emits only the small
+public alert envelope on inserts and status changes; the listener parses it
+into `AlertNotification` and publishes to an in-process broadcast hub
+(capacity 256). On connect the stream sends `event: ready` with
+`data: {"connected":true}`; matching alerts are filtered by `user_id` before
+serialization into `AlertStreamEvent` (no `user_id`, `body`, `payload`,
+`dedupe_key`, or endpoint), slow receivers get `event: lagged` with
+`data: {}`, and keep-alive comments (`keep-alive`) are sent every 15 s.
+Responses are
+`text/event-stream` with `Cache-Control: no-cache` and
+`X-Accel-Buffering: no`; the compression layer explicitly excludes
+`text/event-stream` so streams are never gzipped or buffered. The frontend
+Nginx location disables proxy buffering/cache and extends the read/send
+timeouts to 1 h.
+
+The SPA consumes the stream in `src/features/events/useAlertStream.ts`,
+mounted once by `AlertStreamBridge` inside `RootLayout` under `AuthProvider`.
+It opens the same-origin `EventSource('/api/v1/events/stream')` only while a
+user is signed in, the browser supports `EventSource`, and
+`VITE_FIXTURE_MODE` is unset; fixture builds skip the connection entirely and
+the fixture server answers a stray `/api/v1/events/stream` with `204`. The
+`alert` handler ignores malformed or incomplete frames, deduplicates repeated
+ids across the latest 50 alerts, invalidates the `['watchdogs']`,
+`['watchdog-events']`, `['admin-alert-events']`, and `['notifications']`
+query caches (including the unread count), and shows a Sonner toast with the
+alert title, Polish event-type label, and a **Pokaż** action that navigates
+through `alertDeepLink`: BTS sites to `/bts?site=<encoded>`, stations and
+channels (the station UUID before `:` for `{station_id}:{channel_key}`) to
+`/map?station=<id>&layers=stations`, repeaters to
+`/map?live=repeater%3A<id>`, and `TEST`/unknown entities to `/watchdogs`.
+`error` marks the stream disconnected and leaves reconnection to the browser's
+native `EventSource` retry (no manual reconnect loop); `lagged` refetches the
+same query caches so missed events resync. Logout, a user change, or unmount
+closes the source. Existing polling (admin alert events, live/map layers, and
+propagation) remains unchanged as a fallback; SSE is additive.
+
+### WebPush delivery and security
+
+WebPush uses VAPID (`WEBPUSH_VAPID_PUBLIC_KEY`, `WEBPUSH_VAPID_PRIVATE_KEY`,
+optional `WEBPUSH_SUBJECT`) with AES-128-GCM encrypted JSON payloads
+`{ title, body, url, tag }` (truncated to at most 2 KB with an ellipsis) and a
+300-second TTL. Generate one key pair for both the API and watchdog with
+`npx web-push generate-vapid-keys` (or openssl; see
+[`deploy/coolify.md`](deploy/coolify.md#webpush-vapid-keys)); never commit real
+keys. The API serves the public key only to authenticated sessions and returns
+`enabled: false` (with a warning, never a crash) when the keys are incomplete
+or malformed; the private key is redacted from `Debug` and logs.
+
+Push endpoints are accepted only when they are `https://` URLs with no
+userinfo, no non-standard port, no IP literal, length 12–2048, and a host from
+the exact allowlist `fcm.googleapis.com`,
+`updates.push.services.mozilla.com`, `web.push.apple.com`, or
+`*.notify.windows.com`. p256dh must be 16–256 and auth 8–128 unpadded base64url
+characters. The watchdog re-validates the endpoint allowlist immediately before
+every send (SSRF defense-in-depth), and never logs endpoints, keys, or VAPID
+secrets. Each user may store at most 10 subscriptions; registration, password,
+and endpoint material are never returned by list responses (only
+`endpoint_host`). The browser and service worker require a secure context, so
+the frontend must be served over HTTPS in production.
+
+A `WEBPUSH` alert is sent to every subscription of the watchdog owner: any 2xx
+marks the event `SENT` and updates `last_success_at` (resetting
+`failure_count`); 404/410 deletes the stale subscription and continues; 5xx,
+timeouts, and network failures retry on the shared schedule (60 s, 5 min,
+15 min, 1 h, 6 h); 429 honors the provider `Retry-After`; other 4xx fail
+permanently. If no subscription exists the event is `SKIPPED`
+(`webpush_no_subscription`), if all subscriptions are gone it is `SKIPPED`
+(`webpush_subscription_gone`), and missing VAPID configuration fails the event
+with `webpush_not_configured`. A daily digest is delivered as one combined
+notification per subscription with the same retry/failure rules; `TEST`
+alerts bypass quiet hours and digests and exercise the same WebPush path.
+
+### Saved map views and favorites
+
+Both groups are authenticated personal data owned by the current user and
+return JSON with `Cache-Control: no-store`. Rows are scoped by the session
+user; another user's map-view id is a `404 map_view_not_found`, and favorites
+are keyed by `(user_id, entity_type, entity_key)` so two users can favorite the
+same entity independently. All mutations require the CSRF header.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/me/map-views` | List the current user's saved map views as `{"items":[...]}` ordered case-insensitively by name. |
+| `POST` | `/api/v1/me/map-views` | Create a view from `{"name","query"}`; `201` with the saved view. |
+| `PATCH` | `/api/v1/me/map-views/{id}` | Update `name` and/or `query`; `200` with the saved view. |
+| `DELETE` | `/api/v1/me/map-views/{id}` | Delete an owned view; `204`. |
+| `GET` | `/api/v1/me/favorites?entity_type=` | List the current user's favorites as `{"items":[...]}`; optional `entity_type` filter. |
+| `PUT` | `/api/v1/me/favorites/{entity_type}/{entity_key}` | Add a favorite idempotently (`201` created, `200` already present). |
+| `DELETE` | `/api/v1/me/favorites/{entity_type}/{entity_key}` | Remove a favorite idempotently (`204`, also when absent). |
+
+A saved view is `{id, name, query, created_at, updated_at}`. `name` is trimmed
+and must be 1–80 characters; duplicate names are rejected case-insensitively
+with `409 map_view_name_taken`. `query` must be at most 2000 characters, must
+not start with `?`, and may contain only the `MAP_SEARCH_PARAM_KEYS` allowlist
+from `frontend/src/features/map/mapSearch.ts`: `as_of`, `panel`, `station`,
+`live`, `bts`, `lat`, `lon`, `z`, `layers`, and `panel_closed` (the BTS `site`
+detail selection is session-only and not accepted). Unknown or duplicate keys
+return `422 invalid_view_query`; invalid names return `422 invalid_view_name`;
+an empty PATCH returns `422 invalid_view_update`; invalid fields on PATCH use
+the same codes as create. Each user may save at most 50 views; exceeding the
+cap returns `409 map_view_limit_reached`.
+
+A favorite is `{entity_type, entity_key, label, subtitle, available,
+created_at}`. `entity_type` must be `STATION`, `BTS_SITE`, or `REPEATER`
+(otherwise `422 invalid_entity_type`). Keys are validated and normalized at
+write time: `STATION` and `REPEATER` use UUIDs (canonical lowercase), and
+`BTS_SITE` uses `^(uke:[0-9a-f]{16}|cell:[0-9]+)$`; malformed keys return
+`422 invalid_favorite_entity_key`. `PUT` requires the entity to currently exist
+in `stations`, `bts_sites`, or `live_repeaters` respectively, otherwise it
+returns `404 favorite_entity_not_found`. Repeating a `PUT` is idempotent
+(`200`, original `created_at`); each user may hold at most 200 favorites, with
+`409 favorite_limit_reached` for a new row past the cap. Labels are resolved at
+read time without selecting raw payloads: `STATION` uses
+`COALESCE(station_name, callsign, id)`, `BTS_SITE` uses `site_key` with
+`operator_key` as `subtitle`, and `REPEATER` uses
+`COALESCE(callsign, name, id)`; `subtitle` is `location_name` for stations and
+repeaters (nullable). If the underlying entity disappears (for example an
+expired/deleted live repeater or rebuilt BTS site), the favorite remains
+listed with `available=false` and `label`/`subtitle` null until the owner
+removes it. Favorites and views cascade when the owning user is deleted.
+
+The frontend exposes these APIs through the map top-left **Widoki** menu
+(save/rename/delete saved views plus BTS, Live, open-data, and amateur layer
+presets), star toggles on station, BTS, and repeater detail surfaces, the
+`/favorites` page under **Dane → Ulubione**, and a **Ulubione** card on the
+dashboard. Logout and session expiry clear the `['me', 'map-views']` and
+`['me', 'favorites']` query caches together with other non-auth data.
 
 ### Channel scanner
 

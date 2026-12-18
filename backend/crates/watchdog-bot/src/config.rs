@@ -96,6 +96,12 @@ pub struct Config {
     pub ingest_running_max: Duration,
     /// Ingest sources monitored for staleness (`WATCHDOG_INGEST_SOURCES`).
     pub ingest_sources: Vec<String>,
+    /// WebPush VAPID public key (`WEBPUSH_VAPID_PUBLIC_KEY`).
+    pub webpush_vapid_public_key: Option<String>,
+    /// WebPush VAPID private key (`WEBPUSH_VAPID_PRIVATE_KEY`, secret).
+    pub webpush_vapid_private_key: Option<String>,
+    /// WebPush VAPID subject (`WEBPUSH_SUBJECT`, usually `mailto:...`).
+    pub webpush_subject: Option<String>,
 }
 
 impl fmt::Debug for Config {
@@ -125,6 +131,15 @@ impl fmt::Debug for Config {
             .field("ingest_stale_after", &self.ingest_stale_after)
             .field("ingest_running_max", &self.ingest_running_max)
             .field("ingest_sources", &self.ingest_sources)
+            .field("webpush_vapid_public_key", &self.webpush_vapid_public_key)
+            .field(
+                "webpush_vapid_private_key",
+                &self
+                    .webpush_vapid_private_key
+                    .as_ref()
+                    .map(|_| "<redacted>"),
+            )
+            .field("webpush_subject", &self.webpush_subject)
             .finish()
     }
 }
@@ -141,6 +156,30 @@ impl Config {
             bail!("DATABASE_URL must be set");
         }
         Ok(self)
+    }
+
+    /// Whether WebPush delivery is configured and ready to sign requests.
+    /// Requires both VAPID keys and a plausible base64url public key
+    /// (>= 80 characters); incomplete or malformed configuration disables
+    /// WebPush without failing startup.
+    pub fn webpush_enabled(&self) -> bool {
+        let Some(public_key) = self
+            .webpush_vapid_public_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            return false;
+        };
+        let Some(private_key) = self
+            .webpush_vapid_private_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            return false;
+        };
+        valid_vapid_public_key(public_key) && valid_vapid_private_key(private_key)
     }
 
     /// Whether alert deep links still point at the localhost development UI.
@@ -240,6 +279,9 @@ impl Config {
             DEFAULT_INGEST_RUNNING_MAX_SECS,
         )?;
         let ingest_sources = parse_sources(lookup("WATCHDOG_INGEST_SOURCES"))?;
+        let webpush_vapid_public_key = non_empty(lookup("WEBPUSH_VAPID_PUBLIC_KEY"));
+        let webpush_vapid_private_key = non_empty(lookup("WEBPUSH_VAPID_PRIVATE_KEY"));
+        let webpush_subject = non_empty(lookup("WEBPUSH_SUBJECT"));
 
         let config = Self {
             database_url,
@@ -257,10 +299,38 @@ impl Config {
             ingest_stale_after,
             ingest_running_max,
             ingest_sources,
+            webpush_vapid_public_key,
+            webpush_vapid_private_key,
+            webpush_subject,
         };
         config.validate_for_environment()?;
+        if (config.webpush_vapid_public_key.is_some() || config.webpush_vapid_private_key.is_some())
+            && !config.webpush_enabled()
+        {
+            tracing::warn!(
+                "WebPush VAPID configuration is incomplete or invalid; WebPush delivery is disabled"
+            );
+        }
         Ok(config)
     }
+}
+
+/// Minimal base64url public key shape check matching the API configuration.
+pub(crate) fn valid_vapid_public_key(value: &str) -> bool {
+    let length = value.len();
+    (80..=512).contains(&length)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+/// A VAPID private key is a raw 32-byte P-256 scalar encoded as unpadded
+/// base64url (43 characters), matching `npx web-push generate-vapid-keys`.
+pub(crate) fn valid_vapid_private_key(value: &str) -> bool {
+    value.len() == 43
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 fn non_empty(raw: Option<String>) -> Option<String> {
@@ -405,6 +475,10 @@ mod tests {
         assert!(config.telegram_bot_token.is_none());
         assert!(config.admin_discord_webhook.is_none());
         assert!(config.admin_telegram_chat_id.is_none());
+        assert!(config.webpush_vapid_public_key.is_none());
+        assert!(config.webpush_vapid_private_key.is_none());
+        assert!(config.webpush_subject.is_none());
+        assert!(!config.webpush_enabled());
         assert_eq!(config.poll_interval, Duration::from_secs(60));
         assert_eq!(config.dispatch_interval, Duration::from_secs(10));
         assert_eq!(config.health_interval, Duration::from_secs(60));
@@ -755,6 +829,7 @@ mod tests {
                 "WATCHDOG_ADMIN_DISCORD_WEBHOOK",
                 "https://discord.com/api/webhooks/1/secret-webhook",
             ),
+            ("WEBPUSH_VAPID_PRIVATE_KEY", "secret-vapid-private-key"),
         ]))
         .expect("config");
 
@@ -764,5 +839,58 @@ mod tests {
         assert!(!debug.contains("secret-token"));
         assert!(!debug.contains("secret-webhook"));
         assert!(!debug.contains("secret-healthcheck-token"));
+        assert!(!debug.contains("secret-vapid-private-key"));
+    }
+
+    #[test]
+    fn webpush_config_requires_valid_complete_vapid_keys_and_redacts_private() {
+        let public = "B".repeat(87);
+        let private = format!("SUPERSECRET{}", "A".repeat(32));
+        assert_eq!(private.len(), 43);
+        let config = Config::from_lookup(lookup_from(&[
+            ("WEBPUSH_VAPID_PUBLIC_KEY", public.as_str()),
+            ("WEBPUSH_VAPID_PRIVATE_KEY", private.as_str()),
+            ("WEBPUSH_SUBJECT", "mailto:admin@example.test"),
+        ]))
+        .expect("webpush config");
+        assert!(config.webpush_enabled());
+        assert_eq!(
+            config.webpush_subject.as_deref(),
+            Some("mailto:admin@example.test")
+        );
+        let debug = format!("{config:?}");
+        assert!(debug.contains("<redacted>"));
+        assert!(!debug.contains(private.as_str()));
+        assert!(!debug.contains("SUPERSECRET"));
+
+        let cases = [
+            ("", ""),
+            (public.as_str(), ""),
+            ("", private.as_str()),
+            ("short", private.as_str()),
+            (&"B".repeat(79), private.as_str()),
+            (public.as_str(), "short"),
+            (public.as_str(), &"P".repeat(42)),
+            (public.as_str(), &"P".repeat(44)),
+            (public.as_str(), &format!("{}=", "P".repeat(42))),
+        ];
+        for (public_value, private_value) in cases {
+            let config = Config::from_lookup(lookup_from(&[
+                ("WEBPUSH_VAPID_PUBLIC_KEY", public_value),
+                ("WEBPUSH_VAPID_PRIVATE_KEY", private_value),
+            ]))
+            .expect("incomplete keys must not fail parsing");
+            assert!(
+                !config.webpush_enabled(),
+                "public={public_value:?} private={private_value:?} must disable WebPush"
+            );
+        }
+
+        let invalid = Config::from_lookup(lookup_from(&[
+            ("WEBPUSH_VAPID_PUBLIC_KEY", &format!("{}=", "B".repeat(86))),
+            ("WEBPUSH_VAPID_PRIVATE_KEY", private.as_str()),
+        ]))
+        .expect("invalid keys must not fail parsing");
+        assert!(!invalid.webpush_enabled());
     }
 }

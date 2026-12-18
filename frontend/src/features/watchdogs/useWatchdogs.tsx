@@ -10,6 +10,8 @@ import type {
   AlertEventsResponse,
   WatchdogCreateInput,
   WatchdogsResponse,
+  WatchdogFeedTokenCreated,
+  WatchdogFeedTokenStatus,
   WatchdogSummary,
   WatchdogUpdateInput,
 } from '@/types/api'
@@ -26,6 +28,10 @@ export {
 
 export const WATCHDOGS_QUERY_KEY = ['watchdogs'] as const
 export const WATCHDOG_EVENTS_QUERY_KEY = ['watchdog-events'] as const
+export const WATCHDOG_FEED_TOKEN_QUERY_KEY = [
+  ...WATCHDOGS_QUERY_KEY,
+  'feed-token',
+] as const
 
 export const DEFAULT_RADIUS_METERS = 50_000
 
@@ -122,5 +128,60 @@ export function useTestWatchdog() {
         method: 'POST',
       }),
     onSuccess: invalidate,
+  })
+}
+
+/** Metadata for the user's Atom feed token; the API never returns the token. */
+export function useWatchdogFeedToken() {
+  return useQuery<WatchdogFeedTokenStatus>({
+    queryKey: WATCHDOG_FEED_TOKEN_QUERY_KEY,
+    queryFn: ({ signal }) =>
+      apiFetch<WatchdogFeedTokenStatus>('/api/v1/watchdogs/feed-token', {
+        signal,
+      }),
+  })
+}
+
+export function useCreateWatchdogFeedToken() {
+  const queryClient = useQueryClient()
+
+  return useMutation<WatchdogFeedTokenCreated, ApiError, void>({
+    mutationFn: () =>
+      apiFetch<WatchdogFeedTokenCreated>('/api/v1/watchdogs/feed-token', {
+        method: 'POST',
+      }),
+    onSuccess: (created) => {
+      // Cache only public metadata: the raw token in the response is never
+      // stored in the query cache and cannot be recovered after a reload.
+      queryClient.setQueryData<WatchdogFeedTokenStatus>(
+        WATCHDOG_FEED_TOKEN_QUERY_KEY,
+        {
+          enabled: true,
+          created_at: created.created_at,
+          last_used_at: null,
+        },
+      )
+    },
+  })
+}
+
+export function useDeleteWatchdogFeedToken() {
+  const queryClient = useQueryClient()
+
+  return useMutation<void, ApiError, void>({
+    mutationFn: () =>
+      apiFetch<void>('/api/v1/watchdogs/feed-token', {
+        method: 'DELETE',
+      }),
+    onSuccess: () => {
+      queryClient.setQueryData<WatchdogFeedTokenStatus>(
+        WATCHDOG_FEED_TOKEN_QUERY_KEY,
+        {
+          enabled: false,
+          created_at: null,
+          last_used_at: null,
+        },
+      )
+    },
   })
 }

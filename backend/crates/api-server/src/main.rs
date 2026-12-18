@@ -93,7 +93,16 @@ async fn serve() -> anyhow::Result<()> {
             config.environment.is_production(),
         )?,
         config,
+        events: api_server::events::EventHub::default(),
     };
+
+    // The SSE stream is fed by one process-lifetime PostgreSQL listener. It
+    // reconnects with backoff on database errors; tests construct app() without
+    // spawning it so they never touch the shared database.
+    let _alert_listener = api_server::events::spawn_alert_listener(
+        state.config.database_url.clone(),
+        state.events.clone(),
+    );
 
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!("api-server listening on {bind}");

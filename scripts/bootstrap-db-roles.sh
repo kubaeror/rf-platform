@@ -223,6 +223,34 @@ GRANT SELECT ON TABLE bts_site_events TO rf_api;
 -- matcher only reads the table (see its grant list below). The D01 admin
 -- match overrides follow the same shape: API-owned CRUD (including the soft
 -- revoke UPDATE) with the generic-loop DML grant, matcher SELECT only.
+-- 0046 personal saved map views and user favorites are API-owned. The
+-- generic rf_api DML loop above grants SELECT/INSERT/UPDATE/DELETE on both
+-- tables and the rf_backup loop grants SELECT; every other service role is
+-- denied by its explicit list below. No new roles or sequences are needed.
+-- 0047 adds only columns and partial indexes to the existing watchdogs table;
+-- the existing watchdogs grants (rf_api/rf_watchdog DML, rf_backup SELECT)
+-- already cover them, so no additional grants are introduced. 0048 likewise
+-- only adds columns, defaults, and check constraints on watchdogs.
+-- 0049 watchdog_feed_tokens is API-owned: rf_api SELECT/INSERT/UPDATE/DELETE,
+-- rf_backup SELECT, PUBLIC and every other service role denied. The generic
+-- loops cover the same matrix; the explicit statements keep the new table's
+-- contract visible here as well. 0050 push_subscriptions is pinned below with
+-- its asymmetric watchdog grant.
+REVOKE ALL ON TABLE watchdog_feed_tokens FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE watchdog_feed_tokens TO rf_api;
+GRANT SELECT ON TABLE watchdog_feed_tokens TO rf_backup;
+REVOKE ALL ON TABLE watchdog_feed_tokens FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0050 push_subscriptions is API-owned registration data with watchdog-written
+-- delivery statistics. rf_api keeps DML; rf_watchdog may read subscriptions and
+-- record success/failure or remove a stale endpoint, but never INSERT; rf_backup
+-- gets SELECT; every other service role is denied.
+REVOKE ALL ON TABLE push_subscriptions FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE push_subscriptions TO rf_api;
+GRANT SELECT ON TABLE push_subscriptions TO rf_backup;
+GRANT SELECT, UPDATE, DELETE ON TABLE push_subscriptions TO rf_watchdog;
+REVOKE ALL ON TABLE push_subscriptions FROM
+    rf_ingestor, rf_live, rf_maint, rf_bts_matcher;
 -- PostGIS gives PUBLIC SELECT on its informational catalog views. They are
 -- not part of any service role's matrix; rf_api/rf_backup get their grants
 -- from the relation loops above.
@@ -389,6 +417,13 @@ GRANT EXECUTE ON FUNCTION
     public.record_network_site_state(),
     public.record_station_source_state()
 TO rf_api, rf_ingestor;
+-- 0051 alert notify trigger: SECURITY INVOKER and only pg_notify. The API and
+-- watchdog write alert_events and need EXECUTE; PUBLIC and all other service
+-- roles stay denied so a temporary-table trigger cannot invoke it.
+REVOKE EXECUTE ON FUNCTION public.notify_alert_event() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.notify_alert_event() TO rf_api, rf_watchdog;
+REVOKE EXECUTE ON FUNCTION public.notify_alert_event() FROM
+    rf_ingestor, rf_live, rf_backup, rf_maint, rf_bts_matcher;
 SQL
 
 echo "database roles bootstrapped"

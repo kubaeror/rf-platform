@@ -760,7 +760,7 @@ export interface WebSdrParams {
   offset?: number
 }
 
-export type WatchdogChannelType = 'DISCORD_WEBHOOK' | 'TELEGRAM'
+export type WatchdogChannelType = 'DISCORD_WEBHOOK' | 'TELEGRAM' | 'WEBPUSH'
 
 export type WatchdogEventType =
   | 'STATION_NEW'
@@ -787,10 +787,20 @@ export interface WatchdogSummary {
   center: GeoPoint | null
   radius_meters: number | null
   teryt_code: string | null
+  station_id: string | null
+  station_name: string | null
+  bts_site_key: string | null
+  bts_operator_key: string | null
   freq_min_hz: number | null
   freq_max_hz: number | null
   event_types: string[]
   is_active: boolean
+  quiet_hours_start_min: number | null
+  quiet_hours_end_min: number | null
+  quiet_hours_timezone: string
+  digest_enabled: boolean
+  digest_hour: number
+  last_digest_at: string | null
   last_fired_at: string | null
   created_at: string
   updated_at: string
@@ -803,10 +813,17 @@ export interface WatchdogCreateInput {
   center: GeoPoint | null
   radius_meters: number | null
   teryt_code: string | null
+  station_id: string | null
+  bts_site_key: string | null
   freq_min_hz: number | null
   freq_max_hz: number | null
   event_types: WatchdogEventType[]
   is_active: boolean
+  quiet_hours_start_min: number | null
+  quiet_hours_end_min: number | null
+  quiet_hours_timezone: string
+  digest_enabled: boolean
+  digest_hour: number
 }
 
 /**
@@ -820,10 +837,37 @@ export interface WatchdogUpdateInput {
   center?: GeoPoint | null
   radius_meters?: number | null
   teryt_code?: string | null
+  station_id?: string | null
+  bts_site_key?: string | null
   freq_min_hz?: number | null
   freq_max_hz?: number | null
   event_types?: WatchdogEventType[]
   is_active?: boolean
+  quiet_hours_start_min?: number | null
+  quiet_hours_end_min?: number | null
+  quiet_hours_timezone?: string
+  digest_enabled?: boolean
+  digest_hour?: number
+}
+
+/** WebPush availability and public VAPID key exposed to signed-in clients. */
+export interface PushConfigResponse {
+  enabled: boolean
+  vapid_public_key: string | null
+}
+
+/** One safe WebPush subscription summary; full endpoint/keys are never sent. */
+export interface PushSubscriptionSummary {
+  id: string
+  endpoint_host: string
+  created_at: string
+  last_success_at: string | null
+  last_failure_at: string | null
+  failure_count: number
+}
+
+export interface PushSubscriptionsResponse {
+  items: PushSubscriptionSummary[]
 }
 
 /** One row from the alert outbox as exposed to its owner or an admin. */
@@ -840,6 +884,35 @@ export interface AlertEventSummary {
   attempts: number
   sent_at: string | null
   error: string | null
+  created_at: string
+}
+
+/**
+ * One public SSE alert frame from `/api/v1/events/stream`. Deliberately omits
+ * `user_id`, `body`, `payload`, `dedupe_key`, and watchdog endpoints.
+ */
+export interface AlertStreamEvent {
+  id: string
+  watchdog_id: string
+  event_type: string
+  entity_type: string
+  entity_id: string
+  status: string
+  title: string
+  created_at: string
+}
+
+/** Status of the rotating per-user Atom alert feed token (never the token). */
+export interface WatchdogFeedTokenStatus {
+  enabled: boolean
+  created_at: string | null
+  last_used_at: string | null
+}
+
+/** One-time response from creating or rotating the Atom feed token. */
+export interface WatchdogFeedTokenCreated {
+  token: string
+  feed_path: string
   created_at: string
 }
 
@@ -2584,4 +2657,52 @@ export interface ExportResource {
 export interface ExportManifestResponse {
   generated_at: string
   resources: ExportResource[]
+}
+
+// ---------------------------------------------------------------------------
+// Wave 3 personal saved map views and favorites
+// ---------------------------------------------------------------------------
+
+/** One saved map view owned by the current user. `query` has no leading `?`. */
+export interface SavedMapView {
+  id: string
+  name: string
+  query: string
+  created_at: string
+  updated_at: string
+}
+
+export interface SavedMapViewsResponse {
+  items: SavedMapView[]
+}
+
+export interface CreateSavedMapViewInput {
+  name: string
+  query: string
+}
+
+export interface UpdateSavedMapViewInput {
+  name?: string
+  query?: string
+}
+
+/** Entity kinds that support personal favorites. */
+export type FavoriteEntityType = 'STATION' | 'BTS_SITE' | 'REPEATER'
+
+/**
+ * One favorite owned by the current user. `label`, `subtitle`, and `available`
+ * are resolved at read time from the current entity; raw source payloads are
+ * never returned. An unavailable entity keeps its row until removed.
+ */
+export interface FavoriteItem {
+  entity_type: FavoriteEntityType
+  entity_key: string
+  label: string | null
+  subtitle: string | null
+  available: boolean
+  created_at: string
+}
+
+export interface FavoritesResponse {
+  items: FavoriteItem[]
 }

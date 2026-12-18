@@ -71,6 +71,9 @@ async function checkAllRoutes(page: import('@playwright/test').Page) {
       await expect(
         page.getByRole('button', { name: 'Szukaj i filtruj' }),
       ).toBeVisible()
+      await expect(
+        page.getByRole('button', { name: 'Widoki' }),
+      ).toBeVisible()
     }
 
     await expectNoHorizontalOverflow(page)
@@ -129,6 +132,22 @@ async function checkSearchPalette(page: import('@playwright/test').Page) {
   await dialog.getByRole('combobox').fill('Warszawa')
   await expect(dialog.getByRole('option').first()).toBeVisible()
   await expectNoHorizontalOverflow(page)
+}
+
+async function checkLocalDataDialog(page: import('@playwright/test').Page) {
+  await gotoFixture(page, '/bts')
+  await waitForRouteReady(page, { heading: 'BTS — stacje bazowe' })
+  await page
+    .getByRole('button', { name: 'Menu użytkownika: anna, Administrator' })
+    .click()
+  await page.getByRole('menuitem', { name: 'Dane lokalne' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Dane lokalne' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByTestId('cache-stats')).toBeVisible()
+  await expectNoHorizontalOverflow(page)
+  await expectNoSeriousAxeViolations(page)
+  await dialog.getByRole('button', { name: 'Zamknij' }).click()
+  await expect(dialog).toHaveCount(0)
 }
 
 test.describe('hard viewport overflow coverage', () => {
@@ -224,6 +243,28 @@ test.describe('hard viewport overflow coverage', () => {
     )
     await prepareFixturePage(page, { auth: true })
     await checkSearchPalette(page)
+  })
+
+  test('local data dialog fits at 360x800', async ({ page }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await checkLocalDataDialog(page)
+    issues.expectClean()
+  })
+
+  test('local data dialog fits at 1024x768', async ({ page }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-desktop-1024',
+      'Runs in the dedicated 1024px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await checkLocalDataDialog(page)
+    issues.expectClean()
   })
 
   test('station comparison panel fits at 360x800', async ({

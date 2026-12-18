@@ -10,6 +10,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { RouteErrorPage } from '@/app/RouteErrorPage'
 import { AuthProvider } from '@/features/auth/AuthProvider'
+import { AlertStreamBridge } from '@/features/events/AlertStreamBridge'
 import { LoginPage } from '@/features/auth/LoginPage'
 import { RequireAdmin } from '@/features/auth/RequireAdmin'
 import { RequireAuth } from '@/features/auth/RequireAuth'
@@ -69,6 +70,11 @@ const AnalyticsPage = lazy(() =>
 const ChangesPage = lazy(() =>
   import('@/features/changes/ChangesPage').then((module) => ({
     default: module.ChangesPage,
+  })),
+)
+const FavoritesPage = lazy(() =>
+  import('@/features/favorites/FavoritesPage').then((module) => ({
+    default: module.FavoritesPage,
   })),
 )
 const DataDumpPage = lazy(() =>
@@ -227,6 +233,7 @@ function RootLayout() {
   return (
     <AuthProvider>
       <DocumentTitle />
+      <AlertStreamBridge />
       <Outlet />
     </AuthProvider>
   )
@@ -334,6 +341,10 @@ export const appRoutes: RouteObject[] = [
               pageRoute('/changes', <ChangesPage />, {
                 title: 'Zmiany',
                 breadcrumb: 'Zmiany',
+              }),
+              pageRoute('/favorites', <FavoritesPage />, {
+                title: 'Ulubione',
+                breadcrumb: 'Ulubione',
               }),
               pageRoute('/export', <DataDumpPage />, {
                 title: 'Zrzut danych',

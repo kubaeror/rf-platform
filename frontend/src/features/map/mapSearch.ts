@@ -508,3 +508,26 @@ export function stripMapSessionParams(search: string): string {
 
   return params.toString()
 }
+
+const MAP_SEARCH_PARAM_KEY_SET = new Set<string>(MAP_SEARCH_PARAM_KEYS)
+
+/**
+ * Keep only durable map search params for a saved view. Values are preserved
+ * as-is; BTS `site`, unknown keys, and duplicate keys are dropped because the
+ * backend allowlist (`ALLOWED_VIEW_KEYS`) rejects them.
+ */
+export function savedViewQueryFromSearch(search: string): string {
+  const params = new URLSearchParams(search)
+  const seen = new Set<string>()
+  const filtered = new URLSearchParams()
+
+  for (const [key, value] of params) {
+    if (!MAP_SEARCH_PARAM_KEY_SET.has(key) || seen.has(key)) {
+      continue
+    }
+    seen.add(key)
+    filtered.append(key, value)
+  }
+
+  return filtered.toString()
+}

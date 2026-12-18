@@ -8,6 +8,7 @@ import { SidebarNav } from '@/components/layout/sidebar-nav'
 import { ShellMainContext } from '@/components/layout/shell-main-context'
 import { UserMenu } from '@/components/layout/user-menu'
 import { Button } from '@/components/ui/button'
+import { OfflineBanner } from '@/features/cache/OfflineBanner'
 import { SearchPalette, useSearchPaletteShortcut } from '@/features/search/SearchPalette'
 import { ThemeToggle } from '@/theme/ThemeToggle'
 import { useTheme } from '@/theme/ThemeProvider'
@@ -135,6 +136,7 @@ export function AppShell({ children }: AppShellProps) {
       </aside>
 
       <div className="flex min-h-dvh min-w-0 flex-1 flex-col">
+        <OfflineBanner />
         <header
           role="banner"
           className="sticky top-0 z-30 flex h-14 shrink-0 items-center gap-2 border-b border-border bg-background/95 px-3 backdrop-blur supports-backdrop-filter:bg-background/80 sm:px-4 lg:px-6"

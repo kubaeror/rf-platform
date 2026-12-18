@@ -7,6 +7,7 @@ import { SidebarNav } from '@/components/layout/sidebar-nav'
 import { ShellMainContext } from '@/components/layout/shell-main-context'
 import { UserMenu } from '@/components/layout/user-menu'
 import { Button } from '@/components/ui/button'
+import { OfflineBanner } from '@/features/cache/OfflineBanner'
 import { SearchPalette, useSearchPaletteShortcut } from '@/features/search/SearchPalette'
 import { ThemeToggle } from '@/theme/ThemeToggle'
 import { useTheme } from '@/theme/ThemeProvider'
@@ -108,43 +109,47 @@ export function MapShell({ children, overlay, className }: MapShellProps) {
         </div>
       </aside>
 
-      <div className="relative flex min-h-0 min-w-0 flex-1">
-        <header
-          role="banner"
-          className="absolute top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-30 flex items-center gap-1 rounded-lg border border-border bg-background/90 p-1 shadow-sm backdrop-blur supports-backdrop-filter:bg-background/75"
-        >
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            aria-label="Szukaj (Ctrl+K)"
-            onClick={openSearch}
-          >
-            <Search aria-hidden="true" />
-            <span className="hidden sm:inline">Szukaj</span>
-          </Button>
-          <ThemeToggle />
-          <UserMenu />
-        </header>
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        <OfflineBanner />
 
-        <ShellMainContext.Provider value={true}>
-          <main
-            id="main-content"
-            tabIndex={-1}
-            className="relative min-h-0 min-w-0 flex-1 overflow-hidden outline-none"
+        <div className="relative flex min-h-0 min-w-0 flex-1">
+          <header
+            role="banner"
+            className="absolute top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-30 flex items-center gap-1 rounded-lg border border-border bg-background/90 p-1 shadow-sm backdrop-blur supports-backdrop-filter:bg-background/75"
           >
-            {children ?? <Outlet />}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-label="Szukaj (Ctrl+K)"
+              onClick={openSearch}
+            >
+              <Search aria-hidden="true" />
+              <span className="hidden sm:inline">Szukaj</span>
+            </Button>
+            <ThemeToggle />
+            <UserMenu />
+          </header>
 
-            {overlay ? (
-              <div
-                data-testid="map-overlay-slot"
-                className="pointer-events-none absolute inset-0 z-20"
-              >
-                {overlay}
-              </div>
-            ) : null}
-          </main>
-        </ShellMainContext.Provider>
+          <ShellMainContext.Provider value={true}>
+            <main
+              id="main-content"
+              tabIndex={-1}
+              className="relative min-h-0 min-w-0 flex-1 overflow-hidden outline-none"
+            >
+              {children ?? <Outlet />}
+
+              {overlay ? (
+                <div
+                  data-testid="map-overlay-slot"
+                  className="pointer-events-none absolute inset-0 z-20"
+                >
+                  {overlay}
+                </div>
+              ) : null}
+            </main>
+          </ShellMainContext.Provider>
+        </div>
       </div>
 
       <MobileBottomNav onSearchOpen={openSearch} />

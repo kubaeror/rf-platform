@@ -3,6 +3,7 @@ pub mod auth;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod events;
 pub mod export;
 pub mod export_datasets;
 pub mod manual_store;
@@ -22,7 +23,8 @@ use axum::response::{Json, Response};
 use axum::routing::get;
 use serde_json::{Value, json};
 use tower_http::compression::CompressionLayer;
-use tower_http::trace::TraceLayer;
+use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
+use tower_http::trace::{MakeSpan, TraceLayer};
 
 pub use auth::{
     CSRF_COOKIE, SESSION_COOKIE, clear_cookie, cookie_value, csrf_cookie, hash_password,
@@ -38,7 +40,7 @@ pub use models::{CurrentUser, Role};
 /// `/ready` refuses to report ready while the database is behind it, so an API
 /// is never sent traffic against an older schema. Update this constant in the
 /// same change that adds a migration under `backend/migrations`.
-pub const EXPECTED_SCHEMA_VERSION: i64 = 45;
+pub const EXPECTED_SCHEMA_VERSION: i64 = 51;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -46,6 +48,7 @@ pub struct AppState {
     pub redis: deadpool_redis::Pool,
     pub config: Arc<ApiConfig>,
     pub manual_store: manual_store::ManualImportStore,
+    pub events: events::EventHub,
 }
 
 impl AppState {
@@ -86,6 +89,7 @@ impl AppState {
                 .expect("redis pool"),
             config,
             manual_store: manual_store::ManualImportStore::in_memory(),
+            events: events::EventHub::default(),
         }
     }
 }
@@ -124,11 +128,15 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::satellites::router())
         .merge(routes::propagation::router())
         .merge(routes::watchdogs::router())
+        .merge(routes::events::router())
+        .merge(routes::watchdog_feed::management_router())
+        .merge(routes::push::router())
         .merge(routes::environment::router())
         .merge(routes::analytics::router())
         .merge(routes::nearby::router())
         .merge(routes::search::router())
         .merge(routes::data_sources::router())
+        .merge(routes::me::router())
         .merge(admin)
         .route_layer(middleware::from_fn(require_csrf))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
@@ -137,11 +145,35 @@ pub fn app(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/ready", get(ready))
         .merge(routes::auth::public_router())
+        .merge(routes::watchdog_feed::public_router())
         .merge(protected)
         .with_state(state)
-        .layer(TraceLayer::new_for_http())
-        .layer(CompressionLayer::new())
+        .layer(TraceLayer::new_for_http().make_span_with(RedactingMakeSpan))
+        // SSE must stream unbuffered: never compress text/event-stream even
+        // when a client offers gzip/br. DefaultPredicate already excludes SSE;
+        // combining with NotForContentType::SSE makes the requirement explicit.
+        .layer(
+            CompressionLayer::new()
+                .compress_when(DefaultPredicate::new().and(NotForContentType::SSE)),
+        )
         .layer(middleware::from_fn(no_store_json))
+}
+
+/// Request tracing span mirroring tower-http's default DEBUG fields, but with
+/// the public Atom feed bearer token redacted from the logged URI.
+#[derive(Clone, Debug, Default)]
+struct RedactingMakeSpan;
+
+impl<B> MakeSpan<B> for RedactingMakeSpan {
+    fn make_span(&mut self, request: &axum::http::Request<B>) -> tracing::Span {
+        let uri = routes::watchdog_feed::redact_feed_token_uri(&request.uri().to_string());
+        tracing::debug_span!(
+            "request",
+            method = %request.method(),
+            uri = %uri,
+            version = ?request.version(),
+        )
+    }
 }
 
 /// Marks JSON responses as non-cacheable while leaving MVT tiles untouched.

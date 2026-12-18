@@ -1,4 +1,6 @@
 import { getCsrfToken } from './csrf'
+import { getOfflineCacheEpoch } from './offlineCacheEpoch'
+import { cachePolicyForApiPath } from './offlineCachePolicy'
 
 export const UNAUTHORIZED_EVENT = 'rf:unauthorized'
 
@@ -14,6 +16,72 @@ export interface ApiFetchOptions {
   query?: object
   body?: unknown
   signal?: AbortSignal
+  /** Set `false` to bypass the allowlisted offline cache for a GET. */
+  cache?: boolean
+}
+
+const REQUEST_TIMEOUT_MS = 9_000
+const GATEWAY_FALLBACK_STATUSES = new Set([502, 503, 504])
+
+let offlineApiCacheLoader: Promise<typeof import('./offlineApiCache')> | null =
+  null
+
+function loadOfflineApiCache(): Promise<typeof import('./offlineApiCache')> {
+  if (!offlineApiCacheLoader) {
+    offlineApiCacheLoader = import('./offlineApiCache').catch((error) => {
+      offlineApiCacheLoader = null
+      throw error
+    })
+  }
+  return offlineApiCacheLoader
+}
+
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException('Aborted', 'AbortError')
+}
+
+async function readOfflineFallback(
+  path: string,
+  query: object | undefined,
+  signal: AbortSignal | undefined,
+): Promise<{
+  key: string
+  cachedAt: number
+  data: unknown
+} | null> {
+  try {
+    const cacheMod = await loadOfflineApiCache()
+    const hit = await cacheMod.readOfflineApiCacheForRequest(path, query)
+    if (signal?.aborted) {
+      throw abortReason(signal)
+    }
+    return hit
+  } catch {
+    if (signal?.aborted) {
+      throw abortReason(signal)
+    }
+    return null
+  }
+}
+
+function dispatchCacheHit(
+  key: string,
+  path: string,
+  cachedAt: number,
+): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('rf:cache-hit', {
+        detail: { key, path, cachedAt },
+      }),
+    )
+  }
+}
+
+function dispatchNetworkOk(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('rf:network-ok'))
+  }
 }
 
 /**
@@ -134,16 +202,107 @@ export async function apiFetch<T>(
     body = JSON.stringify(options.body)
   }
 
-  const response = await fetch(buildUrl(path, options.query), {
-    method,
-    headers,
-    body,
-    credentials: 'same-origin',
-    signal: options.signal,
-  })
+  const cachePolicy =
+    method === 'GET' && options.cache !== false
+      ? cachePolicyForApiPath(path)
+      : null
+  const cacheEpoch = cachePolicy ? getOfflineCacheEpoch() : undefined
+
+  const url = buildUrl(path, options.query)
+  if (
+    cachePolicy &&
+    typeof navigator !== 'undefined' &&
+    navigator.onLine === false
+  ) {
+    if (options.signal?.aborted) {
+      throw abortReason(options.signal)
+    }
+    const cached = await readOfflineFallback(path, options.query, options.signal)
+    if (cached) {
+      dispatchCacheHit(cached.key, path, cached.cachedAt)
+      return cached.data as T
+    }
+  }
+  const controller = new AbortController()
+  let timedOut = false
+  let timeoutId: ReturnType<typeof setTimeout> | undefined
+  if (cachePolicy) {
+    timeoutId = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, REQUEST_TIMEOUT_MS)
+  }
+  const callerSignal = options.signal
+  const onCallerAbort = () => {
+    if (callerSignal) {
+      controller.abort(abortReason(callerSignal))
+    }
+  }
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      onCallerAbort()
+    } else {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true })
+    }
+  }
+
+  let response: Response
+  try {
+    response = await fetch(url, {
+      method,
+      headers,
+      body,
+      credentials: 'same-origin',
+      signal: controller.signal,
+    })
+  } catch (error) {
+    if (timeoutId !== undefined) {
+      clearTimeout(timeoutId)
+    }
+    callerSignal?.removeEventListener('abort', onCallerAbort)
+
+    if (callerSignal?.aborted) {
+      throw abortReason(callerSignal)
+    }
+    if ((timedOut || error instanceof TypeError) && cachePolicy) {
+      const cached = await readOfflineFallback(
+        path,
+        options.query,
+        callerSignal,
+      )
+      if (cached) {
+        dispatchCacheHit(cached.key, path, cached.cachedAt)
+        return cached.data as T
+      }
+    }
+    throw error
+  }
+  if (timeoutId !== undefined) {
+    clearTimeout(timeoutId)
+  }
+  callerSignal?.removeEventListener('abort', onCallerAbort)
+
+  if (response.ok) {
+    dispatchNetworkOk()
+  }
 
   if (response.status === 401) {
     notifyUnauthorized()
+  }
+
+  if (GATEWAY_FALLBACK_STATUSES.has(response.status)) {
+    if (cachePolicy) {
+      const cached = await readOfflineFallback(
+        path,
+        options.query,
+        callerSignal,
+      )
+      if (cached) {
+        dispatchCacheHit(cached.key, path, cached.cachedAt)
+        return cached.data as T
+      }
+    }
+    throw await errorFromResponse(response)
   }
 
   if (!response.ok) {
@@ -159,7 +318,21 @@ export async function apiFetch<T>(
     return undefined as T
   }
 
-  return (await response.json()) as T
+  const data = (await response.json()) as T
+  if (cachePolicy && response.status === 200) {
+    void loadOfflineApiCache()
+      .then((cacheMod) =>
+        cacheMod.storeOfflineApiCacheForRequest(
+          path,
+          options.query,
+          url,
+          data,
+          cacheEpoch,
+        ),
+      )
+      .catch(() => {})
+  }
+  return data
 }
 
 /**

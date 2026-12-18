@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0045_expansion_time_analytics.sql.
+-- 0051_realtime_notify.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -584,7 +584,12 @@ DECLARE
         'watchdogs:watchdogs_channel_type_chk',
         'watchdogs:watchdogs_target_chk',
         'watchdogs:watchdogs_freq_chk',
-        'watchdogs:watchdogs_radius_chk'
+        'watchdogs:watchdogs_radius_chk',
+        'watchdogs:watchdogs_quiet_pair_chk',
+        'watchdogs:watchdogs_quiet_range_chk',
+        'watchdogs:watchdogs_quiet_diff_chk',
+        'watchdogs:watchdogs_quiet_tz_chk',
+        'watchdogs:watchdogs_digest_hour_chk'
     ];
     tbl text;
     con text;
@@ -7198,6 +7203,579 @@ BEGIN
 END
 $$;
 
+-- 0046: personal saved map views and user favorites.
+DO $$
+DECLARE
+    tbl text;
+    con text;
+    specs text[] := ARRAY[
+        'saved_map_views:saved_map_views_pkey:p',
+        'saved_map_views:saved_map_views_name_chk:c',
+        'saved_map_views:saved_map_views_query_len_chk:c',
+        'saved_map_views:saved_map_views_user_id_fkey:f',
+        'user_favorites:user_favorites_pkey:p',
+        'user_favorites:user_favorites_type_chk:c',
+        'user_favorites:user_favorites_key_chk:c',
+        'user_favorites:user_favorites_user_id_fkey:f'
+    ];
+    spec text;
+BEGIN
+    FOREACH tbl IN ARRAY ARRAY['saved_map_views', 'user_favorites'] LOOP
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+    END LOOP;
+
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND contype = split_part(spec, ':', 3)::"char"
+        ) THEN
+            RAISE EXCEPTION 'missing constraint %.%', tbl, con;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'saved_map_views_user_id_fkey'
+          AND conrelid = to_regclass('public.saved_map_views')
+          AND confrelid = to_regclass('public.users')
+          AND confdeltype = 'c'
+    ) OR NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'user_favorites_user_id_fkey'
+          AND conrelid = to_regclass('public.user_favorites')
+          AND confrelid = to_regclass('public.users')
+          AND confdeltype = 'c'
+    ) THEN
+        RAISE EXCEPTION 'saved view and favorite user foreign keys must cascade on delete';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'saved_map_views_user_name_lower_uq'
+          AND tc.relname = 'saved_map_views'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisunique
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'user_id'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%lower%'
+    ) THEN
+        RAISE EXCEPTION 'missing unique index saved_map_views_user_name_lower_uq on (user_id, lower(name))';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'saved_map_views_user_idx'
+          AND tc.relname = 'saved_map_views'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND pg_get_indexdef(i.indexrelid) LIKE '%(user_id, created_at DESC)%'
+    ) THEN
+        RAISE EXCEPTION 'missing index saved_map_views_user_idx on (user_id, created_at DESC)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'user_favorites_user_created_idx'
+          AND tc.relname = 'user_favorites'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND pg_get_indexdef(i.indexrelid) LIKE '%(user_id, created_at DESC)%'
+    ) THEN
+        RAISE EXCEPTION 'missing index user_favorites_user_created_idx on (user_id, created_at DESC)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger t
+        WHERE t.tgname = 'saved_map_views_set_updated_at'
+          AND t.tgrelid = to_regclass('public.saved_map_views')
+          AND NOT t.tgisinternal
+          AND t.tgfoid = 'public.set_updated_at()'::regprocedure
+          AND (t.tgtype & 1) = 1
+          AND (t.tgtype & 2) = 2
+          AND (t.tgtype & 16) = 16
+    ) THEN
+        RAISE EXCEPTION 'missing BEFORE UPDATE trigger saved_map_views_set_updated_at on saved_map_views';
+    END IF;
+END
+$$;
+
+-- 0047: watchdog station and derived BTS site targets. Both columns are
+-- nullable; station_id clears on station delete, bts_site_key has no foreign
+-- key because bts_sites is rebuilt by the matcher, and the target check still
+-- requires at least one filter alongside the new columns.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'watchdogs:station_id:uuid:YES',
+        'watchdogs:bts_site_key:text:YES'
+    ];
+    tbl text;
+    col text;
+    expected_type text;
+    expected_nullable text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        col := split_part(spec, ':', 2);
+        expected_type := split_part(spec, ':', 3);
+        expected_nullable := split_part(spec, ':', 4);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public'
+              AND c.table_name = tbl
+              AND c.column_name = col
+              AND c.data_type = expected_type
+              AND c.is_nullable = expected_nullable
+        ) THEN
+            RAISE EXCEPTION 'watchdogs.% must be % nullable=%', col, expected_type, expected_nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'watchdogs_station_id_fkey'
+          AND conrelid = to_regclass('public.watchdogs')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.stations')
+          AND confdeltype = 'n'
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (station_id) REFERENCES stations(id)%'
+    ) THEN
+        RAISE EXCEPTION 'missing foreign key watchdogs.station_id -> stations.id with ON DELETE SET NULL';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'watchdogs_target_chk'
+          AND conrelid = to_regclass('public.watchdogs')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%center_point IS NOT NULL%'
+          AND pg_get_constraintdef(oid) ILIKE '%teryt_code IS NOT NULL%'
+          AND pg_get_constraintdef(oid) ILIKE '%freq_min_hz IS NOT NULL%'
+          AND pg_get_constraintdef(oid) ILIKE '%station_id IS NOT NULL%'
+          AND pg_get_constraintdef(oid) ILIKE '%bts_site_key IS NOT NULL%'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs_target_chk must accept center, TERYT, frequency, station, or BTS site targets';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'watchdogs_station_idx'
+          AND tc.relname = 'watchdogs'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND i.indpred IS NOT NULL
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'station_id'
+          AND pg_get_expr(i.indpred, i.indrelid) ILIKE '%station_id IS NOT NULL%'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs_station_idx must be a partial index on (station_id) WHERE station_id IS NOT NULL';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'watchdogs_bts_site_idx'
+          AND tc.relname = 'watchdogs'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND i.indpred IS NOT NULL
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'bts_site_key'
+          AND pg_get_expr(i.indpred, i.indrelid) ILIKE '%bts_site_key IS NOT NULL%'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs_bts_site_idx must be a partial index on (bts_site_key) WHERE bts_site_key IS NOT NULL';
+    END IF;
+END
+$$;
+
+-- 0048: watchdog quiet hours and daily digest schedule. Quiet start/end are a
+-- paired nullable window of local minutes in Europe/Warsaw; digest settings
+-- default to disabled / 08:00 and last_digest_at is nullable until the bot's
+-- first due digest pass.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'watchdogs:quiet_hours_start_min:smallint:YES',
+        'watchdogs:quiet_hours_end_min:smallint:YES',
+        'watchdogs:quiet_hours_timezone:text:NO',
+        'watchdogs:digest_enabled:boolean:NO',
+        'watchdogs:digest_hour:smallint:NO',
+        'watchdogs:last_digest_at:timestamp with time zone:YES'
+    ];
+    tbl text;
+    col text;
+    expected_type text;
+    expected_nullable text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        col := split_part(spec, ':', 2);
+        expected_type := split_part(spec, ':', 3);
+        expected_nullable := split_part(spec, ':', 4);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public'
+              AND c.table_name = tbl
+              AND c.column_name = col
+              AND c.data_type = expected_type
+              AND c.is_nullable = expected_nullable
+        ) THEN
+            RAISE EXCEPTION 'watchdogs.% must be % nullable=%', col, expected_type, expected_nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'watchdogs'
+          AND column_name = 'quiet_hours_timezone'
+          AND column_default = '''Europe/Warsaw''::text'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs.quiet_hours_timezone must default to Europe/Warsaw';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'watchdogs'
+          AND column_name = 'digest_enabled'
+          AND column_default = 'false'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs.digest_enabled must default to false';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'watchdogs'
+          AND column_name = 'digest_hour'
+          AND column_default = '8'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs.digest_hour must default to 8';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'watchdogs_quiet_pair_chk'
+          AND conrelid = to_regclass('public.watchdogs')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%quiet_hours_start_min IS NULL%'
+          AND pg_get_constraintdef(oid) ILIKE '%quiet_hours_end_min IS NULL%'
+    ) THEN
+        RAISE EXCEPTION 'missing check constraint watchdogs_quiet_pair_chk';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'watchdogs_quiet_range_chk'
+          AND conrelid = to_regclass('public.watchdogs')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%quiet_hours_start_min >= 0%'
+          AND pg_get_constraintdef(oid) ILIKE '%quiet_hours_start_min <= 1439%'
+          AND pg_get_constraintdef(oid) ILIKE '%quiet_hours_end_min >= 0%'
+          AND pg_get_constraintdef(oid) ILIKE '%quiet_hours_end_min <= 1439%'
+    ) THEN
+        RAISE EXCEPTION 'missing check constraint watchdogs_quiet_range_chk';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'watchdogs_quiet_diff_chk'
+          AND conrelid = to_regclass('public.watchdogs')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%quiet_hours_start_min <> quiet_hours_end_min%'
+    ) THEN
+        RAISE EXCEPTION 'missing check constraint watchdogs_quiet_diff_chk';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'watchdogs_quiet_tz_chk'
+          AND conrelid = to_regclass('public.watchdogs')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%Europe/Warsaw%'
+    ) THEN
+        RAISE EXCEPTION 'missing check constraint watchdogs_quiet_tz_chk';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'watchdogs_digest_hour_chk'
+          AND conrelid = to_regclass('public.watchdogs')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%digest_hour >= 0%'
+          AND pg_get_constraintdef(oid) ILIKE '%digest_hour <= 23%'
+    ) THEN
+        RAISE EXCEPTION 'missing check constraint watchdogs_digest_hour_chk';
+    END IF;
+END
+$$;
+
+-- 0049: one rotating Atom feed token per user. Only the SHA-256 hex digest is
+-- stored; the primary key is user_id, token_hash is a unique char(64), and
+-- deleting a user cascades away the token.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'user_id:uuid:NO',
+        'token_hash:character:NO',
+        'created_at:timestamp with time zone:NO',
+        'last_used_at:timestamp with time zone:YES'
+    ];
+    col text;
+    expected_type text;
+    expected_nullable text;
+BEGIN
+    IF to_regclass('public.watchdog_feed_tokens') IS NULL THEN
+        RAISE EXCEPTION 'missing table watchdog_feed_tokens';
+    END IF;
+
+    FOREACH spec IN ARRAY specs LOOP
+        col := split_part(spec, ':', 1);
+        expected_type := split_part(spec, ':', 2);
+        expected_nullable := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public'
+              AND c.table_name = 'watchdog_feed_tokens'
+              AND c.column_name = col
+              AND c.data_type = expected_type
+              AND c.is_nullable = expected_nullable
+        ) THEN
+            RAISE EXCEPTION 'watchdog_feed_tokens.% must be % nullable=%',
+                col, expected_type, expected_nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'watchdog_feed_tokens'
+          AND column_name = 'token_hash'
+          AND character_maximum_length = 64
+    ) THEN
+        RAISE EXCEPTION 'watchdog_feed_tokens.token_hash must be char(64)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'watchdog_feed_tokens_pkey'
+          AND conrelid = to_regclass('public.watchdog_feed_tokens')
+          AND contype = 'p'
+          AND pg_get_constraintdef(oid) ILIKE 'PRIMARY KEY (user_id)%'
+    ) THEN
+        RAISE EXCEPTION 'watchdog_feed_tokens must use user_id as its primary key';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conrelid = to_regclass('public.watchdog_feed_tokens')
+          AND contype = 'u'
+          AND pg_get_constraintdef(oid) ILIKE 'UNIQUE (token_hash)%'
+    ) THEN
+        RAISE EXCEPTION 'watchdog_feed_tokens.token_hash must be unique';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conrelid = to_regclass('public.watchdog_feed_tokens')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.users')
+          AND confdeltype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE%'
+    ) THEN
+        RAISE EXCEPTION 'watchdog_feed_tokens.user_id must reference users(id) with ON DELETE CASCADE';
+    END IF;
+END
+$$;
+
+-- 0050: WebPush subscriptions. One endpoint per user with browser keys and
+-- delivery statistics; endpoint must be https, key lengths are bounded, and
+-- deleting a user cascades away subscriptions.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'id:uuid:NO',
+        'user_id:uuid:NO',
+        'endpoint:text:NO',
+        'p256dh:text:NO',
+        'auth:text:NO',
+        'user_agent:text:YES',
+        'created_at:timestamp with time zone:NO',
+        'last_success_at:timestamp with time zone:YES',
+        'last_failure_at:timestamp with time zone:YES',
+        'failure_count:integer:NO'
+    ];
+    col text;
+    expected_type text;
+    expected_nullable text;
+BEGIN
+    IF to_regclass('public.push_subscriptions') IS NULL THEN
+        RAISE EXCEPTION 'missing table push_subscriptions';
+    END IF;
+
+    FOREACH spec IN ARRAY specs LOOP
+        col := split_part(spec, ':', 1);
+        expected_type := split_part(spec, ':', 2);
+        expected_nullable := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public'
+              AND c.table_name = 'push_subscriptions'
+              AND c.column_name = col
+              AND c.data_type = expected_type
+              AND c.is_nullable = expected_nullable
+        ) THEN
+            RAISE EXCEPTION 'push_subscriptions.% must be % nullable=%',
+                col, expected_type, expected_nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'push_subscriptions'
+          AND column_name = 'failure_count'
+          AND column_default = '0'
+    ) THEN
+        RAISE EXCEPTION 'push_subscriptions.failure_count must default to 0';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'push_subscriptions_pkey'
+          AND conrelid = to_regclass('public.push_subscriptions')
+          AND contype = 'p'
+          AND pg_get_constraintdef(oid) ILIKE
+              'PRIMARY KEY (id)%'
+    ) THEN
+        RAISE EXCEPTION 'push_subscriptions must use id as its primary key';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'push_subscriptions_user_endpoint_uq'
+          AND conrelid = to_regclass('public.push_subscriptions')
+          AND contype = 'u'
+          AND pg_get_constraintdef(oid) ILIKE 'UNIQUE (user_id, endpoint)%'
+    ) THEN
+        RAISE EXCEPTION 'push_subscriptions must be unique per (user_id, endpoint)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'push_subscriptions_endpoint_chk'
+          AND conrelid = to_regclass('public.push_subscriptions')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%https://%'
+          AND pg_get_constraintdef(oid) ILIKE '%char_length(endpoint)%'
+          AND pg_get_constraintdef(oid) ILIKE '%12%'
+          AND pg_get_constraintdef(oid) ILIKE '%2048%'
+    ) THEN
+        RAISE EXCEPTION 'missing constraint push_subscriptions.push_subscriptions_endpoint_chk';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'push_subscriptions_keys_chk'
+          AND conrelid = to_regclass('public.push_subscriptions')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%char_length(p256dh)%'
+          AND pg_get_constraintdef(oid) ILIKE '%char_length(auth)%'
+    ) THEN
+        RAISE EXCEPTION 'missing constraint push_subscriptions.push_subscriptions_keys_chk';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'push_subscriptions_failure_chk'
+          AND conrelid = to_regclass('public.push_subscriptions')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%failure_count >= 0%'
+    ) THEN
+        RAISE EXCEPTION 'missing constraint push_subscriptions.push_subscriptions_failure_chk';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conrelid = to_regclass('public.push_subscriptions')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.users')
+          AND confdeltype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE%'
+    ) THEN
+        RAISE EXCEPTION 'push_subscriptions.user_id must reference users(id) with ON DELETE CASCADE';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'push_subscriptions_user_idx'
+          AND tc.relname = 'push_subscriptions'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'user_id'
+    ) THEN
+        RAISE EXCEPTION 'push_subscriptions_user_idx must be an index on (user_id)';
+    END IF;
+END
+$$;
+
 DO $$
 DECLARE
     seed record;
@@ -8181,6 +8759,84 @@ BEGIN
     IF (SELECT count(*) FROM worker_catalog) <> 39 THEN
         RAISE EXCEPTION 'expected 39 worker_catalog rows, found %',
             (SELECT count(*) FROM worker_catalog);
+    END IF;
+END
+$$;
+
+-- 0051: real-time alert NOTIFY trigger. The function is SECURITY INVOKER,
+-- emits only the public alert envelope on rf_alert_events, and the two
+-- AFTER triggers cover inserts and status changes on alert_events.
+DO $$
+DECLARE
+    fn_oid oid := to_regprocedure('public.notify_alert_event()');
+    fn_def text;
+    status_attnum smallint;
+BEGIN
+    IF fn_oid IS NULL THEN
+        RAISE EXCEPTION 'missing function notify_alert_event()';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE p.oid = fn_oid
+          AND n.nspname = 'public'
+          AND p.prorettype = 'trigger'::regtype
+          AND NOT p.prosecdef
+    ) THEN
+        RAISE EXCEPTION 'notify_alert_event() must be a SECURITY INVOKER trigger function';
+    END IF;
+
+    fn_def := pg_get_functiondef(fn_oid);
+    IF fn_def NOT LIKE '%pg_notify%'
+       OR fn_def NOT LIKE '%rf_alert_events%'
+       OR fn_def NOT LIKE '%NEW.user_id%'
+       OR fn_def NOT LIKE '%NEW.watchdog_id%'
+       OR fn_def NOT LIKE '%NEW.entity_id%'
+       OR fn_def NOT LIKE '%NEW.created_at%'
+    THEN
+        RAISE EXCEPTION 'notify_alert_event() must publish the public alert envelope on rf_alert_events';
+    END IF;
+    IF fn_def ~* '(NEW\.(body|payload|dedupe_key)|target_endpoint)' THEN
+        RAISE EXCEPTION 'notify_alert_event() must not copy body, payload, dedupe_key, or endpoint data';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger t
+        WHERE t.tgname = 'alert_events_notify_insert'
+          AND t.tgrelid = to_regclass('public.alert_events')
+          AND NOT t.tgisinternal
+          AND t.tgfoid = fn_oid
+          AND (t.tgtype & 1) = 1   -- FOR EACH ROW
+          AND (t.tgtype & 2) = 0   -- AFTER
+          AND (t.tgtype & 4) = 4   -- INSERT
+          AND t.tgattr = ''::int2vector
+    ) THEN
+        RAISE EXCEPTION 'missing AFTER INSERT trigger alert_events_notify_insert on public.alert_events';
+    END IF;
+
+    SELECT attnum::smallint INTO status_attnum
+    FROM pg_attribute
+    WHERE attrelid = to_regclass('public.alert_events')
+      AND attname = 'status'
+      AND NOT attisdropped;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger t
+        WHERE t.tgname = 'alert_events_notify_update'
+          AND t.tgrelid = to_regclass('public.alert_events')
+          AND NOT t.tgisinternal
+          AND t.tgfoid = fn_oid
+          AND (t.tgtype & 1) = 1   -- FOR EACH ROW
+          AND (t.tgtype & 2) = 0   -- AFTER
+          AND (t.tgtype & 16) = 16 -- UPDATE
+          AND t.tgattr IS NOT NULL
+          AND t.tgattr::text = status_attnum::text
+    ) THEN
+        RAISE EXCEPTION 'missing AFTER UPDATE OF status trigger alert_events_notify_update on public.alert_events';
     END IF;
 END
 $$;

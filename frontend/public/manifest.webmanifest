@@ -1,0 +1,31 @@
+{
+  "name": "RF Platform",
+  "short_name": "RF Platform",
+  "description": "RF Platform — prywatna analiza widma radiowego: stacje, kanały, BTS i alerty watchdogów.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#fafcfd",
+  "theme_color": "#004f6e",
+  "lang": "pl",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

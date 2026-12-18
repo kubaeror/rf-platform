@@ -87,8 +87,9 @@ pub enum DeliveryOutcome {
     Permanent(String),
 }
 
-/// Map a watchdog row to its delivery target. `WEBPUSH` and unknown channel
-/// types are not deliverable in Step 6.
+/// Map a watchdog row to its Discord/Telegram delivery target. `WEBPUSH` is
+/// handled separately by the dispatcher through the user's subscriptions, and
+/// unknown channel types are not deliverable.
 pub fn target_from_watchdog(watchdog: &WatchdogRow) -> Option<DeliveryTarget> {
     target_from_channel(&watchdog.channel_type, &watchdog.target_endpoint)
 }
@@ -123,6 +124,26 @@ pub async fn deliver(
     deliver_with_telegram_base(client, target, event, config, TELEGRAM_API_BASE).await
 }
 
+/// Deliver one pre-composed digest message through the same channel and
+/// retry/error classifier as a single alert.
+pub async fn deliver_digest(
+    client: &reqwest::Client,
+    target: &DeliveryTarget,
+    text: &str,
+    config: &Config,
+) -> DeliveryOutcome {
+    deliver_text(client, target, text, config).await
+}
+
+async fn deliver_text(
+    client: &reqwest::Client,
+    target: &DeliveryTarget,
+    text: &str,
+    config: &Config,
+) -> DeliveryOutcome {
+    deliver_text_with_telegram_base(client, target, text, config, TELEGRAM_API_BASE).await
+}
+
 async fn deliver_with_telegram_base(
     client: &reqwest::Client,
     target: &DeliveryTarget,
@@ -131,11 +152,20 @@ async fn deliver_with_telegram_base(
     telegram_api_base: &str,
 ) -> DeliveryOutcome {
     let text = message_text(event);
+    deliver_text_with_telegram_base(client, target, &text, config, telegram_api_base).await
+}
 
+async fn deliver_text_with_telegram_base(
+    client: &reqwest::Client,
+    target: &DeliveryTarget,
+    text: &str,
+    config: &Config,
+    telegram_api_base: &str,
+) -> DeliveryOutcome {
     match target {
         DeliveryTarget::Discord { webhook_url } => {
             let payload = json!({
-                "content": truncate_utf16(&text, DISCORD_MESSAGE_LIMIT),
+                "content": truncate_utf16(text, DISCORD_MESSAGE_LIMIT),
                 "allowed_mentions": {"parse": []},
             });
             match client.post(webhook_url).json(&payload).send().await {
@@ -161,7 +191,7 @@ async fn deliver_with_telegram_base(
             );
             let payload = json!({
                 "chat_id": chat_id,
-                "text": truncate_utf16(&text, TELEGRAM_MESSAGE_LIMIT),
+                "text": truncate_utf16(text, TELEGRAM_MESSAGE_LIMIT),
                 "disable_web_page_preview": true,
             });
             match client.post(endpoint).json(&payload).send().await {
@@ -217,7 +247,7 @@ async fn classify_response(response: reqwest::Response) -> DeliveryOutcome {
 /// Read at most [`MAX_RESPONSE_BODY_BYTES`] of an error response. The body is
 /// only used for a short description, so an unbounded `text()` is unnecessary
 /// and lets a bad endpoint exhaust dispatcher memory.
-async fn read_response_body(mut response: reqwest::Response) -> String {
+pub(crate) async fn read_response_body(mut response: reqwest::Response) -> String {
     let mut body = Vec::new();
     loop {
         if body.len() >= MAX_RESPONSE_BODY_BYTES {
@@ -359,7 +389,7 @@ fn transport_failure(error: &reqwest::Error) -> DeliveryOutcome {
     }
 }
 
-fn parse_retry_after(body: &str, header: Option<&str>) -> Duration {
+pub(crate) fn parse_retry_after(body: &str, header: Option<&str>) -> Duration {
     let value = serde_json::from_str::<Value>(body).ok();
 
     if let Some(milliseconds) = value
@@ -567,10 +597,18 @@ mod tests {
             center: None,
             radius_meters: None,
             teryt_code: None,
+            station_id: None,
+            bts_site_key: None,
             freq_min_hz: Some(145_000_000),
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
             is_active: true,
+            quiet_hours_start_min: None,
+            quiet_hours_end_min: None,
+            quiet_hours_timezone: "Europe/Warsaw".to_string(),
+            digest_enabled: false,
+            digest_hour: 8,
+            last_digest_at: None,
         }
     }
 

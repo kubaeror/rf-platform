@@ -1906,10 +1906,20 @@ export const watchdogs = [
     center: { lat: 52.2297, lon: 21.0122 },
     radius_meters: 50000,
     teryt_code: null,
+    station_id: null,
+    station_name: null,
+    bts_site_key: null,
+    bts_operator_key: null,
     freq_min_hz: null,
     freq_max_hz: null,
     event_types: ['STATION_NEW', 'CHANNEL_CHANGED'],
     is_active: true,
+    quiet_hours_start_min: null,
+    quiet_hours_end_min: null,
+    quiet_hours_timezone: 'Europe/Warsaw',
+    digest_enabled: false,
+    digest_hour: 8,
+    last_digest_at: null,
     last_fired_at: '2026-12-14T10:00:00Z',
     created_at: '2026-10-01T10:00:00Z',
     updated_at: '2026-10-01T10:00:00Z',
@@ -1923,10 +1933,20 @@ export const watchdogs = [
     center: { lat: 50.0647, lon: 19.945 },
     radius_meters: 25000,
     teryt_code: '126101',
+    station_id: null,
+    station_name: null,
+    bts_site_key: null,
+    bts_operator_key: null,
     freq_min_hz: 430000000,
     freq_max_hz: 440000000,
     event_types: ['REPEATER_NEW', 'REPEATER_STATUS'],
     is_active: false,
+    quiet_hours_start_min: null,
+    quiet_hours_end_min: null,
+    quiet_hours_timezone: 'Europe/Warsaw',
+    digest_enabled: false,
+    digest_hour: 8,
+    last_digest_at: null,
     last_fired_at: null,
     created_at: '2026-11-01T10:00:00Z',
     updated_at: '2026-11-01T10:00:00Z',
@@ -2984,3 +3004,59 @@ export const exportManifest = {
     },
   ],
 }
+
+// ---------------------------------------------------------------------------
+// Wave 3 personal saved map views and favorites
+// ---------------------------------------------------------------------------
+
+export const savedMapViews = [
+  {
+    id: 'view-krakow',
+    name: 'Kraków — stacje',
+    query: 'station=station-2&layers=stations&panel=stations',
+    created_at: FIXTURE_NOW,
+    updated_at: FIXTURE_NOW,
+  },
+  {
+    id: 'view-bts',
+    name: 'BTS — warstwa',
+    query: 'layers=bts',
+    created_at: '2026-12-13T12:00:00Z',
+    updated_at: '2026-12-13T12:00:00Z',
+  },
+]
+
+export const favorites = [
+  {
+    entity_type: 'STATION',
+    entity_key: 'station-1',
+    label: 'Warszawa RRL',
+    subtitle: 'Warszawa',
+    available: true,
+    created_at: FIXTURE_NOW,
+  },
+  {
+    entity_type: 'BTS_SITE',
+    entity_key: 'uke:1111111111111111',
+    label: 'uke:1111111111111111',
+    subtitle: 'orange',
+    available: true,
+    created_at: '2026-12-14T11:30:00Z',
+  },
+  {
+    entity_type: 'REPEATER',
+    entity_key: 'repeater-1',
+    label: 'SP5E2E',
+    subtitle: 'Warszawa',
+    available: true,
+    created_at: '2026-12-14T11:00:00Z',
+  },
+  {
+    entity_type: 'STATION',
+    entity_key: 'station-stale',
+    label: null,
+    subtitle: null,
+    available: false,
+    created_at: '2026-12-12T12:00:00Z',
+  },
+]
