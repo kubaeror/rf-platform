@@ -1,5 +1,7 @@
 import { format, isValid, parseISO } from 'date-fns'
 
+import type { DistanceUnit, FrequencyUnit } from '@/types/api'
+
 /** Polish number formatting shared by the station and scan tables. */
 const NUMBER_FORMAT = new Intl.NumberFormat('pl-PL')
 
@@ -40,10 +42,20 @@ const LIVE_STATUS_LABELS: Record<string, string> = {
   LANDED: 'Wylądowana',
 }
 
-/** Format a frequency in hertz as megahertz with Polish decimal separators. */
-export function formatFrequencyHz(hz: number | null | undefined): string {
+/**
+ * Format a frequency in hertz using the user's unit preference. `auto` keeps
+ * the existing MHz formatting; `mhz` forces MHz and `ghz` forces GHz.
+ */
+export function formatFrequencyHz(
+  hz: number | null | undefined,
+  unit: FrequencyUnit = 'auto',
+): string {
   if (hz === null || hz === undefined || !Number.isFinite(hz)) {
     return EMPTY_VALUE
+  }
+
+  if (unit === 'ghz') {
+    return `${FREQUENCY_GHZ_FORMAT.format(hz / 1_000_000_000)} GHz`
   }
 
   return `${FREQUENCY_FORMAT.format(hz / 1_000_000)} MHz`
@@ -155,13 +167,54 @@ export function formatBearing(value: number | null | undefined): string {
   return `${DECIMAL_FORMAT.format(value)}°`
 }
 
-/** Format a kilometre distance with one Polish decimal place. */
-export function formatKm(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) {
+/** Exact conversion factor used for mile distance display. */
+export const KM_PER_MILE = 1.609344
+
+/**
+ * Format a kilometre distance using the user's unit preference. Miles are
+ * converted with the exact `1 mi = 1.609344 km` factor and both units keep one
+ * Polish decimal place.
+ */
+export function formatDistanceKm(
+  km: number | null | undefined,
+  unit: DistanceUnit = 'km',
+): string {
+  if (km === null || km === undefined || !Number.isFinite(km)) {
     return EMPTY_VALUE
   }
 
-  return `${DECIMAL_FORMAT.format(value)} km`
+  if (unit === 'mi') {
+    return `${DECIMAL_FORMAT.format(km / KM_PER_MILE)} mi`
+  }
+
+  return `${DECIMAL_FORMAT.format(km)} km`
+}
+
+/** Backwards-compatible kilometre formatter with optional unit preference. */
+export function formatKm(
+  value: number | null | undefined,
+  unit: DistanceUnit = 'km',
+): string {
+  return formatDistanceKm(value, unit)
+}
+
+/**
+ * Format a distance supplied in metres. Kilometres keep the existing
+ * metres-under-1-km behaviour; miles always render in miles.
+ */
+export function formatDistanceMeters(
+  meters: number | null | undefined,
+  unit: DistanceUnit = 'km',
+): string {
+  if (meters === null || meters === undefined || !Number.isFinite(meters)) {
+    return EMPTY_VALUE
+  }
+
+  if (unit === 'mi') {
+    return formatDistanceKm(meters / 1000, 'mi')
+  }
+
+  return meters < 1000 ? formatMeters(meters) : formatKm(meters / 1000)
 }
 
 /** Format a metre value with one Polish decimal place. */

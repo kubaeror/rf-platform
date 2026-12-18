@@ -40,6 +40,10 @@ const CODE_MESSAGES: Record<string, string> = {
   invalid_view_name: 'Podaj nazwę widoku (1–80 znaków).',
   invalid_view_query: 'Nieprawidłowe parametry widoku mapy.',
   invalid_view_update: 'Nie wybrano zmian do zapisania.',
+  invalid_default_map_query:
+    'Nieprawidłowe parametry domyślnego widoku mapy.',
+  invalid_frequency_unit: 'Nieprawidłowa jednostka częstotliwości.',
+  invalid_distance_unit: 'Nieprawidłowa jednostka odległości.',
   invalid_entity_type: 'Nieobsługiwany typ ulubionych.',
   invalid_favorite_entity_key: 'Nieprawidłowy identyfikator ulubionego elementu.',
   favorite_entity_not_found: 'Nie znaleziono elementu do dodania do ulubionych.',

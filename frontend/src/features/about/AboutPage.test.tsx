@@ -358,6 +358,14 @@ describe('AboutPage', () => {
     expect(screen.getByText(/30 dni/i)).toBeInTheDocument()
     expect(screen.getByText(/wyłącznie administratorzy/i)).toBeInTheDocument()
     expect(screen.getByText(/eksport.*panel \/admin\/request-log/i)).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { level: 3, name: 'Preferencje konta' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/user_preferences/i)).toBeInTheDocument()
+    expect(screen.getByText(/rf-settings-YYYYMMDD\.json/i)).toBeInTheDocument()
+    expect(
+      screen.getByText(/bez identyfikatorów konta.*haseł.*tokenów/i),
+    ).toBeInTheDocument()
   })
 
   it('falls back to the default tab for an unknown section value', async () => {

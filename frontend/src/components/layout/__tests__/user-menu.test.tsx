@@ -67,6 +67,9 @@ describe('UserMenu', () => {
       within(menu).getByRole('menuitem', { name: 'Dane lokalne' }),
     ).toBeInTheDocument()
     expect(
+      within(menu).getByRole('menuitem', { name: 'Ustawienia' }),
+    ).toBeInTheDocument()
+    expect(
       within(menu).getByRole('menuitem', { name: 'Wyloguj' }),
     ).toBeInTheDocument()
     expect(
@@ -336,6 +339,33 @@ describe('UserMenu', () => {
     await waitFor(() => {
       expect(trigger).toHaveFocus()
     })
+  })
+
+  it('navigates to /settings from the Ustawienia menu item', async () => {
+    mockMe(REGULAR_USER)
+    const user = userEvent.setup()
+    const { router } = renderWithDataRouter(
+      [
+        { path: '/bts', element: <UserMenu /> },
+        {
+          path: '/settings',
+          element: <div data-testid="settings-route">Ustawienia</div>,
+        },
+      ],
+      { initialEntries: ['/bts'], user: REGULAR_USER },
+    )
+
+    await user.click(
+      await screen.findByRole('button', { name: /Menu użytkownika/ }),
+    )
+    await user.click(
+      await screen.findByRole('menuitem', { name: 'Ustawienia' }),
+    )
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/settings')
+    })
+    expect(screen.getByTestId('settings-route')).toBeInTheDocument()
   })
 
   it('navigates to /changelog from the Co nowego menu item', async () => {

@@ -9,6 +9,7 @@ import {
   History,
   KeyRound,
   LogOut,
+  Settings,
   UserRound,
 } from 'lucide-react'
 
@@ -123,6 +124,14 @@ export function UserMenu() {
           >
             <Bell aria-hidden="true" />
             Powiadomienia
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => {
+              navigate('/settings')
+            }}
+          >
+            <Settings aria-hidden="true" />
+            Ustawienia
           </DropdownMenuItem>
           <DropdownMenuItem
             onSelect={() => {

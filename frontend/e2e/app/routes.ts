@@ -40,6 +40,7 @@ export const APP_ROUTES: readonly AppRouteCase[] = [
   { path: '/tools', heading: 'Narzędzia' },
   { path: '/about', heading: 'O platformie' },
   { path: '/changelog', heading: 'Co nowego' },
+  { path: '/settings', heading: 'Ustawienia' },
   { path: '/admin/users', heading: 'Użytkownicy' },
   { path: '/admin/data-status', heading: 'Status danych' },
   { path: '/admin/ingest-runs', heading: 'Historia importów' },

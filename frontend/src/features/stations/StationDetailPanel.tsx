@@ -26,10 +26,9 @@ import {
   formatDate,
   formatDateTime,
   formatDbm,
-  formatFrequencyHz,
-  formatKm,
   safeExternalUrl,
 } from '@/lib/format'
+import { useFormat } from '@/lib/useFormat'
 import {
   isKnownLabel,
   labelOf,
@@ -141,20 +140,25 @@ function Fact({
   )
 }
 
-function channelFrequency(channel: ChannelSummary): string {
-  const tx = formatFrequencyHz(channel.freq_tx_hz)
+function channelFrequency(
+  channel: ChannelSummary,
+  formatHz: (hz: number | null | undefined) => string,
+): string {
+  const tx = formatHz(channel.freq_tx_hz)
 
   if (
     channel.freq_rx_hz !== null &&
     channel.freq_rx_hz !== channel.freq_tx_hz
   ) {
-    return `${tx} / RX ${formatFrequencyHz(channel.freq_rx_hz)}`
+    return `${tx} / RX ${formatHz(channel.freq_rx_hz)}`
   }
 
   return tx
 }
 
 function NearbyGroupList({ group }: { group: NearbyGroup }) {
+  const { distanceUnit } = useFormat()
+
   return (
     <div
       data-testid={`nearby-group-${group.source}`}
@@ -195,7 +199,7 @@ function NearbyGroupList({ group }: { group: NearbyGroup }) {
             >
               <p className="font-medium break-words">{item.name ?? item.id}</p>
               <p className="text-xs text-muted-foreground">
-                {formatNearbyDistance(item.distance_m)}
+                {formatNearbyDistance(item.distance_m, distanceUnit)}
               </p>
               <p className="text-xs break-words text-muted-foreground">
                 Licencja: {license} · {attribution}
@@ -207,7 +211,7 @@ function NearbyGroupList({ group }: { group: NearbyGroup }) {
               ) : null}
               {item.range_m !== null ? (
                 <p className="text-xs text-muted-foreground">
-                  Zasięg: {formatNearbyDistance(item.range_m)}
+                  Zasięg: {formatNearbyDistance(item.range_m, distanceUnit)}
                 </p>
               ) : null}
               {item.samples !== null ? (
@@ -240,6 +244,7 @@ function NearbySection({
   stationId: string
   asOf: string | null
 }) {
+  const { distanceUnit } = useFormat()
   const { data, isPending, isError, refetch } = useNearby(
     stationId,
     asOf === null,
@@ -271,7 +276,10 @@ function NearbySection({
       data.station_location !== null &&
       data.groups.length === 0 ? (
         <EmptyState
-          title={`Brak danych w promieniu ${formatNearbyRadius(data.radius_m)}`}
+          title={`Brak danych w promieniu ${formatNearbyRadius(
+            data.radius_m,
+            distanceUnit,
+          )}`}
         />
       ) : null}
 
@@ -289,6 +297,7 @@ export function StationDetailPanel({
   asOf,
   onFlyTo,
 }: StationDetailPanelProps) {
+  const { formatFrequencyHz, formatKm } = useFormat()
   const {
     setSelectedStationId,
     setPanel,
@@ -411,7 +420,7 @@ export function StationDetailPanel({
             {channel.channel_key}
           </span>
           <span className="text-sm break-words">
-            {channelFrequency(channel)}
+            {channelFrequency(channel, formatFrequencyHz)}
           </span>
           {channel.emission_code ? (
             <span className="text-xs break-words text-muted-foreground">

@@ -27,8 +27,9 @@ import {
   buildMapSearch,
   emptyMapSearch,
 } from '@/features/map/mapSearch'
-import { formatBearing, formatKm, formatMeters } from '@/lib/format'
+import { formatBearing } from '@/lib/format'
 import { labelOf } from '@/lib/labels'
+import { useFormat } from '@/lib/useFormat'
 import type { Audibility, GeoPoint } from '@/types/api'
 
 import {
@@ -122,10 +123,6 @@ function mapLinkFor(point: GeoPoint): string {
   }).toString()
 
   return search ? `/map?${search}` : '/map'
-}
-
-function formatDistance(meters: number): string {
-  return meters < 1000 ? formatMeters(meters) : formatKm(meters / 1000)
 }
 
 function ToolCard({
@@ -683,6 +680,7 @@ function LinkBudgetCard() {
 }
 
 function DistanceAzimuthCard() {
+  const { formatDistanceMeters } = useFormat()
   const [pointAInput, setPointAInput] = useState('52.2297, 21.0122')
   const [pointBInput, setPointBInput] = useState('50.0647, 19.945')
 
@@ -744,7 +742,7 @@ function DistanceAzimuthCard() {
 
         <dl className="grid min-w-0 grid-cols-1 gap-2 rounded-lg border border-border bg-muted/30 p-3 min-[420px]:grid-cols-2">
           <ResultRow label="Dystans" testId="tools-distance">
-            {meters !== null ? formatDistance(meters) : '—'}
+            {meters !== null ? formatDistanceMeters(meters) : '—'}
           </ResultRow>
           <ResultRow label="Azymut A → B" testId="tools-azimuth-ab">
             {bearingAB !== null ? formatBearing(bearingAB) : '—'}

@@ -17,6 +17,7 @@ vi.mock('sonner', () => ({
   },
 }))
 
+import { PreferencesProvider } from '@/features/preferences/PreferencesProvider'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import { formatDate, formatDateTime } from '@/lib/format'
@@ -254,6 +255,46 @@ describe('SatelliteDetailDrawer', () => {
     expect(
       within(drawer).getByText('Brak transponderów dla tego satelity.'),
     ).toBeInTheDocument()
+  })
+
+  it('formats transponder frequencies using the frequency_unit preference', async () => {
+    server.use(
+      http.get('/api/v1/me/preferences', () =>
+        HttpResponse.json({
+          toast_enabled: true,
+          sound_enabled: false,
+          default_map_query: null,
+          frequency_unit: 'ghz',
+          distance_unit: 'km',
+          updated_at: '2026-12-14T12:00:00Z',
+        }),
+      ),
+      detailHandler(
+        makeDetail({
+          transponders: [
+            makeTransponder({
+              uplink_low_hz: 2_400_000_000,
+              downlink_low_hz: 2_400_000_000,
+            }),
+          ],
+        }),
+      ),
+    )
+
+    renderWithProviders(
+      <PreferencesProvider>
+        <SatelliteDetailDrawer noradId={NORAD_ID} onClose={vi.fn()} />
+      </PreferencesProvider>,
+      { route: `/open-data/satellites?sat=${NORAD_ID}` },
+    )
+
+    const drawer = await screen.findByTestId('satellite-detail-drawer')
+    const table = await within(drawer).findByTestId(
+      'satellite-transponders-table',
+    )
+    await waitFor(() => {
+      expect(within(table).getAllByText('2,4 GHz').length).toBeGreaterThan(0)
+    })
   })
 
   it('opens the passes panel with Warsaw defaults, validates ranges, and sends the custom observer query', async () => {

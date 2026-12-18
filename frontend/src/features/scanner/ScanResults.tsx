@@ -17,10 +17,9 @@ import {
   formatCount,
   formatDb,
   formatDbm,
-  formatFrequencyHz,
-  formatKm,
 } from '@/lib/format'
 import { isKnownLabel, labelOf } from '@/lib/labels'
+import { useFormat } from '@/lib/useFormat'
 import type { Audibility, Page, ScanItem, ScanParams } from '@/types/api'
 
 import { useScan } from './useScan'
@@ -98,6 +97,7 @@ export function ScanResults({
   filters,
   onSelectStation,
 }: ScanResultsProps) {
+  const { formatFrequencyHz, formatKm } = useFormat()
   const filterKey = useMemo(() => JSON.stringify(filters), [filters])
   const [offset, setOffset] = useState(0)
   const [pagesState, setPagesState] = useState<PagesState>({

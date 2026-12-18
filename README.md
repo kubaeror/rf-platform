@@ -549,8 +549,9 @@ changelog.
 
 `/changelog` is a lazy AppShell route with a static Polish changelog
 (`src/features/changelog/changelog.ts`) ordered newest first and free of
-internal PR numbers. It is listed in `searchStatic` for all signed-in roles,
-while `/settings` and `/admin/flags` remain absent until their routes exist.
+internal PR numbers. It is listed in `searchStatic` for all signed-in roles;
+`/settings` is listed as well now that its route exists, while `/admin/flags`
+remains absent until that route exists.
 The help dialog code is split into its own lazy chunk so the entry JS budget
 stays unchanged.
 
@@ -3246,8 +3247,69 @@ zero), pagination, and loading/error/retry/empty states. The
 those preferences: `toast_enabled=false` suppresses the toast while query
 invalidation still runs; `sound_enabled=true` plays a short Web Audio beep
 independently of the toast, lazily creating/resuming the context and ignoring
-unsupported/blocked audio without blocking SSE. `/notifications` and `/changelog` are present in
-`searchStatic`; `/settings` and `/admin/flags` remain absent.
+unsupported/blocked audio without blocking SSE. `/notifications`, `/changelog`
+and `/settings` are present in `searchStatic`; `/admin/flags` remains absent.
+
+### User settings, preferences provider and settings import/export
+
+`PreferencesProvider` is mounted in `RootLayout` inside `AuthProvider` and
+exposes `usePreferencesContext()` → `{ preferences, isLoading, isError, refetch,
+updatePreferences }` backed by the TanStack Query key `['me','preferences']`.
+Children render immediately with fallback defaults (`toast_enabled=true`,
+`sound_enabled=false`, `default_map_query=null`, `frequency_unit=auto`,
+`distance_unit=km`); the protected query is enabled only after the session user
+exists, so `/login` and anonymous visits make no preferences request. The
+provider wraps the shared `usePreferences`/`useUpdatePreferences` hooks, writes
+the full PATCH response into the cache, and `AuthProvider` logout/401 session
+cleanup removes `['me','preferences']` together with the other personal
+`['me', …]` subtrees.
+
+The lazy `/settings` AppShell route (title **Ustawienia**, linked from the user
+menu and listed in `searchStatic`) has five sections:
+
+- **Mapa** shows a readable Polish summary of `default_map_query` (or
+  `Brak — otwiera mapę domyślną`) plus the raw allowlisted query, links to
+  `/map`, lists saved views from `useSavedMapViews` with actions that PATCH
+  `default_map_query` (an empty saved view clears it to `null`), and has a
+  **Wyczyść** button. The map **Widoki** menu adds **Ustaw jako domyślny widok
+  mapy**, which PATCHes the current canonical map query without BTS `site` or
+  unknown params, updates/invalidates the preferences cache, and shows a Polish
+  toast. When `/map` is opened with an empty query and a non-empty default query
+  exists, `MapPage` performs a one-shot `replace` navigation to
+  `/map?<query>` (guarded by a ref so canonicalization/clearing never loops);
+  explicit deep links with map params are untouched and map rendering is never
+  blocked while preferences load.
+- **Jednostki i format** edits `frequency_unit`
+  (`Automatycznie`/`MHz`/`GHz`) and `distance_unit` (`km`/`mi`) and previews
+  both with `formatFrequencyHz(value, unitPreference)` and
+  `formatDistanceKm(km, unit)` (`1 mi = 1.609344 km`, one Polish decimal
+  place). The `useFormat()` hook binds those formatters to the signed-in user:
+  applied to `/tools`, `MeasurePanel`, `StationDetailPanel` (channels,
+  coverage, nearby distances), `ScanResults`, and satellite transponder
+  frequencies; `auto` preserves the existing MHz formatting and `km` preserves
+  the existing kilometre/metre formatting, while other surfaces remain auto.
+- **Powiadomienia** toggles the same toast/sound preferences as
+  `/notifications` (`Pokazuj powiadomienia toast`, `Dźwięk nowego alertu`)
+  through the shared cache/hook and links to `/notifications`.
+- **Dane lokalne** opens the lazy `CacheSettingsDialog` and links to the RODO
+  explanation (`/about?sekcja=rodo`).
+- **Kopia ustawień** exports
+  `{ version: 1, preferences: { toast_enabled, sound_enabled,
+  default_map_query, frequency_unit, distance_unit } }` as a Blob download
+  `rf-settings-YYYYMMDD.json` and imports a JSON file (`input type=file`,
+  ≤ 64 KB). Import validation is strict: version must be `1`, the top-level and
+  preferences objects must contain exactly the known fields and no
+  identifiers/secrets/extra data, booleans/enums must match, and
+  `default_map_query` must be `null` or pass the shared
+  `MAP_SEARCH_PARAM_KEYS` allowlist (`?`, unknown/duplicate/empty keys, empty
+  strings and > 2000 characters rejected). Invalid files show a Polish
+  `Nieprawidłowy plik ustawień: …` alert without echoing rejected keys/values or
+  calling PATCH; valid files PATCH all five fields and show a success toast.
+
+The RODO section (`/about?sekcja=rodo`) documents that account preferences are
+stored per user in `user_preferences` and that settings export/import contains
+only those five fields — never account identifiers, passwords, tokens, or
+other sensitive data.
 
 ### Satellite pass reminders and ICS export (migration 0055)
 
@@ -3506,6 +3568,11 @@ The platform follows RODO (GDPR) data minimisation:
   publicly, and are removed on request.
 - Account data (`users`, `sessions`) is limited to what authentication needs
   and is never included in public responses.
+- Account preferences (`user_preferences`) store only notification toggles,
+  the optional default map query, and frequency/distance unit choices. Settings
+  export/import (`rf-settings-YYYYMMDD.json`, strict version 1 schema) contains
+  only those five preference fields and rejects extra fields, account
+  identifiers, secrets, and tokens; it is never included in public responses.
 
 ## Roadmap
 

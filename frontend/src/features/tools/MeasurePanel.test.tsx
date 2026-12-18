@@ -1,9 +1,12 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
 import type { ReactNode } from 'react'
 import { useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { PreferencesProvider } from '@/features/preferences/PreferencesProvider'
+import { server } from '@/test/msw'
 import { getRenderedMapUi, renderWithProviders } from '@/test/render'
 import type { GeoPoint } from '@/types/api'
 
@@ -289,6 +292,69 @@ describe('MeasurePanel', () => {
       measure: { mode: 'distance', points: [], radiusKm: null },
     })
     expect(screen.queryByTestId('context-links')).not.toBeInTheDocument()
+  })
+
+  it('formats measured distance and radius in miles when the preference is mi', async () => {
+    server.use(
+      http.get('/api/v1/me/preferences', () =>
+        HttpResponse.json({
+          toast_enabled: true,
+          sound_enabled: false,
+          default_map_query: null,
+          frequency_unit: 'auto',
+          distance_unit: 'mi',
+          updated_at: '2026-12-14T12:00:00Z',
+        }),
+      ),
+    )
+
+    const { unmount } = renderWithProviders(
+      <PreferencesProvider>
+        <MeasurePanel />
+      </PreferencesProvider>,
+      {
+        route: '/map',
+        mapUi: {
+          mapTool: 'measure',
+          measure: {
+            mode: 'radius',
+            points: [WARSAW],
+            radiusKm: 25,
+          },
+        },
+      },
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('measure-radius-value')).toHaveTextContent(
+        '15,5 mi',
+      )
+    })
+    unmount()
+
+    renderWithProviders(
+      <PreferencesProvider>
+        <MeasurePanel />
+      </PreferencesProvider>,
+      {
+        route: '/map',
+        mapUi: {
+          mapTool: 'measure',
+          measure: {
+            mode: 'distance',
+            points: [WARSAW, KRAKOW],
+            radiusKm: null,
+          },
+        },
+      },
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('measure-distance')).toHaveTextContent(
+        /^\d+,\d+ mi$/,
+      )
+    })
+    expect(screen.getByTestId('measure-distance')).not.toHaveTextContent(/km/)
   })
 
   it('sends the measured area to the scanner', async () => {

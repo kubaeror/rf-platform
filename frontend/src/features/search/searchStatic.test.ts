@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { searchStatic } from './searchStatic'
 
-const LATER_WAVE_EXCLUDED_PATHS = ['/settings', '/admin/flags']
+const LATER_WAVE_EXCLUDED_PATHS = ['/admin/flags']
 
 describe('searchStatic', () => {
   it('returns every Wave 1 page and open-data section for a regular user, without admin routes', () => {
@@ -40,6 +40,7 @@ describe('searchStatic', () => {
     )
 
     expect(paths).toContain('/notifications')
+    expect(paths).toContain('/settings')
     expect(paths.some((path) => path.startsWith('/admin'))).toBe(false)
     expect(results.find((item) => item.to === '/')?.label).toBe('Pulpit')
     expect(results.find((item) => item.to === '/open-data/dab')?.label).toBe(
@@ -50,6 +51,9 @@ describe('searchStatic', () => {
     )
     expect(results.find((item) => item.to === '/notifications')?.label).toBe(
       'Powiadomienia',
+    )
+    expect(results.find((item) => item.to === '/settings')?.label).toBe(
+      'Ustawienia',
     )
     expect(results.find((item) => item.to === '/changes')?.label).toBe(
       'Zmiany',
@@ -151,6 +155,9 @@ describe('searchStatic', () => {
     expect(searchStatic('zmiany').map((item) => item.to)).toEqual(['/changes'])
     expect(searchStatic('powiadomienia').map((item) => item.to)).toEqual([
       '/notifications',
+    ])
+    expect(searchStatic('ustawienia').map((item) => item.to)).toEqual([
+      '/settings',
     ])
     expect(searchStatic('zrzut danych').map((item) => item.to)).toEqual([
       '/export',

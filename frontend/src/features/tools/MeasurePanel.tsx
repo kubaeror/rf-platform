@@ -11,7 +11,8 @@ import {
 } from '@/features/map/MapUiProvider'
 import { MAP_POPOVER_OPEN_SHEET_SELECTOR } from '@/features/map/mapPopover'
 import { ContextLinks } from '@/features/linkouts/ContextLinks'
-import { formatBearing, formatKm, formatMeters } from '@/lib/format'
+import { formatBearing } from '@/lib/format'
+import { useFormat } from '@/lib/useFormat'
 import type { GeoPoint } from '@/types/api'
 
 import { haversineMeters, initialBearingDeg, latLonToMaidenhead } from './geoMath'
@@ -38,10 +39,6 @@ function locatorFor(point: GeoPoint): string {
   } catch {
     return '—'
   }
-}
-
-function formatDistance(meters: number): string {
-  return meters < 1000 ? formatMeters(meters) : formatKm(meters / 1000)
 }
 
 function measureCoordinatesText(
@@ -82,6 +79,7 @@ function parseDecimal(raw: string): number | null {
  * bridges a completed radius to the scanner or a prefilled watchdog.
  */
 export function MeasurePanel() {
+  const { formatDistanceMeters, formatKm } = useFormat()
   const measure = useMapUiMeasure()
   const {
     startMeasure,
@@ -392,7 +390,7 @@ export function MeasurePanel() {
                   className="min-w-0 font-semibold break-words"
                 >
                   {distanceMeters !== null
-                    ? formatDistance(distanceMeters)
+                    ? formatDistanceMeters(distanceMeters)
                     : '—'}
                 </dd>
               </div>

@@ -14,6 +14,7 @@ import { AlertStreamBridge } from '@/features/events/AlertStreamBridge'
 import { LoginPage } from '@/features/auth/LoginPage'
 import { RequireAdmin } from '@/features/auth/RequireAdmin'
 import { RequireAuth } from '@/features/auth/RequireAuth'
+import { PreferencesProvider } from '@/features/preferences/PreferencesProvider'
 import {
   OPEN_DATA_DEFAULT_SECTION_ID,
   OPEN_DATA_SECTIONS,
@@ -60,6 +61,11 @@ const ToolsPage = lazy(() =>
 const AboutPage = lazy(() =>
   import('@/features/about/AboutPage').then((module) => ({
     default: module.AboutPage,
+  })),
+)
+const SettingsPage = lazy(() =>
+  import('@/features/settings/SettingsPage').then((module) => ({
+    default: module.SettingsPage,
   })),
 )
 const ChangelogPage = lazy(() =>
@@ -257,9 +263,11 @@ function DocumentTitle() {
 function RootLayout() {
   return (
     <AuthProvider>
-      <DocumentTitle />
-      <AlertStreamBridge />
-      <Outlet />
+      <PreferencesProvider>
+        <DocumentTitle />
+        <AlertStreamBridge />
+        <Outlet />
+      </PreferencesProvider>
     </AuthProvider>
   )
 }
@@ -410,6 +418,10 @@ export const appRoutes: RouteObject[] = [
               pageRoute('/changelog', <ChangelogPage />, {
                 title: 'Co nowego',
                 breadcrumb: 'Co nowego',
+              }),
+              pageRoute('/settings', <SettingsPage />, {
+                title: 'Ustawienia',
+                breadcrumb: 'Ustawienia',
               }),
               {
                 path: '/open-data',

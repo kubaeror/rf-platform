@@ -279,6 +279,30 @@ describe('fixture server notifications and preferences', () => {
     expect(badUnit.body).toMatchObject({
       error: { code: 'invalid_frequency_unit' },
     })
+    for (const body of [
+      { default_map_query: '' },
+      { default_map_query: '   ' },
+      { default_map_query: 'lat=1&lat=2' },
+      { default_map_query: 'unknown=1' },
+      { default_map_query: 42 },
+      { distance_unit: 'm' },
+      { toast_enabled: 'yes' },
+      { sound_enabled: 1 },
+    ]) {
+      const invalid = await fixtureFetch(
+        port,
+        'PATCH',
+        '/api/v1/me/preferences',
+        body,
+      )
+      expect(invalid.status, JSON.stringify(body)).toBe(422)
+    }
+    const unchanged = await fixtureFetch(
+      port,
+      'GET',
+      '/api/v1/me/preferences',
+    )
+    expect(unchanged.body).toEqual(updated.body)
 
     const cleared = await fixtureFetch(
       port,

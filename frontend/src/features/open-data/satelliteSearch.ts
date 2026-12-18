@@ -1,5 +1,6 @@
 import type { StatusTone } from '@/components/data/status-badge'
 import { EMPTY_VALUE, formatFrequencyHz } from '@/lib/format'
+import type { FrequencyUnit } from '@/types/api'
 
 /** Default observer used by the satellite passes panel (Warszawa). */
 export const DEFAULT_OBSERVER_LABEL = 'Warszawa'
@@ -206,24 +207,25 @@ export function formatPassDuration(seconds: number): string {
   return parts.length > 0 ? parts.join(' ') : '0 s'
 }
 
-/** Format a transponder uplink/downlink range in MHz. */
+/** Format a transponder uplink/downlink range using the frequency preference. */
 export function formatTransponderFrequency(
   lowHz: number | null,
   highHz: number | null,
+  unit: FrequencyUnit = 'auto',
 ): string {
   if (lowHz === null && highHz === null) {
     return EMPTY_VALUE
   }
 
   if (lowHz === null) {
-    return formatFrequencyHz(highHz)
+    return formatFrequencyHz(highHz, unit)
   }
 
   if (highHz === null || highHz === lowHz) {
-    return formatFrequencyHz(lowHz)
+    return formatFrequencyHz(lowHz, unit)
   }
 
-  return `${formatFrequencyHz(lowHz)} – ${formatFrequencyHz(highHz)}`
+  return `${formatFrequencyHz(lowHz, unit)} – ${formatFrequencyHz(highHz, unit)}`
 }
 
 const TLE_AGE_FORMAT = new Intl.NumberFormat('pl-PL', {

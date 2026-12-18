@@ -187,6 +187,11 @@ export const ABOUT_RODO = {
       body: 'Kafelki mapy nie są zapisywane offline. Regulamin OpenFreeMap wymaga m.in. unikalnego User-Agent aplikacji, którego przeglądarka nie pozwala ustawić; lokalny cache odpowiedzi API opisany wyżej pozostaje bez zmian.',
     },
     {
+      id: 'preferences',
+      title: 'Preferencje konta',
+      body: 'Preferencje powiadomień, domyślnego widoku mapy i jednostek są zapisywane wyłącznie dla Twojego konta w tabeli user_preferences. Eksport i import ustawień (rf-settings-YYYYMMDD.json) obejmują tylko te pięć ustawień — bez identyfikatorów konta, haseł, tokenów ani innych danych wrażliwych.',
+    },
+    {
       id: 'request-log',
       title: 'Log zapytań API',
       body: 'Log zapytań API przechowuje wyłącznie metadane operacyjne: metodę, endpoint, zredagowane query (wartości wrażliwych kluczy są zastępowane przez [redacted]), status, czas odpowiedzi, nazwę użytkownika, adres IP i User-Agent. Nie zapisujemy ciał żądań ani odpowiedzi, ciasteczek, haseł ani sekretów. Wpisy przechowujemy 30 dni, a podgląd logu i jego eksport mają wyłącznie administratorzy (panel /admin/request-log).',
