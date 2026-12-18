@@ -169,7 +169,7 @@ jobs:
     name: migrations
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     services:
       postgres:
         # Same digest as docker-compose.yml and deploy/coolify.md.
@@ -257,6 +257,11 @@ jobs:
 
       - name: Check database role privileges
         run: ./scripts/check-db-roles.sh
+        env:
+          OWNER_DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
+
+      - name: Check source catalog gates
+        run: ./scripts/check-source-catalog.sh
         env:
           OWNER_DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
 

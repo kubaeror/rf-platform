@@ -152,6 +152,21 @@ const AdminAlertEventsPage = lazy(() =>
     default: module.AlertEventsPage,
   })),
 )
+const AdminAuditLogPage = lazy(() =>
+  import('@/features/admin/audit/AuditLogPage').then((module) => ({
+    default: module.AuditLogPage,
+  })),
+)
+const AdminRequestLogPage = lazy(() =>
+  import('@/features/admin/requests/RequestLogPage').then((module) => ({
+    default: module.RequestLogPage,
+  })),
+)
+const AdminSloPage = lazy(() =>
+  import('@/features/admin/slo/SloPage').then((module) => ({
+    default: module.SloPage,
+  })),
+)
 const AdminBtsPage = lazy(() =>
   import('@/features/admin/bts/BtsAdminPage').then((module) => ({
     default: module.BtsAdminPage,
@@ -271,6 +286,18 @@ const adminRoutes: RouteObject[] = [
   pageRoute('/admin/alerts', <AdminAlertEventsPage />, {
     title: 'Alerty',
     breadcrumb: 'Alerty',
+  }),
+  pageRoute('/admin/audit', <AdminAuditLogPage />, {
+    title: 'Dziennik audytu',
+    breadcrumb: 'Dziennik audytu',
+  }),
+  pageRoute('/admin/request-log', <AdminRequestLogPage />, {
+    title: 'Log zapytań',
+    breadcrumb: 'Log zapytań',
+  }),
+  pageRoute('/admin/slo', <AdminSloPage />, {
+    title: 'SLO i zdrowie',
+    breadcrumb: 'SLO i zdrowie',
   }),
   pageRoute('/admin/bts', <AdminBtsPage />, {
     title: 'Przegląd BTS',

@@ -71,6 +71,9 @@ rf-platform/
 ├── docs/
 │   └── runbooks/
 │       ├── post-launch-backlog.md # deferred production hardening + priority
+│       ├── source-onboarding.md # mandatory new-source onboarding checklist
+│       ├── admin-audit.md # admin audit log, grants, and retention
+│       ├── api-request-log.md # API request log, redaction, and retention
 │       └── restore-drill.md # quarterly PostGIS/SeaweedFS restore drill
 ├── frontend/
 │   ├── Dockerfile          # Node 24 build -> Nginx runtime
@@ -87,6 +90,7 @@ rf-platform/
 │   ├── check-db-url.sh       # URL option parsing regression check
 │   ├── check-schema.sql
 │   ├── check-constraints.sql
+│   ├── check-source-catalog.sh # source_catalog onboarding gate
 │   ├── check-docs.sh
 │   ├── frontend-e2e.sh     # Playwright harness (API + preview build)
 │   ├── ingest-smoke.sh     # ingestor fixture smoke test
@@ -163,7 +167,9 @@ rf-platform/
     │   ├── 0048_watchdog_schedule_digest.sql
     │   ├── 0049_watchdog_feed_tokens.sql
     │   ├── 0050_webpush_subscriptions.sql
-    │   └── 0051_realtime_notify.sql
+    │   ├── 0051_realtime_notify.sql
+    │   ├── 0052_admin_audit_log.sql
+    │   └── 0053_api_request_log.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -190,11 +196,19 @@ runner labels are required. The jobs are:
 | `test` | Rust formatting, clippy with `-D warnings`, workspace tests, build, `scripts/check-docs.sh`, and `scripts/backup-s3-verify-smoke.sh`. |
 | `frontend` | `npm ci`, lint (including jsx-a11y and colour rules), type-check, unit tests, production build, bundle budgets, and the fixture Playwright/axe suite (desktop, tablet, mobile, plus 360x800 and 1024x768 overflow projects). |
 | `lighthouse` | Fixture bundle built once with `VITE_FIXTURE_MODE=true`, Playwright Chromium, and Lighthouse CI performance/accessibility budgets for `/login`, `/map`, and `/bts` in desktop and mobile profiles (three runs, median assertions). |
-| `migrations` | Migrations, schema and constraint checks, least-privilege role bootstrap and smokes, and the ignored DB suites. |
+| `migrations` | Migrations, schema and constraint checks, least-privilege role bootstrap and smokes, `scripts/check-source-catalog.sh` source catalog gates, and the ignored DB suites. |
 | `docker` | Builds the API, frontend, ingestor, live workers, and watchdog images; asserts the API runs as uid 10001 and validates the frontend nginx configuration. |
 | `e2e` | PostGIS and Redis services, migrations, Playwright Chromium, and `make frontend-e2e`. |
 | `audit` | `cargo audit` with the documented `rustls-webpki` and optional-SQLite ignores, plus `npm audit --omit=dev`. |
 | `dependency-review` | Reviews dependency changes on pull requests and fails on high-severity additions; advisory until promoted to the required set. |
+
+The `migrations` job runs `./scripts/check-source-catalog.sh` in the
+`Check source catalog gates` step after migrations and role bootstrap, using
+`OWNER_DATABASE_URL`; the script prefers `OWNER_DATABASE_URL` and falls back to
+`DATABASE_URL`. Follow the mandatory
+[source onboarding runbook](docs/runbooks/source-onboarding.md) before adding
+or enabling any source, and run the same gate locally with
+`make check-source-catalog`.
 
 The `backup-restore` job also runs the PostGIS backup/restore smoke on every
 pull request and push to `Master` but is not part of the required
@@ -946,7 +960,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | Key | Purpose |
 | --- | --- |
 | `DATABASE_URL` | PostgreSQL connection string used by the API, `sqlx`, and scripts. In production each service uses its own role URL. |
-| `OWNER_DATABASE_URL` | Owner/migration connection string; used only by migrations, `scripts/bootstrap-db-roles.sh`, and `scripts/check-db-roles.sh`. |
+| `OWNER_DATABASE_URL` | Owner/migration connection string; used by migrations, `scripts/bootstrap-db-roles.sh`, `scripts/check-db-roles.sh`, and `scripts/check-source-catalog.sh` (preferred over `DATABASE_URL`). |
 | `RF_API_DATABASE_URL` | `rf_api` connection string used by `scripts/role-smoke.sh`. |
 | `RF_MAINT_DATABASE_URL` | `rf_maint` connection string for `api-server admin backfill-state`. |
 | `BACKUP_DATABASE_URL` | `rf_backup` connection string for the automated `pg_dump` backup job; the script refuses any other role. |
@@ -987,6 +1001,9 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `SESSION_TTL_DAYS` | Session and CSRF cookie lifetime in days, default `30`. |
 | `LOGIN_MAX_ATTEMPTS` | Failed login attempts allowed per username/IP in the window, default `5`. |
 | `LOGIN_WINDOW_SECS` | Login rate-limit window in seconds, default `900`. |
+| `API_REQUEST_LOG_ENABLED` | Enable the API request log middleware, batch writer, and retention pruner, default `true`; `false` disables all three. `ApiConfig::for_test*` starts disabled so tests opt in explicitly. |
+| `API_REQUEST_LOG_RETENTION_DAYS` | Request log retention in days, default `30`, clamped to `1`–`365`; the pruner runs every 6 h in batches of 10,000 rows. |
+| `API_REQUEST_LOG_QUEUE_CAPACITY` | Bounded queue between middleware and writer, default `1024`, clamped to `64`–`16384`; a full queue drops entries without blocking requests. |
 | `VITE_MAP_STYLE_LIGHT_URL` | Build-time light-theme map style URL for the frontend (`frontend/.env`); defaults to the OpenFreeMap positron style. |
 | `VITE_MAP_STYLE_DARK_URL` | Build-time dark-theme map style URL for the frontend (`frontend/.env`); defaults to the OpenFreeMap dark style. |
 | `VITE_FIXTURE_MODE` | Set to `true` only for fixture/Playwright/Lighthouse frontend builds so the client honors the fixture server's runtime `window.__RF_MAP_STYLE_*_URL__` overrides; leave unset in production and Docker builds. |
@@ -1035,7 +1052,7 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0051` (`EXPECTED_SCHEMA_VERSION` 51).
+The current schema is migration `0053` (`EXPECTED_SCHEMA_VERSION` 53).
 Migration `0045` adds only read-path indexes for the changes feed and
 historical station diff (snapshot/date/station indexes on the state-history
 tables and `bts_site_events`; no grant changes). Migration `0046` adds the
@@ -1061,7 +1078,17 @@ small public alert envelope on `rf_alert_events` (id, user_id, watchdog_id,
 event_type, entity_type, entity_id, status, title, created_at; never body,
 payload, dedupe_key, or endpoints). PUBLIC EXECUTE is revoked and only
 `rf_api` and `rf_watchdog` may execute it; table grants and roles are
-unchanged.
+unchanged. Migration `0052_admin_audit_log.sql` adds the append-only
+`admin_audit_log` table for admin mutations (`rf_api` SELECT/INSERT only,
+`rf_backup` SELECT, explicit denials for every other service role and PUBLIC;
+three read-path indexes; no new roles). See the
+[admin audit runbook](docs/runbooks/admin-audit.md). Migration
+`0053_api_request_log.sql` adds the retention-prunable `api_request_log`
+table for operational API request metadata (`rf_api` SELECT/INSERT/DELETE
+without UPDATE/TRUNCATE, `rf_backup` SELECT, explicit denials for all other
+service roles and PUBLIC, API-only sequence, four read-path indexes; no new
+roles). See the
+[API request log runbook](docs/runbooks/api-request-log.md).
 The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
 rows, and the `/admin/data-status` worker list has the same 39 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
@@ -1685,7 +1712,7 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0051`
+secrets and must never be baked into the image or CI. Deploy migration `0053`
 first, then the API/frontend release, then the twenty-four deployable Phase B/C
 worker apps (including `rf-bts-matcher` with `WORKER_SOURCE=bts-matcher` — the
 DB-only derived matcher, image-only, key-free, no `OPENCELLID_API_KEY`). Deploy
@@ -1921,6 +1948,34 @@ All pages require the `admin` role and are linked from the user menu:
   expected interval, items seen/changed, and last error; refreshed every 15 s.
 - `/admin/web-sdrs` — create, edit, deactivate, and delete WebSDR receivers,
   including URL validation and the active toggle.
+- `/admin/audit` — read-only audit log (`GET /api/v1/admin/audit`) with
+  action, actor, and date-range filters, Polish outcomes (`Sukces`, `Odmowa`,
+  `Błąd`), pagination, and a detail dialog that renders the stored `detail`
+  JSON as plain text. Retention, security, and role rules are documented in
+  the [admin audit runbook](docs/runbooks/admin-audit.md).
+- `/admin/request-log` — read-only API request log browser
+  (`GET /api/v1/admin/request-log`) with username (exact, case-insensitive),
+  method, endpoint substring, status, and date-range filters, pagination,
+  plain-text detail dialog (`query`, `query_keys`, `user_agent`), and CSV/JSON
+  exports (`GET /api/v1/admin/request-log/export`, UI limit 10 000 rows, API
+  max 50 000). The page describes the 30-day retention, does not store body,
+  cookie, or secret data, and links to the RODO section on `/about`; see the
+  [API request log runbook](docs/runbooks/api-request-log.md).
+- `/admin/slo` — read-only SLO/health dashboard (`GET /api/v1/admin/slo`)
+  with summary cards for sources in norm %, healthy workers %, and successful
+  24 h imports (thresholds `>= 95` success, `>= 80` warning, `< 80` danger;
+  `None` renders as neutral `Brak danych`), detail tables for sources, workers,
+  and recent ingest failures, and `Zobacz szczegóły` links to
+  `/admin/data-status`, `/admin/workers`, and `/admin/ingest-runs`. Source rows
+  are enabled + license-approved catalog entries; `UNTRIED` (no attempted
+  freshness) is counted in `total` and separately, so
+  `fresh_percent = fresh / total * 100` (`None` when `total = 0`). Worker
+  health shares the `/admin/workers` rule (`expected_interval_secs * 2 + 60`).
+  Ingest counters cover runs started in the trailing 24 h;
+  `success_percent = succeeded / (succeeded + failed) * 100` (`None` without
+  finished runs), and up to five recent failed runs expose only the existing
+  admin error field. Backup/Healthchecks and network status are intentionally
+  outside the API and covered by the runbook and external monitoring.
 
 A worker is stale when `last_success_at` is older than
 `expected_interval_secs * 2 + 60`; the 6b watchdog health loop uses the same
@@ -2182,7 +2237,7 @@ tokens return `404`. There is no other public data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `51`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `53`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is
@@ -2323,6 +2378,10 @@ All admin routes require the `admin` role. They never return `password_hash`.
 | `PATCH` | `/api/v1/admin/users/{id}` | Update `role`, `is_active`, or `password`; password resets and deactivation revoke sessions. |
 | `GET` | `/api/v1/admin/ingest-runs` | Read-only ingest status. Query: `status` (`RUNNING`, `SUCCEEDED`, `FAILED`), `source_type`, `limit`, `offset`. |
 | `GET` | `/api/v1/admin/data-status` | Read-only data snapshot: database versions, counts, active-only quality, source freshness, active runs, and workers. |
+| `GET` | `/api/v1/admin/audit` | Read-only admin audit log, sorted `created_at DESC, id DESC`. Query: `action` (exact), `actor` (exact username), `from`/`to` (inclusive RFC3339, `from <= to`), `limit` (1–200), `offset`. |
+| `GET` | `/api/v1/admin/request-log` | Read-only API request log, sorted `created_at DESC, id DESC`. Query: `username` (exact case-insensitive, max 128 chars), `method` (exact allowlist `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD`/`OPTIONS`), `route` (literal case-insensitive substring, max 120 chars), `status` (100–599), `from`/`to` (inclusive RFC3339, `from <= to`), `limit` (clamped 1–200, default 50), `offset`. Returns `Page<RequestLogEntry>`; redacted log columns only. |
+| `GET` | `/api/v1/admin/request-log/export` | Admin-only attachment export with the same filters. Required `format=csv|json`; `limit` (1–50,000, default 10,000). CSV header `id,created_at,username,method,route,query,query_keys,status,duration_ms,response_bytes,source_ip,user_agent`; JSON `{generated_at,filters,row_count,limit,truncated,items}`. Headers include `Content-Disposition: attachment; filename="rf-request-log-YYYYMMDD.<ext>"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `X-Export-Truncated: true|false`. |
+| `GET` | `/api/v1/admin/slo` | Read-only SLO/health snapshot: enabled+approved source freshness (`FRESH`/`STALE`/`UNTRIED`, `fresh_percent` over all monitored sources), worker health (`HEALTHY`/`UNHEALTHY`/`UNKNOWN`/`NEVER_RUN`), and trailing-24h ingest counters with up to five recent failures. Admin-only, read-only, no migration. |
 | `GET` | `/api/v1/admin/workers` | Worker heartbeats with derived `healthy` and `age_seconds`. |
 | `GET` | `/api/v1/admin/web-sdrs` | All WebSDR receivers, including inactive. |
 | `POST` | `/api/v1/admin/web-sdrs` | Create a receiver; URL is validated and must be http/https. |
@@ -2351,6 +2410,49 @@ must be current `uke:` sites compatible with the cell operator and technology.
 Password create/update/reset paths enforce 12–128 characters, reject a blank
 password, and reject a password equal to the target username (Unicode-aware,
 case-insensitive). A rejected request returns `400` and no account or session is changed.
+
+### Admin audit log
+
+Every state-changing admin request under `/api/v1/admin/` (`POST`, `PUT`,
+`PATCH`, `DELETE`) is appended by middleware to `admin_audit_log` with the
+authenticated actor (`actor_user_id`/`actor_username`), normalized
+`action` (`METHOD /api/v1/admin/...` with UUID/numeric/`uke:`/`cell:`
+segments replaced by `:id`, max 120 chars), `target_type`/`target_id`,
+outcome (`SUCCESS`, `DENIED`, `ERROR`), a small `detail` object containing
+only `method` and `path`, `source_ip`, and `created_at`. `403` denials from
+the admin guard are recorded as `DENIED` with the actor; unauthenticated
+`401`s and `GET`/`HEAD`/`OPTIONS` reads are not recorded. Request bodies, query
+strings, headers, cookies, passwords, and tokens never enter the audit log.
+The table is append-only (`rf_api` SELECT/INSERT only, never UPDATE/DELETE or
+TRUNCATE); retention is 365 days with owner-only manual cleanup. See the
+[admin audit runbook](docs/runbooks/admin-audit.md).
+
+### API request log
+
+The outermost middleware records one row per HTTP request in
+`api_request_log` (migration `0053`): authenticated actor (`user_id`,
+`username`), method, normalized `route` (UUID/numeric/`uke:`/`cell:`
+segments become `:id`; the public feed token in
+`/api/v1/feeds/watchdogs/<token>.atom` is masked as `[redacted]`), redacted
+`query` and sorted unique `query_keys`, `status`, `duration_ms`, optional
+response `Content-Length` as `response_bytes`, trusted-proxy `source_ip`, and
+`User-Agent` truncated to 300 characters. Request bodies, cookies,
+authorization/CSRF headers, raw feed tokens, and raw values of sensitive query
+keys (`token`/`secret`/`password`/`passcode`/`key`/`auth`/`csrf`/`code`
+substrings or `api_key`) are never stored. `401` responses have no actor;
+`403` responses from protected/admin guards keep the actor set by
+`require_auth`. Entries are queued non-blockingly; a full queue drops entries
+and increments a counter without changing the response. A background writer
+batches 100 rows or 500 ms, and a pruner deletes rows older than the configured
+retention (default 30 days, clamp 1–365) every 6 h in batches of 10,000
+(`API_REQUEST_LOG_ENABLED`, `API_REQUEST_LOG_RETENTION_DAYS`,
+`API_REQUEST_LOG_QUEUE_CAPACITY`). The table allows `rf_api`
+SELECT/INSERT/DELETE (never UPDATE/TRUNCATE) and `rf_backup` SELECT. Admin
+list/export (`/api/v1/admin/request-log`, `/api/v1/admin/request-log/export`)
+and the UI browser at `/admin/request-log` apply the same filters and expose
+only the already-redacted log columns; no bodies, cookies, or secrets are
+returned or exported. See the
+[API request log runbook](docs/runbooks/api-request-log.md).
 
 ### Stations and time travel
 
@@ -3050,7 +3152,8 @@ use Redis for the login limiter.
 Every regulatory station dataset keeps its license and source URL in
 `station_sources`; the Phase B open-data sources keep provenance in their own
 tables and the shared `source_catalog`. Derived output must preserve
-attribution.
+attribution. Before adding or enabling a source, complete the mandatory
+[source onboarding runbook](docs/runbooks/source-onboarding.md).
 
 | Source | Use | License / attribution |
 | --- | --- | --- |

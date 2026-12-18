@@ -251,6 +251,27 @@ GRANT SELECT ON TABLE push_subscriptions TO rf_backup;
 GRANT SELECT, UPDATE, DELETE ON TABLE push_subscriptions TO rf_watchdog;
 REVOKE ALL ON TABLE push_subscriptions FROM
     rf_ingestor, rf_live, rf_maint, rf_bts_matcher;
+-- 0052 admin_audit_log is an append-only audit trail. The generic rf_api DML
+-- loop above is narrowed to SELECT/INSERT only (never UPDATE, DELETE, or
+-- TRUNCATE); rf_backup gets SELECT; every other service role and PUBLIC are
+-- denied so no runtime writer can rewrite or erase audit history. Retention is
+-- an owner-only manual cleanup (365 days), never an API operation.
+REVOKE ALL ON TABLE admin_audit_log FROM PUBLIC;
+REVOKE ALL ON TABLE admin_audit_log FROM rf_api;
+GRANT SELECT, INSERT ON TABLE admin_audit_log TO rf_api;
+GRANT SELECT ON TABLE admin_audit_log TO rf_backup;
+REVOKE ALL ON TABLE admin_audit_log FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0053 api_request_log is retention-prunable operational request history. The
+-- generic rf_api DML loop above is narrowed to SELECT/INSERT/DELETE (never
+-- UPDATE or TRUNCATE); rf_backup gets SELECT; every other service role and
+-- PUBLIC are denied on the table and sequence.
+REVOKE ALL ON TABLE api_request_log FROM PUBLIC;
+REVOKE ALL ON TABLE api_request_log FROM rf_api;
+GRANT SELECT, INSERT, DELETE ON TABLE api_request_log TO rf_api;
+GRANT SELECT ON TABLE api_request_log TO rf_backup;
+REVOKE ALL ON TABLE api_request_log FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
 -- PostGIS gives PUBLIC SELECT on its informational catalog views. They are
 -- not part of any service role's matrix; rf_api/rf_backup get their grants
 -- from the relation loops above.
@@ -400,6 +421,17 @@ GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO
 GRANT USAGE ON SEQUENCE
     bts_site_members_id_seq, bts_site_events_id_seq, worker_runs_id_seq
 TO rf_bts_matcher;
+-- 0052 admin audit log sequence is API-only: revoke the generic sequence
+-- grant from PUBLIC and every runtime role except rf_api (rf_backup keeps the
+-- generic dump sequence grant) so no other role can generate audit log IDs.
+REVOKE ALL ON SEQUENCE admin_audit_log_id_seq FROM PUBLIC;
+REVOKE ALL ON SEQUENCE admin_audit_log_id_seq FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0053 request log sequence is API-only: revoke the generic sequence grant
+-- from every other runtime role so it cannot generate request log IDs.
+REVOKE ALL ON SEQUENCE api_request_log_id_seq FROM PUBLIC;
+REVOKE ALL ON SEQUENCE api_request_log_id_seq FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
 
 -- The history trigger functions stay exactly as migrations 0007 and 0011
 -- define them: SECURITY INVOKER. rf_ingestor holds INSERT on the derived

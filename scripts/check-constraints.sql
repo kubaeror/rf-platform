@@ -2383,4 +2383,247 @@ BEGIN
   END IF;
 END $$;
 
+-- 0052 append-only admin audit log: closed outcome set, object-only detail,
+-- bounded action and actor, defaults, and actor FK that preserves history when
+-- the user is deleted.
+DO $$
+DECLARE
+  v_user uuid;
+  v_audit_id bigint;
+BEGIN
+  INSERT INTO users (username, password_hash, role)
+  VALUES ('audit-log-check', 'not-a-real-hash', 'admin')
+  RETURNING id INTO v_user;
+
+  INSERT INTO admin_audit_log
+      (actor_user_id, actor_username, action, target_type, outcome)
+  VALUES (v_user, 'audit-log-check', 'POST /api/v1/admin/users', 'users', 'SUCCESS')
+  RETURNING id INTO v_audit_id;
+
+  IF NOT EXISTS (
+      SELECT 1
+      FROM admin_audit_log
+      WHERE id = v_audit_id
+        AND detail = '{}'::jsonb
+        AND target_id IS NULL
+        AND source_ip IS NULL
+        AND created_at IS NOT NULL
+  ) THEN
+    RAISE EXCEPTION 'admin audit defaults are incomplete';
+  END IF;
+
+  -- Boundary lengths are accepted.
+  INSERT INTO admin_audit_log
+      (actor_username, action, target_type, outcome, detail)
+  VALUES
+      (repeat('a', 128), repeat('b', 120), 'users', 'ERROR',
+       '{"method":"POST","path":"/api/v1/admin/users"}'::jsonb);
+
+  BEGIN
+    INSERT INTO admin_audit_log
+        (actor_username, action, target_type, outcome)
+    VALUES ('audit-log-check', 'POST /api/v1/admin/users', 'users', 'UNKNOWN');
+    RAISE EXCEPTION 'unknown audit outcome accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO admin_audit_log
+        (actor_username, action, target_type, outcome, detail)
+    VALUES ('audit-log-check', 'POST /api/v1/admin/users', 'users', 'SUCCESS',
+            '[]'::jsonb);
+    RAISE EXCEPTION 'non-object audit detail accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO admin_audit_log
+        (actor_username, action, target_type, outcome)
+    VALUES ('audit-log-check', '', 'users', 'SUCCESS');
+    RAISE EXCEPTION 'empty audit action accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO admin_audit_log
+        (actor_username, action, target_type, outcome)
+    VALUES ('audit-log-check', repeat('x', 121), 'users', 'SUCCESS');
+    RAISE EXCEPTION 'too-long audit action accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO admin_audit_log
+        (actor_username, action, target_type, outcome)
+    VALUES ('', 'POST /api/v1/admin/users', 'users', 'SUCCESS');
+    RAISE EXCEPTION 'empty audit actor accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO admin_audit_log
+        (actor_username, action, target_type, outcome)
+    VALUES (repeat('x', 129), 'POST /api/v1/admin/users', 'users', 'SUCCESS');
+    RAISE EXCEPTION 'too-long audit actor accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  -- Deleting the user preserves the audit row and its historical username.
+  DELETE FROM users WHERE id = v_user;
+  IF NOT EXISTS (
+      SELECT 1
+      FROM admin_audit_log
+      WHERE id = v_audit_id
+        AND actor_user_id IS NULL
+        AND actor_username = 'audit-log-check'
+  ) THEN
+    RAISE EXCEPTION 'deleting an audit actor must null only actor_user_id';
+  END IF;
+END $$;
+
+
+-- 0053 API request log: defaults, method allowlist, route/query/UA length
+-- limits, status/duration/byte bounds, query_keys default, and actor FK
+-- ON DELETE SET NULL preserving the historical username.
+DO $$
+DECLARE
+  v_user uuid;
+  v_log_id bigint;
+  v_method text;
+BEGIN
+  INSERT INTO api_request_log (method, route, status, duration_ms)
+  VALUES ('GET', '/api/v1/request-log-check', 200, 0)
+  RETURNING id INTO v_log_id;
+
+  IF NOT EXISTS (
+      SELECT 1
+      FROM api_request_log
+      WHERE id = v_log_id
+        AND user_id IS NULL
+        AND username IS NULL
+        AND query IS NULL
+        AND query_keys = '{}'::text[]
+        AND response_bytes IS NULL
+        AND source_ip IS NULL
+        AND user_agent IS NULL
+        AND created_at IS NOT NULL
+  ) THEN
+    RAISE EXCEPTION 'api_request_log defaults are incomplete';
+  END IF;
+
+  -- All seven methods are accepted.
+  FOREACH v_method IN ARRAY ARRAY[
+      'GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'
+  ] LOOP
+    INSERT INTO api_request_log (method, route, status, duration_ms)
+    VALUES (v_method, '/api/v1/method-check', 200, 0);
+  END LOOP;
+
+  -- Boundary lengths and numeric bounds are accepted.
+  INSERT INTO api_request_log
+      (username, method, route, query, query_keys, status, duration_ms,
+       response_bytes, source_ip, user_agent)
+  VALUES
+      ('request-log-check', 'POST', repeat('r', 300), repeat('q', 1000),
+       ARRAY['a', 'b'], 599, 0, 0, '203.0.113.7'::inet, repeat('u', 300));
+
+  BEGIN
+    INSERT INTO api_request_log (method, route, status, duration_ms)
+    VALUES ('TRACE', '/api/v1/invalid-method', 200, 0);
+    RAISE EXCEPTION 'unsupported request log method accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO api_request_log (method, route, status, duration_ms)
+    VALUES ('GET', '', 200, 0);
+    RAISE EXCEPTION 'empty request log route accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO api_request_log (method, route, status, duration_ms)
+    VALUES ('GET', repeat('r', 301), 200, 0);
+    RAISE EXCEPTION 'too-long request log route accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO api_request_log (method, route, status, duration_ms)
+    VALUES ('GET', '/api/v1/status-low', 99, 0);
+    RAISE EXCEPTION 'status below 100 accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO api_request_log (method, route, status, duration_ms)
+    VALUES ('GET', '/api/v1/status-high', 600, 0);
+    RAISE EXCEPTION 'status above 599 accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO api_request_log (method, route, status, duration_ms)
+    VALUES ('GET', '/api/v1/duration', 200, -1);
+    RAISE EXCEPTION 'negative duration accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO api_request_log (method, route, status, duration_ms, response_bytes)
+    VALUES ('GET', '/api/v1/bytes', 200, 0, -1);
+    RAISE EXCEPTION 'negative response_bytes accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO api_request_log (method, route, status, duration_ms, query)
+    VALUES ('GET', '/api/v1/query', 200, 0, repeat('q', 1001));
+    RAISE EXCEPTION 'too-long request log query accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO api_request_log (method, route, status, duration_ms, user_agent)
+    VALUES ('GET', '/api/v1/ua', 200, 0, repeat('u', 301));
+    RAISE EXCEPTION 'too-long request log user_agent accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  -- Deleting the actor preserves the log row and its historical username.
+  INSERT INTO users (username, password_hash, role)
+  VALUES ('request-log-check', 'not-a-real-hash', 'user')
+  RETURNING id INTO v_user;
+  INSERT INTO api_request_log
+      (user_id, username, method, route, status, duration_ms)
+  VALUES (v_user, 'request-log-check', 'GET', '/api/v1/request-log-user', 200, 0)
+  RETURNING id INTO v_log_id;
+
+  DELETE FROM users WHERE id = v_user;
+  IF NOT EXISTS (
+      SELECT 1
+      FROM api_request_log
+      WHERE id = v_log_id
+        AND user_id IS NULL
+        AND username = 'request-log-check'
+  ) THEN
+    RAISE EXCEPTION 'deleting a request log actor must null only user_id';
+  END IF;
+END $$;
+
 ROLLBACK;

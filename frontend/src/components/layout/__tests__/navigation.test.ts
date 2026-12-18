@@ -64,6 +64,9 @@ describe('navigation configuration', () => {
       ['Importy ręczne', '/admin/manual-imports'],
       ['WebSDR', '/admin/web-sdrs'],
       ['Alerty', '/admin/alerts'],
+      ['Dziennik audytu', '/admin/audit'],
+      ['Log zapytań', '/admin/request-log'],
+      ['SLO i zdrowie', '/admin/slo'],
     ])
     expect(bts.items.map((item) => [item.label, item.to])).toEqual([
       ['Przegląd BTS', '/admin/bts'],

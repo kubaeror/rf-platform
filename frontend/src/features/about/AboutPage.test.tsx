@@ -295,6 +295,25 @@ describe('AboutPage', () => {
     expect(
       screen.getByText(/rf-cache-YYYYMMDD\.json/i),
     ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { level: 3, name: 'Log zapytań API' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/przechowuje wyłącznie metadane operacyjne/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/metodę, endpoint, zredagowane query/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/status, czas odpowiedzi.*użytkownika.*adres IP.*User-Agent/i),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/\[redacted\]/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/nie zapisujemy ciał.*ciasteczek.*haseł.*sekretów/i),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/30 dni/i)).toBeInTheDocument()
+    expect(screen.getByText(/wyłącznie administratorzy/i)).toBeInTheDocument()
+    expect(screen.getByText(/eksport.*panel \/admin\/request-log/i)).toBeInTheDocument()
   })
 
   it('falls back to the default tab for an unknown section value', async () => {

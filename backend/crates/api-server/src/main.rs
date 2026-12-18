@@ -4,6 +4,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use api_server::auth::password::validate_password;
+use api_server::request_log::{
+    RequestLogHandle, WRITER_BATCH_SIZE, WRITER_FLUSH_INTERVAL, run_request_log_pruner,
+    run_request_log_writer,
+};
 use api_server::{ApiConfig, AppState, app, hash_password};
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
@@ -83,17 +87,43 @@ async fn serve() -> anyhow::Result<()> {
     let config = Arc::new(ApiConfig::from_env()?);
     let bind = config.bind;
 
+    let db = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_secs(5))
+        .connect_lazy(&config.database_url)?;
+    let redis = deadpool_redis::Config::from_url(&config.redis_url)
+        .create_pool(Some(deadpool_redis::Runtime::Tokio1))?;
+
+    // Request logging is enabled by default in the server. Test constructors
+    // (`AppState::for_test*`) keep a disabled no-op handle instead. When
+    // enabled, the bounded channel, batch writer, and retention pruner run for
+    // the process lifetime; disabling the env flag skips all of them.
+    let (request_log, request_log_writer, request_log_pruner) = if config.api_request_log_enabled {
+        let (handle, rx) = RequestLogHandle::channel(config.api_request_log_queue_capacity);
+        let writer = tokio::spawn(run_request_log_writer(
+            db.clone(),
+            rx,
+            WRITER_BATCH_SIZE,
+            WRITER_FLUSH_INTERVAL,
+        ));
+        let pruner = tokio::spawn(run_request_log_pruner(
+            db.clone(),
+            config.api_request_log_retention_days,
+        ));
+        (handle, Some(writer), Some(pruner))
+    } else {
+        tracing::info!("API request log is disabled");
+        (RequestLogHandle::disabled(), None, None)
+    };
+
     let state = AppState {
-        db: sqlx::postgres::PgPoolOptions::new()
-            .acquire_timeout(Duration::from_secs(5))
-            .connect_lazy(&config.database_url)?,
-        redis: deadpool_redis::Config::from_url(&config.redis_url)
-            .create_pool(Some(deadpool_redis::Runtime::Tokio1))?,
+        db,
+        redis,
         manual_store: api_server::manual_store::ManualImportStore::from_env_for(
             config.environment.is_production(),
         )?,
         config,
         events: api_server::events::EventHub::default(),
+        request_log,
     };
 
     // The SSE stream is fed by one process-lifetime PostgreSQL listener. It
@@ -103,9 +133,14 @@ async fn serve() -> anyhow::Result<()> {
         state.config.database_url.clone(),
         state.events.clone(),
     );
+    let _request_log_writer = request_log_writer;
+    let _request_log_pruner = request_log_pruner;
 
     let listener = tokio::net::TcpListener::bind(bind).await?;
-    tracing::info!("api-server listening on {bind}");
+    tracing::info!(
+        api_request_log_enabled = state.request_log.enabled(),
+        "api-server listening on {bind}"
+    );
 
     axum::serve(
         listener,

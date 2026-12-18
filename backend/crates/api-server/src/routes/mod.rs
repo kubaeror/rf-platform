@@ -1,5 +1,6 @@
 pub mod admin;
 pub mod admin_alerts;
+pub mod admin_audit;
 pub mod amateur;
 pub mod analytics;
 pub mod aprs;
@@ -30,9 +31,11 @@ pub mod mesh;
 pub mod nearby;
 pub mod propagation;
 pub mod push;
+pub mod request_log;
 pub mod satellites;
 pub mod scan;
 pub mod search;
+pub mod slo;
 pub mod sources;
 pub mod stations;
 pub mod watchdog_feed;

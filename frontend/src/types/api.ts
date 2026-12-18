@@ -920,6 +920,63 @@ export type WatchdogsResponse = Page<WatchdogSummary>
 
 export type AlertEventsResponse = Page<AlertEventSummary>
 
+/** One append-only admin audit row from `GET /api/v1/admin/audit`. */
+export interface AdminAuditEntry {
+  id: number
+  actor_user_id: string | null
+  actor_username: string
+  action: string
+  target_type: string
+  target_id: string | null
+  /** `SUCCESS`, `DENIED`, or `ERROR`; rendered through Polish labels. */
+  outcome: string
+  /** Small JSON object stored by the API (never HTML). */
+  detail: unknown
+  source_ip: string | null
+  created_at: string
+}
+
+export type AdminAuditResponse = Page<AdminAuditEntry>
+
+/** One API request log row from `GET /api/v1/admin/request-log`. */
+export interface RequestLogEntry {
+  id: number
+  created_at: string
+  user_id: string | null
+  username: string | null
+  method: string
+  route: string
+  query: string | null
+  query_keys: string[]
+  status: number
+  duration_ms: number
+  response_bytes: number | null
+  source_ip: string | null
+  user_agent: string | null
+}
+
+export type RequestLogResponse = Page<RequestLogEntry>
+
+/** Applied filters echoed in JSON log exports. */
+export interface RequestLogExportFilters {
+  username: string | null
+  method: string | null
+  route: string | null
+  status: number | null
+  from: string | null
+  to: string | null
+}
+
+/** JSON payload of `GET /api/v1/admin/request-log/export?format=json`. */
+export interface RequestLogExportResponse {
+  generated_at: string
+  filters: RequestLogExportFilters
+  row_count: number
+  limit: number
+  truncated: boolean
+  items: RequestLogEntry[]
+}
+
 /**
  * One telecom-operator register entry. `services` and `networks` are opaque
  * JSONB arrays in the source and must be rendered without assuming a shape.
@@ -2705,4 +2762,75 @@ export interface FavoriteItem {
 
 export interface FavoritesResponse {
   items: FavoriteItem[]
+}
+
+// ---------------------------------------------------------------------------
+// Wave 4 admin SLO / data health dashboard
+// ---------------------------------------------------------------------------
+
+/** `FRESH`, `STALE`, or `UNTRIED`. */
+export interface SloSourceRow {
+  source_key: string
+  name: string
+  last_success_at: string | null
+  age_seconds: number | null
+  stale_after_secs: number
+  state: string
+}
+
+export interface SloSources {
+  total: number
+  fresh: number
+  stale: number
+  untried: number
+  /** `fresh / total * 100`; `null` when no sources are monitored. */
+  fresh_percent: number | null
+  rows: SloSourceRow[]
+}
+
+/** `HEALTHY`, `UNHEALTHY`, `UNKNOWN`, or `NEVER_RUN`. */
+export interface SloWorkerRow {
+  worker: string
+  last_success_at: string | null
+  expected_interval_secs: number
+  age_seconds: number | null
+  healthy: boolean | null
+  state: string
+}
+
+export interface SloWorkers {
+  total: number
+  healthy: number
+  unhealthy: number
+  /** Unknown health plus workers that have never run. */
+  unknown: number
+  /** `healthy / total * 100`; `null` when there are no workers. */
+  healthy_percent: number | null
+  rows: SloWorkerRow[]
+}
+
+export interface SloIngestFailure {
+  id: number
+  source_type: string
+  snapshot_date: string | null
+  finished_at: string | null
+  error: string | null
+}
+
+export interface SloIngest {
+  window_hours: number
+  total_runs: number
+  succeeded: number
+  failed: number
+  running: number
+  /** `succeeded / (succeeded + failed) * 100`; `null` without finished runs. */
+  success_percent: number | null
+  recent_failures: SloIngestFailure[]
+}
+
+export interface SloResponse {
+  generated_at: string
+  sources: SloSources
+  workers: SloWorkers
+  ingest: SloIngest
 }

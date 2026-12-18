@@ -11,5 +11,5 @@ pub use cookie::{
 pub use csrf::{CSRF_HEADER, new_csrf_token, validate_csrf};
 pub use middleware::{require_admin, require_auth, require_csrf};
 pub use password::{hash_password, verify_password};
-pub use rate_limit::{ClientIp, check_login_attempt, clear_login_attempts, client_ip};
+pub use rate_limit::{ClientIp, check_login_attempt, clear_login_attempts};
 pub use session::{hash_token, new_token};

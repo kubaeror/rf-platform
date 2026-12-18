@@ -173,6 +173,11 @@ export const ABOUT_RODO = {
       title: 'Eksport cache',
       body: 'Panel „Dane lokalne” umożliwia eksport zapisanego cache do pliku JSON (rf-cache-YYYYMMDD.json) oraz ręczne wyczyszczenie danych offline. Eksport zawiera wyłącznie lokalnie zapisane odpowiedzi API i można go usunąć w każdej chwili.',
     },
+    {
+      id: 'request-log',
+      title: 'Log zapytań API',
+      body: 'Log zapytań API przechowuje wyłącznie metadane operacyjne: metodę, endpoint, zredagowane query (wartości wrażliwych kluczy są zastępowane przez [redacted]), status, czas odpowiedzi, nazwę użytkownika, adres IP i User-Agent. Nie zapisujemy ciał żądań ani odpowiedzi, ciasteczek, haseł ani sekretów. Wpisy przechowujemy 30 dni, a podgląd logu i jego eksport mają wyłącznie administratorzy (panel /admin/request-log).',
+    },
   ],
 } as const
 

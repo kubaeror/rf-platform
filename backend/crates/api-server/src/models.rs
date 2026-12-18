@@ -114,6 +114,119 @@ pub struct ListUsersQuery {
     pub q: Option<String>,
 }
 
+/// Query parameters for `GET /api/v1/admin/audit`.
+///
+/// `from`/`to` stay strings so malformed RFC3339 values get the standard API
+/// error envelope, and `action`/`actor` are exact-match filters.
+#[derive(Debug, Deserialize)]
+pub struct AdminAuditQuery {
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub action: Option<String>,
+    pub actor: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+/// One append-only admin audit row as exposed by the admin API.
+///
+/// `detail` is the stored small JSON object (`method` and `path` only);
+/// request bodies, query strings, headers, and secrets are never persisted.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct AdminAuditEntry {
+    pub id: i64,
+    pub actor_user_id: Option<Uuid>,
+    pub actor_username: String,
+    pub action: String,
+    pub target_type: String,
+    pub target_id: Option<String>,
+    pub outcome: String,
+    pub detail: Value,
+    pub source_ip: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Query parameters for `GET /api/v1/admin/request-log`.
+///
+/// Text filters stay strings so length/method/status/date validation failures
+/// get the standard API error envelope.
+#[derive(Debug, Deserialize)]
+pub struct RequestLogQuery {
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub username: Option<String>,
+    pub method: Option<String>,
+    pub route: Option<String>,
+    pub status: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+/// Query parameters for `GET /api/v1/admin/request-log/export`.
+///
+/// `format` is required (`csv` or `json`) and `limit` (1–50,000, default
+/// 10,000) is parsed explicitly so malformed values return the standard 400
+/// envelope.
+#[derive(Debug, Deserialize)]
+pub struct RequestLogExportQuery {
+    pub format: Option<String>,
+    pub limit: Option<String>,
+    pub username: Option<String>,
+    pub method: Option<String>,
+    pub route: Option<String>,
+    pub status: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+/// Applied request-log filters serialized in export JSON responses.
+///
+/// Every key is always present (`null` when the filter was not supplied).
+#[derive(Debug, Clone, Serialize)]
+pub struct RequestLogExportFilters {
+    pub username: Option<String>,
+    pub method: Option<String>,
+    pub route: Option<String>,
+    pub status: Option<i16>,
+    pub from: Option<DateTime<Utc>>,
+    pub to: Option<DateTime<Utc>>,
+}
+
+/// JSON export payload for `GET /api/v1/admin/request-log/export?format=json`.
+#[derive(Debug, Serialize)]
+pub struct RequestLogExportResponse {
+    pub generated_at: DateTime<Utc>,
+    pub filters: RequestLogExportFilters,
+    pub row_count: usize,
+    pub limit: i64,
+    pub truncated: bool,
+    pub items: Vec<RequestLogEntry>,
+}
+
+/// One API request log row as exposed to the admin list/export API (Task 11).
+///
+/// Rows originate from the operational middleware in `request_log.rs`, which
+/// already normalized routes, masked feed tokens, and redacted sensitive query
+/// values; bodies, cookies, and raw secrets are never stored.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct RequestLogEntry {
+    pub id: i64,
+    pub created_at: DateTime<Utc>,
+    pub user_id: Option<Uuid>,
+    pub username: Option<String>,
+    pub method: String,
+    pub route: String,
+    pub query: Option<String>,
+    pub query_keys: Vec<String>,
+    pub status: i16,
+    pub duration_ms: i32,
+    pub response_bytes: Option<i64>,
+    /// Stored as PostgreSQL `inet`; admin list/export queries must select
+    /// `host(source_ip) AS source_ip` so SQLx decodes it as `Option<String>`.
+    pub source_ip: Option<String>,
+    pub user_agent: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct LoginResponse {
     pub user: LoginUser,
@@ -3833,6 +3946,90 @@ pub struct FavoritesResponse {
 #[derive(Debug, Deserialize)]
 pub struct FavoritesQuery {
     pub entity_type: Option<String>,
+}
+
+/// Read-only SLO/data-health snapshot for `GET /api/v1/admin/slo`.
+///
+/// Sources include every enabled, license-approved catalog entry; untried
+/// sources stay in `total` and are also reported separately. Worker health
+/// mirrors `/admin/workers`. Ingest counters cover the trailing 24 hours and
+/// expose only the same `error` field as `/admin/ingest-runs`; no new sensitive
+/// fields are added.
+#[derive(Debug, Clone, Serialize)]
+pub struct SloResponse {
+    pub generated_at: DateTime<Utc>,
+    pub sources: SloSources,
+    pub workers: SloWorkers,
+    pub ingest: SloIngest,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SloSources {
+    pub total: i64,
+    pub fresh: i64,
+    pub stale: i64,
+    pub untried: i64,
+    /// `fresh / total * 100`, or `None` when no sources are monitored.
+    pub fresh_percent: Option<f64>,
+    pub rows: Vec<SloSourceRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SloSourceRow {
+    pub source_key: String,
+    pub name: String,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub age_seconds: Option<i64>,
+    /// Effective threshold: runtime freshness, then catalog, then 30 days.
+    pub stale_after_secs: i64,
+    /// `FRESH`, `STALE`, or `UNTRIED`.
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SloWorkers {
+    pub total: i64,
+    pub healthy: i64,
+    pub unhealthy: i64,
+    /// Unknown health plus workers that have never run.
+    pub unknown: i64,
+    /// `healthy / total * 100`, or `None` when there are no workers.
+    pub healthy_percent: Option<f64>,
+    pub rows: Vec<SloWorkerRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SloWorkerRow {
+    pub worker: String,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub expected_interval_secs: i64,
+    pub age_seconds: Option<i64>,
+    pub healthy: Option<bool>,
+    /// `HEALTHY`, `UNHEALTHY`, `UNKNOWN`, or `NEVER_RUN`.
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SloIngest {
+    pub window_hours: i64,
+    pub total_runs: i64,
+    pub succeeded: i64,
+    pub failed: i64,
+    pub running: i64,
+    /// `succeeded / (succeeded + failed) * 100`, or `None` without finished runs.
+    pub success_percent: Option<f64>,
+    pub recent_failures: Vec<SloIngestFailure>,
+}
+
+/// One recent failed ingest run. Only the fields already exposed by the admin
+/// ingest list are selected; `resource_url` and `file_sha256` stay internal.
+#[derive(Debug, Clone, Serialize)]
+pub struct SloIngestFailure {
+    pub id: i64,
+    pub source_type: String,
+    pub snapshot_date: Option<NaiveDate>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub error: Option<String>,
 }
 
 #[cfg(test)]
