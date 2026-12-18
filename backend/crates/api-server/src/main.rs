@@ -90,6 +90,13 @@ async fn serve() -> anyhow::Result<()> {
     let db = sqlx::postgres::PgPoolOptions::new()
         .acquire_timeout(Duration::from_secs(5))
         .connect_lazy(&config.database_url)?;
+    // Keep readiness independent from the request pool: a map-tile burst can
+    // occupy all request connections for seconds, and a 503 on /ready during a
+    // deploy health check triggers a rollback.
+    let ready_db = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(2))
+        .connect_lazy(&config.database_url)?;
     let redis = deadpool_redis::Config::from_url(&config.redis_url)
         .create_pool(Some(deadpool_redis::Runtime::Tokio1))?;
 
@@ -117,6 +124,7 @@ async fn serve() -> anyhow::Result<()> {
 
     let state = AppState {
         db,
+        ready_db,
         redis,
         manual_store: api_server::manual_store::ManualImportStore::from_env_for(
             config.environment.is_production(),
