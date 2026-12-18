@@ -1,3 +1,8 @@
+import {
+  getOfflineCacheEpoch,
+  invalidateOfflineCacheEpoch,
+} from './offlineCacheEpoch'
+
 export const SCHEMA_VERSION = 1
 export const MAX_ENTRY_BYTES = 2 * 1024 * 1024
 export const MAX_TOTAL_BYTES = 25 * 1024 * 1024
@@ -27,6 +32,8 @@ export interface OfflineCacheBackend {
 export interface CacheWriteMeta {
   path: string
   url?: string
+  /** Cache generation captured when the request started (optional). */
+  epoch?: number
 }
 
 export interface OfflineCacheStats {
@@ -238,6 +245,7 @@ export async function readCachedResponse(
     return null
   }
 
+  const epoch = getOfflineCacheEpoch()
   let record: CacheRecord | null
   try {
     record = await backend.get(key)
@@ -246,7 +254,7 @@ export async function readCachedResponse(
     return null
   }
 
-  if (!record) {
+  if (!record || epoch !== getOfflineCacheEpoch()) {
     return null
   }
 
@@ -255,9 +263,16 @@ export async function readCachedResponse(
   }
 
   try {
+    if (epoch !== getOfflineCacheEpoch()) {
+      return null
+    }
     await backend.put({ ...record, accessedAt: now })
   } catch (error) {
     warnOnce('Nie udało się zaktualizować lokalnego cache.', error)
+  }
+
+  if (epoch !== getOfflineCacheEpoch()) {
+    return null
   }
 
   return { data: record.data, cachedAt: record.cachedAt }
@@ -311,8 +326,19 @@ export async function writeCachedResponse(
     bytes,
   }
 
+  const expectedEpoch = meta.epoch
+  const isEpochCurrent = () =>
+    expectedEpoch === undefined || expectedEpoch === getOfflineCacheEpoch()
+
+  if (!isEpochCurrent()) {
+    return
+  }
+
   try {
     const existing = await backend.entries()
+    if (!isEpochCurrent()) {
+      return
+    }
     const others = existing.filter((entry) => entry.key !== key)
     const sorted = [...others].sort((left, right) => {
       const byAccess =
@@ -342,11 +368,17 @@ export async function writeCachedResponse(
       if (!candidate) {
         break
       }
+      if (!isEpochCurrent()) {
+        return
+      }
       totalBytes -= Number.isFinite(candidate.bytes) ? candidate.bytes : 0
       count -= 1
       await backend.delete(candidate.key)
     }
 
+    if (!isEpochCurrent()) {
+      return
+    }
     await backend.put(record)
   } catch (error) {
     warnOnce('Nie udało się zapisać lokalnego cache.', error)
@@ -367,6 +399,7 @@ export async function deleteCachedResponse(key: string): Promise<void> {
 }
 
 export async function clearOfflineCache(): Promise<void> {
+  invalidateOfflineCacheEpoch()
   const backend = getBackend()
   if (!backend) {
     return

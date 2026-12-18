@@ -1,4 +1,5 @@
 import { getCsrfToken } from './csrf'
+import { getOfflineCacheEpoch } from './offlineCacheEpoch'
 import { cachePolicyForApiPath } from './offlineCachePolicy'
 
 export const UNAUTHORIZED_EVENT = 'rf:unauthorized'
@@ -205,6 +206,7 @@ export async function apiFetch<T>(
     method === 'GET' && options.cache !== false
       ? cachePolicyForApiPath(path)
       : null
+  const cacheEpoch = cachePolicy ? getOfflineCacheEpoch() : undefined
 
   const url = buildUrl(path, options.query)
   if (
@@ -223,10 +225,13 @@ export async function apiFetch<T>(
   }
   const controller = new AbortController()
   let timedOut = false
-  const timeoutId = setTimeout(() => {
-    timedOut = true
-    controller.abort()
-  }, REQUEST_TIMEOUT_MS)
+  let timeoutId: ReturnType<typeof setTimeout> | undefined
+  if (cachePolicy) {
+    timeoutId = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, REQUEST_TIMEOUT_MS)
+  }
   const callerSignal = options.signal
   const onCallerAbort = () => {
     if (callerSignal) {
@@ -251,7 +256,9 @@ export async function apiFetch<T>(
       signal: controller.signal,
     })
   } catch (error) {
-    clearTimeout(timeoutId)
+    if (timeoutId !== undefined) {
+      clearTimeout(timeoutId)
+    }
     callerSignal?.removeEventListener('abort', onCallerAbort)
 
     if (callerSignal?.aborted) {
@@ -270,10 +277,12 @@ export async function apiFetch<T>(
     }
     throw error
   }
-  clearTimeout(timeoutId)
+  if (timeoutId !== undefined) {
+    clearTimeout(timeoutId)
+  }
   callerSignal?.removeEventListener('abort', onCallerAbort)
 
-  if (!GATEWAY_FALLBACK_STATUSES.has(response.status)) {
+  if (response.ok) {
     dispatchNetworkOk()
   }
 
@@ -318,6 +327,7 @@ export async function apiFetch<T>(
           options.query,
           url,
           data,
+          cacheEpoch,
         ),
       )
       .catch(() => {})

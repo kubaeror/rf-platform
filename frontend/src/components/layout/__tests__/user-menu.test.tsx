@@ -4,6 +4,11 @@ import { http, HttpResponse } from 'msw'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { UserMenu } from '@/components/layout/user-menu'
+import {
+  setOfflineCacheBackendForTests,
+  writeCachedResponse,
+} from '@/lib/offlineCache'
+import { createMemoryOfflineCacheBackend } from '@/test/memoryOfflineCacheBackend'
 import { server } from '@/test/msw'
 import {
   ADMIN_USER,
@@ -25,6 +30,7 @@ beforeEach(() => {
 
 afterEach(() => {
   window.localStorage.clear()
+  setOfflineCacheBackendForTests(null)
   vi.restoreAllMocks()
 })
 
@@ -223,6 +229,68 @@ describe('UserMenu', () => {
     await waitFor(() => {
       expect(trigger).toHaveFocus()
     })
+  })
+
+  it('refreshes Dane lokalne stats when reopened after new entries appear', async () => {
+    setOfflineCacheBackendForTests(createMemoryOfflineCacheBackend())
+    mockMe(REGULAR_USER)
+    const user = userEvent.setup()
+
+    renderWithDataRouter(
+      [{ path: '/bts', element: <UserMenu /> }],
+      { initialEntries: ['/bts'], user: REGULAR_USER },
+    )
+
+    const trigger = await screen.findByRole('button', {
+      name: 'Menu użytkownika: anna, Użytkownik',
+    })
+    await user.click(trigger)
+    await user.click(
+      await screen.findByRole('menuitem', { name: 'Dane lokalne' }),
+    )
+
+    const firstDialog = await screen.findByRole('dialog', {
+      name: 'Dane lokalne',
+    })
+    expect(
+      await within(firstDialog).findByTestId('cache-stats'),
+    ).toHaveTextContent('Liczba wpisów: 0')
+    expect(
+      within(firstDialog).getByRole('button', {
+        name: 'Eksportuj cache do JSON',
+      }),
+    ).toBeDisabled()
+
+    await user.click(
+      within(firstDialog).getByRole('button', { name: 'Zamknij' }),
+    )
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+
+    await writeCachedResponse(
+      '/api/v1/bts',
+      { path: '/api/v1/bts', url: '/api/v1/bts' },
+      { items: ['added-while-closed'] },
+    )
+    await user.click(trigger)
+    await user.click(
+      await screen.findByRole('menuitem', { name: 'Dane lokalne' }),
+    )
+
+    const reopened = await screen.findByRole('dialog', {
+      name: 'Dane lokalne',
+    })
+    await waitFor(() => {
+      expect(
+        within(reopened).getByTestId('cache-stats'),
+      ).toHaveTextContent('Liczba wpisów: 1')
+    })
+    expect(
+      within(reopened).getByRole('button', {
+        name: 'Eksportuj cache do JSON',
+      }),
+    ).toBeEnabled()
   })
 
   it('navigates to /export from the Zrzut danych menu item', async () => {

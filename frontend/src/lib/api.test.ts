@@ -6,10 +6,16 @@ import {
   type MemoryOfflineCacheBackend,
 } from '@/test/memoryOfflineCacheBackend'
 import { server } from '../test/msw'
-import { ApiError, apiDownload, apiFetch } from './api'
+import {
+  ApiError,
+  apiDownload,
+  apiFetch,
+  type ApiFetchOptions,
+} from './api'
 import {
   MAX_ENTRY_BYTES,
   buildCacheKey,
+  clearOfflineCache,
   getOfflineCacheStats,
   readCachedResponse,
   setOfflineCacheBackendForTests,
@@ -92,6 +98,31 @@ describe('apiFetch', () => {
     expect(listener).toHaveBeenCalledTimes(1)
     window.removeEventListener('rf:unauthorized', listener)
   })
+
+  it.each([400, 401, 404, 500])(
+    'does not dispatch rf:network-ok for HTTP %s error responses',
+    async (status) => {
+      const networkOk = vi.fn()
+      window.addEventListener('rf:network-ok', networkOk)
+      server.use(
+        http.get('/api/v1/auth/me', () =>
+          HttpResponse.json(
+            { error: { code: 'http_error', message: 'failure' } },
+            { status },
+          ),
+        ),
+      )
+
+      try {
+        await expect(apiFetch('/api/v1/auth/me')).rejects.toMatchObject({
+          status,
+        })
+        expect(networkOk).not.toHaveBeenCalled()
+      } finally {
+        window.removeEventListener('rf:network-ok', networkOk)
+      }
+    },
+  )
 
   it('forwards the abort signal to fetch', async () => {
     const state: { signal: AbortSignal | null } = { signal: null }
@@ -453,6 +484,105 @@ describe('apiFetch local offline cache', () => {
     } finally {
       window.removeEventListener('rf:cache-hit', cacheHit)
     }
+  })
+
+  it.each([
+    ['mutations', '/api/v1/stations', { method: 'POST', body: { name: 'slow' } }],
+    ['non-allowlisted GETs', '/api/v1/auth/me', {}],
+  ] as Array<[string, string, ApiFetchOptions]>)(
+    'does not apply the 9s cache timeout to %s',
+    async (_label, path, options) => {
+      let resolveFetch!: (response: Response) => void
+      let requestSignal: AbortSignal | null | undefined
+      vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
+        requestSignal = init?.signal
+        return new Promise<Response>((resolve) => {
+          resolveFetch = resolve
+        })
+      })
+      vi.useFakeTimers()
+
+      const request = apiFetch(path, options)
+      await vi.advanceTimersByTimeAsync(9_000)
+
+      expect(requestSignal?.aborted).toBe(false)
+      resolveFetch(
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      await expect(request).resolves.toEqual({ ok: true })
+    },
+  )
+
+  it.each(['POST', 'PATCH', 'PUT', 'DELETE'])(
+    'does not cache a successful %s JSON response',
+    async (method) => {
+      const cacheHit = vi.fn()
+      window.addEventListener('rf:cache-hit', cacheHit)
+      server.use(
+        http.all('/api/v1/stations', ({ request }) => {
+          expect(request.method).toBe(method)
+          return HttpResponse.json({ ok: true })
+        }),
+      )
+
+      try {
+        await expect(
+          apiFetch('/api/v1/stations', {
+            method,
+            body: method === 'DELETE' ? undefined : { name: 'x' },
+          }),
+        ).resolves.toEqual({ ok: true })
+        expect(await getOfflineCacheStats()).toEqual({
+          supported: true,
+          entries: 0,
+          bytes: 0,
+        })
+        expect(cacheHit).not.toHaveBeenCalled()
+      } finally {
+        window.removeEventListener('rf:cache-hit', cacheHit)
+      }
+    },
+  )
+
+  it('drops a cache write when the cache is cleared while its GET is in flight', async () => {
+    server.use(
+      http.get('/api/v1/stations', () =>
+        HttpResponse.json({ items: ['warm'] }),
+      ),
+    )
+    await apiFetch('/api/v1/stations')
+    await vi.waitFor(async () => {
+      expect((await getOfflineCacheStats()).entries).toBe(1)
+    })
+    await clearOfflineCache()
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          queueMicrotask(() => {
+            resolve(
+              new Response(JSON.stringify({ items: ['late'] }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            )
+          })
+        }),
+    )
+    const request = apiFetch('/api/v1/bts')
+    await clearOfflineCache()
+    await expect(request).resolves.toEqual({ items: ['late'] })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(backend.records.size).toBe(0)
+    expect(await getOfflineCacheStats()).toEqual({
+      supported: true,
+      entries: 0,
+      bytes: 0,
+    })
   })
 
   it.each([

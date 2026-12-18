@@ -75,7 +75,8 @@ function downloadBlob(blob: Blob, filename: string): void {
   document.body.appendChild(anchor)
   anchor.click()
   anchor.remove()
-  URL.revokeObjectURL(url)
+  // Let the browser start the download before releasing the blob URL.
+  window.setTimeout(() => URL.revokeObjectURL(url), 0)
 }
 
 /** Local cache statistics, scoped policy explanation, clearing, and JSON export. */
@@ -85,7 +86,7 @@ export function CacheSettingsDialog({
   onCloseAutoFocus,
 }: CacheSettingsDialogProps) {
   const { stats, isLoading, isError, refresh, clear, exportCache } =
-    useOfflineCache()
+    useOfflineCache(open)
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [clearing, setClearing] = useState(false)
   const [exporting, setExporting] = useState(false)
@@ -245,7 +246,10 @@ export function CacheSettingsDialog({
             <AlertDialogCancel disabled={clearing}>Anuluj</AlertDialogCancel>
             <AlertDialogAction
               disabled={clearing}
-              onClick={() => void handleClear()}
+              onClick={(event) => {
+                event.preventDefault()
+                void handleClear()
+              }}
             >
               {clearing ? 'Czyszczenie…' : 'Wyczyść'}
             </AlertDialogAction>

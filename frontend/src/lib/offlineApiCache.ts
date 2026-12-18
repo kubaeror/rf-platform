@@ -58,9 +58,12 @@ export function storeOfflineApiCacheEntry(
   path: string,
   url: string,
   data: unknown,
+  epoch?: number,
 ): void {
   try {
-    void writeCachedResponse(target.key, { path, url }, data).catch(() => {})
+    void writeCachedResponse(target.key, { path, url, epoch }, data).catch(
+      () => {},
+    )
   } catch {
     // The cache is best-effort and must never affect the API response.
   }
@@ -71,10 +74,11 @@ export function storeOfflineApiCacheForRequest(
   query: object | undefined,
   url: string,
   data: unknown,
+  epoch?: number,
 ): void {
   const target = resolveOfflineApiCacheTarget(path, query)
   if (!target) {
     return
   }
-  storeOfflineApiCacheEntry(target, path, url, data)
+  storeOfflineApiCacheEntry(target, path, url, data, epoch)
 }

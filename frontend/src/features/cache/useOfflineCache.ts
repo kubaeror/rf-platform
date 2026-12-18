@@ -17,53 +17,52 @@ export interface UseOfflineCacheResult {
   exportCache: () => Promise<ExportedCacheData>
 }
 
-export function useOfflineCache(): UseOfflineCacheResult {
+export function useOfflineCache(open = true): UseOfflineCacheResult {
   const [stats, setStats] = useState<OfflineCacheStats | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [isError, setIsError] = useState(false)
-  const aliveRef = useRef(true)
+  const requestIdRef = useRef(0)
 
   const refresh = useCallback(async () => {
+    const requestId = requestIdRef.current + 1
+    requestIdRef.current = requestId
     setIsLoading(true)
     setIsError(false)
     try {
       const next = await getOfflineCacheStats()
-      if (aliveRef.current) {
+      if (requestIdRef.current === requestId) {
         setStats(next)
       }
     } catch {
-      if (aliveRef.current) {
+      if (requestIdRef.current === requestId) {
         setIsError(true)
       }
     } finally {
-      if (aliveRef.current) {
+      if (requestIdRef.current === requestId) {
         setIsLoading(false)
       }
     }
   }, [])
 
   useEffect(() => {
-    let active = true
-    aliveRef.current = true
-    getOfflineCacheStats().then(
-      (next) => {
-        if (active) {
-          setStats(next)
-          setIsLoading(false)
-        }
-      },
-      () => {
-        if (active) {
-          setIsError(true)
-          setIsLoading(false)
-        }
-      },
-    )
-    return () => {
-      active = false
-      aliveRef.current = false
+    if (!open) {
+      requestIdRef.current += 1
+      return
     }
-  }, [])
+    const requestId = requestIdRef.current + 1
+    requestIdRef.current = requestId
+    // Start the refresh in a microtask so reopening does not synchronously call
+    // setState from the effect body (which would cause cascading renders).
+    void Promise.resolve().then(() => {
+      if (requestIdRef.current === requestId) {
+        return refresh()
+      }
+      return undefined
+    })
+    return () => {
+      requestIdRef.current += 1
+    }
+  }, [open, refresh])
 
   const clear = useCallback(async () => {
     await clearOfflineCache()

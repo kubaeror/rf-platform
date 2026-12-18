@@ -245,7 +245,51 @@ describe('CacheSettingsDialog', () => {
       },
     ])
     expect(anchors[0]?.download).toMatch(/^rf-cache-\d{8}\.json$/)
-    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:cache-export')
+    await waitFor(() => {
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:cache-export')
+    })
+  })
+
+  it('refreshes stats when reopened with newly cached entries while kept mounted', async () => {
+    const onOpenChange = vi.fn()
+    const { rerender } = render(
+      <CacheSettingsDialog open onOpenChange={onOpenChange} />,
+    )
+
+    const firstDialog = await screen.findByRole('dialog', {
+      name: 'Dane lokalne',
+    })
+    await within(firstDialog).findByTestId('cache-stats')
+    expect(within(firstDialog).getByTestId('cache-stats')).toHaveTextContent(
+      'Liczba wpisów: 0',
+    )
+    expect(
+      within(firstDialog).getByRole('button', {
+        name: 'Eksportuj cache do JSON',
+      }),
+    ).toBeDisabled()
+
+    rerender(<CacheSettingsDialog open={false} onOpenChange={onOpenChange} />)
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+
+    await seedEntries(1)
+    rerender(<CacheSettingsDialog open onOpenChange={onOpenChange} />)
+
+    const reopened = await screen.findByRole('dialog', {
+      name: 'Dane lokalne',
+    })
+    await waitFor(() => {
+      expect(within(reopened).getByTestId('cache-stats')).toHaveTextContent(
+        'Liczba wpisów: 1',
+      )
+    })
+    expect(
+      within(reopened).getByRole('button', {
+        name: 'Eksportuj cache do JSON',
+      }),
+    ).toBeEnabled()
   })
 
   it('disables export when the cache is empty', async () => {
@@ -258,10 +302,8 @@ describe('CacheSettingsDialog', () => {
     ).toBeDisabled()
   })
 
-  it('shows an error state with retry when stats cannot be read', async () => {
-    const errorSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    // Bypass the cache's own error swallowing by rejecting the stats import
-    // path at the module level for this test.
+  it('shows an error state and recovers when retry is clicked', async () => {
+    // Bypass the cache's own error swallowing by rejecting the stats export.
     const offlineCache = await import('@/lib/offlineCache')
     vi.spyOn(offlineCache, 'getOfflineCacheStats').mockRejectedValueOnce(
       new Error('stats failure'),
@@ -273,10 +315,74 @@ describe('CacheSettingsDialog', () => {
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(
       'Nie udało się odczytać danych lokalnego cache.',
     )
-    expect(
+    const user = userEvent.setup()
+    await user.click(
       within(dialog).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
+
+    await waitFor(() => {
+      expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument()
+    })
+    expect(within(dialog).getByTestId('cache-stats')).toHaveTextContent(
+      'Liczba wpisów: 0',
+    )
+  })
+
+  it('shows an error toast and keeps the confirmation when clearing fails', async () => {
+    await seedEntries(1)
+    const offlineCache = await import('@/lib/offlineCache')
+    vi.spyOn(offlineCache, 'clearOfflineCache').mockRejectedValueOnce(
+      new Error('clear failure'),
+    )
+    renderDialog()
+    const user = userEvent.setup()
+
+    const dialog = await screen.findByRole('dialog', { name: 'Dane lokalne' })
+    await within(dialog).findByTestId('cache-stats')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Wyczyść dane offline' }),
+    )
+    const confirm = await screen.findByRole('alertdialog', {
+      name: 'Wyczyść dane offline',
+    })
+    await user.click(within(confirm).getByRole('button', { name: 'Wyczyść' }))
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith(
+        'Nie udało się wyczyścić danych offline. Spróbuj ponownie.',
+      )
+    })
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(
+      screen.getByRole('alertdialog', { name: 'Wyczyść dane offline' }),
     ).toBeInTheDocument()
-    errorSpy.mockRestore()
+    expect(await getOfflineCacheStats()).toMatchObject({ entries: 1 })
+  })
+
+  it('shows an error toast and skips the download when exporting fails', async () => {
+    await seedEntries(1)
+    const offlineCache = await import('@/lib/offlineCache')
+    vi.spyOn(offlineCache, 'exportCachedData').mockRejectedValueOnce(
+      new Error('export failure'),
+    )
+    renderDialog()
+    const user = userEvent.setup()
+
+    const dialog = await screen.findByRole('dialog', { name: 'Dane lokalne' })
+    await within(dialog).findByTestId('cache-stats')
+    const exportButton = within(dialog).getByRole('button', {
+      name: 'Eksportuj cache do JSON',
+    })
+    await user.click(exportButton)
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith(
+        'Nie udało się wyeksportować lokalnego cache. Spróbuj ponownie.',
+      )
+    })
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(exportButton).toBeEnabled()
   })
 
   it('clears the backend even when calling clearOfflineCache directly', async () => {

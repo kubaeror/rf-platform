@@ -15,6 +15,7 @@ import {
   setOfflineCacheBackendForTests,
   writeCachedResponse,
 } from './offlineCache'
+import { getOfflineCacheEpoch } from './offlineCacheEpoch'
 import {
   createMemoryOfflineCacheBackend,
   type MemoryOfflineCacheBackend,
@@ -298,6 +299,105 @@ describe('offline cache operations', () => {
 
     try {
       expect(createIndexedDbBackend()).toBeNull()
+    } finally {
+      if (original) {
+        Object.defineProperty(globalThis, 'indexedDB', original)
+      } else {
+        Reflect.deleteProperty(globalThis, 'indexedDB')
+      }
+    }
+  })
+
+  it('drops a write tagged with an epoch from before clearOfflineCache', async () => {
+    const staleEpoch = getOfflineCacheEpoch()
+    await clearOfflineCache()
+    const entriesSpy = vi.spyOn(backend, 'entries')
+
+    await writeCachedResponse(
+      'stale-write',
+      { path: '/api/v1/bts', epoch: staleEpoch },
+      { items: ['late'] },
+    )
+
+    expect(entriesSpy).not.toHaveBeenCalled()
+    expect(await getOfflineCacheStats()).toMatchObject({ entries: 0 })
+  })
+
+  it('drops an in-flight read when clearOfflineCache invalidates its epoch', async () => {
+    const record = {
+      key: 'inflight',
+      path: '/api/v1/bts',
+      url: '/api/v1/bts',
+      data: { items: ['stale'] },
+      cachedAt: 1_000,
+      accessedAt: 1_000,
+      bytes: 20,
+    }
+    let releaseGet!: (value: typeof record | null) => void
+    const put = vi.fn(async () => undefined)
+    setOfflineCacheBackendForTests({
+      get: vi.fn(
+        () =>
+          new Promise<typeof record | null>((resolve) => {
+            releaseGet = resolve
+          }),
+      ),
+      put,
+      delete: vi.fn(async () => undefined),
+      clear: vi.fn(async () => undefined),
+      entries: vi.fn(async () => []),
+    })
+
+    const read = readCachedResponse('inflight', HOUR)
+    await clearOfflineCache()
+    releaseGet(record)
+
+    await expect(read).resolves.toBeNull()
+    expect(put).not.toHaveBeenCalled()
+  })
+
+  it('turns IndexedDB open errors into a warning-once no-op backend', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB')
+    const request: {
+      error?: Error
+      onerror?: (() => void) | null
+      onblocked?: (() => void) | null
+      onsuccess?: (() => void) | null
+      onupgradeneeded?: (() => void) | null
+    } = { error: new Error('open failed') }
+    Object.defineProperty(globalThis, 'indexedDB', {
+      configurable: true,
+      value: {
+        open: vi.fn(() => {
+          queueMicrotask(() => request.onerror?.())
+          return request
+        }),
+      },
+    })
+    vi.resetModules()
+
+    try {
+      const mod = await import('./offlineCache')
+      const failedBackend = mod.createIndexedDbBackend()
+      expect(failedBackend).not.toBeNull()
+
+      await expect(
+        failedBackend!.put({
+          key: 'k',
+          path: '/api/v1/bts',
+          url: '/api/v1/bts',
+          data: { ok: true },
+          cachedAt: 1,
+          accessedAt: 1,
+          bytes: 11,
+        }),
+      ).resolves.toBeUndefined()
+      await expect(failedBackend!.get('k')).resolves.toBeNull()
+      await expect(failedBackend!.entries()).resolves.toEqual([])
+      await expect(failedBackend!.delete('k')).resolves.toBeUndefined()
+      await expect(failedBackend!.clear()).resolves.toBeUndefined()
+      expect(warn).toHaveBeenCalledTimes(1)
     } finally {
       if (original) {
         Object.defineProperty(globalThis, 'indexedDB', original)
