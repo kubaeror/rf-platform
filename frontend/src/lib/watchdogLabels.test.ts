@@ -10,6 +10,7 @@ import {
 describe('watchdog label lookups', () => {
   it('returns Polish labels for known codes and trims whitespace', () => {
     expect(watchdogEventLabel(' STATION_NEW ')).toBe('Nowa stacja')
+    expect(watchdogEventLabel('SATELLITE_PASS')).toBe('Przelot satelity')
     expect(watchdogChannelLabel('DISCORD_WEBHOOK')).toBe('Discord')
     expect(alertEventStatusLabel('SENT')).toBe('Wysłany')
   })

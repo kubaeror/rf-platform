@@ -63,6 +63,7 @@ export const WATCHDOG_EVENT_LABELS: Record<string, string> = {
   BTS_CHANGED: 'Zmiana BTS',
   BTS_MATCH_CHANGED: 'Zmiana dopasowania BTS',
   BTS_EXPIRED: 'BTS wygasł',
+  SATELLITE_PASS: 'Przelot satelity',
   TEST: 'Test',
 }
 

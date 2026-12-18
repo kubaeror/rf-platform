@@ -98,17 +98,9 @@ interface AudioCapableWindow extends Window {
   webkitAudioContext?: AudioContextConstructor
 }
 
-/**
- * Play a short, quiet Web Audio beep for a new alert. The context is created
- * lazily on the first alert and resumed if the browser left it suspended;
- * missing support, blocked autoplay, and audio errors are silently ignored so
- * SSE handling and query invalidation are never blocked.
- */
-function playAlertSound(
-  contextRef: { current: AudioContext | null },
-): void {
+function getAudioContextConstructor(): AudioContextConstructor | null {
   if (typeof window === 'undefined') {
-    return
+    return null
   }
 
   const globalConstructor = (
@@ -120,7 +112,30 @@ function playAlertSound(
   const windowConstructor = (window as AudioCapableWindow).webkitAudioContext
   const AudioContextCtor = globalConstructor ?? windowConstructor
 
-  if (typeof AudioContextCtor !== 'function') {
+  return typeof AudioContextCtor === 'function' ? AudioContextCtor : null
+}
+
+function closeAudioContext(contextRef: { current: AudioContext | null }): void {
+  try {
+    const context = contextRef.current
+    contextRef.current = null
+    if (context && typeof context.close === 'function') {
+      void Promise.resolve(context.close()).catch(() => {})
+    }
+  } catch {
+    // Closing audio is best-effort.
+  }
+}
+
+/**
+ * Create or resume the Web Audio context from inside a user gesture handler
+ * (`pointerdown`/`keydown`). Strict autoplay policies only allow audio to
+ * start after an interaction, so the context is never created by an SSE
+ * alert handler.
+ */
+function armAudioContext(contextRef: { current: AudioContext | null }): void {
+  const AudioContextCtor = getAudioContextConstructor()
+  if (AudioContextCtor === null) {
     return
   }
 
@@ -136,6 +151,25 @@ function playAlertSound(
       if (resumed && typeof resumed.catch === 'function') {
         void resumed.catch(() => {})
       }
+    }
+  } catch {
+    // Audio is best-effort; missing support and blocked audio stay silent.
+  }
+}
+
+/**
+ * Play a short, quiet Web Audio beep for a new alert only when the context
+ * was already armed by a user gesture and is running. Missing support,
+ * blocked autoplay, and audio errors are silently ignored so SSE handling and
+ * query invalidation are never blocked.
+ */
+function playAlertSound(
+  contextRef: { current: AudioContext | null },
+): void {
+  try {
+    const context = contextRef.current
+    if (!context || context.state !== 'running') {
+      return
     }
 
     const oscillator = context.createOscillator()
@@ -184,23 +218,44 @@ export function useAlertStream({
 
   useEffect(() => {
     preferencesRef.current = preferences.data ?? null
-  }, [preferences.data])
-
-  useEffect(() => {
-    return () => {
-      try {
-        const context = audioContextRef.current
-        audioContextRef.current = null
-        if (context && typeof context.close === 'function') {
-          void Promise.resolve(context.close()).catch(() => {})
-        }
-      } catch {
-        // Closing audio is best-effort on unmount/logout.
-      }
-    }
-  }, [])
+  }, [preferences.data, user?.id])
 
   const userId = user?.id ?? null
+  const soundEnabled =
+    userId !== null && preferences.data?.sound_enabled === true
+
+  // Arm audio only from a user gesture for the current signed-in session.
+  // The first pointerdown/keydown creates/resumes the AudioContext inside the
+  // gesture handler; alerts never create it. Changing user or disabling sound
+  // removes listeners and closes the old context so a new session re-arms.
+  useEffect(() => {
+    let disposed = false
+
+    const handleGesture = () => {
+      if (disposed) {
+        return
+      }
+      document.removeEventListener('pointerdown', handleGesture)
+      document.removeEventListener('keydown', handleGesture)
+      armAudioContext(audioContextRef)
+    }
+
+    if (userId !== null && soundEnabled && typeof document !== 'undefined') {
+      document.addEventListener('pointerdown', handleGesture, {
+        passive: true,
+      })
+      document.addEventListener('keydown', handleGesture)
+    }
+
+    return () => {
+      disposed = true
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('pointerdown', handleGesture)
+        document.removeEventListener('keydown', handleGesture)
+      }
+      closeAudioContext(audioContextRef)
+    }
+  }, [soundEnabled, userId])
   const supportsEventSource = typeof EventSource !== 'undefined'
   const fixtureMode = Boolean(import.meta.env.VITE_FIXTURE_MODE)
   const defaultEnabled =

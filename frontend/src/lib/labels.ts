@@ -668,7 +668,6 @@ const habitatOxygenLabels = {
 
 const eventTypeLabels = {
   ...WATCHDOG_EVENT_LABELS,
-  SATELLITE_PASS: 'Przelot satelity',
 } as const
 
 const atlasTagLabels = {
