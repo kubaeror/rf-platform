@@ -13,6 +13,7 @@ import {
   Info,
   LayoutDashboard,
   ListChecks,
+  ListTree,
   Map as MapIcon,
   Radio,
   RadioTower,
@@ -128,6 +129,12 @@ export const NAV_GROUPS: NavGroup[] = [
             to: '/admin/audit',
             label: 'Dziennik audytu',
             icon: ScrollText,
+            adminOnly: true,
+          },
+          {
+            to: '/admin/request-log',
+            label: 'Log zapytań',
+            icon: ListTree,
             adminOnly: true,
           },
           {

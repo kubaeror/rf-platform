@@ -146,6 +146,63 @@ pub struct AdminAuditEntry {
     pub created_at: DateTime<Utc>,
 }
 
+/// Query parameters for `GET /api/v1/admin/request-log`.
+///
+/// Text filters stay strings so length/method/status/date validation failures
+/// get the standard API error envelope.
+#[derive(Debug, Deserialize)]
+pub struct RequestLogQuery {
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub username: Option<String>,
+    pub method: Option<String>,
+    pub route: Option<String>,
+    pub status: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+/// Query parameters for `GET /api/v1/admin/request-log/export`.
+///
+/// `format` is required (`csv` or `json`) and `limit` (1–50,000, default
+/// 10,000) is parsed explicitly so malformed values return the standard 400
+/// envelope.
+#[derive(Debug, Deserialize)]
+pub struct RequestLogExportQuery {
+    pub format: Option<String>,
+    pub limit: Option<String>,
+    pub username: Option<String>,
+    pub method: Option<String>,
+    pub route: Option<String>,
+    pub status: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+/// Applied request-log filters serialized in export JSON responses.
+///
+/// Every key is always present (`null` when the filter was not supplied).
+#[derive(Debug, Clone, Serialize)]
+pub struct RequestLogExportFilters {
+    pub username: Option<String>,
+    pub method: Option<String>,
+    pub route: Option<String>,
+    pub status: Option<i16>,
+    pub from: Option<DateTime<Utc>>,
+    pub to: Option<DateTime<Utc>>,
+}
+
+/// JSON export payload for `GET /api/v1/admin/request-log/export?format=json`.
+#[derive(Debug, Serialize)]
+pub struct RequestLogExportResponse {
+    pub generated_at: DateTime<Utc>,
+    pub filters: RequestLogExportFilters,
+    pub row_count: usize,
+    pub limit: i64,
+    pub truncated: bool,
+    pub items: Vec<RequestLogEntry>,
+}
+
 /// One API request log row as exposed to the admin list/export API (Task 11).
 ///
 /// Rows originate from the operational middleware in `request_log.rs`, which

@@ -127,12 +127,43 @@ poczekać na pruner po ponownym włączeniu.
 
 Odczyt logu i eksport są **tylko dla administratorów**: `GET
 /api/v1/admin/request-log` (lista z filtrami i paginacją) oraz eksport
-`GET /api/v1/admin/request-log/export?format=csv|json` (Task 11); zwykły
-użytkownik otrzymuje `403`, brak sesji `401`. Panel `/admin/request-log` w UI
-(Task 11) prezentuje listę i szczegóły wpisów oraz pozwala pobrać eksport
-CSV/JSON. Eksport zawiera wyłącznie te same zredagowane kolumny i podlega
-takim samym filtrom oraz limitowi wierszy; nie zawiera ciał żądań ani
-sekretów.
+`GET /api/v1/admin/request-log/export?format=csv|json`; zwykły użytkownik
+otrzymuje `403`, brak sesji `401`. Panel `/admin/request-log` w UI prezentuje
+listę i szczegóły wpisów oraz pozwala pobrać eksport CSV/JSON. Eksport
+zawiera wyłącznie te same zredagowane kolumny i podlega takim samym filtrom
+oraz limitowi wierszy; nie zawiera ciał żądań ani sekretów.
+
+Lista zwraca `Page<RequestLogEntry>` posortowane po `created_at DESC, id DESC`
+z `limit` clampowanym do `1..=200` (domyślnie 50) i `offset >= 0`. Filtry:
+
+- `username` — dokładne dopasowanie bez względu na wielkość liter
+  (`lower(username) = lower($)`), po przycięciu, maks. 128 znaków; puste
+  oznacza brak filtru.
+- `method` — dokładna wartość z listy `GET`, `POST`, `PUT`, `PATCH`,
+  `DELETE`, `HEAD`, `OPTIONS` (wielkość liter ma znaczenie); inna wartość
+  daje `400`.
+- `route` — podciąg bez względu na wielkość liter (`ILIKE`) z escapowaniem
+  `%`, `_` i `\`, maks. 120 znaków; puste oznacza brak filtru.
+- `status` — liczba całkowita `100..=599`; inna wartość daje `400`.
+- `from`/`to` — znaczniki RFC3339, zakres domknięty (`created_at >= from`,
+  `created_at <= to`), wymagane `from <= to`; błędny format lub odwrócony
+  zakres daje `400`.
+
+Eksport wymaga `format=csv` albo `format=json` (brak/inna wartość → `400`) i
+przyjmuje `limit` z zakresu `1..=50000` (domyślnie `10 000`; `0`, wartość
+powyżej 50 000 lub nienumeryczna → `400`). Truncacja jest wykrywana przez
+pobranie `limit + 1` wierszy. JSON ma postać
+`{generated_at, filters, row_count, limit, truncated, items}`, gdzie `filters`
+zawsze zawiera klucze `username`, `method`, `route`, `status`, `from`, `to`
+(wartości `null`, gdy filtr nie został podany). CSV ma nagłówek
+`id,created_at,username,method,route,query,query_keys,status,duration_ms,response_bytes,source_ip,user_agent`,
+pola cytowane zgodnie z RFC 4180 przez `export::csv_field`, `query_keys`
+połączone znakiem `|`, a wartości `NULL` są pustymi polami. Odpowiedź niesie
+`Content-Type` (`text/csv; charset=utf-8` lub `application/json`),
+`Content-Disposition: attachment; filename="rf-request-log-YYYYMMDD.<ext>"`,
+`Cache-Control: no-store`, `X-Content-Type-Options: nosniff` oraz
+`X-Export-Truncated: true|false`. Odczyt listy i eksportu nie tworzy wpisów w
+dzienniku audytu (GET nie jest audytowany).
 
 ## RODO i minimalizacja danych
 

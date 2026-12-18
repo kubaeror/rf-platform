@@ -493,6 +493,133 @@ function filterPage(items, url) {
   )
 }
 
+const REQUEST_LOG_METHODS = [
+  'GET',
+  'POST',
+  'PUT',
+  'PATCH',
+  'DELETE',
+  'HEAD',
+  'OPTIONS',
+]
+
+function requestLogCsvField(value) {
+  const text = value ?? ''
+  if (/[",\n\r]/.test(text)) {
+    return `"${text.replaceAll('"', '""')}"`
+  }
+  return text
+}
+
+function parseRequestLogTimestamp(raw, field) {
+  const value = (raw ?? '').trim()
+  if (!value) {
+    return { value: null }
+  }
+  const validShape =
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(
+      value,
+    )
+  const parsed = validShape ? Date.parse(value) : Number.NaN
+  if (!Number.isFinite(parsed)) {
+    return { error: `${field} must be an RFC3339 timestamp` }
+  }
+  return { value: parsed }
+}
+
+function parseRequestLogFilters(url) {
+  const usernameRaw = (url.searchParams.get('username') ?? '').trim()
+  if (Array.from(usernameRaw).length > 128) {
+    return { error: 'username must be at most 128 characters' }
+  }
+  const routeRaw = (url.searchParams.get('route') ?? '').trim()
+  if (Array.from(routeRaw).length > 120) {
+    return { error: 'route must be at most 120 characters' }
+  }
+
+  const methodRaw = (url.searchParams.get('method') ?? '').trim()
+  if (methodRaw && !REQUEST_LOG_METHODS.includes(methodRaw)) {
+    return {
+      error: `method must be one of ${REQUEST_LOG_METHODS.join(', ')}`,
+    }
+  }
+
+  const statusRaw = (url.searchParams.get('status') ?? '').trim()
+  let status = null
+  if (statusRaw) {
+    if (!/^\d{1,3}$/.test(statusRaw)) {
+      return { error: 'status must be between 100 and 599' }
+    }
+    status = Number(statusRaw)
+    if (!Number.isInteger(status) || status < 100 || status > 599) {
+      return { error: 'status must be between 100 and 599' }
+    }
+  }
+
+  const from = parseRequestLogTimestamp(
+    url.searchParams.get('from') ?? '',
+    'from',
+  )
+  if (from.error) {
+    return { error: from.error }
+  }
+  const to = parseRequestLogTimestamp(
+    url.searchParams.get('to') ?? '',
+    'to',
+  )
+  if (to.error) {
+    return { error: to.error }
+  }
+  if (from.value !== null && to.value !== null && from.value > to.value) {
+    return { error: 'from must be on or before to' }
+  }
+
+  return {
+    filters: {
+      username: usernameRaw || null,
+      method: methodRaw || null,
+      route: routeRaw || null,
+      status,
+      from: from.value,
+      to: to.value,
+    },
+  }
+}
+
+function toRequestLogIso(timestamp) {
+  if (timestamp === null) {
+    return null
+  }
+  return new Date(timestamp).toISOString().replace('.000Z', 'Z')
+}
+
+function filteredRequestLogEntries(filters) {
+  const username = filters.username?.toLowerCase() ?? ''
+  const route = filters.route?.toLowerCase() ?? ''
+  return [...fixtures.adminRequestLogEntries]
+    .filter((entry) => {
+      if (
+        username &&
+        (entry.username ?? '').toLowerCase() !== username
+      ) {
+        return false
+      }
+      if (filters.method && entry.method !== filters.method) return false
+      if (route && !entry.route.toLowerCase().includes(route)) return false
+      if (filters.status !== null && entry.status !== filters.status) {
+        return false
+      }
+      const createdAt = Date.parse(entry.created_at)
+      if (filters.from !== null && createdAt < filters.from) return false
+      if (filters.to !== null && createdAt > filters.to) return false
+      return true
+    })
+    .sort((left, right) => {
+      const byTime = Date.parse(right.created_at) - Date.parse(left.created_at)
+      return byTime !== 0 ? byTime : right.id - left.id
+    })
+}
+
 const BTS_EVENT_TYPES = [
   'BTS_NEW',
   'BTS_CHANGED',
@@ -2195,6 +2322,123 @@ async function handleApi(request, response, url) {
   // --- Admin --------------------------------------------------------------
   if (path === '/api/v1/admin/slo' && method === 'GET') {
     sendJson(response, fixtures.adminSlo)
+    return
+  }
+
+  if (path === '/api/v1/admin/request-log' && method === 'GET') {
+    const parsed = parseRequestLogFilters(url)
+    if (parsed.error) {
+      sendError(response, 400, 'bad_request', parsed.error)
+      return
+    }
+    const items = filteredRequestLogEntries(parsed.filters)
+    const rawLimit = Number(url.searchParams.get('limit') ?? 50)
+    const rawOffset = Number(url.searchParams.get('offset') ?? 0)
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(200, Math.max(1, Math.trunc(rawLimit)))
+      : 50
+    const offset =
+      Number.isFinite(rawOffset) && rawOffset > 0 ? Math.trunc(rawOffset) : 0
+    sendJson(response, {
+      items: items.slice(offset, offset + limit),
+      total: items.length,
+      limit,
+      offset,
+    })
+    return
+  }
+
+  if (path === '/api/v1/admin/request-log/export' && method === 'GET') {
+    const parsed = parseRequestLogFilters(url)
+    if (parsed.error) {
+      sendError(response, 400, 'bad_request', parsed.error)
+      return
+    }
+    const format = (url.searchParams.get('format') ?? '').trim()
+    if (format !== 'csv' && format !== 'json') {
+      sendError(response, 400, 'bad_request', 'format must be csv or json')
+      return
+    }
+    const rawLimit = (url.searchParams.get('limit') ?? '').trim()
+    let limit = 10000
+    if (rawLimit) {
+      if (!/^\d+$/.test(rawLimit)) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          'limit must be between 1 and 50000',
+        )
+        return
+      }
+      limit = Number(rawLimit)
+      if (!Number.isInteger(limit) || limit < 1 || limit > 50000) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          'limit must be between 1 and 50000',
+        )
+        return
+      }
+    }
+    const all = filteredRequestLogEntries(parsed.filters)
+    const truncated = all.length > limit
+    const items = all.slice(0, limit)
+    const filenameDate = fixtures.FIXTURE_DATE.replaceAll('-', '')
+    const filename = `rf-request-log-${filenameDate}.${format}`
+    let body
+    if (format === 'json') {
+      body = JSON.stringify({
+        generated_at: fixtures.FIXTURE_NOW,
+        filters: {
+          username: parsed.filters.username,
+          method: parsed.filters.method,
+          route: parsed.filters.route,
+          status: parsed.filters.status,
+          from: toRequestLogIso(parsed.filters.from),
+          to: toRequestLogIso(parsed.filters.to),
+        },
+        row_count: items.length,
+        limit,
+        truncated,
+        items,
+      })
+    } else {
+      const header =
+        'id,created_at,username,method,route,query,query_keys,status,duration_ms,response_bytes,source_ip,user_agent'
+      const rows = items.map((entry) =>
+        [
+          String(entry.id),
+          entry.created_at,
+          entry.username ?? '',
+          entry.method,
+          entry.route,
+          entry.query ?? '',
+          entry.query_keys.join('|'),
+          String(entry.status),
+          String(entry.duration_ms),
+          entry.response_bytes === null ? '' : String(entry.response_bytes),
+          entry.source_ip ?? '',
+          entry.user_agent ?? '',
+        ]
+          .map(requestLogCsvField)
+          .join(','),
+      )
+      body = `${header}\n${rows.map((row) => `${row}\n`).join('')}`
+    }
+    response.writeHead(200, {
+      'Content-Type':
+        format === 'json'
+          ? 'application/json'
+          : 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename="${filename}"`,
+      'Content-Length': Buffer.byteLength(body),
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Export-Truncated': truncated ? 'true' : 'false',
+    })
+    response.end(body)
     return
   }
 

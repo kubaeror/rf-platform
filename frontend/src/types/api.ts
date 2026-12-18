@@ -938,6 +938,45 @@ export interface AdminAuditEntry {
 
 export type AdminAuditResponse = Page<AdminAuditEntry>
 
+/** One API request log row from `GET /api/v1/admin/request-log`. */
+export interface RequestLogEntry {
+  id: number
+  created_at: string
+  user_id: string | null
+  username: string | null
+  method: string
+  route: string
+  query: string | null
+  query_keys: string[]
+  status: number
+  duration_ms: number
+  response_bytes: number | null
+  source_ip: string | null
+  user_agent: string | null
+}
+
+export type RequestLogResponse = Page<RequestLogEntry>
+
+/** Applied filters echoed in JSON log exports. */
+export interface RequestLogExportFilters {
+  username: string | null
+  method: string | null
+  route: string | null
+  status: number | null
+  from: string | null
+  to: string | null
+}
+
+/** JSON payload of `GET /api/v1/admin/request-log/export?format=json`. */
+export interface RequestLogExportResponse {
+  generated_at: string
+  filters: RequestLogExportFilters
+  row_count: number
+  limit: number
+  truncated: boolean
+  items: RequestLogEntry[]
+}
+
 /**
  * One telecom-operator register entry. `services` and `networks` are opaque
  * JSONB arrays in the source and must be rendered without assuming a shape.

@@ -31,6 +31,7 @@ pub mod mesh;
 pub mod nearby;
 pub mod propagation;
 pub mod push;
+pub mod request_log;
 pub mod satellites;
 pub mod scan;
 pub mod search;

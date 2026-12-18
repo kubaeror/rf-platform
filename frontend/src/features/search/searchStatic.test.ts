@@ -6,7 +6,6 @@ const LATER_WAVE_EXCLUDED_PATHS = [
   '/settings',
   '/notifications',
   '/changelog',
-  '/admin/request-log',
   '/admin/flags',
 ]
 
@@ -84,6 +83,7 @@ describe('searchStatic', () => {
         '/admin/web-sdrs',
         '/admin/alerts',
         '/admin/audit',
+        '/admin/request-log',
         '/admin/slo',
         '/admin/bts',
         '/admin/bts/quality',
@@ -102,6 +102,7 @@ describe('searchStatic', () => {
       '/admin/web-sdrs',
       '/admin/alerts',
       '/admin/audit',
+      '/admin/request-log',
       '/admin/slo',
       '/admin/bts',
       '/admin/bts/quality',
@@ -128,6 +129,9 @@ describe('searchStatic', () => {
     expect(
       searchStatic('dziennik audytu', 'admin').map((item) => item.to),
     ).toEqual(['/admin/audit'])
+    expect(
+      searchStatic('log zapytan', 'admin').map((item) => item.to),
+    ).toEqual(['/admin/request-log'])
     expect(
       searchStatic('slo i zdrowie', 'admin').map((item) => item.to),
     ).toEqual(['/admin/slo'])
@@ -160,6 +164,7 @@ describe('searchStatic', () => {
     expect(searchStatic('status danych', 'user')).toEqual([])
     expect(searchStatic('workery', 'user')).toEqual([])
     expect(searchStatic('dziennik audytu', 'user')).toEqual([])
+    expect(searchStatic('log zapytan', 'user')).toEqual([])
     expect(searchStatic('slo i zdrowie', 'user')).toEqual([])
     expect(searchStatic('workery', 'admin').map((item) => item.to)).toEqual([
       '/admin/workers',

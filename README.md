@@ -1953,6 +1953,14 @@ All pages require the `admin` role and are linked from the user menu:
   `Błąd`), pagination, and a detail dialog that renders the stored `detail`
   JSON as plain text. Retention, security, and role rules are documented in
   the [admin audit runbook](docs/runbooks/admin-audit.md).
+- `/admin/request-log` — read-only API request log browser
+  (`GET /api/v1/admin/request-log`) with username (exact, case-insensitive),
+  method, endpoint substring, status, and date-range filters, pagination,
+  plain-text detail dialog (`query`, `query_keys`, `user_agent`), and CSV/JSON
+  exports (`GET /api/v1/admin/request-log/export`, UI limit 10 000 rows, API
+  max 50 000). The page describes the 30-day retention, does not store body,
+  cookie, or secret data, and links to the RODO section on `/about`; see the
+  [API request log runbook](docs/runbooks/api-request-log.md).
 - `/admin/slo` — read-only SLO/health dashboard (`GET /api/v1/admin/slo`)
   with summary cards for sources in norm %, healthy workers %, and successful
   24 h imports (thresholds `>= 95` success, `>= 80` warning, `< 80` danger;
@@ -2371,6 +2379,8 @@ All admin routes require the `admin` role. They never return `password_hash`.
 | `GET` | `/api/v1/admin/ingest-runs` | Read-only ingest status. Query: `status` (`RUNNING`, `SUCCEEDED`, `FAILED`), `source_type`, `limit`, `offset`. |
 | `GET` | `/api/v1/admin/data-status` | Read-only data snapshot: database versions, counts, active-only quality, source freshness, active runs, and workers. |
 | `GET` | `/api/v1/admin/audit` | Read-only admin audit log, sorted `created_at DESC, id DESC`. Query: `action` (exact), `actor` (exact username), `from`/`to` (inclusive RFC3339, `from <= to`), `limit` (1–200), `offset`. |
+| `GET` | `/api/v1/admin/request-log` | Read-only API request log, sorted `created_at DESC, id DESC`. Query: `username` (exact case-insensitive, max 128 chars), `method` (exact allowlist `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD`/`OPTIONS`), `route` (literal case-insensitive substring, max 120 chars), `status` (100–599), `from`/`to` (inclusive RFC3339, `from <= to`), `limit` (clamped 1–200, default 50), `offset`. Returns `Page<RequestLogEntry>`; redacted log columns only. |
+| `GET` | `/api/v1/admin/request-log/export` | Admin-only attachment export with the same filters. Required `format=csv|json`; `limit` (1–50,000, default 10,000). CSV header `id,created_at,username,method,route,query,query_keys,status,duration_ms,response_bytes,source_ip,user_agent`; JSON `{generated_at,filters,row_count,limit,truncated,items}`. Headers include `Content-Disposition: attachment; filename="rf-request-log-YYYYMMDD.<ext>"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `X-Export-Truncated: true|false`. |
 | `GET` | `/api/v1/admin/slo` | Read-only SLO/health snapshot: enabled+approved source freshness (`FRESH`/`STALE`/`UNTRIED`, `fresh_percent` over all monitored sources), worker health (`HEALTHY`/`UNHEALTHY`/`UNKNOWN`/`NEVER_RUN`), and trailing-24h ingest counters with up to five recent failures. Admin-only, read-only, no migration. |
 | `GET` | `/api/v1/admin/workers` | Worker heartbeats with derived `healthy` and `age_seconds`. |
 | `GET` | `/api/v1/admin/web-sdrs` | All WebSDR receivers, including inactive. |
@@ -2438,8 +2448,11 @@ retention (default 30 days, clamp 1–365) every 6 h in batches of 10,000
 (`API_REQUEST_LOG_ENABLED`, `API_REQUEST_LOG_RETENTION_DAYS`,
 `API_REQUEST_LOG_QUEUE_CAPACITY`). The table allows `rf_api`
 SELECT/INSERT/DELETE (never UPDATE/TRUNCATE) and `rf_backup` SELECT. Admin
-list/export (`/api/v1/admin/request-log`) and UI are delivered in Task 11; see
-the [API request log runbook](docs/runbooks/api-request-log.md).
+list/export (`/api/v1/admin/request-log`, `/api/v1/admin/request-log/export`)
+and the UI browser at `/admin/request-log` apply the same filters and expose
+only the already-redacted log columns; no bodies, cookies, or secrets are
+returned or exported. See the
+[API request log runbook](docs/runbooks/api-request-log.md).
 
 ### Stations and time travel
 

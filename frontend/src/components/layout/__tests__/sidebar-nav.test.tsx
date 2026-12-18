@@ -86,6 +86,7 @@ describe('SidebarNav', () => {
       ['WebSDR', '/admin/web-sdrs'],
       ['Alerty', '/admin/alerts'],
       ['Dziennik audytu', '/admin/audit'],
+      ['Log zapytań', '/admin/request-log'],
       ['SLO i zdrowie', '/admin/slo'],
       ['Przegląd BTS', '/admin/bts'],
       ['Jakość BTS', '/admin/bts/quality'],

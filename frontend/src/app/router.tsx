@@ -157,6 +157,11 @@ const AdminAuditLogPage = lazy(() =>
     default: module.AuditLogPage,
   })),
 )
+const AdminRequestLogPage = lazy(() =>
+  import('@/features/admin/requests/RequestLogPage').then((module) => ({
+    default: module.RequestLogPage,
+  })),
+)
 const AdminSloPage = lazy(() =>
   import('@/features/admin/slo/SloPage').then((module) => ({
     default: module.SloPage,
@@ -285,6 +290,10 @@ const adminRoutes: RouteObject[] = [
   pageRoute('/admin/audit', <AdminAuditLogPage />, {
     title: 'Dziennik audytu',
     breadcrumb: 'Dziennik audytu',
+  }),
+  pageRoute('/admin/request-log', <AdminRequestLogPage />, {
+    title: 'Log zapytań',
+    breadcrumb: 'Log zapytań',
   }),
   pageRoute('/admin/slo', <AdminSloPage />, {
     title: 'SLO i zdrowie',
