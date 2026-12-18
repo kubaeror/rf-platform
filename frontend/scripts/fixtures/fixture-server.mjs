@@ -807,6 +807,31 @@ function resetNotificationFixtureState() {
   preferencesState = { ...fixtures.notificationPreferences }
 }
 resetNotificationFixtureState()
+const flagState = fixtures.featureFlags.map((flag) => ({ ...flag }))
+
+function resetFlagFixtureState() {
+  flagState.splice(
+    0,
+    flagState.length,
+    ...fixtures.featureFlags.map((flag) => ({ ...flag })),
+  )
+}
+resetFlagFixtureState()
+
+function flagEnabled(key) {
+  return flagState.find((flag) => flag.key === key)?.enabled === true
+}
+
+function publicConfigPayload() {
+  return {
+    maintenance_mode: flagEnabled('maintenance_mode'),
+    read_only_mode: flagEnabled('read_only_mode'),
+    features: {
+      experimental_map_layers: flagEnabled('experimental_map_layers'),
+    },
+    version: '0.1.0',
+  }
+}
 const watchdogState = fixtures.watchdogs.map((watchdog) => ({ ...watchdog }))
 let feedTokenState = null
 let feedTokenSequence = 0
@@ -1408,6 +1433,12 @@ async function handleApi(request, response, url) {
   const { pathname } = url
   const method = request.method ?? 'GET'
   const path = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
+
+  // --- Public config ------------------------------------------------------
+  if (path === '/api/v1/config' && method === 'GET') {
+    sendJson(response, publicConfigPayload())
+    return
+  }
 
   // --- Auth ---------------------------------------------------------------
   if (path === '/api/v1/auth/me' && method === 'GET') {
@@ -2880,6 +2911,51 @@ async function handleApi(request, response, url) {
   }
 
   // --- Admin --------------------------------------------------------------
+  if (path === '/api/v1/admin/flags' && method === 'GET') {
+    const flags = [...flagState].sort((left, right) =>
+      left.key.localeCompare(right.key),
+    )
+    sendJson(response, { flags })
+    return
+  }
+
+  const flagPatchMatch = /^\/api\/v1\/admin\/flags\/([^/]+)$/.exec(path)
+  if (flagPatchMatch && method === 'PATCH') {
+    const key = decodeURIComponent(flagPatchMatch[1])
+    const flag = flagState.find((item) => item.key === key)
+    if (!flag) {
+      sendError(response, 404, 'feature_flag_not_found', 'unknown feature flag')
+      return
+    }
+    let body
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      sendError(response, 400, 'bad_request', 'invalid JSON body')
+      return
+    }
+    const keys = body && typeof body === 'object' ? Object.keys(body) : []
+    if (
+      !body ||
+      typeof body !== 'object' ||
+      typeof body.enabled !== 'boolean' ||
+      keys.some((entry) => entry !== 'enabled')
+    ) {
+      sendError(
+        response,
+        422,
+        'unprocessable',
+        'enabled must be a boolean and the only field',
+      )
+      return
+    }
+    flag.enabled = body.enabled
+    flag.updated_by_username = fixtures.ADMIN_USER.username
+    flag.updated_at = fixtures.FLAG_UPDATE_TIME
+    sendJson(response, flag)
+    return
+  }
+
   if (path === '/api/v1/admin/slo' && method === 'GET') {
     sendJson(response, fixtures.adminSlo)
     return
@@ -3491,6 +3567,12 @@ const server = createServer((request, response) => {
 
   if (pathname === '/__fixtures/notifications/reset' && request.method === 'POST') {
     resetNotificationFixtureState()
+    sendNoContent(response)
+    return
+  }
+
+  if (pathname === '/__fixtures/flags/reset' && request.method === 'POST') {
+    resetFlagFixtureState()
     sendNoContent(response)
     return
   }

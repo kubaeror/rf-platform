@@ -300,6 +300,15 @@ GRANT SELECT ON TABLE backup_runs TO rf_api;
 GRANT SELECT, INSERT ON TABLE backup_runs TO rf_backup;
 REVOKE ALL ON TABLE backup_runs FROM
     rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0058 feature_flags is API-owned operational state: rf_api DML for the
+-- admin flags API and flag middleware/config endpoint, rf_backup SELECT,
+-- PUBLIC and every other service role denied. The generic loops cover the
+-- same matrix; the explicit statements keep the contract visible here too.
+REVOKE ALL ON TABLE feature_flags FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE feature_flags TO rf_api;
+GRANT SELECT ON TABLE feature_flags TO rf_backup;
+REVOKE ALL ON TABLE feature_flags FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
 -- PostGIS gives PUBLIC SELECT on its informational catalog views. They are
 -- not part of any service role's matrix; rf_api/rf_backup get their grants
 -- from the relation loops above.

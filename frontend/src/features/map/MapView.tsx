@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -21,6 +22,7 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 
 import { Button } from '@/components/ui/button'
+import { useAppConfig } from '@/features/config/useAppConfig'
 import { useTheme } from '@/theme/ThemeProvider'
 
 import { drapPopupHtml } from '@/features/propagation/drapLayer'
@@ -65,7 +67,7 @@ import {
   removeMeasureOverlay,
   setMeasureOverlayData,
 } from './MapMeasureOverlay'
-import { canonicalFeatureLayerId } from './layerCatalog'
+import { canonicalFeatureLayerId, filterExperimentalLayers } from './layerCatalog'
 import { BTS_CLUSTERS_MAX_ZOOM } from './btsDensity'
 import { maidenheadGridForViewport } from './maidenheadGrid'
 import { useMapUiActions } from './MapUiProvider'
@@ -664,6 +666,12 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   ref,
 ) {
   const { theme } = useTheme()
+  const { config } = useAppConfig()
+  const experimentalMapLayers = config.features.experimental_map_layers
+  const effectiveFilters = useMemo(
+    () => filterExperimentalLayers(filters, experimentalMapLayers),
+    [filters, experimentalMapLayers],
+  )
   const palette = getMapPalette(theme)
   const paletteRef = useRef<MapPalette>(palette)
   const themeRef = useRef(theme)
@@ -707,7 +715,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
 
   // The imperative map handlers read the latest props without re-binding.
   const asOfRef = useRef(asOf)
-  const filtersRef = useRef(filters)
+  const filtersRef = useRef(effectiveFilters)
   const liveTileVersionRef = useRef(liveTileVersion)
   const liveSelectionRef = useRef(liveSelection)
   const selectedStationRef = useRef(selectedStation)
@@ -730,7 +738,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   themeRef.current = theme
   paletteRef.current = palette
   asOfRef.current = asOf
-  filtersRef.current = filters
+  filtersRef.current = effectiveFilters
   liveTileVersionRef.current = liveTileVersion
   liveSelectionRef.current = liveSelection
   selectedStationRef.current = selectedStation
@@ -1867,12 +1875,16 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       return
     }
 
-    applyFilters(map, filters)
-    applyVisibility(map, filters, asOf)
-  }, [filters, asOf, ready])
+    applyFilters(map, effectiveFilters)
+    applyVisibility(map, effectiveFilters, asOf)
+  }, [effectiveFilters, asOf, ready])
 
   useEffect(() => {
-    if (!ready || asOf !== null || !filters.showSatellitePositions) {
+    if (
+      !ready ||
+      asOf !== null ||
+      !effectiveFilters.showSatellitePositions
+    ) {
       return
     }
 
@@ -1880,11 +1892,16 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       setSatelliteTileVersion((version) => version + 1)
     }, 10_000)
     return () => window.clearInterval(timer)
-  }, [asOf, filters.showSatellitePositions, ready])
+  }, [asOf, effectiveFilters.showSatellitePositions, ready])
 
   useEffect(() => {
     const map = mapRef.current
-    if (!map || !ready || asOf !== null || !filters.showSatellitePositions) {
+    if (
+      !map ||
+      !ready ||
+      asOf !== null ||
+      !effectiveFilters.showSatellitePositions
+    ) {
       return
     }
 
@@ -1893,7 +1910,12 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       syncSatelliteSourceTiles(map, satelliteTileVersion, paletteRef.current)
     }
     applyVisibility(map, filtersRef.current, asOf)
-  }, [asOf, filters.showSatellitePositions, ready, satelliteTileVersion])
+  }, [
+    asOf,
+    effectiveFilters.showSatellitePositions,
+    ready,
+    satelliteTileVersion,
+  ])
 
   useEffect(() => {
     const map = mapRef.current
@@ -1977,7 +1999,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       return
     }
 
-    if (filters.showMaidenheadGrid) {
+    if (effectiveFilters.showMaidenheadGrid) {
       if (!maidenheadGridAddedRef.current) {
         addMaidenheadGridOverlay(map, paletteRef.current)
         maidenheadGridAddedRef.current = true
@@ -1987,7 +2009,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       removeMaidenheadGridOverlay(map)
       maidenheadGridAddedRef.current = false
     }
-  }, [filters.showMaidenheadGrid, ready, syncMaidenheadGrid])
+  }, [effectiveFilters.showMaidenheadGrid, ready, syncMaidenheadGrid])
 
   useEffect(() => {
     const map = mapRef.current
@@ -2185,9 +2207,9 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       {showBuiltInControls ? (
         <div className="pointer-events-none absolute top-3 left-3 z-10 flex max-h-[calc(100%-1.5rem)] max-w-[calc(100%-1.5rem)] flex-col gap-2 overflow-y-auto">
           <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
-            <MapLayersButton legendFilters={filters} legendAsOf={asOf} />
+            <MapLayersButton legendFilters={effectiveFilters} legendAsOf={asOf} />
             <MapFeatureObjectsButton />
-            <MapAttributionsButton filters={filters} asOf={asOf} />
+            <MapAttributionsButton filters={effectiveFilters} asOf={asOf} />
           </div>
           <div className="pointer-events-auto w-fit">
             <MapControls />

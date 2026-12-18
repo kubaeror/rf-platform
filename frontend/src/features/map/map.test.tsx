@@ -92,6 +92,7 @@ import {
 } from '@/lib/lorawan'
 import { formatDateTime } from '@/lib/format'
 import { server } from '@/test/msw'
+import { ConfigTestProvider } from '@/test/config'
 import { getRenderedMapUi, renderWithProviders } from '@/test/render'
 import { ThemeProvider, useTheme } from '@/theme/ThemeProvider'
 import type {
@@ -147,12 +148,14 @@ function MapUiProbe() {
 
 function MapUiWrapper({ children }: { children: ReactNode }) {
   return (
-    <ThemeProvider>
-      <MapUiProvider initialState={mapUiInitial}>
-        <MapUiProbe />
-        {children}
-      </MapUiProvider>
-    </ThemeProvider>
+    <ConfigTestProvider experimentalMapLayers>
+      <ThemeProvider>
+        <MapUiProvider initialState={mapUiInitial}>
+          <MapUiProbe />
+          {children}
+        </MapUiProvider>
+      </ThemeProvider>
+    </ConfigTestProvider>
   )
 }
 
@@ -7071,6 +7074,69 @@ describe('MapView theme, palette, controls, accessibility and failures', () => {
 describe('Maidenhead grid overlay', () => {
   it('keeps the toggle default off', () => {
     expect(createDefaultMapFilters().showMaidenheadGrid).toBe(false)
+  })
+
+  it('hides experimental layers and toggles when experimental_map_layers is false', async () => {
+    function DisabledExperimentalWrapper({ children }: { children: ReactNode }) {
+      return (
+        <ConfigTestProvider>
+          <ThemeProvider>
+            <MapUiProvider initialState={mapUiInitial}>
+              <MapUiProbe />
+              {children}
+            </MapUiProvider>
+          </ThemeProvider>
+        </ConfigTestProvider>
+      )
+    }
+
+    rtlRender(
+      <MapView
+        {...makeProps({
+          filters: {
+            ...EMPTY_FILTERS,
+            showBtsClusters: true,
+            showBtsHeatmap: true,
+            showMaidenheadGrid: true,
+          },
+        })}
+      />,
+      { wrapper: DisabledExperimentalWrapper },
+    )
+    await waitForMap()
+
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.btsClusterCircles,
+        'visibility',
+        'none',
+      )
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.btsHeatmap,
+        'visibility',
+        'none',
+      )
+    })
+    expect(mocks.map.setLayoutProperty).not.toHaveBeenCalledWith(
+      LAYER_IDS.btsClusterCircles,
+      'visibility',
+      'visible',
+    )
+    expect(mocks.map.addSource).not.toHaveBeenCalledWith(
+      OVERLAY_SOURCE_IDS.maidenheadGrid,
+      expect.anything(),
+    )
+    await openLayerManager()
+    expect(
+      screen.queryByRole('checkbox', {
+        name: 'Siatka Maidenhead',
+      }),
+    ).toBeNull()
+    expect(
+      screen.queryByRole('checkbox', {
+        name: BTS_CLUSTERS_LAYER_LABEL,
+      }),
+    ).toBeNull()
   })
 
   it('adds the GeoJSON source and layers only when enabled, updates on moveend, and removes them cleanly', async () => {

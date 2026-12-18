@@ -46,6 +46,44 @@ pub struct CurrentUser {
     pub role: Role,
 }
 
+/// One row of the public `feature_flags` allowlist.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct FlagRow {
+    pub key: String,
+    pub enabled: bool,
+    pub description: String,
+    pub updated_by_username: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Response for `GET /api/v1/admin/flags`.
+#[derive(Debug, Clone, Serialize)]
+pub struct FlagsResponse {
+    pub flags: Vec<FlagRow>,
+}
+
+/// Body for `PATCH /api/v1/admin/flags/{key}`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateFlagRequest {
+    pub enabled: bool,
+}
+
+/// Public feature switches exposed by `GET /api/v1/config`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PublicFeatures {
+    pub experimental_map_layers: bool,
+}
+
+/// Public, unauthenticated configuration for the SPA.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PublicConfigResponse {
+    pub maintenance_mode: bool,
+    pub read_only_mode: bool,
+    pub features: PublicFeatures,
+    pub version: Option<String>,
+}
+
 /// A user as exposed by the admin API. Never contains `password_hash`.
 #[derive(Debug, Clone, Serialize)]
 pub struct UserSummary {

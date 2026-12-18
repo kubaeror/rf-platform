@@ -58,6 +58,11 @@ const CODE_MESSAGES: Record<string, string> = {
     'Nie udało się zarejestrować subskrypcji powiadomień.',
   push_subscription_limit_reached:
     'Osiągnięto limit 10 subskrypcji powiadomień.',
+  maintenance_mode:
+    'Trwają prace konserwacyjne. Spróbuj ponownie za chwilę.',
+  read_only_mode:
+    'Tryb tylko do odczytu — zmiany są chwilowo wyłączone.',
+  feature_flag_not_found: 'Nie znaleziono wybranej flagi systemu.',
 }
 
 const STATUS_MESSAGES: Record<number, string> = {

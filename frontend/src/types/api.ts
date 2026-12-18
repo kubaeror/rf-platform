@@ -2936,3 +2936,35 @@ export interface UpdateUserPreferencesInput {
   frequency_unit?: FrequencyUnit
   distance_unit?: DistanceUnit
 }
+
+/** Public feature switches returned by `GET /api/v1/config`. */
+export interface PublicFeatures {
+  experimental_map_layers: boolean
+}
+
+/** Public, unauthenticated operational configuration for the SPA. */
+export interface PublicConfigResponse {
+  maintenance_mode: boolean
+  read_only_mode: boolean
+  features: PublicFeatures
+  version: string | null
+}
+
+/** One row returned by `GET /api/v1/admin/flags`. */
+export interface FeatureFlagRow {
+  key: string
+  enabled: boolean
+  description: string
+  updated_by_username: string | null
+  updated_at: string
+}
+
+/** Admin feature flag list response. */
+export interface FeatureFlagsResponse {
+  flags: FeatureFlagRow[]
+}
+
+/** Body for `PATCH /api/v1/admin/flags/{key}`. */
+export interface UpdateFeatureFlagInput {
+  enabled: boolean
+}

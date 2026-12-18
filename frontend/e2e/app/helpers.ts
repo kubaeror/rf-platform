@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright'
-import { expect, type Page } from '@playwright/test'
+import { expect, type APIRequestContext, type Page } from '@playwright/test'
 
 export const FIXTURE_ORIGIN =
   process.env.PLAYWRIGHT_BASE_URL ?? 'http://127.0.0.1:4173'
@@ -7,8 +7,10 @@ export const FIXTURE_ORIGIN =
 export const FIXED_TIME = new Date('2026-12-14T12:00:00Z')
 
 export interface PrepareFixturePageOptions {
-  /** Adds the admin fixture session cookie before navigation. */
+  /** Adds the fixture session cookie before navigation. */
   auth?: boolean
+  /** Fixture role for the session cookie when auth is enabled (default admin). */
+  role?: 'admin' | 'user'
   /** Seeds the persisted theme before the pre-paint script runs. */
   theme?: 'light' | 'dark'
   /** Freezes Date.now() so date controls and relative timestamps are stable. */
@@ -24,7 +26,12 @@ export async function prepareFixturePage(
   page: Page,
   options: PrepareFixturePageOptions = {},
 ): Promise<void> {
-  const { auth = true, theme, freezeTime = true } = options
+  const {
+    auth = true,
+    role = 'admin',
+    theme,
+    freezeTime = true,
+  } = options
 
   await page.addInitScript(
     ({ seededTheme }) => {
@@ -63,11 +70,31 @@ export async function prepareFixturePage(
     await page.context().addCookies([
       {
         name: 'rf_fixture_auth',
-        value: 'admin',
+        value: role,
         url: FIXTURE_ORIGIN,
       },
     ])
   }
+}
+
+/** Restore every in-memory fixture feature flag to its default-off seed. */
+export async function resetFixtureFlags(
+  request: APIRequestContext,
+): Promise<void> {
+  const response = await request.post('/__fixtures/flags/reset')
+  expect(response.ok()).toBeTruthy()
+}
+
+/** Toggle an in-memory fixture feature flag via the admin PATCH endpoint. */
+export async function setFixtureFlag(
+  request: APIRequestContext,
+  key: string,
+  enabled: boolean,
+): Promise<void> {
+  const response = await request.patch(`/api/v1/admin/flags/${key}`, {
+    data: { enabled },
+  })
+  expect(response.ok()).toBeTruthy()
 }
 
 export async function gotoFixture(

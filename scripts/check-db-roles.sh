@@ -1631,6 +1631,80 @@ BEGIN
             || 'PUBLIC must not have privileges on backup_runs_id_seq'::text;
     END IF;
 
+    -- 0058: feature_flags is API-owned operational state. rf_api has
+    -- SELECT/INSERT/UPDATE/DELETE (never TRUNCATE/REFERENCES/TRIGGER),
+    -- rf_backup SELECT only, and every other service role and PUBLIC is
+    -- explicitly denied on the table.
+    IF NOT ('rf_api' = ANY (missing_roles)) THEN
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'SELECT', 'INSERT', 'UPDATE', 'DELETE'
+        ] LOOP
+            IF NOT has_table_privilege(
+                'rf_api', 'public.feature_flags', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must have %s on feature_flags', privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_api', 'public.feature_flags', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must not have %s on feature_flags', privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    IF NOT ('rf_backup' = ANY (missing_roles)) THEN
+        IF NOT has_table_privilege(
+            'rf_backup', 'public.feature_flags', 'SELECT'
+        ) THEN
+            failures := failures || 'rf_backup must have SELECT on feature_flags';
+        END IF;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_backup', 'public.feature_flags', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_backup must not have %s on feature_flags', privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_maint', 'rf_bts_matcher'
+    ] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        FOREACH privilege_name IN ARRAY all_table_privileges LOOP
+            IF has_table_privilege(
+                role_name, 'public.feature_flags', privilege_name
+            ) THEN
+                failures := failures || format(
+                    '%s must not have %s on feature_flags',
+                    role_name, privilege_name
+                );
+            END IF;
+        END LOOP;
+    END LOOP;
+
+    IF EXISTS (
+        SELECT 1
+        FROM pg_class c,
+             aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) acl
+        WHERE c.oid = to_regclass('public.feature_flags')
+          AND acl.grantee = 0
+    ) THEN
+        failures := failures || 'PUBLIC must not have privileges on feature_flags'::text;
+    END IF;
+
     IF array_length(failures, 1) IS NOT NULL THEN
         RAISE EXCEPTION 'database role checks failed: %',
             array_to_string(failures, '; ');

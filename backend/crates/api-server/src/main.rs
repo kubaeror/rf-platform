@@ -145,6 +145,7 @@ async fn serve() -> anyhow::Result<()> {
         events: api_server::events::EventHub::default(),
         request_log,
         metrics,
+        flags: api_server::feature_flags::FlagStore::new(),
     };
 
     // The SSE stream is fed by one process-lifetime PostgreSQL listener. It

@@ -8,9 +8,19 @@ import {
   isMobileViewport,
   openComparePanel,
   prepareFixturePage,
+  resetFixtureFlags,
+  setFixtureFlag,
   waitForRouteReady,
   watchPageIssues,
 } from './helpers'
+
+test.beforeEach(async ({ request }) => {
+  await resetFixtureFlags(request)
+})
+
+test.afterEach(async ({ request }) => {
+  await resetFixtureFlags(request)
+})
 
 test.describe('keyboard navigation and focus management', () => {
   test('skip link and primary navigation work from the keyboard', async ({
@@ -210,7 +220,9 @@ test.describe('keyboard navigation and focus management', () => {
 
   test('map enables BTS cluster and heatmap layers from fixture tiles without console errors', async ({
     page,
+    request,
   }) => {
+    await setFixtureFlag(request, 'experimental_map_layers', true)
     await prepareFixturePage(page, { auth: true })
     const issues = watchPageIssues(page)
     const clusterTileResponses: number[] = []

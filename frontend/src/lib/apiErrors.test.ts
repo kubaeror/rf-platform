@@ -70,6 +70,9 @@ describe('apiErrorMessage', () => {
       new ApiError(429, 'rate_limited', 'too many login attempts'),
       'Zbyt wiele żądań. Spróbuj ponownie za chwilę.',
     ],
+    [new ApiError(503, 'maintenance_mode', 'service is under maintenance'), 'Trwają prace konserwacyjne. Spróbuj ponownie za chwilę.'],
+    [new ApiError(503, 'read_only_mode', 'service is in read-only mode'), 'Tryb tylko do odczytu — zmiany są chwilowo wyłączone.'],
+    [new ApiError(404, 'feature_flag_not_found', 'unknown feature flag'), 'Nie znaleziono wybranej flagi systemu.'],
     [new ApiError(400, 'bad_request', 'invalid APRS callsign'), 'Nieprawidłowe dane żądania.'],
     [
       new ApiError(400, 'station_not_found', 'station_id does not exist'),

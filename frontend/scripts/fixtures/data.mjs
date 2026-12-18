@@ -3452,6 +3452,35 @@ export const notificationPreferences = {
   updated_at: FIXTURE_NOW,
 }
 
+export const FLAG_UPDATE_TIME = '2026-12-14T12:30:00Z'
+
+export const featureFlags = [
+  {
+    key: 'experimental_map_layers',
+    enabled: false,
+    description:
+      'Pokazuj eksperymentalne warstwy mapy (BTS klastry/heatmapa, siatka Maidenhead, offline pack).',
+    updated_by_username: null,
+    updated_at: FIXTURE_NOW,
+  },
+  {
+    key: 'maintenance_mode',
+    enabled: false,
+    description:
+      'Tryb konserwacji: zwykli użytkownicy widzą komunikat, API zwraca 503 (admini mają dostęp).',
+    updated_by_username: null,
+    updated_at: FIXTURE_NOW,
+  },
+  {
+    key: 'read_only_mode',
+    enabled: false,
+    description:
+      'Tryb tylko do odczytu: mutacje zwykłych użytkowników zwracają 503 (admini mogą zapisywać).',
+    updated_by_username: null,
+    updated_at: FIXTURE_NOW,
+  },
+]
+
 export const notifications = [
   {
     id: 'notification-station-new',

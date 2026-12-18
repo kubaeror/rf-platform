@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
 
 import { ApiError, apiFetch, UNAUTHORIZED_EVENT } from '@/lib/api'
+import { APP_CONFIG_QUERY_KEY } from '@/features/config/useAppConfig'
 import { unsubscribeFromPush } from '@/features/push/push'
 import { stripMapSessionParams } from '@/features/map/mapSearch'
 import type { AuthUser, LoginResponse, MeResponse } from '@/types/api'
@@ -79,10 +80,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    */
   const resetSessionCache = useCallback(
     (clearDeepLink = true) => {
-      void queryClient.cancelQueries()
+      // Public runtime config is not personal data: keep it (and its in-flight
+      // request) so logout/401 during maintenance still has flags for the
+      // maintenance screen and banners.
+      const isSessionQuery = (query: { queryKey: readonly unknown[] }) =>
+        query.queryKey[0] !== ME_QUERY_KEY[0] &&
+        query.queryKey[0] !== APP_CONFIG_QUERY_KEY[0]
+      void queryClient.cancelQueries({ predicate: isSessionQuery })
       queryClient.removeQueries({
         predicate: (query) =>
-          query.queryKey[0] !== ME_QUERY_KEY[0] || query.queryKey.length > 1,
+          isSessionQuery(query) || query.queryKey.length > 1,
       })
       if (clearDeepLink) {
         setSessionEnded(true)

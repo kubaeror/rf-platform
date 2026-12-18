@@ -386,16 +386,16 @@ async fn bts_site_aliases_grant_the_matcher_dml_and_the_api_select(pool: PgPool)
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn schema_version_is_56(pool: PgPool) {
+async fn schema_version_is_58(pool: PgPool) {
     let applied: Option<i64> =
         sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations WHERE success")
             .fetch_one(&pool)
             .await
             .expect("applied migration version");
-    assert_eq!(applied, Some(56), "migration 0056 must be applied");
+    assert_eq!(applied, Some(58), "migration 0058 must be applied");
     assert_eq!(
-        EXPECTED_SCHEMA_VERSION, 56,
-        "the binary must require the search index migration"
+        EXPECTED_SCHEMA_VERSION, 58,
+        "the binary must require the feature flags migration"
     );
 }
 

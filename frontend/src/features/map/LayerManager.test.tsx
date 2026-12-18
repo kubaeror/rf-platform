@@ -8,15 +8,28 @@ import {
   MapUiTestProvider,
   resetRenderedMapUi,
 } from '@/test/render'
+import { ConfigTestProvider } from '@/test/config'
 import { ThemeProvider } from '@/theme/ThemeProvider'
 
 import { LayerManager } from './LayerManager'
 
 function TestWrapper({ children }: { children: ReactNode }) {
   return (
-    <ThemeProvider>
-      <MapUiTestProvider>{children}</MapUiTestProvider>
-    </ThemeProvider>
+    <ConfigTestProvider experimentalMapLayers>
+      <ThemeProvider>
+        <MapUiTestProvider>{children}</MapUiTestProvider>
+      </ThemeProvider>
+    </ConfigTestProvider>
+  )
+}
+
+function DisabledExperimentalWrapper({ children }: { children: ReactNode }) {
+  return (
+    <ConfigTestProvider>
+      <ThemeProvider>
+        <MapUiTestProvider>{children}</MapUiTestProvider>
+      </ThemeProvider>
+    </ConfigTestProvider>
   )
 }
 
@@ -259,5 +272,63 @@ describe('LayerManager Maidenhead grid toggle', () => {
     expect(
       screen.getByTestId('layer-manager-active-count'),
     ).toHaveTextContent('Aktywne: 14')
+  })
+})
+
+describe('LayerManager experimental_map_layers flag', () => {
+  it('hides the BTS cluster/heatmap and Maidenhead toggles by default', async () => {
+    rtlRender(<LayerManager open onOpenChange={() => {}} />, {
+      wrapper: DisabledExperimentalWrapper,
+    })
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Menedżer warstw',
+    })
+    expect(dialog).toBeInTheDocument()
+    for (const hidden of [
+      'BTS — klastry (zoom < 10)',
+      'BTS — zagęszczenie (heatmapa)',
+      'Siatka Maidenhead',
+    ]) {
+      expect(
+        screen.queryByRole('checkbox', { name: hidden }),
+      ).not.toBeInTheDocument()
+    }
+    expect(screen.getAllByRole('checkbox')).toHaveLength(33)
+  })
+
+  it('filters experimental layers out of search, active counts, and legends', async () => {
+    const user = userEvent.setup()
+    rtlRender(<LayerManager open onOpenChange={() => {}} />, {
+      wrapper: DisabledExperimentalWrapper,
+    })
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Menedżer warstw',
+    })
+    expect(dialog).toBeInTheDocument()
+
+    act(() => {
+      getRenderedMapUi().setFilters({
+        showBtsClusters: true,
+        showBtsHeatmap: true,
+        showMaidenheadGrid: true,
+      })
+    })
+    expect(
+      screen.getByTestId('layer-manager-active-count'),
+    ).toHaveTextContent('Aktywne: 13')
+    expect(
+      screen.queryByTestId('bts-clusters-map-legend'),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByTestId('bts-heatmap-map-legend'),
+    ).not.toBeInTheDocument()
+
+    const search = screen.getByRole('searchbox', { name: 'Szukaj warstw' })
+    await user.type(search, 'Maidenhead')
+    expect(
+      screen.getByText(/Nie znaleziono warstw pasujących do/),
+    ).toBeInTheDocument()
   })
 })

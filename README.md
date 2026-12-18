@@ -175,7 +175,8 @@ rf-platform/
     │   ├── 0054_notification_center.sql
     │   ├── 0055_satellite_pass_watch.sql
     │   ├── 0056_search_indexes.sql
-    │   └── 0057_backup_runs.sql
+    │   ├── 0057_backup_runs.sql
+    │   └── 0058_feature_flags.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -1153,7 +1154,7 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0057` (`EXPECTED_SCHEMA_VERSION` 57).
+The current schema is migration `0058` (`EXPECTED_SCHEMA_VERSION` 58).
 Migration `0045` adds only read-path indexes for the changes feed and
 historical station diff (snapshot/date/station indexes on the state-history
 tables and `bts_site_events`; no grant changes). Migration `0046` adds the
@@ -1243,6 +1244,16 @@ warning and never changes the backup exit status or logs `BACKUP_DATABASE_URL`.
 `null` per kind. `/metrics` emits
 `rf_backup_last_success_timestamp_seconds{kind}` from the latest SUCCESS per
 kind (or `0` when none exists). No new roles are introduced.
+Migration `0058_feature_flags.sql` adds the API-owned `feature_flags` table
+(`key varchar(64) PRIMARY KEY` with `CHECK (key ~ '^[a-z][a-z0-9_]{1,63}$')`,
+`enabled boolean NOT NULL DEFAULT false`, `description text NOT NULL DEFAULT
+''`, `updated_by uuid REFERENCES users(id) ON DELETE SET NULL`, and
+`updated_at timestamptz NOT NULL DEFAULT now()` maintained by the shared
+`set_updated_at()` trigger). It seeds three default-off flags:
+`maintenance_mode`, `read_only_mode`, and `experimental_map_layers`. `rf_api`
+has `SELECT/INSERT/UPDATE/DELETE` for the admin flags API, middleware, and
+public config endpoint; `rf_backup` has `SELECT`; every other service role
+and PUBLIC are explicitly denied. No new roles or sequences are introduced.
 The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
 rows, and the `/admin/data-status` worker list has the same 39 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
@@ -1434,7 +1445,9 @@ service role with `TEMP`; every other role has it revoked, as does `PUBLIC`.
 EXECUTE on `rf_unaccent`. For migration 0057, `rf_backup` may append to
 `backup_runs` (`SELECT`/`INSERT` only, no `UPDATE`/`DELETE`/`TRUNCATE`) and use
 `backup_runs_id_seq` (`USAGE`/`SELECT`); `rf_api` reads it `SELECT` only;
-every other service role and PUBLIC are denied both.
+every other service role and PUBLIC are denied both. For migration 0058,
+`rf_api` owns DML on `feature_flags`; `rf_backup` has `SELECT` only and every
+other service role and PUBLIC are denied.
 
 | Role | Used by |
 | --- | --- |
@@ -2409,7 +2422,8 @@ Secrets belong in Coolify, never in the repository. See
 ## API
 
 The API is private: **all routes require an authenticated session**, except
-`GET /health`, `GET /ready`, `POST /api/v1/auth/login`, the public
+`GET /health`, `GET /ready`, `GET /api/v1/config`,
+`POST /api/v1/auth/login`, the public
 token-gated Atom feed `GET /api/v1/feeds/watchdogs/{token}.atom`, and the
 bearer-token-gated operations endpoint `GET /metrics` (which returns `404`
 unless explicitly enabled with a token). The feed token is the only credential
@@ -2424,7 +2438,7 @@ There is no other public data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `56`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `58`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is
@@ -2554,6 +2568,76 @@ The import truncates and replaces `city_centroids` inside one transaction, so
 it is repeatable. The backfill only needs `DATABASE_URL`; it updates live
 station state and the GeoNames provenance row and is idempotent.
 
+### Operational modes and feature flags (migration 0058)
+
+`GET /api/v1/config` is public (no session, outside CSRF) and returns only
+`{ maintenance_mode, read_only_mode, features: { experimental_map_layers },
+version }`; `version` is the API crate version. The response is `no-store` and
+never contains credentials, database/Redis details, or user data. Flag reads
+use a per-`AppState` `RwLock` cache with a 5 s TTL.
+`PATCH /api/v1/admin/flags/{key}` invalidates the local replica immediately, while other API replicas may
+be up to 5 s stale. Database errors fail open: the public config still returns
+200 with all flags disabled and the middleware does not block requests, so a
+database blip cannot lock users out or break the login/maintenance screen; the
+failure is logged and cached for the same TTL.
+
+The protected router runs `feature_flag_middleware` after `require_auth` and
+`require_csrf`, before handlers. Admins bypass both modes. For regular users:
+
+- `maintenance_mode` blocks every protected route with `503
+  {"error":{"code":"maintenance_mode","message":"service is under
+  maintenance"}}` except the auth exceptions `/api/v1/auth/me`,
+  `/api/v1/auth/logout`, and `/api/v1/auth/change-password`. Public routes
+  (`/api/v1/config`, `/api/v1/auth/login`, `/health`, `/ready`, `/metrics`) are
+  unaffected. Because the middleware runs inside auth/CSRF, unauthenticated
+  requests remain `401` and missing CSRF remains `403`.
+- `read_only_mode` blocks unsafe methods (`POST`/`PATCH`/`PUT`/`DELETE`)
+  outside `/api/v1/auth/*` with `503 {"error":{"code":"read_only_mode",
+  "message":"service is in read-only mode"}}`; reads, HEAD/OPTIONS, SSE, and
+  auth routes keep working. When both flags are on, `maintenance_mode` takes
+  precedence. CSRF is still validated before a mutation can receive the 503.
+
+`GET /api/v1/admin/flags` returns `{ flags: FlagRow[] }` sorted by key, where
+`FlagRow` is `{ key, enabled, description, updated_by_username, updated_at }`.
+`PATCH /api/v1/admin/flags/{key}` accepts only `{"enabled": bool}`, updates
+`updated_by` to the current admin and the trigger-maintained `updated_at`,
+invalidates the local flag cache, and returns the updated row. The key
+allowlist is exactly `maintenance_mode`, `read_only_mode`, and
+`experimental_map_layers`; unknown keys return `404 feature_flag_not_found`,
+unknown/typed-invalid bodies return `422`, and the existing admin audit
+middleware records the mutation automatically (including 403 denials).
+
+Frontend: `ConfigProvider` lives in `RootLayout` outside `AuthProvider`, polls
+`GET /api/v1/config` every 30 s and on window focus, renders children
+immediately with fail-open defaults (`maintenance_mode=false`,
+`read_only_mode=false`, `experimental_map_layers=false`, `version=null`), and
+keeps defaults on error. Non-admin users see the full-screen
+**„Trwają prace konserwacyjne…”** `MaintenanceScreen` (with **Odśwież**, plus
+**Wyloguj się** only when signed in) on every route including `/login`;
+unauthenticated visitors have no logout button. Admins bypass it and see the
+yellow **„Tryb konserwacji włączony”** banner with a `/admin/flags` link.
+Read-only mode shows **„Tryb tylko do odczytu — zmiany są chwilowo wyłączone”** to regular users and a matching banner with the flags link to
+admins. `apiErrors` maps both 503 codes to Polish messages for forms that still
+attempt writes. `experimental_map_layers` gates the BTS cluster, BTS heatmap,
+and Maidenhead grid toggles (and renders those layers only when enabled); the
+map layer manager hides them by default. The offline map pack is not
+implemented per the ToS gate in
+[`docs/runbooks/offline-map-pack.md`](docs/runbooks/offline-map-pack.md), so
+there is no offline-pack toggle to gate. The lazy `/admin/flags` page (**Flagi
+systemu**) is admin-only, listed in `searchStatic` and the **System** admin
+navigation, shows each flag's description, switch, editor and timestamp, asks
+for confirmation before enabling `maintenance_mode` or `read_only_mode`
+(„Użytkownicy stracą dostęp do…”), links to `/admin/audit`, updates the flags
+and public config queries, and shows loading/error/retry/empty states.
+
+Emergency procedure: an admin toggles the flag at `/admin/flags`; if the UI is
+unavailable, run as the owner role
+`UPDATE feature_flags SET enabled = false WHERE key = 'maintenance_mode';`
+(and/or `read_only_mode`), then allow up to 5 s per replica for the cache to
+expire (restarting API replicas makes it immediate). Do not edit the table as
+`rf_api` from the shell; `scripts/check-db-roles.sh` enforces `rf_api` DML only
+for the API process and `rf_backup` SELECT only.
+
 ### Admin user management
 
 All admin routes require the `admin` role. They never return `password_hash`.
@@ -2569,6 +2653,8 @@ All admin routes require the `admin` role. They never return `password_hash`.
 | `GET` | `/api/v1/admin/request-log` | Read-only API request log, sorted `created_at DESC, id DESC`. Query: `username` (exact case-insensitive, max 128 chars), `method` (exact allowlist `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD`/`OPTIONS`), `route` (literal case-insensitive substring, max 120 chars), `status` (100–599), `from`/`to` (inclusive RFC3339, `from <= to`), `limit` (clamped 1–200, default 50), `offset`. Returns `Page<RequestLogEntry>`; redacted log columns only. |
 | `GET` | `/api/v1/admin/request-log/export` | Admin-only attachment export with the same filters. Required `format=csv|json`; `limit` (1–50,000, default 10,000). CSV header `id,created_at,username,method,route,query,query_keys,status,duration_ms,response_bytes,source_ip,user_agent`; JSON `{generated_at,filters,row_count,limit,truncated,items}`. Headers include `Content-Disposition: attachment; filename="rf-request-log-YYYYMMDD.<ext>"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `X-Export-Truncated: true|false`. |
 | `GET` | `/api/v1/admin/slo` | Read-only SLO/health snapshot: enabled+approved source freshness (`FRESH`/`STALE`/`UNTRIED`, `fresh_percent` over all monitored sources), worker health (`HEALTHY`/`UNHEALTHY`/`UNKNOWN`/`NEVER_RUN`), trailing-24h ingest counters with up to five recent failures, and `backups` (`rpo_hours: 24`, `stale_after_secs: 93600`, latest SUCCESS `postgis`/`seaweedfs` rows with kind/status/started_at/finished_at/age_seconds/size_bytes/stale/error or `null`, plus ten newest `recent_runs` with id/kind/status/started_at/finished_at/size_bytes/error). Admin-only, read-only; reads migration 0057 `backup_runs` via `rf_api` SELECT. |
+| `GET` | `/api/v1/admin/flags` | List the allowlisted flags as `{ flags: [{ key, enabled, description, updated_by_username, updated_at }] }`, sorted by key. Admin-only, read-only. |
+| `PATCH` | `/api/v1/admin/flags/{key}` | Toggle one of `maintenance_mode`, `read_only_mode`, `experimental_map_layers` with `{"enabled": bool}`; updates `updated_by`/`updated_at`, invalidates the local 5 s flag cache, returns the updated `FlagRow`, and is recorded in `admin_audit_log`. Unknown keys return `404 feature_flag_not_found`; invalid bodies return `422`. |
 | `GET` | `/api/v1/admin/workers` | Worker heartbeats with derived `healthy` and `age_seconds`. |
 | `GET` | `/api/v1/admin/web-sdrs` | All WebSDR receivers, including inactive. |
 | `POST` | `/api/v1/admin/web-sdrs` | Create a receiver; URL is validated and must be http/https. |
@@ -3336,7 +3422,8 @@ those preferences: `toast_enabled=false` suppresses the toast while query
 invalidation still runs; `sound_enabled=true` plays a short Web Audio beep
 independently of the toast, lazily creating/resuming the context and ignoring
 unsupported/blocked audio without blocking SSE. `/notifications`, `/changelog`
-and `/settings` are present in `searchStatic`; `/admin/flags` remains absent.
+and `/settings` are present in `searchStatic`; `/admin/flags` is present for
+admins as well.
 
 ### User settings, preferences provider and settings import/export
 

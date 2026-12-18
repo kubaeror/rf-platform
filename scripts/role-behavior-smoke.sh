@@ -251,6 +251,59 @@ else
   exit 1
 fi
 
+# --- feature_flags as rf_backup: SELECT allowed, writes denied -------------
+feature_flags_role_sql() {
+  cat <<'SQL'
+BEGIN;
+DO $$
+DECLARE
+  rows_seen bigint;
+BEGIN
+  SELECT count(*) INTO rows_seen FROM feature_flags;
+  IF rows_seen < 3 THEN
+    RAISE EXCEPTION 'rf_backup could not read seeded feature_flags rows';
+  END IF;
+
+  BEGIN
+    INSERT INTO feature_flags (key, enabled) VALUES ('backup_probe', false);
+    RAISE EXCEPTION 'unexpected INSERT allowed on feature_flags';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+
+  BEGIN
+    UPDATE feature_flags SET enabled = true WHERE key = 'maintenance_mode';
+    RAISE EXCEPTION 'unexpected UPDATE allowed on feature_flags';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+
+  BEGIN
+    DELETE FROM feature_flags WHERE key = 'maintenance_mode';
+    RAISE EXCEPTION 'unexpected DELETE allowed on feature_flags';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+
+  BEGIN
+    TRUNCATE feature_flags;
+    RAISE EXCEPTION 'unexpected TRUNCATE allowed on feature_flags';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+END
+$$;
+ROLLBACK;
+SQL
+}
+if run_psql_as rf_backup "$RF_BACKUP_PASSWORD" -q -v ON_ERROR_STOP=1 \
+  <<<"$(feature_flags_role_sql)" >/dev/null; then
+  echo "feature_flags read-only checks passed for rf_backup"
+else
+  echo "feature_flags role behavior failed for rf_backup" >&2
+  exit 1
+fi
+
 # --- pg_dump as rf_backup --------------------------------------------------
 dump_file="$tmp_dir/rf-public.dump"
 # The server is PostgreSQL 18, so a 16 client cannot dump it. Prefer the host

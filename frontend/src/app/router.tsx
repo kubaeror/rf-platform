@@ -14,6 +14,9 @@ import { AlertStreamBridge } from '@/features/events/AlertStreamBridge'
 import { LoginPage } from '@/features/auth/LoginPage'
 import { RequireAdmin } from '@/features/auth/RequireAdmin'
 import { RequireAuth } from '@/features/auth/RequireAuth'
+import { ConfigProvider } from '@/features/config/ConfigProvider'
+import { useAppConfig } from '@/features/config/useAppConfig'
+import { useAuth } from '@/features/auth/useAuth'
 import { PreferencesProvider } from '@/features/preferences/PreferencesProvider'
 import {
   OPEN_DATA_DEFAULT_SECTION_ID,
@@ -183,6 +186,16 @@ const AdminSloPage = lazy(() =>
     default: module.SloPage,
   })),
 )
+const AdminFlagsPage = lazy(() =>
+  import('@/features/admin/flags/FlagsPage').then((module) => ({
+    default: module.FlagsPage,
+  })),
+)
+const MaintenanceScreen = lazy(() =>
+  import('@/features/config/MaintenanceScreen').then((module) => ({
+    default: module.MaintenanceScreen,
+  })),
+)
 const AdminBtsPage = lazy(() =>
   import('@/features/admin/bts/BtsAdminPage').then((module) => ({
     default: module.BtsAdminPage,
@@ -260,15 +273,46 @@ function DocumentTitle() {
   return null
 }
 
+function AppModeGate() {
+  const { config } = useAppConfig()
+  const { user } = useAuth()
+
+  if (config.maintenance_mode && user?.role !== 'admin') {
+    return (
+      <Suspense
+        fallback={
+          <main
+            role="status"
+            aria-label="Ładowanie widoku"
+            className="flex min-h-dvh items-center justify-center bg-background p-6 text-sm text-muted-foreground"
+          >
+            Ładowanie…
+          </main>
+        }
+      >
+        <MaintenanceScreen />
+      </Suspense>
+    )
+  }
+
+  return (
+    <>
+      <AlertStreamBridge />
+      <Outlet />
+    </>
+  )
+}
+
 function RootLayout() {
   return (
-    <AuthProvider>
-      <PreferencesProvider>
-        <DocumentTitle />
-        <AlertStreamBridge />
-        <Outlet />
-      </PreferencesProvider>
-    </AuthProvider>
+    <ConfigProvider>
+      <AuthProvider>
+        <PreferencesProvider>
+          <DocumentTitle />
+          <AppModeGate />
+        </PreferencesProvider>
+      </AuthProvider>
+    </ConfigProvider>
   )
 }
 
@@ -316,6 +360,10 @@ const adminRoutes: RouteObject[] = [
   pageRoute('/admin/slo', <AdminSloPage />, {
     title: 'SLO i zdrowie',
     breadcrumb: 'SLO i zdrowie',
+  }),
+  pageRoute('/admin/flags', <AdminFlagsPage />, {
+    title: 'Flagi systemu',
+    breadcrumb: 'Flagi systemu',
   }),
   pageRoute('/admin/bts', <AdminBtsPage />, {
     title: 'Przegląd BTS',

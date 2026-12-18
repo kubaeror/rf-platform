@@ -57,7 +57,10 @@ and trigram GIN search indexes with EXECUTE restricted to `rf_api`,
 migration `0057` adds the append-only `backup_runs` status history table
 (`rf_backup` SELECT/INSERT plus `USAGE`/`SELECT` on `backup_runs_id_seq`,
 `rf_api` SELECT only, explicit denials for every other service role and PUBLIC
-on table and sequence; no new roles). The
+on table and sequence; no new roles), and migration `0058` adds the
+API-owned `feature_flags` operational flags table (`rf_api` DML, `rf_backup`
+SELECT only, explicit denials for every other service role and PUBLIC; no new
+roles or sequences). The
 Coolify
 owner is the PostGIS superuser, so this works there; a managed owner without
 `CREATEROLE` fails the migration.
@@ -66,7 +69,7 @@ owner is the PostGIS superuser, so this works there; a managed owner without
 
 | Role | Used by | Access |
 | --- | --- | --- |
-| `rf_api` | API server | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on every public table, view, and materialized view except the bookkeeping tables, the SELECT-only `bts_site_aliases` alias table (migration 0041), the SELECT-only `bts_site_events` history stream (migration 0044), the append-only `admin_audit_log` table (migration 0052: only `SELECT`/`INSERT`, never `UPDATE`/`DELETE`/`TRUNCATE`), the retention-prunable `api_request_log` table (migration 0053: `SELECT`/`INSERT`/`DELETE`, never `UPDATE`/`TRUNCATE`), `alert_events` (migration 0054: only `SELECT` plus column-level `UPDATE (read_at, dismissed_at)`, never table-level `UPDATE`/`INSERT`/`DELETE` or other columns), and the append-only `backup_runs` status history (migration 0057: only `SELECT`, no `INSERT`/`UPDATE`/`DELETE`/`TRUNCATE`, no sequence access); the DML set includes the API-owned `bts_operator_mnc_aliases` admin map (migration 0042) and the API-owned `bts_match_overrides` review decisions (migration 0043), the API-owned personal `saved_map_views` and `user_favorites` tables (migration 0046), the API-owned `watchdog_feed_tokens` table (migration 0049), the API-owned `push_subscriptions` table (migration 0050), and the API-owned `user_preferences` table (migration 0054); `EXECUTE` on the SECURITY INVOKER trigger function `notify_alert_event()` (migration 0051), the search wrapper `rf_unaccent(text)` (migration 0056), and the ranking function `similarity(text, text)` (migration 0056); `SELECT` on `_sqlx_migrations` and `spatial_ref_sys`; `USAGE/SELECT` on sequences except `backup_runs_id_seq` (migration 0057, rf_backup-only). No `CREATE`, no `TRUNCATE`, no `TEMP`. |
+| `rf_api` | API server | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on every public table, view, and materialized view except the bookkeeping tables, the SELECT-only `bts_site_aliases` alias table (migration 0041), the SELECT-only `bts_site_events` history stream (migration 0044), the append-only `admin_audit_log` table (migration 0052: only `SELECT`/`INSERT`, never `UPDATE`/`DELETE`/`TRUNCATE`), the retention-prunable `api_request_log` table (migration 0053: `SELECT`/`INSERT`/`DELETE`, never `UPDATE`/`TRUNCATE`), `alert_events` (migration 0054: only `SELECT` plus column-level `UPDATE (read_at, dismissed_at)`, never table-level `UPDATE`/`INSERT`/`DELETE` or other columns), and the append-only `backup_runs` status history (migration 0057: only `SELECT`, no `INSERT`/`UPDATE`/`DELETE`/`TRUNCATE`, no sequence access); the DML set includes the API-owned `bts_operator_mnc_aliases` admin map (migration 0042) and the API-owned `bts_match_overrides` review decisions (migration 0043), the API-owned personal `saved_map_views` and `user_favorites` tables (migration 0046), the API-owned `watchdog_feed_tokens` table (migration 0049), the API-owned `push_subscriptions` table (migration 0050), the API-owned `user_preferences` table (migration 0054), and the API-owned `feature_flags` table (migration 0058); `EXECUTE` on the SECURITY INVOKER trigger function `notify_alert_event()` (migration 0051), the search wrapper `rf_unaccent(text)` (migration 0056), and the ranking function `similarity(text, text)` (migration 0056); `SELECT` on `_sqlx_migrations` and `spatial_ref_sys`; `USAGE/SELECT` on sequences except `backup_runs_id_seq` (migration 0057, rf_backup-only). No `CREATE`, no `TRUNCATE`, no `TEMP`. |
 | `rf_ingestor` | Scheduled ingest | `CONNECT`; `USAGE` on `public`; `TEMP`; DML on `stations`, `station_channels`, `station_sources`, `station_history`, `network_sites`, `operators`, `admin_boundaries`, `ingest_runs`, `registry_entries`, `reference_channels`, `reference_sectors`, `pkp_lines`, `pkp_gsm_r_segments`; `INSERT` on `station_state_history`, `station_channel_state_history`, `network_site_state_history`, `station_source_state_history`; `SELECT` on `city_centroids`, `city_centroid_unique`, and `spatial_ref_sys` (the PostGIS SRID catalog used to transform RADIOLINK permit coordinates); `USAGE/SELECT` on sequences except the API-only `admin_audit_log_id_seq` (migration 0052), `api_request_log_id_seq` (migration 0053), and rf_backup-only `backup_runs_id_seq` (migration 0057); `EXECUTE` on `rf_unaccent(text)` and `unaccent(regdictionary, text)` (migration 0056, needed when inserting/updating `stations` expression-index rows); no access to `admin_audit_log` (migration 0052), `api_request_log` (migration 0053), or `backup_runs` (migration 0057). No access to `users`, `sessions`, or `watchdogs`. |
 | `rf_live` | Live workers | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on `live_repeaters`, `live_repeater_history`, `live_sondes`, `sonde_positions`, `web_sdr_receivers`, `web_sdr_checks`, `worker_heartbeats`; `SELECT` on `worker_catalog`; `SELECT/INSERT/DELETE` on `worker_runs`; `USAGE/SELECT` on sequences except the API-only `admin_audit_log_id_seq` (migration 0052), `api_request_log_id_seq` (migration 0053), and rf_backup-only `backup_runs_id_seq` (migration 0057); no access to `admin_audit_log`, `api_request_log`, or `backup_runs`. No access to `source_catalog`, `users`, or `sessions`; no station history writes. |
 | `rf_watchdog` | Watchdog | `CONNECT`; `USAGE` on `public`; DML on `watchdogs`, `alert_events`, `alert_scan_state` (alert_events DML including INSERT unchanged by migration 0054); `EXECUTE` on the SECURITY INVOKER trigger function `notify_alert_event()` (migration 0051); no access to `user_preferences` (migration 0054); `SELECT/UPDATE/DELETE` (never `INSERT`) on `push_subscriptions` (migration 0050: read subscriptions, update delivery stats, delete stale 404/410 rows); `SELECT` on `worker_heartbeats`, `station_history`, `station_channel_state_history`, `live_repeater_history`, `live_repeaters`, `ingest_runs`, `stations` (channel alerts read the current station row), `bts_site_events` (migration 0044), and `satellites` (migration 0055: TLE pass predictions; the bot never returns or logs TLE lines); no access to `admin_audit_log` or `admin_audit_log_id_seq` (migration 0052), `api_request_log` or `api_request_log_id_seq` (migration 0053), or `backup_runs` or `backup_runs_id_seq` (migration 0057); `USAGE/SELECT` on sequences except those excluded sequences. No writes to `users` or `sessions`; no access to `watchdog_feed_tokens` (migration 0049); no history, BTS-event, or heartbeat writes. |
@@ -85,7 +88,10 @@ its underlying `unaccent(regdictionary, text)`; `rf_api` also has `EXECUTE` on
 `rf_maint`, and PUBLIC are denied `rf_unaccent`. For backup status (migration
 0057), `rf_backup` has append-only `SELECT`/`INSERT` on `backup_runs` and
 `USAGE`/`SELECT` on `backup_runs_id_seq`; `rf_api` has `SELECT` on
-`backup_runs` only; every other service role and PUBLIC are denied both.
+`backup_runs` only; every other service role and PUBLIC are denied both. For
+feature flags (migration 0058), `rf_api` has `SELECT/INSERT/UPDATE/DELETE` on
+`feature_flags`, `rf_backup` has `SELECT`, and every other service role and
+PUBLIC are denied the table.
 
 ## BTS site events
 
@@ -655,3 +661,34 @@ used by backup status, `/api/v1/admin/slo`, and `/metrics`:
   present in `recent_runs`). The `rf_backup_last_success_timestamp_seconds{kind}`
   gauge reports the latest SUCCESS timestamp per kind and `0` when a kind has
   no successful run, so the >26 h alert also catches a never-succeeded backup.
+
+## Feature flags (migration 0058)
+
+Migration `0058_feature_flags.sql` adds the API-owned `feature_flags` table
+used by `GET /api/v1/config`, the protected `feature_flag_middleware`, and the
+admin `/api/v1/admin/flags` endpoints:
+
+- Columns: `key varchar(64) PRIMARY KEY`, `enabled boolean NOT NULL DEFAULT
+  false`, `description text NOT NULL DEFAULT ''`, nullable `updated_by uuid
+  REFERENCES users(id) ON DELETE SET NULL`, and `updated_at timestamptz NOT
+  NULL DEFAULT now()` maintained by the shared `set_updated_at()` trigger.
+  `feature_flags_key_chk` enforces `key ~ '^[a-z][a-z0-9_]{1,63}$'`.
+- Seed (`ON CONFLICT (key) DO NOTHING`, all disabled): `maintenance_mode`
+  (`Tryb konserwacji: zwykli użytkownicy widzą komunikat, API zwraca 503
+  (admini mają dostęp).`), `read_only_mode` (`Tryb tylko do odczytu: mutacje
+  zwykłych użytkowników zwracają 503 (admini mogą zapisywać).`), and
+  `experimental_map_layers` (`Pokazuj eksperymentalne warstwy mapy (BTS
+  klastry/heatmapa, siatka Maidenhead, offline pack).`). Rust accepts only
+  these three keys in `PATCH /api/v1/admin/flags/{key}`; unknown keys return
+  `404 feature_flag_not_found`.
+- Grants: `rf_api` has `SELECT/INSERT/UPDATE/DELETE` (never `TRUNCATE`,
+  `REFERENCES`, or `TRIGGER`); `rf_backup` has `SELECT` for dumps; `rf_ingestor`,
+  `rf_live`, `rf_watchdog`, `rf_maint`, `rf_bts_matcher`, and `PUBLIC` are
+  explicitly denied. The migration guards grants with `pg_roles`;
+  `bootstrap-db-roles.sh` converges the same matrix, `check-db-roles.sh`
+  asserts it (including explicit denials), `role-behavior-smoke.sh` proves
+  `rf_backup` can read but not mutate flags, and `check-schema.sql` /
+  `check-constraints.sql` cover the table, seed, trigger, foreign key, and key
+  regex. The API caches flags for 5 s per replica (`PATCH` invalidates the
+  local replica immediately, other replicas converge within 5 s) and fails
+  open to all-disabled defaults on database errors.

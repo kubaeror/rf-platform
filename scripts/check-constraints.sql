@@ -2861,4 +2861,56 @@ BEGIN
   END;
 END $$;
 
+-- 0058 feature_flags: valid keys/defaults, regex allowlist, length, and
+-- primary-key uniqueness. The seeded rows remain untouched in the rollback.
+DO $$
+BEGIN
+  INSERT INTO feature_flags (key, enabled, description)
+  VALUES ('flag_test_ok', false, 'test flag');
+
+  BEGIN
+    INSERT INTO feature_flags (key, enabled) VALUES ('BadKey', false);
+    RAISE EXCEPTION 'uppercase feature flag key accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO feature_flags (key, enabled) VALUES ('1flag', false);
+    RAISE EXCEPTION 'digit-leading feature flag key accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO feature_flags (key, enabled) VALUES ('a', false);
+    RAISE EXCEPTION 'single-character feature flag key accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO feature_flags (key, enabled) VALUES ('flag-dash', false);
+    RAISE EXCEPTION 'dash feature flag key accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO feature_flags (key, enabled) VALUES (repeat('a', 65), false);
+    RAISE EXCEPTION 'over-long feature flag key accepted';
+  EXCEPTION WHEN check_violation OR string_data_right_truncation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO feature_flags (key, enabled) VALUES ('maintenance_mode', true);
+    RAISE EXCEPTION 'duplicate feature flag key accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  DELETE FROM feature_flags WHERE key = 'flag_test_ok';
+END $$;
+
 ROLLBACK;

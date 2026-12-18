@@ -18,6 +18,7 @@ pub mod environment;
 pub mod events;
 pub mod exports;
 pub mod external;
+pub mod flags;
 pub mod infra;
 pub mod live;
 pub mod live_admin;

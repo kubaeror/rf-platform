@@ -67,6 +67,7 @@ describe('navigation configuration', () => {
       ['Dziennik audytu', '/admin/audit'],
       ['Log zapytań', '/admin/request-log'],
       ['SLO i zdrowie', '/admin/slo'],
+      ['Flagi systemu', '/admin/flags'],
     ])
     expect(bts.items.map((item) => [item.label, item.to])).toEqual([
       ['Przegląd BTS', '/admin/bts'],

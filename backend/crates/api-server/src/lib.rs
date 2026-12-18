@@ -7,6 +7,7 @@ pub mod error;
 pub mod events;
 pub mod export;
 pub mod export_datasets;
+pub mod feature_flags;
 pub mod manual_store;
 pub mod metrics;
 pub mod models;
@@ -43,7 +44,7 @@ pub use models::{CurrentUser, Role};
 /// `/ready` refuses to report ready while the database is behind it, so an API
 /// is never sent traffic against an older schema. Update this constant in the
 /// same change that adds a migration under `backend/migrations`.
-pub const EXPECTED_SCHEMA_VERSION: i64 = 57;
+pub const EXPECTED_SCHEMA_VERSION: i64 = 58;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -58,6 +59,8 @@ pub struct AppState {
     pub events: events::EventHub,
     pub request_log: request_log::RequestLogHandle,
     pub metrics: Option<metrics::MetricsState>,
+    /// Per-instance feature flag cache (5 s TTL, locally invalidated on PATCH).
+    pub flags: feature_flags::FlagStore,
 }
 
 impl AppState {
@@ -121,6 +124,7 @@ impl AppState {
             // replace this handle with an enabled channel explicitly.
             request_log: request_log::RequestLogHandle::disabled(),
             metrics,
+            flags: feature_flags::FlagStore::new(),
         }
     }
 }
@@ -138,6 +142,7 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::admin_audit::router())
         .merge(routes::request_log::router())
         .merge(routes::slo::router())
+        .merge(routes::flags::admin_router())
         // Admin middleware order (bottom to top): require_admin runs inside the
         // audit middleware so its 403 denials are recorded with the actor,
         // while require_csrf/require_auth wrap the whole protected router.
@@ -183,6 +188,14 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::notifications::router())
         .merge(routes::preferences::router())
         .merge(admin)
+        // Middleware order (innermost after auth/CSRF): maintenance/read-only
+        // mode checks run after require_auth and require_csrf so unauthenticated
+        // requests remain 401 and missing CSRF remains 403 before a 503 mode
+        // response. Admins bypass both modes inside the middleware.
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            feature_flags::feature_flag_middleware,
+        ))
         .route_layer(middleware::from_fn(require_csrf))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
@@ -194,6 +207,7 @@ pub fn app(state: AppState) -> Router {
         // `any` lets the handler strictly reject non-GET methods (including
         // HEAD) with 405 instead of axum's implicit GET-for-HEAD fallback.
         .route("/metrics", any(metrics::metrics_handler))
+        .merge(routes::flags::public_router())
         .merge(routes::auth::public_router())
         .merge(routes::watchdog_feed::public_router())
         .merge(protected)

@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0057_backup_runs.sql.
+-- 0058_feature_flags.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -9933,6 +9933,154 @@ BEGIN
           AND pg_get_indexdef(i.indexrelid) LIKE '%finished_at DESC%'
     ) THEN
         RAISE EXCEPTION 'backup_runs_kind_finished_idx must be (backup_kind, finished_at DESC)';
+    END IF;
+END
+$$;
+
+-- 0058: feature_flags operational flags. Columns, key regex check, updated_by
+-- FK (ON DELETE SET NULL), shared updated_at trigger, and the three seeded
+-- default-off rows are asserted here.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'key:character varying:NO',
+        'enabled:boolean:NO',
+        'description:text:NO',
+        'updated_by:uuid:YES',
+        'updated_at:timestamp with time zone:NO'
+    ];
+    col text;
+    expected_type text;
+    expected_nullable text;
+BEGIN
+    IF to_regclass('public.feature_flags') IS NULL THEN
+        RAISE EXCEPTION 'missing table feature_flags';
+    END IF;
+
+    FOREACH spec IN ARRAY specs LOOP
+        col := split_part(spec, ':', 1);
+        expected_type := split_part(spec, ':', 2);
+        expected_nullable := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public'
+              AND c.table_name = 'feature_flags'
+              AND c.column_name = col
+              AND c.data_type = expected_type
+              AND c.is_nullable = expected_nullable
+        ) THEN
+            RAISE EXCEPTION 'feature_flags.% must be % nullable=%',
+                col, expected_type, expected_nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'feature_flags'
+          AND column_name = 'key'
+          AND character_maximum_length = 64
+    ) THEN
+        RAISE EXCEPTION 'feature_flags.key must be varchar(64)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'feature_flags'
+          AND column_name = 'enabled'
+          AND column_default LIKE 'false%'
+    ) THEN
+        RAISE EXCEPTION 'feature_flags.enabled must default to false';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'feature_flags'
+          AND column_name = 'description'
+          AND column_default ILIKE '''''::text%'
+    ) THEN
+        RAISE EXCEPTION 'feature_flags.description must default to an empty string';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'feature_flags'
+          AND column_name = 'updated_at'
+          AND column_default ILIKE 'now()%'
+    ) THEN
+        RAISE EXCEPTION 'feature_flags.updated_at must default to now()';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint c
+        WHERE c.conname = 'feature_flags_key_chk'
+          AND c.conrelid = to_regclass('public.feature_flags')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%^[a-z][a-z0-9_]{1,63}$%'
+    ) THEN
+        RAISE EXCEPTION 'feature_flags_key_chk must enforce ^[a-z][a-z0-9_]{1,63}$';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint c
+        WHERE c.conrelid = to_regclass('public.feature_flags')
+          AND c.contype = 'f'
+          AND pg_get_constraintdef(c.oid) ILIKE '%FOREIGN KEY (updated_by) REFERENCES users(id)%'
+          AND pg_get_constraintdef(c.oid) ILIKE '%ON DELETE SET NULL%'
+    ) THEN
+        RAISE EXCEPTION 'feature_flags.updated_by must reference users(id) ON DELETE SET NULL';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger t
+        WHERE t.tgrelid = to_regclass('public.feature_flags')
+          AND t.tgname = 'feature_flags_set_updated_at'
+          AND NOT t.tgisinternal
+          AND pg_get_triggerdef(t.oid) ILIKE '%BEFORE UPDATE%'
+          AND pg_get_triggerdef(t.oid) ILIKE '%EXECUTE FUNCTION set_updated_at()%'
+    ) THEN
+        RAISE EXCEPTION 'feature_flags_set_updated_at must call set_updated_at() BEFORE UPDATE';
+    END IF;
+
+    IF (SELECT count(*) FROM feature_flags) <> 3 THEN
+        RAISE EXCEPTION 'feature_flags must seed exactly three rows';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM feature_flags
+        WHERE key = 'maintenance_mode'
+          AND enabled = false
+          AND description = 'Tryb konserwacji: zwykli użytkownicy widzą komunikat, API zwraca 503 (admini mają dostęp).'
+    ) THEN
+        RAISE EXCEPTION 'feature_flags maintenance_mode seed does not match migration 0058';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM feature_flags
+        WHERE key = 'read_only_mode'
+          AND enabled = false
+          AND description = 'Tryb tylko do odczytu: mutacje zwykłych użytkowników zwracają 503 (admini mogą zapisywać).'
+    ) THEN
+        RAISE EXCEPTION 'feature_flags read_only_mode seed does not match migration 0058';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM feature_flags
+        WHERE key = 'experimental_map_layers'
+          AND enabled = false
+          AND description = 'Pokazuj eksperymentalne warstwy mapy (BTS klastry/heatmapa, siatka Maidenhead, offline pack).'
+    ) THEN
+        RAISE EXCEPTION 'feature_flags experimental_map_layers seed does not match migration 0058';
     END IF;
 END
 $$;

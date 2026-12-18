@@ -50,6 +50,8 @@ export interface LayerDefinition {
   styleLayers: readonly string[]
   /** Indent child toggles whose parent must be enabled first. */
   parentKey?: MapLayerKey
+  /** Wave 5 experimental layer exposed only when experimental_map_layers is on. */
+  experimental?: boolean
 }
 
 export const LAYER_CATEGORIES: readonly LayerCategory[] = [
@@ -95,6 +97,7 @@ export const LAYER_CATALOG: readonly LayerDefinition[] = [
     title: `BTS — klastry (zoom < 10). ${BTS_CLUSTERS_NOTE} ${BTS_OPENCELLID_ATTRIBUTION}`,
     category: 'infrastructure',
     styleLayers: [LAYER_IDS.btsClusterCircles, LAYER_IDS.btsClusterLabels],
+    experimental: true,
   },
   {
     key: 'network-sites',
@@ -369,6 +372,7 @@ export const LAYER_CATALOG: readonly LayerDefinition[] = [
     title: `BTS — zagęszczenie (heatmapa). ${BTS_HEATMAP_NOTE} ${BTS_OPENCELLID_ATTRIBUTION}`,
     category: 'display',
     styleLayers: [LAYER_IDS.btsHeatmap],
+    experimental: true,
   },
   {
     key: 'maidenhead-grid',
@@ -381,6 +385,7 @@ export const LAYER_CATALOG: readonly LayerDefinition[] = [
       LAYER_IDS.maidenheadGridLines,
       LAYER_IDS.maidenheadGridLabels,
     ],
+    experimental: true,
   },
   {
     key: 'labels',
@@ -456,4 +461,41 @@ export function layersByCategory(
   categoryId: LayerCategoryId,
 ): LayerDefinition[] {
   return LAYER_CATALOG.filter((layer) => layer.category === categoryId)
+}
+
+/** Experimental Wave 5 layers gated by the `experimental_map_layers` flag. */
+export const EXPERIMENTAL_LAYER_KEYS: readonly MapLayerKey[] = [
+  'bts-clusters',
+  'bts-heatmap',
+  'maidenhead-grid',
+]
+
+export function isExperimentalLayer(key: MapLayerKey): boolean {
+  return EXPERIMENTAL_LAYER_KEYS.includes(key)
+}
+
+/** Layer catalog visible for the current `experimental_map_layers` flag. */
+export function visibleLayerCatalog(
+  experimentalMapLayers: boolean,
+): readonly LayerDefinition[] {
+  return experimentalMapLayers
+    ? LAYER_CATALOG
+    : LAYER_CATALOG.filter((layer) => !layer.experimental)
+}
+
+/** Drop experimental filters when the flag is off so hidden layers never render. */
+export function filterExperimentalLayers(
+  filters: MapFilters,
+  experimentalMapLayers: boolean,
+): MapFilters {
+  if (experimentalMapLayers) {
+    return filters
+  }
+
+  return {
+    ...filters,
+    showBtsClusters: false,
+    showBtsHeatmap: false,
+    showMaidenheadGrid: false,
+  }
 }

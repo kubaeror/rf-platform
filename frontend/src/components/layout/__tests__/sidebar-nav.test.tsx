@@ -88,6 +88,7 @@ describe('SidebarNav', () => {
       ['Dziennik audytu', '/admin/audit'],
       ['Log zapytań', '/admin/request-log'],
       ['SLO i zdrowie', '/admin/slo'],
+      ['Flagi systemu', '/admin/flags'],
       ['Przegląd BTS', '/admin/bts'],
       ['Jakość BTS', '/admin/bts/quality'],
       ['Aliasy BTS', '/admin/bts/operator-aliases'],

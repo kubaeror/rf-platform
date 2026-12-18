@@ -8,14 +8,26 @@ import {
   gotoFixture,
   isMobileViewport,
   prepareFixturePage,
+  resetFixtureFlags,
+  setFixtureFlag,
   waitForRouteReady,
   watchPageIssues,
 } from './helpers'
 
+test.beforeEach(async ({ request }) => {
+  await resetFixtureFlags(request)
+})
+
+test.afterEach(async ({ request }) => {
+  await resetFixtureFlags(request)
+})
+
 test.describe('map 2.0 tools', () => {
   test('enables the Maidenhead grid from the layer manager without errors', async ({
     page,
+    request,
   }) => {
+    await setFixtureFlag(request, 'experimental_map_layers', true)
     await prepareFixturePage(page, { auth: true })
     const issues = watchPageIssues(page)
 

@@ -130,6 +130,13 @@ const STATIC_ENTRIES: readonly StaticSearchEntry[] = [
     adminOnly: true,
   },
   {
+    id: 'admin-flags',
+    label: 'Flagi systemu',
+    to: '/admin/flags',
+    group: 'pages',
+    adminOnly: true,
+  },
+  {
     id: 'admin-bts',
     label: 'Przegląd BTS',
     to: '/admin/bts',

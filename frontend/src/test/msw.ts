@@ -21,6 +21,14 @@ export const authHandlers = [
     '/api/v1/auth/logout',
     () => new HttpResponse(null, { status: 204 }),
   ),
+  http.get('/api/v1/config', () =>
+    HttpResponse.json({
+      maintenance_mode: false,
+      read_only_mode: false,
+      features: { experimental_map_layers: false },
+      version: null,
+    }),
+  ),
   http.post(
     '/api/v1/auth/change-password',
     () => new HttpResponse(null, { status: 204 }),

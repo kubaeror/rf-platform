@@ -8,6 +8,7 @@ import { ShellMainContext } from '@/components/layout/shell-main-context'
 import { UserMenu } from '@/components/layout/user-menu'
 import { Button } from '@/components/ui/button'
 import { OfflineBanner } from '@/features/cache/OfflineBanner'
+import { ModeBanners } from '@/features/config/ReadOnlyBanner'
 import { LazyHelpDialog } from '@/features/help/LazyHelpDialog'
 import { useHelpDialogShortcut } from '@/features/help/useHelpDialogShortcut'
 import { NotificationBell } from '@/features/notifications/NotificationBell'
@@ -120,6 +121,7 @@ export function MapShell({ children, overlay, className }: MapShellProps) {
       </aside>
 
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        <ModeBanners />
         <OfflineBanner />
 
         <div className="relative flex min-h-0 min-w-0 flex-1">

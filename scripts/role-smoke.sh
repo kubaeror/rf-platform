@@ -251,6 +251,7 @@ assert_status() {
   printf ' %s %s -> %s\n' "$label" "$url" "$code"
 }
 
+assert_status "config" 200 "http://$bind/api/v1/config"
 assert_status "auth/me" 200 "http://$bind/api/v1/auth/me"
 grep -Fq "$admin_username" "$body_file" || {
   echo "auth/me did not return $admin_username" >&2

@@ -2,8 +2,6 @@ import { describe, expect, it } from 'vitest'
 
 import { searchStatic } from './searchStatic'
 
-const LATER_WAVE_EXCLUDED_PATHS = ['/admin/flags']
-
 describe('searchStatic', () => {
   it('returns every Wave 1 page and open-data section for a regular user, without admin routes', () => {
     const results = searchStatic('', 'user')
@@ -67,13 +65,18 @@ describe('searchStatic', () => {
     expect(results.every((item) => item.group === 'pages')).toBe(true)
   })
 
-  it('omits route entries that do not exist yet even for admins', () => {
-    const paths = searchStatic('', 'admin').map((item) => item.to)
+  it('includes /admin/flags for admins only alongside the other admin routes', () => {
+    const adminPaths = searchStatic('', 'admin').map((item) => item.to)
+    const regularPaths = searchStatic('', 'user').map((item) => item.to)
+    const anonymousPaths = searchStatic('', null).map((item) => item.to)
 
-    for (const excluded of LATER_WAVE_EXCLUDED_PATHS) {
-      expect(paths, excluded).not.toContain(excluded)
-    }
-    expect(paths).toContain('/changelog')
+    expect(adminPaths).toContain('/admin/flags')
+    expect(adminPaths).toContain('/changelog')
+    expect(regularPaths).not.toContain('/admin/flags')
+    expect(anonymousPaths).not.toContain('/admin/flags')
+    expect(searchStatic('', 'admin').find((item) => item.to === '/admin/flags')?.label).toBe(
+      'Flagi systemu',
+    )
   })
 
   it('includes the existing admin routes only for admins', () => {
@@ -93,6 +96,7 @@ describe('searchStatic', () => {
         '/admin/audit',
         '/admin/request-log',
         '/admin/slo',
+        '/admin/flags',
         '/admin/bts',
         '/admin/bts/quality',
         '/admin/bts/operator-aliases',
@@ -112,6 +116,7 @@ describe('searchStatic', () => {
       '/admin/audit',
       '/admin/request-log',
       '/admin/slo',
+      '/admin/flags',
       '/admin/bts',
       '/admin/bts/quality',
       '/admin/bts/operator-aliases',
@@ -143,6 +148,10 @@ describe('searchStatic', () => {
     expect(
       searchStatic('slo i zdrowie', 'admin').map((item) => item.to),
     ).toEqual(['/admin/slo'])
+    expect(
+      searchStatic('flagi systemu', 'admin').map((item) => item.to),
+    ).toEqual(['/admin/flags'])
+    expect(searchStatic('flagi systemu', 'user')).toEqual([])
     expect(searchStatic('RADIOFONIA dab').map((item) => item.to)).toEqual([
       '/open-data/dab',
     ])

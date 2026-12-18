@@ -52,6 +52,7 @@ export const APP_ROUTES: readonly AppRouteCase[] = [
   { path: '/admin/audit', heading: 'Dziennik audytu' },
   { path: '/admin/request-log', heading: 'Log zapytań' },
   { path: '/admin/slo', heading: 'SLO i zdrowie' },
+  { path: '/admin/flags', heading: 'Flagi systemu' },
   { path: '/admin/bts', heading: 'Przegląd BTS' },
   { path: '/admin/bts/quality', heading: 'Jakość warstwy BTS' },
   { path: '/admin/bts/operator-aliases', heading: 'Aliasy MNC/operatorów' },
