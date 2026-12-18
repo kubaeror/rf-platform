@@ -24,7 +24,7 @@ use axum::routing::get;
 use serde_json::{Value, json};
 use tower_http::compression::CompressionLayer;
 use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
-use tower_http::trace::TraceLayer;
+use tower_http::trace::{MakeSpan, TraceLayer};
 
 pub use auth::{
     CSRF_COOKIE, SESSION_COOKIE, clear_cookie, cookie_value, csrf_cookie, hash_password,
@@ -148,7 +148,7 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::watchdog_feed::public_router())
         .merge(protected)
         .with_state(state)
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http().make_span_with(RedactingMakeSpan))
         // SSE must stream unbuffered: never compress text/event-stream even
         // when a client offers gzip/br. DefaultPredicate already excludes SSE;
         // combining with NotForContentType::SSE makes the requirement explicit.
@@ -157,6 +157,23 @@ pub fn app(state: AppState) -> Router {
                 .compress_when(DefaultPredicate::new().and(NotForContentType::SSE)),
         )
         .layer(middleware::from_fn(no_store_json))
+}
+
+/// Request tracing span mirroring tower-http's default DEBUG fields, but with
+/// the public Atom feed bearer token redacted from the logged URI.
+#[derive(Clone, Debug, Default)]
+struct RedactingMakeSpan;
+
+impl<B> MakeSpan<B> for RedactingMakeSpan {
+    fn make_span(&mut self, request: &axum::http::Request<B>) -> tracing::Span {
+        let uri = routes::watchdog_feed::redact_feed_token_uri(&request.uri().to_string());
+        tracing::debug_span!(
+            "request",
+            method = %request.method(),
+            uri = %uri,
+            version = ?request.version(),
+        )
+    }
 }
 
 /// Marks JSON responses as non-cacheable while leaving MVT tiles untouched.

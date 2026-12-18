@@ -103,7 +103,10 @@ describe('MapViewsMenu', () => {
   it('applies a saved view (and an empty query) and closes the menu', async () => {
     const user = userEvent.setup()
     const views = [
-      makeView(),
+      makeView({
+        query:
+          'as_of=2026-09-30&panel=stations&station=station-1&lat=52.2&lon=21&z=10&layers=stations',
+      }),
       makeView({ id: 'view-2', name: 'Pusty', query: '' }),
     ]
     server.use(viewsHandler(() => views))
@@ -120,7 +123,7 @@ describe('MapViewsMenu', () => {
     await user.click(await within(menu).findByRole('menuitem', { name: 'Domowy' }))
 
     expect(screen.getByTestId('location')).toHaveTextContent(
-      '/map?as_of=2026-09-30&panel=stations',
+      '/map?as_of=2026-09-30&panel=stations&station=station-1&lat=52.2&lon=21&z=10&layers=stations',
     )
     await waitFor(() => {
       expect(screen.queryByRole('menu')).not.toBeInTheDocument()
@@ -131,7 +134,7 @@ describe('MapViewsMenu', () => {
     expect(screen.getByTestId('location')).toHaveTextContent('/map')
   })
 
-  it('saves the canonical current map search without session params or a leading ?', async () => {
+  it('saves the full current map search without site/unknown params or a leading ?', async () => {
     const user = userEvent.setup()
     let posted: Record<string, unknown> | null = null
     let views: SavedMapView[] = []
@@ -157,7 +160,7 @@ describe('MapViewsMenu', () => {
       </>,
       {
         route:
-          '/map?as_of=2026-09-30&station=station-1&lat=52.2&lon=21&z=10&layers=stations',
+          '/map?as_of=2026-09-30&station=station-1&lat=52.2&lon=21&z=10&layers=stations&site=uke%3A0123456789abcdef&utm_source=test',
       },
     )
 
@@ -194,7 +197,11 @@ describe('MapViewsMenu', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Zapisz' }))
 
     await waitFor(() => {
-      expect(posted).toEqual({ name: 'Mój widok', query: 'as_of=2026-09-30' })
+      expect(posted).toEqual({
+        name: 'Mój widok',
+        query:
+          'as_of=2026-09-30&station=station-1&lat=52.2&lon=21&z=10&layers=stations',
+      })
     })
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()

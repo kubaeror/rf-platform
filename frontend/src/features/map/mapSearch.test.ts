@@ -12,6 +12,7 @@ import {
   normalizeLayerKeys,
   parseLiveParam,
   parseMapSearch,
+  savedViewQueryFromSearch,
   stripMapSessionParams,
 } from './mapSearch'
 import { createDefaultMapFilters } from './mapUiState'
@@ -268,6 +269,22 @@ describe('parseMapSearch / buildMapSearch', () => {
     expect(defaultMapLayersWith('labels', 'bts')).toEqual(
       normalizeLayerKeys([...defaults, 'bts']),
     )
+  })
+})
+
+describe('savedViewQueryFromSearch', () => {
+  it('keeps only durable map params while dropping site, unknown and duplicate keys', () => {
+    const query = savedViewQueryFromSearch(
+      '?as_of=2026-09-30&panel=stations&station=s1&live=repeater%3Ar1&bts=b1&lat=52.2&lon=21&z=10&layers=stations&panel_closed=1&site=uke%3A1&unknown=1&as_of=2026-10-01',
+    )
+
+    expect(query).toBe(
+      'as_of=2026-09-30&panel=stations&station=s1&live=repeater%3Ar1&bts=b1&lat=52.2&lon=21&z=10&layers=stations&panel_closed=1',
+    )
+  })
+
+  it('returns an empty query when only non-map params are present', () => {
+    expect(savedViewQueryFromSearch('?site=uke%3A1&utm_source=test')).toBe('')
   })
 })
 

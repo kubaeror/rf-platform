@@ -904,7 +904,13 @@ The runtime image:
 - proxies `/api/v1/events/stream` with `proxy_buffering off`, `proxy_cache off`,
   and one-hour read/send timeouts so SSE alerts stream immediately without
   buffering; the API sends `X-Accel-Buffering: no` and leaves
-  `text/event-stream` uncompressed.
+  `text/event-stream` uncompressed;
+- masks the public Atom feed token in the Nginx access log with a custom
+  `rf_main` format, logging `/api/v1/feeds/watchdogs/<redacted>.atom` instead
+  of the raw request line and omitting `Referer`; the feed location disables
+  Nginx error logging so proxy failures cannot echo the token to stderr (the
+  Coolify/Traefik proxy access logs are outside this mask; see
+  [`deploy/coolify.md`](deploy/coolify.md#4-api)).
 
 Brotli is not enabled. The deployed `nginx:alpine` base is Nginx 1.31.8. An
 attempt to pin `nginx:1.30.6-alpine` found that Alpine 3.24.4's image ships
@@ -2062,7 +2068,13 @@ cannot be shown again. One token per user can be active: rotation replaces the
 stored hash and invalidates the previous feed URL immediately; revocation
 deletes it and is idempotent. The token is 32 random bytes encoded as base64url
 with the `rfwf_` prefix, and only its SHA-256 hex digest is stored in
-`watchdog_feed_tokens`; the raw token and hash are never logged. The public feed
+`watchdog_feed_tokens`; the raw token and hash are never logged. The frontend
+Nginx access log masks the feed path as
+`/api/v1/feeds/watchdogs/<redacted>.atom`, the feed location disables Nginx
+error logging to avoid echoing the token on upstream failures, and API request
+tracing spans also redact the token; proxy logs outside those layers must be
+restricted and masked as noted in
+[`deploy/coolify.md`](deploy/coolify.md#4-api). The public feed
 is intentionally outside session auth and CSRF, validates the token shape
 (`^rfwf_[A-Za-z0-9_-]{40,100}$`), answers `404` with the JSON error envelope
 for invalid, unknown, rotated, or revoked tokens, updates `last_used_at`, and
@@ -2157,8 +2169,10 @@ Secrets belong in Coolify, never in the repository. See
 ## API
 
 The API is private: **all routes require an authenticated session**, except
-`GET /health`, `GET /ready`, and `POST /api/v1/auth/login`. There is no public
-data endpoint.
+`GET /health`, `GET /ready`, `POST /api/v1/auth/login`, and the public
+token-gated Atom feed `GET /api/v1/feeds/watchdogs/{token}.atom`. The token in
+the feed path is the only credential; invalid, unknown, rotated, or revoked
+tokens return `404`. There is no other public data endpoint.
 
 ### Health and readiness
 
@@ -2168,7 +2182,7 @@ data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `50`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `51`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is

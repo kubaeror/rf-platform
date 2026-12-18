@@ -24,7 +24,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { mapHref } from '@/features/map/mapLinks'
-import { stripMapSessionParams } from '@/features/map/mapSearch'
+import { savedViewQueryFromSearch } from '@/features/map/mapSearch'
 import { useMapUiSelection } from '@/features/map/MapUiProvider'
 import { apiErrorMessage } from '@/lib/apiErrors'
 import type { SavedMapView } from '@/types/api'
@@ -57,7 +57,7 @@ export function MapViewsMenu() {
   const [deleteTarget, setDeleteTarget] = useState<SavedMapView | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
 
-  const savedQuery = stripMapSessionParams(location.search).replace(/^\?/, '')
+  const savedQuery = savedViewQueryFromSearch(location.search)
   const items = views.data?.items ?? []
   const pendingDelete =
     deleteView.isPending && deleteView.variables === deleteTarget?.id

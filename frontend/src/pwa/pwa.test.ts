@@ -130,6 +130,26 @@ describe('PWA manifest and static shell', () => {
     expect(csp).toContain("worker-src 'self' blob:")
     expect(csp).toContain("manifest-src 'self'")
   })
+
+  it('masks the public Atom feed token in the Nginx access log', () => {
+    const nginx = readFileSync(resolve(ROOT, 'nginx.conf.template'), 'utf8')
+
+    expect(nginx).toContain('map $request_uri $rf_loggable_uri {')
+    expect(nginx).toMatch(
+      /~?\^\/api\/v1\/feeds\/watchdogs\/\[\^\/\?\]\+\\\.atom\s+"\/api\/v1\/feeds\/watchdogs\/<redacted>\.atom"/,
+    )
+    const logFormat = nginx.match(/log_format rf_main ([\s\S]*?);/)?.[1]
+    expect(logFormat).toBeTruthy()
+    expect(logFormat).toContain('$rf_loggable_uri')
+    expect(logFormat).not.toMatch(/\$request\b/)
+    expect(logFormat).not.toContain('$request_uri')
+    expect(logFormat).not.toContain('$http_referer')
+    expect(nginx).toContain('access_log /var/log/nginx/access.log rf_main;')
+    expect(nginx).toContain('error_log /var/log/nginx/error.log warn;')
+    expect(nginx).toContain('location ^~ /api/v1/feeds/watchdogs/ {')
+    expect(nginx).toContain('error_log /dev/null crit;')
+    expect(nginx).not.toMatch(/access_log\s+[^;]*\bmain\s*;/)
+  })
 })
 
 interface SwListener {

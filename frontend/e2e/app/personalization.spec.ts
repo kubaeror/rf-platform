@@ -40,7 +40,7 @@ test.describe('saved map views and favorites', () => {
 
     await gotoFixture(
       page,
-      '/map?as_of=2026-09-30&lat=52.2&lon=21&z=10&layers=stations',
+      '/map?as_of=2026-09-30&lat=52.2&lon=21&z=10&layers=stations&station=station-2&panel_closed=1',
     )
     await waitForRouteReady(page, { region: 'Mapa stacji' })
 
@@ -70,8 +70,66 @@ test.describe('saved map views and favorites', () => {
     await waitForRouteReady(page, { region: 'Mapa stacji' })
     await trigger.click()
     await page.getByRole('menuitem', { name: 'E2E widok', exact: true }).click()
-    await expect(page).toHaveURL(/\/map\?as_of=2026-09-30$/)
+    await expect
+      .poll(() => {
+        const params = new URL(page.url()).searchParams
+        return [
+          params.get('as_of'),
+          params.get('station'),
+          params.get('panel'),
+          params.get('panel_closed'),
+          params.get('lat'),
+          params.get('lon'),
+          params.get('z'),
+          params.get('layers'),
+        ].join('|')
+      })
+      .toBe('2026-09-30|station-2||1|52.2|21|10|stations')
     await expect(page.getByTestId('map-date-chip')).toContainText('30.09.2026')
+    await expect(page.getByTestId('analysis-panel')).toHaveCount(0)
+
+    const activeLayers = page.getByRole('button', {
+      name: /Warstwy \(aktywne: 1\)/,
+    })
+    await expect(activeLayers).toBeVisible()
+    await activeLayers.click()
+    const layerManager = page.getByRole('dialog', { name: 'Menedżer warstw' })
+    await expect(layerManager).toBeVisible()
+    await expect(
+      layerManager.getByTestId('layer-manager-active-count'),
+    ).toHaveText('Aktywne: 1')
+    await expect(
+      layerManager.getByRole('checkbox', { name: 'Stacje', exact: true }),
+    ).toBeChecked()
+    await expect(
+      layerManager.getByRole('checkbox', { name: 'Przemienniki', exact: true }),
+    ).not.toBeChecked()
+    await layerManager.getByRole('button', { name: 'Zamknij' }).click()
+    await expect(layerManager).toBeHidden()
+
+    // Zooming in from the restored camera must yield z=11 around the saved
+    // centre; a map still at the default zoom 5 would land at z=6.
+    await page.getByRole('button', { name: 'Przybliż mapę' }).click()
+    await expect
+      .poll(() => {
+        const params = new URL(page.url()).searchParams
+        const lat = Number(params.get('lat'))
+        const lon = Number(params.get('lon'))
+        return `${params.get('z')}:${lat.toFixed(3)}:${lon.toFixed(3)}`
+      })
+      .toBe('11:52.200:21.000')
+
+    // Reopen the analysis panel without clearing the restored selection and
+    // confirm the station detail is for the saved station.
+    await page.getByRole('button', { name: 'Skan obszaru' }).click()
+    const panel = page.getByTestId('analysis-panel')
+    await expect(panel).toBeVisible()
+    await panel.getByRole('tab', { name: 'Stacje', exact: true }).click()
+    await expect(
+      panel.getByRole('heading', { level: 2, name: 'Kraków RRL' }),
+    ).toBeVisible()
+    await panel.getByRole('button', { name: 'Zamknij panel' }).click()
+    await expect(panel).toHaveCount(0)
 
     await trigger.click()
     await page.getByRole('menuitem', { name: 'BTS', exact: true }).click()

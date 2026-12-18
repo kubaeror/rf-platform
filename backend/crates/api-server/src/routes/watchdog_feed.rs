@@ -30,6 +30,24 @@ const FEED_TITLE: &str = "RF Platform — alerty";
 const FEED_ID: &str = "urn:rf-platform:feeds:watchdogs";
 const FEED_AUTHOR: &str = "RF Platform";
 const FALLBACK_FEED_PATH: &str = "/watchdogs";
+const FEED_PATH_PREFIX: &str = "/api/v1/feeds/watchdogs/";
+
+/// Redact the bearer token from a public Atom feed request URI for tracing.
+///
+/// Matches `/api/v1/feeds/watchdogs/<token>.atom` (plus an optional query
+/// string) and replaces the token with `<redacted>`; other URIs are unchanged.
+pub(crate) fn redact_feed_token_uri(uri: &str) -> String {
+    let Some(rest) = uri.strip_prefix(FEED_PATH_PREFIX) else {
+        return uri.to_string();
+    };
+    let Some(end) = rest.find(".atom") else {
+        return uri.to_string();
+    };
+    if end == 0 {
+        return uri.to_string();
+    }
+    format!("{FEED_PATH_PREFIX}<redacted>{}", &rest[end..])
+}
 
 pub fn management_router() -> Router<AppState> {
     Router::new().route(
@@ -282,6 +300,26 @@ mod tests {
             body: body.to_string(),
             created_at,
         }
+    }
+
+    #[test]
+    fn tracing_redacts_feed_token_from_request_uri() {
+        assert_eq!(
+            redact_feed_token_uri("/api/v1/feeds/watchdogs/rfwf_secret-token_123.atom"),
+            "/api/v1/feeds/watchdogs/<redacted>.atom"
+        );
+        assert_eq!(
+            redact_feed_token_uri("/api/v1/feeds/watchdogs/rfwf_secret.atom?limit=5"),
+            "/api/v1/feeds/watchdogs/<redacted>.atom?limit=5"
+        );
+        assert_eq!(
+            redact_feed_token_uri("/api/v1/watchdogs/feed-token"),
+            "/api/v1/watchdogs/feed-token"
+        );
+        assert_eq!(
+            redact_feed_token_uri("/api/v1/feeds/watchdogs/not-a-token"),
+            "/api/v1/feeds/watchdogs/not-a-token"
+        );
     }
 
     #[test]

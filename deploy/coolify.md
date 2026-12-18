@@ -1469,7 +1469,7 @@ state, using `/tmp` (`TMPDIR=/tmp`) for any scratch files.
 | `WEBPUSH_VAPID_PUBLIC_KEY` | Base64url VAPID public key (at least 80 characters); the same pair must also be set on `rf-watchdog`. Empty locally; Coolify only. |
 | `WEBPUSH_VAPID_PRIVATE_KEY` | Base64url VAPID private key; the same pair must also be set on `rf-watchdog`. Secret, Coolify only, redacted from logs and `Debug`; never commit a real value. |
 | `WEBPUSH_SUBJECT` | Optional VAPID contact URI (`mailto:admin@<host>`); not a secret. |
-| `RUST_LOG` | `info` (use `debug` only while diagnosing) |
+| `RUST_LOG` | `info` (use `debug` only while diagnosing; API request spans redact the Atom feed token) |
 | `RF_ENV` | `production` — **required** in production; when set, the API validates the guards below at startup. An explicitly empty `RF_ENV=` is rejected rather than treated as unset. |
 | `COOKIE_SECURE` | `true` — required when `RF_ENV=production`; auth cookies must be `Secure` behind the HTTPS proxy |
 | `SESSION_TTL_DAYS` | `30` (must be 1–365) |
@@ -1480,6 +1480,19 @@ state, using `/tmp` (`TMPDIR=/tmp`) for any scratch files.
 
 Set every secret in Coolify's environment UI. Never commit production values,
 and never reuse the throwaway credentials from `.env.example`.
+
+Feed-token log hygiene: the API's HTTP request tracing span and the frontend
+Nginx access log both replace a public Atom feed URL with
+`/api/v1/feeds/watchdogs/<redacted>.atom` (the Nginx `rf_main` format logs
+`$rf_loggable_uri` and omits the raw request line and `Referer`). The frontend
+feed location also disables Nginx error logging (`error_log /dev/null crit;`)
+because Nginx error messages echo the request and upstream URL on proxy
+failures, while the access log still records status and upstream status.
+Coolify's Traefik proxy access logs and any log shipper or reverse proxy in
+front of the frontend container are not masked by the template and can still
+record the raw request path. Restrict access to those
+logs, mask `/api/v1/feeds/watchdogs/` in any shared log pipeline, and rotate a
+feed token if its URL appears in shared logs.
 
 `OPENCELLID_API_KEY` is a worker-only runtime secret. It belongs in the
 `rf-opencellid-worker` app environment; only that app
@@ -1895,6 +1908,16 @@ At container start, `docker-entrypoint.sh` renders `nginx.conf.template` with
 `envsubst` and starts Nginx. The default is `http://api:8080`; set it to the
 API resource's internal service name and port. Use the internal Docker name,
 not the public API domain.
+
+The template overrides the inherited default access log at the `server` level
+with `rf_main`, which logs `$request_method $rf_loggable_uri $server_protocol`
+and masks `/api/v1/feeds/watchdogs/<token>.atom` as
+`/api/v1/feeds/watchdogs/<redacted>.atom`; `Referer` is omitted so a feed URL
+cannot be echoed there. The feed prefix location also sets
+`error_log /dev/null crit;` so upstream failures cannot echo the token to
+stderr while status and `$upstream_status` remain in the access log. Coolify's
+Traefik proxy access logs and any log shipper outside the frontend container
+are outside this mask; see [4. API](#4-api) for the residual-log handling.
 
 The template resolves the upstream through Docker's embedded DNS
 (`127.0.0.11`), so the container must run on a user-defined Coolify network
