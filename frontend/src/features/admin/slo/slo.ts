@@ -10,9 +10,9 @@ export const SLO_SOURCES_NOTE =
 
 export const SLO_BACKUP_RPO_HOURS = 24
 export const SLO_BACKUP_STALE_AFTER_SECS = 93_600
+const SLO_BACKUP_STALE_AFTER_HOURS = SLO_BACKUP_STALE_AFTER_SECS / 3600
 
-export const SLO_BACKUP_STATUS_NOTE =
-  'RPO backupów to 24 h; status uznajemy za nieaktualny po 26 h (24 h RPO + 2 h tolerancji). Healthchecks i sieć pozostają w zewnętrznym monitoringu — procedurę przywracania opisuje runbook restore drill.'
+export const SLO_BACKUP_STATUS_NOTE = `RPO backupów to ${SLO_BACKUP_RPO_HOURS} h; status uznajemy za nieaktualny po ${SLO_BACKUP_STALE_AFTER_HOURS} h (${SLO_BACKUP_RPO_HOURS} h RPO + 2 h tolerancji). Healthchecks i sieć pozostają w zewnętrznym monitoringu — procedurę przywracania opisuje runbook restore drill.`
 
 export type SloThresholdTone = Extract<
   StatusTone,

@@ -392,6 +392,7 @@ jobs:
           bash -n deploy/backup/backup-postgis.sh
           bash -n deploy/backup/restore-postgis.sh
           bash -n deploy/backup/backup-seaweedfs.sh
+          bash -n deploy/backup/lib-status.sh
           bash -n scripts/backup-restore-smoke.sh
           bash -n scripts/backup-seaweedfs-smoke.sh
           bash -n scripts/backup-s3-verify-smoke.sh
@@ -405,6 +406,7 @@ jobs:
               deploy/backup/backup-postgis.sh \
               deploy/backup/restore-postgis.sh \
               deploy/backup/backup-seaweedfs.sh \
+              deploy/backup/lib-status.sh \
               scripts/backup-restore-smoke.sh \
               scripts/backup-seaweedfs-smoke.sh \
               scripts/backup-s3-verify-smoke.sh \

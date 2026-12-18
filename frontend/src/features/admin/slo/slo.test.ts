@@ -5,6 +5,7 @@ import {
   formatSloDuration,
   SLO_BACKUP_RPO_HOURS,
   SLO_BACKUP_STALE_AFTER_SECS,
+  SLO_BACKUP_STATUS_NOTE,
   sloBackupStaleLabel,
   sloBackupStaleTone,
   sloBackupStatusLabel,
@@ -102,6 +103,10 @@ describe('SLO backup helpers and thresholds', () => {
     expect(SLO_BACKUP_STALE_AFTER_SECS).toBe(93_600)
     expect(SLO_BACKUP_STALE_AFTER_SECS).toBe(
       SLO_BACKUP_RPO_HOURS * 3600 + 2 * 3600,
+    )
+    expect(SLO_BACKUP_STATUS_NOTE).toContain(`${SLO_BACKUP_RPO_HOURS} h`)
+    expect(SLO_BACKUP_STATUS_NOTE).toContain(
+      `${SLO_BACKUP_STALE_AFTER_SECS / 3600} h`,
     )
   })
 

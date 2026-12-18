@@ -1061,7 +1061,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `OWNER_DATABASE_URL` | Owner/migration connection string; used by migrations, `scripts/bootstrap-db-roles.sh`, `scripts/check-db-roles.sh`, and `scripts/check-source-catalog.sh` (preferred over `DATABASE_URL`). |
 | `RF_API_DATABASE_URL` | `rf_api` connection string used by `scripts/role-smoke.sh`. |
 | `RF_MAINT_DATABASE_URL` | `rf_maint` connection string for `api-server admin backfill-state`. |
-| `BACKUP_DATABASE_URL` | `rf_backup` connection string for the automated `pg_dump`/SeaweedFS backup jobs and their append-only `backup_runs` status inserts; the scripts refuse any other role for the dump. |
+| `BACKUP_DATABASE_URL` | `rf_backup` connection string for both automated backup jobs (`/etc/rf/backup-postgis.env` and `/etc/rf/backup-seaweedfs.env`) and their append-only `backup_runs` status inserts; the scripts refuse any other role for the dump. |
 | `BACKUP_S3_ENDPOINT` | S3-compatible endpoint for PostGIS and SeaweedFS backups (separate bucket/prefix from `rf-raw`). |
 | `BACKUP_S3_REGION` | S3 region for backups; falls back to `AWS_DEFAULT_REGION`. |
 | `BACKUP_S3_BUCKET` | Off-host bucket for backups, for example `rf-backups`. |
@@ -1590,8 +1590,9 @@ Operational rules:
   target is under 4 h for PostGIS and under 4 h for SeaweedFS, measured in the
   drill.
 - `/admin/slo` shows the latest SUCCESS per kind (stale after 26 h = 24 h RPO
-  + 2 h tolerance) and the ten newest runs; `null` means no backup record yet,
-  shown as “Brak zapisu backupu”. `/metrics` emits
+  + 2 h tolerance) and the ten newest runs; `postgis`/`seaweedfs` is `null`
+  when no SUCCESS row exists for that kind yet (even if FAILED runs do), shown
+  as “Brak zapisu backupu”. `/metrics` emits
   `rf_backup_last_success_timestamp_seconds{kind}` (0 when a kind has no
   successful run) for the `RfBackupLastSuccessStale` alert.
 - An external monitor alerts when the healthcheck ping stops; also verify

@@ -16,6 +16,28 @@
 # PostGIS image and the backup image's Docker fallback.
 RF_BACKUP_STATUS_PG_IMAGE="${RF_BACKUP_STATUS_PG_IMAGE:-postgis/postgis:18-3.7@sha256:57e61cca60b05756e56da5979c23f8360c13d3eb18d1cfbd9e44c467c5926c87}"
 
+# `\getenv` was added in PostgreSQL 15. An older host psql would silently
+# ignore it and insert empty variables, so use the host client only when its
+# major version is >= 15; otherwise prefer the pinned Docker client image.
+host_psql_supports_getenv() {
+  command -v psql >/dev/null 2>&1 || return 1
+  local version major
+  version="$(psql --version 2>/dev/null || true)"
+  major="$(
+    printf '%s\n' "$version" | awk '{
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^[0-9]+\./) {
+          split($i, parts, ".")
+          print parts[1]
+          exit
+        }
+      }
+    }'
+  )"
+  [[ "$major" =~ ^[0-9]+$ ]] || return 1
+  (( major >= 15 ))
+}
+
 # Redact URLs and credential assignments, collapse control whitespace, and
 # truncate to the 1000-character `backup_runs_error_len_chk` bound.
 sanitize_backup_error() {
@@ -99,7 +121,11 @@ record_backup_run() {
   export RF_BACKUP_ERROR="$safe_error"
 
   local rc=0
-  if command -v psql >/dev/null 2>&1; then
+  local use_host_psql=0
+  if command -v psql >/dev/null 2>&1 && host_psql_supports_getenv; then
+    use_host_psql=1
+  fi
+  if ((use_host_psql == 1)); then
     if PGHOST="$rf_status_db_HOST" PGPORT="$rf_status_db_PORT" \
       PGDATABASE="$rf_status_db_DB" PGUSER="$rf_status_db_USER" \
       PGPASSWORD="$rf_status_db_PASSWORD" \
@@ -168,7 +194,11 @@ SQL
       rc=$?
     fi
   else
-    echo "$warning for $kind ($status): psql and docker are unavailable" >&2
+    if command -v psql >/dev/null 2>&1; then
+      echo "$warning for $kind ($status): host psql lacks \\getenv (PostgreSQL 15+ required) and docker is unavailable" >&2
+    else
+      echo "$warning for $kind ($status): psql and docker are unavailable" >&2
+    fi
     unset RF_BACKUP_KIND RF_BACKUP_STATUS RF_BACKUP_STARTED_AT \
       RF_BACKUP_FINISHED_AT RF_BACKUP_SIZE_BYTES RF_BACKUP_ERROR
     return 0

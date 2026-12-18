@@ -902,7 +902,7 @@ keeps the generic SELECT; `rf_ingestor`, `rf_live`, and `rf_maint` get nothing.
 Verify the migration before deploying the API:
 
 ```sql
-SELECT max(version) FROM _sqlx_migrations WHERE success; -- 56
+SELECT max(version) FROM _sqlx_migrations WHERE success; -- 57
 SELECT count(*) FROM alert_scan_state WHERE stream = 'bts_site_events'; -- 1
 SELECT last_id FROM alert_scan_state WHERE stream = 'bts_site_events'; -- 0 before the first run
 ```
@@ -2776,12 +2776,16 @@ whether a missing ping is an alert.
 Environment files live at `/etc/rf/backup-postgis.env`,
 `/etc/rf/backup-seaweedfs.env`, and `/etc/rf/ingest.env`, are mode 0600, and
 are passed to Docker with `--env-file`. Secrets are never written into a unit
-`ExecStart` line. Copy the templates from
+`ExecStart` line. **Both** backup env files must contain
+`BACKUP_DATABASE_URL` with the same `rf_backup` URL: PostGIS uses it for
+`pg_dump` and its status row, and SeaweedFS uses it only to append its
+`backup_runs` status row (omitting it leaves “Backup SeaweedFS” at “Brak
+zapisu backupu” and its gauge at `0`). Copy the templates from
 [`deploy/scheduler/env/`](../deploy/scheduler/env/):
 
 | Key | Value |
 | --- | --- |
-| `BACKUP_DATABASE_URL` | `postgres://rf_backup:<password>@<postgis-service>:5432/rf_platform` |
+| `BACKUP_DATABASE_URL` | `postgres://rf_backup:<password>@<postgis-service>:5432/rf_platform` in both `/etc/rf/backup-postgis.env` and `/etc/rf/backup-seaweedfs.env` |
 | `BACKUP_S3_ENDPOINT` | `https://<off-host-s3-endpoint>` |
 | `BACKUP_S3_REGION` | Region for the backup bucket; `AWS_DEFAULT_REGION` also works |
 | `BACKUP_S3_BUCKET` | `rf-backups` (a bucket separate from `rf-raw`) |

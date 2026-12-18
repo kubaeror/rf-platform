@@ -323,6 +323,28 @@ if [[ -z "$(find "$tmp_dir/failopen-out" -maxdepth 1 -type f -name 'rf-postgis-*
   echo "fail-open backup did not produce a dump" >&2
   exit 1
 fi
+
+# Fail-open must also preserve a failing backup's non-zero exit status while
+# logging the warning, even when the status INSERT is denied.
+if BACKUP_DATABASE_URL="$backup_role_url" \
+  BACKUP_LOCAL_DIR="$not_a_dir/subdir" \
+  "$repo_root/deploy/backup/backup-postgis.sh" \
+  >"$tmp_dir/failopen-fail.log" 2>&1; then
+  echo "backup-postgis.sh returned success on a failing backup with status INSERT revoked" >&2
+  cat "$tmp_dir/failopen-fail.log" >&2
+  exit 1
+fi
+if ! grep -Fq "warning: backup status not recorded" "$tmp_dir/failopen-fail.log"; then
+  echo "failing fail-open backup did not log a status recording warning" >&2
+  cat "$tmp_dir/failopen-fail.log" >&2
+  exit 1
+fi
+rows_after_failure="$(run_db_psql "$source_db" -Atq -v ON_ERROR_STOP=1 \
+  -c "SELECT count(*) FROM backup_runs")"
+if [[ "$rows_after" != "$rows_after_failure" ]]; then
+  echo "failing backup inserted a status row despite denied INSERT privilege" >&2
+  exit 1
+fi
 echo "backup status recording and fail-open behavior passed"
 
 # A dump of a wrong or empty database must fail the required-table TOC check

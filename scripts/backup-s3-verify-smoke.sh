@@ -222,6 +222,10 @@ chmod 0755 "$fake_bin/pg_dump" "$fake_bin/pg_restore"
 # pulling a Docker client image.
 cat >"$fake_bin/psql" <<'SH'
 #!/usr/bin/env bash
+if [[ "${1:-}" == "--version" ]]; then
+  echo "psql (PostgreSQL) 18.0"
+  exit 0
+fi
 exit 1
 SH
 chmod 0755 "$fake_bin/psql"

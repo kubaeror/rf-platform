@@ -293,6 +293,7 @@ require deploy/scheduler/README.md "healthchecks separate so the monitor"
 require deploy/scheduler/env/backup-postgis.env.example "postgis-uuid"
 require deploy/scheduler/env/backup-postgis.env.example "BACKUP_LOCK_WAIT_TIMEOUT"
 require deploy/scheduler/env/backup-seaweedfs.env.example "seaweedfs-uuid"
+require deploy/scheduler/env/backup-seaweedfs.env.example "BACKUP_DATABASE_URL="
 
 require docs/runbooks/restore-drill.md "RPO"
 require docs/runbooks/restore-drill.md "RTO"

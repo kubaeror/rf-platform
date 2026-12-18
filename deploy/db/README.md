@@ -650,7 +650,8 @@ used by backup status, `/api/v1/admin/slo`, and `/metrics`:
   assertions. `check-schema.sql` and `check-constraints.sql` cover the table,
   checks, index, and valid/invalid rows.
 - The SLO snapshot exposes the latest SUCCESS per kind, a 24 h RPO, a 26 h
-  stale tolerance (`93600` s), and the ten newest runs; `total`/empty states
-  return `null` per kind. The `rf_backup_last_success_timestamp_seconds{kind}`
+  stale tolerance (`93600` s), and the ten newest runs; `postgis`/`seaweedfs`
+  is `null` per kind when no SUCCESS row exists yet (even if FAILED runs are
+  present in `recent_runs`). The `rf_backup_last_success_timestamp_seconds{kind}`
   gauge reports the latest SUCCESS timestamp per kind and `0` when a kind has
   no successful run, so the >26 h alert also catches a never-succeeded backup.
