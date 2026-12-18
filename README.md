@@ -526,6 +526,31 @@ does not cache API responses, tiles, assets, or fonts, and only falls back to
   [`docs/runbooks/offline-map-pack.md`](docs/runbooks/offline-map-pack.md).
   `/api/v1/map/tiles/*` stays excluded from the Wave 3 IndexedDB API cache.
 
+### Help dialog, keyboard shortcuts, glossary, and „Co nowego”
+
+The app shell and map shell register a global `?` shortcut that opens the
+lazy-loaded **Pomoc i skróty** dialog. The listener ignores keystrokes typed in
+`input`, `textarea`, `select`, and `contenteditable` elements and ignores
+Ctrl/Cmd/Alt combinations (Shift is allowed for layouts where `?` needs it);
+Radix dialogs close on Escape and restore focus to the previously focused
+element. The dialog has three tabs: **Skróty klawiszowe** renders an accessible
+table with `<kbd>` keycaps for the real bindings (Ctrl/Cmd+K global search,
+`?` help, Esc dialogs/menus, map arrows pan, `+`/`-` zoom, `0`/`Home` north),
+**Słowniczek** searches the local Polish glossary (`ERP/EIRP`, `dBm/dBW`, LOS
+and Fresnel zone, Maidenhead locator, TERYT, BTS, 5G NR, SGP4/TLE) by name,
+aliases, and definition, and **Pomoc** links to `/about`, the RODO section
+(`/about?sekcja=rodo`), `/export`, `/export/policy`, `/map`, `/tools`, and
+`/changelog`. The user menu adds **Pomoc i skróty** and **Co nowego**; the
+About footer and Tools header open the glossary/help dialog or link to the
+changelog.
+
+`/changelog` is a lazy AppShell route with a static Polish changelog
+(`src/features/changelog/changelog.ts`) ordered newest first and free of
+internal PR numbers. It is listed in `searchStatic` for all signed-in roles,
+while `/settings` and `/admin/flags` remain absent until their routes exist.
+The help dialog code is split into its own lazy chunk so the entry JS budget
+stays unchanged.
+
 ### End-to-end browser tests
 
 #### Deterministic fixture suite (default)
@@ -543,7 +568,9 @@ every route and error screen (top-level and nested 404, auth `/auth/me`
 failure, lazy route chunk failure), responsive navigation at 360/390/768/1024/
 1440 (desktop sidebar replaces the mobile bottom nav at 1024px), tablet map
 popover geometry, light/dark theme toggles, keyboard navigation and focus
-restoration in dialogs/sheets, map keyboard controls, time-travel controls
+restoration in dialogs/sheets, the `?` help dialog (input exclusion, tabs,
+glossary search, axe and 360/1024 overflow), `/changelog` smoke/axe/overflow,
+map keyboard controls, time-travel controls
 (playback steps, pause, stop at today), and visual baselines in
 `frontend/e2e/app/visual.spec.ts-snapshots/` (desktop,
 tablet and mobile; regenerate with `--update-snapshots`, or delete the PNGs and
@@ -3216,8 +3243,8 @@ zero), pagination, and loading/error/retry/empty states. The
 those preferences: `toast_enabled=false` suppresses the toast while query
 invalidation still runs; `sound_enabled=true` plays a short Web Audio beep
 independently of the toast, lazily creating/resuming the context and ignoring
-unsupported/blocked audio without blocking SSE. `/notifications` is present in
-`searchStatic`; `/settings`, `/changelog`, and `/admin/flags` remain absent.
+unsupported/blocked audio without blocking SSE. `/notifications` and `/changelog` are present in
+`searchStatic`; `/settings` and `/admin/flags` remain absent.
 
 ### Satellite pass reminders and ICS export (migration 0055)
 

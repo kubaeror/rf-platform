@@ -561,6 +561,19 @@ describe('app router alert stream bridge', () => {
 })
 
 describe('app router metadata and 404', () => {
+  it('renders /changelog in the content shell with the Co nowego title', async () => {
+    const { router } = renderApp({ route: '/changelog', user: USER })
+
+    expect(await screen.findByTestId('app-shell')).toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Co nowego' }),
+    ).toBeInTheDocument()
+    expect(router.state.location.pathname).toBe('/changelog')
+    await waitFor(() => {
+      expect(document.title).toBe('Co nowego — RF Platform')
+    })
+  })
+
   it('updates document.title on navigation using route handles', async () => {
     const { router } = renderApp({ route: '/admin/users', user: USER })
 

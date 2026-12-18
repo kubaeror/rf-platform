@@ -124,6 +124,14 @@ export const ABOUT_METHODOLOGY: readonly {
   },
 ]
 
+export const ABOUT_HELP = {
+  helpLabel: 'Pomoc i słowniczek',
+  helpDescription:
+    'Skróty klawiszowe, słowniczek pojęć RF i skróty do najważniejszych stron.',
+  changelogLabel: 'Co nowego',
+  changelogTo: '/changelog',
+} as const
+
 export const ABOUT_RODO = {
   intro:
     'Platforma przestrzega RODO (GDPR) i ogranicza przetwarzanie danych do niezbędnego minimum.',

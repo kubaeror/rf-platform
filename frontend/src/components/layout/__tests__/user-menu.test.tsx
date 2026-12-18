@@ -70,6 +70,12 @@ describe('UserMenu', () => {
       within(menu).getByRole('menuitem', { name: 'Wyloguj' }),
     ).toBeInTheDocument()
     expect(
+      within(menu).getByRole('menuitem', { name: 'Pomoc i skróty' }),
+    ).toBeInTheDocument()
+    expect(
+      within(menu).getByRole('menuitem', { name: 'Co nowego' }),
+    ).toBeInTheDocument()
+    expect(
       within(menu).queryByRole('menuitem', { name: 'Watchdogi' }),
     ).not.toBeInTheDocument()
     expect(
@@ -294,6 +300,69 @@ describe('UserMenu', () => {
         name: 'Eksportuj cache do JSON',
       }),
     ).toBeEnabled()
+  })
+
+  it('opens the help dialog from the Pomoc i skróty menu item and restores focus to the trigger', async () => {
+    mockMe(REGULAR_USER)
+    const user = userEvent.setup()
+
+    renderWithDataRouter(
+      [{ path: '/bts', element: <UserMenu /> }],
+      { initialEntries: ['/bts'], user: REGULAR_USER },
+    )
+
+    const trigger = await screen.findByRole('button', {
+      name: 'Menu użytkownika: anna, Użytkownik',
+    })
+    await user.click(trigger)
+    await user.click(
+      await screen.findByRole('menuitem', { name: 'Pomoc i skróty' }),
+    )
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Pomoc i skróty',
+    })
+    expect(
+      within(dialog).getByRole('tab', { name: 'Skróty klawiszowe' }),
+    ).toHaveAttribute('aria-selected', 'true')
+    expect(
+      within(dialog).getByRole('button', { name: 'Zamknij' }),
+    ).toBeVisible()
+
+    await user.click(within(dialog).getByRole('button', { name: 'Zamknij' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    await waitFor(() => {
+      expect(trigger).toHaveFocus()
+    })
+  })
+
+  it('navigates to /changelog from the Co nowego menu item', async () => {
+    mockMe(REGULAR_USER)
+    const user = userEvent.setup()
+    const { router } = renderWithDataRouter(
+      [
+        { path: '/bts', element: <UserMenu /> },
+        {
+          path: '/changelog',
+          element: <div data-testid="changelog-route">Co nowego</div>,
+        },
+      ],
+      { initialEntries: ['/bts'], user: REGULAR_USER },
+    )
+
+    await user.click(
+      await screen.findByRole('button', { name: /Menu użytkownika/ }),
+    )
+    await user.click(
+      await screen.findByRole('menuitem', { name: 'Co nowego' }),
+    )
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/changelog')
+    })
+    expect(screen.getByTestId('changelog-route')).toBeInTheDocument()
   })
 
   it('navigates to /export from the Zrzut danych menu item', async () => {

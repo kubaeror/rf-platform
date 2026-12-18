@@ -152,6 +152,40 @@ async function checkSearchPalette(page: import('@playwright/test').Page) {
   await expectNoHorizontalOverflow(page)
 }
 
+async function checkHelpDialog(page: import('@playwright/test').Page) {
+  await gotoFixture(page, '/bts')
+  await waitForRouteReady(page, { heading: 'BTS — stacje bazowe' })
+
+  await page.getByRole('button', { name: 'Szukaj (Ctrl+K)' }).focus()
+  await page.keyboard.press('?')
+
+  const dialog = page.getByRole('dialog', { name: 'Pomoc i skróty' })
+  await expect(dialog).toBeVisible()
+  await expect(
+    dialog.getByRole('tab', { name: 'Skróty klawiszowe' }),
+  ).toHaveAttribute('aria-selected', 'true')
+  await expect(dialog.getByRole('table')).toBeVisible()
+  await expectNoHorizontalOverflow(page)
+  await expectNoSeriousAxeViolations(page)
+
+  await dialog.getByRole('tab', { name: 'Słowniczek' }).click()
+  await expect(
+    dialog.getByRole('searchbox', { name: 'Szukaj w słowniczku' }),
+  ).toBeVisible()
+  await expectNoHorizontalOverflow(page)
+  await expectNoSeriousAxeViolations(page)
+
+  await dialog.getByRole('tab', { name: 'Pomoc' }).click()
+  await expect(
+    dialog.getByRole('link', { name: 'Polityka eksportu danych' }),
+  ).toBeVisible()
+  await expectNoHorizontalOverflow(page)
+  await expectNoSeriousAxeViolations(page)
+
+  await dialog.getByRole('button', { name: 'Zamknij' }).click()
+  await expect(dialog).toHaveCount(0)
+}
+
 async function checkLocalDataDialog(page: import('@playwright/test').Page) {
   await gotoFixture(page, '/bts')
   await waitForRouteReady(page, { heading: 'BTS — stacje bazowe' })
@@ -313,6 +347,28 @@ test.describe('hard viewport overflow coverage', () => {
     )
     await prepareFixturePage(page, { auth: true })
     await checkSearchPalette(page)
+  })
+
+  test('help dialog fits at 360x800', async ({ page }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await checkHelpDialog(page)
+    issues.expectClean()
+  })
+
+  test('help dialog fits at 1024x768', async ({ page }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-desktop-1024',
+      'Runs in the dedicated 1024px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await checkHelpDialog(page)
+    issues.expectClean()
   })
 
   test('local data dialog fits at 360x800', async ({ page }, testInfo) => {

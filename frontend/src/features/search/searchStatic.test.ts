@@ -2,11 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { searchStatic } from './searchStatic'
 
-const LATER_WAVE_EXCLUDED_PATHS = [
-  '/settings',
-  '/changelog',
-  '/admin/flags',
-]
+const LATER_WAVE_EXCLUDED_PATHS = ['/settings', '/admin/flags']
 
 describe('searchStatic', () => {
   it('returns every Wave 1 page and open-data section for a regular user, without admin routes', () => {
@@ -39,6 +35,7 @@ describe('searchStatic', () => {
         '/propagation',
         '/tools',
         '/about',
+        '/changelog',
       ]),
     )
 
@@ -60,6 +57,9 @@ describe('searchStatic', () => {
     expect(results.find((item) => item.to === '/export')?.label).toBe(
       'Zrzut danych',
     )
+    expect(results.find((item) => item.to === '/changelog')?.label).toBe(
+      'Co nowego',
+    )
     expect(results.every((item) => item.group === 'pages')).toBe(true)
   })
 
@@ -69,6 +69,7 @@ describe('searchStatic', () => {
     for (const excluded of LATER_WAVE_EXCLUDED_PATHS) {
       expect(paths, excluded).not.toContain(excluded)
     }
+    expect(paths).toContain('/changelog')
   })
 
   it('includes the existing admin routes only for admins', () => {
@@ -154,6 +155,10 @@ describe('searchStatic', () => {
     expect(searchStatic('zrzut danych').map((item) => item.to)).toEqual([
       '/export',
     ])
+    expect(searchStatic('co nowego').map((item) => item.to)).toEqual([
+      '/changelog',
+    ])
+    expect(searchStatic('CHANGELOG').map((item) => item.to)).toEqual([])
   })
 
   it('matches open-data sections and returns no results for unknown text', () => {

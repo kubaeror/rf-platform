@@ -8,6 +8,8 @@ import { ShellMainContext } from '@/components/layout/shell-main-context'
 import { UserMenu } from '@/components/layout/user-menu'
 import { Button } from '@/components/ui/button'
 import { OfflineBanner } from '@/features/cache/OfflineBanner'
+import { LazyHelpDialog } from '@/features/help/LazyHelpDialog'
+import { useHelpDialogShortcut } from '@/features/help/useHelpDialogShortcut'
 import { NotificationBell } from '@/features/notifications/NotificationBell'
 import { SearchPalette, useSearchPaletteShortcut } from '@/features/search/SearchPalette'
 import { ThemeToggle } from '@/theme/ThemeToggle'
@@ -31,9 +33,16 @@ export interface MapShellProps {
 export function MapShell({ children, overlay, className }: MapShellProps) {
   const [collapsed, setCollapsed] = useState(true)
   const [searchOpen, setSearchOpen] = useState(false)
+  const [helpOpen, setHelpOpen] = useState(false)
+  const [helpMounted, setHelpMounted] = useState(false)
   const openSearch = useCallback(() => setSearchOpen(true), [])
+  const openHelp = useCallback(() => {
+    setHelpMounted(true)
+    setHelpOpen(true)
+  }, [])
   const { theme } = useTheme()
   useSearchPaletteShortcut(openSearch)
+  useHelpDialogShortcut(openHelp)
 
   return (
     <div
@@ -156,6 +165,9 @@ export function MapShell({ children, overlay, className }: MapShellProps) {
 
       <MobileBottomNav onSearchOpen={openSearch} />
       <SearchPalette open={searchOpen} onOpenChange={setSearchOpen} />
+      {helpMounted ? (
+        <LazyHelpDialog open={helpOpen} onOpenChange={setHelpOpen} />
+      ) : null}
     </div>
   )
 }

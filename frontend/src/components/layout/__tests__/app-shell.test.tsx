@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { RouteObject } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -75,6 +75,36 @@ function shellRoutes(): RouteObject[] {
           path: '/admin/bts/quality',
           element: <div data-testid="route-bts-quality">Jakość BTS</div>,
           handle: { title: 'Jakość warstwy BTS', breadcrumb: 'Jakość BTS' },
+        },
+        {
+          path: '/form',
+          element: (
+            <div data-testid="route-form">
+              <label>
+                Pole tekstowe
+                <input aria-label="Pole tekstowe" />
+              </label>
+              <label>
+                Pole opisu
+                <textarea aria-label="Pole opisu" />
+              </label>
+              <label>
+                Lista
+                <select aria-label="Lista">
+                  <option value="jeden">Jeden</option>
+                </select>
+              </label>
+              <div
+                role="textbox"
+                aria-label="Edytor"
+                contentEditable
+                suppressContentEditableWarning
+              >
+                treść
+              </div>
+            </div>
+          ),
+          handle: { title: 'Formularz', breadcrumb: 'Formularz' },
         },
       ],
     },
@@ -297,6 +327,80 @@ describe('AppShell layout', () => {
     expect(
       within(sheetNav).queryByRole('link', { name: 'Użytkownicy' }),
     ).not.toBeInTheDocument()
+  })
+
+  it('opens the help dialog with ? outside editable fields, closes with Escape and restores focus', async () => {
+    const user = userEvent.setup()
+    renderWithDataRouter(shellRoutes(), { initialEntries: ['/bts'] })
+
+    await screen.findByTestId('route-bts')
+    const trigger = screen.getByRole('button', { name: 'Szukaj (Ctrl+K)' })
+    trigger.focus()
+
+    fireEvent.keyDown(trigger, { key: '?' })
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Pomoc i skróty',
+    })
+    expect(
+      within(dialog).getByRole('tab', { name: 'Skróty klawiszowe' }),
+    ).toHaveAttribute('aria-selected', 'true')
+
+    await user.keyboard('{Escape}')
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    await waitFor(() => {
+      expect(trigger).toHaveFocus()
+    })
+  })
+
+  it('ignores ? in inputs, textareas, selects, contenteditable elements, and modifier combos, and cleans up its listener', async () => {
+    const removeSpy = vi.spyOn(window, 'removeEventListener')
+    const first = renderWithDataRouter(shellRoutes(), {
+      initialEntries: ['/form'],
+    })
+
+    await screen.findByTestId('route-form')
+    const input = screen.getByLabelText('Pole tekstowe')
+    const textarea = screen.getByLabelText('Pole opisu')
+    const select = screen.getByLabelText('Lista')
+    const editor = screen.getByRole('textbox', { name: 'Edytor' })
+
+    input.focus()
+    fireEvent.keyDown(input, { key: '?' })
+    fireEvent.keyDown(input, { key: '?' })
+    fireEvent.keyDown(textarea, { key: '?' })
+    fireEvent.keyDown(select, { key: '?' })
+    fireEvent.keyDown(editor, { key: '?' })
+    fireEvent.keyDown(window, { key: '?', ctrlKey: true })
+    fireEvent.keyDown(window, { key: '?', metaKey: true })
+    fireEvent.keyDown(window, { key: '?', altKey: true })
+    fireEvent.keyDown(window, { key: '?', repeat: true })
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    first.unmount()
+    await waitFor(() => {
+      expect(removeSpy).toHaveBeenCalledWith('keydown', expect.any(Function))
+    })
+
+    fireEvent.keyDown(window, { key: '?' })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    renderWithDataRouter(shellRoutes(), { initialEntries: ['/form'] })
+    await screen.findByTestId('route-form')
+    fireEvent.keyDown(document.body, { key: '?' })
+    expect(
+      await screen.findByRole('dialog', { name: 'Pomoc i skróty' }),
+    ).toBeInTheDocument()
   })
 
   it('supports keyboard navigation with Enter and the collapse button', async () => {

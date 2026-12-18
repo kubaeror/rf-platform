@@ -56,7 +56,9 @@ API at `http://127.0.0.1:8080`.
   (top-level and nested 404, `/auth/me` failure, route chunk failure), no
   horizontal overflow, responsive navigation (mobile bottom nav hidden and
   desktop sidebar active at 1024px), both themes, keyboard navigation,
-  dialogs/sheets with Polish close and focus restore, map keyboard/time-travel
+  dialogs/sheets with Polish close and focus restore, the `?` help dialog
+  (input exclusion, tabs, glossary search, axe and overflow), `/changelog`
+  smoke/axe/overflow, map keyboard/time-travel
   controls, saved view/preset and favorite flows, station/BTS watchdog creation
   from detail panels, the measurement deep link, and quiet-hours/daily-digest
   scheduling, map views menu geometry,
@@ -83,6 +85,22 @@ builds, while production and Docker builds leave it unset and still use the
 build-time `VITE_MAP_STYLE_*` values (defaults: positron/dark). `frontend/.npmrc`
 sets `legacy-peer-deps=true` because `eslint-plugin-jsx-a11y` 6.10.2 declares an
 ESLint <=9 peer range while the project uses ESLint 10 flat config.
+
+## Help, shortcuts, glossary, and changelog
+
+The app and map shells register a global `?` shortcut (ignored inside
+`input`/`textarea`/`select`/`contenteditable` and with Ctrl/Cmd/Alt
+modifiers) that opens the lazy `HelpDialog` from
+`src/features/help/`. Its tabs show the accessible shortcuts table
+(`ShortcutsTab.tsx` + `shortcuts.ts`, matching the actual map and shell
+bindings), a locally searchable Polish glossary (`GlossaryTab.tsx` +
+`glossary.ts` + `SearchField`), and links to About/RODO, export pages, map,
+tools, and the changelog. The user menu exposes **Pomoc i skróty** and **Co
+nowego**; the About footer and Tools header open the glossary dialog or link to
+`/changelog`. `/changelog` is a lazy AppShell route rendering the static
+newest-first entries from `src/features/changelog/changelog.ts` and is listed
+in `searchStatic` (`/settings` and `/admin/flags` stay absent). The dialog is
+lazily imported so it does not add to the entry JS chunk.
 
 ## Environment
 

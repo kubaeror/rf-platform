@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -60,6 +60,34 @@ describe('ToolsPage', () => {
         screen.getByRole('heading', { level: 2, name: heading }),
       ).toBeInTheDocument()
     }
+  })
+
+  it('opens the help glossary from the page header', async () => {
+    const user = userEvent.setup()
+    renderTools()
+
+    const trigger = await screen.findByRole('button', {
+      name: 'Słowniczek pojęć',
+    })
+    await user.click(trigger)
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Pomoc i skróty',
+    })
+    expect(
+      within(dialog).getByRole('tab', { name: 'Słowniczek' }),
+    ).toHaveAttribute('aria-selected', 'true')
+    expect(
+      within(dialog).getByRole('searchbox', { name: 'Szukaj w słowniczku' }),
+    ).toBeInTheDocument()
+
+    await user.click(within(dialog).getByRole('button', { name: 'Zamknij' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    await waitFor(() => {
+      expect(trigger).toHaveFocus()
+    })
   })
 
   it('converts Warsaw coordinates to Maidenhead with precision, copy, and map link', async () => {

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { Check, Copy, MapPin } from 'lucide-react'
+import { BookOpen, Check, Copy, MapPin } from 'lucide-react'
 
 import { StatusBadge, type StatusTone } from '@/components/data/status-badge'
 import { PageHeader } from '@/components/layout/page-header'
@@ -15,6 +15,7 @@ import {
 import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { SegmentedControl } from '@/components/ui/segmented-control'
+import { LazyHelpDialog } from '@/features/help/LazyHelpDialog'
 import {
   Select,
   SelectContent,
@@ -762,6 +763,10 @@ function DistanceAzimuthCard() {
 
 /** Client-side RF toolbox. No section calls the API. */
 export function ToolsPage() {
+  const [helpOpen, setHelpOpen] = useState(false)
+  const [helpMounted, setHelpMounted] = useState(false)
+  const helpTriggerRef = useRef<HTMLButtonElement>(null)
+
   return (
     <section
       data-testid="tools-page"
@@ -771,6 +776,21 @@ export function ToolsPage() {
       <PageHeader
         title="Narzędzia"
         description="Kalkulatory RF i przeliczniki współrzędnych działające w całości w przeglądarce. Wyniki przeliczają się na bieżąco."
+        actions={
+          <Button
+            ref={helpTriggerRef}
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setHelpMounted(true)
+              setHelpOpen(true)
+            }}
+          >
+            <BookOpen aria-hidden="true" />
+            Słowniczek pojęć
+          </Button>
+        }
       />
 
       <div className="grid min-w-0 gap-4 xl:grid-cols-2">
@@ -779,6 +799,20 @@ export function ToolsPage() {
         <LinkBudgetCard />
         <DistanceAzimuthCard />
       </div>
+
+      {helpMounted ? (
+        <LazyHelpDialog
+          open={helpOpen}
+          onOpenChange={setHelpOpen}
+          initialTab="glossary"
+          onCloseAutoFocus={(event) => {
+            if (helpTriggerRef.current?.isConnected) {
+              event.preventDefault()
+              helpTriggerRef.current.focus({ preventScroll: true })
+            }
+          }}
+        />
+      ) : null}
     </section>
   )
 }

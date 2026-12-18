@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 
 import {
@@ -11,11 +11,14 @@ import { LoadingState } from '@/components/data/loading-state'
 import { QueryState } from '@/components/data/query-state'
 import { StatusBadge } from '@/components/data/status-badge'
 import { PageHeader } from '@/components/layout/page-header'
+import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { LazyHelpDialog } from '@/features/help/LazyHelpDialog'
 import { EMPTY_VALUE, formatDateTime, safeExternalUrl } from '@/lib/format'
 import type { DataSourceInfo } from '@/types/api'
 
 import {
+  ABOUT_HELP,
   ABOUT_METHODOLOGY,
   ABOUT_OVERVIEW,
   ABOUT_RODO,
@@ -380,6 +383,9 @@ function RodoSection() {
 /** About, data-source licences, methodology, and RODO information page. */
 export function AboutPage() {
   const [searchParams, setSearchParams] = useSearchParams()
+  const [helpOpen, setHelpOpen] = useState(false)
+  const [helpMounted, setHelpMounted] = useState(false)
+  const helpTriggerRef = useRef<HTMLButtonElement>(null)
   const section = parseAboutSection(
     searchParams.get(ABOUT_SECTION_QUERY_PARAM),
   )
@@ -441,6 +447,54 @@ export function AboutPage() {
           <RodoSection />
         </TabsContent>
       </Tabs>
+
+      <footer
+        aria-label="Pomoc i informacje"
+        data-testid="about-footer"
+        className="flex min-w-0 flex-col gap-3 rounded-lg border border-border bg-muted/30 p-4 sm:flex-row sm:items-center sm:justify-between"
+      >
+        <div className="min-w-0 space-y-1">
+          <p className="text-sm font-medium break-words text-foreground">
+            {ABOUT_HELP.helpLabel}
+          </p>
+          <p className="text-xs break-words text-muted-foreground">
+            {ABOUT_HELP.helpDescription}
+          </p>
+        </div>
+        <div className="flex min-w-0 flex-wrap gap-2">
+          <Button
+            ref={helpTriggerRef}
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setHelpMounted(true)
+              setHelpOpen(true)
+            }}
+          >
+            {ABOUT_HELP.helpLabel}
+          </Button>
+          <Button asChild variant="ghost" size="sm">
+            <Link to={ABOUT_HELP.changelogTo}>
+              {ABOUT_HELP.changelogLabel}
+            </Link>
+          </Button>
+        </div>
+      </footer>
+
+      {helpMounted ? (
+        <LazyHelpDialog
+          open={helpOpen}
+          onOpenChange={setHelpOpen}
+          initialTab="glossary"
+          onCloseAutoFocus={(event) => {
+            if (helpTriggerRef.current?.isConnected) {
+              event.preventDefault()
+              helpTriggerRef.current.focus({ preventScroll: true })
+            }
+          }}
+        />
+      ) : null}
     </section>
   )
 }

@@ -62,6 +62,11 @@ const AboutPage = lazy(() =>
     default: module.AboutPage,
   })),
 )
+const ChangelogPage = lazy(() =>
+  import('@/features/changelog/ChangelogPage').then((module) => ({
+    default: module.ChangelogPage,
+  })),
+)
 const AnalyticsPage = lazy(() =>
   import('@/features/analytics/AnalyticsPage').then((module) => ({
     default: module.AnalyticsPage,
@@ -401,6 +406,10 @@ export const appRoutes: RouteObject[] = [
               pageRoute('/about', <AboutPage />, {
                 title: 'O platformie',
                 breadcrumb: 'O platformie',
+              }),
+              pageRoute('/changelog', <ChangelogPage />, {
+                title: 'Co nowego',
+                breadcrumb: 'Co nowego',
               }),
               {
                 path: '/open-data',

@@ -72,6 +72,89 @@ test.describe('keyboard navigation and focus management', () => {
     issues.expectClean()
   })
 
+  test('help dialog opens with ? outside inputs, ignores text entry, closes with Escape, and restores focus', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/bts')
+    await waitForRouteReady(page, { heading: 'BTS — stacje bazowe' })
+
+    const trigger = page.getByRole('button', { name: 'Szukaj (Ctrl+K)' })
+    await trigger.focus()
+    await page.keyboard.press('?')
+
+    const dialog = page.getByRole('dialog', { name: 'Pomoc i skróty' })
+    await expect(dialog).toBeVisible()
+    await expect(
+      dialog.getByRole('tab', { name: 'Skróty klawiszowe' }),
+    ).toHaveAttribute('aria-selected', 'true')
+    await expect(
+      dialog.getByRole('table', { name: /Skróty klawiszowe w RF Platform/i }),
+    ).toBeVisible()
+    await expect(dialog.locator('kbd').first()).toBeVisible()
+    await expect(
+      dialog.getByRole('button', { name: 'Zamknij', exact: true }),
+    ).toBeVisible()
+    await expect(page.getByText('Close', { exact: true })).toHaveCount(0)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await dialog.getByRole('tab', { name: 'Słowniczek' }).click()
+    const glossarySearch = dialog.getByRole('searchbox', {
+      name: 'Szukaj w słowniczku',
+    })
+    await expect(glossarySearch).toBeVisible()
+    await glossarySearch.fill('fresnel')
+    await expect(dialog.getByRole('heading', { level: 3, name: 'LOS i strefa Fresnela' })).toBeVisible()
+    await glossarySearch.fill('brak takiego pojęcia')
+    await expect(dialog.getByRole('status')).toContainText(
+      'Brak pojęć dla podanej frazy.',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await dialog.getByRole('tab', { name: 'Pomoc' }).click()
+    await expect(
+      dialog.getByRole('link', { name: 'RODO i prywatność' }),
+    ).toHaveAttribute('href', '/about?sekcja=rodo')
+    await expect(
+      dialog.getByRole('link', { name: 'Polityka eksportu danych' }),
+    ).toHaveAttribute('href', '/export/policy')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(trigger).toBeFocused()
+
+    await gotoFixture(page, '/tools')
+    await waitForRouteReady(page, { heading: 'Narzędzia' })
+    const latitude = page.getByLabel('Szerokość geograficzna')
+    await latitude.fill('')
+    await latitude.focus()
+    await page.keyboard.type('?')
+    await expect(latitude).toHaveValue('?')
+    await expect(dialog).toHaveCount(0)
+
+    await gotoFixture(page, '/map')
+    await waitForRouteReady(page, { region: 'Mapa stacji' })
+    const mapRegion = page.getByRole('region', { name: 'Mapa stacji' })
+    await mapRegion.focus()
+    await page.keyboard.press('?')
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByRole('tab', { name: 'Skróty klawiszowe' })).toHaveAttribute('aria-selected', 'true')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(mapRegion).toBeFocused()
+
+    issues.expectClean()
+  })
+
   test('map layer manager searches, supports touch, closes with Escape and Polish Zamknij, and restores focus', async ({
     page,
   }) => {
@@ -323,6 +406,12 @@ test.describe('keyboard navigation and focus management', () => {
       menu.getByRole('menuitem', { name: 'Zmień hasło' }),
     ).toBeVisible()
     await expect(menu.getByRole('menuitem', { name: 'Wyloguj' })).toBeVisible()
+    await expect(
+      menu.getByRole('menuitem', { name: 'Pomoc i skróty' }),
+    ).toBeVisible()
+    await expect(
+      menu.getByRole('menuitem', { name: 'Co nowego' }),
+    ).toBeVisible()
     await expectNoSeriousAxeViolations(page)
 
     await page.keyboard.press('Escape')

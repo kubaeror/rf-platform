@@ -3,8 +3,10 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import {
   Bell,
   ChevronDown,
+  CircleHelp,
   Database,
   FileDown,
+  History,
   KeyRound,
   LogOut,
   UserRound,
@@ -22,6 +24,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { ChangePasswordDialog } from '@/features/auth/ChangePasswordDialog'
 import { useAuth } from '@/features/auth/useAuth'
+import { LazyHelpDialog } from '@/features/help/LazyHelpDialog'
 
 const CacheSettingsDialog = lazy(() =>
   import('@/features/cache/CacheSettingsDialog').then((module) => ({
@@ -36,6 +39,8 @@ export function UserMenu() {
   const [passwordOpen, setPasswordOpen] = useState(false)
   const [cacheMounted, setCacheMounted] = useState(false)
   const [cacheOpen, setCacheOpen] = useState(false)
+  const [helpMounted, setHelpMounted] = useState(false)
+  const [helpOpen, setHelpOpen] = useState(false)
   const userMenuTriggerRef = useRef<HTMLButtonElement>(null)
 
   if (!user) {
@@ -120,6 +125,23 @@ export function UserMenu() {
             Powiadomienia
           </DropdownMenuItem>
           <DropdownMenuItem
+            onSelect={() => {
+              setHelpMounted(true)
+              setHelpOpen(true)
+            }}
+          >
+            <CircleHelp aria-hidden="true" />
+            Pomoc i skróty
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => {
+              navigate('/changelog')
+            }}
+          >
+            <History aria-hidden="true" />
+            Co nowego
+          </DropdownMenuItem>
+          <DropdownMenuItem
             variant="destructive"
             onSelect={() => {
               void handleLogout()
@@ -151,6 +173,17 @@ export function UserMenu() {
             }}
           />
         </Suspense>
+      ) : null}
+
+      {helpMounted ? (
+        <LazyHelpDialog
+          open={helpOpen}
+          onOpenChange={setHelpOpen}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault()
+            userMenuTriggerRef.current?.focus({ preventScroll: true })
+          }}
+        />
       ) : null}
     </>
   )

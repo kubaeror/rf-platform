@@ -57,6 +57,7 @@ const STATIC_ENTRIES: readonly StaticSearchEntry[] = [
   },
   { id: 'page-tools', label: 'Narzędzia', to: '/tools', group: 'pages' },
   { id: 'page-about', label: 'O platformie', to: '/about', group: 'pages' },
+  { id: 'page-changelog', label: 'Co nowego', to: '/changelog', group: 'pages' },
   {
     id: 'admin-data-status',
     label: 'Status danych',

@@ -1,6 +1,6 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { MapShell } from '@/components/layout/map-shell'
 import { renderWithProviders } from '@/test/render'
@@ -124,6 +124,90 @@ describe('MapShell', () => {
     expect(
       within(aside).getByRole('link', { name: 'BTS' }),
     ).toBeInTheDocument()
+  })
+
+  it('opens the help dialog with ? outside editable fields, closes with Escape and restores focus', async () => {
+    mockMe(ADMIN_USER)
+    const user = userEvent.setup()
+
+    renderWithProviders(
+      <MapShell>
+        <button type="button">Mapa fokus</button>
+      </MapShell>,
+      { route: '/map' },
+    )
+
+    const trigger = await screen.findByRole('button', { name: 'Mapa fokus' })
+    trigger.focus()
+
+    fireEvent.keyDown(trigger, { key: '?' })
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Pomoc i skróty',
+    })
+    expect(
+      within(dialog).getByRole('tab', { name: 'Skróty klawiszowe' }),
+    ).toHaveAttribute('aria-selected', 'true')
+
+    await user.keyboard('{Escape}')
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    await waitFor(() => {
+      expect(trigger).toHaveFocus()
+    })
+  })
+
+  it('ignores ? in editable fields and with modifiers, and removes the listener on unmount', async () => {
+    mockMe(ADMIN_USER)
+    const removeSpy = vi.spyOn(window, 'removeEventListener')
+
+    const { unmount } = renderWithProviders(
+      <MapShell>
+        <div>
+          <input aria-label="Pole mapy" />
+          <textarea aria-label="Opis mapy" />
+          <select aria-label="Wybór mapy">
+            <option value="a">A</option>
+          </select>
+          <div
+            role="textbox"
+            aria-label="Edytor mapy"
+            contentEditable
+            suppressContentEditableWarning
+          >
+            treść
+          </div>
+        </div>
+      </MapShell>,
+      { route: '/map' },
+    )
+
+    const input = await screen.findByLabelText('Pole mapy')
+    const textarea = screen.getByLabelText('Opis mapy')
+    const select = screen.getByLabelText('Wybór mapy')
+    const editor = screen.getByRole('textbox', { name: 'Edytor mapy' })
+
+    input.focus()
+    fireEvent.keyDown(input, { key: '?' })
+    fireEvent.keyDown(textarea, { key: '?' })
+    fireEvent.keyDown(select, { key: '?' })
+    fireEvent.keyDown(editor, { key: '?' })
+    fireEvent.keyDown(window, { key: '?', ctrlKey: true })
+    fireEvent.keyDown(window, { key: '?', metaKey: true })
+    fireEvent.keyDown(window, { key: '?', altKey: true })
+    fireEvent.keyDown(window, { key: '?', repeat: true })
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    unmount()
+    await waitFor(() => {
+      expect(removeSpy).toHaveBeenCalledWith('keydown', expect.any(Function))
+    })
   })
 
   it('can render an Outlet as its map content', async () => {
