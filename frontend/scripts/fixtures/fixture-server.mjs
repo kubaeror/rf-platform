@@ -835,6 +835,9 @@ const WATCHDOG_BODY_KEYS = [
   'teryt_code',
   'station_id',
   'bts_site_key',
+  'satellite_norad_id',
+  'satellite_min_elevation_deg',
+  'satellite_notify_before_min',
   'freq_min_hz',
   'freq_max_hz',
   'event_types',
@@ -853,7 +856,8 @@ function hasWatchdogTarget(watchdog) {
     watchdog.freq_min_hz != null ||
     watchdog.freq_max_hz != null ||
     watchdog.station_id != null ||
-    watchdog.bts_site_key != null
+    watchdog.bts_site_key != null ||
+    watchdog.satellite_norad_id != null
   )
 }
 
@@ -872,6 +876,10 @@ function mergeWatchdogBody(existing, body, isCreate) {
         station_name: null,
         bts_site_key: null,
         bts_operator_key: null,
+        satellite_norad_id: null,
+        satellite_name: null,
+        satellite_min_elevation_deg: 10,
+        satellite_notify_before_min: 15,
         freq_min_hz: null,
         freq_max_hz: null,
         event_types: [],
@@ -1025,6 +1033,99 @@ function mergeWatchdogBody(existing, body, isCreate) {
   }
 
   if (
+    Object.prototype.hasOwnProperty.call(body ?? {}, 'satellite_norad_id') &&
+    (body.satellite_norad_id === null || body.satellite_norad_id === '')
+  ) {
+    next.satellite_norad_id = null
+    next.satellite_name = null
+    next.satellite_min_elevation_deg = 10
+    next.satellite_notify_before_min = 15
+  }
+
+  if (next.satellite_norad_id !== null && next.satellite_norad_id !== undefined) {
+    if (
+      !Number.isInteger(next.satellite_norad_id) ||
+      next.satellite_norad_id <= 0
+    ) {
+      return {
+        error: {
+          status: 400,
+          code: 'bad_request',
+          message: 'satellite_norad_id must be a positive integer',
+        },
+      }
+    }
+    const satellite = fixtures.satellites.find(
+      (item) => item.norad_cat_id === next.satellite_norad_id,
+    )
+    if (!satellite) {
+      return {
+        error: {
+          status: 400,
+          code: 'satellite_not_found',
+          message: 'satellite_norad_id does not reference an existing satellite',
+        },
+      }
+    }
+    next.satellite_name = satellite.name
+    if (next.center == null) {
+      return {
+        error: {
+          status: 400,
+          code: 'bad_request',
+          message: 'satellite target requires center (observer coordinates)',
+        },
+      }
+    }
+    if (
+      next.station_id != null ||
+      next.bts_site_key != null ||
+      next.teryt_code != null ||
+      next.freq_min_hz != null ||
+      next.freq_max_hz != null
+    ) {
+      return {
+        error: {
+          status: 422,
+          code: 'satellite_target_conflict',
+          message:
+            'satellite target cannot be combined with station, BTS, TERYT, or frequency targets',
+        },
+      }
+    }
+  } else {
+    next.satellite_norad_id = null
+    next.satellite_name = null
+  }
+
+  if (
+    !Number.isInteger(next.satellite_min_elevation_deg) ||
+    next.satellite_min_elevation_deg < 0 ||
+    next.satellite_min_elevation_deg > 90
+  ) {
+    return {
+      error: {
+        status: 400,
+        code: 'bad_request',
+        message: 'satellite_min_elevation_deg must be between 0 and 90',
+      },
+    }
+  }
+  if (
+    !Number.isInteger(next.satellite_notify_before_min) ||
+    next.satellite_notify_before_min < 0 ||
+    next.satellite_notify_before_min > 180
+  ) {
+    return {
+      error: {
+        status: 400,
+        code: 'bad_request',
+        message: 'satellite_notify_before_min must be between 0 and 180',
+      },
+    }
+  }
+
+  if (
     typeof next.quiet_hours_timezone !== 'string' ||
     next.quiet_hours_timezone.trim() !== 'Europe/Warsaw'
   ) {
@@ -1132,6 +1233,71 @@ function mergeWatchdogBody(existing, body, isCreate) {
   }
 
   return { value: next }
+}
+
+function escapeIcsText(value) {
+  return String(value)
+    .replaceAll('\\', '\\\\')
+    .replaceAll(';', '\\;')
+    .replaceAll(',', '\\,')
+    .replaceAll(/\r\n|\r|\n/g, '\\n')
+}
+
+function foldIcsLine(line) {
+  const lines = []
+  let current = ''
+  let octets = 0
+  for (const char of line) {
+    const width = Buffer.byteLength(char, 'utf8')
+    if (octets + width > 75) {
+      lines.push(current)
+      current = ' '
+      octets = 1
+    }
+    current += char
+    octets += width
+  }
+  lines.push(current)
+  return lines
+}
+
+function formatIcsUtc(date) {
+  return date
+    .toISOString()
+    .replace(/[-:]/g, '')
+    .replace(/\.\d{3}Z$/, 'Z')
+}
+
+function renderFixturePassesIcs(detail, passes, generatedAt) {
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//RF Platform//Satellite Passes//PL',
+    'CALSCALE:GREGORIAN',
+    `X-WR-CALNAME:${escapeIcsText(
+      `Rf Platform — przeloty ${detail.name}`,
+    )}`,
+  ]
+  const dtstamp = formatIcsUtc(generatedAt)
+  for (const pass of passes) {
+    const aos = new Date(pass.aos_at)
+    const los = new Date(pass.los_at)
+    lines.push(
+      'BEGIN:VEVENT',
+      `UID:rf-pass-${detail.norad_cat_id}-${Math.floor(aos.getTime() / 1000)}@rf-platform`,
+      `DTSTAMP:${dtstamp}`,
+      `DTSTART:${formatIcsUtc(aos)}`,
+      `DTEND:${formatIcsUtc(los)}`,
+      `SUMMARY:${escapeIcsText(`Przelot ${detail.name}`)}`,
+      `DESCRIPTION:${escapeIcsText(
+        `Maks. elewacja ${Number(pass.max_elevation_deg).toFixed(1)}°, azymut AOS ${Number(pass.aos_azimuth_deg).toFixed(1)}°, LOS ${Number(pass.los_azimuth_deg).toFixed(1)}°`,
+      )}`,
+      'CATEGORIES:SATELLITE',
+      'END:VEVENT',
+    )
+  }
+  lines.push('END:VCALENDAR')
+  return `${lines.flatMap(foldIcsLine).join('\r\n')}\r\n`
 }
 
 async function handleApi(request, response, url) {
@@ -2335,6 +2501,73 @@ async function handleApi(request, response, url) {
     return
   }
 
+  match = /^\/api\/v1\/satellites\/(\d+)\/passes\.ics$/.exec(path)
+  if (match && method === 'GET') {
+    const noradId = Number(match[1])
+    const detail = fixtures.satelliteDetails[noradId]
+    if (!detail) {
+      sendError(response, 404, 'not_found', 'satellite not found')
+      return
+    }
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for satellite passes')
+      return
+    }
+    const rawLat = url.searchParams.get('lat')
+    const rawLon = url.searchParams.get('lon')
+    if (rawLat === null || rawLon === null) {
+      sendError(response, 400, 'bad_request', 'lat and lon are required')
+      return
+    }
+    const lat = Number(rawLat)
+    const lon = Number(rawLon)
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+      sendError(response, 400, 'bad_request', 'lat must be between -90 and 90')
+      return
+    }
+    if (!Number.isFinite(lon) || lon < -180 || lon > 180) {
+      sendError(response, 400, 'bad_request', 'lon must be between -180 and 180')
+      return
+    }
+    const rawHours = url.searchParams.get('hours')
+    const hours = rawHours === null ? 24 : Number(rawHours)
+    if (!Number.isInteger(hours) || hours < 1 || hours > 72) {
+      sendError(response, 400, 'bad_request', 'hours must be between 1 and 72')
+      return
+    }
+    const rawMinElevation = url.searchParams.get('min_elevation_deg')
+    const minElevation = rawMinElevation === null ? 10 : Number(rawMinElevation)
+    if (!Number.isFinite(minElevation) || minElevation < 0 || minElevation > 90) {
+      sendError(response, 400, 'bad_request', 'min_elevation_deg must be between 0 and 90')
+      return
+    }
+    const rawLimit = url.searchParams.get('limit')
+    const limit = rawLimit === null ? 20 : Number(rawLimit)
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
+      sendError(response, 400, 'bad_request', 'limit must be between 1 and 50')
+      return
+    }
+    if (!detail.tle_epoch) {
+      sendError(response, 422, 'satellite_has_no_tle', 'satellite has no active TLE')
+      return
+    }
+    const body = renderFixturePassesIcs(
+      detail,
+      fixtures.satellitePasses.slice(0, limit),
+      new Date(fixtures.FIXTURE_NOW),
+    )
+    const filenameDate = fixtures.FIXTURE_DATE.replaceAll('-', '')
+    response.writeHead(200, {
+      'Content-Type': 'text/calendar; charset=utf-8',
+      'Content-Disposition': `attachment; filename="rf-passes-${noradId}-${filenameDate}.ics"`,
+      'Content-Length': Buffer.byteLength(body),
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    })
+    response.end(body)
+    return
+  }
+
   match = /^\/api\/v1\/satellites\/(\d+)\/passes$/.exec(path)
   if (match && method === 'GET') {
     const noradId = Number(match[1])
@@ -2404,7 +2637,15 @@ async function handleApi(request, response, url) {
   }
 
   if (path === '/api/v1/satellites' && method === 'GET') {
-    sendJson(response, filterPage(fixtures.satellites, url))
+    const q = (url.searchParams.get('q') ?? '').trim().toLowerCase()
+    const items = q
+      ? fixtures.satellites.filter((satellite) =>
+          `${satellite.name} ${satellite.alt_names ?? ''} ${satellite.norad_cat_id}`
+            .toLowerCase()
+            .includes(q),
+        )
+      : fixtures.satellites
+    sendJson(response, filterPage(items, url))
     return
   }
 

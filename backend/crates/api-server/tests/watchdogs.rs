@@ -2700,3 +2700,239 @@ async fn admin_alert_events_filters_status_and_omits_endpoints(pool: PgPool) {
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
+
+const IP_SATELLITE: &str = "203.0.113.124";
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn satellite_watchdog_crud_validation_and_summary(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_user(
+        &state.db,
+        &state,
+        &app,
+        IP_SATELLITE,
+        "watchdog-satellite",
+        "watchdog satellite password",
+    )
+    .await;
+
+    sqlx::query(
+        "INSERT INTO satellites
+             (norad_cat_id, name, status, tle_line1, tle_line2, tle_epoch, tle_source)
+         VALUES
+             (25544, 'ISS', 'IN_ORBIT',
+              '1 25544U 98067A   08264.51782528 -.00002182  00000-0 -11606-4 0  2927',
+              '2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.72125391563537',
+              '2008-09-20T12:25:40Z', 'CELESTRAK'),
+             (7530, 'OSCAR 7', 'IN_ORBIT', NULL, NULL, NULL, NULL)",
+    )
+    .execute(&state.db)
+    .await
+    .expect("seed satellites");
+
+    let created = create_ok(
+        &app,
+        &jar,
+        IP_SATELLITE,
+        json!({
+            "name": "Przeloty ISS",
+            "channel_type": "DISCORD_WEBHOOK",
+            "target_endpoint": DISCORD_WEBHOOK,
+            "center": {"lat": 52.2297, "lon": 21.0122},
+            "satellite_norad_id": 25544,
+            "satellite_min_elevation_deg": 12,
+            "satellite_notify_before_min": 20,
+            "event_types": ["SATELLITE_PASS"],
+            "is_active": true
+        }),
+    )
+    .await;
+    let id = created["id"].as_str().expect("id").to_string();
+    assert_eq!(created["satellite_norad_id"], 25544);
+    assert_eq!(created["satellite_name"], "ISS");
+    assert_eq!(created["satellite_min_elevation_deg"], 12);
+    assert_eq!(created["satellite_notify_before_min"], 20);
+    assert_eq!(created["event_types"], json!(["SATELLITE_PASS"]));
+    assert!(!created.to_string().contains("25544U"));
+
+    let listed = get_json(&app, &jar, IP_SATELLITE, "/api/v1/watchdogs").await;
+    assert_eq!(listed["items"][0]["satellite_norad_id"], 25544);
+    assert_eq!(listed["items"][0]["satellite_name"], "ISS");
+
+    let defaults = create_ok(
+        &app,
+        &jar,
+        IP_SATELLITE,
+        json!({
+            "name": "Przeloty domyślne",
+            "channel_type": "WEBPUSH",
+            "target_endpoint": "",
+            "center": {"lat": 50.0647, "lon": 19.945},
+            "satellite_norad_id": 25544,
+            "event_types": ["SATELLITE_PASS"]
+        }),
+    )
+    .await;
+    assert_eq!(defaults["satellite_min_elevation_deg"], 10);
+    assert_eq!(defaults["satellite_notify_before_min"], 15);
+
+    let updated = patch_json(
+        &app,
+        &jar,
+        IP_SATELLITE,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"satellite_min_elevation_deg": 25}),
+    )
+    .await;
+    assert_eq!(updated.status(), StatusCode::OK);
+    let updated = body_json(updated).await;
+    assert_eq!(updated["satellite_norad_id"], 25544);
+    assert_eq!(updated["satellite_min_elevation_deg"], 25);
+    assert_eq!(updated["satellite_notify_before_min"], 20);
+
+    let cleared = patch_json(
+        &app,
+        &jar,
+        IP_SATELLITE,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"satellite_norad_id": null}),
+    )
+    .await;
+    assert_eq!(cleared.status(), StatusCode::OK);
+    let cleared = body_json(cleared).await;
+    assert!(cleared["satellite_norad_id"].is_null());
+    assert!(cleared["satellite_name"].is_null());
+    assert_eq!(cleared["satellite_min_elevation_deg"], 10);
+    assert_eq!(cleared["satellite_notify_before_min"], 15);
+    assert_eq!(cleared["radius_meters"], Value::Null);
+
+    for (body, status, code) in [
+        (
+            json!({
+                "name": "Brak satelity",
+                "channel_type": "DISCORD_WEBHOOK",
+                "target_endpoint": DISCORD_WEBHOOK,
+                "center": {"lat": 52.2297, "lon": 21.0122},
+                "satellite_norad_id": 99999,
+                "event_types": ["SATELLITE_PASS"]
+            }),
+            StatusCode::BAD_REQUEST,
+            Some("satellite_not_found"),
+        ),
+        (
+            json!({
+                "name": "Zły id",
+                "channel_type": "DISCORD_WEBHOOK",
+                "target_endpoint": DISCORD_WEBHOOK,
+                "center": {"lat": 52.2297, "lon": 21.0122},
+                "satellite_norad_id": 0,
+                "event_types": ["SATELLITE_PASS"]
+            }),
+            StatusCode::BAD_REQUEST,
+            None,
+        ),
+        (
+            json!({
+                "name": "Brak obserwatora",
+                "channel_type": "DISCORD_WEBHOOK",
+                "target_endpoint": DISCORD_WEBHOOK,
+                "satellite_norad_id": 25544,
+                "event_types": ["SATELLITE_PASS"]
+            }),
+            StatusCode::BAD_REQUEST,
+            None,
+        ),
+        (
+            json!({
+                "name": "Zły zakres elewacji",
+                "channel_type": "DISCORD_WEBHOOK",
+                "target_endpoint": DISCORD_WEBHOOK,
+                "center": {"lat": 52.2297, "lon": 21.0122},
+                "satellite_norad_id": 25544,
+                "satellite_min_elevation_deg": 91,
+                "event_types": ["SATELLITE_PASS"]
+            }),
+            StatusCode::BAD_REQUEST,
+            None,
+        ),
+        (
+            json!({
+                "name": "Zły czas powiadomienia",
+                "channel_type": "DISCORD_WEBHOOK",
+                "target_endpoint": DISCORD_WEBHOOK,
+                "center": {"lat": 52.2297, "lon": 21.0122},
+                "satellite_norad_id": 25544,
+                "satellite_notify_before_min": 181,
+                "event_types": ["SATELLITE_PASS"]
+            }),
+            StatusCode::BAD_REQUEST,
+            None,
+        ),
+        (
+            json!({
+                "name": "Mieszanie TERYT",
+                "channel_type": "DISCORD_WEBHOOK",
+                "target_endpoint": DISCORD_WEBHOOK,
+                "center": {"lat": 52.2297, "lon": 21.0122},
+                "teryt_code": "1465",
+                "satellite_norad_id": 25544,
+                "event_types": ["SATELLITE_PASS"]
+            }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("satellite_target_conflict"),
+        ),
+        (
+            json!({
+                "name": "Mieszanie częstotliwości",
+                "channel_type": "DISCORD_WEBHOOK",
+                "target_endpoint": DISCORD_WEBHOOK,
+                "center": {"lat": 52.2297, "lon": 21.0122},
+                "freq_min_hz": 145000000,
+                "satellite_norad_id": 25544,
+                "event_types": ["SATELLITE_PASS"]
+            }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("satellite_target_conflict"),
+        ),
+        (
+            json!({
+                "name": "Mieszanie BTS",
+                "channel_type": "DISCORD_WEBHOOK",
+                "target_endpoint": DISCORD_WEBHOOK,
+                "center": {"lat": 52.2297, "lon": 21.0122},
+                "bts_site_key": "uke:0123456789abcdef",
+                "satellite_norad_id": 25544,
+                "event_types": ["SATELLITE_PASS"]
+            }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("satellite_target_conflict"),
+        ),
+    ] {
+        let response = create_watchdog(&app, &jar, IP_SATELLITE, body).await;
+        assert_eq!(response.status(), status);
+        let error = body_json(response).await;
+        if let Some(code) = code {
+            assert_eq!(error["error"]["code"], code);
+        }
+    }
+
+    // A normal watchdog may still store SATELLITE_PASS in its allowlisted
+    // event types (KNOWN_EVENT_TYPES has 14 entries) without a satellite target.
+    let allowed = create_ok(
+        &app,
+        &jar,
+        IP_SATELLITE,
+        json!({
+            "name": "Allowlista",
+            "channel_type": "DISCORD_WEBHOOK",
+            "target_endpoint": DISCORD_WEBHOOK,
+            "center": {"lat": 52.2297, "lon": 21.0122},
+            "event_types": ["SATELLITE_PASS"]
+        }),
+    )
+    .await;
+    assert_eq!(allowed["event_types"], json!(["SATELLITE_PASS"]));
+    assert!(allowed["satellite_norad_id"].is_null());
+}

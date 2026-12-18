@@ -35,6 +35,24 @@ async function openSatelliteDrawer(
   return dialog
 }
 
+
+async function openSatelliteReminderDialog(
+  page: import('@playwright/test').Page,
+) {
+  await gotoFixture(page, '/open-data/satellites?sat=25544')
+  const drawer = page.getByRole('dialog', { name: 'ISS' })
+  await expect(drawer).toBeVisible()
+  await drawer.getByRole('button', { name: 'Przypomnij o przelotach' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Nowy watchdog' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByTestId('watchdog-satellite-target')).toHaveText(
+    'ISS · NORAD 25544',
+  )
+  await expectNoHorizontalOverflow(page)
+  await expectNoSeriousAxeViolations(page)
+  return { drawer, dialog }
+}
+
 async function checkAllRoutes(page: import('@playwright/test').Page) {
   for (const route of APP_ROUTES) {
     await gotoFixture(page, route.path)
@@ -328,6 +346,40 @@ test.describe('hard viewport overflow coverage', () => {
     const dialog = await openSatelliteDrawer(page)
     await dialog.getByRole('button', { name: 'Zamknij' }).click()
     await expect(dialog).toHaveCount(0)
+    issues.expectClean()
+  })
+
+  test('satellite reminder dialog fits at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    const { drawer, dialog } = await openSatelliteReminderDialog(page)
+    await dialog.getByRole('button', { name: 'Anuluj' }).click()
+    await expect(dialog).toHaveCount(0)
+    await drawer.getByRole('button', { name: 'Zamknij' }).click()
+    await expect(drawer).toHaveCount(0)
+    issues.expectClean()
+  })
+
+  test('satellite reminder dialog fits at 1024x768', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-desktop-1024',
+      'Runs in the dedicated 1024px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    const { drawer, dialog } = await openSatelliteReminderDialog(page)
+    await dialog.getByRole('button', { name: 'Anuluj' }).click()
+    await expect(dialog).toHaveCount(0)
+    await drawer.getByRole('button', { name: 'Zamknij' }).click()
+    await expect(drawer).toHaveCount(0)
     issues.expectClean()
   })
 })

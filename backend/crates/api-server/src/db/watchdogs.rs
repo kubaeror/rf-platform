@@ -28,19 +28,24 @@ const WATCHDOG_COLUMNS: &str = "\
     ST_Y(w.center_point::geometry)::float8 AS center_lat, \
     ST_X(w.center_point::geometry)::float8 AS center_lon, \
     w.radius_meters, w.teryt_code, w.station_id, w.bts_site_key, \
+    w.satellite_norad_id, w.satellite_min_elevation_deg, \
+    w.satellite_notify_before_min, \
     w.freq_min_hz, w.freq_max_hz, w.event_types, w.is_active, \
     w.quiet_hours_start_min, w.quiet_hours_end_min, w.quiet_hours_timezone, \
     w.digest_enabled, w.digest_hour, w.last_digest_at, \
     w.last_fired_at, w.created_at, w.updated_at, \
     COALESCE(s.station_name, s.callsign) AS station_name, \
-    b.operator_key AS bts_operator_key";
+    b.operator_key AS bts_operator_key, \
+    sat.name AS satellite_name";
 
 const WATCHDOG_JOINS: &str = " LEFT JOIN stations s ON s.id = w.station_id \
-    LEFT JOIN bts_sites b ON b.site_key = w.bts_site_key";
+    LEFT JOIN bts_sites b ON b.site_key = w.bts_site_key \
+    LEFT JOIN satellites sat ON sat.norad_cat_id = w.satellite_norad_id";
 
 const WATCHDOG_RETURNING: &str = "\
     id, user_id, name, channel_type, target_endpoint, center_point, \
     radius_meters, teryt_code, station_id, bts_site_key, \
+    satellite_norad_id, satellite_min_elevation_deg, satellite_notify_before_min, \
     freq_min_hz, freq_max_hz, event_types, is_active, \
     quiet_hours_start_min, quiet_hours_end_min, quiet_hours_timezone, \
     digest_enabled, digest_hour, last_digest_at, \
@@ -57,14 +62,17 @@ static INSERT_WATCHDOG_SQL: LazyLock<String> = LazyLock::new(|| {
                  user_id, name, channel_type, target_endpoint, center_point, \
                  radius_meters, teryt_code, freq_min_hz, freq_max_hz, event_types, is_active, \
                  station_id, bts_site_key, quiet_hours_start_min, quiet_hours_end_min, \
-                 quiet_hours_timezone, digest_enabled, digest_hour\
+                 quiet_hours_timezone, digest_enabled, digest_hour, \
+                 satellite_norad_id, satellite_min_elevation_deg, \
+                 satellite_notify_before_min\
              ) VALUES (\
                  $1, $2, $3, $4, \
                  CASE WHEN $5::float8 IS NULL OR $6::float8 IS NULL \
                       THEN NULL \
                       ELSE ST_SetSRID(ST_MakePoint($6::float8, $5::float8), 4326)::geography \
                  END, \
-                 $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19\
+                 $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, \
+                 $20, $21, $22\
              ) RETURNING {WATCHDOG_RETURNING}\
          ) SELECT {WATCHDOG_COLUMNS} FROM w{WATCHDOG_JOINS}"
     )
@@ -83,7 +91,9 @@ static UPDATE_WATCHDOG_SQL: LazyLock<String> = LazyLock::new(|| {
                  freq_max_hz = $10, event_types = $11, is_active = $12, \
                  station_id = $13, bts_site_key = $14, \
                  quiet_hours_start_min = $15, quiet_hours_end_min = $16, \
-                 quiet_hours_timezone = $17, digest_enabled = $18, digest_hour = $19 \
+                 quiet_hours_timezone = $17, digest_enabled = $18, digest_hour = $19, \
+                 satellite_norad_id = $20, satellite_min_elevation_deg = $21, \
+                 satellite_notify_before_min = $22 \
              WHERE id = $1 RETURNING {WATCHDOG_RETURNING}\
          ) SELECT {WATCHDOG_COLUMNS} FROM w{WATCHDOG_JOINS}"
     )
@@ -100,6 +110,9 @@ pub struct WatchdogValues {
     pub teryt_code: Option<String>,
     pub station_id: Option<Uuid>,
     pub bts_site_key: Option<String>,
+    pub satellite_norad_id: Option<i64>,
+    pub satellite_min_elevation_deg: i16,
+    pub satellite_notify_before_min: i16,
     pub freq_min_hz: Option<i64>,
     pub freq_max_hz: Option<i64>,
     pub event_types: Vec<String>,
@@ -123,6 +136,15 @@ impl std::fmt::Debug for WatchdogValues {
             .field("teryt_code", &self.teryt_code)
             .field("station_id", &self.station_id)
             .field("bts_site_key", &self.bts_site_key)
+            .field("satellite_norad_id", &self.satellite_norad_id)
+            .field(
+                "satellite_min_elevation_deg",
+                &self.satellite_min_elevation_deg,
+            )
+            .field(
+                "satellite_notify_before_min",
+                &self.satellite_notify_before_min,
+            )
             .field("freq_min_hz", &self.freq_min_hz)
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
@@ -151,6 +173,10 @@ pub struct WatchdogRow {
     pub station_name: Option<String>,
     pub bts_site_key: Option<String>,
     pub bts_operator_key: Option<String>,
+    pub satellite_norad_id: Option<i64>,
+    pub satellite_name: Option<String>,
+    pub satellite_min_elevation_deg: i16,
+    pub satellite_notify_before_min: i16,
     pub freq_min_hz: Option<i64>,
     pub freq_max_hz: Option<i64>,
     pub event_types: Vec<String>,
@@ -183,6 +209,16 @@ impl std::fmt::Debug for WatchdogRow {
             .field("station_name", &self.station_name)
             .field("bts_site_key", &self.bts_site_key)
             .field("bts_operator_key", &self.bts_operator_key)
+            .field("satellite_norad_id", &self.satellite_norad_id)
+            .field("satellite_name", &self.satellite_name)
+            .field(
+                "satellite_min_elevation_deg",
+                &self.satellite_min_elevation_deg,
+            )
+            .field(
+                "satellite_notify_before_min",
+                &self.satellite_notify_before_min,
+            )
             .field("freq_min_hz", &self.freq_min_hz)
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
@@ -229,6 +265,10 @@ impl WatchdogRow {
             station_name: self.station_name.clone(),
             bts_site_key: self.bts_site_key.clone(),
             bts_operator_key: self.bts_operator_key.clone(),
+            satellite_norad_id: self.satellite_norad_id,
+            satellite_name: self.satellite_name.clone(),
+            satellite_min_elevation_deg: self.satellite_min_elevation_deg,
+            satellite_notify_before_min: self.satellite_notify_before_min,
             freq_min_hz: self.freq_min_hz,
             freq_max_hz: self.freq_max_hz,
             event_types: self.event_types.clone(),
@@ -338,6 +378,15 @@ pub async fn bts_site_exists(pool: &PgPool, site_key: &str) -> Result<bool, ApiE
         .map_err(|error| query_error("watchdog bts target", error))
 }
 
+/// Whether a satellite target currently exists.
+pub async fn satellite_exists(pool: &PgPool, norad_id: i64) -> Result<bool, ApiError> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM satellites WHERE norad_cat_id = $1)")
+        .bind(norad_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|error| query_error("watchdog satellite target", error))
+}
+
 /// Insert a watchdog while holding a per-user advisory lock.
 ///
 /// The lock serializes concurrent creates for the same user so the 20-watchdog
@@ -393,6 +442,9 @@ pub async fn create_watchdog(
         .bind(&values.quiet_hours_timezone)
         .bind(values.digest_enabled)
         .bind(values.digest_hour)
+        .bind(values.satellite_norad_id)
+        .bind(values.satellite_min_elevation_deg)
+        .bind(values.satellite_notify_before_min)
         .fetch_one(&mut *transaction)
         .await
         .map_err(|error| query_error("watchdog create", error))?;
@@ -430,6 +482,9 @@ pub async fn update_watchdog(
         .bind(&values.quiet_hours_timezone)
         .bind(values.digest_enabled)
         .bind(values.digest_hour)
+        .bind(values.satellite_norad_id)
+        .bind(values.satellite_min_elevation_deg)
+        .bind(values.satellite_notify_before_min)
         .fetch_optional(pool)
         .await
         .map_err(|error| query_error("watchdog update", error))
@@ -671,6 +726,9 @@ mod tests {
             teryt_code: None,
             station_id: None,
             bts_site_key: None,
+            satellite_norad_id: None,
+            satellite_min_elevation_deg: 10,
+            satellite_notify_before_min: 15,
             freq_min_hz: Some(145_000_000),
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
@@ -697,6 +755,10 @@ mod tests {
             station_name: None,
             bts_site_key: None,
             bts_operator_key: None,
+            satellite_norad_id: None,
+            satellite_name: None,
+            satellite_min_elevation_deg: 10,
+            satellite_notify_before_min: 15,
             freq_min_hz: Some(145_000_000),
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],

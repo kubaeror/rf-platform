@@ -23,6 +23,7 @@ export const WATCHDOG_EVENT_TYPES = [
   'BTS_CHANGED',
   'BTS_MATCH_CHANGED',
   'BTS_EXPIRED',
+  'SATELLITE_PASS',
 ] as const
 
 /**
@@ -46,6 +47,10 @@ export const WATCHDOG_EVENT_GROUPS = [
   {
     label: 'BTS (warstwa pochodna)',
     types: ['BTS_NEW', 'BTS_CHANGED', 'BTS_MATCH_CHANGED', 'BTS_EXPIRED'],
+  },
+  {
+    label: 'Satelity',
+    types: ['SATELLITE_PASS'],
   },
 ] as const
 

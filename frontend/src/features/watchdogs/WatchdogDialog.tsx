@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
+import type { FormEvent, RefObject } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 
@@ -36,6 +36,7 @@ import { WATCHDOG_EVENT_GROUPS } from '@/lib/watchdogLabels'
 import type {
   GeoPoint,
   SearchResponse,
+  SatellitesResponse,
   StationSummary,
   WatchdogChannelType,
   WatchdogCreateInput,
@@ -78,6 +79,11 @@ export const WATCHDOG_VALIDATION_MESSAGES = {
   quietStartRequired: 'Podaj godzinę rozpoczęcia ciszy nocnej.',
   quietEndRequired: 'Podaj godzinę zakończenia ciszy nocnej.',
   quietSame: 'Godzina zakończenia ciszy nocnej musi różnić się od początku.',
+  satelliteRequired: 'Wybierz satelitę.',
+  satelliteMinElevationInvalid:
+    'Minimalna elewacja musi być liczbą całkowitą od 0 do 90°.',
+  satelliteNotifyBeforeInvalid:
+    'Czas powiadomienia musi być liczbą całkowitą od 0 do 180 minut.',
 } as const
 
 export const QUIET_HOURS_TIMEZONE = 'Europe/Warsaw'
@@ -180,6 +186,11 @@ export const WATCHDOG_BTS_DEFAULT_EVENT_TYPES: WatchdogEventType[] = [
 const TARGET_SEARCH_DEBOUNCE_MS = 250
 const TARGET_SEARCH_MIN_CHARS = 2
 const TARGET_SEARCH_LIMIT = 5
+const SATELLITE_SEARCH_DEBOUNCE_MS = 250
+const SATELLITE_SEARCH_MIN_CHARS = 2
+const SATELLITE_SEARCH_LIMIT = 5
+const DEFAULT_OBSERVER_CENTER = { lat: 52.2297, lon: 21.0122 }
+const SATELLITE_EVENT_TYPES: WatchdogEventType[] = ['SATELLITE_PASS']
 
 export function formatWatchdogBtsTargetLabel(
   operatorKey: string | null | undefined,
@@ -376,9 +387,154 @@ function WatchdogTargetPicker({
   )
 }
 
+export interface WatchdogSatelliteSelection {
+  noradId: number
+  name: string
+}
+
+function formatSatelliteTargetLabel(selection: WatchdogSatelliteSelection): string {
+  return `${selection.name} · NORAD ${selection.noradId}`
+}
+
+function useWatchdogSatelliteSearch(query: string) {
+  const normalizedQuery = query.trim()
+  const debouncedQuery = useDebouncedValue(
+    normalizedQuery,
+    SATELLITE_SEARCH_DEBOUNCE_MS,
+  )
+  const enabled = debouncedQuery.length >= SATELLITE_SEARCH_MIN_CHARS
+
+  const queryResult = useQuery<SatellitesResponse>({
+    queryKey: ['watchdog-satellite-search', debouncedQuery],
+    queryFn: ({ signal }) =>
+      apiFetch<SatellitesResponse>('/api/v1/satellites', {
+        query: { q: debouncedQuery, limit: SATELLITE_SEARCH_LIMIT },
+        signal,
+      }),
+    enabled,
+  })
+
+  return {
+    ...queryResult,
+    enabled,
+    debouncedQuery,
+    data: enabled ? queryResult.data : undefined,
+  }
+}
+
+function WatchdogSatellitePicker({
+  selected,
+  onSelect,
+  onClear,
+  inputRef,
+}: {
+  selected: WatchdogSatelliteSelection | null
+  onSelect: (selection: WatchdogSatelliteSelection) => void
+  onClear: () => void
+  inputRef: RefObject<HTMLInputElement | null>
+}) {
+  const [query, setQuery] = useState('')
+  const { data, isError, isFetching, isPending, enabled, debouncedQuery } =
+    useWatchdogSatelliteSearch(query)
+  const options = enabled
+    ? (data?.items ?? []).slice(0, SATELLITE_SEARCH_LIMIT).map((satellite) => ({
+        noradId: satellite.norad_cat_id,
+        name: satellite.name,
+      }))
+    : []
+  const searching = enabled && (isPending || isFetching)
+  const hasSearched = enabled && !searching && !isError && data !== undefined
+
+  return (
+    <div
+      data-testid="watchdog-satellite-picker"
+      className="flex min-w-0 flex-col gap-2"
+    >
+      <Label htmlFor="watchdog-satellite-search">Satelita</Label>
+      {selected ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Badge
+            variant="secondary"
+            data-testid="watchdog-satellite-target"
+            className="max-w-full whitespace-normal break-words"
+          >
+            {formatSatelliteTargetLabel(selected)}
+          </Badge>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            aria-label="Wyczyść satelitę"
+            onClick={onClear}
+          >
+            Wyczyść
+          </Button>
+        </div>
+      ) : null}
+      <Input
+        ref={inputRef}
+        id="watchdog-satellite-search"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        placeholder="Szukaj satelity (min. 2 znaki)"
+        autoComplete="off"
+        aria-describedby="watchdog-satellite-search-hint"
+      />
+      <p
+        id="watchdog-satellite-search-hint"
+        className="text-xs text-muted-foreground"
+      >
+        Wpisz co najmniej 2 znaki, aby wyszukać satelitę po nazwie lub numerze
+        NORAD.
+      </p>
+      {searching ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          Szukanie…
+        </p>
+      ) : null}
+      {isError ? (
+        <p role="alert" className="text-xs text-destructive">
+          Nie udało się wyszukać satelitów.
+        </p>
+      ) : null}
+      {hasSearched && options.length === 0 ? (
+        <p className="text-xs text-muted-foreground">
+          Brak wyników dla „{debouncedQuery}”.
+        </p>
+      ) : null}
+      {hasSearched && options.length > 0 ? (
+        <ul
+          aria-label="Wyniki wyszukiwania satelitów"
+          className="flex min-w-0 flex-col gap-1"
+        >
+          {options.map((option) => (
+            <li key={option.noradId} className="min-w-0">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-auto min-h-8 max-w-full justify-start whitespace-normal text-left"
+                onClick={() => {
+                  onSelect(option)
+                  setQuery('')
+                }}
+              >
+                {formatSatelliteTargetLabel(option)}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  )
+}
+
 type WatchdogField =
   | 'name'
   | 'target'
+  | 'satellite'
+  | 'satelliteMinElevation'
+  | 'satelliteNotifyBefore'
   | 'filters'
   | 'coordinates'
   | 'latitude'
@@ -409,12 +565,21 @@ export interface WatchdogDialogBtsPrefill {
   label: string
 }
 
+export interface WatchdogDialogSatellitePrefill {
+  noradId: number
+  name: string
+  /** Observer coordinates; `center` is accepted as an alias. */
+  observer?: GeoPoint | null
+  center?: GeoPoint | null
+}
+
 export interface WatchdogDialogProps {
   open: boolean
   watchdog?: WatchdogSummary | null
   prefill?: WatchdogDialogPrefill | null
   initialStation?: WatchdogDialogTargetPrefill | null
   initialBts?: WatchdogDialogBtsPrefill | null
+  initialSatellite?: WatchdogDialogSatellitePrefill | null
   onOpenChange: (open: boolean) => void
   /** Called after a successful create, e.g. to close a detail sheet behind the toast. */
   onCreated?: () => void
@@ -426,6 +591,7 @@ export function WatchdogDialog({
   prefill = null,
   initialStation = null,
   initialBts = null,
+  initialSatellite = null,
   onOpenChange,
   onCreated,
 }: WatchdogDialogProps) {
@@ -457,6 +623,13 @@ export function WatchdogDialog({
   const [btsTarget, setBtsTarget] = useState<WatchdogTargetSelection | null>(
     null,
   )
+  const [targetMode, setTargetMode] = useState<'filters' | 'satellite'>(
+    'filters',
+  )
+  const [satelliteTarget, setSatelliteTarget] =
+    useState<WatchdogSatelliteSelection | null>(null)
+  const [satelliteMinElevation, setSatelliteMinElevation] = useState('10')
+  const [satelliteNotifyBefore, setSatelliteNotifyBefore] = useState('15')
   const [eventTypes, setEventTypes] = useState<WatchdogEventType[]>([
     ...WATCHDOG_EVENT_TYPES,
   ])
@@ -481,6 +654,9 @@ export function WatchdogDialog({
   const eventTypesRef = useRef<HTMLFieldSetElement>(null)
   const quietStartRef = useRef<HTMLInputElement>(null)
   const quietEndRef = useRef<HTMLInputElement>(null)
+  const satelliteSearchRef = useRef<HTMLInputElement>(null)
+  const satelliteMinElevationRef = useRef<HTMLInputElement>(null)
+  const satelliteNotifyBeforeRef = useRef<HTMLInputElement>(null)
   const errorRef = useRef<HTMLParagraphElement>(null)
 
   const isEdit = watchdog !== null && watchdog !== undefined
@@ -492,6 +668,17 @@ export function WatchdogDialog({
   const initialStationLabel = initialStation?.label ?? null
   const initialBtsKey = initialBts?.siteKey ?? null
   const initialBtsLabel = initialBts?.label ?? null
+  const initialSatelliteNorad = initialSatellite?.noradId ?? null
+  const initialSatelliteName = initialSatellite?.name ?? null
+  const initialSatelliteObserver =
+    initialSatellite?.observer ?? initialSatellite?.center ?? null
+  const initialSatelliteLat = initialSatelliteObserver?.lat ?? null
+  const initialSatelliteLon = initialSatelliteObserver?.lon ?? null
+  const existingIsSatellite =
+    watchdog !== null &&
+    watchdog !== undefined &&
+    watchdog.satellite_norad_id !== null &&
+    watchdog.satellite_norad_id !== undefined
 
   const [previousSync, setPreviousSync] = useState<{
     open: boolean
@@ -501,6 +688,10 @@ export function WatchdogDialog({
     initialStationLabel: string | null
     initialBtsKey: string | null
     initialBtsLabel: string | null
+    initialSatelliteNorad: number | null
+    initialSatelliteName: string | null
+    initialSatelliteLat: number | null
+    initialSatelliteLon: number | null
   } | null>(null)
 
   // Reset the form for the record being edited, during render so the first
@@ -513,7 +704,11 @@ export function WatchdogDialog({
     previousSync.initialStationId !== initialStationId ||
     previousSync.initialStationLabel !== initialStationLabel ||
     previousSync.initialBtsKey !== initialBtsKey ||
-    previousSync.initialBtsLabel !== initialBtsLabel
+    previousSync.initialBtsLabel !== initialBtsLabel ||
+    previousSync.initialSatelliteNorad !== initialSatelliteNorad ||
+    previousSync.initialSatelliteName !== initialSatelliteName ||
+    previousSync.initialSatelliteLat !== initialSatelliteLat ||
+    previousSync.initialSatelliteLon !== initialSatelliteLon
   ) {
     setPreviousSync({
       open,
@@ -523,6 +718,10 @@ export function WatchdogDialog({
       initialStationLabel,
       initialBtsKey,
       initialBtsLabel,
+      initialSatelliteNorad,
+      initialSatelliteName,
+      initialSatelliteLat,
+      initialSatelliteLon,
     })
     setError(null)
     setFieldErrors({})
@@ -582,6 +781,23 @@ export function WatchdogDialog({
               }
             : null,
         )
+        setTargetMode(existingIsSatellite ? 'satellite' : 'filters')
+        setSatelliteTarget(
+          existingIsSatellite && watchdog.satellite_norad_id !== null
+            ? {
+                noradId: watchdog.satellite_norad_id,
+                name:
+                  watchdog.satellite_name?.trim() ||
+                  String(watchdog.satellite_norad_id),
+              }
+            : null,
+        )
+        setSatelliteMinElevation(
+          String(watchdog.satellite_min_elevation_deg ?? 10),
+        )
+        setSatelliteNotifyBefore(
+          String(watchdog.satellite_notify_before_min ?? 15),
+        )
         setEventTypes(
           WATCHDOG_EVENT_TYPES.filter((type) =>
             watchdog.event_types.includes(type),
@@ -599,7 +815,13 @@ export function WatchdogDialog({
         setDigestEnabled(watchdog.digest_enabled)
         setDigestHour(String(watchdog.digest_hour ?? 8))
       } else {
-        const prefillCenter = prefill?.center ?? null
+        const hasInitialSatellite = initialSatelliteNorad !== null
+        const prefillCenter = hasInitialSatellite
+          ? (initialSatelliteObserver ?? prefill?.center ?? {
+              lat: DEFAULT_OBSERVER_CENTER.lat,
+              lon: DEFAULT_OBSERVER_CENTER.lon,
+            })
+          : (prefill?.center ?? null)
         const prefillStation = initialStationId
           ? {
               key: initialStationId,
@@ -612,8 +834,9 @@ export function WatchdogDialog({
               label: initialBtsLabel ?? initialBtsKey,
             }
           : null
-        const defaultEventTypes =
-          prefillStation && prefillBts
+        const defaultEventTypes = hasInitialSatellite
+          ? [...SATELLITE_EVENT_TYPES]
+          : prefillStation && prefillBts
             ? WATCHDOG_EVENT_TYPES.filter(
                 (type) =>
                   WATCHDOG_STATION_DEFAULT_EVENT_TYPES.includes(type) ||
@@ -627,6 +850,19 @@ export function WatchdogDialog({
         setName('')
         setChannelType('DISCORD_WEBHOOK')
         setTargetEndpoint('')
+        setTargetMode(hasInitialSatellite ? 'satellite' : 'filters')
+        setSatelliteTarget(
+          hasInitialSatellite && initialSatelliteNorad !== null
+            ? {
+                noradId: initialSatelliteNorad,
+                name:
+                  initialSatelliteName?.trim() ||
+                  String(initialSatelliteNorad),
+              }
+            : null,
+        )
+        setSatelliteMinElevation('10')
+        setSatelliteNotifyBefore('15')
         setAreaEnabled(prefillCenter !== null)
         setLatitude(prefillCenter ? String(prefillCenter.lat) : '')
         setLongitude(prefillCenter ? String(prefillCenter.lon) : '')
@@ -718,6 +954,51 @@ export function WatchdogDialog({
     clearFieldErrors('eventTypes')
   }
 
+  function changeTargetMode(nextMode: 'filters' | 'satellite') {
+    setTargetMode(nextMode)
+    setError(null)
+    clearFieldErrors(
+      'satellite',
+      'satelliteMinElevation',
+      'satelliteNotifyBefore',
+      'filters',
+      'eventTypes',
+      'coordinates',
+      'latitude',
+      'longitude',
+    )
+    if (nextMode === 'satellite') {
+      setEventTypes([...SATELLITE_EVENT_TYPES])
+      setTerytEnabled(false)
+      setTerytCode('')
+      setFrequencyEnabled(false)
+      setFreqMinMhz('')
+      setFreqMaxMhz('')
+      setStationTarget(null)
+      setBtsTarget(null)
+      if (!latitude.trim() || !longitude.trim()) {
+        setLatitude(String(DEFAULT_OBSERVER_CENTER.lat))
+        setLongitude(String(DEFAULT_OBSERVER_CENTER.lon))
+        setAreaEnabled(true)
+      }
+      if (!satelliteMinElevation.trim()) {
+        setSatelliteMinElevation('10')
+      }
+      if (!satelliteNotifyBefore.trim()) {
+        setSatelliteNotifyBefore('15')
+      }
+    } else {
+      setSatelliteTarget(null)
+      setSatelliteMinElevation('10')
+      setSatelliteNotifyBefore('15')
+      setEventTypes((previous) =>
+        previous.length === 1 && previous[0] === 'SATELLITE_PASS'
+          ? [...WATCHDOG_EVENT_TYPES]
+          : previous,
+      )
+    }
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setError(null)
@@ -789,6 +1070,177 @@ export function WatchdogDialog({
         )
         return
       }
+    }
+
+    if (targetMode === 'satellite') {
+      if (!satelliteTarget) {
+        fail(
+          'satellite',
+          WATCHDOG_VALIDATION_MESSAGES.satelliteRequired,
+          satelliteSearchRef.current,
+        )
+        return
+      }
+
+      if (!latitude.trim() || !longitude.trim()) {
+        setFieldErrors({
+          coordinates: WATCHDOG_VALIDATION_MESSAGES.areaCoordinatesRequired,
+        })
+        setError(null)
+        latitudeRef.current?.focus()
+        latitudeRef.current?.scrollIntoView?.({ block: 'center' })
+        return
+      }
+
+      const observerLat = parseNumber(latitude)
+      if (observerLat === null || observerLat < -90 || observerLat > 90) {
+        fail(
+          'latitude',
+          WATCHDOG_VALIDATION_MESSAGES.latitudeInvalid,
+          latitudeRef.current,
+        )
+        return
+      }
+      const observerLon = parseNumber(longitude)
+      if (observerLon === null || observerLon < -180 || observerLon > 180) {
+        fail(
+          'longitude',
+          WATCHDOG_VALIDATION_MESSAGES.longitudeInvalid,
+          longitudeRef.current,
+        )
+        return
+      }
+
+      const parsedMinElevation = parseNumber(satelliteMinElevation)
+      if (
+        parsedMinElevation === null ||
+        !Number.isInteger(parsedMinElevation) ||
+        parsedMinElevation < 0 ||
+        parsedMinElevation > 90
+      ) {
+        fail(
+          'satelliteMinElevation',
+          WATCHDOG_VALIDATION_MESSAGES.satelliteMinElevationInvalid,
+          satelliteMinElevationRef.current,
+        )
+        return
+      }
+      const parsedNotifyBefore = parseNumber(satelliteNotifyBefore)
+      if (
+        parsedNotifyBefore === null ||
+        !Number.isInteger(parsedNotifyBefore) ||
+        parsedNotifyBefore < 0 ||
+        parsedNotifyBefore > 180
+      ) {
+        fail(
+          'satelliteNotifyBefore',
+          WATCHDOG_VALIDATION_MESSAGES.satelliteNotifyBeforeInvalid,
+          satelliteNotifyBeforeRef.current,
+        )
+        return
+      }
+
+      let satelliteQuietStart: number | null = null
+      let satelliteQuietEnd: number | null = null
+      if (quietEnabled) {
+        const parsedStart = timeToMinutes(quietStart)
+        if (parsedStart === null) {
+          fail(
+            'quietStart',
+            WATCHDOG_VALIDATION_MESSAGES.quietStartRequired,
+            quietStartRef.current,
+          )
+          return
+        }
+        const parsedEnd = timeToMinutes(quietEnd)
+        if (parsedEnd === null) {
+          fail(
+            'quietEnd',
+            WATCHDOG_VALIDATION_MESSAGES.quietEndRequired,
+            quietEndRef.current,
+          )
+          return
+        }
+        if (parsedStart === parsedEnd) {
+          fail(
+            'quietEnd',
+            WATCHDOG_VALIDATION_MESSAGES.quietSame,
+            quietEndRef.current,
+          )
+          return
+        }
+        satelliteQuietStart = parsedStart
+        satelliteQuietEnd = parsedEnd
+      }
+      const parsedDigest = Number(digestHour)
+      const satelliteDigestHour =
+        Number.isInteger(parsedDigest) &&
+        parsedDigest >= 0 &&
+        parsedDigest <= 23
+          ? parsedDigest
+          : 8
+
+      const satelliteValues = {
+        name: trimmedName,
+        channel_type: channelType,
+        center: { lat: observerLat, lon: observerLon },
+        radius_meters: null,
+        teryt_code: null,
+        station_id: null,
+        bts_site_key: null,
+        freq_min_hz: null,
+        freq_max_hz: null,
+        event_types: [...SATELLITE_EVENT_TYPES],
+        is_active: active,
+        quiet_hours_start_min: satelliteQuietStart,
+        quiet_hours_end_min: satelliteQuietEnd,
+        quiet_hours_timezone: QUIET_HOURS_TIMEZONE,
+        digest_enabled: digestEnabled,
+        digest_hour: satelliteDigestHour,
+        satellite_norad_id: satelliteTarget.noradId,
+        satellite_min_elevation_deg: parsedMinElevation,
+        satellite_notify_before_min: parsedNotifyBefore,
+      }
+
+      try {
+        if (watchdog) {
+          const input: WatchdogUpdateInput = { ...satelliteValues }
+          if (isWebPush) {
+            input.target_endpoint = ''
+          } else if (shouldSubmitTarget) {
+            input.target_endpoint = trimmedTarget
+          }
+          await updateWatchdog.mutateAsync({ id: watchdog.id, input })
+          toast.success('Zmiany zostały zapisane.')
+        } else {
+          const input: WatchdogCreateInput = {
+            ...satelliteValues,
+            target_endpoint: isWebPush ? '' : trimmedTarget,
+          }
+          await createWatchdog.mutateAsync(input)
+          toast.success('Utworzono watchdog', {
+            action: {
+              label: 'Przejdź do watchdogów',
+              onClick: () => navigate('/watchdogs'),
+            },
+          })
+        }
+
+        onOpenChange(false)
+        if (!isEdit) {
+          onCreated?.()
+        }
+      } catch (submitError) {
+        setError(
+          apiErrorMessage(
+            submitError,
+            isEdit
+              ? 'Nie udało się zapisać zmian.'
+              : 'Nie udało się utworzyć watchdoga.',
+          ),
+        )
+      }
+      return
     }
 
     if (
@@ -999,6 +1451,9 @@ export function WatchdogDialog({
     try {
       if (watchdog) {
         const input: WatchdogUpdateInput = { ...values }
+        if (existingIsSatellite) {
+          input.satellite_norad_id = null
+        }
         if (isWebPush) {
           input.target_endpoint = ''
         } else if (shouldSubmitTarget) {
@@ -1162,13 +1617,195 @@ export function WatchdogDialog({
             </Field>
           )}
 
-          <fieldset
-            aria-invalid={fieldErrors.filters ? true : undefined}
-            aria-describedby={
-              fieldErrors.filters ? 'watchdog-filters-error' : undefined
-            }
-            className="flex min-w-0 flex-col gap-2"
-          >
+          <Field id="watchdog-target-mode" label="Tryb celu">
+            {({ id, ...controlProps }) => (
+              <Select
+                value={targetMode}
+                onValueChange={(value) =>
+                  changeTargetMode(value as 'filters' | 'satellite')
+                }
+              >
+                <SelectTrigger
+                  id={id}
+                  {...controlProps}
+                  className="w-full min-w-0"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="filters">
+                    Filtry obszaru, stacji i BTS
+                  </SelectItem>
+                  <SelectItem value="satellite">Przelot satelity</SelectItem>
+                </SelectContent>
+              </Select>
+            )}
+          </Field>
+
+          {targetMode === 'satellite' ? (
+            <fieldset className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-muted/20 p-3">
+              <legend className="mb-1 text-sm font-medium">
+                Przelot satelity
+              </legend>
+              <p className="text-xs break-words text-muted-foreground">
+                Wybierz satelitę i podaj współrzędne obserwatora. Powiadomienia
+                dotyczą przelotów powyżej minimalnej elewacji i są wysyłane
+                przed początkiem przelotu (AOS). Promień obszaru nie dotyczy
+                trybu satelitarnego.
+              </p>
+
+              <WatchdogSatellitePicker
+                selected={satelliteTarget}
+                onSelect={(selection) => {
+                  setSatelliteTarget(selection)
+                  clearFieldErrors('satellite')
+                }}
+                onClear={() => {
+                  setSatelliteTarget(null)
+                  clearFieldErrors('satellite')
+                }}
+                inputRef={satelliteSearchRef}
+              />
+              {fieldErrors.satellite ? (
+                <p
+                  id="watchdog-satellite-error"
+                  role="alert"
+                  className="text-xs text-destructive"
+                >
+                  {fieldErrors.satellite}
+                </p>
+              ) : null}
+
+              <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+                <Field
+                  id="watchdog-satellite-min-elevation"
+                  label="Minimalna elewacja (°)"
+                  hint="Zakres: 0–90°."
+                  error={fieldErrors.satelliteMinElevation}
+                >
+                  {({ id, ...controlProps }) => (
+                    <Input
+                      ref={satelliteMinElevationRef}
+                      {...controlProps}
+                      id={id}
+                      inputMode="numeric"
+                      value={satelliteMinElevation}
+                      onChange={(event) => {
+                        setSatelliteMinElevation(event.target.value)
+                        clearFieldErrors('satelliteMinElevation')
+                      }}
+                      autoComplete="off"
+                    />
+                  )}
+                </Field>
+                <Field
+                  id="watchdog-satellite-notify-before"
+                  label="Powiadom przed przelotem (min)"
+                  hint="Zakres: 0–180 minut."
+                  error={fieldErrors.satelliteNotifyBefore}
+                >
+                  {({ id, ...controlProps }) => (
+                    <Input
+                      ref={satelliteNotifyBeforeRef}
+                      {...controlProps}
+                      id={id}
+                      inputMode="numeric"
+                      value={satelliteNotifyBefore}
+                      onChange={(event) => {
+                        setSatelliteNotifyBefore(event.target.value)
+                        clearFieldErrors('satelliteNotifyBefore')
+                      }}
+                      autoComplete="off"
+                    />
+                  )}
+                </Field>
+              </div>
+
+              <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+                <Field
+                  id="watchdog-observer-lat"
+                  label="Szerokość geograficzna obserwatora"
+                  error={fieldErrors.latitude}
+                  errorId="watchdog-latitude-error"
+                >
+                  {({ id, ...controlProps }) => (
+                    <Input
+                      ref={latitudeRef}
+                      {...controlProps}
+                      id={id}
+                      inputMode="decimal"
+                      value={latitude}
+                      aria-invalid={
+                        fieldErrors.latitude || fieldErrors.coordinates
+                          ? true
+                          : undefined
+                      }
+                      aria-describedby={
+                        fieldErrors.latitude
+                          ? 'watchdog-latitude-error'
+                          : fieldErrors.coordinates
+                            ? 'watchdog-coordinates-error'
+                            : controlProps['aria-describedby']
+                      }
+                      onChange={(event) =>
+                        changeCoordinate('latitude', event.target.value)
+                      }
+                      autoComplete="off"
+                    />
+                  )}
+                </Field>
+                <Field
+                  id="watchdog-observer-lon"
+                  label="Długość geograficzna obserwatora"
+                  error={fieldErrors.longitude}
+                  errorId="watchdog-longitude-error"
+                >
+                  {({ id, ...controlProps }) => (
+                    <Input
+                      ref={longitudeRef}
+                      {...controlProps}
+                      id={id}
+                      inputMode="decimal"
+                      value={longitude}
+                      aria-invalid={
+                        fieldErrors.longitude || fieldErrors.coordinates
+                          ? true
+                          : undefined
+                      }
+                      aria-describedby={
+                        fieldErrors.longitude
+                          ? 'watchdog-longitude-error'
+                          : fieldErrors.coordinates
+                            ? 'watchdog-coordinates-error'
+                            : controlProps['aria-describedby']
+                      }
+                      onChange={(event) =>
+                        changeCoordinate('longitude', event.target.value)
+                      }
+                      autoComplete="off"
+                    />
+                  )}
+                </Field>
+              </div>
+              {fieldErrors.coordinates ? (
+                <p
+                  id="watchdog-coordinates-error"
+                  role="alert"
+                  className="text-xs text-destructive"
+                >
+                  {fieldErrors.coordinates}
+                </p>
+              ) : null}
+            </fieldset>
+          ) : (
+            <>
+              <fieldset
+                aria-invalid={fieldErrors.filters ? true : undefined}
+                aria-describedby={
+                  fieldErrors.filters ? 'watchdog-filters-error' : undefined
+                }
+                className="flex min-w-0 flex-col gap-2"
+              >
             <legend className="mb-1 text-sm font-medium">Filtry celu</legend>
             <p className="text-xs text-muted-foreground">
               Wybierz co najmniej jeden filtr: obszar, TERYT, częstotliwość,
@@ -1469,16 +2106,18 @@ export function WatchdogDialog({
                 ) : null}
               </div>
             ))}
-            {fieldErrors.eventTypes ? (
-              <p
-                id="watchdog-event-types-error"
-                role="alert"
-                className="text-xs text-destructive"
-              >
-                {fieldErrors.eventTypes}
-              </p>
-            ) : null}
-          </fieldset>
+                {fieldErrors.eventTypes ? (
+                  <p
+                    id="watchdog-event-types-error"
+                    role="alert"
+                    className="text-xs text-destructive"
+                  >
+                    {fieldErrors.eventTypes}
+                  </p>
+                ) : null}
+              </fieldset>
+            </>
+          )}
 
           <fieldset className="flex min-w-0 flex-col gap-2">
             <legend className="mb-1 text-sm font-medium">Harmonogram</legend>

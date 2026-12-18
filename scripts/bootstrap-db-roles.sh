@@ -345,8 +345,10 @@ TO rf_live;
 GRANT SELECT ON TABLE worker_catalog TO rf_live;
 GRANT SELECT, INSERT, DELETE ON TABLE worker_runs TO rf_live;
 
--- rf_watchdog: owns alert state and reads the history streams and current
--- station rows it matches. Runtime only reads worker_heartbeats and history.
+-- rf_watchdog: owns alert state and reads the history streams, current
+-- station rows it matches, and satellite TLEs for pass reminders. Runtime
+-- only reads worker_heartbeats and history. Migration 0055 grants SELECT on
+-- satellites (never TLE output; the bot only predicts passes).
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     watchdogs,
     alert_events,
@@ -360,7 +362,8 @@ GRANT SELECT ON TABLE
     live_repeaters,
     ingest_runs,
     stations,
-    bts_site_events
+    bts_site_events,
+    satellites
 TO rf_watchdog;
 
 -- rf_backup: read-only access for pg_dump, including materialized views.

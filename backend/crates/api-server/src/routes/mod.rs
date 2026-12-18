@@ -34,6 +34,7 @@ pub mod preferences;
 pub mod propagation;
 pub mod push;
 pub mod request_log;
+pub mod satellite_ics;
 pub mod satellites;
 pub mod scan;
 pub mod search;

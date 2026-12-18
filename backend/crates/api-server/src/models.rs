@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+pub use rf_engine::satellite_pass::SatellitePass;
+
 /// The role stored in `users.role`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1192,19 +1194,6 @@ pub struct SatellitePassesQuery {
     pub min_elevation_deg: Option<f64>,
     pub limit: Option<u32>,
     pub as_of: Option<String>,
-}
-
-/// One predicted pass of a satellite above an observer's minimum elevation.
-#[derive(Debug, Clone, Serialize)]
-pub struct SatellitePass {
-    pub aos_at: DateTime<Utc>,
-    pub los_at: DateTime<Utc>,
-    pub max_elevation_at: DateTime<Utc>,
-    pub max_elevation_deg: f64,
-    pub aos_azimuth_deg: f64,
-    pub los_azimuth_deg: f64,
-    pub max_azimuth_deg: f64,
-    pub duration_secs: i64,
 }
 
 /// SGP4 pass predictions for one satellite and observer over a time window.
@@ -2587,6 +2576,10 @@ pub struct WatchdogSummary {
     pub station_name: Option<String>,
     pub bts_site_key: Option<String>,
     pub bts_operator_key: Option<String>,
+    pub satellite_norad_id: Option<i64>,
+    pub satellite_name: Option<String>,
+    pub satellite_min_elevation_deg: i16,
+    pub satellite_notify_before_min: i16,
     pub freq_min_hz: Option<i64>,
     pub freq_max_hz: Option<i64>,
     pub event_types: Vec<String>,
@@ -2621,6 +2614,16 @@ impl std::fmt::Debug for WatchdogSummary {
             .field("station_name", &self.station_name)
             .field("bts_site_key", &self.bts_site_key)
             .field("bts_operator_key", &self.bts_operator_key)
+            .field("satellite_norad_id", &self.satellite_norad_id)
+            .field("satellite_name", &self.satellite_name)
+            .field(
+                "satellite_min_elevation_deg",
+                &self.satellite_min_elevation_deg,
+            )
+            .field(
+                "satellite_notify_before_min",
+                &self.satellite_notify_before_min,
+            )
             .field("freq_min_hz", &self.freq_min_hz)
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
@@ -2651,6 +2654,9 @@ pub struct WatchdogCreateRequest {
     pub teryt_code: Option<String>,
     pub station_id: Option<Uuid>,
     pub bts_site_key: Option<String>,
+    pub satellite_norad_id: Option<i64>,
+    pub satellite_min_elevation_deg: Option<i16>,
+    pub satellite_notify_before_min: Option<i16>,
     pub freq_min_hz: Option<i64>,
     pub freq_max_hz: Option<i64>,
     pub event_types: Vec<String>,
@@ -2674,6 +2680,15 @@ impl std::fmt::Debug for WatchdogCreateRequest {
             .field("teryt_code", &self.teryt_code)
             .field("station_id", &self.station_id)
             .field("bts_site_key", &self.bts_site_key)
+            .field("satellite_norad_id", &self.satellite_norad_id)
+            .field(
+                "satellite_min_elevation_deg",
+                &self.satellite_min_elevation_deg,
+            )
+            .field(
+                "satellite_notify_before_min",
+                &self.satellite_notify_before_min,
+            )
             .field("freq_min_hz", &self.freq_min_hz)
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
@@ -2707,6 +2722,10 @@ pub struct WatchdogUpdateRequest {
     #[serde(default, deserialize_with = "deserialize_some")]
     pub bts_site_key: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_some")]
+    pub satellite_norad_id: Option<Option<i64>>,
+    pub satellite_min_elevation_deg: Option<i16>,
+    pub satellite_notify_before_min: Option<i16>,
+    #[serde(default, deserialize_with = "deserialize_some")]
     pub freq_min_hz: Option<Option<i64>>,
     #[serde(default, deserialize_with = "deserialize_some")]
     pub freq_max_hz: Option<Option<i64>>,
@@ -2736,6 +2755,15 @@ impl std::fmt::Debug for WatchdogUpdateRequest {
             .field("teryt_code", &self.teryt_code)
             .field("station_id", &self.station_id)
             .field("bts_site_key", &self.bts_site_key)
+            .field("satellite_norad_id", &self.satellite_norad_id)
+            .field(
+                "satellite_min_elevation_deg",
+                &self.satellite_min_elevation_deg,
+            )
+            .field(
+                "satellite_notify_before_min",
+                &self.satellite_notify_before_min,
+            )
             .field("freq_min_hz", &self.freq_min_hz)
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
@@ -2759,6 +2787,9 @@ impl WatchdogUpdateRequest {
             && self.teryt_code.is_none()
             && self.station_id.is_none()
             && self.bts_site_key.is_none()
+            && self.satellite_norad_id.is_none()
+            && self.satellite_min_elevation_deg.is_none()
+            && self.satellite_notify_before_min.is_none()
             && self.freq_min_hz.is_none()
             && self.freq_max_hz.is_none()
             && self.event_types.is_none()
@@ -4151,6 +4182,10 @@ mod tests {
             station_name: None,
             bts_site_key: None,
             bts_operator_key: None,
+            satellite_norad_id: None,
+            satellite_name: None,
+            satellite_min_elevation_deg: 10,
+            satellite_notify_before_min: 15,
             freq_min_hz: None,
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
@@ -4176,6 +4211,9 @@ mod tests {
             teryt_code: None,
             station_id: None,
             bts_site_key: None,
+            satellite_norad_id: None,
+            satellite_min_elevation_deg: None,
+            satellite_notify_before_min: None,
             freq_min_hz: Some(145_000_000),
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
@@ -4197,6 +4235,9 @@ mod tests {
             teryt_code: None,
             station_id: None,
             bts_site_key: None,
+            satellite_norad_id: None,
+            satellite_min_elevation_deg: None,
+            satellite_notify_before_min: None,
             freq_min_hz: None,
             freq_max_hz: None,
             event_types: None,

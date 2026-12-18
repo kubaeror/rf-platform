@@ -32,6 +32,7 @@ pub enum EventKind {
     BtsChanged,
     BtsMatchChanged,
     BtsExpired,
+    SatellitePass,
     Test,
 }
 
@@ -52,6 +53,7 @@ impl EventKind {
             Self::BtsChanged => "BTS_CHANGED",
             Self::BtsMatchChanged => "BTS_MATCH_CHANGED",
             Self::BtsExpired => "BTS_EXPIRED",
+            Self::SatellitePass => "SATELLITE_PASS",
             Self::Test => "TEST",
         }
     }
@@ -97,6 +99,7 @@ impl EventKind {
             "BTS_CHANGED" => Some(Self::BtsChanged),
             "BTS_MATCH_CHANGED" => Some(Self::BtsMatchChanged),
             "BTS_EXPIRED" => Some(Self::BtsExpired),
+            "SATELLITE_PASS" => Some(Self::SatellitePass),
             "TEST" => Some(Self::Test),
             _ => None,
         }

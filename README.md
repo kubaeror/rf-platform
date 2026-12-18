@@ -170,7 +170,8 @@ rf-platform/
     │   ├── 0051_realtime_notify.sql
     │   ├── 0052_admin_audit_log.sql
     │   ├── 0053_api_request_log.sql
-    │   └── 0054_notification_center.sql
+    │   ├── 0054_notification_center.sql
+    │   └── 0055_satellite_pass_watch.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -735,7 +736,10 @@ Git and must never be committed.
   local `pl-PL` time with maximum elevation, AOS/LOS azimuths, and duration.
   It shows „Brak przelotów w wybranym oknie” for an empty window, a dedicated
   Polish message for `422 satellite_has_no_tle`, retry for transient errors,
-  and the caveat that positions and passes are SGP4 predictions from TLE, not
+  **Eksportuj .ics** (downloads the current observer window via `apiDownload`
+  with `Accept: text/calendar`), **Przypomnij o przelotach** (opens the
+  watchdog dialog prefilled with the satellite and current observer), and the
+  caveat that positions and passes are SGP4 predictions from TLE, not
   ephemerides.
 - The `/open-data` **Radiofonia DAB+** and **Telewizja DVB-T** tabs list current
   UKE permit sites with search, voivodeship/network/scope filters, a stale
@@ -1041,6 +1045,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `WATCHDOG_POLL_SECS` | Watchdog matcher interval, default `60`. |
 | `WATCHDOG_DISPATCH_SECS` | Watchdog dispatcher interval, default `10`. |
 | `WATCHDOG_HEALTH_SECS` | Watchdog health-check interval, default `60`. |
+| `PASS_REMINDER_INTERVAL_SECS` | Satellite pass reminder scheduler interval, default `300` (minimum `60`; smaller values fail startup). |
 | `WATCHDOG_MAX_ATTEMPTS` | Delivery retries before an alert is marked `FAILED`, default `5`. |
 | `WATCHDOG_INGEST_STALE_SECS` | Maximum age of the newest successful ingest run before the watchdog alerts, default `3024000` (35 days). |
 | `WATCHDOG_INGEST_RUNNING_MAX_SECS` | Maximum time a `RUNNING` ingest is treated as in progress, default `86400` (24 hours); longer runs alert as stuck. |
@@ -1053,7 +1058,7 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0054` (`EXPECTED_SCHEMA_VERSION` 54).
+The current schema is migration `0055` (`EXPECTED_SCHEMA_VERSION` 55).
 Migration `0045` adds only read-path indexes for the changes feed and
 historical station diff (snapshot/date/station indexes on the state-history
 tables and `bts_site_events`; no grant changes). Migration `0046` adds the
@@ -1099,7 +1104,16 @@ and `updated_at` trigger, and least-privilege grants: `rf_api` may `SELECT`
 table-level UPDATE/INSERT/DELETE or other columns), `rf_watchdog` keeps its
 existing DML including INSERT, `rf_backup` gets `SELECT` on both tables, and
 `rf_api` gets full DML on `user_preferences` with explicit denials for every
-other service role and PUBLIC; no new roles or sequences.
+other service role and PUBLIC; no new roles or sequences. Migration
+`0055_satellite_pass_watch.sql` adds nullable `satellite_norad_id` (FK to
+`satellites(norad_cat_id)` with `ON DELETE RESTRICT`),
+`satellite_min_elevation_deg` (default 10, 0–90) and
+`satellite_notify_before_min` (default 15, 0–180) to `watchdogs`, widens
+`watchdogs_target_chk` and adds `watchdogs_satellite_chk` (satellite target
+requires observer `center_point`), creates the partial
+`watchdogs_satellite_idx`, extends `alert_events_entity_chk` with
+`SATELLITE`, and grants `rf_watchdog` SELECT on `satellites` for the pass
+reminder scheduler; no new roles or sequences.
 The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
 rows, and the `/admin/data-status` worker list has the same 39 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
@@ -1323,9 +1337,10 @@ The API role has DML on application tables but only `SELECT` on
 no access to `users`, `sessions`, or `watchdogs`. It has direct `INSERT` on the
 four `*_state_history` tables because the triggers are `SECURITY INVOKER`;
 runtime trigger functions stay exactly as migrations 0007/0011 define them.
-The watchdog only reads `worker_heartbeats`, history streams, and current
-station rows; it writes only `watchdogs`, `alert_events`, and
-`alert_scan_state`. If `psql` is not installed, the scripts use a one-off
+The watchdog only reads `worker_heartbeats`, history streams, current
+station rows, satellite TLEs for pass reminders (`SELECT` on `satellites`,
+migration 0055; TLE lines are never returned or logged), and the tables noted
+above; it writes only `watchdogs`, `alert_events`, and `alert_scan_state`. If `psql` is not installed, the scripts use a one-off
 `postgis/postgis:18-3.7` client container on the host network.
 
 Connection strings are supplied in child environments. psql and pg_dump use
@@ -2120,7 +2135,14 @@ both open the watchdog dialog prefilled with that target and sensible default
 event types, then show an **Utworzono watchdog** toast whose action navigates to
 `/watchdogs`. The recent-alerts table shows time, event, title, status, and
 attempts, never the endpoint. `/admin/alerts` is the read-only admin outbox
-view.
+view. The watchdog dialog also has a **Tryb celu** selector with a **Przelot
+satelity** mode: it searches `GET /api/v1/satellites?q=&limit=5` (debounced
+250 ms), stores `satellite_norad_id`, `satellite_min_elevation_deg` (0–90),
+`satellite_notify_before_min` (0–180), uses the observer `center` coordinates
+(radius ignored), and submits only `event_types: ["SATELLITE_PASS"]` while
+blocking mixture with station/BTS/TERYT/frequency targets. The summary shows
+`Przeloty: <satelita> (min. X°, Y min przed)` linked to
+`/open-data/satellites?sat=<norad_id>`.
 
 Each user can also expose their recent alerts as a public Atom 1.0 feed. The
 section **Kanał Atom (RSS/Atom)** at `/watchdogs` shows whether an address is
@@ -2531,6 +2553,7 @@ endpoints return the same paginated `Page` envelope as the other list routes
 | `GET` | `/api/v1/satellites` | Satellite catalog. Query: `q` (name/NORAD), `category` (comma-separated `active`/`amateur`/`weather`/`stations`), `status`, `norad_id`, `freq_hz` or `freq_min_hz`/`freq_max_hz`, `direction` (`any`/`uplink`/`downlink`), `mode`, `has_transponders`, `limit`, `offset`. |
 | `GET` | `/api/v1/satellites/{norad_id}` | One satellite with metadata and up to 500 current transponders, active first. |
 | `GET` | `/api/v1/satellites/{norad_id}/passes` | Protected SGP4 pass predictions for an observer. Required `lat` (−90..90) and `lon` (−180..180); optional `hours` (1–72, default 24), `min_elevation_deg` (0–90, default 10), `limit` (1–50, default 20). `as_of`, unknown, or invalid parameters return `400`; an unknown satellite returns `404`; a missing or unusable TLE returns `422` with code `satellite_has_no_tle`. Returns `observer`, window metadata, and pass fields `aos_at`, `los_at`, `max_elevation_at`, `max_elevation_deg`, `aos_azimuth_deg`, `los_azimuth_deg`, `max_azimuth_deg`, and `duration_secs`; TLE lines are never returned and predictions are not ephemerides. |
+| `GET` | `/api/v1/satellites/{norad_id}/passes.ics` | Protected RFC 5545 calendar export of the same pass query/validation. Returns `text/calendar; charset=utf-8`, `Content-Disposition: attachment; filename="rf-passes-<norad_id>-YYYYMMDD.ics"`, `Cache-Control: no-store`; CRLF lines, 75-octet UTF-8-safe folding, escaped TEXT fields, UTC `DTSTAMP`/`DTSTART`/`DTEND`, `UID:rf-pass-<norad_id>-<aos_epoch>@rf-platform`, `SUMMARY:Przelot <name>`, max-elevation/AOS/LOS azimuth description, and `CATEGORIES:SATELLITE`. A valid TLE with zero passes returns a valid empty calendar; an unknown satellite is `404` and a missing/unusable TLE is `422` (never a silent empty success). |
 | `GET` | `/api/v1/lorawan/gateways` | Current LoRaWAN gateways grouped by physical gateway: EUI when present, otherwise the `pb:{netID}:{tenantID}:{id}` registration key. Query: `q`, `bbox`, `online`, `tenant`, `placement`, `limit` (default 200, max 2000), `offset`; returns an empty page while `LORAWAN` is disabled/pending. Never returns `raw` or administrative/technical contacts. |
 | `GET` | `/api/v1/lorawan/gateways/{external_id}` | One gateway by its `pb:{netID}:{tenantID}:{id}` key; `404` while the source is pending, or when the row is hidden, retired, or unknown. |
 
@@ -3092,6 +3115,44 @@ invalidation still runs; `sound_enabled=true` plays a short Web Audio beep
 independently of the toast, lazily creating/resuming the context and ignoring
 unsupported/blocked audio without blocking SSE. `/notifications` is present in
 `searchStatic`; `/settings`, `/changelog`, and `/admin/flags` remain absent.
+
+### Satellite pass reminders and ICS export (migration 0055)
+
+Satellite pass watchdogs are stored on `watchdogs` with nullable
+`satellite_norad_id` (foreign key to `satellites(norad_cat_id)` with `ON DELETE
+RESTRICT`), `satellite_min_elevation_deg` (default 10, 0–90), and
+`satellite_notify_before_min` (default 15, 0–180). A satellite target requires
+observer `center_point`, is exclusive with `station_id`, `bts_site_key`,
+`teryt_code`, and frequency targets (`422 satellite_target_conflict`), and must
+reference an existing satellite (`400 satellite_not_found`); clearing the
+satellite target resets the satellite fields to defaults. `event_types`
+accepts `SATELLITE_PASS`, `alert_events_entity_chk` accepts `SATELLITE`, and
+`rf_watchdog` receives `SELECT` on `satellites` for TLE predictions (the bot
+never returns or logs TLE lines). Partial index `watchdogs_satellite_idx`
+covers non-null satellite targets.
+
+The watchdog bot runs a shutdown-aware pass reminder loop every
+`PASS_REMINDER_INTERVAL_SECS` (default 300, minimum 60). For each active owned
+satellite watchdog it computes passes from `now` with the shared
+`rf_engine::satellite_pass` SGP4 math over `max(24h, notify_before + 2h)`,
+selects passes with `aos_at > now` and `aos_at - now <= notify_before_min`,
+skips inactive watchdogs and satellites without usable TLE with a log, and
+inserts `SATELLITE_PASS` alert events (entity type `SATELLITE`, entity id NORAD
+id, Polish title `Przelot <name> za <N> min` or `za chwilę`, safe payload
+without TLE) deduplicated by `sha256(watchdog_id|norad_id|aos_unix)`. Existing
+dispatcher behavior applies: quiet hours and daily digest group these non-TEST
+alerts, while WebPush, SSE, and the notification center work unchanged.
+
+The API exports the same pass query as RFC 5545 `.ics` at
+`GET /api/v1/satellites/{norad_id}/passes.ics`: `text/calendar; charset=utf-8`,
+`Content-Disposition: attachment; filename="rf-passes-<norad_id>-YYYYMMDD.ics"`,
+`Cache-Control: no-store`, CRLF lines, 75-octet UTF-8-safe folding, escaped
+TEXT values, UTC `DTSTAMP`/`DTSTART`/`DTEND`, `UID:rf-pass-<norad_id>-<aos_epoch>@rf-platform`,
+`SUMMARY:Przelot <name>`, max-elevation/AOS/LOS azimuth `DESCRIPTION`, and
+`CATEGORIES:SATELLITE`. Unknown satellites return `404`, missing/unusable TLE
+`422 satellite_has_no_tle`, invalid queries `400`, and a valid TLE with zero
+passes returns a valid empty calendar (never a success hiding missing TLE).
+`api-server` and `watchdog-bot` share `rf_engine::satellite_pass`.
 
 ### Channel scanner
 

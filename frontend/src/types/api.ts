@@ -776,6 +776,7 @@ export type WatchdogEventType =
   | 'BTS_CHANGED'
   | 'BTS_MATCH_CHANGED'
   | 'BTS_EXPIRED'
+  | 'SATELLITE_PASS'
 
 /** One watchdog owned by the current user. */
 export interface WatchdogSummary {
@@ -791,6 +792,10 @@ export interface WatchdogSummary {
   station_name: string | null
   bts_site_key: string | null
   bts_operator_key: string | null
+  satellite_norad_id: number | null
+  satellite_name: string | null
+  satellite_min_elevation_deg: number
+  satellite_notify_before_min: number
   freq_min_hz: number | null
   freq_max_hz: number | null
   event_types: string[]
@@ -815,6 +820,9 @@ export interface WatchdogCreateInput {
   teryt_code: string | null
   station_id: string | null
   bts_site_key: string | null
+  satellite_norad_id?: number | null
+  satellite_min_elevation_deg?: number
+  satellite_notify_before_min?: number
   freq_min_hz: number | null
   freq_max_hz: number | null
   event_types: WatchdogEventType[]
@@ -839,6 +847,9 @@ export interface WatchdogUpdateInput {
   teryt_code?: string | null
   station_id?: string | null
   bts_site_key?: string | null
+  satellite_norad_id?: number | null
+  satellite_min_elevation_deg?: number
+  satellite_notify_before_min?: number
   freq_min_hz?: number | null
   freq_max_hz?: number | null
   event_types?: WatchdogEventType[]

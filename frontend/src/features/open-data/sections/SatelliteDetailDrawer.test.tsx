@@ -1,7 +1,21 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
+import { toast } from 'sonner'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const apiDownloadMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>()
+  return { ...actual, apiDownload: apiDownloadMock }
+})
+vi.mock('sonner', () => ({
+  toast: {
+    info: vi.fn(),
+    success: vi.fn(),
+    error: vi.fn(),
+  },
+}))
 
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
@@ -42,6 +56,9 @@ beforeAll(() => {
 beforeEach(() => {
   passRequests.length = 0
   detailRequests.length = 0
+  apiDownloadMock.mockReset()
+  vi.mocked(toast.success).mockClear()
+  vi.mocked(toast.error).mockClear()
 })
 
 afterEach(() => {
@@ -614,5 +631,136 @@ describe('SatelliteDetailDrawer', () => {
     expect(
       await screen.findByText('Nie znaleziono satelity'),
     ).toBeInTheDocument()
+  })
+
+  it('exports the current observer window as an .ics download and reports errors', async () => {
+    const user = userEvent.setup()
+    server.use(detailHandler(), passesHandler())
+    const createObjectURL = vi.fn(() => 'blob:ics')
+    const revokeObjectURL = vi.fn()
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: createObjectURL,
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: revokeObjectURL,
+    })
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {})
+
+    renderDrawer()
+
+    const panel = await screen.findByTestId('satellite-passes-panel')
+    const lat = screen.getByLabelText('Szerokość geograficzna')
+    const lon = screen.getByLabelText('Długość geograficzna')
+    const hours = screen.getByLabelText('Liczba godzin')
+    const elevation = screen.getByLabelText('Minimalna elewacja (°)')
+
+    await user.clear(lat)
+    await user.type(lat, '91')
+    await user.click(
+      within(panel).getByRole('button', { name: 'Eksportuj .ics' }),
+    )
+    expect(
+      within(panel).getByText(SATELLITE_LAT_ERROR),
+    ).toBeInTheDocument()
+    expect(apiDownloadMock).not.toHaveBeenCalled()
+
+    await user.clear(lat)
+    await user.type(lat, '50.0614')
+    await user.clear(lon)
+    await user.type(lon, '19.945')
+    await user.clear(hours)
+    await user.type(hours, '12')
+    await user.clear(elevation)
+    await user.type(elevation, '15')
+
+    apiDownloadMock.mockResolvedValueOnce({
+      blob: new Blob(['BEGIN:VCALENDAR']),
+      filename: 'rf-passes-25544-20261214.ics',
+    })
+    await user.click(
+      within(panel).getByRole('button', { name: 'Eksportuj .ics' }),
+    )
+
+    await waitFor(() => expect(apiDownloadMock).toHaveBeenCalledTimes(1))
+    expect(apiDownloadMock).toHaveBeenCalledWith(
+      '/api/v1/satellites/25544/passes.ics',
+      { lat: 50.0614, lon: 19.945, hours: 12, min_elevation_deg: 15 },
+      { accept: 'text/calendar' },
+    )
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith(
+        'Wyeksportowano plik .ics.',
+      ),
+    )
+    expect(createObjectURL).toHaveBeenCalledTimes(1)
+    expect(clickSpy).toHaveBeenCalledTimes(1)
+    expect(revokeObjectURL).toHaveBeenCalledTimes(1)
+
+    apiDownloadMock.mockRejectedValueOnce(
+      new Error('raw English failure'),
+    )
+    await user.click(
+      within(panel).getByRole('button', { name: 'Eksportuj .ics' }),
+    )
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        'Nie udało się wyeksportować plików .ics.',
+      ),
+    )
+    expect(
+      screen.queryByText(/raw English failure/i),
+    ).not.toBeInTheDocument()
+
+    clickSpy.mockRestore()
+  })
+
+  it('opens the satellite reminder dialog prefilled with the current observer', async () => {
+    const user = userEvent.setup()
+    server.use(detailHandler(), passesHandler())
+
+    renderDrawer()
+
+    await screen.findByTestId('satellite-passes-panel')
+    const lat = screen.getByLabelText('Szerokość geograficzna')
+    const lon = screen.getByLabelText('Długość geograficzna')
+    await user.clear(lat)
+    await user.type(lat, '50.0614')
+    await user.clear(lon)
+    await user.type(lon, '19.945')
+
+    await user.click(
+      screen.getByRole('button', { name: 'Przypomnij o przelotach' }),
+    )
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Nowy watchdog',
+    })
+    expect(
+      within(dialog).getByTestId('watchdog-satellite-target'),
+    ).toHaveTextContent('ISS · NORAD 25544')
+    expect(
+      within(dialog).getByLabelText('Szerokość geograficzna obserwatora'),
+    ).toHaveValue('50.0614')
+    expect(
+      within(dialog).getByLabelText('Długość geograficzna obserwatora'),
+    ).toHaveValue('19.945')
+    expect(
+      within(dialog).queryByRole('checkbox', { name: 'Obszar' }),
+    ).not.toBeInTheDocument()
+    expect(
+      within(dialog).getByRole('combobox', { name: 'Tryb celu' }),
+    ).toHaveTextContent('Przelot satelity')
+
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Anuluj' }),
+    )
+    expect(
+      screen.queryByRole('dialog', { name: 'Nowy watchdog' }),
+    ).not.toBeInTheDocument()
   })
 })

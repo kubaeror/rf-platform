@@ -114,7 +114,13 @@ const transponderColumns: DataTableColumn<SatelliteTransponder>[] = [
   },
 ]
 
-function DetailBody({ detail }: { detail: SatelliteDetail }) {
+function DetailBody({
+  detail,
+  onReminderCreated,
+}: {
+  detail: SatelliteDetail
+  onReminderCreated?: () => void
+}) {
   const website = safeExternalUrl(detail.website)
   const items: MetricListItem[] = [
     {
@@ -238,6 +244,8 @@ function DetailBody({ detail }: { detail: SatelliteDetail }) {
       <SatellitePassesPanel
         key={detail.norad_cat_id}
         noradId={detail.norad_cat_id}
+        satelliteName={detail.name}
+        onReminderCreated={onReminderCreated}
       />
     </div>
   )
@@ -321,7 +329,7 @@ export function SatelliteDetailDrawer({
                 <LoadingState variant="detail" />
               </div>
             ) : (
-              <DetailBody detail={data} />
+              <DetailBody detail={data} onReminderCreated={onClose} />
             )}
           </>
         ) : null}

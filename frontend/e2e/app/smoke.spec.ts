@@ -376,6 +376,35 @@ test.describe('fixture route smoke and axe', () => {
     await expectNoHorizontalOverflow(page)
     await expectNoSeriousAxeViolations(page)
 
+    const downloadPromise = page.waitForEvent('download')
+    await drawer.getByRole('button', { name: 'Eksportuj .ics' }).click()
+    const download = await downloadPromise
+    expect(download.suggestedFilename()).toBe(
+      'rf-passes-25544-20261214.ics',
+    )
+    await expect(page.getByText('Wyeksportowano plik .ics.')).toBeVisible()
+    await page.mouse.move(0, 0)
+    await expect(page.getByText('Wyeksportowano plik .ics.')).toHaveCount(0, {
+      timeout: 10_000,
+    })
+
+    await drawer.getByRole('button', { name: 'Przypomnij o przelotach' }).click()
+    const reminder = page.getByRole('dialog', { name: 'Nowy watchdog' })
+    await expect(reminder).toBeVisible()
+    await expect(reminder.getByTestId('watchdog-satellite-target')).toHaveText(
+      'ISS · NORAD 25544',
+    )
+    await expect(
+      reminder.getByLabel('Szerokość geograficzna obserwatora'),
+    ).toHaveValue('52.2297')
+    await expect(
+      reminder.getByLabel('Długość geograficzna obserwatora'),
+    ).toHaveValue('21.0122')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await reminder.getByRole('button', { name: 'Anuluj' }).click()
+    await expect(reminder).toHaveCount(0)
+
     await drawer.getByRole('button', { name: 'Zamknij' }).click()
     await expect(page.getByRole('dialog', { name: 'ISS' })).toHaveCount(0)
     await expect(page).not.toHaveURL(/[?&]sat=/)

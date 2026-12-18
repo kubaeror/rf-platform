@@ -109,7 +109,7 @@ DECLARE
     watchdog_read_tables text[] := ARRAY[
         'worker_heartbeats', 'station_history', 'station_channel_state_history',
         'live_repeater_history', 'live_repeaters', 'ingest_runs', 'stations',
-        'bts_site_events'
+        'bts_site_events', 'satellites'
     ];
     maint_dml_tables text[] := ARRAY[
         'station_history', 'station_state_history',
@@ -1303,6 +1303,28 @@ BEGIN
                 failures := failures || format(
                     'rf_watchdog must not have %s on user_preferences',
                     privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    -- 0055: satellite pass reminders. rf_watchdog reads satellites SELECT-only
+    -- for TLE pass predictions and never writes or returns the TLE rows. The
+    -- relation loop above also enforces this via watchdog_read_tables.
+    IF NOT ('rf_watchdog' = ANY (missing_roles)) THEN
+        IF NOT has_table_privilege(
+            'rf_watchdog', 'public.satellites', 'SELECT'
+        ) THEN
+            failures := failures || 'rf_watchdog must have SELECT on satellites';
+        END IF;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_watchdog', 'public.satellites', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_watchdog must not have %s on satellites', privilege_name
                 );
             END IF;
         END LOOP;

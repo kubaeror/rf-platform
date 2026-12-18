@@ -61,7 +61,7 @@ owner is the PostGIS superuser, so this works there; a managed owner without
 | `rf_api` | API server | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on every public table, view, and materialized view except the bookkeeping tables, the SELECT-only `bts_site_aliases` alias table (migration 0041), the SELECT-only `bts_site_events` history stream (migration 0044), the append-only `admin_audit_log` table (migration 0052: only `SELECT`/`INSERT`, never `UPDATE`/`DELETE`/`TRUNCATE`), the retention-prunable `api_request_log` table (migration 0053: `SELECT`/`INSERT`/`DELETE`, never `UPDATE`/`TRUNCATE`), and `alert_events` (migration 0054: only `SELECT` plus column-level `UPDATE (read_at, dismissed_at)`, never table-level `UPDATE`/`INSERT`/`DELETE` or other columns); the DML set includes the API-owned `bts_operator_mnc_aliases` admin map (migration 0042) and the API-owned `bts_match_overrides` review decisions (migration 0043), the API-owned personal `saved_map_views` and `user_favorites` tables (migration 0046), the API-owned `watchdog_feed_tokens` table (migration 0049), the API-owned `push_subscriptions` table (migration 0050), and the API-owned `user_preferences` table (migration 0054); `EXECUTE` on the SECURITY INVOKER trigger function `notify_alert_event()` (migration 0051); `SELECT` on `_sqlx_migrations` and `spatial_ref_sys`; `USAGE/SELECT` on sequences. No `CREATE`, no `TRUNCATE`, no `TEMP`. |
 | `rf_ingestor` | Scheduled ingest | `CONNECT`; `USAGE` on `public`; `TEMP`; DML on `stations`, `station_channels`, `station_sources`, `station_history`, `network_sites`, `operators`, `admin_boundaries`, `ingest_runs`, `registry_entries`, `reference_channels`, `reference_sectors`, `pkp_lines`, `pkp_gsm_r_segments`; `INSERT` on `station_state_history`, `station_channel_state_history`, `network_site_state_history`, `station_source_state_history`; `SELECT` on `city_centroids`, `city_centroid_unique`, and `spatial_ref_sys` (the PostGIS SRID catalog used to transform RADIOLINK permit coordinates); `USAGE/SELECT` on sequences except the API-only `admin_audit_log_id_seq` (migration 0052) and `api_request_log_id_seq` (migration 0053); no access to `admin_audit_log` (migration 0052) or `api_request_log` (migration 0053). No access to `users`, `sessions`, or `watchdogs`. |
 | `rf_live` | Live workers | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on `live_repeaters`, `live_repeater_history`, `live_sondes`, `sonde_positions`, `web_sdr_receivers`, `web_sdr_checks`, `worker_heartbeats`; `SELECT` on `worker_catalog`; `SELECT/INSERT/DELETE` on `worker_runs`; `USAGE/SELECT` on sequences except the API-only `admin_audit_log_id_seq` (migration 0052) and `api_request_log_id_seq` (migration 0053); no access to `admin_audit_log` or `api_request_log`. No access to `source_catalog`, `users`, or `sessions`; no station history writes. |
-| `rf_watchdog` | Watchdog | `CONNECT`; `USAGE` on `public`; DML on `watchdogs`, `alert_events`, `alert_scan_state` (alert_events DML including INSERT unchanged by migration 0054); `EXECUTE` on the SECURITY INVOKER trigger function `notify_alert_event()` (migration 0051); no access to `user_preferences` (migration 0054); `SELECT/UPDATE/DELETE` (never `INSERT`) on `push_subscriptions` (migration 0050: read subscriptions, update delivery stats, delete stale 404/410 rows); `SELECT` on `worker_heartbeats`, `station_history`, `station_channel_state_history`, `live_repeater_history`, `live_repeaters`, `ingest_runs`, `stations` (channel alerts read the current station row), and `bts_site_events` (migration 0044); no access to `admin_audit_log` or `admin_audit_log_id_seq` (migration 0052) or `api_request_log` or `api_request_log_id_seq` (migration 0053); `USAGE/SELECT` on sequences except those API-only sequences. No writes to `users` or `sessions`; no access to `watchdog_feed_tokens` (migration 0049); no history, BTS-event, or heartbeat writes. |
+| `rf_watchdog` | Watchdog | `CONNECT`; `USAGE` on `public`; DML on `watchdogs`, `alert_events`, `alert_scan_state` (alert_events DML including INSERT unchanged by migration 0054); `EXECUTE` on the SECURITY INVOKER trigger function `notify_alert_event()` (migration 0051); no access to `user_preferences` (migration 0054); `SELECT/UPDATE/DELETE` (never `INSERT`) on `push_subscriptions` (migration 0050: read subscriptions, update delivery stats, delete stale 404/410 rows); `SELECT` on `worker_heartbeats`, `station_history`, `station_channel_state_history`, `live_repeater_history`, `live_repeaters`, `ingest_runs`, `stations` (channel alerts read the current station row), `bts_site_events` (migration 0044), and `satellites` (migration 0055: TLE pass predictions; the bot never returns or logs TLE lines); no access to `admin_audit_log` or `admin_audit_log_id_seq` (migration 0052) or `api_request_log` or `api_request_log_id_seq` (migration 0053); `USAGE/SELECT` on sequences except those API-only sequences. No writes to `users` or `sessions`; no access to `watchdog_feed_tokens` (migration 0049); no history, BTS-event, or heartbeat writes. |
 | `rf_backup` | `pg_dump` | `CONNECT`; `USAGE` on `public`; `SELECT` on every public table, view, and materialized view; `USAGE/SELECT` on sequences. No writes, no `TEMP`. |
 | `rf_maint` | State-history backfill | `CONNECT`; `USAGE` on `public`; DML on `station_history`, `station_state_history`, `station_channel_state_history`, `network_site_state_history`, `alert_scan_state`; `TRUNCATE` on the three state-history tables; `SELECT` on `operators`, `station_history`, `network_sites`; `USAGE/SELECT` on sequences except the API-only `admin_audit_log_id_seq` (migration 0052) and `api_request_log_id_seq` (migration 0053); no access to `admin_audit_log` or `api_request_log`. No `TEMP`. |
 | `rf_bts_matcher` | DB-only derived `bts-matcher` worker | `CONNECT`; `USAGE` on `public`; `SELECT` on `network_sites`, `cell_sites`, `operators`, `spatial_ref_sys` (the PostGIS SRID catalog behind `ST_Transform`/`ST_ClusterDBSCAN`), `source_catalog`, `source_freshness`, `worker_catalog`, `worker_heartbeats` (the runtime upsert preserves `last_success_at`), `bts_operator_mnc_aliases` (SELECT only, migration 0042), `bts_match_overrides` (SELECT only, migration 0043), and `alert_scan_state` (SELECT only, migration 0044); `INSERT/UPDATE` on `worker_heartbeats`, `worker_runs`, `source_freshness`; `SELECT/INSERT/UPDATE/DELETE` on `bts_sites`, `bts_site_members`, `bts_site_aliases` (migration 0041); append-only `SELECT/INSERT/DELETE` on `bts_site_events` (migration 0044, never `UPDATE`); `USAGE` on `bts_site_members_id_seq`, `bts_site_events_id_seq`, and `worker_runs_id_seq` only. No DML on `network_sites`/`cell_sites`/`bts_operator_mnc_aliases`/`bts_match_overrides`/`alert_scan_state`/`spatial_ref_sys`, no `TEMP`, no other sequence privileges. |
@@ -329,6 +329,18 @@ state and user preferences:
   asserts the column-level allowlist, table-level denials, and PUBLIC ACLs. No
   new roles or sequences are introduced.
 
+Migration `0055_satellite_pass_watch.sql` adds nullable
+`watchdogs.satellite_norad_id` with foreign key
+`REFERENCES satellites(norad_cat_id) ON DELETE RESTRICT`,
+`satellite_min_elevation_deg` (`smallint NOT NULL DEFAULT 10`, 0–90), and
+`satellite_notify_before_min` (`smallint NOT NULL DEFAULT 15`, 0–180), widens
+`watchdogs_target_chk` with the satellite target, adds
+`watchdogs_satellite_chk` requiring `center_point` for a satellite target,
+creates partial index `watchdogs_satellite_idx`, extends
+`alert_events_entity_chk` with `SATELLITE`, and grants `rf_watchdog` `SELECT`
+on `satellites` (guarded by `pg_roles`); `rf_api` keeps its existing DML on
+`satellites` and `watchdogs`.
+
 ## Role convergence
 
 Every run creates a missing role with `\gexec` and converges an existing one
@@ -508,3 +520,41 @@ passwords, and `API_SERVER_BIN`. It never truncates the main database.
   `TRUNCATE`.
 - Production passwords live only in Coolify. Never commit an `.env` or
   `.secrets` file, and never reuse the local development values.
+
+## Satellite pass reminders and ICS export (migration 0055)
+
+Migration `0055_satellite_pass_watch.sql` extends the existing `watchdogs`
+table with satellite pass reminder configuration and grants the watchdog
+read-only access to satellite TLE rows:
+
+- `satellite_norad_id bigint` references `satellites(norad_cat_id)` (which is
+  UNIQUE) with `ON DELETE RESTRICT`, so deleting a catalog row cannot silently
+  turn a satellite watchdog into a different target. `satellite_min_elevation_deg`
+  is `smallint NOT NULL DEFAULT 10` (0–90), and `satellite_notify_before_min`
+  is `smallint NOT NULL DEFAULT 15` (0–180).
+- `watchdogs_target_chk` accepts a non-null satellite target;
+  `watchdogs_satellite_chk` requires `center_point` (the observer coordinates)
+  and bounded settings. The API rejects mixing a satellite target with
+  `station_id`, `bts_site_key`, `teryt_code`, or frequency targets
+  (`422 satellite_target_conflict`), validates the satellite exists
+  (`400 satellite_not_found`), and resets the satellite fields to defaults when
+  clearing the target.
+- Partial index `watchdogs_satellite_idx` covers `satellite_norad_id WHERE
+  satellite_norad_id IS NOT NULL` for the reminder scheduler.
+- `alert_events_entity_chk` accepts `SATELLITE` for `SATELLITE_PASS` alerts.
+- Grants: `rf_watchdog` gets `SELECT` on `satellites` for TLE pass predictions
+  and remains denied any write there (the bot never returns or logs TLE lines).
+  `rf_api` keeps its existing DML on `satellites` and `watchdogs`;
+  `rf_backup` keeps its generic `SELECT`; all other service roles and PUBLIC
+  keep their existing denials. `bootstrap-db-roles.sh` converges the grant and
+  `check-db-roles.sh` asserts the SELECT-only watchdog matrix, including an
+  explicit `satellites` assertion.
+- `check-schema.sql` verifies the new columns, defaults, FK, target/satellite
+  checks, partial index, and `SATELLITE` alert entity; `check-constraints.sql`
+  exercises defaults, observer requirement, range violations, SATELLITE entity
+  acceptance, and the restrictive FK behavior.
+
+The watchdog bot's reminder loop (`PASS_REMINDER_INTERVAL_SECS`, default 300,
+minimum 60) and the API's RFC 5545 `GET /api/v1/satellites/{norad_id}/passes.ics`
+endpoint use the shared `rf_engine::satellite_pass` implementation; see the
+root `README.md` for the full behavior.

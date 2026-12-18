@@ -23,7 +23,7 @@ use crate::models::{
     WatchdogQuery, WatchdogSummary, WatchdogUpdateRequest,
 };
 
-const KNOWN_EVENT_TYPES: [&str; 13] = [
+const KNOWN_EVENT_TYPES: [&str; 14] = [
     "STATION_NEW",
     "STATION_CHANGED",
     "STATION_EXPIRED",
@@ -37,6 +37,7 @@ const KNOWN_EVENT_TYPES: [&str; 13] = [
     "BTS_CHANGED",
     "BTS_MATCH_CHANGED",
     "BTS_EXPIRED",
+    "SATELLITE_PASS",
 ];
 
 const MAX_NAME_CHARS: usize = 100;
@@ -52,6 +53,10 @@ const MAX_CREATES_PER_WINDOW: i64 = 10;
 const QUIET_TIMEZONE: &str = "Europe/Warsaw";
 /// Default local hour for an enabled daily digest.
 const DEFAULT_DIGEST_HOUR: i16 = 8;
+/// Default minimum elevation for a satellite pass watchdog.
+const DEFAULT_SATELLITE_MIN_ELEVATION_DEG: i16 = 10;
+/// Default reminder lead time (minutes before AOS) for a satellite watchdog.
+const DEFAULT_SATELLITE_NOTIFY_BEFORE_MIN: i16 = 15;
 
 /// Atomically increments the per-user create counter and ensures it has a TTL.
 ///
@@ -339,6 +344,13 @@ fn validate_create(payload: WatchdogCreateRequest) -> Result<WatchdogValues, Api
         teryt_code: payload.teryt_code,
         station_id: payload.station_id,
         bts_site_key: payload.bts_site_key,
+        satellite_norad_id: payload.satellite_norad_id,
+        satellite_min_elevation_deg: payload
+            .satellite_min_elevation_deg
+            .unwrap_or(DEFAULT_SATELLITE_MIN_ELEVATION_DEG),
+        satellite_notify_before_min: payload
+            .satellite_notify_before_min
+            .unwrap_or(DEFAULT_SATELLITE_NOTIFY_BEFORE_MIN),
         freq_min_hz: payload.freq_min_hz,
         freq_max_hz: payload.freq_max_hz,
         event_types: payload.event_types,
@@ -371,6 +383,23 @@ fn apply_update(existing: &WatchdogRow, payload: WatchdogUpdateRequest) -> Watch
         bts_site_key: payload
             .bts_site_key
             .unwrap_or_else(|| existing.bts_site_key.clone()),
+        satellite_norad_id: payload
+            .satellite_norad_id
+            .unwrap_or(existing.satellite_norad_id),
+        satellite_min_elevation_deg: if payload.satellite_norad_id == Some(None) {
+            DEFAULT_SATELLITE_MIN_ELEVATION_DEG
+        } else {
+            payload
+                .satellite_min_elevation_deg
+                .unwrap_or(existing.satellite_min_elevation_deg)
+        },
+        satellite_notify_before_min: if payload.satellite_norad_id == Some(None) {
+            DEFAULT_SATELLITE_NOTIFY_BEFORE_MIN
+        } else {
+            payload
+                .satellite_notify_before_min
+                .unwrap_or(existing.satellite_notify_before_min)
+        },
         freq_min_hz: payload.freq_min_hz.unwrap_or(existing.freq_min_hz),
         freq_max_hz: payload.freq_max_hz.unwrap_or(existing.freq_max_hz),
         event_types: payload
@@ -409,6 +438,14 @@ async fn validate_target_existence(
         return Err(ApiError::bad_request_with_code(
             "bts_site_not_found",
             "bts_site_key does not reference an existing BTS site",
+        ));
+    }
+    if let Some(norad_id) = values.satellite_norad_id
+        && !watchdogs::satellite_exists(pool, norad_id).await?
+    {
+        return Err(ApiError::bad_request_with_code(
+            "satellite_not_found",
+            "satellite_norad_id does not reference an existing satellite",
         ));
     }
     Ok(())
@@ -485,6 +522,40 @@ fn validate_values(values: WatchdogValues) -> Result<WatchdogValues, ApiError> {
         ));
     }
 
+    if !(0..=90).contains(&values.satellite_min_elevation_deg) {
+        return Err(ApiError::bad_request(
+            "satellite_min_elevation_deg must be between 0 and 90",
+        ));
+    }
+    if !(0..=180).contains(&values.satellite_notify_before_min) {
+        return Err(ApiError::bad_request(
+            "satellite_notify_before_min must be between 0 and 180",
+        ));
+    }
+    if let Some(norad_id) = values.satellite_norad_id {
+        if norad_id <= 0 {
+            return Err(ApiError::bad_request(
+                "satellite_norad_id must be a positive integer",
+            ));
+        }
+        if center.is_none() {
+            return Err(ApiError::bad_request(
+                "satellite target requires center (observer coordinates)",
+            ));
+        }
+        if values.station_id.is_some()
+            || bts_site_key.is_some()
+            || teryt_code.is_some()
+            || values.freq_min_hz.is_some()
+            || values.freq_max_hz.is_some()
+        {
+            return Err(ApiError::unprocessable_with_code(
+                "satellite_target_conflict",
+                "satellite target cannot be combined with station, BTS, TERYT, or frequency targets",
+            ));
+        }
+    }
+
     if values.event_types.is_empty() {
         return Err(ApiError::bad_request(
             "event_types must contain at least one event type",
@@ -541,9 +612,10 @@ fn validate_values(values: WatchdogValues) -> Result<WatchdogValues, ApiError> {
         && values.freq_min_hz.is_none()
         && values.station_id.is_none()
         && bts_site_key.is_none()
+        && values.satellite_norad_id.is_none()
     {
         return Err(ApiError::bad_request(
-            "at least one of center, teryt_code, freq_min_hz, station_id, or bts_site_key is required",
+            "at least one of center, teryt_code, freq_min_hz, station_id, bts_site_key, or satellite_norad_id is required",
         ));
     }
 
@@ -554,6 +626,9 @@ fn validate_values(values: WatchdogValues) -> Result<WatchdogValues, ApiError> {
         center,
         radius_meters: values.radius_meters,
         teryt_code,
+        satellite_norad_id: values.satellite_norad_id,
+        satellite_min_elevation_deg: values.satellite_min_elevation_deg,
+        satellite_notify_before_min: values.satellite_notify_before_min,
         station_id: values.station_id,
         bts_site_key,
         freq_min_hz: values.freq_min_hz,
@@ -715,6 +790,9 @@ mod tests {
             teryt_code: None,
             station_id: None,
             bts_site_key: None,
+            satellite_norad_id: None,
+            satellite_min_elevation_deg: 10,
+            satellite_notify_before_min: 15,
             freq_min_hz: None,
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
@@ -951,6 +1029,10 @@ mod tests {
             station_name: None,
             bts_site_key: None,
             bts_operator_key: None,
+            satellite_norad_id: None,
+            satellite_name: None,
+            satellite_min_elevation_deg: 10,
+            satellite_notify_before_min: 15,
             freq_min_hz: None,
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
@@ -977,6 +1059,9 @@ mod tests {
                 teryt_code: None,
                 station_id: None,
                 bts_site_key: None,
+                satellite_norad_id: None,
+                satellite_min_elevation_deg: None,
+                satellite_notify_before_min: None,
                 freq_min_hz: None,
                 freq_max_hz: None,
                 event_types: None,
@@ -1004,6 +1089,9 @@ mod tests {
                 teryt_code: None,
                 station_id: None,
                 bts_site_key: None,
+                satellite_norad_id: None,
+                satellite_min_elevation_deg: None,
+                satellite_notify_before_min: None,
                 freq_min_hz: None,
                 freq_max_hz: None,
                 event_types: None,
@@ -1039,6 +1127,9 @@ mod tests {
             teryt_code: None,
             station_id: None,
             bts_site_key: None,
+            satellite_norad_id: None,
+            satellite_min_elevation_deg: None,
+            satellite_notify_before_min: None,
             freq_min_hz: None,
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],

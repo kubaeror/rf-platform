@@ -589,7 +589,8 @@ DECLARE
         'watchdogs:watchdogs_quiet_range_chk',
         'watchdogs:watchdogs_quiet_diff_chk',
         'watchdogs:watchdogs_quiet_tz_chk',
-        'watchdogs:watchdogs_digest_hour_chk'
+        'watchdogs:watchdogs_digest_hour_chk',
+        'watchdogs:watchdogs_satellite_chk'
     ];
     tbl text;
     con text;
@@ -1514,9 +1515,9 @@ BEGIN
           AND (
               SELECT array_agg(m[1] ORDER BY m[1])
               FROM regexp_matches(pg_get_constraintdef(c.oid), '''([A-Z_]+)''', 'g') AS m
-          ) = ARRAY['BTS_SITE', 'CHANNEL', 'REPEATER', 'STATION', 'TEST']
+          ) = ARRAY['BTS_SITE', 'CHANNEL', 'REPEATER', 'SATELLITE', 'STATION', 'TEST']
     ) THEN
-        RAISE EXCEPTION 'alert_events_entity_chk must allow STATION, CHANNEL, REPEATER, TEST, and BTS_SITE only';
+        RAISE EXCEPTION 'alert_events_entity_chk must allow STATION, CHANNEL, REPEATER, TEST, BTS_SITE, and SATELLITE only';
     END IF;
 
     IF NOT EXISTS (
@@ -9541,6 +9542,124 @@ BEGIN
           AND (t.tgtype & 16) = 16
     ) THEN
         RAISE EXCEPTION 'missing BEFORE UPDATE trigger user_preferences_set_updated_at on user_preferences';
+    END IF;
+END
+$$;
+
+
+-- 0055: satellite pass watchdogs. A satellite target is nullable; min
+-- elevation and reminder lead time default to 10/15 and are bounded; the
+-- observer is stored in center_point. The FK references satellites(norad_cat_id)
+-- with ON DELETE RESTRICT, alert events accept SATELLITE, and rf_watchdog may
+-- SELECT satellites for the reminder scheduler.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'watchdogs:satellite_norad_id:bigint:YES',
+        'watchdogs:satellite_min_elevation_deg:smallint:NO',
+        'watchdogs:satellite_notify_before_min:smallint:NO'
+    ];
+    tbl text;
+    col text;
+    expected_type text;
+    expected_nullable text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        col := split_part(spec, ':', 2);
+        expected_type := split_part(spec, ':', 3);
+        expected_nullable := split_part(spec, ':', 4);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public'
+              AND c.table_name = tbl
+              AND c.column_name = col
+              AND c.data_type = expected_type
+              AND c.is_nullable = expected_nullable
+        ) THEN
+            RAISE EXCEPTION '%.% must be % nullable=%',
+                tbl, col, expected_type, expected_nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'watchdogs'
+          AND column_name = 'satellite_min_elevation_deg'
+          AND column_default = '10'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs.satellite_min_elevation_deg must default to 10';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'watchdogs'
+          AND column_name = 'satellite_notify_before_min'
+          AND column_default = '15'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs.satellite_notify_before_min must default to 15';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'watchdogs_satellite_norad_id_fkey'
+          AND conrelid = to_regclass('public.watchdogs')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.satellites')
+          AND confdeltype = 'r'
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (satellite_norad_id) REFERENCES satellites(norad_cat_id) ON DELETE RESTRICT%'
+    ) THEN
+        RAISE EXCEPTION 'missing foreign key watchdogs.satellite_norad_id -> satellites(norad_cat_id) with ON DELETE RESTRICT';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'watchdogs_target_chk'
+          AND conrelid = to_regclass('public.watchdogs')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%satellite_norad_id IS NOT NULL%'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs_target_chk must accept a satellite target';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'watchdogs_satellite_chk'
+          AND conrelid = to_regclass('public.watchdogs')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%satellite_norad_id IS NULL%'
+          AND pg_get_constraintdef(oid) ILIKE '%center_point IS NOT NULL%'
+          AND pg_get_constraintdef(oid) ILIKE '%satellite_min_elevation_deg >= 0%'
+          AND pg_get_constraintdef(oid) ILIKE '%satellite_min_elevation_deg <= 90%'
+          AND pg_get_constraintdef(oid) ILIKE '%satellite_notify_before_min >= 0%'
+          AND pg_get_constraintdef(oid) ILIKE '%satellite_notify_before_min <= 180%'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs_satellite_chk must require observer center and bounded satellite settings';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'watchdogs_satellite_idx'
+          AND tc.relname = 'watchdogs'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND i.indpred IS NOT NULL
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'satellite_norad_id'
+          AND pg_get_expr(i.indpred, i.indrelid) ILIKE '%satellite_norad_id IS NOT NULL%'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs_satellite_idx must be a partial index on (satellite_norad_id) WHERE satellite_norad_id IS NOT NULL';
     END IF;
 END
 $$;

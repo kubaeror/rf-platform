@@ -161,7 +161,6 @@ dependencies = [
  "rf-engine",
  "serde",
  "serde_json",
- "sgp4",
  "sha2",
  "sqlx",
  "thiserror",
@@ -2801,8 +2800,11 @@ dependencies = [
 name = "rf-engine"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "core-models",
  "csv",
+ "serde",
+ "sgp4",
  "thiserror",
 ]
 
@@ -4220,6 +4222,7 @@ dependencies = [
  "dotenvy",
  "hex",
  "reqwest",
+ "rf-engine",
  "sad-web-push",
  "serde_json",
  "sha2",

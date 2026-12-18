@@ -2707,4 +2707,86 @@ BEGIN
   END IF;
 END $$;
 
+
+-- 0055 satellite pass watchdogs: defaults, observer requirement, bounded
+-- elevation/lead window, SATELLITE alert entity, and restrictive FK.
+DO $$
+DECLARE
+  v_user uuid;
+  v_watchdog uuid;
+  v_satellite constant bigint := 995501;
+BEGIN
+  INSERT INTO users (username, password_hash, role)
+  VALUES ('satellite-pass-watchdog-check', 'not-a-real-hash', 'user')
+  RETURNING id INTO v_user;
+
+  INSERT INTO satellites (norad_cat_id, name)
+  VALUES (v_satellite, 'Check satellite');
+
+  INSERT INTO watchdogs
+      (user_id, name, channel_type, target_endpoint, center_point,
+       satellite_norad_id, event_types)
+  VALUES
+      (v_user, 'Satellite check', 'DISCORD_WEBHOOK',
+       'https://discord.com/api/webhooks/1/token',
+       ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography,
+       v_satellite, ARRAY['SATELLITE_PASS'])
+  RETURNING id INTO v_watchdog;
+
+  IF NOT EXISTS (
+      SELECT 1
+      FROM watchdogs
+      WHERE id = v_watchdog
+        AND satellite_min_elevation_deg = 10
+        AND satellite_notify_before_min = 15
+  ) THEN
+    RAISE EXCEPTION 'satellite watchdog defaults are incomplete';
+  END IF;
+
+  BEGIN
+    INSERT INTO watchdogs
+        (user_id, name, channel_type, target_endpoint, satellite_norad_id,
+         event_types)
+    VALUES
+        (v_user, 'Satellite without observer', 'DISCORD_WEBHOOK',
+         'https://discord.com/api/webhooks/1/token', v_satellite,
+         ARRAY['SATELLITE_PASS']);
+    RAISE EXCEPTION 'satellite watchdog without observer center accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    UPDATE watchdogs
+    SET satellite_min_elevation_deg = 91
+    WHERE id = v_watchdog;
+    RAISE EXCEPTION 'satellite min elevation above 90 accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    UPDATE watchdogs
+    SET satellite_notify_before_min = 181
+    WHERE id = v_watchdog;
+    RAISE EXCEPTION 'satellite notify lead above 180 accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO alert_events
+      (watchdog_id, user_id, event_type, entity_type, entity_id, title, body,
+       dedupe_key)
+  VALUES
+      (v_watchdog, v_user, 'SATELLITE_PASS', 'SATELLITE', '995501',
+       'Przelot satelity', 'Test satellite pass alert', repeat('e', 64));
+
+  BEGIN
+    DELETE FROM satellites WHERE norad_cat_id = v_satellite;
+    RAISE EXCEPTION 'deleting a satellite referenced by a watchdog succeeded';
+  EXCEPTION WHEN restrict_violation THEN
+    NULL;
+  END;
+END $$;
+
 ROLLBACK;
