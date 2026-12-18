@@ -162,7 +162,8 @@ rf-platform/
     │   ├── 0047_watchdog_targets.sql
     │   ├── 0048_watchdog_schedule_digest.sql
     │   ├── 0049_watchdog_feed_tokens.sql
-    │   └── 0050_webpush_subscriptions.sql
+    │   ├── 0050_webpush_subscriptions.sql
+    │   └── 0051_realtime_notify.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -847,7 +848,11 @@ The runtime image:
 - sends `Strict-Transport-Security: max-age=31536000; includeSubDomains` when
   the request arrived over HTTPS (`X-Forwarded-Proto: https`) and omits it for
   plain HTTP;
-- proxies `/api/`, `/health`, and `/ready` to `API_UPSTREAM`.
+- proxies `/api/`, `/health`, and `/ready` to `API_UPSTREAM`;
+- proxies `/api/v1/events/stream` with `proxy_buffering off`, `proxy_cache off`,
+  and one-hour read/send timeouts so SSE alerts stream immediately without
+  buffering; the API sends `X-Accel-Buffering: no` and leaves
+  `text/event-stream` uncompressed.
 
 Brotli is not enabled. The deployed `nginx:alpine` base is Nginx 1.31.8. An
 attempt to pin `nginx:1.30.6-alpine` found that Alpine 3.24.4's image ships
@@ -972,7 +977,7 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0050` (`EXPECTED_SCHEMA_VERSION` 50).
+The current schema is migration `0051` (`EXPECTED_SCHEMA_VERSION` 51).
 Migration `0045` adds only read-path indexes for the changes feed and
 historical station diff (snapshot/date/station indexes on the state-history
 tables and `bts_site_events`; no grant changes). Migration `0046` adds the
@@ -991,7 +996,14 @@ PUBLIC; no new roles or sequences). Migration `0050` adds the API-owned
 `push_subscriptions` table (per-user WebPush endpoints with browser keys and
 delivery statistics: `rf_api` DML, `rf_watchdog` SELECT/UPDATE/DELETE without
 INSERT, `rf_backup` SELECT, explicit denial for every other service role and
-PUBLIC; no new roles or sequences).
+PUBLIC; no new roles or sequences). Migration `0051` adds the real-time alert
+NOTIFY trigger: `notify_alert_event()` is a SECURITY INVOKER trigger function
+on `alert_events` (AFTER INSERT and AFTER UPDATE OF status) that publishes the
+small public alert envelope on `rf_alert_events` (id, user_id, watchdog_id,
+event_type, entity_type, entity_id, status, title, created_at; never body,
+payload, dedupe_key, or endpoints). PUBLIC EXECUTE is revoked and only
+`rf_api` and `rf_watchdog` may execute it; table grants and roles are
+unchanged.
 The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
 rows, and the `/admin/data-status` worker list has the same 39 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
@@ -1615,7 +1627,7 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0050`
+secrets and must never be baked into the image or CI. Deploy migration `0051`
 first, then the API/frontend release, then the twenty-four deployable Phase B/C
 worker apps (including `rf-bts-matcher` with `WORKER_SOURCE=bts-matcher` — the
 DB-only derived matcher, image-only, key-free, no `OPENCELLID_API_KEY`). Deploy
@@ -2682,6 +2694,7 @@ stops when the tab is hidden.
 | `POST` | `/api/v1/push/subscriptions` | Register or refresh `{ endpoint, keys: { p256dh, auth }, user_agent? }`; `201` summary. `503 webpush_not_configured` when VAPID is disabled, `422 invalid_push_subscription` for a non-HTTPS/non-allowlisted endpoint or invalid keys, and `409 push_subscription_limit_reached` above 10 subscriptions per user. Requires session auth and CSRF. |
 | `DELETE` | `/api/v1/push/subscriptions/{id}` | Delete an owned subscription; `204`; another user's id is `404`. Requires session auth and CSRF. |
 | `POST` | `/api/v1/push/unsubscribe` | Delete the caller's subscription by `{ endpoint }` for logout; `204` idempotent. Requires session auth and CSRF. |
+| `GET` | `/api/v1/events/stream` | Authenticated SSE stream (`text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`, never compressed): first `event: ready` with `{"connected":true}`, then `event: alert` with the caller's own alerts `{ id, watchdog_id, event_type, entity_type, entity_id, status, title, created_at }` (no `user_id`, `body`, `payload`, `dedupe_key`, or endpoints); slow consumers receive `event: lagged` with `{}`; 15 s keep-alive comments. Requires session auth. |
 
 Create/update accepts `name`, `channel_type` (`DISCORD_WEBHOOK`, `TELEGRAM`, or
 `WEBPUSH`),
@@ -2713,6 +2726,27 @@ registered push subscriptions. Summaries include `station_id`,
 selecting raw source payloads. For Discord/Telegram `target_endpoint` is
 returned only to the owner and is masked for other admins. Alert-event
 responses never include endpoints, payloads, or dedupe keys.
+
+### Real-time alert stream (SSE)
+
+`GET /api/v1/events/stream` keeps an authenticated same-origin `EventSource`
+open for the signed-in user. The API process runs one PostgreSQL `PgListener`
+(`spawn_alert_listener`, started in `main` and never in test `app()`) that
+subscribes to the `rf_alert_events` channel and reconnects with exponential
+backoff from 1 s to 30 s on errors. The 0051 trigger emits only the small
+public alert envelope on inserts and status changes; the listener parses it
+into `AlertNotification` and publishes to an in-process broadcast hub
+(capacity 256). On connect the stream sends `event: ready` with
+`data: {"connected":true}`; matching alerts are filtered by `user_id` before
+serialization into `AlertStreamEvent` (no `user_id`, `body`, `payload`,
+`dedupe_key`, or endpoint), slow receivers get `event: lagged` with
+`data: {}`, and keep-alive comments (`keep-alive`) are sent every 15 s.
+Responses are
+`text/event-stream` with `Cache-Control: no-cache` and
+`X-Accel-Buffering: no`; the compression layer explicitly excludes
+`text/event-stream` so streams are never gzipped or buffered. The frontend
+Nginx location disables proxy buffering/cache and extends the read/send
+timeouts to 1 h.
 
 ### WebPush delivery and security
 

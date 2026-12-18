@@ -2678,6 +2678,42 @@ pub struct AlertEventSummary {
     pub created_at: DateTime<Utc>,
 }
 
+/// One alert notification parsed from the `rf_alert_events` PostgreSQL NOTIFY
+/// payload.
+///
+/// The trigger sends only this small envelope; `body`, `payload`, `dedupe_key`,
+/// and watchdog endpoints are never part of the channel payload. `user_id` is
+/// used for in-memory fan-out filtering and is removed before serialization to
+/// SSE clients.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlertNotification {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub watchdog_id: Uuid,
+    pub event_type: String,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub status: String,
+    pub title: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// The public per-user SSE alert event shape.
+///
+/// Deliberately omits `user_id`, `body`, `payload`, `dedupe_key`, and any
+/// watchdog endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlertStreamEvent {
+    pub id: Uuid,
+    pub watchdog_id: Uuid,
+    pub event_type: String,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub status: String,
+    pub title: String,
+    pub created_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct WatchdogQuery {
     pub all: Option<bool>,

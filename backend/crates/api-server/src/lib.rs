@@ -3,6 +3,7 @@ pub mod auth;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod events;
 pub mod export;
 pub mod export_datasets;
 pub mod manual_store;
@@ -22,6 +23,7 @@ use axum::response::{Json, Response};
 use axum::routing::get;
 use serde_json::{Value, json};
 use tower_http::compression::CompressionLayer;
+use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
 use tower_http::trace::TraceLayer;
 
 pub use auth::{
@@ -38,7 +40,7 @@ pub use models::{CurrentUser, Role};
 /// `/ready` refuses to report ready while the database is behind it, so an API
 /// is never sent traffic against an older schema. Update this constant in the
 /// same change that adds a migration under `backend/migrations`.
-pub const EXPECTED_SCHEMA_VERSION: i64 = 50;
+pub const EXPECTED_SCHEMA_VERSION: i64 = 51;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -46,6 +48,7 @@ pub struct AppState {
     pub redis: deadpool_redis::Pool,
     pub config: Arc<ApiConfig>,
     pub manual_store: manual_store::ManualImportStore,
+    pub events: events::EventHub,
 }
 
 impl AppState {
@@ -86,6 +89,7 @@ impl AppState {
                 .expect("redis pool"),
             config,
             manual_store: manual_store::ManualImportStore::in_memory(),
+            events: events::EventHub::default(),
         }
     }
 }
@@ -124,6 +128,7 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::satellites::router())
         .merge(routes::propagation::router())
         .merge(routes::watchdogs::router())
+        .merge(routes::events::router())
         .merge(routes::watchdog_feed::management_router())
         .merge(routes::push::router())
         .merge(routes::environment::router())
@@ -144,7 +149,13 @@ pub fn app(state: AppState) -> Router {
         .merge(protected)
         .with_state(state)
         .layer(TraceLayer::new_for_http())
-        .layer(CompressionLayer::new())
+        // SSE must stream unbuffered: never compress text/event-stream even
+        // when a client offers gzip/br. DefaultPredicate already excludes SSE;
+        // combining with NotForContentType::SSE makes the requirement explicit.
+        .layer(
+            CompressionLayer::new()
+                .compress_when(DefaultPredicate::new().and(NotForContentType::SSE)),
+        )
         .layer(middleware::from_fn(no_store_json))
 }
 

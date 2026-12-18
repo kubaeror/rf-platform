@@ -14,6 +14,7 @@ pub mod changes;
 pub mod chirp;
 pub mod data_sources;
 pub mod environment;
+pub mod events;
 pub mod exports;
 pub mod external;
 pub mod infra;

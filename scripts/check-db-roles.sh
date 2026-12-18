@@ -267,9 +267,9 @@ BEGIN
         END IF;
     END LOOP;
 
-    -- The history triggers must stay SECURITY INVOKER exactly as the migrations
-    -- define them, and PUBLIC must not be able to call them from a temporary
-    -- table trigger.
+    -- History and alert-notify trigger functions must stay SECURITY INVOKER
+    -- exactly as the migrations define them, and PUBLIC must not be able to
+    -- call them from a temporary table trigger.
     IF EXISTS (
         SELECT 1
         FROM pg_proc p
@@ -284,7 +284,8 @@ BEGIN
         'record_station_state',
         'record_station_channel_state',
         'record_network_site_state',
-        'record_station_source_state'
+        'record_station_source_state',
+        'notify_alert_event'
     ] LOOP
         IF NOT EXISTS (
             SELECT 1
@@ -311,6 +312,32 @@ BEGIN
         ) THEN
             failures := failures || format(
                 'PUBLIC must not EXECUTE trigger function %s', function_name
+            );
+        END IF;
+    END LOOP;
+
+    -- 0051 alert notify trigger: only the trusted alert writers (API and
+    -- watchdog) may execute it; every other service role stays denied.
+    FOREACH role_name IN ARRAY ARRAY['rf_api', 'rf_watchdog'] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        IF NOT has_function_privilege(
+            role_name, 'public.notify_alert_event()', 'EXECUTE'
+        ) THEN
+            failures := failures || format(
+                '%s must have EXECUTE on notify_alert_event()', role_name
+            );
+        END IF;
+    END LOOP;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_ingestor', 'rf_live', 'rf_backup', 'rf_maint', 'rf_bts_matcher'
+    ] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        IF has_function_privilege(
+            role_name, 'public.notify_alert_event()', 'EXECUTE'
+        ) THEN
+            failures := failures || format(
+                '%s must not have EXECUTE on notify_alert_event()', role_name
             );
         END IF;
     END LOOP;

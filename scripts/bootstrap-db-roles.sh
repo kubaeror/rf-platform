@@ -417,6 +417,13 @@ GRANT EXECUTE ON FUNCTION
     public.record_network_site_state(),
     public.record_station_source_state()
 TO rf_api, rf_ingestor;
+-- 0051 alert notify trigger: SECURITY INVOKER and only pg_notify. The API and
+-- watchdog write alert_events and need EXECUTE; PUBLIC and all other service
+-- roles stay denied so a temporary-table trigger cannot invoke it.
+REVOKE EXECUTE ON FUNCTION public.notify_alert_event() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.notify_alert_event() TO rf_api, rf_watchdog;
+REVOKE EXECUTE ON FUNCTION public.notify_alert_event() FROM
+    rf_ingestor, rf_live, rf_backup, rf_maint, rf_bts_matcher;
 SQL
 
 echo "database roles bootstrapped"

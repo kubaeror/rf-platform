@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0050_webpush_subscriptions.sql.
+-- 0051_realtime_notify.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -8759,6 +8759,84 @@ BEGIN
     IF (SELECT count(*) FROM worker_catalog) <> 39 THEN
         RAISE EXCEPTION 'expected 39 worker_catalog rows, found %',
             (SELECT count(*) FROM worker_catalog);
+    END IF;
+END
+$$;
+
+-- 0051: real-time alert NOTIFY trigger. The function is SECURITY INVOKER,
+-- emits only the public alert envelope on rf_alert_events, and the two
+-- AFTER triggers cover inserts and status changes on alert_events.
+DO $$
+DECLARE
+    fn_oid oid := to_regprocedure('public.notify_alert_event()');
+    fn_def text;
+    status_attnum smallint;
+BEGIN
+    IF fn_oid IS NULL THEN
+        RAISE EXCEPTION 'missing function notify_alert_event()';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE p.oid = fn_oid
+          AND n.nspname = 'public'
+          AND p.prorettype = 'trigger'::regtype
+          AND NOT p.prosecdef
+    ) THEN
+        RAISE EXCEPTION 'notify_alert_event() must be a SECURITY INVOKER trigger function';
+    END IF;
+
+    fn_def := pg_get_functiondef(fn_oid);
+    IF fn_def NOT LIKE '%pg_notify%'
+       OR fn_def NOT LIKE '%rf_alert_events%'
+       OR fn_def NOT LIKE '%NEW.user_id%'
+       OR fn_def NOT LIKE '%NEW.watchdog_id%'
+       OR fn_def NOT LIKE '%NEW.entity_id%'
+       OR fn_def NOT LIKE '%NEW.created_at%'
+    THEN
+        RAISE EXCEPTION 'notify_alert_event() must publish the public alert envelope on rf_alert_events';
+    END IF;
+    IF fn_def ~* '(NEW\.(body|payload|dedupe_key)|target_endpoint)' THEN
+        RAISE EXCEPTION 'notify_alert_event() must not copy body, payload, dedupe_key, or endpoint data';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger t
+        WHERE t.tgname = 'alert_events_notify_insert'
+          AND t.tgrelid = to_regclass('public.alert_events')
+          AND NOT t.tgisinternal
+          AND t.tgfoid = fn_oid
+          AND (t.tgtype & 1) = 1   -- FOR EACH ROW
+          AND (t.tgtype & 2) = 0   -- AFTER
+          AND (t.tgtype & 4) = 4   -- INSERT
+          AND t.tgattr = ''::int2vector
+    ) THEN
+        RAISE EXCEPTION 'missing AFTER INSERT trigger alert_events_notify_insert on public.alert_events';
+    END IF;
+
+    SELECT attnum::smallint INTO status_attnum
+    FROM pg_attribute
+    WHERE attrelid = to_regclass('public.alert_events')
+      AND attname = 'status'
+      AND NOT attisdropped;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger t
+        WHERE t.tgname = 'alert_events_notify_update'
+          AND t.tgrelid = to_regclass('public.alert_events')
+          AND NOT t.tgisinternal
+          AND t.tgfoid = fn_oid
+          AND (t.tgtype & 1) = 1   -- FOR EACH ROW
+          AND (t.tgtype & 2) = 0   -- AFTER
+          AND (t.tgtype & 16) = 16 -- UPDATE
+          AND t.tgattr IS NOT NULL
+          AND t.tgattr::text = status_attnum::text
+    ) THEN
+        RAISE EXCEPTION 'missing AFTER UPDATE OF status trigger alert_events_notify_update on public.alert_events';
     END IF;
 END
 $$;
