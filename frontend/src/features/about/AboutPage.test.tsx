@@ -296,6 +296,18 @@ describe('AboutPage', () => {
       screen.getByText(/rf-cache-YYYYMMDD\.json/i),
     ).toBeInTheDocument()
     expect(
+      screen.getByRole('heading', {
+        level: 3,
+        name: 'Mapa offline niedostępna',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/kafelki mapy nie są zapisywane offline/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/unikalnego User-Agent aplikacji.*przeglądarka nie pozwala ustawić/i),
+    ).toBeInTheDocument()
+    expect(
       screen.getByRole('heading', { level: 3, name: 'Log zapytań API' }),
     ).toBeInTheDocument()
     expect(

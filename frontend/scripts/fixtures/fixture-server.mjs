@@ -705,6 +705,32 @@ function pbfPacked(field, values) {
   )
 }
 
+/** Encode one MVT point tile with string properties. */
+function fixturePointTile(layerName, x, y, properties) {
+  const keys = Object.keys(properties)
+  const values = keys.map((key) => String(properties[key]))
+  const tags = keys.flatMap((_, index) => [index, index])
+  // MVT geometry coordinates are zigzag-encoded deltas from the cursor.
+  const geometry = pbfPacked(4, [9, x * 2, y * 2])
+  const feature = Buffer.concat([
+    pbfVarint(1, 1),
+    pbfPacked(2, tags),
+    pbfVarint(3, 1),
+    geometry,
+  ])
+  const layer = Buffer.concat([
+    pbfVarint(15, 2),
+    pbfLengthDelimited(1, Buffer.from(layerName)),
+    pbfLengthDelimited(2, feature),
+    ...keys.map((key) => pbfLengthDelimited(3, Buffer.from(key))),
+    ...values.map((value) =>
+      pbfLengthDelimited(4, pbfLengthDelimited(1, Buffer.from(value))),
+    ),
+    pbfVarint(5, 4096),
+  ])
+  return pbfLengthDelimited(3, layer)
+}
+
 /**
  * Valid one-feature Mapbox Vector Tile for the fixture `bts_clusters` layer:
  * a POINT at the tile centre with `{ count: 3 }`. MapLibre can render the
@@ -727,6 +753,26 @@ function fixtureBtsClusterTile() {
     pbfVarint(5, 4096),
   ])
   return pbfLengthDelimited(3, layer)
+}
+
+/**
+ * One network-site point at Warsaw (52.2297, 21.0122) for the z11 tile
+ * 1143/674. E2E navigates to that camera and clicks the canvas centre to
+ * exercise the generic map popup and its context links without touching the
+ * default country-level fixture view (z5 tiles remain empty).
+ */
+function fixtureNetworkSiteTile(z, x, y) {
+  if (z !== 11 || x !== 1143 || y !== 674) {
+    return Buffer.alloc(0)
+  }
+
+  return fixturePointTile('network_sites', 2196, 1464, {
+    site_ref: 'FIX-WAW',
+    site_category: 'BTS',
+    network_type: 'LTE',
+    status: 'ACTIVE',
+    location_name: 'Warszawa',
+  })
 }
 
 function fixtureMapStyle(theme) {
@@ -1431,13 +1477,22 @@ async function handleApi(request, response, url) {
 
   // --- Map tiles & map data ----------------------------------------------
   if (path.startsWith('/api/v1/map/tiles/')) {
-    const layerMatch = /^\/api\/v1\/map\/tiles\/([^/]+)\//.exec(path)
-    const layer = layerMatch?.[1]
+    const tileMatch =
+      /^\/api\/v1\/map\/tiles\/([^/]+)\/(\d+)\/(\d+)\/(\d+)\.mvt$/.exec(path)
+    const layer = tileMatch?.[1]
     // `bts_clusters` carries one count point so the fixture cluster layer
-    // exercises geometry/symbol rendering; all other layers return an empty
-    // valid protobuf message.
+    // exercises geometry/symbol rendering; `network_sites` serves one Warsaw
+    // point at z11 for popup/context-link e2e; all other tiles are empty.
     const body =
-      layer === 'bts_clusters' ? fixtureBtsClusterTile() : Buffer.alloc(0)
+      layer === 'bts_clusters'
+        ? fixtureBtsClusterTile()
+        : layer === 'network_sites'
+          ? fixtureNetworkSiteTile(
+              Number(tileMatch?.[2]),
+              Number(tileMatch?.[3]),
+              Number(tileMatch?.[4]),
+            )
+          : Buffer.alloc(0)
     response.writeHead(200, {
       'Content-Type': 'application/vnd.mapbox-vector-tile',
       'Content-Length': body.length,

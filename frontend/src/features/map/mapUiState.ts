@@ -111,6 +111,8 @@ export interface MapFilters {
   showBtsHeatmap: boolean
   /** CelesTrak SGP4 positions; default off, current-state only, z >= 4. */
   showSatellitePositions: boolean
+  /** Data-independent Maidenhead locator overlay; default off, allowed in as_of. */
+  showMaidenheadGrid: boolean
   showLabels: boolean
 }
 
@@ -211,6 +213,7 @@ export function createDefaultMapFilters(): MapFilters {
     showBtsClusters: false,
     showBtsHeatmap: false,
     showSatellitePositions: false,
+    showMaidenheadGrid: false,
     showLabels: true,
   }
 }

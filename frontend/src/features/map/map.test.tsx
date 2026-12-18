@@ -333,6 +333,7 @@ const EMPTY_FILTERS: MapFilters = {
   showBtsClusters: true,
   showBtsHeatmap: true,
   showSatellitePositions: true,
+  showMaidenheadGrid: false,
   showLabels: true,
 }
 
@@ -518,6 +519,10 @@ beforeEach(() => {
     setData: vi.fn(),
   }
   mocks.sources[OVERLAY_SOURCE_IDS.drapHaf] = {
+    setTiles: vi.fn(),
+    setData: vi.fn(),
+  }
+  mocks.sources[OVERLAY_SOURCE_IDS.maidenheadGrid] = {
     setTiles: vi.fn(),
     setData: vi.fn(),
   }
@@ -802,6 +807,9 @@ describe('MapView', () => {
     expect(options.fitBoundsOptions).toEqual({ padding: 24 })
     expect(options.center).toBeUndefined()
     expect(options.zoom).toBeUndefined()
+    expect(options.canvasContextAttributes).toEqual({
+      preserveDrawingBuffer: true,
+    })
   })
 
   it('waits for style.load before adding sources, layers, and handlers', async () => {
@@ -2671,6 +2679,40 @@ describe('MapView', () => {
     expect(html).toContain('<dt>Status</dt><dd>Aktywna</dd>')
     expect(html).toContain('Warszawa Centrum')
     expect(mocks.popup.addTo).toHaveBeenCalledWith(mocks.map)
+  })
+
+  it('includes external context links in map popups with a point', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          site_ref: 'SITE-1',
+          site_category: 'BTS',
+          status: 'ACTIVE',
+          location_name: 'Warszawa',
+        },
+        geometry: { type: 'Point', coordinates: [21.0122, 52.2297] },
+        layer: { id: LAYER_IDS.networkSiteCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 50.0, lng: 19.0 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('Linki zewnętrzne')
+    expect(html).toContain(
+      'href="https://gpsjam.org/?lat=52.22970&amp;lon=21.01220&amp;z=7"',
+    )
+    expect(html).toContain('target="_blank"')
+    expect(html).toContain('rel="noopener noreferrer"')
+    expect(html).toContain(
+      'aria-label="GPSJam — zakłócenia GNSS (otwiera nową kartę)"',
+    )
+    expect(html).not.toContain('javascript:')
   })
 
   it('opens a hotspot popup with provenance and licence', async () => {
@@ -6953,5 +6995,210 @@ describe('MapView theme, palette, controls, accessibility and failures', () => {
     expect(html).toContain('&quot;Quoted&quot; &#39;single&#39;')
     expect(html).not.toContain('<script>')
     expect(html).not.toContain('<b>')
+  })
+})
+
+
+describe('Maidenhead grid overlay', () => {
+  it('keeps the toggle default off', () => {
+    expect(createDefaultMapFilters().showMaidenheadGrid).toBe(false)
+  })
+
+  it('adds the GeoJSON source and layers only when enabled, updates on moveend, and removes them cleanly', async () => {
+    const props = makeProps({
+      filters: { ...EMPTY_FILTERS, showMaidenheadGrid: false },
+    })
+    const { rerender } = render(<MapView {...props} />)
+    await waitForMap()
+
+    expect(mocks.map.addSource).not.toHaveBeenCalledWith(
+      OVERLAY_SOURCE_IDS.maidenheadGrid,
+      expect.anything(),
+    )
+    expect(mocks.map.addLayer).not.toHaveBeenCalledWith(
+      expect.objectContaining({ id: LAYER_IDS.maidenheadGridLines }),
+    )
+    expect(mocks.map.addLayer).not.toHaveBeenCalledWith(
+      expect.objectContaining({ id: LAYER_IDS.maidenheadGridLabels }),
+    )
+
+    rerender(
+      <MapView
+        {...props}
+        filters={{ ...EMPTY_FILTERS, showMaidenheadGrid: true }}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.addSource).toHaveBeenCalledWith(
+        OVERLAY_SOURCE_IDS.maidenheadGrid,
+        expect.objectContaining({ type: 'geojson' }),
+      )
+      expect(mocks.map.addLayer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: LAYER_IDS.maidenheadGridLines,
+          type: 'line',
+          source: OVERLAY_SOURCE_IDS.maidenheadGrid,
+        }),
+      )
+      expect(mocks.map.addLayer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: LAYER_IDS.maidenheadGridLabels,
+          type: 'symbol',
+          source: OVERLAY_SOURCE_IDS.maidenheadGrid,
+        }),
+      )
+    })
+
+    const source = mocks.sources[OVERLAY_SOURCE_IDS.maidenheadGrid]!
+    await waitFor(() => {
+      expect(source.setData).toHaveBeenCalled()
+    })
+    const initialData = source.setData.mock.calls.at(-1)?.[0] as {
+      features: Array<{
+        geometry: { type: string }
+        properties?: { label?: string; id?: string }
+      }>
+    }
+    expect(initialData.features.length).toBeGreaterThan(0)
+    expect(
+      initialData.features.some(
+        (feature) =>
+          feature.geometry.type === 'LineString' &&
+          feature.properties?.id,
+      ),
+    ).toBe(true)
+    expect(
+      initialData.features.some(
+        (feature) =>
+          feature.geometry.type === 'Point' &&
+          typeof feature.properties?.label === 'string' &&
+          feature.properties.label.length === 4,
+      ),
+    ).toBe(true)
+
+    mocks.map.getZoom.mockReturnValue(9)
+    mocks.map.getBounds.mockReturnValue({
+      toArray: () => [
+        [21.0, 52.2],
+        [21.2, 52.4],
+      ],
+    })
+    source.setData.mockClear()
+    vi.useFakeTimers()
+    try {
+      mocks.handlers.moveend({})
+      await vi.advanceTimersByTimeAsync(300)
+      expect(source.setData).toHaveBeenCalled()
+      const zoomedData = source.setData.mock.calls.at(-1)?.[0] as {
+        features: Array<{
+          geometry: { type: string }
+          properties?: { label?: string }
+        }>
+      }
+      expect(
+        zoomedData.features.some(
+          (feature) =>
+            feature.geometry.type === 'Point' &&
+            typeof feature.properties?.label === 'string' &&
+            feature.properties.label.length === 6,
+        ),
+      ).toBe(true)
+    } finally {
+      vi.useRealTimers()
+      mocks.map.getZoom.mockReturnValue(7)
+      mocks.map.getBounds.mockReturnValue({
+        toArray: () => [
+          [14, 49],
+          [24.2, 54.9],
+        ],
+      })
+    }
+
+    rerender(
+      <MapView
+        {...props}
+        filters={{ ...EMPTY_FILTERS, showMaidenheadGrid: false }}
+      />,
+    )
+    await waitFor(() => {
+      expect(mocks.map.removeLayer).toHaveBeenCalledWith(
+        LAYER_IDS.maidenheadGridLabels,
+      )
+      expect(mocks.map.removeLayer).toHaveBeenCalledWith(
+        LAYER_IDS.maidenheadGridLines,
+      )
+      expect(mocks.map.removeSource).toHaveBeenCalledWith(
+        OVERLAY_SOURCE_IDS.maidenheadGrid,
+      )
+    })
+  })
+
+  it('uses readable palette tokens and remains visible in historical mode', async () => {
+    render(
+      <MapView
+        {...makeProps({
+          asOf: '2026-09-30',
+          filters: { ...EMPTY_FILTERS, showMaidenheadGrid: true },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    const palette = getMapPalette('light')
+    const layers = addedLayers()
+    const line = layers.find(
+      (layer) => layer.id === LAYER_IDS.maidenheadGridLines,
+    )
+    const label = layers.find(
+      (layer) => layer.id === LAYER_IDS.maidenheadGridLabels,
+    )
+    expect(line?.paint?.['line-color']).toBe(palette.maidenheadGrid.line)
+    expect(label?.paint?.['text-color']).toBe(palette.maidenheadGrid.label)
+    expect(label?.paint?.['text-halo-color']).toBe(
+      palette.maidenheadGrid.halo,
+    )
+    expect(JSON.stringify(label?.layout?.['text-field'])).toContain('label')
+    expect(line?.filter).toBeDefined()
+    expect(label?.filter).toBeDefined()
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      OVERLAY_SOURCE_IDS.maidenheadGrid,
+      expect.objectContaining({ type: 'geojson' }),
+    )
+    for (const layerId of [
+      LAYER_IDS.maidenheadGridLines,
+      LAYER_IDS.maidenheadGridLabels,
+    ]) {
+      expect(mocks.map.setLayoutProperty).not.toHaveBeenCalledWith(
+        layerId,
+        'visibility',
+        'none',
+      )
+    }
+  })
+
+  it('does not treat the grid as clickable map features', async () => {
+    render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showMaidenheadGrid: true },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { label: 'KO02' },
+        geometry: { type: 'Point', coordinates: [21, 52] },
+        layer: { id: LAYER_IDS.maidenheadGridLabels },
+      },
+    ])
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    expect(mocks.popup.setHTML).not.toHaveBeenCalled()
   })
 })

@@ -509,7 +509,21 @@ does not cache API responses, tiles, assets, or fonts, and only falls back to
   Query and browser-push cleanup. Without IndexedDB the UI reports „Ta
   przeglądarka nie obsługuje lokalnego cache” and cache calls are safe no-ops.
   The `/about` RODO section documents the scope, absence of personal data,
-  logout/manual clearing, and cache export.
+  logout/manual clearing, and cache export. It also explains that map tiles
+  are not available offline: the OpenFreeMap ToS requires a unique app
+  User-Agent that a browser cannot set, and the service worker never caches
+  tiles, styles, glyphs or sprites.
+- **Offline map pack (ToS gate):** offline tile caching is **not implemented**.
+  OpenFreeMap's ToS (`https://openfreemap.org/tos/`, Last Updated 2026-12-17)
+  permits offline downloads only when each download is at most 3,000 tiles and
+  50 MB, uses at most 4 parallel requests (or MapLibre Native's default offline
+  download), and is sent with a unique User-Agent identifying the app. Browser
+  JavaScript/service workers cannot set `User-Agent`, so the web build cannot
+  meet that condition. The „Dane lokalne” dialog shows a static Polish note
+  (no map-pack controls) and the decision, OSM/ODbL analysis and future
+  self-hosted/native/licensed options are recorded in
+  [`docs/runbooks/offline-map-pack.md`](docs/runbooks/offline-map-pack.md).
+  `/api/v1/map/tiles/*` stays excluded from the Wave 3 IndexedDB API cache.
 
 ### End-to-end browser tests
 
@@ -857,7 +871,35 @@ Git and must never be committed.
   `VITE_MAP_STYLE_LIGHT_URL` (default `positron`) and
   `VITE_MAP_STYLE_DARK_URL` (default `dark`). The style, glyph, sprite, and tile
   requests go to `tiles.openfreemap.org`; MapLibre workers are created from
-  blob URLs.
+  blob URLs. The map is created with `preserveDrawingBuffer: true` so the „Zapisz
+  mapę jako PNG” action can capture the rendered WebGL frame; the tradeoff is a
+  small GPU-memory/compositing cost in exchange for reliable snapshots. Offline
+  tile caching is gated off by OpenFreeMap's ToS — see
+  [`docs/runbooks/offline-map-pack.md`](docs/runbooks/offline-map-pack.md).
+- **Mapa 2.0 helpers:** the default-off `maidenhead-grid` toggle (**Siatka Maidenhead**, group **Wyświetlanie**, URL layer key `maidenhead-grid`) adds a
+  client-side GeoJSON overlay (`maidenhead-grid` source +
+  `maidenhead-grid-lines`/`maidenhead-grid-labels` layers) computed from the
+  current viewport and zoom: 2-character fields at zoom 5, 4-character squares
+  from zoom 6 and 6-character subsquares from zoom 9, capped at 400 cells and
+  empty below zoom 5 or for oversized areas. Labels use the Wave 1
+  `latLonToMaidenhead` conversion, colours come from light/dark map palette
+  tokens, the layers are non-clickable/pointer-passive, and the data-independent
+  grid also works in historical `as_of` mode. `src/lib/geo.ts` provides
+  `metersPerPixel` and `scaleBarForZoom` (Web Mercator, 512px tiles) for
+  snapshot scale bars. `src/features/linkouts/contextLinks.ts` builds HTTPS
+  context links (GPSJam with `lat`/`lon`/`z`, OpenStreetMap, SOTLAS/SOTA, POTA,
+  IOTA, HamQTH, QRZ, OpenAIP, IMGW) validated through `safeExternalUrl`; the
+  „Linki zewnętrzne” section renders them with `target="_blank"
+  rel="noopener noreferrer"` and `(otwiera nową kartę)` labels in station
+  details, map feature details/popups (when the feature has a point) and the
+  measure panel, and hides without valid coordinates. The „Zapisz mapę jako
+  PNG” button in the map shell captures the rendered canvas with a
+  semi-transparent footer containing active-layer attributions from
+  `activeMapAttributions`, a local ISO timestamp, scale bar and north arrow
+  (optional title), downloads `rf-map-YYYYMMDD-HHMM.png`, and reports
+  loading/error toasts. Fixture e2e covers the Maidenhead toggle, a popup with
+  context links (fixture network-site point), and a non-empty PNG download with
+  axe/overflow checks.
 - Map state is URL-owned for durable fields (`as_of`, selection, panel, camera,
   and active layers); `src/routes/MapPage.tsx` mirrors the URL into the
   route-scoped `MapUiProvider` (`src/features/map/MapUiProvider.tsx`), which

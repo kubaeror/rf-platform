@@ -6,6 +6,7 @@ import {
   buildFeaturePopupHtml,
   buildFeatureSummary,
   renderFeaturePopupHtml,
+  withPopupContextLinks,
 } from './mapFeatureDetails'
 
 function detailMap(
@@ -406,6 +407,8 @@ describe('buildFeatureDetail', () => {
       LAYER_IDS.measureLine,
       LAYER_IDS.measureCircle,
       LAYER_IDS.measurePoints,
+      LAYER_IDS.maidenheadGridLines,
+      LAYER_IDS.maidenheadGridLabels,
     ])
     const sample: Record<string, unknown> = {
       id: 'obj-1',
@@ -694,5 +697,71 @@ describe('buildFeaturePopupHtml', () => {
       { long_name: 'W7FED' },
     )
     expect(mesh).toContain('Meshtastic MQTT via MeshMap.net')
+  })
+})
+
+
+describe('context links in popups', () => {
+  it('renders safe external links for a popup with a point', () => {
+    const html = buildFeaturePopupHtml(
+      LAYER_IDS.networkSiteCircles,
+      { site_ref: 'SITE-1', location_name: 'Warszawa' },
+      { point: { lat: 52.2297, lon: 21.0122 }, zoom: 9 },
+    )
+
+    expect(html).toContain('class="rf-popup__links"')
+    expect(html).toContain('Linki zewnętrzne')
+    expect(html).toContain(
+      'href="https://gpsjam.org/?lat=52.22970&amp;lon=21.01220&amp;z=9"',
+    )
+    expect(html).toContain('target="_blank"')
+    expect(html).toContain('rel="noopener noreferrer"')
+    expect(html).toContain(
+      'aria-label="GPSJam — zakłócenia GNSS (otwiera nową kartę)"',
+    )
+    expect(html).not.toContain('javascript:')
+  })
+
+  it('omits the section without a valid point and never renders unsafe labels', () => {
+    expect(
+      buildFeaturePopupHtml(LAYER_IDS.networkSiteCircles, { site_ref: 'SITE-1' }),
+    ).not.toContain('rf-popup__links')
+    expect(
+      buildFeaturePopupHtml(LAYER_IDS.networkSiteCircles, { site_ref: 'SITE-1' }, {
+        point: { lat: 95, lon: 21 },
+      }),
+    ).not.toContain('rf-popup__links')
+
+    const html = renderFeaturePopupHtml(
+      [{ label: 'Nazwa', value: 'OK' }],
+      { point: { lat: 52, lon: 21 } },
+    )
+    expect(html).toContain('rf-popup__links')
+    expect(html).toContain('gpsjam.org')
+  })
+})
+
+
+describe('withPopupContextLinks', () => {
+  it('appends safe context links to specialized popup HTML once', () => {
+    const base = '<div class="rf-popup"><p>Treść</p></div>'
+    const once = withPopupContextLinks(base, {
+      point: { lat: 52.2297, lon: 21.0122 },
+      zoom: 9,
+    })
+    expect(once).toContain('<p>Treść</p>')
+    expect(once).toContain('Linki zewnętrzne')
+    expect(once).toContain('https://gpsjam.org/?lat=52.22970&amp;lon=21.01220&amp;z=9')
+    expect(once.match(/class="rf-popup__links"/g)).toHaveLength(1)
+
+    expect(
+      withPopupContextLinks(once, {
+        point: { lat: 52.2297, lon: 21.0122 },
+      }),
+    ).toBe(once)
+    expect(withPopupContextLinks(base, { point: null })).toBe(base)
+    expect(withPopupContextLinks(base, { point: { lat: 95, lon: 0 } })).toBe(
+      base,
+    )
   })
 })

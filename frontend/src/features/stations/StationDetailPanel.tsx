@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button'
 import { exportChirp } from '@/features/chirp/exportChirp'
 import { ExportMenu } from '@/features/export/ExportMenu'
 import { FavoriteToggleButton } from '@/features/favorites/FavoriteToggleButton'
+import { ContextLinks } from '@/features/linkouts/ContextLinks'
 import { WatchdogDialog } from '@/features/watchdogs/WatchdogDialog'
 import {
   useAnalysisPanelClose,
@@ -679,6 +680,14 @@ export function StationDetailPanel({
           {formatDate(station.last_seen_snapshot)}
         </Fact>
       </dl>
+
+      <ContextLinks
+        lat={station.location?.lat}
+        lon={station.location?.lon}
+        zoom={10}
+        heading="Linki zewnętrzne"
+        headingLevel={3}
+      />
 
       <section className="flex min-w-0 flex-col gap-2">
         <h3 className="text-sm font-semibold">Kanały</h3>

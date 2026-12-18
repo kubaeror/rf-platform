@@ -52,7 +52,7 @@ describe('LayerManager', () => {
         'checkbox',
       ),
     ).toHaveLength(6)
-    expect(screen.getAllByRole('checkbox')).toHaveLength(35)
+    expect(screen.getAllByRole('checkbox')).toHaveLength(36)
     expect(
       screen.getByRole('checkbox', { name: 'Etykiety' }),
     ).toBeChecked()
@@ -103,7 +103,7 @@ describe('LayerManager', () => {
       screen.getByRole('button', { name: 'Wyczyść wyszukiwanie' }),
     )
 
-    expect(screen.getAllByRole('checkbox')).toHaveLength(35)
+    expect(screen.getAllByRole('checkbox')).toHaveLength(36)
   })
 
   it('updates provider filters and active counters when toggles change', async () => {
@@ -232,5 +232,32 @@ describe('LayerManager', () => {
     )
 
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+})
+
+
+describe('LayerManager Maidenhead grid toggle', () => {
+  it('toggles the default-off Maidenhead grid in the display category', async () => {
+    const user = userEvent.setup()
+    render(<LayerManager open onOpenChange={() => {}} />)
+
+    const toggle = await screen.findByRole('checkbox', {
+      name: 'Siatka Maidenhead',
+    })
+    expect(toggle).not.toBeChecked()
+    expect(
+      within(screen.getByRole('group', { name: 'Wyświetlanie' })).getByRole(
+        'checkbox',
+        { name: 'Siatka Maidenhead' },
+      ),
+    ).toBe(toggle)
+
+    await user.click(toggle)
+
+    expect(getRenderedMapUi().filters.showMaidenheadGrid).toBe(true)
+    expect(toggle).toBeChecked()
+    expect(
+      screen.getByTestId('layer-manager-active-count'),
+    ).toHaveTextContent('Aktywne: 14')
   })
 })

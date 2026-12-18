@@ -55,6 +55,7 @@ import type {
   StationDetail,
 } from '@/types/api'
 
+import { captureMapSnapshot } from './mapSnapshot'
 import { MapControls } from './MapControls'
 import { MapLayersButton } from './LayerManager'
 import { MapAttributionsButton } from './MapAttributions'
@@ -66,6 +67,7 @@ import {
 } from './MapMeasureOverlay'
 import { canonicalFeatureLayerId } from './layerCatalog'
 import { BTS_CLUSTERS_MAX_ZOOM } from './btsDensity'
+import { maidenheadGridForViewport } from './maidenheadGrid'
 import { useMapUiActions } from './MapUiProvider'
 import type {
   LiveSelection,
@@ -83,20 +85,24 @@ import {
   BTS_CLUSTER_ZOOM_ACTION_ATTR,
   buildFeaturePopupHtml,
   buildFeatureSummary,
+  withPopupContextLinks,
   type MapFeatureSummary,
 } from './mapFeatureDetails'
 import type { MapHandle } from './mapHandle'
 import {
   addLayers,
+  addMaidenheadGridOverlay,
   applyFilters,
   applyVisibility,
   LAYER_IDS,
   LAYER_ORDER,
   losLineGeoJson,
   OVERLAY_SOURCE_IDS,
+  removeMaidenheadGridOverlay,
   scanAreaGeoJson,
   selectedStationGeoJson,
   setGeoJsonSourceData,
+  setMaidenheadGridData,
   sondeTrackGeoJson,
   type LosLine,
   type ScanArea,
@@ -291,6 +297,8 @@ const OVERLAY_LAYER_IDS = new Set<string>([
   LAYER_IDS.sondeHalo,
   LAYER_IDS.losLine,
   LAYER_IDS.losTarget,
+  LAYER_IDS.maidenheadGridLines,
+  LAYER_IDS.maidenheadGridLabels,
 ])
 
 const HOVER_THROTTLE_MS = 50
@@ -709,6 +717,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   const losLineRef = useRef(losLine)
   const measureRef = useRef(measure)
   const measureLayersAddedRef = useRef(false)
+  const maidenheadGridAddedRef = useRef(false)
   const toolRef = useRef(tool)
   const callbacksRef = useRef({
     onSelectStation,
@@ -738,6 +747,46 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
     onMapPoint,
     onViewChange,
   }
+
+  const syncMaidenheadGrid = useCallback((instance: MapLibreMap) => {
+    if (!filtersRef.current.showMaidenheadGrid) {
+      return
+    }
+
+    const zoom =
+      typeof instance.getZoom === 'function' ? instance.getZoom() : 0
+    const bounds =
+      typeof instance.getBounds === 'function'
+        ? instance.getBounds().toArray()
+        : null
+    if (!Array.isArray(bounds) || bounds.length < 2) {
+      setMaidenheadGridData(instance, {
+        cells: [],
+        lineFeatures: [],
+      })
+      return
+    }
+
+    const [[west, south], [east, north]] = bounds
+    if (
+      typeof west !== 'number' ||
+      typeof south !== 'number' ||
+      typeof east !== 'number' ||
+      typeof north !== 'number'
+    ) {
+      setMaidenheadGridData(instance, {
+        cells: [],
+        lineFeatures: [],
+      })
+      return
+    }
+
+    const grid = maidenheadGridForViewport(
+      { west, south, east, north },
+      zoom,
+    )
+    setMaidenheadGridData(instance, grid)
+  }, [])
 
   const zoomIn = useCallback(() => {
     mapRef.current?.zoomIn()
@@ -933,6 +982,8 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               attributionControl: false,
               keyboard: false,
               locale: POLISH_MAP_LOCALE,
+              // Keeps the WebGL buffer readable for the PNG export button.
+              canvasContextAttributes: { preserveDrawingBuffer: true },
             }
           : {
               container,
@@ -943,6 +994,8 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               attributionControl: false,
               keyboard: false,
               locale: POLISH_MAP_LOCALE,
+              // Keeps the WebGL buffer readable for the PNG export button.
+              canvasContextAttributes: { preserveDrawingBuffer: true },
             }
 
         const instance = new maplibregl.Map(options)
@@ -1098,6 +1151,12 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 features: [],
               },
             )
+            maidenheadGridAddedRef.current = false
+            if (filtersRef.current.showMaidenheadGrid) {
+              addMaidenheadGridOverlay(instance, activePalette)
+              maidenheadGridAddedRef.current = true
+              syncMaidenheadGrid(instance)
+            }
             measureLayersAddedRef.current = false
             if (measureRef.current) {
               addMeasureOverlay(instance, activePalette)
@@ -1123,11 +1182,22 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               })
 
               const openPopup = (
-                html: string,
+                rawHtml: string,
                 onReady?: (popup: Popup) => void,
               ): number => {
                 popupRef.current?.remove()
                 popupRequestSeqRef.current += 1
+                const zoom =
+                  typeof instance.getZoom === 'function'
+                    ? instance.getZoom()
+                    : undefined
+                const html = withPopupContextLinks(rawHtml, {
+                  point: {
+                    lat: event.lngLat.lat,
+                    lon: event.lngLat.lng,
+                  },
+                  zoom,
+                })
                 const popup = new maplibregl.Popup({
                   closeButton: true,
                   offset: 12,
@@ -1139,6 +1209,22 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 onReady?.(popup)
 
                 return popupRequestSeqRef.current
+              }
+
+              const popupContextFor = (feature: MapGeoJSONFeature) => {
+                const coords = featureLngLat(feature) ?? [
+                  event.lngLat.lng,
+                  event.lngLat.lat,
+                ]
+                const zoom =
+                  typeof instance.getZoom === 'function'
+                    ? instance.getZoom()
+                    : undefined
+
+                return {
+                  point: { lat: coords[1], lon: coords[0] },
+                  zoom,
+                }
               }
 
               // Station and live markers are drawn above the BTS/network
@@ -1165,6 +1251,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                   buildFeaturePopupHtml(
                     meshNode.layer?.id ?? LAYER_IDS.meshNodeCirclesMeshtastic,
                     meshNode.properties ?? {},
+                    popupContextFor(meshNode),
                   ),
                 )
                 return
@@ -1189,6 +1276,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                   buildFeaturePopupHtml(
                     LAYER_IDS.externalSiteCircles,
                     externalSite.properties ?? {},
+                    popupContextFor(externalSite),
                   ),
                 )
                 return
@@ -1203,6 +1291,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                   buildFeaturePopupHtml(
                     LAYER_IDS.osmSiteCircles,
                     osmSite.properties ?? {},
+                    popupContextFor(osmSite),
                   ),
                 )
                 return
@@ -1218,6 +1307,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                   buildFeaturePopupHtml(
                     LAYER_IDS.broadbandSiteCircles,
                     broadbandSite.properties ?? {},
+                    popupContextFor(broadbandSite),
                   ),
                 )
                 return
@@ -1415,6 +1505,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                   buildFeaturePopupHtml(
                     airport.layer?.id ?? LAYER_IDS.airportCircles,
                     airport.properties ?? {},
+                    popupContextFor(airport),
                   ),
                 )
                 return
@@ -1499,6 +1590,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                   buildFeaturePopupHtml(
                     LAYER_IDS.networkSiteCircles,
                     networkSite.properties ?? {},
+                    popupContextFor(networkSite),
                   ),
                 )
                 return
@@ -1515,6 +1607,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                   buildFeaturePopupHtml(
                     navaid.layer?.id ?? LAYER_IDS.navaidCircles,
                     navaid.properties ?? {},
+                    popupContextFor(navaid),
                   ),
                 )
                 return
@@ -1531,6 +1624,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                   buildFeaturePopupHtml(
                     airspace.layer?.id ?? LAYER_IDS.airspaceFill,
                     airspace.properties ?? {},
+                    popupContextFor(airspace),
                   ),
                 )
                 return
@@ -1548,6 +1642,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                     lorawanGateway.layer?.id ??
                       LAYER_IDS.lorawanGatewayCircles,
                     lorawanGateway.properties ?? {},
+                    popupContextFor(lorawanGateway),
                   ),
                 )
                 return
@@ -1607,6 +1702,9 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                   zoom: instance.getZoom(),
                   bbox: `${west},${south},${east},${north}`,
                 })
+                if (filtersRef.current.showMaidenheadGrid) {
+                  syncMaidenheadGrid(instance)
+                }
               }, MOVEEND_DEBOUNCE_MS)
             }
 
@@ -1659,12 +1757,13 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       subscriptions.length = 0
       styleReadyRef.current = false
       measureLayersAddedRef.current = false
+      maidenheadGridAddedRef.current = false
       popupRef.current?.remove()
       popupRef.current = null
       mapRef.current = null
       map?.remove()
     }
-  }, [retryNonce])
+  }, [retryNonce, syncMaidenheadGrid])
 
   // Switch the base style with the UI theme. MapLibre keeps the camera; the
   // persistent `style.load` handler re-adds our sources, layers, filters,
@@ -1878,6 +1977,24 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       return
     }
 
+    if (filters.showMaidenheadGrid) {
+      if (!maidenheadGridAddedRef.current) {
+        addMaidenheadGridOverlay(map, paletteRef.current)
+        maidenheadGridAddedRef.current = true
+      }
+      syncMaidenheadGrid(map)
+    } else if (maidenheadGridAddedRef.current) {
+      removeMaidenheadGridOverlay(map)
+      maidenheadGridAddedRef.current = false
+    }
+  }, [filters.showMaidenheadGrid, ready, syncMaidenheadGrid])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready || !styleReadyRef.current) {
+      return
+    }
+
     if (measure) {
       if (!measureLayersAddedRef.current) {
         addMeasureOverlay(map, paletteRef.current)
@@ -1948,6 +2065,16 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
         return () => {
           viewportListenersRef.current.delete(listener)
         }
+      },
+      captureSnapshot(options) {
+        const map = mapRef.current
+        if (!map) {
+          return Promise.reject(
+            new Error('Mapa nie jest gotowa do zapisu.'),
+          )
+        }
+
+        return captureMapSnapshot(map, options)
       },
     }),
     [flyTo, queryVisibleFeatures, resetNorth, zoomIn, zoomOut],

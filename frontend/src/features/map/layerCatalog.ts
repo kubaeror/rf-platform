@@ -371,6 +371,18 @@ export const LAYER_CATALOG: readonly LayerDefinition[] = [
     styleLayers: [LAYER_IDS.btsHeatmap],
   },
   {
+    key: 'maidenhead-grid',
+    filter: 'showMaidenheadGrid',
+    label: 'Siatka Maidenhead',
+    title:
+      'Siatka lokatorów Maidenhead (2/4/6 znaków) — niezależna od danych, widoczna także w trybie historycznym',
+    category: 'display',
+    styleLayers: [
+      LAYER_IDS.maidenheadGridLines,
+      LAYER_IDS.maidenheadGridLabels,
+    ],
+  },
+  {
     key: 'labels',
     filter: 'showLabels',
     label: 'Etykiety',

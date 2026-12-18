@@ -1,4 +1,5 @@
 import type {
+  Feature,
   FeatureCollection,
   LineString,
   Point,
@@ -32,9 +33,11 @@ import {
 } from './mapConfig'
 import {
   BTS_CLUSTERS_LAYER_MAX_ZOOM,
+  BTS_CLUSTERS_MAX_ZOOM,
   BTS_CLUSTERS_MIN_ZOOM,
 } from './btsDensity'
 import { getMapPalette, type MapPalette } from './mapPalette'
+import type { MaidenheadGrid } from './maidenheadGrid'
 import type {
   CurrentTileLayer,
   LiveTileLayer,
@@ -111,6 +114,8 @@ export const LAYER_IDS = {
   measureLine: 'measure-line',
   measureCircle: 'measure-circle',
   measurePoints: 'measure-points',
+  maidenheadGridLines: 'maidenhead-grid-lines',
+  maidenheadGridLabels: 'maidenhead-grid-labels',
 } as const
 
 /** GeoJSON source identifiers for the client-side overlays. */
@@ -123,6 +128,7 @@ export const OVERLAY_SOURCE_IDS = {
   measureLine: 'measure-line',
   measureCircle: 'measure-circle',
   measurePoints: 'measure-points',
+  maidenheadGrid: 'maidenhead-grid',
 } as const
 
 /** The global render order shared by `addLayers` and the fallback rebuild. */
@@ -834,6 +840,104 @@ export function setGeoJsonSourceData(
   source?.setData(data)
 }
 
+/** GeoJSON source data for the client-side Maidenhead overlay. */
+export function maidenheadGridSourceData(
+  grid: MaidenheadGrid,
+): FeatureCollection {
+  const labelFeatures: Feature<Point>[] = grid.cells.map((cell) => ({
+    type: 'Feature',
+    properties: { label: cell.label, id: cell.id },
+    geometry: {
+      type: 'Point',
+      coordinates: cell.labelAt,
+    },
+  }))
+
+  return {
+    type: 'FeatureCollection',
+    features: [...grid.lineFeatures, ...labelFeatures],
+  }
+}
+
+export function maidenheadGridLineLayer(
+  palette: MapPalette = LIGHT_PALETTE,
+): AddLayerObject {
+  return {
+    id: LAYER_IDS.maidenheadGridLines,
+    type: 'line',
+    source: OVERLAY_SOURCE_IDS.maidenheadGrid,
+    filter: ['==', ['geometry-type'], 'LineString'],
+    paint: {
+      'line-color': palette.maidenheadGrid.line,
+      'line-width': 1,
+      'line-opacity': 0.55,
+    },
+  }
+}
+
+export function maidenheadGridLabelLayer(
+  palette: MapPalette = LIGHT_PALETTE,
+): AddLayerObject {
+  return {
+    id: LAYER_IDS.maidenheadGridLabels,
+    type: 'symbol',
+    source: OVERLAY_SOURCE_IDS.maidenheadGrid,
+    filter: ['==', ['geometry-type'], 'Point'],
+    layout: {
+      'text-field': ['get', 'label'],
+      'text-size': 11,
+      'text-allow-overlap': false,
+      'text-anchor': 'center',
+    },
+    paint: {
+      'text-color': palette.maidenheadGrid.label,
+      'text-halo-color': palette.maidenheadGrid.halo,
+      'text-halo-width': 1.5,
+    },
+  }
+}
+
+/** Dynamically add the Maidenhead source and its line/label layers. */
+export function addMaidenheadGridOverlay(
+  map: MapLibreMap,
+  palette: MapPalette = LIGHT_PALETTE,
+): void {
+  map.addSource(OVERLAY_SOURCE_IDS.maidenheadGrid, {
+    type: 'geojson',
+    data: emptyFeatureCollection(),
+  })
+  map.addLayer(maidenheadGridLineLayer(palette))
+  map.addLayer(maidenheadGridLabelLayer(palette))
+}
+
+/** Remove the dynamic Maidenhead layers and source cleanly. */
+export function removeMaidenheadGridOverlay(map: MapLibreMap): void {
+  for (const layerId of [
+    LAYER_IDS.maidenheadGridLabels,
+    LAYER_IDS.maidenheadGridLines,
+  ]) {
+    if (map.getLayer(layerId)) {
+      map.removeLayer(layerId)
+    }
+  }
+
+  if (map.getSource(OVERLAY_SOURCE_IDS.maidenheadGrid)) {
+    map.removeSource(OVERLAY_SOURCE_IDS.maidenheadGrid)
+  }
+}
+
+/** Update the Maidenhead overlay source with cells/labels and grid lines. */
+export function setMaidenheadGridData(
+  map: MapLibreMap,
+  grid: MaidenheadGrid,
+): void {
+  setGeoJsonSourceData(
+    map,
+    OVERLAY_SOURCE_IDS.maidenheadGrid,
+    maidenheadGridSourceData(grid),
+  )
+}
+
 function stationCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.stationCircles,
@@ -1000,6 +1104,12 @@ function btsSiteLabelLayer(palette: MapPalette): AddLayerObject {
  * hidden above z9 so the unified individual-site layer takes over at z10.
  */
 function btsClusterCircleLayer(palette: MapPalette): AddLayerObject {
+  const countExtra = [
+    'min',
+    12,
+    ['*', 2, ['sqrt', ['coalesce', ['get', 'count'], 1]]],
+  ]
+
   return {
     id: LAYER_IDS.btsClusterCircles,
     type: 'circle',
@@ -1008,14 +1118,15 @@ function btsClusterCircleLayer(palette: MapPalette): AddLayerObject {
     minzoom: BTS_CLUSTERS_MIN_ZOOM,
     maxzoom: BTS_CLUSTERS_LAYER_MAX_ZOOM,
     paint: {
+      // `zoom` must only appear at the top level of an interpolate expression.
       'circle-radius': [
-        '+',
-        ['interpolate', ['linear'], ['zoom'], 5, 7, 9, 11],
-        [
-          'min',
-          12,
-          ['*', 2, ['sqrt', ['coalesce', ['get', 'count'], 1]]],
-        ],
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        BTS_CLUSTERS_MIN_ZOOM,
+        ['+', 7, countExtra],
+        BTS_CLUSTERS_MAX_ZOOM,
+        ['+', 11, countExtra],
       ] as unknown as ExpressionSpecification,
       'circle-color': palette.btsClusters.fill,
       'circle-stroke-width': 1.5,

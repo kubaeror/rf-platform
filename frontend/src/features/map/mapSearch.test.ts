@@ -255,6 +255,11 @@ describe('parseMapSearch / buildMapSearch', () => {
     expect(custom.showBtsSites).toBe(true)
     expect(custom.showLinks).toBe(false)
     expect(layersFromFilters(custom)).toEqual(['stations', 'bts'])
+
+    expect(defaults.showMaidenheadGrid).toBe(false)
+    const grid = filtersFromLayers(defaults, ['maidenhead-grid'])
+    expect(grid.showMaidenheadGrid).toBe(true)
+    expect(layersFromFilters(grid)).toEqual(['maidenhead-grid'])
   })
 
   it('builds canonical content-page layer sets from defaults plus requested layers', () => {

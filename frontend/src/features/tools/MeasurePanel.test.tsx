@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { useLocation } from 'react-router-dom'
@@ -246,6 +246,49 @@ describe('MeasurePanel', () => {
     expect(screen.getByTestId('location-probe')).toHaveTextContent(
       '/watchdogs?new=1&lat=52.2297&lon=21.0122&radius_m=40000',
     )
+  })
+
+  it('shows external context links for the active measurement point', () => {
+    const { unmount } = renderMeasure({
+      measure: {
+        mode: 'distance',
+        points: [WARSAW, KRAKOW],
+        radiusKm: null,
+      },
+    })
+
+    const section = screen.getByTestId('context-links')
+    expect(
+      screen.getByRole('heading', { level: 3, name: 'Linki zewnętrzne' }),
+    ).toBeInTheDocument()
+    expect(
+      within(section).getByRole('link', {
+        name: 'GPSJam — zakłócenia GNSS (otwiera nową kartę)',
+      }),
+    ).toHaveAttribute(
+      'href',
+      'https://gpsjam.org/?lat=50.06470&lon=19.94500&z=10',
+    )
+    expect(
+      within(section).getAllByRole('link').every((link) => {
+        return (
+          link.getAttribute('target') === '_blank' &&
+          link.getAttribute('rel') === 'noopener noreferrer'
+        )
+      }),
+    ).toBe(true)
+    unmount()
+
+    renderMeasure({
+      measure: { mode: 'distance', points: [WARSAW], radiusKm: null },
+    })
+    expect(screen.queryByTestId('context-links')).not.toBeInTheDocument()
+    unmount()
+
+    renderMeasure({
+      measure: { mode: 'distance', points: [], radiusKm: null },
+    })
+    expect(screen.queryByTestId('context-links')).not.toBeInTheDocument()
   })
 
   it('sends the measured area to the scanner', async () => {

@@ -408,6 +408,20 @@ export function activeMapAttributions(
   return entries
 }
 
+/**
+ * Flatten the active attributions into strings for exports such as the PNG
+ * snapshot footer, preserving title, licence and full attribution text.
+ */
+export function activeMapAttributionTexts(
+  filters: MapFilters,
+  asOf: string | null,
+): string[] {
+  return activeMapAttributions(filters, asOf).map((entry) => {
+    const license = entry.license ? ` (${entry.license})` : ''
+    return `${entry.title}${license}: ${entry.text}`
+  })
+}
+
 export interface MapAttributionsButtonProps {
   filters?: MapFilters
   asOf?: string | null

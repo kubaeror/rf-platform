@@ -10,6 +10,7 @@ import {
   useMapUiMeasure,
 } from '@/features/map/MapUiProvider'
 import { MAP_POPOVER_OPEN_SHEET_SELECTOR } from '@/features/map/mapPopover'
+import { ContextLinks } from '@/features/linkouts/ContextLinks'
 import { formatBearing, formatKm, formatMeters } from '@/lib/format'
 import type { GeoPoint } from '@/types/api'
 
@@ -162,6 +163,11 @@ export function MeasurePanel() {
       : null
 
   const coordinatesText = measureCoordinatesText(measure.points, radiusMode)
+  const linksPoint = radiusMode
+    ? radiusKm !== null
+      ? centre
+      : null
+    : pointB ?? null
   const parsedRadius = parseDecimal(radiusInput)
   const radiusError =
     parsedRadius === null || parsedRadius <= 0
@@ -434,6 +440,14 @@ export function MeasurePanel() {
           )}
         </div>
       )}
+
+      <ContextLinks
+        lat={linksPoint?.lat}
+        lon={linksPoint?.lon}
+        zoom={10}
+        heading="Linki zewnętrzne"
+        headingLevel={3}
+      />
 
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <Button

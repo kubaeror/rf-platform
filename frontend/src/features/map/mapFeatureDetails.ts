@@ -28,6 +28,10 @@ import {
   maritimeStatusLabel,
 } from '@/features/maritime/maritime'
 import { drapDetailRows } from '@/features/propagation/drapLayer'
+import {
+  contextLinksForPoint,
+  type ContextLink,
+} from '@/features/linkouts/contextLinks'
 import { satellitePositionDetailRows } from '@/features/satellites/satellitePositions'
 import {
   EMPTY_VALUE,
@@ -71,6 +75,9 @@ export interface FeaturePopupOptions {
   warnings?: readonly string[]
   source?: string
   link?: { href: string; label: string }
+  /** Point context (e.g. a station/detail popup) for external context links. */
+  point?: { lat: number; lon: number } | null
+  zoom?: number
 }
 
 /** Stable summary used by the accessible feature list and details panel. */
@@ -200,6 +207,8 @@ const OVERLAY_LAYERS = new Set<string>([
   LAYER_IDS.measureLine,
   LAYER_IDS.measureCircle,
   LAYER_IDS.measurePoints,
+  LAYER_IDS.maidenheadGridLines,
+  LAYER_IDS.maidenheadGridLabels,
 ])
 
 const OSM_CATEGORY_LABELS: Record<string, string> = {
@@ -1018,7 +1027,74 @@ export function renderFeaturePopupHtml(
     }
   }
 
+  const contextLinks = contextLinksForPoint(
+    options.point ? { ...options.point, zoom: options.zoom } : null,
+  )
+  if (contextLinks.length > 0) {
+    parts.push(renderContextLinksHtml(contextLinks))
+  }
+
   return `<div class="rf-popup">${parts.join('')}</div>`
+}
+
+function renderContextLinksHtml(
+  links: readonly ContextLink[],
+): string {
+  const items = links
+    .flatMap((link) => {
+      const href = safeExternalUrl(link.url)
+      if (!href || !href.startsWith('https://')) {
+        return []
+      }
+
+      const label = escapeHtml(link.label)
+      return [
+        `<li><a href="${escapeHtml(href)}" target="_blank" ` +
+          `rel="noopener noreferrer" ` +
+          `aria-label="${escapeHtml(`${link.label} (otwiera nową kartę)`)}">` +
+          `${label}</a></li>`,
+      ]
+    })
+    .join('')
+
+  if (!items) {
+    return ''
+  }
+
+  return (
+    '<div class="rf-popup__links">' +
+    '<p class="rf-popup__links-title">Linki zewnętrzne</p>' +
+    `<ul>${items}</ul>` +
+    '</div>'
+  )
+}
+
+/**
+ * Append the external context-link section to any popup builder's HTML that
+ * does not already contain one (e.g. specialized popups). The click point is
+ * used as fallback when the caller did not pass a feature point.
+ */
+export function withPopupContextLinks(
+  html: string,
+  options: { point?: { lat: number; lon: number } | null; zoom?: number } = {},
+): string {
+  if (html.includes('rf-popup__links')) {
+    return html
+  }
+
+  const links = contextLinksForPoint(
+    options.point ? { ...options.point, zoom: options.zoom } : null,
+  )
+  if (links.length === 0) {
+    return html
+  }
+
+  const section = renderContextLinksHtml(links)
+  if (!section || !html.endsWith('</div>')) {
+    return html
+  }
+
+  return `${html.slice(0, -'</div>'.length)}${section}</div>`
 }
 
 /** Data attribute attached to the cluster popup "Przybliż" action button. */
@@ -1048,6 +1124,7 @@ export function buildBtsClusterPopupHtml(
 export function buildFeaturePopupHtml(
   layerId: string,
   properties: Record<string, unknown>,
+  options: { point?: { lat: number; lon: number } | null; zoom?: number } = {},
 ): string {
   if (BTS_CLUSTER_LAYERS.has(layerId)) {
     return buildBtsClusterPopupHtml(properties)
@@ -1066,7 +1143,11 @@ export function buildFeaturePopupHtml(
     warnings.push(MESH_ATTRIBUTION_WARNING)
   }
 
-  return renderFeaturePopupHtml(details, { warnings })
+  return renderFeaturePopupHtml(details, {
+    warnings,
+    point: options.point ?? null,
+    zoom: options.zoom,
+  })
 }
 
 const LAYER_TITLES: Record<string, string> = {
@@ -1135,6 +1216,8 @@ const LAYER_TITLES: Record<string, string> = {
   [LAYER_IDS.scanCircle]: 'Obszar skanu',
   [LAYER_IDS.losLine]: 'Linia LOS',
   [LAYER_IDS.losTarget]: 'Cel LOS',
+  [LAYER_IDS.maidenheadGridLines]: 'Siatka Maidenhead',
+  [LAYER_IDS.maidenheadGridLabels]: 'Siatka Maidenhead',
 }
 
 const TITLE_KEYS = [

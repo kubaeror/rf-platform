@@ -321,6 +321,50 @@ describe('service worker', () => {
     expect(offline.response).toEqual({ cached: '/offline.html' })
   })
 
+  it('never caches map tiles, styles, glyphs or sprites and has no offline map pack cache', async () => {
+    const sw = createServiceWorkerHarness()
+    await sw.dispatch('install')
+
+    const source = readPublic('sw.js')
+    expect(source).not.toMatch(/rf-map-pack|map-pack|tiles\.openfreemap\.org/i)
+
+    for (const request of [
+      {
+        mode: 'cors',
+        url: 'https://rf.example/api/v1/map/tiles/stations/7/72/42.mvt',
+      },
+      {
+        mode: 'same-origin',
+        url: 'https://rf.example/api/v1/map/tiles/external_sites/8/144/84.mvt?category=HOTSPOT',
+      },
+      {
+        mode: 'cors',
+        url: 'https://tiles.openfreemap.org/styles/positron',
+      },
+      {
+        mode: 'cors',
+        url: 'https://tiles.openfreemap.org/fonts/Noto%20Sans%20Regular/0-255.pbf',
+      },
+      {
+        mode: 'cors',
+        url: 'https://tiles.openfreemap.org/sprites/positron/sprite.json',
+      },
+    ]) {
+      sw.fetchMock.mockClear()
+      sw.caches.open.mockClear()
+      const result = await sw.dispatch('fetch', { request })
+      expect(result.response, request.url).toBeUndefined()
+      expect(sw.fetchMock, request.url).not.toHaveBeenCalled()
+      expect(sw.caches.open, request.url).not.toHaveBeenCalled()
+    }
+
+    // Only the navigation offline fallback exists in Cache Storage.
+    const cachedUrls = [...sw.cacheStores.values()].flatMap((store) => [
+      ...store.keys(),
+    ])
+    expect(cachedUrls).toEqual(['/offline.html'])
+  })
+
   it('shows parsed push notifications with safe defaults and icon metadata', async () => {
     const sw = createServiceWorkerHarness()
 

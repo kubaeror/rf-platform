@@ -14,7 +14,10 @@ import {
   type MemoryOfflineCacheBackend,
 } from '@/test/memoryOfflineCacheBackend'
 
-import { CacheSettingsDialog } from './CacheSettingsDialog'
+import {
+  CacheSettingsDialog,
+  OFFLINE_MAP_NOTE,
+} from './CacheSettingsDialog'
 
 vi.mock('sonner', () => ({
   toast: {
@@ -74,6 +77,31 @@ async function seedEntries(count = 2) {
 }
 
 describe('CacheSettingsDialog', () => {
+  it('explains that offline map tiles are unavailable without offering map-pack controls', async () => {
+    renderDialog()
+
+    const dialog = await screen.findByRole('dialog', { name: 'Dane lokalne' })
+    const note = await within(dialog).findByTestId('offline-map-note')
+    expect(
+      within(note).getByRole('heading', { level: 3, name: 'Mapa offline' }),
+    ).toBeInTheDocument()
+    expect(note).toHaveTextContent(
+      'Mapa offline niedostępna — regulamin OpenFreeMap wymaga m.in. unikalnego User-Agent aplikacji, którego przeglądarka nie pozwala ustawić; kafelki mapy nie są zapisywane offline.',
+    )
+    expect(OFFLINE_MAP_NOTE).toContain('unikalnego User-Agent')
+    expect(
+      within(note).queryAllByRole('button'),
+    ).toHaveLength(0)
+    expect(
+      within(note).queryAllByRole('checkbox'),
+    ).toHaveLength(0)
+    expect(
+      within(note).queryAllByRole('textbox'),
+    ).toHaveLength(0)
+    expect(note.querySelector('select, input, textarea')).toBeNull()
+    expect(dialog).not.toHaveTextContent(/Pobierz mapę offline|Mapa offline.*Pobierz/i)
+  })
+
   it('shows the allowlist policy, entry/byte stats, and close button', async () => {
     await seedEntries(2)
     const onOpenChange = renderDialog()

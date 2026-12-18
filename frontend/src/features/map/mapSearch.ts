@@ -104,6 +104,7 @@ export const LAYER_FILTERS = [
   { key: 'atlas-probes', filter: 'showAtlasProbes' },
   { key: 'cell-sites', filter: 'showCellSites' },
   { key: 'satellite-positions', filter: 'showSatellitePositions' },
+  { key: 'maidenhead-grid', filter: 'showMaidenheadGrid' },
   { key: 'labels', filter: 'showLabels' },
 ] as const satisfies ReadonlyArray<{
   key: string

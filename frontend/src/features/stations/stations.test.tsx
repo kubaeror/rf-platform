@@ -885,6 +885,53 @@ describe('StationDetailPanel', () => {
     expect(screen.getAllByText('RRL').length).toBeGreaterThan(0)
   })
 
+  it('shows external context links for a station with coordinates and hides them without a location', async () => {
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => page([])),
+    )
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
+
+    const { unmount } = renderStationPanel()
+
+    expect(
+      await screen.findByRole('heading', { name: 'Alpha FM' }),
+    ).toBeInTheDocument()
+    const section = screen.getByTestId('context-links')
+    expect(
+      within(section).getByRole('heading', {
+        level: 3,
+        name: 'Linki zewnętrzne',
+      }),
+    ).toBeInTheDocument()
+    const gpsjam = within(section).getByRole('link', {
+      name: 'GPSJam — zakłócenia GNSS (otwiera nową kartę)',
+    })
+    expect(gpsjam).toHaveAttribute(
+      'href',
+      'https://gpsjam.org/?lat=52.22970&lon=21.01220&z=10',
+    )
+    expect(gpsjam).toHaveAttribute('target', '_blank')
+    expect(gpsjam).toHaveAttribute('rel', 'noopener noreferrer')
+    for (const link of within(section).getAllByRole('link')) {
+      expect(link.getAttribute('href')).toMatch(/^https:\/\//)
+    }
+    unmount()
+
+    server.use(
+      stationDetailHandler(() =>
+        makeDetail({ location: null, location_name: null }),
+      ),
+      stationHistoryHandler(() => page([])),
+    )
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
+    renderStationPanel()
+    expect(
+      await screen.findByRole('heading', { name: 'Alpha FM' }),
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('context-links')).not.toBeInTheDocument()
+  })
+
   it('uses DataTable cards for channels on narrow panels and keeps LOS accessible', async () => {
     const matchMedia = stubViewportWidth(390)
     server.use(

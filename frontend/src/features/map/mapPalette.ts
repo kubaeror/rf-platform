@@ -178,6 +178,11 @@ export interface MapPalette {
     CDMA: string
     other: string
   }
+  maidenheadGrid: {
+    line: string
+    label: string
+    halo: string
+  }
   maritime: {
     zones: {
       eez: string
@@ -493,6 +498,11 @@ function lightPalette(): MapPalette {
     amateurStatus: categorical.amateurStatus,
     atlasStatus: categorical.atlasStatus,
     cellRadio: categorical.cellRadio,
+    maidenheadGrid: {
+      line: '#0f172a',
+      label: '#0f172a',
+      halo: '#ffffff',
+    },
     maritime: categorical.maritime,
   }
 }
@@ -584,6 +594,11 @@ function darkPalette(): MapPalette {
     amateurStatus: categorical.amateurStatus,
     atlasStatus: categorical.atlasStatus,
     cellRadio: categorical.cellRadio,
+    maidenheadGrid: {
+      line: '#f8fafc',
+      label: '#f8fafc',
+      halo: '#020617',
+    },
     maritime: categorical.maritime,
   }
 }

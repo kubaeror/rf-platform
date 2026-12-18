@@ -162,6 +162,7 @@ async function checkLocalDataDialog(page: import('@playwright/test').Page) {
   const dialog = page.getByRole('dialog', { name: 'Dane lokalne' })
   await expect(dialog).toBeVisible()
   await expect(dialog.getByTestId('cache-stats')).toBeVisible()
+  await expect(dialog.getByTestId('offline-map-note')).toBeVisible()
   await expectNoHorizontalOverflow(page)
   await expectNoSeriousAxeViolations(page)
   await dialog.getByRole('button', { name: 'Zamknij' }).click()

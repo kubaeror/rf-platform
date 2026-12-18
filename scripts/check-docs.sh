@@ -435,6 +435,19 @@ require docs/runbooks/api-request-log.md "30 dni"
 require docs/runbooks/api-request-log.md "[redacted]"
 require docs/runbooks/api-request-log.md "API_REQUEST_LOG_ENABLED=false"
 require docs/runbooks/api-request-log.md "RODO"
+
+require docs/runbooks/offline-map-pack.md "2026-12-18"
+require docs/runbooks/offline-map-pack.md "https://openfreemap.org/tos/"
+require docs/runbooks/offline-map-pack.md "December 17, 2026"
+require docs/runbooks/offline-map-pack.md "3,000 tiles and at most 50 MB"
+require docs/runbooks/offline-map-pack.md "4 parallel requests"
+require docs/runbooks/offline-map-pack.md "unique User-Agent"
+require docs/runbooks/offline-map-pack.md "ODbL 1.0"
+require docs/runbooks/offline-map-pack.md "offline tile caching not implemented"
+require README.md "offline-map-pack.md"
+require README.md "Siatka Maidenhead"
+require README.md "Zapisz mapę jako"
+require README.md "/api/v1/map/tiles/*"
 require deploy/db/README.md "Notification center and preferences (migration 0054)"
 require deploy/db/README.md "Satellite pass reminders and ICS export (migration 0055)"
 require deploy/db/README.md "ON DELETE RESTRICT"
@@ -524,6 +537,7 @@ check_links \
   docs/runbooks/ingest-operations.md \
   docs/runbooks/admin-audit.md \
   docs/runbooks/api-request-log.md \
+  docs/runbooks/offline-map-pack.md \
   docs/runbooks/source-onboarding.md \
   docs/runbooks/post-launch-backlog.md \
   frontend/README.md \

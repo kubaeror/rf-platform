@@ -821,6 +821,7 @@ describe('AuthProvider session cache', () => {
     showBtsClusters: false,
     showBtsHeatmap: false,
     showSatellitePositions: false,
+    showMaidenheadGrid: false,
     showLabels: false,
   }
 
