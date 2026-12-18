@@ -54,7 +54,6 @@ pub const PRUNER_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 pub const PRUNE_BATCH_SIZE: i64 = 10_000;
 pub const MAX_PRUNE_BATCHES_PER_PASS: usize = 100;
 
-const FEED_PATH_PREFIX: &str = "/api/v1/feeds/watchdogs/";
 const DROP_WARN_INTERVAL: Duration = Duration::from_secs(60);
 const ALLOWED_METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
@@ -324,27 +323,15 @@ fn user_agent(headers: &HeaderMap) -> Option<String> {
     (!truncated.is_empty()).then_some(truncated)
 }
 
-/// Normalize a request path for the log: mask the public Atom feed token,
-/// replace UUID/numeric/`uke:`/`cell:` segments with `:id`, and truncate to
-/// 300 characters. Shared `audit::normalize_path` keeps the same segment rules
-/// as the admin audit log without changing its behavior.
+/// Normalize a request path for the log: mask the public Atom feed token
+/// segment (shared with the tracing redactor, including percent-encoded
+/// variants), replace UUID/numeric/`uke:`/`cell:` segments with `:id`, and
+/// truncate to 300 characters. Shared `audit::normalize_path` keeps the same
+/// segment rules as the admin audit log without changing its behavior.
 pub fn normalize_route(path: &str) -> String {
-    let masked = redact_feed_token_path(path);
+    let masked = crate::routes::watchdog_feed::redact_feed_token_path(path, "[redacted]");
     let normalized = normalize_path(&masked);
     truncate_chars(&normalized, MAX_ROUTE_CHARS)
-}
-
-fn redact_feed_token_path(path: &str) -> String {
-    let Some(rest) = path.strip_prefix(FEED_PATH_PREFIX) else {
-        return path.to_string();
-    };
-    let Some(end) = rest.find(".atom") else {
-        return path.to_string();
-    };
-    if end == 0 {
-        return path.to_string();
-    }
-    format!("{FEED_PATH_PREFIX}[redacted]{}", &rest[end..])
 }
 
 /// Redact a query string and return `(normalized_query, sorted_query_keys)`.
@@ -626,13 +613,25 @@ mod tests {
             normalize_route("/api/v1/feeds/watchdogs/rfwf_secret-token.atom"),
             "/api/v1/feeds/watchdogs/[redacted].atom"
         );
+        for path in [
+            "/api/v1/feeds/watchdogs/rfwf_secret%2Eatom",
+            "/api/v1/feeds/watchdogs/rfwf_secret.a%74om",
+            "/api/v1/feeds/watchdogs/%72fwf_secret.atom",
+            "/api/v1/feeds/watchdogs/rfwf_secret%2Fpart%2Eatom",
+        ] {
+            assert_eq!(
+                normalize_route(path),
+                "/api/v1/feeds/watchdogs/[redacted].atom",
+                "{path} must be masked"
+            );
+        }
         assert_eq!(
             normalize_route("/api/v1/feeds/watchdogs/"),
             "/api/v1/feeds/watchdogs/"
         );
         assert_eq!(
             normalize_route("/api/v1/feeds/watchdogs/not-an-atom"),
-            "/api/v1/feeds/watchdogs/not-an-atom"
+            "/api/v1/feeds/watchdogs/[redacted]"
         );
     }
 

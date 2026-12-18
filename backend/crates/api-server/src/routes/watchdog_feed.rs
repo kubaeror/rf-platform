@@ -30,23 +30,74 @@ const FEED_TITLE: &str = "RF Platform — alerty";
 const FEED_ID: &str = "urn:rf-platform:feeds:watchdogs";
 const FEED_AUTHOR: &str = "RF Platform";
 const FALLBACK_FEED_PATH: &str = "/watchdogs";
-const FEED_PATH_PREFIX: &str = "/api/v1/feeds/watchdogs/";
+pub(crate) const FEED_PATH_PREFIX: &str = "/api/v1/feeds/watchdogs/";
+
+/// Mask the feed token segment in a raw request path with `marker`.
+///
+/// Shared by the request-log route normalizer and the tracing URI redactor so
+/// both mask the same paths. Anything after `/api/v1/feeds/watchdogs/` is
+/// treated as an opaque token segment and replaced with `marker`; this does
+/// not rely on literal `.atom`, so percent-encoded suffixes (`%2Eatom`,
+/// `.a%74om`), percent-encoded token characters, or stray slashes cannot leak
+/// the raw token. When the decoded remainder ends in the exact `.atom` suffix
+/// the redacted path keeps that suffix (e.g. `/api/v1/feeds/watchdogs/[redacted].atom`);
+/// otherwise it keeps no suffix (e.g. `/api/v1/feeds/watchdogs/[redacted]`).
+pub(crate) fn redact_feed_token_path(path: &str, marker: &str) -> String {
+    let Some(rest) = path.strip_prefix(FEED_PATH_PREFIX) else {
+        return path.to_string();
+    };
+    if rest.is_empty() {
+        return path.to_string();
+    }
+    let suffix = if decoded_ends_with_atom(rest) {
+        ".atom"
+    } else {
+        ""
+    };
+    format!("{FEED_PATH_PREFIX}{marker}{suffix}")
+}
+
+fn decoded_ends_with_atom(rest: &str) -> bool {
+    let bytes = rest.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) =
+                (hex_digit(bytes[index + 1]), hex_digit(bytes[index + 2]))
+        {
+            decoded.push((high << 4) | low);
+            index += 3;
+            continue;
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    decoded.ends_with(b".atom")
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
 
 /// Redact the bearer token from a public Atom feed request URI for tracing.
 ///
-/// Matches `/api/v1/feeds/watchdogs/<token>.atom` (plus an optional query
-/// string) and replaces the token with `<redacted>`; other URIs are unchanged.
+/// Masks the token segment after `/api/v1/feeds/watchdogs/` with
+/// `<redacted>` using [`redact_feed_token_path`] (matching percent-encoded
+/// variants too) and preserves any query string; other URIs are unchanged.
 pub(crate) fn redact_feed_token_uri(uri: &str) -> String {
-    let Some(rest) = uri.strip_prefix(FEED_PATH_PREFIX) else {
-        return uri.to_string();
+    let split = uri.find(['?', '#']);
+    let (path, suffix) = match split {
+        Some(index) => uri.split_at(index),
+        None => (uri, ""),
     };
-    let Some(end) = rest.find(".atom") else {
-        return uri.to_string();
-    };
-    if end == 0 {
-        return uri.to_string();
-    }
-    format!("{FEED_PATH_PREFIX}<redacted>{}", &rest[end..])
+    format!("{}{}", redact_feed_token_path(path, "<redacted>"), suffix)
 }
 
 pub fn management_router() -> Router<AppState> {
@@ -312,13 +363,36 @@ mod tests {
             redact_feed_token_uri("/api/v1/feeds/watchdogs/rfwf_secret.atom?limit=5"),
             "/api/v1/feeds/watchdogs/<redacted>.atom?limit=5"
         );
+        // Percent-encoded suffix/token variants must never leak the raw token.
+        for uri in [
+            "/api/v1/feeds/watchdogs/rfwf_secret%2Eatom",
+            "/api/v1/feeds/watchdogs/rfwf_secret.a%74om",
+            "/api/v1/feeds/watchdogs/%72fwf_secret%2Eatom",
+            "/api/v1/feeds/watchdogs/rfwf%2Fsecret%2E%61tom",
+        ] {
+            assert_eq!(
+                redact_feed_token_uri(uri),
+                "/api/v1/feeds/watchdogs/<redacted>.atom",
+                "{uri} must be masked"
+            );
+        }
+        assert_eq!(
+            redact_feed_token_uri("/api/v1/feeds/watchdogs/rfwf_secret%2Eatom?limit=5"),
+            "/api/v1/feeds/watchdogs/<redacted>.atom?limit=5"
+        );
+        // Any non-empty segment under the feed prefix is treated as an opaque
+        // token and masked, even without a literal or encoded `.atom` suffix.
+        assert_eq!(
+            redact_feed_token_uri("/api/v1/feeds/watchdogs/not-a-token"),
+            "/api/v1/feeds/watchdogs/<redacted>"
+        );
         assert_eq!(
             redact_feed_token_uri("/api/v1/watchdogs/feed-token"),
             "/api/v1/watchdogs/feed-token"
         );
         assert_eq!(
-            redact_feed_token_uri("/api/v1/feeds/watchdogs/not-a-token"),
-            "/api/v1/feeds/watchdogs/not-a-token"
+            redact_feed_token_uri("/api/v1/feeds/watchdogs/"),
+            "/api/v1/feeds/watchdogs/"
         );
     }
 

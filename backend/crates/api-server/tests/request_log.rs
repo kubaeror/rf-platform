@@ -328,39 +328,56 @@ async fn feed_token_route_is_masked_and_query_secrets_are_redacted(pool: PgPool)
     let _writer = spawn_writer(&state, rx);
     let raw_path_token = "rfwf_SUPER_SECRET_PATH_TOKEN";
     let raw_query_secret = "SUPER_SECRET_QUERY_VALUE";
-
-    let response = common::send(
-        &app,
-        common::request(
-            Method::GET,
-            &format!(
-                "/api/v1/feeds/watchdogs/{raw_path_token}.atom?token={raw_query_secret}&q=Warszawa"
-            ),
-            IP_FEED,
-            &common::CookieJar::default(),
-            false,
-            None,
+    let uris = [
+        format!(
+            "/api/v1/feeds/watchdogs/{raw_path_token}.atom?token={raw_query_secret}&q=Warszawa"
         ),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        format!(
+            "/api/v1/feeds/watchdogs/{raw_path_token}%2Eatom?token={raw_query_secret}&q=Warszawa"
+        ),
+        format!(
+            "/api/v1/feeds/watchdogs/{raw_path_token}.a%74om?token={raw_query_secret}&q=Warszawa"
+        ),
+        format!(
+            "/api/v1/feeds/watchdogs/%72fwf_SUPER_SECRET_PATH_TOKEN%2E%61tom?token={raw_query_secret}&q=Warszawa"
+        ),
+    ];
 
-    let rows = wait_for_route(&pool, "/api/v1/feeds/watchdogs/[redacted].atom", 1).await;
-    let row = &rows[0];
-    assert_eq!(row.method, "GET");
-    assert_eq!(row.status, 404);
-    assert_eq!(row.query.as_deref(), Some("token=[redacted]&q=Warszawa"));
-    assert_eq!(row.query_keys, vec!["q", "token"]);
-    let serialized = format!("{row:?}");
-    assert!(!serialized.contains(raw_path_token));
-    assert!(!serialized.contains(raw_query_secret));
-    assert_eq!(row.source_ip.as_deref(), Some(IP_FEED));
+    for uri in &uris {
+        let response = common::send(
+            &app,
+            common::request(
+                Method::GET,
+                uri,
+                IP_FEED,
+                &common::CookieJar::default(),
+                false,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+
+    let rows = wait_for_route(&pool, "/api/v1/feeds/watchdogs/[redacted].atom", uris.len()).await;
+    assert_eq!(rows.len(), uris.len());
+    for row in &rows {
+        assert_eq!(row.method, "GET");
+        assert_eq!(row.status, 404);
+        assert_eq!(row.query.as_deref(), Some("token=[redacted]&q=Warszawa"));
+        assert_eq!(row.query_keys, vec!["q", "token"]);
+        let serialized = format!("{row:?}");
+        assert!(!serialized.contains(raw_path_token));
+        assert!(!serialized.contains(raw_query_secret));
+        assert_eq!(row.source_ip.as_deref(), Some(IP_FEED));
+    }
 
     // Nothing anywhere in the table contains either raw secret.
     let leaked: i64 = sqlx::query_scalar(
         "SELECT count(*)
          FROM api_request_log
          WHERE route LIKE '%SUPER_SECRET%'
+            OR route LIKE '%2Eatom%'
             OR query LIKE '%SUPER_SECRET%'
             OR coalesce(user_agent, '') LIKE '%SUPER_SECRET%'",
     )
@@ -757,6 +774,14 @@ fn normalization_helpers_are_reusable_from_integration_tests() {
     );
     assert_eq!(
         normalize_route("/api/v1/feeds/watchdogs/rfwf_token.atom"),
+        "/api/v1/feeds/watchdogs/[redacted].atom"
+    );
+    assert_eq!(
+        normalize_route("/api/v1/feeds/watchdogs/rfwf_token%2Eatom"),
+        "/api/v1/feeds/watchdogs/[redacted].atom"
+    );
+    assert_eq!(
+        normalize_route("/api/v1/feeds/watchdogs/rfwf_token.a%74om"),
         "/api/v1/feeds/watchdogs/[redacted].atom"
     );
     let (query, keys) = normalize_query(Some("token=secret&q=Warszawa"));

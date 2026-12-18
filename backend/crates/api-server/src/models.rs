@@ -164,6 +164,8 @@ pub struct RequestLogEntry {
     pub status: i16,
     pub duration_ms: i32,
     pub response_bytes: Option<i64>,
+    /// Stored as PostgreSQL `inet`; admin list/export queries must select
+    /// `host(source_ip) AS source_ip` so SQLx decodes it as `Option<String>`.
     pub source_ip: Option<String>,
     pub user_agent: Option<String>,
 }
