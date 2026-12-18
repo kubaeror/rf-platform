@@ -170,4 +170,10 @@ describe('fixture server favorites removal', () => {
       error: { code: 'invalid_entity_type' },
     })
   })
+
+  it('returns 204 for the SSE route so a stray EventSource stops reconnecting', async () => {
+    const response = await fixtureFetch(port, 'GET', '/api/v1/events/stream')
+    expect(response.status).toBe(204)
+    expect(response.body).toBeNull()
+  })
 })

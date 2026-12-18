@@ -887,6 +887,21 @@ export interface AlertEventSummary {
   created_at: string
 }
 
+/**
+ * One public SSE alert frame from `/api/v1/events/stream`. Deliberately omits
+ * `user_id`, `body`, `payload`, `dedupe_key`, and watchdog endpoints.
+ */
+export interface AlertStreamEvent {
+  id: string
+  watchdog_id: string
+  event_type: string
+  entity_type: string
+  entity_id: string
+  status: string
+  title: string
+  created_at: string
+}
+
 /** Status of the rotating per-user Atom alert feed token (never the token). */
 export interface WatchdogFeedTokenStatus {
   enabled: boolean

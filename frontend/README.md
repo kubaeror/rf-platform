@@ -149,6 +149,23 @@ default. `API_UPSTREAM` is a runtime-only variable for the Nginx container
   fixture testing. Nginx marks `/sw.js` as
   `no-cache, no-store, must-revalidate` and the manifest as `no-cache`.
 
+## Real-time alerts (SSE)
+
+`src/features/events/AlertStreamBridge.tsx` is mounted in `RootLayout` and
+wires `useAlertStream.ts` to React Router navigation. The hook opens a
+same-origin `EventSource('/api/v1/events/stream')` only for signed-in users
+when `EventSource` exists and `VITE_FIXTURE_MODE` is unset; fixture mode
+therefore makes no SSE request (the fixture server also returns `204` for the
+route as a safety net). Valid `alert` frames invalidate the watchdogs,
+watchdog-events, admin-alert-events, and notifications query caches and show a
+Sonner toast with the alert title, Polish event label, and a **Pokaż** action
+using `alertDeepLink.ts` (BTS site, map station/channel with stations layer,
+live repeater, or `/watchdogs` fallback for `TEST`/unknown/malformed ids).
+Malformed JSON is ignored, repeated ids in the latest 50 alerts are
+deduplicated, `error` marks the stream disconnected while the browser retries
+natively, and logout/user change/unmount closes the source. Existing polling
+remains unchanged as a fallback.
+
 ## State and routing
 
 - Durable map state (`as_of`, panel/panel-closed, station/live/BTS selection,

@@ -8,9 +8,18 @@ import { RouteErrorPage } from '@/app/RouteErrorPage'
 import { RootErrorBoundary } from '@/app/RootErrorBoundary'
 import { expectHeadingHierarchy } from '@/test/accessibility'
 import { server } from '@/test/msw'
+import { FakeEventSource } from '@/test/fakeEventSource'
 import { renderApp, renderWithProviders } from '@/test/render'
 import { useTheme } from '@/theme/ThemeProvider'
 import type { AuthUser } from '@/types/api'
+
+const sonnerMocks = vi.hoisted(() => ({
+  info: vi.fn(),
+  success: vi.fn(),
+  error: vi.fn(),
+}))
+
+vi.mock('sonner', () => ({ toast: sonnerMocks }))
 
 vi.mock('@/features/propagation/PropagationPage', () => ({
   PropagationPage: () => {
@@ -481,6 +490,73 @@ describe('app router dashboard route', () => {
     await waitFor(() => {
       expect(document.title).toBe('Mapa — RF Platform')
     })
+  })
+})
+
+describe('app router alert stream bridge', () => {
+  it('opens the SSE stream for a signed-in route and navigates on the toast action', async () => {
+    FakeEventSource.reset()
+    sonnerMocks.info.mockClear()
+    vi.stubGlobal('EventSource', FakeEventSource)
+    vi.stubEnv('VITE_FIXTURE_MODE', '')
+    server.use(
+      http.get('/api/v1/watchdogs', () =>
+        HttpResponse.json({ items: [], total: 0, limit: 50, offset: 0 }),
+      ),
+      http.get('/api/v1/watchdogs/events', () =>
+        HttpResponse.json({ items: [], total: 0, limit: 50, offset: 0 }),
+      ),
+    )
+
+    try {
+      const { router } = renderApp({
+        route: '/nie-istnieje',
+        user: USER,
+      })
+
+      expect(await screen.findByTestId('not-found')).toBeInTheDocument()
+      await waitFor(() => {
+        expect(FakeEventSource.instances).toHaveLength(1)
+      })
+      const source = FakeEventSource.instances[0]
+      expect(source.url).toBe('/api/v1/events/stream')
+
+      act(() => {
+        source.emitOpen()
+        source.emitAlert({
+          id: 'alert-test',
+          watchdog_id: 'watchdog-1',
+          event_type: 'TEST',
+          entity_type: 'TEST',
+          entity_id: 'test',
+          status: 'PENDING',
+          title: 'Testowy alert watchdoga',
+          created_at: '2026-12-18T01:02:03Z',
+        })
+      })
+
+      expect(sonnerMocks.info).toHaveBeenCalledTimes(1)
+      expect(sonnerMocks.info).toHaveBeenCalledWith(
+        'Testowy alert watchdoga',
+        expect.objectContaining({
+          description: 'Test',
+          action: expect.objectContaining({ label: 'Pokaż' }),
+        }),
+      )
+      const [, toastOptions] = sonnerMocks.info.mock.calls[0]
+      await act(async () => {
+        toastOptions.action.onClick()
+      })
+
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe('/watchdogs')
+      })
+      expect(FakeEventSource.instances).toHaveLength(1)
+      expect(source.closed).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+      vi.unstubAllEnvs()
+    }
   })
 })
 

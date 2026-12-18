@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { useLocation } from 'react-router-dom'
@@ -21,8 +21,9 @@ import {
   WatchdogsPage,
   parseWatchdogNewParams,
 } from '@/features/watchdogs/WatchdogsPage'
+import { FakeEventSource } from '@/test/fakeEventSource'
 import { server } from '@/test/msw'
-import { renderWithProviders } from '@/test/render'
+import { renderApp, renderWithProviders } from '@/test/render'
 import type {
   AlertEventSummary,
   Role,
@@ -31,6 +32,7 @@ import type {
 
 vi.mock('sonner', () => ({
   toast: {
+    info: vi.fn(),
     success: vi.fn(),
     error: vi.fn(),
   },
@@ -2747,6 +2749,75 @@ function renderPageAt(route: string, role: Role = 'user') {
     { route },
   )
 }
+
+describe('WatchdogsPage live SSE updates', () => {
+  it('refreshes watchdogs and recent alerts when an SSE alert arrives', async () => {
+    FakeEventSource.reset()
+    vi.stubGlobal('EventSource', FakeEventSource)
+    vi.stubEnv('VITE_FIXTURE_MODE', '')
+    server.use(
+      watchdogsHandler([makeWatchdog()]),
+      eventsHandler([makeEvent()]),
+    )
+
+    try {
+      renderApp({
+        route: '/watchdogs',
+        user: { id: 'user-1', username: 'anna', role: 'admin' },
+      })
+
+      expect(
+        await screen.findByRole('heading', { level: 1, name: 'Watchdogi' }),
+      ).toBeInTheDocument()
+      expect(await screen.findByText('Nowa stacja SP1ABC')).toBeInTheDocument()
+      await waitFor(() => {
+        expect(FakeEventSource.instances).toHaveLength(1)
+      })
+      const source = FakeEventSource.instances[0]
+      const initialWatchdogs = requests.filter(
+        (url) => url.pathname === '/api/v1/watchdogs',
+      ).length
+      const initialEvents = requests.filter(
+        (url) => url.pathname === '/api/v1/watchdogs/events',
+      ).length
+
+      act(() => {
+        source.emitAlert({
+          id: 'alert-sse-1',
+          watchdog_id: 'watchdog-1',
+          event_type: 'STATION_NEW',
+          entity_type: 'STATION',
+          entity_id: '11111111-2222-3333-4444-555555555555',
+          status: 'PENDING',
+          title: 'Nowa stacja: SP2XYZ',
+          created_at: '2026-12-18T01:02:03Z',
+        })
+      })
+
+      await waitFor(() => {
+        expect(
+          requests.filter((url) => url.pathname === '/api/v1/watchdogs')
+            .length,
+        ).toBeGreaterThan(initialWatchdogs)
+        expect(
+          requests.filter(
+            (url) => url.pathname === '/api/v1/watchdogs/events',
+          ).length,
+        ).toBeGreaterThan(initialEvents)
+      })
+      expect(toast.info).toHaveBeenCalledWith(
+        'Nowa stacja: SP2XYZ',
+        expect.objectContaining({
+          description: 'Nowa stacja',
+          action: expect.objectContaining({ label: 'Pokaż' }),
+        }),
+      )
+    } finally {
+      vi.unstubAllGlobals()
+      vi.unstubAllEnvs()
+    }
+  })
+})
 
 describe('WatchdogsPage URL prefill', () => {
   it('parses and validates new-watchdog URL parameters', () => {

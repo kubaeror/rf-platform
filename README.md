@@ -2748,6 +2748,27 @@ Responses are
 Nginx location disables proxy buffering/cache and extends the read/send
 timeouts to 1 h.
 
+The SPA consumes the stream in `src/features/events/useAlertStream.ts`,
+mounted once by `AlertStreamBridge` inside `RootLayout` under `AuthProvider`.
+It opens the same-origin `EventSource('/api/v1/events/stream')` only while a
+user is signed in, the browser supports `EventSource`, and
+`VITE_FIXTURE_MODE` is unset; fixture builds skip the connection entirely and
+the fixture server answers a stray `/api/v1/events/stream` with `204`. The
+`alert` handler ignores malformed or incomplete frames, deduplicates repeated
+ids across the latest 50 alerts, invalidates the `['watchdogs']`,
+`['watchdog-events']`, `['admin-alert-events']`, and `['notifications']`
+query caches (including the unread count), and shows a Sonner toast with the
+alert title, Polish event-type label, and a **Pokaż** action that navigates
+through `alertDeepLink`: BTS sites to `/bts?site=<encoded>`, stations and
+channels (the station UUID before `:` for `{station_id}:{channel_key}`) to
+`/map?station=<id>&layers=stations`, repeaters to
+`/map?live=repeater%3A<id>`, and `TEST`/unknown entities to `/watchdogs`.
+`error` marks the stream disconnected and leaves reconnection to the browser's
+native `EventSource` retry (no manual reconnect loop); `lagged` refetches the
+same query caches so missed events resync. Logout, a user change, or unmount
+closes the source. Existing polling (admin alert events, live/map layers, and
+propagation) remains unchanged as a fallback; SSE is additive.
+
 ### WebPush delivery and security
 
 WebPush uses VAPID (`WEBPUSH_VAPID_PUBLIC_KEY`, `WEBPUSH_VAPID_PRIVATE_KEY`,

@@ -10,6 +10,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { RouteErrorPage } from '@/app/RouteErrorPage'
 import { AuthProvider } from '@/features/auth/AuthProvider'
+import { AlertStreamBridge } from '@/features/events/AlertStreamBridge'
 import { LoginPage } from '@/features/auth/LoginPage'
 import { RequireAdmin } from '@/features/auth/RequireAdmin'
 import { RequireAuth } from '@/features/auth/RequireAuth'
@@ -232,6 +233,7 @@ function RootLayout() {
   return (
     <AuthProvider>
       <DocumentTitle />
+      <AlertStreamBridge />
       <Outlet />
     </AuthProvider>
   )

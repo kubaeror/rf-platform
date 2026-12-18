@@ -1058,6 +1058,14 @@ async function handleApi(request, response, url) {
     return
   }
 
+  // Fixture builds never open the real-time alert stream (VITE_FIXTURE_MODE),
+  // but a stray EventSource gets 204 so it stops reconnecting instead of
+  // falling through to the JSON default.
+  if (path === '/api/v1/events/stream' && method === 'GET') {
+    sendNoContent(response)
+    return
+  }
+
   // --- Map tiles & map data ----------------------------------------------
   if (path.startsWith('/api/v1/map/tiles/')) {
     // Empty vector tile (valid empty protobuf message).
