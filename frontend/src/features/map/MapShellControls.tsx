@@ -57,7 +57,7 @@ export function MapShellControls() {
     >
       <div
         data-testid="map-top-left-controls"
-        className="pointer-events-none absolute top-3 left-3 z-30 flex max-w-[calc(100%-1.5rem)] flex-col gap-2"
+        className="pointer-events-none absolute top-3 left-3 z-30 flex max-w-[calc(100%-190px)] flex-col gap-2 sm:max-w-[calc(100%-227px)] md:max-w-[calc(100%-259px)]"
       >
         <div className="flex flex-wrap items-center gap-1.5">
           <span
@@ -83,7 +83,7 @@ export function MapShellControls() {
 
       <div
         data-testid="map-search-controls"
-        className="pointer-events-auto absolute top-16 right-3 z-30"
+        className="pointer-events-auto absolute top-16 right-3 z-30 pointer-coarse:top-[4.5rem]"
       >
         <Button
           type="button"
