@@ -157,6 +157,11 @@ const AdminAuditLogPage = lazy(() =>
     default: module.AuditLogPage,
   })),
 )
+const AdminSloPage = lazy(() =>
+  import('@/features/admin/slo/SloPage').then((module) => ({
+    default: module.SloPage,
+  })),
+)
 const AdminBtsPage = lazy(() =>
   import('@/features/admin/bts/BtsAdminPage').then((module) => ({
     default: module.BtsAdminPage,
@@ -280,6 +285,10 @@ const adminRoutes: RouteObject[] = [
   pageRoute('/admin/audit', <AdminAuditLogPage />, {
     title: 'Dziennik audytu',
     breadcrumb: 'Dziennik audytu',
+  }),
+  pageRoute('/admin/slo', <AdminSloPage />, {
+    title: 'SLO i zdrowie',
+    breadcrumb: 'SLO i zdrowie',
   }),
   pageRoute('/admin/bts', <AdminBtsPage />, {
     title: 'Przegląd BTS',

@@ -34,6 +34,7 @@ pub mod push;
 pub mod satellites;
 pub mod scan;
 pub mod search;
+pub mod slo;
 pub mod sources;
 pub mod stations;
 pub mod watchdog_feed;

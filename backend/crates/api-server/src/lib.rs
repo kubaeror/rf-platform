@@ -104,6 +104,7 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::bts_admin::router())
         .merge(routes::bts_quality::router())
         .merge(routes::admin_audit::router())
+        .merge(routes::slo::router())
         // Admin middleware order (bottom to top): require_admin runs inside the
         // audit middleware so its 403 denials are recorded with the actor,
         // while require_csrf/require_auth wrap the whole protected router.

@@ -32,6 +32,7 @@ pub mod satellite_positions;
 pub mod satellites;
 pub mod scan;
 pub mod search;
+pub mod slo;
 pub mod sources;
 pub mod stations;
 pub mod tiles;

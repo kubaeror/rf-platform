@@ -108,6 +108,13 @@ const STATIC_ENTRIES: readonly StaticSearchEntry[] = [
     adminOnly: true,
   },
   {
+    id: 'admin-slo',
+    label: 'SLO i zdrowie',
+    to: '/admin/slo',
+    group: 'pages',
+    adminOnly: true,
+  },
+  {
     id: 'admin-bts',
     label: 'Przegląd BTS',
     to: '/admin/bts',

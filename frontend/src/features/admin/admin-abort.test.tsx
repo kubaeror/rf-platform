@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { useAlertEvents } from '@/features/admin/alerts/useAlertEvents'
 import { useAdminAudit } from '@/features/admin/audit/useAdminAudit'
+import { useSlo } from '@/features/admin/slo/useSlo'
 import { useAdminUsers } from '@/features/admin/useAdminUsers'
 import { useIngestRuns } from '@/features/admin/useIngestRuns'
 import { useWebSdrs } from '@/features/admin/web-sdrs/useWebSdrs'
@@ -55,6 +56,7 @@ function createWrapper() {
 const abortCases: Array<[string, () => unknown]> = [
   ['useAdminUsers', () => useAdminUsers({})],
   ['useAdminAudit', () => useAdminAudit({})],
+  ['useSlo', () => useSlo()],
   ['useIngestRuns', () => useIngestRuns({})],
   ['useWorkers', () => useWorkers()],
   ['useAlertEvents', () => useAlertEvents({})],

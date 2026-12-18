@@ -1931,6 +1931,21 @@ All pages require the `admin` role and are linked from the user menu:
   `Błąd`), pagination, and a detail dialog that renders the stored `detail`
   JSON as plain text. Retention, security, and role rules are documented in
   the [admin audit runbook](docs/runbooks/admin-audit.md).
+- `/admin/slo` — read-only SLO/health dashboard (`GET /api/v1/admin/slo`)
+  with summary cards for sources in norm %, healthy workers %, and successful
+  24 h imports (thresholds `>= 95` success, `>= 80` warning, `< 80` danger;
+  `None` renders as neutral `Brak danych`), detail tables for sources, workers,
+  and recent ingest failures, and `Zobacz szczegóły` links to
+  `/admin/data-status`, `/admin/workers`, and `/admin/ingest-runs`. Source rows
+  are enabled + license-approved catalog entries; `UNTRIED` (no attempted
+  freshness) is counted in `total` and separately, so
+  `fresh_percent = fresh / total * 100` (`None` when `total = 0`). Worker
+  health shares the `/admin/workers` rule (`expected_interval_secs * 2 + 60`).
+  Ingest counters cover runs started in the trailing 24 h;
+  `success_percent = succeeded / (succeeded + failed) * 100` (`None` without
+  finished runs), and up to five recent failed runs expose only the existing
+  admin error field. Backup/Healthchecks and network status are intentionally
+  outside the API and covered by the runbook and external monitoring.
 
 A worker is stale when `last_success_at` is older than
 `expected_interval_secs * 2 + 60`; the 6b watchdog health loop uses the same
@@ -2334,6 +2349,7 @@ All admin routes require the `admin` role. They never return `password_hash`.
 | `GET` | `/api/v1/admin/ingest-runs` | Read-only ingest status. Query: `status` (`RUNNING`, `SUCCEEDED`, `FAILED`), `source_type`, `limit`, `offset`. |
 | `GET` | `/api/v1/admin/data-status` | Read-only data snapshot: database versions, counts, active-only quality, source freshness, active runs, and workers. |
 | `GET` | `/api/v1/admin/audit` | Read-only admin audit log, sorted `created_at DESC, id DESC`. Query: `action` (exact), `actor` (exact username), `from`/`to` (inclusive RFC3339, `from <= to`), `limit` (1–200), `offset`. |
+| `GET` | `/api/v1/admin/slo` | Read-only SLO/health snapshot: enabled+approved source freshness (`FRESH`/`STALE`/`UNTRIED`, `fresh_percent` over all monitored sources), worker health (`HEALTHY`/`UNHEALTHY`/`UNKNOWN`/`NEVER_RUN`), and trailing-24h ingest counters with up to five recent failures. Admin-only, read-only, no migration. |
 | `GET` | `/api/v1/admin/workers` | Worker heartbeats with derived `healthy` and `age_seconds`. |
 | `GET` | `/api/v1/admin/web-sdrs` | All WebSDR receivers, including inactive. |
 | `POST` | `/api/v1/admin/web-sdrs` | Create a receiver; URL is validated and must be http/https. |

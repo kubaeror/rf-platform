@@ -3867,6 +3867,90 @@ pub struct FavoritesQuery {
     pub entity_type: Option<String>,
 }
 
+/// Read-only SLO/data-health snapshot for `GET /api/v1/admin/slo`.
+///
+/// Sources include every enabled, license-approved catalog entry; untried
+/// sources stay in `total` and are also reported separately. Worker health
+/// mirrors `/admin/workers`. Ingest counters cover the trailing 24 hours and
+/// expose only the same `error` field as `/admin/ingest-runs`; no new sensitive
+/// fields are added.
+#[derive(Debug, Clone, Serialize)]
+pub struct SloResponse {
+    pub generated_at: DateTime<Utc>,
+    pub sources: SloSources,
+    pub workers: SloWorkers,
+    pub ingest: SloIngest,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SloSources {
+    pub total: i64,
+    pub fresh: i64,
+    pub stale: i64,
+    pub untried: i64,
+    /// `fresh / total * 100`, or `None` when no sources are monitored.
+    pub fresh_percent: Option<f64>,
+    pub rows: Vec<SloSourceRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SloSourceRow {
+    pub source_key: String,
+    pub name: String,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub age_seconds: Option<i64>,
+    /// Effective threshold: runtime freshness, then catalog, then 30 days.
+    pub stale_after_secs: i64,
+    /// `FRESH`, `STALE`, or `UNTRIED`.
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SloWorkers {
+    pub total: i64,
+    pub healthy: i64,
+    pub unhealthy: i64,
+    /// Unknown health plus workers that have never run.
+    pub unknown: i64,
+    /// `healthy / total * 100`, or `None` when there are no workers.
+    pub healthy_percent: Option<f64>,
+    pub rows: Vec<SloWorkerRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SloWorkerRow {
+    pub worker: String,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub expected_interval_secs: i64,
+    pub age_seconds: Option<i64>,
+    pub healthy: Option<bool>,
+    /// `HEALTHY`, `UNHEALTHY`, `UNKNOWN`, or `NEVER_RUN`.
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SloIngest {
+    pub window_hours: i64,
+    pub total_runs: i64,
+    pub succeeded: i64,
+    pub failed: i64,
+    pub running: i64,
+    /// `succeeded / (succeeded + failed) * 100`, or `None` without finished runs.
+    pub success_percent: Option<f64>,
+    pub recent_failures: Vec<SloIngestFailure>,
+}
+
+/// One recent failed ingest run. Only the fields already exposed by the admin
+/// ingest list are selected; `resource_url` and `file_sha256` stay internal.
+#[derive(Debug, Clone, Serialize)]
+pub struct SloIngestFailure {
+    pub id: i64,
+    pub source_type: String,
+    pub snapshot_date: Option<NaiveDate>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub error: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -2193,6 +2193,11 @@ async function handleApi(request, response, url) {
   }
 
   // --- Admin --------------------------------------------------------------
+  if (path === '/api/v1/admin/slo' && method === 'GET') {
+    sendJson(response, fixtures.adminSlo)
+    return
+  }
+
   if (path === '/api/v1/admin/audit' && method === 'GET') {
     const parseAuditTimestamp = (raw, field) => {
       const value = raw.trim()

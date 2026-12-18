@@ -2352,6 +2352,117 @@ export const dataStatus = {
   workers: adminWorkers,
 }
 
+export const adminSlo = {
+  generated_at: FIXTURE_NOW,
+  sources: {
+    total: 4,
+    fresh: 2,
+    stale: 1,
+    untried: 1,
+    fresh_percent: 50,
+    rows: [
+      {
+        source_key: 'RRL',
+        name: 'Rejestr RRL (UKE)',
+        last_success_at: '2026-12-14T06:00:00Z',
+        age_seconds: 21600,
+        stale_after_secs: 172800,
+        state: 'FRESH',
+      },
+      {
+        source_key: 'KRRIT',
+        name: 'KRRiT — rejestr koncesji',
+        last_success_at: '2026-12-10T06:00:00Z',
+        age_seconds: 367200,
+        stale_after_secs: 1209600,
+        state: 'FRESH',
+      },
+      {
+        source_key: 'PWP',
+        name: 'Pozwolenia PWP (UKE)',
+        last_success_at: '2026-11-10T12:00:00Z',
+        age_seconds: 2937600,
+        stale_after_secs: 2592000,
+        state: 'STALE',
+      },
+      {
+        source_key: 'UKE_NUMBERING',
+        name: 'Plan numeracji UKE',
+        last_success_at: null,
+        age_seconds: null,
+        stale_after_secs: 2592000,
+        state: 'UNTRIED',
+      },
+    ],
+  },
+  workers: {
+    total: 5,
+    healthy: 2,
+    unhealthy: 1,
+    unknown: 2,
+    healthy_percent: 40,
+    rows: [
+      {
+        worker: 'brandmeister',
+        last_success_at: '2026-12-14T11:59:30Z',
+        expected_interval_secs: 60,
+        age_seconds: 30,
+        healthy: true,
+        state: 'HEALTHY',
+      },
+      {
+        worker: 'bts-matcher',
+        last_success_at: '2026-12-14T11:45:00Z',
+        expected_interval_secs: 900,
+        age_seconds: 900,
+        healthy: true,
+        state: 'HEALTHY',
+      },
+      {
+        worker: 'sondehub',
+        last_success_at: '2026-12-14T11:50:00Z',
+        expected_interval_secs: 120,
+        age_seconds: 600,
+        healthy: false,
+        state: 'UNHEALTHY',
+      },
+      {
+        worker: 'repeaterbook',
+        last_success_at: null,
+        expected_interval_secs: 0,
+        age_seconds: null,
+        healthy: null,
+        state: 'NEVER_RUN',
+      },
+      {
+        worker: 'legacy-worker',
+        last_success_at: '2026-12-14T11:59:30Z',
+        expected_interval_secs: 0,
+        age_seconds: 30,
+        healthy: null,
+        state: 'UNKNOWN',
+      },
+    ],
+  },
+  ingest: {
+    window_hours: 24,
+    total_runs: 5,
+    succeeded: 3,
+    failed: 1,
+    running: 1,
+    success_percent: 75,
+    recent_failures: [
+      {
+        id: 99,
+        source_type: 'RRL',
+        snapshot_date: '2026-12-13',
+        finished_at: '2026-12-13T11:55:00Z',
+        error: 'download failed',
+      },
+    ],
+  },
+}
+
 export const adminAlertEvents = [
   {
     id: 'alert-1',

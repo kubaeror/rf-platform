@@ -2724,3 +2724,74 @@ export interface FavoriteItem {
 export interface FavoritesResponse {
   items: FavoriteItem[]
 }
+
+// ---------------------------------------------------------------------------
+// Wave 4 admin SLO / data health dashboard
+// ---------------------------------------------------------------------------
+
+/** `FRESH`, `STALE`, or `UNTRIED`. */
+export interface SloSourceRow {
+  source_key: string
+  name: string
+  last_success_at: string | null
+  age_seconds: number | null
+  stale_after_secs: number
+  state: string
+}
+
+export interface SloSources {
+  total: number
+  fresh: number
+  stale: number
+  untried: number
+  /** `fresh / total * 100`; `null` when no sources are monitored. */
+  fresh_percent: number | null
+  rows: SloSourceRow[]
+}
+
+/** `HEALTHY`, `UNHEALTHY`, `UNKNOWN`, or `NEVER_RUN`. */
+export interface SloWorkerRow {
+  worker: string
+  last_success_at: string | null
+  expected_interval_secs: number
+  age_seconds: number | null
+  healthy: boolean | null
+  state: string
+}
+
+export interface SloWorkers {
+  total: number
+  healthy: number
+  unhealthy: number
+  /** Unknown health plus workers that have never run. */
+  unknown: number
+  /** `healthy / total * 100`; `null` when there are no workers. */
+  healthy_percent: number | null
+  rows: SloWorkerRow[]
+}
+
+export interface SloIngestFailure {
+  id: number
+  source_type: string
+  snapshot_date: string | null
+  finished_at: string | null
+  error: string | null
+}
+
+export interface SloIngest {
+  window_hours: number
+  total_runs: number
+  succeeded: number
+  failed: number
+  running: number
+  /** `succeeded / (succeeded + failed) * 100`; `null` without finished runs. */
+  success_percent: number | null
+  recent_failures: SloIngestFailure[]
+}
+
+export interface SloResponse {
+  generated_at: string
+  sources: SloSources
+  workers: SloWorkers
+  ingest: SloIngest
+}
