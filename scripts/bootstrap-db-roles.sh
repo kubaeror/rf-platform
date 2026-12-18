@@ -421,6 +421,12 @@ GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO
 GRANT USAGE ON SEQUENCE
     bts_site_members_id_seq, bts_site_events_id_seq, worker_runs_id_seq
 TO rf_bts_matcher;
+-- 0052 admin audit log sequence is API-only: revoke the generic sequence
+-- grant from PUBLIC and every runtime role except rf_api (rf_backup keeps the
+-- generic dump sequence grant) so no other role can generate audit log IDs.
+REVOKE ALL ON SEQUENCE admin_audit_log_id_seq FROM PUBLIC;
+REVOKE ALL ON SEQUENCE admin_audit_log_id_seq FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
 -- 0053 request log sequence is API-only: revoke the generic sequence grant
 -- from every other runtime role so it cannot generate request log IDs.
 REVOKE ALL ON SEQUENCE api_request_log_id_seq FROM PUBLIC;

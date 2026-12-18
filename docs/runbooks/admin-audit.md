@@ -65,14 +65,19 @@ dla filtru aktora i `(action, created_at DESC)` dla filtru akcji.
 
 Uprawnienia:
 
-- `rf_api`: `SELECT` i `INSERT` (nigdy `UPDATE`, `DELETE` ani `TRUNCATE`);
-- `rf_backup`: `SELECT` (dump);
+- `rf_api`: `SELECT` i `INSERT` na tabeli (nigdy `UPDATE`, `DELETE` ani
+  `TRUNCATE`) oraz `USAGE`/`SELECT` na sekwencji `admin_audit_log_id_seq`
+  (nigdy `UPDATE`);
+- `rf_backup`: `SELECT` na tabeli (dump) i ogólny grant `USAGE`/`SELECT` na
+  sekwencjach;
 - `rf_watchdog`, `rf_ingestor`, `rf_live`, `rf_maint`, `rf_bts_matcher` oraz
-  `PUBLIC`: brak dostępu (jawne odmowy).
+  `PUBLIC`: brak dostępu do tabeli i sekwencji (jawne odmowy).
 
-`scripts/bootstrap-db-roles.sh` sprowadza tę macierz po migracji, a
-`scripts/check-db-roles.sh` egzekwuje brak `UPDATE`/`DELETE`/`TRUNCATE` dla
-`rf_api` i odmowy dla pozostałych ról.
+`scripts/bootstrap-db-roles.sh` sprowadza tę macierz po migracji (w tym
+odbiera ogólny grant na sekwencji `admin_audit_log_id_seq` od `PUBLIC` i
+pięciu ról runtime), a `scripts/check-db-roles.sh` egzekwuje brak
+`UPDATE`/`DELETE`/`TRUNCATE` dla `rf_api`, uprawnienia i odmowy na sekwencji
+oraz brak ACL `PUBLIC` na tabeli i sekwencji.
 
 ## Kto widzi
 

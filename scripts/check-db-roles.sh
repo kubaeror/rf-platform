@@ -657,11 +657,14 @@ BEGIN
     FOREACH role_name IN ARRAY service_roles LOOP
         CONTINUE WHEN role_name = ANY (missing_roles);
         FOREACH relation_name IN ARRAY sequence_names LOOP
-            IF relation_name = 'api_request_log_id_seq'
+            IF relation_name IN (
+                   'admin_audit_log_id_seq', 'api_request_log_id_seq'
+               )
                AND role_name IN (
                    'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_maint'
                ) THEN
-                -- 0053 request log sequence is API-only.
+                -- 0052 admin audit log and 0053 request log sequences are
+                -- API-only (apart from the generic rf_backup dump grant).
                 FOREACH privilege_name IN ARRAY all_sequence_privileges LOOP
                     IF has_sequence_privilege(
                         role_name, format('public.%I', relation_name),
@@ -967,9 +970,12 @@ BEGIN
     END LOOP;
 
     -- 0052: admin_audit_log is append-only. Pin the matrix explicitly so a
-    -- future relation-list edit cannot silently widen access to audit history:
-    -- rf_api SELECT/INSERT only (never UPDATE/DELETE/TRUNCATE), rf_backup
-    -- SELECT, every other service role and PUBLIC denied.
+    -- future relation-list edit cannot silently widen access to audit history
+    -- or its sequence: rf_api SELECT/INSERT only (never UPDATE/DELETE/TRUNCATE)
+    -- plus USAGE/SELECT on admin_audit_log_id_seq (never UPDATE), rf_backup
+    -- SELECT on the table (and keeps the generic USAGE/SELECT dump grant on
+    -- the sequence), every other service role and PUBLIC denied on table and
+    -- sequence.
     IF NOT ('rf_api' = ANY (missing_roles)) THEN
         FOREACH privilege_name IN ARRAY ARRAY['SELECT', 'INSERT'] LOOP
             IF NOT has_table_privilege(
@@ -991,6 +997,27 @@ BEGIN
                 );
             END IF;
         END LOOP;
+        FOREACH privilege_name IN ARRAY all_sequence_privileges LOOP
+            IF privilege_name = ANY (ARRAY['USAGE', 'SELECT']) THEN
+                IF NOT has_sequence_privilege(
+                    'rf_api', 'public.admin_audit_log_id_seq', privilege_name
+                ) THEN
+                    failures := failures || format(
+                        'rf_api must have %s on sequence admin_audit_log_id_seq',
+                        privilege_name
+                    );
+                END IF;
+            ELSE
+                IF has_sequence_privilege(
+                    'rf_api', 'public.admin_audit_log_id_seq', privilege_name
+                ) THEN
+                    failures := failures || format(
+                        'rf_api must not have %s on sequence admin_audit_log_id_seq',
+                        privilege_name
+                    );
+                END IF;
+            END IF;
+        END LOOP;
     END IF;
 
     IF NOT ('rf_backup' = ANY (missing_roles)) THEN
@@ -1010,6 +1037,21 @@ BEGIN
                 );
             END IF;
         END LOOP;
+        FOREACH privilege_name IN ARRAY ARRAY['USAGE', 'SELECT'] LOOP
+            IF NOT has_sequence_privilege(
+                'rf_backup', 'public.admin_audit_log_id_seq', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_backup must have %s on sequence admin_audit_log_id_seq',
+                    privilege_name
+                );
+            END IF;
+        END LOOP;
+        IF has_sequence_privilege(
+            'rf_backup', 'public.admin_audit_log_id_seq', 'UPDATE'
+        ) THEN
+            failures := failures || 'rf_backup must not have UPDATE on sequence admin_audit_log_id_seq';
+        END IF;
     END IF;
 
     FOREACH role_name IN ARRAY ARRAY[
@@ -1026,6 +1068,16 @@ BEGIN
                 );
             END IF;
         END LOOP;
+        FOREACH privilege_name IN ARRAY all_sequence_privileges LOOP
+            IF has_sequence_privilege(
+                role_name, 'public.admin_audit_log_id_seq', privilege_name
+            ) THEN
+                failures := failures || format(
+                    '%s must not have %s on sequence admin_audit_log_id_seq',
+                    role_name, privilege_name
+                );
+            END IF;
+        END LOOP;
     END LOOP;
 
     IF EXISTS (
@@ -1036,6 +1088,16 @@ BEGIN
           AND acl.grantee = 0
     ) THEN
         failures := failures || 'PUBLIC must not have privileges on admin_audit_log'::text;
+    END IF;
+    IF EXISTS (
+        SELECT 1
+        FROM pg_class c,
+             aclexplode(COALESCE(c.relacl, acldefault('S', c.relowner))) acl
+        WHERE c.oid = to_regclass('public.admin_audit_log_id_seq')
+          AND acl.grantee = 0
+    ) THEN
+        failures := failures
+            || 'PUBLIC must not have privileges on admin_audit_log_id_seq'::text;
     END IF;
 
     -- 0053: api_request_log is retention-prunable operational history. Pin the
