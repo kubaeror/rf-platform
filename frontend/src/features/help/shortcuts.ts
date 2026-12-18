@@ -51,7 +51,7 @@ export const SHORTCUTS: readonly ShortcutDefinition[] = [
 ]
 
 export const SHORTCUT_SCOPE_LABELS: Record<ShortcutScope, string> = {
-  global: 'Global',
+  global: 'Globalne',
   map: 'Mapa',
-  dialog: 'Dialog',
+  dialog: 'Okno dialogowe',
 }

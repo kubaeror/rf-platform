@@ -14,6 +14,7 @@ describe('changelog data', () => {
 
     const dates = CHANGELOG_ENTRIES.map((entry) => Date.parse(entry.date))
     expect(dates.every((value) => Number.isFinite(value))).toBe(true)
+    expect(new Set(CHANGELOG_ENTRIES.map((entry) => entry.date)).size).toBeGreaterThan(1)
     for (let index = 1; index < dates.length; index += 1) {
       expect(dates[index - 1]!).toBeGreaterThanOrEqual(dates[index]!)
     }
@@ -44,6 +45,8 @@ describe('changelog data', () => {
     expect(allText).toMatch(/mapa|maidenhead|BTS/i)
     expect(allText).toMatch(/powiadomien/i)
     expect(allText).toMatch(/wyszukiwan/i)
+    expect(allText).toMatch(/tryb historyczny/i)
+    expect(allText).not.toContain('as_of')
   })
 })
 

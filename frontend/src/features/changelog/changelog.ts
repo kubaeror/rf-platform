@@ -52,7 +52,7 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   },
   {
     id: 'notifications-satellites',
-    date: '2026-12-18',
+    date: '2026-12-17',
     title: 'Powiadomienia i przypomnienia o przelotach satelitów',
     items: [
       'Centrum powiadomień z dzwonkiem i licznikiem nieprzeczytanych, filtrami oraz oznaczaniem jako przeczytane lub ukryte.',
@@ -68,7 +68,7 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   },
   {
     id: 'search-diacritics',
-    date: '2026-12-18',
+    date: '2026-12-17',
     title: 'Wyszukiwanie odporne na polskie znaki',
     items: [
       'Globalne wyszukiwanie normalizuje wielkość liter i polskie znaki diakrytyczne — np. „lodz” znajduje „Łódź”.',
@@ -79,13 +79,13 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   },
   {
     id: 'platform-foundations',
-    date: '2026-12-18',
+    date: '2026-12-14',
     title: 'Fundamenty platformy: mapa, dane i narzędzia',
     items: [
       'Interaktywna mapa z warstwami stacji, BTS, danych na żywo, propagacji oraz danych morskich i lotniczych.',
       'Katalogi BTS, danych otwartych UKE i GIOŚ, radiofonii DAB+/DVB-T, sieci amatorskich, satelitów i LoRaWAN.',
       'Narzędzia RF: lokator Maidenhead, współrzędne, budżet łącza, odległość i azymut oraz pomiary na mapie.',
-      'Podróż w czasie (as_of), watchdogi z alertami, eksport danych, ulubione, zapisane widoki, lokalny cache i motywy.',
+      'Tryb historyczny (podróż w czasie), watchdogi z alertami, eksport danych, ulubione, zapisane widoki, lokalny cache i motywy.',
     ],
     links: [
       { label: 'Dane otwarte', to: '/open-data' },

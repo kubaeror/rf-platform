@@ -51,7 +51,7 @@ export const GLOSSARY_TERMS: readonly GlossaryTerm[] = [
     term: 'BTS',
     aliases: ['stacja bazowa', 'opencellid', 'uke', 'bts'],
     definition:
-      'Base Transceiver Station — stacja bazowa sieci komórkowej. Katalog BTS w RF Platform łączy pozwolenia UKE z obserwacjami OpenCelliD w stany dopasowania (połączone, tylko UKE, tylko OpenCelliD, wymaga weryfikacji); pozycje z OpenCelliD są szacunkowe.',
+      'Base Transceiver Station — stacja bazowa sieci komórkowej. Katalog BTS w RF Platform łączy pozwolenia UKE z obserwacjami OpenCelliD i przypisuje im stany dopasowania (połączone, tylko UKE, tylko OpenCelliD, wymaga weryfikacji); pozycje z OpenCelliD są szacunkowe.',
   },
   {
     id: '5g-nr',

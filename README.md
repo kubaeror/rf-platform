@@ -531,9 +531,12 @@ does not cache API responses, tiles, assets, or fonts, and only falls back to
 The app shell and map shell register a global `?` shortcut that opens the
 lazy-loaded **Pomoc i skróty** dialog. The listener ignores keystrokes typed in
 `input`, `textarea`, `select`, and `contenteditable` elements and ignores
-Ctrl/Cmd/Alt combinations (Shift is allowed for layouts where `?` needs it);
-Radix dialogs close on Escape and restore focus to the previously focused
-element. The dialog has three tabs: **Skróty klawiszowe** renders an accessible
+Ctrl/Cmd/Alt combinations and auto-repeat (Shift is allowed for layouts where
+`?` needs it), and ignores `?` while another Radix dialog, alert dialog, or
+menu is already open. The lazy help chunk shows an accessible
+`Ładowanie pomocy…` status while loading and a local Polish error with
+retry/dismiss if loading fails. Radix dialogs close on Escape and restore
+focus to the previously focused element. The dialog has three tabs: **Skróty klawiszowe** renders an accessible
 table with `<kbd>` keycaps for the real bindings (Ctrl/Cmd+K global search,
 `?` help, Esc dialogs/menus, map arrows pan, `+`/`-` zoom, `0`/`Home` north),
 **Słowniczek** searches the local Polish glossary (`ERP/EIRP`, `dBm/dBW`, LOS

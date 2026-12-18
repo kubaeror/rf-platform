@@ -1,8 +1,16 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { MapShell } from '@/components/layout/map-shell'
+import { useHelpDialogShortcut } from '@/features/help/useHelpDialogShortcut'
 import { renderWithProviders } from '@/test/render'
 import {
   ADMIN_USER,
@@ -159,8 +167,9 @@ describe('MapShell', () => {
     })
   })
 
-  it('ignores ? in editable fields and with modifiers, and removes the listener on unmount', async () => {
+  it('ignores ? in editable fields and modifier/repeat keys, opens on plain ?, and cleans up its listener', async () => {
     mockMe(ADMIN_USER)
+    const user = userEvent.setup()
     const removeSpy = vi.spyOn(window, 'removeEventListener')
 
     const { unmount } = renderWithProviders(
@@ -179,6 +188,7 @@ describe('MapShell', () => {
           >
             treść
           </div>
+          <button type="button">Przycisk mapy</button>
         </div>
       </MapShell>,
       { route: '/map' },
@@ -188,26 +198,74 @@ describe('MapShell', () => {
     const textarea = screen.getByLabelText('Opis mapy')
     const select = screen.getByLabelText('Wybór mapy')
     const editor = screen.getByRole('textbox', { name: 'Edytor mapy' })
-
-    input.focus()
-    fireEvent.keyDown(input, { key: '?' })
-    fireEvent.keyDown(textarea, { key: '?' })
-    fireEvent.keyDown(select, { key: '?' })
-    fireEvent.keyDown(editor, { key: '?' })
-    fireEvent.keyDown(window, { key: '?', ctrlKey: true })
-    fireEvent.keyDown(window, { key: '?', metaKey: true })
-    fireEvent.keyDown(window, { key: '?', altKey: true })
-    fireEvent.keyDown(window, { key: '?', repeat: true })
-
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 30))
+    const plainButton = screen.getByRole('button', {
+      name: 'Przycisk mapy',
     })
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    // Resolve the lazy chunk first so unwanted opens are synchronous.
+    plainButton.focus()
+    fireEvent.keyDown(plainButton, { key: '?' })
+    expect(
+      await screen.findByRole('dialog', { name: 'Pomoc i skróty' }),
+    ).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    await waitFor(() => {
+      expect(plainButton).toHaveFocus()
+    })
+
+    for (const target of [input, textarea, select, editor]) {
+      target.focus()
+      fireEvent.keyDown(target, { key: '?' })
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    }
+
+    plainButton.focus()
+    expect(document.activeElement).toBe(plainButton)
+    const excludedEvents: Array<[string, KeyboardEventInit]> = [
+      ['Ctrl+?', { key: '?', ctrlKey: true }],
+      ['Meta+?', { key: '?', metaKey: true }],
+      ['Alt+?', { key: '?', altKey: true }],
+      ['repeat ?', { key: '?', repeat: true }],
+    ]
+    for (const [label, init] of excludedEvents) {
+      fireEvent.keyDown(plainButton, init)
+      expect(screen.queryByRole('dialog'), label).not.toBeInTheDocument()
+    }
+
+    fireEvent.keyDown(plainButton, { key: '?' })
+    expect(
+      await screen.findByRole('dialog', { name: 'Pomoc i skróty' }),
+    ).toBeInTheDocument()
 
     unmount()
     await waitFor(() => {
       expect(removeSpy).toHaveBeenCalledWith('keydown', expect.any(Function))
     })
+
+    fireEvent.keyDown(document.body, { key: '?' })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('stops invoking the help opener after unmount', () => {
+    const onOpen = vi.fn()
+    const button = document.createElement('button')
+    document.body.appendChild(button)
+    button.focus()
+
+    const { unmount } = renderHook(() => useHelpDialogShortcut(onOpen))
+    fireEvent.keyDown(button, { key: '?' })
+    expect(onOpen).toHaveBeenCalledTimes(1)
+
+    unmount()
+    fireEvent.keyDown(button, { key: '?' })
+    expect(onOpen).toHaveBeenCalledTimes(1)
+    button.remove()
   })
 
   it('can render an Outlet as its map content', async () => {

@@ -89,9 +89,12 @@ ESLint <=9 peer range while the project uses ESLint 10 flat config.
 ## Help, shortcuts, glossary, and changelog
 
 The app and map shells register a global `?` shortcut (ignored inside
-`input`/`textarea`/`select`/`contenteditable` and with Ctrl/Cmd/Alt
-modifiers) that opens the lazy `HelpDialog` from
-`src/features/help/`. Its tabs show the accessible shortcuts table
+`input`/`textarea`/`select`/`contenteditable`, with Ctrl/Cmd/Alt modifiers or
+auto-repeat, or while another Radix dialog/alert dialog/menu is open) that
+opens the lazy `HelpDialog` from
+`src/features/help/`. The lazy chunk shows an accessible `Ładowanie pomocy…`
+status while loading and a local Polish error with retry/dismiss if loading
+fails. Its tabs show the accessible shortcuts table
 (`ShortcutsTab.tsx` + `shortcuts.ts`, matching the actual map and shell
 bindings), a locally searchable Polish glossary (`GlossaryTab.tsx` +
 `glossary.ts` + `SearchField`), and links to About/RODO, export pages, map,

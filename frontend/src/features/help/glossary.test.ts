@@ -41,6 +41,9 @@ describe('glossary', () => {
     expect(
       GLOSSARY_TERMS.find((entry) => entry.term === '5G NR')?.definition,
     ).toMatch(/MIMO/)
+    expect(
+      GLOSSARY_TERMS.find((entry) => entry.term === 'BTS')?.definition,
+    ).toContain('przypisuje im stany dopasowania')
   })
 
   it('searches names, aliases, and definitions case- and diacritic-insensitively', () => {

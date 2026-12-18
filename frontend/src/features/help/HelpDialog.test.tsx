@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import {
-  act,
   render,
   screen,
   waitFor,
@@ -256,7 +255,7 @@ describe('HelpDialog', () => {
     ).toHaveAttribute('aria-selected', 'true')
   })
 
-  it('loads through the lazy wrapper with a Suspense fallback', async () => {
+  it('loads through the lazy wrapper', async () => {
     render(
       <MemoryRouter>
         <div>
@@ -275,15 +274,34 @@ describe('HelpDialog', () => {
     ).toHaveAttribute('aria-selected', 'true')
   })
 
-  it('does not leak focus or active state after unmounting while open', async () => {
-    const { user, unmount } = await openHelp()
-    await user.keyboard('{Escape}')
-    await waitFor(() => {
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    })
-    act(() => {
-      unmount()
-    })
+  it('unmounting while the dialog is open removes the portal, modal hiding, and focus trap', async () => {
+    const { unmount, dialog } = await openHelp()
+    const pageRoot = document
+      .querySelector('h1')!
+      .closest('[aria-hidden="true"]')
+
+    expect(dialog).toBeInTheDocument()
+    expect(document.querySelector('[data-slot="dialog-content"]')).not.toBeNull()
+    expect(document.querySelector('[data-slot="dialog-overlay"]')).not.toBeNull()
+    expect(pageRoot).not.toBeNull()
+    expect(document.body).toHaveAttribute('data-scroll-locked', '1')
+    expect(document.body.style.pointerEvents).toBe('none')
+
+    unmount()
+
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull()
+    expect(document.querySelector('[data-slot="dialog-overlay"]')).toBeNull()
+    expect(pageRoot).not.toHaveAttribute('aria-hidden', 'true')
+    expect(document.body).not.toHaveAttribute('data-scroll-locked')
+    expect(document.body.style.pointerEvents).not.toBe('none')
+
+    const outside = document.createElement('button')
+    outside.type = 'button'
+    outside.textContent = 'Poza dialogiem'
+    document.body.appendChild(outside)
+    outside.focus()
+    expect(outside).toHaveFocus()
+    outside.remove()
   })
 })

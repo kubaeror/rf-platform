@@ -25,10 +25,27 @@ export function isEditableHelpShortcutTarget(
   )
 }
 
+const OPEN_OVERLAY_SELECTOR = [
+  '[role="dialog"][data-state="open"]',
+  '[role="alertdialog"][data-state="open"]',
+  '[role="menu"][data-state="open"]',
+].join(', ')
+
+/** True when a Radix dialog, alert dialog, or menu is already open. */
+export function hasOpenHelpOverlay(): boolean {
+  if (typeof document === 'undefined') {
+    return false
+  }
+
+  return Boolean(document.querySelector(OPEN_OVERLAY_SELECTOR))
+}
+
 /**
  * Register the global `?` shortcut that opens help. Typing in form controls
- * or contenteditable elements is never intercepted, and combinations with
- * Ctrl/Cmd/Alt are ignored (Shift is allowed because `?` usually needs it).
+ * or contenteditable elements is never intercepted, combinations with
+ * Ctrl/Cmd/Alt and auto-repeat are ignored (Shift is allowed because `?`
+ * usually needs it), and pressing `?` while another dialog, alert dialog, or
+ * menu is open is ignored so help never stacks over an active overlay.
  */
 export function useHelpDialogShortcut(onOpen: () => void): void {
   useEffect(() => {
@@ -49,7 +66,8 @@ export function useHelpDialogShortcut(onOpen: () => void): void {
 
       if (
         isEditableHelpShortcutTarget(event.target) ||
-        isEditableHelpShortcutTarget(activeElement)
+        isEditableHelpShortcutTarget(activeElement) ||
+        hasOpenHelpOverlay()
       ) {
         return
       }

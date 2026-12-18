@@ -73,9 +73,9 @@ describe('shortcuts', () => {
     }
 
     expect(SHORTCUT_SCOPE_LABELS).toEqual({
-      global: 'Global',
+      global: 'Globalne',
       map: 'Mapa',
-      dialog: 'Dialog',
+      dialog: 'Okno dialogowe',
     })
   })
 })
