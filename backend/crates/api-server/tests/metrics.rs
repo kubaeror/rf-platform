@@ -10,6 +10,7 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use api_server::request_log::{ApiRequestLogEntry, RequestLogHandle};
@@ -23,7 +24,7 @@ use api_server::{
 };
 use axum::Router;
 use axum::body::Body;
-use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, WWW_AUTHENTICATE};
+use axum::http::header::{ALLOW, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, WWW_AUTHENTICATE};
 use axum::http::{HeaderValue, Method, Request, StatusCode};
 use axum::middleware;
 use axum::routing::{get, post};
@@ -32,6 +33,17 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 
 const TOKEN: &str = "metrics-test-bearer-token-value";
+
+/// The Prometheus recorder is process-global and `PrometheusHandle::render()`
+/// snapshots every series in it. Serialize tests in this binary so exact
+/// counter/gauge assertions cannot observe another test's requests, route
+/// labels, or dropped-gauge updates. Other test binaries run in separate
+/// processes and cannot share this recorder.
+static METRICS_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn serial_metrics_test() -> tokio::sync::MutexGuard<'static, ()> {
+    METRICS_TEST_LOCK.lock().await
+}
 
 #[derive(Debug, Clone)]
 struct Sample {
@@ -149,7 +161,8 @@ fn state_with_config(config: ApiConfig) -> AppState {
     let handle = metrics::install_recorder().expect("install metrics test recorder");
     let mut state = AppState::for_test();
     state.config = Arc::new(config);
-    state.metrics = Some(MetricsState::new(handle));
+    // Pure HTTP tests never touch the database gauges.
+    state.metrics = Some(MetricsState::new(handle).without_gauge_refresh());
     state
 }
 
@@ -157,7 +170,7 @@ fn state_with_route_limit(config: ApiConfig, limit: usize) -> AppState {
     let handle = metrics::install_recorder().expect("install metrics test recorder");
     let mut state = AppState::for_test();
     state.config = Arc::new(config);
-    state.metrics = Some(MetricsState::with_route_limit(handle, limit));
+    state.metrics = Some(MetricsState::with_route_limit(handle, limit).without_gauge_refresh());
     state
 }
 
@@ -196,8 +209,37 @@ async fn scrape(app: &Router, token: &str) -> String {
     common::body_text(response).await
 }
 
+/// A lazy PostgreSQL pool pointed at a TCP listener that accepts connections
+/// but never sends a PostgreSQL handshake response. Queries block until either
+/// the pool acquire timeout or the metrics refresh timeout fires. Returns the
+/// pool and a counter of accepted connection attempts.
+async fn hanging_pg_pool(
+    acquire_timeout: Duration,
+) -> (PgPool, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind hanging postgres listener");
+    let addr = listener.local_addr().expect("hanging listener address");
+    let connections = Arc::new(AtomicUsize::new(0));
+    let accepted = Arc::clone(&connections);
+    let accept_task = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            accepted.fetch_add(1, Ordering::SeqCst);
+            held.push(stream);
+        }
+    });
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .acquire_timeout(acquire_timeout)
+        .connect_lazy(&format!("postgres://rf:rf_dev_password@{addr}/rf_platform"))
+        .expect("lazy hanging postgres pool");
+    (pool, connections, accept_task)
+}
+
 #[tokio::test]
 async fn metrics_is_404_when_disabled_or_token_is_missing_or_empty() {
+    let _guard = serial_metrics_test().await;
     for config in [
         metrics_config(false, Some(TOKEN)),
         metrics_config(true, None),
@@ -231,6 +273,7 @@ async fn metrics_is_404_when_disabled_or_token_is_missing_or_empty() {
 
 #[tokio::test]
 async fn metrics_requires_matching_bearer_token_and_never_leaks_it() {
+    let _guard = serial_metrics_test().await;
     let state = state_with_config(metrics_config(true, Some(TOKEN)));
     let router = app(state);
 
@@ -272,26 +315,28 @@ async fn metrics_requires_matching_bearer_token_and_never_leaks_it() {
         assert!(!body.contains("rf_http_requests_total"));
     }
 
-    // RFC 7235 auth schemes are case-insensitive.
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/metrics")
-                .header(AUTHORIZATION, format!("bearer {TOKEN}"))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("request");
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = common::body_text(response).await;
-    assert!(
-        !body.contains(TOKEN),
-        "metrics output must never contain the bearer token"
-    );
-    assert!(!body.contains("Authorization"));
+    // RFC 7235 auth schemes are case-insensitive and allow runs of SP.
+    for authorization in [format!("bearer {TOKEN}"), format!("Bearer    {TOKEN}")] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/metrics")
+                    .header(AUTHORIZATION, authorization)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("request");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = common::body_text(response).await;
+        assert!(
+            !body.contains(TOKEN),
+            "metrics output must never contain the bearer token"
+        );
+        assert!(!body.contains("Authorization"));
+    }
 }
 
 #[test]
@@ -309,6 +354,7 @@ fn constant_time_comparison_handles_equal_and_unequal_inputs() {
 
 #[tokio::test]
 async fn metrics_headers_format_and_public_route_without_session() {
+    let _guard = serial_metrics_test().await;
     let state = state_with_config(metrics_config(true, Some(TOKEN)));
     let router = app(state);
 
@@ -359,19 +405,41 @@ async fn metrics_headers_format_and_public_route_without_session() {
     assert!(body.contains("rf_http_requests_total{"));
     assert!(body.contains("rf_http_request_duration_seconds_bucket{"));
 
-    // Only GET is routed; other methods never render metrics.
-    let post_response = router
-        .clone()
-        .oneshot(request_with_bearer(Method::POST, "/metrics", TOKEN))
-        .await
-        .expect("post metrics");
-    assert_eq!(post_response.status(), StatusCode::METHOD_NOT_ALLOWED);
-    let post_body = common::body_text(post_response).await;
-    assert!(!post_body.contains("rf_http_requests_total"));
+    // Only GET is accepted; other methods (including HEAD, which axum's `get`
+    // would otherwise route to the GET handler) return 405 without metrics.
+    for method in [Method::POST, Method::HEAD, Method::PUT] {
+        let response = router
+            .clone()
+            .oneshot(request_with_bearer(method.clone(), "/metrics", TOKEN))
+            .await
+            .expect("non-get metrics");
+        assert_eq!(
+            response.status(),
+            StatusCode::METHOD_NOT_ALLOWED,
+            "{method} must be rejected"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(ALLOW)
+                .and_then(|value| value.to_str().ok()),
+            Some("GET")
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("no-store")
+        );
+        let body = common::body_text(response).await;
+        assert!(!body.contains("rf_http_requests_total"));
+    }
 }
 
 #[tokio::test]
 async fn http_middleware_counts_method_route_status_and_histogram() {
+    let _guard = serial_metrics_test().await;
     let state = state_with_config(metrics_config(true, Some(TOKEN)));
 
     let probe = Router::new()
@@ -499,6 +567,7 @@ async fn http_middleware_counts_method_route_status_and_histogram() {
 
 #[tokio::test]
 async fn http_metrics_normalize_routes_and_never_include_query_ip_or_secrets() {
+    let _guard = serial_metrics_test().await;
     let state = state_with_config(metrics_config(true, Some(TOKEN)));
     let router = app(state.clone());
 
@@ -587,6 +656,7 @@ async fn http_metrics_normalize_routes_and_never_include_query_ip_or_secrets() {
 
 #[tokio::test]
 async fn route_cardinality_is_capped_and_overflow_maps_to_other() {
+    let _guard = serial_metrics_test().await;
     let state = state_with_route_limit(metrics_config(true, Some(TOKEN)), 2);
     let router = app(state.clone());
 
@@ -625,6 +695,7 @@ async fn route_cardinality_is_capped_and_overflow_maps_to_other() {
 
 #[tokio::test]
 async fn request_log_dropped_total_reflects_handle_counter() {
+    let _guard = serial_metrics_test().await;
     let mut state = state_with_config(metrics_config(true, Some(TOKEN)));
     let (handle, rx) = RequestLogHandle::channel(1);
     let entry = ApiRequestLogEntry {
@@ -653,11 +724,13 @@ async fn request_log_dropped_total_reflects_handle_counter() {
         sample_value(&body, "rf_request_log_dropped_total", &[]),
         Some(1.0)
     );
+    assert!(body.contains("# TYPE rf_request_log_dropped_total counter"));
     assert!(body.contains("rf_request_log_dropped_total"));
 }
 
 #[tokio::test]
 async fn metrics_survives_unreachable_database_and_still_returns_200() {
+    let _guard = serial_metrics_test().await;
     let handle = metrics::install_recorder().expect("install recorder");
     let mut state = AppState::for_test_unreachable();
     state.config = Arc::new(metrics_config(true, Some(TOKEN)));
@@ -701,8 +774,132 @@ async fn metrics_survives_unreachable_database_and_still_returns_200() {
     assert!(body.contains("rf_request_log_dropped_total"));
 }
 
-#[test]
-fn gauge_refresh_constants_and_task9_backup_hook_are_usable() {
+#[tokio::test]
+async fn gauge_refresh_cache_skips_within_15s_and_refreshes_after_expiry() {
+    let _guard = serial_metrics_test().await;
+    let handle = metrics::install_recorder().expect("install recorder");
+    let metrics_state = MetricsState::new(handle);
+    let (pool, connections, accept_task) = hanging_pg_pool(Duration::from_millis(25)).await;
+
+    let t0 = Utc
+        .with_ymd_and_hms(2026, 12, 18, 12, 0, 0)
+        .single()
+        .expect("timestamp");
+
+    metrics_state.refresh_gauges_if_stale(&pool, t0).await;
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let after_first = connections.load(Ordering::SeqCst);
+    assert!(
+        after_first > 0,
+        "first refresh must attempt database queries"
+    );
+
+    // Within the 15s TTL the injected clock skips the refresh entirely.
+    metrics_state
+        .refresh_gauges_if_stale(&pool, t0 + chrono::Duration::seconds(14))
+        .await;
+    metrics_state
+        .refresh_gauges_if_stale(&pool, t0 + chrono::Duration::milliseconds(14_999))
+        .await;
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        after_first,
+        "cache hit must not query the database"
+    );
+
+    // The 15s boundary is stale and attempts a fresh refresh.
+    metrics_state
+        .refresh_gauges_if_stale(&pool, t0 + chrono::Duration::seconds(15))
+        .await;
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert!(
+        connections.load(Ordering::SeqCst) > after_first,
+        "expired cache must query the database again"
+    );
+
+    accept_task.abort();
+}
+
+#[tokio::test]
+async fn metrics_refresh_timeout_still_returns_200_and_caches_the_attempt() {
+    let _guard = serial_metrics_test().await;
+    let handle = metrics::install_recorder().expect("install recorder");
+    let (pool, connections, accept_task) = hanging_pg_pool(Duration::from_secs(10)).await;
+    let mut state = AppState::for_test();
+    state.config = Arc::new(metrics_config(true, Some(TOKEN)));
+    state.db = pool;
+    state.metrics =
+        Some(MetricsState::new(handle).with_gauge_refresh_timeout(Duration::from_millis(120)));
+    let router = app(state);
+
+    let health = router
+        .clone()
+        .oneshot(request(Method::GET, "/health"))
+        .await
+        .expect("health");
+    assert_eq!(health.status(), StatusCode::OK);
+
+    let started = std::time::Instant::now();
+    let response = router
+        .clone()
+        .oneshot(request_with_bearer(Method::GET, "/metrics", TOKEN))
+        .await
+        .expect("metrics");
+    let elapsed = started.elapsed();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some(METRICS_CONTENT_TYPE)
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get(CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    assert!(
+        elapsed >= Duration::from_millis(80),
+        "refresh must wait for the timeout before rendering: {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "timeout must bound the scrape: {elapsed:?}"
+    );
+    let body = common::body_text(response).await;
+    assert!(body.contains("route=\"/health\""));
+    assert!(body.contains("# TYPE rf_request_log_dropped_total counter"));
+
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let after_timeout = connections.load(Ordering::SeqCst);
+    assert!(
+        after_timeout > 0,
+        "refresh must have attempted the database"
+    );
+
+    // The timed-out attempt is cached for 15s; a second scrape must not start
+    // another hanging database connection.
+    let response = router
+        .oneshot(request_with_bearer(Method::GET, "/metrics", TOKEN))
+        .await
+        .expect("second metrics");
+    assert_eq!(response.status(), StatusCode::OK);
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        after_timeout,
+        "cached scrape must not open another database connection"
+    );
+    accept_task.abort();
+}
+
+#[tokio::test]
+async fn gauge_refresh_constants_and_task9_backup_hook_are_usable() {
+    let _guard = serial_metrics_test().await;
     assert_eq!(GAUGE_REFRESH_INTERVAL, Duration::from_secs(60));
     assert_eq!(GAUGE_CACHE_TTL, Duration::from_secs(15));
     assert_eq!(
@@ -730,6 +927,7 @@ fn gauge_refresh_constants_and_task9_backup_hook_are_usable() {
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
 async fn gauges_report_seeded_sources_workers_ingest_and_pending_alerts(pool: PgPool) {
+    let _guard = serial_metrics_test().await;
     let state = state_with_db(pool.clone(), metrics_config(true, Some(TOKEN)));
     let router = app(state);
 

@@ -182,14 +182,24 @@ impl ApiConfig {
         Ok(config)
     }
 
+    /// Trimmed, non-empty metrics bearer token when the metrics endpoint and
+    /// HTTP metrics middleware are active (`METRICS_ENABLED` is true and a
+    /// non-empty token is configured). The endpoint and middleware share this
+    /// helper so token normalization cannot drift between them.
+    pub fn metrics_token(&self) -> Option<&str> {
+        if !self.metrics_enabled {
+            return None;
+        }
+        self.metrics_bearer_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+    }
+
     /// Whether the metrics endpoint and HTTP metrics middleware are active:
     /// `METRICS_ENABLED` must be true and a non-empty bearer token configured.
     pub fn metrics_active(&self) -> bool {
-        self.metrics_enabled
-            && self
-                .metrics_bearer_token
-                .as_deref()
-                .is_some_and(|token| !token.trim().is_empty())
+        self.metrics_token().is_some()
     }
 
     /// Whether WebPush registration is available. Both the public and private
@@ -653,15 +663,19 @@ mod tests {
         let mut config = ApiConfig::for_test();
         config.metrics_enabled = true;
         assert!(!config.metrics_active(), "no token disables the endpoint");
+        assert_eq!(config.metrics_token(), None);
         config.metrics_bearer_token = Some("  ".to_string());
         assert!(
             !config.metrics_active(),
             "blank token disables the endpoint"
         );
-        config.metrics_bearer_token = Some("token".to_string());
+        assert_eq!(config.metrics_token(), None);
+        config.metrics_bearer_token = Some("  token  ".to_string());
         assert!(config.metrics_active());
+        assert_eq!(config.metrics_token(), Some("token"));
         config.metrics_enabled = false;
         assert!(!config.metrics_active(), "disabled flag wins");
+        assert_eq!(config.metrics_token(), None);
     }
 
     #[test]

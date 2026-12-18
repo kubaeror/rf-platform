@@ -25,8 +25,12 @@ Zachowanie `GET /metrics`:
   stałoczasowe, a token nigdy nie pojawia się w logach ani odpowiedzi.
 - poprawny `Authorization: Bearer <token>` → `200`,
   `Content-Type: text/plain; version=0.0.4; charset=utf-8`,
-  `Cache-Control: no-store`, treść Prometheus text format.
-- tylko `GET` (inne metody → `405`).
+  `Cache-Control: no-store`, treść Prometheus text format. Schemat `bearer`
+  jest bez rozróżniania wielkości liter, a wielokrotne spacje między schematem
+  i tokenem są akceptowane zgodnie z RFC 7235; token o innej długości również
+  przechodzi przez stałoczasowe porównanie.
+- tylko `GET`; `POST`, `HEAD` i inne metody → `405` z `Allow: GET` (bez treści
+  metryk).
 
 Token jest jedynym zabezpieczeniem endpointu (brak sesji/CSRF). Trzymaj go w
 Coolify jako sekret (albo w pliku `credentials_file` o prawach `0600` dla
@@ -70,7 +74,7 @@ użytkowników, adresów IP, query stringów, ciał ani nagłówków.
 | --- | --- | --- |
 | `rf_http_requests_total` | counter; `method`, `route`, `status` | Liczba odpowiedzi HTTP. `status` to dokładny kod (`200`, `401`, `403`, `404`, `500`, …), więc `4xx`/`5xx` są rozdzielone. `method` należy do listy `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD`/`OPTIONS`, inne → `OTHER`. `route` jest znormalizowaną ścieżką współdzieloną z logiem żądań. `/metrics` nie liczy własnych scrape'ów. |
 | `rf_http_request_duration_seconds_bucket{method,route,le}` + `_sum`/`_count` | histogram | Czas obsługi odpowiedzi HTTP (wszystkie żądania poza `/metrics`). Buckety: `0.05`, `0.1`, `0.25`, `0.5`, `1`, `2.5`, `5`, `10` sekund oraz `+Inf`. |
-| `rf_request_log_dropped_total` | gauge bez etykiet | Łączna liczba wpisów odrzuconych przez pełną/zamkniętą kolejkę `RequestLogHandle` (licznik rośnie monotonicznie do restartu procesu); aktualizowany przy scrape i odświeżaniu gauge. |
+| `rf_request_log_dropped_total` | counter bez etykiet | Łączna liczba wpisów odrzuconych przez pełną/zamkniętą kolejkę `RequestLogHandle` (licznik rośnie monotonicznie do restartu procesu, eksportowany jako typ `counter`); aktualizowany przy scrape i odświeżaniu gauge. |
 | `rf_sources_enabled_total` | gauge bez etykiet | Liczba źródeł w `source_catalog` z `enabled = true` i `license_status = 'approved'` — ta sama bramka co `/api/v1/admin/slo` (sekcja źródeł). |
 | `rf_sources_stale_total` | gauge bez etykiet | Liczba źródeł z powyższej bramki w stanie `STALE` wg reguł SLO (`last_attempt_at` ustawione, brak `last_success_at` albo wiek przekracza `COALESCE(source_freshness.stale_after_secs, source_catalog.stale_after_secs, 2592000)`); `UNTRIED` nie jest liczony jako stale. |
 | `rf_workers_total` | gauge; `state` = `healthy`/`unhealthy`/`unknown`/`never_run` | Liczba pracowników z tej samej oceny zdrowia co `/api/v1/admin/workers` i `/api/v1/admin/slo`. Zawsze emitowane są cztery stany (także z wartością `0`), o ile zapytanie się powiodło. |

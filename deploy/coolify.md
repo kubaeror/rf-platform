@@ -1532,7 +1532,8 @@ requires `METRICS_BEARER_TOKEN` and header `Authorization: Bearer <token>`
 (constant-time compare); a missing/wrong token returns `401`, while
 `METRICS_ENABLED=false` or a missing/empty token returns `404` without failing
 startup. A valid scrape returns `200` with `Content-Type:
-text/plain; version=0.0.4; charset=utf-8` and `Cache-Control: no-store`. Store
+text/plain; version=0.0.4; charset=utf-8` and `Cache-Control: no-store`;
+non-GET methods (including `HEAD`) return `405` with `Allow: GET`. Store
 the token as a Coolify secret and in a Prometheus `credentials_file` (mode
 `0600`); never commit it. The endpoint is public-router (no session/CSRF) and
 excluded from its own HTTP metrics; route labels are normalized and capped

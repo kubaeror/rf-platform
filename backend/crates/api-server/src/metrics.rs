@@ -2,9 +2,10 @@
 //!
 //! `GET /metrics` is mounted on the public router but is fail-closed: it
 //! returns `404` when `METRICS_ENABLED=false` or `METRICS_BEARER_TOKEN` is
-//! missing/empty, and `401` unless the request carries
-//! `Authorization: Bearer <token>` (constant-time byte comparison). The
-//! endpoint renders Prometheus text format 0.0.4 with `Cache-Control: no-store`.
+//! missing/empty, `405` for non-GET methods (including `HEAD`), and `401`
+//! unless the request carries `Authorization: Bearer <token>` (constant-time
+//! byte comparison). The endpoint renders Prometheus text format 0.0.4 with
+//! `Cache-Control: no-store`.
 //!
 //! The HTTP middleware observes every response except `/metrics` itself and
 //! only records the method, the normalized route shared with the request log,
@@ -23,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, WWW_AUTHENTICATE};
+use axum::http::header::{ALLOW, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -109,6 +110,8 @@ pub struct MetricsState {
     handle: PrometheusHandle,
     route_labels: Arc<Mutex<RouteLabelTracker>>,
     gauge_cache: Arc<GaugeCache>,
+    gauge_refresh_enabled: bool,
+    gauge_refresh_timeout: Duration,
 }
 
 struct RouteLabelTracker {
@@ -137,8 +140,30 @@ impl RouteLabelTracker {
 }
 
 struct GaugeCache {
-    last_attempt: Mutex<Option<Instant>>,
+    last_attempt: Mutex<Option<DateTime<Utc>>>,
     refresh_lock: AsyncMutex<()>,
+}
+
+impl GaugeCache {
+    /// Whether the cache is still fresh at the injected clock time. A clock
+    /// rollback (negative elapsed) is treated as stale so it cannot pin the
+    /// cache indefinitely.
+    fn is_fresh(&self, now: DateTime<Utc>) -> bool {
+        let Ok(last) = self.last_attempt.lock() else {
+            return true;
+        };
+        last.is_some_and(|previous| {
+            now.signed_duration_since(previous)
+                .to_std()
+                .is_ok_and(|elapsed| elapsed < GAUGE_CACHE_TTL)
+        })
+    }
+
+    fn mark_attempt(&self, now: DateTime<Utc>) {
+        if let Ok(mut last) = self.last_attempt.lock() {
+            *last = Some(now);
+        }
+    }
 }
 
 impl MetricsState {
@@ -155,7 +180,23 @@ impl MetricsState {
                 last_attempt: Mutex::new(None),
                 refresh_lock: AsyncMutex::new(()),
             }),
+            gauge_refresh_enabled: true,
+            gauge_refresh_timeout: GAUGE_REFRESH_TIMEOUT,
         }
+    }
+
+    /// Test seam: keep the HTTP middleware and dropped counter active while
+    /// skipping database gauge refresh so pure HTTP tests do not touch the
+    /// database.
+    pub fn without_gauge_refresh(mut self) -> Self {
+        self.gauge_refresh_enabled = false;
+        self
+    }
+
+    /// Test seam: override the per-scrape gauge refresh timeout.
+    pub fn with_gauge_refresh_timeout(mut self, timeout: Duration) -> Self {
+        self.gauge_refresh_timeout = timeout;
+        self
     }
 
     pub fn handle(&self) -> &PrometheusHandle {
@@ -170,41 +211,42 @@ impl MetricsState {
     }
 
     /// Refresh database gauges when the 15-second cache is empty/expired.
-    /// The attempt timestamp is recorded before running queries so a database
-    /// outage does not turn every scrape into a fresh burst of failing queries.
+    /// Both the cache timestamp and gauge queries use the injected `now` so
+    /// tests are deterministic. The attempt timestamp is recorded before
+    /// running queries so a database outage does not turn every scrape into a
+    /// fresh burst of failing queries.
     pub async fn refresh_gauges_if_stale(&self, pool: &PgPool, now: DateTime<Utc>) {
-        {
-            let Ok(mut last) = self.gauge_cache.last_attempt.lock() else {
-                return;
-            };
-            let current = Instant::now();
-            if let Some(previous) = *last
-                && current.saturating_duration_since(previous) < GAUGE_CACHE_TTL
-            {
-                return;
-            }
-            *last = Some(current);
+        if !self.gauge_refresh_enabled || self.gauge_cache.is_fresh(now) {
+            return;
         }
         let _guard = self.gauge_cache.refresh_lock.lock().await;
+        // Re-check after waiting: a concurrent scrape may have refreshed while
+        // this call waited for the refresh lock.
+        if self.gauge_cache.is_fresh(now) {
+            return;
+        }
+        self.gauge_cache.mark_attempt(now);
         refresh_gauges_at(pool, now).await;
     }
 }
 
 /// Constant-time byte comparison used for bearer-token verification.
+/// Both inputs are folded over the longer length and the length difference is
+/// part of the result, so unequal lengths do not short-circuit early.
 pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-
-    let mut difference = 0u8;
-    for (left, right) in left.iter().zip(right) {
-        difference |= left ^ right;
+    let max_len = left.len().max(right.len());
+    let mut difference = left.len() ^ right.len();
+    for index in 0..max_len {
+        let left_byte = left.get(index).copied().unwrap_or(0);
+        let right_byte = right.get(index).copied().unwrap_or(0);
+        difference |= usize::from(left_byte ^ right_byte);
     }
     difference == 0
 }
 
 /// Whether an `Authorization` header carries the exact `Bearer <expected>`
-/// token (the auth scheme is matched case-insensitively).
+/// token. The auth scheme is matched case-insensitively and runs of spaces
+/// between the scheme and token are accepted per RFC 7235.
 pub fn bearer_token_matches(header: Option<&HeaderValue>, expected: &str) -> bool {
     let Some(header) = header else {
         return false;
@@ -212,10 +254,16 @@ pub fn bearer_token_matches(header: Option<&HeaderValue>, expected: &str) -> boo
     let Ok(value) = header.to_str() else {
         return false;
     };
-    let value = value.trim();
-    let Some((scheme, token)) = value.split_once(' ') else {
+    let mut parts = value.trim().split(' ').filter(|part| !part.is_empty());
+    let Some(scheme) = parts.next() else {
         return false;
     };
+    let Some(token) = parts.next() else {
+        return false;
+    };
+    if parts.next().is_some() {
+        return false;
+    }
     scheme.eq_ignore_ascii_case("bearer") && constant_time_eq(token.as_bytes(), expected.as_bytes())
 }
 
@@ -313,18 +361,29 @@ fn unauthorized_response() -> Response {
     response
 }
 
+fn metrics_method_not_allowed() -> Response {
+    let mut response = ApiError::method_not_allowed("method not allowed").into_response();
+    response
+        .headers_mut()
+        .insert(ALLOW, HeaderValue::from_static("GET"));
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
 /// `GET /metrics` handler. Mounted on the public router outside auth/CSRF.
-pub async fn metrics_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if !state.config.metrics_enabled {
-        return metrics_not_found();
+/// Non-GET methods (including `HEAD`) are rejected with `405` rather than
+/// executed through axum's implicit GET-for-HEAD fallback.
+pub async fn metrics_handler(
+    State(state): State<AppState>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    if method != Method::GET {
+        return metrics_method_not_allowed();
     }
-    let Some(expected_token) = state
-        .config
-        .metrics_bearer_token
-        .as_deref()
-        .map(str::trim)
-        .filter(|token| !token.is_empty())
-    else {
+    let Some(expected_token) = state.config.metrics_token() else {
         return metrics_not_found();
     };
     if !bearer_token_matches(headers.get(AUTHORIZATION), expected_token) {
@@ -342,7 +401,6 @@ pub async fn metrics_handler(State(state): State<AppState>, headers: HeaderMap) 
         return response;
     };
 
-    update_dropped_gauge(&state.request_log);
     refresh_gauges_with_timeout(&state, metrics).await;
     update_dropped_gauge(&state.request_log);
 
@@ -356,12 +414,14 @@ pub async fn metrics_handler(State(state): State<AppState>, headers: HeaderMap) 
 }
 
 fn update_dropped_gauge(request_log: &RequestLogHandle) {
-    gauge!(REQUEST_LOG_DROPPED_TOTAL).set(request_log.dropped() as f64);
+    // The handle's dropped count is a monotonic process-lifetime counter, so
+    // publish it as a Prometheus counter (`absolute` only moves it forward).
+    counter!(REQUEST_LOG_DROPPED_TOTAL).absolute(request_log.dropped());
 }
 
 async fn refresh_gauges_with_timeout(state: &AppState, metrics: &MetricsState) {
     match tokio::time::timeout(
-        GAUGE_REFRESH_TIMEOUT,
+        metrics.gauge_refresh_timeout,
         metrics.refresh_gauges_if_stale(&state.db, Utc::now()),
     )
     .await
@@ -573,6 +633,14 @@ mod tests {
             Some(&header("bearer secret")),
             "secret"
         ));
+        assert!(bearer_token_matches(
+            Some(&header("Bearer   secret")),
+            "secret"
+        ));
+        assert!(bearer_token_matches(
+            Some(&header("  Bearer secret  ")),
+            "secret"
+        ));
         assert!(!bearer_token_matches(None, "secret"));
         assert!(!bearer_token_matches(
             Some(&header("Basic secret")),
@@ -583,6 +651,42 @@ mod tests {
             "secret"
         ));
         assert!(!bearer_token_matches(Some(&header("Bearer")), "secret"));
+        assert!(!bearer_token_matches(
+            Some(&header("Bearer secret extra")),
+            "secret"
+        ));
+        assert!(!bearer_token_matches(
+            Some(&header("Bearer\tsecret")),
+            "secret"
+        ));
+    }
+
+    #[test]
+    fn gauge_cache_freshness_uses_injected_clock_with_15s_ttl() {
+        use chrono::TimeZone;
+
+        let cache = GaugeCache {
+            last_attempt: Mutex::new(None),
+            refresh_lock: AsyncMutex::new(()),
+        };
+        let now = Utc
+            .with_ymd_and_hms(2026, 12, 18, 12, 0, 0)
+            .single()
+            .expect("timestamp");
+        assert!(!cache.is_fresh(now), "empty cache must refresh");
+        cache.mark_attempt(now);
+        assert!(cache.is_fresh(now));
+        assert!(cache.is_fresh(now + chrono::Duration::seconds(14)));
+        assert!(cache.is_fresh(now + chrono::Duration::milliseconds(14_999)));
+        assert!(
+            !cache.is_fresh(now + chrono::Duration::seconds(15)),
+            "15s boundary must refresh"
+        );
+        assert!(!cache.is_fresh(now + chrono::Duration::seconds(30)));
+        assert!(
+            !cache.is_fresh(now - chrono::Duration::seconds(1)),
+            "clock rollback must not pin the cache"
+        );
     }
 
     #[test]

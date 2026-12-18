@@ -23,7 +23,7 @@ use axum::http::StatusCode;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::middleware::{self, Next};
 use axum::response::{Json, Response};
-use axum::routing::get;
+use axum::routing::{any, get};
 use serde_json::{Value, json};
 use tower_http::compression::CompressionLayer;
 use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
@@ -191,7 +191,9 @@ pub fn app(state: AppState) -> Router {
         .route("/ready", get(ready))
         // Bearer-token gated operations endpoint; mounted outside protected
         // auth/CSRF and returns 404 unless enabled with a token configured.
-        .route("/metrics", get(metrics::metrics_handler))
+        // `any` lets the handler strictly reject non-GET methods (including
+        // HEAD) with 405 instead of axum's implicit GET-for-HEAD fallback.
+        .route("/metrics", any(metrics::metrics_handler))
         .merge(routes::auth::public_router())
         .merge(routes::watchdog_feed::public_router())
         .merge(protected)

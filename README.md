@@ -2613,8 +2613,9 @@ compared in constant time. `METRICS_ENABLED=false` or a missing/empty
 `METRICS_BEARER_TOKEN` makes the endpoint return `404` without failing startup;
 a missing or wrong token returns `401` with `WWW-Authenticate: Bearer`, and a
 valid token returns `200` with `Content-Type:
-text/plain; version=0.0.4; charset=utf-8` and `Cache-Control: no-store`. The
-token is redacted from `Debug` and never logged.
+text/plain; version=0.0.4; charset=utf-8` and `Cache-Control: no-store`.
+Non-GET methods (including `HEAD`) return `405` with `Allow: GET` and never
+render metrics. The token is redacted from `Debug` and never logged.
 
 Metrics:
 
@@ -2627,8 +2628,8 @@ Metrics:
 - `rf_http_request_duration_seconds_bucket{method,route,le}` +
   `_sum`/`_count` — histogram with buckets `0.05, 0.1, 0.25, 0.5, 1, 2.5, 5,
   10` seconds.
-- `rf_request_log_dropped_total` — total dropped request-log queue entries from
-  `RequestLogHandle.dropped`.
+- `rf_request_log_dropped_total` — counter (no labels) for total dropped
+  request-log queue entries from `RequestLogHandle.dropped`.
 - `rf_sources_enabled_total`, `rf_sources_stale_total`, `rf_workers_total{state}`
   (`healthy|unhealthy|unknown|never_run`), `rf_ingest_runs_24h{status}`,
   `rf_alert_events_pending_total` — read-only database gauges aligned with
