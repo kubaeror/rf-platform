@@ -101,6 +101,13 @@ const STATIC_ENTRIES: readonly StaticSearchEntry[] = [
     adminOnly: true,
   },
   {
+    id: 'admin-audit',
+    label: 'Dziennik audytu',
+    to: '/admin/audit',
+    group: 'pages',
+    adminOnly: true,
+  },
+  {
     id: 'admin-bts',
     label: 'Przegląd BTS',
     to: '/admin/bts',

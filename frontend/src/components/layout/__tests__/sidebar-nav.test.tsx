@@ -85,6 +85,7 @@ describe('SidebarNav', () => {
       ['Importy ręczne', '/admin/manual-imports'],
       ['WebSDR', '/admin/web-sdrs'],
       ['Alerty', '/admin/alerts'],
+      ['Dziennik audytu', '/admin/audit'],
       ['Przegląd BTS', '/admin/bts'],
       ['Jakość BTS', '/admin/bts/quality'],
       ['Aliasy BTS', '/admin/bts/operator-aliases'],

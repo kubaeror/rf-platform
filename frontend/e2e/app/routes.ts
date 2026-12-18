@@ -46,6 +46,7 @@ export const APP_ROUTES: readonly AppRouteCase[] = [
   { path: '/admin/manual-imports', heading: 'Importy ręczne' },
   { path: '/admin/web-sdrs', heading: 'WebSDR' },
   { path: '/admin/alerts', heading: 'Alerty' },
+  { path: '/admin/audit', heading: 'Dziennik audytu' },
   { path: '/admin/bts', heading: 'Przegląd BTS' },
   { path: '/admin/bts/quality', heading: 'Jakość warstwy BTS' },
   { path: '/admin/bts/operator-aliases', heading: 'Aliasy MNC/operatorów' },

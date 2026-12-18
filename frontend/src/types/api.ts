@@ -920,6 +920,24 @@ export type WatchdogsResponse = Page<WatchdogSummary>
 
 export type AlertEventsResponse = Page<AlertEventSummary>
 
+/** One append-only admin audit row from `GET /api/v1/admin/audit`. */
+export interface AdminAuditEntry {
+  id: number
+  actor_user_id: string | null
+  actor_username: string
+  action: string
+  target_type: string
+  target_id: string | null
+  /** `SUCCESS`, `DENIED`, or `ERROR`; rendered through Polish labels. */
+  outcome: string
+  /** Small JSON object stored by the API (never HTML). */
+  detail: unknown
+  source_ip: string | null
+  created_at: string
+}
+
+export type AdminAuditResponse = Page<AdminAuditEntry>
+
 /**
  * One telecom-operator register entry. `services` and `networks` are opaque
  * JSONB arrays in the source and must be rendered without assuming a shape.

@@ -6,7 +6,6 @@ const LATER_WAVE_EXCLUDED_PATHS = [
   '/settings',
   '/notifications',
   '/changelog',
-  '/admin/audit',
   '/admin/slo',
   '/admin/request-log',
   '/admin/flags',
@@ -85,6 +84,7 @@ describe('searchStatic', () => {
         '/admin/manual-imports',
         '/admin/web-sdrs',
         '/admin/alerts',
+        '/admin/audit',
         '/admin/bts',
         '/admin/bts/quality',
         '/admin/bts/operator-aliases',
@@ -101,6 +101,7 @@ describe('searchStatic', () => {
       '/admin/manual-imports',
       '/admin/web-sdrs',
       '/admin/alerts',
+      '/admin/audit',
       '/admin/bts',
       '/admin/bts/quality',
       '/admin/bts/operator-aliases',
@@ -123,6 +124,9 @@ describe('searchStatic', () => {
     expect(searchStatic('uzytkownicy', 'admin').map((item) => item.to)).toContain(
       '/admin/users',
     )
+    expect(
+      searchStatic('dziennik audytu', 'admin').map((item) => item.to),
+    ).toEqual(['/admin/audit'])
     expect(searchStatic('RADIOFONIA dab').map((item) => item.to)).toEqual([
       '/open-data/dab',
     ])
@@ -151,6 +155,7 @@ describe('searchStatic', () => {
   it('does not expose admin entries when a regular user searches an admin label', () => {
     expect(searchStatic('status danych', 'user')).toEqual([])
     expect(searchStatic('workery', 'user')).toEqual([])
+    expect(searchStatic('dziennik audytu', 'user')).toEqual([])
     expect(searchStatic('workery', 'admin').map((item) => item.to)).toEqual([
       '/admin/workers',
     ])

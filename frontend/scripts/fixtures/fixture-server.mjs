@@ -2193,6 +2193,75 @@ async function handleApi(request, response, url) {
   }
 
   // --- Admin --------------------------------------------------------------
+  if (path === '/api/v1/admin/audit' && method === 'GET') {
+    const parseAuditTimestamp = (raw, field) => {
+      const value = raw.trim()
+      if (!value) {
+        return { value: null }
+      }
+      const validShape =
+        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(
+          value,
+        )
+      const parsed = validShape ? Date.parse(value) : Number.NaN
+      if (!Number.isFinite(parsed)) {
+        return {
+          error: `${field} must be an RFC3339 timestamp`,
+        }
+      }
+      return { value: parsed }
+    }
+
+    const from = parseAuditTimestamp(
+      url.searchParams.get('from') ?? '',
+      'from',
+    )
+    if (from.error) {
+      sendError(response, 400, 'bad_request', from.error)
+      return
+    }
+    const to = parseAuditTimestamp(url.searchParams.get('to') ?? '', 'to')
+    if (to.error) {
+      sendError(response, 400, 'bad_request', to.error)
+      return
+    }
+    if (from.value !== null && to.value !== null && from.value > to.value) {
+      sendError(response, 400, 'bad_request', 'from must be on or before to')
+      return
+    }
+
+    const action = (url.searchParams.get('action') ?? '').trim()
+    const actor = (url.searchParams.get('actor') ?? '').trim()
+    const items = [...fixtures.adminAuditEntries]
+      .filter((entry) => {
+        if (action && entry.action !== action) return false
+        if (actor && entry.actor_username !== actor) return false
+        const createdAt = Date.parse(entry.created_at)
+        if (from.value !== null && createdAt < from.value) return false
+        if (to.value !== null && createdAt > to.value) return false
+        return true
+      })
+      .sort((left, right) => {
+        const byTime = Date.parse(right.created_at) - Date.parse(left.created_at)
+        return byTime !== 0 ? byTime : right.id - left.id
+      })
+
+    const rawLimit = Number(url.searchParams.get('limit') ?? 50)
+    const rawOffset = Number(url.searchParams.get('offset') ?? 0)
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(200, Math.max(1, Math.trunc(rawLimit)))
+      : 50
+    const offset =
+      Number.isFinite(rawOffset) && rawOffset > 0 ? Math.trunc(rawOffset) : 0
+    sendJson(response, {
+      items: items.slice(offset, offset + limit),
+      total: items.length,
+      limit,
+      offset,
+    })
+    return
+  }
+
   if (path === '/api/v1/admin/users' && method === 'GET') {
     const q = (url.searchParams.get('q') ?? '').trim().toLowerCase()
     const items = q

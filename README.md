@@ -1926,6 +1926,11 @@ All pages require the `admin` role and are linked from the user menu:
   expected interval, items seen/changed, and last error; refreshed every 15 s.
 - `/admin/web-sdrs` — create, edit, deactivate, and delete WebSDR receivers,
   including URL validation and the active toggle.
+- `/admin/audit` — read-only audit log (`GET /api/v1/admin/audit`) with
+  action, actor, and date-range filters, Polish outcomes (`Sukces`, `Odmowa`,
+  `Błąd`), pagination, and a detail dialog that renders the stored `detail`
+  JSON as plain text. Retention, security, and role rules are documented in
+  the [admin audit runbook](docs/runbooks/admin-audit.md).
 
 A worker is stale when `last_success_at` is older than
 `expected_interval_secs * 2 + 60`; the 6b watchdog health loop uses the same
