@@ -74,6 +74,7 @@ rf-platform/
 │       ├── source-onboarding.md # mandatory new-source onboarding checklist
 │       ├── admin-audit.md # admin audit log, grants, and retention
 │       ├── api-request-log.md # API request log, redaction, and retention
+│       ├── metrics.md      # Prometheus /metrics endpoint, scrape, and alerts
 │       └── restore-drill.md # quarterly PostGIS/SeaweedFS restore drill
 ├── frontend/
 │   ├── Dockerfile          # Node 24 build -> Nginx runtime
@@ -1097,6 +1098,8 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `API_REQUEST_LOG_ENABLED` | Enable the API request log middleware, batch writer, and retention pruner, default `true`; `false` disables all three. `ApiConfig::for_test*` starts disabled so tests opt in explicitly. |
 | `API_REQUEST_LOG_RETENTION_DAYS` | Request log retention in days, default `30`, clamped to `1`–`365`; the pruner runs every 6 h in batches of 10,000 rows. |
 | `API_REQUEST_LOG_QUEUE_CAPACITY` | Bounded queue between middleware and writer, default `1024`, clamped to `64`–`16384`; a full queue drops entries without blocking requests. |
+| `METRICS_ENABLED` | Enable the Prometheus `/metrics` endpoint, HTTP metrics middleware, and 60 s gauge updater, default `true`; `false` disables all of them and `/metrics` returns `404`. `ApiConfig::for_test*` starts disabled. |
+| `METRICS_BEARER_TOKEN` | Non-empty bearer token required by `GET /metrics` (`Authorization: Bearer <token>`). Unset/empty → `/metrics` returns `404` (no startup failure); invalid/missing header → `401`. Secret, redacted in `Debug`, never logged; set only in Coolify. |
 | `VITE_MAP_STYLE_LIGHT_URL` | Build-time light-theme map style URL for the frontend (`frontend/.env`); defaults to the OpenFreeMap positron style. |
 | `VITE_MAP_STYLE_DARK_URL` | Build-time dark-theme map style URL for the frontend (`frontend/.env`); defaults to the OpenFreeMap dark style. |
 | `VITE_FIXTURE_MODE` | Set to `true` only for fixture/Playwright/Lighthouse frontend builds so the client honors the fixture server's runtime `window.__RF_MAP_STYLE_*_URL__` overrides; leave unset in production and Docker builds. |
@@ -2369,10 +2372,12 @@ Secrets belong in Coolify, never in the repository. See
 ## API
 
 The API is private: **all routes require an authenticated session**, except
-`GET /health`, `GET /ready`, `POST /api/v1/auth/login`, and the public
-token-gated Atom feed `GET /api/v1/feeds/watchdogs/{token}.atom`. The token in
-the feed path is the only credential; invalid, unknown, rotated, or revoked
-tokens return `404`. There is no other public data endpoint.
+`GET /health`, `GET /ready`, `POST /api/v1/auth/login`, the public
+token-gated Atom feed `GET /api/v1/feeds/watchdogs/{token}.atom`, and the
+bearer-token-gated operations endpoint `GET /metrics` (which returns `404`
+unless explicitly enabled with a token). The feed token is the only credential
+for the feed path; invalid, unknown, rotated, or revoked tokens return `404`.
+There is no other public data endpoint.
 
 ### Health and readiness
 
@@ -2382,7 +2387,7 @@ tokens return `404`. There is no other public data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `54`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `56`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is
@@ -2574,7 +2579,7 @@ TRUNCATE); retention is 365 days with owner-only manual cleanup. See the
 
 ### API request log
 
-The outermost middleware records one row per HTTP request in
+The request-log middleware records one row per HTTP request in
 `api_request_log` (migration `0053`): authenticated actor (`user_id`,
 `username`), method, normalized `route` (UUID/numeric/`uke:`/`cell:`
 segments become `:id`; the public feed token in
@@ -2598,6 +2603,48 @@ and the UI browser at `/admin/request-log` apply the same filters and expose
 only the already-redacted log columns; no bodies, cookies, or secrets are
 returned or exported. See the
 [API request log runbook](docs/runbooks/api-request-log.md).
+
+### Prometheus metrics
+
+`GET /metrics` exposes Prometheus text format `0.0.4` for scraping from the
+internal Coolify/Docker network. It is mounted on the public router (outside
+session/CSRF) but requires `Authorization: Bearer <METRICS_BEARER_TOKEN>`
+compared in constant time. `METRICS_ENABLED=false` or a missing/empty
+`METRICS_BEARER_TOKEN` makes the endpoint return `404` without failing startup;
+a missing or wrong token returns `401` with `WWW-Authenticate: Bearer`, and a
+valid token returns `200` with `Content-Type:
+text/plain; version=0.0.4; charset=utf-8` and `Cache-Control: no-store`. The
+token is redacted from `Debug` and never logged.
+
+Metrics:
+
+- `rf_http_requests_total{method,route,status}` — counter for every response
+  except `/metrics` itself; `route` uses the request-log normalization
+  (UUID/numeric/`uke:`/`cell:` → `:id`, feed token → `[redacted]`, query/IP/
+  headers/body never labeled), is capped at 200 distinct routes with overflow
+  mapped to `other`, and status is the exact numeric code (`4xx`/`5xx`
+  distinguishable).
+- `rf_http_request_duration_seconds_bucket{method,route,le}` +
+  `_sum`/`_count` — histogram with buckets `0.05, 0.1, 0.25, 0.5, 1, 2.5, 5,
+  10` seconds.
+- `rf_request_log_dropped_total` — total dropped request-log queue entries from
+  `RequestLogHandle.dropped`.
+- `rf_sources_enabled_total`, `rf_sources_stale_total`, `rf_workers_total{state}`
+  (`healthy|unhealthy|unknown|never_run`), `rf_ingest_runs_24h{status}`,
+  `rf_alert_events_pending_total` — read-only database gauges aligned with
+  `/api/v1/admin/slo` and `/api/v1/admin/workers`, refreshed every 60 s in the
+  background and on demand with a 15 s cache (2 s timeout). Gauge query errors
+  are logged with `tracing::error!` without sensitive data; `/metrics` still
+  returns `200` with available metrics.
+- `rf_backup_last_success_timestamp_seconds{kind}` — hook reserved for Task 9
+  (backup status migration 0057); not emitted yet and no backup table is
+  created by this task.
+
+Example alert rules (5xx ratio > 5%, p95 > 2 s, scrape missing, sources stale,
+unhealthy workers, request-log drops, backup age > 26 h) live in
+`deploy/prometheus/alerts.yml`. See the
+[metrics runbook](docs/runbooks/metrics.md) for scrape config, token rotation,
+cardinality, and disabling.
 
 ### Stations and time travel
 

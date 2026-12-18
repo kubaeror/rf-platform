@@ -1,0 +1,126 @@
+# Example Prometheus recording and alert rules for the RF Platform API.
+#
+# Load with `rule_files:` in prometheus.yml next to the scrape config from
+# docs/runbooks/metrics.md (job_name: rf-api, bearer token from a secret file).
+# Validate with: promtool check rules deploy/prometheus/alerts.yml
+#
+# All expressions assume Prometheus adds `job="rf-api"` from the scrape config.
+# Adjust the job label if your Prometheus uses a different job name.
+
+groups:
+  - name: rf-platform-api
+    rules:
+      # API 5xx ratio above 5% over a 5-minute window (latency/error budget).
+      - alert: RfApiHigh5xxRatio
+        expr: |
+          (
+            sum(rate(rf_http_requests_total{job="rf-api",status=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(rf_http_requests_total{job="rf-api"}[5m])), 1e-9)
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "RF API 5xx ratio above 5%"
+          description: >-
+            The API returns more than 5% 5xx responses for 5 minutes
+            (current ratio {{ $value | humanizePercentage }}).
+
+      # p95 request duration above 2 seconds over a 5-minute window.
+      - alert: RfApiHighP95Latency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (
+              rate(rf_http_request_duration_seconds_bucket{job="rf-api"}[5m])
+            )
+          ) > 2
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "RF API p95 latency above 2 s"
+          description: >-
+            The API p95 request latency is above 2 seconds for 5 minutes
+            (current p95: {{ $value | humanizeDuration }}).
+
+      # Prometheus target is configured but cannot scrape the API.
+      - alert: RfApiMetricsTargetDown
+        expr: up{job="rf-api"} == 0
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "RF API /metrics scrape is failing"
+          description: >-
+            Prometheus has failed to scrape {{ $labels.instance }} for 5 minutes.
+            Check the API process, network reachability, and the bearer token
+            (401/404 responses also mark the target down).
+
+      # Target disappeared from service discovery/targets entirely.
+      - alert: RfApiMetricsScrapeMissing
+        expr: absent(up{job="rf-api"})
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: "RF API scrape target is missing"
+          description: >-
+            No `up{job="rf-api"}` series exists; the scrape job or target may
+            have been removed from prometheus.yml.
+
+      # Enabled+approved sources in the stale state (>0 for 15 minutes).
+      - alert: RfSourcesStale
+        expr: rf_sources_stale_total{job="rf-api"} > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Stale RF data sources detected"
+          description: >-
+            {{ $value }} enabled/approved source(s) have been stale for at
+            least 15 minutes (see /api/v1/admin/slo and the ingest runbook).
+
+      # Worker health from /admin/workers and /api/v1/admin/slo.
+      - alert: RfWorkersUnhealthy
+        expr: rf_workers_total{job="rf-api",state="unhealthy"} > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Unhealthy RF workers detected"
+          description: >-
+            {{ $value }} worker(s) are reported unhealthy (see
+            /api/v1/admin/workers and /api/v1/admin/slo).
+
+      # Request log queue dropped at least one entry in the last 5 minutes.
+      - alert: RfRequestLogDrops
+        expr: increase(rf_request_log_dropped_total{job="rf-api"}[5m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "API request log queue is dropping entries"
+          description: >-
+            The bounded request-log queue dropped entries in the last 5 minutes.
+            Check database health and API_REQUEST_LOG_QUEUE_CAPACITY; request
+            responses are not blocked by drops.
+
+      # Backup age above 26 h (24 h RPO + 2 h tolerance = 93600 s).
+      # This rule is ready for Task 9, which adds migration 0057 (backup_runs)
+      # and emits rf_backup_last_success_timestamp_seconds{kind}. It stays
+      # silent until that series exists, so it is safe to deploy now.
+      - alert: RfBackupLastSuccessStale
+        expr: |
+          time() - max by (kind) (
+            rf_backup_last_success_timestamp_seconds{job="rf-api"}
+          ) > 93600
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "RF backup is older than 26 hours"
+          description: >-
+            The latest successful {{ $labels.kind }} backup is more than 26
+            hours old (see docs/runbooks/restore-drill.md).

@@ -1524,6 +1524,25 @@ must be bumped in the same change that adds a migration under
 database is missing the newest migration. Coolify should gate
 traffic on `/ready`; a `503` means the API is up but must not receive requests.
 
+### Prometheus metrics
+
+`GET /metrics` is served by the API on port `8080` for internal Prometheus
+scraping over the Coolify/Docker network; keep it off the public internet. It
+requires `METRICS_BEARER_TOKEN` and header `Authorization: Bearer <token>`
+(constant-time compare); a missing/wrong token returns `401`, while
+`METRICS_ENABLED=false` or a missing/empty token returns `404` without failing
+startup. A valid scrape returns `200` with `Content-Type:
+text/plain; version=0.0.4; charset=utf-8` and `Cache-Control: no-store`. Store
+the token as a Coolify secret and in a Prometheus `credentials_file` (mode
+`0600`); never commit it. The endpoint is public-router (no session/CSRF) and
+excluded from its own HTTP metrics; route labels are normalized and capped
+(overflow → `other`). Database gauges refresh every 60 s and on demand with a
+15 s cache; query errors are logged and never turn a scrape into `500`.
+
+Add the token rotation and scrape config to Prometheus using the
+[metrics runbook](../docs/runbooks/metrics.md); example alert rules live in
+`deploy/prometheus/alerts.yml`.
+
 The CI build of `backend/Dockerfile` produces `api-server` in release mode,
 installs the pinned `sqlx` binary, and copies migrations to `/app/migrations`.
 The runtime image contains no Rust toolchain. It runs as the unprivileged `rf`
@@ -1555,6 +1574,8 @@ state, using `/tmp` (`TMPDIR=/tmp`) for any scratch files.
 | `API_REQUEST_LOG_ENABLED` | `true` — operational request log middleware, batch writer, and 6 h pruner; set `false` to disable all three |
 | `API_REQUEST_LOG_RETENTION_DAYS` | `30` (clamped 1–365) |
 | `API_REQUEST_LOG_QUEUE_CAPACITY` | `1024` (clamped 64–16384; full queue drops entries without blocking requests) |
+| `METRICS_ENABLED` | `true` — enables `GET /metrics`, HTTP metrics middleware, and the 60 s gauge updater; set `false` to disable all three (`/metrics` returns `404`) |
+| `METRICS_BEARER_TOKEN` | Long random bearer token required by `GET /metrics` (`Authorization: Bearer <token>`); empty/unset → `404`, wrong/missing header → `401`. Secret, Coolify only, redacted from logs/`Debug`; never commit a real value |
 | `WEBSDR_ALLOW_PRIVATE` | `false` — required when `RF_ENV=production`; never enable in production |
 | `APRS_ENABLED` | `false` until a licensed sponsor callsign and legal review are confirmed; see the live-workers resource below |
 

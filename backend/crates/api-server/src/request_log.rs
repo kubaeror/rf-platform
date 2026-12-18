@@ -1,8 +1,8 @@
 //! API request log middleware, redaction, writer, and retention pruning.
 //!
-//! The middleware runs outermost on the whole API router so every request
-//! (including public login, the public Atom feed, unauthenticated `401`s, and
-//! admin `403` denials) is observed with its final status. It only records
+//! The middleware runs as an outer layer on the whole API router so every
+//! request (including public login, the public Atom feed, unauthenticated
+//! `401`s, and admin `403` denials) is observed with its final status. It only records
 //! operational metadata: method, normalized path, redacted query string and
 //! sorted query key names, status, duration, optional `Content-Length`,
 //! trusted-proxy client IP, truncated User-Agent, and the authenticated actor

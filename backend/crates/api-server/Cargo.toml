@@ -38,6 +38,8 @@ sha2 = "0.11.1"
 thiserror = "2.0.21"
 uuid = { version = "1.29.0", features = ["v4", "serde"] }
 url = "2.5.8"
+metrics = "=0.25.1"
+metrics-exporter-prometheus = { version = "=0.19.0", default-features = false }
 core-models = { path = "../core-models" }
 rf-engine = { path = "../rf-engine" }
 

@@ -8,6 +8,7 @@ pub mod events;
 pub mod export;
 pub mod export_datasets;
 pub mod manual_store;
+pub mod metrics;
 pub mod models;
 pub mod request_log;
 pub mod routes;
@@ -56,6 +57,7 @@ pub struct AppState {
     pub manual_store: manual_store::ManualImportStore,
     pub events: events::EventHub,
     pub request_log: request_log::RequestLogHandle,
+    pub metrics: Option<metrics::MetricsState>,
 }
 
 impl AppState {
@@ -87,6 +89,17 @@ impl AppState {
     }
 
     fn from_config(config: Arc<ApiConfig>) -> Self {
+        let metrics = if config.metrics_active() {
+            match metrics::install_recorder() {
+                Ok(handle) => Some(metrics::MetricsState::new(handle)),
+                Err(error) => {
+                    tracing::error!(%error, "failed to initialize Prometheus metrics");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         Self {
             db: sqlx::postgres::PgPoolOptions::new()
                 .acquire_timeout(Duration::from_millis(200))
@@ -107,12 +120,14 @@ impl AppState {
             // need a writer task or database writes. DB/request-log tests
             // replace this handle with an enabled channel explicitly.
             request_log: request_log::RequestLogHandle::disabled(),
+            metrics,
         }
     }
 }
 
 pub fn app(state: AppState) -> Router {
     let request_log_state = state.clone();
+    let metrics_state = state.clone();
     let admin = routes::admin::router()
         .merge(routes::admin_alerts::router())
         .merge(routes::live_admin::router())
@@ -174,6 +189,9 @@ pub fn app(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/ready", get(ready))
+        // Bearer-token gated operations endpoint; mounted outside protected
+        // auth/CSRF and returns 404 unless enabled with a token configured.
+        .route("/metrics", get(metrics::metrics_handler))
         .merge(routes::auth::public_router())
         .merge(routes::watchdog_feed::public_router())
         .merge(protected)
@@ -187,12 +205,19 @@ pub fn app(state: AppState) -> Router {
                 .compress_when(DefaultPredicate::new().and(NotForContentType::SSE)),
         )
         .layer(middleware::from_fn(no_store_json))
-        // Outermost layer: observes every route (health, public login/feed,
-        // protected handlers, 401/403 responses) and inserts RequestLogContext
-        // before auth layers. Never reads bodies or changes responses.
+        // Observes every route (health, public login/feed, protected handlers,
+        // 401/403 responses) and inserts RequestLogContext before auth layers.
+        // Never reads bodies or changes responses.
         .layer(middleware::from_fn_with_state(
             request_log_state,
             request_log::request_log_middleware,
+        ))
+        // Outermost layer: Prometheus HTTP counter/histogram for every
+        // response except `/metrics` itself. Cheap no-op when disabled and
+        // never changes response headers/status/body.
+        .layer(middleware::from_fn_with_state(
+            metrics_state,
+            metrics::metrics_middleware,
         ))
 }
 

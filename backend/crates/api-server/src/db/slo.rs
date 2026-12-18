@@ -23,7 +23,7 @@ pub const RECENT_FAILURES_LIMIT: i64 = 5;
 /// Fallback source staleness window when neither runtime nor catalog sets one.
 pub const SOURCE_STALE_AFTER_FALLBACK_SECS: i64 = STALE_AFTER_FALLBACK_SECS;
 
-const SOURCES_SQL: &str = "\
+pub(crate) const SOURCES_SQL: &str = "\
     SELECT sc.key AS source_key, sc.name, f.last_success_at, f.last_attempt_at, \
            COALESCE(f.stale_after_secs, sc.stale_after_secs::bigint, $1::bigint) \
                AS stale_after_secs \
@@ -49,12 +49,12 @@ const RECENT_FAILURES_SQL: &str = "\
     LIMIT $2";
 
 #[derive(Debug, sqlx::FromRow)]
-struct SourceRow {
-    source_key: String,
-    name: String,
-    last_success_at: Option<DateTime<Utc>>,
-    last_attempt_at: Option<DateTime<Utc>>,
-    stale_after_secs: i64,
+pub(crate) struct SourceRow {
+    pub(crate) source_key: String,
+    pub(crate) name: String,
+    pub(crate) last_success_at: Option<DateTime<Utc>>,
+    pub(crate) last_attempt_at: Option<DateTime<Utc>>,
+    pub(crate) stale_after_secs: i64,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -81,7 +81,7 @@ fn age_seconds(now: DateTime<Utc>, timestamp: DateTime<Utc>) -> i64 {
 
 /// Classify one enabled/approved source using the same semantics as
 /// `/analytics` freshness plus the explicit untried state.
-fn source_state(
+pub(crate) fn source_state(
     last_success_at: Option<DateTime<Utc>>,
     last_attempt_at: Option<DateTime<Utc>>,
     stale_after_secs: i64,

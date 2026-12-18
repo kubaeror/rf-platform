@@ -122,6 +122,18 @@ async fn serve() -> anyhow::Result<()> {
         (RequestLogHandle::disabled(), None, None)
     };
 
+    let metrics = if config.metrics_active() {
+        let handle = api_server::metrics::install_recorder()?;
+        Some(api_server::metrics::MetricsState::new(handle))
+    } else {
+        if config.metrics_enabled {
+            tracing::info!("METRICS_BEARER_TOKEN is unset or empty; /metrics is disabled (404)");
+        } else {
+            tracing::info!("Prometheus metrics are disabled");
+        }
+        None
+    };
+
     let state = AppState {
         db,
         ready_db,
@@ -132,6 +144,7 @@ async fn serve() -> anyhow::Result<()> {
         config,
         events: api_server::events::EventHub::default(),
         request_log,
+        metrics,
     };
 
     // The SSE stream is fed by one process-lifetime PostgreSQL listener. It
@@ -143,10 +156,15 @@ async fn serve() -> anyhow::Result<()> {
     );
     let _request_log_writer = request_log_writer;
     let _request_log_pruner = request_log_pruner;
+    let _metrics_gauges = state
+        .metrics
+        .as_ref()
+        .map(|_| api_server::metrics::spawn_gauge_updater(state.clone()));
 
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(
         api_request_log_enabled = state.request_log.enabled(),
+        metrics_enabled = state.metrics.is_some(),
         "api-server listening on {bind}"
     );
 
