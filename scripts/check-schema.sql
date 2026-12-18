@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0052_admin_audit_log.sql.
+-- 0053_api_request_log.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -9041,6 +9041,280 @@ BEGIN
           AND pg_get_indexdef(i.indexrelid) LIKE '%created_at DESC%'
     ) THEN
         RAISE EXCEPTION 'admin_audit_log_action_idx must be (action, created_at DESC)';
+    END IF;
+END
+$$;
+
+-- 0053: API request log. Operational request metadata with bounded route,
+-- query, User-Agent, and status/duration/byte limits; query_keys is a text[]
+-- defaulting to empty; the actor FK preserves the log row on user deletion.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'id:bigint:NO',
+        'created_at:timestamp with time zone:NO',
+        'user_id:uuid:YES',
+        'username:text:YES',
+        'method:character varying:NO',
+        'route:text:NO',
+        'query:text:YES',
+        'status:smallint:NO',
+        'duration_ms:integer:NO',
+        'response_bytes:bigint:YES',
+        'source_ip:inet:YES',
+        'user_agent:text:YES'
+    ];
+    col text;
+    expected_type text;
+    expected_nullable text;
+BEGIN
+    IF to_regclass('public.api_request_log') IS NULL THEN
+        RAISE EXCEPTION 'missing table api_request_log';
+    END IF;
+
+    FOREACH spec IN ARRAY specs LOOP
+        col := split_part(spec, ':', 1);
+        expected_type := split_part(spec, ':', 2);
+        expected_nullable := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public'
+              AND c.table_name = 'api_request_log'
+              AND c.column_name = col
+              AND c.data_type = expected_type
+              AND c.is_nullable = expected_nullable
+        ) THEN
+            RAISE EXCEPTION 'api_request_log.% must be % nullable=%',
+                col, expected_type, expected_nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'api_request_log'
+          AND column_name = 'method'
+          AND character_maximum_length = 8
+    ) THEN
+        RAISE EXCEPTION 'api_request_log.method must be varchar(8)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'api_request_log'
+          AND column_name = 'query_keys'
+          AND data_type = 'ARRAY'
+          AND udt_name = '_text'
+          AND is_nullable = 'NO'
+          AND column_default = '''{}''::text[]'
+    ) THEN
+        RAISE EXCEPTION 'api_request_log.query_keys must be text[] NOT NULL DEFAULT ''{}''';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'api_request_log'
+          AND column_name = 'id'
+          AND column_default = 'nextval(''api_request_log_id_seq''::regclass)'
+    ) THEN
+        RAISE EXCEPTION 'api_request_log.id must default to api_request_log_id_seq';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'api_request_log'
+          AND column_name = 'created_at'
+          AND column_default = 'now()'
+    ) THEN
+        RAISE EXCEPTION 'api_request_log.created_at must default to now()';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'api_request_log_pkey'
+          AND conrelid = to_regclass('public.api_request_log')
+          AND contype = 'p'
+          AND pg_get_constraintdef(oid) = 'PRIMARY KEY (id)'
+    ) THEN
+        RAISE EXCEPTION 'api_request_log must use id as its primary key';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint c
+        WHERE c.conname = 'api_request_log_method_chk'
+          AND c.conrelid = to_regclass('public.api_request_log')
+          AND c.contype = 'c'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(pg_get_constraintdef(c.oid), '''([A-Z]+)''', 'g') AS m
+          ) = ARRAY['DELETE', 'GET', 'HEAD', 'OPTIONS', 'PATCH', 'POST', 'PUT']
+    ) THEN
+        RAISE EXCEPTION 'api_request_log_method_chk must allow exactly the seven HTTP methods';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'api_request_log_route_chk'
+          AND conrelid = to_regclass('public.api_request_log')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%char_length(route)%'
+          AND pg_get_constraintdef(oid) ILIKE '%300%'
+    ) THEN
+        RAISE EXCEPTION 'api_request_log_route_chk must bound route to 1-300 characters';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'api_request_log_status_chk'
+          AND conrelid = to_regclass('public.api_request_log')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%status%'
+          AND pg_get_constraintdef(oid) ILIKE '%100%'
+          AND pg_get_constraintdef(oid) ILIKE '%599%'
+    ) THEN
+        RAISE EXCEPTION 'api_request_log_status_chk must bound status to 100-599';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'api_request_log_duration_chk'
+          AND conrelid = to_regclass('public.api_request_log')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%duration_ms%'
+          AND pg_get_constraintdef(oid) ILIKE '%>= 0%'
+    ) THEN
+        RAISE EXCEPTION 'api_request_log_duration_chk must require non-negative duration_ms';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'api_request_log_bytes_chk'
+          AND conrelid = to_regclass('public.api_request_log')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%response_bytes%'
+          AND pg_get_constraintdef(oid) ILIKE '%IS NULL%'
+          AND pg_get_constraintdef(oid) ILIKE '%>= 0%'
+    ) THEN
+        RAISE EXCEPTION 'api_request_log_bytes_chk must allow NULL or non-negative response_bytes';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'api_request_log_query_len_chk'
+          AND conrelid = to_regclass('public.api_request_log')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%char_length(query)%'
+          AND pg_get_constraintdef(oid) ILIKE '%1000%'
+    ) THEN
+        RAISE EXCEPTION 'api_request_log_query_len_chk must bound query to 1000 characters';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'api_request_log_ua_len_chk'
+          AND conrelid = to_regclass('public.api_request_log')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%char_length(user_agent)%'
+          AND pg_get_constraintdef(oid) ILIKE '%300%'
+    ) THEN
+        RAISE EXCEPTION 'api_request_log_ua_len_chk must bound user_agent to 300 characters';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'api_request_log_user_id_fkey'
+          AND conrelid = to_regclass('public.api_request_log')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.users')
+          AND confdeltype = 'n'
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL%'
+    ) THEN
+        RAISE EXCEPTION 'api_request_log.user_id must reference users(id) ON DELETE SET NULL';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'api_request_log_created_idx'
+          AND tc.relname = 'api_request_log'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND i.indnkeyatts = 2
+          AND pg_get_indexdef(i.indexrelid) LIKE '%(created_at DESC, id DESC)%'
+    ) THEN
+        RAISE EXCEPTION 'api_request_log_created_idx must be (created_at DESC, id DESC)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'api_request_log_user_created_idx'
+          AND tc.relname = 'api_request_log'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND i.indnkeyatts = 2
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'user_id'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'created_at'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%created_at DESC%'
+    ) THEN
+        RAISE EXCEPTION 'api_request_log_user_created_idx must be (user_id, created_at DESC)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'api_request_log_route_created_idx'
+          AND tc.relname = 'api_request_log'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND i.indnkeyatts = 2
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'route'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'created_at'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%created_at DESC%'
+    ) THEN
+        RAISE EXCEPTION 'api_request_log_route_created_idx must be (route, created_at DESC)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'api_request_log_status_created_idx'
+          AND tc.relname = 'api_request_log'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND i.indnkeyatts = 2
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'status'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'created_at'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%created_at DESC%'
+    ) THEN
+        RAISE EXCEPTION 'api_request_log_status_created_idx must be (status, created_at DESC)';
     END IF;
 END
 $$;

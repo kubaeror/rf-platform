@@ -146,6 +146,28 @@ pub struct AdminAuditEntry {
     pub created_at: DateTime<Utc>,
 }
 
+/// One API request log row as exposed to the admin list/export API (Task 11).
+///
+/// Rows originate from the operational middleware in `request_log.rs`, which
+/// already normalized routes, masked feed tokens, and redacted sensitive query
+/// values; bodies, cookies, and raw secrets are never stored.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct RequestLogEntry {
+    pub id: i64,
+    pub created_at: DateTime<Utc>,
+    pub user_id: Option<Uuid>,
+    pub username: Option<String>,
+    pub method: String,
+    pub route: String,
+    pub query: Option<String>,
+    pub query_keys: Vec<String>,
+    pub status: i16,
+    pub duration_ms: i32,
+    pub response_bytes: Option<i64>,
+    pub source_ip: Option<String>,
+    pub user_agent: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct LoginResponse {
     pub user: LoginUser,

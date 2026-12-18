@@ -42,6 +42,16 @@ pub struct ApiConfig {
     /// re-validates every DNS answer and redirect hop with the same flag.
     pub websdr_allow_private: bool,
     pub environment: Environment,
+    /// Whether the API request log middleware and background writer/pruner
+    /// run. Defaults to `true` for the server (`from_env`); test states use
+    /// `false` so unit/integration tests never require a writer task or DB
+    /// unless they explicitly opt in.
+    pub api_request_log_enabled: bool,
+    /// Request log retention in days, clamped to `1..=365`. Defaults to 30.
+    pub api_request_log_retention_days: i64,
+    /// Bounded request log channel capacity, clamped to `64..=16384`.
+    /// Defaults to 1024. Full queues drop entries without blocking requests.
+    pub api_request_log_queue_capacity: usize,
     /// Optional public frontend/API origin used for absolute links in the
     /// Atom alert feed (`PUBLIC_BASE_URL`). When unset, feed links stay
     /// relative paths. The watchdog has its own validated copy of this
@@ -70,6 +80,15 @@ impl std::fmt::Debug for ApiConfig {
             .field("login_window_secs", &self.login_window_secs)
             .field("websdr_allow_private", &self.websdr_allow_private)
             .field("environment", &self.environment)
+            .field("api_request_log_enabled", &self.api_request_log_enabled)
+            .field(
+                "api_request_log_retention_days",
+                &self.api_request_log_retention_days,
+            )
+            .field(
+                "api_request_log_queue_capacity",
+                &self.api_request_log_queue_capacity,
+            )
             .field("public_base_url", &self.public_base_url)
             .field("webpush_public_key", &self.webpush_public_key)
             .field(
@@ -92,6 +111,15 @@ impl ApiConfig {
             .with_context(|| format!("API_BIND must be a socket address, got {bind_raw:?}"))?;
 
         let environment = environment_from_env()?;
+        let (
+            api_request_log_enabled,
+            api_request_log_retention_days,
+            api_request_log_queue_capacity,
+        ) = parse_request_log_env(
+            env_string("API_REQUEST_LOG_ENABLED").as_deref(),
+            env_string("API_REQUEST_LOG_RETENTION_DAYS").as_deref(),
+            env_string("API_REQUEST_LOG_QUEUE_CAPACITY").as_deref(),
+        )?;
 
         let config = Self {
             database_url,
@@ -103,6 +131,9 @@ impl ApiConfig {
             login_window_secs: env_parse("LOGIN_WINDOW_SECS")?.unwrap_or(900),
             websdr_allow_private: env_bool("WEBSDR_ALLOW_PRIVATE")?.unwrap_or(false),
             environment,
+            api_request_log_enabled,
+            api_request_log_retention_days,
+            api_request_log_queue_capacity,
             public_base_url: env_string("PUBLIC_BASE_URL")
                 .map(|value| value.trim().trim_end_matches('/').to_string())
                 .filter(|value| !value.is_empty()),
@@ -193,6 +224,9 @@ impl ApiConfig {
             login_window_secs: 900,
             websdr_allow_private: false,
             environment: Environment::Development,
+            api_request_log_enabled: false,
+            api_request_log_retention_days: DEFAULT_API_REQUEST_LOG_RETENTION_DAYS,
+            api_request_log_queue_capacity: DEFAULT_API_REQUEST_LOG_QUEUE_CAPACITY,
             public_base_url: None,
             webpush_public_key: None,
             webpush_private_key: None,
@@ -247,6 +281,74 @@ fn trimmed_env(name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// Default number of days API request log rows are retained.
+pub const DEFAULT_API_REQUEST_LOG_RETENTION_DAYS: i64 = 30;
+/// Minimum configurable API request log retention.
+pub const MIN_API_REQUEST_LOG_RETENTION_DAYS: i64 = 1;
+/// Maximum configurable API request log retention.
+pub const MAX_API_REQUEST_LOG_RETENTION_DAYS: i64 = 365;
+/// Default bounded queue capacity between request middleware and writer.
+pub const DEFAULT_API_REQUEST_LOG_QUEUE_CAPACITY: usize = 1024;
+/// Minimum configurable request log queue capacity.
+pub const MIN_API_REQUEST_LOG_QUEUE_CAPACITY: usize = 64;
+/// Maximum configurable request log queue capacity.
+pub const MAX_API_REQUEST_LOG_QUEUE_CAPACITY: usize = 16384;
+
+/// Clamp request log retention to the supported range.
+pub fn clamp_request_log_retention_days(days: i64) -> i64 {
+    days.clamp(
+        MIN_API_REQUEST_LOG_RETENTION_DAYS,
+        MAX_API_REQUEST_LOG_RETENTION_DAYS,
+    )
+}
+
+/// Clamp request log queue capacity to the supported range.
+pub fn clamp_request_log_queue_capacity(capacity: i64) -> usize {
+    capacity.clamp(
+        MIN_API_REQUEST_LOG_QUEUE_CAPACITY as i64,
+        MAX_API_REQUEST_LOG_QUEUE_CAPACITY as i64,
+    ) as usize
+}
+
+/// Resolve API request log settings from raw environment values. Kept pure
+/// for tests: the server calls it from `from_env`, which supplies `None` for
+/// unset/blank variables.
+pub(crate) fn parse_request_log_env(
+    enabled_raw: Option<&str>,
+    retention_raw: Option<&str>,
+    capacity_raw: Option<&str>,
+) -> Result<(bool, i64, usize)> {
+    let enabled = match enabled_raw {
+        Some(raw) => parse_env_bool("API_REQUEST_LOG_ENABLED", raw)?,
+        None => true,
+    };
+    let retention = match retention_raw {
+        Some(raw) => raw.trim().parse::<i64>().map_err(|error| {
+            anyhow::anyhow!("API_REQUEST_LOG_RETENTION_DAYS is invalid ({raw:?}): {error}")
+        })?,
+        None => DEFAULT_API_REQUEST_LOG_RETENTION_DAYS,
+    };
+    let capacity = match capacity_raw {
+        Some(raw) => raw.trim().parse::<i64>().map_err(|error| {
+            anyhow::anyhow!("API_REQUEST_LOG_QUEUE_CAPACITY is invalid ({raw:?}): {error}")
+        })?,
+        None => DEFAULT_API_REQUEST_LOG_QUEUE_CAPACITY as i64,
+    };
+    Ok((
+        enabled,
+        clamp_request_log_retention_days(retention),
+        clamp_request_log_queue_capacity(capacity),
+    ))
+}
+
+fn parse_env_bool(name: &str, raw: &str) -> Result<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        other => anyhow::bail!("{name} must be a boolean, got {other:?}"),
+    }
+}
+
 /// Minimal VAPID public key shape check shared by the API config: base64url
 /// without padding and at least 80 characters (a P-256 uncompressed point is
 /// 65 bytes / 87 characters).
@@ -283,11 +385,7 @@ where
 
 fn env_bool(name: &str) -> Result<Option<bool>> {
     match env_string(name) {
-        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
-            "1" | "true" | "yes" | "on" => Ok(Some(true)),
-            "0" | "false" | "no" | "off" => Ok(Some(false)),
-            other => anyhow::bail!("{name} must be a boolean, got {other:?}"),
-        },
+        Some(raw) => parse_env_bool(name, &raw).map(Some),
         None => Ok(None),
     }
 }
@@ -313,6 +411,9 @@ mod tests {
             login_window_secs: _,
             websdr_allow_private: _,
             environment: _,
+            api_request_log_enabled: _,
+            api_request_log_retention_days: _,
+            api_request_log_queue_capacity: _,
             public_base_url: _,
             webpush_public_key: _,
             webpush_private_key: _,
@@ -352,6 +453,9 @@ mod tests {
             "login_window_secs",
             "websdr_allow_private",
             "environment",
+            "api_request_log_enabled",
+            "api_request_log_retention_days",
+            "api_request_log_queue_capacity",
         ] {
             assert!(
                 debug.contains(field),
@@ -359,6 +463,95 @@ mod tests {
             );
         }
         assert!(debug.contains("0.0.0.0:8080"));
+    }
+
+    #[test]
+    fn api_request_log_config_parses_env_defaults_and_clamps() {
+        assert_eq!(
+            parse_request_log_env(None, None, None).expect("defaults"),
+            (true, 30, 1024)
+        );
+        assert_eq!(
+            parse_request_log_env(Some("false"), None, None).expect("disabled"),
+            (false, 30, 1024)
+        );
+        assert_eq!(
+            parse_request_log_env(Some("0"), Some("10"), Some("512")).expect("explicit"),
+            (false, 10, 512)
+        );
+
+        for raw in ["1", "true", "TRUE", "yes", "on"] {
+            assert!(
+                parse_request_log_env(Some(raw), None, None)
+                    .expect("true value")
+                    .0
+            );
+        }
+        for raw in ["0", "false", "FALSE", "no", "off"] {
+            assert!(
+                !parse_request_log_env(Some(raw), None, None)
+                    .expect("false value")
+                    .0
+            );
+        }
+
+        for (raw, expected) in [
+            ("0", 1),
+            ("-5", 1),
+            ("1", 1),
+            ("30", 30),
+            ("365", 365),
+            ("500", 365),
+        ] {
+            assert_eq!(
+                parse_request_log_env(None, Some(raw), None)
+                    .expect("retention")
+                    .1,
+                expected
+            );
+        }
+        for (raw, expected) in [
+            ("0", 64),
+            ("-5", 64),
+            ("64", 64),
+            ("1024", 1024),
+            ("16384", 16384),
+            ("999999", 16384),
+        ] {
+            assert_eq!(
+                parse_request_log_env(None, None, Some(raw))
+                    .expect("capacity")
+                    .2,
+                expected
+            );
+        }
+
+        let invalid_bool =
+            parse_request_log_env(Some("maybe"), None, None).expect_err("invalid boolean");
+        assert!(invalid_bool.to_string().contains("API_REQUEST_LOG_ENABLED"));
+        let invalid_days =
+            parse_request_log_env(None, Some("abc"), None).expect_err("invalid retention");
+        assert!(
+            invalid_days
+                .to_string()
+                .contains("API_REQUEST_LOG_RETENTION_DAYS")
+        );
+        let invalid_capacity =
+            parse_request_log_env(None, None, Some("abc")).expect_err("invalid capacity");
+        assert!(
+            invalid_capacity
+                .to_string()
+                .contains("API_REQUEST_LOG_QUEUE_CAPACITY")
+        );
+    }
+
+    #[test]
+    fn test_config_disables_request_log_and_keeps_safe_defaults() {
+        let config = ApiConfig::for_test();
+        assert!(!config.api_request_log_enabled);
+        assert_eq!(config.api_request_log_retention_days, 30);
+        assert_eq!(config.api_request_log_queue_capacity, 1024);
+        assert!(!format!("{config:?}").contains("rf_dev_password"));
     }
 
     #[test]

@@ -164,7 +164,10 @@ fn build_detail(method: &Method, path: &str) -> Value {
 }
 
 /// Replace UUID, numeric, `uke:...`, and `cell:...` segments with `:id`.
-fn normalize_path(path: &str) -> String {
+///
+/// Shared with the outer API request-log middleware so both logs use the same
+/// segment rules; feed-token masking is layered on top by request_log.
+pub(crate) fn normalize_path(path: &str) -> String {
     let mut normalized = String::with_capacity(path.len());
     for (index, segment) in path.split('/').enumerate() {
         if index > 0 {

@@ -72,6 +72,8 @@ rf-platform/
 │   └── runbooks/
 │       ├── post-launch-backlog.md # deferred production hardening + priority
 │       ├── source-onboarding.md # mandatory new-source onboarding checklist
+│       ├── admin-audit.md # admin audit log, grants, and retention
+│       ├── api-request-log.md # API request log, redaction, and retention
 │       └── restore-drill.md # quarterly PostGIS/SeaweedFS restore drill
 ├── frontend/
 │   ├── Dockerfile          # Node 24 build -> Nginx runtime
@@ -166,7 +168,8 @@ rf-platform/
     │   ├── 0049_watchdog_feed_tokens.sql
     │   ├── 0050_webpush_subscriptions.sql
     │   ├── 0051_realtime_notify.sql
-    │   └── 0052_admin_audit_log.sql
+    │   ├── 0052_admin_audit_log.sql
+    │   └── 0053_api_request_log.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -998,6 +1001,9 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `SESSION_TTL_DAYS` | Session and CSRF cookie lifetime in days, default `30`. |
 | `LOGIN_MAX_ATTEMPTS` | Failed login attempts allowed per username/IP in the window, default `5`. |
 | `LOGIN_WINDOW_SECS` | Login rate-limit window in seconds, default `900`. |
+| `API_REQUEST_LOG_ENABLED` | Enable the API request log middleware, batch writer, and retention pruner, default `true`; `false` disables all three. `ApiConfig::for_test*` starts disabled so tests opt in explicitly. |
+| `API_REQUEST_LOG_RETENTION_DAYS` | Request log retention in days, default `30`, clamped to `1`–`365`; the pruner runs every 6 h in batches of 10,000 rows. |
+| `API_REQUEST_LOG_QUEUE_CAPACITY` | Bounded queue between middleware and writer, default `1024`, clamped to `64`–`16384`; a full queue drops entries without blocking requests. |
 | `VITE_MAP_STYLE_LIGHT_URL` | Build-time light-theme map style URL for the frontend (`frontend/.env`); defaults to the OpenFreeMap positron style. |
 | `VITE_MAP_STYLE_DARK_URL` | Build-time dark-theme map style URL for the frontend (`frontend/.env`); defaults to the OpenFreeMap dark style. |
 | `VITE_FIXTURE_MODE` | Set to `true` only for fixture/Playwright/Lighthouse frontend builds so the client honors the fixture server's runtime `window.__RF_MAP_STYLE_*_URL__` overrides; leave unset in production and Docker builds. |
@@ -1046,7 +1052,7 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0052` (`EXPECTED_SCHEMA_VERSION` 52).
+The current schema is migration `0053` (`EXPECTED_SCHEMA_VERSION` 53).
 Migration `0045` adds only read-path indexes for the changes feed and
 historical station diff (snapshot/date/station indexes on the state-history
 tables and `bts_site_events`; no grant changes). Migration `0046` adds the
@@ -1076,7 +1082,13 @@ unchanged. Migration `0052_admin_audit_log.sql` adds the append-only
 `admin_audit_log` table for admin mutations (`rf_api` SELECT/INSERT only,
 `rf_backup` SELECT, explicit denials for every other service role and PUBLIC;
 three read-path indexes; no new roles). See the
-[admin audit runbook](docs/runbooks/admin-audit.md).
+[admin audit runbook](docs/runbooks/admin-audit.md). Migration
+`0053_api_request_log.sql` adds the retention-prunable `api_request_log`
+table for operational API request metadata (`rf_api` SELECT/INSERT/DELETE
+without UPDATE/TRUNCATE, `rf_backup` SELECT, explicit denials for all other
+service roles and PUBLIC, API-only sequence, four read-path indexes; no new
+roles). See the
+[API request log runbook](docs/runbooks/api-request-log.md).
 The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
 rows, and the `/admin/data-status` worker list has the same 39 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
@@ -1700,7 +1712,7 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0052`
+secrets and must never be baked into the image or CI. Deploy migration `0053`
 first, then the API/frontend release, then the twenty-four deployable Phase B/C
 worker apps (including `rf-bts-matcher` with `WORKER_SOURCE=bts-matcher` — the
 DB-only derived matcher, image-only, key-free, no `OPENCELLID_API_KEY`). Deploy
@@ -2217,7 +2229,7 @@ tokens return `404`. There is no other public data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `52`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `53`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is
@@ -2404,6 +2416,30 @@ strings, headers, cookies, passwords, and tokens never enter the audit log.
 The table is append-only (`rf_api` SELECT/INSERT only, never UPDATE/DELETE or
 TRUNCATE); retention is 365 days with owner-only manual cleanup. See the
 [admin audit runbook](docs/runbooks/admin-audit.md).
+
+### API request log
+
+The outermost middleware records one row per HTTP request in
+`api_request_log` (migration `0053`): authenticated actor (`user_id`,
+`username`), method, normalized `route` (UUID/numeric/`uke:`/`cell:`
+segments become `:id`; the public feed token in
+`/api/v1/feeds/watchdogs/<token>.atom` is masked as `[redacted]`), redacted
+`query` and sorted unique `query_keys`, `status`, `duration_ms`, optional
+response `Content-Length` as `response_bytes`, trusted-proxy `source_ip`, and
+`User-Agent` truncated to 300 characters. Request bodies, cookies,
+authorization/CSRF headers, raw feed tokens, and raw values of sensitive query
+keys (`token`/`secret`/`password`/`passcode`/`key`/`auth`/`csrf`/`code`
+substrings or `api_key`) are never stored. `401` responses have no actor;
+`403` responses from protected/admin guards keep the actor set by
+`require_auth`. Entries are queued non-blockingly; a full queue drops entries
+and increments a counter without changing the response. A background writer
+batches 100 rows or 500 ms, and a pruner deletes rows older than the configured
+retention (default 30 days, clamp 1–365) every 6 h in batches of 10,000
+(`API_REQUEST_LOG_ENABLED`, `API_REQUEST_LOG_RETENTION_DAYS`,
+`API_REQUEST_LOG_QUEUE_CAPACITY`). The table allows `rf_api`
+SELECT/INSERT/DELETE (never UPDATE/TRUNCATE) and `rf_backup` SELECT. Admin
+list/export (`/api/v1/admin/request-log`) and UI are delivered in Task 11; see
+the [API request log runbook](docs/runbooks/api-request-log.md).
 
 ### Stations and time travel
 

@@ -9,6 +9,7 @@ pub mod export;
 pub mod export_datasets;
 pub mod manual_store;
 pub mod models;
+pub mod request_log;
 pub mod routes;
 
 use std::sync::Arc;
@@ -41,7 +42,7 @@ pub use models::{CurrentUser, Role};
 /// `/ready` refuses to report ready while the database is behind it, so an API
 /// is never sent traffic against an older schema. Update this constant in the
 /// same change that adds a migration under `backend/migrations`.
-pub const EXPECTED_SCHEMA_VERSION: i64 = 52;
+pub const EXPECTED_SCHEMA_VERSION: i64 = 53;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -50,6 +51,7 @@ pub struct AppState {
     pub config: Arc<ApiConfig>,
     pub manual_store: manual_store::ManualImportStore,
     pub events: events::EventHub,
+    pub request_log: request_log::RequestLogHandle,
 }
 
 impl AppState {
@@ -91,11 +93,16 @@ impl AppState {
             config,
             manual_store: manual_store::ManualImportStore::in_memory(),
             events: events::EventHub::default(),
+            // Test constructors are no-op by default: existing tests must not
+            // need a writer task or database writes. DB/request-log tests
+            // replace this handle with an enabled channel explicitly.
+            request_log: request_log::RequestLogHandle::disabled(),
         }
     }
 }
 
 pub fn app(state: AppState) -> Router {
+    let request_log_state = state.clone();
     let admin = routes::admin::router()
         .merge(routes::admin_alerts::router())
         .merge(routes::live_admin::router())
@@ -167,6 +174,13 @@ pub fn app(state: AppState) -> Router {
                 .compress_when(DefaultPredicate::new().and(NotForContentType::SSE)),
         )
         .layer(middleware::from_fn(no_store_json))
+        // Outermost layer: observes every route (health, public login/feed,
+        // protected handlers, 401/403 responses) and inserts RequestLogContext
+        // before auth layers. Never reads bodies or changes responses.
+        .layer(middleware::from_fn_with_state(
+            request_log_state,
+            request_log::request_log_middleware,
+        ))
 }
 
 /// Request tracing span mirroring tower-http's default DEBUG fields, but with
