@@ -129,6 +129,11 @@ const LINK_LAYERS = new Set<string>([
 const BTS_SITE_LAYERS = new Set<string>([
   LAYER_IDS.btsSiteCircles,
   LAYER_IDS.btsSiteLabels,
+  LAYER_IDS.btsHeatmap,
+])
+const BTS_CLUSTER_LAYERS = new Set<string>([
+  LAYER_IDS.btsClusterCircles,
+  LAYER_IDS.btsClusterLabels,
 ])
 const LIVE_REPEATER_LAYERS = new Set<string>([
   LAYER_IDS.liveRepeaterCircles,
@@ -675,6 +680,16 @@ function rowsForLayer(
     ]
   }
 
+  if (BTS_CLUSTER_LAYERS.has(layerId)) {
+    const count = numericValue(properties.count)
+    return [
+      {
+        label: 'Liczba stacji',
+        value: formatCount(count !== null && count >= 0 ? Math.floor(count) : 0),
+      },
+    ]
+  }
+
   if (BTS_SITE_LAYERS.has(layerId)) {
     return [
       { label: 'Klucz stacji', value: valueOrEmpty(properties.site_key) },
@@ -1006,11 +1021,38 @@ export function renderFeaturePopupHtml(
   return `<div class="rf-popup">${parts.join('')}</div>`
 }
 
+/** Data attribute attached to the cluster popup "Przybliż" action button. */
+export const BTS_CLUSTER_ZOOM_ACTION_ATTR = 'data-bts-cluster-zoom'
+
+/** Popup for a low-zoom BTS cluster: count plus a "Przybliż" action. */
+export function buildBtsClusterPopupHtml(
+  properties: Record<string, unknown>,
+): string {
+  const count = numericValue(properties.count)
+  const countLabel = formatCount(
+    count !== null && count >= 0 ? Math.floor(count) : 0,
+  )
+  const title = `Klaster BTS: ${countLabel} stacji — przybliż`
+
+  return (
+    '<div class="rf-popup rf-popup--cluster">' +
+    `<p class="rf-popup__title">${escapeHtml(title)}</p>` +
+    `<dl><dt>Liczba stacji</dt><dd>${escapeHtml(countLabel)}</dd></dl>` +
+    `<p class="rf-popup__link"><button type="button" class="rf-popup__action" ` +
+    `${BTS_CLUSTER_ZOOM_ACTION_ATTR}="true">Przybliż</button></p>` +
+    '</div>'
+  )
+}
+
 /** Build the complete popup HTML for a MapView feature click. */
 export function buildFeaturePopupHtml(
   layerId: string,
   properties: Record<string, unknown>,
 ): string {
+  if (BTS_CLUSTER_LAYERS.has(layerId)) {
+    return buildBtsClusterPopupHtml(properties)
+  }
+
   const details = buildFeatureDetail(layerId, properties)
   const warnings: string[] = []
 
@@ -1035,6 +1077,9 @@ const LAYER_TITLES: Record<string, string> = {
   [LAYER_IDS.networkSiteCircles]: 'BTS UKE',
   [LAYER_IDS.btsSiteCircles]: 'BTS',
   [LAYER_IDS.btsSiteLabels]: 'BTS',
+  [LAYER_IDS.btsClusterCircles]: 'Klaster BTS',
+  [LAYER_IDS.btsClusterLabels]: 'Klaster BTS',
+  [LAYER_IDS.btsHeatmap]: 'BTS — zagęszczenie',
   [LAYER_IDS.externalSiteCircles]: 'Hotspot JST',
   [LAYER_IDS.osmSiteCircles]: 'Obiekt OSM',
   [LAYER_IDS.broadbandSiteCircles]: 'SIIS 2020',
@@ -1163,6 +1208,13 @@ function subtitleForLayer(
       return translated('meshRole', properties.role)
     }
     return translated('liveStatus', status)
+  }
+
+  if (BTS_CLUSTER_LAYERS.has(layerId)) {
+    const count = numericValue(properties.count)
+    if (count !== null && count >= 0) {
+      return `${formatCount(Math.floor(count))} stacji`
+    }
   }
 
   if (AIR_QUALITY_LAYERS.has(layerId)) {

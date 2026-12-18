@@ -52,6 +52,12 @@ import {
   MARITIME_SIPAM_ATTRIBUTION,
   MARITIME_WIND_STATUS_LEGEND,
 } from '@/features/maritime/maritime'
+import {
+  BTS_CLUSTERS_LAYER_LABEL,
+  BTS_CLUSTERS_NOTE,
+  BTS_HEATMAP_LAYER_LABEL,
+  BTS_HEATMAP_NOTE,
+} from './btsDensity'
 import { useTheme } from '@/theme/ThemeProvider'
 
 import { getMapPalette, type MapPalette } from './mapPalette'
@@ -82,6 +88,8 @@ export function hasActiveLegends(
       filters.showAtlasProbes ||
       filters.showCellSites ||
       filters.showBtsSites ||
+      filters.showBtsClusters ||
+      filters.showBtsHeatmap ||
       filters.showSatellitePositions ||
       filters.showBroadcastDvbSites ||
       filters.showBroadcastSites ||
@@ -268,6 +276,41 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
     shape: 'dot' as const,
   }))
 
+  const btsClusterItems = [
+    {
+      key: 'cluster',
+      label: 'Klaster stacji',
+      swatch: palette.btsClusters.fill,
+      shape: 'dot' as const,
+    },
+  ]
+  const btsHeatmapItems = [
+    {
+      key: 'low',
+      label: 'Niska gęstość',
+      swatch: palette.btsHeatmap.low,
+      shape: 'dot' as const,
+    },
+    {
+      key: 'medium',
+      label: 'Średnia gęstość',
+      swatch: palette.btsHeatmap.medium,
+      shape: 'dot' as const,
+    },
+    {
+      key: 'high',
+      label: 'Wysoka gęstość',
+      swatch: palette.btsHeatmap.high,
+      shape: 'dot' as const,
+    },
+    {
+      key: 'max',
+      label: 'Najwyższa gęstość',
+      swatch: palette.btsHeatmap.max,
+      shape: 'dot' as const,
+    },
+  ]
+
   if (!hasActiveLegends(filters, asOf)) {
     return null
   }
@@ -358,6 +401,22 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
 
       {filters.showBtsSites ? (
         <Legend testId="bts-map-legend" title="BTS (połączone)">
+          <p>{BTS_OPENCELLID_ATTRIBUTION}</p>
+        </Legend>
+      ) : null}
+
+      {filters.showBtsClusters ? (
+        <Legend testId="bts-clusters-map-legend" title={BTS_CLUSTERS_LAYER_LABEL}>
+          <LegendList items={btsClusterItems} />
+          <p>{BTS_CLUSTERS_NOTE}</p>
+          <p>{BTS_OPENCELLID_ATTRIBUTION}</p>
+        </Legend>
+      ) : null}
+
+      {filters.showBtsHeatmap ? (
+        <Legend testId="bts-heatmap-map-legend" title={BTS_HEATMAP_LAYER_LABEL}>
+          <LegendList items={btsHeatmapItems} />
+          <p>{BTS_HEATMAP_NOTE}</p>
           <p>{BTS_OPENCELLID_ATTRIBUTION}</p>
         </Legend>
       ) : null}

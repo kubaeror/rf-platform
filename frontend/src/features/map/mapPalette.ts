@@ -51,6 +51,17 @@ export interface MapPalette {
     ambiguous: string
     unknown: string
   }
+  btsClusters: {
+    fill: string
+    text: string
+  }
+  btsHeatmap: {
+    transparent: string
+    low: string
+    medium: string
+    high: string
+    max: string
+  }
   lorawan: {
     online: string
     offline: string
@@ -438,6 +449,17 @@ function lightPalette(): MapPalette {
       ambiguous: '#f59e0b',
       unknown: '#94a3b8',
     },
+    btsClusters: {
+      fill: '#1d4ed8',
+      text: '#ffffff',
+    },
+    btsHeatmap: {
+      transparent: 'rgba(0,0,0,0)',
+      low: '#f59e0b',
+      medium: '#f97316',
+      high: '#dc2626',
+      max: '#7f1d1d',
+    },
     lorawan: {
       online: '#22c55e',
       offline: '#94a3b8',
@@ -517,6 +539,17 @@ function darkPalette(): MapPalette {
       opencellidOnly: '#c4b5fd',
       ambiguous: '#fcd34d',
       unknown: '#cbd5e1',
+    },
+    btsClusters: {
+      fill: '#60a5fa',
+      text: '#0f172a',
+    },
+    btsHeatmap: {
+      transparent: 'rgba(0,0,0,0)',
+      low: '#fde047',
+      medium: '#fb923c',
+      high: '#ef4444',
+      max: '#f472b6',
     },
     lorawan: {
       online: '#4ade80',

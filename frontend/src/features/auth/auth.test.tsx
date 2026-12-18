@@ -818,6 +818,8 @@ describe('AuthProvider session cache', () => {
     showAtlasProbes: false,
     showCellSites: false,
     showBtsSites: true,
+    showBtsClusters: false,
+    showBtsHeatmap: false,
     showSatellitePositions: false,
     showLabels: false,
   }

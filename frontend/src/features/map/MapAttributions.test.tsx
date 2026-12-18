@@ -203,6 +203,42 @@ describe('MapAttributionsButton', () => {
     ).toBeInTheDocument()
   })
 
+  it('shows BTS attribution for clusters and heatmap and hides it historically', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<MapAttributionsButton />)
+
+    await user.click(screen.getByRole('button', { name: 'Atrybucje' }))
+    const panel = screen.getByTestId('map-attributions-panel')
+
+    act(() => {
+      getRenderedMapUi().setFilters({ showBtsClusters: true })
+    })
+    await waitFor(() => {
+      expect(within(panel).getByTestId('map-attribution-bts')).toHaveTextContent(
+        BTS_OPENCELLID_ATTRIBUTION,
+      )
+    })
+
+    act(() => {
+      getRenderedMapUi().setFilters({
+        showBtsClusters: false,
+        showBtsHeatmap: true,
+      })
+    })
+    await waitFor(() => {
+      expect(within(panel).getByTestId('map-attribution-bts')).toBeInTheDocument()
+    })
+
+    act(() => {
+      getRenderedMapUi().setAsOf('2026-09-30')
+    })
+    await waitFor(() => {
+      expect(
+        within(panel).queryByTestId('map-attribution-bts'),
+      ).not.toBeInTheDocument()
+    })
+  })
+
   it('includes both BTS source attributions when only BTS is active', async () => {
     const user = userEvent.setup()
     renderWithProviders(<MapAttributionsButton />)

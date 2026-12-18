@@ -65,6 +65,7 @@ import {
   setMeasureOverlayData,
 } from './MapMeasureOverlay'
 import { canonicalFeatureLayerId } from './layerCatalog'
+import { BTS_CLUSTERS_MAX_ZOOM } from './btsDensity'
 import { useMapUiActions } from './MapUiProvider'
 import type {
   LiveSelection,
@@ -79,6 +80,7 @@ import {
   POLISH_MAP_LOCALE,
 } from './mapConfig'
 import {
+  BTS_CLUSTER_ZOOM_ACTION_ATTR,
   buildFeaturePopupHtml,
   buildFeatureSummary,
   type MapFeatureSummary,
@@ -154,6 +156,8 @@ const MAP_KEYBOARD_INSTRUCTIONS =
 
 const CLICKABLE_LAYERS = [
   LAYER_IDS.networkSiteCircles,
+  LAYER_IDS.btsClusterCircles,
+  LAYER_IDS.btsClusterLabels,
   LAYER_IDS.btsSiteCircles,
   LAYER_IDS.btsSiteLabels,
   LAYER_IDS.externalSiteCircles,
@@ -247,6 +251,11 @@ const LIVE_WEBSDR_LAYERS = new Set<string>([
 const BTS_SITE_LAYERS = new Set<string>([
   LAYER_IDS.btsSiteCircles,
   LAYER_IDS.btsSiteLabels,
+])
+
+const BTS_CLUSTER_LAYERS = new Set<string>([
+  LAYER_IDS.btsClusterCircles,
+  LAYER_IDS.btsClusterLabels,
 ])
 
 const MARITIME_FEATURE_LAYERS = new Set<string>([
@@ -1113,7 +1122,10 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 layers: CLICKABLE_LAYERS,
               })
 
-              const openPopup = (html: string): number => {
+              const openPopup = (
+                html: string,
+                onReady?: (popup: Popup) => void,
+              ): number => {
                 popupRef.current?.remove()
                 popupRequestSeqRef.current += 1
                 const popup = new maplibregl.Popup({
@@ -1124,6 +1136,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                   .setHTML(html)
                   .addTo(instance)
                 popupRef.current = popup
+                onReady?.(popup)
 
                 return popupRequestSeqRef.current
               }
@@ -1403,6 +1416,55 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                     airport.layer?.id ?? LAYER_IDS.airportCircles,
                     airport.properties ?? {},
                   ),
+                )
+                return
+              }
+
+              // Low-zoom BTS clusters render above the unified site markers
+              // and own the click: open the count popup with its "Przybliż"
+              // action, which flies to zoom 10 where individual sites appear.
+              const btsCluster = features.find((feature) =>
+                BTS_CLUSTER_LAYERS.has(feature.layer?.id ?? ''),
+              )
+
+              if (btsCluster) {
+                const point = featureLngLat(btsCluster) ?? [
+                  event.lngLat.lng,
+                  event.lngLat.lat,
+                ]
+                openPopup(
+                  buildFeaturePopupHtml(
+                    btsCluster.layer?.id ?? LAYER_IDS.btsClusterCircles,
+                    btsCluster.properties ?? {},
+                  ),
+                  (popup) => {
+                    const element = (
+                      popup as unknown as {
+                        getElement?: () => HTMLElement | undefined
+                      }
+                    ).getElement?.()
+                    const action = element?.querySelector<HTMLButtonElement>(
+                      `[${BTS_CLUSTER_ZOOM_ACTION_ATTR}]`,
+                    )
+                    action?.addEventListener('click', (clickEvent) => {
+                      clickEvent.stopPropagation()
+                      popup.remove()
+                      const currentZoom =
+                        typeof instance.getZoom === 'function'
+                          ? instance.getZoom()
+                          : BTS_CLUSTERS_MAX_ZOOM
+                      instance.flyTo({
+                        center: [point[0], point[1]],
+                        zoom: Math.min(
+                          MAP_MAX_ZOOM,
+                          Math.max(
+                            currentZoom + 2,
+                            BTS_CLUSTERS_MAX_ZOOM + 1,
+                          ),
+                        ),
+                      })
+                    })
+                  },
                 )
                 return
               }

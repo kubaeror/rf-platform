@@ -125,6 +125,146 @@ test.describe('keyboard navigation and focus management', () => {
     issues.expectClean()
   })
 
+  test('map enables BTS cluster and heatmap layers from fixture tiles without console errors', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    const clusterTileResponses: number[] = []
+    page.on('response', (response) => {
+      if (response.url().includes('/api/v1/map/tiles/bts_clusters/')) {
+        clusterTileResponses.push(response.status())
+      }
+    })
+
+    await gotoFixture(page, '/map')
+    await waitForRouteReady(page, { region: 'Mapa stacji' })
+
+    const trigger = page.getByRole('button', {
+      name: /Warstwy \(aktywne:/,
+    })
+    await trigger.click()
+    const dialog = page.getByRole('dialog', { name: 'Menedżer warstw' })
+    const search = dialog.getByRole('searchbox', { name: 'Szukaj warstw' })
+
+    await search.fill('klastry')
+    const clusterToggle = dialog.getByRole('checkbox', {
+      name: 'BTS — klastry (zoom < 10)',
+    })
+    await expect(clusterToggle).toBeVisible()
+    if (isMobileViewport(page)) {
+      await clusterToggle.tap()
+    } else {
+      await clusterToggle.click()
+    }
+    await expect(clusterToggle).toBeChecked()
+    await expect(
+      dialog.getByTestId('bts-clusters-map-legend'),
+    ).toBeVisible()
+
+    await search.fill('zagęszczenie')
+    const heatmapToggle = dialog.getByRole('checkbox', {
+      name: 'BTS — zagęszczenie (heatmapa)',
+    })
+    await expect(heatmapToggle).toBeVisible()
+    if (isMobileViewport(page)) {
+      await heatmapToggle.tap()
+    } else {
+      await heatmapToggle.click()
+    }
+    await expect(heatmapToggle).toBeChecked()
+    await expect(
+      dialog.getByTestId('bts-heatmap-map-legend'),
+    ).toBeVisible()
+
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+
+    // Zooming to z6 requests both the cluster fixture tile and the BTS
+    // heatmap source (minzoom 6) without any browser console errors.
+    await page.getByRole('button', { name: 'Przybliż mapę' }).click()
+    await expect
+      .poll(() => clusterTileResponses.length, { timeout: 15_000 })
+      .toBeGreaterThan(0)
+    expect(clusterTileResponses.every((status) => status === 200)).toBe(true)
+    issues.expectClean()
+  })
+
+  test('BTS catalog exposes complete fields and keyboard actions in cards and table', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/bts')
+    await waitForRouteReady(page, { heading: 'BTS — stacje bazowe' })
+
+    const table = page.getByTestId('bts-table')
+    const container = table.locator('[data-slot="data-table"]').first()
+    const mode = await container.getAttribute('data-mode')
+    const viewportWidth = page.viewportSize()?.width ?? 0
+
+    if (viewportWidth < 1024) {
+      expect(mode).toBe('cards')
+      const card = table
+        .locator('[data-slot="data-table-card"]')
+        .filter({ hasText: 'uke:1111111111111111' })
+        .first()
+      await expect(card).toBeVisible()
+      for (const expected of [
+        'Orange',
+        'uke:1111111111111111',
+        'Połączone',
+        'Aktywna',
+        '99%',
+        'Warszawa',
+        'UKE — pozwolenie',
+        'OpenCelliD — obserwacja',
+      ]) {
+        await expect(card).toContainText(expected)
+      }
+
+      const details = card.getByRole('button', { name: 'Szczegóły' })
+      const showOnMap = card.getByRole('button', { name: 'Pokaż na mapie' })
+      await expect(details).toBeVisible()
+      await expect(showOnMap).toBeVisible()
+      const nestedInteractive = await card.evaluate(
+        (element) =>
+          element.querySelectorAll(
+            'button button, button a, a button, a a, [role="button"] button, [role="link"] a',
+          ).length,
+      )
+      expect(nestedInteractive).toBe(0)
+
+      await details.focus()
+      await expect(details).toBeFocused()
+      await page.keyboard.press('Enter')
+      const drawer = page.getByTestId('bts-detail-drawer')
+      await expect(drawer).toBeVisible()
+      await expect(
+        drawer.getByRole('heading', { name: 'Orange' }),
+      ).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(drawer).toHaveCount(0)
+    } else {
+      expect(mode).toBe('table')
+      const row = table.locator('tbody tr').filter({
+        hasText: 'uke:1111111111111111',
+      })
+      await expect(row).toContainText('Orange')
+      await expect(row.getByRole('button', { name: 'Szczegóły' })).toBeVisible()
+      await expect(
+        row.getByRole('button', { name: 'Pokaż na mapie' }),
+      ).toBeVisible()
+    }
+
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
   test('analysis panel opens from the map, exposes Polish close, closes on Escape, and restores focus', async ({
     page,
   }) => {

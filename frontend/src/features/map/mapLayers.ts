@@ -30,6 +30,10 @@ import {
   BTS_SITES_LAYER_MIN_ZOOM,
   SOURCE_IDS,
 } from './mapConfig'
+import {
+  BTS_CLUSTERS_LAYER_MAX_ZOOM,
+  BTS_CLUSTERS_MIN_ZOOM,
+} from './btsDensity'
 import { getMapPalette, type MapPalette } from './mapPalette'
 import type {
   CurrentTileLayer,
@@ -82,6 +86,9 @@ export const LAYER_IDS = {
   cellSiteCircles: 'cell-sites-circles',
   btsSiteCircles: 'bts-sites-circles',
   btsSiteLabels: 'bts-sites-labels',
+  btsClusterCircles: 'bts-clusters-circles',
+  btsClusterLabels: 'bts-clusters-labels',
+  btsHeatmap: 'bts-heatmap',
   satellitePositionCircles: 'satellite-positions-circles',
   liveRepeaterCircles: 'live-repeaters-circles',
   liveRepeaterLabels: 'live-repeaters-labels',
@@ -131,6 +138,9 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.linkLines,
   LAYER_IDS.expiredLinkLines,
   LAYER_IDS.networkSiteCircles,
+  LAYER_IDS.btsHeatmap,
+  LAYER_IDS.btsClusterCircles,
+  LAYER_IDS.btsClusterLabels,
   LAYER_IDS.btsSiteCircles,
   LAYER_IDS.btsSiteLabels,
   LAYER_IDS.externalSiteCircles,
@@ -979,6 +989,127 @@ function btsSiteLabelLayer(palette: MapPalette): AddLayerObject {
       'text-color': palette.labelText,
       'text-halo-color': palette.labelHalo,
       'text-halo-width': 1.5,
+    },
+  }
+}
+
+/**
+ * Wave 5 Mapa 2.0 low-zoom BTS density clusters. The backend tile only
+ * answers zooms 5–9 with `{ count }` per grid cell; circles scale with the
+ * cluster size and the count is drawn as the symbol label. Both layers are
+ * hidden above z9 so the unified individual-site layer takes over at z10.
+ */
+function btsClusterCircleLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.btsClusterCircles,
+    type: 'circle',
+    source: SOURCE_IDS.btsClusters,
+    'source-layer': 'bts_clusters',
+    minzoom: BTS_CLUSTERS_MIN_ZOOM,
+    maxzoom: BTS_CLUSTERS_LAYER_MAX_ZOOM,
+    paint: {
+      'circle-radius': [
+        '+',
+        ['interpolate', ['linear'], ['zoom'], 5, 7, 9, 11],
+        [
+          'min',
+          12,
+          ['*', 2, ['sqrt', ['coalesce', ['get', 'count'], 1]]],
+        ],
+      ] as unknown as ExpressionSpecification,
+      'circle-color': palette.btsClusters.fill,
+      'circle-stroke-width': 1.5,
+      'circle-stroke-color': palette.markerStroke,
+      'circle-opacity': 0.92,
+    },
+  }
+}
+
+function btsClusterLabelLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.btsClusterLabels,
+    type: 'symbol',
+    source: SOURCE_IDS.btsClusters,
+    'source-layer': 'bts_clusters',
+    minzoom: BTS_CLUSTERS_MIN_ZOOM,
+    maxzoom: BTS_CLUSTERS_LAYER_MAX_ZOOM,
+    layout: {
+      'text-field': ['to-string', ['coalesce', ['get', 'count'], 0]] as unknown as ExpressionSpecification,
+      'text-size': ['interpolate', ['linear'], ['zoom'], 5, 10, 9, 12] as unknown as ExpressionSpecification,
+      'text-anchor': 'center',
+      'text-allow-overlap': true,
+      'text-ignore-placement': true,
+    },
+    paint: {
+      'text-color': palette.btsClusters.text,
+      'text-halo-color': palette.btsClusters.fill,
+      'text-halo-width': 1,
+    },
+  }
+}
+
+/**
+ * BTS density heatmap rendered from the existing unified `bts_sites` source.
+ * Weight, intensity and radius respond to zoom; the colour stops come from the
+ * validated light/dark heatmap palette tokens.
+ */
+function btsHeatmapLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.btsHeatmap,
+    type: 'heatmap',
+    source: SOURCE_IDS.btsSites,
+    'source-layer': 'bts_sites',
+    minzoom: BTS_SITES_LAYER_MIN_ZOOM,
+    paint: {
+      'heatmap-weight': [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        6,
+        0.5,
+        9,
+        1,
+        12,
+        0.6,
+      ] as unknown as ExpressionSpecification,
+      'heatmap-intensity': [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        6,
+        0.7,
+        9,
+        1.4,
+        12,
+        0.9,
+      ] as unknown as ExpressionSpecification,
+      'heatmap-radius': [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        6,
+        10,
+        9,
+        22,
+        12,
+        28,
+      ] as unknown as ExpressionSpecification,
+      'heatmap-opacity': 0.72,
+      'heatmap-color': [
+        'interpolate-hcl',
+        ['linear'],
+        ['heatmap-density'],
+        0,
+        palette.btsHeatmap.transparent,
+        0.2,
+        palette.btsHeatmap.low,
+        0.45,
+        palette.btsHeatmap.medium,
+        0.7,
+        palette.btsHeatmap.high,
+        0.9,
+        palette.btsHeatmap.max,
+      ] as unknown as ExpressionSpecification,
     },
   }
 }
@@ -1986,6 +2117,8 @@ export function layersForTileLayer(
       return [LAYER_IDS.networkSiteCircles]
     case 'bts_sites':
       return [LAYER_IDS.btsSiteCircles, LAYER_IDS.btsSiteLabels]
+    case 'bts_clusters':
+      return [LAYER_IDS.btsClusterCircles, LAYER_IDS.btsClusterLabels]
     case 'external_sites':
       return [LAYER_IDS.externalSiteCircles]
     case 'osm':
@@ -2084,6 +2217,10 @@ export function addLayerForTileLayer(
     case 'bts_sites':
       map.addLayer(btsSiteCircleLayer(palette))
       map.addLayer(btsSiteLabelLayer(palette))
+      return
+    case 'bts_clusters':
+      map.addLayer(btsClusterCircleLayer(palette))
+      map.addLayer(btsClusterLabelLayer(palette))
       return
     case 'external_sites':
       map.addLayer(externalSiteCircleLayer(palette))
@@ -2248,6 +2385,8 @@ export function addLayers(
   map.addLayer(scanCircleLayer(palette))
   addLayerForTileLayer(map, 'links', palette)
   addLayerForTileLayer(map, 'network_sites', palette)
+  map.addLayer(btsHeatmapLayer(palette))
+  addLayerForTileLayer(map, 'bts_clusters', palette)
   addLayerForTileLayer(map, 'bts_sites', palette)
   addLayerForTileLayer(map, 'external_sites', palette)
   addLayerForTileLayer(map, 'osm', palette)
@@ -2392,6 +2531,18 @@ export function applyVisibility(
     map,
     LAYER_IDS.btsSiteLabels,
     btsSitesVisible && filters.showLabels,
+  )
+  const btsClustersVisible = currentVisible && filters.showBtsClusters
+  setLayerVisibility(map, LAYER_IDS.btsClusterCircles, btsClustersVisible)
+  setLayerVisibility(
+    map,
+    LAYER_IDS.btsClusterLabels,
+    btsClustersVisible && filters.showLabels,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.btsHeatmap,
+    currentVisible && filters.showBtsHeatmap,
   )
   setLayerVisibility(
     map,

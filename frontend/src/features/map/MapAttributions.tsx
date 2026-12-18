@@ -125,7 +125,10 @@ export function activeMapAttributions(
     })
   }
 
-  if (current && filters.showBtsSites) {
+  if (
+    current &&
+    (filters.showBtsSites || filters.showBtsClusters || filters.showBtsHeatmap)
+  ) {
     push({
       id: 'bts',
       title: 'BTS (połączone)',

@@ -258,12 +258,12 @@ fn parse_category(layer: TileLayer, value: Option<String>) -> Result<Option<Stri
             }
             Ok(None)
         }
-        TileLayer::CellSites | TileLayer::BtsSites => {
+        TileLayer::CellSites | TileLayer::BtsSites | TileLayer::BtsClusters => {
             if category.is_some() {
-                let message = if layer == TileLayer::BtsSites {
-                    "category is not supported for bts_sites tiles"
-                } else {
-                    "category is not supported for cell_sites tiles"
+                let message = match layer {
+                    TileLayer::BtsSites => "category is not supported for bts_sites tiles",
+                    TileLayer::BtsClusters => "category is not supported for bts_clusters tiles",
+                    _ => "category is not supported for cell_sites tiles",
                 };
                 return Err(ApiError::bad_request(message));
             }
@@ -311,12 +311,12 @@ fn parse_source(layer: TileLayer, value: Option<String>) -> Result<Option<String
             }
             Ok(None)
         }
-        TileLayer::CellSites | TileLayer::BtsSites => {
+        TileLayer::CellSites | TileLayer::BtsSites | TileLayer::BtsClusters => {
             if source.is_some() {
-                let message = if layer == TileLayer::BtsSites {
-                    "source is not supported for bts_sites tiles"
-                } else {
-                    "source is not supported for cell_sites tiles"
+                let message = match layer {
+                    TileLayer::BtsSites => "source is not supported for bts_sites tiles",
+                    TileLayer::BtsClusters => "source is not supported for bts_clusters tiles",
+                    _ => "source is not supported for cell_sites tiles",
                 };
                 return Err(ApiError::bad_request(message));
             }

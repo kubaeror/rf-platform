@@ -637,6 +637,38 @@ describe('renderFeaturePopupHtml', () => {
   })
 })
 
+describe('BTS cluster feature details', () => {
+  it('formats the cluster count as a Polish detail row and summary', () => {
+    for (const layerId of [
+      LAYER_IDS.btsClusterCircles,
+      LAYER_IDS.btsClusterLabels,
+    ]) {
+      expect(detailMap(layerId, { count: 12 })).toEqual({
+        'Liczba stacji': '12',
+      })
+      const summary = buildFeatureSummary(layerId, { count: 12 }, [21, 52])
+      expect(summary.title).toBe('Klaster BTS')
+      expect(summary.subtitle).toBe('12 stacji')
+    }
+  })
+
+  it('builds the count popup with the Przybliż action and safe text', () => {
+    const html = buildFeaturePopupHtml(LAYER_IDS.btsClusterCircles, {
+      count: 12,
+    })
+
+    expect(html).toContain('Klaster BTS: 12 stacji — przybliż')
+    expect(html).toContain('<dt>Liczba stacji</dt><dd>12</dd>')
+    expect(html).toContain('class="rf-popup__action"')
+    expect(html).toContain('data-bts-cluster-zoom="true"')
+    expect(html).toContain('>Przybliż</button>')
+    expect(html).not.toContain('<script')
+
+    const missing = buildFeaturePopupHtml(LAYER_IDS.btsClusterCircles, {})
+    expect(missing).toContain('Klaster BTS: 0 stacji — przybliż')
+  })
+})
+
 describe('buildFeaturePopupHtml', () => {
   it('adds layer-specific warnings and translated rows', () => {
     const broadband = buildFeaturePopupHtml(

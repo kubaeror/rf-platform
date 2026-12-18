@@ -784,6 +784,14 @@ Git and must never be committed.
   radio/MCC/MNC/LAC/CID, `range_m`, `samples`, the estimated-position caveat,
   the external OpenCelliD link, and the same attribution. `/open-data` no
   longer exposes a standalone OpenCelliD tab and links to `/bts` instead.
+  The `/bts` list renders as mobile cards below the container breakpoint
+  (site key, operator, status/match/source badges, confidence, location and
+  keyboard-accessible **Pokaż na mapie** / **Szczegóły** actions without nested
+  interactive controls). On the map, the default-off **BTS — klastry (zoom <
+  10)** and **BTS — zagęszczenie (heatmapa)** layers complement the unified
+  layer: clusters aggregate dense sites at zooms 5–9 with a count popup and
+  **Przybliż** action, while the heatmap visualizes density on the `bts_sites`
+  source; both are current-only and hidden in historical mode.
   Admins get a read-only quality dashboard at `/admin/bts/quality` with the
   unmatched/ambiguous ratios, confidence and location-delta buckets, freshness,
   and the recent matcher runs; it serves aggregates only and never raw fields.
@@ -2793,7 +2801,8 @@ with `Content-Type: application/vnd.mapbox-vector-tile`. Layers are `stations`,
 `lorawan_gateways`, `air_quality`, `broadcast_sites`, `broadcast_dvb_sites`,
 `amateur_nodes`, `maritime_zones`, `maritime_ports`, `maritime_features`,
 `bathymetry`, `seabed_habitats`, `human_activities`, `atlas_probes`,
-`cell_sites`, `satellite_positions`, and `web_sdrs`; `z` is
+`cell_sites`, `bts_sites`, `bts_clusters`, `satellite_positions`, and
+`web_sdrs`; `z` is
 0–22 and `x`/`y` must fit the zoom. Add `as_of=YYYY-MM-DD` to render a
 regulatory layer at that snapshot date. `external_sites` requires at least one of
 `category=HOTSPOT|TOWER|ANTENNA|BTS|REPEATER|OTHER` or `source=...`; the
@@ -2801,8 +2810,8 @@ map's OSM layer sends `source=OSM` alone and colours every OSM category in one
 circle layer, while the hotspot layer keeps `category=HOTSPOT`.
 `broadband_sites` is the archival SIIS 2020 layer and rejects `category`. The
 airports, navaids, airspaces, external-site, broadband, LoRaWAN, air-quality,
-broadcast, amateur, maritime, Atlas, cell-site, and satellite-position layers
-are current-only and reject `as_of` with `400`.
+broadcast, amateur, maritime, Atlas, cell-site, unified BTS, BTS-cluster, and
+satellite-position layers are current-only and reject `as_of` with `400`.
 `satellite_positions` is computed from active CelesTrak TLEs with SGP4, cached
 for 10 seconds, empty below zoom 4, capped at 5,000 features, and carries only
 `norad_cat_id`, `name`, `altitude_km`, `velocity_km_s`, and `tle_age_hours`;
@@ -2841,6 +2850,27 @@ tile is capped at 5,000 features and carries exactly `cell_id`, `external_id`,
 are omitted, `raw` is never selected, and null-location rows never render.
 `category` and `source` are rejected with `400`. The popup labels every point
 as an **estimated position** and keeps the exact CC BY-SA 4.0 attribution.
+`bts_sites` is the C14b canonical BTS layer: current-only, gated on `BTS_MATCH`
+enabled and licence-approved, visible from zoom 6 (OpenCelliD-only and
+ambiguous sites only at zoom 10+), and capped at 5,000 features; it carries no
+raw rows or licence text, and its React popover fetches detail separately.
+`bts_clusters` is the Wave 5 low-zoom density layer over `bts_sites`: it is
+current-only, gated on `BTS_MATCH` enabled/approved, rejects `as_of`,
+`category`, and `source` with `400`, and renders only at zooms 5–9 (outside
+that range the tile is empty). Points with a location are aggregated into
+zoom-dependent degree cells — 0.5° at z5–6, 0.1° at z7–8, and 0.01° at z9 —
+at their mean coordinate; each feature carries only `count` (an integer),
+never operator or site identifiers. Output is ordered deterministically and
+capped at 3,000 clusters; tiles use ETag/304 and the same current-data
+`Cache-Control: private, max-age=60` as other current MVT layers. The map's
+default-off **BTS — klastry (zoom < 10)** layer draws cluster circles with a
+count label and a **Przybliż** popup action that flies to zoom 10, where the
+unified individual-site layer takes over. The default-off **BTS — zagęszczenie
+(heatmapa)** layer renders a zoom-weighted heatmap from the existing
+`bts_sites` source features; both layers are hidden in `as_of` historical mode
+and keep the BTS attribution in the legend/attribution panel. Clustering keeps
+the low-zoom view bounded and both layers are off by default, so Lighthouse
+`/map` does not pay for them unless enabled.
 Tiles require the
 same session cookie
 as every other data route. Live tiles use `private, max-age=30` with ETag/304 and

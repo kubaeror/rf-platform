@@ -52,7 +52,7 @@ describe('LayerManager', () => {
         'checkbox',
       ),
     ).toHaveLength(6)
-    expect(screen.getAllByRole('checkbox')).toHaveLength(33)
+    expect(screen.getAllByRole('checkbox')).toHaveLength(35)
     expect(
       screen.getByRole('checkbox', { name: 'Etykiety' }),
     ).toBeChecked()
@@ -103,7 +103,7 @@ describe('LayerManager', () => {
       screen.getByRole('button', { name: 'Wyczyść wyszukiwanie' }),
     )
 
-    expect(screen.getAllByRole('checkbox')).toHaveLength(33)
+    expect(screen.getAllByRole('checkbox')).toHaveLength(35)
   })
 
   it('updates provider filters and active counters when toggles change', async () => {
@@ -193,6 +193,33 @@ describe('LayerManager', () => {
     expect(
       screen.getByRole('checkbox', { name: 'Strefy morskie' }),
     ).toBeVisible()
+  })
+
+  it('toggles the default-off BTS cluster and heatmap layers and shows their legends', async () => {
+    const user = userEvent.setup()
+    render(<LayerManager open onOpenChange={() => {}} />)
+
+    const clusters = await screen.findByRole('checkbox', {
+      name: 'BTS — klastry (zoom < 10)',
+    })
+    const heatmap = screen.getByRole('checkbox', {
+      name: 'BTS — zagęszczenie (heatmapa)',
+    })
+    expect(clusters).not.toBeChecked()
+    expect(heatmap).not.toBeChecked()
+    expect(screen.queryByTestId('bts-clusters-map-legend')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('bts-heatmap-map-legend')).not.toBeInTheDocument()
+
+    await user.click(clusters)
+    await user.click(heatmap)
+
+    expect(getRenderedMapUi().filters.showBtsClusters).toBe(true)
+    expect(getRenderedMapUi().filters.showBtsHeatmap).toBe(true)
+    expect(screen.getByTestId('layer-manager-active-count')).toHaveTextContent(
+      'Aktywne: 15',
+    )
+    expect(screen.getByTestId('bts-clusters-map-legend')).toBeInTheDocument()
+    expect(screen.getByTestId('bts-heatmap-map-legend')).toBeInTheDocument()
   })
 
   it('calls onOpenChange(false) from the close button', async () => {

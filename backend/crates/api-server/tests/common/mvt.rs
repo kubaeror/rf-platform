@@ -10,6 +10,8 @@ pub struct MvtLayer {
     pub keys: Vec<String>,
     pub values: Vec<MvtValue>,
     pub features: Vec<Vec<u32>>,
+    /// Decoded point coordinates per feature, aligned with `features`.
+    pub geometries: Vec<Vec<(i64, i64)>>,
 }
 
 /// One decoded MVT property value.
@@ -89,6 +91,7 @@ fn parse_mvt_layer(bytes: &[u8]) -> MvtLayer {
     let mut keys = Vec::new();
     let mut values = Vec::new();
     let mut features = Vec::new();
+    let mut geometries = Vec::new();
     let mut position = 0;
 
     while position < bytes.len() {
@@ -104,7 +107,9 @@ fn parse_mvt_layer(bytes: &[u8]) -> MvtLayer {
             }
             (2, 2) => {
                 let feature = read_length_delimited(bytes, &mut position).expect("feature");
-                features.push(parse_mvt_feature_tags(feature));
+                let (tags, geometry) = parse_mvt_feature(feature);
+                features.push(tags);
+                geometries.push(geometry);
             }
             (3, 2) => {
                 keys.push(
@@ -127,6 +132,7 @@ fn parse_mvt_layer(bytes: &[u8]) -> MvtLayer {
         keys,
         values,
         features,
+        geometries,
     }
 }
 
@@ -177,26 +183,60 @@ fn parse_mvt_value(bytes: &[u8]) -> MvtValue {
     value
 }
 
-fn parse_mvt_feature_tags(bytes: &[u8]) -> Vec<u32> {
+fn parse_mvt_feature(bytes: &[u8]) -> (Vec<u32>, Vec<(i64, i64)>) {
     let mut tags = Vec::new();
+    let mut geometry = Vec::new();
     let mut position = 0;
 
     while position < bytes.len() {
         let header = read_varint(bytes, &mut position).expect("feature field header");
         let field = header >> 3;
         let wire = header & 7;
-        if field == 2 && wire == 2 {
-            let packed = read_length_delimited(bytes, &mut position).expect("feature tags");
-            let mut packed_position = 0;
-            while packed_position < packed.len() {
-                tags.push(read_varint(packed, &mut packed_position).expect("packed tag") as u32);
+        match (field, wire) {
+            (2, 2) => {
+                let packed = read_length_delimited(bytes, &mut position).expect("feature tags");
+                let mut packed_position = 0;
+                while packed_position < packed.len() {
+                    tags.push(
+                        read_varint(packed, &mut packed_position).expect("packed tag") as u32,
+                    );
+                }
             }
-        } else {
-            skip_field(bytes, &mut position, wire);
+            (4, 2) => {
+                let packed = read_length_delimited(bytes, &mut position).expect("feature geometry");
+                geometry = parse_mvt_geometry(packed);
+            }
+            _ => skip_field(bytes, &mut position, wire),
         }
     }
 
-    tags
+    (tags, geometry)
+}
+
+fn parse_mvt_geometry(bytes: &[u8]) -> Vec<(i64, i64)> {
+    let mut points = Vec::new();
+    let mut position = 0;
+    let mut cursor_x = 0_i64;
+    let mut cursor_y = 0_i64;
+
+    while position < bytes.len() {
+        let command_integer = read_varint(bytes, &mut position).expect("geometry command") as u32;
+        let command = command_integer & 0x7;
+        let count = command_integer >> 3;
+        for _ in 0..count {
+            let dx_raw = read_varint(bytes, &mut position).expect("geometry dx") as i64;
+            let dy_raw = read_varint(bytes, &mut position).expect("geometry dy") as i64;
+            let dx = (dx_raw >> 1) ^ -(dx_raw & 1);
+            let dy = (dy_raw >> 1) ^ -(dy_raw & 1);
+            cursor_x += dx;
+            cursor_y += dy;
+            if command == 1 || command == 2 {
+                points.push((cursor_x, cursor_y));
+            }
+        }
+    }
+
+    points
 }
 
 fn read_varint(bytes: &[u8], position: &mut usize) -> Option<u64> {

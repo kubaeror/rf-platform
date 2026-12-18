@@ -199,6 +199,57 @@ test.describe('hard viewport overflow coverage', () => {
     issues.expectClean()
   })
 
+  test('BTS mobile cards fit at 360x800 with fields, keyboard actions and axe', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/bts')
+    await waitForRouteReady(page, { heading: 'BTS — stacje bazowe' })
+
+    const table = page.getByTestId('bts-table')
+    await expect(
+      table.locator('[data-slot="data-table"]').first(),
+    ).toHaveAttribute('data-mode', 'cards')
+    const card = table
+      .locator('[data-slot="data-table-card"]')
+      .filter({ hasText: 'uke:1111111111111111' })
+      .first()
+    await expect(card).toBeVisible()
+    for (const expected of [
+      'Orange',
+      'uke:1111111111111111',
+      'Połączone',
+      'Aktywna',
+      '99%',
+      'Warszawa',
+      'UKE — pozwolenie',
+      'OpenCelliD — obserwacja',
+    ]) {
+      await expect(card).toContainText(expected)
+    }
+    const details = card.getByRole('button', { name: 'Szczegóły' })
+    const showOnMap = card.getByRole('button', { name: 'Pokaż na mapie' })
+    await expect(details).toBeVisible()
+    await expect(showOnMap).toBeVisible()
+
+    await showOnMap.focus()
+    await expect(showOnMap).toBeFocused()
+    await details.focus()
+    await expect(details).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(page.getByTestId('bts-detail-drawer')).toBeVisible()
+
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
   test('station and BTS print reports fit at 360x800', async ({
     page,
   }, testInfo) => {

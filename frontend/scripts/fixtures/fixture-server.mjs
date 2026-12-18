@@ -8,7 +8,8 @@
  *   only when the bundle is built with `VITE_FIXTURE_MODE=true`
  *   (playwright.config.ts and run-lighthouse.mjs set it for fixture builds).
  * - Serves all `/api/v1/...` (and `/api/infra/v1/...`) endpoints used by the
- *   app with stable JSON data, empty MVT tiles, and cookie-based fixture auth:
+ *   app with stable JSON data, fixture MVT tiles (one count cluster for
+ *   `bts_clusters`, empty for other layers), and cookie-based fixture auth:
  *     - `rf_fixture_auth=admin` (or `user`) marks an authenticated session;
  *     - `/api/v1/auth/login` sets that cookie; without it `/auth/me` is 401.
  *
@@ -669,6 +670,63 @@ function isValidIsoDateValue(value) {
   return (
     !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
   )
+}
+
+function encodeVarint(value) {
+  let remaining = BigInt(value)
+  const bytes = []
+  do {
+    let byte = Number(remaining & 0x7fn)
+    remaining >>= 7n
+    if (remaining > 0n) {
+      byte |= 0x80
+    }
+    bytes.push(byte)
+  } while (remaining > 0n)
+  return Buffer.from(bytes)
+}
+
+function pbfLengthDelimited(field, payload) {
+  return Buffer.concat([
+    encodeVarint((field << 3) | 2),
+    encodeVarint(payload.length),
+    payload,
+  ])
+}
+
+function pbfVarint(field, value) {
+  return Buffer.concat([encodeVarint((field << 3) | 0), encodeVarint(value)])
+}
+
+function pbfPacked(field, values) {
+  return pbfLengthDelimited(
+    field,
+    Buffer.concat(values.map((value) => encodeVarint(value))),
+  )
+}
+
+/**
+ * Valid one-feature Mapbox Vector Tile for the fixture `bts_clusters` layer:
+ * a POINT at the tile centre with `{ count: 3 }`. MapLibre can render the
+ * cluster circle and count label without external tile hosts.
+ */
+function fixtureBtsClusterTile() {
+  const geometry = pbfPacked(4, [9, 4096, 4096])
+  const feature = Buffer.concat([
+    pbfVarint(1, 1),
+    pbfPacked(2, [0, 0]),
+    pbfVarint(3, 1),
+    geometry,
+  ])
+  const layer = Buffer.concat([
+    pbfVarint(15, 2),
+    pbfLengthDelimited(1, Buffer.from('bts_clusters')),
+    pbfLengthDelimited(2, feature),
+    pbfLengthDelimited(3, Buffer.from('count')),
+    pbfLengthDelimited(4, pbfVarint(4, 3)),
+    pbfVarint(5, 4096),
+  ])
+  return pbfLengthDelimited(3, layer)
 }
 
 function fixtureMapStyle(theme) {
@@ -1373,13 +1431,19 @@ async function handleApi(request, response, url) {
 
   // --- Map tiles & map data ----------------------------------------------
   if (path.startsWith('/api/v1/map/tiles/')) {
-    // Empty vector tile (valid empty protobuf message).
+    const layerMatch = /^\/api\/v1\/map\/tiles\/([^/]+)\//.exec(path)
+    const layer = layerMatch?.[1]
+    // `bts_clusters` carries one count point so the fixture cluster layer
+    // exercises geometry/symbol rendering; all other layers return an empty
+    // valid protobuf message.
+    const body =
+      layer === 'bts_clusters' ? fixtureBtsClusterTile() : Buffer.alloc(0)
     response.writeHead(200, {
       'Content-Type': 'application/vnd.mapbox-vector-tile',
-      'Content-Length': 0,
+      'Content-Length': body.length,
       'Cache-Control': 'no-store',
     })
-    response.end()
+    response.end(body)
     return
   }
 

@@ -73,6 +73,8 @@ export const LAYER_FILTERS = [
   { key: 'stations', filter: 'showStations' },
   { key: 'links', filter: 'showLinks' },
   { key: 'bts', filter: 'showBtsSites' },
+  { key: 'bts-clusters', filter: 'showBtsClusters' },
+  { key: 'bts-heatmap', filter: 'showBtsHeatmap' },
   { key: 'network-sites', filter: 'showNetworkSites' },
   { key: 'repeaters', filter: 'showLiveRepeaters' },
   { key: 'sondes', filter: 'showSondes' },

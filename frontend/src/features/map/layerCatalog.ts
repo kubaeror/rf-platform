@@ -17,6 +17,12 @@ import {
 } from '@/features/bts/bts'
 import type { MapFilters } from './mapUiState'
 
+import {
+  BTS_CLUSTERS_LAYER_LABEL,
+  BTS_CLUSTERS_NOTE,
+  BTS_HEATMAP_LAYER_LABEL,
+  BTS_HEATMAP_NOTE,
+} from './btsDensity'
 import { LAYER_IDS } from './mapLayers'
 import type { MapLayerKey } from './mapSearch'
 
@@ -56,7 +62,7 @@ export const LAYER_CATEGORIES: readonly LayerCategory[] = [
 ]
 
 /**
- * Single source of truth for the 33 map layer toggles. The labels are part of
+ * Single source of truth for the 35 map layer toggles. The labels are part of
  * the public accessible surface and must stay stable (Polish).
  */
 export const LAYER_CATALOG: readonly LayerDefinition[] = [
@@ -81,6 +87,14 @@ export const LAYER_CATALOG: readonly LayerDefinition[] = [
     title: `BTS (połączone) — UKE (${BTS_UKE_LICENSE}) i OpenCelliD (${BTS_OPENCELLID_LICENSE}). ${BTS_OPENCELLID_ATTRIBUTION}`,
     category: 'infrastructure',
     styleLayers: [LAYER_IDS.btsSiteCircles, LAYER_IDS.btsSiteLabels],
+  },
+  {
+    key: 'bts-clusters',
+    filter: 'showBtsClusters',
+    label: BTS_CLUSTERS_LAYER_LABEL,
+    title: `BTS — klastry (zoom < 10). ${BTS_CLUSTERS_NOTE} ${BTS_OPENCELLID_ATTRIBUTION}`,
+    category: 'infrastructure',
+    styleLayers: [LAYER_IDS.btsClusterCircles, LAYER_IDS.btsClusterLabels],
   },
   {
     key: 'network-sites',
@@ -349,6 +363,14 @@ export const LAYER_CATALOG: readonly LayerDefinition[] = [
     styleLayers: [LAYER_IDS.satellitePositionCircles],
   },
   {
+    key: 'bts-heatmap',
+    filter: 'showBtsHeatmap',
+    label: BTS_HEATMAP_LAYER_LABEL,
+    title: `BTS — zagęszczenie (heatmapa). ${BTS_HEATMAP_NOTE} ${BTS_OPENCELLID_ATTRIBUTION}`,
+    category: 'display',
+    styleLayers: [LAYER_IDS.btsHeatmap],
+  },
+  {
     key: 'labels',
     filter: 'showLabels',
     label: 'Etykiety',
@@ -376,6 +398,7 @@ for (const layer of LAYER_CATALOG) {
 const CANONICAL_LAYER_IDS: Readonly<Record<string, string>> = {
   [LAYER_IDS.stationLabels]: LAYER_IDS.stationCircles,
   [LAYER_IDS.btsSiteLabels]: LAYER_IDS.btsSiteCircles,
+  [LAYER_IDS.btsClusterLabels]: LAYER_IDS.btsClusterCircles,
   [LAYER_IDS.airportLabels]: LAYER_IDS.airportCircles,
   [LAYER_IDS.navaidLabels]: LAYER_IDS.navaidCircles,
   [LAYER_IDS.airspaceLines]: LAYER_IDS.airspaceFill,

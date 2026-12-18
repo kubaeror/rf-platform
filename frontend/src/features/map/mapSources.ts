@@ -12,6 +12,10 @@ import {
   TILE_SIZE,
 } from './mapConfig'
 import {
+  BTS_CLUSTERS_MAX_ZOOM,
+  BTS_CLUSTERS_MIN_ZOOM,
+} from './btsDensity'
+import {
   addLayerForTileLayer,
   applyFilters,
   applyVisibility,
@@ -50,6 +54,7 @@ export type CurrentTileLayer =
   | 'atlas_probes'
   | 'cell_sites'
   | 'bts_sites'
+  | 'bts_clusters'
   | 'satellite_positions'
 
 export const TILE_LAYERS: readonly TileLayer[] = [
@@ -92,6 +97,7 @@ export const CURRENT_TILE_LAYERS: readonly CurrentTileLayer[] = [
   'atlas_probes',
   'cell_sites',
   'bts_sites',
+  'bts_clusters',
   'satellite_positions',
 ]
 
@@ -124,6 +130,7 @@ const CURRENT_SOURCE_IDS: Record<CurrentTileLayer, string> = {
   atlas_probes: SOURCE_IDS.atlasProbes,
   cell_sites: SOURCE_IDS.cellSites,
   bts_sites: SOURCE_IDS.btsSites,
+  bts_clusters: SOURCE_IDS.btsClusters,
   satellite_positions: SOURCE_IDS.satellitePositions,
 }
 
@@ -166,7 +173,11 @@ export function buildCurrentTileUrl(layer: CurrentTileLayer): string {
   return path
 }
 
-function vectorSourceSpecification(url: string, minzoom?: number): {
+function vectorSourceSpecification(
+  url: string,
+  minzoom?: number,
+  maxzoom: number = MAX_ZOOM,
+): {
   type: 'vector'
   tiles: string[]
   tileSize: number
@@ -177,7 +188,7 @@ function vectorSourceSpecification(url: string, minzoom?: number): {
     type: 'vector',
     tiles: [url],
     tileSize: TILE_SIZE,
-    maxzoom: MAX_ZOOM,
+    maxzoom,
     ...(minzoom === undefined ? {} : { minzoom }),
   }
 }
@@ -208,16 +219,22 @@ export function addDataSources(
   for (const layer of CURRENT_TILE_LAYERS) {
     map.addSource(
       CURRENT_SOURCE_IDS[layer],
-      vectorSourceSpecification(
-        buildCurrentTileUrl(layer),
-        layer === 'cell_sites'
-          ? CELLS_LAYER_MIN_ZOOM
-          : layer === 'bts_sites'
-            ? BTS_SITES_LAYER_MIN_ZOOM
-            : layer === 'satellite_positions'
-              ? SATELLITE_POSITIONS_MIN_ZOOM
-              : undefined,
-      ),
+      layer === 'bts_clusters'
+        ? vectorSourceSpecification(
+            buildCurrentTileUrl(layer),
+            BTS_CLUSTERS_MIN_ZOOM,
+            BTS_CLUSTERS_MAX_ZOOM,
+          )
+        : vectorSourceSpecification(
+            buildCurrentTileUrl(layer),
+            layer === 'cell_sites'
+              ? CELLS_LAYER_MIN_ZOOM
+              : layer === 'bts_sites'
+                ? BTS_SITES_LAYER_MIN_ZOOM
+                : layer === 'satellite_positions'
+                  ? SATELLITE_POSITIONS_MIN_ZOOM
+                  : undefined,
+          ),
     )
   }
 }

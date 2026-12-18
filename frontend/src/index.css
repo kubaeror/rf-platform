@@ -358,6 +358,37 @@
   word-break: break-word;
 }
 
+.rf-popup__action {
+  display: inline-flex;
+  min-height: 2rem;
+  align-items: center;
+  justify-content: center;
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) * 0.8);
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  outline: none;
+}
+
+.rf-popup__action:hover {
+  background-color: color-mix(in oklch, var(--primary) 85%, var(--foreground));
+}
+
+.rf-popup__action:focus-visible {
+  box-shadow: 0 0 0 2px var(--ring);
+}
+
+@media (pointer: coarse) {
+  .rf-popup__action {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 .rf-popup__aqi {
   font-size: 0.9375rem;
   font-weight: 700;
