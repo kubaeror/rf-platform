@@ -4,7 +4,6 @@ import { searchStatic } from './searchStatic'
 
 const LATER_WAVE_EXCLUDED_PATHS = [
   '/settings',
-  '/notifications',
   '/changelog',
   '/admin/flags',
 ]
@@ -43,6 +42,7 @@ describe('searchStatic', () => {
       ]),
     )
 
+    expect(paths).toContain('/notifications')
     expect(paths.some((path) => path.startsWith('/admin'))).toBe(false)
     expect(results.find((item) => item.to === '/')?.label).toBe('Pulpit')
     expect(results.find((item) => item.to === '/open-data/dab')?.label).toBe(
@@ -50,6 +50,9 @@ describe('searchStatic', () => {
     )
     expect(results.find((item) => item.to === '/favorites')?.label).toBe(
       'Ulubione',
+    )
+    expect(results.find((item) => item.to === '/notifications')?.label).toBe(
+      'Powiadomienia',
     )
     expect(results.find((item) => item.to === '/changes')?.label).toBe(
       'Zmiany',
@@ -145,6 +148,9 @@ describe('searchStatic', () => {
       '/favorites',
     ])
     expect(searchStatic('zmiany').map((item) => item.to)).toEqual(['/changes'])
+    expect(searchStatic('powiadomienia').map((item) => item.to)).toEqual([
+      '/notifications',
+    ])
     expect(searchStatic('zrzut danych').map((item) => item.to)).toEqual([
       '/export',
     ])

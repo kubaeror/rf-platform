@@ -55,6 +55,7 @@ DECLARE
     sequence_names text[];
     role_name text;
     relation_name text;
+    column_name text;
     privilege_name text;
     function_name text;
     expected text[];
@@ -362,6 +363,10 @@ BEGIN
                 expected := ARRAY['SELECT', 'INSERT'];
             ELSIF relation_name = ANY (api_request_log_tables) THEN
                 expected := ARRAY['SELECT', 'INSERT', 'DELETE'];
+            ELSIF relation_name = 'alert_events' THEN
+                -- 0054: table-level SELECT only; column-level UPDATE on
+                -- read_at/dismissed_at is asserted explicitly below.
+                expected := ARRAY['SELECT'];
             ELSE
                 expected := ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
             END IF;
@@ -1191,6 +1196,180 @@ BEGIN
         failures := failures
             || 'PUBLIC must not have privileges on api_request_log_id_seq'::text;
     END IF;
+
+    -- 0054: notification center grants. alert_events is watchdog-owned:
+    -- rf_api SELECT + column-level UPDATE(read_at, dismissed_at) only (no
+    -- table-level UPDATE/INSERT/DELETE or UPDATE on any other column),
+    -- rf_watchdog keeps its DML including INSERT, rf_backup SELECT, and every
+    -- other service role/PUBLIC is denied. user_preferences is API-owned DML,
+    -- rf_backup SELECT, all other service roles/PUBLIC denied.
+    IF NOT ('rf_api' = ANY (missing_roles)) THEN
+        IF NOT has_table_privilege(
+            'rf_api', 'public.alert_events', 'SELECT'
+        ) THEN
+            failures := failures || 'rf_api must have SELECT on alert_events';
+        END IF;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_api', 'public.alert_events', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must not have %s on alert_events', privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH column_name IN ARRAY ARRAY['read_at', 'dismissed_at'] LOOP
+            IF NOT has_column_privilege(
+                'rf_api', 'public.alert_events', column_name, 'UPDATE'
+            ) THEN
+                failures := failures || format(
+                    'rf_api must have UPDATE on alert_events.%s', column_name
+                );
+            END IF;
+        END LOOP;
+        IF EXISTS (
+            SELECT 1
+            FROM pg_attribute
+            WHERE attrelid = to_regclass('public.alert_events')
+              AND attnum > 0
+              AND NOT attisdropped
+              AND attname NOT IN ('read_at', 'dismissed_at')
+              AND has_column_privilege(
+                  'rf_api', 'public.alert_events', attname, 'UPDATE'
+              )
+        ) THEN
+            failures := failures || 'rf_api must not have column-level UPDATE on other alert_events columns'::text;
+        END IF;
+
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'SELECT', 'INSERT', 'UPDATE', 'DELETE'
+        ] LOOP
+            IF NOT has_table_privilege(
+                'rf_api', 'public.user_preferences', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must have %s on user_preferences', privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_api', 'public.user_preferences', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must not have %s on user_preferences', privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    IF NOT ('rf_watchdog' = ANY (missing_roles)) THEN
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'SELECT', 'INSERT', 'UPDATE', 'DELETE'
+        ] LOOP
+            IF NOT has_table_privilege(
+                'rf_watchdog', 'public.alert_events', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_watchdog must have %s on alert_events', privilege_name
+                );
+            END IF;
+            IF has_table_privilege(
+                'rf_watchdog', 'public.user_preferences', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_watchdog must not have %s on user_preferences',
+                    privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_watchdog', 'public.alert_events', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_watchdog must not have %s on alert_events', privilege_name
+                );
+            END IF;
+            IF has_table_privilege(
+                'rf_watchdog', 'public.user_preferences', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_watchdog must not have %s on user_preferences',
+                    privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    IF NOT ('rf_backup' = ANY (missing_roles)) THEN
+        FOREACH relation_name IN ARRAY ARRAY[
+            'alert_events', 'user_preferences'
+        ] LOOP
+            IF NOT has_table_privilege(
+                'rf_backup', format('public.%I', relation_name), 'SELECT'
+            ) THEN
+                failures := failures || format(
+                    'rf_backup must have SELECT on %s', relation_name
+                );
+            END IF;
+            FOREACH privilege_name IN ARRAY ARRAY[
+                'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'
+            ] LOOP
+                IF has_table_privilege(
+                    'rf_backup', format('public.%I', relation_name),
+                    privilege_name
+                ) THEN
+                    failures := failures || format(
+                        'rf_backup must not have %s on %s',
+                        privilege_name, relation_name
+                    );
+                END IF;
+            END LOOP;
+        END LOOP;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_ingestor', 'rf_live', 'rf_maint', 'rf_bts_matcher'
+    ] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        FOREACH relation_name IN ARRAY ARRAY[
+            'alert_events', 'user_preferences'
+        ] LOOP
+            FOREACH privilege_name IN ARRAY all_table_privileges LOOP
+                IF has_table_privilege(
+                    role_name, format('public.%I', relation_name), privilege_name
+                ) THEN
+                    failures := failures || format(
+                        '%s must not have %s on %s',
+                        role_name, privilege_name, relation_name
+                    );
+                END IF;
+            END LOOP;
+        END LOOP;
+    END LOOP;
+
+    FOREACH relation_name IN ARRAY ARRAY[
+        'alert_events', 'user_preferences'
+    ] LOOP
+        IF EXISTS (
+            SELECT 1
+            FROM pg_class c,
+                 aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) acl
+            WHERE c.oid = to_regclass(format('public.%I', relation_name))
+              AND acl.grantee = 0
+        ) THEN
+            failures := failures || format(
+                'PUBLIC must not have privileges on %s', relation_name
+            );
+        END IF;
+    END LOOP;
 
     IF array_length(failures, 1) IS NOT NULL THEN
         RAISE EXCEPTION 'database role checks failed: %',

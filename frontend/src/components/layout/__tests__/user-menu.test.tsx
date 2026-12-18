@@ -58,6 +58,9 @@ describe('UserMenu', () => {
       within(menu).getByRole('menuitem', { name: 'Zrzut danych' }),
     ).toBeInTheDocument()
     expect(
+      within(menu).getByRole('menuitem', { name: 'Powiadomienia' }),
+    ).toBeInTheDocument()
+    expect(
       within(menu).getByRole('menuitem', { name: 'Zmień hasło' }),
     ).toBeInTheDocument()
     expect(

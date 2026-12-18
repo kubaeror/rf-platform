@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { http, HttpResponse } from 'msw'
 
 import {
   AuthContext,
@@ -11,6 +12,7 @@ import {
 } from '@/features/auth/AuthProvider'
 import { useAuth } from '@/features/auth/useAuth'
 import { FakeEventSource } from '@/test/fakeEventSource'
+import { server } from '@/test/msw'
 import type { AlertStreamEvent, AuthUser } from '@/types/api'
 
 import { useAlertStream } from './useAlertStream'
@@ -389,6 +391,200 @@ describe('useAlertStream alert handling', () => {
     act(() => source.emitLagged())
 
     expect(toastMock.info).not.toHaveBeenCalled()
+    expect(invalidateSpy).toHaveBeenCalledTimes(5)
+  })
+})
+
+
+describe('useAlertStream notification preferences', () => {
+  function preferencesResponse(overrides: Record<string, unknown> = {}) {
+    return HttpResponse.json({
+      toast_enabled: true,
+      sound_enabled: false,
+      default_map_query: null,
+      frequency_unit: 'auto',
+      distance_unit: 'km',
+      updated_at: '2026-12-14T12:00:00Z',
+      ...overrides,
+    })
+  }
+
+  async function waitForPreferences(queryClient: QueryClient) {
+    await waitFor(() => {
+      expect(queryClient.getQueryData(['me', 'preferences'])).toBeTruthy()
+    })
+  }
+
+  it('suppresses the toast when toast_enabled is false but still invalidates queries', async () => {
+    server.use(
+      http.get('/api/v1/me/preferences', () =>
+        preferencesResponse({ toast_enabled: false }),
+      ),
+    )
+    const queryClient = createQueryClient()
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+    const authState: AuthState = { user: USER }
+
+    renderHook(() => useAlertStream(), {
+      wrapper: makeWrapper(queryClient, authState),
+    })
+    await waitForPreferences(queryClient)
+    const source = FakeEventSource.instances[0]
+
+    act(() => source.emitAlert(makeAlert()))
+
+    expect(toastMock.info).not.toHaveBeenCalled()
+    expect(invalidateSpy).toHaveBeenCalledTimes(5)
+    const invalidatedKeys = invalidateSpy.mock.calls.map(
+      ([filters]) => filters?.queryKey,
+    )
+    expect(invalidatedKeys).toEqual(
+      expect.arrayContaining([
+        ['watchdogs'],
+        ['watchdog-events'],
+        ['admin-alert-events'],
+        ['notifications'],
+        ['notifications', 'unread'],
+      ]),
+    )
+  })
+
+  it('plays a short Web Audio sound when sound_enabled is true, independently of toast_enabled', async () => {
+    server.use(
+      http.get('/api/v1/me/preferences', () =>
+        preferencesResponse({ toast_enabled: false, sound_enabled: true }),
+      ),
+    )
+    const created: MockAudioContext[] = []
+    const oscillator = {
+      type: 'sine',
+      frequency: { value: 0 },
+      connect: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn(),
+    }
+    const gainNode = {
+      gain: {
+        setValueAtTime: vi.fn(),
+        exponentialRampToValueAtTime: vi.fn(),
+      },
+      connect: vi.fn(),
+    }
+    class MockAudioContext {
+      state = 'suspended'
+      currentTime = 0.25
+      destination = {}
+      resume = vi.fn(() => Promise.resolve())
+      close = vi.fn(() => Promise.resolve())
+      createOscillator = vi.fn(() => oscillator)
+      createGain = vi.fn(() => gainNode)
+
+      constructor() {
+        created.push(this)
+      }
+    }
+    vi.stubGlobal('AudioContext', MockAudioContext)
+
+    const queryClient = createQueryClient()
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+    const authState: AuthState = { user: USER }
+
+    renderHook(() => useAlertStream(), {
+      wrapper: makeWrapper(queryClient, authState),
+    })
+    await waitForPreferences(queryClient)
+    const source = FakeEventSource.instances[0]
+
+    act(() => source.emitAlert(makeAlert()))
+
+    expect(invalidateSpy).toHaveBeenCalledTimes(5)
+    expect(toastMock.info).not.toHaveBeenCalled()
+    expect(created).toHaveLength(1)
+    const context = created[0]
+    expect(context.resume).toHaveBeenCalledTimes(1)
+    expect(context.createOscillator).toHaveBeenCalledTimes(1)
+    expect(context.createGain).toHaveBeenCalledTimes(1)
+    expect(oscillator.frequency.value).toBe(880)
+    expect(oscillator.type).toBe('sine')
+    expect(oscillator.connect).toHaveBeenCalledWith(gainNode)
+    expect(gainNode.connect).toHaveBeenCalledWith(context.destination)
+    expect(gainNode.gain.setValueAtTime).toHaveBeenCalled()
+    expect(gainNode.gain.exponentialRampToValueAtTime).toHaveBeenCalled()
+    expect(oscillator.start).toHaveBeenCalledTimes(1)
+    expect(oscillator.stop).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not create an AudioContext when sound_enabled is false', async () => {
+    const createCalls = vi.fn()
+    class MockAudioContext {
+      constructor() {
+        createCalls()
+      }
+    }
+    vi.stubGlobal('AudioContext', MockAudioContext)
+    const queryClient = createQueryClient()
+    const authState: AuthState = { user: USER }
+
+    renderHook(() => useAlertStream(), {
+      wrapper: makeWrapper(queryClient, authState),
+    })
+    await waitForPreferences(queryClient)
+    const source = FakeEventSource.instances[0]
+
+    act(() => source.emitAlert(makeAlert()))
+
+    expect(createCalls).not.toHaveBeenCalled()
+    expect(toastMock.info).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores Web Audio errors and missing support without blocking SSE handling', async () => {
+    server.use(
+      http.get('/api/v1/me/preferences', () =>
+        preferencesResponse({ toast_enabled: false, sound_enabled: true }),
+      ),
+    )
+    class ThrowingAudioContext {
+      state = 'running'
+      currentTime = 0
+      destination = {}
+      resume = vi.fn(() => Promise.resolve())
+      close = vi.fn(() => Promise.resolve())
+
+      constructor() {
+        throw new Error('audio blocked')
+      }
+    }
+    vi.stubGlobal('AudioContext', ThrowingAudioContext)
+
+    const queryClient = createQueryClient()
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+    const authState: AuthState = { user: USER }
+
+    const { unmount } = renderHook(() => useAlertStream(), {
+      wrapper: makeWrapper(queryClient, authState),
+    })
+    await waitForPreferences(queryClient)
+    const source = FakeEventSource.instances[0]
+
+    expect(() => act(() => source.emitAlert(makeAlert()))).not.toThrow()
+    expect(invalidateSpy).toHaveBeenCalledTimes(5)
+    expect(toastMock.info).not.toHaveBeenCalled()
+    unmount()
+  })
+
+  it('stays silent when AudioContext is unavailable', async () => {
+    vi.stubGlobal('AudioContext', undefined)
+    const queryClient = createQueryClient()
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+    const authState: AuthState = { user: USER }
+
+    renderHook(() => useAlertStream(), {
+      wrapper: makeWrapper(queryClient, authState),
+    })
+    await waitForPreferences(queryClient)
+    const source = FakeEventSource.instances[0]
+
+    expect(() => act(() => source.emitAlert(makeAlert()))).not.toThrow()
     expect(invalidateSpy).toHaveBeenCalledTimes(5)
   })
 })

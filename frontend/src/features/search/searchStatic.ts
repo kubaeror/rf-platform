@@ -23,6 +23,12 @@ const STATIC_ENTRIES: readonly StaticSearchEntry[] = [
     group: 'pages',
   },
   {
+    id: 'page-notifications',
+    label: 'Powiadomienia',
+    to: '/notifications',
+    group: 'pages',
+  },
+  {
     id: 'page-open-data',
     label: 'Dane otwarte',
     to: '/open-data',

@@ -2626,4 +2626,85 @@ BEGIN
   END IF;
 END $$;
 
+-- 0054 notification center and preferences: default values, map query length
+-- in characters, enum allowlists, updated_at trigger, and user delete cascade.
+DO $$
+DECLARE
+  v_user uuid;
+BEGIN
+  INSERT INTO users (username, password_hash, role)
+  VALUES ('notification-center-check', 'not-a-real-hash', 'user')
+  RETURNING id INTO v_user;
+
+  INSERT INTO user_preferences (user_id) VALUES (v_user);
+
+  IF NOT EXISTS (
+      SELECT 1
+      FROM user_preferences
+      WHERE user_id = v_user
+        AND toast_enabled = true
+        AND sound_enabled = false
+        AND default_map_query IS NULL
+        AND frequency_unit = 'auto'
+        AND distance_unit = 'km'
+  ) THEN
+    RAISE EXCEPTION 'user_preferences defaults are incomplete';
+  END IF;
+
+  -- Exactly 2000 multibyte characters are accepted.
+  UPDATE user_preferences
+  SET default_map_query = repeat('ą', 2000),
+      frequency_unit = 'ghz',
+      distance_unit = 'mi'
+  WHERE user_id = v_user;
+  IF NOT EXISTS (
+      SELECT 1 FROM user_preferences
+      WHERE user_id = v_user
+        AND char_length(default_map_query) = 2000
+        AND frequency_unit = 'ghz'
+        AND distance_unit = 'mi'
+  ) THEN
+    RAISE EXCEPTION 'boundary user_preferences values were not stored';
+  END IF;
+
+  BEGIN
+    UPDATE user_preferences
+    SET default_map_query = repeat('ą', 2001)
+    WHERE user_id = v_user;
+    RAISE EXCEPTION 'too-long user_preferences default_map_query accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    UPDATE user_preferences SET frequency_unit = 'hz' WHERE user_id = v_user;
+    RAISE EXCEPTION 'unsupported frequency_unit accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    UPDATE user_preferences SET distance_unit = 'm' WHERE user_id = v_user;
+    RAISE EXCEPTION 'unsupported distance_unit accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  -- The BEFORE UPDATE trigger overwrites a stale supplied updated_at with now().
+  UPDATE user_preferences
+  SET updated_at = '2000-01-01T00:00:00Z'::timestamptz,
+      toast_enabled = false
+  WHERE user_id = v_user;
+  IF (SELECT updated_at FROM user_preferences WHERE user_id = v_user)
+     <= '2000-01-01T00:00:00Z'::timestamptz THEN
+    RAISE EXCEPTION 'user_preferences updated_at trigger did not refresh timestamp';
+  END IF;
+
+  -- Deleting the user cascades to preferences.
+  DELETE FROM users WHERE id = v_user;
+  IF EXISTS (SELECT 1 FROM user_preferences WHERE user_id = v_user) THEN
+    RAISE EXCEPTION 'deleting a user did not cascade to user_preferences';
+  END IF;
+END $$;
+
 ROLLBACK;

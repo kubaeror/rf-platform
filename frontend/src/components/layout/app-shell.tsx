@@ -9,6 +9,7 @@ import { ShellMainContext } from '@/components/layout/shell-main-context'
 import { UserMenu } from '@/components/layout/user-menu'
 import { Button } from '@/components/ui/button'
 import { OfflineBanner } from '@/features/cache/OfflineBanner'
+import { NotificationBell } from '@/features/notifications/NotificationBell'
 import { SearchPalette, useSearchPaletteShortcut } from '@/features/search/SearchPalette'
 import { ThemeToggle } from '@/theme/ThemeToggle'
 import { useTheme } from '@/theme/ThemeProvider'
@@ -155,6 +156,7 @@ export function AppShell({ children }: AppShellProps) {
               <Search aria-hidden="true" />
               <span className="hidden sm:inline">Szukaj</span>
             </Button>
+            <NotificationBell />
             <ThemeToggle />
             <UserMenu />
           </div>

@@ -25,6 +25,8 @@ pub mod maritime;
 pub mod me;
 pub mod mesh;
 pub mod nearby;
+pub mod notifications;
+pub mod preferences;
 pub mod propagation;
 pub mod push;
 pub mod request_log;

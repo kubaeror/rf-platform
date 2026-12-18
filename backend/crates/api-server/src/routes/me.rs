@@ -5,8 +5,6 @@
 //! current user; another user's view id is a 404 and favorites are keyed by
 //! `(user_id, entity_type, entity_key)`. JSON responses are `no-store`.
 
-use std::collections::HashSet;
-
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, put};
@@ -21,27 +19,7 @@ use crate::models::{
     SavedMapView, SavedMapViewsResponse, UpdateSavedMapViewRequest,
 };
 
-/// Query keys accepted in a saved map view.
-///
-/// This must mirror `MAP_SEARCH_PARAM_KEYS` in
-/// `frontend/src/features/map/mapSearch.ts` (not `MAP_SESSION_PARAM_KEYS`,
-/// which also carries the BTS `site` detail selection). Only the durable map
-/// search parameters are allowed in a saved view.
-const ALLOWED_VIEW_KEYS: [&str; 10] = [
-    "as_of",
-    "panel",
-    "station",
-    "live",
-    "bts",
-    "lat",
-    "lon",
-    "z",
-    "layers",
-    "panel_closed",
-];
-
 const MAX_VIEW_NAME_CHARS: usize = 80;
-const MAX_VIEW_QUERY_CHARS: usize = 2000;
 const MAX_ENTITY_KEY_CHARS: usize = 128;
 
 const ENTITY_TYPES: [&str; 3] = ["STATION", "BTS_SITE", "REPEATER"];
@@ -184,28 +162,8 @@ fn invalid_view_query(message: impl Into<String>) -> ApiError {
 }
 
 fn validate_view_query(raw: &str) -> Result<String, ApiError> {
-    if raw.starts_with('?') {
-        return Err(invalid_view_query(
-            "query must not start with a leading '?'",
-        ));
-    }
-
-    if raw.chars().count() > MAX_VIEW_QUERY_CHARS {
-        return Err(invalid_view_query(format!(
-            "query must be at most {MAX_VIEW_QUERY_CHARS} characters"
-        )));
-    }
-
-    let mut seen = HashSet::new();
-    for (key, _value) in url::form_urlencoded::parse(raw.as_bytes()) {
-        if !ALLOWED_VIEW_KEYS.contains(&key.as_ref()) {
-            return Err(invalid_view_query(format!(
-                "query parameter '{key}' is not allowed"
-            )));
-        }
-        if !seen.insert(key.into_owned()) {
-            return Err(invalid_view_query("query parameters must not repeat"));
-        }
+    if let Some(message) = super::map_query_validation_error(raw) {
+        return Err(invalid_view_query(message));
     }
 
     Ok(raw.to_string())

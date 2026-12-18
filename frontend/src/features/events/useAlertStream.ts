@@ -3,8 +3,9 @@ import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
 import { useAuth } from '@/features/auth/useAuth'
+import { usePreferences } from '@/features/preferences/usePreferences'
 import { watchdogEventLabel } from '@/lib/watchdogLabels'
-import type { AlertStreamEvent } from '@/types/api'
+import type { AlertStreamEvent, UserPreferences } from '@/types/api'
 
 import { alertDeepLink } from './alertDeepLink'
 
@@ -87,6 +88,75 @@ function invalidateAlertQueries(
   }
 }
 
+const ALERT_SOUND_FREQUENCY_HZ = 880
+const ALERT_SOUND_DURATION_SECS = 0.18
+const ALERT_SOUND_VOLUME = 0.08
+
+type AudioContextConstructor = new () => AudioContext
+
+interface AudioCapableWindow extends Window {
+  webkitAudioContext?: AudioContextConstructor
+}
+
+/**
+ * Play a short, quiet Web Audio beep for a new alert. The context is created
+ * lazily on the first alert and resumed if the browser left it suspended;
+ * missing support, blocked autoplay, and audio errors are silently ignored so
+ * SSE handling and query invalidation are never blocked.
+ */
+function playAlertSound(
+  contextRef: { current: AudioContext | null },
+): void {
+  if (typeof window === 'undefined') {
+    return
+  }
+
+  const globalConstructor = (
+    globalThis as typeof globalThis & {
+      AudioContext?: AudioContextConstructor
+      webkitAudioContext?: AudioContextConstructor
+    }
+  ).AudioContext
+  const windowConstructor = (window as AudioCapableWindow).webkitAudioContext
+  const AudioContextCtor = globalConstructor ?? windowConstructor
+
+  if (typeof AudioContextCtor !== 'function') {
+    return
+  }
+
+  try {
+    let context = contextRef.current
+    if (!context) {
+      context = new AudioContextCtor()
+      contextRef.current = context
+    }
+
+    if (context.state === 'suspended') {
+      const resumed = context.resume()
+      if (resumed && typeof resumed.catch === 'function') {
+        void resumed.catch(() => {})
+      }
+    }
+
+    const oscillator = context.createOscillator()
+    const gain = context.createGain()
+    oscillator.type = 'sine'
+    oscillator.frequency.value = ALERT_SOUND_FREQUENCY_HZ
+    const startAt = context.currentTime
+    gain.gain.setValueAtTime(ALERT_SOUND_VOLUME, startAt)
+    gain.gain.exponentialRampToValueAtTime(
+      0.0001,
+      startAt + ALERT_SOUND_DURATION_SECS,
+    )
+    oscillator.connect(gain)
+    gain.connect(context.destination)
+    oscillator.start(startAt)
+    oscillator.stop(startAt + ALERT_SOUND_DURATION_SECS)
+  } catch {
+    // Audio is best-effort; never break SSE handling or query refresh.
+  }
+}
+
 /**
  * Consume the authenticated same-origin SSE alert stream.
  *
@@ -101,13 +171,34 @@ export function useAlertStream({
 }: UseAlertStreamOptions = {}): AlertStreamStatus {
   const { user } = useAuth()
   const queryClient = useQueryClient()
+  const preferences = usePreferences(user !== null)
   const [status, setStatus] = useState<AlertStreamStatus>('disconnected')
   const seenIdsRef = useRef<Set<string>>(new Set())
   const onOpenRef = useRef(onOpen)
+  const preferencesRef = useRef<UserPreferences | null>(null)
+  const audioContextRef = useRef<AudioContext | null>(null)
 
   useEffect(() => {
     onOpenRef.current = onOpen
   }, [onOpen])
+
+  useEffect(() => {
+    preferencesRef.current = preferences.data ?? null
+  }, [preferences.data])
+
+  useEffect(() => {
+    return () => {
+      try {
+        const context = audioContextRef.current
+        audioContextRef.current = null
+        if (context && typeof context.close === 'function') {
+          void Promise.resolve(context.close()).catch(() => {})
+        }
+      } catch {
+        // Closing audio is best-effort on unmount/logout.
+      }
+    }
+  }, [])
 
   const userId = user?.id ?? null
   const supportsEventSource = typeof EventSource !== 'undefined'
@@ -154,16 +245,24 @@ export function useAlertStream({
 
       invalidateAlertQueries(queryClient)
 
-      const title = alert.title.trim() || 'Nowy alert'
-      toast.info(title, {
-        description: watchdogEventLabel(alert.event_type),
-        action: {
-          label: 'Pokaż',
-          onClick: () => {
-            onOpenRef.current?.(alertDeepLink(alert))
+      // Preferences default to toast on, sound off while loading/unavailable.
+      const currentPreferences = preferencesRef.current
+      if (currentPreferences?.sound_enabled === true) {
+        playAlertSound(audioContextRef)
+      }
+
+      if (currentPreferences?.toast_enabled !== false) {
+        const title = alert.title.trim() || 'Nowy alert'
+        toast.info(title, {
+          description: watchdogEventLabel(alert.event_type),
+          action: {
+            label: 'Pokaż',
+            onClick: () => {
+              onOpenRef.current?.(alertDeepLink(alert))
+            },
           },
-        },
-      })
+        })
+      }
     }
 
     const handleLagged = () => {

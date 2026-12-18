@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0053_api_request_log.sql.
+-- 0054_notification_center.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -9315,6 +9315,232 @@ BEGIN
           AND pg_get_indexdef(i.indexrelid) LIKE '%created_at DESC%'
     ) THEN
         RAISE EXCEPTION 'api_request_log_status_created_idx must be (status, created_at DESC)';
+    END IF;
+END
+$$;
+
+-- 0054: notification center read/dismiss timestamps, unread/list indexes, and
+-- the per-user preferences table with check constraints and updated_at trigger.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'alert_events:read_at:timestamp with time zone:YES',
+        'alert_events:dismissed_at:timestamp with time zone:YES'
+    ];
+    tbl text;
+    col text;
+    expected_type text;
+    expected_nullable text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        col := split_part(spec, ':', 2);
+        expected_type := split_part(spec, ':', 3);
+        expected_nullable := split_part(spec, ':', 4);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public'
+              AND c.table_name = tbl
+              AND c.column_name = col
+              AND c.data_type = expected_type
+              AND c.is_nullable = expected_nullable
+        ) THEN
+            RAISE EXCEPTION '%.% must be % nullable=%',
+                tbl, col, expected_type, expected_nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        WHERE i.indexrelid = to_regclass('public.alert_events_user_unread_idx')
+          AND i.indrelid = to_regclass('public.alert_events')
+          AND i.indisvalid
+          AND i.indnkeyatts = 2
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'user_id'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'created_at'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%created_at DESC%'
+          AND i.indpred IS NOT NULL
+          AND pg_get_expr(i.indpred, i.indrelid) ILIKE '%read_at IS NULL%'
+          AND pg_get_expr(i.indpred, i.indrelid) ILIKE '%dismissed_at IS NULL%'
+    ) THEN
+        RAISE EXCEPTION 'alert_events_user_unread_idx must be a partial index on (user_id, created_at DESC) WHERE read_at IS NULL AND dismissed_at IS NULL';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        WHERE i.indexrelid = to_regclass('public.alert_events_user_created_idx2')
+          AND i.indrelid = to_regclass('public.alert_events')
+          AND i.indisvalid
+          AND i.indnkeyatts = 3
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'user_id'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'created_at'
+          AND pg_get_indexdef(i.indexrelid, 3, true) = 'id'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%created_at DESC, id DESC%'
+    ) THEN
+        RAISE EXCEPTION 'alert_events_user_created_idx2 must be (user_id, created_at DESC, id DESC)';
+    END IF;
+
+    IF to_regclass('public.user_preferences') IS NULL THEN
+        RAISE EXCEPTION 'missing table user_preferences';
+    END IF;
+
+    FOREACH spec IN ARRAY ARRAY[
+        'user_id:uuid:NO',
+        'toast_enabled:boolean:NO',
+        'sound_enabled:boolean:NO',
+        'default_map_query:text:YES',
+        'frequency_unit:character varying:NO',
+        'distance_unit:character varying:NO',
+        'updated_at:timestamp with time zone:NO'
+    ] LOOP
+        col := split_part(spec, ':', 1);
+        expected_type := split_part(spec, ':', 2);
+        expected_nullable := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public'
+              AND c.table_name = 'user_preferences'
+              AND c.column_name = col
+              AND c.data_type = expected_type
+              AND c.is_nullable = expected_nullable
+        ) THEN
+            RAISE EXCEPTION 'user_preferences.% must be % nullable=%',
+                col, expected_type, expected_nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'user_preferences'
+          AND column_name = 'frequency_unit'
+          AND character_maximum_length = 10
+          AND column_default LIKE '''auto''%'
+    ) THEN
+        RAISE EXCEPTION 'user_preferences.frequency_unit must be varchar(10) DEFAULT ''auto''';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'user_preferences'
+          AND column_name = 'distance_unit'
+          AND character_maximum_length = 5
+          AND column_default LIKE '''km''%'
+    ) THEN
+        RAISE EXCEPTION 'user_preferences.distance_unit must be varchar(5) DEFAULT ''km''';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'user_preferences'
+          AND column_name = 'toast_enabled'
+          AND column_default = 'true'
+    ) THEN
+        RAISE EXCEPTION 'user_preferences.toast_enabled must default to true';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'user_preferences'
+          AND column_name = 'sound_enabled'
+          AND column_default = 'false'
+    ) THEN
+        RAISE EXCEPTION 'user_preferences.sound_enabled must default to false';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'user_preferences'
+          AND column_name = 'updated_at'
+          AND column_default = 'now()'
+    ) THEN
+        RAISE EXCEPTION 'user_preferences.updated_at must default to now()';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'user_preferences_pkey'
+          AND conrelid = to_regclass('public.user_preferences')
+          AND contype = 'p'
+          AND pg_get_constraintdef(oid) = 'PRIMARY KEY (user_id)'
+    ) THEN
+        RAISE EXCEPTION 'user_preferences must use user_id as its primary key';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'user_preferences_user_id_fkey'
+          AND conrelid = to_regclass('public.user_preferences')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.users')
+          AND confdeltype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE%'
+    ) THEN
+        RAISE EXCEPTION 'user_preferences.user_id must reference users(id) ON DELETE CASCADE';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'user_preferences_map_query_len_chk'
+          AND conrelid = to_regclass('public.user_preferences')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%default_map_query IS NULL%'
+          AND pg_get_constraintdef(oid) ILIKE '%char_length(default_map_query)%'
+          AND pg_get_constraintdef(oid) ILIKE '%2000%'
+    ) THEN
+        RAISE EXCEPTION 'user_preferences_map_query_len_chk must bound default_map_query to 2000 characters or NULL';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint c
+        WHERE c.conname = 'user_preferences_freq_unit_chk'
+          AND c.conrelid = to_regclass('public.user_preferences')
+          AND c.contype = 'c'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(pg_get_constraintdef(c.oid), '''([a-z]+)''', 'g') AS m
+          ) = ARRAY['auto', 'ghz', 'mhz']
+    ) THEN
+        RAISE EXCEPTION 'user_preferences_freq_unit_chk must allow exactly auto, mhz, ghz';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint c
+        WHERE c.conname = 'user_preferences_distance_unit_chk'
+          AND c.conrelid = to_regclass('public.user_preferences')
+          AND c.contype = 'c'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(pg_get_constraintdef(c.oid), '''([a-z]+)''', 'g') AS m
+          ) = ARRAY['km', 'mi']
+    ) THEN
+        RAISE EXCEPTION 'user_preferences_distance_unit_chk must allow exactly km, mi';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger t
+        WHERE t.tgname = 'user_preferences_set_updated_at'
+          AND t.tgrelid = to_regclass('public.user_preferences')
+          AND NOT t.tgisinternal
+          AND t.tgfoid = 'public.set_updated_at()'::regprocedure
+          AND (t.tgtype & 1) = 1
+          AND (t.tgtype & 2) = 2
+          AND (t.tgtype & 16) = 16
+    ) THEN
+        RAISE EXCEPTION 'missing BEFORE UPDATE trigger user_preferences_set_updated_at on user_preferences';
     END IF;
 END
 $$;

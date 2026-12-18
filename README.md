@@ -169,7 +169,8 @@ rf-platform/
     │   ├── 0050_webpush_subscriptions.sql
     │   ├── 0051_realtime_notify.sql
     │   ├── 0052_admin_audit_log.sql
-    │   └── 0053_api_request_log.sql
+    │   ├── 0053_api_request_log.sql
+    │   └── 0054_notification_center.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -1052,7 +1053,7 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0053` (`EXPECTED_SCHEMA_VERSION` 53).
+The current schema is migration `0054` (`EXPECTED_SCHEMA_VERSION` 54).
 Migration `0045` adds only read-path indexes for the changes feed and
 historical station diff (snapshot/date/station indexes on the state-history
 tables and `bts_site_events`; no grant changes). Migration `0046` adds the
@@ -1088,7 +1089,17 @@ table for operational API request metadata (`rf_api` SELECT/INSERT/DELETE
 without UPDATE/TRUNCATE, `rf_backup` SELECT, explicit denials for all other
 service roles and PUBLIC, API-only sequence, four read-path indexes; no new
 roles). See the
-[API request log runbook](docs/runbooks/api-request-log.md).
+[API request log runbook](docs/runbooks/api-request-log.md). Migration
+`0054_notification_center.sql` adds per-user notification read/dismiss state on
+`alert_events` (existing rows are backfilled as read from
+`COALESCE(sent_at, created_at)`; new rows start unread; partial unread and
+ordered list indexes), the `user_preferences` table with its check constraints
+and `updated_at` trigger, and least-privilege grants: `rf_api` may `SELECT`
+`alert_events` and column-level `UPDATE (read_at, dismissed_at)` only (no
+table-level UPDATE/INSERT/DELETE or other columns), `rf_watchdog` keeps its
+existing DML including INSERT, `rf_backup` gets `SELECT` on both tables, and
+`rf_api` gets full DML on `user_preferences` with explicit denials for every
+other service role and PUBLIC; no new roles or sequences.
 The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
 rows, and the `/admin/data-status` worker list has the same 39 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
@@ -1712,7 +1723,7 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0053`
+secrets and must never be baked into the image or CI. Deploy migration `0054`
 first, then the API/frontend release, then the twenty-four deployable Phase B/C
 worker apps (including `rf-bts-matcher` with `WORKER_SOURCE=bts-matcher` — the
 DB-only derived matcher, image-only, key-free, no `OPENCELLID_API_KEY`). Deploy
@@ -2237,7 +2248,7 @@ tokens return `404`. There is no other public data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `53`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `54`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is
@@ -2925,8 +2936,11 @@ the fixture server answers a stray `/api/v1/events/stream` with `204`. The
 `alert` handler ignores malformed or incomplete frames, deduplicates repeated
 ids across the latest 50 alerts, invalidates the `['watchdogs']`,
 `['watchdog-events']`, `['admin-alert-events']`, and `['notifications']`
-query caches (including the unread count), and shows a Sonner toast with the
-alert title, Polish event-type label, and a **Pokaż** action that navigates
+query caches (including the unread count), and reads the user's notification
+preferences (`['me','preferences']`): a toast with the alert title, Polish
+event-type label, and a **Pokaż** action is shown unless `toast_enabled` is
+false, while `sound_enabled=true` independently plays a short Web Audio signal
+(failures/unsupported audio are ignored and never block SSE). The toast action navigates
 through `alertDeepLink`: BTS sites to `/bts?site=<encoded>`, stations and
 channels (the station UUID before `:` for `{station_id}:{channel_key}`) to
 `/map?station=<id>&layers=stations`, repeaters to
@@ -3028,6 +3042,56 @@ presets), star toggles on station, BTS, and repeater detail surfaces, the
 `/favorites` page under **Dane → Ulubione**, and a **Ulubione** card on the
 dashboard. Logout and session expiry clear the `['me', 'map-views']` and
 `['me', 'favorites']` query caches together with other non-auth data.
+
+### Notification center and preferences (migration 0054)
+
+`alert_events` gains nullable `read_at`/`dismissed_at` timestamps (migration
+`0054`). Existing rows are backfilled as read using `sent_at`, falling back to
+`created_at`; rows inserted later start unread. Indexes
+`alert_events_user_unread_idx` (partial unread list/count) and
+`alert_events_user_created_idx2` (ordered list) back the personal endpoints.
+All notification routes are session-protected and owner-scoped; POST requires
+CSRF; another user's id returns `404 notification_not_found`; JSON is
+`no-store`. `NotificationSummary.status` is derived (`DISMISSED` when
+`dismissed_at` is set, else `READ` when `read_at` is set, else `UNREAD`) and
+responses never include `user_id`, internal payload, dedupe keys, delivery
+attempts, or watchdog endpoints.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/notifications?status=unread\|all\|dismissed&limit=&offset=` | Owner's notifications as `Page<NotificationSummary>` (`{id, watchdog_id, watchdog_name, event_type, entity_type, entity_id, title, body, status, read_at, dismissed_at, created_at}`), sorted `created_at DESC, id DESC`. Default `status=unread`; dismissed rows are hidden from `unread`/`all` and shown only with `status=dismissed`; invalid status is `400 invalid_notification_status`; pagination clamps `limit` to 1–200 (default 50). |
+| `GET` | `/api/v1/notifications/unread-count` | `{ unread }` counting owned rows with `read_at IS NULL AND dismissed_at IS NULL`. |
+| `POST` | `/api/v1/notifications/{id}/read` | Set `read_at = COALESCE(read_at, now())`; idempotent; `200` summary; foreign/missing id `404`. |
+| `POST` | `/api/v1/notifications/read-all` | Mark all owned unread, non-dismissed rows read; `{ updated }`; idempotent. |
+| `POST` | `/api/v1/notifications/{id}/dismiss` | Set `dismissed_at = COALESCE(dismissed_at, now())` and `read_at = COALESCE(read_at, now())`; idempotent; `200` summary; foreign/missing id `404`. |
+
+`user_preferences` stores one row per user (`toast_enabled` default true,
+`sound_enabled` default false, nullable `default_map_query` constrained to
+≤ 2000 characters, `frequency_unit` in `auto|mhz|ghz`, `distance_unit` in
+`km|mi`, `updated_at` maintained by the shared `set_updated_at()` trigger).
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/me/preferences` | Full `UserPreferences { toast_enabled, sound_enabled, default_map_query, frequency_unit, distance_unit, updated_at }`. When no row exists, returns synthetic defaults (`true`, `false`, `null`, `auto`, `km`) with `updated_at=now()` and writes nothing. |
+| `PATCH` | `/api/v1/me/preferences` | Accepts any subset of the fields; unknown fields and invalid types are `422`. `default_map_query` accepts `null` (clear) or a non-empty map query string ≤ 2000 characters validated with the shared saved-view allowlist (`MAP_SEARCH_PARAM_KEYS`; leading `?`, unknown keys, duplicate keys, empty keys, and explicit empty/whitespace strings are `422 invalid_default_map_query`). Invalid enums return `422 invalid_frequency_unit` / `invalid_distance_unit`. An empty object returns current preferences without writing. Successful PATCH upserts and returns the full preferences. |
+
+Frontend: the app shell and map shell topbars include `NotificationBell`
+(`['notifications','unread']`, badge capped at `99+`, aria-label
+`Powiadomienia (N nieprzeczytanych)`, navigates to `/notifications`); the user
+menu also links there. The lazy `/notifications` page renders the unread/all/
+dismissed tabs synced to `?status=` (canonicalized by
+`notificationsSearch.ts`), notification cards with Polish event labels
+(`labelOf('eventType', …)`, including `SATELLITE_PASS`) and actions
+**Otwórz** (marks read + `alertDeepLink`), **Oznacz jako przeczytane**,
+**Ukryj**, **Oznacz wszystkie jako przeczytane** (unread tab only, disabled at
+zero), pagination, and loading/error/retry/empty states. The
+**Preferencje powiadomień** panel toggles toast and sound preferences through
+`usePreferences`/`useUpdatePreferences` (`['me','preferences']`). SSE reads
+those preferences: `toast_enabled=false` suppresses the toast while query
+invalidation still runs; `sound_enabled=true` plays a short Web Audio beep
+independently of the toast, lazily creating/resuming the context and ignoring
+unsupported/blocked audio without blocking SSE. `/notifications` is present in
+`searchStatic`; `/settings`, `/changelog`, and `/admin/flags` remain absent.
 
 ### Channel scanner
 

@@ -1,6 +1,7 @@
 import { lazy, Suspense, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
+  Bell,
   ChevronDown,
   Database,
   FileDown,
@@ -109,6 +110,14 @@ export function UserMenu() {
           >
             <FileDown aria-hidden="true" />
             Zrzut danych
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => {
+              navigate('/notifications')
+            }}
+          >
+            <Bell aria-hidden="true" />
+            Powiadomienia
           </DropdownMenuItem>
           <DropdownMenuItem
             variant="destructive"

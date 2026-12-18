@@ -272,6 +272,23 @@ GRANT SELECT, INSERT, DELETE ON TABLE api_request_log TO rf_api;
 GRANT SELECT ON TABLE api_request_log TO rf_backup;
 REVOKE ALL ON TABLE api_request_log FROM
     rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0054 notification center: alert_events is the watchdog-owned alert outbox.
+-- rf_api may read it and update ONLY the per-user read_at/dismissed_at columns
+-- (never table-level UPDATE, INSERT, DELETE, or other columns); rf_watchdog
+-- keeps its existing DML including INSERT; rf_backup gets SELECT; all other
+-- service roles and PUBLIC are denied. user_preferences is API-owned DML with
+-- rf_backup SELECT and explicit denials for every other service role/PUBLIC.
+REVOKE ALL ON TABLE alert_events FROM PUBLIC;
+REVOKE ALL ON TABLE alert_events FROM rf_api;
+GRANT SELECT ON TABLE alert_events TO rf_api;
+GRANT UPDATE (read_at, dismissed_at) ON TABLE alert_events TO rf_api;
+REVOKE ALL ON TABLE alert_events FROM
+    rf_ingestor, rf_live, rf_maint, rf_bts_matcher;
+REVOKE ALL ON TABLE user_preferences FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE user_preferences TO rf_api;
+GRANT SELECT ON TABLE user_preferences TO rf_backup;
+REVOKE ALL ON TABLE user_preferences FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
 -- PostGIS gives PUBLIC SELECT on its informational catalog views. They are
 -- not part of any service role's matrix; rf_api/rf_backup get their grants
 -- from the relation loops above.

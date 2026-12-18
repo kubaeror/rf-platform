@@ -57,7 +57,7 @@ export function MapShellControls() {
     >
       <div
         data-testid="map-top-left-controls"
-        className="pointer-events-none absolute top-3 left-3 z-30 flex max-w-[calc(100%-190px)] flex-col gap-2 sm:max-w-[calc(100%-227px)] md:max-w-[calc(100%-259px)]"
+        className="pointer-events-none absolute top-3 left-3 z-30 flex max-w-[calc(100%-236px)] flex-col gap-2 sm:max-w-[calc(100%-280px)] md:max-w-[calc(100%-320px)]"
       >
         <div className="flex flex-wrap items-center gap-1.5">
           <span

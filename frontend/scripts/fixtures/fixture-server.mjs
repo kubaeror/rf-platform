@@ -691,6 +691,18 @@ function fixtureMapStyle(theme) {
 
 const savedViewState = fixtures.savedMapViews.map((view) => ({ ...view }))
 const favoriteState = fixtures.favorites.map((item) => ({ ...item }))
+const notificationState = []
+let preferencesState = { ...fixtures.notificationPreferences }
+
+function resetNotificationFixtureState() {
+  notificationState.splice(
+    0,
+    notificationState.length,
+    ...fixtures.notifications.map((item) => ({ ...item })),
+  )
+  preferencesState = { ...fixtures.notificationPreferences }
+}
+resetNotificationFixtureState()
 const watchdogState = fixtures.watchdogs.map((watchdog) => ({ ...watchdog }))
 let feedTokenState = null
 let feedTokenSequence = 0
@@ -1630,6 +1642,194 @@ async function handleApi(request, response, url) {
 
   if (path === '/api/v1/propagation/drap/grid' && method === 'GET') {
     sendJson(response, fixtures.propagationDrapGrid)
+    return
+  }
+
+  // --- Notification center and preferences --------------------------------
+  if (path === '/api/v1/notifications' && method === 'GET') {
+    const status = (url.searchParams.get('status') ?? '').trim() || 'unread'
+    if (!['unread', 'all', 'dismissed'].includes(status)) {
+      sendError(
+        response,
+        400,
+        'invalid_notification_status',
+        'status must be one of unread, all, dismissed',
+      )
+      return
+    }
+    const filtered = notificationState
+      .filter((item) => {
+        if (status === 'unread') {
+          return item.read_at === null && item.dismissed_at === null
+        }
+        if (status === 'dismissed') {
+          return item.dismissed_at !== null
+        }
+        return item.dismissed_at === null
+      })
+      .sort(
+        (left, right) =>
+          right.created_at.localeCompare(left.created_at) ||
+          right.id.localeCompare(left.id),
+      )
+    const rawLimit = Number(url.searchParams.get('limit') ?? 50)
+    const rawOffset = Number(url.searchParams.get('offset') ?? 0)
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(200, Math.max(1, Math.trunc(rawLimit)))
+      : 50
+    const offset =
+      Number.isFinite(rawOffset) && rawOffset > 0 ? Math.trunc(rawOffset) : 0
+    sendJson(response, {
+      items: filtered.slice(offset, offset + limit),
+      total: filtered.length,
+      limit,
+      offset,
+    })
+    return
+  }
+
+  if (path === '/api/v1/notifications/unread-count' && method === 'GET') {
+    sendJson(response, {
+      unread: notificationState.filter(
+        (item) => item.read_at === null && item.dismissed_at === null,
+      ).length,
+    })
+    return
+  }
+
+  if (path === '/api/v1/notifications/read-all' && method === 'POST') {
+    let updated = 0
+    for (const item of notificationState) {
+      if (item.read_at === null && item.dismissed_at === null) {
+        item.read_at = fixtures.FIXTURE_NOW
+        item.status = 'READ'
+        updated += 1
+      }
+    }
+    sendJson(response, { updated })
+    return
+  }
+
+  match = /^\/api\/v1\/notifications\/([^/]+)\/(read|dismiss)$/.exec(path)
+  if (match && method === 'POST') {
+    const id = decodeURIComponent(match[1])
+    const action = match[2]
+    const target = notificationState.find((item) => item.id === id)
+    if (!target) {
+      sendError(response, 404, 'notification_not_found', 'notification not found')
+      return
+    }
+    if (action === 'read') {
+      if (target.read_at === null) target.read_at = fixtures.FIXTURE_NOW
+      if (target.dismissed_at === null) target.status = 'READ'
+    } else {
+      if (target.dismissed_at === null) target.dismissed_at = fixtures.FIXTURE_NOW
+      if (target.read_at === null) target.read_at = fixtures.FIXTURE_NOW
+      target.status = 'DISMISSED'
+    }
+    sendJson(response, target)
+    return
+  }
+
+  if (path === '/api/v1/me/preferences' && method === 'GET') {
+    sendJson(response, preferencesState)
+    return
+  }
+
+  if (path === '/api/v1/me/preferences' && method === 'PATCH') {
+    let body = {}
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      sendError(response, 400, 'invalid_json', 'invalid JSON body')
+      return
+    }
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+      sendError(response, 422, 'unprocessable', 'body must be an object')
+      return
+    }
+    const allowedKeys = new Set([
+      'toast_enabled',
+      'sound_enabled',
+      'default_map_query',
+      'frequency_unit',
+      'distance_unit',
+    ])
+    if (Object.keys(body).some((key) => !allowedKeys.has(key))) {
+      sendError(response, 422, 'unprocessable', 'unknown preference field')
+      return
+    }
+    const next = { ...preferencesState }
+    if (Object.prototype.hasOwnProperty.call(body, 'toast_enabled')) {
+      if (typeof body.toast_enabled !== 'boolean') {
+        sendError(response, 422, 'unprocessable', 'toast_enabled must be boolean')
+        return
+      }
+      next.toast_enabled = body.toast_enabled
+    }
+    if (Object.prototype.hasOwnProperty.call(body, 'sound_enabled')) {
+      if (typeof body.sound_enabled !== 'boolean') {
+        sendError(response, 422, 'unprocessable', 'sound_enabled must be boolean')
+        return
+      }
+      next.sound_enabled = body.sound_enabled
+    }
+    if (Object.prototype.hasOwnProperty.call(body, 'default_map_query')) {
+      const query = body.default_map_query
+      if (query !== null && typeof query !== 'string') {
+        sendError(
+          response,
+          422,
+          'invalid_default_map_query',
+          'default_map_query must be null or a non-empty map query string',
+        )
+        return
+      }
+      if (typeof query === 'string') {
+        if (query.trim() === '') {
+          sendError(
+            response,
+            422,
+            'invalid_default_map_query',
+            'default_map_query must be null or a non-empty map query string',
+          )
+          return
+        }
+        const validated = validateViewQuery(query)
+        if (validated.error) {
+          sendError(response, 422, 'invalid_default_map_query', validated.error)
+          return
+        }
+      }
+      next.default_map_query = query
+    }
+    if (Object.prototype.hasOwnProperty.call(body, 'frequency_unit')) {
+      if (!['auto', 'mhz', 'ghz'].includes(body.frequency_unit)) {
+        sendError(
+          response,
+          422,
+          'invalid_frequency_unit',
+          'frequency_unit must be one of auto, mhz, ghz',
+        )
+        return
+      }
+      next.frequency_unit = body.frequency_unit
+    }
+    if (Object.prototype.hasOwnProperty.call(body, 'distance_unit')) {
+      if (!['km', 'mi'].includes(body.distance_unit)) {
+        sendError(
+          response,
+          422,
+          'invalid_distance_unit',
+          'distance_unit must be one of km, mi',
+        )
+        return
+      }
+      next.distance_unit = body.distance_unit
+    }
+    next.updated_at = fixtures.FIXTURE_NOW
+    preferencesState = next
+    sendJson(response, preferencesState)
     return
   }
 
@@ -2926,6 +3126,12 @@ const server = createServer((request, response) => {
 
   if (pathname === '/health') {
     sendJson(response, { status: 'ok', fixture: true })
+    return
+  }
+
+  if (pathname === '/__fixtures/notifications/reset' && request.method === 'POST') {
+    resetNotificationFixtureState()
+    sendNoContent(response)
     return
   }
 

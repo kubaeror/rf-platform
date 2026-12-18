@@ -49,6 +49,19 @@ export const stationHandlers = [
 
 /** Default personal data handlers for unrelated map/shell tests. */
 export const personalHandlers = [
+  http.get('/api/v1/notifications/unread-count', () =>
+    HttpResponse.json({ unread: 0 }),
+  ),
+  http.get('/api/v1/me/preferences', () =>
+    HttpResponse.json({
+      toast_enabled: true,
+      sound_enabled: false,
+      default_map_query: null,
+      frequency_unit: 'auto',
+      distance_unit: 'km',
+      updated_at: '2026-12-14T12:00:00Z',
+    }),
+  ),
   http.get('/api/v1/me/map-views', () =>
     HttpResponse.json({ items: [] }),
   ),

@@ -164,7 +164,31 @@ live repeater, or `/watchdogs` fallback for `TEST`/unknown/malformed ids).
 Malformed JSON is ignored, repeated ids in the latest 50 alerts are
 deduplicated, `error` marks the stream disconnected while the browser retries
 natively, and logout/user change/unmount closes the source. Existing polling
-remains unchanged as a fallback.
+remains unchanged as a fallback. The hook reads `usePreferences` (key
+`['me','preferences']`): `toast_enabled=false` suppresses the toast while query
+invalidation still runs, and `sound_enabled=true` independently plays a short
+Web Audio beep (lazily created/resumed `AudioContext`; unsupported or blocked
+audio is ignored without blocking SSE).
+
+## Notification center and preferences
+
+- `src/features/notifications/useNotifications.ts` exposes `useNotifications`
+  (key `['notifications', status, page]`, page size 20), `useUnreadCount`
+  (key `['notifications','unread']`), and read/dismiss/read-all mutations that
+  invalidate the `['notifications']` prefix; SSE alerts refresh both keys.
+- `NotificationBell` is mounted in the `AppShell` and `MapShell` topbars and
+  linked from the user menu. It shows the unread badge (capped at `99+`) and
+  accessible label `Powiadomienia (N nieprzeczytanych)` and navigates to
+  `/notifications`.
+- The lazy `/notifications` `NotificationsPage` (in `searchStatic`) keeps its
+  `?status=unread|all|dismissed` tabs and `page` canonicalized through
+  `notificationsSearch.ts`, renders notification cards with Polish event
+  labels (`labelOf('eventType', …)`, including `SATELLITE_PASS`), supports
+  **Otwórz**, **Oznacz jako przeczytane**, **Ukryj**, pagination, and
+  **Oznacz wszystkie jako przeczytane** on the unread tab, plus the
+  **Preferencje powiadomień** panel (`Pokazuj powiadomienia toast`,
+  `Dźwięk nowego alertu`) backed by `usePreferences` /
+  `useUpdatePreferences` (`['me','preferences']`).
 
 ## State and routing
 
@@ -188,8 +212,9 @@ remains unchanged as a fallback.
   **Dane**, breadcrumb **Ulubione**), and in the dashboard **Ulubione** card.
   Mutations use Polish toasts, optimistic favorite cache updates, and clear
   duplicate-name conflicts as field errors. The fixture server keeps saved
-  views and favorites in memory (with sample data) and mirrors backend
-  validation/status codes for e2e scenarios.
+  views, favorites, notifications, and preferences in memory (with sample
+  data, read/dismiss mutations, and reset hooks for e2e isolation) and mirrors
+  backend validation/status codes for e2e scenarios.
 
 ## Testing
 

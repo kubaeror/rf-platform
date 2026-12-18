@@ -3948,6 +3948,92 @@ pub struct FavoritesQuery {
     pub entity_type: Option<String>,
 }
 
+// ---------------------------------------------------------------------------
+// Wave 5 personal notification center and preferences
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct NotificationListQuery {
+    pub status: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+/// One alert as exposed by the owner's notification center.
+///
+/// `status` is derived from the timestamps: `DISMISSED` when `dismissed_at`
+/// is set, otherwise `READ` when `read_at` is set, otherwise `UNREAD`.
+/// Internal payload, dedupe keys, delivery attempts, and watchdog endpoints
+/// are never selected.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NotificationSummary {
+    pub id: Uuid,
+    pub watchdog_id: Uuid,
+    pub watchdog_name: Option<String>,
+    pub event_type: String,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub title: String,
+    pub body: String,
+    pub status: String,
+    pub read_at: Option<DateTime<Utc>>,
+    pub dismissed_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UnreadCountResponse {
+    pub unread: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MarkAllReadResponse {
+    pub updated: i64,
+}
+
+/// Per-user notification and map/measurement preferences.
+///
+/// When no row exists, `GET` returns synthetic defaults (`toast_enabled=true`,
+/// `sound_enabled=false`, `default_map_query=null`, `frequency_unit='auto'`,
+/// `distance_unit='km'`) with `updated_at=now()` without writing a row.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct UserPreferences {
+    pub toast_enabled: bool,
+    pub sound_enabled: bool,
+    pub default_map_query: Option<String>,
+    pub frequency_unit: String,
+    pub distance_unit: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Partial preferences update. Unknown fields are rejected by serde (422).
+///
+/// `default_map_query` is doubly optional so an omitted field keeps the
+/// stored value while an explicit JSON `null` clears it. An explicit empty
+/// string is rejected with 422; use `null` to clear.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdatePreferencesRequest {
+    pub toast_enabled: Option<bool>,
+    pub sound_enabled: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable_string")]
+    pub default_map_query: Option<Option<String>>,
+    pub frequency_unit: Option<String>,
+    pub distance_unit: Option<String>,
+}
+
+/// Keep three states for `default_map_query`: omitted (`None`), explicit JSON
+/// `null` (`Some(None)` meaning clear), or a string (`Some(Some(value))`).
+/// Serde's derived `Option<Option<T>>` would collapse `null` into `None`.
+fn deserialize_optional_nullable_string<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
 /// Read-only SLO/data-health snapshot for `GET /api/v1/admin/slo`.
 ///
 /// Sources include every enabled, license-approved catalog entry; untried

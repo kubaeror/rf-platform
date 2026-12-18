@@ -2834,3 +2834,64 @@ export interface SloResponse {
   workers: SloWorkers
   ingest: SloIngest
 }
+
+// ---------------------------------------------------------------------------
+// Wave 5 notification center and user preferences
+// ---------------------------------------------------------------------------
+
+/** Derived notification status: dismissed wins over read, otherwise unread. */
+export type NotificationStatus = 'UNREAD' | 'READ' | 'DISMISSED'
+
+/** Query filter for the notification center tabs. */
+export type NotificationFilter = 'unread' | 'all' | 'dismissed'
+
+/**
+ * One alert in the owner's notification center. Internal payload, dedupe key,
+ * delivery attempts, and watchdog endpoints are never returned by the API.
+ */
+export interface NotificationSummary {
+  id: string
+  watchdog_id: string
+  watchdog_name: string | null
+  event_type: string
+  entity_type: string
+  entity_id: string
+  title: string
+  body: string
+  status: NotificationStatus
+  read_at: string | null
+  dismissed_at: string | null
+  created_at: string
+}
+
+export interface UnreadCountResponse {
+  unread: number
+}
+
+export interface MarkAllReadResponse {
+  updated: number
+}
+
+export type FrequencyUnit = 'auto' | 'mhz' | 'ghz'
+export type DistanceUnit = 'km' | 'mi'
+
+/**
+ * Per-user notification and map/measurement preferences. GET returns
+ * synthetic defaults without writing a row; PATCH passes any subset.
+ */
+export interface UserPreferences {
+  toast_enabled: boolean
+  sound_enabled: boolean
+  default_map_query: string | null
+  frequency_unit: FrequencyUnit
+  distance_unit: DistanceUnit
+  updated_at: string
+}
+
+export interface UpdateUserPreferencesInput {
+  toast_enabled?: boolean
+  sound_enabled?: boolean
+  default_map_query?: string | null
+  frequency_unit?: FrequencyUnit
+  distance_unit?: DistanceUnit
+}
