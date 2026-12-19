@@ -31,6 +31,7 @@ pub mod maritime;
 pub mod me;
 pub mod mesh;
 pub mod nearby;
+pub mod network;
 pub mod notifications;
 pub mod preferences;
 pub mod propagation;
