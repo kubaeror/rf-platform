@@ -16,6 +16,12 @@ import {
   BTS_CLUSTERS_MIN_ZOOM,
 } from './btsDensity'
 import {
+  NETWORK_CITIES_MIN_ZOOM,
+  NETWORK_CITY_BOUNDARIES_MIN_ZOOM,
+  NETWORK_FACILITIES_MIN_ZOOM,
+  NETWORK_IXPS_MIN_ZOOM,
+} from './networkLayers'
+import {
   addLayerForTileLayer,
   applyFilters,
   applyVisibility,
@@ -56,6 +62,10 @@ export type CurrentTileLayer =
   | 'bts_sites'
   | 'bts_clusters'
   | 'satellite_positions'
+  | 'network_cities'
+  | 'network_city_boundaries'
+  | 'network_facilities'
+  | 'network_ixps'
 
 export const TILE_LAYERS: readonly TileLayer[] = [
   'stations',
@@ -99,6 +109,10 @@ export const CURRENT_TILE_LAYERS: readonly CurrentTileLayer[] = [
   'bts_sites',
   'bts_clusters',
   'satellite_positions',
+  'network_cities',
+  'network_city_boundaries',
+  'network_facilities',
+  'network_ixps',
 ]
 
 const LIVE_SOURCE_IDS: Record<LiveTileLayer, string> = {
@@ -132,6 +146,10 @@ const CURRENT_SOURCE_IDS: Record<CurrentTileLayer, string> = {
   bts_sites: SOURCE_IDS.btsSites,
   bts_clusters: SOURCE_IDS.btsClusters,
   satellite_positions: SOURCE_IDS.satellitePositions,
+  network_cities: SOURCE_IDS.networkCities,
+  network_city_boundaries: SOURCE_IDS.networkCityBoundaries,
+  network_facilities: SOURCE_IDS.networkFacilities,
+  network_ixps: SOURCE_IDS.networkIxps,
 }
 
 /**
@@ -227,15 +245,32 @@ export function addDataSources(
           )
         : vectorSourceSpecification(
             buildCurrentTileUrl(layer),
-            layer === 'cell_sites'
-              ? CELLS_LAYER_MIN_ZOOM
-              : layer === 'bts_sites'
-                ? BTS_SITES_LAYER_MIN_ZOOM
-                : layer === 'satellite_positions'
-                  ? SATELLITE_POSITIONS_MIN_ZOOM
-                  : undefined,
+            currentTileMinZoom(layer),
           ),
     )
+  }
+}
+
+function currentTileMinZoom(
+  layer: CurrentTileLayer,
+): number | undefined {
+  switch (layer) {
+    case 'cell_sites':
+      return CELLS_LAYER_MIN_ZOOM
+    case 'bts_sites':
+      return BTS_SITES_LAYER_MIN_ZOOM
+    case 'satellite_positions':
+      return SATELLITE_POSITIONS_MIN_ZOOM
+    case 'network_cities':
+      return NETWORK_CITIES_MIN_ZOOM
+    case 'network_city_boundaries':
+      return NETWORK_CITY_BOUNDARIES_MIN_ZOOM
+    case 'network_facilities':
+      return NETWORK_FACILITIES_MIN_ZOOM
+    case 'network_ixps':
+      return NETWORK_IXPS_MIN_ZOOM
+    default:
+      return undefined
   }
 }
 

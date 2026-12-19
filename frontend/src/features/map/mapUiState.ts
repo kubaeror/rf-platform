@@ -109,6 +109,11 @@ export interface MapFilters {
   showBtsClusters: boolean
   /** BTS density heatmap on the unified BTS source; default off, current only. */
   showBtsHeatmap: boolean
+  /** Wave 6 Europe network data layers; all default off and current-only. */
+  showNetworkCities: boolean
+  showNetworkCityBoundaries: boolean
+  showNetworkFacilities: boolean
+  showNetworkIxps: boolean
   /** CelesTrak SGP4 positions; default off, current-state only, z >= 4. */
   showSatellitePositions: boolean
   /** Data-independent Maidenhead locator overlay; default off, allowed in as_of. */
@@ -212,6 +217,10 @@ export function createDefaultMapFilters(): MapFilters {
     showBtsSites: false,
     showBtsClusters: false,
     showBtsHeatmap: false,
+    showNetworkCities: false,
+    showNetworkCityBoundaries: false,
+    showNetworkFacilities: false,
+    showNetworkIxps: false,
     showSatellitePositions: false,
     showMaidenheadGrid: false,
     showLabels: true,

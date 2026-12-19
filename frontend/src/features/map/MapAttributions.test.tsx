@@ -30,6 +30,18 @@ import { ConfigTestProvider } from '@/test/config'
 
 import { MapAttributionsButton } from './MapAttributions'
 import { MapShellControls } from './MapShellControls'
+import {
+  NETWORK_GEOGRAPHIC_SOURCE_LINKS,
+  NETWORK_GHSL_ATTRIBUTION,
+  NETWORK_GISCO_ATTRIBUTION,
+  NETWORK_GISCO_NONCOMMERCIAL_NOTE,
+  NETWORK_GEONAMES_ATTRIBUTION,
+  NETWORK_OSM_ATTRIBUTION,
+  NETWORK_PEERINGDB_AUP_NOTE,
+  NETWORK_PEERINGDB_AUP_URL,
+  NETWORK_PEERINGDB_ATTRIBUTION,
+  NETWORK_WIKIDATA_ATTRIBUTION,
+} from './networkLayers'
 
 beforeEach(() => {
   resetRenderedMapUi()
@@ -379,5 +391,117 @@ describe('MapAttributionsButton', () => {
 
     expect(within(controls).getByTestId('map-attributions-panel')).toBeVisible()
     expect(screen.queryByTestId('layer-manager')).not.toBeInTheDocument()
+  })
+})
+
+describe('network layer attributions', () => {
+  it('adds GeoNames, GHSL UCDB, OSM and GISCO entries for city and boundary layers', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<MapAttributionsButton />)
+
+    await user.click(screen.getByRole('button', { name: 'Atrybucje' }))
+    const panel = screen.getByTestId('map-attributions-panel')
+
+    act(() => {
+      getRenderedMapUi().setFilters({
+        showNetworkCities: true,
+        showNetworkCityBoundaries: true,
+      })
+    })
+
+    await waitFor(() => {
+      expect(panel).toHaveTextContent(NETWORK_GEONAMES_ATTRIBUTION)
+    })
+    expect(panel).toHaveTextContent(NETWORK_GHSL_ATTRIBUTION)
+    expect(panel).toHaveTextContent(NETWORK_OSM_ATTRIBUTION)
+    expect(panel).toHaveTextContent(NETWORK_GISCO_ATTRIBUTION)
+    expect(panel).toHaveTextContent(NETWORK_GISCO_NONCOMMERCIAL_NOTE)
+    expect(panel).toHaveTextContent('CC BY 4.0')
+    expect(panel).toHaveTextContent('ODbL')
+
+    const geonames = within(panel).getByTestId('map-attribution-network-geonames')
+    expect(
+      within(geonames).getByRole('link', { name: 'GeoNames' }),
+    ).toHaveAttribute('href', NETWORK_GEOGRAPHIC_SOURCE_LINKS.geonames)
+    const ghsl = within(panel).getByTestId('map-attribution-network-ghsl')
+    expect(
+      within(ghsl).getByRole('link', { name: /GHSL/ }),
+    ).toHaveAttribute('href', NETWORK_GEOGRAPHIC_SOURCE_LINKS.ghsl)
+    const gisco = within(panel).getByTestId('map-attribution-network-gisco')
+    const giscoLink = within(gisco).getByRole('link', { name: /Eurostat/ })
+    expect(giscoLink).toHaveAttribute(
+      'href',
+      NETWORK_GEOGRAPHIC_SOURCE_LINKS.gisco,
+    )
+    expect(giscoLink).toHaveAttribute('target', '_blank')
+    expect(giscoLink).toHaveAttribute('rel', 'noopener noreferrer')
+
+    const osm = within(panel).getByTestId('map-attribution-network-osm')
+    expect(
+      within(osm).getByRole('link', { name: /OpenStreetMap/ }),
+    ).toHaveAttribute('href', NETWORK_GEOGRAPHIC_SOURCE_LINKS.osm)
+  })
+
+  it('adds PeeringDB AUP, OSM and Wikidata entries for facility and IXP layers', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<MapAttributionsButton />)
+
+    await user.click(screen.getByRole('button', { name: 'Atrybucje' }))
+    const panel = screen.getByTestId('map-attributions-panel')
+
+    act(() => {
+      getRenderedMapUi().setFilters({
+        showNetworkFacilities: true,
+        showNetworkIxps: true,
+      })
+    })
+
+    await waitFor(() => {
+      expect(panel).toHaveTextContent(NETWORK_PEERINGDB_ATTRIBUTION)
+    })
+    expect(panel).toHaveTextContent(NETWORK_PEERINGDB_AUP_NOTE)
+    expect(panel).toHaveTextContent(NETWORK_OSM_ATTRIBUTION)
+    expect(panel).toHaveTextContent(NETWORK_WIKIDATA_ATTRIBUTION)
+    expect(panel).not.toHaveTextContent(NETWORK_GEONAMES_ATTRIBUTION)
+    expect(panel).not.toHaveTextContent(NETWORK_GISCO_ATTRIBUTION)
+
+    const peeringdb = within(panel).getByTestId(
+      'map-attribution-network-peeringdb',
+    )
+    const aup = within(peeringdb).getByRole('link', { name: /AUP/ })
+    expect(aup).toHaveAttribute('href', NETWORK_PEERINGDB_AUP_URL)
+    expect(aup).toHaveAttribute('target', '_blank')
+    expect(aup).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(within(panel).getByTestId('map-attribution-network-wikidata')).toHaveTextContent(
+      'CC0',
+    )
+  })
+
+  it('hides network attributions in historical mode', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<MapAttributionsButton />, {
+      mapUi: {
+        filters: {
+          showNetworkCities: true,
+          showNetworkFacilities: true,
+        },
+      },
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Atrybucje' }))
+    const panel = screen.getByTestId('map-attributions-panel')
+    expect(panel).toHaveTextContent(NETWORK_GEONAMES_ATTRIBUTION)
+    expect(panel).toHaveTextContent(NETWORK_PEERINGDB_ATTRIBUTION)
+
+    act(() => {
+      getRenderedMapUi().setAsOf('2026-09-30')
+    })
+    await waitFor(() => {
+      expect(panel).not.toHaveTextContent(NETWORK_GEONAMES_ATTRIBUTION)
+    })
+    expect(panel).not.toHaveTextContent(NETWORK_GISCO_ATTRIBUTION)
+    expect(panel).not.toHaveTextContent(NETWORK_PEERINGDB_ATTRIBUTION)
+    expect(panel).not.toHaveTextContent(NETWORK_WIKIDATA_ATTRIBUTION)
+    expect(within(panel).getByTestId('map-attribution-basemap')).toBeInTheDocument()
   })
 })

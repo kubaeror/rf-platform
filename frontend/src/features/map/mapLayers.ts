@@ -38,6 +38,18 @@ import {
 } from './btsDensity'
 import { getMapPalette, type MapPalette } from './mapPalette'
 import type { MaidenheadGrid } from './maidenheadGrid'
+import {
+  NETWORK_CITIES_MIN_ZOOM,
+  NETWORK_CITY_BOUNDARIES_MIN_ZOOM,
+  NETWORK_CITY_LABELS_MIN_ZOOM,
+  NETWORK_CITY_MAX_RADIUS,
+  NETWORK_CITY_MIN_RADIUS,
+  NETWORK_FACILITIES_MIN_ZOOM,
+  NETWORK_FACILITY_MAX_RADIUS,
+  NETWORK_FACILITY_MIN_RADIUS,
+  NETWORK_IXP_RADIUS,
+  NETWORK_IXPS_MIN_ZOOM,
+} from './networkLayers'
 import type {
   CurrentTileLayer,
   LiveTileLayer,
@@ -86,6 +98,12 @@ export const LAYER_IDS = {
   humanActivityPipelineLines: 'human-activities-pipeline-lines',
   humanActivityPointCircles: 'human-activities-point-circles',
   atlasProbeCircles: 'atlas-probes-circles',
+  networkCityCircles: 'network-cities-circles',
+  networkCityLabels: 'network-cities-labels',
+  networkCityBoundaryFill: 'network-city-boundaries-fill',
+  networkCityBoundaryLines: 'network-city-boundaries-lines',
+  networkFacilityCircles: 'network-facilities-circles',
+  networkIxpCircles: 'network-ixps-circles',
   cellSiteCircles: 'cell-sites-circles',
   btsSiteCircles: 'bts-sites-circles',
   btsSiteLabels: 'bts-sites-labels',
@@ -178,6 +196,12 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.humanActivityPipelineLines,
   LAYER_IDS.humanActivityPointCircles,
   LAYER_IDS.atlasProbeCircles,
+  LAYER_IDS.networkCityBoundaryFill,
+  LAYER_IDS.networkCityBoundaryLines,
+  LAYER_IDS.networkCityCircles,
+  LAYER_IDS.networkCityLabels,
+  LAYER_IDS.networkFacilityCircles,
+  LAYER_IDS.networkIxpCircles,
   LAYER_IDS.cellSiteCircles,
   LAYER_IDS.satellitePositionCircles,
   LAYER_IDS.stationCircles,
@@ -1844,6 +1868,191 @@ function atlasProbeCircleLayer(palette: MapPalette): AddLayerObject {
 }
 
 /**
+ * Wave 6 Europe network layers. All four MVT sources are current-only and
+ * server-gated; the client only controls visibility and styling.
+ */
+function networkCityWeightExpression(): ExpressionSpecification {
+  return [
+    '+',
+    ['coalesce', ['get', 'population'], 0],
+    ['*', 25000, ['coalesce', ['get', 'facility_count'], 0]],
+  ] as unknown as ExpressionSpecification
+}
+
+const NETWORK_CITY_WEIGHT = networkCityWeightExpression()
+
+function networkCityCircleLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.networkCityCircles,
+    type: 'circle',
+    source: SOURCE_IDS.networkCities,
+    'source-layer': 'network_cities',
+    minzoom: NETWORK_CITIES_MIN_ZOOM,
+    paint: {
+      'circle-radius': [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        4,
+        [
+          'interpolate',
+          ['linear'],
+          NETWORK_CITY_WEIGHT,
+          300000,
+          NETWORK_CITY_MIN_RADIUS,
+          3000000,
+          NETWORK_CITY_MIN_RADIUS + 4,
+        ],
+        9,
+        [
+          'interpolate',
+          ['linear'],
+          NETWORK_CITY_WEIGHT,
+          10000,
+          NETWORK_CITY_MIN_RADIUS,
+          3000000,
+          NETWORK_CITY_MAX_RADIUS,
+        ],
+      ] as unknown as ExpressionSpecification,
+      'circle-color': palette.networkCity,
+      'circle-stroke-width': 1.5,
+      'circle-stroke-color': palette.markerStroke,
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
+function networkCityLabelLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.networkCityLabels,
+    type: 'symbol',
+    source: SOURCE_IDS.networkCities,
+    'source-layer': 'network_cities',
+    minzoom: NETWORK_CITY_LABELS_MIN_ZOOM,
+    layout: {
+      'text-field': ['get', 'name'],
+      'text-font': ['Noto Sans Regular'],
+      'text-size': 11,
+      'text-offset': [0, 1.2],
+      'text-anchor': 'top',
+      'text-allow-overlap': false,
+    },
+    paint: {
+      'text-color': palette.labelText,
+      'text-halo-color': palette.labelHalo,
+      'text-halo-width': 1.5,
+    },
+  }
+}
+
+function networkCityBoundaryFillLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.networkCityBoundaryFill,
+    type: 'fill',
+    source: SOURCE_IDS.networkCityBoundaries,
+    'source-layer': 'network_city_boundaries',
+    minzoom: NETWORK_CITY_BOUNDARIES_MIN_ZOOM,
+    paint: {
+      'fill-color': palette.networkBoundary,
+      'fill-opacity': [
+        'match',
+        ['get', 'boundary_type'],
+        'ADMIN',
+        0.1,
+        'URBAN_AREA',
+        0.14,
+        'METRO',
+        0.2,
+        'MUNICIPALITY',
+        0.12,
+        0.08,
+      ] as unknown as ExpressionSpecification,
+    },
+  }
+}
+
+function networkCityBoundaryLineLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.networkCityBoundaryLines,
+    type: 'line',
+    source: SOURCE_IDS.networkCityBoundaries,
+    'source-layer': 'network_city_boundaries',
+    minzoom: NETWORK_CITY_BOUNDARIES_MIN_ZOOM,
+    layout: {
+      'line-cap': 'round',
+      'line-join': 'round',
+    },
+    paint: {
+      'line-color': palette.networkBoundary,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 5, 0.8, 10, 2],
+      'line-opacity': [
+        'match',
+        ['get', 'boundary_type'],
+        'ADMIN',
+        0.85,
+        'URBAN_AREA',
+        0.75,
+        'METRO',
+        0.95,
+        'MUNICIPALITY',
+        0.7,
+        0.6,
+      ] as unknown as ExpressionSpecification,
+    },
+  }
+}
+
+function networkFacilityCircleLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.networkFacilityCircles,
+    type: 'circle',
+    source: SOURCE_IDS.networkFacilities,
+    'source-layer': 'network_facilities',
+    minzoom: NETWORK_FACILITIES_MIN_ZOOM,
+    paint: {
+      'circle-radius': [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        5,
+        NETWORK_FACILITY_MIN_RADIUS,
+        12,
+        NETWORK_FACILITY_MAX_RADIUS,
+      ],
+      'circle-color': palette.networkFacility,
+      'circle-stroke-width': 1.5,
+      'circle-stroke-color': palette.markerStroke,
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
+function networkIxpCircleLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.networkIxpCircles,
+    type: 'circle',
+    source: SOURCE_IDS.networkIxps,
+    'source-layer': 'network_ixps',
+    minzoom: NETWORK_IXPS_MIN_ZOOM,
+    paint: {
+      'circle-radius': [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        4,
+        NETWORK_IXP_RADIUS - 1,
+        10,
+        NETWORK_IXP_RADIUS + 1,
+      ],
+      'circle-color': palette.networkIxp,
+      'circle-stroke-width': 2,
+      'circle-stroke-color': palette.markerStroke,
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
+/**
  * Phase C14a OpenCelliD cells. The MVT endpoint only answers z >= 10, so the
  * layer is hidden below that zoom instead of drawing overzoomed low-zoom
  * markers. Colours follow the radio legend; the popup carries the estimated
@@ -2285,6 +2494,17 @@ export function layersForTileLayer(
       ]
     case 'atlas_probes':
       return [LAYER_IDS.atlasProbeCircles]
+    case 'network_cities':
+      return [LAYER_IDS.networkCityCircles, LAYER_IDS.networkCityLabels]
+    case 'network_city_boundaries':
+      return [
+        LAYER_IDS.networkCityBoundaryFill,
+        LAYER_IDS.networkCityBoundaryLines,
+      ]
+    case 'network_facilities':
+      return [LAYER_IDS.networkFacilityCircles]
+    case 'network_ixps':
+      return [LAYER_IDS.networkIxpCircles]
     case 'cell_sites':
       return [LAYER_IDS.cellSiteCircles]
     case 'satellite_positions':
@@ -2403,6 +2623,20 @@ export function addLayerForTileLayer(
     case 'atlas_probes':
       map.addLayer(atlasProbeCircleLayer(palette))
       return
+    case 'network_cities':
+      map.addLayer(networkCityCircleLayer(palette))
+      map.addLayer(networkCityLabelLayer(palette))
+      return
+    case 'network_city_boundaries':
+      map.addLayer(networkCityBoundaryFillLayer(palette))
+      map.addLayer(networkCityBoundaryLineLayer(palette))
+      return
+    case 'network_facilities':
+      map.addLayer(networkFacilityCircleLayer(palette))
+      return
+    case 'network_ixps':
+      map.addLayer(networkIxpCircleLayer(palette))
+      return
     case 'cell_sites':
       map.addLayer(cellSiteCircleLayer(palette))
       return
@@ -2518,6 +2752,10 @@ export function addLayers(
   addLayerForTileLayer(map, 'seabed_habitats', palette)
   addLayerForTileLayer(map, 'human_activities', palette)
   addLayerForTileLayer(map, 'atlas_probes', palette)
+  addLayerForTileLayer(map, 'network_cities', palette)
+  addLayerForTileLayer(map, 'network_city_boundaries', palette)
+  addLayerForTileLayer(map, 'network_facilities', palette)
+  addLayerForTileLayer(map, 'network_ixps', palette)
   addLayerForTileLayer(map, 'cell_sites', palette)
   addLayerForTileLayer(map, 'satellite_positions', palette)
   addLayerForTileLayer(map, 'stations', palette)
@@ -2804,6 +3042,40 @@ export function applyVisibility(
     map,
     LAYER_IDS.atlasProbeCircles,
     currentVisible && filters.showAtlasProbes,
+  )
+  const networkCitiesVisible =
+    currentVisible && filters.showNetworkCities
+  setLayerVisibility(
+    map,
+    LAYER_IDS.networkCityCircles,
+    networkCitiesVisible,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.networkCityLabels,
+    networkCitiesVisible && filters.showLabels,
+  )
+  const networkBoundariesVisible =
+    currentVisible && filters.showNetworkCityBoundaries
+  setLayerVisibility(
+    map,
+    LAYER_IDS.networkCityBoundaryFill,
+    networkBoundariesVisible,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.networkCityBoundaryLines,
+    networkBoundariesVisible,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.networkFacilityCircles,
+    currentVisible && filters.showNetworkFacilities,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.networkIxpCircles,
+    currentVisible && filters.showNetworkIxps,
   )
   setLayerVisibility(
     map,

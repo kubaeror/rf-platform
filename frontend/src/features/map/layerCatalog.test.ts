@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest'
 
 import {
   EXPERIMENTAL_LAYER_KEYS,
+  LAYER_BY_KEY,
   LAYER_CATALOG,
   filterExperimentalLayers,
   isExperimentalLayer,
+  layersByCategory,
   visibleLayerCatalog,
 } from './layerCatalog'
+import { LAYER_IDS } from './mapLayers'
 import { createDefaultMapFilters, type MapFilters } from './mapUiState'
 
 describe('layer catalog experimental markers', () => {
@@ -54,5 +57,79 @@ describe('layer catalog experimental markers', () => {
     expect(filtered.kinds).toEqual(filters.kinds)
     expect(filtered).not.toBe(filters)
     expect(filterExperimentalLayers(filters, true)).toBe(filters)
+  })
+})
+
+describe('network layer catalog entries', () => {
+  it('defines the four infrastructure toggles with attribution titles and no pending gate', () => {
+    const expected = [
+      {
+        key: 'network-cities',
+        filter: 'showNetworkCities',
+        label: 'Miasta — sieć',
+        styleLayers: [LAYER_IDS.networkCityCircles, LAYER_IDS.networkCityLabels],
+      },
+      {
+        key: 'network-city-boundaries',
+        filter: 'showNetworkCityBoundaries',
+        label: 'Granice miast / obszary miejskie',
+        styleLayers: [
+          LAYER_IDS.networkCityBoundaryFill,
+          LAYER_IDS.networkCityBoundaryLines,
+        ],
+      },
+      {
+        key: 'network-facilities',
+        filter: 'showNetworkFacilities',
+        label: 'Centra danych i obiekty',
+        styleLayers: [LAYER_IDS.networkFacilityCircles],
+      },
+      {
+        key: 'network-ixps',
+        filter: 'showNetworkIxps',
+        label: 'Punkty wymiany (IXP)',
+        styleLayers: [LAYER_IDS.networkIxpCircles],
+      },
+    ] as const
+
+    const infrastructure = layersByCategory('infrastructure')
+    for (const item of expected) {
+      const definition = LAYER_BY_KEY[item.key]
+      expect(definition, item.key).toMatchObject({
+        key: item.key,
+        filter: item.filter,
+        label: item.label,
+        category: 'infrastructure',
+        styleLayers: item.styleLayers,
+      })
+      expect(definition.pending).toBeUndefined()
+      expect(definition.experimental).not.toBe(true)
+      expect(definition.title).toContain('dane źródłowe mogą być niepełne')
+      expect(definition.title).toContain('GeoNames')
+      expect(definition.title).toContain('PeeringDB')
+      expect(infrastructure).toContain(definition)
+      expect(visibleLayerCatalog(false)).toContain(definition)
+    }
+  })
+
+  it('keeps every network filter off by default and retains them when experimental layers are filtered', () => {
+    const filters = createDefaultMapFilters()
+    expect(filters.showNetworkCities).toBe(false)
+    expect(filters.showNetworkCityBoundaries).toBe(false)
+    expect(filters.showNetworkFacilities).toBe(false)
+    expect(filters.showNetworkIxps).toBe(false)
+
+    const filtered = filterExperimentalLayers(
+      {
+        ...filters,
+        showNetworkCities: true,
+        showNetworkFacilities: true,
+        showBtsClusters: true,
+      },
+      false,
+    )
+    expect(filtered.showNetworkCities).toBe(true)
+    expect(filtered.showNetworkFacilities).toBe(true)
+    expect(filtered.showBtsClusters).toBe(false)
   })
 })

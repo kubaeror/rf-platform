@@ -34,6 +34,15 @@ import {
 } from '@/features/linkouts/contextLinks'
 import { satellitePositionDetailRows } from '@/features/satellites/satellitePositions'
 import {
+  DECLARED_IXP_CAPACITY_NOTE,
+  NETWORK_ATTRIBUTION,
+  boundaryTypeLabel,
+  facilityStatusLabel,
+  facilityTypeLabel,
+  formatDeclaredGbps,
+  networkLocationPrecisionLabel,
+} from '@/features/network/network'
+import {
   EMPTY_VALUE,
   formatBearing,
   formatCount,
@@ -57,6 +66,7 @@ import {
 
 import { layerLabelForStyleLayer } from './layerCatalog'
 import { LAYER_IDS } from './mapLayers'
+import { NETWORK_CITY_LOCATION_WARNING } from './networkLayers'
 
 /** One translated label/value row in a map feature popup or details panel. */
 export interface FeatureDetail {
@@ -97,6 +107,29 @@ const LORAWAN_LOCATION_WARNING =
   'Lokalizacja publiczna opublikowana przez operatora sieci. Brak danych właściciela lub kontaktu.'
 const MESH_ATTRIBUTION_WARNING =
   'Dane: Meshtastic MQTT via MeshMap.net; MeshCore Map. Niepowiązane z projektami Meshtastic/MeshCore.'
+
+const NETWORK_CITY_LAYERS = new Set<string>([
+  LAYER_IDS.networkCityCircles,
+  LAYER_IDS.networkCityLabels,
+])
+const NETWORK_BOUNDARY_LAYERS = new Set<string>([
+  LAYER_IDS.networkCityBoundaryFill,
+  LAYER_IDS.networkCityBoundaryLines,
+])
+const NETWORK_FACILITY_LAYERS = new Set<string>([
+  LAYER_IDS.networkFacilityCircles,
+])
+const NETWORK_IXP_LAYERS = new Set<string>([LAYER_IDS.networkIxpCircles])
+
+/** Whether a style layer belongs to the Wave 6 Europe network layer family. */
+export function isNetworkLayer(layerId: string): boolean {
+  return (
+    NETWORK_CITY_LAYERS.has(layerId) ||
+    NETWORK_BOUNDARY_LAYERS.has(layerId) ||
+    NETWORK_FACILITY_LAYERS.has(layerId) ||
+    NETWORK_IXP_LAYERS.has(layerId)
+  )
+}
 
 const NETWORK_SITE_LAYERS = new Set<string>([LAYER_IDS.networkSiteCircles])
 const HOTSPOT_LAYERS = new Set<string>([LAYER_IDS.externalSiteCircles])
@@ -371,6 +404,51 @@ function valueOrEmpty(value: unknown): string {
   return textValue(value) ?? EMPTY_VALUE
 }
 
+function countValue(value: unknown): string {
+  const count = numericValue(value)
+  if (count === null || count < 0) {
+    return EMPTY_VALUE
+  }
+
+  return formatCount(Math.trunc(count))
+}
+
+/**
+ * Render the self-reported PeeringDB IXP capacity and optional port counts.
+ * The caveat is always attached so the value is never read as measured
+ * traffic or backbone capacity.
+ */
+function declaredCapacityLabel(
+  speedMbps: unknown,
+  portCount?: unknown,
+  operationalSpeedMbps?: unknown,
+  operationalPortCount?: unknown,
+): string {
+  const parts: string[] = []
+  const speed = numericValue(speedMbps)
+  if (speed !== null) {
+    parts.push(formatDeclaredGbps(speed))
+  }
+
+  const ports = numericValue(portCount)
+  if (ports !== null) {
+    const operationalPorts = numericValue(operationalPortCount)
+    const portSuffix =
+      operationalPorts === null
+        ? ''
+        : ` (operacyjne: ${formatCount(operationalPorts)})`
+    parts.push(`porty: ${formatCount(ports)}${portSuffix}`)
+  }
+
+  const operationalSpeed = numericValue(operationalSpeedMbps)
+  if (operationalSpeed !== null) {
+    parts.push(`operacyjna: ${formatDeclaredGbps(operationalSpeed)}`)
+  }
+
+  const value = parts.length > 0 ? parts.join(' · ') : EMPTY_VALUE
+  return `${value} — ${DECLARED_IXP_CAPACITY_NOTE}`
+}
+
 function enumValue(
   value: unknown,
   labels: Record<string, string>,
@@ -482,6 +560,109 @@ function rowsForLayer(
   layerId: string,
   properties: Record<string, unknown>,
 ): FeatureDetail[] | null {
+  if (NETWORK_CITY_LAYERS.has(layerId)) {
+    return [
+      { label: 'Kraj', value: valueOrEmpty(properties.country_code) },
+      { label: 'Populacja', value: countValue(properties.population) },
+      { label: 'Obiekty', value: countValue(properties.facility_count) },
+      { label: 'IXP', value: countValue(properties.ixp_count) },
+      {
+        label: 'Deklarowana pojemność IXP',
+        value: declaredCapacityLabel(
+          properties.declared_ixp_speed_mbps,
+          properties.declared_ixp_port_count,
+        ),
+      },
+      { label: 'Źródła', value: NETWORK_ATTRIBUTION },
+    ]
+  }
+
+  if (NETWORK_BOUNDARY_LAYERS.has(layerId)) {
+    const code = firstText(properties, [
+      'admin_code',
+      'nuts_code',
+      'lau_code',
+      'teryt_code',
+      'boundary_id',
+      'city_id',
+    ])
+    return [
+      {
+        label: 'Typ granicy',
+        value: boundaryTypeLabel(properties.boundary_type),
+      },
+      { label: 'Kod', value: code ?? EMPTY_VALUE },
+      { label: 'Kraj', value: valueOrEmpty(properties.country_code) },
+      { label: 'Źródło', value: valueOrEmpty(properties.source_key) },
+    ]
+  }
+
+  if (NETWORK_FACILITY_LAYERS.has(layerId)) {
+    return [
+      {
+        label: 'Operator',
+        value: valueOrEmpty(
+          properties.operator_name ?? properties.operator,
+        ),
+      },
+      { label: 'Miasto', value: valueOrEmpty(properties.city_name) },
+      { label: 'Kraj', value: valueOrEmpty(properties.country_code) },
+      { label: 'Typ', value: facilityTypeLabel(properties.facility_type) },
+      { label: 'Status', value: facilityStatusLabel(properties.status) },
+      {
+        label: 'Lokalizacja',
+        value: networkLocationPrecisionLabel(
+          properties.location_precision,
+        ),
+      },
+      {
+        label: 'Sieci/IXP/Carrierzy',
+        value:
+          `Sieci: ${countValue(properties.net_count)} · ` +
+          `IXP: ${countValue(properties.ix_count)} · ` +
+          `Carrierzy: ${countValue(properties.carrier_count)}`,
+      },
+      {
+        label: 'Deklarowana pojemność IXP',
+        value: declaredCapacityLabel(
+          properties.declared_ixp_speed_mbps,
+          properties.declared_ixp_port_count,
+        ),
+      },
+    ]
+  }
+
+  if (NETWORK_IXP_LAYERS.has(layerId)) {
+    return [
+      {
+        label: 'Operator',
+        value: valueOrEmpty(
+          properties.operator_name ?? properties.operator,
+        ),
+      },
+      { label: 'Miasto', value: valueOrEmpty(properties.city_name) },
+      { label: 'Kraj', value: valueOrEmpty(properties.country_code) },
+      { label: 'Status', value: facilityStatusLabel(properties.status) },
+      {
+        label: 'Lokalizacja',
+        value: networkLocationPrecisionLabel(
+          properties.location_precision,
+        ),
+      },
+      { label: 'Sieci', value: countValue(properties.net_count) },
+      { label: 'Obiekty', value: countValue(properties.fac_count) },
+      {
+        label: 'Deklarowana pojemność portów IXP',
+        value: declaredCapacityLabel(
+          properties.declared_speed_mbps,
+          properties.declared_port_count,
+          properties.operational_speed_mbps,
+          properties.operational_port_count,
+        ),
+      },
+    ]
+  }
+
   if (NETWORK_SITE_LAYERS.has(layerId)) {
     return [
       { label: 'Kategoria', value: valueOrEmpty(properties.site_category) },
@@ -1152,7 +1333,23 @@ export function buildFeaturePopupHtml(
     warnings.push(MESH_ATTRIBUTION_WARNING)
   }
 
+  if (
+    (NETWORK_FACILITY_LAYERS.has(layerId) ||
+      NETWORK_IXP_LAYERS.has(layerId)) &&
+    textValue(properties.location_precision)?.toUpperCase() === 'CITY'
+  ) {
+    warnings.push(NETWORK_CITY_LOCATION_WARNING)
+  }
+
+  const networkName = isNetworkLayer(layerId)
+    ? textValue(properties.name)
+    : null
+  const title = NETWORK_CITY_LAYERS.has(layerId)
+    ? 'Miasto — sieć'
+    : networkName ?? undefined
+
   return renderFeaturePopupHtml(details, {
+    ...(title === undefined ? {} : { title }),
     warnings,
     point: options.point ?? null,
     zoom: options.zoom,
@@ -1187,6 +1384,12 @@ const LAYER_TITLES: Record<string, string> = {
   [LAYER_IDS.broadcastDvbSiteCircles]: 'Stacja DVB-T',
   [LAYER_IDS.amateurNodeCircles]: 'Przemiennik PZK',
   [LAYER_IDS.atlasProbeCircles]: 'Sonda RIPE Atlas',
+  [LAYER_IDS.networkCityCircles]: 'Miasto — sieć',
+  [LAYER_IDS.networkCityLabels]: 'Miasto — sieć',
+  [LAYER_IDS.networkCityBoundaryFill]: 'Granica miasta',
+  [LAYER_IDS.networkCityBoundaryLines]: 'Granica miasta',
+  [LAYER_IDS.networkFacilityCircles]: 'Obiekt sieciowy',
+  [LAYER_IDS.networkIxpCircles]: 'Punkt wymiany (IXP)',
   [LAYER_IDS.cellSiteCircles]: 'Stacja bazowa OpenCelliD',
   [LAYER_IDS.satellitePositionCircles]: 'Satelita',
   [LAYER_IDS.liveRepeaterCircles]: 'Przemiennik',
@@ -1275,6 +1478,9 @@ function subtitleForLayer(
 ): string | undefined {
   const status = textValue(properties.status)
   if (status !== null) {
+    if (NETWORK_FACILITY_LAYERS.has(layerId) || NETWORK_IXP_LAYERS.has(layerId)) {
+      return facilityStatusLabel(status)
+    }
     if (STATUS_GROUPS[layerId]) {
       return translated(STATUS_GROUPS[layerId]!, status)
     }
@@ -1336,6 +1542,13 @@ function subtitleForLayer(
     const category = textValue(properties.category)
     if (category !== null) {
       return enumValue(category, OSM_CATEGORY_LABELS)
+    }
+  }
+
+  if (NETWORK_BOUNDARY_LAYERS.has(layerId)) {
+    const boundaryType = textValue(properties.boundary_type)
+    if (boundaryType !== null) {
+      return boundaryTypeLabel(boundaryType)
     }
   }
 

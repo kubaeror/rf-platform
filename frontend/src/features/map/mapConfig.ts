@@ -145,4 +145,8 @@ export const SOURCE_IDS = {
   btsSites: 'bts_sites',
   btsClusters: 'bts_clusters',
   satellitePositions: 'satellite_positions',
+  networkCities: 'network-cities',
+  networkCityBoundaries: 'network-city-boundaries',
+  networkFacilities: 'network-facilities',
+  networkIxps: 'network-ixps',
 } as const

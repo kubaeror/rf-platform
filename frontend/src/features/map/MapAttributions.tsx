@@ -73,6 +73,19 @@ import {
 } from './MapUiProvider'
 import { HOTSPOT_LICENSE } from './mapFeatureDetails'
 import type { MapFilters } from './mapUiState'
+import {
+  NETWORK_GEOGRAPHIC_SOURCE_LINKS,
+  NETWORK_GHSL_ATTRIBUTION,
+  NETWORK_GISCO_ATTRIBUTION,
+  NETWORK_GISCO_NONCOMMERCIAL_NOTE,
+  NETWORK_GEONAMES_ATTRIBUTION,
+  NETWORK_OSM_ATTRIBUTION,
+  NETWORK_PEERINGDB_ATTRIBUTION,
+  NETWORK_PEERINGDB_AUP_NOTE,
+  NETWORK_PEERINGDB_AUP_URL,
+  NETWORK_OPERATOR_SOURCE_LINKS,
+  NETWORK_WIKIDATA_ATTRIBUTION,
+} from './networkLayers'
 
 const UKE_URL = 'https://www.uke.gov.pl/'
 const OPENSTREETMAP_COPYRIGHT_URL = 'https://www.openstreetmap.org/copyright'
@@ -421,6 +434,78 @@ export function activeMapAttributions(
       links: [
         { label: 'MeshMap.net', href: MESH_MAP_URL },
         { label: 'MeshCore Map', href: MESH_CORE_MAP_URL },
+      ],
+    })
+  }
+
+  const networkGeographicActive =
+    filters.showNetworkCities || filters.showNetworkCityBoundaries
+  const networkInfrastructureActive =
+    filters.showNetworkFacilities || filters.showNetworkIxps
+
+  if (current && networkGeographicActive) {
+    push({
+      id: 'network-geonames',
+      title: 'GeoNames',
+      text: NETWORK_GEONAMES_ATTRIBUTION,
+      license: 'CC BY 4.0',
+      links: [
+        { label: 'GeoNames', href: NETWORK_GEOGRAPHIC_SOURCE_LINKS.geonames },
+      ],
+    })
+    push({
+      id: 'network-ghsl',
+      title: 'GHSL UCDB',
+      text: NETWORK_GHSL_ATTRIBUTION,
+      license: 'CC BY 4.0',
+      links: [
+        { label: 'GHSL UCDB', href: NETWORK_GEOGRAPHIC_SOURCE_LINKS.ghsl },
+      ],
+    })
+    push({
+      id: 'network-gisco',
+      title: 'Eurostat/GISCO',
+      text: `${NETWORK_GISCO_ATTRIBUTION}. ${NETWORK_GISCO_NONCOMMERCIAL_NOTE}`,
+      links: [
+        {
+          label: 'Eurostat/GISCO',
+          href: NETWORK_GEOGRAPHIC_SOURCE_LINKS.gisco,
+        },
+      ],
+    })
+  }
+
+  if (current && networkInfrastructureActive) {
+    push({
+      id: 'network-peeringdb',
+      title: NETWORK_PEERINGDB_ATTRIBUTION,
+      text: `${NETWORK_PEERINGDB_ATTRIBUTION}. ${NETWORK_PEERINGDB_AUP_NOTE}.`,
+      links: [
+        { label: 'PeeringDB — AUP', href: NETWORK_PEERINGDB_AUP_URL },
+      ],
+    })
+    push({
+      id: 'network-wikidata',
+      title: 'Wikidata',
+      text: `${NETWORK_WIKIDATA_ATTRIBUTION}.`,
+      license: 'CC0',
+      links: [
+        { label: 'Wikidata', href: NETWORK_OPERATOR_SOURCE_LINKS.wikidata },
+      ],
+    })
+  }
+
+  if (current && (networkGeographicActive || networkInfrastructureActive)) {
+    push({
+      id: 'network-osm',
+      title: 'OpenStreetMap',
+      text: NETWORK_OSM_ATTRIBUTION,
+      license: 'ODbL',
+      links: [
+        {
+          label: 'OpenStreetMap — prawa autorskie',
+          href: NETWORK_GEOGRAPHIC_SOURCE_LINKS.osm,
+        },
       ],
     })
   }

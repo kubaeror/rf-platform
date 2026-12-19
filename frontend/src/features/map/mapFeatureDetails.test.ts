@@ -1,13 +1,23 @@
 import { describe, expect, it } from 'vitest'
 
+import { formatCount } from '@/lib/format'
+import {
+  DECLARED_IXP_CAPACITY_NOTE,
+  NETWORK_ATTRIBUTION,
+} from '@/features/network/network'
+
 import { LAYER_IDS } from './mapLayers'
 import {
   buildFeatureDetail,
   buildFeaturePopupHtml,
   buildFeatureSummary,
+  isNetworkLayer,
   renderFeaturePopupHtml,
   withPopupContextLinks,
 } from './mapFeatureDetails'
+import {
+  NETWORK_CITY_LOCATION_WARNING,
+} from './networkLayers'
 
 function detailMap(
   layerId: string,
@@ -700,6 +710,228 @@ describe('buildFeaturePopupHtml', () => {
   })
 })
 
+describe('network feature details', () => {
+  it('detects every network style layer', () => {
+    for (const layerId of [
+      LAYER_IDS.networkCityCircles,
+      LAYER_IDS.networkCityLabels,
+      LAYER_IDS.networkCityBoundaryFill,
+      LAYER_IDS.networkCityBoundaryLines,
+      LAYER_IDS.networkFacilityCircles,
+      LAYER_IDS.networkIxpCircles,
+    ]) {
+      expect(isNetworkLayer(layerId), layerId).toBe(true)
+    }
+    expect(isNetworkLayer(LAYER_IDS.stationCircles)).toBe(false)
+    expect(isNetworkLayer('unknown')).toBe(false)
+  })
+
+  it('renders city network rows with declared capacity, note and attributions', () => {
+    const properties = {
+      city_id: 7,
+      name: 'Testowo',
+      country_code: 'PL',
+      population: 1200000,
+      facility_count: 12,
+      ixp_count: 3,
+      declared_ixp_speed_mbps: 140000,
+      raw: 'SHOULD_NOT_LEAK',
+      contact_email: 'secret@example.test',
+    }
+
+    expect(
+      detailMap(LAYER_IDS.networkCityCircles, properties),
+    ).toEqual({
+      Kraj: 'PL',
+      Populacja: formatCount(1_200_000),
+      Obiekty: '12',
+      IXP: '3',
+      'Deklarowana pojemność IXP': `140 Gb/s — ${DECLARED_IXP_CAPACITY_NOTE}`,
+      Źródła: NETWORK_ATTRIBUTION,
+    })
+
+    const html = buildFeaturePopupHtml(
+      LAYER_IDS.networkCityCircles,
+      properties,
+      { point: { lat: 52.2297, lon: 21.0122 }, zoom: 8 },
+    )
+    expect(html).toContain(
+      '<p class="rf-popup__title">Miasto — sieć</p>',
+    )
+    expect(html).toContain('<dt>Kraj</dt><dd>PL</dd>')
+    expect(html).toContain(`<dt>Populacja</dt><dd>${formatCount(1_200_000)}</dd>`)
+    expect(html).toContain('<dt>Obiekty</dt><dd>12</dd>')
+    expect(html).toContain('<dt>IXP</dt><dd>3</dd>')
+    expect(html).toContain('140 Gb/s')
+    expect(html).toContain(DECLARED_IXP_CAPACITY_NOTE)
+    expect(html).toContain(NETWORK_ATTRIBUTION)
+    expect(html).not.toContain('SHOULD_NOT_LEAK')
+    expect(html).not.toContain('secret@example.test')
+    expect(html).not.toContain('rf-popup__raw')
+    expect(html).not.toContain('href="/network')
+    expect(html).not.toContain('raw')
+  })
+
+  it('renders boundary network rows with translated boundary type', () => {
+    const details = detailMap(LAYER_IDS.networkCityBoundaryFill, {
+      boundary_id: 44,
+      city_id: 7,
+      name: 'Testowo',
+      country_code: 'PL',
+      boundary_type: 'URBAN_AREA',
+      source_key: 'GHSL_UCDB',
+    })
+
+    expect(details).toEqual({
+      'Typ granicy': 'Obszar miejski',
+      Kod: '44',
+      Kraj: 'PL',
+      Źródło: 'GHSL_UCDB',
+    })
+    expect(detailMap(LAYER_IDS.networkCityBoundaryLines, {
+      boundary_type: 'METRO',
+    })['Typ granicy']).toBe('Obszar metropolitalny')
+  })
+
+  it('renders facility rows, location labels and CITY precision warning', () => {
+    const properties = {
+      facility_id: 9,
+      name: 'Test Data Center A',
+      operator_name: 'AS64500 Test Network',
+      city_id: 7,
+      city_name: 'Testowo',
+      country_code: 'PL',
+      facility_type: 'DATACENTER',
+      status: 'ACTIVE',
+      location_precision: 'CITY',
+      net_count: 10,
+      ix_count: 2,
+      carrier_count: 4,
+      declared_ixp_speed_mbps: 140000,
+      declared_ixp_port_count: 2,
+      raw: 'PRIVATE',
+    }
+
+    const details = detailMap(LAYER_IDS.networkFacilityCircles, properties)
+    expect(details).toMatchObject({
+      Operator: 'AS64500 Test Network',
+      Miasto: 'Testowo',
+      Kraj: 'PL',
+      Typ: 'Centrum danych',
+      Status: 'Aktywne',
+      Lokalizacja: 'Miasto',
+      'Sieci/IXP/Carrierzy': 'Sieci: 10 · IXP: 2 · Carrierzy: 4',
+    })
+    expect(details['Deklarowana pojemność IXP']).toContain('140 Gb/s')
+    expect(details['Deklarowana pojemność IXP']).toContain('porty: 2')
+    expect(details['Deklarowana pojemność IXP']).toContain(
+      DECLARED_IXP_CAPACITY_NOTE,
+    )
+
+    const html = buildFeaturePopupHtml(
+      LAYER_IDS.networkFacilityCircles,
+      properties,
+    )
+    expect(html).toContain(NETWORK_CITY_LOCATION_WARNING)
+    expect(html).not.toContain('PRIVATE')
+    expect(html).not.toContain('rf-popup__raw')
+
+    const exact = detailMap(LAYER_IDS.networkFacilityCircles, {
+      ...properties,
+      location_precision: 'EXACT_PUBLIC',
+    })
+    expect(exact.Lokalizacja).toBe('Dokładna publiczna')
+    expect(
+      buildFeaturePopupHtml(LAYER_IDS.networkFacilityCircles, {
+        ...properties,
+        location_precision: 'EXACT_PUBLIC',
+      }),
+    ).not.toContain(NETWORK_CITY_LOCATION_WARNING)
+
+    const unknown = detailMap(LAYER_IDS.networkFacilityCircles, {
+      location_precision: 'UNKNOWN',
+    })
+    expect(unknown.Lokalizacja).toBe('Nieznana')
+  })
+
+  it('renders IXP rows with declared/operational capacity, ports, warning and note', () => {
+    const properties = {
+      ixp_id: 3,
+      name: 'TEST-IX-A',
+      operator_name: 'Test IX Operator',
+      city_id: 7,
+      city_name: 'Testowo',
+      country_code: 'PL',
+      status: 'ACTIVE',
+      location_precision: 'CITY',
+      net_count: 20,
+      fac_count: 1,
+      declared_speed_mbps: 140000,
+      operational_speed_mbps: 100000,
+      declared_port_count: 2,
+      operational_port_count: 1,
+      rs_peer_port_count: 1,
+      raw: 'PRIVATE',
+    }
+
+    const details = detailMap(LAYER_IDS.networkIxpCircles, properties)
+    expect(details).toMatchObject({
+      Operator: 'Test IX Operator',
+      Miasto: 'Testowo',
+      Kraj: 'PL',
+      Status: 'Aktywne',
+      Lokalizacja: 'Miasto',
+      Sieci: '20',
+      Obiekty: '1',
+    })
+    const capacity = details['Deklarowana pojemność portów IXP']
+    expect(capacity).toContain('140 Gb/s')
+    expect(capacity).toContain('100 Gb/s')
+    expect(capacity).toContain('porty: 2')
+    expect(capacity).toContain('operacyjne: 1')
+    expect(capacity).toContain(DECLARED_IXP_CAPACITY_NOTE)
+
+    const html = buildFeaturePopupHtml(LAYER_IDS.networkIxpCircles, properties)
+    expect(html).toContain(NETWORK_CITY_LOCATION_WARNING)
+    expect(html).not.toContain('PRIVATE')
+    expect(html).not.toContain('rf-popup__raw')
+    expect(html).not.toContain('href="/network')
+  })
+
+  it('hides absent values with an em dash and never leaks unknown raw enum codes', () => {
+    const facility = detailMap(LAYER_IDS.networkFacilityCircles, {
+      facility_type: 'MYSTERY_TYPE',
+      status: 'MYSTERY_STATUS',
+      location_precision: 'MYSTERY_PRECISION',
+    })
+    expect(facility.Typ).toBe('Nieznana wartość')
+    expect(facility.Status).toBe('Nieznana wartość')
+    expect(facility.Lokalizacja).toBe('Nieznana wartość')
+    expect(JSON.stringify(facility)).not.toContain('MYSTERY')
+    expect(facility.Operator).toBe('—')
+    expect(facility.Miasto).toBe('—')
+  })
+
+  it('uses Polish fallback summary titles and subtitles for network layers', () => {
+    expect(
+      buildFeatureSummary(LAYER_IDS.networkCityCircles, {}, [21, 52]),
+    ).toMatchObject({ title: 'Miasto — sieć' })
+    expect(
+      buildFeatureSummary(
+        LAYER_IDS.networkFacilityCircles,
+        { status: 'ACTIVE' },
+        [21, 52],
+      ).title,
+    ).toBe('Obiekt sieciowy')
+    expect(
+      buildFeatureSummary(
+        LAYER_IDS.networkFacilityCircles,
+        { status: 'ACTIVE' },
+        [21, 52],
+      ).subtitle,
+    ).toBe('Aktywne')
+  })
+})
 
 describe('context links in popups', () => {
   it('renders safe external links for a popup with a point', () => {
