@@ -52,13 +52,30 @@ code_lines() {
 
 uses_http_client() {
   local file="$1"
-  code_lines "$file" | grep -Eq \
-    'reqwest::(Client|ClientBuilder|get|post|put|delete|patch|Request|Response|header|StatusCode|Method|redirect|blocking)|use[[:space:]]+reqwest|ureq::|hyper::|HttpClient|http_client|TcpStream::connect|https?://'
+  code_lines "$file" | grep -E \
+    'reqwest::(Client|ClientBuilder|get|post|put|delete|patch|Request|Response|header|StatusCode|Method|redirect|blocking)|use[[:space:]]+reqwest|ureq::|hyper::|HttpClient|http_client|TcpStream::connect|https?://' >/dev/null
 }
 
 uses_fetch_runtime() {
   local file="$1"
-  code_lines "$file" | grep -Eq 'fetch_runtime|fetch_cache'
+  code_lines "$file" | grep -E 'fetch_runtime|fetch_cache' >/dev/null
+}
+
+# Actual invocation of an item from the shared `http_cache` wrapper. Comments
+# and string literals are stripped so merely mentioning the helper is rejected.
+uses_shared_http_cache() {
+  local file="$1"
+  code_lines "$file" \
+    | sed -E 's/"[^"]*"/""/g; s/'"'"'[^'"'"']*'"'"'/'"'"''"'"'/g' \
+    | grep -E 'http_cache::[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(' >/dev/null
+}
+
+# The shared wrapper must exist and itself implement the fetch_runtime /
+# fetch_cache contract (budget, conditional validators, record_*).
+shared_http_cache_helper_valid() {
+  local helper="$1"
+  [[ -f "$helper" ]] || return 1
+  code_lines "$helper" | grep -E     'fetch_runtime::(reserve_budget|conditional_headers|record_success|record_not_modified|record_error)|fetch_cache' >/dev/null
 }
 
 check_root() {
@@ -75,6 +92,12 @@ check_root() {
     "backend/crates/uke-ingestor/src/sources"
     "backend/crates/watchdog-bot/src"
   )
+
+  local helper_file="$root/backend/crates/worker-runtime/src/sources/http_cache.rs"
+  local helper_valid=0
+  if shared_http_cache_helper_valid "$helper_file"; then
+    helper_valid=1
+  fi
 
   shopt -s nullglob
   for rel in "${scan_dirs[@]}"; do
@@ -93,8 +116,16 @@ check_root() {
           ;;
       esac
       if uses_http_client "$file" && ! uses_fetch_runtime "$file"; then
-        echo "worker cache policy failed: $file uses HTTP without fetch_runtime/fetch_cache (add cache/budget/record_* or an explicit allowlist entry)" >&2
-        failed=1
+        if uses_shared_http_cache "$file"; then
+          if (( helper_valid == 1 )); then
+            continue
+          fi
+          echo "worker cache policy failed: $file uses HTTP via http_cache but $helper_file is missing or lacks fetch_runtime/fetch_cache (budget/conditional/record_*)" >&2
+          failed=1
+        else
+          echo "worker cache policy failed: $file uses HTTP without fetch_runtime/fetch_cache (add cache/budget/record_* or an explicit allowlist entry)" >&2
+          failed=1
+        fi
       fi
     done
   done
@@ -121,6 +152,22 @@ self_test() {
     "$tmp/backend/crates/uke-ingestor/src" \
     "$tmp/backend/crates/watchdog-bot/src"
 
+  cat >"$tmp/backend/crates/worker-runtime/src/sources/http_cache.rs" <<'RS'
+pub fn cached() -> isize {
+    let _ = fetch_runtime::reserve_budget;
+    0
+}
+RS
+  cat >"$tmp/backend/crates/worker-runtime/src/sources/shared_helper_http.rs" <<'RS'
+use reqwest::Client;
+use crate::sources::http_cache;
+
+pub async fn run() -> isize {
+    let _ = http_cache::last_success_at(0);
+    let _ = Client::new();
+    0
+}
+RS
   cat >"$tmp/backend/crates/worker-runtime/src/sources/good_http.rs" <<'RS'
 use reqwest::Client;
 pub async fn run() -> isize {
@@ -205,6 +252,64 @@ RS
     fi
     rm -f "$tmp/$rel"
   done
+
+  local helper_file="$tmp/backend/crates/worker-runtime/src/sources/http_cache.rs"
+  local helper_content='pub fn cached() -> isize {
+    let _ = fetch_runtime::reserve_budget;
+    0
+}'
+  local bad_output=""
+
+  # Merely mentioning the helper (unused import, comment, or string) is not
+  # enough: the module must actually invoke an http_cache item.
+  cat >"$tmp/backend/crates/worker-runtime/src/sources/mention_only.rs" <<'RS'
+use reqwest::Client;
+use crate::sources::http_cache;
+// http_cache::last_success_at(pool)
+pub fn mention_only() -> isize {
+    let _ = "http_cache::last_success_at(pool)";
+    let _ = Client::new();
+    0
+}
+RS
+  if bad_output="$(check_root "$tmp" 2>&1)"; then
+    echo "self-test failed: module merely mentioning http_cache was not rejected" >&2
+    failed=1
+  elif [[ "$bad_output" != *"mention_only.rs"* ]]; then
+    echo "self-test failed: mention-only rejection did not name module: $bad_output" >&2
+    failed=1
+  fi
+  rm -f "$tmp/backend/crates/worker-runtime/src/sources/mention_only.rs"
+
+  # A shared-helper HTTP module is rejected while the helper file is missing.
+  rm -f "$helper_file"
+  if bad_output="$(check_root "$tmp" 2>&1)"; then
+    echo "self-test failed: missing http_cache helper was not rejected" >&2
+    failed=1
+  elif [[ "$bad_output" != *"shared_helper_http.rs"* ]]; then
+    echo "self-test failed: missing-helper rejection did not name module: $bad_output" >&2
+    failed=1
+  fi
+
+  # The helper must itself use fetch_runtime/fetch_cache (not just exist).
+  cat >"$helper_file" <<'RS'
+// fetch_runtime::reserve_budget
+pub fn cached() -> isize {
+    0
+}
+RS
+  if bad_output="$(check_root "$tmp" 2>&1)"; then
+    echo "self-test failed: http_cache helper lacking fetch_runtime was not rejected" >&2
+    failed=1
+  elif [[ "$bad_output" != *"shared_helper_http.rs"* ]]; then
+    echo "self-test failed: invalid-helper rejection did not name module: $bad_output" >&2
+    failed=1
+  fi
+  printf '%s\n' "$helper_content" >"$helper_file"
+  if ! check_root "$tmp" >/dev/null 2>&1; then
+    echo "self-test failed: restored valid helper fixture was rejected" >&2
+    failed=1
+  fi
 
   rm -rf "$tmp"
   if (( failed != 0 )); then
