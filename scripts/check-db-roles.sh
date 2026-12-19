@@ -98,7 +98,9 @@ DECLARE
         'external_seabed_habitats',
         'infra_atlas_probe',
         'cell_sites',
-        'bts_sites', 'bts_site_members', 'bts_site_aliases'
+        'bts_sites', 'bts_site_members', 'bts_site_aliases',
+        'geo_countries', 'network_cities', 'network_city_external_refs',
+        'network_city_boundaries'
     ];
     watchdog_dml_tables text[] := ARRAY[
         'watchdogs', 'alert_events', 'alert_scan_state'
@@ -141,7 +143,9 @@ DECLARE
     -- Append-only history: INSERT and DELETE (retention) but never UPDATE.
     bts_matcher_append_tables text[] := ARRAY['bts_site_events'];
     api_read_only_tables text[] := ARRAY[
-        'bts_site_aliases', 'bts_site_events', 'backup_runs'
+        'bts_site_aliases', 'bts_site_events', 'backup_runs',
+        'geo_countries', 'network_cities', 'network_city_external_refs',
+        'network_city_boundaries'
     ];
     -- 0052 append-only audit log: rf_api may SELECT and INSERT only, never
     -- UPDATE/DELETE/TRUNCATE.

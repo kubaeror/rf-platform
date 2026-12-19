@@ -3010,4 +3010,102 @@ BEGIN
   END;
 END $$;
 
+-- 0061 Europe-wide cities and boundaries: closed seed, valid city/boundary
+-- inserts, blank city key rejection, boundary type allowlist, and FK guards
+-- for country codes and deleting a country with existing city rows.
+DO $$
+DECLARE
+  v_city_id bigint;
+  v_boundary_id bigint;
+BEGIN
+  INSERT INTO source_catalog (
+      key, name, category, license, attribution, terms_url, privacy_review,
+      enabled, auth_mode, key_free, license_status, data_freshness
+  ) VALUES (
+      'GEONAMES', 'GeoNames cities', 'NETWORK_INFRA', 'CC BY 4.0',
+      '© GeoNames (https://www.geonames.org/)', 'https://www.geonames.org/',
+      'Brak danych osobowych; publiczne nazwy miejscowości, współrzędne, populacja i strefa czasowa; bez nazw użytkowników.',
+      true, 'FREE_NO_KEY', true, 'approved', 'WEEKLY'
+  )
+  ON CONFLICT (key) DO NOTHING;
+
+  IF (SELECT count(*) FROM geo_countries) <> 50 THEN
+    RAISE EXCEPTION 'geo_countries must seed 50 countries';
+  END IF;
+
+  INSERT INTO network_cities (
+      country_code, city_key, name, normalized_name, location,
+      population, population_year, timezone, source_key, external_id
+  ) VALUES (
+      'PL', 'pl:check-city', 'Warszawa', 'warszawa',
+      ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography,
+      1790651, 2021, 'Europe/Warsaw', 'GEONAMES', 'check-city'
+  )
+  RETURNING id INTO v_city_id;
+
+  BEGIN
+    INSERT INTO network_cities (
+        country_code, city_key, name, normalized_name, location,
+        source_key, external_id
+    ) VALUES (
+        'PL', '   ', 'Blank key', 'blank-key',
+        ST_SetSRID(ST_MakePoint(21.0, 52.0), 4326)::geography,
+        'GEONAMES', 'blank-city-key'
+    );
+    RAISE EXCEPTION 'blank network_cities.city_key accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_cities (
+        country_code, city_key, name, normalized_name, location,
+        source_key, external_id
+    ) VALUES (
+        'XX', 'xx:unknown-country', 'Unknown', 'unknown',
+        ST_SetSRID(ST_MakePoint(0.0, 0.0), 4326)::geography,
+        'GEONAMES', 'unknown-country'
+    );
+    RAISE EXCEPTION 'unknown network_cities.country_code XX accepted';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_city_boundaries (
+      city_id, source_key, external_id, boundary_type, name, country_code, geom
+  ) VALUES (
+      v_city_id, 'GEONAMES', 'check-boundary', 'ADMIN', 'Warszawa', 'PL',
+      ST_GeomFromText(
+          'MULTIPOLYGON(((20.8 52.0, 21.3 52.0, 21.3 52.4, 20.8 52.4, 20.8 52.0)))',
+          4326
+      )
+  )
+  RETURNING id INTO v_boundary_id;
+  IF v_boundary_id IS NULL THEN
+    RAISE EXCEPTION 'valid MultiPolygon boundary insert returned no id';
+  END IF;
+
+  BEGIN
+    INSERT INTO network_city_boundaries (
+        city_id, source_key, external_id, boundary_type, name, country_code, geom
+    ) VALUES (
+        v_city_id, 'GEONAMES', 'check-boundary-invalid', 'X', 'Warszawa', 'PL',
+        ST_GeomFromText(
+            'MULTIPOLYGON(((20.8 52.0, 21.3 52.0, 21.3 52.4, 20.8 52.4, 20.8 52.0)))',
+            4326
+        )
+    );
+    RAISE EXCEPTION 'boundary_type X accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    DELETE FROM geo_countries WHERE code = 'PL';
+    RAISE EXCEPTION 'deleting geo_countries PL with existing city accepted';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+END $$;
+
 ROLLBACK;

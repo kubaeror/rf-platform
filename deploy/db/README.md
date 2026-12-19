@@ -795,3 +795,43 @@ and nine public alert keys as migration 0051, but bounds `entity_id` with
   integration test inserts an oversized title/entity id and verifies the
   NOTIFY payload is truncated and under 8 KB. No tables, sequences, or roles
   are added.
+
+## Network cities and boundaries (migration 0061)
+
+Migration `0061_network_cities.sql` adds the Europe-wide geography reference
+schema:
+
+- `geo_countries` is the closed seed of exactly 50 countries (`code char(2)`
+  primary key, `iso3 char(3)` unique, Polish/English names, `region` allowlist
+  `EU`/`EEA`/`OTHER_EUROPE`, `eu_member`, `in_scope` defaulting to true).
+  `iso3` and `code` must be uppercase two-/three-letter codes; adding a country
+  requires a migration.
+- `network_cities` stores canonical city rows with country FK, unique
+  `city_key`, name/normalized name checks, `location geography(Point,4326)`,
+  optional population (`>= 0`), population year (`1800..2100`), timezone,
+  unique `(source_key, external_id)`, source provenance, active flag, and
+  `updated_at` via `set_updated_at()`. `network_city_external_refs` maps
+  upstream refs (`CITY`/`BOUNDARY`/`URBAN_AREA`) with matched-by and confidence
+  allowlists and cascades when the city is deleted. `network_city_boundaries`
+  stores `MultiPolygon(4326)` boundaries (`ADMIN`/`URBAN_AREA`/`METRO`/
+  `MUNICIPALITY`) with optional admin/NUTS/LAU/TERYT codes, population/area
+  checks, unique `(source_key, external_id, boundary_type)`, nullable city FK
+  (`ON DELETE SET NULL`), and its own `updated_at` trigger.
+- Indexes: GiST on `network_cities.location` and
+  `network_city_boundaries.geom`; plus `network_cities_country_idx`
+  (`country_code, active`), `network_cities_normalized_idx`,
+  `network_cities_source_idx`, `network_city_external_refs_city_idx`,
+  `network_city_boundaries_city_idx`, and
+  `network_city_boundaries_country_idx` (`country_code, boundary_type`).
+- Grants: all four tables are owner/CLI-written read-only reference tables.
+  The migration uses guarded `pg_roles` blocks to revoke PUBLIC and revoke
+  every service role, then grants `SELECT` only to `rf_api` and `rf_backup`;
+  `rf_ingestor`, `rf_live`, `rf_watchdog`, `rf_maint`, and `rf_bts_matcher`
+  have no privileges on the tables. `scripts/bootstrap-db-roles.sh` narrows
+  the generic `rf_api` DML loop to `SELECT` on these tables and
+  `scripts/check-db-roles.sh` pins them in `api_read_only_tables` and
+  `worker_runtime_tables` (explicit `rf_live` denial). No new roles are
+  created. `check-schema.sql` and `check-constraints.sql` pin the tables,
+  columns, constraints, indexes, triggers, geometry types, country seed, and
+  rejection of blank city keys, unknown boundary types/countries, and country
+  deletes referenced by cities.

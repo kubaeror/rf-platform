@@ -218,6 +218,40 @@ GRANT SELECT ON TABLE bts_site_aliases TO rf_api;
 -- though the generic loop above grants DML on application tables.
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE bts_site_events FROM rf_api;
 GRANT SELECT ON TABLE bts_site_events TO rf_api;
+-- 0061 Europe-wide geography reference tables (countries, cities, source
+-- mappings, boundaries) are owner/CLI-written. The generic rf_api DML loop
+-- above is narrowed to SELECT only; rf_backup gets SELECT; every other
+-- service role and PUBLIC are explicitly denied.
+REVOKE ALL ON TABLE
+    geo_countries,
+    network_cities,
+    network_city_external_refs,
+    network_city_boundaries
+FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE
+    geo_countries,
+    network_cities,
+    network_city_external_refs,
+    network_city_boundaries
+FROM rf_api;
+GRANT SELECT ON TABLE
+    geo_countries,
+    network_cities,
+    network_city_external_refs,
+    network_city_boundaries
+TO rf_api;
+GRANT SELECT ON TABLE
+    geo_countries,
+    network_cities,
+    network_city_external_refs,
+    network_city_boundaries
+TO rf_backup;
+REVOKE ALL ON TABLE
+    geo_countries,
+    network_cities,
+    network_city_external_refs,
+    network_city_boundaries
+FROM rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
 -- D12 admin MNC aliases are the opposite: the API owns the admin CRUD. The
 -- generic loop above already grants rf_api SELECT/INSERT/UPDATE/DELETE; the
 -- matcher only reads the table (see its grant list below). The D01 admin

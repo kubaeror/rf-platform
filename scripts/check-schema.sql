@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0060_network_source_gate.sql.
+-- 0061_network_cities.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -10325,6 +10325,521 @@ BEGIN
           AND enabled = true
     ) THEN
         RAISE EXCEPTION 'c13-peeringdb worker seed does not match migration 0060';
+    END IF;
+END
+$$;
+
+-- 0061 Europe-wide city and boundary reference schema. Pinned tables, columns,
+-- geography/geometry types, checks, foreign keys, indexes, triggers, and the
+-- closed 50-country seed are asserted here.
+DO $$
+DECLARE
+    tbl text;
+    expected text[] := ARRAY[
+        'geo_countries', 'network_cities', 'network_city_external_refs',
+        'network_city_boundaries'
+    ];
+BEGIN
+    FOREACH tbl IN ARRAY expected LOOP
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'geo_countries:code:character:NO',
+        'geo_countries:iso3:character:NO',
+        'geo_countries:name_pl:text:NO',
+        'geo_countries:name_en:text:NO',
+        'geo_countries:region:text:NO',
+        'geo_countries:eu_member:boolean:NO',
+        'geo_countries:in_scope:boolean:NO',
+        'geo_countries:created_at:timestamp with time zone:NO',
+        'network_cities:id:bigint:NO',
+        'network_cities:country_code:character:NO',
+        'network_cities:city_key:text:NO',
+        'network_cities:name:text:NO',
+        'network_cities:normalized_name:text:NO',
+        'network_cities:population:integer:YES',
+        'network_cities:population_year:smallint:YES',
+        'network_cities:timezone:text:YES',
+        'network_cities:source_key:text:NO',
+        'network_cities:external_id:text:NO',
+        'network_cities:fetched_at:timestamp with time zone:NO',
+        'network_cities:active:boolean:NO',
+        'network_cities:created_at:timestamp with time zone:NO',
+        'network_cities:updated_at:timestamp with time zone:NO',
+        'network_city_external_refs:source_key:text:NO',
+        'network_city_external_refs:ref_type:text:NO',
+        'network_city_external_refs:external_id:text:NO',
+        'network_city_external_refs:city_id:bigint:NO',
+        'network_city_external_refs:source_name:text:YES',
+        'network_city_external_refs:matched_by:text:NO',
+        'network_city_external_refs:confidence:text:NO',
+        'network_city_external_refs:fetched_at:timestamp with time zone:NO',
+        'network_city_external_refs:active:boolean:NO',
+        'network_city_boundaries:id:bigint:NO',
+        'network_city_boundaries:city_id:bigint:YES',
+        'network_city_boundaries:source_key:text:NO',
+        'network_city_boundaries:external_id:text:NO',
+        'network_city_boundaries:boundary_type:text:NO',
+        'network_city_boundaries:name:text:NO',
+        'network_city_boundaries:country_code:character:NO',
+        'network_city_boundaries:admin_code:text:YES',
+        'network_city_boundaries:nuts_code:text:YES',
+        'network_city_boundaries:lau_code:text:YES',
+        'network_city_boundaries:teryt_code:text:YES',
+        'network_city_boundaries:population:integer:YES',
+        'network_city_boundaries:area_km2:numeric:YES',
+        'network_city_boundaries:fetched_at:timestamp with time zone:NO',
+        'network_city_boundaries:active:boolean:NO',
+        'network_city_boundaries:created_at:timestamp with time zone:NO',
+        'network_city_boundaries:updated_at:timestamp with time zone:NO'
+    ];
+    tbl text;
+    col text;
+    expected_type text;
+    expected_nullable text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        col := split_part(spec, ':', 2);
+        expected_type := split_part(spec, ':', 3);
+        expected_nullable := split_part(spec, ':', 4);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public'
+              AND c.table_name = tbl
+              AND c.column_name = col
+              AND c.data_type = expected_type
+              AND c.is_nullable = expected_nullable
+        ) THEN
+            RAISE EXCEPTION '%.% must be % nullable=%',
+                tbl, col, expected_type, expected_nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'geo_countries'
+          AND column_name = 'code' AND character_maximum_length = 2
+    ) OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'geo_countries'
+          AND column_name = 'iso3' AND character_maximum_length = 3
+    ) THEN
+        RAISE EXCEPTION 'geo_countries code/iso3 must be char(2)/char(3)';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_city_boundaries'
+          AND column_name = 'area_km2'
+          AND numeric_precision = 12 AND numeric_scale = 2
+    ) THEN
+        RAISE EXCEPTION 'network_city_boundaries.area_km2 must be numeric(12,2)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'geo_countries'
+          AND column_name = 'eu_member' AND column_default LIKE 'false%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'geo_countries'
+          AND column_name = 'in_scope' AND column_default LIKE 'true%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'geo_countries'
+          AND column_name = 'created_at' AND column_default LIKE 'now()%'
+    ) THEN
+        RAISE EXCEPTION 'geo_countries defaults must be eu_member=false, in_scope=true, created_at=now()';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_cities'
+          AND column_name = 'id'
+          AND column_default LIKE 'nextval(%network_cities_id_seq%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_cities'
+          AND column_name IN ('fetched_at', 'created_at', 'updated_at')
+          AND column_default LIKE 'now()%'
+    ) THEN
+        RAISE EXCEPTION 'network_cities must default id/sequence and timestamps';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_cities'
+          AND column_name = 'active' AND column_default LIKE 'true%'
+    ) THEN
+        RAISE EXCEPTION 'network_cities.active must default to true';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_city_external_refs'
+          AND column_name = 'fetched_at' AND column_default LIKE 'now()%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_city_external_refs'
+          AND column_name = 'active' AND column_default LIKE 'true%'
+    ) THEN
+        RAISE EXCEPTION 'network_city_external_refs defaults must be fetched_at=now(), active=true';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_city_boundaries'
+          AND column_name = 'id'
+          AND column_default LIKE 'nextval(%network_city_boundaries_id_seq%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_city_boundaries'
+          AND column_name IN ('fetched_at', 'created_at', 'updated_at')
+          AND column_default LIKE 'now()%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_city_boundaries'
+          AND column_name = 'active' AND column_default LIKE 'true%'
+    ) THEN
+        RAISE EXCEPTION 'network_city_boundaries must default id/sequence, timestamps, and active=true';
+    END IF;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM geography_columns
+        WHERE f_table_schema = 'public' AND f_table_name = 'network_cities'
+          AND f_geography_column = 'location'
+          AND srid = 4326 AND type = 'Point'
+    ) THEN
+        RAISE EXCEPTION 'missing geography(Point,4326) column public.network_cities.location';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM geometry_columns
+        WHERE f_table_schema = 'public' AND f_table_name = 'network_city_boundaries'
+          AND f_geometry_column = 'geom'
+          AND srid = 4326 AND upper(type) = 'MULTIPOLYGON'
+    ) THEN
+        RAISE EXCEPTION 'missing geometry(MultiPolygon,4326) column public.network_city_boundaries.geom';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'geo_countries:geo_countries_pkey',
+        'geo_countries:geo_countries_code_chk',
+        'geo_countries:geo_countries_iso3_key',
+        'geo_countries:geo_countries_region_check',
+        'network_cities:network_cities_pkey',
+        'network_cities:network_cities_city_key_key',
+        'network_cities:network_cities_source_external_uq',
+        'network_cities:network_cities_name_chk',
+        'network_cities:network_cities_city_key_chk',
+        'network_cities:network_cities_population_chk',
+        'network_cities:network_cities_population_year_chk',
+        'network_city_external_refs:network_city_external_refs_pkey',
+        'network_city_external_refs:network_city_external_refs_ref_type_check',
+        'network_city_external_refs:network_city_external_refs_matched_by_check',
+        'network_city_external_refs:network_city_external_refs_confidence_check',
+        'network_city_boundaries:network_city_boundaries_pkey',
+        'network_city_boundaries:network_city_boundaries_source_uq',
+        'network_city_boundaries:network_city_boundaries_boundary_type_check',
+        'network_city_boundaries:network_city_boundaries_name_chk',
+        'network_city_boundaries:network_city_boundaries_population_chk',
+        'network_city_boundaries:network_city_boundaries_area_chk'
+    ];
+    tbl text;
+    con text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+        ) THEN
+            RAISE EXCEPTION 'missing constraint %.%', tbl, con;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'geo_countries_code_chk'
+          AND c.conrelid = to_regclass('public.geo_countries')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%^[A-Z]{2}$%'
+          AND pg_get_constraintdef(c.oid) ILIKE '%^[A-Z]{3}$%'
+    ) THEN
+        RAISE EXCEPTION 'geo_countries_code_chk must enforce two- and three-letter uppercase codes';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_cities_name_chk'
+          AND c.conrelid = to_regclass('public.network_cities')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%btrim(name)%'
+          AND pg_get_constraintdef(c.oid) ILIKE '%btrim(normalized_name)%'
+    ) THEN
+        RAISE EXCEPTION 'network_cities_name_chk must reject blank name and normalized_name';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_cities_city_key_chk'
+          AND c.conrelid = to_regclass('public.network_cities')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%btrim(city_key)%'
+    ) THEN
+        RAISE EXCEPTION 'network_cities_city_key_chk must reject blank city_key';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_cities_population_chk'
+          AND c.conrelid = to_regclass('public.network_cities')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%population >= 0%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_cities_population_year_chk'
+          AND c.conrelid = to_regclass('public.network_cities')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%1800%'
+          AND pg_get_constraintdef(c.oid) ILIKE '%2100%'
+    ) THEN
+        RAISE EXCEPTION 'network_cities population/year checks are missing';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_city_boundaries_name_chk'
+          AND c.conrelid = to_regclass('public.network_city_boundaries')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%btrim(name)%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_city_boundaries_population_chk'
+          AND c.conrelid = to_regclass('public.network_city_boundaries')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%population >= 0%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_city_boundaries_area_chk'
+          AND c.conrelid = to_regclass('public.network_city_boundaries')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%area_km2 >=%'
+    ) THEN
+        RAISE EXCEPTION 'network_city_boundaries checks are missing';
+    END IF;
+
+    FOREACH spec IN ARRAY ARRAY[
+        'geo_countries:geo_countries_region_check:EEA,EU,OTHER_EUROPE',
+        'network_city_external_refs:network_city_external_refs_ref_type_check:BOUNDARY,CITY,URBAN_AREA',
+        'network_city_external_refs:network_city_external_refs_matched_by_check:ADMIN_CODE,MANUAL,NAME_DISTANCE,PRIMARY',
+        'network_city_external_refs:network_city_external_refs_confidence_check:HIGH,LOW,MEDIUM',
+        'network_city_boundaries:network_city_boundaries_boundary_type_check:ADMIN,METRO,MUNICIPALITY,URBAN_AREA'
+    ] LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint c
+            WHERE c.conname = con
+              AND c.conrelid = to_regclass(format('public.%I', tbl))
+              AND c.contype = 'c'
+              AND (
+                  SELECT array_agg(m[1] ORDER BY m[1])
+                  FROM regexp_matches(pg_get_constraintdef(c.oid), '''([A-Za-z0-9_]+)''', 'g') AS m
+              ) = string_to_array(split_part(spec, ':', 3), ',')
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must allow exactly %',
+                tbl, con, split_part(spec, ':', 3);
+        END IF;
+    END LOOP;
+
+    FOREACH spec IN ARRAY ARRAY[
+        'geo_countries:geo_countries_pkey:p:PRIMARY KEY (code)',
+        'network_cities:network_cities_pkey:p:PRIMARY KEY (id)',
+        'network_cities:network_cities_source_external_uq:u:UNIQUE (source_key, external_id)',
+        'network_city_external_refs:network_city_external_refs_pkey:p:PRIMARY KEY (source_key, ref_type, external_id)',
+        'network_city_boundaries:network_city_boundaries_pkey:p:PRIMARY KEY (id)',
+        'network_city_boundaries:network_city_boundaries_source_uq:u:UNIQUE (source_key, external_id, boundary_type)'
+    ] LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint c
+            WHERE c.conname = con
+              AND c.conrelid = to_regclass(format('public.%I', tbl))
+              AND c.contype = split_part(spec, ':', 3)
+              AND pg_get_constraintdef(c.oid) = substr(
+                  spec, length(tbl) + length(con) + 5
+              )
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must be %',
+                tbl, con, substr(spec, length(tbl) + length(con) + 5);
+        END IF;
+    END LOOP;
+
+    FOREACH spec IN ARRAY ARRAY[
+        'network_cities:network_cities_country_code_fkey:geo_countries:a',
+        'network_cities:network_cities_source_key_fkey:source_catalog:a',
+        'network_city_external_refs:network_city_external_refs_source_key_fkey:source_catalog:a',
+        'network_city_external_refs:network_city_external_refs_city_id_fkey:network_cities:c',
+        'network_city_boundaries:network_city_boundaries_city_id_fkey:network_cities:n',
+        'network_city_boundaries:network_city_boundaries_source_key_fkey:source_catalog:a',
+        'network_city_boundaries:network_city_boundaries_country_code_fkey:geo_countries:a'
+    ] LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND contype = 'f'
+              AND confrelid = to_regclass(format('public.%I', split_part(spec, ':', 3)))
+              AND confdeltype = split_part(spec, ':', 4)
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must reference % with delete action %',
+                tbl, con, split_part(spec, ':', 3), split_part(spec, ':', 4);
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'network_cities_location_gist:network_cities:gist:location',
+        'network_cities_country_idx:network_cities:btree:country_code',
+        'network_cities_normalized_idx:network_cities:btree:normalized_name',
+        'network_cities_source_idx:network_cities:btree:source_key',
+        'network_city_external_refs_city_idx:network_city_external_refs:btree:city_id',
+        'network_city_boundaries_geom_gist:network_city_boundaries:gist:geom',
+        'network_city_boundaries_city_idx:network_city_boundaries:btree:city_id',
+        'network_city_boundaries_country_idx:network_city_boundaries:btree:country_code'
+    ];
+    idx text;
+    tbl text;
+    method text;
+    first_col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        idx := split_part(spec, ':', 1);
+        tbl := split_part(spec, ':', 2);
+        method := split_part(spec, ':', 3);
+        first_col := split_part(spec, ':', 4);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = method
+              AND i.indisvalid
+              AND pg_get_indexdef(i.indexrelid, 1, true) = first_col
+        ) THEN
+            RAISE EXCEPTION 'missing % index % on public.% (%)',
+                method, idx, tbl, first_col;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'network_cities_country_idx'
+          AND tc.relname = 'network_cities'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid AND i.indnkeyatts = 2
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'country_code'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'active'
+    ) THEN
+        RAISE EXCEPTION 'network_cities_country_idx must be (country_code, active)';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'network_city_boundaries_country_idx'
+          AND tc.relname = 'network_city_boundaries'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid AND i.indnkeyatts = 2
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'country_code'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'boundary_type'
+    ) THEN
+        RAISE EXCEPTION 'network_city_boundaries_country_idx must be (country_code, boundary_type)';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'network_cities:network_cities_set_updated_at',
+        'network_city_boundaries:network_city_boundaries_set_updated_at'
+    ];
+    tbl text;
+    trg text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        trg := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_trigger t
+            WHERE t.tgname = trg
+              AND t.tgrelid = to_regclass(format('public.%I', tbl))
+              AND NOT t.tgisinternal
+              AND t.tgfoid = 'public.set_updated_at()'::regprocedure
+              AND (t.tgtype & 1) = 1
+              AND (t.tgtype & 2) = 2
+              AND (t.tgtype & 16) = 16
+        ) THEN
+            RAISE EXCEPTION 'missing BEFORE UPDATE trigger % on public.%', trg, tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    country_count integer;
+BEGIN
+    SELECT count(*) INTO country_count FROM geo_countries;
+    IF country_count <> 50 THEN
+        RAISE EXCEPTION 'geo_countries must seed exactly 50 rows, got %', country_count;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM geo_countries
+        WHERE code = 'PL' AND iso3 = 'POL' AND name_pl = 'Polska'
+          AND name_en = 'Poland' AND region = 'EU' AND eu_member AND in_scope
+    ) OR NOT EXISTS (
+        SELECT 1 FROM geo_countries
+        WHERE code = 'DE' AND iso3 = 'DEU' AND name_pl = 'Niemcy'
+          AND name_en = 'Germany' AND region = 'EU' AND eu_member AND in_scope
+    ) OR NOT EXISTS (
+        SELECT 1 FROM geo_countries
+        WHERE code = 'GB' AND iso3 = 'GBR' AND name_pl = 'Wielka Brytania'
+          AND name_en = 'United Kingdom' AND region = 'OTHER_EUROPE'
+          AND NOT eu_member AND in_scope
+    ) THEN
+        RAISE EXCEPTION 'geo_countries PL/DE/GB seeds do not match migration 0061';
+    END IF;
+    IF EXISTS (SELECT 1 FROM geo_countries WHERE NOT in_scope) THEN
+        RAISE EXCEPTION 'all migration 0061 geo_countries seeds must be in_scope';
     END IF;
 END
 $$;
