@@ -2109,7 +2109,11 @@ secret), require the owner `DATABASE_URL` write access to `network_*`, and
 PeeringDB is used under its AUP (research/non-commercial, no bulk pass-on).
 PeeringDB can also be imported offline with `PEERINGDB_SNAPSHOT_DIR` after a
 `peeringdb-py` export. Offline reference imports use the one-off
-`network-ref-import` CLI (`DATABASE_URL=<owner>`; no secrets in repo/CI).
+`network-ref-import` CLI (`DATABASE_URL=<owner>`; no secrets in repo/CI); the
+binary is not baked into the `worker-runtime` image, so run it from a checkout
+with `cargo run -p worker-runtime --bin network-ref-import -- …` or copy a
+`cargo build --release -p worker-runtime --bin network-ref-import` binary to a
+one-off owner-connected job.
 After the first Atlas run, confirm 831 `infra_atlas_probe` rows (285
 connected, 45 disconnected, 398 abandoned, 80 written off, 23 never connected,
 14 connected anchors) and `active=831` with `precision='obfuscated'`. The
@@ -2188,7 +2192,7 @@ oraz `GET /api/v1/analytics/network`; MVT
 `GET /api/v1/map/tiles/{network_cities,network_city_boundaries,network_facilities,network_ixps}/{z}/{x}/{y}.mvt`.
 Lazy strona `/network` (**Sieć i miasta**) ma zakładki Miasta / Obiekty / IXP /
 Analityka / Źródła, filtry (kraj, wyszukiwanie, operator, typ/status obiektu,
-klasa ruchu, zasięg), paginację po 50, panel szczegółów miasta, porównanie do
+klasa ruchu), paginację po 50, panel szczegółów miasta, porównanie do
 3 miast i linki do `/map` z warstwami sieciowymi. MapLibre pozostaje wyłącznie
 w `/map`; cztery warstwy `network_cities`/`network_city_boundaries`/
 `network_facilities`/`network_ixps` są domyślnie wyłączone, current-only,
@@ -2217,7 +2221,9 @@ Brak scrapingu; żadnych danych/sekretów/`raw`/PII w repo, testach i bazie.
 `network_ixp_members` z `netixlan.speed`/`operational`/`is_rs_peer` i
 `network_operators` z `net.info_traffic`/`info_scope`/`info_types`/
 `info_prefixes4`/`info_prefixes6`; filtrowana przez `traffic_class`/`scope`.
-UI, popupy, legendy i API niosą notę: „Deklarowana pojemność portów IXP
+API i MVT zwracają wyłącznie liczbowe pola deklarowane/operacyjne
+(`declared_*`/`operational_*`) i nie zawierają tekstu noty; UI, popupy mapy i
+legendy renderują wymaganą notę: „Deklarowana pojemność portów IXP
 (PeeringDB, samodzielnie zgłaszana) — nie jest zmierzonym ruchem ani
 pojemnością tras backbone”. To dane self-reported, nigdy zmierzony ruch ani
 pojemność backbone.
@@ -2241,9 +2247,16 @@ network-ref-import --kind {cities,boundaries,facilities} \
   [--dataset-version <ver>] [--dry-run]
 ```
 
-Przykład: `network-ref-import --kind boundaries --source GHSL_UCDB --format
-geojson --file ghsl.geojson --dataset-name ghsl-ucdb-r2024a --dataset-version
-R2024A`. GeoPackage konwertuj do GeoJSON przez `ogr2ogr` poza zależnościami
+Przykład: `cargo run -p worker-runtime --bin network-ref-import -- --kind
+boundaries --source GHSL_UCDB --format geojson --file ghsl.geojson
+--dataset-name ghsl-ucdb-r2024a --dataset-version R2024A` (lub
+`network-ref-import …` z ręcznie zbudowanej binarki). CLI **nie jest** zawarte
+w obrazie `worker-runtime` (`backend/Dockerfile.worker-runtime` kopiuje tylko
+`/app/worker-runtime`): uruchom je z checkoutu na hoście operatorskim przez
+`cargo run -p worker-runtime --bin network-ref-import -- …` albo zbuduj
+`cargo build --release -p worker-runtime --bin network-ref-import` i skopiuj
+binarkę do jednorazowego zadania z owner `DATABASE_URL`. GeoPackage konwertuj
+do GeoJSON przez `ogr2ogr` poza zależnościami
 projektu. OSM obiekty: tagi `building=data_center`/`building=data_centre`,
 allowlista operatorów. Soft-delete dotyczy wyłącznie wierszy własnego źródła
 nieobecnych w udanym pełnym snapshotcie; PeeringDB/GeoNames zapisują
@@ -3300,7 +3313,9 @@ at higher zooms for cities, city-boundary polygon simplification, and nullable
 locations never fabricated. The declared IXP capacity is self-reported
 (PeeringDB `net.info_traffic`/`info_scope`/`info_types`/`info_prefixes4`/`6`
 and `netixlan.speed`/`operational`/`is_rs_peer` aggregated in
-`network_ixp_members`): **„Deklarowana pojemność portów IXP (PeeringDB,
+`network_ixp_members`) and API/MVT expose only the numeric
+`declared_*`/`operational_*` fields, never a note string. UI, map popups and
+legends render the note **„Deklarowana pojemność portów IXP (PeeringDB,
 samodzielnie zgłaszana) — nie jest zmierzonym ruchem ani pojemnością tras
 backbone”**. It is never described as measured traffic or backbone capacity.
 See [`docs/runbooks/network-data.md`](docs/runbooks/network-data.md) for

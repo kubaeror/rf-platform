@@ -323,9 +323,11 @@ no secrets or API keys):
   business fields only (no e-mails/phones/POC/notes/addresses/IP/router IDs/raw).
   Declared IXP port capacity (`netixlan.speed`/`operational`/`is_rs_peer` and
   `net.info_traffic`/`info_scope`/`info_types`/`info_prefixes4`/`6`) is
-  self-reported, not measured traffic or backbone capacity; the UI/API note
+  self-reported, not measured traffic or backbone capacity. API/MVT responses
+  carry only numeric `declared_*`/`operational_*` fields (no note text); the
+  UI, map popups and legends must keep the note
   „Deklarowana pojemność portów IXP (PeeringDB, samodzielnie zgłaszana) — nie
-  jest zmierzonym ruchem ani pojemnością tras backbone” must stay visible.
+  jest zmierzonym ruchem ani pojemnością tras backbone” visible.
 - Do not deploy restored research sources (Wave 7 `0063` seeds, disabled) or
   any pending/disabled source; `OPENCELLID` remains the existing optional
   cellular context (not mixed with UKE/coverage).
@@ -353,8 +355,14 @@ network-ref-import --kind boundaries --source GHSL_UCDB --format geojson \
   --file <ghsl.geojson> --dataset-name ghsl-ucdb-r2024a --dry-run
 ```
 
-Run the CLI as a one-off `worker-runtime` image job in the Coolify/Docker
-network with owner `DATABASE_URL`; no S3 or API secret is needed. GeoPackage
+The `network-ref-import` binary is **not** included in the `worker-runtime`
+Docker image (`backend/Dockerfile.worker-runtime` copies only `/app/worker-runtime`).
+Run it on an operator host from the repository checkout with the owner
+`DATABASE_URL` (`cargo run -p worker-runtime --bin network-ref-import -- …`),
+or build the binary explicitly with
+`cargo build --release -p worker-runtime --bin network-ref-import` and copy
+`backend/target/release/network-ref-import` into a one-off owner-connected
+container/job. No S3 or API secret is needed. GeoPackage
 files must be converted to GeoJSON with `ogr2ogr` outside project dependencies.
 Imports are Europe-scoped (`geo_countries.in_scope`), ignore unknown/contact/
 PII properties (`raw` never stored), soft-delete only absent rows of their own

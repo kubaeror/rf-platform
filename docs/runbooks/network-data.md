@@ -182,11 +182,24 @@ DATABASE_URL="$OWNER_DATABASE_URL" \
 ```
 
 Uwaga: ustaw `DATABASE_URL="$OWNER_DATABASE_URL"` dla każdego wywołania CLI.
+CLI **nie jest** częścią obrazu `worker-runtime` (`backend/Dockerfile.worker-runtime`
+kopiuje wyłącznie `/app/worker-runtime`): uruchom je z checkoutu na hoście
+operatorskim poleceniem `cargo run -p worker-runtime --bin network-ref-import -- …`
+albo zbuduj `cargo build --release -p worker-runtime --bin network-ref-import`
+i skopiuj binarkę `network-ref-import` do jednorazowego kontenera/zadania z
+owner `DATABASE_URL`.
 
-- `--format csv` obsługuje wyłącznie `--kind cities` (allowlistowane kolumny:
-  `external_id`, `name`, `country_code`, `latitude`, `longitude`, opcjonalne
-  `population`, `population_year`, `timezone`, `city_ref`); granice i obiekty
-  wymagają `--format geojson` (`FeatureCollection`). Dla OSM obiekty rozpoznawane są po tagach `building=data_center` oraz
+- `--format csv` obsługuje wyłącznie `--kind cities`. Pierwszy wiersz jest
+  nagłówkiem (nazwy kolumn trimowane i porównywane bez wielkości liter;
+  kolejność kolumn nie ma znaczenia, duplikaty nazw — pierwsza wygrywa,
+  nieznane/extra kolumny są ignorowane). **Wymagane w nagłówku** są wszystkie:
+  `external_id`, `name`, `country_code`, `latitude`, `longitude`, `population`,
+  `population_year`, `timezone` (brak którejkolwiek = błąd
+  `missing required csv column <nazwa>`). **Opcjonalna** jest tylko kolumna
+  `city_ref`. Wartości `population`, `population_year`, `timezone` i
+  `city_ref` mogą być puste (puste = brak wartości); `external_id`, `name`,
+  `country_code`, `latitude`, `longitude` muszą być niepuste i poprawne.
+  Granice i obiekty wymagają `--format geojson` (`FeatureCollection`). Dla OSM obiekty rozpoznawane są po tagach `building=data_center` oraz
   `building=data_centre` (także zagnieżdżone `tags.building`); operator jest
   mapowany przez allowlistę operatorów (domyślny typ `OTHER`, rola `NETWORK`).
 - **GeoPackage** trzeba najpierw przekonwertować do GeoJSON **poza
@@ -263,15 +276,22 @@ WORKER_SOURCE=c13-peeringdb DATABASE_URL=<owner> \
 - GeoNames: pełny ZIP musi być poprawnym archiwum z `cities15000.txt`,
   a wynik w scope ≥ 500 miast; krótki/uszkodzony snapshot nie kasuje
   poprzednich miast.
-- CLI: niepoprawny GeoJSON/CSV/duplikat ID/nieznana geometria = rollback i
-  wpis `FAILED` w `network_import_runs` tylko gdy źródło jest approved (dla
-  bramki zablokowanej nie powstaje żaden wiersz).
+- CLI: duplikaty ID w pliku są pomijane (`skipped`), a niepoprawne wiersze lub
+  niepoprawna geometria (`invalid_geometry`) są odrzucane jako `rejected`/
+  `errors` — takie wywołanie kończy się `SUCCEEDED` z licznikami
+  `accepted`/`rejected`/`skipped`/`deactivated`; tylko fatalne błędy
+  parsowania/nagłówka (np. `missing required csv column …`, uszkodzony
+  GeoJSON/CSV) lub błąd zapisu/DB wycofują transakcję i powodują `FAILED`
+  (CLI zapisuje `FAILED` tylko gdy źródło jest approved; dla bramki
+  zablokowanej nie powstaje żaden wiersz).
 
 ## Deklarowana pojemność portów IXP (PeeringDB)
 
 Dane o pojemności IXP są **deklarowane (self-reported)** przez sieci w
 PeeringDB i **nie są zmierzonym ruchem ani pojemnością tras backbone**.
-W UI, popupach mapy, legendach i API musi być widoczna nota:
+API i MVT zwracają wyłącznie liczbowe pola deklarowane/operacyjne
+(`declared_*`/`operational_*`) i nie zawierają tekstu noty; UI, popupy mapy i
+legendy renderują wymaganą notę:
 
 > Deklarowana pojemność portów IXP (PeeringDB, samodzielnie zgłaszana) — nie
 > jest zmierzonym ruchem ani pojemnością tras backbone.
@@ -319,9 +339,10 @@ W UI, popupach mapy, legendach i API musi być widoczna nota:
   własnego źródła, gdy znikną z pełnego udanego snapshotu; tabele pozostają
   audytowalne. `network_import_runs` przechowuje sanitizowane liczniki i
   `file_sha256`.
-- Źródła pending/disabled nie są wyświetlane (UI: „Oczekuje na zgodę”,
-  „Brak danych”); brakujące przybliżone współrzędne pozostają `NULL` i nigdy
-  nie są fabrykowane ani mapowane.
+- Wiersze/dane źródeł pending/disabled nigdy nie są wyświetlane, ale samo
+  źródło pozostaje widoczne w katalogu i UI (np. `/network` → Źródła) jako
+  „Oczekuje na zgodę”/„Brak danych”; brakujące przybliżone współrzędne
+  pozostają `NULL` i nigdy nie są fabrykowane ani mapowane.
 
 ## Rozwiązywanie problemów
 

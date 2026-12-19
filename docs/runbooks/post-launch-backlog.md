@@ -1,7 +1,7 @@
 # Post-launch backlog
 
 This is the tracked list of production hardening that is **still deliberately
-deferred** after the launch baseline (schema 59; last refreshed 2026-12-19).
+deferred** after the launch baseline (schema 62; last refreshed 2026-12-19).
 Work that shipped after the original launch-readiness review is recorded under
 [Shipped since the launch baseline](#shipped-since-the-launch-baseline) so the
 reasons and evidence stay discoverable; it is no longer tracked as outstanding
