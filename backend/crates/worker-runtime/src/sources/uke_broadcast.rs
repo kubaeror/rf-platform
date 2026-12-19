@@ -2497,6 +2497,13 @@ async fn fetch_zip(
     now: DateTime<Utc>,
     profile: &BroadcastProfile,
 ) -> Result<Option<FetchedZip>> {
+    if http_cache::cache_backoff_active(pool, profile.source_key, request_key, now).await? {
+        tracing::info!(
+            source = profile.source_key,
+            "broadcast ZIP is in cache backoff; skipping"
+        );
+        bail!("{} ZIP is in cache backoff", profile.dataset_label);
+    }
     http_cache::acquire_request_slot(cap, pool, profile.source_key, request_key, now).await?;
     let conditional =
         fetch_runtime::conditional_headers(pool, profile.source_key, request_key).await?;

@@ -1317,3 +1317,50 @@ async fn noaa_production_interval_backfills_all_products_with_one_reservation(po
     assert!(skipped.skipped, "production interval blocks the next run");
     assert_eq!(server.requests().await.len(), requests_before);
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn earlier_product_success_then_later_failure_keeps_previous_source_freshness(pool: PgPool) {
+    suppress_all_but(&pool, &["kp_1m", "kp_3h"]).await;
+    let previous = "2026-01-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+    sqlx::query(
+        "UPDATE source_freshness SET last_success_at = $1, last_error = NULL
+         WHERE source_key = 'NOAA_SWPC'",
+    )
+    .bind(previous)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut responses = happy_responses();
+    responses.insert(
+        "/products/noaa-planetary-k-index.json".to_string(),
+        failure("404 Not Found", ERROR_404),
+    );
+    let (result, requests) = sync(&pool, responses).await;
+    let error = result.expect_err("the later product failure fails the run");
+    assert!(error.to_string().contains("404"), "unexpected: {error}");
+    assert_eq!(requests.len(), 2, "kp_1m succeeds before kp_3h fails");
+    assert!(
+        requests[0].starts_with("GET /json/planetary_k_index_1m.json"),
+        "{requests:?}"
+    );
+
+    let (last_success, last_error): (Option<DateTime<Utc>>, Option<String>) = sqlx::query_as(
+        "SELECT last_success_at, last_error FROM source_freshness WHERE source_key = 'NOAA_SWPC'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        last_success,
+        Some(previous),
+        "an earlier successful product must not mark the source fresh after a later failure"
+    );
+    assert!(
+        last_error
+            .as_deref()
+            .is_some_and(|message| message.contains("404")),
+        "the failed product error remains recorded: {last_error:?}"
+    );
+}

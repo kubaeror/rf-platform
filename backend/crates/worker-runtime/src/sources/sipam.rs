@@ -625,10 +625,12 @@ async fn sync_layer(
         now: run_start,
         cap,
     };
-    let collection = wfs::fetch_features(client, &url, USER_AGENT_VALUE, Some(&cache))
-        .await
-        .with_context(|| format!("SIPAM layer {} fetch failed", layer.dataset))?;
+    let (collection, pending_writes) =
+        wfs::fetch_features_deferred(client, &url, USER_AGENT_VALUE, Some(&cache))
+            .await
+            .with_context(|| format!("SIPAM layer {} fetch failed", layer.dataset))?;
     if collection.unchanged {
+        pending_writes.commit(&cache).await?;
         return Ok(LayerOutcome {
             seen: collection.features.len() as i64,
             changed: 0,
@@ -686,6 +688,7 @@ async fn sync_layer(
         }
     };
 
+    pending_writes.commit(&cache).await?;
     Ok(LayerOutcome {
         seen: collection.features.len() as i64,
         changed,

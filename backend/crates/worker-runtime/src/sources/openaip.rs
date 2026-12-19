@@ -727,6 +727,12 @@ pub fn parse_airspaces(body: &str) -> Result<Vec<OpenAipAirspace>> {
     Ok(airspaces)
 }
 
+enum FetchedFileOutcome {
+    Fresh(FetchedFile),
+    NotModified,
+    Backoff,
+}
+
 struct FetchedFile {
     name: &'static str,
     request_key: String,
@@ -755,13 +761,13 @@ async fn fetch_file(
     request_key: &str,
     now: DateTime<Utc>,
     cap: &http_cache::RequestCap,
-) -> Result<Option<FetchedFile>> {
+) -> Result<FetchedFileOutcome> {
     if http_cache::cache_backoff_active(pool, SOURCE, request_key, now).await? {
         tracing::info!(
             dataset = name,
             "OpenAIP export is in cache backoff; skipping"
         );
-        return Ok(None);
+        return Ok(FetchedFileOutcome::Backoff);
     }
     http_cache::acquire_request_slot(cap, pool, SOURCE, request_key, now).await?;
     let conditional = fetch_runtime::conditional_headers(pool, SOURCE, request_key).await?;
@@ -791,8 +797,7 @@ async fn fetch_file(
     let last_modified = header_value(&response, LAST_MODIFIED);
 
     if status == reqwest::StatusCode::NOT_MODIFIED {
-        fetch_runtime::record_not_modified(pool, SOURCE, request_key, now).await?;
-        return Ok(None);
+        return Ok(FetchedFileOutcome::NotModified);
     }
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
         let retry_after = response
@@ -842,7 +847,7 @@ async fn fetch_file(
     .await;
 
     match processed {
-        Ok((sha256, body)) => Ok(Some(FetchedFile {
+        Ok((sha256, body)) => Ok(FetchedFileOutcome::Fresh(FetchedFile {
             name,
             request_key: request_key.to_string(),
             etag,
@@ -1335,23 +1340,32 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         .build()?;
 
     let mut fetched: Vec<FetchedFile> = Vec::new();
+    let mut not_modified: Vec<String> = Vec::new();
     for name in DATASETS {
         let url = format!("{base}/{name}");
         let request_key = http_cache::redacted_key("openaip", &[name]);
         match fetch_file(pool, &client, name, &url, &request_key, now, &cap).await {
-            Ok(Some(file)) => fetched.push(file),
-            Ok(None) => {}
+            Ok(FetchedFileOutcome::Fresh(file)) => fetched.push(file),
+            Ok(FetchedFileOutcome::NotModified) => not_modified.push(request_key),
+            Ok(FetchedFileOutcome::Backoff) => {
+                let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                bail!("OpenAIP export {name} is in cache backoff");
+            }
             Err(error) => {
                 let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
-                if http_cache::is_request_cap_exceeded(&error).is_some() {
-                    let _ =
-                        http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
-                }
                 return Err(error);
             }
         }
     }
     if fetched.is_empty() {
+        for request_key in &not_modified {
+            if let Err(error) =
+                fetch_runtime::record_not_modified(pool, SOURCE, request_key, now).await
+            {
+                let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                return Err(error.into());
+            }
+        }
         tracing::info!("OpenAIP import complete: all three exports not modified");
         return Ok(Some(RunStats::default()));
     }
@@ -1393,6 +1407,9 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
                 &file.sha256,
             )
             .await?;
+        }
+        for request_key in &not_modified {
+            fetch_runtime::record_not_modified(pool, SOURCE, request_key, now).await?;
         }
         Ok::<_, anyhow::Error>(stats)
     }

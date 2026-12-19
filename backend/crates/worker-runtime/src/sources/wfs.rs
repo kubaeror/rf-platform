@@ -187,6 +187,21 @@ pub async fn fetch_features(
     user_agent: &str,
     cache: Option<&WfsCache<'_>>,
 ) -> Result<FeatureCollection> {
+    let (collection, pending) = fetch_features_deferred(client, url, user_agent, cache).await?;
+    if let Some(cache) = cache {
+        pending.commit(cache).await?;
+    }
+    Ok(collection)
+}
+
+/// Fetches every page without writing cache success/not-modified rows, so a
+/// caller can commit those writes only after its domain upsert succeeds.
+pub async fn fetch_features_deferred(
+    client: &reqwest::Client,
+    url: &str,
+    user_agent: &str,
+    cache: Option<&WfsCache<'_>>,
+) -> Result<(FeatureCollection, PendingWrites)> {
     fetch_features_cached(client, url, user_agent, cache).await
 }
 
@@ -195,9 +210,10 @@ async fn fetch_features_cached(
     url: &str,
     user_agent: &str,
     cache: Option<&WfsCache<'_>>,
-) -> Result<FeatureCollection> {
+) -> Result<(FeatureCollection, PendingWrites)> {
     let Some(cache) = cache else {
-        return fetch_features_unconditional(client, url, user_agent, None).await;
+        let (collection, _) = fetch_features_unconditional(client, url, user_agent, None).await?;
+        return Ok((collection, PendingWrites { writes: Vec::new() }));
     };
     let known_starts = previous_page_starts(cache).await?;
     let first_start = url_start_index(url);
@@ -238,15 +254,17 @@ async fn fetch_features_cached(
                         .collect();
                     if remaining.is_empty() {
                         pending.push(PendingWrite::NotModified { key: key.clone() });
-                        apply_pending_writes(cache, pending).await?;
-                        return Ok(FeatureCollection {
-                            features: Vec::new(),
-                            number_matched: 0,
-                            number_returned: 0,
-                            sha256: previous_sha256.unwrap_or_default(),
-                            unchanged: true,
-                            request_keys,
-                        });
+                        return Ok((
+                            FeatureCollection {
+                                features: Vec::new(),
+                                number_matched: 0,
+                                number_returned: 0,
+                                sha256: previous_sha256.unwrap_or_default(),
+                                unchanged: true,
+                                request_keys,
+                            },
+                            PendingWrites { writes: pending },
+                        ));
                     }
                     pending.push(PendingWrite::NotModified { key: key.clone() });
                     let mut changed = false;
@@ -280,15 +298,17 @@ async fn fetch_features_cached(
                         }
                     }
                     if !changed {
-                        apply_pending_writes(cache, pending).await?;
-                        return Ok(FeatureCollection {
-                            features: Vec::new(),
-                            number_matched: 0,
-                            number_returned: 0,
-                            sha256: previous_sha256.unwrap_or_default(),
-                            unchanged: true,
-                            request_keys,
-                        });
+                        return Ok((
+                            FeatureCollection {
+                                features: Vec::new(),
+                                number_matched: 0,
+                                number_returned: 0,
+                                sha256: previous_sha256.unwrap_or_default(),
+                                unchanged: true,
+                                request_keys,
+                            },
+                            PendingWrites { writes: pending },
+                        ));
                     }
                     return fetch_features_unconditional(client, url, user_agent, Some(cache))
                         .await;
@@ -356,15 +376,17 @@ async fn fetch_features_cached(
         }
     }
 
-    apply_pending_writes(cache, pending).await?;
-    Ok(FeatureCollection {
-        number_matched: number_matched.unwrap_or(features.len() as u64),
-        number_returned: features.len() as u64,
-        features,
-        sha256: hex::encode(hasher.finalize()),
-        unchanged,
-        request_keys,
-    })
+    Ok((
+        FeatureCollection {
+            number_matched: number_matched.unwrap_or(features.len() as u64),
+            number_returned: features.len() as u64,
+            features,
+            sha256: hex::encode(hasher.finalize()),
+            unchanged,
+            request_keys,
+        },
+        PendingWrites { writes: pending },
+    ))
 }
 
 async fn fetch_features_unconditional(
@@ -372,7 +394,7 @@ async fn fetch_features_unconditional(
     url: &str,
     user_agent: &str,
     cache: Option<&WfsCache<'_>>,
-) -> Result<FeatureCollection> {
+) -> Result<(FeatureCollection, PendingWrites)> {
     let first_start = url_start_index(url);
     let mut start_index = first_start;
     let mut next_url = url.to_string();
@@ -487,17 +509,29 @@ async fn fetch_features_unconditional(
         }
     }
 
-    if let Some(cache) = cache {
-        apply_pending_writes(cache, pending).await?;
+    Ok((
+        FeatureCollection {
+            number_matched: number_matched.unwrap_or(features.len() as u64),
+            number_returned: features.len() as u64,
+            features,
+            sha256: hex::encode(hasher.finalize()),
+            unchanged,
+            request_keys,
+        },
+        PendingWrites { writes: pending },
+    ))
+}
+
+/// Deferred WFS page cache writes. Commit only after the layer snapshot is
+/// committed to its domain tables.
+pub struct PendingWrites {
+    writes: Vec<PendingWrite>,
+}
+
+impl PendingWrites {
+    pub async fn commit(self, cache: &WfsCache<'_>) -> Result<()> {
+        apply_pending_writes(cache, self.writes).await
     }
-    Ok(FeatureCollection {
-        number_matched: number_matched.unwrap_or(features.len() as u64),
-        number_returned: features.len() as u64,
-        features,
-        sha256: hex::encode(hasher.finalize()),
-        unchanged,
-        request_keys,
-    })
 }
 
 enum PendingWrite {

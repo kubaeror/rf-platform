@@ -437,7 +437,8 @@ async fn fetch_voivodeship(
         let request_key = cache_request_key(query_index, endpoint);
         if http_cache::cache_backoff_active(pool, SOURCE, &request_key, now).await? {
             last_error = Some(anyhow::anyhow!(
-                "OSM Overpass endpoint {endpoint} is in cache backoff"
+                "OSM Overpass endpoint {} is in cache backoff",
+                endpoint_alias(endpoint)
             ));
             continue;
         }

@@ -399,15 +399,19 @@ async fn run_inner(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunSta
         cap: &cap,
     };
 
-    let collection = match wfs::fetch_features(&client, &url, USER_AGENT_VALUE, Some(&cache)).await
-    {
-        Ok(collection) => collection,
-        Err(error) => {
-            let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
-            return Err(error.context("EMODnet seabed-habitats fetch failed"));
-        }
-    };
+    let (collection, pending_writes) =
+        match wfs::fetch_features_deferred(&client, &url, USER_AGENT_VALUE, Some(&cache)).await {
+            Ok(fetched) => fetched,
+            Err(error) => {
+                let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                return Err(error.context("EMODnet seabed-habitats fetch failed"));
+            }
+        };
     if collection.unchanged {
+        if let Err(error) = pending_writes.commit(&cache).await {
+            let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+            return Err(error);
+        }
         tracing::info!("EMODnet seabed-habitats snapshot unchanged; skipping rewrite");
         return Ok(Some(RunStats {
             seen: collection.features.len() as i64,
@@ -467,6 +471,10 @@ async fn run_inner(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunSta
         }
     };
 
+    if let Err(error) = pending_writes.commit(&cache).await {
+        let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+        return Err(error);
+    }
     tracing::info!(
         seen = collection.features.len(),
         changed,

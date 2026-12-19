@@ -682,3 +682,106 @@ async fn ourairports_304_then_import_failure_restores_last_success(pool: PgPool)
     );
     assert_eq!(counts(&pool).await, (4, 2, 2, 4));
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn ourairports_304_earlier_file_then_later_backoff_keeps_freshness_and_recovers(
+    pool: PgPool,
+) {
+    let server = mock_server(happy_responses()).await;
+    set_source(&pool, &server.base_url).await;
+    let store = ManualImportStore::in_memory();
+    run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .unwrap()
+        .unwrap();
+    let previous: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT last_success_at FROM source_freshness WHERE source_key = 'OURAIRPORTS'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(previous.is_some());
+
+    server.set("airports.csv", not_modified()).await;
+    sqlx::query(
+        "UPDATE fetch_cache SET status = 'ERROR', next_allowed_at = now() + interval '5 minutes'
+         WHERE source_key = 'OURAIRPORTS' AND request_key = 'ourairports:runways.csv'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let before = server.requests().await.len();
+    let error = run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .expect_err("later file backoff fails the run");
+    assert!(error.to_string().contains("cache backoff"), "{error}");
+    let requests = server.requests().await;
+    let airport_requests = requests[before..]
+        .iter()
+        .filter(|request| request_file(request) == "airports.csv")
+        .count();
+    let runway_requests = requests[before..]
+        .iter()
+        .filter(|request| request_file(request) == "runways.csv")
+        .count();
+    assert_eq!(airport_requests, 1);
+    assert_eq!(runway_requests, 0, "backed-off file sends no HTTP");
+    let airports_status: String = sqlx::query_scalar(
+        "SELECT status FROM fetch_cache
+         WHERE source_key = 'OURAIRPORTS' AND request_key = 'ourairports:airports.csv'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        airports_status, "OK",
+        "earlier 304 is not persisted before commit"
+    );
+    let (after_failure, last_error): (Option<DateTime<Utc>>, Option<String>) = sqlx::query_as(
+        "SELECT last_success_at, last_error FROM source_freshness WHERE source_key = 'OURAIRPORTS'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(after_failure, previous);
+    assert!(last_error.is_some());
+
+    sqlx::query(
+        "UPDATE fetch_cache SET next_allowed_at = now() - interval '1 second'
+         WHERE source_key = 'OURAIRPORTS' AND request_key = 'ourairports:runways.csv'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .unwrap()
+        .unwrap();
+    let statuses: Vec<(String, String)> = sqlx::query_as(
+        "SELECT request_key, status FROM fetch_cache
+         WHERE source_key = 'OURAIRPORTS' AND request_key IN
+               ('ourairports:airports.csv', 'ourairports:runways.csv')
+         ORDER BY request_key",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        statuses,
+        vec![
+            (
+                "ourairports:airports.csv".to_string(),
+                "NOT_MODIFIED".to_string()
+            ),
+            ("ourairports:runways.csv".to_string(), "OK".to_string()),
+        ]
+    );
+    let last_error: Option<String> = sqlx::query_scalar(
+        "SELECT last_error FROM source_freshness WHERE source_key = 'OURAIRPORTS'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(last_error.is_none());
+}

@@ -334,6 +334,10 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         )
         .fetch_one(pool)
         .await?;
+        if let Err(error) = apply_cache_writes(pool, &fetched.writes, now).await {
+            let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+            return Err(error);
+        }
         tracing::info!(
             seen = visible,
             "LoRaWAN snapshot unchanged; skipping rewrite"
@@ -345,6 +349,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         }));
     }
 
+    let writes = fetched.writes;
     let fetched_gateways = fetched.gateways;
     let fetched_count = fetched_gateways.len();
     let (filtered, duplicates) = filter_to_bbox(fetched_gateways);
@@ -453,6 +458,10 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         }
     };
 
+    if let Err(error) = apply_cache_writes(pool, &writes, now).await {
+        let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+        return Err(error);
+    }
     tracing::info!(
         seen = stats.seen,
         changed = stats.changed,
@@ -520,12 +529,59 @@ async fn record_cache_error(
     .await;
 }
 
+enum CacheWrite {
+    Success {
+        request_key: String,
+        etag: Option<String>,
+        last_modified: Option<String>,
+        sha256: String,
+    },
+    NotModified {
+        request_key: String,
+    },
+}
+
+async fn apply_cache_writes(
+    pool: &PgPool,
+    writes: &[CacheWrite],
+    now: DateTime<Utc>,
+) -> Result<()> {
+    for write in writes {
+        match write {
+            CacheWrite::Success {
+                request_key,
+                etag,
+                last_modified,
+                sha256,
+            } => {
+                http_cache::record_success(
+                    pool,
+                    SOURCE,
+                    request_key,
+                    now,
+                    etag.as_deref(),
+                    last_modified.as_deref(),
+                    sha256,
+                )
+                .await?;
+            }
+            CacheWrite::NotModified { request_key } => {
+                http_cache::record_not_modified(pool, SOURCE, request_key, now).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
 enum PageFetch {
-    NotModified,
+    NotModified {
+        cache: CacheWrite,
+    },
     Backoff,
     Fetched {
         rows: Vec<PacketBrokerGateway>,
         unchanged: bool,
+        cache: CacheWrite,
     },
 }
 
@@ -575,8 +631,11 @@ async fn fetch_page(
                             "LoRaWAN page at offset {offset} returned 304 on an unconditional fetch"
                         );
                     }
-                    http_cache::record_not_modified(pool, SOURCE, &request_key, now).await?;
-                    return Ok(PageFetch::NotModified);
+                    return Ok(PageFetch::NotModified {
+                        cache: CacheWrite::NotModified {
+                            request_key: request_key.clone(),
+                        },
+                    });
                 }
                 if status.is_success() {
                     let (etag, last_modified) = http_cache::response_validators(&response);
@@ -611,19 +670,18 @@ async fn fetch_page(
                             return Err(error);
                         }
                     };
-                    http_cache::record_success(
-                        pool,
-                        SOURCE,
-                        &request_key,
-                        now,
-                        etag.as_deref(),
-                        last_modified.as_deref(),
-                        &sha256,
-                    )
-                    .await?;
                     let unchanged =
                         !unconditional && previous_hash.as_deref() == Some(sha256.as_str());
-                    return Ok(PageFetch::Fetched { rows, unchanged });
+                    return Ok(PageFetch::Fetched {
+                        rows,
+                        unchanged,
+                        cache: CacheWrite::Success {
+                            request_key: request_key.clone(),
+                            etag,
+                            last_modified,
+                            sha256,
+                        },
+                    });
                 }
 
                 if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
@@ -706,6 +764,7 @@ async fn fetch_page(
 struct SnapshotFetch {
     gateways: Vec<PacketBrokerGateway>,
     unchanged: bool,
+    writes: Vec<CacheWrite>,
 }
 
 async fn known_page_offsets(pool: &PgPool) -> Result<Vec<usize>> {
@@ -735,15 +794,17 @@ async fn fetch_whole_snapshot_unconditional(
     cap: &http_cache::RequestCap,
 ) -> Result<SnapshotFetch> {
     let mut gateways = Vec::new();
+    let mut writes = Vec::new();
     for page in 0..MAX_PAGES {
         let offset = page * PAGE_LIMIT;
         let fetched = fetch_page(pool, client, base, offset, now, cap, true).await?;
-        let rows = match fetched {
-            PageFetch::Fetched { rows, .. } => rows,
-            PageFetch::NotModified | PageFetch::Backoff => {
+        let (rows, cache) = match fetched {
+            PageFetch::Fetched { rows, cache, .. } => (rows, cache),
+            PageFetch::NotModified { .. } | PageFetch::Backoff => {
                 bail!("LoRaWAN unconditional refetch at offset {offset} did not return data")
             }
         };
+        writes.push(cache);
         if rows.is_empty() {
             if page == 0 {
                 bail!("LoRaWAN returned an empty first page");
@@ -751,6 +812,7 @@ async fn fetch_whole_snapshot_unconditional(
             return Ok(SnapshotFetch {
                 gateways,
                 unchanged: false,
+                writes,
             });
         }
         gateways.extend(rows);
@@ -775,6 +837,7 @@ async fn fetch_all_gateways(
     let known_offsets = known_page_offsets(pool).await?;
     let last_known = known_offsets.last().copied();
     let mut gateways = Vec::new();
+    let mut writes: Vec<CacheWrite> = Vec::new();
     let mut unchanged = true;
     let mut saw_not_modified = false;
 
@@ -783,20 +846,19 @@ async fn fetch_all_gateways(
         let fetched = fetch_page(pool, client, base, offset, now, cap, false).await?;
         match fetched {
             PageFetch::Backoff => {
-                if page == 0 {
-                    return Ok(SnapshotFetch {
-                        gateways: Vec::new(),
-                        unchanged: true,
-                    });
-                }
-                bail!("LoRaWAN page at offset {offset} is in cache backoff");
+                bail!("LoRaWAN page at offset {offset} is in cache backoff")
             }
-            PageFetch::NotModified => {
+            PageFetch::NotModified { cache } => {
                 saw_not_modified = true;
+                if !unchanged {
+                    return fetch_whole_snapshot_unconditional(pool, client, base, now, cap).await;
+                }
+                writes.push(cache);
                 if last_known.is_none_or(|last| offset >= last) {
                     return Ok(SnapshotFetch {
                         gateways,
                         unchanged,
+                        writes,
                     });
                 }
                 continue;
@@ -804,10 +866,12 @@ async fn fetch_all_gateways(
             PageFetch::Fetched {
                 rows,
                 unchanged: page_unchanged,
+                cache,
             } => {
                 if !page_unchanged {
                     unchanged = false;
                 }
+                writes.push(cache);
                 if rows.is_empty() {
                     if page == 0 {
                         let message = "LoRaWAN returned an empty first page";
@@ -829,6 +893,7 @@ async fn fetch_all_gateways(
                     return Ok(SnapshotFetch {
                         gateways,
                         unchanged,
+                        writes,
                     });
                 }
                 gateways.extend(rows);
@@ -841,6 +906,7 @@ async fn fetch_all_gateways(
                     return Ok(SnapshotFetch {
                         gateways,
                         unchanged,
+                        writes,
                     });
                 }
                 if page + 1 == MAX_PAGES {

@@ -338,10 +338,61 @@ fn page_cache_key(page: u32) -> String {
     http_cache::redacted_key("atlas", &["page", &page.to_string()])
 }
 
+#[derive(Clone)]
+enum AtlasCacheWrite {
+    Success {
+        request_key: String,
+        etag: Option<String>,
+        last_modified: Option<String>,
+        sha256: String,
+    },
+    NotModified {
+        request_key: String,
+    },
+}
+
+async fn apply_cache_writes(
+    pool: &PgPool,
+    writes: &[AtlasCacheWrite],
+    now: DateTime<Utc>,
+) -> Result<()> {
+    for write in writes {
+        match write {
+            AtlasCacheWrite::Success {
+                request_key,
+                etag,
+                last_modified,
+                sha256,
+            } => {
+                http_cache::record_success(
+                    pool,
+                    SOURCE,
+                    request_key,
+                    now,
+                    etag.as_deref(),
+                    last_modified.as_deref(),
+                    sha256,
+                )
+                .await?;
+            }
+            AtlasCacheWrite::NotModified { request_key } => {
+                http_cache::record_not_modified(pool, SOURCE, request_key, now).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
 enum PageData {
-    NotModified,
+    NotModified {
+        cache: AtlasCacheWrite,
+    },
     Backoff,
-    Fetched { page: ProbePage, changed: bool },
+    Fetched {
+        page: ProbePage,
+        changed: bool,
+        cache: AtlasCacheWrite,
+    },
 }
 
 async fn fetch_page(
@@ -367,8 +418,11 @@ async fn fetch_page(
         http_cache::acquire_request_slot(cache.cap, cache.pool, SOURCE, &key, cache.now).await?;
         match fetch_page_once(client, url, &conditional).await {
             Ok(PageResponse::NotModified) => {
-                http_cache::record_not_modified(cache.pool, SOURCE, &key, cache.now).await?;
-                return Ok(PageData::NotModified);
+                return Ok(PageData::NotModified {
+                    cache: AtlasCacheWrite::NotModified {
+                        request_key: key.clone(),
+                    },
+                });
             }
             Ok(PageResponse::Fetched {
                 page: parsed,
@@ -377,20 +431,16 @@ async fn fetch_page(
                 last_modified,
             }) => {
                 let sha256 = http_cache::sha256_hex(&body);
-                http_cache::record_success(
-                    cache.pool,
-                    SOURCE,
-                    &key,
-                    cache.now,
-                    etag.as_deref(),
-                    last_modified.as_deref(),
-                    &sha256,
-                )
-                .await?;
                 let changed = previous_hash.as_deref() != Some(sha256.as_str());
                 return Ok(PageData::Fetched {
                     page: parsed,
                     changed,
+                    cache: AtlasCacheWrite::Success {
+                        request_key: key.clone(),
+                        etag,
+                        last_modified,
+                        sha256,
+                    },
                 });
             }
             Err(FetchFailure::Fatal(message)) => {
@@ -831,7 +881,10 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     let page1_url = page_url(endpoint, 1)?;
     let page2_url = page_url(endpoint, 2)?;
     let page1 = match fetch_page(&client, &page1_url, "page 1", 1, &cache).await {
-        Ok(PageData::Backoff) => return Ok(Some(RunStats::default())),
+        Ok(PageData::Backoff) => {
+            let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+            bail!("Atlas page 1 is in cache backoff")
+        }
         Ok(page) => page,
         Err(error) => {
             let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
@@ -854,7 +907,10 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     }
 
     let page2 = match fetch_page(&client, &page2_url, "page 2", 2, &cache).await {
-        Ok(PageData::Backoff) => return Ok(Some(RunStats::default())),
+        Ok(PageData::Backoff) => {
+            let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+            bail!("Atlas page 2 is in cache backoff")
+        }
         Ok(page) => page,
         Err(error) => {
             let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
@@ -862,9 +918,24 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         }
     };
 
+    let writes = [page1.cache_write(), page2.cache_write()];
+    if matches!(
+        (&page1, &page2),
+        (PageData::NotModified { .. }, PageData::NotModified { .. })
+    ) {
+        if let Err(error) = apply_cache_writes(pool, &writes, now).await {
+            let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+            return Err(error);
+        }
+        return Ok(Some(RunStats::default()));
+    }
     let processed = process_pages(pool, page1, page2, now).await;
     match processed {
         Ok(stats) => {
+            if let Err(error) = apply_cache_writes(pool, &writes, now).await {
+                let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                return Err(error);
+            }
             tracing::info!(
                 seen = stats.seen,
                 changed = stats.changed,
@@ -895,6 +966,16 @@ async fn record_page_error(pool: &PgPool, now: DateTime<Utc>, page: u32, message
     .await;
 }
 
+impl PageData {
+    fn cache_write(&self) -> AtlasCacheWrite {
+        match self {
+            PageData::NotModified { cache } => cache.clone(),
+            PageData::Fetched { cache, .. } => cache.clone(),
+            PageData::Backoff => unreachable!("backoff never reaches processing"),
+        }
+    }
+}
+
 async fn process_pages(
     pool: &PgPool,
     page1: PageData,
@@ -903,7 +984,7 @@ async fn process_pages(
 ) -> Result<RunStats> {
     if matches!(
         (&page1, &page2),
-        (PageData::NotModified, PageData::NotModified)
+        (PageData::NotModified { .. }, PageData::NotModified { .. })
             | (PageData::Backoff, _)
             | (_, PageData::Backoff)
     ) {
@@ -915,12 +996,12 @@ async fn process_pages(
 
     match &page1 {
         PageData::Backoff => return Ok(RunStats::default()),
-        PageData::NotModified => {
+        PageData::NotModified { .. } => {
             let (count, page2_probes, page2_changed) = match &page2 {
                 PageData::Fetched { page, changed, .. } => {
                     (page.count, page.probes.clone(), *changed)
                 }
-                PageData::NotModified | PageData::Backoff => {
+                PageData::NotModified { .. } | PageData::Backoff => {
                     bail!("Atlas page count is unavailable")
                 }
             };
@@ -958,6 +1039,7 @@ async fn process_pages(
         PageData::Fetched {
             page: page1_data,
             changed: page1_changed,
+            ..
         } => {
             if *page1_changed {
                 unchanged = false;
@@ -970,7 +1052,7 @@ async fn process_pages(
                 .collect();
             probes.extend(page1_data.probes.clone());
             match &page2 {
-                PageData::NotModified | PageData::Backoff => {
+                PageData::NotModified { .. } | PageData::Backoff => {
                     let page1_len = page1_data.probes.len();
                     let needed = count.saturating_sub(page1_len as u64) as usize;
                     let previous = previous_active_probes(pool).await?;
@@ -987,6 +1069,7 @@ async fn process_pages(
                 PageData::Fetched {
                     page: page2_data,
                     changed: page2_changed,
+                    ..
                 } => {
                     if *page2_changed {
                         unchanged = false;

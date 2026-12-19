@@ -237,6 +237,62 @@ fn group_url(base: &reqwest::Url, group: &str) -> Result<reqwest::Url> {
     Ok(url)
 }
 
+enum CelestrakCacheWrite {
+    Success {
+        request_key: String,
+        etag: Option<String>,
+        last_modified: Option<String>,
+        sha256: String,
+    },
+    NotModified {
+        request_key: String,
+    },
+}
+
+impl CelestrakCacheWrite {
+    fn request_key(&self) -> &str {
+        match self {
+            Self::Success { request_key, .. } | Self::NotModified { request_key } => request_key,
+        }
+    }
+
+    fn is_success(&self) -> bool {
+        matches!(self, Self::Success { .. })
+    }
+}
+
+async fn apply_pending_writes(
+    pool: &PgPool,
+    writes: &[CelestrakCacheWrite],
+    now: DateTime<Utc>,
+) -> Result<()> {
+    for write in writes {
+        match write {
+            CelestrakCacheWrite::Success {
+                request_key,
+                etag,
+                last_modified,
+                sha256,
+            } => {
+                http_cache::record_success(
+                    pool,
+                    SOURCE,
+                    request_key,
+                    now,
+                    etag.as_deref(),
+                    last_modified.as_deref(),
+                    sha256,
+                )
+                .await?;
+            }
+            CelestrakCacheWrite::NotModified { request_key } => {
+                http_cache::record_not_modified(pool, SOURCE, request_key, now).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
 enum FetchedGroup {
     Fresh {
         request_key: String,
@@ -246,7 +302,9 @@ enum FetchedGroup {
         sha256: String,
         rows: Vec<CelestrakRow>,
     },
-    NotModified,
+    NotModified {
+        write: CelestrakCacheWrite,
+    },
     Backoff,
 }
 
@@ -310,14 +368,16 @@ async fn fetch_group(
     let (etag, last_modified) = http_cache::response_validators(&response);
 
     if status == reqwest::StatusCode::NOT_MODIFIED {
-        fetch_runtime::record_not_modified(pool, SOURCE, &request_key, now).await?;
-        return Ok(FetchedGroup::NotModified);
+        return Ok(FetchedGroup::NotModified {
+            write: CelestrakCacheWrite::NotModified { request_key },
+        });
     }
     if status == reqwest::StatusCode::FORBIDDEN {
         let body = response.bytes().await.unwrap_or_default();
         if is_not_updated_body(&body) {
-            fetch_runtime::record_not_modified(pool, SOURCE, &request_key, now).await?;
-            return Ok(FetchedGroup::NotModified);
+            return Ok(FetchedGroup::NotModified {
+                write: CelestrakCacheWrite::NotModified { request_key },
+            });
         }
         let message = format!("CelesTrak {group} fetch failed: HTTP {status}");
         record_group_error(
@@ -425,8 +485,9 @@ async fn fetch_group(
 
     let sha256 = sha256_hex(&bytes);
     if previous_hash.as_deref() == Some(sha256.as_str()) {
-        fetch_runtime::record_not_modified(pool, SOURCE, &request_key, now).await?;
-        return Ok(FetchedGroup::NotModified);
+        return Ok(FetchedGroup::NotModified {
+            write: CelestrakCacheWrite::NotModified { request_key },
+        });
     }
 
     let rows = match parse_group(group, &bytes) {
@@ -560,7 +621,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         .build()?;
 
     let mut snapshots = Vec::new();
-    let mut metadata: Vec<(String, Option<String>, Option<String>, String)> = Vec::new();
+    let mut pending: Vec<CelestrakCacheWrite> = Vec::new();
     let mut complete = true;
     for group in GROUPS {
         let url = group_url(&base, group)?;
@@ -571,10 +632,10 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
                     "CelesTrak import failed: {}",
                     http_cache::without_url_message(&error)
                 );
-                for (request_key, _, _, _) in &metadata {
+                for write in pending.iter().filter(|write| write.is_success()) {
                     record_group_error(
                         pool,
-                        request_key,
+                        write.request_key(),
                         now,
                         fetch_runtime::ErrorStatus::Error,
                         &message,
@@ -595,16 +656,50 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
                 sha256,
                 rows,
             } => {
-                metadata.push((request_key, etag, last_modified, sha256));
+                pending.push(CelestrakCacheWrite::Success {
+                    request_key,
+                    etag,
+                    last_modified,
+                    sha256,
+                });
                 snapshots.push((group, rows));
             }
-            FetchedGroup::NotModified => complete = false,
-            FetchedGroup::Backoff => return Ok(Some(RunStats::default())),
+            FetchedGroup::NotModified { write } => {
+                pending.push(write);
+                complete = false;
+            }
+            FetchedGroup::Backoff => {
+                if pending.is_empty() {
+                    tracing::info!(
+                        group,
+                        "CelesTrak first group is in cache backoff; skipping run"
+                    );
+                    return Ok(Some(RunStats::default()));
+                }
+                let message = format!("CelesTrak {group} is in cache backoff");
+                for write in pending.iter().filter(|write| write.is_success()) {
+                    record_group_error(
+                        pool,
+                        write.request_key(),
+                        now,
+                        fetch_runtime::ErrorStatus::Error,
+                        &message,
+                        Some(now + chrono::Duration::seconds(300)),
+                    )
+                    .await;
+                }
+                let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                bail!("{message}");
+            }
         }
     }
 
-    if metadata.is_empty() {
-        tracing::info!("CelesTrak import complete: every group is current or in backoff");
+    if snapshots.is_empty() {
+        if let Err(error) = apply_pending_writes(pool, &pending, now).await {
+            let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+            return Err(error);
+        }
+        tracing::info!("CelesTrak import complete: every group is current or not modified");
         return Ok(Some(RunStats::default()));
     }
 
@@ -613,42 +708,37 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         if rows.is_empty() {
             bail!("CelesTrak snapshot contains no objects");
         }
-        let stats = upsert(pool, &rows, complete, now).await?;
-        for (request_key, etag, last_modified, sha256) in &metadata {
-            fetch_runtime::record_success(
-                pool,
-                SOURCE,
-                request_key,
-                now,
-                etag.as_deref(),
-                last_modified.as_deref(),
-                sha256,
-            )
-            .await?;
-        }
-        Ok::<_, anyhow::Error>(stats)
+        upsert(pool, &rows, complete, now).await
     }
     .await;
 
-    if let Err(error) = &processed {
-        let message = format!(
-            "CelesTrak import failed: {}",
-            http_cache::without_url_message(error)
-        );
-        for (request_key, _, _, _) in &metadata {
-            record_group_error(
-                pool,
-                request_key,
-                now,
-                fetch_runtime::ErrorStatus::Error,
-                &message,
-                Some(now + chrono::Duration::seconds(300)),
-            )
-            .await;
+    match processed {
+        Ok(stats) => {
+            if let Err(error) = apply_pending_writes(pool, &pending, now).await {
+                let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                return Err(error);
+            }
+            Ok(Some(stats))
         }
-        let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
-        tracing::warn!(%error, "CelesTrak import failed");
+        Err(error) => {
+            let message = format!(
+                "CelesTrak import failed: {}",
+                http_cache::without_url_message(&error)
+            );
+            for write in &pending {
+                record_group_error(
+                    pool,
+                    write.request_key(),
+                    now,
+                    fetch_runtime::ErrorStatus::Error,
+                    &message,
+                    Some(now + chrono::Duration::seconds(300)),
+                )
+                .await;
+            }
+            let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+            tracing::warn!(%error, "CelesTrak import failed");
+            Err(error)
+        }
     }
-
-    processed.map(Some)
 }

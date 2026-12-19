@@ -619,6 +619,12 @@ const DATASETS: [Dataset; 4] = [
     },
 ];
 
+enum FetchedFileOutcome {
+    Fresh(FetchedFile),
+    NotModified,
+    Backoff,
+}
+
 struct FetchedFile {
     request_key: String,
     etag: Option<String>,
@@ -645,13 +651,13 @@ async fn fetch_file(
     request_key: &str,
     now: DateTime<Utc>,
     cap: &http_cache::RequestCap,
-) -> Result<Option<FetchedFile>> {
+) -> Result<FetchedFileOutcome> {
     if http_cache::cache_backoff_active(pool, SOURCE, request_key, now).await? {
         tracing::info!(
             request_key,
             "OurAirports file is in cache backoff; skipping"
         );
-        return Ok(None);
+        return Ok(FetchedFileOutcome::Backoff);
     }
     http_cache::acquire_request_slot(cap, pool, SOURCE, request_key, now).await?;
     let conditional = fetch_runtime::conditional_headers(pool, SOURCE, request_key).await?;
@@ -681,8 +687,7 @@ async fn fetch_file(
     let last_modified = header_value(&response, LAST_MODIFIED);
 
     if status == reqwest::StatusCode::NOT_MODIFIED {
-        fetch_runtime::record_not_modified(pool, SOURCE, request_key, now).await?;
-        return Ok(None);
+        return Ok(FetchedFileOutcome::NotModified);
     }
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
         let retry_after = response
@@ -732,7 +737,7 @@ async fn fetch_file(
     .await;
 
     match processed {
-        Ok((sha256, body)) => Ok(Some(FetchedFile {
+        Ok((sha256, body)) => Ok(FetchedFileOutcome::Fresh(FetchedFile {
             request_key: request_key.to_string(),
             etag,
             last_modified,
@@ -1177,12 +1182,17 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         .build()?;
 
     let mut fetched: Vec<(Dataset, FetchedFile)> = Vec::new();
+    let mut not_modified: Vec<String> = Vec::new();
     for dataset in DATASETS {
         let url = format!("{base}/{}", dataset.filename);
         let request_key = http_cache::redacted_key("ourairports", &[dataset.filename]);
         match fetch_file(pool, &client, &url, &request_key, now, &cap).await {
-            Ok(Some(file)) => fetched.push((dataset, file)),
-            Ok(None) => {}
+            Ok(FetchedFileOutcome::Fresh(file)) => fetched.push((dataset, file)),
+            Ok(FetchedFileOutcome::NotModified) => not_modified.push(request_key),
+            Ok(FetchedFileOutcome::Backoff) => {
+                let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                bail!("OurAirports file {} is in cache backoff", dataset.filename);
+            }
             Err(error) => {
                 let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
                 return Err(error);
@@ -1190,6 +1200,14 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         }
     }
     if fetched.is_empty() {
+        for request_key in &not_modified {
+            if let Err(error) =
+                fetch_runtime::record_not_modified(pool, SOURCE, request_key, now).await
+            {
+                let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                return Err(error.into());
+            }
+        }
         tracing::info!("OurAirports import complete: all four files not modified");
         return Ok(Some(RunStats::default()));
     }
@@ -1261,6 +1279,9 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
                 &file.sha256,
             )
             .await?;
+        }
+        for request_key in &not_modified {
+            fetch_runtime::record_not_modified(pool, SOURCE, request_key, now).await?;
         }
         Ok::<_, anyhow::Error>(stats)
     }

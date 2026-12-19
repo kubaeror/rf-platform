@@ -1012,14 +1012,18 @@ async fn atlas_page2_304_composes_from_domain_rows_and_page2_error_records_error
         after, fetched_before,
         "a failed snapshot does not rewrite rows"
     );
-    let page1_status: String = sqlx::query_scalar(
-        "SELECT status FROM fetch_cache WHERE source_key = 'RIPE_ATLAS'
+    let (page1_status, page1_etag): (String, Option<String>) = sqlx::query_as(
+        "SELECT status, etag FROM fetch_cache WHERE source_key = 'RIPE_ATLAS'
          AND request_key = 'atlas:page:1'",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(page1_status, "NOT_MODIFIED");
+    assert_eq!(
+        page1_status, "OK",
+        "a 304 on page 1 is not persisted when page 2 fails"
+    );
+    assert_eq!(page1_etag.as_deref(), Some("\"atlas-page1\""));
 
     // Page 1 is 304; page 2 is a complete changed page. Compose the full
     // snapshot from the existing domain rows for page 1 plus the new page 2.
@@ -1531,4 +1535,381 @@ async fn lorawan_page_n_304_after_unchanged_200s_skips_rewrite(pool: PgPool) {
         synced_after, synced_before,
         "unchanged snapshot skips rewrite"
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn lorawan_changed_page_followed_by_304_refetches_full_snapshot_without_hiding(pool: PgPool) {
+    let mode = Arc::new(Mutex::new(0_u8));
+    let mock = MockHttp::start({
+        let mode = mode.clone();
+        move |request| {
+            let offset = query_param(request, "offset").unwrap_or_default();
+            let conditional = request_header(request, "If-None-Match").is_some();
+            let current = *mode.lock().unwrap();
+            match offset.as_str() {
+                "0" => {
+                    let (body, etag) = if current == 0 {
+                        (
+                            std::fs::read("tests/fixtures/pb_gateways_page1.json").unwrap(),
+                            "\"p0\"",
+                        )
+                    } else {
+                        let mut page: Value = serde_json::from_slice(
+                            &std::fs::read("tests/fixtures/pb_gateways_page1.json").unwrap(),
+                        )
+                        .unwrap();
+                        for row in page.as_array_mut().unwrap() {
+                            row["clusterID"] = json!("eu1.updated");
+                        }
+                        (serde_json::to_vec(&page).unwrap(), "\"p0b\"")
+                    };
+                    MockReply::ok(body).with_header("ETag", etag)
+                }
+                "1000" => {
+                    if current == 1 && conditional {
+                        return MockReply::not_modified().with_header("ETag", "\"p1\"");
+                    }
+                    MockReply::ok(std::fs::read("tests/fixtures/pb_gateways_page2.json").unwrap())
+                        .with_header("ETag", "\"p1\"")
+                }
+                _ => {
+                    if current == 1 && conditional {
+                        return MockReply::not_modified().with_header("ETag", "\"p2\"");
+                    }
+                    MockReply::ok(std::fs::read("tests/fixtures/pb_gateways_empty.json").unwrap())
+                        .with_header("ETag", "\"p2\"")
+                }
+            }
+        }
+    })
+    .await;
+    configure_source(
+        &pool,
+        "LORAWAN",
+        &format!("{}/api/v2/gateways", mock.base_url),
+        0,
+        60,
+    )
+    .await;
+    run_source(&pool, WorkerSource::LorawanGateways)
+        .await
+        .unwrap()
+        .unwrap();
+    let visible = |pool: PgPool| async move {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM lorawan_gateways
+             WHERE hidden_at IS NULL AND retired_at IS NULL",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(visible(pool.clone()).await, 4);
+    let before = mock.requests().len();
+
+    *mode.lock().unwrap() = 1;
+    let stats = run_source(&pool, WorkerSource::LorawanGateways)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stats.changed > 0);
+    assert_eq!(
+        mock.requests().len() - before,
+        5,
+        "page0 200, page1 304, then an unconditional full refetch of all three pages"
+    );
+    assert_eq!(
+        visible(pool.clone()).await,
+        4,
+        "a 304 after a changed page must not hide trailing gateways"
+    );
+    let hidden: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM lorawan_gateways
+         WHERE hidden_at IS NOT NULL OR retired_at IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(hidden, 0, "no gateway is hidden or retired");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn atlas_page1_fresh_then_page2_backoff_does_not_advance_freshness_and_retry_imports(
+    pool: PgPool,
+) {
+    let build = |count: usize, start: i64, total: usize, status_id: i64| -> Vec<u8> {
+        let results: Vec<Value> = (start..start + count as i64)
+            .map(|id| {
+                json!({
+                    "id": id,
+                    "status": {"id": status_id, "name": "Connected"},
+                    "country_code": "PL",
+                    "asn_v4": 1000 + id,
+                    "is_anchor": false,
+                    "is_public": true,
+                    "tags": [{"name": "Fibre", "slug": "fibre"}],
+                    "prefix_v4": "192.0.2.0/24",
+                    "first_connected": 1_300_000_000_i64,
+                    "last_connected": 1_790_000_000_i64,
+                    "total_uptime": 1000,
+                    "geometry": {"type": "Point", "coordinates": [19.0, 52.0]},
+                })
+            })
+            .collect();
+        serde_json::to_vec(&json!({"count": total, "results": results})).unwrap()
+    };
+    let mode = Arc::new(Mutex::new(0_u8));
+    let mock = MockHttp::start({
+        let mode = mode.clone();
+        move |request| {
+            let page = query_param(request, "page").unwrap_or_default();
+            let current = *mode.lock().unwrap();
+            let conditional = request_header(request, "If-None-Match");
+            if page == "1" {
+                let status = if current == 0 { 1 } else { 2 };
+                let etag = if current == 0 {
+                    "\"atlas-page1-v1\""
+                } else {
+                    "\"atlas-page1-v2\""
+                };
+                if current == 3 && conditional.as_deref() == Some(etag) {
+                    return MockReply::not_modified();
+                }
+                return MockReply::ok(build(500, 1, 830, status)).with_header("ETag", etag);
+            }
+            if page == "2" {
+                let etag = "\"atlas-page2-v1\"";
+                if current >= 1 && conditional.as_deref() == Some(etag) {
+                    return MockReply::not_modified();
+                }
+                return MockReply::ok(build(330, 501, 830, 1)).with_header("ETag", etag);
+            }
+            MockReply::status("404 Not Found")
+        }
+    })
+    .await;
+    configure_source(&pool, "RIPE_ATLAS", &mock.base_url, 0, 20).await;
+    run_source(&pool, WorkerSource::Atlas)
+        .await
+        .unwrap()
+        .unwrap();
+    let previous: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT last_success_at FROM source_freshness WHERE source_key = 'RIPE_ATLAS'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(previous.is_some());
+
+    sqlx::query(
+        "UPDATE fetch_cache SET status = 'ERROR', next_allowed_at = now() + interval '5 minutes'
+         WHERE source_key = 'RIPE_ATLAS' AND request_key = 'atlas:page:2'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE fetch_budget
+         SET next_allowed_at = now() - interval '1 second',
+             last_request_at = now() - interval '1 hour'
+         WHERE source_key = 'RIPE_ATLAS'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    *mode.lock().unwrap() = 1;
+    let before = mock.requests().len();
+    let error = run_source(&pool, WorkerSource::Atlas)
+        .await
+        .expect_err("page 2 backoff fails the run");
+    assert!(
+        error.to_string().contains("page 2 is in cache backoff"),
+        "{error}"
+    );
+    let requests = mock.requests();
+    let page1 = requests[before..]
+        .iter()
+        .filter(|request| query_param(request, "page").as_deref() == Some("1"))
+        .count();
+    let page2 = requests[before..]
+        .iter()
+        .filter(|request| query_param(request, "page").as_deref() == Some("2"))
+        .count();
+    assert_eq!(page1, 1, "page 1 sends HTTP");
+    assert_eq!(page2, 0, "backed-off page 2 sends no HTTP");
+    let (page1_status, page1_etag): (String, Option<String>) = sqlx::query_as(
+        "SELECT status, etag FROM fetch_cache
+         WHERE source_key = 'RIPE_ATLAS' AND request_key = 'atlas:page:1'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        page1_status, "OK",
+        "page 1 success is deferred until page 2 succeeds"
+    );
+    assert_eq!(page1_etag.as_deref(), Some("\"atlas-page1-v1\""));
+    let (after_failure, last_error): (Option<chrono::DateTime<Utc>>, Option<String>) =
+        sqlx::query_as(
+            "SELECT last_success_at, last_error FROM source_freshness WHERE source_key = 'RIPE_ATLAS'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(after_failure, previous);
+    assert!(last_error.is_some());
+
+    sqlx::query(
+        "UPDATE fetch_cache SET next_allowed_at = now() - interval '1 second'
+         WHERE source_key = 'RIPE_ATLAS' AND request_key = 'atlas:page:2'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE fetch_budget
+         SET next_allowed_at = now() - interval '1 second',
+             last_request_at = now() - interval '1 hour'
+         WHERE source_key = 'RIPE_ATLAS'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    run_source(&pool, WorkerSource::Atlas)
+        .await
+        .unwrap()
+        .unwrap();
+    let status_id: i64 =
+        sqlx::query_scalar("SELECT status_id::bigint FROM infra_atlas_probe WHERE probe_id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status_id, 2, "the retry imports the page-1 update");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM infra_atlas_probe WHERE active")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 830);
+    let page1_etag: Option<String> = sqlx::query_scalar(
+        "SELECT etag FROM fetch_cache
+         WHERE source_key = 'RIPE_ATLAS' AND request_key = 'atlas:page:1'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(page1_etag.as_deref(), Some("\"atlas-page1-v2\""));
+    let last_error: Option<String> = sqlx::query_scalar(
+        "SELECT last_error FROM source_freshness WHERE source_key = 'RIPE_ATLAS'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(last_error.is_none());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn wfs_deferred_writes_only_commit_after_the_caller_commits(pool: PgPool) {
+    let page = |id: &str| {
+        serde_json::to_vec(&json!({
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "id": id,
+                "geometry": {"type": "Point", "coordinates": [18.0, 55.0]},
+                "properties": {},
+            }],
+            "numberMatched": 2,
+            "numberReturned": 1,
+            "crs": {"type": "name", "properties": {"name": "urn:ogc:def:crs:EPSG::4326"}},
+        }))
+        .unwrap()
+    };
+    let changed = Arc::new(Mutex::new(false));
+    let mock = MockHttp::start({
+        let changed = changed.clone();
+        move |request| {
+            let later = request_target(request).contains("startIndex=1");
+            let is_changed = *changed.lock().unwrap();
+            let id = match (later, is_changed) {
+                (false, false) => "a",
+                (true, false) => "b",
+                (false, true) => "a2",
+                (true, true) => "b2",
+            };
+            let etag = format!("\"page-{id}\"");
+            MockReply::ok(page(id)).with_header("ETag", &etag)
+        }
+    })
+    .await;
+    configure_source(&pool, "SIPAM", &format!("{}/ows", mock.base_url), 0, 20).await;
+    let client = wfs::client("rf-platform-test/0.1").unwrap();
+    let url = wfs::layer_url(&format!("{}/ows", mock.base_url), "SIPAM:a_view_port", 0).unwrap();
+    let cap = http_cache::RequestCap::new(10);
+    let cache = wfs::WfsCache {
+        pool: &pool,
+        source_key: "SIPAM",
+        key_prefix: "sipam:a_view_port:4326",
+        now: Utc::now(),
+        cap: &cap,
+    };
+    let (collection, pending) =
+        wfs::fetch_features_deferred(&client, &url, "rf-platform-test/0.1", Some(&cache))
+            .await
+            .unwrap();
+    assert_eq!(collection.features.len(), 2);
+    let cached: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM fetch_cache WHERE source_key = 'SIPAM'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(cached, 0, "deferred fetch writes no cache rows");
+    pending.commit(&cache).await.unwrap();
+    let cached: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM fetch_cache WHERE source_key = 'SIPAM'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(cached, 2);
+
+    let old = "2026-01-01T00:00:00Z"
+        .parse::<chrono::DateTime<Utc>>()
+        .unwrap();
+    sqlx::query("UPDATE source_freshness SET last_success_at = $1 WHERE source_key = 'SIPAM'")
+        .bind(old)
+        .execute(&pool)
+        .await
+        .unwrap();
+    *changed.lock().unwrap() = true;
+    let cap = http_cache::RequestCap::new(10);
+    let cache = wfs::WfsCache {
+        pool: &pool,
+        source_key: "SIPAM",
+        key_prefix: "sipam:a_view_port:4326",
+        now: Utc::now(),
+        cap: &cap,
+    };
+    let (changed_collection, pending) =
+        wfs::fetch_features_deferred(&client, &url, "rf-platform-test/0.1", Some(&cache))
+            .await
+            .unwrap();
+    assert_eq!(changed_collection.features.len(), 2);
+    drop(pending);
+    let (statuses, stored_etags, last_success): (Vec<String>, Vec<String>, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+        "SELECT (SELECT array_agg(status ORDER BY request_key) FROM fetch_cache WHERE source_key = 'SIPAM'),
+                (SELECT array_agg(etag ORDER BY request_key) FROM fetch_cache WHERE source_key = 'SIPAM'),
+                (SELECT last_success_at FROM source_freshness WHERE source_key = 'SIPAM')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(statuses, vec!["OK".to_string(), "OK".to_string()]);
+    assert_eq!(
+        stored_etags,
+        vec!["\"page-a\"".to_string(), "\"page-b\"".to_string()],
+        "dropping pending writes leaves the previous validators untouched"
+    );
+    assert_eq!(last_success, Some(old));
 }

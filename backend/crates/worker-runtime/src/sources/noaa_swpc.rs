@@ -1921,6 +1921,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
             ..RunStats::default()
         }));
     }
+    let previous_last_success = http_cache::last_success_at(pool, SOURCE).await?;
     let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
 
     let client = reqwest::Client::builder()
@@ -1985,6 +1986,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     if failures.is_empty() {
         Ok(Some(stats))
     } else {
+        let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
         bail!(
             "NOAA SWPC {} product(s) failed: {}",
             failures.len(),

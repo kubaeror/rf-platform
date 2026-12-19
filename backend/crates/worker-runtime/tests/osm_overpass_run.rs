@@ -815,3 +815,52 @@ async fn production_interval_runs_sixteen_queries_with_one_reservation(pool: PgP
     assert!(skipped.skipped, "daily budget 1 blocks the second run");
     assert_eq!(captured.lock().await.len(), VOIVODESHIP_BBOXES.len());
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn backoff_error_redacts_endpoint_url_and_tokens(pool: PgPool) {
+    let endpoint = "http://127.0.0.1:9/api/interpreter?token=supersecret".to_string();
+    configure_source(&pool, &endpoint).await;
+    let key = worker_runtime::sources::osm_overpass::cache_request_key(0, &endpoint);
+    sqlx::query(
+        "INSERT INTO fetch_cache
+             (source_key, request_key, fetched_at, next_allowed_at, status)
+         VALUES ('OSM', $1, now(), now() + interval '5 minutes', 'ERROR')",
+    )
+    .bind(&key)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let previous = "2026-01-01T00:00:00Z"
+        .parse::<chrono::DateTime<Utc>>()
+        .unwrap();
+    sqlx::query(
+        "UPDATE source_freshness SET last_success_at = $1, last_error = 'prior safe error'
+         WHERE source_key = 'OSM'",
+    )
+    .bind(previous)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let error = run_with_endpoints(&pool, std::slice::from_ref(&endpoint))
+        .await
+        .expect_err("an active endpoint backoff fails the run");
+    let text = format!("{error:#}");
+    assert!(text.contains("cache backoff"), "{text}");
+    for forbidden in ["127.0.0.1", "token", "supersecret", "http://"] {
+        assert!(
+            !text.contains(forbidden),
+            "error leaked {forbidden:?}: {text}"
+        );
+    }
+    let (last_success, last_error): (Option<chrono::DateTime<Utc>>, Option<String>) =
+        sqlx::query_as(
+            "SELECT last_success_at, last_error FROM source_freshness WHERE source_key = 'OSM'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(last_success, Some(previous));
+    assert_eq!(last_error.as_deref(), Some("prior safe error"));
+}

@@ -362,6 +362,15 @@ pub async fn upsert(
     })
 }
 
+enum FetchedCategoryOutcome {
+    Fresh {
+        snapshot: FetchedCategory,
+        plans: Vec<NumberingPlan>,
+    },
+    NotModified,
+    Backoff,
+}
+
 struct FetchedCategory {
     request_key: String,
     etag: Option<String>,
@@ -370,7 +379,7 @@ struct FetchedCategory {
     category: String,
 }
 
-/// Fetches one category table. `Ok(None)` means the server returned 304.
+/// Fetches one category table.
 async fn fetch_category(
     pool: &PgPool,
     client: &reqwest::Client,
@@ -378,7 +387,7 @@ async fn fetch_category(
     category: &str,
     now: DateTime<Utc>,
     cap: &http_cache::RequestCap,
-) -> Result<Option<(FetchedCategory, Vec<NumberingPlan>)>> {
+) -> Result<FetchedCategoryOutcome> {
     let url = format!("{base}/{category}_tables.json?start=0&length=50000");
     let request_key = http_cache::redacted_key("uke_numbering", &[category]);
     if http_cache::cache_backoff_active(pool, SOURCE, &request_key, now).await? {
@@ -386,7 +395,7 @@ async fn fetch_category(
             category,
             "UKE numbering category is in cache backoff; skipping"
         );
-        return Ok(None);
+        return Ok(FetchedCategoryOutcome::Backoff);
     }
     http_cache::acquire_request_slot(cap, pool, SOURCE, &request_key, now).await?;
     let conditional = fetch_runtime::conditional_headers(pool, SOURCE, &request_key).await?;
@@ -416,8 +425,7 @@ async fn fetch_category(
     let last_modified = header_value(&response, LAST_MODIFIED);
 
     if status == reqwest::StatusCode::NOT_MODIFIED {
-        fetch_runtime::record_not_modified(pool, SOURCE, &request_key, now).await?;
-        return Ok(None);
+        return Ok(FetchedCategoryOutcome::NotModified);
     }
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
         let retry_after = response
@@ -466,8 +474,8 @@ async fn fetch_category(
     .await;
 
     match processed {
-        Ok((sha256, plans)) => Ok(Some((
-            FetchedCategory {
+        Ok((sha256, plans)) => Ok(FetchedCategoryOutcome::Fresh {
+            snapshot: FetchedCategory {
                 request_key,
                 etag,
                 last_modified,
@@ -475,7 +483,7 @@ async fn fetch_category(
                 category: category.to_ascii_uppercase(),
             },
             plans,
-        ))),
+        }),
         Err(error) => {
             let message = format!(
                 "UKE numbering response processing failed: {}",
@@ -561,14 +569,23 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
 
     let mut metadata = Vec::new();
     let mut plans = Vec::new();
-    let mut not_modified = 0usize;
+    let mut not_modified: Vec<String> = Vec::new();
     for category in CATEGORIES {
         match fetch_category(pool, &client, &base, category, now, &cap).await {
-            Ok(Some((snapshot, category_plans))) => {
+            Ok(FetchedCategoryOutcome::Fresh {
+                snapshot,
+                plans: category_plans,
+            }) => {
                 metadata.push(snapshot);
                 plans.extend(category_plans);
             }
-            Ok(None) => not_modified += 1,
+            Ok(FetchedCategoryOutcome::NotModified) => {
+                not_modified.push(http_cache::redacted_key("uke_numbering", &[category]))
+            }
+            Ok(FetchedCategoryOutcome::Backoff) => {
+                let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                bail!("UKE numbering category {category} is in cache backoff");
+            }
             Err(error) => {
                 let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
                 return Err(error);
@@ -576,8 +593,16 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         }
     }
     if metadata.is_empty() {
+        for request_key in &not_modified {
+            if let Err(error) =
+                fetch_runtime::record_not_modified(pool, SOURCE, request_key, now).await
+            {
+                let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                return Err(error.into());
+            }
+        }
         tracing::info!(
-            not_modified,
+            not_modified = not_modified.len(),
             "UKE numbering import complete: all category tables not modified"
         );
         return Ok(Some(RunStats::default()));
@@ -601,6 +626,9 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
                 &snapshot.sha256,
             )
             .await?;
+        }
+        for request_key in &not_modified {
+            fetch_runtime::record_not_modified(pool, SOURCE, request_key, now).await?;
         }
         Ok::<_, anyhow::Error>(stats)
     }
