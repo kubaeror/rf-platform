@@ -101,8 +101,11 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
         "EMODNET_BATHY",
         "EMODNET_HA",
         "EMODNET_HABITATS",
+        "EUROSTAT_GISCO",
         "FM_POLAND",
+        "GEONAMES",
         "GFW",
+        "GHSL_UCDB",
         "GIOS",
         "GSM",
         "KRRIT",
@@ -136,6 +139,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
         "UKE_TELECOM_OPERATORS",
         "UKE_UNLICENSED_EQUIPMENT",
         "WEBSDR",
+        "WIKIDATA",
     ];
     expected_sources.sort_unstable();
     assert_eq!(
@@ -168,7 +172,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
     .await
     .expect("worker catalog");
 
-    assert_eq!(workers.len(), 39, "all deployed workers are seeded");
+    assert_eq!(workers.len(), 40, "all deployed workers are seeded");
     let expected = [
         (
             "bts-matcher",
@@ -755,6 +759,21 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             false,
             Some(7),
         ),
+        (
+            "geonames-cities-europe",
+            "GEONAMES",
+            "NETWORK_INFRA",
+            "NETWORK_CITIES",
+            "FETCH_SYNC",
+            "HTTP_ZIP",
+            "service",
+            "interval",
+            60,
+            true,
+            true,
+            false,
+            Some(3650),
+        ),
     ];
 
     for expected in expected {
@@ -808,8 +827,8 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             .await
             .expect("priority");
 
-    assert_eq!(source_count, 50);
-    assert_eq!(worker_count, 39);
+    assert_eq!(source_count, 54);
+    assert_eq!(worker_count, 40);
     assert_eq!(priority, 55, "ON CONFLICT DO NOTHING keeps local edits");
 }
 
@@ -962,12 +981,30 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             true,
         ),
         (
+            "EUROSTAT_GISCO",
+            "NETWORK_INFRA",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "YEARLY",
+            true,
+        ),
+        (
             "FM_POLAND",
             "LIVE_RF",
             "FREE_NO_KEY",
             true,
             "approved",
             "LIVE",
+            true,
+        ),
+        (
+            "GEONAMES",
+            "NETWORK_INFRA",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "WEEKLY",
             true,
         ),
         (
@@ -978,6 +1015,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             "pending",
             "DAILY",
             false,
+        ),
+        (
+            "GHSL_UCDB",
+            "NETWORK_INFRA",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "YEARLY",
+            true,
         ),
         (
             "GIOS",
@@ -1276,9 +1322,22 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             "LIVE",
             true,
         ),
+        (
+            "WIKIDATA",
+            "NETWORK_INFRA",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "WEEKLY",
+            true,
+        ),
     ];
 
-    assert_eq!(rows.len(), expected.len(), "fifty source rows are seeded");
+    assert_eq!(
+        rows.len(),
+        expected.len(),
+        "fifty-four source rows are seeded"
+    );
     for (row, expected) in rows.iter().zip(expected) {
         assert_eq!(
             (
@@ -1322,8 +1381,8 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             .await
             .expect("network infrastructure source count");
     assert_eq!(
-        network_infra, 1,
-        "PeeringDB is seeded as the network infrastructure source"
+        network_infra, 5,
+        "PeeringDB plus the four open/conditional network infrastructure sources are seeded"
     );
     let amateur: i64 =
         sqlx::query_scalar("SELECT count(*) FROM source_catalog WHERE category = 'AMATEUR'")
@@ -1618,6 +1677,7 @@ async fn worker_list_defaults_to_category_priority_worker_and_shows_not_yet_run(
             "meshcore",
             "meshtastic",
             "c13-peeringdb",
+            "geonames-cities-europe",
             "efis-spectrum",
             "uke-hotspots-worker",
             "uke-telecom-operators-worker",
@@ -1877,7 +1937,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "category=NETWORK_INFRA").await,
-        vec!["c13-peeringdb"]
+        vec!["c13-peeringdb", "geonames-cities-europe"]
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "data_category=NETWORK_FACILITIES").await,
@@ -1950,6 +2010,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
             "meshcore",
             "meshtastic",
             "c13-peeringdb",
+            "geonames-cities-europe",
             "efis-spectrum",
             "uke-hotspots-worker",
             "uke-telecom-operators-worker",
@@ -1975,7 +2036,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         list_names(&app, &jar, IP_FILTERS, "enabled=true")
             .await
             .len(),
-        32
+        33
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "q=brand").await,
