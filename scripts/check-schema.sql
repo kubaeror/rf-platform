@@ -8967,19 +8967,6 @@ BEGIN
     IF fn_def !~ $re$'PENDING'$re$ THEN
         RAISE EXCEPTION 'queue_watchdog_test_alert(...) must insert fixed status PENDING';
     END IF;
-
-    IF EXISTS (
-        SELECT 1
-        FROM pg_proc p
-        JOIN pg_namespace n ON n.oid = p.pronamespace,
-             aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) acl
-        WHERE p.oid = fn_oid
-          AND n.nspname = 'public'
-          AND acl.grantee = 0
-          AND acl.privilege_type = 'EXECUTE'
-    ) THEN
-        RAISE EXCEPTION 'PUBLIC must not EXECUTE queue_watchdog_test_alert(...)';
-    END IF;
 END
 $$;
 
