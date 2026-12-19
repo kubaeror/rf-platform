@@ -1,0 +1,40 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [21.05, 52.25]
+      },
+      "properties": {
+        "external_id": "city-warszawa-test",
+        "name": "Warszawa Testowa",
+        "country_code": "PL",
+        "population": 100000,
+        "population_year": 2024,
+        "timezone": "Europe/Warsaw",
+        "email": "leak@example.invalid",
+        "phone": "+48 000 000 000",
+        "contact": {"name": "Forbidden Person", "email": "person@example.invalid"},
+        "contact:email": "forbidden@example.invalid"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [19.95, 50.05]
+      },
+      "properties": {
+        "external_id": "city-krakow-test",
+        "name": "Kraków Testowy",
+        "country_code": "PL",
+        "population": 50000,
+        "population_year": 2023,
+        "timezone": "Europe/Warsaw",
+        "phone": "+48 111 111 111"
+      }
+    }
+  ]
+}

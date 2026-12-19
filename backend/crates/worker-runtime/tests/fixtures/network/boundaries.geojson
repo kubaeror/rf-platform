@@ -1,0 +1,48 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [[21.0, 52.2], [21.1, 52.2], [21.1, 52.3], [21.0, 52.3], [21.0, 52.2]]
+        ]
+      },
+      "properties": {
+        "external_id": "osm-boundary-1",
+        "name": "Warszawa Testowa",
+        "boundary_type": "ADMIN",
+        "country_code": "PL",
+        "admin_code": "PL-TST",
+        "nuts_code": "PL91",
+        "lau_code": "PL-TST-1",
+        "teryt_code": "9999991",
+        "population": 100000,
+        "city_ref": "city-warszawa-test",
+        "email": "leak@example.invalid",
+        "phone": "+48 000 000 000",
+        "contact": {"name": "Forbidden Person", "email": "person@example.invalid"},
+        "contact:email": "forbidden@example.invalid"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "MultiPolygon",
+        "coordinates": [
+          [[[19.9, 50.0], [20.0, 50.0], [20.0, 50.1], [19.9, 50.1], [19.9, 50.0]]]
+        ]
+      },
+      "properties": {
+        "external_id": "osm-boundary-2",
+        "name": "Kraków Testowy",
+        "boundary_type": "URBAN_AREA",
+        "country_code": "PL",
+        "nuts_code": "PL92",
+        "population": 50000,
+        "phone": "+48 111 111 111"
+      }
+    }
+  ]
+}
