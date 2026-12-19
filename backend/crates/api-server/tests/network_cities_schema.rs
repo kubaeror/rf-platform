@@ -49,6 +49,91 @@ async fn insert_pl_city(pool: &PgPool, city_key: &str, external_id: &str) -> i64
     .expect("insert PL city")
 }
 
+async fn ensure_sequence_privilege_matrix(pool: &PgPool, sequences: &[&str]) {
+    let denied_roles = [
+        "rf_api",
+        "rf_ingestor",
+        "rf_live",
+        "rf_watchdog",
+        "rf_maint",
+        "rf_bts_matcher",
+    ];
+    for sequence in sequences {
+        let qualified = format!("public.{sequence}");
+        let exists: Option<String> = sqlx::query_scalar("SELECT to_regclass($1)::text")
+            .bind(&qualified)
+            .fetch_one(pool)
+            .await
+            .unwrap_or_else(|error| panic!("inspect sequence {qualified}: {error}"));
+        assert!(exists.is_some(), "missing sequence {qualified}");
+
+        for role in denied_roles {
+            for privilege in ["USAGE", "SELECT", "UPDATE"] {
+                let granted: bool = sqlx::query_scalar(
+                    "SELECT has_sequence_privilege($1::name, $2::text, $3::text)",
+                )
+                .bind(role)
+                .bind(&qualified)
+                .bind(privilege)
+                .fetch_one(pool)
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("inspect {role} {privilege} on {qualified}: {error}")
+                });
+                assert!(
+                    !granted,
+                    "{role} must not have {privilege} on sequence {qualified}"
+                );
+            }
+        }
+
+        for privilege in ["USAGE", "SELECT"] {
+            let granted: bool = sqlx::query_scalar(
+                "SELECT has_sequence_privilege('rf_backup', $1::text, $2::text)",
+            )
+            .bind(&qualified)
+            .bind(privilege)
+            .fetch_one(pool)
+            .await
+            .unwrap_or_else(|error| {
+                panic!("inspect rf_backup {privilege} on {qualified}: {error}")
+            });
+            assert!(
+                granted,
+                "rf_backup must have {privilege} on sequence {qualified} for dumps"
+            );
+        }
+        let update: bool =
+            sqlx::query_scalar("SELECT has_sequence_privilege('rf_backup', $1::text, 'UPDATE')")
+                .bind(&qualified)
+                .fetch_one(pool)
+                .await
+                .expect("inspect rf_backup UPDATE sequence privilege");
+        assert!(
+            !update,
+            "rf_backup must not have UPDATE on sequence {qualified}"
+        );
+
+        let public_privileges: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1
+                 FROM pg_class c,
+                      aclexplode(COALESCE(c.relacl, acldefault('S', c.relowner))) acl
+                 WHERE c.oid = to_regclass($1)
+                   AND acl.grantee = 0
+             )",
+        )
+        .bind(&qualified)
+        .fetch_one(pool)
+        .await
+        .expect("inspect PUBLIC sequence ACL");
+        assert!(
+            !public_privileges,
+            "PUBLIC must not have privileges on sequence {qualified}"
+        );
+    }
+}
+
 #[derive(sqlx::FromRow)]
 struct CountryRow {
     code: String,
@@ -58,6 +143,16 @@ struct CountryRow {
     region: String,
     eu_member: bool,
     in_scope: bool,
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn network_city_sequences_have_backup_only_privileges(pool: PgPool) {
+    ensure_sequence_privilege_matrix(
+        &pool,
+        &["network_cities_id_seq", "network_city_boundaries_id_seq"],
+    )
+    .await;
 }
 
 #[sqlx::test(migrations = "../../migrations")]

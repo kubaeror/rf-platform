@@ -30,9 +30,15 @@
 -- Grants: all seven tables are owner/CLI-written read-only reference/audit
 -- tables. `rf_api` and `rf_backup` receive SELECT only; `rf_ingestor`,
 -- `rf_live`, `rf_watchdog`, `rf_maint`, `rf_bts_matcher`, and PUBLIC are
--- explicitly denied. Role grants are guarded by `pg_roles`;
--- `scripts/bootstrap-db-roles.sh` converges the same matrix and
--- `scripts/check-db-roles.sh` asserts it.
+-- explicitly denied. The bigserial sequences `network_operators_id_seq`,
+-- `network_facilities_id_seq`, `network_ixps_id_seq`, and
+-- `network_import_runs_id_seq` are reserved for owner/CLI writes plus the
+-- deliberate backup dump grant: PUBLIC and every service role except
+-- `rf_backup` (including read-only `rf_api`) are denied all sequence
+-- privileges; `rf_backup` keeps only `USAGE, SELECT` for pg_dump sequence
+-- state (never UPDATE and no table write grant). Role and sequence grants
+-- are guarded by `pg_roles`; `scripts/bootstrap-db-roles.sh` converges the
+-- same matrix and `scripts/check-db-roles.sh` asserts it.
 --
 -- Update `api_server::EXPECTED_SCHEMA_VERSION` to 62 in the same change.
 
@@ -342,6 +348,64 @@ BEGIN
                 'REVOKE ALL ON TABLE network_operators, network_facilities, '
                 'network_ixps, network_facility_operators, network_ixp_members, '
                 'network_ixp_facilities, network_import_runs FROM %I',
+                role_name
+            );
+        END IF;
+    END LOOP;
+END
+$$;
+
+-- 0062 bigserial sequences are reserved for owner/CLI writes plus the
+-- deliberate backup dump grant. The read-only API and other runtime roles
+-- must not allocate or inspect them; rf_backup keeps only `USAGE, SELECT`
+-- for pg_dump sequence state (never UPDATE and no table write grant).
+REVOKE ALL ON SEQUENCE
+    network_operators_id_seq,
+    network_facilities_id_seq,
+    network_ixps_id_seq,
+    network_import_runs_id_seq
+FROM PUBLIC;
+
+DO $$
+DECLARE
+    role_name text;
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rf_api') THEN
+        REVOKE ALL ON SEQUENCE
+            network_operators_id_seq,
+            network_facilities_id_seq,
+            network_ixps_id_seq,
+            network_import_runs_id_seq
+        FROM rf_api;
+    END IF;
+
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rf_backup') THEN
+        REVOKE ALL ON SEQUENCE
+            network_operators_id_seq,
+            network_facilities_id_seq,
+            network_ixps_id_seq,
+            network_import_runs_id_seq
+        FROM rf_backup;
+        GRANT USAGE, SELECT ON SEQUENCE
+            network_operators_id_seq,
+            network_facilities_id_seq,
+            network_ixps_id_seq,
+            network_import_runs_id_seq
+        TO rf_backup;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_ingestor',
+        'rf_live',
+        'rf_watchdog',
+        'rf_maint',
+        'rf_bts_matcher'
+    ] LOOP
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+            EXECUTE format(
+                'REVOKE ALL ON SEQUENCE network_operators_id_seq, '
+                'network_facilities_id_seq, network_ixps_id_seq, '
+                'network_import_runs_id_seq FROM %I',
                 role_name
             );
         END IF;

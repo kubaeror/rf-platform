@@ -562,6 +562,37 @@ REVOKE ALL ON SEQUENCE backup_runs_id_seq FROM PUBLIC;
 REVOKE ALL ON SEQUENCE backup_runs_id_seq FROM
     rf_api, rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
 GRANT USAGE, SELECT ON SEQUENCE backup_runs_id_seq TO rf_backup;
+-- 0061/0062 network reference/audit bigserial sequences are reserved for
+-- owner/CLI writes plus the backup dump grant. Revoke the generic sequence
+-- grant and any other privileges from PUBLIC and every runtime role except
+-- rf_backup, whose USAGE/SELECT dump grant is deliberate (pg_dump sequence
+-- state; never UPDATE and no table write grant).
+REVOKE ALL ON SEQUENCE
+    network_cities_id_seq,
+    network_city_boundaries_id_seq,
+    network_operators_id_seq,
+    network_facilities_id_seq,
+    network_ixps_id_seq,
+    network_import_runs_id_seq
+FROM PUBLIC;
+REVOKE ALL ON SEQUENCE
+    network_cities_id_seq,
+    network_city_boundaries_id_seq,
+    network_operators_id_seq,
+    network_facilities_id_seq,
+    network_ixps_id_seq,
+    network_import_runs_id_seq
+FROM
+    rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint,
+    rf_bts_matcher;
+GRANT USAGE, SELECT ON SEQUENCE
+    network_cities_id_seq,
+    network_city_boundaries_id_seq,
+    network_operators_id_seq,
+    network_facilities_id_seq,
+    network_ixps_id_seq,
+    network_import_runs_id_seq
+TO rf_backup;
 
 -- The history trigger functions stay exactly as migrations 0007 and 0011
 -- define them: SECURITY INVOKER. rf_ingestor holds INSERT on the derived

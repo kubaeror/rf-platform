@@ -11555,4 +11555,38 @@ BEGIN
 END
 $$;
 
+-- 0061/0062 network bigserial sequences: six sequences exist and own the
+-- serial id defaults on their tables. Grant matrix is pinned by
+-- check-db-roles.sh and the api-server schema tests.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'network_cities_id_seq:network_cities:id',
+        'network_city_boundaries_id_seq:network_city_boundaries:id',
+        'network_operators_id_seq:network_operators:id',
+        'network_facilities_id_seq:network_facilities:id',
+        'network_ixps_id_seq:network_ixps:id',
+        'network_import_runs_id_seq:network_import_runs:id'
+    ];
+    seq text;
+    tbl text;
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        seq := split_part(spec, ':', 1);
+        tbl := split_part(spec, ':', 2);
+        col := split_part(spec, ':', 3);
+        IF to_regclass(format('public.%I', seq)) IS NULL THEN
+            RAISE EXCEPTION 'missing sequence %', seq;
+        END IF;
+        IF pg_get_serial_sequence(format('public.%I', tbl), col)
+            IS DISTINCT FROM format('public.%I', seq) THEN
+            RAISE EXCEPTION 'sequence % must own the serial default for public.%.%',
+                seq, tbl, col;
+        END IF;
+    END LOOP;
+END
+$$;
+
 \echo 'schema checks passed'

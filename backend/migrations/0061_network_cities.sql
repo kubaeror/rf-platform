@@ -25,10 +25,15 @@
 -- and `network_city_boundaries` are owner/CLI-written read-only reference
 -- tables. `rf_api` and `rf_backup` receive SELECT only; `rf_ingestor`,
 -- `rf_live`, `rf_watchdog`, `rf_maint`, `rf_bts_matcher`, and PUBLIC are
--- explicitly denied. Role grants are guarded by `pg_roles` because runtime
--- roles may not exist yet on a migration-only database;
--- `scripts/bootstrap-db-roles.sh` converges the same matrix and
--- `scripts/check-db-roles.sh` asserts it.
+-- explicitly denied. The two bigserial sequences `network_cities_id_seq` and
+-- `network_city_boundaries_id_seq` are reserved for owner/CLI writes plus the
+-- deliberate backup dump grant: PUBLIC and every service role except
+-- `rf_backup` (including read-only `rf_api`) are denied all sequence
+-- privileges; `rf_backup` keeps only `USAGE, SELECT` for pg_dump sequence
+-- state (never UPDATE and no table write grant). Role and sequence grants are
+-- guarded by `pg_roles` because runtime roles may not exist yet on a
+-- migration-only database; `scripts/bootstrap-db-roles.sh` converges the same
+-- matrix and `scripts/check-db-roles.sh` asserts it.
 --
 -- Update `api_server::EXPECTED_SCHEMA_VERSION` to 61 in the same change.
 
@@ -217,6 +222,55 @@ BEGIN
             EXECUTE format(
                 'REVOKE ALL ON TABLE geo_countries, network_cities, '
                 'network_city_external_refs, network_city_boundaries FROM %I',
+                role_name
+            );
+        END IF;
+    END LOOP;
+END
+$$;
+
+-- 0061 bigserial sequences are reserved for owner/CLI writes plus the
+-- deliberate backup dump grant. The read-only API and other runtime roles
+-- must not allocate or inspect them; rf_backup keeps only `USAGE, SELECT`
+-- for pg_dump sequence state (never UPDATE and no table write grant).
+REVOKE ALL ON SEQUENCE
+    network_cities_id_seq,
+    network_city_boundaries_id_seq
+FROM PUBLIC;
+
+DO $$
+DECLARE
+    role_name text;
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rf_api') THEN
+        REVOKE ALL ON SEQUENCE
+            network_cities_id_seq,
+            network_city_boundaries_id_seq
+        FROM rf_api;
+    END IF;
+
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rf_backup') THEN
+        REVOKE ALL ON SEQUENCE
+            network_cities_id_seq,
+            network_city_boundaries_id_seq
+        FROM rf_backup;
+        GRANT USAGE, SELECT ON SEQUENCE
+            network_cities_id_seq,
+            network_city_boundaries_id_seq
+        TO rf_backup;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_ingestor',
+        'rf_live',
+        'rf_watchdog',
+        'rf_maint',
+        'rf_bts_matcher'
+    ] LOOP
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+            EXECUTE format(
+                'REVOKE ALL ON SEQUENCE network_cities_id_seq, '
+                'network_city_boundaries_id_seq FROM %I',
                 role_name
             );
         END IF;
