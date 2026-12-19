@@ -72,6 +72,14 @@ test.describe('local API cache and Dane lokalne dialog', () => {
     await expect(dialog.getByTestId('cache-stats')).toContainText(
       /Liczba wpisów: [1-9]/,
     )
+    const offlineNote = dialog.getByTestId('offline-map-note')
+    await expect(offlineNote).toBeVisible()
+    await expect(offlineNote).toContainText(
+      'Mapa offline niedostępna — regulamin OpenFreeMap wymaga m.in. unikalnego User-Agent aplikacji, którego przeglądarka nie pozwala ustawić; kafelki mapy nie są zapisywane offline.',
+    )
+    await expect(offlineNote.getByRole('button')).toHaveCount(0)
+    await expect(offlineNote.getByRole('checkbox')).toHaveCount(0)
+    await expect(offlineNote.locator('input, select, textarea')).toHaveCount(0)
     await expectNoHorizontalOverflow(page)
     await expectNoSeriousAxeViolations(page)
 

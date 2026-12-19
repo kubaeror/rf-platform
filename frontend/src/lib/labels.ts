@@ -666,6 +666,10 @@ const habitatOxygenLabels = {
   anoxic: 'Beztlenowa',
 } as const
 
+const eventTypeLabels = {
+  ...WATCHDOG_EVENT_LABELS,
+} as const
+
 const atlasTagLabels = {
   anchor: 'Kotwica',
   'system:anchor': 'Kotwica systemowa',
@@ -715,6 +719,7 @@ export const LABEL_GROUPS = {
   alertEventStatus: ALERT_EVENT_STATUS_LABELS,
   watchdogChannel: WATCHDOG_CHANNEL_LABELS,
   watchdogEvent: WATCHDOG_EVENT_LABELS,
+  eventType: eventTypeLabels,
   manualImportStatus: manualImportStatusLabels,
   userRole: userRoleLabels,
   btsStatus: btsStatusLabels,

@@ -117,6 +117,7 @@ export function createIndexedDbBackend(): OfflineCacheBackend | null {
   async function run<T>(
     mode: IDBTransactionMode,
     operation: (store: IDBObjectStore) => IDBRequest<T> | void,
+    options: { propagateErrors?: boolean } = {},
   ): Promise<T | undefined> {
     try {
       const db = await openDb()
@@ -151,6 +152,9 @@ export function createIndexedDbBackend(): OfflineCacheBackend | null {
       })
     } catch (error) {
       warnOnce('Operacja lokalnego cache IndexedDB nie powiodła się.', error)
+      if (options.propagateErrors) {
+        throw error
+      }
       return undefined
     }
   }
@@ -169,7 +173,9 @@ export function createIndexedDbBackend(): OfflineCacheBackend | null {
       await run('readwrite', (store) => store.delete(key))
     },
     async clear() {
-      await run('readwrite', (store) => store.clear())
+      await run('readwrite', (store) => store.clear(), {
+        propagateErrors: true,
+      })
     },
     async entries() {
       const records = await run<CacheRecord[]>('readonly', (store) =>
@@ -409,6 +415,8 @@ export async function clearOfflineCache(): Promise<void> {
     await backend.clear()
   } catch (error) {
     warnOnce('Nie udało się wyczyścić lokalnego cache.', error)
+    // Clearing is user-visible and must not report a false success.
+    throw error
   }
 }
 

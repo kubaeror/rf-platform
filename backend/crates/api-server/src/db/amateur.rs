@@ -23,7 +23,7 @@ use chrono::{DateTime, Duration, Utc};
 use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
 
-use super::like_pattern;
+use super::{like_pattern, push_search_contains, push_search_rank_order};
 use crate::db::stations::{Bbox, Pagination};
 use crate::error::ApiError;
 use crate::models::{
@@ -50,6 +50,9 @@ pub struct AmateurNodeFilters {
     pub q: Option<String>,
     pub status: Option<String>,
     pub country: Option<String>,
+    /// When true and `q` is set, unified search orders by prefix match,
+    /// trigram similarity, then callsign and id.
+    pub rank_by_relevance: bool,
 }
 
 /// Filters for `GET /api/v1/amateur/reflectors`.
@@ -367,7 +370,16 @@ pub async fn list_nodes(
     let mut query = QueryBuilder::<Postgres>::new(NODE_COLUMNS);
     push_node_scope(&mut query);
     push_node_filters(&mut query, filters);
-    query.push(" ORDER BY n.network_id, n.external_id, n.id LIMIT ");
+    if filters.rank_by_relevance {
+        if let Some(q) = filters.q.as_deref() {
+            push_search_rank_order(&mut query, NODE_SEARCH_EXPR, q, "n.callsign", "n.id");
+        } else {
+            query.push(" ORDER BY n.network_id, n.external_id, n.id");
+        }
+    } else {
+        query.push(" ORDER BY n.network_id, n.external_id, n.id");
+    }
+    query.push(" LIMIT ");
     query.push_bind(page.limit);
     query.push(" OFFSET ");
     query.push_bind(page.offset);
@@ -552,6 +564,14 @@ const NODE_FROM: &str = "\
     JOIN amateur_networks net ON net.network_id = n.network_id \
     JOIN source_catalog sc ON sc.key = n.source_key";
 
+/// Exact expression of `amateur_nodes_search_trgm_idx` (migration 0056).
+const NODE_SEARCH_EXPR: &str =
+    "rf_unaccent(lower(coalesce(n.callsign,'') || ' ' || coalesce(n.name,'')))";
+/// Exact expression of `amateur_nodes_search_details_trgm_idx` (migration
+/// 0056) for the legacy location_text/external_id OR branch.
+const NODE_DETAILS_SEARCH_EXPR: &str =
+    "rf_unaccent(lower(coalesce(n.location_text,'') || ' ' || coalesce(n.external_id,'')))";
+
 const NODE_COLUMNS: &str = "\
     SELECT n.id, n.network_id, net.name AS network_name, n.external_id, \
            n.callsign, n.name, n.modes, n.freq_hz, n.offset_hz, n.color_code, \
@@ -644,16 +664,12 @@ fn push_node_filters(query: &mut QueryBuilder<Postgres>, filters: &AmateurNodeFi
         query.push_bind(bbox.max_lat);
         query.push(", 4326))");
     }
-    if let Some(pattern) = filters.q.as_deref().map(like_pattern) {
-        query.push(" AND (n.callsign ILIKE ");
-        query.push_bind(pattern.clone());
-        query.push(" ESCAPE '\\' OR n.name ILIKE ");
-        query.push_bind(pattern.clone());
-        query.push(" ESCAPE '\\' OR n.location_text ILIKE ");
-        query.push_bind(pattern.clone());
-        query.push(" ESCAPE '\\' OR n.external_id ILIKE ");
-        query.push_bind(pattern);
-        query.push(" ESCAPE '\\')");
+    if let Some(q) = filters.q.as_deref() {
+        query.push(" AND (");
+        push_search_contains(query, NODE_SEARCH_EXPR, q);
+        query.push(" OR ");
+        push_search_contains(query, NODE_DETAILS_SEARCH_EXPR, q);
+        query.push(")");
     }
 }
 

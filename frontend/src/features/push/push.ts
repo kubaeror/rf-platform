@@ -69,9 +69,10 @@ function settleWithTimeout<T>(
 
 /**
  * Resolve a ready service worker registration without ever waiting forever.
- * When no worker is registered (dev, fixture builds, failed registration),
- * `getRegistration()` returns undefined promptly and we skip the indefinitely
- * pending `ready` promise; otherwise `ready` is raced against a short timeout.
+ * `getRegistration()` can return undefined while the worker is still
+ * installing (or before the first registration exists), so fall back to
+ * `navigator.serviceWorker.ready` raced against a short timeout; every wait is
+ * bounded and a missing worker resolves null instead of hanging forever.
  */
 async function getServiceWorkerRegistration(): Promise<ServiceWorkerRegistration | null> {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
@@ -88,10 +89,8 @@ async function getServiceWorkerRegistration(): Promise<ServiceWorkerRegistration
       if (registration) {
         return registration
       }
-      // No registration exists yet: awaiting `ready` would hang indefinitely.
-      return null
     } catch {
-      return null
+      // Fall through to `ready`, which may still resolve once active.
     }
   }
 

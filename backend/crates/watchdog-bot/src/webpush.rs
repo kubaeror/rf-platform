@@ -18,6 +18,7 @@ use web_push::{ContentEncoding, SubscriptionInfo, VapidSignatureBuilder, WebPush
 use crate::config::Config;
 use crate::delivery::{AlertEventRow, parse_retry_after, read_response_body};
 use crate::matcher::{bts_deep_link, repeater_deep_link, station_deep_link};
+use crate::pass_reminders::satellite_pass_deep_link;
 
 /// WebPush TTL: push services keep an undelivered alert for five minutes.
 pub const WEBPUSH_TTL_SECS: u32 = 300;
@@ -107,6 +108,21 @@ impl PushSender for WebPushSender<'_> {
     }
 }
 
+/// Send one serialized payload to every subscription and collect each result.
+/// Network fan-out is separated from database bookkeeping so callers can keep
+/// their transactions and row locks short.
+pub async fn fan_out_webpush(
+    sender: &dyn PushSender,
+    subscriptions: &[PushSubscription],
+    payload_json: &str,
+) -> Vec<PushOutcome> {
+    let mut outcomes = Vec::with_capacity(subscriptions.len());
+    for subscription in subscriptions {
+        outcomes.push(sender.send(payload_json, subscription).await);
+    }
+    outcomes
+}
+
 /// Validate that a push endpoint uses HTTPS, carries no credentials or custom
 /// port, is not an IP literal, and belongs to an allowed push provider.
 ///
@@ -155,7 +171,14 @@ pub fn build_alert_payload(event: &AlertEventRow, public_base_url: &str) -> WebP
         .map(str::trim)
         .filter(|link| !link.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| alert_deep_link(public_base_url, &event.entity_type, &event.entity_id));
+        .unwrap_or_else(|| {
+            alert_deep_link_for_event(
+                public_base_url,
+                &event.entity_type,
+                &event.entity_id,
+                &event.payload,
+            )
+        });
 
     let title = {
         let title = event.title.trim();
@@ -207,9 +230,58 @@ pub fn build_digest_payload(
     bounded_payload(heading, body, url, format!("digest-{watchdog_id}"))
 }
 
+/// Parse a NORAD catalog id from a string as a positive integer.
+fn parse_positive_norad_id(value: &str) -> Option<i64> {
+    value
+        .trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|norad_id| *norad_id > 0)
+}
+
+/// Extract a validated positive `norad_cat_id` from a stored alert payload.
+fn payload_norad_cat_id(payload: &serde_json::Value) -> Option<i64> {
+    match payload.get("norad_cat_id")? {
+        serde_json::Value::Number(number) => number.as_i64().filter(|norad_id| *norad_id > 0),
+        serde_json::Value::String(text) => parse_positive_norad_id(text),
+        _ => None,
+    }
+}
+
+fn is_satellite_entity_type(entity_type: &str) -> bool {
+    matches!(
+        entity_type.trim().to_ascii_uppercase().as_str(),
+        "SATELLITE" | "SATELLITE_PASS"
+    )
+}
+
+fn satellite_deep_link(public_base_url: &str, entity_id: &str) -> String {
+    match parse_positive_norad_id(entity_id) {
+        Some(norad_id) => satellite_pass_deep_link(public_base_url, norad_id),
+        None => with_base(public_base_url, FALLBACK_PATH),
+    }
+}
+
+/// Entity mapping for a stored alert, allowing the payload's validated
+/// `norad_cat_id` as a fallback when a satellite entity id is missing/invalid.
+fn alert_deep_link_for_event(
+    public_base_url: &str,
+    entity_type: &str,
+    entity_id: &str,
+    payload: &serde_json::Value,
+) -> String {
+    if is_satellite_entity_type(entity_type)
+        && parse_positive_norad_id(entity_id).is_none()
+        && let Some(norad_id) = payload_norad_cat_id(payload)
+    {
+        return satellite_deep_link(public_base_url, &norad_id.to_string());
+    }
+    alert_deep_link(public_base_url, entity_type, entity_id)
+}
+
 /// Same entity-to-deep-link mapping as the API Atom feed and watchdog bodies.
-/// Station/channel, repeater, and BTS links delegate to the shared matcher
-/// helpers so payload URLs stay identical to alert bodies.
+/// Station/channel, repeater, BTS, and satellite links delegate to the shared
+/// matcher/reminder helpers so payload URLs stay identical to alert bodies.
 pub fn alert_deep_link(public_base_url: &str, entity_type: &str, entity_id: &str) -> String {
     let entity_id = entity_id.trim();
     match entity_type.trim().to_ascii_uppercase().as_str() {
@@ -229,6 +301,7 @@ pub fn alert_deep_link(public_base_url: &str, entity_type: &str, entity_id: &str
             Err(_) => with_base(public_base_url, FALLBACK_PATH),
         },
         "BTS_SITE" if !entity_id.is_empty() => bts_deep_link(public_base_url, entity_id),
+        "SATELLITE" | "SATELLITE_PASS" => satellite_deep_link(public_base_url, entity_id),
         _ => with_base(public_base_url, FALLBACK_PATH),
     }
 }
@@ -914,6 +987,90 @@ mod tests {
             alert_deep_link("https://rf.example", "TEST", "x"),
             "https://rf.example/watchdogs"
         );
+    }
+
+    #[test]
+    fn satellite_deep_links_accept_only_valid_positive_norad_ids() {
+        for entity_type in ["SATELLITE", "SATELLITE_PASS", " satellite "] {
+            assert_eq!(
+                alert_deep_link("https://rf.example/", entity_type, " 25544 "),
+                "https://rf.example/open-data/satellites?sat=25544"
+            );
+        }
+        assert_eq!(
+            alert_deep_link("https://rf.example", "SATELLITE", "43013"),
+            "https://rf.example/open-data/satellites?sat=43013"
+        );
+        for invalid in [
+            "",
+            " ",
+            "0",
+            "-25544",
+            "25544abc",
+            "25544?x=1",
+            "../25544",
+            "12.5",
+            "not-a-norad",
+            "999999999999999999999999999999",
+        ] {
+            assert_eq!(
+                alert_deep_link("https://rf.example", "SATELLITE", invalid),
+                "https://rf.example/watchdogs",
+                "invalid satellite id {invalid:?} must fall back safely"
+            );
+            assert_eq!(
+                alert_deep_link("https://rf.example", "SATELLITE_PASS", invalid),
+                "https://rf.example/watchdogs",
+                "invalid satellite pass id {invalid:?} must fall back safely"
+            );
+        }
+
+        // Payloads without a stored link may carry `norad_cat_id` instead.
+        let mut satellite = event();
+        satellite.event_type = "SATELLITE_PASS".to_string();
+        satellite.entity_type = "SATELLITE".to_string();
+        satellite.entity_id = "25544".to_string();
+        satellite.payload = json!({});
+        let payload = build_alert_payload(&satellite, "https://rf.example");
+        assert_eq!(
+            payload.url,
+            "https://rf.example/open-data/satellites?sat=25544"
+        );
+
+        satellite.entity_id = "not-a-norad".to_string();
+        satellite.payload = json!({"norad_cat_id": 43013});
+        let payload = build_alert_payload(&satellite, "https://rf.example");
+        assert_eq!(
+            payload.url,
+            "https://rf.example/open-data/satellites?sat=43013"
+        );
+
+        satellite.entity_id = String::new();
+        satellite.payload = json!({"norad_cat_id": "25544"});
+        let payload = build_alert_payload(&satellite, "https://rf.example");
+        assert_eq!(
+            payload.url,
+            "https://rf.example/open-data/satellites?sat=25544"
+        );
+
+        for bad_payload in [
+            json!({"norad_cat_id": 0}),
+            json!({"norad_cat_id": -5}),
+            json!({"norad_cat_id": "25544abc"}),
+            json!({"norad_cat_id": "25544?x=1"}),
+            json!({"norad_cat_id": null}),
+            json!({"norad_cat_id": 25544.5}),
+            json!({}),
+        ] {
+            satellite.entity_id = "0".to_string();
+            satellite.payload = bad_payload;
+            let payload = build_alert_payload(&satellite, "https://rf.example");
+            assert_eq!(
+                payload.url, "https://rf.example/watchdogs",
+                "invalid satellite payload must fall back without leaking fields"
+            );
+            assert!(!payload.url.contains("secret"));
+        }
     }
 
     #[tokio::test]

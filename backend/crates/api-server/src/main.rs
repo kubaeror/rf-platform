@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use api_server::auth::password::validate_password;
 use api_server::request_log::{
-    RequestLogHandle, WRITER_BATCH_SIZE, WRITER_FLUSH_INTERVAL, run_request_log_pruner,
-    run_request_log_writer,
+    RequestLogHandle, WRITER_BATCH_SIZE, WRITER_FLUSH_INTERVAL, WRITER_SHUTDOWN_TIMEOUT,
+    run_request_log_pruner, run_request_log_writer, shutdown_request_log_writer,
 };
 use api_server::{ApiConfig, AppState, app, hash_password};
 use clap::{Parser, Subcommand};
@@ -122,6 +122,18 @@ async fn serve() -> anyhow::Result<()> {
         (RequestLogHandle::disabled(), None, None)
     };
 
+    let metrics = if config.metrics_active() {
+        let handle = api_server::metrics::install_recorder()?;
+        Some(api_server::metrics::MetricsState::new(handle))
+    } else {
+        if config.metrics_enabled {
+            tracing::info!("METRICS_BEARER_TOKEN is unset or empty; /metrics is disabled (404)");
+        } else {
+            tracing::info!("Prometheus metrics are disabled");
+        }
+        None
+    };
+
     let state = AppState {
         db,
         ready_db,
@@ -132,31 +144,64 @@ async fn serve() -> anyhow::Result<()> {
         config,
         events: api_server::events::EventHub::default(),
         request_log,
+        metrics,
+        flags: api_server::feature_flags::FlagStore::new(),
     };
 
     // The SSE stream is fed by one process-lifetime PostgreSQL listener. It
     // reconnects with backoff on database errors; tests construct app() without
     // spawning it so they never touch the shared database.
-    let _alert_listener = api_server::events::spawn_alert_listener(
+    let alert_listener = api_server::events::spawn_alert_listener(
         state.config.database_url.clone(),
         state.events.clone(),
     );
-    let _request_log_writer = request_log_writer;
-    let _request_log_pruner = request_log_pruner;
+    let mut request_log_writer = request_log_writer;
+    let mut request_log_pruner = request_log_pruner;
+    let metrics_gauges = state
+        .metrics
+        .as_ref()
+        .map(|_| api_server::metrics::spawn_gauge_updater(state.clone()));
 
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(
         api_request_log_enabled = state.request_log.enabled(),
+        metrics_enabled = state.metrics.is_some(),
         "api-server listening on {bind}"
     );
 
-    axum::serve(
+    let router = app(state.clone());
+    // Once the signal arrives, close open SSE streams before waiting for
+    // graceful shutdown to finish; the hub's broadcast sender never ends on
+    // its own. Cleanup below runs unconditionally after `serve` returns.
+    let graceful_shutdown = graceful_shutdown_with_events(shutdown_signal(), state.events.clone());
+    let serve_result = axum::serve(
         listener,
-        app(state).into_make_service_with_connect_info::<SocketAddr>(),
+        router.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
-    .await?;
+    .with_graceful_shutdown(graceful_shutdown)
+    .await;
 
+    // Shutdown order matters for the final request-log flush: stop the gauge
+    // updater (which holds an AppState clone) and drop the local state/router
+    // sender clones so the writer's channel closes and it flushes its final
+    // batch. The writer join is bounded; the pruner is aborted. The alert
+    // listener is also stopped before the process exits.
+    if let Some(gauges) = metrics_gauges {
+        gauges.abort();
+        let _ = gauges.await;
+    }
+    drop(state);
+    let _ = shutdown_request_log_writer(&mut request_log_writer, WRITER_SHUTDOWN_TIMEOUT).await;
+    if let Some(pruner) = request_log_pruner.take() {
+        pruner.abort();
+        let _ = pruner.await;
+    }
+    if !alert_listener.is_finished() {
+        alert_listener.abort();
+        let _ = alert_listener.await;
+    }
+
+    serve_result?;
     Ok(())
 }
 
@@ -280,6 +325,16 @@ fn validate_admin_credentials(username: &str, password: &str) -> anyhow::Result<
     validate_password(username, password).map_err(|error| anyhow::anyhow!("{error}"))
 }
 
+/// Wait for the shutdown signal, then close SSE streams before axum waits for
+/// graceful shutdown to drain active connections.
+async fn graceful_shutdown_with_events<F>(signal: F, events: api_server::events::EventHub)
+where
+    F: std::future::Future<Output = ()>,
+{
+    signal.await;
+    events.shutdown();
+}
+
 async fn shutdown_signal() {
     let ctrl_c = async {
         tokio::signal::ctrl_c()
@@ -335,5 +390,22 @@ mod tests {
 
         validate_admin_credentials("admin", "twelve chars")
             .expect("a valid bootstrap password must be accepted");
+    }
+
+    #[tokio::test]
+    async fn graceful_shutdown_signals_the_event_hub_after_the_signal() {
+        let hub = api_server::events::EventHub::default();
+        let (signal_tx, signal_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(graceful_shutdown_with_events(
+            async move {
+                let _ = signal_rx.await;
+            },
+            hub.clone(),
+        ));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(!hub.is_shutdown(), "hub must stay open before the signal");
+        signal_tx.send(()).expect("send shutdown signal");
+        task.await.expect("shutdown task");
+        assert!(hub.is_shutdown(), "shutdown must close the event hub");
     }
 }

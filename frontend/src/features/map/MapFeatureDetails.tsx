@@ -1,6 +1,7 @@
 import { X } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
+import { ContextLinks } from '@/features/linkouts/ContextLinks'
 import { cn } from '@/lib/utils'
 
 import { layerLabelForStyleLayer } from './layerCatalog'
@@ -32,6 +33,7 @@ export function MapFeatureDetails({
   const rows = buildFeatureDetail(feature.layerId, feature.properties)
   const layerLabel =
     layerLabelForStyleLayer(feature.layerId) ?? 'Obiekt mapy'
+  const [longitude, latitude] = feature.lngLat
 
   return (
     <section
@@ -101,6 +103,15 @@ export function MapFeatureDetails({
           Brak szczegółów obiektu.
         </p>
       )}
+
+      <ContextLinks
+        lat={latitude}
+        lon={longitude}
+        zoom={10}
+        heading="Linki zewnętrzne"
+        headingLevel={4}
+        className="mt-3"
+      />
     </section>
   )
 }

@@ -34,8 +34,9 @@ function channelStationId(entityId: string): string | null {
 /**
  * Resolve an SSE alert entity to the same in-app destination used by WebPush
  * and the Atom feed: BTS sites open `/bts?site=`, stations and channels open
- * the map with the stations layer, repeaters open the live map selection, and
- * TEST/unknown entities fall back to the watchdogs page.
+ * the map with the stations layer, repeaters open the live map selection,
+ * satellites open their open-data detail drawer, and TEST/unknown entities fall
+ * back to the watchdogs page.
  */
 export function alertDeepLink(
   event: Pick<AlertStreamEvent, 'entity_type' | 'entity_id'>,
@@ -61,6 +62,10 @@ export function alertDeepLink(
     case 'REPEATER':
       return isUuid(entityId)
         ? mapHref({ live: { kind: 'repeater', id: entityId } })
+        : FALLBACK_HREF
+    case 'SATELLITE':
+      return /^\d+$/.test(entityId) && Number(entityId) > 0
+        ? `/open-data/satellites?sat=${encodeURIComponent(entityId)}`
         : FALLBACK_HREF
     default:
       return FALLBACK_HREF

@@ -35,6 +35,7 @@ const IP_TRENDS_EMPTY: &str = "198.51.100.246";
 const IP_TRENDS_DATA: &str = "198.51.100.247";
 const IP_TRENDS_AUTH: &str = "198.51.100.248";
 const IP_TRENDS_GAPS: &str = "198.51.100.249";
+const IP_UNKNOWN_TERYT: &str = "198.51.100.190";
 
 const REGION_CODES: [&str; 16] = [
     "02", "04", "06", "08", "10", "12", "14", "16", "18", "20", "22", "24", "26", "28", "30", "32",
@@ -747,6 +748,24 @@ async fn coverage_filters_narrow_every_aggregate_and_keep_freshness_global(pool:
     assert_regions_empty_except(&region14, &[("14", 2, 1)]);
     check_global_freshness(&region14);
 
+    // Four-digit TERYT filters match the county prefix of station teryt codes
+    // and rebucket the static voivodeship rows from the same filtered set.
+    let region1465 = get_json_uri(&app, &format!("{COVERAGE}?region=1465"), &jar, IP_FILTERS).await;
+    assert_eq!(
+        without_generated_at(&region1465),
+        without_generated_at(&region14),
+        "the fixture's Warszawa county rows equal the mazowieckie subset"
+    );
+
+    let region0221 = get_json_uri(&app, &format!("{COVERAGE}?region=0221"), &jar, IP_FILTERS).await;
+    assert_totals(&region0221, 1, 1, 1, 1, 1);
+    assert_quality(&region0221, 0, 0, 0);
+    assert_bands(&region0221, [(0, 0), (1, 1), (0, 0), (0, 0), (0, 0)]);
+    assert_eq!(source_row(&region0221, "SIIS")["stations"], 1);
+    assert_eq!(operator(&region0221, "Operator B")["stations"], 1);
+    assert_regions_empty_except(&region0221, &[("02", 1, 1)]);
+    check_global_freshness(&region0221);
+
     let region_none =
         get_json_uri(&app, &format!("{COVERAGE}?region=none"), &jar, IP_FILTERS).await;
     assert_totals(&region_none, 1, 1, 0, 0, 1);
@@ -956,6 +975,8 @@ async fn analytics_validation_rejects_malformed_filters_months_and_as_of(pool: P
         format!("{COVERAGE}?band=HF&region=1"),
         format!("{COVERAGE}?region=1"),
         format!("{COVERAGE}?region=146"),
+        format!("{COVERAGE}?region=12345"),
+        format!("{COVERAGE}?region=146501"),
         format!("{COVERAGE}?region=NONE"),
         format!("{COVERAGE}?region=14a"),
         format!("{COVERAGE}?operator={}", "x".repeat(256)),
@@ -972,6 +993,7 @@ async fn analytics_validation_rejects_malformed_filters_months_and_as_of(pool: P
         format!("{COVERAGE}?band="),
         format!("{COVERAGE}?band=+"),
         format!("{COVERAGE}?region="),
+        format!("{COVERAGE}?region=1465"),
         format!("{COVERAGE}?operator="),
         format!("{COVERAGE}?source="),
         format!("{COVERAGE}?source=%20%20%20"),
@@ -1197,4 +1219,85 @@ async fn trends_omit_month_gaps_and_cap_the_latest_months_with_history(pool: PgP
 
     let capped = get_json_uri(&app, &format!("{TRENDS}?months=24"), &jar, IP_TRENDS_GAPS).await;
     assert_eq!(capped["points"].as_array().expect("points").len(), 3);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn region_none_and_unknown_teryt_codes_stay_in_the_unassigned_bucket(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_UNKNOWN_TERYT,
+        "analytics-unknown-teryt-admin",
+        "analytics unknown teryt password",
+    )
+    .await;
+
+    let unknown = Uuid::parse_str("99999999-9999-4999-8999-999999999999").expect("uuid");
+    let missing = Uuid::parse_str("88888888-8888-4888-8888-888888888888").expect("uuid");
+    let known = Uuid::parse_str("77777777-7777-4777-8777-777777777777").expect("uuid");
+    insert_station(
+        &state.db,
+        unknown,
+        "unknown-teryt",
+        "RRL",
+        None,
+        Some("9999999"),
+        Some((21.0, 52.0)),
+        "ACTIVE",
+        "HIGH",
+    )
+    .await;
+    insert_station(
+        &state.db,
+        missing,
+        "missing-teryt",
+        "RRL",
+        None,
+        None,
+        Some((21.0, 52.0)),
+        "ACTIVE",
+        "HIGH",
+    )
+    .await;
+    insert_station(
+        &state.db,
+        known,
+        "known-teryt",
+        "RRL",
+        None,
+        Some("146501"),
+        Some((21.0, 52.0)),
+        "ACTIVE",
+        "HIGH",
+    )
+    .await;
+
+    let all = get_json(&app, &jar, IP_UNKNOWN_TERYT).await;
+    assert_regions_empty_except(&all, &[("14", 1, 1), ("none", 2, 2)]);
+
+    let none = get_json_uri(
+        &app,
+        &format!("{COVERAGE}?region=none"),
+        &jar,
+        IP_UNKNOWN_TERYT,
+    )
+    .await;
+    assert_totals(&none, 2, 2, 0, 0, 1);
+    assert_regions_empty_except(&none, &[("none", 2, 2)]);
+
+    // An unknown two-digit TERYT prefix remains accepted as a literal prefix
+    // filter and its region row still folds into "Nieprzypisane".
+    let unknown_prefix = get_json_uri(
+        &app,
+        &format!("{COVERAGE}?region=99"),
+        &jar,
+        IP_UNKNOWN_TERYT,
+    )
+    .await;
+    assert_totals(&unknown_prefix, 1, 1, 0, 0, 1);
+    assert_regions_empty_except(&unknown_prefix, &[("none", 1, 1)]);
 }

@@ -44,13 +44,13 @@ import {
   formatKm,
 } from '@/lib/format'
 import { labelOf } from '@/lib/labels'
+import { formatWatchdogBtsTargetLabel } from '@/lib/watchdogLabels'
 import type { WatchdogSummary } from '@/types/api'
 
 import {
   WatchdogDialog,
   type WatchdogDialogPrefill,
   formatDigestHour,
-  formatWatchdogBtsTargetLabel,
   minutesToTime,
 } from './WatchdogDialog'
 import { WatchdogEvents } from './WatchdogEvents'
@@ -150,44 +150,59 @@ function watchdogFilterSegments(
 ): WatchdogFilterSegment[] {
   const segments: WatchdogFilterSegment[] = []
 
-  if (watchdog.center) {
-    const radius = watchdog.radius_meters ?? DEFAULT_RADIUS_METERS
+  if (watchdog.satellite_norad_id !== null) {
+    const satelliteName =
+      watchdog.satellite_name?.trim() || String(watchdog.satellite_norad_id)
     segments.push({
-      key: 'area',
+      key: 'satellite',
       text:
-        `Obszar ${COORDINATE_FORMAT.format(watchdog.center.lat)}, ` +
-        `${COORDINATE_FORMAT.format(watchdog.center.lon)} · ` +
-        formatKm(radius / 1000),
+        `Przeloty: ${satelliteName} ` +
+        `(min. ${watchdog.satellite_min_elevation_deg ?? 10}°, ` +
+        `${watchdog.satellite_notify_before_min ?? 15} min przed)`,
+      href: `/open-data/satellites?sat=${encodeURIComponent(
+        String(watchdog.satellite_norad_id),
+      )}`,
     })
-  }
+  } else {
+    if (watchdog.center) {
+      const radius = watchdog.radius_meters ?? DEFAULT_RADIUS_METERS
+      segments.push({
+        key: 'area',
+        text:
+          `Obszar ${COORDINATE_FORMAT.format(watchdog.center.lat)}, ` +
+          `${COORDINATE_FORMAT.format(watchdog.center.lon)} · ` +
+          formatKm(radius / 1000),
+      })
+    }
 
-  if (watchdog.teryt_code) {
-    segments.push({ key: 'teryt', text: `TERYT ${watchdog.teryt_code}` })
-  }
+    if (watchdog.teryt_code) {
+      segments.push({ key: 'teryt', text: `TERYT ${watchdog.teryt_code}` })
+    }
 
-  if (watchdog.freq_min_hz !== null || watchdog.freq_max_hz !== null) {
-    segments.push({ key: 'frequency', text: frequencySummary(watchdog) })
-  }
+    if (watchdog.freq_min_hz !== null || watchdog.freq_max_hz !== null) {
+      segments.push({ key: 'frequency', text: frequencySummary(watchdog) })
+    }
 
-  if (watchdog.station_id) {
-    segments.push({
-      key: 'station',
-      text: `Stacja: ${watchdog.station_name?.trim() || watchdog.station_id}`,
-      href: mapHref({ station: watchdog.station_id }),
-    })
-  }
+    if (watchdog.station_id) {
+      segments.push({
+        key: 'station',
+        text: `Stacja: ${watchdog.station_name?.trim() || watchdog.station_id}`,
+        href: mapHref({ station: watchdog.station_id }),
+      })
+    }
 
-  if (watchdog.bts_site_key) {
-    segments.push({
-      key: 'bts',
-      text:
-        'BTS: ' +
-        formatWatchdogBtsTargetLabel(
-          watchdog.bts_operator_key,
-          watchdog.bts_site_key,
-        ),
-      href: `/bts?site=${encodeURIComponent(watchdog.bts_site_key)}`,
-    })
+    if (watchdog.bts_site_key) {
+      segments.push({
+        key: 'bts',
+        text:
+          'BTS: ' +
+          formatWatchdogBtsTargetLabel(
+            watchdog.bts_operator_key,
+            watchdog.bts_site_key,
+          ),
+        href: `/bts?site=${encodeURIComponent(watchdog.bts_site_key)}`,
+      })
+    }
   }
 
   if (

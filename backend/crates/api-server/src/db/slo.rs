@@ -1,17 +1,23 @@
 //! Read-only SLO/data-health snapshot for the admin API.
 //!
-//! Aggregates the existing source catalog/freshness, worker health, and ingest
-//! run tables without a migration or any new grants. The loader takes an
-//! injected `now` so tests are deterministic; the route passes `Utc::now()`.
+//! Aggregates the existing source catalog/freshness, worker health, ingest
+//! run tables, and the append-only `backup_runs` history (migration 0057).
+//! The loader takes an injected `now` so tests are deterministic; the route
+//! passes `Utc::now()`.
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use sqlx::PgPool;
 
 use super::analytics::STALE_AFTER_FALLBACK_SECS;
+use super::backup_runs::{
+    self, BACKUP_RPO_HOURS, BACKUP_STALE_AFTER_SECS, LATEST_SUCCESS_SQL, RECENT_BACKUP_RUNS_LIMIT,
+    RECENT_RUNS_SQL,
+};
 use super::live;
 use crate::error::ApiError;
 use crate::models::{
-    SloIngest, SloIngestFailure, SloResponse, SloSourceRow, SloSources, SloWorkerRow, SloWorkers,
+    SloBackups, SloIngest, SloIngestFailure, SloResponse, SloSourceRow, SloSources, SloWorkerRow,
+    SloWorkers,
 };
 
 /// The trailing window for ingest counters and recent failures.
@@ -23,7 +29,7 @@ pub const RECENT_FAILURES_LIMIT: i64 = 5;
 /// Fallback source staleness window when neither runtime nor catalog sets one.
 pub const SOURCE_STALE_AFTER_FALLBACK_SECS: i64 = STALE_AFTER_FALLBACK_SECS;
 
-const SOURCES_SQL: &str = "\
+pub(crate) const SOURCES_SQL: &str = "\
     SELECT sc.key AS source_key, sc.name, f.last_success_at, f.last_attempt_at, \
            COALESCE(f.stale_after_secs, sc.stale_after_secs::bigint, $1::bigint) \
                AS stale_after_secs \
@@ -38,23 +44,23 @@ const INGEST_COUNTS_SQL: &str = "\
            count(*) FILTER (WHERE status = 'FAILED') AS failed, \
            count(*) FILTER (WHERE status = 'RUNNING') AS running \
     FROM ingest_runs \
-    WHERE started_at >= $1::timestamptz - INTERVAL '24 hours'";
+    WHERE started_at >= $1::timestamptz - ($2::bigint * INTERVAL '1 hour')";
 
 const RECENT_FAILURES_SQL: &str = "\
     SELECT id, source_type, snapshot_date, finished_at, error \
     FROM ingest_runs \
     WHERE status = 'FAILED' \
-      AND started_at >= $1::timestamptz - INTERVAL '24 hours' \
+      AND started_at >= $1::timestamptz - ($2::bigint * INTERVAL '1 hour') \
     ORDER BY started_at DESC, id DESC \
-    LIMIT $2";
+    LIMIT $3";
 
 #[derive(Debug, sqlx::FromRow)]
-struct SourceRow {
-    source_key: String,
-    name: String,
-    last_success_at: Option<DateTime<Utc>>,
-    last_attempt_at: Option<DateTime<Utc>>,
-    stale_after_secs: i64,
+pub(crate) struct SourceRow {
+    pub(crate) source_key: String,
+    pub(crate) name: String,
+    pub(crate) last_success_at: Option<DateTime<Utc>>,
+    pub(crate) last_attempt_at: Option<DateTime<Utc>>,
+    pub(crate) stale_after_secs: i64,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -81,7 +87,7 @@ fn age_seconds(now: DateTime<Utc>, timestamp: DateTime<Utc>) -> i64 {
 
 /// Classify one enabled/approved source using the same semantics as
 /// `/analytics` freshness plus the explicit untried state.
-fn source_state(
+pub(crate) fn source_state(
     last_success_at: Option<DateTime<Utc>>,
     last_attempt_at: Option<DateTime<Utc>>,
     stale_after_secs: i64,
@@ -215,12 +221,14 @@ pub async fn load_slo(pool: &PgPool, now: DateTime<Utc>) -> Result<SloResponse, 
 
     let counts = sqlx::query_as::<_, IngestCountsRow>(INGEST_COUNTS_SQL)
         .bind(now)
+        .bind(INGEST_WINDOW_HOURS)
         .fetch_one(pool)
         .await
         .map_err(|error| query_error("slo ingest counts", error))?;
 
     let failure_rows = sqlx::query_as::<_, IngestFailureRow>(RECENT_FAILURES_SQL)
         .bind(now)
+        .bind(INGEST_WINDOW_HOURS)
         .bind(RECENT_FAILURES_LIMIT)
         .fetch_all(pool)
         .await
@@ -247,11 +255,47 @@ pub async fn load_slo(pool: &PgPool, now: DateTime<Utc>) -> Result<SloResponse, 
         recent_failures,
     };
 
+    let latest_backup_rows = sqlx::query_as::<_, backup_runs::BackupRunRow>(LATEST_SUCCESS_SQL)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| query_error("slo backup latest success", error))?;
+
+    let mut postgis = None;
+    let mut seaweedfs = None;
+    for row in latest_backup_rows {
+        let kind = row.backup_kind.clone();
+        let slo_row = backup_runs::slo_row_from_latest(row, now);
+        match kind.as_str() {
+            "POSTGIS" => postgis = slo_row,
+            "SEAWEEDFS" => seaweedfs = slo_row,
+            _ => {}
+        }
+    }
+
+    let recent_backup_rows = sqlx::query_as::<_, backup_runs::BackupRunRow>(RECENT_RUNS_SQL)
+        .bind(RECENT_BACKUP_RUNS_LIMIT)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| query_error("slo recent backup runs", error))?;
+    let recent_runs = recent_backup_rows
+        .into_iter()
+        .map(backup_runs::summary_from_row)
+        .collect();
+
+    let backups = SloBackups {
+        rpo_hours: BACKUP_RPO_HOURS,
+        postgis,
+        seaweedfs,
+        stale_after_secs: BACKUP_STALE_AFTER_SECS,
+        recent_runs,
+    };
+
     Ok(SloResponse {
         generated_at: now,
         sources,
         workers,
         ingest,
+        backups,
     })
 }
 
@@ -302,5 +346,21 @@ mod tests {
         let now = fixed_now();
         assert_eq!(age_seconds(now, now - Duration::milliseconds(1509)), 1);
         assert_eq!(age_seconds(now, now - Duration::seconds(30)), 30);
+    }
+
+    #[test]
+    fn ingest_window_hours_is_bound_into_queries() {
+        assert_eq!(INGEST_WINDOW_HOURS, 24);
+        for sql in [INGEST_COUNTS_SQL, RECENT_FAILURES_SQL] {
+            assert!(
+                !sql.contains("INTERVAL '24 hours'"),
+                "ingest window must not be hardcoded: {sql}"
+            );
+            assert!(
+                sql.contains("$2::bigint * INTERVAL '1 hour'"),
+                "ingest window placeholder missing: {sql}"
+            );
+        }
+        assert!(RECENT_FAILURES_SQL.contains("LIMIT $3"));
     }
 }

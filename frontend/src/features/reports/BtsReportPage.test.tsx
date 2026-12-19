@@ -247,6 +247,42 @@ describe('BtsReportPage', () => {
     }
   })
 
+  it('never renders unsafe UKE source_url values as links or hrefs', async () => {
+    const unsafeUrls = [
+      'javascript:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+    ]
+    server.use(
+      btsDetailHandler(() =>
+        makeDetail(makeSite(), {
+          uke: unsafeUrls.map((source_url, index) =>
+            makeUke({
+              network_site_id: `11111111-1111-4111-8111-11111111111${index}`,
+              permit_number: `PERMIT-${index}`,
+              source_url,
+            }),
+          ),
+        }),
+      ),
+    )
+
+    renderApp({ route: `/bts/${encodeURIComponent(ORANGE_KEY)}/print` })
+
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'Orange' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText('PERMIT-0')).toBeInTheDocument()
+    expect(screen.getByText('PERMIT-1')).toBeInTheDocument()
+
+    for (const element of Array.from(
+      document.querySelectorAll<HTMLElement>('[href]'),
+    )) {
+      const href = element.getAttribute('href') ?? ''
+      expect(href, href).not.toMatch(/^\s*(javascript|data):/i)
+    }
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+  })
+
   it('shows empty section notices when there are no UKE or OpenCelliD rows', async () => {
     const site = makeSite({
       has_uke: false,

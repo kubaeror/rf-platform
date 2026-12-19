@@ -23,6 +23,7 @@ export const WATCHDOG_EVENT_TYPES = [
   'BTS_CHANGED',
   'BTS_MATCH_CHANGED',
   'BTS_EXPIRED',
+  'SATELLITE_PASS',
 ] as const
 
 /**
@@ -47,6 +48,10 @@ export const WATCHDOG_EVENT_GROUPS = [
     label: 'BTS (warstwa pochodna)',
     types: ['BTS_NEW', 'BTS_CHANGED', 'BTS_MATCH_CHANGED', 'BTS_EXPIRED'],
   },
+  {
+    label: 'Satelity',
+    types: ['SATELLITE_PASS'],
+  },
 ] as const
 
 export const WATCHDOG_EVENT_LABELS: Record<string, string> = {
@@ -63,6 +68,7 @@ export const WATCHDOG_EVENT_LABELS: Record<string, string> = {
   BTS_CHANGED: 'Zmiana BTS',
   BTS_MATCH_CHANGED: 'Zmiana dopasowania BTS',
   BTS_EXPIRED: 'BTS wygasł',
+  SATELLITE_PASS: 'Przelot satelity',
   TEST: 'Test',
 }
 
@@ -124,4 +130,36 @@ export function watchdogChannelLabel(channelType: string): string {
 
 export function alertEventStatusLabel(status: string): string {
   return lookupWatchdogLabel(ALERT_EVENT_STATUS_LABELS, status)
+}
+
+const BTS_OPERATOR_LABELS = new Map<string, string>([
+  ['plus', 'Plus'],
+  ['t-mobile', 'T-Mobile'],
+  ['orange', 'Orange'],
+  ['play', 'Play'],
+  ['unknown', 'Nieznany'],
+])
+
+function btsOperatorTargetLabel(
+  operatorKey: string,
+  operatorName?: string | null,
+): string {
+  if (operatorName) {
+    return operatorName
+  }
+  return BTS_OPERATOR_LABELS.get(operatorKey) ?? 'Nieznana wartość'
+}
+
+/** Label for a BTS watchdog target, e.g. `Orange · uke:...`. */
+export function formatWatchdogBtsTargetLabel(
+  operatorKey: string | null | undefined,
+  siteKey: string,
+  operatorName?: string | null,
+): string {
+  const operator = operatorKey?.trim()
+  if (!operator) {
+    return operatorName?.trim() || siteKey
+  }
+
+  return `${btsOperatorTargetLabel(operator, operatorName)} · ${siteKey}`
 }

@@ -1,8 +1,23 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
+import { toast } from 'sonner'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+const apiDownloadMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>()
+  return { ...actual, apiDownload: apiDownloadMock }
+})
+vi.mock('sonner', () => ({
+  toast: {
+    info: vi.fn(),
+    success: vi.fn(),
+    error: vi.fn(),
+  },
+}))
+
+import { PreferencesProvider } from '@/features/preferences/PreferencesProvider'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import { formatDate, formatDateTime } from '@/lib/format'
@@ -16,6 +31,7 @@ import type {
 import { SatelliteDetailDrawer } from './SatelliteDetailDrawer'
 import {
   SATELLITE_ELEVATION_ERROR,
+  SATELLITE_GEOLOCATION_ERROR,
   SATELLITE_HOURS_ERROR,
   SATELLITE_LAT_ERROR,
   SATELLITE_LON_ERROR,
@@ -42,6 +58,9 @@ beforeAll(() => {
 beforeEach(() => {
   passRequests.length = 0
   detailRequests.length = 0
+  apiDownloadMock.mockReset()
+  vi.mocked(toast.success).mockClear()
+  vi.mocked(toast.error).mockClear()
 })
 
 afterEach(() => {
@@ -239,6 +258,46 @@ describe('SatelliteDetailDrawer', () => {
     ).toBeInTheDocument()
   })
 
+  it('formats transponder frequencies using the frequency_unit preference', async () => {
+    server.use(
+      http.get('/api/v1/me/preferences', () =>
+        HttpResponse.json({
+          toast_enabled: true,
+          sound_enabled: false,
+          default_map_query: null,
+          frequency_unit: 'ghz',
+          distance_unit: 'km',
+          updated_at: '2026-12-14T12:00:00Z',
+        }),
+      ),
+      detailHandler(
+        makeDetail({
+          transponders: [
+            makeTransponder({
+              uplink_low_hz: 2_400_000_000,
+              downlink_low_hz: 2_400_000_000,
+            }),
+          ],
+        }),
+      ),
+    )
+
+    renderWithProviders(
+      <PreferencesProvider>
+        <SatelliteDetailDrawer noradId={NORAD_ID} onClose={vi.fn()} />
+      </PreferencesProvider>,
+      { route: `/open-data/satellites?sat=${NORAD_ID}` },
+    )
+
+    const drawer = await screen.findByTestId('satellite-detail-drawer')
+    const table = await within(drawer).findByTestId(
+      'satellite-transponders-table',
+    )
+    await waitFor(() => {
+      expect(within(table).getAllByText('2,4 GHz').length).toBeGreaterThan(0)
+    })
+  })
+
   it('opens the passes panel with Warsaw defaults, validates ranges, and sends the custom observer query', async () => {
     const user = userEvent.setup()
     server.use(detailHandler(), passesHandler())
@@ -360,6 +419,42 @@ describe('SatelliteDetailDrawer', () => {
     expect(screen.queryByTestId('satellite-passes-table')).not.toBeInTheDocument()
   })
 
+  it('treats other 422 responses as generic validation errors, not no-TLE', async () => {
+    const user = userEvent.setup()
+    server.use(
+      detailHandler(),
+      http.get('/api/v1/satellites/:noradId/passes', ({ request }) => {
+        passRequests.push(new URL(request.url))
+        return HttpResponse.json(
+          {
+            error: {
+              code: 'validation_error',
+              message: 'raw observer validation detail',
+            },
+          },
+          { status: 422 },
+        )
+      }),
+    )
+
+    renderDrawer()
+
+    const panel = await screen.findByTestId('satellite-passes-panel')
+    await user.click(screen.getByRole('button', { name: 'Oblicz przeloty' }))
+
+    const alert = await within(panel).findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Nieprawidłowe dane. Popraw zaznaczone pola.',
+    )
+    expect(alert).not.toHaveTextContent('raw observer validation detail')
+    expect(
+      within(panel).queryByTestId('satellite-passes-no-tle'),
+    ).not.toBeInTheDocument()
+    expect(
+      within(panel).getByRole('button', { name: 'Spróbuj ponownie' }),
+    ).toBeInTheDocument()
+  })
+
   it('shows a clear Polish no-TLE message for 422 without retry', async () => {
     const user = userEvent.setup()
     server.use(
@@ -472,6 +567,76 @@ describe('SatelliteDetailDrawer', () => {
     expect(error).toHaveTextContent(/Brak zgody na dostęp do lokalizacji/i)
     expect(error).toHaveAttribute('role', 'alert')
     expect(getCurrentPosition).toHaveBeenCalledTimes(2)
+  })
+
+  it('disables geolocation while locating and maps position errors code 2/3 to the generic message', async () => {
+    const user = userEvent.setup()
+    let reportError:
+      | ((positionError: { code: number; PERMISSION_DENIED: number }) => void)
+      | null = null
+    const getCurrentPosition = vi.fn(
+      (
+        _success: unknown,
+        error: (positionError: {
+          code: number
+          PERMISSION_DENIED: number
+        }) => void,
+      ) => {
+        reportError = error
+      },
+    )
+    Object.defineProperty(window.navigator, 'geolocation', {
+      configurable: true,
+      value: { getCurrentPosition },
+    })
+    server.use(detailHandler())
+
+    renderDrawer()
+
+    const panel = await screen.findByTestId('satellite-passes-panel')
+    const locationButton = within(panel).getByRole('button', {
+      name: 'Użyj mojej lokalizacji',
+    })
+
+    await user.click(locationButton)
+    expect(locationButton).toBeDisabled()
+    expect(locationButton).toHaveAttribute('aria-busy', 'true')
+
+    act(() => {
+      reportError?.({ code: 2, PERMISSION_DENIED: 1 })
+    })
+    expect(
+      await within(panel).findByTestId('satellite-geolocation-error'),
+    ).toHaveTextContent(SATELLITE_GEOLOCATION_ERROR)
+    expect(locationButton).toBeEnabled()
+
+    await user.click(locationButton)
+    expect(locationButton).toBeDisabled()
+    act(() => {
+      reportError?.({ code: 3, PERMISSION_DENIED: 1 })
+    })
+    expect(
+      await within(panel).findByTestId('satellite-geolocation-error'),
+    ).toHaveTextContent(SATELLITE_GEOLOCATION_ERROR)
+    expect(locationButton).toBeEnabled()
+    expect(getCurrentPosition).toHaveBeenCalledTimes(2)
+  })
+
+  it('closes the drawer on Escape', async () => {
+    const user = userEvent.setup()
+    server.use(detailHandler())
+    const { onClose } = renderDrawer()
+
+    await screen.findByTestId('satellite-detail-drawer')
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'ISS' }),
+    ).toBeInTheDocument()
+
+    await user.keyboard('{Escape}')
+
+    await waitFor(() => {
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('reports missing browser geolocation support', async () => {
@@ -614,5 +779,136 @@ describe('SatelliteDetailDrawer', () => {
     expect(
       await screen.findByText('Nie znaleziono satelity'),
     ).toBeInTheDocument()
+  })
+
+  it('exports the current observer window as an .ics download and reports errors', async () => {
+    const user = userEvent.setup()
+    server.use(detailHandler(), passesHandler())
+    const createObjectURL = vi.fn(() => 'blob:ics')
+    const revokeObjectURL = vi.fn()
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: createObjectURL,
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: revokeObjectURL,
+    })
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {})
+
+    renderDrawer()
+
+    const panel = await screen.findByTestId('satellite-passes-panel')
+    const lat = screen.getByLabelText('Szerokość geograficzna')
+    const lon = screen.getByLabelText('Długość geograficzna')
+    const hours = screen.getByLabelText('Liczba godzin')
+    const elevation = screen.getByLabelText('Minimalna elewacja (°)')
+
+    await user.clear(lat)
+    await user.type(lat, '91')
+    await user.click(
+      within(panel).getByRole('button', { name: 'Eksportuj .ics' }),
+    )
+    expect(
+      within(panel).getByText(SATELLITE_LAT_ERROR),
+    ).toBeInTheDocument()
+    expect(apiDownloadMock).not.toHaveBeenCalled()
+
+    await user.clear(lat)
+    await user.type(lat, '50.0614')
+    await user.clear(lon)
+    await user.type(lon, '19.945')
+    await user.clear(hours)
+    await user.type(hours, '12')
+    await user.clear(elevation)
+    await user.type(elevation, '15')
+
+    apiDownloadMock.mockResolvedValueOnce({
+      blob: new Blob(['BEGIN:VCALENDAR']),
+      filename: 'rf-passes-25544-20261214.ics',
+    })
+    await user.click(
+      within(panel).getByRole('button', { name: 'Eksportuj .ics' }),
+    )
+
+    await waitFor(() => expect(apiDownloadMock).toHaveBeenCalledTimes(1))
+    expect(apiDownloadMock).toHaveBeenCalledWith(
+      '/api/v1/satellites/25544/passes.ics',
+      { lat: 50.0614, lon: 19.945, hours: 12, min_elevation_deg: 15 },
+      { accept: 'text/calendar' },
+    )
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith(
+        'Wyeksportowano plik .ics.',
+      ),
+    )
+    expect(createObjectURL).toHaveBeenCalledTimes(1)
+    expect(clickSpy).toHaveBeenCalledTimes(1)
+    expect(revokeObjectURL).toHaveBeenCalledTimes(1)
+
+    apiDownloadMock.mockRejectedValueOnce(
+      new Error('raw English failure'),
+    )
+    await user.click(
+      within(panel).getByRole('button', { name: 'Eksportuj .ics' }),
+    )
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        'Nie udało się wyeksportować plików .ics.',
+      ),
+    )
+    expect(
+      screen.queryByText(/raw English failure/i),
+    ).not.toBeInTheDocument()
+
+    clickSpy.mockRestore()
+  })
+
+  it('opens the satellite reminder dialog prefilled with the current observer', async () => {
+    const user = userEvent.setup()
+    server.use(detailHandler(), passesHandler())
+
+    renderDrawer()
+
+    await screen.findByTestId('satellite-passes-panel')
+    const lat = screen.getByLabelText('Szerokość geograficzna')
+    const lon = screen.getByLabelText('Długość geograficzna')
+    await user.clear(lat)
+    await user.type(lat, '50.0614')
+    await user.clear(lon)
+    await user.type(lon, '19.945')
+
+    await user.click(
+      screen.getByRole('button', { name: 'Przypomnij o przelotach' }),
+    )
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Nowy watchdog',
+    })
+    expect(
+      within(dialog).getByTestId('watchdog-satellite-target'),
+    ).toHaveTextContent('ISS · NORAD 25544')
+    expect(
+      within(dialog).getByLabelText('Szerokość geograficzna obserwatora'),
+    ).toHaveValue('50.0614')
+    expect(
+      within(dialog).getByLabelText('Długość geograficzna obserwatora'),
+    ).toHaveValue('19.945')
+    expect(
+      within(dialog).queryByRole('checkbox', { name: 'Obszar' }),
+    ).not.toBeInTheDocument()
+    expect(
+      within(dialog).getByRole('combobox', { name: 'Tryb celu' }),
+    ).toHaveTextContent('Przelot satelity')
+
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Anuluj' }),
+    )
+    expect(
+      screen.queryByRole('dialog', { name: 'Nowy watchdog' }),
+    ).not.toBeInTheDocument()
   })
 })

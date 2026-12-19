@@ -21,6 +21,14 @@ export const authHandlers = [
     '/api/v1/auth/logout',
     () => new HttpResponse(null, { status: 204 }),
   ),
+  http.get('/api/v1/config', () =>
+    HttpResponse.json({
+      maintenance_mode: false,
+      read_only_mode: false,
+      features: { experimental_map_layers: false },
+      version: null,
+    }),
+  ),
   http.post(
     '/api/v1/auth/change-password',
     () => new HttpResponse(null, { status: 204 }),
@@ -49,6 +57,19 @@ export const stationHandlers = [
 
 /** Default personal data handlers for unrelated map/shell tests. */
 export const personalHandlers = [
+  http.get('/api/v1/notifications/unread-count', () =>
+    HttpResponse.json({ unread: 0 }),
+  ),
+  http.get('/api/v1/me/preferences', () =>
+    HttpResponse.json({
+      toast_enabled: true,
+      sound_enabled: false,
+      default_map_query: null,
+      frequency_unit: 'auto',
+      distance_unit: 'km',
+      updated_at: '2026-12-14T12:00:00Z',
+    }),
+  ),
   http.get('/api/v1/me/map-views', () =>
     HttpResponse.json({ items: [] }),
   ),

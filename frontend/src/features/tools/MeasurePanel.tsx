@@ -10,7 +10,9 @@ import {
   useMapUiMeasure,
 } from '@/features/map/MapUiProvider'
 import { MAP_POPOVER_OPEN_SHEET_SELECTOR } from '@/features/map/mapPopover'
-import { formatBearing, formatKm, formatMeters } from '@/lib/format'
+import { ContextLinks } from '@/features/linkouts/ContextLinks'
+import { formatBearing } from '@/lib/format'
+import { useFormat } from '@/lib/useFormat'
 import type { GeoPoint } from '@/types/api'
 
 import { haversineMeters, initialBearingDeg, latLonToMaidenhead } from './geoMath'
@@ -37,10 +39,6 @@ function locatorFor(point: GeoPoint): string {
   } catch {
     return '—'
   }
-}
-
-function formatDistance(meters: number): string {
-  return meters < 1000 ? formatMeters(meters) : formatKm(meters / 1000)
 }
 
 function measureCoordinatesText(
@@ -81,6 +79,7 @@ function parseDecimal(raw: string): number | null {
  * bridges a completed radius to the scanner or a prefilled watchdog.
  */
 export function MeasurePanel() {
+  const { formatDistanceMeters, formatKm } = useFormat()
   const measure = useMapUiMeasure()
   const {
     startMeasure,
@@ -162,6 +161,11 @@ export function MeasurePanel() {
       : null
 
   const coordinatesText = measureCoordinatesText(measure.points, radiusMode)
+  const linksPoint = radiusMode
+    ? radiusKm !== null
+      ? centre
+      : null
+    : pointB ?? null
   const parsedRadius = parseDecimal(radiusInput)
   const radiusError =
     parsedRadius === null || parsedRadius <= 0
@@ -386,7 +390,7 @@ export function MeasurePanel() {
                   className="min-w-0 font-semibold break-words"
                 >
                   {distanceMeters !== null
-                    ? formatDistance(distanceMeters)
+                    ? formatDistanceMeters(distanceMeters)
                     : '—'}
                 </dd>
               </div>
@@ -434,6 +438,14 @@ export function MeasurePanel() {
           )}
         </div>
       )}
+
+      <ContextLinks
+        lat={linksPoint?.lat}
+        lon={linksPoint?.lon}
+        zoom={10}
+        heading="Linki zewnętrzne"
+        headingLevel={3}
+      />
 
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <Button

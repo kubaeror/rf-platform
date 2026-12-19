@@ -105,6 +105,7 @@ pub async fn list_nodes(
         q: normalize(query.q),
         status: normalize(query.status).map(|value| value.to_ascii_lowercase()),
         country: country_filter(query.country),
+        rank_by_relevance: false,
     };
     let page = pagination(query.limit, query.offset);
     Ok(Json(amateur::list_nodes(&state.db, &filters, page).await?))

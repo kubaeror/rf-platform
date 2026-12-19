@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { useAppConfig } from '@/features/config/useAppConfig'
 import { AMATEUR_PZK_ATTRIBUTION } from '@/features/amateur/amateur'
 import {
   ATLAS_APPROXIMATE_NOTE,
@@ -65,6 +66,7 @@ import { LORAWAN_ATTRIBUTION, LORAWAN_LICENSE } from '@/lib/lorawan'
 import { cn } from '@/lib/utils'
 
 import { MAP_POPOVER_OPEN_SHEET_SELECTOR } from './mapPopover'
+import { filterExperimentalLayers } from './layerCatalog'
 import {
   useMapUiFilters,
   useMapUiSelection,
@@ -74,6 +76,7 @@ import type { MapFilters } from './mapUiState'
 
 const UKE_URL = 'https://www.uke.gov.pl/'
 const OPENSTREETMAP_COPYRIGHT_URL = 'https://www.openstreetmap.org/copyright'
+const OPENFREEMAP_TOS_URL = 'https://openfreemap.org/tos/'
 const OURAIRPORTS_URL = 'https://ourairports.com/'
 const OPENAIP_URL = 'https://www.openaip.net/'
 const CC_BY_SA_URL = 'https://creativecommons.org/licenses/by-sa/4.0/'
@@ -111,6 +114,23 @@ export function activeMapAttributions(
   const current = asOf === null
   const push = (entry: MapAttributionEntry) => entries.push(entry)
 
+  // The OpenFreeMap basemap (OpenStreetMap data) is always rendered beneath
+  // every layer, historical or current, so its attribution must always be
+  // present regardless of layer toggles or `asOf`.
+  push({
+    id: 'basemap',
+    title: 'OpenFreeMap / OpenStreetMap',
+    text: '© autorzy OpenStreetMap (ODbL) · OpenFreeMap.',
+    license: 'ODbL',
+    links: [
+      {
+        label: 'OpenStreetMap — prawa autorskie',
+        href: OPENSTREETMAP_COPYRIGHT_URL,
+      },
+      { label: 'OpenFreeMap — regulamin', href: OPENFREEMAP_TOS_URL },
+    ],
+  })
+
   if (
     filters.showStations ||
     filters.showLinks ||
@@ -125,7 +145,10 @@ export function activeMapAttributions(
     })
   }
 
-  if (current && filters.showBtsSites) {
+  if (
+    current &&
+    (filters.showBtsSites || filters.showBtsClusters || filters.showBtsHeatmap)
+  ) {
     push({
       id: 'bts',
       title: 'BTS (połączone)',
@@ -405,6 +428,20 @@ export function activeMapAttributions(
   return entries
 }
 
+/**
+ * Flatten the active attributions into strings for exports such as the PNG
+ * snapshot footer, preserving title, licence and full attribution text.
+ */
+export function activeMapAttributionTexts(
+  filters: MapFilters,
+  asOf: string | null,
+): string[] {
+  return activeMapAttributions(filters, asOf).map((entry) => {
+    const license = entry.license ? ` (${entry.license})` : ''
+    return `${entry.title}${license}: ${entry.text}`
+  })
+}
+
 export interface MapAttributionsButtonProps {
   filters?: MapFilters
   asOf?: string | null
@@ -423,7 +460,13 @@ export function MapAttributionsButton({
 }: MapAttributionsButtonProps) {
   const storeFilters = useMapUiFilters()
   const { asOf: storeAsOf } = useMapUiSelection()
-  const effectiveFilters = filters ?? storeFilters
+  const { config } = useAppConfig()
+  const experimentalMapLayers = config.features.experimental_map_layers
+  const baseFilters = filters ?? storeFilters
+  const effectiveFilters = useMemo(
+    () => filterExperimentalLayers(baseFilters, experimentalMapLayers),
+    [baseFilters, experimentalMapLayers],
+  )
   const effectiveAsOf = asOf === undefined ? storeAsOf : asOf
   const [open, setOpen] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)

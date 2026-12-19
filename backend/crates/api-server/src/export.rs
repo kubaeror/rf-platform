@@ -122,10 +122,15 @@ pub fn csv_field(value: &str) -> String {
     }
 }
 
-/// Escapes the five XML-reserved characters in text and attributes.
+/// Escapes text and attributes for XML 1.0.
+///
+/// The five reserved characters are escaped and characters illegal in XML 1.0
+/// (C0 controls other than tab/LF/CR, U+FFFE, U+FFFF, and surrogates, which
+/// Rust strings cannot contain) are dropped. Valid whitespace and printable
+/// Unicode are preserved.
 pub fn xml_escape(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
-    for character in value.chars() {
+    for character in value.chars().filter(|character| is_xml_char(*character)) {
         match character {
             '&' => escaped.push_str("&amp;"),
             '<' => escaped.push_str("&lt;"),
@@ -136,6 +141,18 @@ pub fn xml_escape(value: &str) -> String {
         }
     }
     escaped
+}
+
+fn is_xml_char(character: char) -> bool {
+    matches!(
+        character,
+        '\u{9}'
+            | '\u{A}'
+            | '\u{D}'
+            | '\u{20}'..='\u{D7FF}'
+            | '\u{E000}'..='\u{FFFD}'
+            | '\u{10000}'..='\u{10FFFF}'
+    )
 }
 
 /// Builds a safe `Content-Disposition` attachment header.
@@ -154,27 +171,6 @@ pub fn content_disposition(filename: &str) -> String {
         safe.push_str("export");
     }
     format!("attachment; filename=\"{safe}\"")
-}
-
-/// Renders point features in the requested format.
-///
-/// Returns `(content_type, body)`. When no explicit columns are supplied, the
-/// CSV header is inferred from the first feature's property keys.
-pub fn render_points(
-    format: ExportFormat,
-    features: &[PointExportRow],
-) -> Result<(String, String), ApiError> {
-    let inferred: Vec<&str> = features
-        .first()
-        .map(|feature| {
-            feature
-                .properties
-                .iter()
-                .map(|(key, _)| *key)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_else(|| vec!["id", "name", "subtitle", "lat", "lon"]);
-    render_points_with_columns(format, features, &inferred)
 }
 
 /// Renders point features using an explicit CSV header/column list.
@@ -336,6 +332,8 @@ mod tests {
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
 
+    const TEST_COLUMNS: &[&str] = &["id", "station_name", "station_kind", "status", "lat", "lon"];
+
     fn sample_row() -> PointExportRow {
         PointExportRow {
             id: "00000000-0000-0000-0000-000000000001".to_string(),
@@ -496,7 +494,8 @@ mod tests {
     fn exports_render_points_geojson_is_feature_collection() {
         let rows = vec![sample_row()];
         let (content_type, body) =
-            render_points(ExportFormat::GeoJson, &rows).expect("geojson renders");
+            render_points_with_columns(ExportFormat::GeoJson, &rows, TEST_COLUMNS)
+                .expect("geojson renders");
         assert_eq!(content_type, "application/geo+json");
         let value: serde_json::Value = serde_json::from_str(&body).expect("valid JSON");
         assert_eq!(value["type"], "FeatureCollection");
@@ -514,7 +513,8 @@ mod tests {
     fn exports_render_points_kml_and_gpx_escape_xml() {
         let rows = vec![sample_row()];
 
-        let (content_type, kml) = render_points(ExportFormat::Kml, &rows).expect("kml");
+        let (content_type, kml) =
+            render_points_with_columns(ExportFormat::Kml, &rows, TEST_COLUMNS).expect("kml");
         assert_eq!(content_type, "application/vnd.google-earth.kml+xml");
         assert!(kml.contains("<?xml"), "{kml}");
         assert!(kml.contains("<kml"), "{kml}");
@@ -528,7 +528,8 @@ mod tests {
             "{kml}"
         );
 
-        let (content_type, gpx) = render_points(ExportFormat::Gpx, &rows).expect("gpx");
+        let (content_type, gpx) =
+            render_points_with_columns(ExportFormat::Gpx, &rows, TEST_COLUMNS).expect("gpx");
         assert_eq!(content_type, "application/gpx+xml");
         assert!(gpx.contains("<?xml"), "{gpx}");
         assert!(gpx.contains("<gpx"), "{gpx}");
@@ -549,16 +550,39 @@ mod tests {
         row.lon = None;
         let rows = vec![row];
 
-        let (_, geojson) = render_points(ExportFormat::GeoJson, &rows).expect("geojson");
+        let (_, geojson) = render_points_with_columns(ExportFormat::GeoJson, &rows, TEST_COLUMNS)
+            .expect("geojson");
         let value: serde_json::Value = serde_json::from_str(&geojson).expect("valid JSON");
         assert_eq!(value["features"].as_array().expect("features").len(), 1);
         assert!(value["features"][0]["geometry"].is_null());
 
-        let (_, kml) = render_points(ExportFormat::Kml, &rows).expect("kml");
+        let (_, kml) =
+            render_points_with_columns(ExportFormat::Kml, &rows, TEST_COLUMNS).expect("kml");
         assert!(!kml.contains("<Placemark>"), "{kml}");
         assert!(kml.contains("<Document>"), "{kml}");
 
-        let (_, gpx) = render_points(ExportFormat::Gpx, &rows).expect("gpx");
+        let (_, gpx) =
+            render_points_with_columns(ExportFormat::Gpx, &rows, TEST_COLUMNS).expect("gpx");
         assert!(!gpx.contains("<wpt"), "{gpx}");
+    }
+
+    #[test]
+    fn exports_xml_strips_invalid_control_characters_from_kml_and_gpx() {
+        let mut row = sample_row();
+        row.name = "Name\u{0000}\u{0001} & <ok> \u{0008}\u{000B}".to_string();
+        row.subtitle = "sub\u{0002}\u{001F} text\ttab\nline".to_string();
+        let rows = vec![row];
+
+        for format in [ExportFormat::Kml, ExportFormat::Gpx] {
+            let (_, body) = render_points_with_columns(format, &rows, TEST_COLUMNS)
+                .expect("xml point format renders");
+            for invalid in [
+                '\u{0000}', '\u{0001}', '\u{0002}', '\u{0008}', '\u{000B}', '\u{001F}',
+            ] {
+                assert!(!body.contains(invalid), "invalid {invalid:?} in {body:?}");
+            }
+            assert!(body.contains("Name &amp; &lt;ok&gt;"), "{body}");
+            assert!(body.contains("sub text\ttab\nline"), "{body}");
+        }
     }
 }

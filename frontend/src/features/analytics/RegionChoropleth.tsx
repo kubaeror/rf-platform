@@ -11,7 +11,10 @@ import { cn } from '@/lib/utils'
 import { useChartPalette } from '@/theme/chartPalette'
 import type { RegionChoroplethFeature } from '@/types/api'
 
-import type { CoverageFilters } from './analyticsSearch'
+import type {
+  CoverageFilters,
+  CoverageRegionLevel,
+} from './analyticsSearch'
 import {
   CHOROPLETH_HEIGHT,
   CHOROPLETH_WIDTH,
@@ -34,6 +37,11 @@ export const CHOROPLETH_CLASS_LABELS = [
 const METRIC_OPTIONS = [
   { value: 'stations', label: 'Stacje' },
   { value: 'channels', label: 'Kanały' },
+] as const
+
+const LEVEL_OPTIONS = [
+  { value: '1', label: 'Województwa' },
+  { value: '2', label: 'Powiaty' },
 ] as const
 
 const EMPTY_FEATURES: RegionChoroplethFeature[] = []
@@ -66,30 +74,66 @@ function metricUnit(metric: ChoroplethMetric): string {
   return metric === 'stations' ? 'stacji' : 'kanałów'
 }
 
+/** Polish plural form for a whole count (1 / 2–4 / 5+, with 12–14 exceptions). */
+function polishPlural(
+  count: number,
+  one: string,
+  few: string,
+  many: string,
+): string {
+  const absolute = Math.abs(Math.trunc(count))
+  const mod10 = absolute % 10
+  const mod100 = absolute % 100
+
+  if (absolute === 1) {
+    return one
+  }
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+    return few
+  }
+  return many
+}
+
 export interface RegionChoroplethProps {
   filters?: CoverageFilters
   selectedRegion?: string
   onSelectRegion?: (code: string | undefined) => void
+  /** Controlled boundary level: 1 voivodeships (default), 2 counties. */
+  level?: 1 | 2
+  onLevelChange?: (level: 1 | 2) => void
 }
 
 /**
- * Voivodeship choropleth drawn as a dependency-free inline SVG (no MapLibre)
- * over `/api/v1/analytics/coverage/regions` with the same URL filters as the
- * coverage snapshot. The SVG carries the summary label; an adjacent keyboard-
- * accessible region button list is the equivalent selection control and the
- * paths also select on click. Zero/small classes use theme-aware sequential
- * colours from `chartPalette`.
+ * Voivodeship/county choropleth drawn as a dependency-free inline SVG (no
+ * MapLibre) over `/api/v1/analytics/coverage/regions` with the same URL filters
+ * as the coverage snapshot. The level toggle requests level 1 (voivodeships,
+ * default) or level 2 (counties, simplified 4-digit TERYT boundaries). The SVG
+ * carries the summary label; an adjacent keyboard-accessible region/county
+ * button list is the equivalent selection control and the paths also select on
+ * click. Zero/small classes use theme-aware sequential colours from
+ * `chartPalette`.
  */
 export function RegionChoropleth({
   filters = {},
   selectedRegion,
   onSelectRegion,
+  level,
+  onLevelChange,
 }: RegionChoroplethProps) {
   const [metric, setMetric] = useState<ChoroplethMetric>('stations')
+  const [internalLevel, setInternalLevel] = useState<CoverageRegionLevel>(
+    level === 2 ? '2' : '1',
+  )
+  const activeLevel: 1 | 2 = level ?? (internalLevel === '2' ? 2 : 1)
   const palette = useChartPalette()
   const { data, isPending, isFetching, isError, error, refetch } =
-    useCoverageRegions(filters)
+    useCoverageRegions(filters, activeLevel)
   const features = data?.features ?? EMPTY_FEATURES
+
+  function handleLevelChange(next: CoverageRegionLevel) {
+    setInternalLevel(next)
+    onLevelChange?.(next === '2' ? 2 : 1)
+  }
 
   const maximum = useMemo(
     () =>
@@ -119,6 +163,19 @@ export function RegionChoropleth({
   )
 
   const metricLabel = metric === 'stations' ? 'Stacje' : 'Kanały'
+  // Prefer the response level for labels so stale/cached features are never
+  // described under the wrong administrative level.
+  const responseLevel = data?.level ?? activeLevel
+  const isCounties = responseLevel === 2
+  const unitNoun = isCounties ? 'powiatów' : 'województw'
+  const regionNoun = isCounties
+    ? polishPlural(features.length, 'powiat', 'powiaty', 'powiatów')
+    : polishPlural(
+        features.length,
+        'województwo',
+        'województwa',
+        'województw',
+      )
   const selectedFeature = features.find(
     (feature) => feature.teryt_code === selectedRegion,
   )
@@ -126,9 +183,9 @@ export function RegionChoropleth({
     (sum, feature) => sum + metricValue(feature, metric),
     0,
   )
-  const mapLabel = `Mapa pokrycia województw — ${metricLabel}: ${formatCount(
+  const mapLabel = `Mapa pokrycia ${unitNoun} — ${metricLabel}: ${formatCount(
     features.length,
-  )} województw, suma ${formatCount(total)}${
+  )} ${regionNoun}, suma ${formatCount(total)}${
     selectedFeature ? `, wybrano ${selectedFeature.name}` : ''
   }`
 
@@ -146,6 +203,13 @@ export function RegionChoropleth({
             value={metric}
             onValueChange={setMetric}
             options={METRIC_OPTIONS}
+          />
+          <span className="text-xs text-muted-foreground">Poziom</span>
+          <SegmentedControl<CoverageRegionLevel>
+            ariaLabel="Poziom choropletu"
+            value={activeLevel === 2 ? '2' : '1'}
+            onValueChange={handleLevelChange}
+            options={LEVEL_OPTIONS}
           />
         </div>
         {selectedRegion ? (
@@ -180,10 +244,16 @@ export function RegionChoropleth({
         isEmpty={!isError && data !== undefined && features.length === 0}
         loading={<LoadingState />}
         empty={
-          <EmptyState title="Brak granic administracyjnych w bazie — pokazano tabelę regionów" />
+          <EmptyState
+            title={
+              isCounties
+                ? 'Brak granic powiatów w bazie — pokazano tabelę regionów'
+                : 'Brak granic administracyjnych w bazie — pokazano tabelę regionów'
+            }
+          />
         }
       >
-        {features.length > 0 ? (
+        {data ? (
           <>
             {isError ? (
               <ErrorState
@@ -192,7 +262,16 @@ export function RegionChoropleth({
               />
             ) : null}
 
-            <div className="grid min-w-0 gap-3 @3xl:grid-cols-[minmax(0,1fr)_minmax(0,18rem)]">
+            {features.length === 0 ? (
+              <EmptyState
+                title={
+                  isCounties
+                    ? 'Brak granic powiatów w bazie — pokazano tabelę regionów'
+                    : 'Brak granic administracyjnych w bazie — pokazano tabelę regionów'
+                }
+              />
+            ) : (
+              <div className="grid min-w-0 gap-3 @3xl:grid-cols-[minmax(0,1fr)_minmax(0,18rem)]">
               <div className="min-w-0 rounded-lg border border-border bg-card p-2">
                 <svg
                   data-testid="region-choropleth-svg"
@@ -262,8 +341,14 @@ export function RegionChoropleth({
 
                 <ul
                   data-testid="choropleth-region-list"
-                  aria-label="Województwa na mapie"
-                  className="grid min-w-0 gap-1 sm:grid-cols-2 lg:grid-cols-1"
+                  aria-label={
+                    isCounties ? 'Powiaty na mapie' : 'Województwa na mapie'
+                  }
+                  className={cn(
+                    'grid min-w-0 gap-1 sm:grid-cols-2 lg:grid-cols-1',
+                    isCounties &&
+                      'max-h-96 overflow-y-auto pr-1 focus-within:ring-2 focus-within:ring-ring/50',
+                  )}
                 >
                   {features.map((feature) => {
                     const selected =
@@ -302,6 +387,7 @@ export function RegionChoropleth({
                 </ul>
               </div>
             </div>
+            )}
           </>
         ) : null}
       </QueryState>

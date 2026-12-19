@@ -3,6 +3,10 @@ import { ApiError } from './api'
 /** Default Polish fallback for failures without a known user-facing message. */
 export const DEFAULT_API_ERROR_MESSAGE = 'Nie udało się wykonać operacji.'
 
+/** Single user-facing Polish message for a satellite without an active TLE. */
+export const SATELLITE_NO_TLE_MESSAGE =
+  'Ten satelita nie ma aktualnych danych TLE — nie można obliczyć przelotów.'
+
 /**
  * Known error codes returned by the API envelopes. Codes are matched before
  * the HTTP status so specific cases read better than the generic category.
@@ -24,8 +28,10 @@ const CODE_MESSAGES: Record<string, string> = {
   too_many_requests: 'Zbyt wiele żądań. Spróbuj ponownie za chwilę.',
   rate_limited: 'Zbyt wiele żądań. Spróbuj ponownie za chwilę.',
   payload_too_large: 'Przesłane dane są zbyt duże.',
-  satellite_has_no_tle:
-    'Ten satelita nie ma aktualnych danych TLE — nie można obliczyć przelotów.',
+  satellite_has_no_tle: SATELLITE_NO_TLE_MESSAGE,
+  satellite_not_found: 'Nie znaleziono wybranej satelity.',
+  satellite_target_conflict:
+    'Cel satelity nie może być łączony z innymi celami watchdoga.',
   export_unavailable:
     'Eksport tego zasobu jest chwilowo niedostępny.',
   unknown_export_resource: 'Nieznany zasób eksportu.',
@@ -40,6 +46,10 @@ const CODE_MESSAGES: Record<string, string> = {
   invalid_view_name: 'Podaj nazwę widoku (1–80 znaków).',
   invalid_view_query: 'Nieprawidłowe parametry widoku mapy.',
   invalid_view_update: 'Nie wybrano zmian do zapisania.',
+  invalid_default_map_query:
+    'Nieprawidłowe parametry domyślnego widoku mapy.',
+  invalid_frequency_unit: 'Nieprawidłowa jednostka częstotliwości.',
+  invalid_distance_unit: 'Nieprawidłowa jednostka odległości.',
   invalid_entity_type: 'Nieobsługiwany typ ulubionych.',
   invalid_favorite_entity_key: 'Nieprawidłowy identyfikator ulubionego elementu.',
   favorite_entity_not_found: 'Nie znaleziono elementu do dodania do ulubionych.',
@@ -54,6 +64,11 @@ const CODE_MESSAGES: Record<string, string> = {
     'Nie udało się zarejestrować subskrypcji powiadomień.',
   push_subscription_limit_reached:
     'Osiągnięto limit 10 subskrypcji powiadomień.',
+  maintenance_mode:
+    'Trwają prace konserwacyjne. Spróbuj ponownie za chwilę.',
+  read_only_mode:
+    'Tryb tylko do odczytu — zmiany są chwilowo wyłączone.',
+  feature_flag_not_found: 'Nie znaleziono wybranej flagi systemu.',
 }
 
 const STATUS_MESSAGES: Record<number, string> = {

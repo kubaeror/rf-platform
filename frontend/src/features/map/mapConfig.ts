@@ -143,5 +143,6 @@ export const SOURCE_IDS = {
   atlasProbes: 'atlas_probes',
   cellSites: 'cell_sites',
   btsSites: 'bts_sites',
+  btsClusters: 'bts_clusters',
   satellitePositions: 'satellite_positions',
 } as const

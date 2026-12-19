@@ -6,6 +6,7 @@ import {
   buildFeaturePopupHtml,
   buildFeatureSummary,
   renderFeaturePopupHtml,
+  withPopupContextLinks,
 } from './mapFeatureDetails'
 
 function detailMap(
@@ -406,6 +407,8 @@ describe('buildFeatureDetail', () => {
       LAYER_IDS.measureLine,
       LAYER_IDS.measureCircle,
       LAYER_IDS.measurePoints,
+      LAYER_IDS.maidenheadGridLines,
+      LAYER_IDS.maidenheadGridLabels,
     ])
     const sample: Record<string, unknown> = {
       id: 'obj-1',
@@ -637,6 +640,38 @@ describe('renderFeaturePopupHtml', () => {
   })
 })
 
+describe('BTS cluster feature details', () => {
+  it('formats the cluster count as a Polish detail row and summary', () => {
+    for (const layerId of [
+      LAYER_IDS.btsClusterCircles,
+      LAYER_IDS.btsClusterLabels,
+    ]) {
+      expect(detailMap(layerId, { count: 12 })).toEqual({
+        'Liczba stacji': '12',
+      })
+      const summary = buildFeatureSummary(layerId, { count: 12 }, [21, 52])
+      expect(summary.title).toBe('Klaster BTS')
+      expect(summary.subtitle).toBe('12 stacji')
+    }
+  })
+
+  it('builds the count popup with the Przybliż action and safe text', () => {
+    const html = buildFeaturePopupHtml(LAYER_IDS.btsClusterCircles, {
+      count: 12,
+    })
+
+    expect(html).toContain('Klaster BTS: 12 stacji — przybliż')
+    expect(html).toContain('<dt>Liczba stacji</dt><dd>12</dd>')
+    expect(html).toContain('class="rf-popup__action"')
+    expect(html).toContain('data-bts-cluster-zoom="true"')
+    expect(html).toContain('>Przybliż</button>')
+    expect(html).not.toContain('<script')
+
+    const missing = buildFeaturePopupHtml(LAYER_IDS.btsClusterCircles, {})
+    expect(missing).toContain('Klaster BTS: 0 stacji — przybliż')
+  })
+})
+
 describe('buildFeaturePopupHtml', () => {
   it('adds layer-specific warnings and translated rows', () => {
     const broadband = buildFeaturePopupHtml(
@@ -662,5 +697,89 @@ describe('buildFeaturePopupHtml', () => {
       { long_name: 'W7FED' },
     )
     expect(mesh).toContain('Meshtastic MQTT via MeshMap.net')
+  })
+})
+
+
+describe('context links in popups', () => {
+  it('renders safe external links for a popup with a point', () => {
+    const html = buildFeaturePopupHtml(
+      LAYER_IDS.networkSiteCircles,
+      { site_ref: 'SITE-1', location_name: 'Warszawa' },
+      { point: { lat: 52.2297, lon: 21.0122 }, zoom: 9 },
+    )
+
+    expect(html).toContain('class="rf-popup__links"')
+    expect(html).toContain('data-popup-context-links="true"')
+    expect(html).toContain('<section class="rf-popup__links"')
+    expect(html).toContain(
+      '<h3 class="rf-popup__links-title">Linki zewnętrzne</h3>',
+    )
+    expect(html).toContain('aria-label="Linki zewnętrzne"')
+    expect(html).toContain('class="rf-popup__link-icon"')
+    expect(html).toContain('aria-hidden="true"')
+    expect(html).toContain('Linki zewnętrzne')
+    expect(html).toContain(
+      'href="https://gpsjam.org/?lat=52.22970&amp;lon=21.01220&amp;z=9"',
+    )
+    expect(html).toContain('target="_blank"')
+    expect(html).toContain('rel="noopener noreferrer"')
+    expect(html).toContain(
+      'aria-label="GPSJam — zakłócenia GNSS (otwiera nową kartę)"',
+    )
+    expect(html).not.toContain('javascript:')
+  })
+
+  it('omits the section without a valid point and never renders unsafe labels', () => {
+    expect(
+      buildFeaturePopupHtml(LAYER_IDS.networkSiteCircles, { site_ref: 'SITE-1' }),
+    ).not.toContain('rf-popup__links')
+    expect(
+      buildFeaturePopupHtml(LAYER_IDS.networkSiteCircles, { site_ref: 'SITE-1' }, {
+        point: { lat: 95, lon: 21 },
+      }),
+    ).not.toContain('rf-popup__links')
+
+    const html = renderFeaturePopupHtml(
+      [{ label: 'Nazwa', value: 'OK' }],
+      { point: { lat: 52, lon: 21 } },
+    )
+    expect(html).toContain('rf-popup__links')
+    expect(html).toContain('gpsjam.org')
+  })
+})
+
+
+describe('withPopupContextLinks', () => {
+  it('appends safe context links to specialized popup HTML once', () => {
+    const base = '<div class="rf-popup"><p>Treść</p></div>'
+    const once = withPopupContextLinks(base, {
+      point: { lat: 52.2297, lon: 21.0122 },
+      zoom: 9,
+    })
+    expect(once).toContain('<p>Treść</p>')
+    expect(once).toContain('Linki zewnętrzne')
+    expect(once).toContain('https://gpsjam.org/?lat=52.22970&amp;lon=21.01220&amp;z=9')
+    expect(once.match(/class="rf-popup__links"/g)).toHaveLength(1)
+    expect(once).toContain('data-popup-context-links="true"')
+
+    expect(
+      withPopupContextLinks(once, {
+        point: { lat: 52.2297, lon: 21.0122 },
+      }),
+    ).toBe(once)
+    expect(withPopupContextLinks(base, { point: null })).toBe(base)
+    expect(withPopupContextLinks(base, { point: { lat: 95, lon: 0 } })).toBe(
+      base,
+    )
+
+    // Arbitrary text containing the class name must not suppress the section.
+    const tricky =
+      '<div class="rf-popup"><p>rf-popup__links mentioned in data</p></div>'
+    expect(
+      withPopupContextLinks(tricky, {
+        point: { lat: 52.2297, lon: 21.0122 },
+      }),
+    ).toContain('data-popup-context-links="true"')
   })
 })

@@ -6,7 +6,10 @@ import {
   waitFor,
   within,
 } from '@testing-library/react'
-import { createExpression } from '@maplibre/maplibre-gl-style-spec'
+import {
+  createExpression,
+  validateStyleMin,
+} from '@maplibre/maplibre-gl-style-spec'
 import { http, HttpResponse } from 'msw'
 import { createRef, useEffect, useState, type ReactNode } from 'react'
 import userEvent from '@testing-library/user-event'
@@ -89,6 +92,7 @@ import {
 } from '@/lib/lorawan'
 import { formatDateTime } from '@/lib/format'
 import { server } from '@/test/msw'
+import { ConfigTestProvider } from '@/test/config'
 import { getRenderedMapUi, renderWithProviders } from '@/test/render'
 import { ThemeProvider, useTheme } from '@/theme/ThemeProvider'
 import type {
@@ -108,6 +112,11 @@ import {
   POLISH_MAP_LOCALE,
 } from './mapConfig'
 import { getMapPalette } from './mapPalette'
+import {
+  BTS_CLUSTERS_LAYER_LABEL,
+  BTS_CLUSTERS_MIN_ZOOM,
+  BTS_HEATMAP_LAYER_LABEL,
+} from './btsDensity'
 import {
   applyVisibility,
   BTS_MATCH_STATE_COLORS,
@@ -139,12 +148,14 @@ function MapUiProbe() {
 
 function MapUiWrapper({ children }: { children: ReactNode }) {
   return (
-    <ThemeProvider>
-      <MapUiProvider initialState={mapUiInitial}>
-        <MapUiProbe />
-        {children}
-      </MapUiProvider>
-    </ThemeProvider>
+    <ConfigTestProvider experimentalMapLayers>
+      <ThemeProvider>
+        <MapUiProvider initialState={mapUiInitial}>
+          <MapUiProbe />
+          {children}
+        </MapUiProvider>
+      </ThemeProvider>
+    </ConfigTestProvider>
   )
 }
 
@@ -203,6 +214,7 @@ const mocks = vi.hoisted(() => {
     unproject: vi.fn(() => ({ lat: 52, lon: 19 })),
     getCenter: vi.fn(() => ({ lat: 52.2, lng: 21.0 })),
     getZoom: vi.fn(() => 7),
+    getBearing: vi.fn(() => 0),
     getBounds: vi.fn(() => ({
       toArray: () => [
         [14, 49],
@@ -224,6 +236,7 @@ const mocks = vi.hoisted(() => {
     setHTML: vi.fn(),
     addTo: vi.fn(),
     remove: vi.fn(),
+    getElement: vi.fn<() => HTMLElement | undefined>(() => undefined),
   }
   popup.setLngLat.mockReturnValue(popup)
   popup.setHTML.mockReturnValue(popup)
@@ -324,7 +337,10 @@ const EMPTY_FILTERS: MapFilters = {
   showAtlasProbes: true,
   showCellSites: true,
   showBtsSites: true,
+  showBtsClusters: true,
+  showBtsHeatmap: true,
   showSatellitePositions: true,
+  showMaidenheadGrid: false,
   showLabels: true,
 }
 
@@ -369,6 +385,9 @@ const CURRENT_LAYER_IDS = [
   ...MARITIME_LAYER_IDS,
   LAYER_IDS.atlasProbeCircles,
   LAYER_IDS.cellSiteCircles,
+  LAYER_IDS.btsHeatmap,
+  LAYER_IDS.btsClusterCircles,
+  LAYER_IDS.btsClusterLabels,
   LAYER_IDS.btsSiteCircles,
   LAYER_IDS.btsSiteLabels,
 ]
@@ -451,6 +470,10 @@ async function openLayerManager() {
 
 function addedLayers(): {
   id?: string
+  type?: string
+  source?: string
+  'source-layer'?: string
+  layout?: Record<string, unknown>
   paint?: Record<string, unknown>
   filter?: unknown
   minzoom?: number
@@ -459,6 +482,10 @@ function addedLayers(): {
   const calls = mocks.map.addLayer.mock.calls as unknown as [
     layer: {
       id?: string
+      type?: string
+      source?: string
+      'source-layer'?: string
+      layout?: Record<string, unknown>
       paint?: Record<string, unknown>
       filter?: unknown
       minzoom?: number
@@ -502,10 +529,15 @@ beforeEach(() => {
     setTiles: vi.fn(),
     setData: vi.fn(),
   }
+  mocks.sources[OVERLAY_SOURCE_IDS.maidenheadGrid] = {
+    setTiles: vi.fn(),
+    setData: vi.fn(),
+  }
   mocks.map.queryRenderedFeatures.mockReturnValue([])
   mocks.map.getZoom.mockReturnValue(7)
   mocks.popup.setHTML.mockClear()
   mocks.popup.addTo.mockClear()
+  mocks.popup.getElement.mockReturnValue(undefined)
 })
 
 afterEach(() => {
@@ -588,6 +620,10 @@ describe('buildCurrentTileUrl', () => {
       '/api/v1/map/tiles/cell_sites/{z}/{x}/{y}.mvt',
     )
     expect(buildCurrentTileUrl('cell_sites')).not.toContain('as_of')
+    expect(buildCurrentTileUrl('bts_clusters')).toBe(
+      '/api/v1/map/tiles/bts_clusters/{z}/{x}/{y}.mvt',
+    )
+    expect(buildCurrentTileUrl('bts_clusters')).not.toContain('as_of')
   })
 })
 
@@ -778,6 +814,9 @@ describe('MapView', () => {
     expect(options.fitBoundsOptions).toEqual({ padding: 24 })
     expect(options.center).toBeUndefined()
     expect(options.zoom).toBeUndefined()
+    expect(options.canvasContextAttributes).toEqual({
+      preserveDrawingBuffer: true,
+    })
   })
 
   it('waits for style.load before adding sources, layers, and handlers', async () => {
@@ -2649,6 +2688,40 @@ describe('MapView', () => {
     expect(mocks.popup.addTo).toHaveBeenCalledWith(mocks.map)
   })
 
+  it('includes external context links in map popups with a point', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          site_ref: 'SITE-1',
+          site_category: 'BTS',
+          status: 'ACTIVE',
+          location_name: 'Warszawa',
+        },
+        geometry: { type: 'Point', coordinates: [21.0122, 52.2297] },
+        layer: { id: LAYER_IDS.networkSiteCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 50.0, lng: 19.0 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('Linki zewnętrzne')
+    expect(html).toContain(
+      'href="https://gpsjam.org/?lat=52.22970&amp;lon=21.01220&amp;z=7"',
+    )
+    expect(html).toContain('target="_blank"')
+    expect(html).toContain('rel="noopener noreferrer"')
+    expect(html).toContain(
+      'aria-label="GPSJam — zakłócenia GNSS (otwiera nową kartę)"',
+    )
+    expect(html).not.toContain('javascript:')
+  })
+
   it('opens a hotspot popup with provenance and licence', async () => {
     mocks.map.queryRenderedFeatures.mockReturnValue([
       {
@@ -4369,6 +4442,11 @@ describe('applyVisibility live layers', () => {
     ['showAtlasProbes', [LAYER_IDS.atlasProbeCircles]],
     ['showCellSites', [LAYER_IDS.cellSiteCircles]],
     ['showBtsSites', [LAYER_IDS.btsSiteCircles, LAYER_IDS.btsSiteLabels]],
+    [
+      'showBtsClusters',
+      [LAYER_IDS.btsClusterCircles, LAYER_IDS.btsClusterLabels],
+    ],
+    ['showBtsHeatmap', [LAYER_IDS.btsHeatmap]],
   ] as const)('hides only the %s layer', (toggle, hiddenLayers) => {
     const map = { setLayoutProperty: vi.fn() }
     const hidden = new Set<string>(hiddenLayers)
@@ -5905,6 +5983,375 @@ describe('BTS unified layer', () => {
   })
 })
 
+describe('BTS density layers', () => {
+  it('keeps both layers off by default', () => {
+    const filters = createDefaultMapFilters()
+
+    expect(filters.showBtsClusters).toBe(false)
+    expect(filters.showBtsHeatmap).toBe(false)
+  })
+
+  it('adds the bts_clusters source with z5–9 layers and the BTS heatmap', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.btsClusters,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildCurrentTileUrl('bts_clusters')],
+        tileSize: 512,
+        maxzoom: 9,
+        minzoom: BTS_CLUSTERS_MIN_ZOOM,
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.btsClusterCircles,
+        type: 'circle',
+        source: SOURCE_IDS.btsClusters,
+        'source-layer': 'bts_clusters',
+        minzoom: BTS_CLUSTERS_MIN_ZOOM,
+        maxzoom: 10,
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.btsClusterLabels,
+        type: 'symbol',
+        source: SOURCE_IDS.btsClusters,
+        'source-layer': 'bts_clusters',
+        minzoom: BTS_CLUSTERS_MIN_ZOOM,
+        maxzoom: 10,
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.btsHeatmap,
+        type: 'heatmap',
+        source: SOURCE_IDS.btsSites,
+        'source-layer': 'bts_sites',
+      }),
+    )
+  })
+
+  it('uses validated palette tokens and style expressions for clusters and heatmap', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const palette = getMapPalette('light')
+    const layers = addedLayers()
+    const circles = layers.find(
+      (layer) => layer.id === LAYER_IDS.btsClusterCircles,
+    )
+    const labels = layers.find(
+      (layer) => layer.id === LAYER_IDS.btsClusterLabels,
+    )
+    const heatmap = layers.find((layer) => layer.id === LAYER_IDS.btsHeatmap)
+
+    expect(circles?.paint?.['circle-color']).toBe(palette.btsClusters.fill)
+    expect(labels?.paint?.['text-color']).toBe(palette.btsClusters.text)
+    expect(JSON.stringify(labels?.layout?.['text-field'])).toContain('count')
+    expect(JSON.stringify(heatmap?.paint?.['heatmap-weight'])).toContain('zoom')
+    expect(JSON.stringify(heatmap?.paint?.['heatmap-radius'])).toContain('zoom')
+    const heatmapColor = JSON.stringify(heatmap?.paint?.['heatmap-color'])
+    for (const colour of Object.values(palette.btsHeatmap)) {
+      expect(heatmapColor).toContain(colour)
+    }
+
+    for (const [expression, type] of [
+      [circles?.paint?.['circle-radius'], 'circle-radius'],
+      [circles?.paint?.['circle-color'], 'circle-color'],
+      [labels?.layout?.['text-field'], 'text-field'],
+      [heatmap?.paint?.['heatmap-weight'], 'heatmap-weight'],
+      [heatmap?.paint?.['heatmap-radius'], 'heatmap-radius'],
+      [heatmap?.paint?.['heatmap-color'], 'heatmap-color'],
+    ] as const) {
+      const compiled = createExpression(expression as never, type)
+      expect(compiled.result, type).toBe('success')
+    }
+  })
+
+  it('validates the built BTS cluster layers with the full MapLibre style validator', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const layers = addedLayers()
+    const circles = layers.find(
+      (layer) => layer.id === LAYER_IDS.btsClusterCircles,
+    )
+    const labels = layers.find(
+      (layer) => layer.id === LAYER_IDS.btsClusterLabels,
+    )
+    expect(circles).toBeDefined()
+    expect(labels).toBeDefined()
+
+    const style = {
+      version: 8,
+      glyphs: 'https://example.test/{fontstack}/{range}.pbf',
+      sources: {
+        [SOURCE_IDS.btsClusters]: {
+          type: 'vector',
+          tiles: ['https://example.test/bts_clusters/{z}/{x}/{y}.mvt'],
+          tileSize: 512,
+          minzoom: BTS_CLUSTERS_MIN_ZOOM,
+          maxzoom: 9,
+        },
+      },
+      layers: [
+        { id: 'background', type: 'background' },
+        circles,
+        labels,
+      ],
+    }
+    const errors = validateStyleMin(style as never)
+    expect(errors.map((error) => error.message)).toEqual([])
+
+    // The pre-fix nested-zoom circle-radius shape must be rejected.
+    const invalid = {
+      ...style,
+      layers: [
+        { id: 'background', type: 'background' },
+        {
+          ...circles,
+          id: 'invalid-cluster-circles',
+          paint: {
+            ...circles?.paint,
+            'circle-radius': [
+              '+',
+              ['interpolate', ['linear'], ['zoom'], 5, 7, 9, 11],
+              [
+                'min',
+                12,
+                ['*', 2, ['sqrt', ['coalesce', ['get', 'count'], 1]]],
+              ],
+            ],
+          },
+        },
+      ],
+    }
+    const invalidErrors = validateStyleMin(invalid as never)
+    expect(invalidErrors.length).toBeGreaterThan(0)
+    expect(invalidErrors.map((error) => error.message).join(' ')).toMatch(
+      /zoom.*interpolate|interpolate|step/i,
+    )
+  })
+
+  it('orders the heatmap below individual sites and clusters above sites', () => {
+    expect(LAYER_ORDER.indexOf(LAYER_IDS.btsHeatmap)).toBeLessThan(
+      LAYER_ORDER.indexOf(LAYER_IDS.btsSiteCircles),
+    )
+    expect(LAYER_ORDER.indexOf(LAYER_IDS.btsSiteCircles)).toBeLessThan(
+      LAYER_ORDER.indexOf(LAYER_IDS.btsClusterCircles),
+    )
+    expect(LAYER_ORDER.indexOf(LAYER_IDS.btsClusterLabels)).toBeGreaterThan(
+      LAYER_ORDER.indexOf(LAYER_IDS.btsClusterCircles),
+    )
+  })
+
+  it('adds clusters above unified sites and lets a cluster win an overlapping click', async () => {
+    const onSelectBts = vi.fn()
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { site_key: 'uke:1' },
+        geometry: { type: 'Point', coordinates: [21.0, 52.2] },
+        layer: { id: LAYER_IDS.btsSiteCircles },
+      },
+      {
+        properties: { count: 4 },
+        geometry: { type: 'Point', coordinates: [21.0, 52.2] },
+        layer: { id: LAYER_IDS.btsClusterCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps({ onSelectBts })} />)
+    await waitForMap()
+
+    const addedIds = addedLayers().map((layer) => layer.id)
+    expect(addedIds.indexOf(LAYER_IDS.btsHeatmap)).toBeLessThan(
+      addedIds.indexOf(LAYER_IDS.btsSiteCircles),
+    )
+    expect(addedIds.indexOf(LAYER_IDS.btsSiteCircles)).toBeLessThan(
+      addedIds.indexOf(LAYER_IDS.btsClusterCircles),
+    )
+    expect(addedIds.indexOf(LAYER_IDS.btsClusterCircles)).toBeLessThan(
+      addedIds.indexOf(LAYER_IDS.btsClusterLabels),
+    )
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lon: 21.0 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('Klaster BTS: 4 stacji — przybliż')
+    expect(onSelectBts).not.toHaveBeenCalled()
+  })
+
+  it('shows the cluster and heatmap toggles, legends and visibility', async () => {
+    const { rerender } = render(
+      <MapView
+        {...makeProps({
+          filters: {
+            ...EMPTY_FILTERS,
+            showBtsClusters: false,
+            showBtsHeatmap: false,
+          },
+        })}
+      />,
+    )
+    await waitForMap()
+    expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+      LAYER_IDS.btsClusterCircles,
+      'visibility',
+      'none',
+    )
+    expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+      LAYER_IDS.btsHeatmap,
+      'visibility',
+      'none',
+    )
+    await openLayerManager()
+    const clusterToggle = screen.getByRole('checkbox', {
+      name: BTS_CLUSTERS_LAYER_LABEL,
+    })
+    const heatmapToggle = screen.getByRole('checkbox', {
+      name: BTS_HEATMAP_LAYER_LABEL,
+    })
+    expect(clusterToggle).not.toBeChecked()
+    expect(heatmapToggle).not.toBeChecked()
+    expect(screen.queryByTestId('bts-clusters-map-legend')).toBeNull()
+    expect(screen.queryByTestId('bts-heatmap-map-legend')).toBeNull()
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: {
+            ...EMPTY_FILTERS,
+            showBtsClusters: true,
+            showBtsHeatmap: true,
+          },
+        })}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.btsClusterCircles,
+        'visibility',
+        'visible',
+      )
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.btsHeatmap,
+        'visibility',
+        'visible',
+      )
+    })
+    const clusterLegend = await screen.findByTestId('bts-clusters-map-legend')
+    expect(clusterLegend).toHaveTextContent(BTS_CLUSTERS_LAYER_LABEL)
+    expect(clusterLegend).toHaveTextContent(BTS_OPENCELLID_ATTRIBUTION)
+    const heatmapLegend = await screen.findByTestId('bts-heatmap-map-legend')
+    expect(heatmapLegend).toHaveTextContent(BTS_HEATMAP_LAYER_LABEL)
+    expect(heatmapLegend).toHaveTextContent('Niska gęstość')
+    expect(heatmapLegend).toHaveTextContent(BTS_OPENCELLID_ATTRIBUTION)
+
+    // The cluster count symbol follows the global labels toggle.
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: {
+            ...EMPTY_FILTERS,
+            showBtsClusters: true,
+            showBtsHeatmap: true,
+            showLabels: false,
+          },
+        })}
+      />,
+    )
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.btsClusterLabels,
+        'visibility',
+        'none',
+      )
+    })
+  })
+
+  it('opens a cluster popup and flies to zoom 10 from Przybliż', async () => {
+    const onSelectBts = vi.fn()
+    const button = document.createElement('button')
+    button.setAttribute('data-bts-cluster-zoom', 'true')
+    const element = document.createElement('div')
+    element.appendChild(button)
+    mocks.popup.getElement.mockReturnValue(element)
+    mocks.map.getZoom.mockReturnValue(7)
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { count: 3 },
+        geometry: { type: 'Point', coordinates: [21.0, 52.2] },
+        layer: { id: LAYER_IDS.btsClusterCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps({ onSelectBts })} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.0, lng: 20.0 },
+    })
+
+    expect(mocks.map.queryRenderedFeatures).toHaveBeenLastCalledWith(
+      { x: 10, y: 12 },
+      { layers: expect.arrayContaining([LAYER_IDS.btsClusterCircles]) },
+    )
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('Klaster BTS: 3 stacji — przybliż')
+    expect(html).toContain('Przybliż')
+    expect(html).toContain('data-bts-cluster-zoom="true"')
+    expect(onSelectBts).not.toHaveBeenCalled()
+
+    button.click()
+
+    expect(mocks.map.flyTo).toHaveBeenCalledWith({
+      center: [21.0, 52.2],
+      zoom: 10,
+    })
+    expect(mocks.popup.remove).toHaveBeenCalled()
+  })
+
+  it('caps the cluster Przybliż target at zoom 10 even when clicked from zoom 9', async () => {
+    const onSelectBts = vi.fn()
+    const button = document.createElement('button')
+    button.setAttribute('data-bts-cluster-zoom', 'true')
+    const element = document.createElement('div')
+    element.appendChild(button)
+    mocks.popup.getElement.mockReturnValue(element)
+    mocks.map.getZoom.mockReturnValue(9)
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { count: 6 },
+        geometry: { type: 'Point', coordinates: [21.0, 52.2] },
+        layer: { id: LAYER_IDS.btsClusterCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps({ onSelectBts })} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.0, lng: 20.0 },
+    })
+    button.click()
+
+    expect(mocks.map.flyTo).toHaveBeenCalledWith({
+      center: [21.0, 52.2],
+      zoom: 10,
+    })
+  })
+})
+
 describe('BTS map deep link', () => {
   beforeEach(() => {
     btsDetailRequests.length = 0
@@ -6690,5 +7137,273 @@ describe('MapView theme, palette, controls, accessibility and failures', () => {
     expect(html).toContain('&quot;Quoted&quot; &#39;single&#39;')
     expect(html).not.toContain('<script>')
     expect(html).not.toContain('<b>')
+  })
+})
+
+
+describe('Maidenhead grid overlay', () => {
+  it('keeps the toggle default off', () => {
+    expect(createDefaultMapFilters().showMaidenheadGrid).toBe(false)
+  })
+
+  it('hides experimental layers and toggles when experimental_map_layers is false', async () => {
+    function DisabledExperimentalWrapper({ children }: { children: ReactNode }) {
+      return (
+        <ConfigTestProvider>
+          <ThemeProvider>
+            <MapUiProvider initialState={mapUiInitial}>
+              <MapUiProbe />
+              {children}
+            </MapUiProvider>
+          </ThemeProvider>
+        </ConfigTestProvider>
+      )
+    }
+
+    rtlRender(
+      <MapView
+        {...makeProps({
+          filters: {
+            ...EMPTY_FILTERS,
+            showBtsClusters: true,
+            showBtsHeatmap: true,
+            showMaidenheadGrid: true,
+          },
+        })}
+      />,
+      { wrapper: DisabledExperimentalWrapper },
+    )
+    await waitForMap()
+
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.btsClusterCircles,
+        'visibility',
+        'none',
+      )
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.btsHeatmap,
+        'visibility',
+        'none',
+      )
+    })
+    expect(mocks.map.setLayoutProperty).not.toHaveBeenCalledWith(
+      LAYER_IDS.btsClusterCircles,
+      'visibility',
+      'visible',
+    )
+    expect(mocks.map.addSource).not.toHaveBeenCalledWith(
+      OVERLAY_SOURCE_IDS.maidenheadGrid,
+      expect.anything(),
+    )
+    await openLayerManager()
+    expect(
+      screen.queryByRole('checkbox', {
+        name: 'Siatka Maidenhead',
+      }),
+    ).toBeNull()
+    expect(
+      screen.queryByRole('checkbox', {
+        name: BTS_CLUSTERS_LAYER_LABEL,
+      }),
+    ).toBeNull()
+  })
+
+  it('adds the GeoJSON source and layers only when enabled, updates on moveend, and removes them cleanly', async () => {
+    const props = makeProps({
+      filters: { ...EMPTY_FILTERS, showMaidenheadGrid: false },
+    })
+    const { rerender } = render(<MapView {...props} />)
+    await waitForMap()
+
+    expect(mocks.map.addSource).not.toHaveBeenCalledWith(
+      OVERLAY_SOURCE_IDS.maidenheadGrid,
+      expect.anything(),
+    )
+    expect(mocks.map.addLayer).not.toHaveBeenCalledWith(
+      expect.objectContaining({ id: LAYER_IDS.maidenheadGridLines }),
+    )
+    expect(mocks.map.addLayer).not.toHaveBeenCalledWith(
+      expect.objectContaining({ id: LAYER_IDS.maidenheadGridLabels }),
+    )
+
+    rerender(
+      <MapView
+        {...props}
+        filters={{ ...EMPTY_FILTERS, showMaidenheadGrid: true }}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.addSource).toHaveBeenCalledWith(
+        OVERLAY_SOURCE_IDS.maidenheadGrid,
+        expect.objectContaining({ type: 'geojson' }),
+      )
+      expect(mocks.map.addLayer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: LAYER_IDS.maidenheadGridLines,
+          type: 'line',
+          source: OVERLAY_SOURCE_IDS.maidenheadGrid,
+        }),
+      )
+      expect(mocks.map.addLayer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: LAYER_IDS.maidenheadGridLabels,
+          type: 'symbol',
+          source: OVERLAY_SOURCE_IDS.maidenheadGrid,
+        }),
+      )
+    })
+
+    const source = mocks.sources[OVERLAY_SOURCE_IDS.maidenheadGrid]!
+    await waitFor(() => {
+      expect(source.setData).toHaveBeenCalled()
+    })
+    const initialData = source.setData.mock.calls.at(-1)?.[0] as {
+      features: Array<{
+        geometry: { type: string }
+        properties?: { label?: string; id?: string }
+      }>
+    }
+    expect(initialData.features.length).toBeGreaterThan(0)
+    expect(
+      initialData.features.some(
+        (feature) =>
+          feature.geometry.type === 'LineString' &&
+          feature.properties?.id,
+      ),
+    ).toBe(true)
+    expect(
+      initialData.features.some(
+        (feature) =>
+          feature.geometry.type === 'Point' &&
+          typeof feature.properties?.label === 'string' &&
+          feature.properties.label.length === 4,
+      ),
+    ).toBe(true)
+
+    mocks.map.getZoom.mockReturnValue(9)
+    mocks.map.getBounds.mockReturnValue({
+      toArray: () => [
+        [21.0, 52.2],
+        [21.2, 52.4],
+      ],
+    })
+    source.setData.mockClear()
+    vi.useFakeTimers()
+    try {
+      mocks.handlers.moveend({})
+      await vi.advanceTimersByTimeAsync(300)
+      expect(source.setData).toHaveBeenCalled()
+      const zoomedData = source.setData.mock.calls.at(-1)?.[0] as {
+        features: Array<{
+          geometry: { type: string }
+          properties?: { label?: string }
+        }>
+      }
+      expect(
+        zoomedData.features.some(
+          (feature) =>
+            feature.geometry.type === 'Point' &&
+            typeof feature.properties?.label === 'string' &&
+            feature.properties.label.length === 6,
+        ),
+      ).toBe(true)
+    } finally {
+      vi.useRealTimers()
+      mocks.map.getZoom.mockReturnValue(7)
+      mocks.map.getBounds.mockReturnValue({
+        toArray: () => [
+          [14, 49],
+          [24.2, 54.9],
+        ],
+      })
+    }
+
+    rerender(
+      <MapView
+        {...props}
+        filters={{ ...EMPTY_FILTERS, showMaidenheadGrid: false }}
+      />,
+    )
+    await waitFor(() => {
+      expect(mocks.map.removeLayer).toHaveBeenCalledWith(
+        LAYER_IDS.maidenheadGridLabels,
+      )
+      expect(mocks.map.removeLayer).toHaveBeenCalledWith(
+        LAYER_IDS.maidenheadGridLines,
+      )
+      expect(mocks.map.removeSource).toHaveBeenCalledWith(
+        OVERLAY_SOURCE_IDS.maidenheadGrid,
+      )
+    })
+  })
+
+  it('uses readable palette tokens and remains visible in historical mode', async () => {
+    render(
+      <MapView
+        {...makeProps({
+          asOf: '2026-09-30',
+          filters: { ...EMPTY_FILTERS, showMaidenheadGrid: true },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    const palette = getMapPalette('light')
+    const layers = addedLayers()
+    const line = layers.find(
+      (layer) => layer.id === LAYER_IDS.maidenheadGridLines,
+    )
+    const label = layers.find(
+      (layer) => layer.id === LAYER_IDS.maidenheadGridLabels,
+    )
+    expect(line?.paint?.['line-color']).toBe(palette.maidenheadGrid.line)
+    expect(label?.paint?.['text-color']).toBe(palette.maidenheadGrid.label)
+    expect(label?.paint?.['text-halo-color']).toBe(
+      palette.maidenheadGrid.halo,
+    )
+    expect(JSON.stringify(label?.layout?.['text-field'])).toContain('label')
+    expect(line?.filter).toBeDefined()
+    expect(label?.filter).toBeDefined()
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      OVERLAY_SOURCE_IDS.maidenheadGrid,
+      expect.objectContaining({ type: 'geojson' }),
+    )
+    for (const layerId of [
+      LAYER_IDS.maidenheadGridLines,
+      LAYER_IDS.maidenheadGridLabels,
+    ]) {
+      expect(mocks.map.setLayoutProperty).not.toHaveBeenCalledWith(
+        layerId,
+        'visibility',
+        'none',
+      )
+    }
+  })
+
+  it('does not treat the grid as clickable map features', async () => {
+    render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showMaidenheadGrid: true },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { label: 'KO02' },
+        geometry: { type: 'Point', coordinates: [21, 52] },
+        layer: { id: LAYER_IDS.maidenheadGridLabels },
+      },
+    ])
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    expect(mocks.popup.setHTML).not.toHaveBeenCalled()
   })
 })

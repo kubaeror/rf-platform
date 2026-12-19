@@ -65,7 +65,8 @@ rf-platform/
 │   │   ├── backup-postgis.sh
 │   │   ├── restore-postgis.sh
 │   │   ├── backup-seaweedfs.sh
-│   │   └── lib-db.sh       # synced copy of scripts/lib-db.sh
+│   │   ├── lib-db.sh       # synced copy of scripts/lib-db.sh
+│   │   └── lib-status.sh   # fail-open backup_runs status recorder
 │   └── db/
 │       └── README.md       # per-service roles and grant matrix
 ├── docs/
@@ -74,6 +75,7 @@ rf-platform/
 │       ├── source-onboarding.md # mandatory new-source onboarding checklist
 │       ├── admin-audit.md # admin audit log, grants, and retention
 │       ├── api-request-log.md # API request log, redaction, and retention
+│       ├── metrics.md      # Prometheus /metrics endpoint, scrape, and alerts
 │       └── restore-drill.md # quarterly PostGIS/SeaweedFS restore drill
 ├── frontend/
 │   ├── Dockerfile          # Node 24 build -> Nginx runtime
@@ -103,7 +105,10 @@ rf-platform/
 │   ├── setup-branch-protection.sh # required CI checks on Master
 │   ├── smoke.sh            # end-to-end foundation and API smoke test
 │   └── tests/
-│       └── test-db-guard.sh # regression test for the database guard
+│       ├── test-coolify-deploy.sh # Coolify deploy script regression tests
+│       ├── test-coolify-worker-fleet.sh # worker fleet script regression tests
+│       ├── test-db-guard.sh # regression test for the database guard
+│       └── test-source-catalog.sh # source catalog gate regression tests
 └── backend/
     ├── .dockerignore
     ├── Cargo.toml
@@ -169,7 +174,13 @@ rf-platform/
     │   ├── 0050_webpush_subscriptions.sql
     │   ├── 0051_realtime_notify.sql
     │   ├── 0052_admin_audit_log.sql
-    │   └── 0053_api_request_log.sql
+    │   ├── 0053_api_request_log.sql
+    │   ├── 0054_notification_center.sql
+    │   ├── 0055_satellite_pass_watch.sql
+    │   ├── 0056_search_indexes.sql
+    │   ├── 0057_backup_runs.sql
+    │   ├── 0058_feature_flags.sql
+    │   └── 0059_alert_notify_bounds.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -210,9 +221,11 @@ The `migrations` job runs `./scripts/check-source-catalog.sh` in the
 or enabling any source, and run the same gate locally with
 `make check-source-catalog`.
 
-The `backup-restore` job also runs the PostGIS backup/restore smoke on every
-pull request and push to `Master` but is not part of the required
-branch-protection set.
+The `backup-restore` job also runs the PostGIS backup/restore smoke and
+SeaweedFS smoke on every pull request and push to `Master` but is not part of
+the required branch-protection set; the smoke asserts PostGIS/SeaweedFS
+`backup_runs` SUCCESS/FAILED recording, error truncation/redaction, and
+fail-open behavior when status insertion is denied.
 
 The `lighthouse` job runs on every pull request and push to `Master`. It builds
 the fixture bundle once with `VITE_FIXTURE_MODE=true`, then runs the desktop and
@@ -266,8 +279,11 @@ administrators keep an emergency override:
 
 Set `BRANCH=<name>` if the protected branch is not `Master`.
 
-A green CI run never deploys anything. Production remains a manual Coolify
-action; see [`deploy/coolify.md`](deploy/coolify.md).
+A green `Master` CI run can deploy staging through the `deploy-staging` job when
+the staging Coolify variables are configured. Production deploy jobs run only
+on `v*` tags after `promote` and the `production` GitHub Environment approval;
+Coolify's own Git auto-deploy stays disabled. See
+[`deploy/coolify.md`](deploy/coolify.md).
 
 ## Prerequisites
 
@@ -472,7 +488,8 @@ does not cache API responses, tiles, assets, or fonts, and only falls back to
 - **Allowlist and TTL:** station list/detail/history/diff (7 days; nearby and
   diff 24 h), BTS list/detail (7 days; events 24 h), live repeaters/sondes/
   APRS/mesh-nodes/web-SDRs/summary (24 h max age offline; online fetches always
-  refresh), propagation (6 h), analytics coverage (24 h), open/reference data
+  refresh), propagation (6 h), analytics coverage and derived BTS analytics
+  (`/api/v1/analytics/bts`) (24 h), open/reference data
   (`external-*`, `equipment*`, `numbering-plans`, `satellites*`, `lorawan*`,
   `environment/*`, `broadcast/*`, `amateur/*`, `maritime/*`, `/api/infra/v1/*`,
   `data-sources`) for 7 days. Query parameters are part of the sorted cache key.
@@ -507,7 +524,50 @@ does not cache API responses, tiles, assets, or fonts, and only falls back to
   Query and browser-push cleanup. Without IndexedDB the UI reports „Ta
   przeglądarka nie obsługuje lokalnego cache” and cache calls are safe no-ops.
   The `/about` RODO section documents the scope, absence of personal data,
-  logout/manual clearing, and cache export.
+  logout/manual clearing, and cache export. It also explains that map tiles
+  are not available offline: the OpenFreeMap ToS requires a unique app
+  User-Agent that a browser cannot set, and the service worker never caches
+  tiles, styles, glyphs or sprites.
+- **Offline map pack (ToS gate):** offline tile caching is **not implemented**.
+  OpenFreeMap's ToS (`https://openfreemap.org/tos/`, Last Updated 2026-12-17)
+  permits offline downloads only when each download is at most 3,000 tiles and
+  50 MB, uses at most 4 parallel requests (or MapLibre Native's default offline
+  download), and is sent with a unique User-Agent identifying the app. Browser
+  JavaScript/service workers cannot set `User-Agent`, so the web build cannot
+  meet that condition. The „Dane lokalne” dialog shows a static Polish note
+  (no map-pack controls) and the decision, OSM/ODbL analysis and future
+  self-hosted/native/licensed options are recorded in
+  [`docs/runbooks/offline-map-pack.md`](docs/runbooks/offline-map-pack.md).
+  `/api/v1/map/tiles/*` stays excluded from the Wave 3 IndexedDB API cache.
+
+### Help dialog, keyboard shortcuts, glossary, and „Co nowego”
+
+The app shell and map shell register a global `?` shortcut that opens the
+lazy-loaded **Pomoc i skróty** dialog. The listener ignores keystrokes typed in
+`input`, `textarea`, `select`, and `contenteditable` elements and ignores
+Ctrl/Cmd/Alt combinations and auto-repeat (Shift is allowed for layouts where
+`?` needs it), and ignores `?` while another Radix dialog, alert dialog, or
+menu is already open. The lazy help chunk shows an accessible
+`Ładowanie pomocy…` status while loading and a local Polish error with
+retry/dismiss if loading fails. Radix dialogs close on Escape and restore
+focus to the previously focused element. The dialog has three tabs: **Skróty klawiszowe** renders an accessible
+table with `<kbd>` keycaps for the real bindings (Ctrl/Cmd+K global search,
+`?` help, Esc dialogs/menus, map arrows pan, `+`/`-` zoom, `0`/`Home` north),
+**Słowniczek** searches the local Polish glossary (`ERP/EIRP`, `dBm/dBW`, LOS
+and Fresnel zone, Maidenhead locator, TERYT, BTS, 5G NR, SGP4/TLE) by name,
+aliases, and definition, and **Pomoc** links to `/about`, the RODO section
+(`/about?sekcja=rodo`), `/export`, `/export/policy`, `/map`, `/tools`, and
+`/changelog`. The user menu adds **Pomoc i skróty** and **Co nowego**; the
+About footer and Tools header open the glossary/help dialog or link to the
+changelog.
+
+`/changelog` is a lazy AppShell route with a static Polish changelog
+(`src/features/changelog/changelog.ts`) ordered newest first and free of
+internal PR numbers. It is listed in `searchStatic` for all signed-in roles;
+`/settings` is listed as well now that its route exists, and `/admin/flags` is
+listed for admins only now that its admin route exists.
+The help dialog code is split into its own lazy chunk so the entry JS budget
+stays unchanged.
 
 ### End-to-end browser tests
 
@@ -526,7 +586,9 @@ every route and error screen (top-level and nested 404, auth `/auth/me`
 failure, lazy route chunk failure), responsive navigation at 360/390/768/1024/
 1440 (desktop sidebar replaces the mobile bottom nav at 1024px), tablet map
 popover geometry, light/dark theme toggles, keyboard navigation and focus
-restoration in dialogs/sheets, map keyboard controls, time-travel controls
+restoration in dialogs/sheets, the `?` help dialog (input exclusion, tabs,
+glossary search, axe and 360/1024 overflow), `/changelog` smoke/axe/overflow,
+map keyboard controls, time-travel controls
 (playback steps, pause, stop at today), and visual baselines in
 `frontend/e2e/app/visual.spec.ts-snapshots/` (desktop,
 tablet and mobile; regenerate with `--update-snapshots`, or delete the PNGs and
@@ -621,7 +683,14 @@ Git and must never be committed.
   “Sieci amatorskie”, with a keyboard-driven combobox/listbox (`aria-activedescendant`,
   arrows/Home/End/Enter, Escape and Polish “Zamknij”), inline loading/error with
   “Ponów”, an empty state, and up to five recent text queries in `localStorage`
-  under `rf-search-recent`.
+  under `rf-search-recent`. Backend search normalizes Polish diacritics and
+  case with `rf_unaccent(lower(...))` on both sides (so `lodz` finds `Łódź`),
+  escapes literal `%`/`_`/`\`, and ranks prefix matches before substring
+  matches, then `similarity(...)` descending and name/identifier ascending.
+  Migration `0056_search_indexes.sql` backs the six search groups with
+  trigram GIN expression indexes; run `./scripts/bench-search.sh` against a
+  local migrated database for approximate per-expression plans and timings
+  (it is not the full endpoint SQL).
 - The `/tools` page (`src/features/tools/`) is a purely client-side RF toolbox:
   Maidenhead locator conversion (lat/lon ↔ locator, 4/6/8 precision, map link),
   decimal ↔ DMS coordinate conversion with copy, a free-space link-budget
@@ -642,48 +711,51 @@ Git and must never be committed.
   frequencies), and never mixes historical and current snapshots.
 - **Eksporty w UI i raporty do druku.** The station list and station detail
   expose an **Eksportuj** menu (`src/features/export/`) for UKE stations in
-  GeoJSON, CSV, KML and GPX; it forwards the current filters (`q`, `status`,
-  `kind`, `source_type`, `as_of`, map bbox with `POLAND_BOUNDS` as the
-  nationwide fallback; the unpacked detail exports by `q` = station name or
-  callsign because the export API has no station-id filter) and sets the
-  format-specific `Accept` header. The Live repeater list offers the same menu
-  for repeaters with `q`, `source_type`, `status` and map bbox (never `as_of`,
-  since live data is current-only). Downloads reuse the blob/anchor mechanism
-  and show Polish success/error toasts. BTS has no file-export menu or
-  endpoint under the export policy.
-  Printable reports live outside the app shells under `RequireAuth`:
-  `/stations/:id/print` (optional `?as_of=` historical snapshot; station data,
-  channels table, current-only **W pobliżu** with a historical note, sources
-  without `raw`, attribution/licenses, and the footer “Wygenerowano w RF
-  Platform — dane referencyjne”) and `/bts/:siteKey/print` (canonical BTS data,
-  UKE permits, OpenCelliD observations with the estimated-position caveat,
-  exact UKE CC BY 4.0 and OpenCelliD CC BY-SA 4.0 attribution, and the footer
-  “Brak eksportu plikowego BTS — raport do użytku wewnętrznego”). Both pages
-  have **Drukuj** (Polish “Wróć” fallback when opened directly) controls hidden
-  in `@media print`, which also sets `print-color-adjust` and keeps tables
-  readable without clipping. See the
+  GeoJSON, CSV, KML, and GPX. The menu forwards the current filters (`q`,
+  `status`, `kind`, `source_type`, `as_of`, and the map bbox, falling back to
+  `POLAND_BOUNDS` for a nationwide export) and sets the format-specific
+  `Accept` header. The station-detail panel exports by `q` = station name or
+  callsign because the export API has no station-id filter. The Live repeater
+  list offers the same menu for repeaters with `q`, `source_type`, `status`,
+  and map bbox (never `as_of`, since live data is current-only). Downloads
+  reuse the blob/anchor mechanism and show Polish success/error toasts. BTS has
+  no file-export menu or endpoint under the export policy.
+
+  Printable reports live outside the app shells under `RequireAuth`.
+  `/stations/:id/print` (optional `?as_of=` historical snapshot) shows station
+  data, the channels table, current-only **W pobliżu** with a historical note,
+  sources without `raw`, attribution/licenses, and the footer “Wygenerowano w
+  RF Platform — dane referencyjne”. `/bts/:siteKey/print` shows canonical BTS
+  data, UKE permits, OpenCelliD observations with the estimated-position
+  caveat, exact UKE CC BY 4.0 and OpenCelliD CC BY-SA 4.0 attribution, and the
+  footer “Brak eksportu plikowego BTS — raport do użytku wewnętrznego”. Both
+  pages have **Drukuj** controls (with a Polish “Wróć” fallback when opened
+  directly) hidden in `@media print`, which also sets `print-color-adjust` and
+  keeps tables readable without clipping. See the
   [data export policy](docs/runbooks/data-export-policy.md) and the
   `export/stations` / `export/repeaters` endpoints below.
-  The authenticated `/export` page (**Zrzut danych**, lazy-loaded in the app
-  shell, **Dane** navigation group, and **Menu użytkownika**) loads
-  `GET /api/v1/export/manifest` and renders a manifest-driven form: resource
-  select (unavailable resources disabled with reason, including BTS), format
-  select bounded to the resource formats, dynamic Polish-labelled filter inputs
-  (text/number/date/enum/bbox with client validation), a `limit` input
-  (1–5000, default `default_rows`), and the **Pobierz zrzut** action using
+
+  The authenticated `/export` page (**Zrzut danych**) is lazy-loaded in the app
+  shell, appears in the **Dane** navigation group and **Menu użytkownika**,
+  and loads `GET /api/v1/export/manifest`. It renders a manifest-driven form:
+  a resource select (unavailable resources are disabled with their reason,
+  including BTS), a format select bounded to the resource formats, dynamic
+  Polish-labelled filter inputs (text/number/date/enum/bbox with client
+  validation), a `limit` input (1–5000, default `default_rows`), and the
+  **Pobierz zrzut** action. The action calls
   `apiDownload('/api/v1/export/dataset', …)` with format `Accept` headers,
-  Polish toast success/error mapping (`export_unavailable` included), and
-  `saveBlob`. It shows the resource description, full licence/attribution,
-  the limit hint „Maksymalnie 5000 wierszy — zawęź filtry, jeśli wynik jest
-  większy”, the RODO note, and a working link to the in-app policy route
-  `/export/policy` (**Polityka eksportu danych**, lazy-loaded in the app shell)
-  which renders the policy summary (scope/limits, source gates,
-  `analytics/coverage` ungated parity note, BTS-D08 hold, PZK authenticated
-  private/non-commercial exception, RODO/no `raw`) mirroring the runbook
-  `docs/runbooks/data-export-policy.md` as the source of truth; URL state
-  (`resource`, `format`, `limit`, simple filters) is canonicalized by
-  `src/features/export/exportSearch.ts`. The static search palette includes
-  `/export` as „Zrzut danych”.
+  maps errors to Polish toasts (including `export_unavailable`), and saves the
+  result with `saveBlob`. The page shows the resource description, full
+  licence/attribution, the limit hint „Maksymalnie 5000 wierszy — zawęź
+  filtry, jeśli wynik jest większy”, the RODO note, and a working link to the
+  in-app policy route `/export/policy` (**Polityka eksportu danych**,
+  lazy-loaded in the app shell). That route renders the policy summary
+  (scope/limits, source gates, `analytics/coverage` ungated parity note,
+  BTS-D08 hold, PZK authenticated private/non-commercial exception, RODO/no
+  `raw`) mirroring the runbook `docs/runbooks/data-export-policy.md` as the
+  source of truth. URL state (`resource`, `format`, `limit`, simple filters)
+  is canonicalized by `src/features/export/exportSearch.ts`. The static search
+  palette includes `/export` as „Zrzut danych”.
 - The `/about` page (`src/features/about/`) has four tabs whose active section
   is stored in the URL (`?sekcja=zrodla`, `?sekcja=metodologia`,
   `?sekcja=rodo`; the default is the overview): **O platformie** (purpose,
@@ -734,7 +806,10 @@ Git and must never be committed.
   local `pl-PL` time with maximum elevation, AOS/LOS azimuths, and duration.
   It shows „Brak przelotów w wybranym oknie” for an empty window, a dedicated
   Polish message for `422 satellite_has_no_tle`, retry for transient errors,
-  and the caveat that positions and passes are SGP4 predictions from TLE, not
+  **Eksportuj .ics** (downloads the current observer window via `apiDownload`
+  with `Accept: text/calendar`), **Przypomnij o przelotach** (opens the
+  watchdog dialog prefilled with the satellite and current observer), and the
+  caveat that positions and passes are SGP4 predictions from TLE, not
   ephemerides.
 - The `/open-data` **Radiofonia DAB+** and **Telewizja DVB-T** tabs list current
   UKE permit sites with search, voivodeship/network/scope filters, a stale
@@ -779,6 +854,14 @@ Git and must never be committed.
   radio/MCC/MNC/LAC/CID, `range_m`, `samples`, the estimated-position caveat,
   the external OpenCelliD link, and the same attribution. `/open-data` no
   longer exposes a standalone OpenCelliD tab and links to `/bts` instead.
+  The `/bts` list renders as mobile cards below the container breakpoint
+  (site key, operator, status/match/source badges, confidence, location and
+  keyboard-accessible **Pokaż na mapie** / **Szczegóły** actions without nested
+  interactive controls). On the map, the default-off **BTS — klastry (zoom <
+  10)** and **BTS — zagęszczenie (heatmapa)** layers complement the unified
+  layer: clusters aggregate dense sites at zooms 5–9 with a count popup and
+  **Przybliż** action, while the heatmap visualizes density on the `bts_sites`
+  source; both are current-only and hidden in historical mode.
   Admins get a read-only quality dashboard at `/admin/bts/quality` with the
   unmatched/ambiguous ratios, confidence and location-delta buckets, freshness,
   and the recent matcher runs; it serves aggregates only and never raw fields.
@@ -803,35 +886,69 @@ Git and must never be committed.
   `/changes` as „Zmiany”.
 - The authenticated `/analytics` page (**Pokrycie**) shows current UKE coverage
   with URL-canonicalized optional filters `band` (`HF`–`EHF`), `region` (16
-  TERYT voivodeships or `none` for “Nieprzypisane”), `operator` (top 20 names
-  or `none`) and `source`, a “Pokazano dane dla wybranych filtrów” banner with
-  a result counter, and a “Wyczyść filtry” action. Aggregates cover active
-  stations/channels per source, band, top operator, and the static TERYT
-  voivodeship map plus “Nieprzypisane”, with quality gaps and global
-  enabled/approved worker freshness; invalid/blank parameters are dropped and
-  replaced in the URL. The API is `GET /api/v1/analytics/coverage` (filtering
-  restricts stations for `source`/`region`/`operator` and requires at least one
-  active channel in `band`, with `as_of` rejected); historical `as_of` snapshots
-  and external layers are out of scope. A “Trendy” section renders a
-  dependency-free accessible SVG line chart with a 6/12/24-month selector,
-  “Stacje”/“Kanały” legend, and the same points in a table from
+  TERYT voivodeships, a 4-digit county TERYT code, or `none` for
+  “Nieprzypisane”), `operator` (top 20 names or `none`) and `source`, plus the
+  view state `regionLevel` (`1` voivodeships default, `2` counties; invalid
+  values are dropped and normalized back to level 1), a “Pokazano dane dla
+  wybranych filtrów” banner with a result counter, and a “Wyczyść filtry”
+  action. Aggregates cover active stations/channels per source, band, top
+  operator, and the static TERYT voivodeship map plus “Nieprzypisane”, with
+  quality gaps and global enabled/approved worker freshness; invalid/blank
+  parameters are dropped and replaced in the URL. The API is
+  `GET /api/v1/analytics/coverage` (filtering restricts stations for
+  `source`/`region`/`operator` and requires at least one active channel in
+  `band`, with `as_of` rejected); `region` matches `left(teryt_code, 2)` for
+  2 digits and `left(teryt_code, 4)` for 4 digits in both `/coverage` and
+  `/coverage/regions`. Historical `as_of` snapshots and external layers are out
+  of scope. A “Trendy” section renders a dependency-free accessible SVG line
+  chart with a 6/12/24-month selector, “Stacje”/“Kanały” legend, and the same
+  points in a table from
   `GET /api/v1/analytics/coverage/trends?months=12` (newest snapshot date per
   month from the state-history mirrors, ascending, max 24 months). The page
   uses CSS bars/tables/own SVG (no chart library); the empty state is based on
-  zero active stations. A “Choroplet województw” section renders an inline SVG
-  (no MapLibre) from `GET /api/v1/analytics/coverage/regions` (protected,
-  read-only, same optional `band`/`region`/`operator`/`source` filters and
-  `as_of` rejection as `/coverage`), joining filtered coverage stats to level-1
-  `admin_boundaries` with `left(teryt_code, 2)`, simplified geometry
-  (`ST_SimplifyPreserveTopology(geom, 0.02)`, 5 decimals), at most 16 features,
-  and `features: []` when no boundaries exist. It has a „Stacje”/„Kanały”
-  metric selector (default „Stacje”), a five-class theme-aware legend with
-  contrast-tested `chartPalette` tokens, `<title>` tooltips, and a keyboard-
-  accessible region button list; clicking a path or list button sets the
-  canonical `region` URL filter and „Wyczyść wybór regionu” removes only that
-  filter. Missing boundaries show „Brak granic administracyjnych w bazie —
-  pokazano tabelę regionów” while the static regions table stays visible. The
+  zero active stations. A “Choroplet województw”/“Choroplet powiatów” section
+  renders an inline SVG (no MapLibre) from
+  `GET /api/v1/analytics/coverage/regions?level=1|2` (protected, read-only,
+  same optional `band`/`region`/`operator`/`source` filters and `as_of`
+  rejection as `/coverage`; invalid `level` is `400`). It joins filtered
+  coverage stats to level-1 `admin_boundaries` with `left(teryt_code, 2)`
+  (`ST_SimplifyPreserveTopology(geom, 0.02)`, 5 decimals, at most 16 features)
+  or level-2 county boundaries with `left(teryt_code, 4)` (`0.03`
+  simplification, 5 decimals, sorted by TERYT and capped at 400 features, so
+  all ~380 Polish counties fit while the response stays bounded), and returns
+  `features: []` with the matching `level` field when no boundaries exist. It
+  has a „Stacje”/„Kanały” metric selector (default „Stacje”), a
+  „Województwa”/„Powiaty” level toggle (default „Województwa”, URL
+  `regionLevel=2`), a five-class theme-aware legend with contrast-tested
+  `chartPalette` tokens, `<title>` tooltips, and a keyboard-accessible
+  region/county button list; clicking a path or list button sets the canonical
+  `region` URL filter (`14` for voivodeships, `1465` for counties) and
+  „Wyczyść wybór regionu” removes only that filter while preserving the level
+  and other filters. Missing boundaries show „Brak granic administracyjnych w
+  bazie — pokazano tabelę regionów” (counties: „Brak granic powiatów w bazie —
+  pokazano tabelę regionów”) while the static regions table stays visible. The
   `/analytics` visual baseline is refreshed when this layout changes.
+- The `/analytics` page also renders the **BTS (warstwa pochodna)** section
+  from `GET /api/v1/analytics/bts` (protected, read-only, current-only,
+  `as_of` rejected). The snapshot aggregates only the derived
+  `bts_sites`/`bts_site_members` tables: totals (sites, matched, UKE-only,
+  OpenCelliD-only, ambiguous, UKE permits, OpenCelliD cells), top 20 operators
+  (with the same UKE operator label as `/api/v1/bts`), match states, member
+  sources, location precisions, and the `BTS_MATCH` freshness row (from
+  `source_freshness`/`source_catalog`). `BTS_MATCH` gates the endpoint: when
+  `BTS_MATCH` is disabled, pending, or rejected, the endpoint returns HTTP 200
+  with `gated: true`, zero totals, empty lists, and `freshness: null`; the UI
+  shows an explicit disabled-source empty state instead of an error. While the
+  `OPENCELLID` source is gated (disabled, pending, or rejected), OpenCelliD
+  members/cells are excluded from the aggregates — cell-only sites disappear,
+  OpenCelliD cell/member counts drop to zero, and matched sites degrade to
+  UKE-only — but the UKE snapshot remains available with `gated: false`. When
+  populated it shows seven KPI cards, tables for operators/match
+  states/sources/precision, loading/error/retry states, a link to `/bts`, and
+  full attribution: UKE
+  CC BY 4.0 + OpenCelliD CC BY-SA 4.0 (including the exact OpenCelliD notice)
+  with a “warstwa pochodna — szacowane pozycje” note. No raw rows or payloads
+  are exposed.
 - The station detail drawer shows **W pobliżu** for current data: a 5 km
   (bounded 100 m–50 km) cross-reference to OpenCelliD, UKE DAB+/DVB-T, PZK,
   OurAirports, OSM, SIPAM, and EMODnet Human Activities points. Each group is
@@ -844,7 +961,38 @@ Git and must never be committed.
   `VITE_MAP_STYLE_LIGHT_URL` (default `positron`) and
   `VITE_MAP_STYLE_DARK_URL` (default `dark`). The style, glyph, sprite, and tile
   requests go to `tiles.openfreemap.org`; MapLibre workers are created from
-  blob URLs.
+  blob URLs. The map is created with `preserveDrawingBuffer: true` so the „Zapisz
+  mapę jako PNG” action can capture the rendered WebGL frame; the tradeoff is a
+  small GPU-memory/compositing cost in exchange for reliable snapshots. Offline
+  tile caching is gated off by OpenFreeMap's ToS — see
+  [`docs/runbooks/offline-map-pack.md`](docs/runbooks/offline-map-pack.md).
+- **Mapa 2.0 helpers:** the default-off `maidenhead-grid` toggle (**Siatka Maidenhead**, group **Wyświetlanie**, URL layer key `maidenhead-grid`) adds a
+  client-side GeoJSON overlay (`maidenhead-grid` source +
+  `maidenhead-grid-lines`/`maidenhead-grid-labels` layers) computed from the
+  current viewport and zoom: 2-character fields at zoom 5, 4-character squares
+  from zoom 6 and 6-character subsquares from zoom 9, capped at 400 cells and
+  empty below zoom 5 or for oversized areas. Labels use the Wave 1
+  `latLonToMaidenhead` conversion, colours come from light/dark map palette
+  tokens, the layers are non-clickable/pointer-passive, and the data-independent
+  grid also works in historical `as_of` mode. `src/lib/geo.ts` provides
+  `metersPerPixel` and `scaleBarForZoom` (Web Mercator, 512px tiles) for
+  snapshot scale bars. `src/features/linkouts/contextLinks.ts` builds HTTPS
+  context links (GPSJam with `lat`/`lon`/`z`, OpenStreetMap, SOTLAS/SOTA, POTA,
+  IOTA, HamQTH, QRZ, OpenAIP, IMGW) validated through `safeExternalUrl`; the
+  „Linki zewnętrzne” section renders them with `target="_blank"
+  rel="noopener noreferrer"` and `(otwiera nową kartę)` labels in station
+  details, map feature details/popups (when the feature has a point) and the
+  measure panel, and hides without valid coordinates. The „Zapisz mapę jako
+  PNG” button in the map shell captures the rendered canvas with a
+  semi-transparent footer containing active-layer attributions from
+  `activeMapAttributions` together with the always-present OpenFreeMap /
+  OpenStreetMap basemap attribution (`© autorzy OpenStreetMap (ODbL) ·
+  OpenFreeMap.`) even when no data layer is active, a local ISO timestamp,
+  scale bar and north arrow
+  (optional title), downloads `rf-map-YYYYMMDD-HHMM.png`, and reports
+  loading/error toasts. Fixture e2e covers the Maidenhead toggle, a popup with
+  context links (fixture network-site point), and a non-empty PNG download with
+  axe/overflow checks.
 - Map state is URL-owned for durable fields (`as_of`, selection, panel, camera,
   and active layers); `src/routes/MapPage.tsx` mirrors the URL into the
   route-scoped `MapUiProvider` (`src/features/map/MapUiProvider.tsx`), which
@@ -963,7 +1111,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `OWNER_DATABASE_URL` | Owner/migration connection string; used by migrations, `scripts/bootstrap-db-roles.sh`, `scripts/check-db-roles.sh`, and `scripts/check-source-catalog.sh` (preferred over `DATABASE_URL`). |
 | `RF_API_DATABASE_URL` | `rf_api` connection string used by `scripts/role-smoke.sh`. |
 | `RF_MAINT_DATABASE_URL` | `rf_maint` connection string for `api-server admin backfill-state`. |
-| `BACKUP_DATABASE_URL` | `rf_backup` connection string for the automated `pg_dump` backup job; the script refuses any other role. |
+| `BACKUP_DATABASE_URL` | `rf_backup` connection string for both automated backup jobs (`/etc/rf/backup-postgis.env` and `/etc/rf/backup-seaweedfs.env`) and their append-only `backup_runs` status inserts; the scripts refuse any other role for the dump. |
 | `BACKUP_S3_ENDPOINT` | S3-compatible endpoint for PostGIS and SeaweedFS backups (separate bucket/prefix from `rf-raw`). |
 | `BACKUP_S3_REGION` | S3 region for backups; falls back to `AWS_DEFAULT_REGION`. |
 | `BACKUP_S3_BUCKET` | Off-host bucket for backups, for example `rf-backups`. |
@@ -1004,6 +1152,8 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `API_REQUEST_LOG_ENABLED` | Enable the API request log middleware, batch writer, and retention pruner, default `true`; `false` disables all three. `ApiConfig::for_test*` starts disabled so tests opt in explicitly. |
 | `API_REQUEST_LOG_RETENTION_DAYS` | Request log retention in days, default `30`, clamped to `1`–`365`; the pruner runs every 6 h in batches of 10,000 rows. |
 | `API_REQUEST_LOG_QUEUE_CAPACITY` | Bounded queue between middleware and writer, default `1024`, clamped to `64`–`16384`; a full queue drops entries without blocking requests. |
+| `METRICS_ENABLED` | Enable the Prometheus `/metrics` endpoint, HTTP metrics middleware, and 60 s gauge updater, default `true`; `false` disables all of them and `/metrics` returns `404`. `ApiConfig::for_test*` starts disabled. |
+| `METRICS_BEARER_TOKEN` | Non-empty bearer token required by `GET /metrics` (`Authorization: Bearer <token>`). Unset/empty → `/metrics` returns `404` (no startup failure); invalid/missing header → `401`. Secret, redacted in `Debug`, never logged; set only in Coolify. |
 | `VITE_MAP_STYLE_LIGHT_URL` | Build-time light-theme map style URL for the frontend (`frontend/.env`); defaults to the OpenFreeMap positron style. |
 | `VITE_MAP_STYLE_DARK_URL` | Build-time dark-theme map style URL for the frontend (`frontend/.env`); defaults to the OpenFreeMap dark style. |
 | `VITE_FIXTURE_MODE` | Set to `true` only for fixture/Playwright/Lighthouse frontend builds so the client honors the fixture server's runtime `window.__RF_MAP_STYLE_*_URL__` overrides; leave unset in production and Docker builds. |
@@ -1040,6 +1190,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `WATCHDOG_POLL_SECS` | Watchdog matcher interval, default `60`. |
 | `WATCHDOG_DISPATCH_SECS` | Watchdog dispatcher interval, default `10`. |
 | `WATCHDOG_HEALTH_SECS` | Watchdog health-check interval, default `60`. |
+| `PASS_REMINDER_INTERVAL_SECS` | Satellite pass reminder scheduler interval, default `300` (minimum `60`; smaller values fail startup); also sets the minimum effective reminder lead (`max(configured minutes, interval)`), so `0` alerts on the next run. |
 | `WATCHDOG_MAX_ATTEMPTS` | Delivery retries before an alert is marked `FAILED`, default `5`. |
 | `WATCHDOG_INGEST_STALE_SECS` | Maximum age of the newest successful ingest run before the watchdog alerts, default `3024000` (35 days). |
 | `WATCHDOG_INGEST_RUNNING_MAX_SECS` | Maximum time a `RUNNING` ingest is treated as in progress, default `86400` (24 hours); longer runs alert as stuck. |
@@ -1052,7 +1203,7 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0053` (`EXPECTED_SCHEMA_VERSION` 53).
+The current schema is migration `0059` (`EXPECTED_SCHEMA_VERSION` 59).
 Migration `0045` adds only read-path indexes for the changes feed and
 historical station diff (snapshot/date/station indexes on the state-history
 tables and `bts_site_events`; no grant changes). Migration `0046` adds the
@@ -1088,7 +1239,88 @@ table for operational API request metadata (`rf_api` SELECT/INSERT/DELETE
 without UPDATE/TRUNCATE, `rf_backup` SELECT, explicit denials for all other
 service roles and PUBLIC, API-only sequence, four read-path indexes; no new
 roles). See the
-[API request log runbook](docs/runbooks/api-request-log.md).
+[API request log runbook](docs/runbooks/api-request-log.md). Migration
+`0054_notification_center.sql` adds per-user notification read/dismiss state on
+`alert_events` (existing rows are backfilled as read from
+`COALESCE(sent_at, created_at)`; new rows start unread; partial unread and
+ordered list indexes), the `user_preferences` table with its check constraints
+and `updated_at` trigger, and least-privilege grants: `rf_api` may `SELECT`
+`alert_events` and column-level `UPDATE (read_at, dismissed_at)` only (no
+table-level UPDATE/INSERT/DELETE or other columns), `rf_watchdog` keeps its
+existing DML including INSERT, `rf_backup` gets `SELECT` on both tables, and
+`rf_api` gets full DML on `user_preferences` with explicit denials for every
+other service role and PUBLIC; no new roles or sequences. Migration
+`0055_satellite_pass_watch.sql` adds nullable `satellite_norad_id` (FK to
+`satellites(norad_cat_id)` with `ON DELETE RESTRICT`),
+`satellite_min_elevation_deg` (default 10, 0–90) and
+`satellite_notify_before_min` (default 15, 0–180) to `watchdogs`, widens
+`watchdogs_target_chk` and adds `watchdogs_satellite_chk` (satellite target
+requires observer `center_point`), creates the partial
+`watchdogs_satellite_idx`, extends `alert_events_entity_chk` with
+`SATELLITE`, and grants `rf_watchdog` SELECT on `satellites` for the pass
+reminder scheduler; no new roles or sequences. Migration
+`0056_search_indexes.sql` adds `rf_unaccent(text)`, an IMMUTABLE PARALLEL SAFE
+STRICT SQL wrapper around `public.unaccent('public.unaccent'::regdictionary,
+$1)`, and trigram GIN expression indexes for the six search tables
+(`stations_search_trgm_idx`, `bts_sites_search_trgm_idx`,
+`external_operators_search_trgm_idx`, `external_equipment_search_trgm_idx`,
+`broadcast_sites_search_trgm_idx`, `amateur_nodes_search_trgm_idx`, plus the
+`broadcast_sites_search_details_trgm_idx` and
+`amateur_nodes_search_details_trgm_idx` legacy detail-field expressions) whose
+expressions match the normalized
+`rf_unaccent(lower(...))` queries in `backend/crates/api-server/src/db/`.
+PUBLIC and the non-search runtime roles are denied EXECUTE on `rf_unaccent`;
+`rf_api`, `rf_ingestor` (stations writer), and `rf_bts_matcher` (`bts_sites`
+writer) receive EXECUTE because PostgreSQL evaluates expression-index
+functions with the writing role's privileges, while `rf_api` also executes
+`similarity()` for ranking. The indexes are plain non-concurrent `CREATE
+INDEX` builds inside the SQLx transaction, so schedule a maintenance window on
+a populated database (especially for `stations`); no new tables, roles, or
+sequences are introduced. The benchmark helper is `scripts/bench-search.sh`.
+Migration `0057_backup_runs.sql` adds the append-only `backup_runs` table
+(`backup_kind` POSTGIS/SEAWEEDFS, `status` RUNNING/SUCCESS/FAILED,
+`started_at`/`finished_at`, `size_bytes`, bounded `error` ≤ 1000 chars,
+`created_at`, and `backup_runs_kind_finished_idx`). `rf_backup` may `SELECT`
+and `INSERT` only (never `UPDATE`/`DELETE`/`TRUNCATE`) plus `USAGE`/`SELECT`
+on `backup_runs_id_seq`; `rf_api` may `SELECT` only; `rf_ingestor`, `rf_live`,
+`rf_watchdog`, `rf_maint`, `rf_bts_matcher`, and PUBLIC are denied on table
+and sequence. `deploy/backup/lib-status.sh` records one final row per run
+(SUCCESS after upload/write+verification with measured size, FAILED with a
+safe truncated/redacted error) and is fail-open: a status failure logs a
+warning and never changes the backup exit status or logs `BACKUP_DATABASE_URL`.
+`/api/v1/admin/slo` exposes the latest SUCCESS per kind (24 h RPO, stale after
+26 h = `93600` s), and up to ten recent runs; no successful run returns
+`null` per kind. `/metrics` emits
+`rf_backup_last_success_timestamp_seconds{kind}` from the latest SUCCESS per
+kind (or `0` when none exists). No new roles are introduced.
+Migration `0058_feature_flags.sql` adds the API-owned `feature_flags` table
+(`key varchar(64) PRIMARY KEY` with `CHECK (key ~ '^[a-z][a-z0-9_]{1,63}$')`,
+`enabled boolean NOT NULL DEFAULT false`, `description text NOT NULL DEFAULT
+''`, `updated_by uuid REFERENCES users(id) ON DELETE SET NULL`, and
+`updated_at timestamptz NOT NULL DEFAULT now()` maintained by the shared
+`set_updated_at()` trigger). It seeds three default-off flags:
+`maintenance_mode`, `read_only_mode`, and `experimental_map_layers`. `rf_api`
+has `SELECT/INSERT/UPDATE/DELETE` for the admin flags API, middleware, and
+public config endpoint; `rf_backup` has `SELECT`; every other service role
+and PUBLIC are explicitly denied. No new roles or sequences are introduced.
+Migration `0059_alert_notify_bounds.sql` bounds the real-time NOTIFY payload
+from `notify_alert_event()` with `left(NEW.entity_id, 128)` and
+`left(NEW.title, 512)` so even worst-case JSON escaping stays below
+PostgreSQL's 8 KB NOTIFY limit; the SECURITY INVOKER trigger, nine public
+keys, channel, and `rf_api`/`rf_watchdog` EXECUTE grants are unchanged. It also
+converges the extension-function grants: PUBLIC EXECUTE is revoked on
+`public.unaccent(regdictionary, text)` and `public.similarity(text, text)`,
+with guarded role grants matching `scripts/bootstrap-db-roles.sh` (`rf_api`,
+`rf_ingestor`, and `rf_bts_matcher` for `unaccent`; `rf_api` only for
+`similarity`; all other runtime roles denied). The same migration adds the
+narrowly scoped `queue_watchdog_test_alert(...)` SECURITY DEFINER function used
+by `POST /api/v1/watchdogs/{id}/test` to insert one `TEST` alert event while
+`rf_api`'s direct `alert_events` grant remains `SELECT` plus column-level
+`UPDATE (read_at, dismissed_at)` only; the function pins `search_path = public,
+pg_temp`, validates and bounds its six inputs, verifies the watchdog belongs to
+the supplied user, and returns the new alert id. PUBLIC and every other runtime
+role (including `rf_watchdog`) are denied; EXECUTE is granted only to `rf_api`.
+No new tables, roles, or sequences are introduced.
 The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
 rows, and the `/admin/data-status` worker list has the same 39 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
@@ -1258,6 +1490,7 @@ set -a && . ./.env && set +a
 (cd backend && sqlx migrate info)          # applied vs pending migrations
 psql "$DATABASE_URL" -c '\dt'              # list tables
 psql "$DATABASE_URL" -f scripts/check-schema.sql
+./scripts/bench-search.sh                  # manual EXPLAIN ANALYZE search benchmark
 ```
 
 ### Database roles
@@ -1272,6 +1505,20 @@ and removes role memberships, uses `CREATE ROLE ... \gexec` and
 `ALTER ROLE ... PASSWORD :'var'`, runs in one transaction, and must be re-run
 after every migration job so new tables are covered. `rf_ingestor` is the only
 service role with `TEMP`; every other role has it revoked, as does `PUBLIC`.
+`rf_api`, `rf_ingestor`, and `rf_bts_matcher` may execute the search wrapper
+`rf_unaccent(text)` and its underlying extension `unaccent(regdictionary,
+text)` (migration 0056; expression-index writes for stations and `bts_sites`
+need it), while `rf_api` alone may execute `similarity(text, text)` for
+ranking; `rf_live`, `rf_watchdog`, `rf_backup`, and `rf_maint` are denied all
+three functions, `rf_ingestor`/`rf_bts_matcher` are denied `similarity()`, and
+PUBLIC is denied all three. Migration 0059 revokes the default PUBLIC EXECUTE
+on `unaccent`/`similarity` and converges the role matrix with
+`scripts/bootstrap-db-roles.sh`. For migration 0057, `rf_backup` may append to
+`backup_runs` (`SELECT`/`INSERT` only, no `UPDATE`/`DELETE`/`TRUNCATE`) and use
+`backup_runs_id_seq` (`USAGE`/`SELECT`); `rf_api` reads it `SELECT` only;
+every other service role and PUBLIC are denied both. For migration 0058,
+`rf_api` owns DML on `feature_flags`; `rf_backup` has `SELECT` only and every
+other service role and PUBLIC are denied.
 
 | Role | Used by |
 | --- | --- |
@@ -1279,7 +1526,7 @@ service role with `TEMP`; every other role has it revoked, as does `PUBLIC`.
 | `rf_ingestor` | Scheduled UKE/PLK ingestor. |
 | `rf_live` | Live workers. |
 | `rf_watchdog` | Watchdog matcher and dispatcher. |
-| `rf_backup` | Read-only `pg_dump` job (`BACKUP_DATABASE_URL`). |
+| `rf_backup` | Read-only `pg_dump` + append-only `backup_runs` status job (`BACKUP_DATABASE_URL`). |
 | `rf_maint` | `api-server admin backfill-state` and state-history truncation. |
 | `rf_bts_matcher` | DB-only derived `bts-matcher` worker. Reads the raw UKE/OpenCelliD inputs, catalogs, `bts_operator_mnc_aliases` and `bts_match_overrides` (SELECT only), and the PostGIS `spatial_ref_sys` SRID catalog (required by `ST_Transform`/`ST_ClusterDBSCAN`); writes only `bts_sites`, `bts_site_members`, `bts_site_aliases`, `worker_heartbeats`, `worker_runs`, and `source_freshness`. No DML on `network_sites`, `cell_sites`, `bts_operator_mnc_aliases`, `bts_match_overrides`, or `spatial_ref_sys`. |
 
@@ -1301,8 +1548,11 @@ API_SERVER_BIN=backend/target/debug/api-server \
   ./scripts/backfill-role-smoke.sh
 
 # Start the API as rf_api and exercise login, /auth/me, a station tile, the
-# scanner, and the live summary. The default is a dynamic free loopback port;
-# set ROLE_SMOKE_BIND to pin one, which must then be free.
+# scanner, the live summary, and a CSRF-protected watchdog create -> test
+# alert -> delete write path (the test alert is queued by the rf_api-only
+# SECURITY DEFINER helper introduced in migration 0059). The default is a
+# dynamic free loopback port; set ROLE_SMOKE_BIND to pin one, which must then
+# be free.
 RF_API_DATABASE_URL="$RF_API_DATABASE_URL" REDIS_URL="$REDIS_URL" \
   ./scripts/role-smoke.sh
 ```
@@ -1312,9 +1562,10 @@ The API role has DML on application tables but only `SELECT` on
 no access to `users`, `sessions`, or `watchdogs`. It has direct `INSERT` on the
 four `*_state_history` tables because the triggers are `SECURITY INVOKER`;
 runtime trigger functions stay exactly as migrations 0007/0011 define them.
-The watchdog only reads `worker_heartbeats`, history streams, and current
-station rows; it writes only `watchdogs`, `alert_events`, and
-`alert_scan_state`. If `psql` is not installed, the scripts use a one-off
+The watchdog only reads `worker_heartbeats`, history streams, current
+station rows, satellite TLEs for pass reminders (`SELECT` on `satellites`,
+migration 0055; TLE lines are never returned or logged), and the tables noted
+above; it writes only `watchdogs`, `alert_events`, and `alert_scan_state`. If `psql` is not installed, the scripts use a one-off
 `postgis/postgis:18-3.7` client container on the host network.
 
 Connection strings are supplied in child environments. psql and pg_dump use
@@ -1334,16 +1585,18 @@ PostGIS is the system of record and SeaweedFS holds raw snapshots that may not
 be re-downloadable, so both have automated backups. PostGIS has an automated
 restore round-trip smoke; SeaweedFS has a documented manual restore drill.
 The backup image lives in `deploy/backup/` and is based on the pinned
-`postgres:18.7` client, and its Docker client fallback uses the same
-digest-pinned `postgis/postgis:18-3.7` image as production, so
-`pg_dump`/`pg_restore` and the server cannot drift apart silently.
+`postgres:18.7` client (which supplies `pg_dump`, `pg_restore`, and `psql` for
+status rows), and its Docker client fallback uses the same digest-pinned
+`postgis/postgis:18-3.7` image as production, so `pg_dump`/`pg_restore` and
+the server cannot drift apart silently.
 
 ```bash
 docker build -t rf-backup deploy/backup
 
 # Local/CI smoke: three scratch databases (source, restore target, empty
 # negative control), a seeded station, dump as rf_backup, restore,
-# schema/constraints, seeded-row assertion, cleanup.
+# schema/constraints, seeded-row assertion, PostGIS/SeaweedFS backup_runs
+# SUCCESS+FAILED status, error truncation/redaction, fail-open check, cleanup.
 OWNER_DATABASE_URL="$OWNER_DATABASE_URL" \
   RF_BACKUP_PASSWORD="$RF_BACKUP_PASSWORD" \
   ./scripts/backup-restore-smoke.sh
@@ -1423,6 +1676,12 @@ Operational rules:
 - RPO is 24 h for PostGIS and 24 h for SeaweedFS (daily schedule). The RTO
   target is under 4 h for PostGIS and under 4 h for SeaweedFS, measured in the
   drill.
+- `/admin/slo` shows the latest SUCCESS per kind (stale after 26 h = 24 h RPO
+  + 2 h tolerance) and the ten newest runs; `postgis`/`seaweedfs` is `null`
+  when no SUCCESS row exists for that kind yet (even if FAILED runs do), shown
+  as “Brak zapisu backupu”. `/metrics` emits
+  `rf_backup_last_success_timestamp_seconds{kind}` (0 when a kind has no
+  successful run) for the `RfBackupLastSuccessStale` alert.
 - An external monitor alerts when the healthcheck ping stops; also verify
   object timestamps after deploy changes.
 
@@ -1712,7 +1971,7 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0053`
+secrets and must never be baked into the image or CI. Deploy migration `0054`
 first, then the API/frontend release, then the twenty-four deployable Phase B/C
 worker apps (including `rf-bts-matcher` with `WORKER_SOURCE=bts-matcher` — the
 DB-only derived matcher, image-only, key-free, no `OPENCELLID_API_KEY`). Deploy
@@ -1965,8 +2224,14 @@ All pages require the `admin` role and are linked from the user menu:
   with summary cards for sources in norm %, healthy workers %, and successful
   24 h imports (thresholds `>= 95` success, `>= 80` warning, `< 80` danger;
   `None` renders as neutral `Brak danych`), detail tables for sources, workers,
-  and recent ingest failures, and `Zobacz szczegóły` links to
-  `/admin/data-status`, `/admin/workers`, and `/admin/ingest-runs`. Source rows
+  and recent ingest failures, plus a **Backupy** section with “Backup PostGIS”
+  and “Backup SeaweedFS” cards (last SUCCESS, age, size, `Aktualny`/
+  `Nieaktualny` stale badge; missing rows render “Brak zapisu backupu” and no
+  recent-runs table rows render an empty state) and the ten newest runs
+  (kind/status/times/size/error). The backup section reports 24 h RPO, a 26 h
+  (`93600` s) stale threshold, and a restore-drill note; `Zobacz szczegóły`
+  links point to `/admin/data-status`, `/admin/workers`, and
+  `/admin/ingest-runs`. Source rows
   are enabled + license-approved catalog entries; `UNTRIED` (no attempted
   freshness) is counted in `total` and separately, so
   `fresh_percent = fresh / total * 100` (`None` when `total = 0`). Worker
@@ -1974,8 +2239,8 @@ All pages require the `admin` role and are linked from the user menu:
   Ingest counters cover runs started in the trailing 24 h;
   `success_percent = succeeded / (succeeded + failed) * 100` (`None` without
   finished runs), and up to five recent failed runs expose only the existing
-  admin error field. Backup/Healthchecks and network status are intentionally
-  outside the API and covered by the runbook and external monitoring.
+  admin error field. Healthchecks and network status remain outside the API and
+  are covered by the runbook and external monitoring.
 
 A worker is stale when `last_success_at` is older than
 `expected_interval_secs * 2 + 60`; the 6b watchdog health loop uses the same
@@ -2020,14 +2285,23 @@ instant (correct across midnight and DST) without changing status or attempt
 count; `TEST` alerts bypass quiet hours. With `digest_enabled` and
 `digest_hour` (0–23, default 8), non-test events stay `PENDING` for the bot's
 digest pass instead of individual delivery, and `TEST` alerts are still sent
-immediately. Once per local calendar day at or after `digest_hour`, the digest
-pass groups up to 100 due events into one message titled
+immediately. Quiet hours apply to the digest too: a daily digest due at
+`digest_hour` inside a quiet window is pushed to that window's end and caught
+up once the window ends, and no digest runs while quiet hours are active. Once
+per local calendar day at or after its effective due instant, the digest pass
+groups up to 100 due events into one message titled
 `Podsumowanie dzienne: <watchdog name>` listing up to 20 entries with deep
-links and `… i N więcej` when more are grouped; success marks the grouped
-events `SENT` and records `last_digest_at`, while failure leaves them pending
-and reschedules them through the normal retry policy (a missing Telegram token
-or permanent response marks them `FAILED`). A due watchdog with no events
-simply advances `last_digest_at`.
+links and `… i N więcej` when more are grouped. The pass claims the selected
+events in a short transaction by setting their `next_attempt_at` to a 5-minute
+delivery lease, commits, sends the grouped message (including WebPush), and
+records the outcome in a second transaction; concurrent passes skip leased
+events, and a crash after claiming leaves them `PENDING` until the lease
+expires. Delivery is at-least-once across a crash between provider acceptance
+and the completion commit. Success marks the grouped events `SENT` and records
+`last_digest_at`, while failure leaves them pending and reschedules them
+through the normal retry policy (a missing Telegram token or permanent response
+marks them `FAILED`). A due watchdog with no events simply advances
+`last_digest_at`.
 
 ### Delivery and retries
 
@@ -2109,7 +2383,14 @@ both open the watchdog dialog prefilled with that target and sensible default
 event types, then show an **Utworzono watchdog** toast whose action navigates to
 `/watchdogs`. The recent-alerts table shows time, event, title, status, and
 attempts, never the endpoint. `/admin/alerts` is the read-only admin outbox
-view.
+view. The watchdog dialog also has a **Tryb celu** selector with a **Przelot
+satelity** mode: it searches `GET /api/v1/satellites?q=&limit=5` (debounced
+250 ms), stores `satellite_norad_id`, `satellite_min_elevation_deg` (0–90),
+`satellite_notify_before_min` (0–180), uses the observer `center` coordinates
+(radius ignored), and submits only `event_types: ["SATELLITE_PASS"]` while
+blocking mixture with station/BTS/TERYT/frequency targets. The summary shows
+`Przeloty: <satelita> (min. X°, Y min przed)` linked to
+`/open-data/satellites?sat=<norad_id>`.
 
 Each user can also expose their recent alerts as a public Atom 1.0 feed. The
 section **Kanał Atom (RSS/Atom)** at `/watchdogs` shows whether an address is
@@ -2224,10 +2505,13 @@ Secrets belong in Coolify, never in the repository. See
 ## API
 
 The API is private: **all routes require an authenticated session**, except
-`GET /health`, `GET /ready`, `POST /api/v1/auth/login`, and the public
-token-gated Atom feed `GET /api/v1/feeds/watchdogs/{token}.atom`. The token in
-the feed path is the only credential; invalid, unknown, rotated, or revoked
-tokens return `404`. There is no other public data endpoint.
+`GET /health`, `GET /ready`, `GET /api/v1/config`,
+`POST /api/v1/auth/login`, the public
+token-gated Atom feed `GET /api/v1/feeds/watchdogs/{token}.atom`, and the
+bearer-token-gated operations endpoint `GET /metrics` (which returns `404`
+unless explicitly enabled with a token). The feed token is the only credential
+for the feed path; invalid, unknown, rotated, or revoked tokens return `404`.
+There is no other public data endpoint.
 
 ### Health and readiness
 
@@ -2237,7 +2521,7 @@ tokens return `404`. There is no other public data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `53`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `59`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is
@@ -2367,6 +2651,76 @@ The import truncates and replaces `city_centroids` inside one transaction, so
 it is repeatable. The backfill only needs `DATABASE_URL`; it updates live
 station state and the GeoNames provenance row and is idempotent.
 
+### Operational modes and feature flags (migration 0058)
+
+`GET /api/v1/config` is public (no session, outside CSRF) and returns only
+`{ maintenance_mode, read_only_mode, features: { experimental_map_layers },
+version }`; `version` is the API crate version. The response is `no-store` and
+never contains credentials, database/Redis details, or user data. Flag reads
+use a per-`AppState` `RwLock` cache with a 5 s TTL.
+`PATCH /api/v1/admin/flags/{key}` invalidates the local replica immediately, while other API replicas may
+be up to 5 s stale. Database errors fail open: the public config still returns
+200 with all flags disabled and the middleware does not block requests, so a
+database blip cannot lock users out or break the login/maintenance screen; the
+failure is logged and cached for the same TTL.
+
+The protected router runs `feature_flag_middleware` after `require_auth` and
+`require_csrf`, before handlers. Admins bypass both modes. For regular users:
+
+- `maintenance_mode` blocks every protected route with `503
+  {"error":{"code":"maintenance_mode","message":"service is under
+  maintenance"}}` except the auth exceptions `/api/v1/auth/me`,
+  `/api/v1/auth/logout`, and `/api/v1/auth/change-password`. Public routes
+  (`/api/v1/config`, `/api/v1/auth/login`, `/health`, `/ready`, `/metrics`) are
+  unaffected. Because the middleware runs inside auth/CSRF, unauthenticated
+  requests remain `401` and missing CSRF remains `403`.
+- `read_only_mode` blocks unsafe methods (`POST`/`PATCH`/`PUT`/`DELETE`)
+  outside `/api/v1/auth/*` with `503 {"error":{"code":"read_only_mode",
+  "message":"service is in read-only mode"}}`; reads, HEAD/OPTIONS, SSE, and
+  auth routes keep working. When both flags are on, `maintenance_mode` takes
+  precedence. CSRF is still validated before a mutation can receive the 503.
+
+`GET /api/v1/admin/flags` returns `{ flags: FlagRow[] }` sorted by key, where
+`FlagRow` is `{ key, enabled, description, updated_by_username, updated_at }`.
+`PATCH /api/v1/admin/flags/{key}` accepts only `{"enabled": bool}`, updates
+`updated_by` to the current admin and the trigger-maintained `updated_at`,
+invalidates the local flag cache, and returns the updated row. The key
+allowlist is exactly `maintenance_mode`, `read_only_mode`, and
+`experimental_map_layers`; unknown keys return `404 feature_flag_not_found`,
+unknown/typed-invalid bodies return `422`, and the existing admin audit
+middleware records the mutation automatically (including 403 denials).
+
+Frontend: `ConfigProvider` lives in `RootLayout` outside `AuthProvider`, polls
+`GET /api/v1/config` every 30 s and on window focus, renders children
+immediately with fail-open defaults (`maintenance_mode=false`,
+`read_only_mode=false`, `experimental_map_layers=false`, `version=null`), and
+keeps defaults on error. Non-admin users see the full-screen
+**„Trwają prace konserwacyjne…”** `MaintenanceScreen` (with **Odśwież**, plus
+**Wyloguj się** only when signed in) on every route including `/login`;
+unauthenticated visitors have no logout button. Admins bypass it and see the
+yellow **„Tryb konserwacji włączony”** banner with a `/admin/flags` link.
+Read-only mode shows **„Tryb tylko do odczytu — zmiany są chwilowo wyłączone”** to regular users and a matching banner with the flags link to
+admins. `apiErrors` maps both 503 codes to Polish messages for forms that still
+attempt writes. `experimental_map_layers` gates the BTS cluster, BTS heatmap,
+and Maidenhead grid toggles (and renders those layers only when enabled); the
+map layer manager hides them by default. The offline map pack is not
+implemented per the ToS gate in
+[`docs/runbooks/offline-map-pack.md`](docs/runbooks/offline-map-pack.md), so
+there is no offline-pack toggle to gate. The lazy `/admin/flags` page (**Flagi
+systemu**) is admin-only, listed in `searchStatic` and the **System** admin
+navigation, shows each flag's description, switch, editor and timestamp, asks
+for confirmation before enabling `maintenance_mode` or `read_only_mode`
+(„Użytkownicy stracą dostęp do…”), links to `/admin/audit`, updates the flags
+and public config queries, and shows loading/error/retry/empty states.
+
+Emergency procedure: an admin toggles the flag at `/admin/flags`; if the UI is
+unavailable, run as the owner role
+`UPDATE feature_flags SET enabled = false WHERE key = 'maintenance_mode';`
+(and/or `read_only_mode`), then allow up to 5 s per replica for the cache to
+expire (restarting API replicas makes it immediate). Do not edit the table as
+`rf_api` from the shell; `scripts/check-db-roles.sh` enforces `rf_api` DML only
+for the API process and `rf_backup` SELECT only.
+
 ### Admin user management
 
 All admin routes require the `admin` role. They never return `password_hash`.
@@ -2381,7 +2735,9 @@ All admin routes require the `admin` role. They never return `password_hash`.
 | `GET` | `/api/v1/admin/audit` | Read-only admin audit log, sorted `created_at DESC, id DESC`. Query: `action` (exact), `actor` (exact username), `from`/`to` (inclusive RFC3339, `from <= to`), `limit` (1–200), `offset`. |
 | `GET` | `/api/v1/admin/request-log` | Read-only API request log, sorted `created_at DESC, id DESC`. Query: `username` (exact case-insensitive, max 128 chars), `method` (exact allowlist `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD`/`OPTIONS`), `route` (literal case-insensitive substring, max 120 chars), `status` (100–599), `from`/`to` (inclusive RFC3339, `from <= to`), `limit` (clamped 1–200, default 50), `offset`. Returns `Page<RequestLogEntry>`; redacted log columns only. |
 | `GET` | `/api/v1/admin/request-log/export` | Admin-only attachment export with the same filters. Required `format=csv|json`; `limit` (1–50,000, default 10,000). CSV header `id,created_at,username,method,route,query,query_keys,status,duration_ms,response_bytes,source_ip,user_agent`; JSON `{generated_at,filters,row_count,limit,truncated,items}`. Headers include `Content-Disposition: attachment; filename="rf-request-log-YYYYMMDD.<ext>"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `X-Export-Truncated: true|false`. |
-| `GET` | `/api/v1/admin/slo` | Read-only SLO/health snapshot: enabled+approved source freshness (`FRESH`/`STALE`/`UNTRIED`, `fresh_percent` over all monitored sources), worker health (`HEALTHY`/`UNHEALTHY`/`UNKNOWN`/`NEVER_RUN`), and trailing-24h ingest counters with up to five recent failures. Admin-only, read-only, no migration. |
+| `GET` | `/api/v1/admin/slo` | Read-only SLO/health snapshot: enabled+approved source freshness (`FRESH`/`STALE`/`UNTRIED`, `fresh_percent` over all monitored sources), worker health (`HEALTHY`/`UNHEALTHY`/`UNKNOWN`/`NEVER_RUN`), trailing-24h ingest counters with up to five recent failures, and `backups` (`rpo_hours: 24`, `stale_after_secs: 93600`, latest SUCCESS `postgis`/`seaweedfs` rows with kind/status/started_at/finished_at/age_seconds/size_bytes/stale/error or `null`, plus ten newest `recent_runs` with id/kind/status/started_at/finished_at/size_bytes/error). Admin-only, read-only; reads migration 0057 `backup_runs` via `rf_api` SELECT. |
+| `GET` | `/api/v1/admin/flags` | List the allowlisted flags as `{ flags: [{ key, enabled, description, updated_by_username, updated_at }] }`, sorted by key. Admin-only, read-only. |
+| `PATCH` | `/api/v1/admin/flags/{key}` | Toggle one of `maintenance_mode`, `read_only_mode`, `experimental_map_layers` with `{"enabled": bool}`; updates `updated_by`/`updated_at`, invalidates the local 5 s flag cache, returns the updated `FlagRow`, and is recorded in `admin_audit_log`. Unknown keys return `404 feature_flag_not_found`; invalid bodies return `422`. |
 | `GET` | `/api/v1/admin/workers` | Worker heartbeats with derived `healthy` and `age_seconds`. |
 | `GET` | `/api/v1/admin/web-sdrs` | All WebSDR receivers, including inactive. |
 | `POST` | `/api/v1/admin/web-sdrs` | Create a receiver; URL is validated and must be http/https. |
@@ -2429,14 +2785,15 @@ TRUNCATE); retention is 365 days with owner-only manual cleanup. See the
 
 ### API request log
 
-The outermost middleware records one row per HTTP request in
+The request-log middleware records one row per HTTP request in
 `api_request_log` (migration `0053`): authenticated actor (`user_id`,
 `username`), method, normalized `route` (UUID/numeric/`uke:`/`cell:`
 segments become `:id`; the public feed token in
 `/api/v1/feeds/watchdogs/<token>.atom` is masked as `[redacted]`), redacted
-`query` and sorted unique `query_keys`, `status`, `duration_ms`, optional
-response `Content-Length` as `response_bytes`, trusted-proxy `source_ip`, and
-`User-Agent` truncated to 300 characters. Request bodies, cookies,
+`query` and sorted unique `query_keys` (each key name truncated to 100 characters
+before deduplication and pair rendering), `status`, `duration_ms`,
+optional response `Content-Length` as `response_bytes`, trusted-proxy
+`source_ip`, and `User-Agent` truncated to 300 characters. Request bodies, cookies,
 authorization/CSRF headers, raw feed tokens, and raw values of sensitive query
 keys (`token`/`secret`/`password`/`passcode`/`key`/`auth`/`csrf`/`code`
 substrings or `api_key`) are never stored. `401` responses have no actor;
@@ -2453,6 +2810,52 @@ and the UI browser at `/admin/request-log` apply the same filters and expose
 only the already-redacted log columns; no bodies, cookies, or secrets are
 returned or exported. See the
 [API request log runbook](docs/runbooks/api-request-log.md).
+
+### Prometheus metrics
+
+`GET /metrics` exposes Prometheus text format `0.0.4` for scraping from the
+internal Coolify/Docker network. It is mounted on the public router (outside
+session/CSRF) but requires `Authorization: Bearer <METRICS_BEARER_TOKEN>`
+compared in constant time. `METRICS_ENABLED=false` or a missing/empty
+`METRICS_BEARER_TOKEN` makes the endpoint return `404` without failing startup;
+a missing or wrong token returns `401` with `WWW-Authenticate: Bearer`, and a
+valid token returns `200` with `Content-Type:
+text/plain; version=0.0.4; charset=utf-8` and `Cache-Control: no-store`.
+Non-GET methods (including `HEAD`) return `405` with `Allow: GET` and never
+render metrics. The token is redacted from `Debug` and never logged.
+
+Metrics:
+
+- `rf_http_requests_total{method,route,status}` — counter for every response
+  except `/metrics` itself; `route` uses the request-log normalization
+  (UUID/numeric/`uke:`/`cell:` → `:id`, feed token → `[redacted]`, query/IP/
+  headers/body never labeled), is capped at 200 distinct routes with overflow
+  mapped to `other`, and status is the exact numeric code (`4xx`/`5xx`
+  distinguishable).
+- `rf_http_request_duration_seconds_bucket{method,route,le}` +
+  `_sum`/`_count` — histogram with buckets `0.05, 0.1, 0.25, 0.5, 1, 2.5, 5,
+  10` seconds.
+- `rf_request_log_dropped_total` — counter (no labels) for total dropped
+  request-log queue entries from `RequestLogHandle.dropped`.
+- `rf_sources_enabled_total`, `rf_sources_stale_total`, `rf_workers_total{state}`
+  (`healthy|unhealthy|unknown|never_run`), `rf_ingest_runs_24h{status}`,
+  `rf_alert_events_pending_total` — read-only database gauges aligned with
+  `/api/v1/admin/slo` and `/api/v1/admin/workers`, refreshed every 60 s in the
+  background and on demand with a 15 s cache (2 s timeout). Gauge query errors
+  are logged with `tracing::error!` without sensitive data; `/metrics` still
+  returns `200` with available metrics.
+- `rf_backup_last_success_timestamp_seconds{kind}` — latest successful backup
+  timestamp per kind (`POSTGIS`/`SEAWEEDFS`) from `backup_runs` (migration
+  0057, only SUCCESS rows with `finished_at`; newest wins). Both kinds always
+  emit a series; a kind with no successful run reports `0` so the 26 h stale
+  alert also catches a never-succeeded backup. If collection fails the error is
+  logged and the scrape still returns `200`.
+
+Example alert rules (5xx ratio > 5%, p95 > 2 s, scrape missing, sources stale,
+unhealthy workers, request-log drops, backup age > 26 h) live in
+`deploy/prometheus/alerts.yml`. See the
+[metrics runbook](docs/runbooks/metrics.md) for scrape config, token rotation,
+cardinality, and disabling.
 
 ### Stations and time travel
 
@@ -2473,7 +2876,10 @@ Both endpoints require a session and return JSON with `Cache-Control: no-store`.
 `GET /api/v1/bts/events` exposes the append-only BTS site-event history
 (`BTS_NEW`, `BTS_CHANGED`, `BTS_MATCH_CHANGED`, `BTS_EXPIRED`) as
 `Page<BtsSiteEventSummary>`, sorted `created_at DESC, id DESC`. Optional
-filters are `event_type` (the four-value allowlist, otherwise `400`) and
+filters are `event_type` (strict case-sensitive uppercase allowlist: `BTS_NEW`,
+`BTS_CHANGED`, `BTS_MATCH_CHANGED`, or `BTS_EXPIRED`; surrounding whitespace
+is trimmed, blank/whitespace is treated as absent, and any other value including
+lowercase returns `400`) and
 `site_key` (`^(uke:[0-9a-f]{16}|cell:[0-9]+)$`, otherwise `400`), with `limit`
 (1–200, default 50) and `offset`. Each item carries `id`, `event_type`,
 `site_key`, `operator_key`, `match_state`, `confidence`, `match_method`,
@@ -2519,7 +2925,8 @@ endpoints return the same paginated `Page` envelope as the other list routes
 | `GET` | `/api/v1/airspaces` | Approved airspaces. Query: `q`, `class`, `type`, `bbox`, `limit`, `offset`. |
 | `GET` | `/api/v1/satellites` | Satellite catalog. Query: `q` (name/NORAD), `category` (comma-separated `active`/`amateur`/`weather`/`stations`), `status`, `norad_id`, `freq_hz` or `freq_min_hz`/`freq_max_hz`, `direction` (`any`/`uplink`/`downlink`), `mode`, `has_transponders`, `limit`, `offset`. |
 | `GET` | `/api/v1/satellites/{norad_id}` | One satellite with metadata and up to 500 current transponders, active first. |
-| `GET` | `/api/v1/satellites/{norad_id}/passes` | Protected SGP4 pass predictions for an observer. Required `lat` (−90..90) and `lon` (−180..180); optional `hours` (1–72, default 24), `min_elevation_deg` (0–90, default 10), `limit` (1–50, default 20). `as_of`, unknown, or invalid parameters return `400`; an unknown satellite returns `404`; a missing or unusable TLE returns `422` with code `satellite_has_no_tle`. Returns `observer`, window metadata, and pass fields `aos_at`, `los_at`, `max_elevation_at`, `max_elevation_deg`, `aos_azimuth_deg`, `los_azimuth_deg`, `max_azimuth_deg`, and `duration_secs`; TLE lines are never returned and predictions are not ephemerides. |
+| `GET` | `/api/v1/satellites/{norad_id}/passes` | Protected SGP4 pass predictions for an observer. Required `lat` (−90..90) and `lon` (−180..180); optional `hours` (1–72, default 24), `min_elevation_deg` (0–90, default 10), `limit` (1–50, default 20). `as_of`, unknown, or invalid parameters return `400`; an unknown satellite returns `404`; a missing or unusable TLE returns `422` with code `satellite_has_no_tle`. Returns the exact JSON envelope `{ norad_cat_id, observer: { lat, lon }, generated_at, hours, min_elevation_deg, passes }` (no `meta` key); each pass has `aos_at`, `los_at`, `max_elevation_at`, `max_elevation_deg`, `aos_azimuth_deg`, `los_azimuth_deg`, `max_azimuth_deg`, and `duration_secs`. TLE lines are never returned and predictions are not ephemerides. |
+| `GET` | `/api/v1/satellites/{norad_id}/passes.ics` | Protected RFC 5545 calendar export of the same pass query/validation. Returns `text/calendar; charset=utf-8`, `Content-Disposition: attachment; filename="rf-passes-<norad_id>-YYYYMMDD.ics"`, `Cache-Control: no-store`; CRLF lines, 75-octet UTF-8-safe folding, escaped TEXT fields, UTC `DTSTAMP`/`DTSTART`/`DTEND`, `UID:rf-pass-<norad_id>-<aos_epoch>@rf-platform`, `SUMMARY:Przelot <name>`, max-elevation/AOS/LOS azimuth description, and `CATEGORIES:SATELLITE`. A valid TLE with zero passes returns a valid empty calendar; an unknown satellite is `404` and a missing/unusable TLE is `422` (never a silent empty success). |
 | `GET` | `/api/v1/lorawan/gateways` | Current LoRaWAN gateways grouped by physical gateway: EUI when present, otherwise the `pb:{netID}:{tenantID}:{id}` registration key. Query: `q`, `bbox`, `online`, `tenant`, `placement`, `limit` (default 200, max 2000), `offset`; returns an empty page while `LORAWAN` is disabled/pending. Never returns `raw` or administrative/technical contacts. |
 | `GET` | `/api/v1/lorawan/gateways/{external_id}` | One gateway by its `pb:{netID}:{tenantID}:{id}` key; `404` while the source is pending, or when the row is hidden, retired, or unknown. |
 
@@ -2759,7 +3166,8 @@ with `Content-Type: application/vnd.mapbox-vector-tile`. Layers are `stations`,
 `lorawan_gateways`, `air_quality`, `broadcast_sites`, `broadcast_dvb_sites`,
 `amateur_nodes`, `maritime_zones`, `maritime_ports`, `maritime_features`,
 `bathymetry`, `seabed_habitats`, `human_activities`, `atlas_probes`,
-`cell_sites`, `satellite_positions`, and `web_sdrs`; `z` is
+`cell_sites`, `bts_sites`, `bts_clusters`, `satellite_positions`, and
+`web_sdrs`; `z` is
 0–22 and `x`/`y` must fit the zoom. Add `as_of=YYYY-MM-DD` to render a
 regulatory layer at that snapshot date. `external_sites` requires at least one of
 `category=HOTSPOT|TOWER|ANTENNA|BTS|REPEATER|OTHER` or `source=...`; the
@@ -2767,8 +3175,8 @@ map's OSM layer sends `source=OSM` alone and colours every OSM category in one
 circle layer, while the hotspot layer keeps `category=HOTSPOT`.
 `broadband_sites` is the archival SIIS 2020 layer and rejects `category`. The
 airports, navaids, airspaces, external-site, broadband, LoRaWAN, air-quality,
-broadcast, amateur, maritime, Atlas, cell-site, and satellite-position layers
-are current-only and reject `as_of` with `400`.
+broadcast, amateur, maritime, Atlas, cell-site, unified BTS, BTS-cluster, and
+satellite-position layers are current-only and reject `as_of` with `400`.
 `satellite_positions` is computed from active CelesTrak TLEs with SGP4, cached
 for 10 seconds, empty below zoom 4, capped at 5,000 features, and carries only
 `norad_cat_id`, `name`, `altitude_km`, `velocity_km_s`, and `tle_age_hours`;
@@ -2807,6 +3215,34 @@ tile is capped at 5,000 features and carries exactly `cell_id`, `external_id`,
 are omitted, `raw` is never selected, and null-location rows never render.
 `category` and `source` are rejected with `400`. The popup labels every point
 as an **estimated position** and keeps the exact CC BY-SA 4.0 attribution.
+`bts_sites` is the C14b canonical BTS layer: current-only, gated on `BTS_MATCH`
+enabled and licence-approved, with OpenCelliD members/cells dropped while
+`OPENCELLID` is gated (so matched sites degrade to UKE-only and OpenCelliD-only
+sites disappear), visible from zoom 6 (OpenCelliD-only and ambiguous sites only
+at zoom 10+), and capped at 5,000 features; it carries no raw rows or licence
+text, and its React popover fetches detail separately.
+`bts_clusters` is the Wave 5 low-zoom density layer over visible `bts_sites`:
+it is current-only, gated on `BTS_MATCH` enabled/approved, and aggregates only
+sites with a visible UKE `network_sites` member or an active OpenCelliD cell
+while `OPENCELLID` is enabled/approved (when `OPENCELLID` is gated, cell-only
+sites are dropped and matched sites degrade to UKE-only; the tile is empty only
+when `BTS_MATCH` is gated or no visible site remains). It rejects
+`as_of`, `category`, and
+`source` with `400`, and renders only at zooms 5–9 (outside
+that range the tile is empty). Points with a location are aggregated into
+zoom-dependent degree cells — 0.5° at z5–6, 0.1° at z7–8, and 0.01° at z9 —
+at their mean coordinate; each feature carries only `count` (an integer),
+never operator or site identifiers. Output is ordered deterministically and
+capped at 3,000 clusters; tiles use ETag/304 and the same current-data
+`Cache-Control: private, max-age=60` as other current MVT layers. The map's
+default-off **BTS — klastry (zoom < 10)** layer draws cluster circles with a
+count label and a **Przybliż** popup action that flies to zoom 10, where the
+unified individual-site layer takes over. The default-off **BTS — zagęszczenie
+(heatmapa)** layer renders a zoom-weighted heatmap from the existing
+`bts_sites` source features; both layers are hidden in `as_of` historical mode
+and keep the BTS attribution in the legend/attribution panel. Clustering keeps
+the low-zoom view bounded and both layers are off by default, so Lighthouse
+`/map` does not pay for them unless enabled.
 Tiles require the
 same session cookie
 as every other data route. Live tiles use `private, max-age=30` with ETag/304 and
@@ -2826,7 +3262,7 @@ and attribution, and label the data as reference only, not for navigation.
 | `GET` | `/api/v1/live/repeaters/{id}` | Repeater detail; never returns `raw`. |
 | `GET` | `/api/v1/live/sondes` | Live sondes. Query: `bbox`, `q`, `status`, `limit`, `offset`. |
 | `GET` | `/api/v1/live/sondes/{serial}` | Sonde detail plus its recent track. Query: `hours` (1–6, default 2; at most 720 points). |
-| `GET` | `/api/v1/live/aprs` | Current APRS stations. Query: `bbox`, `q`, `packet_type`, `since` (1–48 h, default 24), `limit`, `offset`; never returns `raw`. |
+| `GET` | `/api/v1/live/aprs` | Current APRS stations. Query: `bbox`, `q`, `packet_type`, `since` (integer 1–48 h, default 24; out-of-range or non-integer returns `400`), `limit`, `offset`; never returns `raw`. |
 | `GET` | `/api/v1/live/aprs/{callsign}` | APRS station detail with weather/telemetry, provenance and confidence; 404 outside the 36 h retention window. |
 | `GET` | `/api/v1/live/mesh-nodes` | Current Meshtastic/MeshCore nodes. Query: `source`, `role`, `bbox`, `q`, `limit` (default 500, max 1000), `offset`; never returns `raw`; rejects `as_of`. |
 | `GET` | `/api/v1/live/mesh-nodes/{id}` | Mesh node detail with typed radio parameters and source timestamps; 404 for stale or opted-out rows. |
@@ -2925,8 +3361,11 @@ the fixture server answers a stray `/api/v1/events/stream` with `204`. The
 `alert` handler ignores malformed or incomplete frames, deduplicates repeated
 ids across the latest 50 alerts, invalidates the `['watchdogs']`,
 `['watchdog-events']`, `['admin-alert-events']`, and `['notifications']`
-query caches (including the unread count), and shows a Sonner toast with the
-alert title, Polish event-type label, and a **Pokaż** action that navigates
+query caches (including the unread count), and reads the user's notification
+preferences (`['me','preferences']`): a toast with the alert title, Polish
+event-type label, and a **Pokaż** action is shown unless `toast_enabled` is
+false, while `sound_enabled=true` independently plays a short Web Audio signal
+(failures/unsupported audio are ignored and never block SSE). The toast action navigates
 through `alertDeepLink`: BTS sites to `/bts?site=<encoded>`, stations and
 channels (the station UUID before `:` for `{station_id}:{channel_key}`) to
 `/map?station=<id>&layers=stations`, repeaters to
@@ -3029,6 +3468,163 @@ presets), star toggles on station, BTS, and repeater detail surfaces, the
 dashboard. Logout and session expiry clear the `['me', 'map-views']` and
 `['me', 'favorites']` query caches together with other non-auth data.
 
+### Notification center and preferences (migration 0054)
+
+`alert_events` gains nullable `read_at`/`dismissed_at` timestamps (migration
+`0054`). Existing rows are backfilled as read using `sent_at`, falling back to
+`created_at`; rows inserted later start unread. Indexes
+`alert_events_user_unread_idx` (partial unread list/count) and
+`alert_events_user_created_idx2` (ordered list) back the personal endpoints.
+All notification routes are session-protected and owner-scoped; POST requires
+CSRF; another user's id returns `404 notification_not_found`; JSON is
+`no-store`. `NotificationSummary.status` is derived (`DISMISSED` when
+`dismissed_at` is set, else `READ` when `read_at` is set, else `UNREAD`) and
+responses never include `user_id`, internal payload, dedupe keys, delivery
+attempts, or watchdog endpoints.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/notifications?status=unread\|all\|dismissed&limit=&offset=` | Owner's notifications as `Page<NotificationSummary>` (`{id, watchdog_id, watchdog_name, event_type, entity_type, entity_id, title, body, status, read_at, dismissed_at, created_at}`), sorted `created_at DESC, id DESC`. Default `status=unread`; dismissed rows are hidden from `unread`/`all` and shown only with `status=dismissed`; invalid status is `400 invalid_notification_status`; pagination clamps `limit` to 1–200 (default 50). |
+| `GET` | `/api/v1/notifications/unread-count` | `{ unread }` counting owned rows with `read_at IS NULL AND dismissed_at IS NULL`. |
+| `POST` | `/api/v1/notifications/{id}/read` | Set `read_at = COALESCE(read_at, now())`; idempotent; `200` summary; foreign/missing id `404`. |
+| `POST` | `/api/v1/notifications/read-all` | Mark all owned unread, non-dismissed rows read; `{ updated }`; idempotent. |
+| `POST` | `/api/v1/notifications/{id}/dismiss` | Set `dismissed_at = COALESCE(dismissed_at, now())` and `read_at = COALESCE(read_at, now())`; idempotent; `200` summary; foreign/missing id `404`. |
+
+`user_preferences` stores one row per user (`toast_enabled` default true,
+`sound_enabled` default false, nullable `default_map_query` constrained to
+≤ 2000 characters, `frequency_unit` in `auto|mhz|ghz`, `distance_unit` in
+`km|mi`, `updated_at` maintained by the shared `set_updated_at()` trigger).
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/me/preferences` | Full `UserPreferences { toast_enabled, sound_enabled, default_map_query, frequency_unit, distance_unit, updated_at }`. When no row exists, returns synthetic defaults (`true`, `false`, `null`, `auto`, `km`) with `updated_at=now()` and writes nothing. |
+| `PATCH` | `/api/v1/me/preferences` | Accepts any subset of the fields; unknown fields and invalid types are `422`. `default_map_query` accepts `null` (clear) or a non-empty map query string ≤ 2000 characters validated with the shared saved-view allowlist (`MAP_SEARCH_PARAM_KEYS`; leading `?`, unknown keys, duplicate keys, empty keys, and explicit empty/whitespace strings are `422 invalid_default_map_query`). Explicit `null` is accepted only for `default_map_query`; non-nullable `toast_enabled`, `sound_enabled`, `frequency_unit`, and `distance_unit` reject `null` with `422 invalid_toast_enabled` (`toast_enabled must be a boolean`), `invalid_sound_enabled` (`sound_enabled must be a boolean`), `invalid_frequency_unit`, and `invalid_distance_unit` respectively. An empty object `{}` returns current preferences without writing. Successful PATCH upserts and returns the full preferences. |
+
+Frontend: the app shell and map shell topbars include `NotificationBell`
+(`['notifications','unread']`, badge capped at `99+`, aria-label
+`Powiadomienia: N (N nieprzeczytanych)`, navigates to `/notifications`); the
+user menu also links there. The lazy `/notifications` page renders the unread/all/
+dismissed tabs synced to `?status=` (canonicalized by
+`notificationsSearch.ts`), notification cards with Polish event labels
+(`labelOf('eventType', …)`, including `SATELLITE_PASS`) and actions
+**Otwórz** (marks read + `alertDeepLink`), **Oznacz jako przeczytane**,
+**Ukryj**, **Oznacz wszystkie jako przeczytane** (unread tab only, disabled at
+zero), pagination, and loading/error/retry/empty states. The
+**Preferencje powiadomień** panel toggles toast and sound preferences through
+`usePreferences`/`useUpdatePreferences` (`['me','preferences']`). SSE reads
+those preferences: `toast_enabled=false` suppresses the toast while query
+invalidation still runs; `sound_enabled=true` plays a short Web Audio beep
+independently of the toast, lazily creating/resuming the context and ignoring
+unsupported/blocked audio without blocking SSE. `/notifications`, `/changelog`
+and `/settings` are present in `searchStatic`; `/admin/flags` is present for
+admins as well.
+
+### User settings, preferences provider and settings import/export
+
+`PreferencesProvider` is mounted in `RootLayout` inside `AuthProvider` and
+exposes `usePreferencesContext()` → `{ preferences, isLoading, isError, refetch,
+updatePreferences }` backed by the TanStack Query key `['me','preferences']`.
+Children render immediately with fallback defaults (`toast_enabled=true`,
+`sound_enabled=false`, `default_map_query=null`, `frequency_unit=auto`,
+`distance_unit=km`); the protected query is enabled only after the session user
+exists, so `/login` and anonymous visits make no preferences request. The
+provider wraps the shared `usePreferences`/`useUpdatePreferences` hooks, writes
+the full PATCH response into the cache, and `AuthProvider` logout/401 session
+cleanup removes `['me','preferences']` together with the other personal
+`['me', …]` subtrees.
+
+The lazy `/settings` AppShell route (title **Ustawienia**, linked from the user
+menu and listed in `searchStatic`) has five sections:
+
+- **Mapa** shows a readable Polish summary of `default_map_query` (or
+  `Brak — otwiera mapę domyślną`) plus the raw allowlisted query, links to
+  `/map`, lists saved views from `useSavedMapViews` with actions that PATCH
+  `default_map_query` (an empty saved view clears it to `null`), and has a
+  **Wyczyść** button. The map **Widoki** menu adds **Ustaw jako domyślny widok
+  mapy**, which PATCHes the current canonical map query without BTS `site` or
+  unknown params, updates/invalidates the preferences cache, and shows a Polish
+  toast. When `/map` is opened with an empty query and a non-empty default query
+  exists, `MapPage` performs a one-shot `replace` navigation to
+  `/map?<query>` (guarded by a ref so canonicalization/clearing never loops);
+  explicit deep links with map params are untouched and map rendering is never
+  blocked while preferences load.
+- **Jednostki i format** edits `frequency_unit`
+  (`Automatycznie`/`MHz`/`GHz`) and `distance_unit` (`km`/`mi`) and previews
+  both with `formatFrequencyHz(value, unitPreference)` and
+  `formatDistanceKm(km, unit)` (`1 mi = 1.609344 km`, one Polish decimal
+  place). The `useFormat()` hook binds those formatters to the signed-in user:
+  applied to `/tools`, `MeasurePanel`, `StationDetailPanel` (channels,
+  coverage, nearby distances), `ScanResults`, and satellite transponder
+  frequencies; `auto` preserves the existing MHz formatting and `km` preserves
+  the existing kilometre/metre formatting, while other surfaces remain auto.
+- **Powiadomienia** toggles the same toast/sound preferences as
+  `/notifications` (`Pokazuj powiadomienia toast`, `Dźwięk nowego alertu`)
+  through the shared cache/hook and links to `/notifications`.
+- **Dane lokalne** opens the lazy `CacheSettingsDialog` and links to the RODO
+  explanation (`/about?sekcja=rodo`).
+- **Kopia ustawień** exports
+  `{ version: 1, preferences: { toast_enabled, sound_enabled,
+  default_map_query, frequency_unit, distance_unit } }` as a Blob download
+  `rf-settings-YYYYMMDD.json` and imports a JSON file (`input type=file`,
+  ≤ 64 KB). Import validation is strict: version must be `1`, the top-level and
+  preferences objects must contain exactly the known fields and no
+  identifiers/secrets/extra data, booleans/enums must match, and
+  `default_map_query` must be `null` or pass the shared
+  `MAP_SEARCH_PARAM_KEYS` allowlist (`?`, unknown/duplicate/empty keys, empty
+  strings and > 2000 characters rejected). Invalid files show a Polish
+  `Nieprawidłowy plik ustawień: …` alert without echoing rejected keys/values or
+  calling PATCH; valid files PATCH all five fields and show a success toast.
+
+The RODO section (`/about?sekcja=rodo`) documents that account preferences are
+stored per user in `user_preferences` and that settings export/import contains
+only those five fields — never account identifiers, passwords, tokens, or
+other sensitive data.
+
+### Satellite pass reminders and ICS export (migration 0055)
+
+Satellite pass watchdogs are stored on `watchdogs` with nullable
+`satellite_norad_id` (foreign key to `satellites(norad_cat_id)` with `ON DELETE
+RESTRICT`), `satellite_min_elevation_deg` (default 10, 0–90), and
+`satellite_notify_before_min` (default 15, 0–180). A satellite target requires
+observer `center_point`, is exclusive with `station_id`, `bts_site_key`,
+`teryt_code`, and frequency targets (`422 satellite_target_conflict`), and must
+reference an existing satellite (`400 satellite_not_found`); clearing the
+satellite target resets the satellite fields to defaults. Target existence is
+validated on create and, on PATCH, only for target fields supplied in the
+payload, so an unchanged target that later disappeared does not block unrelated
+edits. A satellite watchdog allows only `SATELLITE_PASS` in `event_types`
+(other event types return `422 satellite_target_conflict`) and automatically
+adds `SATELLITE_PASS` when the list is omitted/empty; `alert_events_entity_chk`
+accepts `SATELLITE`, and `rf_watchdog` receives `SELECT` on `satellites` for
+TLE predictions (the bot never returns or logs TLE lines). Partial index
+`watchdogs_satellite_idx` covers non-null satellite targets.
+
+The watchdog bot runs a shutdown-aware pass reminder loop every
+`PASS_REMINDER_INTERVAL_SECS` (default 300, minimum 60). For each active owned
+satellite watchdog it computes passes from `now` with the shared
+`rf_engine::satellite_pass` SGP4 math over `max(24h, effective_lead + 2h)`,
+where the effective reminder lead is `max(configured minutes, scheduler
+interval)` so a configured 0-minute lead still alerts on the next scheduler
+run; it selects passes with `aos_at > now` and `aos_at - now <= effective_lead`,
+skips inactive watchdogs and satellites without usable TLE with a log, and
+inserts `SATELLITE_PASS` alert events (entity type `SATELLITE`, entity id NORAD
+id, Polish title `Przelot <name> za <N> min` or `za chwilę`, safe payload
+without TLE) deduplicated by `sha256(watchdog_id|norad_id|aos_bucket)` with a
+5-minute epoch-anchored `aos_bucket`. Existing dispatcher behavior applies:
+quiet hours and daily digest group these non-TEST alerts, while WebPush, SSE,
+and the notification center work unchanged.
+
+The API exports the same pass query as RFC 5545 `.ics` at
+`GET /api/v1/satellites/{norad_id}/passes.ics`: `text/calendar; charset=utf-8`,
+`Content-Disposition: attachment; filename="rf-passes-<norad_id>-YYYYMMDD.ics"`,
+`Cache-Control: no-store`, CRLF lines, 75-octet UTF-8-safe folding, escaped
+TEXT values, UTC `DTSTAMP`/`DTSTART`/`DTEND`, `UID:rf-pass-<norad_id>-<aos_epoch>@rf-platform`,
+`SUMMARY:Przelot <name>`, max-elevation/AOS/LOS azimuth `DESCRIPTION`, and
+`CATEGORIES:SATELLITE`. Unknown satellites return `404`, missing/unusable TLE
+`422 satellite_has_no_tle`, invalid queries `400`, and a valid TLE with zero
+passes returns a valid empty calendar (never a success hiding missing TLE).
+`api-server` and `watchdog-bot` share `rf_engine::satellite_pass`.
+
 ### Channel scanner
 
 `GET /api/v1/scan` returns channels near a receiver with a free-space link
@@ -3082,7 +3678,9 @@ is an authenticated download. Unknown resources return `400` with code
 unsupported formats, unknown parameters, invalid filters (the same validators
 as the existing list endpoints), or `limit` outside `1..5000` return `400`.
 `as_of` is accepted only for historical `stations`; current-only resources
-reject it with `400`. The query enforces a hard `LIMIT limit` (default 1000)
+reject it with `400`. The APRS export `since` window is an integer 1–48 hours
+(default 24); out-of-range or non-integer values return `400`. The query
+enforces a hard `LIMIT limit` (default 1000)
 and detects truncation with `limit + 1`. JSON returns
 `{ resource, generated_at, row_count, limit, truncated, license, attribution,
 gated, items }`; CSV uses explicit safe headers with RFC 4180 quoting and
@@ -3248,6 +3846,11 @@ The platform follows RODO (GDPR) data minimisation:
   publicly, and are removed on request.
 - Account data (`users`, `sessions`) is limited to what authentication needs
   and is never included in public responses.
+- Account preferences (`user_preferences`) store only notification toggles,
+  the optional default map query, and frequency/distance unit choices. Settings
+  export/import (`rf-settings-YYYYMMDD.json`, strict version 1 schema) contains
+  only those five preference fields and rejects extra fields, account
+  identifiers, secrets, and tokens; it is never included in public responses.
 
 ## Roadmap
 

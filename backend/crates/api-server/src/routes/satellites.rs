@@ -34,6 +34,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/satellites/{norad_id}/passes",
             get(get_satellite_passes),
         )
+        .route(
+            "/api/v1/satellites/{norad_id}/passes.ics",
+            get(crate::routes::satellite_ics::get_satellite_passes_ics),
+        )
 }
 
 /// Satellite list/search. `category` accepts comma-separated CelesTrak group
@@ -118,12 +122,18 @@ pub async fn get_satellite(
         .ok_or_else(|| ApiError::not_found("satellite not found"))
 }
 
-/// SGP4 pass predictions for one satellite over the observer's time window.
-pub async fn get_satellite_passes(
-    State(state): State<AppState>,
-    Path(norad_id): Path<i64>,
-    Query(query): Query<SatellitePassesQuery>,
-) -> Result<Json<SatellitePassesResponse>, ApiError> {
+/// Validated query parameters shared by the JSON and ICS pass endpoints.
+pub(crate) struct ValidatedPassQuery {
+    pub observer: GeoPoint,
+    pub hours: i32,
+    pub min_elevation_deg: f64,
+    pub limit: u32,
+}
+
+/// Validate `/passes` and `/passes.ics` query parameters identically.
+pub(crate) fn validate_pass_query(
+    query: SatellitePassesQuery,
+) -> Result<ValidatedPassQuery, ApiError> {
     if query.as_of.is_some() {
         return Err(ApiError::bad_request(
             "as_of is not supported for satellite passes",
@@ -167,14 +177,30 @@ pub async fn get_satellite_passes(
         return Err(ApiError::bad_request("limit must be between 1 and 50"));
     }
 
+    Ok(ValidatedPassQuery {
+        observer: GeoPoint { lat, lon },
+        hours,
+        min_elevation_deg,
+        limit,
+    })
+}
+
+/// SGP4 pass predictions for one satellite over the observer's time window.
+pub async fn get_satellite_passes(
+    State(state): State<AppState>,
+    Path(norad_id): Path<i64>,
+    Query(query): Query<SatellitePassesQuery>,
+) -> Result<Json<SatellitePassesResponse>, ApiError> {
+    let parsed = validate_pass_query(query)?;
+
     Ok(Json(
         satellite_passes::get_passes(
             &state.db,
             norad_id,
-            GeoPoint { lat, lon },
-            hours,
-            min_elevation_deg,
-            limit as usize,
+            parsed.observer,
+            parsed.hours,
+            parsed.min_elevation_deg,
+            parsed.limit as usize,
         )
         .await?,
     ))

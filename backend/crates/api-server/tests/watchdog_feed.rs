@@ -781,6 +781,18 @@ async fn feed_deep_links_follow_entity_types_and_public_base_url(pool: PgPool) {
             "uke:0123456789abcdef".to_string(),
             base + Duration::minutes(1),
         ),
+        (
+            "SATELLITE_PASS",
+            "SATELLITE",
+            "25544".to_string(),
+            base + Duration::seconds(30),
+        ),
+        (
+            "SATELLITE_PASS",
+            "SATELLITE",
+            "0".to_string(),
+            base - Duration::seconds(30),
+        ),
         ("TEST", "TEST", "watchdog-entity".to_string(), base),
     ];
 
@@ -838,14 +850,24 @@ async fn feed_deep_links_follow_entity_types_and_public_base_url(pool: PgPool) {
         "{xml}"
     );
     assert!(
+        xml.contains(
+            "<link rel=\"alternate\" href=\"https://rf.example/open-data/satellites?sat=25544\"/>"
+        ),
+        "{xml}"
+    );
+    assert!(
+        !xml.contains("sat=0"),
+        "invalid satellite id must fall back without emitting sat=0"
+    );
+    assert!(
         xml.contains("<link rel=\"alternate\" href=\"https://rf.example/watchdogs\"/>"),
         "{xml}"
     );
-    assert_eq!(xml.matches("<entry>").count(), 5);
+    assert_eq!(xml.matches("<entry>").count(), 7);
     assert_eq!(
         xml.matches("<author><name>RF Platform</name></author>")
             .count(),
-        5
+        7
     );
     assert!(xml.contains(&format!(
         "<updated>{}</updated>",

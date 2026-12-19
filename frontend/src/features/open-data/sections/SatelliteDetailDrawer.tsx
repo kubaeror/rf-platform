@@ -24,7 +24,12 @@ import {
   formatDateTime,
   safeExternalUrl,
 } from '@/lib/format'
-import type { SatelliteDetail, SatelliteTransponder } from '@/types/api'
+import { useFormat } from '@/lib/useFormat'
+import type {
+  FrequencyUnit,
+  SatelliteDetail,
+  SatelliteTransponder,
+} from '@/types/api'
 
 import { OpenDataNote } from '../OpenDataParts'
 import {
@@ -43,78 +48,92 @@ import {
 } from '../useOpenData'
 import { SatellitePassesPanel } from './SatellitePassesPanel'
 
-const transponderColumns: DataTableColumn<SatelliteTransponder>[] = [
-  {
-    id: 'mode',
-    header: 'Tryb',
-    mobile: 'title',
-    cell: (transponder) => (
-      <div className="flex min-w-0 flex-col gap-0.5 whitespace-normal">
-        <span className="font-medium">{transponder.mode ?? EMPTY_VALUE}</span>
-        {transponder.description ? (
+function transponderColumns(
+  frequencyUnit: FrequencyUnit,
+): DataTableColumn<SatelliteTransponder>[] {
+  return [
+    {
+      id: 'mode',
+      header: 'Tryb',
+      mobile: 'title',
+      cell: (transponder) => (
+        <div className="flex min-w-0 flex-col gap-0.5 whitespace-normal">
+          <span className="font-medium">{transponder.mode ?? EMPTY_VALUE}</span>
+          {transponder.description ? (
+            <span className="text-xs break-words text-muted-foreground">
+              {transponder.description}
+            </span>
+          ) : null}
+        </div>
+      ),
+    },
+    {
+      id: 'uplink',
+      header: 'Uplink',
+      mobile: 'body',
+      cell: (transponder) =>
+        formatTransponderFrequency(
+          transponder.uplink_low_hz,
+          transponder.uplink_high_hz,
+          frequencyUnit,
+        ),
+    },
+    {
+      id: 'downlink',
+      header: 'Downlink',
+      mobile: 'body',
+      cell: (transponder) =>
+        formatTransponderFrequency(
+          transponder.downlink_low_hz,
+          transponder.downlink_high_hz,
+          frequencyUnit,
+        ),
+    },
+    {
+      id: 'status',
+      header: 'Status',
+      mobile: 'meta',
+      cell: (transponder) => (
+        <div className="flex flex-wrap items-center gap-1">
+          <StatusBadge
+            tone={satelliteTransponderStatusTone(transponder.status)}
+          >
+            {satelliteTransponderStatusLabel(transponder.status)}
+          </StatusBadge>
+          {transponder.unconfirmed ? (
+            <Badge variant="warning">Niepotwierdzony</Badge>
+          ) : null}
+          {transponder.frequency_violation ? (
+            <Badge variant="destructive">Naruszenie częstotliwości</Badge>
+          ) : null}
+        </div>
+      ),
+    },
+    {
+      id: 'license',
+      header: 'Licencja i atrybucja',
+      mobile: 'body',
+      cell: (transponder) => (
+        <div className="flex min-w-0 flex-col gap-0.5 whitespace-normal">
+          <span>{transponder.license}</span>
           <span className="text-xs break-words text-muted-foreground">
-            {transponder.description}
+            {transponder.attribution}
           </span>
-        ) : null}
-      </div>
-    ),
-  },
-  {
-    id: 'uplink',
-    header: 'Uplink',
-    mobile: 'body',
-    cell: (transponder) =>
-      formatTransponderFrequency(
-        transponder.uplink_low_hz,
-        transponder.uplink_high_hz,
+        </div>
       ),
-  },
-  {
-    id: 'downlink',
-    header: 'Downlink',
-    mobile: 'body',
-    cell: (transponder) =>
-      formatTransponderFrequency(
-        transponder.downlink_low_hz,
-        transponder.downlink_high_hz,
-      ),
-  },
-  {
-    id: 'status',
-    header: 'Status',
-    mobile: 'meta',
-    cell: (transponder) => (
-      <div className="flex flex-wrap items-center gap-1">
-        <StatusBadge
-          tone={satelliteTransponderStatusTone(transponder.status)}
-        >
-          {satelliteTransponderStatusLabel(transponder.status)}
-        </StatusBadge>
-        {transponder.unconfirmed ? (
-          <Badge variant="warning">Niepotwierdzony</Badge>
-        ) : null}
-        {transponder.frequency_violation ? (
-          <Badge variant="destructive">Naruszenie częstotliwości</Badge>
-        ) : null}
-      </div>
-    ),
-  },
-  {
-    id: 'license',
-    header: 'Licencja i atrybucja',
-    mobile: 'body',
-    cell: (transponder) => (
-      <div className="flex min-w-0 flex-col gap-0.5 whitespace-normal">
-        <span>{transponder.license}</span>
-        <span className="text-xs break-words text-muted-foreground">
-          {transponder.attribution}
-        </span>
-      </div>
-    ),
-  },
-]
+    },
+  ]
+}
 
-function DetailBody({ detail }: { detail: SatelliteDetail }) {
+function DetailBody({
+  detail,
+  onReminderCreated,
+}: {
+  detail: SatelliteDetail
+  onReminderCreated?: () => void
+}) {
+  const { frequencyUnit } = useFormat()
+  const columns = transponderColumns(frequencyUnit)
   const website = safeExternalUrl(detail.website)
   const items: MetricListItem[] = [
     {
@@ -227,7 +246,7 @@ function DetailBody({ detail }: { detail: SatelliteDetail }) {
           <div data-testid="satellite-transponders-table" className="min-w-0">
             <DataTable
               rows={detail.transponders}
-              columns={transponderColumns}
+              columns={columns}
               rowKey={(transponder) => transponder.id}
               ariaLabel="Transpondery satelity"
             />
@@ -238,6 +257,8 @@ function DetailBody({ detail }: { detail: SatelliteDetail }) {
       <SatellitePassesPanel
         key={detail.norad_cat_id}
         noradId={detail.norad_cat_id}
+        satelliteName={detail.name}
+        onReminderCreated={onReminderCreated}
       />
     </div>
   )
@@ -321,7 +342,7 @@ export function SatelliteDetailDrawer({
                 <LoadingState variant="detail" />
               </div>
             ) : (
-              <DetailBody detail={data} />
+              <DetailBody detail={data} onReminderCreated={onClose} />
             )}
           </>
         ) : null}

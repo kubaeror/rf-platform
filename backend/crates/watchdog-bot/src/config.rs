@@ -23,6 +23,10 @@ pub const DEFAULT_POLL_SECS: u64 = 60;
 pub const DEFAULT_DISPATCH_SECS: u64 = 10;
 /// Default `WATCHDOG_HEALTH_SECS`.
 pub const DEFAULT_HEALTH_SECS: u64 = 60;
+/// Default `PASS_REMINDER_INTERVAL_SECS`.
+pub const DEFAULT_PASS_REMINDER_INTERVAL_SECS: u64 = 300;
+/// Minimum `PASS_REMINDER_INTERVAL_SECS`.
+pub const MIN_PASS_REMINDER_INTERVAL_SECS: u64 = 60;
 /// Default `WATCHDOG_MAX_ATTEMPTS`.
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 5;
 /// Default `WATCHDOG_INGEST_STALE_SECS` (35 days).
@@ -86,6 +90,10 @@ pub struct Config {
     pub dispatch_interval: Duration,
     /// Health-check interval (`WATCHDOG_HEALTH_SECS`).
     pub health_interval: Duration,
+    /// Satellite pass reminder interval (`PASS_REMINDER_INTERVAL_SECS`). This
+    /// is also the minimum pass-selection lookahead per tick, so short/zero
+    /// `satellite_notify_before_min` watchdogs remind on the run before AOS.
+    pub pass_reminder_interval: Duration,
     /// Delivery retries before an alert is marked failed (`WATCHDOG_MAX_ATTEMPTS`).
     pub max_attempts: u32,
     /// Maximum age of the newest successful ingest run
@@ -127,6 +135,7 @@ impl fmt::Debug for Config {
             .field("poll_interval", &self.poll_interval)
             .field("dispatch_interval", &self.dispatch_interval)
             .field("health_interval", &self.health_interval)
+            .field("pass_reminder_interval", &self.pass_reminder_interval)
             .field("max_attempts", &self.max_attempts)
             .field("ingest_stale_after", &self.ingest_stale_after)
             .field("ingest_running_max", &self.ingest_running_max)
@@ -262,6 +271,16 @@ impl Config {
             "WATCHDOG_HEALTH_SECS",
             DEFAULT_HEALTH_SECS,
         )?;
+        let pass_reminder_interval = parse_duration(
+            lookup("PASS_REMINDER_INTERVAL_SECS"),
+            "PASS_REMINDER_INTERVAL_SECS",
+            DEFAULT_PASS_REMINDER_INTERVAL_SECS,
+        )?;
+        if pass_reminder_interval < Duration::from_secs(MIN_PASS_REMINDER_INTERVAL_SECS) {
+            bail!(
+                "PASS_REMINDER_INTERVAL_SECS must be at least {MIN_PASS_REMINDER_INTERVAL_SECS} seconds"
+            );
+        }
         let max_attempts =
             parse_env::<u32>(lookup("WATCHDOG_MAX_ATTEMPTS"), "WATCHDOG_MAX_ATTEMPTS")?
                 .unwrap_or(DEFAULT_MAX_ATTEMPTS);
@@ -295,6 +314,7 @@ impl Config {
             poll_interval,
             dispatch_interval,
             health_interval,
+            pass_reminder_interval,
             max_attempts,
             ingest_stale_after,
             ingest_running_max,
@@ -482,6 +502,7 @@ mod tests {
         assert_eq!(config.poll_interval, Duration::from_secs(60));
         assert_eq!(config.dispatch_interval, Duration::from_secs(10));
         assert_eq!(config.health_interval, Duration::from_secs(60));
+        assert_eq!(config.pass_reminder_interval, Duration::from_secs(300));
         assert_eq!(config.max_attempts, 5);
         assert_eq!(
             config.ingest_stale_after,
@@ -528,6 +549,7 @@ mod tests {
             ("WATCHDOG_POLL_SECS", "30"),
             ("WATCHDOG_DISPATCH_SECS", "5"),
             ("WATCHDOG_HEALTH_SECS", "120"),
+            ("PASS_REMINDER_INTERVAL_SECS", "90"),
             ("WATCHDOG_MAX_ATTEMPTS", "3"),
             ("WATCHDOG_INGEST_STALE_SECS", "3600"),
             ("WATCHDOG_INGEST_RUNNING_MAX_SECS", "1800"),
@@ -552,6 +574,7 @@ mod tests {
         assert_eq!(config.poll_interval, Duration::from_secs(30));
         assert_eq!(config.dispatch_interval, Duration::from_secs(5));
         assert_eq!(config.health_interval, Duration::from_secs(120));
+        assert_eq!(config.pass_reminder_interval, Duration::from_secs(90));
         assert_eq!(config.max_attempts, 3);
         assert_eq!(config.ingest_stale_after, Duration::from_secs(3600));
         assert_eq!(config.ingest_running_max, Duration::from_secs(1800));
@@ -588,6 +611,8 @@ mod tests {
             ("WATCHDOG_MAX_ATTEMPTS", "many"),
             ("WATCHDOG_INGEST_STALE_SECS", "0"),
             ("WATCHDOG_INGEST_STALE_SECS", "soon"),
+            ("PASS_REMINDER_INTERVAL_SECS", "59"),
+            ("PASS_REMINDER_INTERVAL_SECS", "soon"),
             ("WATCHDOG_INGEST_RUNNING_MAX_SECS", "0"),
             ("WATCHDOG_INGEST_RUNNING_MAX_SECS", "soon"),
         ] {

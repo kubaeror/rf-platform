@@ -61,6 +61,7 @@ import {
   type MapHandle,
   type MapViewState,
 } from '@/features/map/MapView'
+import { usePreferencesContext } from '@/features/preferences/PreferencesProvider'
 import { useDrapGrid } from '@/features/propagation/usePropagation'
 import { useStationDetail } from '@/features/stations/useStations'
 import type { GeoPoint, PropagationDrapFeatureCollection } from '@/types/api'
@@ -182,6 +183,42 @@ function MapRouteSeed({ children }: { children: ReactNode }) {
 
 export const MapPage = Object.assign(
   function MapPage({ initialState }: MapPageProps = {}) {
+    const { preferences, isLoading } = usePreferencesContext()
+    const location = useLocation()
+    const navigate = useNavigate()
+    const appliedDefaultQueryRef = useRef(false)
+
+    useEffect(() => {
+      if (appliedDefaultQueryRef.current) {
+        return
+      }
+
+      if (location.search !== '' && location.search !== '?') {
+        // An explicit deep link/query owns the URL; never override it. Leave
+        // the guard unset so a later in-app navigation to a bare /map can
+        // still apply the default once; only applying sets the loop guard.
+        return
+      }
+
+      if (isLoading) {
+        return
+      }
+
+      const rawQuery = preferences.default_map_query?.trim()
+      if (!rawQuery) {
+        return
+      }
+
+      appliedDefaultQueryRef.current = true
+      const query = rawQuery.startsWith('?') ? rawQuery.slice(1) : rawQuery
+      navigate(`/map?${query}`, { replace: true })
+    }, [
+      isLoading,
+      location.search,
+      navigate,
+      preferences.default_map_query,
+    ])
+
     return (
       <MapUiProvider initialState={initialState}>
         <MapRouteSeed>

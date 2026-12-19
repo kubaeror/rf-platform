@@ -1,6 +1,10 @@
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { PreferencesProvider } from '@/features/preferences/PreferencesProvider'
+import { server } from '@/test/msw'
 
 import { ToolsPage, TOOLS_VALIDATION_MESSAGES } from './ToolsPage'
 import { renderWithProviders } from '@/test/render'
@@ -60,6 +64,34 @@ describe('ToolsPage', () => {
         screen.getByRole('heading', { level: 2, name: heading }),
       ).toBeInTheDocument()
     }
+  })
+
+  it('opens the help glossary from the page header', async () => {
+    const user = userEvent.setup()
+    renderTools()
+
+    const trigger = await screen.findByRole('button', {
+      name: 'Słowniczek pojęć',
+    })
+    await user.click(trigger)
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Pomoc i skróty',
+    })
+    expect(
+      within(dialog).getByRole('tab', { name: 'Słowniczek' }),
+    ).toHaveAttribute('aria-selected', 'true')
+    expect(
+      within(dialog).getByRole('searchbox', { name: 'Szukaj w słowniczku' }),
+    ).toBeInTheDocument()
+
+    await user.click(within(dialog).getByRole('button', { name: 'Zamknij' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    await waitFor(() => {
+      expect(trigger).toHaveFocus()
+    })
   })
 
   it('converts Warsaw coordinates to Maidenhead with precision, copy, and map link', async () => {
@@ -213,5 +245,34 @@ describe('ToolsPage', () => {
     expect(
       screen.getByText(TOOLS_VALIDATION_MESSAGES.point),
     ).toBeInTheDocument()
+  })
+
+  it('shows computed distances in miles when the preference is mi', async () => {
+    server.use(
+      http.get('/api/v1/me/preferences', () =>
+        HttpResponse.json({
+          toast_enabled: true,
+          sound_enabled: false,
+          default_map_query: null,
+          frequency_unit: 'auto',
+          distance_unit: 'mi',
+          updated_at: '2026-12-14T12:00:00Z',
+        }),
+      ),
+    )
+
+    renderWithProviders(
+      <PreferencesProvider>
+        <ToolsPage />
+      </PreferencesProvider>,
+      { route: '/tools' },
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('tools-distance')).toHaveTextContent(
+        /^\d+,\d+ mi$/,
+      )
+    })
+    expect(screen.getByTestId('tools-distance')).not.toHaveTextContent(/km/)
   })
 })

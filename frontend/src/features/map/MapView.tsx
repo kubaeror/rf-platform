@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -21,6 +22,7 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 
 import { Button } from '@/components/ui/button'
+import { useAppConfig } from '@/features/config/useAppConfig'
 import { useTheme } from '@/theme/ThemeProvider'
 
 import { drapPopupHtml } from '@/features/propagation/drapLayer'
@@ -55,6 +57,7 @@ import type {
   StationDetail,
 } from '@/types/api'
 
+import { captureMapSnapshot } from './mapSnapshot'
 import { MapControls } from './MapControls'
 import { MapLayersButton } from './LayerManager'
 import { MapAttributionsButton } from './MapAttributions'
@@ -64,7 +67,9 @@ import {
   removeMeasureOverlay,
   setMeasureOverlayData,
 } from './MapMeasureOverlay'
-import { canonicalFeatureLayerId } from './layerCatalog'
+import { canonicalFeatureLayerId, filterExperimentalLayers } from './layerCatalog'
+import { BTS_CLUSTERS_MAX_ZOOM } from './btsDensity'
+import { maidenheadGridForViewport } from './maidenheadGrid'
 import { useMapUiActions } from './MapUiProvider'
 import type {
   LiveSelection,
@@ -79,22 +84,27 @@ import {
   POLISH_MAP_LOCALE,
 } from './mapConfig'
 import {
+  BTS_CLUSTER_ZOOM_ACTION_ATTR,
   buildFeaturePopupHtml,
   buildFeatureSummary,
+  withPopupContextLinks,
   type MapFeatureSummary,
 } from './mapFeatureDetails'
 import type { MapHandle } from './mapHandle'
 import {
   addLayers,
+  addMaidenheadGridOverlay,
   applyFilters,
   applyVisibility,
   LAYER_IDS,
   LAYER_ORDER,
   losLineGeoJson,
   OVERLAY_SOURCE_IDS,
+  removeMaidenheadGridOverlay,
   scanAreaGeoJson,
   selectedStationGeoJson,
   setGeoJsonSourceData,
+  setMaidenheadGridData,
   sondeTrackGeoJson,
   type LosLine,
   type ScanArea,
@@ -154,6 +164,8 @@ const MAP_KEYBOARD_INSTRUCTIONS =
 
 const CLICKABLE_LAYERS = [
   LAYER_IDS.networkSiteCircles,
+  LAYER_IDS.btsClusterCircles,
+  LAYER_IDS.btsClusterLabels,
   LAYER_IDS.btsSiteCircles,
   LAYER_IDS.btsSiteLabels,
   LAYER_IDS.externalSiteCircles,
@@ -249,6 +261,11 @@ const BTS_SITE_LAYERS = new Set<string>([
   LAYER_IDS.btsSiteLabels,
 ])
 
+const BTS_CLUSTER_LAYERS = new Set<string>([
+  LAYER_IDS.btsClusterCircles,
+  LAYER_IDS.btsClusterLabels,
+])
+
 const MARITIME_FEATURE_LAYERS = new Set<string>([
   LAYER_IDS.maritimeZoneFill,
   LAYER_IDS.maritimeZoneLines,
@@ -282,6 +299,8 @@ const OVERLAY_LAYER_IDS = new Set<string>([
   LAYER_IDS.sondeHalo,
   LAYER_IDS.losLine,
   LAYER_IDS.losTarget,
+  LAYER_IDS.maidenheadGridLines,
+  LAYER_IDS.maidenheadGridLabels,
 ])
 
 const HOVER_THROTTLE_MS = 50
@@ -647,6 +666,12 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   ref,
 ) {
   const { theme } = useTheme()
+  const { config } = useAppConfig()
+  const experimentalMapLayers = config.features.experimental_map_layers
+  const effectiveFilters = useMemo(
+    () => filterExperimentalLayers(filters, experimentalMapLayers),
+    [filters, experimentalMapLayers],
+  )
   const palette = getMapPalette(theme)
   const paletteRef = useRef<MapPalette>(palette)
   const themeRef = useRef(theme)
@@ -690,7 +715,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
 
   // The imperative map handlers read the latest props without re-binding.
   const asOfRef = useRef(asOf)
-  const filtersRef = useRef(filters)
+  const filtersRef = useRef(effectiveFilters)
   const liveTileVersionRef = useRef(liveTileVersion)
   const liveSelectionRef = useRef(liveSelection)
   const selectedStationRef = useRef(selectedStation)
@@ -700,6 +725,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   const losLineRef = useRef(losLine)
   const measureRef = useRef(measure)
   const measureLayersAddedRef = useRef(false)
+  const maidenheadGridAddedRef = useRef(false)
   const toolRef = useRef(tool)
   const callbacksRef = useRef({
     onSelectStation,
@@ -712,7 +738,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   themeRef.current = theme
   paletteRef.current = palette
   asOfRef.current = asOf
-  filtersRef.current = filters
+  filtersRef.current = effectiveFilters
   liveTileVersionRef.current = liveTileVersion
   liveSelectionRef.current = liveSelection
   selectedStationRef.current = selectedStation
@@ -729,6 +755,46 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
     onMapPoint,
     onViewChange,
   }
+
+  const syncMaidenheadGrid = useCallback((instance: MapLibreMap) => {
+    if (!filtersRef.current.showMaidenheadGrid) {
+      return
+    }
+
+    const zoom =
+      typeof instance.getZoom === 'function' ? instance.getZoom() : 0
+    const bounds =
+      typeof instance.getBounds === 'function'
+        ? instance.getBounds().toArray()
+        : null
+    if (!Array.isArray(bounds) || bounds.length < 2) {
+      setMaidenheadGridData(instance, {
+        cells: [],
+        lineFeatures: [],
+      })
+      return
+    }
+
+    const [[west, south], [east, north]] = bounds
+    if (
+      typeof west !== 'number' ||
+      typeof south !== 'number' ||
+      typeof east !== 'number' ||
+      typeof north !== 'number'
+    ) {
+      setMaidenheadGridData(instance, {
+        cells: [],
+        lineFeatures: [],
+      })
+      return
+    }
+
+    const grid = maidenheadGridForViewport(
+      { west, south, east, north },
+      zoom,
+    )
+    setMaidenheadGridData(instance, grid)
+  }, [])
 
   const zoomIn = useCallback(() => {
     mapRef.current?.zoomIn()
@@ -924,6 +990,8 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               attributionControl: false,
               keyboard: false,
               locale: POLISH_MAP_LOCALE,
+              // Keeps the WebGL buffer readable for the PNG export button.
+              canvasContextAttributes: { preserveDrawingBuffer: true },
             }
           : {
               container,
@@ -934,6 +1002,8 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               attributionControl: false,
               keyboard: false,
               locale: POLISH_MAP_LOCALE,
+              // Keeps the WebGL buffer readable for the PNG export button.
+              canvasContextAttributes: { preserveDrawingBuffer: true },
             }
 
         const instance = new maplibregl.Map(options)
@@ -1089,6 +1159,12 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 features: [],
               },
             )
+            maidenheadGridAddedRef.current = false
+            if (filtersRef.current.showMaidenheadGrid) {
+              addMaidenheadGridOverlay(instance, activePalette)
+              maidenheadGridAddedRef.current = true
+              syncMaidenheadGrid(instance)
+            }
             measureLayersAddedRef.current = false
             if (measureRef.current) {
               addMeasureOverlay(instance, activePalette)
@@ -1113,9 +1189,23 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 layers: CLICKABLE_LAYERS,
               })
 
-              const openPopup = (html: string): number => {
+              const openPopup = (
+                rawHtml: string,
+                onReady?: (popup: Popup) => void,
+              ): number => {
                 popupRef.current?.remove()
                 popupRequestSeqRef.current += 1
+                const zoom =
+                  typeof instance.getZoom === 'function'
+                    ? instance.getZoom()
+                    : undefined
+                const html = withPopupContextLinks(rawHtml, {
+                  point: {
+                    lat: event.lngLat.lat,
+                    lon: event.lngLat.lng,
+                  },
+                  zoom,
+                })
                 const popup = new maplibregl.Popup({
                   closeButton: true,
                   offset: 12,
@@ -1124,8 +1214,25 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                   .setHTML(html)
                   .addTo(instance)
                 popupRef.current = popup
+                onReady?.(popup)
 
                 return popupRequestSeqRef.current
+              }
+
+              const popupContextFor = (feature: MapGeoJSONFeature) => {
+                const coords = featureLngLat(feature) ?? [
+                  event.lngLat.lng,
+                  event.lngLat.lat,
+                ]
+                const zoom =
+                  typeof instance.getZoom === 'function'
+                    ? instance.getZoom()
+                    : undefined
+
+                return {
+                  point: { lat: coords[1], lon: coords[0] },
+                  zoom,
+                }
               }
 
               // Station and live markers are drawn above the BTS/network
@@ -1152,6 +1259,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                   buildFeaturePopupHtml(
                     meshNode.layer?.id ?? LAYER_IDS.meshNodeCirclesMeshtastic,
                     meshNode.properties ?? {},
+                    popupContextFor(meshNode),
                   ),
                 )
                 return
@@ -1176,6 +1284,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                   buildFeaturePopupHtml(
                     LAYER_IDS.externalSiteCircles,
                     externalSite.properties ?? {},
+                    popupContextFor(externalSite),
                   ),
                 )
                 return
@@ -1190,6 +1299,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                   buildFeaturePopupHtml(
                     LAYER_IDS.osmSiteCircles,
                     osmSite.properties ?? {},
+                    popupContextFor(osmSite),
                   ),
                 )
                 return
@@ -1205,6 +1315,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                   buildFeaturePopupHtml(
                     LAYER_IDS.broadbandSiteCircles,
                     broadbandSite.properties ?? {},
+                    popupContextFor(broadbandSite),
                   ),
                 )
                 return
@@ -1402,7 +1513,53 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                   buildFeaturePopupHtml(
                     airport.layer?.id ?? LAYER_IDS.airportCircles,
                     airport.properties ?? {},
+                    popupContextFor(airport),
                   ),
+                )
+                return
+              }
+
+              // Low-zoom BTS clusters render above the unified site markers
+              // and own the click: open the count popup with its "Przybliż"
+              // action, which flies to zoom 10 where individual sites appear.
+              const btsCluster = features.find((feature) =>
+                BTS_CLUSTER_LAYERS.has(feature.layer?.id ?? ''),
+              )
+
+              if (btsCluster) {
+                const point = featureLngLat(btsCluster) ?? [
+                  event.lngLat.lng,
+                  event.lngLat.lat,
+                ]
+                openPopup(
+                  buildFeaturePopupHtml(
+                    btsCluster.layer?.id ?? LAYER_IDS.btsClusterCircles,
+                    btsCluster.properties ?? {},
+                  ),
+                  (popup) => {
+                    const element = (
+                      popup as unknown as {
+                        getElement?: () => HTMLElement | undefined
+                      }
+                    ).getElement?.()
+                    const action = element?.querySelector<HTMLButtonElement>(
+                      `[${BTS_CLUSTER_ZOOM_ACTION_ATTR}]`,
+                    )
+                    action?.addEventListener('click', (clickEvent) => {
+                      clickEvent.stopPropagation()
+                      popup.remove()
+                      // Always land on zoom 10 where individual BTS sites
+                      // replace the low-zoom clusters (never jump to z11 from
+                      // a cluster clicked at z9).
+                      instance.flyTo({
+                        center: [point[0], point[1]],
+                        zoom: Math.min(
+                          MAP_MAX_ZOOM,
+                          BTS_CLUSTERS_MAX_ZOOM + 1,
+                        ),
+                      })
+                    })
+                  },
                 )
                 return
               }
@@ -1437,6 +1594,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                   buildFeaturePopupHtml(
                     LAYER_IDS.networkSiteCircles,
                     networkSite.properties ?? {},
+                    popupContextFor(networkSite),
                   ),
                 )
                 return
@@ -1453,6 +1611,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                   buildFeaturePopupHtml(
                     navaid.layer?.id ?? LAYER_IDS.navaidCircles,
                     navaid.properties ?? {},
+                    popupContextFor(navaid),
                   ),
                 )
                 return
@@ -1469,6 +1628,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                   buildFeaturePopupHtml(
                     airspace.layer?.id ?? LAYER_IDS.airspaceFill,
                     airspace.properties ?? {},
+                    popupContextFor(airspace),
                   ),
                 )
                 return
@@ -1486,6 +1646,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                     lorawanGateway.layer?.id ??
                       LAYER_IDS.lorawanGatewayCircles,
                     lorawanGateway.properties ?? {},
+                    popupContextFor(lorawanGateway),
                   ),
                 )
                 return
@@ -1545,6 +1706,9 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                   zoom: instance.getZoom(),
                   bbox: `${west},${south},${east},${north}`,
                 })
+                if (filtersRef.current.showMaidenheadGrid) {
+                  syncMaidenheadGrid(instance)
+                }
               }, MOVEEND_DEBOUNCE_MS)
             }
 
@@ -1597,12 +1761,13 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       subscriptions.length = 0
       styleReadyRef.current = false
       measureLayersAddedRef.current = false
+      maidenheadGridAddedRef.current = false
       popupRef.current?.remove()
       popupRef.current = null
       mapRef.current = null
       map?.remove()
     }
-  }, [retryNonce])
+  }, [retryNonce, syncMaidenheadGrid])
 
   // Switch the base style with the UI theme. MapLibre keeps the camera; the
   // persistent `style.load` handler re-adds our sources, layers, filters,
@@ -1706,12 +1871,16 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       return
     }
 
-    applyFilters(map, filters)
-    applyVisibility(map, filters, asOf)
-  }, [filters, asOf, ready])
+    applyFilters(map, effectiveFilters)
+    applyVisibility(map, effectiveFilters, asOf)
+  }, [effectiveFilters, asOf, ready])
 
   useEffect(() => {
-    if (!ready || asOf !== null || !filters.showSatellitePositions) {
+    if (
+      !ready ||
+      asOf !== null ||
+      !effectiveFilters.showSatellitePositions
+    ) {
       return
     }
 
@@ -1719,11 +1888,16 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       setSatelliteTileVersion((version) => version + 1)
     }, 10_000)
     return () => window.clearInterval(timer)
-  }, [asOf, filters.showSatellitePositions, ready])
+  }, [asOf, effectiveFilters.showSatellitePositions, ready])
 
   useEffect(() => {
     const map = mapRef.current
-    if (!map || !ready || asOf !== null || !filters.showSatellitePositions) {
+    if (
+      !map ||
+      !ready ||
+      asOf !== null ||
+      !effectiveFilters.showSatellitePositions
+    ) {
       return
     }
 
@@ -1732,7 +1906,12 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       syncSatelliteSourceTiles(map, satelliteTileVersion, paletteRef.current)
     }
     applyVisibility(map, filtersRef.current, asOf)
-  }, [asOf, filters.showSatellitePositions, ready, satelliteTileVersion])
+  }, [
+    asOf,
+    effectiveFilters.showSatellitePositions,
+    ready,
+    satelliteTileVersion,
+  ])
 
   useEffect(() => {
     const map = mapRef.current
@@ -1816,6 +1995,24 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       return
     }
 
+    if (effectiveFilters.showMaidenheadGrid) {
+      if (!maidenheadGridAddedRef.current) {
+        addMaidenheadGridOverlay(map, paletteRef.current)
+        maidenheadGridAddedRef.current = true
+      }
+      syncMaidenheadGrid(map)
+    } else if (maidenheadGridAddedRef.current) {
+      removeMaidenheadGridOverlay(map)
+      maidenheadGridAddedRef.current = false
+    }
+  }, [effectiveFilters.showMaidenheadGrid, ready, syncMaidenheadGrid])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready || !styleReadyRef.current) {
+      return
+    }
+
     if (measure) {
       if (!measureLayersAddedRef.current) {
         addMeasureOverlay(map, paletteRef.current)
@@ -1886,6 +2083,16 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
         return () => {
           viewportListenersRef.current.delete(listener)
         }
+      },
+      captureSnapshot(options) {
+        const map = mapRef.current
+        if (!map) {
+          return Promise.reject(
+            new Error('Mapa nie jest gotowa do zapisu.'),
+          )
+        }
+
+        return captureMapSnapshot(map, options)
       },
     }),
     [flyTo, queryVisibleFeatures, resetNorth, zoomIn, zoomOut],
@@ -1996,9 +2203,9 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       {showBuiltInControls ? (
         <div className="pointer-events-none absolute top-3 left-3 z-10 flex max-h-[calc(100%-1.5rem)] max-w-[calc(100%-1.5rem)] flex-col gap-2 overflow-y-auto">
           <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
-            <MapLayersButton legendFilters={filters} legendAsOf={asOf} />
+            <MapLayersButton legendFilters={effectiveFilters} legendAsOf={asOf} />
             <MapFeatureObjectsButton />
-            <MapAttributionsButton filters={filters} asOf={asOf} />
+            <MapAttributionsButton filters={effectiveFilters} asOf={asOf} />
           </div>
           <div className="pointer-events-auto w-fit">
             <MapControls />

@@ -14,7 +14,10 @@ import {
   type MemoryOfflineCacheBackend,
 } from '@/test/memoryOfflineCacheBackend'
 
-import { CacheSettingsDialog } from './CacheSettingsDialog'
+import {
+  CacheSettingsDialog,
+  OFFLINE_MAP_NOTE,
+} from './CacheSettingsDialog'
 
 vi.mock('sonner', () => ({
   toast: {
@@ -74,6 +77,31 @@ async function seedEntries(count = 2) {
 }
 
 describe('CacheSettingsDialog', () => {
+  it('explains that offline map tiles are unavailable without offering map-pack controls', async () => {
+    renderDialog()
+
+    const dialog = await screen.findByRole('dialog', { name: 'Dane lokalne' })
+    const note = await within(dialog).findByTestId('offline-map-note')
+    expect(
+      within(note).getByRole('heading', { level: 3, name: 'Mapa offline' }),
+    ).toBeInTheDocument()
+    expect(note).toHaveTextContent(
+      'Mapa offline niedostępna — regulamin OpenFreeMap wymaga m.in. unikalnego User-Agent aplikacji, którego przeglądarka nie pozwala ustawić; kafelki mapy nie są zapisywane offline.',
+    )
+    expect(OFFLINE_MAP_NOTE).toContain('unikalnego User-Agent')
+    expect(
+      within(note).queryAllByRole('button'),
+    ).toHaveLength(0)
+    expect(
+      within(note).queryAllByRole('checkbox'),
+    ).toHaveLength(0)
+    expect(
+      within(note).queryAllByRole('textbox'),
+    ).toHaveLength(0)
+    expect(note.querySelector('select, input, textarea')).toBeNull()
+    expect(dialog).not.toHaveTextContent(/Pobierz mapę offline|Mapa offline.*Pobierz/i)
+  })
+
   it('shows the allowlist policy, entry/byte stats, and close button', async () => {
     await seedEntries(2)
     const onOpenChange = renderDialog()
@@ -333,6 +361,36 @@ describe('CacheSettingsDialog', () => {
     const offlineCache = await import('@/lib/offlineCache')
     vi.spyOn(offlineCache, 'clearOfflineCache').mockRejectedValueOnce(
       new Error('clear failure'),
+    )
+    renderDialog()
+    const user = userEvent.setup()
+
+    const dialog = await screen.findByRole('dialog', { name: 'Dane lokalne' })
+    await within(dialog).findByTestId('cache-stats')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Wyczyść dane offline' }),
+    )
+    const confirm = await screen.findByRole('alertdialog', {
+      name: 'Wyczyść dane offline',
+    })
+    await user.click(within(confirm).getByRole('button', { name: 'Wyczyść' }))
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith(
+        'Nie udało się wyczyścić danych offline. Spróbuj ponownie.',
+      )
+    })
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(
+      screen.getByRole('alertdialog', { name: 'Wyczyść dane offline' }),
+    ).toBeInTheDocument()
+    expect(await getOfflineCacheStats()).toMatchObject({ entries: 1 })
+  })
+
+  it('surfaces a real backend clear failure without closing the confirmation', async () => {
+    await seedEntries(1)
+    vi.spyOn(backend, 'clear').mockRejectedValueOnce(
+      new Error('idb clear failed'),
     )
     renderDialog()
     const user = userEvent.setup()

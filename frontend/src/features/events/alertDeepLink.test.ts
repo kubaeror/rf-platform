@@ -97,12 +97,23 @@ describe('alertDeepLink', () => {
     ).toBe('/watchdogs')
   })
 
+  it('links satellites to their open-data detail drawer', () => {
+    expect(
+      alertDeepLink({ entity_type: 'SATELLITE', entity_id: '25544' }),
+    ).toBe('/open-data/satellites?sat=25544')
+    expect(
+      alertDeepLink({ entity_type: ' satellite ', entity_id: ' 43017 ' }),
+    ).toBe('/open-data/satellites?sat=43017')
+    for (const invalid of ['', 'abc', '0', '-5', '25544x']) {
+      expect(
+        alertDeepLink({ entity_type: 'SATELLITE', entity_id: invalid }),
+      ).toBe('/watchdogs')
+    }
+  })
+
   it('falls back to watchdogs for TEST and unknown entity types', () => {
     expect(
       alertDeepLink({ entity_type: 'TEST', entity_id: 'anything' }),
-    ).toBe('/watchdogs')
-    expect(
-      alertDeepLink({ entity_type: 'SATELLITE', entity_id: '25544' }),
     ).toBe('/watchdogs')
     expect(alertDeepLink({ entity_type: '', entity_id: '' })).toBe('/watchdogs')
   })

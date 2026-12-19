@@ -30,6 +30,9 @@ export const CACHE_POLICY_DESCRIPTION =
 export const CACHE_UNSUPPORTED_MESSAGE =
   'Ta przeglądarka nie obsługuje lokalnego cache'
 
+export const OFFLINE_MAP_NOTE =
+  'Mapa offline niedostępna — regulamin OpenFreeMap wymaga m.in. unikalnego User-Agent aplikacji, którego przeglądarka nie pozwala ustawić; kafelki mapy nie są zapisywane offline.'
+
 const CLEAR_ERROR = 'Nie udało się wyczyścić danych offline. Spróbuj ponownie.'
 const EXPORT_ERROR =
   'Nie udało się wyeksportować lokalnego cache. Spróbuj ponownie.'
@@ -219,6 +222,22 @@ export function CacheSettingsDialog({
               Eksport zapisuje wyłącznie lokalnie zacache'owane odpowiedzi API
               do pliku JSON.
             </p>
+
+            <section
+              data-testid="offline-map-note"
+              aria-labelledby="offline-map-note-heading"
+              className="flex min-w-0 flex-col gap-1 rounded-lg border border-border bg-muted/30 p-3"
+            >
+              <h3
+                id="offline-map-note-heading"
+                className="text-sm font-semibold break-words"
+              >
+                Mapa offline
+              </h3>
+              <p className="text-xs break-words text-muted-foreground">
+                {OFFLINE_MAP_NOTE}
+              </p>
+            </section>
           </div>
 
           <DialogFooter>

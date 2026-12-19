@@ -1,8 +1,9 @@
 //! Rotating Atom feed token and public feed queries.
 //!
-//! The raw feed token is never passed to this module and is never logged or
-//! selected. Only its SHA-256 hex hash is stored and looked up. Feed event
-//! queries deliberately select only the XML projection and never select
+//! The raw feed token is never logged, returned, or selected by SQL; queries
+//! only receive its SHA-256 hex hash. Pure format/path helpers may receive the
+//! raw token string from the route without storing it. Feed event queries
+//! deliberately select only the XML projection and never select
 //! `alert_events.payload` or `dedupe_key`, nor join `watchdogs` (which would
 //! expose `target_endpoint`).
 

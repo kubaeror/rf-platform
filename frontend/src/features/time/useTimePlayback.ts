@@ -17,11 +17,11 @@ export interface UseTimePlaybackOptions {
   /** Days advanced per tick. */
   stepDays: TimeStep
   /**
-   * Optional caller gate. When `false`, playback cannot run. The control does
-   * not tie this to `prefers-reduced-motion`: playback only starts on an
-   * explicit user action and advances in discrete date jumps.
+   * Optional caller gate. When `enabled` is `false`, playback cannot run. The
+   * control does not tie this to `prefers-reduced-motion`: playback only starts
+   * on an explicit user action and advances in discrete date jumps.
    */
-  isPlaying?: boolean
+  enabled?: boolean
 }
 
 export interface TimePlaybackController {
@@ -49,7 +49,7 @@ export function useTimePlayback({
   asOf,
   onChange,
   stepDays,
-  isPlaying: enabled = true,
+  enabled = true,
 }: UseTimePlaybackOptions): TimePlaybackController {
   const [playing, setPlaying] = useState(false)
   const [previousAsOf, setPreviousAsOf] = useState(asOf)

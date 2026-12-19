@@ -65,6 +65,7 @@ pub async fn list_external_operators(
         q: normalize(query.q),
         nip: normalize(query.nip),
         source_gated: false,
+        rank_by_relevance: false,
     };
     let page = pagination(query.limit, query.offset);
 
@@ -84,6 +85,7 @@ pub async fn list_equipment(
         status: normalize(query.status),
         q: normalize(query.q),
         source_gated: false,
+        rank_by_relevance: false,
     };
     let page = pagination(query.limit, query.offset);
 

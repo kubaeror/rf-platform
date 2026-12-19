@@ -17,6 +17,7 @@ pub mod dispatcher;
 pub mod health;
 pub mod maintenance;
 pub mod matcher;
+pub mod pass_reminders;
 pub mod schedule;
 pub mod webpush;
 
@@ -33,6 +34,10 @@ pub use dispatcher::{
 pub use health::{HealthState, run_health, should_alert, worker_is_healthy};
 pub use maintenance::run_maintenance;
 pub use matcher::{AlertCandidate, EventKind, GeoPoint, WatchdogRow, matches};
+pub use pass_reminders::{
+    reminder_body_and_payload, reminder_title, run_pass_reminders,
+    run_pass_reminders_with_shutdown, upcoming_reminder_passes,
+};
 pub use schedule::{digest_due, is_quiet, local_minute, next_quiet_end};
 pub use webpush::{
     PushOutcome, PushSender, PushSubscription, WebPushPayload, WebPushSender, build_alert_payload,

@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  backupKindLabel,
   formatSloDuration,
+  SLO_BACKUP_RPO_HOURS,
+  SLO_BACKUP_STALE_AFTER_SECS,
+  SLO_BACKUP_STATUS_NOTE,
+  sloBackupStaleLabel,
+  sloBackupStaleTone,
+  sloBackupStatusLabel,
+  sloBackupStatusTone,
   sloPercentLabel,
   sloPercentTone,
   sloSourceStateLabel,
@@ -55,6 +63,24 @@ describe('SLO state helpers', () => {
     expect(sloSourceStateTone('SOMETHING_ELSE')).toBe('neutral')
   })
 
+  it('is safe for inherited Object.prototype keys in state and backup lookups', () => {
+    for (const key of [
+      'constructor',
+      'toString',
+      '__proto__',
+      'hasOwnProperty',
+      'valueOf',
+    ]) {
+      expect(sloSourceStateLabel(key)).toBe('Nieznany stan')
+      expect(sloSourceStateTone(key)).toBe('neutral')
+      expect(sloWorkerStateLabel(key)).toBe('Nieznany stan')
+      expect(sloWorkerStateTone(key)).toBe('neutral')
+      expect(sloBackupStatusLabel(key)).toBe('Nieznany stan')
+      expect(sloBackupStatusTone(key)).toBe('neutral')
+      expect(backupKindLabel(key)).toBe(key)
+    }
+  })
+
   it('labels and tones worker states in Polish', () => {
     expect(sloWorkerStateLabel('HEALTHY')).toBe('Zdrowy')
     expect(sloWorkerStateLabel('UNHEALTHY')).toBe('Niesprawny')
@@ -86,5 +112,39 @@ describe('formatSloDuration', () => {
     expect(formatSloDuration(undefined)).toBe('—')
     expect(formatSloDuration(Number.NaN)).toBe('—')
     expect(formatSloDuration(-5)).toBe('—')
+  })
+})
+
+describe('SLO backup helpers and thresholds', () => {
+  it('pins the 24 h RPO and 26 h stale threshold', () => {
+    expect(SLO_BACKUP_RPO_HOURS).toBe(24)
+    expect(SLO_BACKUP_STALE_AFTER_SECS).toBe(93_600)
+    expect(SLO_BACKUP_STALE_AFTER_SECS).toBe(
+      SLO_BACKUP_RPO_HOURS * 3600 + 2 * 3600,
+    )
+    expect(SLO_BACKUP_STATUS_NOTE).toContain(`${SLO_BACKUP_RPO_HOURS} h`)
+    expect(SLO_BACKUP_STATUS_NOTE).toContain(
+      `${SLO_BACKUP_STALE_AFTER_SECS / 3600} h`,
+    )
+  })
+
+  it('labels backup kinds and statuses in Polish with safe fallbacks', () => {
+    expect(backupKindLabel('POSTGIS')).toBe('Backup PostGIS')
+    expect(backupKindLabel('SEAWEEDFS')).toBe('Backup SeaweedFS')
+    expect(backupKindLabel('OTHER')).toBe('OTHER')
+
+    expect(sloBackupStatusLabel('SUCCESS')).toBe('Sukces')
+    expect(sloBackupStatusLabel('FAILED')).toBe('Błąd')
+    expect(sloBackupStatusLabel('RUNNING')).toBe('W toku')
+    expect(sloBackupStatusLabel('SOMETHING_ELSE')).toBe('Nieznany stan')
+    expect(sloBackupStatusTone('SUCCESS')).toBe('success')
+    expect(sloBackupStatusTone('FAILED')).toBe('danger')
+    expect(sloBackupStatusTone('RUNNING')).toBe('info')
+    expect(sloBackupStatusTone('SOMETHING_ELSE')).toBe('neutral')
+
+    expect(sloBackupStaleLabel(true)).toBe('Nieaktualny')
+    expect(sloBackupStaleLabel(false)).toBe('Aktualny')
+    expect(sloBackupStaleTone(true)).toBe('danger')
+    expect(sloBackupStaleTone(false)).toBe('success')
   })
 })

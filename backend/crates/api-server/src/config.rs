@@ -52,6 +52,15 @@ pub struct ApiConfig {
     /// Bounded request log channel capacity, clamped to `64..=16384`.
     /// Defaults to 1024. Full queues drop entries without blocking requests.
     pub api_request_log_queue_capacity: usize,
+    /// Whether Prometheus metrics collection and the `/metrics` route are
+    /// enabled (`METRICS_ENABLED`). Defaults to `true` for the server; test
+    /// constructors keep it `false` so existing tests need no recorder/token.
+    /// The endpoint still returns 404 unless `metrics_bearer_token` is set.
+    pub metrics_enabled: bool,
+    /// Optional bearer token protecting `GET /metrics`
+    /// (`METRICS_BEARER_TOKEN`). Empty/unset disables the endpoint with 404.
+    /// Redacted in `Debug` and never logged.
+    pub metrics_bearer_token: Option<String>,
     /// Optional public frontend/API origin used for absolute links in the
     /// Atom alert feed (`PUBLIC_BASE_URL`). When unset, feed links stay
     /// relative paths. The watchdog has its own validated copy of this
@@ -89,6 +98,11 @@ impl std::fmt::Debug for ApiConfig {
                 "api_request_log_queue_capacity",
                 &self.api_request_log_queue_capacity,
             )
+            .field("metrics_enabled", &self.metrics_enabled)
+            .field(
+                "metrics_bearer_token",
+                &self.metrics_bearer_token.as_ref().map(|_| "<redacted>"),
+            )
             .field("public_base_url", &self.public_base_url)
             .field("webpush_public_key", &self.webpush_public_key)
             .field(
@@ -120,6 +134,10 @@ impl ApiConfig {
             env_string("API_REQUEST_LOG_RETENTION_DAYS").as_deref(),
             env_string("API_REQUEST_LOG_QUEUE_CAPACITY").as_deref(),
         )?;
+        let (metrics_enabled, metrics_bearer_token) = parse_metrics_env(
+            env_string("METRICS_ENABLED").as_deref(),
+            env_string("METRICS_BEARER_TOKEN").as_deref(),
+        )?;
 
         let config = Self {
             database_url,
@@ -134,6 +152,8 @@ impl ApiConfig {
             api_request_log_enabled,
             api_request_log_retention_days,
             api_request_log_queue_capacity,
+            metrics_enabled,
+            metrics_bearer_token,
             public_base_url: env_string("PUBLIC_BASE_URL")
                 .map(|value| value.trim().trim_end_matches('/').to_string())
                 .filter(|value| !value.is_empty()),
@@ -142,6 +162,13 @@ impl ApiConfig {
             webpush_subject: trimmed_env("WEBPUSH_SUBJECT"),
         };
         config.validate_for_environment()?;
+        if config.metrics_enabled && config.metrics_bearer_token.is_none() {
+            // Never log the token; an unset/empty token simply makes the
+            // endpoint invisible (404) instead of failing startup.
+            tracing::warn!(
+                "METRICS_ENABLED is true but METRICS_BEARER_TOKEN is unset or empty; /metrics returns 404"
+            );
+        }
         if (config.webpush_public_key.is_some() || config.webpush_private_key.is_some())
             && !config.webpush_enabled()
         {
@@ -153,6 +180,26 @@ impl ApiConfig {
             );
         }
         Ok(config)
+    }
+
+    /// Trimmed, non-empty metrics bearer token when the metrics endpoint and
+    /// HTTP metrics middleware are active (`METRICS_ENABLED` is true and a
+    /// non-empty token is configured). The endpoint and middleware share this
+    /// helper so token normalization cannot drift between them.
+    pub fn metrics_token(&self) -> Option<&str> {
+        if !self.metrics_enabled {
+            return None;
+        }
+        self.metrics_bearer_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+    }
+
+    /// Whether the metrics endpoint and HTTP metrics middleware are active:
+    /// `METRICS_ENABLED` must be true and a non-empty bearer token configured.
+    pub fn metrics_active(&self) -> bool {
+        self.metrics_token().is_some()
     }
 
     /// Whether WebPush registration is available. Both the public and private
@@ -227,6 +274,8 @@ impl ApiConfig {
             api_request_log_enabled: false,
             api_request_log_retention_days: DEFAULT_API_REQUEST_LOG_RETENTION_DAYS,
             api_request_log_queue_capacity: DEFAULT_API_REQUEST_LOG_QUEUE_CAPACITY,
+            metrics_enabled: false,
+            metrics_bearer_token: None,
             public_base_url: None,
             webpush_public_key: None,
             webpush_private_key: None,
@@ -341,6 +390,24 @@ pub(crate) fn parse_request_log_env(
     ))
 }
 
+/// Resolve Prometheus metrics settings from raw environment values.
+/// `METRICS_ENABLED` defaults to `true`; an empty or whitespace-only
+/// `METRICS_BEARER_TOKEN` is treated as unset (the endpoint returns 404).
+pub(crate) fn parse_metrics_env(
+    enabled_raw: Option<&str>,
+    token_raw: Option<&str>,
+) -> Result<(bool, Option<String>)> {
+    let enabled = match enabled_raw {
+        Some(raw) => parse_env_bool("METRICS_ENABLED", raw)?,
+        None => true,
+    };
+    let token = token_raw
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    Ok((enabled, token))
+}
+
 fn parse_env_bool(name: &str, raw: &str) -> Result<bool> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Ok(true),
@@ -414,6 +481,8 @@ mod tests {
             api_request_log_enabled: _,
             api_request_log_retention_days: _,
             api_request_log_queue_capacity: _,
+            metrics_enabled: _,
+            metrics_bearer_token: _,
             public_base_url: _,
             webpush_public_key: _,
             webpush_private_key: _,
@@ -456,6 +525,7 @@ mod tests {
             "api_request_log_enabled",
             "api_request_log_retention_days",
             "api_request_log_queue_capacity",
+            "metrics_enabled",
         ] {
             assert!(
                 debug.contains(field),
@@ -551,7 +621,79 @@ mod tests {
         assert!(!config.api_request_log_enabled);
         assert_eq!(config.api_request_log_retention_days, 30);
         assert_eq!(config.api_request_log_queue_capacity, 1024);
+        assert!(!config.metrics_enabled);
+        assert_eq!(config.metrics_bearer_token, None);
+        assert!(!config.metrics_active());
         assert!(!format!("{config:?}").contains("rf_dev_password"));
+    }
+
+    #[test]
+    fn metrics_config_parses_env_defaults_and_handles_empty_token() {
+        assert_eq!(
+            parse_metrics_env(None, None).expect("defaults"),
+            (true, None)
+        );
+        assert_eq!(
+            parse_metrics_env(Some("false"), Some("s3cret-token")).expect("explicit"),
+            (false, Some("s3cret-token".to_string()))
+        );
+        assert_eq!(
+            parse_metrics_env(Some("0"), Some("   ")).expect("blank token"),
+            (false, None)
+        );
+        assert_eq!(
+            parse_metrics_env(None, Some("  padded-token \n")).expect("trimmed token"),
+            (true, Some("padded-token".to_string()))
+        );
+        for raw in ["1", "true", "TRUE", "yes", "on"] {
+            assert!(
+                parse_metrics_env(Some(raw), None).expect("true value").0,
+                "{raw} must enable metrics"
+            );
+        }
+        for raw in ["0", "false", "FALSE", "no", "off"] {
+            assert!(
+                !parse_metrics_env(Some(raw), None).expect("false value").0,
+                "{raw} must disable metrics"
+            );
+        }
+        let error = parse_metrics_env(Some("maybe"), None).expect_err("invalid boolean");
+        assert!(error.to_string().contains("METRICS_ENABLED"));
+
+        let mut config = ApiConfig::for_test();
+        config.metrics_enabled = true;
+        assert!(!config.metrics_active(), "no token disables the endpoint");
+        assert_eq!(config.metrics_token(), None);
+        config.metrics_bearer_token = Some("  ".to_string());
+        assert!(
+            !config.metrics_active(),
+            "blank token disables the endpoint"
+        );
+        assert_eq!(config.metrics_token(), None);
+        config.metrics_bearer_token = Some("  token  ".to_string());
+        assert!(config.metrics_active());
+        assert_eq!(config.metrics_token(), Some("token"));
+        config.metrics_enabled = false;
+        assert!(!config.metrics_active(), "disabled flag wins");
+        assert_eq!(config.metrics_token(), None);
+    }
+
+    #[test]
+    fn api_config_debug_redacts_metrics_bearer_token() {
+        let token = "METRICS_SUPERSECRET_TOKEN_VALUE";
+        let config = ApiConfig {
+            metrics_enabled: true,
+            metrics_bearer_token: Some(token.to_string()),
+            ..ApiConfig::for_test()
+        };
+        let debug = format!("{config:?}");
+        assert!(debug.contains("<redacted>"));
+        assert!(debug.contains("metrics_enabled"));
+        assert!(
+            !debug.contains(token),
+            "Debug must not expose the metrics token"
+        );
+        assert!(!debug.contains("SUPERSECRET"));
     }
 
     #[test]

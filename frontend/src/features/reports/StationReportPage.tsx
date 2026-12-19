@@ -559,6 +559,7 @@ export function StationReportPage() {
   const {
     data: station,
     isPending,
+    isSuccess: stationLoaded,
     isError,
     error,
     refetch,
@@ -568,7 +569,7 @@ export function StationReportPage() {
     isPending: nearbyPending,
     isError: nearbyError,
     refetch: refetchNearby,
-  } = useNearby(stationId, asOf === null)
+  } = useNearby(stationId, asOf === null && stationLoaded)
 
   const fallbackTo = mapHref({
     station: stationId ?? '',

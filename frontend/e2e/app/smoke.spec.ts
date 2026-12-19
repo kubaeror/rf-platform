@@ -376,6 +376,35 @@ test.describe('fixture route smoke and axe', () => {
     await expectNoHorizontalOverflow(page)
     await expectNoSeriousAxeViolations(page)
 
+    const downloadPromise = page.waitForEvent('download')
+    await drawer.getByRole('button', { name: 'Eksportuj .ics' }).click()
+    const download = await downloadPromise
+    expect(download.suggestedFilename()).toBe(
+      'rf-passes-25544-20261214.ics',
+    )
+    await expect(page.getByText('Wyeksportowano plik .ics.')).toBeVisible()
+    await page.mouse.move(0, 0)
+    await expect(page.getByText('Wyeksportowano plik .ics.')).toHaveCount(0, {
+      timeout: 10_000,
+    })
+
+    await drawer.getByRole('button', { name: 'Przypomnij o przelotach' }).click()
+    const reminder = page.getByRole('dialog', { name: 'Nowy watchdog' })
+    await expect(reminder).toBeVisible()
+    await expect(reminder.getByTestId('watchdog-satellite-target')).toHaveText(
+      'ISS · NORAD 25544',
+    )
+    await expect(
+      reminder.getByLabel('Szerokość geograficzna obserwatora'),
+    ).toHaveValue('52.2297')
+    await expect(
+      reminder.getByLabel('Długość geograficzna obserwatora'),
+    ).toHaveValue('21.0122')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await reminder.getByRole('button', { name: 'Anuluj' }).click()
+    await expect(reminder).toHaveCount(0)
+
     await drawer.getByRole('button', { name: 'Zamknij' }).click()
     await expect(page.getByRole('dialog', { name: 'ISS' })).toHaveCount(0)
     await expect(page).not.toHaveURL(/[?&]sat=/)
@@ -489,6 +518,74 @@ test.describe('fixture route smoke and axe', () => {
     await expect(page.getByTestId('analytics-card-stations')).toContainText(
       '12',
     )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
+  test('analytics shows derived BTS analytics and county choropleth toggle/selection', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/analytics')
+    await waitForRouteReady(page, { heading: 'Pokrycie' })
+
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'BTS (warstwa pochodna)' }),
+    ).toBeVisible()
+    await expect(page.getByTestId('bts-card-sites')).toContainText('3')
+    await expect(page.getByTestId('bts-analytics-attribution')).toContainText(
+      'CC BY-SA 4.0',
+    )
+    await expect(page.getByTestId('bts-analytics-attribution')).toContainText(
+      'pochodna',
+    )
+    await expect(page.getByTestId('bts-analytics-link')).toHaveAttribute(
+      'href',
+      '/bts',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByRole('radio', { name: 'Powiaty' }).click()
+    await expect(page).toHaveURL(/\/analytics\?regionLevel=2$/)
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Choroplet powiatów' }),
+    ).toBeVisible()
+    await expect(
+      page.getByRole('img', { name: /Mapa pokrycia powiatów/ }),
+    ).toBeVisible()
+    await expect(page.getByTestId('choropleth-region-1465')).toBeVisible()
+    await expect(
+      page.getByTestId('choropleth-region-list'),
+    ).toHaveAttribute('aria-label', 'Powiaty na mapie')
+
+    await page
+      .getByTestId('choropleth-region-list')
+      .getByRole('button', { name: /Warszawa/ })
+      .click()
+    await expect(page).toHaveURL(/\/analytics\?region=1465&regionLevel=2$/)
+    await expect(page.getByTestId('analytics-filter-count')).toContainText(
+      'Wyniki: 4 stacji, 8 kanałów',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByRole('button', { name: 'Wyczyść wybór regionu' }).click()
+    await expect(page).toHaveURL(/\/analytics\?regionLevel=2$/)
+    await page.getByRole('radio', { name: 'Województwa' }).click()
+    await expect(page).toHaveURL(/\/analytics$/)
+    await expect(
+      page.getByRole('img', { name: /Mapa pokrycia województw/ }),
+    ).toBeVisible()
+
+    await gotoFixture(page, '/analytics?regionLevel=3')
+    await expect(page).toHaveURL(/\/analytics$/)
+    await expect(
+      page.getByRole('img', { name: /Mapa pokrycia województw/ }),
+    ).toBeVisible()
     await expectNoHorizontalOverflow(page)
     await expectNoSeriousAxeViolations(page)
     issues.expectClean()

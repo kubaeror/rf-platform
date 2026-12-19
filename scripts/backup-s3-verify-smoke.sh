@@ -217,6 +217,18 @@ fi
 exit 0
 SH
 chmod 0755 "$fake_bin/pg_dump" "$fake_bin/pg_restore"
+# Offline smoke does not exercise backup_runs status insertion; fail fast so
+# lib-status logs its fail-open warning without touching a real database or
+# pulling a Docker client image.
+cat >"$fake_bin/psql" <<'SH'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "--version" ]]; then
+  echo "psql (PostgreSQL) 18.0"
+  exit 0
+fi
+exit 1
+SH
+chmod 0755 "$fake_bin/psql"
 
 run_postgis() {
   local mode="$1" delta="$2" reject="$3" require="$4" lock="${5:-0}" reject_mode="${6:-0}"

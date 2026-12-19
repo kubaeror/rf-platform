@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { toast } from 'sonner'
 
 import {
   DataTable,
@@ -10,7 +11,10 @@ import { QueryState } from '@/components/data/query-state'
 import { Button } from '@/components/ui/button'
 import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { ApiError } from '@/lib/api'
+import { WatchdogDialog } from '@/features/watchdogs/WatchdogDialog'
+import { saveBlob } from '@/features/export/download'
+import { ApiError, apiDownload } from '@/lib/api'
+import { apiErrorMessage } from '@/lib/apiErrors'
 import { formatBearing } from '@/lib/format'
 import type { SatellitePass } from '@/types/api'
 
@@ -33,6 +37,7 @@ import {
   formatPassDateTime,
   formatPassDuration,
   formatSatelliteCoordinateInput,
+  isSatelliteNoTleError,
   validateSatellitePassForm,
   type SatellitePassFormErrors,
   type SatellitePassRequest,
@@ -95,7 +100,20 @@ function sameRequest(
   )
 }
 
-export function SatellitePassesPanel({ noradId }: { noradId: number }) {
+function parseObserverCoordinate(raw: string): number | null {
+  const value = Number(raw.trim().replace(',', '.'))
+  return Number.isFinite(value) ? value : null
+}
+
+export function SatellitePassesPanel({
+  noradId,
+  satelliteName,
+  onReminderCreated,
+}: {
+  noradId: number
+  satelliteName?: string
+  onReminderCreated?: () => void
+}) {
   const [lat, setLat] = useState(String(DEFAULT_OBSERVER_LAT))
   const [lon, setLon] = useState(String(DEFAULT_OBSERVER_LON))
   const [hours, setHours] = useState(String(DEFAULT_PASS_HOURS))
@@ -107,6 +125,8 @@ export function SatellitePassesPanel({ noradId }: { noradId: number }) {
   const [locating, setLocating] = useState(false)
   const [geoStatus, setGeoStatus] = useState<string | null>(null)
   const [geoError, setGeoError] = useState<string | null>(null)
+  const [exporting, setExporting] = useState(false)
+  const [reminderOpen, setReminderOpen] = useState(false)
   const mountedRef = useRef(true)
 
   useEffect(() => {
@@ -152,6 +172,10 @@ export function SatellitePassesPanel({ noradId }: { noradId: number }) {
   }
 
   function handleUseLocation() {
+    if (locating) {
+      return
+    }
+
     setGeoError(null)
     setGeoStatus(null)
 
@@ -217,11 +241,64 @@ export function SatellitePassesPanel({ noradId }: { noradId: number }) {
     }
   }
 
+  function handleExportIcs() {
+    const validation = validateSatellitePassForm(noradId, {
+      lat,
+      lon,
+      hours,
+      minElevationDeg,
+    })
+    setErrors(validation.errors)
+    if (!validation.request) {
+      return
+    }
+
+    const request = validation.request
+    setExporting(true)
+    void apiDownload(
+      `/api/v1/satellites/${noradId}/passes.ics`,
+      {
+        lat: request.lat,
+        lon: request.lon,
+        hours: request.hours,
+        min_elevation_deg: request.minElevationDeg,
+      },
+      { accept: 'text/calendar' },
+    )
+      .then(({ blob, filename }) => {
+        saveBlob(blob, filename)
+        toast.success('Wyeksportowano plik .ics.')
+      })
+      .catch((exportError: unknown) => {
+        toast.error(
+          apiErrorMessage(
+            exportError,
+            'Nie udało się wyeksportować plików .ics.',
+          ),
+        )
+      })
+      .finally(() => {
+        if (mountedRef.current) {
+          setExporting(false)
+        }
+      })
+  }
+
+  const parsedObserverLat = parseObserverCoordinate(lat)
+  const parsedObserverLon = parseObserverCoordinate(lon)
+  const currentObserver =
+    parsedObserverLat !== null &&
+    parsedObserverLon !== null &&
+    parsedObserverLat >= -90 &&
+    parsedObserverLat <= 90 &&
+    parsedObserverLon >= -180 &&
+    parsedObserverLon <= 180
+      ? { lat: parsedObserverLat, lon: parsedObserverLon }
+      : { lat: DEFAULT_OBSERVER_LAT, lon: DEFAULT_OBSERVER_LON }
+
   const apiError = error instanceof ApiError ? error : null
   const noTle =
-    isError &&
-    submitted !== null &&
-    (apiError?.code === 'satellite_has_no_tle' || apiError?.status === 422)
+    isError && submitted !== null && isSatelliteNoTleError(error)
   const notFound =
     isError && submitted !== null && apiError?.status === 404
   const passes = data?.passes ?? []
@@ -299,6 +376,7 @@ export function SatellitePassesPanel({ noradId }: { noradId: number }) {
             type="button"
             variant="outline"
             size="sm"
+            disabled={locating}
             aria-busy={locating || undefined}
             onClick={handleUseLocation}
           >
@@ -373,8 +451,24 @@ export function SatellitePassesPanel({ noradId }: { noradId: number }) {
           </Field>
         </div>
 
-        <div>
+        <div className="flex min-w-0 flex-wrap gap-2">
           <Button type="submit">Oblicz przeloty</Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={handleExportIcs}
+            disabled={exporting}
+            aria-busy={exporting || undefined}
+          >
+            Eksportuj .ics
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setReminderOpen(true)}
+          >
+            Przypomnij o przelotach
+          </Button>
         </div>
       </form>
 
@@ -423,6 +517,19 @@ export function SatellitePassesPanel({ noradId }: { noradId: number }) {
           </div>
         </QueryState>
       )}
+
+      {reminderOpen ? (
+        <WatchdogDialog
+          open={reminderOpen}
+          initialSatellite={{
+            noradId,
+            name: satelliteName?.trim() || String(noradId),
+            observer: currentObserver,
+          }}
+          onOpenChange={setReminderOpen}
+          onCreated={onReminderCreated}
+        />
+      ) : null}
     </section>
   )
 }

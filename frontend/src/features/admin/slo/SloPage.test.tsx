@@ -8,6 +8,7 @@ import { RequireAdmin } from '@/features/auth/RequireAdmin'
 import { RequireAuth } from '@/features/auth/RequireAuth'
 import { SloPage } from '@/features/admin/slo/SloPage'
 import { SLO_BACKUP_STATUS_NOTE, SLO_SOURCES_NOTE } from '@/features/admin/slo/slo'
+import { formatDateTime } from '@/lib/format'
 import { server } from '@/test/msw'
 import { renderApp, renderWithProviders } from '@/test/render'
 import type { SloResponse, SloSourceRow, SloWorkerRow } from '@/types/api'
@@ -148,6 +149,59 @@ function makeSlo(overrides: Partial<SloResponse> = {}): SloResponse {
         },
       ],
     },
+    backups: {
+      rpo_hours: 24,
+      stale_after_secs: 93_600,
+      postgis: {
+        kind: 'POSTGIS',
+        status: 'SUCCESS',
+        started_at: '2026-12-14T10:55:00Z',
+        finished_at: '2026-12-14T11:00:00Z',
+        age_seconds: 3600,
+        size_bytes: 1_073_741_824,
+        stale: false,
+        error: null,
+      },
+      seaweedfs: {
+        kind: 'SEAWEEDFS',
+        status: 'SUCCESS',
+        started_at: '2026-12-13T04:30:00Z',
+        finished_at: '2026-12-13T05:00:00Z',
+        age_seconds: 111_600,
+        size_bytes: 524_288_000,
+        stale: true,
+        error: null,
+      },
+      recent_runs: [
+        {
+          id: 103,
+          kind: 'POSTGIS',
+          status: 'FAILED',
+          started_at: '2026-12-14T11:30:00Z',
+          finished_at: '2026-12-14T11:31:00Z',
+          size_bytes: null,
+          error: 'upload failed',
+        },
+        {
+          id: 102,
+          kind: 'POSTGIS',
+          status: 'SUCCESS',
+          started_at: '2026-12-14T10:55:00Z',
+          finished_at: '2026-12-14T11:00:00Z',
+          size_bytes: 1_073_741_824,
+          error: null,
+        },
+        {
+          id: 101,
+          kind: 'SEAWEEDFS',
+          status: 'SUCCESS',
+          started_at: '2026-12-13T04:30:00Z',
+          finished_at: '2026-12-13T05:00:00Z',
+          size_bytes: 524_288_000,
+          error: null,
+        },
+      ],
+    },
     ...overrides,
   }
 }
@@ -186,6 +240,13 @@ function emptySlo(): SloResponse {
       running: 0,
       success_percent: null,
       recent_failures: [],
+    },
+    backups: {
+      rpo_hours: 24,
+      stale_after_secs: 93_600,
+      postgis: null,
+      seaweedfs: null,
+      recent_runs: [],
     },
   }
 }
@@ -245,13 +306,20 @@ describe('SloPage', () => {
     expect(within(ingestCard).getByText('Nieudane: 1')).toBeInTheDocument()
     expect(within(ingestCard).getByText('W toku: 1')).toBeInTheDocument()
 
+    expect(screen.getByTestId('slo-sources-section')).toHaveTextContent(
+      'Stan włączonych źródeł danych z zatwierdzoną licencją według progu świeżości.',
+    )
+    expect(screen.getByTestId('slo-sources-section')).not.toHaveTextContent(
+      /enabled|approved/i,
+    )
     expect(screen.getByTestId('slo-sources-note')).toHaveTextContent(
       SLO_SOURCES_NOTE,
     )
     expect(screen.getByTestId('slo-backup-note')).toHaveTextContent(
       SLO_BACKUP_STATUS_NOTE,
     )
-    expect(SLO_BACKUP_STATUS_NOTE).toContain('Status backupów/Healthchecks')
+    expect(SLO_BACKUP_STATUS_NOTE).toContain('26 h')
+    expect(SLO_BACKUP_STATUS_NOTE).toContain('restore drill')
 
     for (const link of [
       ['slo-sources-link', '/admin/data-status'],
@@ -315,6 +383,57 @@ describe('SloPage', () => {
     expect(failureRows[0]).toHaveTextContent('RRL')
     expect(failureRows[0]).toHaveTextContent('13.12.2026')
     expect(failureRows[0]).toHaveTextContent('download failed')
+
+    const postgisCard = screen.getByTestId('slo-backup-postgis')
+    expect(postgisCard).toHaveAttribute('data-stale', 'false')
+    expect(
+      within(postgisCard).getByRole('heading', { name: 'Backup PostGIS' }),
+    ).toBeInTheDocument()
+    expect(postgisCard).toHaveTextContent(
+      formatDateTime('2026-12-14T11:00:00Z'),
+    )
+    expect(postgisCard).toHaveTextContent('1 godz. temu')
+    expect(postgisCard).toHaveTextContent('1 GB')
+    expect(within(postgisCard).getByText('Aktualny')).toBeInTheDocument()
+
+    const seaweedfsCard = screen.getByTestId('slo-backup-seaweedfs')
+    expect(seaweedfsCard).toHaveAttribute('data-stale', 'true')
+    expect(
+      within(seaweedfsCard).getByRole('heading', {
+        name: 'Backup SeaweedFS',
+      }),
+    ).toBeInTheDocument()
+    expect(seaweedfsCard).toHaveTextContent(
+      formatDateTime('2026-12-13T05:00:00Z'),
+    )
+    expect(seaweedfsCard).toHaveTextContent('1 dzień temu')
+    expect(seaweedfsCard).toHaveTextContent('500 MB')
+    expect(
+      within(seaweedfsCard).getByText('Nieaktualny'),
+    ).toBeInTheDocument()
+
+    const backupRunsTable = screen.getByTestId('slo-backup-runs-table')
+    for (const column of [
+      'Rodzaj',
+      'Status',
+      'Rozpoczęto',
+      'Zakończono',
+      'Rozmiar',
+      'Błąd',
+    ]) {
+      expect(
+        within(backupRunsTable).getByRole('columnheader', { name: column }),
+      ).toBeInTheDocument()
+    }
+    const backupRunRows = screen.getAllByTestId('slo-backup-run-row')
+    expect(backupRunRows).toHaveLength(3)
+    expect(backupRunRows[0]).toHaveAttribute('data-status', 'FAILED')
+    expect(backupRunRows[0]).toHaveTextContent('Backup PostGIS')
+    expect(backupRunRows[0]).toHaveTextContent('Błąd')
+    expect(backupRunRows[0]).toHaveTextContent('upload failed')
+    expect(backupRunRows[1]).toHaveTextContent('Sukces')
+    expect(backupRunRows[1]).toHaveTextContent('1 GB')
+    expect(backupRunRows[2]).toHaveTextContent('Backup SeaweedFS')
   })
 
   it('renders neutral Brak danych cards, empty states, and no stale failure rows', async () => {
@@ -326,9 +445,11 @@ describe('SloPage', () => {
       'data-tone',
       'neutral',
     )
+    const sourcesCard = screen.getByTestId('slo-card-sources')
     expect(screen.getByTestId('slo-card-sources-value')).toHaveTextContent(
       'Brak danych',
     )
+    expect(within(sourcesCard).getAllByText('Brak danych')).toHaveLength(1)
     expect(screen.getByTestId('slo-card-workers')).toHaveAttribute(
       'data-tone',
       'neutral',
@@ -336,6 +457,11 @@ describe('SloPage', () => {
     expect(screen.getByTestId('slo-card-workers-value')).toHaveTextContent(
       'Brak danych',
     )
+    expect(
+      within(screen.getByTestId('slo-card-workers')).getAllByText(
+        'Brak danych',
+      ),
+    ).toHaveLength(1)
     expect(screen.getByTestId('slo-card-ingest')).toHaveAttribute(
       'data-tone',
       'neutral',
@@ -343,6 +469,11 @@ describe('SloPage', () => {
     expect(screen.getByTestId('slo-card-ingest-value')).toHaveTextContent(
       'Brak danych',
     )
+    expect(
+      within(screen.getByTestId('slo-card-ingest')).getAllByText(
+        'Brak danych',
+      ),
+    ).toHaveLength(1)
 
     expect(screen.getByText('Brak monitorowanych źródeł')).toBeInTheDocument()
     expect(screen.getByText('Brak workerów')).toBeInTheDocument()
@@ -353,6 +484,19 @@ describe('SloPage', () => {
     expect(screen.queryByTestId('slo-workers-table')).not.toBeInTheDocument()
     expect(
       screen.queryByTestId('slo-ingest-failures-table'),
+    ).not.toBeInTheDocument()
+
+    expect(screen.getByTestId('slo-backup-postgis')).toHaveTextContent(
+      'Brak zapisu backupu',
+    )
+    expect(screen.getByTestId('slo-backup-seaweedfs')).toHaveTextContent(
+      'Brak zapisu backupu',
+    )
+    expect(
+      screen.getByText('Brak zarejestrowanych przebiegów backupu.'),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByTestId('slo-backup-runs-table'),
     ).not.toBeInTheDocument()
   })
 

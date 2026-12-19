@@ -1,8 +1,8 @@
 import {
   ChevronLeft,
+  ChevronRight,
   Pause,
   Play,
-  SkipForward,
 } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 
@@ -83,6 +83,7 @@ export function TimeTravelControl({
   const [draft, setDraft] = useState(() => asOfToDate(asOf))
   const [previousAsOf, setPreviousAsOf] = useState(asOf)
   const [stepDays, setStepDays] = useState<TimeStep>(DEFAULT_TIME_STEP)
+  const pendingPlayRef = useRef<string | null>(null)
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const draftRef = useRef(draft)
   const dateInputId = useId()
@@ -104,6 +105,7 @@ export function TimeTravelControl({
 
   function handlePlaybackChange(next: string | null) {
     cancelDebounce()
+    pendingPlayRef.current = null
     setDraft(asOfToDate(next))
     onChange(next)
   }
@@ -126,6 +128,17 @@ export function TimeTravelControl({
   }
 
   useEffect(() => {
+    if (pendingPlayRef.current === null || asOf !== pendingPlayRef.current) {
+      return
+    }
+
+    pendingPlayRef.current = null
+    if (canPlay && !isPlaying) {
+      toggle()
+    }
+  }, [asOf, canPlay, isPlaying, toggle])
+
+  useEffect(() => {
     draftRef.current = draft
   }, [draft])
 
@@ -139,6 +152,7 @@ export function TimeTravelControl({
 
   function commit(next: string, debounce: boolean) {
     pause()
+    pendingPlayRef.current = null
     setDraft(asOfToDate(next))
     cancelDebounce()
 
@@ -184,8 +198,42 @@ export function TimeTravelControl({
   function handleLive() {
     cancelDebounce()
     pause()
+    pendingPlayRef.current = null
     setDraft(today())
     onChange(null)
+  }
+
+  function handlePlayToggle() {
+    if (isPlaying) {
+      cancelDebounce()
+      pendingPlayRef.current = null
+      toggle()
+      return
+    }
+
+    if (debounceRef.current !== null) {
+      const target = draftAsOf
+      cancelDebounce()
+
+      if (target === asOf) {
+        if (target < todayAsOf) {
+          toggle()
+        }
+        return
+      }
+
+      if (target >= todayAsOf) {
+        pendingPlayRef.current = null
+        onChange(target)
+        return
+      }
+
+      pendingPlayRef.current = target
+      onChange(target)
+      return
+    }
+
+    toggle()
   }
 
   function handleStepChange(value: string) {
@@ -197,6 +245,9 @@ export function TimeTravelControl({
 
   const canGoBack = offset > 0
   const canGoForward = offset < maxOffset
+  const pendingDebounce = debounceRef.current !== null
+  const canPlayNow =
+    canPlay || (pendingDebounce && draftAsOf < todayAsOf)
   const reducedMotionHintId = reducedMotion
     ? `${dateInputId}-reduced-motion`
     : undefined
@@ -249,7 +300,7 @@ export function TimeTravelControl({
           disabled={!canGoForward}
           onClick={() => handleDayStep(1)}
         >
-          <SkipForward aria-hidden="true" />
+          <ChevronRight aria-hidden="true" />
         </Button>
       </div>
 
@@ -314,17 +365,14 @@ export function TimeTravelControl({
         aria-pressed={isPlaying}
         aria-describedby={reducedMotionHintId}
         title={
-          !canPlay
+          !canPlayNow
             ? 'Wybierz datę z przeszłości, aby odtworzyć'
             : isPlaying
               ? 'Zatrzymaj'
               : 'Odtwórz'
         }
-        disabled={!canPlay}
-        onClick={() => {
-          cancelDebounce()
-          toggle()
-        }}
+        disabled={!canPlayNow}
+        onClick={handlePlayToggle}
       >
         {isPlaying ? (
           <Pause aria-hidden="true" />

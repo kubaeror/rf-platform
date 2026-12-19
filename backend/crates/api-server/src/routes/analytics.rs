@@ -74,16 +74,17 @@ pub async fn get_coverage_trends(
     ))
 }
 
-/// Voivodeship choropleth features over the same filtered coverage set.
+/// Voivodeship/county choropleth features over the same filtered coverage set.
 pub async fn get_coverage_regions(
     State(state): State<AppState>,
     Query(query): Query<CoverageQuery>,
 ) -> Result<Json<RegionChoroplethResponse>, ApiError> {
     reject_as_of(query.as_of.as_deref())?;
+    let level = parse_level(query.level.clone())?;
     let filters = parse_coverage_filters(query)?;
 
     Ok(Json(
-        analytics::load_coverage_regions(&state.db, &filters).await?,
+        analytics::load_coverage_regions(&state.db, &filters, level).await?,
     ))
 }
 
@@ -121,12 +122,22 @@ fn parse_region(value: Option<String>) -> Result<Option<RegionFilter>, ApiError>
         return Ok(Some(RegionFilter::Unassigned));
     }
 
-    if value.len() == 2 && value.bytes().all(|byte| byte.is_ascii_digit()) {
+    if (value.len() == 2 || value.len() == 4) && value.bytes().all(|byte| byte.is_ascii_digit()) {
         Ok(Some(RegionFilter::Code(value)))
     } else {
         Err(ApiError::bad_request(
-            "region must be a two-digit TERYT code or none",
+            "region must be a two- or four-digit TERYT code or none",
         ))
+    }
+}
+
+/// Boundary level for `/coverage/regions`: default 1 (voivodeships), 2
+/// (counties). Any other value is a 400.
+fn parse_level(value: Option<String>) -> Result<i16, ApiError> {
+    match normalize(value).as_deref() {
+        None | Some("1") => Ok(1),
+        Some("2") => Ok(2),
+        Some(_) => Err(ApiError::bad_request("level must be 1 or 2")),
     }
 }
 
@@ -208,6 +219,7 @@ mod tests {
             region: region.map(str::to_string),
             operator: operator.map(str::to_string),
             source: source.map(str::to_string),
+            level: None,
             as_of: None,
         }
     }
@@ -236,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn region_filter_accepts_two_digits_or_none() {
+    fn region_filter_accepts_two_or_four_digits_or_none() {
         assert_eq!(
             parse_region(Some("14".to_string())).expect("number"),
             Some(RegionFilter::Code("14".to_string()))
@@ -246,17 +258,38 @@ mod tests {
             Some(RegionFilter::Code("02".to_string()))
         );
         assert_eq!(
+            parse_region(Some("1465".to_string())).expect("county"),
+            Some(RegionFilter::Code("1465".to_string()))
+        );
+        assert_eq!(
+            parse_region(Some(" 0221 ".to_string())).expect("trimmed county"),
+            Some(RegionFilter::Code("0221".to_string()))
+        );
+        assert_eq!(
             parse_region(Some("none".to_string())).expect("unassigned"),
             Some(RegionFilter::Unassigned)
         );
         assert_eq!(parse_region(None).expect("absent"), None);
         assert_eq!(parse_region(Some("  ".to_string())).expect("blank"), None);
 
-        for invalid in ["1", "146", "NONE", "14a", "a14", "14,16"] {
+        for invalid in [
+            "1", "146", "12345", "146501", "NONE", "14a", "a14", "146a", "a146", "14,16",
+        ] {
             assert!(
                 parse_region(Some(invalid.to_string())).is_err(),
                 "{invalid}"
             );
+        }
+    }
+
+    #[test]
+    fn level_defaults_to_one_and_accepts_only_one_or_two() {
+        assert_eq!(parse_level(None).expect("default"), 1);
+        assert_eq!(parse_level(Some("  ".to_string())).expect("blank"), 1);
+        assert_eq!(parse_level(Some("1".to_string())).expect("level1"), 1);
+        assert_eq!(parse_level(Some(" 2 ".to_string())).expect("level2"), 2);
+        for invalid in ["0", "3", "2.0", "abc", "1465", "-1"] {
+            assert!(parse_level(Some(invalid.to_string())).is_err(), "{invalid}");
         }
     }
 

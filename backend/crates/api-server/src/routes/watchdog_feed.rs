@@ -205,30 +205,10 @@ fn rfc3339(timestamp: DateTime<Utc>) -> String {
     timestamp.to_rfc3339_opts(SecondsFormat::AutoSi, true)
 }
 
-/// Escape text or an attribute for XML 1.0.
-///
-/// `export::xml_escape` handles the five reserved characters; this wrapper also
-/// drops characters that are illegal in XML 1.0 (most C0 control characters,
-/// U+FFFE, U+FFFF, and surrogates, which Rust strings cannot contain). Valid
-/// whitespace (`\t`, `\n`, `\r`) and all printable Unicode are preserved.
+/// Escape text or an attribute for XML 1.0 using the shared export helper
+/// (which escapes reserved characters and drops invalid XML control chars).
 fn xml_text(value: &str) -> String {
-    let filtered: String = value
-        .chars()
-        .filter(|character| is_xml_char(*character))
-        .collect();
-    xml_escape(&filtered)
-}
-
-fn is_xml_char(character: char) -> bool {
-    matches!(
-        character,
-        '\u{9}'
-            | '\u{A}'
-            | '\u{D}'
-            | '\u{20}'..='\u{D7FF}'
-            | '\u{E000}'..='\u{FFFD}'
-            | '\u{10000}'..='\u{10FFFF}'
-    )
+    xml_escape(value)
 }
 
 fn with_base(public_base_url: Option<&str>, path: &str) -> String {
@@ -265,6 +245,15 @@ fn bts_path(site_key: &str) -> String {
     format!("/bts?site={encoded}")
 }
 
+/// Validate a NORAD catalog id as a positive integer and build the satellite
+/// detail drawer deep link. Invalid/missing ids fall back to the dashboard.
+fn satellite_path(entity_id: &str) -> String {
+    match entity_id.trim().parse::<i64>() {
+        Ok(norad_id) if norad_id > 0 => format!("/open-data/satellites?sat={norad_id}"),
+        _ => FALLBACK_FEED_PATH.to_string(),
+    }
+}
+
 /// Map an alert event entity to the same frontend deep links the watchdog bot
 /// puts in alert bodies, falling back to `/watchdogs` for TEST and unknown
 /// entities. The result is prefixed with `PUBLIC_BASE_URL` when configured.
@@ -272,10 +261,13 @@ fn alert_deep_link(public_base_url: Option<&str>, entity_type: &str, entity_id: 
     let path = match entity_type.trim().to_ascii_uppercase().as_str() {
         "STATION" | "CHANNEL" => station_path(entity_id),
         "REPEATER" => match Uuid::parse_str(entity_id.trim()) {
+            // Canonical percent-encoded colon matches the bot matcher helper
+            // and is decoded back to `repeater:<uuid>` by URLSearchParams.
             Ok(id) => format!("/map?live=repeater%3A{id}"),
             Err(_) => FALLBACK_FEED_PATH.to_string(),
         },
         "BTS_SITE" => bts_path(entity_id),
+        "SATELLITE" | "SATELLITE_PASS" => satellite_path(entity_id),
         _ => FALLBACK_FEED_PATH.to_string(),
     };
 
@@ -429,6 +421,31 @@ mod tests {
             alert_deep_link(None, "BTS_SITE", site),
             "/bts?site=uke%3A0123456789abcdef"
         );
+        assert_eq!(
+            alert_deep_link(None, "SATELLITE", "25544"),
+            "/open-data/satellites?sat=25544"
+        );
+        assert_eq!(
+            alert_deep_link(Some("https://rf.example/"), "SATELLITE_PASS", " 43013 "),
+            "https://rf.example/open-data/satellites?sat=43013"
+        );
+        for invalid in [
+            "",
+            " ",
+            "0",
+            "-25544",
+            "25544abc",
+            "25544?x=1",
+            "12.5",
+            "not-a-norad",
+            "999999999999999999999999999999",
+        ] {
+            assert_eq!(
+                alert_deep_link(Some("https://rf.example"), "SATELLITE", invalid),
+                "https://rf.example/watchdogs",
+                "invalid satellite id {invalid:?} must fall back safely"
+            );
+        }
         assert_eq!(alert_deep_link(None, "TEST", "anything"), "/watchdogs");
         assert_eq!(alert_deep_link(None, "STATION", "not-a-uuid"), "/watchdogs");
         assert_eq!(

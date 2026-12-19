@@ -11,6 +11,7 @@ import {
 } from '@/features/watchdogs/useWatchdogs'
 import {
   WATCHDOG_VALIDATION_MESSAGES,
+  WatchdogDialog,
   formatDigestHour,
   minutesToTime,
   timeToMinutes,
@@ -97,6 +98,39 @@ function searchHandler(requests: URL[] = []) {
   })
 }
 
+const SEARCH_SATELLITE = {
+  id: 'sat-1',
+  norad_cat_id: 25544,
+  name: 'ISS',
+  alt_names: 'ZARYA',
+  status: 'IN_ORBIT',
+  categories: ['active', 'amateur'],
+  tle_epoch: '2026-12-03T14:29:06Z',
+  tle_age_hours: 120.5,
+  active_transponder_count: 1,
+  has_transponders: true,
+}
+
+function satelliteSearchHandler(requests: URL[] = []) {
+  return http.get('/api/v1/satellites', ({ request }) => {
+    const url = new URL(request.url)
+    requests.push(url)
+    const q = (url.searchParams.get('q') ?? '').trim().toLowerCase()
+    const matches =
+      !q ||
+      `${SEARCH_SATELLITE.name} ${SEARCH_SATELLITE.alt_names} ${SEARCH_SATELLITE.norad_cat_id}`
+        .toLowerCase()
+        .includes(q)
+    const items = matches ? [SEARCH_SATELLITE] : []
+    return HttpResponse.json({
+      items,
+      total: items.length,
+      limit: Number(url.searchParams.get('limit') ?? 50),
+      offset: 0,
+    })
+  })
+}
+
 beforeAll(() => {
   // Radix Select/DropdownMenu/Dialog use pointer-capture and scroll APIs that
   // jsdom does not implement.
@@ -161,6 +195,7 @@ function installPushSupport() {
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   restorePushSupport()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -196,6 +231,10 @@ function makeWatchdog(overrides: Partial<WatchdogSummary> = {}): WatchdogSummary
     station_name: null,
     bts_site_key: null,
     bts_operator_key: null,
+    satellite_norad_id: null,
+    satellite_name: null,
+    satellite_min_elevation_deg: 10,
+    satellite_notify_before_min: 15,
     freq_min_hz: null,
     freq_max_hz: null,
     event_types: ['STATION_NEW', 'CHANNEL_CHANGED'],
@@ -1516,13 +1555,14 @@ describe('WatchdogsPage', () => {
     expect(posted).toBeNull()
   })
 
-  it('labels_and_groups_cover_all_thirteen_event_types', () => {
-    expect(WATCHDOG_EVENT_TYPES).toHaveLength(13)
+  it('labels_and_groups_cover_all_fourteen_event_types', () => {
+    expect(WATCHDOG_EVENT_TYPES).toHaveLength(14)
     expect(
       WATCHDOG_EVENT_GROUPS.flatMap((group) => [...group.types]).sort(),
     ).toEqual([...WATCHDOG_EVENT_TYPES].sort())
     expect(WATCHDOG_EVENT_TYPES).not.toContain('TEST')
     expect(WATCHDOG_EVENT_LABELS).toMatchObject({
+      SATELLITE_PASS: 'Przelot satelity',
       BTS_NEW: 'Nowy BTS',
       BTS_CHANGED: 'Zmiana BTS',
       BTS_MATCH_CHANGED: 'Zmiana dopasowania BTS',
@@ -2254,6 +2294,13 @@ describe('WatchdogsPage', () => {
     )
 
     await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    expect(screen.queryByText(/identyfikatorze/)).not.toBeInTheDocument()
+    expect(
+      screen.getByText(/aby wyszukać stację po nazwie/),
+    ).toHaveTextContent('lokalizacji lub operatorze')
+    expect(
+      screen.getByText(/aby wyszukać stację bazową/),
+    ).toHaveTextContent('operatorze, nazwie lub numerze pozwolenia')
     await user.type(screen.getByLabelText('Nazwa'), 'Watchdog celów')
     await user.type(screen.getByLabelText('Adres docelowy'), DISCORD_WEBHOOK)
 
@@ -2448,6 +2495,135 @@ describe('WatchdogsPage', () => {
         },
       })
     })
+  })
+
+  it('debounces shared target search until 250 ms and issues one request', async () => {
+    const searchRequests: URL[] = []
+    server.use(
+      watchdogsHandler([]),
+      eventsHandler([]),
+      searchHandler(searchRequests),
+    )
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    const stationSearch = screen.getByLabelText('Stacja')
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    fireEvent.change(stationSearch, { target: { value: 'Warsz' } })
+    expect(searchRequests).toHaveLength(0)
+
+    act(() => {
+      vi.advanceTimersByTime(249)
+    })
+    expect(searchRequests).toHaveLength(0)
+
+    act(() => {
+      vi.advanceTimersByTime(1)
+    })
+    vi.useRealTimers()
+
+    await waitFor(() => {
+      expect(
+        searchRequests.filter(
+          (url) => url.searchParams.get('q') === 'Warsz',
+        ),
+      ).toHaveLength(1)
+    })
+    expect(searchRequests).toHaveLength(1)
+  })
+
+  it('debounces satellite search until 250 ms and issues one request', async () => {
+    const satelliteRequests: URL[] = []
+    server.use(
+      watchdogsHandler([]),
+      eventsHandler([]),
+      satelliteSearchHandler(satelliteRequests),
+    )
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Nowy watchdog' })
+    await user.click(
+      within(dialog).getByRole('combobox', { name: 'Tryb celu' }),
+    )
+    await user.click(
+      await screen.findByRole('option', { name: 'Przelot satelity' }),
+    )
+    const satelliteSearch = within(dialog).getByLabelText('Satelita')
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    fireEvent.change(satelliteSearch, { target: { value: 'IS' } })
+    expect(satelliteRequests).toHaveLength(0)
+
+    act(() => {
+      vi.advanceTimersByTime(249)
+    })
+    expect(satelliteRequests).toHaveLength(0)
+
+    act(() => {
+      vi.advanceTimersByTime(1)
+    })
+    vi.useRealTimers()
+
+    await waitFor(() => {
+      expect(
+        satelliteRequests.filter(
+          (url) => url.searchParams.get('q') === 'IS',
+        ),
+      ).toHaveLength(1)
+    })
+    expect(satelliteRequests).toHaveLength(1)
+  })
+
+  it('keeps the open dialog and typed values when the prefilled station label changes', async () => {
+    const user = userEvent.setup()
+    const { rerender } = renderWithProviders(
+      <WatchdogDialog
+        open
+        onOpenChange={() => {}}
+        initialStation={{ id: 'station-1', label: 'Warszawa RRL' }}
+      />,
+      { route: '/watchdogs' },
+    )
+
+    const dialog = await screen.findByRole('dialog', { name: 'Nowy watchdog' })
+    await user.type(within(dialog).getByLabelText('Nazwa'), 'Moja nazwa')
+    expect(
+      within(dialog).getByTestId('watchdog-station-target'),
+    ).toHaveTextContent('Warszawa RRL')
+
+    rerender(
+      <WatchdogDialog
+        open
+        onOpenChange={() => {}}
+        initialStation={{
+          id: 'station-1',
+          label: 'Warszawa RRL — po odświeżeniu',
+        }}
+      />,
+    )
+
+    const currentDialog = await screen.findByRole('dialog', {
+      name: 'Nowy watchdog',
+    })
+    expect(within(currentDialog).getByLabelText('Nazwa')).toHaveValue(
+      'Moja nazwa',
+    )
+    expect(
+      within(currentDialog).getByTestId('watchdog-station-target'),
+    ).toHaveTextContent(/^Warszawa RRL$/)
+    expect(
+      within(currentDialog).getByTestId('watchdog-station-target'),
+    ).not.toHaveTextContent('po odświeżeniu')
   })
 
   it('converts between HH:MM time inputs and schedule minutes', () => {
@@ -2901,5 +3077,342 @@ describe('WatchdogsPage URL prefill', () => {
     expect(screen.getByTestId('watchdogs-location-probe')).toHaveTextContent(
       /^\/watchdogs$/,
     )
+  })
+
+  it('creates a satellite watchdog from the dialog with debounced satellite search', async () => {
+    let posted: Record<string, unknown> | null = null
+    const satelliteRequests: URL[] = []
+
+    server.use(
+      watchdogsHandler([]),
+      eventsHandler([]),
+      satelliteSearchHandler(satelliteRequests),
+      http.post('/api/v1/watchdogs', async ({ request }) => {
+        posted = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json(
+          makeWatchdog({
+            name: 'Przeloty ISS',
+            satellite_norad_id: 25544,
+            satellite_name: 'ISS',
+          }),
+          { status: 201 },
+        )
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Nowy watchdog' })
+    await user.type(within(dialog).getByLabelText('Nazwa'), 'Przeloty ISS')
+    await user.type(
+      within(dialog).getByLabelText('Adres docelowy'),
+      DISCORD_WEBHOOK,
+    )
+    await user.click(
+      within(dialog).getByRole('combobox', { name: 'Tryb celu' }),
+    )
+    await user.click(
+      await screen.findByRole('option', { name: 'Przelot satelity' }),
+    )
+
+    expect(
+      within(dialog).queryByRole('checkbox', { name: 'Obszar' }),
+    ).not.toBeInTheDocument()
+    expect(
+      within(dialog).queryByRole('group', { name: 'Typy zdarzeń' }),
+    ).not.toBeInTheDocument()
+    expect(
+      within(dialog).getByLabelText('Szerokość geograficzna obserwatora'),
+    ).toHaveValue('52.2297')
+    expect(
+      within(dialog).getByLabelText('Długość geograficzna obserwatora'),
+    ).toHaveValue('21.0122')
+
+    await user.type(within(dialog).getByLabelText('Satelita'), 'IS')
+    await waitFor(
+      () => {
+        expect(satelliteRequests).toHaveLength(1)
+      },
+      { timeout: 2000 },
+    )
+    expect(satelliteRequests[0]?.pathname).toBe('/api/v1/satellites')
+    expect(satelliteRequests[0]?.searchParams.get('q')).toBe('IS')
+    expect(satelliteRequests[0]?.searchParams.get('limit')).toBe('5')
+    await user.click(
+      await within(dialog).findByRole('button', {
+        name: 'ISS · NORAD 25544',
+      }),
+    )
+    expect(
+      within(dialog).getByTestId('watchdog-satellite-target'),
+    ).toHaveTextContent('ISS · NORAD 25544')
+
+    const minElevation = within(dialog).getByLabelText(
+      'Minimalna elewacja (°)',
+    )
+    const notifyBefore = within(dialog).getByLabelText(
+      'Powiadom przed przelotem (min)',
+    )
+    expect(
+      within(dialog).getByText(
+        'Zakres: 0–180 minut; 0 = najbliższy przebieg harmonogramu.',
+      ),
+    ).toBeInTheDocument()
+    await user.clear(minElevation)
+    await user.type(minElevation, '20')
+    await user.clear(notifyBefore)
+    await user.type(notifyBefore, '30')
+
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Utwórz watchdoga' }),
+    )
+
+    await waitFor(() => {
+      expect(posted).toEqual({
+        name: 'Przeloty ISS',
+        channel_type: 'DISCORD_WEBHOOK',
+        target_endpoint: DISCORD_WEBHOOK,
+        center: { lat: 52.2297, lon: 21.0122 },
+        radius_meters: null,
+        teryt_code: null,
+        station_id: null,
+        bts_site_key: null,
+        satellite_norad_id: 25544,
+        satellite_min_elevation_deg: 20,
+        satellite_notify_before_min: 30,
+        freq_min_hz: null,
+        freq_max_hz: null,
+        event_types: ['SATELLITE_PASS'],
+        is_active: true,
+        quiet_hours_start_min: null,
+        quiet_hours_end_min: null,
+        quiet_hours_timezone: 'Europe/Warsaw',
+        digest_enabled: false,
+        digest_hour: 8,
+      })
+    })
+  })
+
+  it('validates satellite selection, observer coordinates, and ranges', async () => {
+    let posted: unknown = null
+    const satelliteRequests: URL[] = []
+
+    server.use(
+      watchdogsHandler([]),
+      eventsHandler([]),
+      satelliteSearchHandler(satelliteRequests),
+      http.post('/api/v1/watchdogs', async ({ request }) => {
+        posted = await request.json()
+        return HttpResponse.json(makeWatchdog(), { status: 201 })
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Nowy watchdog' })
+    await user.type(within(dialog).getByLabelText('Nazwa'), 'Przeloty')
+    await user.type(
+      within(dialog).getByLabelText('Adres docelowy'),
+      DISCORD_WEBHOOK,
+    )
+    await user.click(
+      within(dialog).getByRole('combobox', { name: 'Tryb celu' }),
+    )
+    await user.click(
+      await screen.findByRole('option', { name: 'Przelot satelity' }),
+    )
+
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Utwórz watchdoga' }),
+    )
+    expect(
+      await within(dialog).findByText(
+        WATCHDOG_VALIDATION_MESSAGES.satelliteRequired,
+      ),
+    ).toBeInTheDocument()
+    await waitFor(() =>
+      expect(within(dialog).getByLabelText('Satelita')).toHaveFocus(),
+    )
+
+    await user.type(within(dialog).getByLabelText('Satelita'), 'IS')
+    await user.click(
+      await within(dialog).findByRole('button', {
+        name: 'ISS · NORAD 25544',
+      }),
+    )
+
+    const lat = within(dialog).getByLabelText(
+      'Szerokość geograficzna obserwatora',
+    )
+    const lon = within(dialog).getByLabelText(
+      'Długość geograficzna obserwatora',
+    )
+    const minElevation = within(dialog).getByLabelText(
+      'Minimalna elewacja (°)',
+    )
+    const notifyBefore = within(dialog).getByLabelText(
+      'Powiadom przed przelotem (min)',
+    )
+
+    await user.clear(lat)
+    await user.type(lat, '91')
+    await user.clear(minElevation)
+    await user.type(minElevation, '91')
+    await user.clear(notifyBefore)
+    await user.type(notifyBefore, '181')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Utwórz watchdoga' }),
+    )
+    expect(
+      await within(dialog).findByText(
+        WATCHDOG_VALIDATION_MESSAGES.latitudeInvalid,
+      ),
+    ).toBeInTheDocument()
+    await waitFor(() => expect(lat).toHaveFocus())
+
+    await user.clear(lat)
+    await user.type(lat, '52.2')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Utwórz watchdoga' }),
+    )
+    expect(
+      await within(dialog).findByText(
+        WATCHDOG_VALIDATION_MESSAGES.satelliteMinElevationInvalid,
+      ),
+    ).toBeInTheDocument()
+
+    await user.clear(minElevation)
+    await user.type(minElevation, '10')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Utwórz watchdoga' }),
+    )
+    expect(
+      await within(dialog).findByText(
+        WATCHDOG_VALIDATION_MESSAGES.satelliteNotifyBeforeInvalid,
+      ),
+    ).toBeInTheDocument()
+
+    await user.clear(notifyBefore)
+    await user.type(notifyBefore, '15')
+    await user.clear(lat)
+    await user.type(lat, '999')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Utwórz watchdoga' }),
+    )
+    expect(posted).toBeNull()
+    expect(lon).toBeInTheDocument()
+  })
+
+  it('populates satellite fields when editing and keeps the satellite target on save', async () => {
+    let patched: { id: string; body: Record<string, unknown> } | null = null
+    server.use(
+      watchdogsHandler([
+        makeWatchdog({
+          id: 'watchdog-satellite',
+          name: 'Przeloty ISS',
+          center: { lat: 52.2297, lon: 21.0122 },
+          radius_meters: null,
+          satellite_norad_id: 25544,
+          satellite_name: 'ISS',
+          satellite_min_elevation_deg: 20,
+          satellite_notify_before_min: 30,
+          event_types: ['SATELLITE_PASS'],
+        }),
+      ]),
+      eventsHandler([]),
+      http.patch('/api/v1/watchdogs/:id', async ({ request, params }) => {
+        patched = {
+          id: String(params.id),
+          body: (await request.json()) as Record<string, unknown>,
+        }
+        return HttpResponse.json(makeWatchdog({ name: 'Przeloty ISS' }))
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Przeloty ISS')
+    await openAction(user, 'Przeloty ISS', 'Edytuj')
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Edytuj watchdoga',
+    })
+
+    expect(
+      within(dialog).getByRole('combobox', { name: 'Tryb celu' }),
+    ).toHaveTextContent('Przelot satelity')
+    expect(
+      within(dialog).getByTestId('watchdog-satellite-target'),
+    ).toHaveTextContent('ISS · NORAD 25544')
+    expect(
+      within(dialog).getByLabelText('Minimalna elewacja (°)'),
+    ).toHaveValue('20')
+    expect(
+      within(dialog).getByLabelText('Powiadom przed przelotem (min)'),
+    ).toHaveValue('30')
+    expect(
+      within(dialog).getByLabelText('Szerokość geograficzna obserwatora'),
+    ).toHaveValue('52.2297')
+    expect(
+      within(dialog).queryByRole('checkbox', { name: 'Obszar' }),
+    ).not.toBeInTheDocument()
+
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Zapisz zmiany' }),
+    )
+    await waitFor(() => expect(patched).not.toBeNull())
+    const saved = patched as {
+      id: string
+      body: Record<string, unknown>
+    } | null
+    expect(saved?.id).toBe('watchdog-satellite')
+    expect(saved?.body).toMatchObject({
+      center: { lat: 52.2297, lon: 21.0122 },
+      radius_meters: null,
+      satellite_norad_id: 25544,
+      satellite_min_elevation_deg: 20,
+      satellite_notify_before_min: 30,
+      event_types: ['SATELLITE_PASS'],
+      station_id: null,
+      bts_site_key: null,
+      teryt_code: null,
+      freq_min_hz: null,
+      freq_max_hz: null,
+    })
+  })
+
+  it('renders a satellite pass summary link on /watchdogs', async () => {
+    server.use(
+      watchdogsHandler([
+        makeWatchdog({
+          center: { lat: 52.2297, lon: 21.0212 },
+          radius_meters: null,
+          satellite_norad_id: 25544,
+          satellite_name: 'ISS',
+          satellite_min_elevation_deg: 10,
+          satellite_notify_before_min: 15,
+          event_types: ['SATELLITE_PASS'],
+        }),
+      ]),
+      eventsHandler([]),
+    )
+
+    renderPage()
+
+    const row = await screen.findByTestId('watchdog-row')
+    const link = within(row).getByRole('link', {
+      name: 'Przeloty: ISS (min. 10°, 15 min przed)',
+    })
+    expect(link).toHaveAttribute('href', '/open-data/satellites?sat=25544')
+    expect(within(row).getByText('Przelot satelity')).toBeInTheDocument()
+    expect(within(row).queryByText(/Obszar/)).not.toBeInTheDocument()
   })
 })

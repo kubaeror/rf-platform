@@ -6,6 +6,8 @@ import { server } from '@/test/msw'
 
 import {
   EXPORT_ACCEPT,
+  EXPORT_FORMATS,
+  EXPORT_FORMAT_LABELS,
   downloadExport,
   type ExportFormat,
 } from './download'
@@ -87,6 +89,26 @@ const FORMAT_CASES: readonly {
 ]
 
 describe('downloadExport', () => {
+  it('derives labels and Accept headers from the single format metadata source', () => {
+    expect(
+      EXPORT_FORMATS.map((option) => ({
+        value: option.value,
+        label: option.label,
+        accept: option.accept,
+      })),
+    ).toEqual(
+      FORMAT_CASES.map(({ format, label, accept }) => ({
+        value: format,
+        label,
+        accept,
+      })),
+    )
+    for (const option of EXPORT_FORMATS) {
+      expect(EXPORT_FORMAT_LABELS[option.value]).toBe(option.label)
+      expect(EXPORT_ACCEPT[option.value]).toBe(option.accept)
+    }
+  })
+
   it.each(FORMAT_CASES)(
     'downloads stations as $format with Accept $accept and saves the file',
     async ({ format, accept, label, extension }) => {

@@ -396,6 +396,72 @@ describe('AuditLogPage', () => {
     expect(screen.getAllByTestId('audit-entry-row')).toHaveLength(3)
   })
 
+  it('resets an invalid date draft on history navigation even when dates are unchanged', async () => {
+    server.use(auditHandler())
+
+    const { router } = renderApp({
+      route: '/admin/audit?from=2026-12-01&to=2026-12-14',
+    })
+
+    await screen.findByLabelText('Data od')
+    await waitFor(() => {
+      expect(requests).toHaveLength(1)
+    })
+    const initialKey = router.state.location.key
+    await act(async () => {
+      await router.navigate('/admin/audit?from=2026-12-01&to=2026-12-14')
+    })
+    await waitFor(() => {
+      expect(router.state.location.key).not.toBe(initialKey)
+    })
+    fireEvent.change(screen.getByLabelText('Data od'), {
+      target: { value: '2026-12-20' },
+    })
+    expect(await screen.findByTestId('audit-date-error')).toHaveTextContent(
+      AUDIT_RANGE_ERROR,
+    )
+    expect(screen.getByLabelText('Data od')).toHaveValue('2026-12-20')
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+    await waitFor(() => {
+      expect(screen.getByLabelText('Data od')).toHaveValue('2026-12-01')
+    })
+    expect(
+      screen.queryByTestId('audit-date-error'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('shows a refresh error banner while keeping cached audit rows', async () => {
+    server.use(auditHandler())
+
+    const { queryClient } = renderPage()
+    expect(await screen.findByTestId('audit-log-table')).toBeInTheDocument()
+    expect(screen.getAllByTestId('audit-entry-row')).toHaveLength(3)
+
+    server.use(
+      http.get('/api/v1/admin/audit', () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'raw refetch failure' } },
+          { status: 500 },
+        ),
+      ),
+    )
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ['admin', 'audit'] })
+    })
+
+    expect(
+      await screen.findByText(
+        'Nie udało się odświeżyć dziennika audytu. Pokazuję ostatnie znane dane.',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('audit-log-table')).toBeInTheDocument()
+    expect(screen.getAllByTestId('audit-entry-row')).toHaveLength(3)
+    expect(screen.queryByText('raw refetch failure')).not.toBeInTheDocument()
+  })
+
   it('blocks reversed date ranges with a Polish error until the range is valid', async () => {
     server.use(auditHandler())
 

@@ -1,6 +1,15 @@
-import { Bookmark, Layers, Pencil, Plus, Trash2 } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
+import {
+  Bookmark,
+  BookmarkCheck,
+  Layers,
+  Pencil,
+  Plus,
+  Trash2,
+} from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
+import { toast } from 'sonner'
 
 import { ErrorState } from '@/components/data/error-state'
 import {
@@ -26,6 +35,10 @@ import {
 import { mapHref } from '@/features/map/mapLinks'
 import { savedViewQueryFromSearch } from '@/features/map/mapSearch'
 import { useMapUiSelection } from '@/features/map/MapUiProvider'
+import {
+  PREFERENCES_QUERY_KEY,
+  useUpdatePreferences,
+} from '@/features/preferences/usePreferences'
 import { apiErrorMessage } from '@/lib/apiErrors'
 import type { SavedMapView } from '@/types/api'
 
@@ -49,6 +62,8 @@ export function MapViewsMenu() {
   const { asOf } = useMapUiSelection()
   const views = useSavedMapViews()
   const deleteView = useDeleteMapView()
+  const updatePreferences = useUpdatePreferences()
+  const queryClient = useQueryClient()
 
   const [menuOpen, setMenuOpen] = useState(false)
   const openingDialogRef = useRef(false)
@@ -56,6 +71,12 @@ export function MapViewsMenu() {
   const [renameView, setRenameView] = useState<SavedMapView | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<SavedMapView | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+
+  function restoreTriggerFocus(event: Event) {
+    event.preventDefault()
+    triggerRef.current?.focus()
+  }
 
   const savedQuery = savedViewQueryFromSearch(location.search)
   const items = views.data?.items ?? []
@@ -70,6 +91,33 @@ export function MapViewsMenu() {
   function applyPreset(preset: LayerPreset) {
     setMenuOpen(false)
     navigate(mapHref({ layers: preset.layers, asOf }))
+  }
+
+  async function setDefaultView() {
+    setMenuOpen(false)
+    const query = savedViewQueryFromSearch(location.search)
+
+    try {
+      await updatePreferences.mutateAsync({
+        default_map_query: query || null,
+      })
+      await queryClient.invalidateQueries({
+        queryKey: PREFERENCES_QUERY_KEY,
+        refetchType: 'none',
+      })
+      toast.success(
+        query
+          ? 'Ustawiono domyślny widok mapy.'
+          : 'Wyczyszczono domyślny widok mapy.',
+      )
+    } catch (error) {
+      toast.error(
+        apiErrorMessage(
+          error,
+          'Nie udało się ustawić domyślnego widoku mapy.',
+        ),
+      )
+    }
   }
 
   async function confirmDelete() {
@@ -93,6 +141,7 @@ export function MapViewsMenu() {
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen} modal={false}>
         <DropdownMenuTrigger asChild>
           <Button
+            ref={triggerRef}
             type="button"
             variant="secondary"
             size="sm"
@@ -189,6 +238,15 @@ export function MapViewsMenu() {
             <Plus aria-hidden="true" />
             Zapisz bieżący widok
           </DropdownMenuItem>
+          <DropdownMenuItem
+            disabled={updatePreferences.isPending}
+            onSelect={() => {
+              void setDefaultView()
+            }}
+          >
+            <BookmarkCheck aria-hidden="true" />
+            Ustaw jako domyślny widok mapy
+          </DropdownMenuItem>
 
           <DropdownMenuSeparator />
           <DropdownMenuLabel>Presety warstw</DropdownMenuLabel>
@@ -208,6 +266,7 @@ export function MapViewsMenu() {
         open={saveOpen}
         onOpenChange={setSaveOpen}
         query={savedQuery}
+        onCloseAutoFocus={restoreTriggerFocus}
       />
 
       <SaveViewDialog
@@ -218,6 +277,7 @@ export function MapViewsMenu() {
           }
         }}
         view={renameView}
+        onCloseAutoFocus={restoreTriggerFocus}
       />
 
       <AlertDialog
@@ -229,7 +289,7 @@ export function MapViewsMenu() {
           }
         }}
       >
-        <AlertDialogContent>
+        <AlertDialogContent onCloseAutoFocus={restoreTriggerFocus}>
           <AlertDialogHeader>
             <AlertDialogTitle>Usuń widok</AlertDialogTitle>
             <AlertDialogDescription>

@@ -102,8 +102,27 @@ test.describe('admin SLO dashboard', () => {
       await expect(page.getByTestId(testId)).toHaveText('Zobacz szczegóły')
     }
 
-    await expect(page.getByTestId('slo-backup-note')).toHaveText(
-      'Status backupów/Healthchecks i sieci nie jest częścią API — sprawdź runbook i zewnętrzny monitoring.',
+    const postgisCard = page.getByTestId('slo-backup-postgis')
+    await expect(postgisCard).toHaveAttribute('data-stale', 'false')
+    await expect(postgisCard).toContainText('Backup PostGIS')
+    await expect(postgisCard).toContainText('1 GB')
+    await expect(postgisCard).toContainText('Aktualny')
+
+    const seaweedfsCard = page.getByTestId('slo-backup-seaweedfs')
+    await expect(seaweedfsCard).toHaveAttribute('data-stale', 'true')
+    await expect(seaweedfsCard).toContainText('Backup SeaweedFS')
+    await expect(seaweedfsCard).toContainText('500 MB')
+    await expect(seaweedfsCard).toContainText('Nieaktualny')
+
+    const backupRows = page.getByTestId('slo-backup-run-row')
+    await expect(backupRows).toHaveCount(3)
+    await expect(backupRows.first()).toContainText('Błąd')
+    await expect(backupRows.first()).toContainText('upload failed')
+    await expect(page.getByTestId('slo-backup-runs-table')).toBeVisible()
+
+    await expect(page.getByTestId('slo-backup-note')).toContainText('26 h')
+    await expect(page.getByTestId('slo-backup-note')).toContainText(
+      'restore drill',
     )
     await expectNoHorizontalOverflow(page)
     await expectNoSeriousAxeViolations(page)

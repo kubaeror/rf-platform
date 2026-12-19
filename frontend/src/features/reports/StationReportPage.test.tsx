@@ -210,7 +210,9 @@ describe('StationReportPage', () => {
     expect(screen.queryByTestId('map-shell')).not.toBeInTheDocument()
 
     expect(detailRequests.at(-1)?.searchParams.has('as_of')).toBe(false)
-    expect(nearbyRequests).toHaveLength(1)
+    await waitFor(() => {
+      expect(nearbyRequests).toHaveLength(1)
+    })
     expect(nearbyRequests[0]?.searchParams.get('radius_m')).toBe('5000')
     expect(nearbyRequests[0]?.searchParams.get('limit')).toBe('50')
 
@@ -294,6 +296,7 @@ describe('StationReportPage', () => {
 
   it('maps detail errors to Polish, retries, and hides raw error text', async () => {
     const detailRequests: URL[] = []
+    const nearbyRequests: URL[] = []
     server.use(
       detailHandler((_url, call) => {
         if (call === 1) {
@@ -309,7 +312,7 @@ describe('StationReportPage', () => {
         }
         return makeDetail()
       }, detailRequests),
-      nearbyHandler(makeNearby()),
+      nearbyHandler(makeNearby(), nearbyRequests),
     )
     const user = userEvent.setup()
 
@@ -320,6 +323,7 @@ describe('StationReportPage', () => {
       'Wystąpił błąd serwera. Spróbuj ponownie później.',
     )
     expect(alert).not.toHaveTextContent('boom secret backend')
+    expect(nearbyRequests).toHaveLength(0)
 
     await user.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
 
@@ -327,9 +331,13 @@ describe('StationReportPage', () => {
       await screen.findByRole('heading', { level: 2, name: 'Alpha FM' }),
     ).toBeInTheDocument()
     expect(detailRequests).toHaveLength(2)
+    await waitFor(() => {
+      expect(nearbyRequests).toHaveLength(1)
+    })
   })
 
-  it('shows a not-found state for a missing station', async () => {
+  it('shows a not-found state for a missing station without fetching nearby data', async () => {
+    const nearbyRequests: URL[] = []
     server.use(
       detailHandler(() =>
         HttpResponse.json(
@@ -337,6 +345,7 @@ describe('StationReportPage', () => {
           { status: 404 },
         ),
       ),
+      nearbyHandler(makeNearby(), nearbyRequests),
     )
 
     renderApp({ route: '/stations/missing/print' })
@@ -344,6 +353,63 @@ describe('StationReportPage', () => {
     expect(
       await screen.findByText('Stacja nie znaleziona'),
     ).toBeInTheDocument()
+    expect(nearbyRequests).toHaveLength(0)
+  })
+
+  it('never renders unsafe source_url values as links in sources or nearby items', async () => {
+    const unsafeUrls = [
+      'javascript:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+    ]
+    const baseNearby = makeNearby()
+    const baseGroup = baseNearby.groups[0]!
+    const baseItem = baseGroup.items[0]!
+    server.use(
+      detailHandler(() =>
+        makeDetail({
+          sources: unsafeUrls.map((source_url, index) =>
+            makeSource({
+              source_record_id: `RRL/${index + 1}`,
+              source_url,
+            }),
+          ),
+        }),
+      ),
+      nearbyHandler(
+        makeNearby({
+          groups: [
+            {
+              ...baseGroup,
+              items: unsafeUrls.map((source_url, index) => ({
+                ...baseItem,
+                id: `cell-${index + 1}`,
+                source_url,
+              })),
+            },
+          ],
+        }),
+      ),
+    )
+
+    renderApp({ route: '/stations/station-1/print' })
+
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'Alpha FM' }),
+    ).toBeInTheDocument()
+    expect(await screen.findAllByTestId('nearby-item')).toHaveLength(2)
+
+    for (const element of Array.from(
+      document.querySelectorAll<HTMLElement>('[href]'),
+    )) {
+      const href = element.getAttribute('href') ?? ''
+      expect(href, href).not.toMatch(/^\s*(javascript|data):/i)
+    }
+    expect(
+      screen.queryByRole('link', { name: /javascript:/i }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('link', { name: /data:/i }),
+    ).not.toBeInTheDocument()
   })
 
   it('calls window.print and returns to the station view with Wróć', async () => {

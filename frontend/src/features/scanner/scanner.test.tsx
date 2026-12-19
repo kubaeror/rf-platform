@@ -11,6 +11,7 @@ import { toast } from 'sonner'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { AnalysisPanel } from '@/features/map/AnalysisPanel'
+import { PreferencesProvider } from '@/features/preferences/PreferencesProvider'
 import { MapPage } from '@/routes/MapPage'
 import { server } from '@/test/msw'
 import {
@@ -434,6 +435,45 @@ describe('ScannerPanel', () => {
       selectedStationId: 'station-1',
       panelOpen: true,
       panel: 'stations',
+    })
+  })
+
+  it('renders scan result frequencies in GHz and distances in miles from preferences', async () => {
+    server.use(
+      http.get('/api/v1/me/preferences', () =>
+        HttpResponse.json({
+          toast_enabled: true,
+          sound_enabled: false,
+          default_map_query: null,
+          frequency_unit: 'ghz',
+          distance_unit: 'mi',
+          updated_at: '2026-12-14T12:00:00Z',
+        }),
+      ),
+      scanHandler(() =>
+        page([
+          makeScanItem({
+            station: makeStation({ station_name: 'Alpha FM' }),
+            channel: makeChannel({ freq_tx_hz: 2_400_000_000 }),
+            distance_km: 12.34,
+          }),
+        ]),
+      ),
+    )
+    seedRenderedMapUi({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
+
+    const user = userEvent.setup()
+    renderWithProviders(
+      <PreferencesProvider>
+        <ScannerPanel />
+      </PreferencesProvider>,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Skanuj' }))
+
+    await waitFor(() => {
+      expect(screen.getByText('2,4 GHz')).toBeInTheDocument()
+      expect(screen.getByText('7,7 mi')).toBeInTheDocument()
     })
   })
 

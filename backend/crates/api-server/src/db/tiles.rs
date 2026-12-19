@@ -24,6 +24,11 @@ pub const CELL_SITES_MIN_ZOOM: u32 = 10;
 /// Satellite positions are only meaningful at a regional zoom.
 pub const SATELLITE_POSITIONS_MIN_ZOOM: u32 = 4;
 
+/// BTS density clusters replace individual site markers at country/regional
+/// zooms only; outside this inclusive range the layer returns an empty tile.
+pub const BTS_CLUSTERS_MIN_ZOOM: u32 = 5;
+pub const BTS_CLUSTERS_MAX_ZOOM: u32 = 9;
+
 /// A supported vector-tile layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TileLayer {
@@ -54,6 +59,7 @@ pub enum TileLayer {
     AtlasProbes,
     CellSites,
     BtsSites,
+    BtsClusters,
     SatellitePositions,
 }
 
@@ -87,6 +93,7 @@ impl TileLayer {
             Self::AtlasProbes => "atlas_probes",
             Self::CellSites => "cell_sites",
             Self::BtsSites => "bts_sites",
+            Self::BtsClusters => "bts_clusters",
             Self::SatellitePositions => "satellite_positions",
         }
     }
@@ -128,6 +135,7 @@ impl TileLayer {
                     | Self::AtlasProbes
                     | Self::CellSites
                     | Self::BtsSites
+                    | Self::BtsClusters
                     | Self::SatellitePositions
             )
     }
@@ -162,6 +170,7 @@ impl TileLayer {
             "atlas_probes" => Some(Self::AtlasProbes),
             "cell_sites" => Some(Self::CellSites),
             "bts_sites" => Some(Self::BtsSites),
+            "bts_clusters" => Some(Self::BtsClusters),
             "satellite_positions" => Some(Self::SatellitePositions),
             _ => None,
         }
@@ -265,6 +274,7 @@ pub async fn tile(
         (TileLayer::AtlasProbes, false) => CURRENT_ATLAS_PROBES_SQL,
         (TileLayer::CellSites, false) => CURRENT_CELL_SITES_SQL,
         (TileLayer::BtsSites, false) => CURRENT_BTS_SITES_SQL,
+        (TileLayer::BtsClusters, false) => CURRENT_BTS_CLUSTERS_SQL,
         (TileLayer::SatellitePositions, false) => {
             unreachable!("satellite_positions is handled before the SQL match")
         }
@@ -300,6 +310,7 @@ pub async fn tile(
             | TileLayer::AtlasProbes
             | TileLayer::CellSites
             | TileLayer::BtsSites
+            | TileLayer::BtsClusters
             | TileLayer::SatellitePositions,
             true,
         ) => {
@@ -310,6 +321,12 @@ pub async fn tile(
     };
 
     if layer == TileLayer::CellSites && coords.z < CELL_SITES_MIN_ZOOM {
+        return Ok(Vec::new());
+    }
+
+    if layer == TileLayer::BtsClusters
+        && !(BTS_CLUSTERS_MIN_ZOOM..=BTS_CLUSTERS_MAX_ZOOM).contains(&coords.z)
+    {
         return Ok(Vec::new());
     }
 
@@ -1358,6 +1375,106 @@ const CURRENT_BTS_SITES_SQL: &str = tile_sql!(
         LIMIT 5000 \
     ) \
     SELECT ST_AsMVT(features.*, 'bts_sites', 4096, 'geom') FROM features"
+);
+
+// Wave 5 Mapa 2.0 low-zoom BTS density clusters. The layer is current-only,
+// zoom-gated to 5–9 in `tile()` and gated on BTS_MATCH enabled + approved.
+// The `sites` CTE applies the same canonical visibility as `/api/v1/bts`:
+// each derived site needs a valid UKE `network_sites` member OR an active
+// `cell_sites` member while OPENCELLID is enabled + approved. EXISTS keeps
+// member joins from multiplying sites; a cell-only site disappears when
+// OPENCELLID is gated out while a site with a UKE member still clusters.
+// Sites are grouped by stable integer cell keys `floor(lon / cell)` /
+// `floor(lat / cell)` with a zoom-dependent degree cell (0.5° at z5–6, 0.1°
+// at z7–8, 0.01° at z9); the feature sits at the mean coordinate of all sites
+// in its cell. The site prefilter expands the tile bbox/radius by one cell so
+// every tile overlapping a cell sees the same complete cell contents instead
+// of double-counting a split cell with partial counts; the final centroid
+// filter assigns each cluster to the tile containing its mean coordinate.
+// Decimal grid keys use numeric arithmetic so boundary values do not drift
+// between tiles. The property set is exactly `count`: operators, keys, raw
+// payloads and other PII never reach the tile. Ordering by count then cell
+// index makes the 3,000-feature cap deterministic.
+const CURRENT_BTS_CLUSTERS_SQL: &str = tile_sql!(
+    "cluster_grid AS ( \
+        SELECT CASE WHEN $1 <= 6 THEN 0.5 \
+                    WHEN $1 <= 8 THEN 0.1 \
+                    ELSE 0.01 END AS size \
+    ), \
+    sites AS ( \
+        SELECT ST_X(bs.location::geometry)::float8 AS lon, \
+               ST_Y(bs.location::geometry)::float8 AS lat \
+        FROM bts_sites bs \
+        JOIN source_catalog bts_gate ON bts_gate.key = 'BTS_MATCH' \
+         AND bts_gate.enabled AND bts_gate.license_status = 'approved' \
+        CROSS JOIN bounds \
+        CROSS JOIN cluster_grid cell \
+        WHERE bs.location IS NOT NULL \
+          AND ( \
+              EXISTS ( \
+                  SELECT 1 \
+                  FROM bts_site_members m \
+                  JOIN network_sites n ON n.id = m.network_site_id \
+                  WHERE m.site_key = bs.site_key \
+                    AND m.source_key = 'UKE' \
+              ) \
+              OR EXISTS ( \
+                  SELECT 1 \
+                  FROM bts_site_members m \
+                  JOIN cell_sites c ON c.id = m.cell_site_id \
+                  WHERE m.site_key = bs.site_key \
+                    AND m.source_key = 'OPENCELLID' \
+                    AND c.active \
+                    AND EXISTS ( \
+                        SELECT 1 FROM source_catalog opencellid \
+                        WHERE opencellid.key = 'OPENCELLID' \
+                          AND opencellid.enabled \
+                          AND opencellid.license_status = 'approved' \
+                    ) \
+              ) \
+          ) \
+          AND ST_DWithin( \
+              bs.location, \
+              bounds.center, \
+              bounds.radius + cell.size::float8 * 160000.0 \
+          ) \
+          AND ST_Intersects( \
+              bs.location::geometry, \
+              ST_Expand(bounds.geom4326, cell.size::float8) \
+          ) \
+    ), \
+    celled AS ( \
+        SELECT floor(s.lon::numeric / cell.size)::bigint AS cx, \
+               floor(s.lat::numeric / cell.size)::bigint AS cy, \
+               s.lon, s.lat \
+        FROM sites s \
+        CROSS JOIN cluster_grid cell \
+    ), \
+    clustered AS ( \
+        SELECT cx, cy, count(*)::int AS count, \
+               avg(lon)::float8 AS lon, avg(lat)::float8 AS lat \
+        FROM celled \
+        GROUP BY cx, cy \
+    ), \
+    features AS ( \
+        SELECT c.count, \
+               ST_AsMVTGeom( \
+                   ST_Transform( \
+                       ST_SetSRID(ST_MakePoint(c.lon, c.lat), 4326), 3857 \
+                   ), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM clustered c CROSS JOIN bounds \
+        WHERE ST_DWithin( \
+                  ST_SetSRID(ST_MakePoint(c.lon, c.lat), 4326)::geography, \
+                  bounds.center, bounds.radius \
+              ) \
+          AND ST_Intersects( \
+                  ST_SetSRID(ST_MakePoint(c.lon, c.lat), 4326), bounds.geom4326 \
+              ) \
+        ORDER BY c.count DESC, c.cy, c.cx \
+        LIMIT 3000 \
+    ) \
+    SELECT ST_AsMVT(features.*, 'bts_clusters', 4096, 'geom') FROM features"
 );
 
 fn query_error(layer: TileLayer, error: sqlx::Error) -> ApiError {

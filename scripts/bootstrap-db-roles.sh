@@ -272,6 +272,43 @@ GRANT SELECT, INSERT, DELETE ON TABLE api_request_log TO rf_api;
 GRANT SELECT ON TABLE api_request_log TO rf_backup;
 REVOKE ALL ON TABLE api_request_log FROM
     rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0054 notification center: alert_events is the watchdog-owned alert outbox.
+-- rf_api may read it and update ONLY the per-user read_at/dismissed_at columns
+-- (never table-level UPDATE, INSERT, DELETE, or other columns); rf_watchdog
+-- keeps its existing DML including INSERT; rf_backup gets SELECT; all other
+-- service roles and PUBLIC are denied. user_preferences is API-owned DML with
+-- rf_backup SELECT and explicit denials for every other service role/PUBLIC.
+REVOKE ALL ON TABLE alert_events FROM PUBLIC;
+REVOKE ALL ON TABLE alert_events FROM rf_api;
+GRANT SELECT ON TABLE alert_events TO rf_api;
+GRANT UPDATE (read_at, dismissed_at) ON TABLE alert_events TO rf_api;
+REVOKE ALL ON TABLE alert_events FROM
+    rf_ingestor, rf_live, rf_maint, rf_bts_matcher;
+REVOKE ALL ON TABLE user_preferences FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE user_preferences TO rf_api;
+GRANT SELECT ON TABLE user_preferences TO rf_backup;
+REVOKE ALL ON TABLE user_preferences FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0057 backup_runs is append-only backup status history. The generic rf_api
+-- DML loop above is narrowed to SELECT only (used by /admin/slo and /metrics);
+-- rf_backup gets SELECT + INSERT with no UPDATE/DELETE/TRUNCATE and still
+-- writes no other table; every other service role and PUBLIC are denied on
+-- the table and its sequence.
+REVOKE ALL ON TABLE backup_runs FROM PUBLIC;
+REVOKE ALL ON TABLE backup_runs FROM rf_api;
+GRANT SELECT ON TABLE backup_runs TO rf_api;
+GRANT SELECT, INSERT ON TABLE backup_runs TO rf_backup;
+REVOKE ALL ON TABLE backup_runs FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0058 feature_flags is API-owned operational state: rf_api DML for the
+-- admin flags API and flag middleware/config endpoint, rf_backup SELECT,
+-- PUBLIC and every other service role denied. The generic loops cover the
+-- same matrix; the explicit statements keep the contract visible here too.
+REVOKE ALL ON TABLE feature_flags FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE feature_flags TO rf_api;
+GRANT SELECT ON TABLE feature_flags TO rf_backup;
+REVOKE ALL ON TABLE feature_flags FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
 -- PostGIS gives PUBLIC SELECT on its informational catalog views. They are
 -- not part of any service role's matrix; rf_api/rf_backup get their grants
 -- from the relation loops above.
@@ -328,8 +365,10 @@ TO rf_live;
 GRANT SELECT ON TABLE worker_catalog TO rf_live;
 GRANT SELECT, INSERT, DELETE ON TABLE worker_runs TO rf_live;
 
--- rf_watchdog: owns alert state and reads the history streams and current
--- station rows it matches. Runtime only reads worker_heartbeats and history.
+-- rf_watchdog: owns alert state and reads the history streams, current
+-- station rows it matches, and satellite TLEs for pass reminders. Runtime
+-- only reads worker_heartbeats and history. Migration 0055 grants SELECT on
+-- satellites (never TLE output; the bot only predicts passes).
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     watchdogs,
     alert_events,
@@ -343,7 +382,8 @@ GRANT SELECT ON TABLE
     live_repeaters,
     ingest_runs,
     stations,
-    bts_site_events
+    bts_site_events,
+    satellites
 TO rf_watchdog;
 
 -- rf_backup: read-only access for pg_dump, including materialized views.
@@ -432,6 +472,13 @@ REVOKE ALL ON SEQUENCE admin_audit_log_id_seq FROM
 REVOKE ALL ON SEQUENCE api_request_log_id_seq FROM PUBLIC;
 REVOKE ALL ON SEQUENCE api_request_log_id_seq FROM
     rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0057 backup_runs_id_seq is only used by rf_backup's append-only status
+-- INSERT (USAGE) and pg_dump sequence-state read (SELECT). Revoke the generic
+-- sequence grant from every other service role and PUBLIC.
+REVOKE ALL ON SEQUENCE backup_runs_id_seq FROM PUBLIC;
+REVOKE ALL ON SEQUENCE backup_runs_id_seq FROM
+    rf_api, rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+GRANT USAGE, SELECT ON SEQUENCE backup_runs_id_seq TO rf_backup;
 
 -- The history trigger functions stay exactly as migrations 0007 and 0011
 -- define them: SECURITY INVOKER. rf_ingestor holds INSERT on the derived
@@ -456,6 +503,44 @@ REVOKE EXECUTE ON FUNCTION public.notify_alert_event() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.notify_alert_event() TO rf_api, rf_watchdog;
 REVOKE EXECUTE ON FUNCTION public.notify_alert_event() FROM
     rf_ingestor, rf_live, rf_backup, rf_maint, rf_bts_matcher;
+-- 0059 watchdog test alert queue: narrow SECURITY DEFINER helper so rf_api
+-- can insert the fixed TEST/TEST/PENDING alert while its alert_events table
+-- grant stays SELECT plus column-level UPDATE(read_at, dismissed_at). Only
+-- rf_api may execute it; rf_watchdog keeps table DML but not this helper.
+REVOKE ALL ON FUNCTION public.queue_watchdog_test_alert(
+    uuid, uuid, text, text, text, text
+) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.queue_watchdog_test_alert(
+    uuid, uuid, text, text, text, text
+) TO rf_api;
+REVOKE ALL ON FUNCTION public.queue_watchdog_test_alert(
+    uuid, uuid, text, text, text, text
+) FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint, rf_bts_matcher;
+-- 0056 global search: rf_unaccent(text) is the IMMUTABLE expression-index
+-- wrapper around the pinned public.unaccent dictionary. Only its callers and
+-- the writers of the indexed tables may execute it (PostgreSQL evaluates
+-- expression-index functions with the writing role's privileges on
+-- INSERT/UPDATE into stations and bts_sites); every other runtime role and
+-- PUBLIC stays denied. similarity() ranks results and unaccent() backs the
+-- wrapper; grant EXECUTE for them to the search roles explicitly.
+-- The extension functions are PUBLIC-executable by default and migration
+-- 0056 is already applied, so bootstrap converges those PUBLIC grants too:
+-- PUBLIC (and unrelated service roles) are denied EXECUTE below.
+REVOKE ALL ON FUNCTION public.rf_unaccent(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.rf_unaccent(text) TO
+    rf_api, rf_ingestor, rf_bts_matcher;
+REVOKE ALL ON FUNCTION public.rf_unaccent(text) FROM
+    rf_live, rf_watchdog, rf_backup, rf_maint;
+REVOKE ALL ON FUNCTION public.unaccent(regdictionary, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.unaccent(regdictionary, text) TO
+    rf_api, rf_ingestor, rf_bts_matcher;
+REVOKE ALL ON FUNCTION public.unaccent(regdictionary, text) FROM
+    rf_live, rf_watchdog, rf_backup, rf_maint;
+REVOKE ALL ON FUNCTION public.similarity(text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.similarity(text, text) TO rf_api;
+REVOKE ALL ON FUNCTION public.similarity(text, text) FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint, rf_bts_matcher;
 SQL
 
 echo "database roles bootstrapped"

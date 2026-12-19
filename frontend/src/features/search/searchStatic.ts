@@ -23,6 +23,12 @@ const STATIC_ENTRIES: readonly StaticSearchEntry[] = [
     group: 'pages',
   },
   {
+    id: 'page-notifications',
+    label: 'Powiadomienia',
+    to: '/notifications',
+    group: 'pages',
+  },
+  {
     id: 'page-open-data',
     label: 'Dane otwarte',
     to: '/open-data',
@@ -51,6 +57,8 @@ const STATIC_ENTRIES: readonly StaticSearchEntry[] = [
   },
   { id: 'page-tools', label: 'Narzędzia', to: '/tools', group: 'pages' },
   { id: 'page-about', label: 'O platformie', to: '/about', group: 'pages' },
+  { id: 'page-changelog', label: 'Co nowego', to: '/changelog', group: 'pages' },
+  { id: 'page-settings', label: 'Ustawienia', to: '/settings', group: 'pages' },
   {
     id: 'admin-data-status',
     label: 'Status danych',
@@ -118,6 +126,13 @@ const STATIC_ENTRIES: readonly StaticSearchEntry[] = [
     id: 'admin-slo',
     label: 'SLO i zdrowie',
     to: '/admin/slo',
+    group: 'pages',
+    adminOnly: true,
+  },
+  {
+    id: 'admin-flags',
+    label: 'Flagi systemu',
+    to: '/admin/flags',
     group: 'pages',
     adminOnly: true,
   },

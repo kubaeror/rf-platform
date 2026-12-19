@@ -1,8 +1,8 @@
 //! API request log middleware, redaction, writer, and retention pruning.
 //!
-//! The middleware runs outermost on the whole API router so every request
-//! (including public login, the public Atom feed, unauthenticated `401`s, and
-//! admin `403` denials) is observed with its final status. It only records
+//! The middleware runs as an outer layer on the whole API router so every
+//! request (including public login, the public Atom feed, unauthenticated
+//! `401`s, and admin `403` denials) is observed with its final status. It only records
 //! operational metadata: method, normalized path, redacted query string and
 //! sorted query key names, status, duration, optional `Content-Length`,
 //! trusted-proxy client IP, truncated User-Agent, and the authenticated actor
@@ -42,6 +42,8 @@ use crate::config::clamp_request_log_retention_days;
 pub const MAX_ROUTE_CHARS: usize = 300;
 /// Maximum persisted query length (`api_request_log_query_len_chk`).
 pub const MAX_QUERY_CHARS: usize = 1000;
+/// Maximum characters kept for each persisted query key name.
+pub const MAX_QUERY_KEY_CHARS: usize = 100;
 /// Maximum number of distinct query key names persisted.
 pub const MAX_QUERY_KEYS: usize = 30;
 /// Maximum persisted User-Agent length (`api_request_log_ua_len_chk`).
@@ -49,6 +51,8 @@ pub const MAX_USER_AGENT_CHARS: usize = 300;
 /// Writer batch size and timed flush interval.
 pub const WRITER_BATCH_SIZE: usize = 100;
 pub const WRITER_FLUSH_INTERVAL: Duration = Duration::from_millis(500);
+/// Upper bound on graceful-shutdown flush wait before aborting the writer.
+pub const WRITER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Pruner cadence, batch size per statement, and cap per pass.
 pub const PRUNER_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 pub const PRUNE_BATCH_SIZE: i64 = 10_000;
@@ -339,9 +343,10 @@ pub fn normalize_route(path: &str) -> String {
 /// Sensitive keys are matched case-insensitively when they contain `token`,
 /// `secret`, `password`, `passcode`, `key`, `auth`, `csrf`, or `code`, or
 /// equal `api_key`; their values become `[redacted]`. Other decoded values are
-/// kept. The joined query is truncated to 1,000 characters and key names are
-/// sorted, deduplicated, and capped at 30. An absent or empty query yields
-/// `(None, vec![])`.
+/// kept. Key names longer than [`MAX_QUERY_KEY_CHARS`] are truncated before
+/// deduplication and pair rendering. The joined query is truncated to 1,000
+/// characters and key names are sorted, deduplicated, and capped at 30. An
+/// absent or empty query yields `(None, vec![])`.
 pub fn normalize_query(raw: Option<&str>) -> (Option<String>, Vec<String>) {
     let Some(raw) = raw.filter(|value| !value.is_empty()) else {
         return (None, Vec::new());
@@ -350,11 +355,15 @@ pub fn normalize_query(raw: Option<&str>) -> (Option<String>, Vec<String>) {
     let mut pairs = Vec::new();
     let mut keys = std::collections::BTreeSet::new();
     for (key, value) in form_urlencoded::parse(raw.as_bytes()) {
-        let key = key.into_owned();
+        let raw_key = key.into_owned();
+        let sensitive = is_sensitive_query_key(&raw_key);
+        // Bound key names before deduplication and pair rendering so an
+        // oversized key cannot bypass the key cap or inflate persisted rows.
+        let key = truncate_chars(&raw_key, MAX_QUERY_KEY_CHARS);
         if !key.is_empty() {
             keys.insert(key.clone());
         }
-        let rendered_value = if is_sensitive_query_key(&key) {
+        let rendered_value = if sensitive {
             "[redacted]".to_string()
         } else {
             // form_urlencoded already decoded percent escapes and '+'.
@@ -446,6 +455,40 @@ pub async fn run_request_log_writer(
     }
 
     flush_writer_batch(&pool, &mut pending).await;
+}
+
+/// Wait for the request-log writer to drain its final batch after the channel
+/// sender has been dropped. On timeout (or a panicked task) the writer is
+/// aborted so process shutdown remains bounded. Returns `true` when the task
+/// exited normally.
+pub async fn shutdown_request_log_writer(
+    writer: &mut Option<tokio::task::JoinHandle<()>>,
+    timeout: Duration,
+) -> bool {
+    let Some(mut writer) = writer.take() else {
+        return true;
+    };
+    match tokio::time::timeout(timeout, &mut writer).await {
+        Ok(Ok(())) => true,
+        Ok(Err(error)) => {
+            tracing::error!(
+                target: "api_request_log",
+                %error,
+                "request log writer failed during shutdown"
+            );
+            false
+        }
+        Err(_) => {
+            tracing::error!(
+                target: "api_request_log",
+                timeout_ms = timeout.as_millis().min(u128::from(u64::MAX)) as u64,
+                "request log writer shutdown timed out; aborting"
+            );
+            writer.abort();
+            let _ = writer.await;
+            false
+        }
+    }
 }
 
 async fn flush_writer_batch(pool: &PgPool, pending: &mut Vec<ApiRequestLogEntry>) {
@@ -737,6 +780,55 @@ mod tests {
         sorted.sort();
         sorted.dedup();
         assert_eq!(keys, sorted);
+    }
+
+    #[test]
+    fn query_keys_truncate_oversized_names_before_dedupe_and_pairs() {
+        let shared_prefix = "k".repeat(MAX_QUERY_KEY_CHARS);
+        let long_a = format!("{shared_prefix}_a");
+        let long_b = format!("{shared_prefix}_b");
+        let unicode = "ż".repeat(150);
+        let sensitive_oversized = format!("{}_token", "t".repeat(140));
+        let raw = format!(
+            "{long_a}=one&{long_b}=two&{unicode}=trzy&{sensitive_oversized}=LEAKSECRET&q=ok"
+        );
+        let (query, keys) = normalize_query(Some(&raw));
+        let query = query.expect("query");
+
+        let expected_prefix = shared_prefix.clone();
+        let expected_sensitive: String = sensitive_oversized
+            .chars()
+            .take(MAX_QUERY_KEY_CHARS)
+            .collect();
+        assert_eq!(
+            keys,
+            vec![
+                expected_prefix.clone(),
+                unicode.chars().take(MAX_QUERY_KEY_CHARS).collect(),
+                expected_sensitive.clone(),
+                "q".to_string()
+            ]
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+        );
+        for key in &keys {
+            assert!(
+                key.chars().count() <= MAX_QUERY_KEY_CHARS,
+                "oversized key persisted: {key}"
+            );
+        }
+        assert_eq!(
+            query,
+            format!(
+                "{expected_prefix}=one&{expected_prefix}=two&{}=trzy&{expected_sensitive}=[redacted]&q=ok",
+                "ż".repeat(MAX_QUERY_KEY_CHARS)
+            )
+        );
+        assert!(!query.contains("LEAKSECRET"));
+        assert!(!query.contains("_a="));
+        assert!(!query.contains("_b="));
     }
 
     #[test]

@@ -105,8 +105,14 @@ export interface MapFilters {
   showCellSites: boolean
   /** Unified BTS layer; default off and current-state only. */
   showBtsSites: boolean
+  /** Low-zoom BTS clusters; default off, current-state only, z5–9. */
+  showBtsClusters: boolean
+  /** BTS density heatmap on the unified BTS source; default off, current only. */
+  showBtsHeatmap: boolean
   /** CelesTrak SGP4 positions; default off, current-state only, z >= 4. */
   showSatellitePositions: boolean
+  /** Data-independent Maidenhead locator overlay; default off, allowed in as_of. */
+  showMaidenheadGrid: boolean
   showLabels: boolean
 }
 
@@ -204,7 +210,10 @@ export function createDefaultMapFilters(): MapFilters {
     showAtlasProbes: false,
     showCellSites: false,
     showBtsSites: false,
+    showBtsClusters: false,
+    showBtsHeatmap: false,
     showSatellitePositions: false,
+    showMaidenheadGrid: false,
     showLabels: true,
   }
 }

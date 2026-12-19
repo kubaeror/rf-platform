@@ -1,7 +1,8 @@
 import { CalendarClock, GitCompare, Search } from 'lucide-react'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
+import { useAppConfig } from '@/features/config/useAppConfig'
 import { StationComparePanel } from '@/features/stations/StationComparePanel'
 import { MeasurePanel } from '@/features/tools/MeasurePanel'
 import { TimeTravelControl } from '@/features/time/TimeTravelControl'
@@ -9,14 +10,17 @@ import { formatAsOfLabel } from '@/features/time/date'
 import { MapViewsMenu } from '@/features/views/MapViewsMenu'
 
 import { MapLayersButton } from './LayerManager'
+import { filterExperimentalLayers } from './layerCatalog'
 import {
   useMapUiActions,
   useMapUiCompare,
+  useMapUiFilters,
   useMapUiMeasure,
   useMapUiSelection,
 } from './MapUiProvider'
 import { MapAttributionsButton } from './MapAttributions'
 import { MapControls } from './MapControls'
+import { MapSnapshotButton } from './MapSnapshotButton'
 import { MapFeatureObjectsButton } from './MapFeaturePanel'
 
 /**
@@ -31,6 +35,13 @@ import { MapFeatureObjectsButton } from './MapFeaturePanel'
  */
 export function MapShellControls() {
   const { asOf } = useMapUiSelection()
+  const filters = useMapUiFilters()
+  const { config } = useAppConfig()
+  const experimentalMapLayers = config.features.experimental_map_layers
+  const effectiveFilters = useMemo(
+    () => filterExperimentalLayers(filters, experimentalMapLayers),
+    [filters, experimentalMapLayers],
+  )
   const compare = useMapUiCompare()
   const measure = useMapUiMeasure()
   const [compareOpen, setCompareOpen] = useState(false)
@@ -57,7 +68,7 @@ export function MapShellControls() {
     >
       <div
         data-testid="map-top-left-controls"
-        className="pointer-events-none absolute top-3 left-3 z-30 flex max-w-[calc(100%-190px)] flex-col gap-2 sm:max-w-[calc(100%-227px)] md:max-w-[calc(100%-259px)]"
+        className="pointer-events-none absolute top-3 left-3 z-30 flex max-w-[calc(100%-236px)] flex-col gap-2 sm:max-w-[calc(100%-280px)] md:max-w-[calc(100%-320px)]"
       >
         <div className="flex flex-wrap items-center gap-1.5">
           <span
@@ -68,10 +79,13 @@ export function MapShellControls() {
             {formatAsOfLabel(asOf)}
           </span>
 
-          <MapLayersButton />
+          <MapLayersButton
+            legendFilters={effectiveFilters}
+            legendAsOf={asOf}
+          />
           <MapViewsMenu />
           <MapFeatureObjectsButton />
-          <MapAttributionsButton />
+          <MapAttributionsButton filters={effectiveFilters} asOf={asOf} />
         </div>
 
         <div className="pointer-events-auto flex max-h-[min(60dvh,calc(100dvh-8rem))] w-fit max-w-full flex-col gap-2 overflow-y-auto">
@@ -83,7 +97,7 @@ export function MapShellControls() {
 
       <div
         data-testid="map-search-controls"
-        className="pointer-events-auto absolute top-16 right-3 z-30 pointer-coarse:top-[4.5rem]"
+        className="pointer-events-auto absolute top-16 right-3 z-30 flex flex-col items-end gap-1.5 pointer-coarse:top-[4.5rem]"
       >
         <Button
           type="button"
@@ -96,6 +110,10 @@ export function MapShellControls() {
           <Search aria-hidden="true" />
           <span className="hidden sm:inline">Szukaj i filtruj</span>
         </Button>
+        <MapSnapshotButton
+          filters={effectiveFilters}
+          className="shadow-lg"
+        />
       </div>
 
       <div className="pointer-events-auto absolute inset-x-3 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-30 flex justify-center lg:inset-x-auto lg:bottom-4 lg:left-1/2 lg:-translate-x-1/2">

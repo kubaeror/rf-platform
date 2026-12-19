@@ -21,7 +21,7 @@ import { ErrorState } from '@/components/data/error-state'
 import { LoadingState } from '@/components/data/loading-state'
 import { MetricList, type MetricListItem } from '@/components/data/metric-list'
 import { QueryState } from '@/components/data/query-state'
-import { StatusBadge, type StatusTone } from '@/components/data/status-badge'
+import { StatusBadge } from '@/components/data/status-badge'
 import { PageHeader } from '@/components/layout/page-header'
 import { Button } from '@/components/ui/button'
 import {
@@ -37,7 +37,15 @@ import {
 } from '@/features/favorites/useFavorites'
 import { formatKp, formatSpeed } from '@/features/propagation/format'
 import { formatCount, formatDateTime } from '@/lib/format'
-import { labelOf, UNKNOWN_LABEL } from '@/lib/labels'
+import {
+  alertStatusLabel,
+  alertStatusTone,
+  freshnessLevelLabel,
+  freshnessSourceLabel,
+  freshnessStatusLabel,
+  freshnessStatusTone,
+} from '@/lib/freshnessLabels'
+import { labelOf } from '@/lib/labels'
 import { cn } from '@/lib/utils'
 import type {
   AlertEventSummary,
@@ -70,40 +78,6 @@ const SHORTCUT_LINK_CLASS =
 
 const CARD_LINK_CLASS =
   'inline-flex min-h-8 items-center rounded-md px-1 text-sm font-medium text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11'
-
-function freshnessSourceLabel(value: string): string {
-  const direct = labelOf('freshnessSource', value)
-  if (direct !== UNKNOWN_LABEL) {
-    return direct
-  }
-
-  return labelOf('freshnessSource', value.trim().toUpperCase())
-}
-
-function freshnessLevelLabel(value: string): string {
-  const direct = labelOf('dataFreshness', value)
-  if (direct !== UNKNOWN_LABEL) {
-    return direct
-  }
-
-  return labelOf('dataFreshness', value.trim().toUpperCase())
-}
-
-function alertStatusTone(status: string): StatusTone {
-  if (status === 'SENT') {
-    return 'success'
-  }
-
-  if (status === 'FAILED') {
-    return 'danger'
-  }
-
-  if (status === 'PENDING') {
-    return 'warning'
-  }
-
-  return 'neutral'
-}
 
 function DashboardCard({
   title,
@@ -213,8 +187,8 @@ const freshnessColumns: DataTableColumn<SourceFreshness>[] = [
     header: 'Status',
     mobile: 'actions',
     cell: (row) => (
-      <StatusBadge tone={row.stale ? 'danger' : 'success'}>
-        {row.stale ? 'Nieaktualne' : 'Aktualne'}
+      <StatusBadge tone={freshnessStatusTone(row.stale)}>
+        {freshnessStatusLabel(row.stale)}
       </StatusBadge>
     ),
   },
@@ -228,7 +202,7 @@ function AlertItem({ event }: { event: AlertEventSummary }) {
           {event.title || 'Zdarzenie watchdog'}
         </span>
         <StatusBadge tone={alertStatusTone(event.status)}>
-          {labelOf('alertEventStatus', event.status)}
+          {alertStatusLabel(event.status)}
         </StatusBadge>
       </div>
       <p className="text-xs break-words text-muted-foreground">
@@ -423,7 +397,8 @@ export function DashboardPage() {
           isEmpty={
             !coverage.isError &&
             coverageData !== undefined &&
-            coverageData.totals.stations === 0
+            coverageData.totals.stations === 0 &&
+            coverageData.freshness.length === 0
           }
           loading={<LoadingState variant="cards" />}
           empty={
@@ -434,38 +409,46 @@ export function DashboardPage() {
           }
         >
           {coverageData ? (
-            <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-              <KpiCard
-                testId="dashboard-kpi-stations"
-                label="Aktywne stacje"
-                value={formatCount(coverageData.totals.stations)}
-                hint="Aktywne stacje UKE"
-              />
-              <KpiCard
-                testId="dashboard-kpi-channels"
-                label="Kanały"
-                value={formatCount(coverageData.totals.channels)}
-                hint="Aktywne kanały stacji"
-              />
-              <KpiCard
-                testId="dashboard-kpi-operators"
-                label="Operatorzy"
-                value={formatCount(coverageData.totals.operators)}
-                hint="Unikalni operatorzy"
-              />
-              <KpiCard
-                testId="dashboard-kpi-fresh"
-                label="Źródła w normie"
-                value={formatCount(freshSources)}
-                hint="Źródła z aktualnym sukcesem"
-              />
-              <KpiCard
-                testId="dashboard-kpi-stale"
-                label="Przestarzałe źródła"
-                value={formatCount(staleSources)}
-                hint="Źródła po progu świeżości"
-                warn={staleSources > 0}
-              />
+            <div className="flex min-w-0 flex-col gap-3">
+              {coverage.isError ? (
+                <ErrorState
+                  message="Nie udało się odświeżyć wskaźników pokrycia. Pokazuję ostatnie znane dane."
+                  onRetry={() => coverage.refetch({ throwOnError: true })}
+                />
+              ) : null}
+              <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                <KpiCard
+                  testId="dashboard-kpi-stations"
+                  label="Aktywne stacje"
+                  value={formatCount(coverageData.totals.stations)}
+                  hint="Aktywne stacje UKE"
+                />
+                <KpiCard
+                  testId="dashboard-kpi-channels"
+                  label="Kanały"
+                  value={formatCount(coverageData.totals.channels)}
+                  hint="Aktywne kanały stacji"
+                />
+                <KpiCard
+                  testId="dashboard-kpi-operators"
+                  label="Operatorzy"
+                  value={formatCount(coverageData.totals.operators)}
+                  hint="Unikalni operatorzy"
+                />
+                <KpiCard
+                  testId="dashboard-kpi-fresh"
+                  label="Źródła w normie"
+                  value={formatCount(freshSources)}
+                  hint="Źródła z aktualnym sukcesem"
+                />
+                <KpiCard
+                  testId="dashboard-kpi-stale"
+                  label="Przestarzałe źródła"
+                  value={formatCount(staleSources)}
+                  hint="Źródła po progu świeżości"
+                  warn={staleSources > 0}
+                />
+              </div>
             </div>
           ) : null}
         </QueryState>
@@ -497,7 +480,17 @@ export function DashboardPage() {
               />
             }
           >
-            {live ? <MetricList columns={2} items={liveItems} /> : null}
+            {live ? (
+              <div className="flex min-w-0 flex-col gap-3">
+                {liveSummary.isError ? (
+                  <ErrorState
+                    message="Nie udało się odświeżyć danych na żywo. Pokazuję ostatnie znane dane."
+                    onRetry={() => liveSummary.refetch({ throwOnError: true })}
+                  />
+                ) : null}
+                <MetricList columns={2} items={liveItems} />
+              </div>
+            ) : null}
           </QueryState>
         </DashboardCard>
 
@@ -550,8 +543,8 @@ export function DashboardPage() {
         }
       >
         <QueryState
-          isPending={watchdogEvents.isPending}
-          isError={watchdogEvents.isError}
+          isPending={watchdogEvents.isPending && !watchdogEvents.data}
+          isError={watchdogEvents.isError && !watchdogEvents.data}
           error={watchdogEvents.error}
           onRetry={() => watchdogEvents.refetch({ throwOnError: true })}
           errorFallback="Nie udało się pobrać ostatnich alertów."
@@ -568,14 +561,28 @@ export function DashboardPage() {
             />
           }
         >
-          <ul
-            data-testid="dashboard-alerts-list"
-            className="flex min-w-0 flex-col gap-2"
-          >
-            {events.map((event) => (
-              <AlertItem key={event.id} event={event} />
-            ))}
-          </ul>
+          {watchdogEvents.data ? (
+            <div className="flex min-w-0 flex-col gap-3">
+              {watchdogEvents.isError ? (
+                <ErrorState
+                  message="Nie udało się odświeżyć ostatnich alertów. Pokazuję ostatnie znane dane."
+                  onRetry={() =>
+                    watchdogEvents.refetch({ throwOnError: true })
+                  }
+                />
+              ) : null}
+              {events.length > 0 ? (
+                <ul
+                  data-testid="dashboard-alerts-list"
+                  className="flex min-w-0 flex-col gap-2"
+                >
+                  {events.map((event) => (
+                    <AlertItem key={event.id} event={event} />
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
         </QueryState>
       </DashboardCard>
 
@@ -596,24 +603,38 @@ export function DashboardPage() {
           onRetry={() => favorites.refetch({ throwOnError: true })}
           errorFallback="Nie udało się pobrać ulubionych."
           isEmpty={
-            !favorites.isError && favorites.data !== undefined && favoriteItems.length === 0
+            !favorites.isError &&
+            favorites.data !== undefined &&
+            favoriteItems.length === 0
           }
           loading={<LoadingState variant="table" />}
           empty={
             <EmptyState title="Brak ulubionych — dodaj stację z karty stacji" />
           }
         >
-          <ul
-            data-testid="dashboard-favorites-list"
-            className="flex min-w-0 flex-col gap-2"
-          >
-            {favoriteItems.map((item) => (
-              <DashboardFavoriteRow
-                key={`${item.entity_type}:${item.entity_key}`}
-                item={item}
-              />
-            ))}
-          </ul>
+          {favorites.data ? (
+            <div className="flex min-w-0 flex-col gap-3">
+              {favorites.isError ? (
+                <ErrorState
+                  message="Nie udało się odświeżyć ulubionych. Pokazuję ostatnie znane dane."
+                  onRetry={() => favorites.refetch({ throwOnError: true })}
+                />
+              ) : null}
+              {favoriteItems.length > 0 ? (
+                <ul
+                  data-testid="dashboard-favorites-list"
+                  className="flex min-w-0 flex-col gap-2"
+                >
+                  {favoriteItems.map((item) => (
+                    <DashboardFavoriteRow
+                      key={`${item.entity_type}:${item.entity_key}`}
+                      item={item}
+                    />
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
         </QueryState>
       </DashboardCard>
 
@@ -641,15 +662,25 @@ export function DashboardPage() {
           loading={<LoadingState variant="table" />}
           empty={<EmptyState title="Brak danych o świeżości źródeł." />}
         >
-          {coverageData && coverageData.freshness.length > 0 ? (
-            <div data-testid="dashboard-freshness-table" className="min-w-0">
-              <DataTable
-                rows={coverageData.freshness}
-                columns={freshnessColumns}
-                rowKey={(row) => row.source}
-                rowTestId={() => 'dashboard-freshness-row'}
-                ariaLabel="Świeżość źródeł workerów"
-              />
+          {coverageData ? (
+            <div className="flex min-w-0 flex-col gap-3">
+              {coverage.isError ? (
+                <ErrorState
+                  message="Nie udało się odświeżyć świeżości źródeł. Pokazuję ostatnie znane dane."
+                  onRetry={() => coverage.refetch({ throwOnError: true })}
+                />
+              ) : null}
+              {coverageData.freshness.length > 0 ? (
+                <div data-testid="dashboard-freshness-table" className="min-w-0">
+                  <DataTable
+                    rows={coverageData.freshness}
+                    columns={freshnessColumns}
+                    rowKey={(row) => row.source}
+                    rowTestId={() => 'dashboard-freshness-row'}
+                    ariaLabel="Świeżość źródeł workerów"
+                  />
+                </div>
+              ) : null}
             </div>
           ) : null}
         </QueryState>

@@ -33,6 +33,7 @@ const IP_FEATURES: &str = "198.51.100.252";
 const IP_FILTERS: &str = "198.51.100.253";
 const IP_VALIDATION: &str = "198.51.100.254";
 const IP_CAP: &str = "198.51.100.255";
+const IP_GEOMETRY: &str = "198.51.100.189";
 
 async fn get(app: &Router, uri: &str, jar: &CookieJar, ip: &str) -> Response {
     send(app, request(Method::GET, uri, ip, jar, false, None)).await
@@ -164,7 +165,8 @@ async fn insert_channel(
 
 async fn seed_boundaries(pool: &PgPool) {
     // One 2-digit code and one 7-digit code prove `left(teryt_code, 2)` is used
-    // safely. A level-2 boundary must be ignored.
+    // safely for level 1. Level-2 boundaries carry 4-digit TERYT codes and are
+    // ignored by the default level-1 endpoint.
     insert_boundary(
         pool,
         "02",
@@ -184,10 +186,26 @@ async fn seed_boundaries(pool: &PgPool) {
     .await;
     insert_boundary(
         pool,
-        "1200000",
-        "małopolskie",
+        "1201",
+        "krakowski",
         2,
         "MULTIPOLYGON(((19.0 49.2, 21.0 49.2, 21.0 50.2, 19.0 50.2, 19.0 49.2)))",
+    )
+    .await;
+    insert_boundary(
+        pool,
+        "1465",
+        "Warszawa",
+        2,
+        "MULTIPOLYGON(((20.85 52.0, 21.25 52.0, 21.25 52.35, 20.85 52.35, 20.85 52.0)))",
+    )
+    .await;
+    insert_boundary(
+        pool,
+        "0201",
+        "wrocławski",
+        2,
+        "MULTIPOLYGON(((15.9 50.9, 17.3 50.9, 17.3 51.3, 15.9 51.3, 15.9 50.9)))",
     )
     .await;
 }
@@ -312,6 +330,13 @@ async fn coverage_regions_requires_authentication(pool: PgPool) {
 
     let response = get(&app, REGIONS, &CookieJar::default(), IP_AUTH).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    for uri in [
+        format!("{REGIONS}?level=2"),
+        format!("{REGIONS}?level=2&region=1465"),
+    ] {
+        let response = get(&app, &uri, &CookieJar::default(), IP_AUTH).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+    }
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -336,7 +361,12 @@ async fn empty_boundaries_return_empty_features(pool: PgPool) {
         body["generated_at"].as_str().is_some(),
         "response carries generated_at: {body}"
     );
+    assert_eq!(body["level"], 1, "{body}");
     assert_eq!(body["features"], serde_json::json!([]));
+
+    let counties = get_json_uri(&app, &format!("{REGIONS}?level=2"), &jar, IP_EMPTY).await;
+    assert_eq!(counties["level"], 2, "{counties}");
+    assert_eq!(counties["features"], serde_json::json!([]));
 
     let response = get(&app, REGIONS, &jar, IP_EMPTY).await;
     assert_eq!(
@@ -368,6 +398,7 @@ async fn features_join_boundaries_to_filtered_region_stats_and_geometry(pool: Pg
 
     let body = get_json_uri(&app, REGIONS, &jar, IP_FEATURES).await;
     assert_no_raw(&body);
+    assert_eq!(body["level"], 1, "{body}");
     assert_eq!(
         feature_codes(&body),
         ["02", "14"],
@@ -394,6 +425,27 @@ async fn features_join_boundaries_to_filtered_region_stats_and_geometry(pool: Pg
             geometry.get("crs").is_none(),
             "geometry must stay plain GeoJSON: {geometry}"
         );
+    }
+
+    // Level 2 reads only level-2 boundaries, joins by the 4-digit TERYT prefix,
+    // keeps zero rows, and orders ascending by TERYT code.
+    let counties = get_json_uri(&app, &format!("{REGIONS}?level=2"), &jar, IP_FEATURES).await;
+    assert_no_raw(&counties);
+    assert_eq!(counties["level"], 2, "{counties}");
+    assert_eq!(feature_codes(&counties), ["0201", "1201", "1465"]);
+    assert_feature(feature(&counties, "0201"), "wrocławski", 1, 1, 2);
+    assert_feature(feature(&counties, "1201"), "krakowski", 1, 1, 1);
+    assert_feature(feature(&counties, "1465"), "Warszawa", 2, 1, 2);
+    for row in counties["features"].as_array().expect("county features") {
+        let geometry = &row["geometry"];
+        let kind = geometry["type"].as_str().expect("geometry type");
+        assert!(
+            kind == "MultiPolygon" || kind == "Polygon",
+            "expected a GeoJSON polygon geometry, got {geometry}"
+        );
+        let coordinates = geometry["coordinates"].as_array().expect("coordinates");
+        assert!(!coordinates.is_empty(), "geometry has coordinates");
+        assert!(geometry.get("crs").is_none(), "{geometry}");
     }
 
     // The filter parameterized routes exist side by side: /regions returns
@@ -454,9 +506,92 @@ async fn filters_restrict_region_stats_using_the_shared_coverage_set(pool: PgPoo
     assert_feature(feature(&region_14, "02"), "dolnośląskie", 0, 0, 0);
     assert_feature(feature(&region_14, "14"), "mazowieckie", 2, 1, 2);
 
+    // A 4-digit TERYT code narrows stations to that county; region aggregates
+    // still sum the filtered station set.
+    let region_1465 = get_json_uri(&app, &format!("{REGIONS}?region=1465"), &jar, IP_FILTERS).await;
+    assert_feature(feature(&region_1465, "02"), "dolnośląskie", 0, 0, 0);
+    assert_feature(feature(&region_1465, "14"), "mazowieckie", 2, 1, 2);
+
+    let region_0221 = get_json_uri(&app, &format!("{REGIONS}?region=0221"), &jar, IP_FILTERS).await;
+    assert_feature(feature(&region_0221, "02"), "dolnośląskie", 0, 0, 0);
+    assert_feature(feature(&region_0221, "14"), "mazowieckie", 0, 0, 0);
+
     let region_none = get_json_uri(&app, &format!("{REGIONS}?region=none"), &jar, IP_FILTERS).await;
     assert_feature(feature(&region_none, "02"), "dolnośląskie", 0, 0, 0);
     assert_feature(feature(&region_none, "14"), "mazowieckie", 0, 0, 0);
+
+    // County level shares the same filters and TERYT prefix semantics.
+    let counties = get_json_uri(&app, &format!("{REGIONS}?level=2"), &jar, IP_FILTERS).await;
+    assert_eq!(counties["level"], 2);
+    assert_eq!(feature_codes(&counties), ["0201", "1201", "1465"]);
+    assert_feature(feature(&counties, "0201"), "wrocławski", 1, 1, 2);
+    assert_feature(feature(&counties, "1201"), "krakowski", 1, 1, 1);
+    assert_feature(feature(&counties, "1465"), "Warszawa", 2, 1, 2);
+
+    let counties_region1465 = get_json_uri(
+        &app,
+        &format!("{REGIONS}?level=2&region=1465"),
+        &jar,
+        IP_FILTERS,
+    )
+    .await;
+    assert_feature(feature(&counties_region1465, "0201"), "wrocławski", 0, 0, 0);
+    assert_feature(feature(&counties_region1465, "1201"), "krakowski", 0, 0, 0);
+    assert_feature(feature(&counties_region1465, "1465"), "Warszawa", 2, 1, 2);
+
+    let counties_region14 = get_json_uri(
+        &app,
+        &format!("{REGIONS}?level=2&region=14"),
+        &jar,
+        IP_FILTERS,
+    )
+    .await;
+    assert_feature(feature(&counties_region14, "0201"), "wrocławski", 0, 0, 0);
+    assert_feature(feature(&counties_region14, "1201"), "krakowski", 0, 0, 0);
+    assert_feature(feature(&counties_region14, "1465"), "Warszawa", 2, 1, 2);
+
+    let counties_band_hf = get_json_uri(
+        &app,
+        &format!("{REGIONS}?level=2&band=HF"),
+        &jar,
+        IP_FILTERS,
+    )
+    .await;
+    assert_feature(feature(&counties_band_hf, "0201"), "wrocławski", 1, 1, 1);
+    assert_feature(feature(&counties_band_hf, "1201"), "krakowski", 0, 0, 0);
+    assert_feature(feature(&counties_band_hf, "1465"), "Warszawa", 0, 0, 0);
+
+    let counties_operator_a = get_json_uri(
+        &app,
+        &format!("{REGIONS}?level=2&operator=Operator%20A"),
+        &jar,
+        IP_FILTERS,
+    )
+    .await;
+    assert_feature(feature(&counties_operator_a, "0201"), "wrocławski", 0, 0, 0);
+    assert_feature(feature(&counties_operator_a, "1201"), "krakowski", 1, 1, 1);
+    assert_feature(feature(&counties_operator_a, "1465"), "Warszawa", 2, 1, 2);
+
+    let counties_region_none = get_json_uri(
+        &app,
+        &format!("{REGIONS}?level=2&region=none"),
+        &jar,
+        IP_FILTERS,
+    )
+    .await;
+    for code in ["0201", "1201", "1465"] {
+        let row = feature_codes(&counties_region_none);
+        assert!(row.contains(&code), "{counties_region_none}");
+    }
+    assert_feature(
+        feature(&counties_region_none, "0201"),
+        "wrocławski",
+        0,
+        0,
+        0,
+    );
+    assert_feature(feature(&counties_region_none, "1201"), "krakowski", 0, 0, 0);
+    assert_feature(feature(&counties_region_none, "1465"), "Warszawa", 0, 0, 0);
 
     let operator_a = get_json_uri(
         &app,
@@ -507,8 +642,15 @@ async fn region_choropleth_validation_matches_coverage_filters(pool: PgPool) {
         format!("{REGIONS}?band=HFX"),
         format!("{REGIONS}?region=1"),
         format!("{REGIONS}?region=146"),
+        format!("{REGIONS}?region=12345"),
+        format!("{REGIONS}?region=146501"),
         format!("{REGIONS}?region=NONE"),
         format!("{REGIONS}?region=14a"),
+        format!("{REGIONS}?level=0"),
+        format!("{REGIONS}?level=3"),
+        format!("{REGIONS}?level=2.0"),
+        format!("{REGIONS}?level=abc"),
+        format!("{REGIONS}?level=1465"),
         format!("{REGIONS}?operator={}", "x".repeat(256)),
         format!("{REGIONS}?source={}", "x".repeat(31)),
         format!("{REGIONS}?as_of=2026-01-01"),
@@ -523,6 +665,11 @@ async fn region_choropleth_validation_matches_coverage_filters(pool: PgPool) {
         format!("{REGIONS}?band=vhf"),
         format!("{REGIONS}?region="),
         format!("{REGIONS}?region=none"),
+        format!("{REGIONS}?region=1465"),
+        format!("{REGIONS}?level="),
+        format!("{REGIONS}?level=1"),
+        format!("{REGIONS}?level=2"),
+        format!("{REGIONS}?level=2&region=1465"),
         format!("{REGIONS}?operator="),
         format!("{REGIONS}?source="),
     ] {
@@ -577,6 +724,196 @@ async fn features_are_capped_at_sixteen_boundaries(pool: PgPool) {
     .expect("boundaries");
 
     let body = get_json_uri(&app, REGIONS, &jar, IP_CAP).await;
+    assert_eq!(body["level"], 1);
     let features = body["features"].as_array().expect("features");
     assert_eq!(features.len(), 16);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn county_features_are_ordered_capped_at_four_hundred_and_bounded(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_CAP,
+        "analytics-counties-cap-admin",
+        "analytics counties cap password",
+    )
+    .await;
+
+    sqlx::query(
+        "INSERT INTO admin_boundaries (teryt_code, name, level, geom)
+         SELECT lpad((1000 + n)::text, 4, '0'),
+                'county-' || n,
+                2,
+                ST_Multi(ST_MakeEnvelope(14.0 + (n % 20) * 0.1,
+                                         50.0 + (n / 20) * 0.05,
+                                         14.05 + (n % 20) * 0.1,
+                                         50.04 + (n / 20) * 0.05, 4326))
+                    ::geometry(MultiPolygon, 4326)
+         FROM generate_series(1, 405) AS n",
+    )
+    .execute(&state.db)
+    .await
+    .expect("county boundaries");
+
+    let body = get_json_uri(&app, &format!("{REGIONS}?level=2"), &jar, IP_CAP).await;
+    assert_eq!(body["level"], 2);
+    let features = body["features"].as_array().expect("features");
+    assert_eq!(features.len(), 400);
+    assert_eq!(features[0]["teryt_code"], "1001");
+    assert_eq!(features[399]["teryt_code"], "1400");
+    let serialized = serde_json::to_vec(&body).expect("serialize counties");
+    assert!(
+        serialized.len() < 2_000_000,
+        "level-2 response must stay bounded by simplification and the 400-feature cap: {} bytes",
+        serialized.len()
+    );
+}
+
+fn rings(geometry: &Value) -> Vec<&Vec<Value>> {
+    let coordinates = geometry["coordinates"]
+        .as_array()
+        .unwrap_or_else(|| panic!("missing coordinates: {geometry}"));
+    match geometry["type"].as_str().expect("geometry type") {
+        "Polygon" => coordinates
+            .iter()
+            .map(|ring| ring.as_array().expect("polygon ring"))
+            .collect(),
+        "MultiPolygon" => coordinates
+            .iter()
+            .flat_map(|polygon| {
+                polygon
+                    .as_array()
+                    .expect("multipolygon polygon")
+                    .iter()
+                    .map(|ring| ring.as_array().expect("multipolygon ring"))
+            })
+            .collect(),
+        other => panic!("unexpected geometry type {other}: {geometry}"),
+    }
+}
+
+fn assert_five_decimal_coordinates(value: &Value) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                assert_five_decimal_coordinates(item);
+            }
+        }
+        Value::Number(number) => {
+            let text = number.to_string();
+            if let Some((_, fraction)) = text.split_once('.') {
+                assert!(
+                    fraction.trim_end_matches('0').len() <= 5,
+                    "coordinate exceeds 5 decimals: {text}"
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn region_geometry_keeps_holes_rounds_to_five_decimals_and_bounds_dense_polygons(
+    pool: PgPool,
+) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_GEOMETRY,
+        "analytics-regions-geometry-admin",
+        "analytics regions geometry password",
+    )
+    .await;
+
+    // A level-1 polygon with a hole and >5 decimal coordinate precision; its
+    // outer and inner rings must survive simplification and be rounded.
+    insert_boundary(
+        &state.db,
+        "04",
+        "kujawsko-pomorskie",
+        1,
+        "MULTIPOLYGON(((15.123456789 51.123456789, 16.987654321 51.123456789,          16.987654321 52.987654321, 15.123456789 52.987654321,          15.123456789 51.123456789), (15.823456789 51.823456789,          16.287654321 51.823456789, 16.287654321 52.287654321,          15.823456789 52.287654321, 15.823456789 51.823456789)))",
+    )
+    .await;
+
+    // A dense level-2 circle (1024 buffer segments) must be simplified to a
+    // bounded feature/byte size instead of echoing every vertex.
+    sqlx::query(
+        "INSERT INTO admin_boundaries (teryt_code, name, level, geom)
+         SELECT '0401', 'gęsty powiat', 2,
+                ST_Multi(ST_SetSRID(ST_Buffer(
+                    ST_SetSRID(ST_MakePoint(20.0, 52.0), 4326),
+                    1.0,
+                    'quad_segs=256'
+                ), 4326))",
+    )
+    .execute(&state.db)
+    .await
+    .expect("dense level-2 boundary");
+
+    let level1 = get_json_uri(
+        &app,
+        &format!("{REGIONS}?level=1&region=04"),
+        &jar,
+        IP_GEOMETRY,
+    )
+    .await;
+    let hole_feature = feature(&level1, "04");
+    assert_feature(hole_feature, "kujawsko-pomorskie", 0, 0, 0);
+    let hole_geometry = &hole_feature["geometry"];
+    let hole_rings = rings(hole_geometry);
+    assert_eq!(
+        hole_rings.len(),
+        2,
+        "polygon with a hole must keep both rings: {hole_geometry}"
+    );
+    assert_eq!(
+        hole_rings[0].first(),
+        hole_rings[0].last(),
+        "outer ring closed"
+    );
+    assert_eq!(
+        hole_rings[1].first(),
+        hole_rings[1].last(),
+        "inner ring closed"
+    );
+    assert_ne!(hole_rings[0].first(), hole_rings[1].first());
+    assert_five_decimal_coordinates(hole_geometry);
+    let serialized = serde_json::to_string(hole_geometry).expect("serialize geometry");
+    assert!(serialized.contains("15.12346"), "{serialized}");
+    assert!(serialized.contains("52.98765"), "{serialized}");
+    assert!(!serialized.contains("15.123456789"), "{serialized}");
+
+    let level2 = get_json_uri(
+        &app,
+        &format!("{REGIONS}?level=2&region=0401"),
+        &jar,
+        IP_GEOMETRY,
+    )
+    .await;
+    assert_eq!(feature_codes(&level2), ["0401"]);
+    let dense = feature(&level2, "0401");
+    assert_feature(dense, "gęsty powiat", 0, 0, 0);
+    let dense_geometry = &dense["geometry"];
+    assert_five_decimal_coordinates(dense_geometry);
+    let dense_vertices: usize = rings(dense_geometry).iter().map(|ring| ring.len()).sum();
+    assert!(
+        (4..=200).contains(&dense_vertices),
+        "dense polygon must be simplified, got {dense_vertices} vertices"
+    );
+    let dense_bytes = serde_json::to_vec(&level2).expect("serialize dense response");
+    assert!(
+        dense_bytes.len() < 200_000,
+        "dense choropleth response must stay bounded, got {} bytes",
+        dense_bytes.len()
+    );
 }

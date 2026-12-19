@@ -28,6 +28,10 @@ import {
   maritimeStatusLabel,
 } from '@/features/maritime/maritime'
 import { drapDetailRows } from '@/features/propagation/drapLayer'
+import {
+  contextLinksForPoint,
+  type ContextLink,
+} from '@/features/linkouts/contextLinks'
 import { satellitePositionDetailRows } from '@/features/satellites/satellitePositions'
 import {
   EMPTY_VALUE,
@@ -71,6 +75,9 @@ export interface FeaturePopupOptions {
   warnings?: readonly string[]
   source?: string
   link?: { href: string; label: string }
+  /** Point context (e.g. a station/detail popup) for external context links. */
+  point?: { lat: number; lon: number } | null
+  zoom?: number
 }
 
 /** Stable summary used by the accessible feature list and details panel. */
@@ -129,6 +136,11 @@ const LINK_LAYERS = new Set<string>([
 const BTS_SITE_LAYERS = new Set<string>([
   LAYER_IDS.btsSiteCircles,
   LAYER_IDS.btsSiteLabels,
+  LAYER_IDS.btsHeatmap,
+])
+const BTS_CLUSTER_LAYERS = new Set<string>([
+  LAYER_IDS.btsClusterCircles,
+  LAYER_IDS.btsClusterLabels,
 ])
 const LIVE_REPEATER_LAYERS = new Set<string>([
   LAYER_IDS.liveRepeaterCircles,
@@ -195,6 +207,8 @@ const OVERLAY_LAYERS = new Set<string>([
   LAYER_IDS.measureLine,
   LAYER_IDS.measureCircle,
   LAYER_IDS.measurePoints,
+  LAYER_IDS.maidenheadGridLines,
+  LAYER_IDS.maidenheadGridLabels,
 ])
 
 const OSM_CATEGORY_LABELS: Record<string, string> = {
@@ -675,6 +689,16 @@ function rowsForLayer(
     ]
   }
 
+  if (BTS_CLUSTER_LAYERS.has(layerId)) {
+    const count = numericValue(properties.count)
+    return [
+      {
+        label: 'Liczba stacji',
+        value: formatCount(count !== null && count >= 0 ? Math.floor(count) : 0),
+      },
+    ]
+  }
+
   if (BTS_SITE_LAYERS.has(layerId)) {
     return [
       { label: 'Klucz stacji', value: valueOrEmpty(properties.site_key) },
@@ -1003,14 +1027,118 @@ export function renderFeaturePopupHtml(
     }
   }
 
+  const contextLinks = contextLinksForPoint(
+    options.point ? { ...options.point, zoom: options.zoom } : null,
+  )
+  if (contextLinks.length > 0) {
+    parts.push(renderContextLinksHtml(contextLinks))
+  }
+
   return `<div class="rf-popup">${parts.join('')}</div>`
+}
+
+function renderContextLinksHtml(
+  links: readonly ContextLink[],
+): string {
+  const items = links
+    .flatMap((link) => {
+      const href = safeExternalUrl(link.url)
+      if (!href || !href.startsWith('https://')) {
+        return []
+      }
+
+      const label = escapeHtml(link.label)
+      return [
+        `<li><a href="${escapeHtml(href)}" target="_blank" ` +
+          `rel="noopener noreferrer" ` +
+          `aria-label="${escapeHtml(`${link.label} (otwiera nową kartę)`)}">` +
+          `<span>${label}</span>` +
+          '<svg class="rf-popup__link-icon" aria-hidden="true" ' +
+          'focusable="false" width="12" height="12" viewBox="0 0 24 24" ' +
+          'fill="none" stroke="currentColor" stroke-width="2" ' +
+          'stroke-linecap="round" stroke-linejoin="round">' +
+          '<path d="M15 3h6v6"></path>' +
+          '<path d="M10 14 21 3"></path>' +
+          '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>' +
+          '</svg></a></li>',
+      ]
+    })
+    .join('')
+
+  if (!items) {
+    return ''
+  }
+
+  return (
+    '<section class="rf-popup__links" data-popup-context-links="true" ' +
+    'aria-label="Linki zewnętrzne">' +
+    '<h3 class="rf-popup__links-title">Linki zewnętrzne</h3>' +
+    `<ul>${items}</ul>` +
+    '</section>'
+  )
+}
+
+/**
+ * Append the external context-link section to any popup builder's HTML that
+ * does not already contain one (e.g. specialized popups). The click point is
+ * used as fallback when the caller did not pass a feature point.
+ */
+export function withPopupContextLinks(
+  html: string,
+  options: { point?: { lat: number; lon: number } | null; zoom?: number } = {},
+): string {
+  if (html.includes('data-popup-context-links="true"')) {
+    return html
+  }
+
+  const links = contextLinksForPoint(
+    options.point ? { ...options.point, zoom: options.zoom } : null,
+  )
+  if (links.length === 0) {
+    return html
+  }
+
+  const section = renderContextLinksHtml(links)
+  if (!section || !html.endsWith('</div>')) {
+    return html
+  }
+
+  return `${html.slice(0, -'</div>'.length)}${section}</div>`
+}
+
+/** Data attribute attached to the cluster popup "Przybliż" action button. */
+export const BTS_CLUSTER_ZOOM_ACTION_ATTR = 'data-bts-cluster-zoom'
+
+/** Popup for a low-zoom BTS cluster: count plus a "Przybliż" action. */
+export function buildBtsClusterPopupHtml(
+  properties: Record<string, unknown>,
+): string {
+  const count = numericValue(properties.count)
+  const countLabel = formatCount(
+    count !== null && count >= 0 ? Math.floor(count) : 0,
+  )
+  const title = `Klaster BTS: ${countLabel} stacji — przybliż`
+
+  return (
+    '<div class="rf-popup rf-popup--cluster">' +
+    `<p class="rf-popup__title">${escapeHtml(title)}</p>` +
+    `<dl><dt>Liczba stacji</dt><dd>${escapeHtml(countLabel)}</dd></dl>` +
+    `<p class="rf-popup__link"><button type="button" class="rf-popup__action" ` +
+    `${BTS_CLUSTER_ZOOM_ACTION_ATTR}="true">Przybliż</button></p>` +
+    '</div>'
+  )
 }
 
 /** Build the complete popup HTML for a MapView feature click. */
 export function buildFeaturePopupHtml(
   layerId: string,
   properties: Record<string, unknown>,
+  options: { point?: { lat: number; lon: number } | null; zoom?: number } = {},
 ): string {
+  if (BTS_CLUSTER_LAYERS.has(layerId)) {
+    return buildBtsClusterPopupHtml(properties)
+  }
+
   const details = buildFeatureDetail(layerId, properties)
   const warnings: string[] = []
 
@@ -1024,7 +1152,11 @@ export function buildFeaturePopupHtml(
     warnings.push(MESH_ATTRIBUTION_WARNING)
   }
 
-  return renderFeaturePopupHtml(details, { warnings })
+  return renderFeaturePopupHtml(details, {
+    warnings,
+    point: options.point ?? null,
+    zoom: options.zoom,
+  })
 }
 
 const LAYER_TITLES: Record<string, string> = {
@@ -1035,6 +1167,9 @@ const LAYER_TITLES: Record<string, string> = {
   [LAYER_IDS.networkSiteCircles]: 'BTS UKE',
   [LAYER_IDS.btsSiteCircles]: 'BTS',
   [LAYER_IDS.btsSiteLabels]: 'BTS',
+  [LAYER_IDS.btsClusterCircles]: 'Klaster BTS',
+  [LAYER_IDS.btsClusterLabels]: 'Klaster BTS',
+  [LAYER_IDS.btsHeatmap]: 'BTS — zagęszczenie',
   [LAYER_IDS.externalSiteCircles]: 'Hotspot JST',
   [LAYER_IDS.osmSiteCircles]: 'Obiekt OSM',
   [LAYER_IDS.broadbandSiteCircles]: 'SIIS 2020',
@@ -1090,6 +1225,8 @@ const LAYER_TITLES: Record<string, string> = {
   [LAYER_IDS.scanCircle]: 'Obszar skanu',
   [LAYER_IDS.losLine]: 'Linia LOS',
   [LAYER_IDS.losTarget]: 'Cel LOS',
+  [LAYER_IDS.maidenheadGridLines]: 'Siatka Maidenhead',
+  [LAYER_IDS.maidenheadGridLabels]: 'Siatka Maidenhead',
 }
 
 const TITLE_KEYS = [
@@ -1163,6 +1300,13 @@ function subtitleForLayer(
       return translated('meshRole', properties.role)
     }
     return translated('liveStatus', status)
+  }
+
+  if (BTS_CLUSTER_LAYERS.has(layerId)) {
+    const count = numericValue(properties.count)
+    if (count !== null && count >= 0) {
+      return `${formatCount(Math.floor(count))} stacji`
+    }
   }
 
   if (AIR_QUALITY_LAYERS.has(layerId)) {

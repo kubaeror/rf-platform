@@ -73,11 +73,19 @@ for name in backup-postgis backup-seaweedfs ingest alert; do
 done
 ```
 
-- `/etc/rf/backup-postgis.env` — `rf_backup` URL, off-host backup bucket and
+- `/etc/rf/backup-postgis.env` — `rf_backup` URL (for `pg_dump` and the
+  append-only `backup_runs` status row), off-host backup bucket and
   credentials, PostGIS healthcheck.
-- `/etc/rf/backup-seaweedfs.env` — backup bucket and credentials, SeaweedFS
-  healthcheck. Leave `SEAWEEDFS_DATA_DIR=/data`; the unit binds the snapshot
-  there.
+- `/etc/rf/backup-seaweedfs.env` — the same `rf_backup` URL
+  (`BACKUP_DATABASE_URL`, for the append-only `backup_runs` status row),
+  backup bucket and credentials, SeaweedFS healthcheck. Leave
+  `SEAWEEDFS_DATA_DIR=/data`; the unit binds the snapshot there.
+
+Both backup env files must define `BACKUP_DATABASE_URL` pointing at the
+`rf_backup` role; the SeaweedFS job uses it only to append its status row, so
+omitting it from `/etc/rf/backup-seaweedfs.env` leaves the SLO “Backup
+SeaweedFS” card empty (“Brak zapisu backupu”) and the
+`rf_backup_last_success_timestamp_seconds{kind="SEAWEEDFS"}` gauge at `0`.
 - `/etc/rf/ingest.env` — `rf_ingestor` URL, `rf-raw` S3 credentials, ingest
   limits.
 - `/etc/rf/alert.env` — operator webhook used only by the failure unit.
@@ -175,6 +183,16 @@ journalctl -u rf-backup-seaweedfs.service -n 50 --no-pager
 aws --endpoint-url "$BACKUP_S3_ENDPOINT" --region "$BACKUP_S3_REGION" \
   s3api head-object --bucket rf-backups \
   --key "seaweedfs/seaweedfs-$(date -u +%F).tgz"
+```
+
+Both backup runs also append terminal rows to `backup_runs`; verify the
+SeaweedFS row landed when `BACKUP_DATABASE_URL` is present:
+
+```bash
+psql "$OWNER_DATABASE_URL" -c \
+  "SELECT backup_kind, status, finished_at, size_bytes, error
+   FROM backup_runs WHERE backup_kind = 'SEAWEEDFS'
+   ORDER BY id DESC LIMIT 3;"
 ```
 
 **Monthly ingestion.** Start the service and require a new `SUCCEEDED` row:

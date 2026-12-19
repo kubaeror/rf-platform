@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { Check, Copy, MapPin } from 'lucide-react'
+import { BookOpen, Check, Copy, MapPin } from 'lucide-react'
 
 import { StatusBadge, type StatusTone } from '@/components/data/status-badge'
 import { PageHeader } from '@/components/layout/page-header'
@@ -15,6 +15,7 @@ import {
 import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { SegmentedControl } from '@/components/ui/segmented-control'
+import { LazyHelpDialog } from '@/features/help/LazyHelpDialog'
 import {
   Select,
   SelectContent,
@@ -26,8 +27,9 @@ import {
   buildMapSearch,
   emptyMapSearch,
 } from '@/features/map/mapSearch'
-import { formatBearing, formatKm, formatMeters } from '@/lib/format'
+import { formatBearing } from '@/lib/format'
 import { labelOf } from '@/lib/labels'
+import { useFormat } from '@/lib/useFormat'
 import type { Audibility, GeoPoint } from '@/types/api'
 
 import {
@@ -121,10 +123,6 @@ function mapLinkFor(point: GeoPoint): string {
   }).toString()
 
   return search ? `/map?${search}` : '/map'
-}
-
-function formatDistance(meters: number): string {
-  return meters < 1000 ? formatMeters(meters) : formatKm(meters / 1000)
 }
 
 function ToolCard({
@@ -682,6 +680,7 @@ function LinkBudgetCard() {
 }
 
 function DistanceAzimuthCard() {
+  const { formatDistanceMeters } = useFormat()
   const [pointAInput, setPointAInput] = useState('52.2297, 21.0122')
   const [pointBInput, setPointBInput] = useState('50.0647, 19.945')
 
@@ -743,7 +742,7 @@ function DistanceAzimuthCard() {
 
         <dl className="grid min-w-0 grid-cols-1 gap-2 rounded-lg border border-border bg-muted/30 p-3 min-[420px]:grid-cols-2">
           <ResultRow label="Dystans" testId="tools-distance">
-            {meters !== null ? formatDistance(meters) : '—'}
+            {meters !== null ? formatDistanceMeters(meters) : '—'}
           </ResultRow>
           <ResultRow label="Azymut A → B" testId="tools-azimuth-ab">
             {bearingAB !== null ? formatBearing(bearingAB) : '—'}
@@ -762,6 +761,10 @@ function DistanceAzimuthCard() {
 
 /** Client-side RF toolbox. No section calls the API. */
 export function ToolsPage() {
+  const [helpOpen, setHelpOpen] = useState(false)
+  const [helpMounted, setHelpMounted] = useState(false)
+  const helpTriggerRef = useRef<HTMLButtonElement>(null)
+
   return (
     <section
       data-testid="tools-page"
@@ -771,6 +774,21 @@ export function ToolsPage() {
       <PageHeader
         title="Narzędzia"
         description="Kalkulatory RF i przeliczniki współrzędnych działające w całości w przeglądarce. Wyniki przeliczają się na bieżąco."
+        actions={
+          <Button
+            ref={helpTriggerRef}
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setHelpMounted(true)
+              setHelpOpen(true)
+            }}
+          >
+            <BookOpen aria-hidden="true" />
+            Słowniczek pojęć
+          </Button>
+        }
       />
 
       <div className="grid min-w-0 gap-4 xl:grid-cols-2">
@@ -779,6 +797,20 @@ export function ToolsPage() {
         <LinkBudgetCard />
         <DistanceAzimuthCard />
       </div>
+
+      {helpMounted ? (
+        <LazyHelpDialog
+          open={helpOpen}
+          onOpenChange={setHelpOpen}
+          initialTab="glossary"
+          onCloseAutoFocus={(event) => {
+            if (helpTriggerRef.current?.isConnected) {
+              event.preventDefault()
+              helpTriggerRef.current.focus({ preventScroll: true })
+            }
+          }}
+        />
+      ) : null}
     </section>
   )
 }

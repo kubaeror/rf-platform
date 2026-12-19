@@ -32,6 +32,7 @@ const IP_EVENTS_GATE: &str = "192.0.2.12";
 const IP_DIFF_AUTH: &str = "192.0.2.20";
 const IP_DIFF_DATA: &str = "192.0.2.21";
 const IP_DIFF_SAME: &str = "192.0.2.23";
+const IP_DIFF_BOUNDARY: &str = "192.0.2.24";
 
 const EVENTS: &str = "/api/v1/bts/events";
 const DIFF: &str = "/api/v1/stations/diff";
@@ -430,6 +431,7 @@ async fn bts_events_filter_sort_paginate_and_omit_summary(pool: PgPool) {
     // Validation errors after auth.
     for query in [
         "event_type=BTS_UNKNOWN",
+        "event_type=bts_changed",
         "event_type=BTS_NEW,BTS_CHANGED",
         "site_key=uke:not-hex",
         "site_key=uke:0123456789ABCDEF",
@@ -637,13 +639,30 @@ async fn seed_station_history(pool: &PgPool) -> DiffFixtures {
         "GSM",
     )
     .await;
-    // A same-date update at `from` must use the newest id (DISTINCT ON id DESC)
-    // rather than the older "Stale Name" row.
+    // A same-date older duplicate at `from` must be ignored in favor of the
+    // newest id (DISTINCT ON id DESC). It differs in a compared field
+    // (`status` ACTIVE vs EXPIRED), so choosing the older row would change the
+    // classification and from_status assertions below.
     insert_state(
         pool,
         changed_all,
         "2026-01-01",
-        "Old Name",
+        "Older Duplicate",
+        "ACTIVE",
+        Some(1),
+        Some("146501"),
+        52.2297,
+        21.0122,
+        Some("FM"),
+        Some("SP5ABC"),
+        "RRL",
+    )
+    .await;
+    insert_state(
+        pool,
+        changed_all,
+        "2026-01-01",
+        "Stale Name",
         "EXPIRED",
         Some(1),
         Some("146501"),
@@ -1006,5 +1025,79 @@ async fn stations_diff_identical_dates_has_zero_changes(pool: PgPool) {
     assert_eq!(
         body["totals"]["unchanged"], 6,
         "all stations present at the snapshot, including the expired one, are unchanged"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn station_diff_location_tolerance_matches_spherical_boundary(pool: PgPool) {
+    let state = state(pool.clone());
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_DIFF_BOUNDARY,
+        "changes-diff-boundary",
+        "changes diff boundary password",
+    )
+    .await;
+
+    // At 52°N the WGS84 ellipsoid distance differs from the spherical
+    // ST_DistanceSphere distance by ~0.06%. A 0.9995 m spherical move must stay
+    // within the 1 m tolerance (old ST_DWithin(..., 1) geography/swle used the
+    // spheroid and marked it changed), while a 1.001 m move is outside.
+    let within = uuid(7);
+    let outside = uuid(8);
+    let degrees_per_metre = 180.0 / (std::f64::consts::PI * 6_371_008.8);
+    let base_lat = 52.0;
+    let lon = 21.0;
+    for (id, offset_m) in [(within, 0.9995), (outside, 1.001)] {
+        insert_state(
+            &pool,
+            id,
+            "2026-01-01",
+            "Boundary Site",
+            "ACTIVE",
+            Some(1),
+            Some("146501"),
+            base_lat,
+            lon,
+            Some("FM"),
+            Some("SP5BND"),
+            "RRL",
+        )
+        .await;
+        insert_state(
+            &pool,
+            id,
+            "2026-02-01",
+            "Boundary Site",
+            "ACTIVE",
+            Some(1),
+            Some("146501"),
+            base_lat + offset_m * degrees_per_metre,
+            lon,
+            Some("FM"),
+            Some("SP5BND"),
+            "RRL",
+        )
+        .await;
+    }
+
+    let body = get_json(
+        &app,
+        &format!("{DIFF}?from=2026-01-01&to=2026-02-01"),
+        &jar,
+        IP_DIFF_BOUNDARY,
+    )
+    .await;
+    assert_eq!(body["total"], 1, "{body}");
+    assert_eq!(body["totals"]["changed"], 1, "{body}");
+    assert_eq!(body["totals"]["unchanged"], 1, "{body}");
+    assert_eq!(station_ids(&body), vec![outside.to_string()]);
+    assert_eq!(
+        item_for(&body, outside)["changed_fields"],
+        json!(["location"])
     );
 }

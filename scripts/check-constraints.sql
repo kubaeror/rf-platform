@@ -2626,4 +2626,291 @@ BEGIN
   END IF;
 END $$;
 
+-- 0054 notification center and preferences: default values, map query length
+-- in characters, enum allowlists, updated_at trigger, and user delete cascade.
+DO $$
+DECLARE
+  v_user uuid;
+BEGIN
+  INSERT INTO users (username, password_hash, role)
+  VALUES ('notification-center-check', 'not-a-real-hash', 'user')
+  RETURNING id INTO v_user;
+
+  INSERT INTO user_preferences (user_id) VALUES (v_user);
+
+  IF NOT EXISTS (
+      SELECT 1
+      FROM user_preferences
+      WHERE user_id = v_user
+        AND toast_enabled = true
+        AND sound_enabled = false
+        AND default_map_query IS NULL
+        AND frequency_unit = 'auto'
+        AND distance_unit = 'km'
+  ) THEN
+    RAISE EXCEPTION 'user_preferences defaults are incomplete';
+  END IF;
+
+  -- Exactly 2000 multibyte characters are accepted.
+  UPDATE user_preferences
+  SET default_map_query = repeat('ą', 2000),
+      frequency_unit = 'ghz',
+      distance_unit = 'mi'
+  WHERE user_id = v_user;
+  IF NOT EXISTS (
+      SELECT 1 FROM user_preferences
+      WHERE user_id = v_user
+        AND char_length(default_map_query) = 2000
+        AND frequency_unit = 'ghz'
+        AND distance_unit = 'mi'
+  ) THEN
+    RAISE EXCEPTION 'boundary user_preferences values were not stored';
+  END IF;
+
+  BEGIN
+    UPDATE user_preferences
+    SET default_map_query = repeat('ą', 2001)
+    WHERE user_id = v_user;
+    RAISE EXCEPTION 'too-long user_preferences default_map_query accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    UPDATE user_preferences SET frequency_unit = 'hz' WHERE user_id = v_user;
+    RAISE EXCEPTION 'unsupported frequency_unit accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    UPDATE user_preferences SET distance_unit = 'm' WHERE user_id = v_user;
+    RAISE EXCEPTION 'unsupported distance_unit accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  -- The BEFORE UPDATE trigger overwrites a stale supplied updated_at with now().
+  UPDATE user_preferences
+  SET updated_at = '2000-01-01T00:00:00Z'::timestamptz,
+      toast_enabled = false
+  WHERE user_id = v_user;
+  IF (SELECT updated_at FROM user_preferences WHERE user_id = v_user)
+     <= '2000-01-01T00:00:00Z'::timestamptz THEN
+    RAISE EXCEPTION 'user_preferences updated_at trigger did not refresh timestamp';
+  END IF;
+
+  -- Deleting the user cascades to preferences.
+  DELETE FROM users WHERE id = v_user;
+  IF EXISTS (SELECT 1 FROM user_preferences WHERE user_id = v_user) THEN
+    RAISE EXCEPTION 'deleting a user did not cascade to user_preferences';
+  END IF;
+END $$;
+
+
+-- 0055 satellite pass watchdogs: defaults, observer requirement, bounded
+-- elevation/lead window, SATELLITE alert entity, and restrictive FK.
+DO $$
+DECLARE
+  v_user uuid;
+  v_watchdog uuid;
+  v_satellite constant bigint := 995501;
+BEGIN
+  INSERT INTO users (username, password_hash, role)
+  VALUES ('satellite-pass-watchdog-check', 'not-a-real-hash', 'user')
+  RETURNING id INTO v_user;
+
+  INSERT INTO satellites (norad_cat_id, name)
+  VALUES (v_satellite, 'Check satellite');
+
+  INSERT INTO watchdogs
+      (user_id, name, channel_type, target_endpoint, center_point,
+       satellite_norad_id, event_types)
+  VALUES
+      (v_user, 'Satellite check', 'DISCORD_WEBHOOK',
+       'https://discord.com/api/webhooks/1/token',
+       ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography,
+       v_satellite, ARRAY['SATELLITE_PASS'])
+  RETURNING id INTO v_watchdog;
+
+  IF NOT EXISTS (
+      SELECT 1
+      FROM watchdogs
+      WHERE id = v_watchdog
+        AND satellite_min_elevation_deg = 10
+        AND satellite_notify_before_min = 15
+  ) THEN
+    RAISE EXCEPTION 'satellite watchdog defaults are incomplete';
+  END IF;
+
+  BEGIN
+    INSERT INTO watchdogs
+        (user_id, name, channel_type, target_endpoint, satellite_norad_id,
+         event_types)
+    VALUES
+        (v_user, 'Satellite without observer', 'DISCORD_WEBHOOK',
+         'https://discord.com/api/webhooks/1/token', v_satellite,
+         ARRAY['SATELLITE_PASS']);
+    RAISE EXCEPTION 'satellite watchdog without observer center accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    UPDATE watchdogs
+    SET satellite_min_elevation_deg = 91
+    WHERE id = v_watchdog;
+    RAISE EXCEPTION 'satellite min elevation above 90 accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    UPDATE watchdogs
+    SET satellite_notify_before_min = 181
+    WHERE id = v_watchdog;
+    RAISE EXCEPTION 'satellite notify lead above 180 accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO alert_events
+      (watchdog_id, user_id, event_type, entity_type, entity_id, title, body,
+       dedupe_key)
+  VALUES
+      (v_watchdog, v_user, 'SATELLITE_PASS', 'SATELLITE', '995501',
+       'Przelot satelity', 'Test satellite pass alert', repeat('e', 64));
+
+  BEGIN
+    DELETE FROM satellites WHERE norad_cat_id = v_satellite;
+    RAISE EXCEPTION 'deleting a satellite referenced by a watchdog succeeded';
+  EXCEPTION WHEN restrict_violation THEN
+    NULL;
+  END;
+END $$;
+
+-- 0056 search normalization wrapper: Polish diacritics fold to ASCII and the
+-- STRICT SQL wrapper preserves NULL for expression indexes.
+DO $$
+BEGIN
+  IF public.rf_unaccent('Łódź Kraków') IS DISTINCT FROM 'Lodz Krakow' THEN
+    RAISE EXCEPTION 'rf_unaccent did not fold Polish diacritics: %',
+      public.rf_unaccent('Łódź Kraków');
+  END IF;
+  IF public.rf_unaccent(NULL) IS NOT NULL THEN
+    RAISE EXCEPTION 'rf_unaccent must be STRICT and return NULL for NULL input';
+  END IF;
+END $$;
+
+-- 0057 backup_runs: terminal rows require finished_at; kind/status allowlists,
+-- nonnegative size, and the 1000-character error bound are enforced. RUNNING
+-- rows with a null finished_at remain allowed for a future long-running writer.
+DO $$
+BEGIN
+  INSERT INTO backup_runs
+      (backup_kind, status, started_at, finished_at, size_bytes, error)
+  VALUES ('POSTGIS', 'SUCCESS', now(), now(), 0, NULL);
+
+  INSERT INTO backup_runs
+      (backup_kind, status, started_at, finished_at, size_bytes, error)
+  VALUES ('SEAWEEDFS', 'FAILED', now(), now(), NULL, repeat('e', 1000));
+
+  INSERT INTO backup_runs (backup_kind, status, started_at)
+  VALUES ('POSTGIS', 'RUNNING', now());
+
+  BEGIN
+    INSERT INTO backup_runs (backup_kind, status, started_at, finished_at)
+    VALUES ('MYSQL', 'SUCCESS', now(), now());
+    RAISE EXCEPTION 'invalid backup kind accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO backup_runs (backup_kind, status, started_at, finished_at)
+    VALUES ('POSTGIS', 'DONE', now(), now());
+    RAISE EXCEPTION 'invalid backup status accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO backup_runs (backup_kind, status, started_at)
+    VALUES ('POSTGIS', 'SUCCESS', now());
+    RAISE EXCEPTION 'terminal SUCCESS without finished_at accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO backup_runs
+        (backup_kind, status, started_at, finished_at, size_bytes)
+    VALUES ('SEAWEEDFS', 'FAILED', now(), now(), -1);
+    RAISE EXCEPTION 'negative backup size accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO backup_runs
+        (backup_kind, status, started_at, finished_at, error)
+    VALUES ('SEAWEEDFS', 'FAILED', now(), now(), repeat('e', 1001));
+    RAISE EXCEPTION 'backup error longer than 1000 characters accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END $$;
+
+-- 0058 feature_flags: valid keys/defaults, regex allowlist, length, and
+-- primary-key uniqueness. The seeded rows remain untouched in the rollback.
+DO $$
+BEGIN
+  INSERT INTO feature_flags (key, enabled, description)
+  VALUES ('flag_test_ok', false, 'test flag');
+
+  BEGIN
+    INSERT INTO feature_flags (key, enabled) VALUES ('BadKey', false);
+    RAISE EXCEPTION 'uppercase feature flag key accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO feature_flags (key, enabled) VALUES ('1flag', false);
+    RAISE EXCEPTION 'digit-leading feature flag key accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO feature_flags (key, enabled) VALUES ('a', false);
+    RAISE EXCEPTION 'single-character feature flag key accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO feature_flags (key, enabled) VALUES ('flag-dash', false);
+    RAISE EXCEPTION 'dash feature flag key accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO feature_flags (key, enabled) VALUES (repeat('a', 65), false);
+    RAISE EXCEPTION 'over-long feature flag key accepted';
+  EXCEPTION WHEN check_violation OR string_data_right_truncation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO feature_flags (key, enabled) VALUES ('maintenance_mode', true);
+    RAISE EXCEPTION 'duplicate feature flag key accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  DELETE FROM feature_flags WHERE key = 'flag_test_ok';
+END $$;
+
 ROLLBACK;

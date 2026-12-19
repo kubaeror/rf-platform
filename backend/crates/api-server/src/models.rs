@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+pub use rf_engine::satellite_pass::SatellitePass;
+
 /// The role stored in `users.role`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -42,6 +44,44 @@ pub struct CurrentUser {
     pub id: Uuid,
     pub username: String,
     pub role: Role,
+}
+
+/// One row of the public `feature_flags` allowlist.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct FlagRow {
+    pub key: String,
+    pub enabled: bool,
+    pub description: String,
+    pub updated_by_username: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Response for `GET /api/v1/admin/flags`.
+#[derive(Debug, Clone, Serialize)]
+pub struct FlagsResponse {
+    pub flags: Vec<FlagRow>,
+}
+
+/// Body for `PATCH /api/v1/admin/flags/{key}`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateFlagRequest {
+    pub enabled: bool,
+}
+
+/// Public feature switches exposed by `GET /api/v1/config`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PublicFeatures {
+    pub experimental_map_layers: bool,
+}
+
+/// Public, unauthenticated configuration for the SPA.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PublicConfigResponse {
+    pub maintenance_mode: bool,
+    pub read_only_mode: bool,
+    pub features: PublicFeatures,
+    pub version: Option<String>,
 }
 
 /// A user as exposed by the admin API. Never contains `password_hash`.
@@ -791,6 +831,8 @@ pub struct CoverageQuery {
     pub region: Option<String>,
     pub operator: Option<String>,
     pub source: Option<String>,
+    /// Boundary level for `/coverage/regions` (`1` default, `2` counties).
+    pub level: Option<String>,
     /// Current-state endpoint: a present value is rejected with 400.
     pub as_of: Option<String>,
 }
@@ -822,17 +864,22 @@ pub struct CoverageTrendsResponse {
     pub points: Vec<CoverageTrendPoint>,
 }
 
-/// Voivodeship choropleth features over the same filtered coverage set.
+/// Voivodeship or county choropleth features over the same filtered coverage
+/// set.
 #[derive(Debug, Clone, Serialize)]
 pub struct RegionChoroplethResponse {
     pub generated_at: DateTime<Utc>,
+    /// Boundary level: `1` voivodeships, `2` counties (powiaty).
+    pub level: i16,
     pub features: Vec<RegionChoroplethFeature>,
 }
 
-/// One level-1 voivodeship boundary with its filtered coverage counts.
+/// One level-1 voivodeship or level-2 county boundary with filtered coverage
+/// counts.
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct RegionChoroplethFeature {
-    /// Two-digit TERYT voivodeship prefix (e.g. `14`).
+    /// Two-digit voivodeship prefix (level 1) or four-digit county TERYT code
+    /// (level 2, e.g. `1465`).
     pub teryt_code: String,
     pub name: String,
     pub stations: i64,
@@ -840,6 +887,74 @@ pub struct RegionChoroplethFeature {
     pub channels: i64,
     /// Simplified GeoJSON Polygon/MultiPolygon geometry.
     pub geometry: serde_json::Value,
+}
+
+/// Read-only derived BTS analytics snapshot from `bts_sites` and
+/// `bts_site_members`.
+///
+/// `gated` is true when `BTS_MATCH` is disabled or not licence-approved; the
+/// snapshot then carries zero totals, empty lists, and no freshness. The
+/// response never exposes raw source rows.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsAnalyticsResponse {
+    pub generated_at: DateTime<Utc>,
+    pub gated: bool,
+    pub totals: BtsAnalyticsTotals,
+    pub by_operator: Vec<BtsOperatorAnalytics>,
+    pub by_match_state: Vec<BtsMatchStateAnalytics>,
+    pub by_member_source: Vec<BtsMemberSourceAnalytics>,
+    pub by_location_precision: Vec<BtsLocationPrecisionAnalytics>,
+    pub freshness: Option<SourceFreshness>,
+}
+
+/// Derived BTS site and member headline counts.
+#[derive(Debug, Clone, Copy, Default, Serialize, sqlx::FromRow)]
+pub struct BtsAnalyticsTotals {
+    pub sites: i64,
+    pub matched: i64,
+    pub uke_only: i64,
+    pub opencellid_only: i64,
+    pub ambiguous: i64,
+    pub uke_permits: i64,
+    pub opencellid_cells: i64,
+}
+
+/// Top-20 operators by derived site count; `operator_name` matches the UKE
+/// label shown by `/api/v1/bts` and is `null` for cell-only/unknown labels.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct BtsOperatorAnalytics {
+    pub operator_key: String,
+    pub operator_name: Option<String>,
+    pub sites: i64,
+    pub matched: i64,
+}
+
+/// Derived sites grouped by stored `bts_sites.match_state`.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct BtsMatchStateAnalytics {
+    pub match_state: String,
+    pub sites: i64,
+}
+
+/// Derived members grouped by their source key (joined to `source_catalog`).
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct BtsMemberSourceAnalytics {
+    pub source_key: String,
+    pub members: i64,
+}
+
+/// Derived sites grouped by stored `bts_sites.location_precision`.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct BtsLocationPrecisionAnalytics {
+    pub location_precision: String,
+    pub sites: i64,
+}
+
+/// Query parameters accepted by the BTS analytics endpoint.
+#[derive(Debug, Deserialize)]
+pub struct BtsAnalyticsQuery {
+    /// Current-state endpoint: a present value is rejected with 400.
+    pub as_of: Option<String>,
 }
 
 /// One `station_history` row as returned by the history endpoint.
@@ -1192,19 +1307,6 @@ pub struct SatellitePassesQuery {
     pub min_elevation_deg: Option<f64>,
     pub limit: Option<u32>,
     pub as_of: Option<String>,
-}
-
-/// One predicted pass of a satellite above an observer's minimum elevation.
-#[derive(Debug, Clone, Serialize)]
-pub struct SatellitePass {
-    pub aos_at: DateTime<Utc>,
-    pub los_at: DateTime<Utc>,
-    pub max_elevation_at: DateTime<Utc>,
-    pub max_elevation_deg: f64,
-    pub aos_azimuth_deg: f64,
-    pub los_azimuth_deg: f64,
-    pub max_azimuth_deg: f64,
-    pub duration_secs: i64,
 }
 
 /// SGP4 pass predictions for one satellite and observer over a time window.
@@ -2587,6 +2689,10 @@ pub struct WatchdogSummary {
     pub station_name: Option<String>,
     pub bts_site_key: Option<String>,
     pub bts_operator_key: Option<String>,
+    pub satellite_norad_id: Option<i64>,
+    pub satellite_name: Option<String>,
+    pub satellite_min_elevation_deg: i16,
+    pub satellite_notify_before_min: i16,
     pub freq_min_hz: Option<i64>,
     pub freq_max_hz: Option<i64>,
     pub event_types: Vec<String>,
@@ -2621,6 +2727,16 @@ impl std::fmt::Debug for WatchdogSummary {
             .field("station_name", &self.station_name)
             .field("bts_site_key", &self.bts_site_key)
             .field("bts_operator_key", &self.bts_operator_key)
+            .field("satellite_norad_id", &self.satellite_norad_id)
+            .field("satellite_name", &self.satellite_name)
+            .field(
+                "satellite_min_elevation_deg",
+                &self.satellite_min_elevation_deg,
+            )
+            .field(
+                "satellite_notify_before_min",
+                &self.satellite_notify_before_min,
+            )
             .field("freq_min_hz", &self.freq_min_hz)
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
@@ -2651,8 +2767,12 @@ pub struct WatchdogCreateRequest {
     pub teryt_code: Option<String>,
     pub station_id: Option<Uuid>,
     pub bts_site_key: Option<String>,
+    pub satellite_norad_id: Option<i64>,
+    pub satellite_min_elevation_deg: Option<i16>,
+    pub satellite_notify_before_min: Option<i16>,
     pub freq_min_hz: Option<i64>,
     pub freq_max_hz: Option<i64>,
+    #[serde(default)]
     pub event_types: Vec<String>,
     pub is_active: Option<bool>,
     pub quiet_hours_start_min: Option<i16>,
@@ -2674,6 +2794,15 @@ impl std::fmt::Debug for WatchdogCreateRequest {
             .field("teryt_code", &self.teryt_code)
             .field("station_id", &self.station_id)
             .field("bts_site_key", &self.bts_site_key)
+            .field("satellite_norad_id", &self.satellite_norad_id)
+            .field(
+                "satellite_min_elevation_deg",
+                &self.satellite_min_elevation_deg,
+            )
+            .field(
+                "satellite_notify_before_min",
+                &self.satellite_notify_before_min,
+            )
             .field("freq_min_hz", &self.freq_min_hz)
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
@@ -2707,6 +2836,10 @@ pub struct WatchdogUpdateRequest {
     #[serde(default, deserialize_with = "deserialize_some")]
     pub bts_site_key: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_some")]
+    pub satellite_norad_id: Option<Option<i64>>,
+    pub satellite_min_elevation_deg: Option<i16>,
+    pub satellite_notify_before_min: Option<i16>,
+    #[serde(default, deserialize_with = "deserialize_some")]
     pub freq_min_hz: Option<Option<i64>>,
     #[serde(default, deserialize_with = "deserialize_some")]
     pub freq_max_hz: Option<Option<i64>>,
@@ -2736,6 +2869,15 @@ impl std::fmt::Debug for WatchdogUpdateRequest {
             .field("teryt_code", &self.teryt_code)
             .field("station_id", &self.station_id)
             .field("bts_site_key", &self.bts_site_key)
+            .field("satellite_norad_id", &self.satellite_norad_id)
+            .field(
+                "satellite_min_elevation_deg",
+                &self.satellite_min_elevation_deg,
+            )
+            .field(
+                "satellite_notify_before_min",
+                &self.satellite_notify_before_min,
+            )
             .field("freq_min_hz", &self.freq_min_hz)
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
@@ -2759,6 +2901,9 @@ impl WatchdogUpdateRequest {
             && self.teryt_code.is_none()
             && self.station_id.is_none()
             && self.bts_site_key.is_none()
+            && self.satellite_norad_id.is_none()
+            && self.satellite_min_elevation_deg.is_none()
+            && self.satellite_notify_before_min.is_none()
             && self.freq_min_hz.is_none()
             && self.freq_max_hz.is_none()
             && self.event_types.is_none()
@@ -3948,19 +4093,113 @@ pub struct FavoritesQuery {
     pub entity_type: Option<String>,
 }
 
+// ---------------------------------------------------------------------------
+// Wave 5 personal notification center and preferences
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct NotificationListQuery {
+    pub status: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+/// One alert as exposed by the owner's notification center.
+///
+/// `status` is derived from the timestamps: `DISMISSED` when `dismissed_at`
+/// is set, otherwise `READ` when `read_at` is set, otherwise `UNREAD`.
+/// Internal payload, dedupe keys, delivery attempts, and watchdog endpoints
+/// are never selected.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NotificationSummary {
+    pub id: Uuid,
+    pub watchdog_id: Uuid,
+    pub watchdog_name: Option<String>,
+    pub event_type: String,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub title: String,
+    pub body: String,
+    pub status: String,
+    pub read_at: Option<DateTime<Utc>>,
+    pub dismissed_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UnreadCountResponse {
+    pub unread: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MarkAllReadResponse {
+    pub updated: i64,
+}
+
+/// Per-user notification and map/measurement preferences.
+///
+/// When no row exists, `GET` returns synthetic defaults (`toast_enabled=true`,
+/// `sound_enabled=false`, `default_map_query=null`, `frequency_unit='auto'`,
+/// `distance_unit='km'`) with `updated_at=now()` without writing a row.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct UserPreferences {
+    pub toast_enabled: bool,
+    pub sound_enabled: bool,
+    pub default_map_query: Option<String>,
+    pub frequency_unit: String,
+    pub distance_unit: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Partial preferences update. Unknown fields are rejected by serde (422).
+///
+/// Every field is doubly optional so an explicit JSON `null` (`Some(None)`) is
+/// distinguishable from an omitted field (`None`). Only `default_map_query`
+/// is nullable and clears on `null`; the route rejects `null` for every other
+/// field with 422. An explicit empty string for `default_map_query` is also
+/// rejected with 422; use `null` to clear.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdatePreferencesRequest {
+    #[serde(default, deserialize_with = "deserialize_present")]
+    pub toast_enabled: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    pub sound_enabled: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    pub default_map_query: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    pub frequency_unit: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    pub distance_unit: Option<Option<String>>,
+}
+
+/// Keep three states for a present field: absent (serde default `None`),
+/// explicit JSON `null` (`Some(None)`), or a value (`Some(Some(value))`).
+/// Serde's derived `Option<Option<T>>` would collapse `null` into `None`.
+fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 /// Read-only SLO/data-health snapshot for `GET /api/v1/admin/slo`.
 ///
 /// Sources include every enabled, license-approved catalog entry; untried
 /// sources stay in `total` and are also reported separately. Worker health
 /// mirrors `/admin/workers`. Ingest counters cover the trailing 24 hours and
 /// expose only the same `error` field as `/admin/ingest-runs`; no new sensitive
-/// fields are added.
+/// fields are added. Backup status comes from the append-only `backup_runs`
+/// table (migration 0057): the latest SUCCESS per kind, a 24 h RPO with a
+/// 26 h stale tolerance, and the ten newest runs.
 #[derive(Debug, Clone, Serialize)]
 pub struct SloResponse {
     pub generated_at: DateTime<Utc>,
     pub sources: SloSources,
     pub workers: SloWorkers,
     pub ingest: SloIngest,
+    pub backups: SloBackups,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -4032,6 +4271,50 @@ pub struct SloIngestFailure {
     pub error: Option<String>,
 }
 
+/// Backup SLO summary embedded in [`SloResponse`].
+#[derive(Debug, Clone, Serialize)]
+pub struct SloBackups {
+    /// Recovery point objective in hours (24 h for both backup kinds).
+    pub rpo_hours: i64,
+    /// Latest successful PostGIS backup, or `None` when none was recorded.
+    pub postgis: Option<BackupSloRow>,
+    /// Latest successful SeaweedFS backup, or `None` when none was recorded.
+    pub seaweedfs: Option<BackupSloRow>,
+    /// Age above which a backup is stale (26 h = 24 h RPO + 2 h tolerance).
+    pub stale_after_secs: i64,
+    /// Ten newest backup runs across both kinds, newest first.
+    pub recent_runs: Vec<BackupRunSummary>,
+}
+
+/// Latest successful backup row shown on the SLO dashboard.
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupSloRow {
+    /// `POSTGIS` or `SEAWEEDFS`.
+    pub kind: String,
+    pub status: String,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: DateTime<Utc>,
+    pub age_seconds: i64,
+    pub size_bytes: Option<i64>,
+    /// `age_seconds > stale_after_secs` (exact boundary stays fresh).
+    pub stale: bool,
+    /// Bounded, redacted error text (normally `None` for a SUCCESS row).
+    pub error: Option<String>,
+}
+
+/// One entry in the recent backup-runs table.
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupRunSummary {
+    pub id: i64,
+    /// `POSTGIS` or `SEAWEEDFS`.
+    pub kind: String,
+    pub status: String,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub size_bytes: Option<i64>,
+    pub error: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4065,6 +4348,10 @@ mod tests {
             station_name: None,
             bts_site_key: None,
             bts_operator_key: None,
+            satellite_norad_id: None,
+            satellite_name: None,
+            satellite_min_elevation_deg: 10,
+            satellite_notify_before_min: 15,
             freq_min_hz: None,
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
@@ -4090,6 +4377,9 @@ mod tests {
             teryt_code: None,
             station_id: None,
             bts_site_key: None,
+            satellite_norad_id: None,
+            satellite_min_elevation_deg: None,
+            satellite_notify_before_min: None,
             freq_min_hz: Some(145_000_000),
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
@@ -4111,6 +4401,9 @@ mod tests {
             teryt_code: None,
             station_id: None,
             bts_site_key: None,
+            satellite_norad_id: None,
+            satellite_min_elevation_deg: None,
+            satellite_notify_before_min: None,
             freq_min_hz: None,
             freq_max_hz: None,
             event_types: None,

@@ -7,7 +7,9 @@ pub mod error;
 pub mod events;
 pub mod export;
 pub mod export_datasets;
+pub mod feature_flags;
 pub mod manual_store;
+pub mod metrics;
 pub mod models;
 pub mod request_log;
 pub mod routes;
@@ -22,7 +24,7 @@ use axum::http::StatusCode;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::middleware::{self, Next};
 use axum::response::{Json, Response};
-use axum::routing::get;
+use axum::routing::{any, get};
 use serde_json::{Value, json};
 use tower_http::compression::CompressionLayer;
 use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
@@ -42,7 +44,7 @@ pub use models::{CurrentUser, Role};
 /// `/ready` refuses to report ready while the database is behind it, so an API
 /// is never sent traffic against an older schema. Update this constant in the
 /// same change that adds a migration under `backend/migrations`.
-pub const EXPECTED_SCHEMA_VERSION: i64 = 53;
+pub const EXPECTED_SCHEMA_VERSION: i64 = 59;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -56,6 +58,9 @@ pub struct AppState {
     pub manual_store: manual_store::ManualImportStore,
     pub events: events::EventHub,
     pub request_log: request_log::RequestLogHandle,
+    pub metrics: Option<metrics::MetricsState>,
+    /// Per-instance feature flag cache (5 s TTL, locally invalidated on PATCH).
+    pub flags: feature_flags::FlagStore,
 }
 
 impl AppState {
@@ -87,6 +92,17 @@ impl AppState {
     }
 
     fn from_config(config: Arc<ApiConfig>) -> Self {
+        let metrics = if config.metrics_active() {
+            match metrics::install_recorder() {
+                Ok(handle) => Some(metrics::MetricsState::new(handle)),
+                Err(error) => {
+                    tracing::error!(%error, "failed to initialize Prometheus metrics");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         Self {
             db: sqlx::postgres::PgPoolOptions::new()
                 .acquire_timeout(Duration::from_millis(200))
@@ -107,12 +123,15 @@ impl AppState {
             // need a writer task or database writes. DB/request-log tests
             // replace this handle with an enabled channel explicitly.
             request_log: request_log::RequestLogHandle::disabled(),
+            metrics,
+            flags: feature_flags::FlagStore::new(),
         }
     }
 }
 
 pub fn app(state: AppState) -> Router {
     let request_log_state = state.clone();
+    let metrics_state = state.clone();
     let admin = routes::admin::router()
         .merge(routes::admin_alerts::router())
         .merge(routes::live_admin::router())
@@ -123,6 +142,7 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::admin_audit::router())
         .merge(routes::request_log::router())
         .merge(routes::slo::router())
+        .merge(routes::flags::admin_router())
         // Admin middleware order (bottom to top): require_admin runs inside the
         // audit middleware so its 403 denials are recorded with the actor,
         // while require_csrf/require_auth wrap the whole protected router.
@@ -147,6 +167,7 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::aviation::router())
         .merge(routes::broadcast::router())
         .merge(routes::bts::router())
+        .merge(routes::bts_analytics::router())
         .merge(routes::changes::router())
         .merge(routes::cell_sites::router())
         .merge(routes::amateur::router())
@@ -165,13 +186,29 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::search::router())
         .merge(routes::data_sources::router())
         .merge(routes::me::router())
+        .merge(routes::notifications::router())
+        .merge(routes::preferences::router())
         .merge(admin)
+        // Middleware order (innermost after auth/CSRF): maintenance/read-only
+        // mode checks run after require_auth and require_csrf so unauthenticated
+        // requests remain 401 and missing CSRF remains 403 before a 503 mode
+        // response. Admins bypass both modes inside the middleware.
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            feature_flags::feature_flag_middleware,
+        ))
         .route_layer(middleware::from_fn(require_csrf))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     Router::new()
         .route("/health", get(health))
         .route("/ready", get(ready))
+        // Bearer-token gated operations endpoint; mounted outside protected
+        // auth/CSRF and returns 404 unless enabled with a token configured.
+        // `any` lets the handler strictly reject non-GET methods (including
+        // HEAD) with 405 instead of axum's implicit GET-for-HEAD fallback.
+        .route("/metrics", any(metrics::metrics_handler))
+        .merge(routes::flags::public_router())
         .merge(routes::auth::public_router())
         .merge(routes::watchdog_feed::public_router())
         .merge(protected)
@@ -185,12 +222,19 @@ pub fn app(state: AppState) -> Router {
                 .compress_when(DefaultPredicate::new().and(NotForContentType::SSE)),
         )
         .layer(middleware::from_fn(no_store_json))
-        // Outermost layer: observes every route (health, public login/feed,
-        // protected handlers, 401/403 responses) and inserts RequestLogContext
-        // before auth layers. Never reads bodies or changes responses.
+        // Observes every route (health, public login/feed, protected handlers,
+        // 401/403 responses) and inserts RequestLogContext before auth layers.
+        // Never reads bodies or changes responses.
         .layer(middleware::from_fn_with_state(
             request_log_state,
             request_log::request_log_middleware,
+        ))
+        // Outermost layer: Prometheus HTTP counter/histogram for every
+        // response except `/metrics` itself. Cheap no-op when disabled and
+        // never changes response headers/status/body.
+        .layer(middleware::from_fn_with_state(
+            metrics_state,
+            metrics::metrics_middleware,
         ))
 }
 
@@ -201,7 +245,7 @@ struct RedactingMakeSpan;
 
 impl<B> MakeSpan<B> for RedactingMakeSpan {
     fn make_span(&mut self, request: &axum::http::Request<B>) -> tracing::Span {
-        let uri = routes::watchdog_feed::redact_feed_token_uri(&request.uri().to_string());
+        let uri = redact_trace_uri(request.uri());
         tracing::debug_span!(
             "request",
             method = %request.method(),
@@ -209,6 +253,35 @@ impl<B> MakeSpan<B> for RedactingMakeSpan {
             version = ?request.version(),
         )
     }
+}
+
+/// Redact a request URI for tracing without assuming origin-form.
+///
+/// `http::Uri` can represent absolute-form targets (`GET http://host/path
+/// HTTP/1.1`) and non-canonical paths; `uri.to_string()` leaves the scheme and
+/// authority in front of the feed prefix, bypassing the path-only redactor.
+/// Log only the path with the token masked plus the same sanitized query form
+/// used by the request log (sensitive values redacted, bounded length).
+fn redact_trace_uri(uri: &axum::http::Uri) -> String {
+    let path = redact_trace_path(uri.path());
+    match request_log::normalize_query(uri.query()) {
+        (Some(query), _) => format!("{path}?{query}"),
+        (None, _) => path,
+    }
+}
+
+/// Mask a feed token even if the feed prefix appears after non-canonical
+/// path prefixes (for example duplicate slashes or dot segments).
+fn redact_trace_path(path: &str) -> String {
+    let prefix = routes::watchdog_feed::FEED_PATH_PREFIX;
+    if let Some(index) = path.find(prefix) {
+        let (before, feed_path) = path.split_at(index);
+        return format!(
+            "{before}{}",
+            routes::watchdog_feed::redact_feed_token_uri(feed_path)
+        );
+    }
+    routes::watchdog_feed::redact_feed_token_uri(path)
 }
 
 /// Marks JSON responses as non-cacheable while leaving MVT tiles untouched.
@@ -272,5 +345,50 @@ async fn ready(State(state): State<AppState>) -> Result<Json<Value>, (StatusCode
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"status": "not_ready"})),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_trace_uri;
+    use axum::http::Uri;
+
+    #[test]
+    fn tracing_uri_redaction_handles_absolute_and_non_canonical_targets() {
+        let cases = [
+            (
+                "http://example.test/api/v1/feeds/watchdogs/rfwf_ABSOLUTE_SECRET.atom?limit=5",
+                "/api/v1/feeds/watchdogs/<redacted>.atom?limit=5",
+            ),
+            (
+                "http://user:pass@example.test/api/v1/feeds/watchdogs/rfwf%2Esecret%2Eatom?token=QUERYSECRET",
+                "/api/v1/feeds/watchdogs/<redacted>.atom?token=[redacted]",
+            ),
+            (
+                "http://example.test//api/v1/feeds/watchdogs/rfwf_DOUBLE_SLASH.atom",
+                "//api/v1/feeds/watchdogs/<redacted>.atom",
+            ),
+            (
+                "http://example.test/api/v1/feeds/watchdogs/../watchdogs/rfwf_DOT_SEGMENT.atom",
+                "/api/v1/feeds/watchdogs/<redacted>.atom",
+            ),
+            (
+                "/api/v1/feeds/watchdogs/rfwf_secret.a%74om?limit=5",
+                "/api/v1/feeds/watchdogs/<redacted>.atom?limit=5",
+            ),
+            ("/health?limit=5", "/health?limit=5"),
+        ];
+
+        for (raw, expected) in cases {
+            let uri: Uri = raw.parse().expect("valid request URI");
+            let redacted = redact_trace_uri(&uri);
+            assert_eq!(redacted, expected, "{raw}");
+            for forbidden in ["rfwf_", "ABSOLUTE_SECRET", "QUERYSECRET"] {
+                assert!(
+                    !redacted.contains(forbidden),
+                    "{raw} leaked {forbidden}: {redacted}"
+                );
+            }
+        }
     }
 }

@@ -15,12 +15,15 @@
 //! Coverage filters share one CTE pair (`active_stations`/`active_channels`):
 //! `source`, `region`, and `operator` restrict stations; `band` restricts
 //! channels to the band and stations to those with at least one active channel
-//! in it. Every aggregate runs over the filtered set while worker freshness
-//! stays global. Trends select the latest snapshot date in each of the newest
-//! `months` months present in `station_state_history` and count active stations,
-//! geolocated stations, and active channels under active stations on that
-//! exact date. The choropleth query joins the same filtered region stats to
-//! level-1 `admin_boundaries` (simplified GeoJSON, at most 16 features).
+//! in it. `region` accepts a 2-digit voivodeship or 4-digit county TERYT prefix
+//! matched with `left(teryt_code, length(code))`. Every aggregate runs over the
+//! filtered set while worker freshness stays global. Trends select the latest
+//! snapshot date in each of the newest `months` months present in
+//! `station_state_history` and count active stations, geolocated stations, and
+//! active channels under active stations on that exact date. The choropleth
+//! query joins the same filtered region stats to level-1 `admin_boundaries`
+//! (simplified GeoJSON, at most 16 features) or level-2 county boundaries
+//! (4-digit TERYT prefix, `0.03` simplification, at most 400 features).
 
 use std::collections::HashMap;
 
@@ -71,7 +74,7 @@ pub const UNASSIGNED_OPERATOR: &str = "Nieprzypisane";
 /// Region predicate parsed by the route and bound into the shared coverage CTE.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegionFilter {
-    /// Exact two-digit voivodeship prefix.
+    /// Exact two-digit voivodeship or four-digit county TERYT prefix.
     Code(String),
     /// Stations that fall into the final “Nieprzypisane” bucket.
     Unassigned,
@@ -100,9 +103,9 @@ impl CoverageFilters {
 
 /// Shared filtered CTE pair.
 ///
-/// Binds: `$1` band, `$2` source, `$3` two-digit region code, `$4` region
-/// unassigned flag, `$5` exact operator label. With all binds NULL/false the
-/// CTE pair is semantically identical to the original unfiltered query:
+/// Binds: `$1` band, `$2` source, `$3` two- or four-digit region code, `$4`
+/// region unassigned flag, `$5` exact operator label. With all binds NULL/false
+/// the CTE pair is semantically identical to the original unfiltered query:
 /// `active_stations` is every active station and `active_channels` is every
 /// active channel under an active station.
 const COVERAGE_CTE: &str = "\
@@ -127,7 +130,7 @@ const COVERAGE_CTE: &str = "\
           AND ($2::text IS NULL OR s.source_type = $2) \
           AND ( \
               ($3::text IS NULL AND NOT $4::boolean) \
-              OR ($3::text IS NOT NULL AND left(s.teryt_code, 2) = $3) \
+              OR ($3::text IS NOT NULL AND left(s.teryt_code, length($3::text)) = $3) \
               OR ($4::boolean AND (left(s.teryt_code, 2) IS NULL OR left(s.teryt_code, 2) NOT IN ( \
                   '02', '04', '06', '08', '10', '12', '14', '16', \
                   '18', '20', '22', '24', '26', '28', '30', '32'))) \
@@ -261,6 +264,45 @@ const REGION_CHOROPLETH_SQL: &str = "\
     LEFT JOIN region_stats rs ON rs.code = b.code \
     ORDER BY b.code \
     LIMIT 16";
+
+/// Level-2 county choropleth query over the shared filtered coverage CTE plus
+/// level-2 administrative boundaries.
+///
+/// Binds the same parameters as level 1. Stats join on the 4-digit TERYT
+/// prefix (`left(teryt_code, 4)` accepts both 4-digit county codes and 7-digit
+/// station codes). Every level-2 boundary is kept with zero stats when no
+/// filtered stations fall inside it. Geometry is simplified with a `0.03`
+/// tolerance before 5-decimal GeoJSON serialization, and `LIMIT 400` covers all
+/// Polish counties (~380) while bounding the response.
+const REGION_CHOROPLETH_LEVEL2_SQL: &str = "\
+    , region_stats AS ( \
+        SELECT left(s.teryt_code, 4) AS code, \
+               count(DISTINCT s.id) AS stations, \
+               count(DISTINCT s.id) FILTER (WHERE s.location IS NOT NULL) AS geolocated, \
+               count(ac.id) AS channels \
+        FROM active_stations s \
+        LEFT JOIN active_channels ac ON ac.station_id = s.id \
+        WHERE left(s.teryt_code, 4) IS NOT NULL \
+        GROUP BY left(s.teryt_code, 4) \
+    ), region_boundaries AS ( \
+        SELECT DISTINCT ON (left(b.teryt_code, 4)) \
+               left(b.teryt_code, 4) AS code, \
+               b.name, \
+               ST_AsGeoJSON(ST_SimplifyPreserveTopology(b.geom, 0.03), 5)::jsonb AS geometry \
+        FROM admin_boundaries b \
+        WHERE b.level = 2 AND left(b.teryt_code, 4) IS NOT NULL \
+        ORDER BY left(b.teryt_code, 4), b.teryt_code \
+    ) \
+    SELECT b.code AS teryt_code, \
+           b.name, \
+           COALESCE(rs.stations, 0)::bigint AS stations, \
+           COALESCE(rs.geolocated, 0)::bigint AS geolocated, \
+           COALESCE(rs.channels, 0)::bigint AS channels, \
+           b.geometry \
+    FROM region_boundaries b \
+    LEFT JOIN region_stats rs ON rs.code = b.code \
+    ORDER BY b.code \
+    LIMIT 400";
 
 /// Monthly coverage trend query over the append-only state-history mirrors.
 ///
@@ -490,21 +532,29 @@ pub async fn load_coverage(
     })
 }
 
-/// Loads choropleth features for the level-1 voivodeships with boundaries over
-/// the shared filtered coverage set. Boundaries are already simplified and
-/// bounded to at most 16 features.
+/// Loads choropleth features for the requested boundary level with boundaries
+/// over the shared filtered coverage set. Boundaries are already simplified and
+/// bounded (at most 16 voivodeships or 400 counties).
 pub async fn load_coverage_regions(
     pool: &PgPool,
     filters: &CoverageFilters,
+    level: i16,
 ) -> Result<RegionChoroplethResponse, ApiError> {
     let generated_at = Utc::now();
-    let features = coverage_query::<RegionChoroplethFeature>(REGION_CHOROPLETH_SQL, filters)
+    let sql = if level == 2 {
+        REGION_CHOROPLETH_LEVEL2_SQL
+    } else {
+        REGION_CHOROPLETH_SQL
+    };
+    let level = if level == 2 { 2 } else { 1 };
+    let features = coverage_query::<RegionChoroplethFeature>(sql, filters)
         .fetch_all(pool)
         .await
         .map_err(|error| analytics_error("analytics region choropleth", error))?;
 
     Ok(RegionChoroplethResponse {
         generated_at,
+        level,
         features,
     })
 }

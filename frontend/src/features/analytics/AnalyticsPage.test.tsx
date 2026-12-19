@@ -8,6 +8,7 @@ import { RequireAuth } from '@/features/auth/RequireAuth'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import type {
+  BtsAnalyticsResponse,
   CoverageResponse,
   CoverageTrendsResponse,
   RegionChoroplethFeature,
@@ -18,6 +19,7 @@ import { AnalyticsPage as AnalyticsView } from './AnalyticsPage'
 
 const coverageRequests: URL[] = []
 const regionRequests: URL[] = []
+const btsRequests: URL[] = []
 
 beforeAll(() => {
   Element.prototype.hasPointerCapture = () => false
@@ -102,11 +104,78 @@ function makeRegions(
       },
     }),
   ],
+  level: 1 | 2 = 1,
 ): RegionChoroplethResponse {
   return {
     generated_at: '2026-12-14T12:00:00Z',
+    level,
     features,
   }
+}
+
+function makeCountyRegions(): RegionChoroplethResponse {
+  return makeRegions(
+    [
+      makeRegionFeature({
+        teryt_code: '1401',
+        name: 'warszawski',
+        stations: 3,
+        geolocated: 2,
+        channels: 4,
+      }),
+      makeRegionFeature({
+        teryt_code: '1465',
+        name: 'Warszawa',
+        stations: 4,
+        geolocated: 4,
+        channels: 8,
+      }),
+    ],
+    2,
+  )
+}
+
+function makeBtsAnalytics(
+  overrides: Partial<BtsAnalyticsResponse> = {},
+): BtsAnalyticsResponse {
+  return {
+    generated_at: '2026-12-14T12:00:00Z',
+    gated: false,
+    totals: {
+      sites: 12,
+      matched: 5,
+      uke_only: 3,
+      opencellid_only: 2,
+      ambiguous: 2,
+      uke_permits: 9,
+      opencellid_cells: 7,
+    },
+    by_operator: [
+      { operator_key: 'orange', operator_name: 'Orange', sites: 6, matched: 4 },
+    ],
+    by_match_state: [{ match_state: 'MATCHED', sites: 5 }],
+    by_member_source: [
+      { source_key: 'UKE', members: 9 },
+      { source_key: 'OPENCELLID', members: 7 },
+    ],
+    by_location_precision: [{ location_precision: 'UKE_PERMIT', sites: 7 }],
+    freshness: {
+      source: 'BTS_MATCH',
+      data_freshness: 'HOURLY',
+      last_success_at: '2026-12-14T11:00:00Z',
+      stale: false,
+    },
+    ...overrides,
+  }
+}
+
+function btsAnalyticsHandler(
+  build: () => BtsAnalyticsResponse = makeBtsAnalytics,
+) {
+  return http.get('/api/v1/analytics/bts', ({ request }) => {
+    btsRequests.push(new URL(request.url))
+    return HttpResponse.json(build())
+  })
 }
 
 function regionsHandler(build: () => RegionChoroplethResponse = makeRegions) {
@@ -116,10 +185,23 @@ function regionsHandler(build: () => RegionChoroplethResponse = makeRegions) {
   })
 }
 
+function levelRegionsHandler() {
+  return http.get('/api/v1/analytics/coverage/regions', ({ request }) => {
+    const url = new URL(request.url)
+    regionRequests.push(url)
+    return HttpResponse.json(
+      url.searchParams.get('level') === '2'
+        ? makeCountyRegions()
+        : makeRegions(),
+    )
+  })
+}
+
 beforeEach(() => {
   coverageRequests.length = 0
   regionRequests.length = 0
-  server.use(trendsHandler(), regionsHandler())
+  btsRequests.length = 0
+  server.use(trendsHandler(), regionsHandler(), btsAnalyticsHandler())
 })
 
 function LocationDisplay() {
@@ -626,6 +708,101 @@ describe('AnalyticsPage', () => {
     )
   })
 
+  it('clears only data filters and preserves regionLevel=2', async () => {
+    const user = userEvent.setup()
+    server.use(coverageHandler(), levelRegionsHandler())
+
+    renderPage('/analytics?band=VHF&region=14&regionLevel=2')
+    await screen.findByRole('img', { name: /Mapa pokrycia powiatów/ })
+
+    await user.click(screen.getByRole('button', { name: 'Wyczyść filtry' }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        '/analytics?regionLevel=2',
+      )
+    })
+    expect(
+      screen.queryByText('Pokazano dane dla wybranych filtrów'),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('radio', { name: 'Powiaty' }),
+    ).toHaveAttribute('aria-checked', 'true')
+    expect(
+      await screen.findByRole('heading', {
+        level: 2,
+        name: 'Choroplet powiatów',
+      }),
+    ).toBeVisible()
+    expect(
+      await screen.findByRole('img', { name: /Mapa pokrycia powiatów/ }),
+    ).toBeVisible()
+  })
+
+  it('supports a real operator or source named all without colliding with the all-options sentinel', async () => {
+    const user = userEvent.setup()
+    server.use(
+      coverageHandler(() =>
+        makeCoverage({
+          by_source: [
+            { source: 'all', stations: 4, geolocated: 3, channels: 6 },
+            { source: 'RRL', stations: 8, geolocated: 6, channels: 14 },
+          ],
+          by_operator: [
+            { operator: 'all', stations: 3, channels: 5 },
+            { operator: 'Operator A', stations: 8, channels: 14 },
+          ],
+        }),
+      ),
+      regionsHandler(),
+    )
+
+    renderPage()
+    await screen.findByTestId('analytics-card-stations')
+
+    expect(
+      screen.getByRole('combobox', { name: 'Operator' }),
+    ).toHaveTextContent('Wszyscy operatorzy')
+    await user.click(screen.getByRole('combobox', { name: 'Operator' }))
+    await user.click(await screen.findByRole('option', { name: 'all' }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        '/analytics?operator=all',
+      )
+      expect(
+        coverageRequests.some(
+          (url) => url.searchParams.get('operator') === 'all',
+        ),
+      ).toBe(true)
+    })
+    expect(
+      screen.getByRole('combobox', { name: 'Operator' }),
+    ).toHaveTextContent('all')
+
+    expect(
+      screen.getByRole('combobox', { name: 'Źródło' }),
+    ).toHaveTextContent('Wszystkie źródła')
+    await user.click(screen.getByRole('combobox', { name: 'Źródło' }))
+    await user.click(await screen.findByRole('option', { name: 'all' }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        '/analytics?operator=all&source=all',
+      )
+      expect(
+        coverageRequests.some(
+          (url) =>
+            url.searchParams.get('operator') === 'all' &&
+            url.searchParams.get('source') === 'all',
+        ),
+      ).toBe(true)
+    })
+    expect(
+      screen.getByRole('combobox', { name: 'Źródło' }),
+    ).toHaveTextContent('all')
+  })
+
   it('keeps previous cards and choropleth visible while filtered requests are pending', async () => {
     const user = userEvent.setup()
     let releaseCoverage: (() => void) | undefined
@@ -816,5 +993,168 @@ describe('AnalyticsPage', () => {
     expect(within(regions).getByText('mazowieckie')).toBeInTheDocument()
     expect(within(regions).getByText('Nieprzypisane')).toBeInTheDocument()
     expect(screen.queryByTestId('region-choropleth-svg')).not.toBeInTheDocument()
+  })
+
+  it('renders the derived BTS analytics section on the page', async () => {
+    server.use(coverageHandler())
+
+    renderPage()
+
+    expect(
+      await screen.findByRole('heading', {
+        level: 2,
+        name: 'BTS (warstwa pochodna)',
+      }),
+    ).toBeVisible()
+    expect(await screen.findByTestId('bts-card-sites')).toHaveTextContent('12')
+    expect(screen.getByTestId('bts-analytics-attribution')).toHaveTextContent(
+      'CC BY-SA 4.0',
+    )
+    expect(screen.getByTestId('bts-analytics-link')).toHaveAttribute(
+      'href',
+      '/bts',
+    )
+  })
+
+  it('toggles powiaty via regionLevel, selects a county filter, and preserves filters', async () => {
+    const user = userEvent.setup()
+    server.use(coverageHandler(), levelRegionsHandler())
+
+    renderPage('/analytics?band=VHF&region=14')
+    await screen.findByRole('img', { name: /Mapa pokrycia województw/ })
+
+    await user.click(screen.getByRole('radio', { name: 'Powiaty' }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        '/analytics?band=VHF&region=14&regionLevel=2',
+      )
+    })
+    await waitFor(() => {
+      expect(
+        regionRequests.some((url) => {
+          const params = url.searchParams
+          return (
+            params.get('level') === '2' &&
+            params.get('band') === 'VHF' &&
+            params.get('region') === '14'
+          )
+        }),
+      ).toBe(true)
+    })
+    expect(
+      await screen.findByRole('heading', {
+        level: 2,
+        name: 'Choroplet powiatów',
+      }),
+    ).toBeVisible()
+    expect(
+      screen.getByRole('img', { name: /Mapa pokrycia powiatów/ }),
+    ).toBeVisible()
+    expect(
+      screen.getByRole('radio', { name: 'Powiaty' }),
+    ).toHaveAttribute('aria-checked', 'true')
+
+    const list = screen.getByTestId('choropleth-region-list')
+    await user.click(
+      within(list).getByRole('button', { name: /Warszawa/ }),
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        '/analytics?band=VHF&region=1465&regionLevel=2',
+      )
+    })
+    await waitFor(() => {
+      expect(
+        coverageRequests.some((url) => {
+          const params = url.searchParams
+          return (
+            params.get('band') === 'VHF' &&
+            params.get('region') === '1465' &&
+            !params.has('regionLevel')
+          )
+        }),
+      ).toBe(true)
+      expect(
+        regionRequests.some((url) => {
+          const params = url.searchParams
+          return (
+            params.get('band') === 'VHF' &&
+            params.get('region') === '1465' &&
+            params.get('level') === '2'
+          )
+        }),
+      ).toBe(true)
+    })
+    expect(
+      screen.getByRole('combobox', { name: 'Region' }),
+    ).toHaveTextContent('Powiat 1465')
+
+    await user.click(
+      screen.getByRole('button', { name: 'Wyczyść wybór regionu' }),
+    )
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        '/analytics?band=VHF&regionLevel=2',
+      )
+    })
+
+    await user.click(screen.getByRole('radio', { name: 'Województwa' }))
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        '/analytics?band=VHF',
+      )
+    })
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', {
+          level: 2,
+          name: 'Choroplet województw',
+        }),
+      ).toBeVisible()
+    })
+  })
+
+  it('normalizes an invalid regionLevel URL value back to level 1', async () => {
+    server.use(coverageHandler())
+
+    renderPage('/analytics?regionLevel=3&region=14')
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        '/analytics?region=14',
+      )
+    })
+    expect(
+      await screen.findByRole('img', { name: /Mapa pokrycia województw/ }),
+    ).toBeVisible()
+    expect(
+      screen.getByRole('radio', { name: 'Województwa' }),
+    ).toHaveAttribute('aria-checked', 'true')
+    expect(
+      regionRequests.every(
+        (url) => url.searchParams.get('level') !== '2',
+      ),
+    ).toBe(true)
+  })
+
+  it('canonicalizes regionLevel=1 to absent in the URL', async () => {
+    server.use(coverageHandler())
+
+    renderPage('/analytics?regionLevel=1&region=14')
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        '/analytics?region=14',
+      )
+    })
+    expect(screen.getByTestId('location')).not.toHaveTextContent('regionLevel')
+    expect(
+      await screen.findByRole('img', { name: /Mapa pokrycia województw/ }),
+    ).toBeVisible()
+    expect(
+      screen.getByRole('radio', { name: 'Województwa' }),
+    ).toHaveAttribute('aria-checked', 'true')
   })
 })

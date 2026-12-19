@@ -35,6 +35,24 @@ async function openSatelliteDrawer(
   return dialog
 }
 
+
+async function openSatelliteReminderDialog(
+  page: import('@playwright/test').Page,
+) {
+  await gotoFixture(page, '/open-data/satellites?sat=25544')
+  const drawer = page.getByRole('dialog', { name: 'ISS' })
+  await expect(drawer).toBeVisible()
+  await drawer.getByRole('button', { name: 'Przypomnij o przelotach' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Nowy watchdog' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByTestId('watchdog-satellite-target')).toHaveText(
+    'ISS · NORAD 25544',
+  )
+  await expectNoHorizontalOverflow(page)
+  await expectNoSeriousAxeViolations(page)
+  return { drawer, dialog }
+}
+
 async function checkAllRoutes(page: import('@playwright/test').Page) {
   for (const route of APP_ROUTES) {
     await gotoFixture(page, route.path)
@@ -134,6 +152,40 @@ async function checkSearchPalette(page: import('@playwright/test').Page) {
   await expectNoHorizontalOverflow(page)
 }
 
+async function checkHelpDialog(page: import('@playwright/test').Page) {
+  await gotoFixture(page, '/bts')
+  await waitForRouteReady(page, { heading: 'BTS — stacje bazowe' })
+
+  await page.getByRole('button', { name: 'Szukaj (Ctrl+K)' }).focus()
+  await page.keyboard.press('?')
+
+  const dialog = page.getByRole('dialog', { name: 'Pomoc i skróty' })
+  await expect(dialog).toBeVisible()
+  await expect(
+    dialog.getByRole('tab', { name: 'Skróty klawiszowe' }),
+  ).toHaveAttribute('aria-selected', 'true')
+  await expect(dialog.getByRole('table')).toBeVisible()
+  await expectNoHorizontalOverflow(page)
+  await expectNoSeriousAxeViolations(page)
+
+  await dialog.getByRole('tab', { name: 'Słowniczek' }).click()
+  await expect(
+    dialog.getByRole('searchbox', { name: 'Szukaj w słowniczku' }),
+  ).toBeVisible()
+  await expectNoHorizontalOverflow(page)
+  await expectNoSeriousAxeViolations(page)
+
+  await dialog.getByRole('tab', { name: 'Pomoc' }).click()
+  await expect(
+    dialog.getByRole('link', { name: 'Polityka eksportu danych' }),
+  ).toBeVisible()
+  await expectNoHorizontalOverflow(page)
+  await expectNoSeriousAxeViolations(page)
+
+  await dialog.getByRole('button', { name: 'Zamknij' }).click()
+  await expect(dialog).toHaveCount(0)
+}
+
 async function checkLocalDataDialog(page: import('@playwright/test').Page) {
   await gotoFixture(page, '/bts')
   await waitForRouteReady(page, { heading: 'BTS — stacje bazowe' })
@@ -144,6 +196,7 @@ async function checkLocalDataDialog(page: import('@playwright/test').Page) {
   const dialog = page.getByRole('dialog', { name: 'Dane lokalne' })
   await expect(dialog).toBeVisible()
   await expect(dialog.getByTestId('cache-stats')).toBeVisible()
+  await expect(dialog.getByTestId('offline-map-note')).toBeVisible()
   await expectNoHorizontalOverflow(page)
   await expectNoSeriousAxeViolations(page)
   await dialog.getByRole('button', { name: 'Zamknij' }).click()
@@ -178,6 +231,84 @@ test.describe('hard viewport overflow coverage', () => {
     await prepareFixturePage(page, { auth: true })
     const issues = watchPageIssues(page)
     await checkAllRoutes(page)
+    issues.expectClean()
+  })
+
+  test('analytics county choropleth and BTS section fit at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/analytics')
+    await waitForRouteReady(page, { heading: 'Pokrycie' })
+    await expect(page.getByTestId('bts-analytics-section')).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+
+    await page.getByRole('radio', { name: 'Powiaty' }).click()
+    await expect(
+      page.getByRole('img', { name: /Mapa pokrycia powiatów/ }),
+    ).toBeVisible()
+    const list = page.getByTestId('choropleth-region-list')
+    await list.getByRole('button', { name: /Warszawa/ }).click()
+    await expect(page).toHaveURL(/region=1465/)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
+  test('BTS mobile cards fit at 360x800 with fields, keyboard actions and axe', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/bts')
+    await waitForRouteReady(page, { heading: 'BTS — stacje bazowe' })
+
+    const table = page.getByTestId('bts-table')
+    await expect(
+      table.locator('[data-slot="data-table"]').first(),
+    ).toHaveAttribute('data-mode', 'cards')
+    const card = table
+      .locator('[data-slot="data-table-card"]')
+      .filter({ hasText: 'uke:1111111111111111' })
+      .first()
+    await expect(card).toBeVisible()
+    for (const expected of [
+      'Orange',
+      'uke:1111111111111111',
+      'Połączone',
+      'Aktywna',
+      '99%',
+      'Warszawa',
+      'UKE — pozwolenie',
+      'OpenCelliD — obserwacja',
+    ]) {
+      await expect(card).toContainText(expected)
+    }
+    const details = card.getByRole('button', { name: 'Szczegóły' })
+    const showOnMap = card.getByRole('button', { name: 'Pokaż na mapie' })
+    await expect(details).toBeVisible()
+    await expect(showOnMap).toBeVisible()
+
+    await showOnMap.focus()
+    await expect(showOnMap).toBeFocused()
+    await details.focus()
+    await expect(details).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(page.getByTestId('bts-detail-drawer')).toBeVisible()
+
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
     issues.expectClean()
   })
 
@@ -243,6 +374,28 @@ test.describe('hard viewport overflow coverage', () => {
     )
     await prepareFixturePage(page, { auth: true })
     await checkSearchPalette(page)
+  })
+
+  test('help dialog fits at 360x800', async ({ page }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await checkHelpDialog(page)
+    issues.expectClean()
+  })
+
+  test('help dialog fits at 1024x768', async ({ page }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-desktop-1024',
+      'Runs in the dedicated 1024px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await checkHelpDialog(page)
+    issues.expectClean()
   })
 
   test('local data dialog fits at 360x800', async ({ page }, testInfo) => {
@@ -328,6 +481,40 @@ test.describe('hard viewport overflow coverage', () => {
     const dialog = await openSatelliteDrawer(page)
     await dialog.getByRole('button', { name: 'Zamknij' }).click()
     await expect(dialog).toHaveCount(0)
+    issues.expectClean()
+  })
+
+  test('satellite reminder dialog fits at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    const { drawer, dialog } = await openSatelliteReminderDialog(page)
+    await dialog.getByRole('button', { name: 'Anuluj' }).click()
+    await expect(dialog).toHaveCount(0)
+    await drawer.getByRole('button', { name: 'Zamknij' }).click()
+    await expect(drawer).toHaveCount(0)
+    issues.expectClean()
+  })
+
+  test('satellite reminder dialog fits at 1024x768', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-desktop-1024',
+      'Runs in the dedicated 1024px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    const { drawer, dialog } = await openSatelliteReminderDialog(page)
+    await dialog.getByRole('button', { name: 'Anuluj' }).click()
+    await expect(dialog).toHaveCount(0)
+    await drawer.getByRole('button', { name: 'Zamknij' }).click()
+    await expect(drawer).toHaveCount(0)
     issues.expectClean()
   })
 })

@@ -200,6 +200,54 @@ describe('fixture server admin audit log', () => {
     expect((clamped.body as AuditPage).limit).toBe(200)
   })
 
+  it('accepts lowercase RFC3339 separators, fractional seconds, and offsets', async () => {
+    const range = await fixtureFetch(
+      port,
+      'GET',
+      '/api/v1/admin/audit?from=2026-12-13t00%3A00%3A00z&to=2026-12-13%2023%3A59%3A59.999%2B00%3A00',
+    )
+    expect(range.status).toBe(200)
+    expect((range.body as AuditPage).items.map((item) => item.id)).toEqual([
+      4, 3,
+    ])
+
+    const invalidCalendar = await fixtureFetch(
+      port,
+      'GET',
+      '/api/v1/admin/audit?from=2026-02-30T00%3A00%3A00Z',
+    )
+    expect(invalidCalendar.status).toBe(400)
+    expect(invalidCalendar.body).toMatchObject({
+      error: {
+        code: 'bad_request',
+        message: 'from must be an RFC3339 timestamp',
+      },
+    })
+  })
+
+  it('rejects malformed or empty pagination like axum Query<u32>', async () => {
+    for (const path of [
+      '/api/v1/admin/audit?limit=',
+      '/api/v1/admin/audit?limit=abc',
+      '/api/v1/admin/audit?limit=1.5',
+      '/api/v1/admin/audit?offset=-1',
+    ]) {
+      const response = await fixtureFetch(port, 'GET', path)
+      expect(response.status, path).toBe(400)
+      expect(response.body, path).toMatchObject({
+        error: { code: 'bad_request' },
+      })
+    }
+
+    const signed = await fixtureFetch(
+      port,
+      'GET',
+      '/api/v1/admin/audit?limit=%2B2&offset=02',
+    )
+    expect(signed.status).toBe(200)
+    expect(signed.body).toMatchObject({ limit: 2, offset: 2 })
+  })
+
   it('rejects malformed timestamps and reversed ranges with the API error envelope', async () => {
     const invalid = await fixtureFetch(
       port,

@@ -2,13 +2,6 @@ import { describe, expect, it } from 'vitest'
 
 import { searchStatic } from './searchStatic'
 
-const LATER_WAVE_EXCLUDED_PATHS = [
-  '/settings',
-  '/notifications',
-  '/changelog',
-  '/admin/flags',
-]
-
 describe('searchStatic', () => {
   it('returns every Wave 1 page and open-data section for a regular user, without admin routes', () => {
     const results = searchStatic('', 'user')
@@ -40,9 +33,12 @@ describe('searchStatic', () => {
         '/propagation',
         '/tools',
         '/about',
+        '/changelog',
       ]),
     )
 
+    expect(paths).toContain('/notifications')
+    expect(paths).toContain('/settings')
     expect(paths.some((path) => path.startsWith('/admin'))).toBe(false)
     expect(results.find((item) => item.to === '/')?.label).toBe('Pulpit')
     expect(results.find((item) => item.to === '/open-data/dab')?.label).toBe(
@@ -51,21 +47,36 @@ describe('searchStatic', () => {
     expect(results.find((item) => item.to === '/favorites')?.label).toBe(
       'Ulubione',
     )
+    expect(results.find((item) => item.to === '/notifications')?.label).toBe(
+      'Powiadomienia',
+    )
+    expect(results.find((item) => item.to === '/settings')?.label).toBe(
+      'Ustawienia',
+    )
     expect(results.find((item) => item.to === '/changes')?.label).toBe(
       'Zmiany',
     )
     expect(results.find((item) => item.to === '/export')?.label).toBe(
       'Zrzut danych',
     )
+    expect(results.find((item) => item.to === '/changelog')?.label).toBe(
+      'Co nowego',
+    )
     expect(results.every((item) => item.group === 'pages')).toBe(true)
   })
 
-  it('omits route entries that do not exist yet even for admins', () => {
-    const paths = searchStatic('', 'admin').map((item) => item.to)
+  it('includes /admin/flags for admins only alongside the other admin routes', () => {
+    const adminPaths = searchStatic('', 'admin').map((item) => item.to)
+    const regularPaths = searchStatic('', 'user').map((item) => item.to)
+    const anonymousPaths = searchStatic('', null).map((item) => item.to)
 
-    for (const excluded of LATER_WAVE_EXCLUDED_PATHS) {
-      expect(paths, excluded).not.toContain(excluded)
-    }
+    expect(adminPaths).toContain('/admin/flags')
+    expect(adminPaths).toContain('/changelog')
+    expect(regularPaths).not.toContain('/admin/flags')
+    expect(anonymousPaths).not.toContain('/admin/flags')
+    expect(searchStatic('', 'admin').find((item) => item.to === '/admin/flags')?.label).toBe(
+      'Flagi systemu',
+    )
   })
 
   it('includes the existing admin routes only for admins', () => {
@@ -85,6 +96,7 @@ describe('searchStatic', () => {
         '/admin/audit',
         '/admin/request-log',
         '/admin/slo',
+        '/admin/flags',
         '/admin/bts',
         '/admin/bts/quality',
         '/admin/bts/operator-aliases',
@@ -104,6 +116,7 @@ describe('searchStatic', () => {
       '/admin/audit',
       '/admin/request-log',
       '/admin/slo',
+      '/admin/flags',
       '/admin/bts',
       '/admin/bts/quality',
       '/admin/bts/operator-aliases',
@@ -135,6 +148,10 @@ describe('searchStatic', () => {
     expect(
       searchStatic('slo i zdrowie', 'admin').map((item) => item.to),
     ).toEqual(['/admin/slo'])
+    expect(
+      searchStatic('flagi systemu', 'admin').map((item) => item.to),
+    ).toEqual(['/admin/flags'])
+    expect(searchStatic('flagi systemu', 'user')).toEqual([])
     expect(searchStatic('RADIOFONIA dab').map((item) => item.to)).toEqual([
       '/open-data/dab',
     ])
@@ -145,9 +162,19 @@ describe('searchStatic', () => {
       '/favorites',
     ])
     expect(searchStatic('zmiany').map((item) => item.to)).toEqual(['/changes'])
+    expect(searchStatic('powiadomienia').map((item) => item.to)).toEqual([
+      '/notifications',
+    ])
+    expect(searchStatic('ustawienia').map((item) => item.to)).toEqual([
+      '/settings',
+    ])
     expect(searchStatic('zrzut danych').map((item) => item.to)).toEqual([
       '/export',
     ])
+    expect(searchStatic('co nowego').map((item) => item.to)).toEqual([
+      '/changelog',
+    ])
+    expect(searchStatic('CHANGELOG').map((item) => item.to)).toEqual([])
   })
 
   it('matches open-data sections and returns no results for unknown text', () => {

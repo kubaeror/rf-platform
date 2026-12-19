@@ -9,6 +9,7 @@ pub mod aviation;
 pub mod broadcast;
 pub mod bts;
 pub mod bts_admin;
+pub mod bts_analytics;
 pub mod bts_quality;
 pub mod cell_sites;
 pub mod changes;
@@ -18,6 +19,7 @@ pub mod environment;
 pub mod events;
 pub mod exports;
 pub mod external;
+pub mod flags;
 pub mod infra;
 pub mod live;
 pub mod live_admin;
@@ -29,9 +31,12 @@ pub mod maritime;
 pub mod me;
 pub mod mesh;
 pub mod nearby;
+pub mod notifications;
+pub mod preferences;
 pub mod propagation;
 pub mod push;
 pub mod request_log;
+pub mod satellite_ics;
 pub mod satellites;
 pub mod scan;
 pub mod search;
@@ -41,7 +46,59 @@ pub mod stations;
 pub mod watchdog_feed;
 pub mod watchdogs;
 
+use std::collections::HashSet;
+
 use crate::db::stations::Pagination;
+
+/// Query keys accepted in a saved map view and in `default_map_query`.
+///
+/// This mirrors `MAP_SEARCH_PARAM_KEYS` in
+/// `frontend/src/features/map/mapSearch.ts` (not `MAP_SESSION_PARAM_KEYS`,
+/// which also carries the BTS `site` detail selection). Only the durable map
+/// search parameters are allowed.
+pub(crate) const ALLOWED_MAP_QUERY_KEYS: [&str; 10] = [
+    "as_of",
+    "panel",
+    "station",
+    "live",
+    "bts",
+    "lat",
+    "lon",
+    "z",
+    "layers",
+    "panel_closed",
+];
+
+pub(crate) const MAX_MAP_QUERY_CHARS: usize = 2000;
+
+/// Validate the shared durable map-query syntax (without a leading `?`, up to
+/// 2000 characters, allowlisted unique keys). Returns a fixed, user-facing
+/// English safe reason on failure (never echoes raw input); callers attach the
+/// route-specific error code. The frontend `mapQueryValidationError` helper
+/// and fixture server should mirror these messages.
+pub(crate) fn map_query_validation_error(raw: &str) -> Option<String> {
+    if raw.starts_with('?') {
+        return Some("query must not start with a leading '?'".to_string());
+    }
+
+    if raw.chars().count() > MAX_MAP_QUERY_CHARS {
+        return Some(format!(
+            "query must be at most {MAX_MAP_QUERY_CHARS} characters"
+        ));
+    }
+
+    let mut seen = HashSet::new();
+    for (key, _value) in url::form_urlencoded::parse(raw.as_bytes()) {
+        if !ALLOWED_MAP_QUERY_KEYS.contains(&key.as_ref()) {
+            return Some("query parameter is not allowed".to_string());
+        }
+        if !seen.insert(key.into_owned()) {
+            return Some("query parameters must not repeat".to_string());
+        }
+    }
+
+    None
+}
 
 /// Trim a query-string value and treat an empty result as absent.
 pub(crate) fn normalize(value: Option<String>) -> Option<String> {

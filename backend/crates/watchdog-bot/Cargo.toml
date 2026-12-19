@@ -22,6 +22,7 @@ core-models = { path = "../core-models" }
 dotenvy = "0.15.7"
 hex = "0.4.3"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
+rf-engine = { path = "../rf-engine" }
 serde_json = "1.0.154"
 sha2 = "0.11.1"
 sqlx = { version = "0.9.0", features = ["runtime-tokio", "tls-rustls", "postgres", "chrono", "uuid", "json", "migrate", "macros"] }

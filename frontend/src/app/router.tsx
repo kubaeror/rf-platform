@@ -14,6 +14,10 @@ import { AlertStreamBridge } from '@/features/events/AlertStreamBridge'
 import { LoginPage } from '@/features/auth/LoginPage'
 import { RequireAdmin } from '@/features/auth/RequireAdmin'
 import { RequireAuth } from '@/features/auth/RequireAuth'
+import { ConfigProvider } from '@/features/config/ConfigProvider'
+import { useAppConfig } from '@/features/config/useAppConfig'
+import { useAuth } from '@/features/auth/useAuth'
+import { PreferencesProvider } from '@/features/preferences/PreferencesProvider'
 import {
   OPEN_DATA_DEFAULT_SECTION_ID,
   OPEN_DATA_SECTIONS,
@@ -62,6 +66,16 @@ const AboutPage = lazy(() =>
     default: module.AboutPage,
   })),
 )
+const SettingsPage = lazy(() =>
+  import('@/features/settings/SettingsPage').then((module) => ({
+    default: module.SettingsPage,
+  })),
+)
+const ChangelogPage = lazy(() =>
+  import('@/features/changelog/ChangelogPage').then((module) => ({
+    default: module.ChangelogPage,
+  })),
+)
 const AnalyticsPage = lazy(() =>
   import('@/features/analytics/AnalyticsPage').then((module) => ({
     default: module.AnalyticsPage,
@@ -75,6 +89,11 @@ const ChangesPage = lazy(() =>
 const FavoritesPage = lazy(() =>
   import('@/features/favorites/FavoritesPage').then((module) => ({
     default: module.FavoritesPage,
+  })),
+)
+const NotificationsPage = lazy(() =>
+  import('@/features/notifications/NotificationsPage').then((module) => ({
+    default: module.NotificationsPage,
   })),
 )
 const DataDumpPage = lazy(() =>
@@ -167,6 +186,16 @@ const AdminSloPage = lazy(() =>
     default: module.SloPage,
   })),
 )
+const AdminFlagsPage = lazy(() =>
+  import('@/features/admin/flags/FlagsPage').then((module) => ({
+    default: module.FlagsPage,
+  })),
+)
+const MaintenanceScreen = lazy(() =>
+  import('@/features/config/MaintenanceScreen').then((module) => ({
+    default: module.MaintenanceScreen,
+  })),
+)
 const AdminBtsPage = lazy(() =>
   import('@/features/admin/bts/BtsAdminPage').then((module) => ({
     default: module.BtsAdminPage,
@@ -244,13 +273,46 @@ function DocumentTitle() {
   return null
 }
 
-function RootLayout() {
+function AppModeGate() {
+  const { config } = useAppConfig()
+  const { user } = useAuth()
+
+  if (config.maintenance_mode && user?.role !== 'admin') {
+    return (
+      <Suspense
+        fallback={
+          <main
+            role="status"
+            aria-label="Ładowanie widoku"
+            className="flex min-h-dvh items-center justify-center bg-background p-6 text-sm text-muted-foreground"
+          >
+            Ładowanie…
+          </main>
+        }
+      >
+        <MaintenanceScreen />
+      </Suspense>
+    )
+  }
+
   return (
-    <AuthProvider>
-      <DocumentTitle />
+    <>
       <AlertStreamBridge />
       <Outlet />
-    </AuthProvider>
+    </>
+  )
+}
+
+function RootLayout() {
+  return (
+    <ConfigProvider>
+      <AuthProvider>
+        <PreferencesProvider>
+          <DocumentTitle />
+          <AppModeGate />
+        </PreferencesProvider>
+      </AuthProvider>
+    </ConfigProvider>
   )
 }
 
@@ -298,6 +360,10 @@ const adminRoutes: RouteObject[] = [
   pageRoute('/admin/slo', <AdminSloPage />, {
     title: 'SLO i zdrowie',
     breadcrumb: 'SLO i zdrowie',
+  }),
+  pageRoute('/admin/flags', <AdminFlagsPage />, {
+    title: 'Flagi systemu',
+    breadcrumb: 'Flagi systemu',
   }),
   pageRoute('/admin/bts', <AdminBtsPage />, {
     title: 'Przegląd BTS',
@@ -373,6 +439,10 @@ export const appRoutes: RouteObject[] = [
                 title: 'Ulubione',
                 breadcrumb: 'Ulubione',
               }),
+              pageRoute('/notifications', <NotificationsPage />, {
+                title: 'Powiadomienia',
+                breadcrumb: 'Powiadomienia',
+              }),
               pageRoute('/export', <DataDumpPage />, {
                 title: 'Zrzut danych',
                 breadcrumb: 'Zrzut danych',
@@ -392,6 +462,14 @@ export const appRoutes: RouteObject[] = [
               pageRoute('/about', <AboutPage />, {
                 title: 'O platformie',
                 breadcrumb: 'O platformie',
+              }),
+              pageRoute('/changelog', <ChangelogPage />, {
+                title: 'Co nowego',
+                breadcrumb: 'Co nowego',
+              }),
+              pageRoute('/settings', <SettingsPage />, {
+                title: 'Ustawienia',
+                breadcrumb: 'Ustawienia',
               }),
               {
                 path: '/open-data',

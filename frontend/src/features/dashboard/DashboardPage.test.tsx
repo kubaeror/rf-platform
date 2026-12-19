@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
@@ -41,7 +41,9 @@ function mockUser(role: Role) {
   )
 }
 
-function makeCoverage(): CoverageResponse {
+function makeCoverage(
+  overrides: Partial<CoverageResponse> = {},
+): CoverageResponse {
   return {
     generated_at: FIXTURE_NOW,
     totals: {
@@ -75,6 +77,7 @@ function makeCoverage(): CoverageResponse {
         stale: true,
       },
     ],
+    ...overrides,
   }
 }
 
@@ -603,6 +606,206 @@ describe('DashboardPage', () => {
     ).toBeInTheDocument()
     expect(within(live).getByText('4')).toBeInTheDocument()
     expect(calls).toBe(2)
+  })
+
+  it('keeps the KPI grid visible when stations are zero but freshness data exists', async () => {
+    mockUser('admin')
+    installDashboardHandlers({
+      coverage: makeCoverage({
+        totals: {
+          stations: 0,
+          geolocated: 0,
+          channels: 0,
+          operators: 0,
+          sources: 0,
+        },
+      }),
+    })
+
+    renderDashboard()
+
+    const stations = await screen.findByTestId('dashboard-kpi-stations')
+    expect(within(stations).getByText('0')).toBeInTheDocument()
+    expect(screen.getByTestId('dashboard-kpi-fresh')).toHaveTextContent('1')
+    expect(screen.getByTestId('dashboard-kpi-stale')).toHaveTextContent('1')
+    expect(screen.getByTestId('dashboard-freshness-table')).toBeInTheDocument()
+    expect(screen.queryByText('Brak danych o pokryciu')).not.toBeInTheDocument()
+  })
+
+  it('shows the coverage and freshness empty states only when both are empty', async () => {
+    mockUser('admin')
+    installDashboardHandlers({
+      coverage: makeCoverage({
+        totals: {
+          stations: 0,
+          geolocated: 0,
+          channels: 0,
+          operators: 0,
+          sources: 0,
+        },
+        freshness: [],
+      }),
+    })
+
+    renderDashboard()
+
+    expect(await screen.findByText('Brak danych o pokryciu')).toBeInTheDocument()
+    expect(
+      await screen.findByText('Brak danych o świeżości źródeł.'),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByTestId('dashboard-kpi-stations'),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByTestId('dashboard-freshness-table'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('shows the freshness empty state when only freshness is empty', async () => {
+    mockUser('admin')
+    installDashboardHandlers({
+      coverage: makeCoverage({ freshness: [] }),
+    })
+
+    renderDashboard()
+
+    expect(
+      await screen.findByText('Brak danych o świeżości źródeł.'),
+    ).toBeInTheDocument()
+    expect(await screen.findByTestId('dashboard-kpi-stations')).toHaveTextContent(
+      '12',
+    )
+    expect(
+      screen.queryByTestId('dashboard-freshness-table'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('shows live and propagation empty states for zeroed snapshots', async () => {
+    mockUser('admin')
+    const propagation = makePropagation()
+    propagation.geomagnetic.kp_estimated = null
+    propagation.geomagnetic.kp_3h = null
+    propagation.solar_wind.speed_kms = null
+    propagation.alerts.alerts = []
+
+    installDashboardHandlers({
+      live: {
+        repeaters: 0,
+        sondes: 0,
+        web_sdrs: 0,
+        mesh_nodes: { total: 0, meshtastic: 0, meshcore: 0 },
+        last_repeater_update: FIXTURE_NOW,
+        last_sonde_update: FIXTURE_NOW,
+        last_web_sdr_check: FIXTURE_NOW,
+      },
+      propagation,
+    })
+
+    renderDashboard()
+
+    const live = await screen.findByTestId('dashboard-live')
+    expect(
+      await within(live).findByText('Brak danych na żywo'),
+    ).toBeInTheDocument()
+    expect(within(live).queryByText('Przemienniki')).not.toBeInTheDocument()
+
+    const propagationCard = await screen.findByTestId('dashboard-propagation')
+    expect(
+      await within(propagationCard).findByText('Brak danych propagacji.'),
+    ).toBeInTheDocument()
+    expect(within(propagationCard).queryByText('Kp')).not.toBeInTheDocument()
+  })
+
+  it('keeps stale coverage and freshness data with inline retry errors after a failed background refresh', async () => {
+    mockUser('admin')
+    let coverageCalls = 0
+    installDashboardHandlers()
+    server.use(
+      http.get('/api/v1/analytics/coverage', () => {
+        coverageCalls += 1
+        if (coverageCalls === 1) {
+          return HttpResponse.json(makeCoverage())
+        }
+        return HttpResponse.json(
+          { error: { code: 'internal', message: 'raw refresh failure' } },
+          { status: 500 },
+        )
+      }),
+    )
+
+    const { queryClient } = renderDashboard()
+    await screen.findByTestId('dashboard-kpi-stations')
+    await screen.findByTestId('dashboard-freshness-table')
+
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ['analytics', 'coverage'],
+      })
+    })
+
+    const kpiError = await screen.findByText(
+      'Nie udało się odświeżyć wskaźników pokrycia. Pokazuję ostatnie znane dane.',
+    )
+    expect(kpiError.closest('[role="alert"]')).not.toBeNull()
+    expect(
+      screen
+        .getByText(
+          'Nie udało się odświeżyć świeżości źródeł. Pokazuję ostatnie znane dane.',
+        )
+        .closest('[role="alert"]'),
+    ).not.toBeNull()
+    expect(screen.getByTestId('dashboard-kpi-stations')).toHaveTextContent('12')
+    expect(screen.getByTestId('dashboard-freshness-table')).toBeInTheDocument()
+    expect(screen.queryByText('raw refresh failure')).not.toBeInTheDocument()
+  })
+
+  it('keeps stale live data with an inline retry that recovers', async () => {
+    mockUser('admin')
+    let liveCalls = 0
+    const user = userEvent.setup()
+    installDashboardHandlers()
+    server.use(
+      http.get('/api/v1/live/summary', () => {
+        liveCalls += 1
+        if (liveCalls === 2) {
+          return HttpResponse.json(
+            { error: { code: 'internal', message: 'raw live refresh failure' } },
+            { status: 500 },
+          )
+        }
+        return HttpResponse.json(makeLiveSummary())
+      }),
+    )
+
+    const { queryClient } = renderDashboard()
+    const live = await screen.findByTestId('dashboard-live')
+    await within(live).findByText('Przemienniki')
+
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['live-summary'] })
+    })
+
+    const refreshError = await within(live).findByText(
+      'Nie udało się odświeżyć danych na żywo. Pokazuję ostatnie znane dane.',
+    )
+    expect(refreshError.closest('[role="alert"]')).not.toBeNull()
+    expect(within(live).getByText('Przemienniki')).toBeInTheDocument()
+    expect(within(live).getByText('4')).toBeInTheDocument()
+    expect(
+      within(live).queryByText('raw live refresh failure'),
+    ).not.toBeInTheDocument()
+
+    await user.click(
+      within(live).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
+    await waitFor(() => {
+      expect(
+        within(live).queryByText(
+          'Nie udało się odświeżyć danych na żywo. Pokazuję ostatnie znane dane.',
+        ),
+      ).not.toBeInTheDocument()
+    })
+    expect(liveCalls).toBe(3)
   })
 
   it('shows admin links only to admins', async () => {

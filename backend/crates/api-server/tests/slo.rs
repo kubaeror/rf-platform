@@ -7,6 +7,9 @@
 
 mod common;
 
+use api_server::db::backup_runs::{
+    BACKUP_RPO_HOURS, BACKUP_STALE_AFTER_SECS, RECENT_BACKUP_RUNS_LIMIT,
+};
 use api_server::db::slo::{
     INGEST_WINDOW_HOURS, RECENT_FAILURES_LIMIT, SOURCE_STALE_AFTER_FALLBACK_SECS, load_slo,
 };
@@ -170,6 +173,33 @@ async fn insert_ingest_run(
     .fetch_one(pool)
     .await
     .expect("insert ingest run")
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_backup_run(
+    pool: &PgPool,
+    kind: &str,
+    status: &str,
+    started_at: DateTime<Utc>,
+    finished_at: Option<DateTime<Utc>>,
+    size_bytes: Option<i64>,
+    error: Option<&str>,
+) -> i64 {
+    sqlx::query_scalar::<_, i64>(
+        "INSERT INTO backup_runs
+             (backup_kind, status, started_at, finished_at, size_bytes, error)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id",
+    )
+    .bind(kind)
+    .bind(status)
+    .bind(started_at)
+    .bind(finished_at)
+    .bind(size_bytes)
+    .bind(error)
+    .fetch_one(pool)
+    .await
+    .expect("insert backup run")
 }
 
 fn row_by_key<'a>(rows: &'a [Value], field: &str, value: &str) -> &'a Value {
@@ -783,6 +813,13 @@ async fn slo_empty_data_returns_zero_counts_and_null_percentages(pool: PgPool) {
     assert_eq!(value["ingest"]["running"], 0);
     assert!(value["ingest"]["success_percent"].is_null());
     assert_eq!(value["ingest"]["recent_failures"], Value::Array(vec![]));
+
+    let backups = &value["backups"];
+    assert_eq!(backups["rpo_hours"], BACKUP_RPO_HOURS);
+    assert_eq!(backups["stale_after_secs"], BACKUP_STALE_AFTER_SECS);
+    assert!(backups["postgis"].is_null());
+    assert!(backups["seaweedfs"].is_null());
+    assert_eq!(backups["recent_runs"], Value::Array(vec![]));
 }
 
 async fn get(app: &Router, jar: &CookieJar, ip: &str) -> axum::response::Response {
@@ -849,7 +886,7 @@ async fn slo_endpoint_requires_admin_and_returns_backend_shape(pool: PgPool) {
     top_level.sort_unstable();
     assert_eq!(
         top_level,
-        vec!["generated_at", "ingest", "sources", "workers"]
+        vec!["backups", "generated_at", "ingest", "sources", "workers"]
     );
 
     let mut sources_keys: Vec<&str> = body["sources"]
@@ -911,6 +948,29 @@ async fn slo_endpoint_requires_admin_and_returns_backend_shape(pool: PgPool) {
     );
     assert_eq!(body["ingest"]["window_hours"], 24);
 
+    let mut backups_keys: Vec<&str> = body["backups"]
+        .as_object()
+        .expect("backups object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    backups_keys.sort_unstable();
+    assert_eq!(
+        backups_keys,
+        vec![
+            "postgis",
+            "recent_runs",
+            "rpo_hours",
+            "seaweedfs",
+            "stale_after_secs"
+        ]
+    );
+    assert_eq!(body["backups"]["rpo_hours"], 24);
+    assert_eq!(body["backups"]["stale_after_secs"], 93_600);
+    assert!(body["backups"]["postgis"].is_null());
+    assert!(body["backups"]["seaweedfs"].is_null());
+    assert_eq!(body["backups"]["recent_runs"], Value::Array(vec![]));
+
     // Read-only GET must not create audit rows.
     let audit_count: i64 = sqlx::query_scalar("SELECT count(*) FROM admin_audit_log")
         .fetch_one(&pool)
@@ -961,4 +1021,166 @@ async fn slo_load_uses_injected_now_for_deterministic_worker_ages(pool: PgPool) 
     assert_eq!(row["age_seconds"], 5);
     assert_eq!(row["healthy"], true);
     assert_eq!(row["state"], "HEALTHY");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn slo_backups_report_latest_success_staleness_and_recent_runs(pool: PgPool) {
+    let now = fixed_now();
+    sqlx::query("DELETE FROM backup_runs")
+        .execute(&pool)
+        .await
+        .expect("clear backup runs");
+
+    // Latest successful run per kind drives the backup cards. A newer FAILED
+    // POSTGIS run must not replace the last success; it appears in recent_runs.
+    let postgis_success = insert_backup_run(
+        &pool,
+        "POSTGIS",
+        "SUCCESS",
+        now - Duration::hours(2),
+        Some(now - Duration::hours(1)),
+        Some(123_456),
+        None,
+    )
+    .await;
+    let postgis_failure = insert_backup_run(
+        &pool,
+        "POSTGIS",
+        "FAILED",
+        now - Duration::minutes(20),
+        Some(now - Duration::minutes(19)),
+        None,
+        Some("upload failed"),
+    )
+    .await;
+    let seaweedfs_success = insert_backup_run(
+        &pool,
+        "SEAWEEDFS",
+        "SUCCESS",
+        now - Duration::hours(31),
+        Some(now - Duration::hours(30)),
+        Some(654_321),
+        None,
+    )
+    .await;
+
+    // The recent-runs list is capped at ten and ordered newest first.
+    let mut older_ids = Vec::new();
+    for index in 0..9 {
+        let started = now - Duration::hours(40 + index);
+        let id = insert_backup_run(
+            &pool,
+            if index % 2 == 0 {
+                "POSTGIS"
+            } else {
+                "SEAWEEDFS"
+            },
+            "FAILED",
+            started,
+            Some(started + Duration::minutes(1)),
+            None,
+            Some("older failure"),
+        )
+        .await;
+        older_ids.push(id);
+    }
+
+    let snapshot = load_slo(&pool, now).await.expect("load slo");
+    let value = serde_json::to_value(&snapshot).expect("serialize slo");
+    let backups = &value["backups"];
+
+    assert_eq!(backups["rpo_hours"], 24);
+    assert_eq!(backups["stale_after_secs"], 93_600);
+
+    let postgis = &backups["postgis"];
+    assert_eq!(postgis["kind"], "POSTGIS");
+    assert_eq!(postgis["status"], "SUCCESS");
+    assert_eq!(
+        parse_timestamp(&postgis["finished_at"]),
+        now - Duration::hours(1)
+    );
+    assert_eq!(postgis["age_seconds"], 3600);
+    assert_eq!(postgis["size_bytes"], 123_456);
+    assert_eq!(postgis["stale"], false);
+    assert!(postgis["error"].is_null());
+
+    let seaweedfs = &backups["seaweedfs"];
+    assert_eq!(seaweedfs["kind"], "SEAWEEDFS");
+    assert_eq!(seaweedfs["status"], "SUCCESS");
+    assert_eq!(
+        parse_timestamp(&seaweedfs["finished_at"]),
+        now - Duration::hours(30)
+    );
+    assert_eq!(seaweedfs["age_seconds"], 108_000);
+    assert_eq!(seaweedfs["size_bytes"], 654_321);
+    assert_eq!(seaweedfs["stale"], true);
+    assert!(seaweedfs["error"].is_null());
+
+    let recent = backups["recent_runs"]
+        .as_array()
+        .expect("recent backup runs");
+    assert_eq!(recent.len(), RECENT_BACKUP_RUNS_LIMIT as usize);
+    let recent_ids: Vec<i64> = recent
+        .iter()
+        .map(|run| run["id"].as_i64().expect("run id"))
+        .collect();
+    assert_eq!(
+        &recent_ids[..3],
+        &[postgis_failure, postgis_success, seaweedfs_success][..],
+        "newest backup runs first regardless of status"
+    );
+    assert_eq!(
+        &recent_ids[3..],
+        &older_ids[..7],
+        "only the ten newest runs are returned"
+    );
+    assert_eq!(recent[0]["kind"], "POSTGIS");
+    assert_eq!(recent[0]["status"], "FAILED");
+    assert_eq!(recent[0]["error"], "upload failed");
+    assert!(recent[0]["size_bytes"].is_null());
+
+    let mut row_keys: Vec<&str> = postgis
+        .as_object()
+        .expect("postgis backup row")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    row_keys.sort_unstable();
+    assert_eq!(
+        row_keys,
+        vec![
+            "age_seconds",
+            "error",
+            "finished_at",
+            "kind",
+            "size_bytes",
+            "stale",
+            "started_at",
+            "status"
+        ]
+    );
+
+    let mut run_keys: Vec<&str> = recent[0]
+        .as_object()
+        .expect("backup run summary")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    run_keys.sort_unstable();
+    assert_eq!(
+        run_keys,
+        vec![
+            "error",
+            "finished_at",
+            "id",
+            "kind",
+            "size_bytes",
+            "started_at",
+            "status"
+        ]
+    );
+
+    let serialized = value.to_string();
+    assert!(!serialized.contains("backup_kind"));
 }

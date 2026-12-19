@@ -6,12 +6,15 @@ export const COVERAGE_QUERY_KEY = ['analytics', 'coverage'] as const
 /** Base React Query key for the historical coverage trends query. */
 export const COVERAGE_TRENDS_QUERY_KEY = ['analytics', 'coverage', 'trends'] as const
 
-/** Base React Query key for the voivodeship choropleth query. */
+/** Base React Query key for the voivodeship/county choropleth query. */
 export const COVERAGE_REGIONS_QUERY_KEY = [
   'analytics',
   'coverage',
   'regions',
 ] as const
+
+/** Base React Query key for the derived BTS analytics snapshot. */
+export const BTS_ANALYTICS_QUERY_KEY = ['analytics', 'bts'] as const
 
 /** Selectable trend windows in months. */
 export const COVERAGE_TREND_MONTHS = [6, 12, 24] as const

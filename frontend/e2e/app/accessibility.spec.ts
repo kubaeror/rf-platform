@@ -8,9 +8,19 @@ import {
   isMobileViewport,
   openComparePanel,
   prepareFixturePage,
+  resetFixtureFlags,
+  setFixtureFlag,
   waitForRouteReady,
   watchPageIssues,
 } from './helpers'
+
+test.beforeEach(async ({ request }) => {
+  await resetFixtureFlags(request)
+})
+
+test.afterEach(async ({ request }) => {
+  await resetFixtureFlags(request)
+})
 
 test.describe('keyboard navigation and focus management', () => {
   test('skip link and primary navigation work from the keyboard', async ({
@@ -72,6 +82,89 @@ test.describe('keyboard navigation and focus management', () => {
     issues.expectClean()
   })
 
+  test('help dialog opens with ? outside inputs, ignores text entry, closes with Escape, and restores focus', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/bts')
+    await waitForRouteReady(page, { heading: 'BTS — stacje bazowe' })
+
+    const trigger = page.getByRole('button', { name: 'Szukaj (Ctrl+K)' })
+    await trigger.focus()
+    await page.keyboard.press('?')
+
+    const dialog = page.getByRole('dialog', { name: 'Pomoc i skróty' })
+    await expect(dialog).toBeVisible()
+    await expect(
+      dialog.getByRole('tab', { name: 'Skróty klawiszowe' }),
+    ).toHaveAttribute('aria-selected', 'true')
+    await expect(
+      dialog.getByRole('table', { name: /Skróty klawiszowe w RF Platform/i }),
+    ).toBeVisible()
+    await expect(dialog.locator('kbd').first()).toBeVisible()
+    await expect(
+      dialog.getByRole('button', { name: 'Zamknij', exact: true }),
+    ).toBeVisible()
+    await expect(page.getByText('Close', { exact: true })).toHaveCount(0)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await dialog.getByRole('tab', { name: 'Słowniczek' }).click()
+    const glossarySearch = dialog.getByRole('searchbox', {
+      name: 'Szukaj w słowniczku',
+    })
+    await expect(glossarySearch).toBeVisible()
+    await glossarySearch.fill('fresnel')
+    await expect(dialog.getByRole('heading', { level: 3, name: 'LOS i strefa Fresnela' })).toBeVisible()
+    await glossarySearch.fill('brak takiego pojęcia')
+    await expect(dialog.getByRole('status')).toContainText(
+      'Brak pojęć dla podanej frazy.',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await dialog.getByRole('tab', { name: 'Pomoc' }).click()
+    await expect(
+      dialog.getByRole('link', { name: 'RODO i prywatność' }),
+    ).toHaveAttribute('href', '/about?sekcja=rodo')
+    await expect(
+      dialog.getByRole('link', { name: 'Polityka eksportu danych' }),
+    ).toHaveAttribute('href', '/export/policy')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(trigger).toBeFocused()
+
+    await gotoFixture(page, '/tools')
+    await waitForRouteReady(page, { heading: 'Narzędzia' })
+    const latitude = page.getByLabel('Szerokość geograficzna')
+    await latitude.fill('')
+    await latitude.focus()
+    await page.keyboard.type('?')
+    await expect(latitude).toHaveValue('?')
+    await expect(dialog).toHaveCount(0)
+
+    await gotoFixture(page, '/map')
+    await waitForRouteReady(page, { region: 'Mapa stacji' })
+    const mapRegion = page.getByRole('region', { name: 'Mapa stacji' })
+    await mapRegion.focus()
+    await page.keyboard.press('?')
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByRole('tab', { name: 'Skróty klawiszowe' })).toHaveAttribute('aria-selected', 'true')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(mapRegion).toBeFocused()
+
+    issues.expectClean()
+  })
+
   test('map layer manager searches, supports touch, closes with Escape and Polish Zamknij, and restores focus', async ({
     page,
   }) => {
@@ -122,6 +215,148 @@ test.describe('keyboard navigation and focus management', () => {
     await expect(dialog).toHaveCount(0)
     await expect(trigger).toBeFocused()
 
+    issues.expectClean()
+  })
+
+  test('map enables BTS cluster and heatmap layers from fixture tiles without console errors', async ({
+    page,
+    request,
+  }) => {
+    await setFixtureFlag(request, 'experimental_map_layers', true)
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    const clusterTileResponses: number[] = []
+    page.on('response', (response) => {
+      if (response.url().includes('/api/v1/map/tiles/bts_clusters/')) {
+        clusterTileResponses.push(response.status())
+      }
+    })
+
+    await gotoFixture(page, '/map')
+    await waitForRouteReady(page, { region: 'Mapa stacji' })
+
+    const trigger = page.getByRole('button', {
+      name: /Warstwy \(aktywne:/,
+    })
+    await trigger.click()
+    const dialog = page.getByRole('dialog', { name: 'Menedżer warstw' })
+    const search = dialog.getByRole('searchbox', { name: 'Szukaj warstw' })
+
+    await search.fill('klastry')
+    const clusterToggle = dialog.getByRole('checkbox', {
+      name: 'BTS — klastry (zoom < 10)',
+    })
+    await expect(clusterToggle).toBeVisible()
+    if (isMobileViewport(page)) {
+      await clusterToggle.tap()
+    } else {
+      await clusterToggle.click()
+    }
+    await expect(clusterToggle).toBeChecked()
+    await expect(
+      dialog.getByTestId('bts-clusters-map-legend'),
+    ).toBeVisible()
+
+    await search.fill('zagęszczenie')
+    const heatmapToggle = dialog.getByRole('checkbox', {
+      name: 'BTS — zagęszczenie (heatmapa)',
+    })
+    await expect(heatmapToggle).toBeVisible()
+    if (isMobileViewport(page)) {
+      await heatmapToggle.tap()
+    } else {
+      await heatmapToggle.click()
+    }
+    await expect(heatmapToggle).toBeChecked()
+    await expect(
+      dialog.getByTestId('bts-heatmap-map-legend'),
+    ).toBeVisible()
+
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+
+    // Zooming to z6 requests both the cluster fixture tile and the BTS
+    // heatmap source (minzoom 6) without any browser console errors.
+    await page.getByRole('button', { name: 'Przybliż mapę' }).click()
+    await expect
+      .poll(() => clusterTileResponses.length, { timeout: 15_000 })
+      .toBeGreaterThan(0)
+    expect(clusterTileResponses.every((status) => status === 200)).toBe(true)
+    issues.expectClean()
+  })
+
+  test('BTS catalog exposes complete fields and keyboard actions in cards and table', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/bts')
+    await waitForRouteReady(page, { heading: 'BTS — stacje bazowe' })
+
+    const table = page.getByTestId('bts-table')
+    const container = table.locator('[data-slot="data-table"]').first()
+    const mode = await container.getAttribute('data-mode')
+    const viewportWidth = page.viewportSize()?.width ?? 0
+
+    if (viewportWidth < 1024) {
+      expect(mode).toBe('cards')
+      const card = table
+        .locator('[data-slot="data-table-card"]')
+        .filter({ hasText: 'uke:1111111111111111' })
+        .first()
+      await expect(card).toBeVisible()
+      for (const expected of [
+        'Orange',
+        'uke:1111111111111111',
+        'Połączone',
+        'Aktywna',
+        '99%',
+        'Warszawa',
+        'UKE — pozwolenie',
+        'OpenCelliD — obserwacja',
+      ]) {
+        await expect(card).toContainText(expected)
+      }
+
+      const details = card.getByRole('button', { name: 'Szczegóły' })
+      const showOnMap = card.getByRole('button', { name: 'Pokaż na mapie' })
+      await expect(details).toBeVisible()
+      await expect(showOnMap).toBeVisible()
+      const nestedInteractive = await card.evaluate(
+        (element) =>
+          element.querySelectorAll(
+            'button button, button a, a button, a a, [role="button"] button, [role="link"] a',
+          ).length,
+      )
+      expect(nestedInteractive).toBe(0)
+
+      await details.focus()
+      await expect(details).toBeFocused()
+      await page.keyboard.press('Enter')
+      const drawer = page.getByTestId('bts-detail-drawer')
+      await expect(drawer).toBeVisible()
+      await expect(
+        drawer.getByRole('heading', { name: 'Orange' }),
+      ).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(drawer).toHaveCount(0)
+    } else {
+      expect(mode).toBe('table')
+      const row = table.locator('tbody tr').filter({
+        hasText: 'uke:1111111111111111',
+      })
+      await expect(row).toContainText('Orange')
+      await expect(row.getByRole('button', { name: 'Szczegóły' })).toBeVisible()
+      await expect(
+        row.getByRole('button', { name: 'Pokaż na mapie' }),
+      ).toBeVisible()
+    }
+
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
     issues.expectClean()
   })
 
@@ -183,6 +418,12 @@ test.describe('keyboard navigation and focus management', () => {
       menu.getByRole('menuitem', { name: 'Zmień hasło' }),
     ).toBeVisible()
     await expect(menu.getByRole('menuitem', { name: 'Wyloguj' })).toBeVisible()
+    await expect(
+      menu.getByRole('menuitem', { name: 'Pomoc i skróty' }),
+    ).toBeVisible()
+    await expect(
+      menu.getByRole('menuitem', { name: 'Co nowego' }),
+    ).toBeVisible()
     await expectNoSeriousAxeViolations(page)
 
     await page.keyboard.press('Escape')
@@ -418,18 +659,19 @@ test.describe('keyboard navigation and focus management', () => {
         timeout: 3_000,
       })
       .not.toBe('2026-11-20')
-    const advancedAsOf = new URL(page.url()).searchParams.get('as_of')
     await page.getByRole('button', { name: 'Zatrzymaj' }).click()
     await expect(playButton).toHaveAttribute('aria-pressed', 'false')
     const pausedSearch = new URL(page.url()).search
+    const pausedAsOf = new URL(page.url()).searchParams.get('as_of')
 
-    expect(advancedAsOf).not.toBeNull()
+    expect(pausedAsOf).not.toBeNull()
+    expect(pausedAsOf).not.toBe('2026-11-20')
     for (const [key, value] of beforePlayback) {
       if (key !== 'as_of') {
         expect(new URL(page.url()).searchParams.get(key)).toBe(value)
       }
     }
-    await expect(dateInput).toHaveValue(advancedAsOf ?? '')
+    await expect(dateInput).toHaveValue(pausedAsOf ?? '')
     await expect(badge).not.toHaveText('Teraz')
     await page.waitForTimeout(1_000)
     expect(new URL(page.url()).search).toBe(pausedSearch)

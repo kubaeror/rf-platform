@@ -23,7 +23,7 @@ use crate::models::{
     WatchdogQuery, WatchdogSummary, WatchdogUpdateRequest,
 };
 
-const KNOWN_EVENT_TYPES: [&str; 13] = [
+const KNOWN_EVENT_TYPES: [&str; 14] = [
     "STATION_NEW",
     "STATION_CHANGED",
     "STATION_EXPIRED",
@@ -37,6 +37,7 @@ const KNOWN_EVENT_TYPES: [&str; 13] = [
     "BTS_CHANGED",
     "BTS_MATCH_CHANGED",
     "BTS_EXPIRED",
+    "SATELLITE_PASS",
 ];
 
 const MAX_NAME_CHARS: usize = 100;
@@ -52,6 +53,10 @@ const MAX_CREATES_PER_WINDOW: i64 = 10;
 const QUIET_TIMEZONE: &str = "Europe/Warsaw";
 /// Default local hour for an enabled daily digest.
 const DEFAULT_DIGEST_HOUR: i16 = 8;
+/// Default minimum elevation for a satellite pass watchdog.
+const DEFAULT_SATELLITE_MIN_ELEVATION_DEG: i16 = 10;
+/// Default reminder lead time (minutes before AOS) for a satellite watchdog.
+const DEFAULT_SATELLITE_NOTIFY_BEFORE_MIN: i16 = 15;
 
 /// Atomically increments the per-user create counter and ensures it has a TTL.
 ///
@@ -109,7 +114,7 @@ pub async fn create_watchdog(
     Json(payload): Json<WatchdogCreateRequest>,
 ) -> Result<(StatusCode, Json<WatchdogSummary>), ApiError> {
     let values = validate_create(payload)?;
-    validate_target_existence(&state.db, &values).await?;
+    validate_target_existence(&state.db, &values, TargetChecks::ALL).await?;
     enforce_create_rate_limit(&state, user.id).await?;
 
     let row = watchdogs::create_watchdog(&state.db, user.id, &values)
@@ -137,8 +142,12 @@ pub async fn update_watchdog(
     }
 
     let existing = load_manageable(&state.db, id, &user).await?;
+    let checks = TargetChecks::for_update(&payload);
     let values = validate_values(apply_update(&existing, payload))?;
-    validate_target_existence(&state.db, &values).await?;
+    // Only targets supplied in this PATCH are revalidated. An unchanged
+    // station/BTS/satellite target that later disappeared must not block
+    // updates to unrelated fields such as the name or digest schedule.
+    validate_target_existence(&state.db, &values, checks).await?;
     let row = watchdogs::update_watchdog(&state.db, id, &values)
         .await?
         .ok_or_else(|| ApiError::not_found("watchdog not found"))?;
@@ -339,6 +348,13 @@ fn validate_create(payload: WatchdogCreateRequest) -> Result<WatchdogValues, Api
         teryt_code: payload.teryt_code,
         station_id: payload.station_id,
         bts_site_key: payload.bts_site_key,
+        satellite_norad_id: payload.satellite_norad_id,
+        satellite_min_elevation_deg: payload
+            .satellite_min_elevation_deg
+            .unwrap_or(DEFAULT_SATELLITE_MIN_ELEVATION_DEG),
+        satellite_notify_before_min: payload
+            .satellite_notify_before_min
+            .unwrap_or(DEFAULT_SATELLITE_NOTIFY_BEFORE_MIN),
         freq_min_hz: payload.freq_min_hz,
         freq_max_hz: payload.freq_max_hz,
         event_types: payload.event_types,
@@ -371,6 +387,23 @@ fn apply_update(existing: &WatchdogRow, payload: WatchdogUpdateRequest) -> Watch
         bts_site_key: payload
             .bts_site_key
             .unwrap_or_else(|| existing.bts_site_key.clone()),
+        satellite_norad_id: payload
+            .satellite_norad_id
+            .unwrap_or(existing.satellite_norad_id),
+        satellite_min_elevation_deg: if payload.satellite_norad_id == Some(None) {
+            DEFAULT_SATELLITE_MIN_ELEVATION_DEG
+        } else {
+            payload
+                .satellite_min_elevation_deg
+                .unwrap_or(existing.satellite_min_elevation_deg)
+        },
+        satellite_notify_before_min: if payload.satellite_norad_id == Some(None) {
+            DEFAULT_SATELLITE_NOTIFY_BEFORE_MIN
+        } else {
+            payload
+                .satellite_notify_before_min
+                .unwrap_or(existing.satellite_notify_before_min)
+        },
         freq_min_hz: payload.freq_min_hz.unwrap_or(existing.freq_min_hz),
         freq_max_hz: payload.freq_max_hz.unwrap_or(existing.freq_max_hz),
         event_types: payload
@@ -391,11 +424,36 @@ fn apply_update(existing: &WatchdogRow, payload: WatchdogUpdateRequest) -> Watch
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TargetChecks {
+    station: bool,
+    bts_site: bool,
+    satellite: bool,
+}
+
+impl TargetChecks {
+    const ALL: Self = Self {
+        station: true,
+        bts_site: true,
+        satellite: true,
+    };
+
+    fn for_update(payload: &WatchdogUpdateRequest) -> Self {
+        Self {
+            station: payload.station_id.is_some(),
+            bts_site: payload.bts_site_key.is_some(),
+            satellite: payload.satellite_norad_id.is_some(),
+        }
+    }
+}
+
 async fn validate_target_existence(
     pool: &sqlx::PgPool,
     values: &WatchdogValues,
+    checks: TargetChecks,
 ) -> Result<(), ApiError> {
-    if let Some(station_id) = values.station_id
+    if checks.station
+        && let Some(station_id) = values.station_id
         && !watchdogs::station_exists(pool, station_id).await?
     {
         return Err(ApiError::bad_request_with_code(
@@ -403,12 +461,22 @@ async fn validate_target_existence(
             "station_id does not reference an existing station",
         ));
     }
-    if let Some(site_key) = values.bts_site_key.as_deref()
+    if checks.bts_site
+        && let Some(site_key) = values.bts_site_key.as_deref()
         && !watchdogs::bts_site_exists(pool, site_key).await?
     {
         return Err(ApiError::bad_request_with_code(
             "bts_site_not_found",
             "bts_site_key does not reference an existing BTS site",
+        ));
+    }
+    if checks.satellite
+        && let Some(norad_id) = values.satellite_norad_id
+        && !watchdogs::satellite_exists(pool, norad_id).await?
+    {
+        return Err(ApiError::bad_request_with_code(
+            "satellite_not_found",
+            "satellite_norad_id does not reference an existing satellite",
         ));
     }
     Ok(())
@@ -485,10 +553,38 @@ fn validate_values(values: WatchdogValues) -> Result<WatchdogValues, ApiError> {
         ));
     }
 
-    if values.event_types.is_empty() {
+    if !(0..=90).contains(&values.satellite_min_elevation_deg) {
         return Err(ApiError::bad_request(
-            "event_types must contain at least one event type",
+            "satellite_min_elevation_deg must be between 0 and 90",
         ));
+    }
+    if !(0..=180).contains(&values.satellite_notify_before_min) {
+        return Err(ApiError::bad_request(
+            "satellite_notify_before_min must be between 0 and 180",
+        ));
+    }
+    if let Some(norad_id) = values.satellite_norad_id {
+        if norad_id <= 0 {
+            return Err(ApiError::bad_request(
+                "satellite_norad_id must be a positive integer",
+            ));
+        }
+        if center.is_none() {
+            return Err(ApiError::bad_request(
+                "satellite target requires center (observer coordinates)",
+            ));
+        }
+        if values.station_id.is_some()
+            || bts_site_key.is_some()
+            || teryt_code.is_some()
+            || values.freq_min_hz.is_some()
+            || values.freq_max_hz.is_some()
+        {
+            return Err(ApiError::unprocessable_with_code(
+                "satellite_target_conflict",
+                "satellite target cannot be combined with station, BTS, TERYT, or frequency targets",
+            ));
+        }
     }
 
     let mut event_types = Vec::with_capacity(values.event_types.len());
@@ -502,6 +598,30 @@ fn validate_values(values: WatchdogValues) -> Result<WatchdogValues, ApiError> {
         if !event_types.contains(&event_type) {
             event_types.push(event_type);
         }
+    }
+    if values.satellite_norad_id.is_some() {
+        // A satellite target is driven solely by the pass reminder scheduler;
+        // auto-add its event type when absent, then reject every other event
+        // type so the stored subscription is exactly ["SATELLITE_PASS"].
+        if !event_types
+            .iter()
+            .any(|event_type| event_type == "SATELLITE_PASS")
+        {
+            event_types.push("SATELLITE_PASS".to_string());
+        }
+        if event_types
+            .iter()
+            .any(|event_type| event_type != "SATELLITE_PASS")
+        {
+            return Err(ApiError::unprocessable_with_code(
+                "satellite_target_conflict",
+                "satellite target only supports the SATELLITE_PASS event type",
+            ));
+        }
+    } else if event_types.is_empty() {
+        return Err(ApiError::bad_request(
+            "event_types must contain at least one event type",
+        ));
     }
 
     let quiet_hours_timezone = values.quiet_hours_timezone.trim();
@@ -541,9 +661,10 @@ fn validate_values(values: WatchdogValues) -> Result<WatchdogValues, ApiError> {
         && values.freq_min_hz.is_none()
         && values.station_id.is_none()
         && bts_site_key.is_none()
+        && values.satellite_norad_id.is_none()
     {
         return Err(ApiError::bad_request(
-            "at least one of center, teryt_code, freq_min_hz, station_id, or bts_site_key is required",
+            "at least one of center, teryt_code, freq_min_hz, station_id, bts_site_key, or satellite_norad_id is required",
         ));
     }
 
@@ -554,6 +675,9 @@ fn validate_values(values: WatchdogValues) -> Result<WatchdogValues, ApiError> {
         center,
         radius_meters: values.radius_meters,
         teryt_code,
+        satellite_norad_id: values.satellite_norad_id,
+        satellite_min_elevation_deg: values.satellite_min_elevation_deg,
+        satellite_notify_before_min: values.satellite_notify_before_min,
         station_id: values.station_id,
         bts_site_key,
         freq_min_hz: values.freq_min_hz,
@@ -715,6 +839,9 @@ mod tests {
             teryt_code: None,
             station_id: None,
             bts_site_key: None,
+            satellite_norad_id: None,
+            satellite_min_elevation_deg: 10,
+            satellite_notify_before_min: 15,
             freq_min_hz: None,
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
@@ -951,6 +1078,10 @@ mod tests {
             station_name: None,
             bts_site_key: None,
             bts_operator_key: None,
+            satellite_norad_id: None,
+            satellite_name: None,
+            satellite_min_elevation_deg: 10,
+            satellite_notify_before_min: 15,
             freq_min_hz: None,
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
@@ -977,6 +1108,9 @@ mod tests {
                 teryt_code: None,
                 station_id: None,
                 bts_site_key: None,
+                satellite_norad_id: None,
+                satellite_min_elevation_deg: None,
+                satellite_notify_before_min: None,
                 freq_min_hz: None,
                 freq_max_hz: None,
                 event_types: None,
@@ -1004,6 +1138,9 @@ mod tests {
                 teryt_code: None,
                 station_id: None,
                 bts_site_key: None,
+                satellite_norad_id: None,
+                satellite_min_elevation_deg: None,
+                satellite_notify_before_min: None,
                 freq_min_hz: None,
                 freq_max_hz: None,
                 event_types: None,
@@ -1039,6 +1176,9 @@ mod tests {
             teryt_code: None,
             station_id: None,
             bts_site_key: None,
+            satellite_norad_id: None,
+            satellite_min_elevation_deg: None,
+            satellite_notify_before_min: None,
             freq_min_hz: None,
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
@@ -1055,6 +1195,148 @@ mod tests {
         assert_eq!(created.quiet_hours_timezone, "Europe/Warsaw");
         assert!(!created.digest_enabled);
         assert_eq!(created.digest_hour, 8);
+    }
+
+    #[test]
+    fn satellite_target_requires_exactly_satellite_pass_event_type() {
+        let mut merged = values(DISCORD_WEBHOOK_FOR_TESTS, "DISCORD_WEBHOOK");
+        merged.satellite_norad_id = Some(25544);
+        merged.event_types.clear();
+        let validated = validate_values(merged.clone()).expect("satellite target auto-adds pass");
+        assert_eq!(validated.event_types, vec!["SATELLITE_PASS"]);
+
+        merged.event_types = vec!["SATELLITE_PASS".to_string()];
+        let validated = validate_values(merged.clone()).expect("already subscribed");
+        assert_eq!(validated.event_types, vec!["SATELLITE_PASS"]);
+
+        for event_types in [
+            vec!["STATION_NEW".to_string()],
+            vec!["STATION_NEW".to_string(), "SATELLITE_PASS".to_string()],
+            vec!["SATELLITE_PASS".to_string(), "BTS_NEW".to_string()],
+            vec![
+                "REPEATER_NEW".to_string(),
+                "SATELLITE_PASS".to_string(),
+                "STATION_NEW".to_string(),
+            ],
+        ] {
+            merged.event_types = event_types;
+            let error = validate_values(merged.clone())
+                .expect_err("satellite target rejects non-satellite event types");
+            assert_eq!(error.code(), "satellite_target_conflict");
+        }
+    }
+
+    #[test]
+    fn update_target_checks_only_track_present_patch_fields() {
+        let empty = WatchdogUpdateRequest {
+            name: Some("renamed".to_string()),
+            channel_type: None,
+            target_endpoint: None,
+            center: None,
+            radius_meters: None,
+            teryt_code: None,
+            station_id: None,
+            bts_site_key: None,
+            satellite_norad_id: None,
+            satellite_min_elevation_deg: None,
+            satellite_notify_before_min: None,
+            freq_min_hz: None,
+            freq_max_hz: None,
+            event_types: None,
+            is_active: None,
+            quiet_hours_start_min: None,
+            quiet_hours_end_min: None,
+            quiet_hours_timezone: None,
+            digest_enabled: None,
+            digest_hour: None,
+        };
+        assert_eq!(
+            TargetChecks::for_update(&empty),
+            TargetChecks {
+                station: false,
+                bts_site: false,
+                satellite: false
+            }
+        );
+        let explicit_bts = WatchdogUpdateRequest {
+            bts_site_key: Some(Some("uke:0123456789abcdef".to_string())),
+            ..empty
+        };
+        assert!(TargetChecks::for_update(&explicit_bts).bts_site);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn patch_unrelated_field_succeeds_when_unchanged_bts_target_is_missing(
+        pool: sqlx::PgPool,
+    ) {
+        let user_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (username, password_hash) \
+             VALUES ('patch-missing-bts', 'x') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("user");
+        let watchdog_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO watchdogs
+                 (user_id, name, channel_type, target_endpoint, bts_site_key, event_types)
+             VALUES ($1, 'BTS watchdog', 'WEBPUSH', '', 'cell:4103', ARRAY['BTS_NEW'])
+             RETURNING id",
+        )
+        .bind(user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("watchdog with missing derived BTS target");
+        let state = crate::AppState::for_test_with_db(pool);
+        let user = CurrentUser {
+            id: user_id,
+            username: "patch-missing-bts".to_string(),
+            role: Role::User,
+        };
+        let update = |name: Option<&str>, bts: Option<Option<&str>>| WatchdogUpdateRequest {
+            name: name.map(str::to_string),
+            channel_type: None,
+            target_endpoint: None,
+            center: None,
+            radius_meters: None,
+            teryt_code: None,
+            station_id: None,
+            bts_site_key: bts.map(|value| value.map(str::to_string)),
+            satellite_norad_id: None,
+            satellite_min_elevation_deg: None,
+            satellite_notify_before_min: None,
+            freq_min_hz: None,
+            freq_max_hz: None,
+            event_types: None,
+            is_active: None,
+            quiet_hours_start_min: None,
+            quiet_hours_end_min: None,
+            quiet_hours_timezone: None,
+            digest_enabled: None,
+            digest_hour: None,
+        };
+
+        let updated = update_watchdog(
+            State(state.clone()),
+            Path(watchdog_id),
+            Extension(user.clone()),
+            Json(update(Some("Renamed"), None)),
+        )
+        .await
+        .expect("unrelated PATCH must ignore the vanished unchanged target")
+        .0;
+        assert_eq!(updated.name, "Renamed");
+        assert_eq!(updated.bts_site_key.as_deref(), Some("cell:4103"));
+
+        let error = update_watchdog(
+            State(state),
+            Path(watchdog_id),
+            Extension(user),
+            Json(update(None, Some(Some("cell:9999")))),
+        )
+        .await
+        .expect_err("explicitly-present target must be validated");
+        assert_eq!(error.code(), "bts_site_not_found");
     }
 
     const DISCORD_WEBHOOK_FOR_TESTS: &str =

@@ -8,7 +8,8 @@
  *   only when the bundle is built with `VITE_FIXTURE_MODE=true`
  *   (playwright.config.ts and run-lighthouse.mjs set it for fixture builds).
  * - Serves all `/api/v1/...` (and `/api/infra/v1/...`) endpoints used by the
- *   app with stable JSON data, empty MVT tiles, and cookie-based fixture auth:
+ *   app with stable JSON data, fixture MVT tiles (one count cluster for
+ *   `bts_clusters`, empty for other layers), and cookie-based fixture auth:
  *     - `rf_fixture_auth=admin` (or `user`) marks an authenticated session;
  *     - `/api/v1/auth/login` sets that cookie; without it `/auth/me` is 401.
  *
@@ -414,6 +415,26 @@ function sendDatasetFile(response, url) {
     sendError(response, 400, 'bad_request', 'format is not supported for this resource')
     return
   }
+  if (resourceKey === 'live-aprs') {
+    const rawSince = url.searchParams.get('since')
+    const trimmedSince = (rawSince ?? '').trim()
+    if (trimmedSince !== '') {
+      if (!/^[+-]?\d+$/.test(trimmedSince)) {
+        sendError(response, 400, 'bad_request', 'since must be an integer')
+        return
+      }
+      const since = Number(trimmedSince)
+      if (!Number.isSafeInteger(since) || since < 1 || since > 48) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          'since must be an integer between 1 and 48 hours',
+        )
+        return
+      }
+    }
+  }
   const meta = {
     ...EXPORT_TYPE_META[format],
   }
@@ -511,20 +532,113 @@ function requestLogCsvField(value) {
   return text
 }
 
-function parseRequestLogTimestamp(raw, field) {
+const RFC3339_TIMESTAMP_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:([Zz])|([+-])(\d{2}):(\d{2}))$/
+
+const U32_MAX = 4294967295
+
+function parseRfc3339Timestamp(raw, field) {
   const value = (raw ?? '').trim()
   if (!value) {
     return { value: null }
   }
-  const validShape =
-    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(
-      value,
-    )
-  const parsed = validShape ? Date.parse(value) : Number.NaN
+
+  const match = RFC3339_TIMESTAMP_RE.exec(value)
+  if (!match) {
+    return { error: `${field} must be an RFC3339 timestamp` }
+  }
+
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const hour = Number(match[4])
+  const minute = Number(match[5])
+  const secondRaw = Number(match[6])
+  const fractionMs = Number(`${match[7] ?? ''}000`.slice(0, 3))
+  const leapYear =
+    year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+  const daysInMonth = [
+    31,
+    leapYear ? 29 : 28,
+    31,
+    30,
+    31,
+    30,
+    31,
+    31,
+    30,
+    31,
+    30,
+    31,
+  ]
+
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > daysInMonth[month - 1] ||
+    hour > 23 ||
+    minute > 59 ||
+    secondRaw > 60
+  ) {
+    return { error: `${field} must be an RFC3339 timestamp` }
+  }
+
+  let offsetSeconds = 0
+  if (match[8] === undefined) {
+    const offsetHour = Number(match[10])
+    const offsetMinute = Number(match[11])
+    if (offsetHour > 23 || offsetMinute > 59) {
+      return { error: `${field} must be an RFC3339 timestamp` }
+    }
+    const sign = match[9] === '-' ? -1 : 1
+    offsetSeconds = sign * (offsetHour * 3600 + offsetMinute * 60)
+  }
+
+  // RFC 3339 permits a leap second (`:60`); chrono normalizes it to 59 + 1 s.
+  const leapMs = secondRaw === 60 ? 1000 : 0
+  const date = new Date(0)
+  date.setUTCFullYear(year, month - 1, day)
+  date.setUTCHours(hour, minute, Math.min(secondRaw, 59), fractionMs)
+  const parsed = date.getTime() - offsetSeconds * 1000 + leapMs
   if (!Number.isFinite(parsed)) {
     return { error: `${field} must be an RFC3339 timestamp` }
   }
   return { value: parsed }
+}
+
+function parseRequestLogTimestamp(raw, field) {
+  return parseRfc3339Timestamp(raw, field)
+}
+
+function parsePageQuery(url) {
+  const parsePart = (name, fallback) => {
+    const raw = url.searchParams.get(name)
+    if (raw === null) {
+      return { value: fallback }
+    }
+    if (!/^\+?\d+$/.test(raw)) {
+      return { error: `${name} must be a non-negative integer` }
+    }
+    const parsed = Number(raw)
+    if (!Number.isSafeInteger(parsed) || parsed > U32_MAX) {
+      return { error: `${name} must be a non-negative integer` }
+    }
+    return { value: parsed }
+  }
+
+  const limit = parsePart('limit', 50)
+  if (limit.error) {
+    return limit
+  }
+  const offset = parsePart('offset', 0)
+  if (offset.error) {
+    return offset
+  }
+  return {
+    limit: Math.min(200, Math.max(1, limit.value)),
+    offset: offset.value,
+  }
 }
 
 function parseRequestLogFilters(url) {
@@ -547,11 +661,16 @@ function parseRequestLogFilters(url) {
   const statusRaw = (url.searchParams.get('status') ?? '').trim()
   let status = null
   if (statusRaw) {
-    if (!/^\d{1,3}$/.test(statusRaw)) {
+    // Match Rust i16::from_str: optional sign and leading zeroes are valid.
+    if (!/^[+-]?\d+$/.test(statusRaw)) {
       return { error: 'status must be between 100 and 599' }
     }
     status = Number(statusRaw)
-    if (!Number.isInteger(status) || status < 100 || status > 599) {
+    if (
+      !Number.isSafeInteger(status) ||
+      status < 100 ||
+      status > 599
+    ) {
       return { error: 'status must be between 100 and 599' }
     }
   }
@@ -638,8 +757,8 @@ function parseCoverageQuery(url) {
     return { error: 'band must be one of HF, VHF, UHF, SHF, EHF' }
   }
   const region = (url.searchParams.get('region') ?? '').trim()
-  if (region && region !== 'none' && !/^\d{2}$/.test(region)) {
-    return { error: 'region must be a two-digit TERYT code or none' }
+  if (region && region !== 'none' && !/^(\d{2}|\d{4})$/.test(region)) {
+    return { error: 'region must be a two- or four-digit TERYT code or none' }
   }
   const operator = (url.searchParams.get('operator') ?? '').trim()
   if (operator.length > 255) {
@@ -671,6 +790,109 @@ function isValidIsoDateValue(value) {
   )
 }
 
+function encodeVarint(value) {
+  let remaining = BigInt(value)
+  const bytes = []
+  do {
+    let byte = Number(remaining & 0x7fn)
+    remaining >>= 7n
+    if (remaining > 0n) {
+      byte |= 0x80
+    }
+    bytes.push(byte)
+  } while (remaining > 0n)
+  return Buffer.from(bytes)
+}
+
+function pbfLengthDelimited(field, payload) {
+  return Buffer.concat([
+    encodeVarint((field << 3) | 2),
+    encodeVarint(payload.length),
+    payload,
+  ])
+}
+
+function pbfVarint(field, value) {
+  return Buffer.concat([encodeVarint((field << 3) | 0), encodeVarint(value)])
+}
+
+function pbfPacked(field, values) {
+  return pbfLengthDelimited(
+    field,
+    Buffer.concat(values.map((value) => encodeVarint(value))),
+  )
+}
+
+/** Encode one MVT point tile with string properties. */
+function fixturePointTile(layerName, x, y, properties) {
+  const keys = Object.keys(properties)
+  const values = keys.map((key) => String(properties[key]))
+  const tags = keys.flatMap((_, index) => [index, index])
+  // MVT geometry coordinates are zigzag-encoded deltas from the cursor.
+  const geometry = pbfPacked(4, [9, x * 2, y * 2])
+  const feature = Buffer.concat([
+    pbfVarint(1, 1),
+    pbfPacked(2, tags),
+    pbfVarint(3, 1),
+    geometry,
+  ])
+  const layer = Buffer.concat([
+    pbfVarint(15, 2),
+    pbfLengthDelimited(1, Buffer.from(layerName)),
+    pbfLengthDelimited(2, feature),
+    ...keys.map((key) => pbfLengthDelimited(3, Buffer.from(key))),
+    ...values.map((value) =>
+      pbfLengthDelimited(4, pbfLengthDelimited(1, Buffer.from(value))),
+    ),
+    pbfVarint(5, 4096),
+  ])
+  return pbfLengthDelimited(3, layer)
+}
+
+/**
+ * Valid one-feature Mapbox Vector Tile for the fixture `bts_clusters` layer:
+ * a POINT at the tile centre with `{ count: 3 }`. MapLibre can render the
+ * cluster circle and count label without external tile hosts.
+ */
+function fixtureBtsClusterTile() {
+  const geometry = pbfPacked(4, [9, 4096, 4096])
+  const feature = Buffer.concat([
+    pbfVarint(1, 1),
+    pbfPacked(2, [0, 0]),
+    pbfVarint(3, 1),
+    geometry,
+  ])
+  const layer = Buffer.concat([
+    pbfVarint(15, 2),
+    pbfLengthDelimited(1, Buffer.from('bts_clusters')),
+    pbfLengthDelimited(2, feature),
+    pbfLengthDelimited(3, Buffer.from('count')),
+    pbfLengthDelimited(4, pbfVarint(4, 3)),
+    pbfVarint(5, 4096),
+  ])
+  return pbfLengthDelimited(3, layer)
+}
+
+/**
+ * One network-site point at Warsaw (52.2297, 21.0122) for the z11 tile
+ * 1143/674. E2E navigates to that camera and clicks the canvas centre to
+ * exercise the generic map popup and its context links without touching the
+ * default country-level fixture view (z5 tiles remain empty).
+ */
+function fixtureNetworkSiteTile(z, x, y) {
+  if (z !== 11 || x !== 1143 || y !== 674) {
+    return Buffer.alloc(0)
+  }
+
+  return fixturePointTile('network_sites', 2196, 1464, {
+    site_ref: 'FIX-WAW',
+    site_category: 'BTS',
+    network_type: 'LTE',
+    status: 'ACTIVE',
+    location_name: 'Warszawa',
+  })
+}
+
 function fixtureMapStyle(theme) {
   return {
     version: 8,
@@ -691,7 +913,52 @@ function fixtureMapStyle(theme) {
 
 const savedViewState = fixtures.savedMapViews.map((view) => ({ ...view }))
 const favoriteState = fixtures.favorites.map((item) => ({ ...item }))
+const notificationState = []
+let preferencesState = { ...fixtures.notificationPreferences }
+
+function resetNotificationFixtureState() {
+  notificationState.splice(
+    0,
+    notificationState.length,
+    ...fixtures.notifications.map((item) => ({ ...item })),
+  )
+  preferencesState = { ...fixtures.notificationPreferences }
+}
+resetNotificationFixtureState()
+const flagState = fixtures.featureFlags.map((flag) => ({ ...flag }))
+
+function resetFlagFixtureState() {
+  flagState.splice(
+    0,
+    flagState.length,
+    ...fixtures.featureFlags.map((flag) => ({ ...flag })),
+  )
+}
+resetFlagFixtureState()
+
+function flagEnabled(key) {
+  return flagState.find((flag) => flag.key === key)?.enabled === true
+}
+
+function publicConfigPayload() {
+  return {
+    maintenance_mode: flagEnabled('maintenance_mode'),
+    read_only_mode: flagEnabled('read_only_mode'),
+    features: {
+      experimental_map_layers: flagEnabled('experimental_map_layers'),
+    },
+    version: '0.1.0',
+  }
+}
 const watchdogState = fixtures.watchdogs.map((watchdog) => ({ ...watchdog }))
+
+function resetWatchdogFixtureState() {
+  watchdogState.splice(
+    0,
+    watchdogState.length,
+    ...fixtures.watchdogs.map((watchdog) => ({ ...watchdog })),
+  )
+}
 let feedTokenState = null
 let feedTokenSequence = 0
 const pushSubscriptionState = []
@@ -746,7 +1013,7 @@ function validateViewQuery(raw) {
   const seen = new Set()
   for (const [key] of new URLSearchParams(raw)) {
     if (!ALLOWED_VIEW_KEYS.has(key)) {
-      return { error: `query parameter '${key}' is not allowed` }
+      return { error: 'query parameter is not allowed' }
     }
     if (seen.has(key)) {
       return { error: 'query parameters must not repeat' }
@@ -814,6 +1081,23 @@ function resolveFavorite(entityType, entityKey) {
   return null
 }
 
+const WATCHDOG_EVENT_TYPES = [
+  'STATION_NEW',
+  'STATION_CHANGED',
+  'STATION_EXPIRED',
+  'CHANNEL_NEW',
+  'CHANNEL_CHANGED',
+  'CHANNEL_EXPIRED',
+  'REPEATER_NEW',
+  'REPEATER_CHANGED',
+  'REPEATER_STATUS',
+  'BTS_NEW',
+  'BTS_CHANGED',
+  'BTS_MATCH_CHANGED',
+  'BTS_EXPIRED',
+  'SATELLITE_PASS',
+]
+
 const WATCHDOG_BODY_KEYS = [
   'name',
   'channel_type',
@@ -823,6 +1107,9 @@ const WATCHDOG_BODY_KEYS = [
   'teryt_code',
   'station_id',
   'bts_site_key',
+  'satellite_norad_id',
+  'satellite_min_elevation_deg',
+  'satellite_notify_before_min',
   'freq_min_hz',
   'freq_max_hz',
   'event_types',
@@ -841,7 +1128,8 @@ function hasWatchdogTarget(watchdog) {
     watchdog.freq_min_hz != null ||
     watchdog.freq_max_hz != null ||
     watchdog.station_id != null ||
-    watchdog.bts_site_key != null
+    watchdog.bts_site_key != null ||
+    watchdog.satellite_norad_id != null
   )
 }
 
@@ -860,6 +1148,10 @@ function mergeWatchdogBody(existing, body, isCreate) {
         station_name: null,
         bts_site_key: null,
         bts_operator_key: null,
+        satellite_norad_id: null,
+        satellite_name: null,
+        satellite_min_elevation_deg: 10,
+        satellite_notify_before_min: 15,
         freq_min_hz: null,
         freq_max_hz: null,
         event_types: [],
@@ -1012,6 +1304,106 @@ function mergeWatchdogBody(existing, body, isCreate) {
     }
   }
 
+  const satelliteSupplied = Object.prototype.hasOwnProperty.call(
+    body ?? {},
+    'satellite_norad_id',
+  )
+  if (
+    satelliteSupplied &&
+    (body.satellite_norad_id === null || body.satellite_norad_id === '')
+  ) {
+    next.satellite_norad_id = null
+    next.satellite_name = null
+    next.satellite_min_elevation_deg = 10
+    next.satellite_notify_before_min = 15
+  }
+
+  if (next.satellite_norad_id !== null && next.satellite_norad_id !== undefined) {
+    if (
+      !Number.isInteger(next.satellite_norad_id) ||
+      next.satellite_norad_id <= 0
+    ) {
+      return {
+        error: {
+          status: 400,
+          code: 'bad_request',
+          message: 'satellite_norad_id must be a positive integer',
+        },
+      }
+    }
+    const satellite = fixtures.satellites.find(
+      (item) => item.norad_cat_id === next.satellite_norad_id,
+    )
+    if (satelliteSupplied && !satellite) {
+      return {
+        error: {
+          status: 400,
+          code: 'satellite_not_found',
+          message: 'satellite_norad_id does not reference an existing satellite',
+        },
+      }
+    }
+    // PATCH revalidates only target fields supplied in the payload; an
+    // unchanged satellite target that later disappeared must not block
+    // unrelated edits (parity with the backend target checks).
+    next.satellite_name = satellite?.name ?? null
+    if (next.center == null) {
+      return {
+        error: {
+          status: 400,
+          code: 'bad_request',
+          message: 'satellite target requires center (observer coordinates)',
+        },
+      }
+    }
+    if (
+      next.station_id != null ||
+      next.bts_site_key != null ||
+      next.teryt_code != null ||
+      next.freq_min_hz != null ||
+      next.freq_max_hz != null
+    ) {
+      return {
+        error: {
+          status: 422,
+          code: 'satellite_target_conflict',
+          message:
+            'satellite target cannot be combined with station, BTS, TERYT, or frequency targets',
+        },
+      }
+    }
+  } else {
+    next.satellite_norad_id = null
+    next.satellite_name = null
+  }
+
+  if (
+    !Number.isInteger(next.satellite_min_elevation_deg) ||
+    next.satellite_min_elevation_deg < 0 ||
+    next.satellite_min_elevation_deg > 90
+  ) {
+    return {
+      error: {
+        status: 400,
+        code: 'bad_request',
+        message: 'satellite_min_elevation_deg must be between 0 and 90',
+      },
+    }
+  }
+  if (
+    !Number.isInteger(next.satellite_notify_before_min) ||
+    next.satellite_notify_before_min < 0 ||
+    next.satellite_notify_before_min > 180
+  ) {
+    return {
+      error: {
+        status: 400,
+        code: 'bad_request',
+        message: 'satellite_notify_before_min must be between 0 and 180',
+      },
+    }
+  }
+
   if (
     typeof next.quiet_hours_timezone !== 'string' ||
     next.quiet_hours_timezone.trim() !== 'Europe/Warsaw'
@@ -1104,12 +1496,12 @@ function mergeWatchdogBody(existing, body, isCreate) {
         status: 400,
         code: 'validation_error',
         message:
-          'at least one of center, teryt_code, freq_min_hz, station_id, or bts_site_key is required',
+          'at least one of center, teryt_code, freq_min_hz, station_id, bts_site_key, or satellite_norad_id is required',
       },
     }
   }
 
-  if (!Array.isArray(next.event_types) || next.event_types.length === 0) {
+  if (!Array.isArray(next.event_types)) {
     return {
       error: {
         status: 400,
@@ -1118,14 +1510,133 @@ function mergeWatchdogBody(existing, body, isCreate) {
       },
     }
   }
+  const eventTypes = []
+  for (const raw of next.event_types) {
+    if (typeof raw !== 'string') {
+      return {
+        error: {
+          status: 400,
+          code: 'validation_error',
+          message: 'event_types must contain strings',
+        },
+      }
+    }
+    const eventType = raw.trim().toUpperCase()
+    if (!WATCHDOG_EVENT_TYPES.includes(eventType)) {
+      return {
+        error: {
+          status: 400,
+          code: 'bad_request',
+          message: `unknown event type: ${eventType}`,
+        },
+      }
+    }
+    if (!eventTypes.includes(eventType)) {
+      eventTypes.push(eventType)
+    }
+  }
+  if (next.satellite_norad_id != null) {
+    if (eventTypes.some((eventType) => eventType !== 'SATELLITE_PASS')) {
+      return {
+        error: {
+          status: 422,
+          code: 'satellite_target_conflict',
+          message: 'satellite target allows only SATELLITE_PASS event type',
+        },
+      }
+    }
+    if (!eventTypes.includes('SATELLITE_PASS')) {
+      eventTypes.push('SATELLITE_PASS')
+    }
+  } else if (eventTypes.length === 0) {
+    return {
+      error: {
+        status: 400,
+        code: 'validation_error',
+        message: 'event_types must not be empty',
+      },
+    }
+  }
+  next.event_types = eventTypes
 
   return { value: next }
+}
+
+function escapeIcsText(value) {
+  return String(value)
+    .replaceAll('\\', '\\\\')
+    .replaceAll(';', '\\;')
+    .replaceAll(',', '\\,')
+    .replaceAll(/\r\n|\r|\n/g, '\\n')
+}
+
+function foldIcsLine(line) {
+  const lines = []
+  let current = ''
+  let octets = 0
+  for (const char of line) {
+    const width = Buffer.byteLength(char, 'utf8')
+    if (octets + width > 75) {
+      lines.push(current)
+      current = ' '
+      octets = 1
+    }
+    current += char
+    octets += width
+  }
+  lines.push(current)
+  return lines
+}
+
+function formatIcsUtc(date) {
+  return date
+    .toISOString()
+    .replace(/[-:]/g, '')
+    .replace(/\.\d{3}Z$/, 'Z')
+}
+
+function renderFixturePassesIcs(detail, passes, generatedAt) {
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//RF Platform//Satellite Passes//PL',
+    'CALSCALE:GREGORIAN',
+    `X-WR-CALNAME:${escapeIcsText(
+      `Rf Platform — przeloty ${detail.name}`,
+    )}`,
+  ]
+  const dtstamp = formatIcsUtc(generatedAt)
+  for (const pass of passes) {
+    const aos = new Date(pass.aos_at)
+    const los = new Date(pass.los_at)
+    lines.push(
+      'BEGIN:VEVENT',
+      `UID:rf-pass-${detail.norad_cat_id}-${Math.floor(aos.getTime() / 1000)}@rf-platform`,
+      `DTSTAMP:${dtstamp}`,
+      `DTSTART:${formatIcsUtc(aos)}`,
+      `DTEND:${formatIcsUtc(los)}`,
+      `SUMMARY:${escapeIcsText(`Przelot ${detail.name}`)}`,
+      `DESCRIPTION:${escapeIcsText(
+        `Maks. elewacja ${Number(pass.max_elevation_deg).toFixed(1)}°, azymut AOS ${Number(pass.aos_azimuth_deg).toFixed(1)}°, LOS ${Number(pass.los_azimuth_deg).toFixed(1)}°`,
+      )}`,
+      'CATEGORIES:SATELLITE',
+      'END:VEVENT',
+    )
+  }
+  lines.push('END:VCALENDAR')
+  return `${lines.flatMap(foldIcsLine).join('\r\n')}\r\n`
 }
 
 async function handleApi(request, response, url) {
   const { pathname } = url
   const method = request.method ?? 'GET'
   const path = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
+
+  // --- Public config ------------------------------------------------------
+  if (path === '/api/v1/config' && method === 'GET') {
+    sendJson(response, publicConfigPayload())
+    return
+  }
 
   // --- Auth ---------------------------------------------------------------
   if (path === '/api/v1/auth/me' && method === 'GET') {
@@ -1195,13 +1706,28 @@ async function handleApi(request, response, url) {
 
   // --- Map tiles & map data ----------------------------------------------
   if (path.startsWith('/api/v1/map/tiles/')) {
-    // Empty vector tile (valid empty protobuf message).
+    const tileMatch =
+      /^\/api\/v1\/map\/tiles\/([^/]+)\/(\d+)\/(\d+)\/(\d+)\.mvt$/.exec(path)
+    const layer = tileMatch?.[1]
+    // `bts_clusters` carries one count point so the fixture cluster layer
+    // exercises geometry/symbol rendering; `network_sites` serves one Warsaw
+    // point at z11 for popup/context-link e2e; all other tiles are empty.
+    const body =
+      layer === 'bts_clusters'
+        ? fixtureBtsClusterTile()
+        : layer === 'network_sites'
+          ? fixtureNetworkSiteTile(
+              Number(tileMatch?.[2]),
+              Number(tileMatch?.[3]),
+              Number(tileMatch?.[4]),
+            )
+          : Buffer.alloc(0)
     response.writeHead(200, {
       'Content-Type': 'application/vnd.mapbox-vector-tile',
-      'Content-Length': 0,
+      'Content-Length': body.length,
       'Cache-Control': 'no-store',
     })
-    response.end()
+    response.end(body)
     return
   }
 
@@ -1486,7 +2012,7 @@ async function handleApi(request, response, url) {
   // --- BTS ----------------------------------------------------------------
   if (path === '/api/v1/bts/events' && method === 'GET') {
     const eventTypeRaw = (url.searchParams.get('event_type') ?? '').trim()
-    const eventType = eventTypeRaw ? eventTypeRaw.toUpperCase() : ''
+    const eventType = eventTypeRaw
     const siteKey = (url.searchParams.get('site_key') ?? '').trim()
     if (eventType && !BTS_EVENT_TYPES.includes(eventType)) {
       sendError(
@@ -1602,7 +2128,27 @@ async function handleApi(request, response, url) {
       sendError(response, 400, 'bad_request', parsed.error)
       return
     }
-    sendJson(response, fixtures.coverageRegionsFor(parsed.filters))
+    const rawLevel = (url.searchParams.get('level') ?? '').trim()
+    if (rawLevel && rawLevel !== '1' && rawLevel !== '2') {
+      sendError(response, 400, 'bad_request', 'level must be 1 or 2')
+      return
+    }
+    const level = rawLevel === '2' ? 2 : 1
+    sendJson(response, fixtures.coverageRegionsFor(parsed.filters, level))
+    return
+  }
+
+  if (path === '/api/v1/analytics/bts' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'as_of is not supported for current data',
+      )
+      return
+    }
+    sendJson(response, fixtures.btsAnalytics)
     return
   }
 
@@ -1630,6 +2176,204 @@ async function handleApi(request, response, url) {
 
   if (path === '/api/v1/propagation/drap/grid' && method === 'GET') {
     sendJson(response, fixtures.propagationDrapGrid)
+    return
+  }
+
+  // --- Notification center and preferences --------------------------------
+  if (path === '/api/v1/notifications' && method === 'GET') {
+    const status = (url.searchParams.get('status') ?? '').trim() || 'unread'
+    if (!['unread', 'all', 'dismissed'].includes(status)) {
+      sendError(
+        response,
+        400,
+        'invalid_notification_status',
+        'status must be one of unread, all, dismissed',
+      )
+      return
+    }
+    const filtered = notificationState
+      .filter((item) => {
+        if (status === 'unread') {
+          return item.read_at === null && item.dismissed_at === null
+        }
+        if (status === 'dismissed') {
+          return item.dismissed_at !== null
+        }
+        return item.dismissed_at === null
+      })
+      .sort(
+        (left, right) =>
+          right.created_at.localeCompare(left.created_at) ||
+          right.id.localeCompare(left.id),
+      )
+    const rawLimit = Number(url.searchParams.get('limit') ?? 50)
+    const rawOffset = Number(url.searchParams.get('offset') ?? 0)
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(200, Math.max(1, Math.trunc(rawLimit)))
+      : 50
+    const offset =
+      Number.isFinite(rawOffset) && rawOffset > 0 ? Math.trunc(rawOffset) : 0
+    sendJson(response, {
+      items: filtered.slice(offset, offset + limit),
+      total: filtered.length,
+      limit,
+      offset,
+    })
+    return
+  }
+
+  if (path === '/api/v1/notifications/unread-count' && method === 'GET') {
+    sendJson(response, {
+      unread: notificationState.filter(
+        (item) => item.read_at === null && item.dismissed_at === null,
+      ).length,
+    })
+    return
+  }
+
+  if (path === '/api/v1/notifications/read-all' && method === 'POST') {
+    let updated = 0
+    for (const item of notificationState) {
+      if (item.read_at === null && item.dismissed_at === null) {
+        item.read_at = fixtures.FIXTURE_NOW
+        item.status = 'READ'
+        updated += 1
+      }
+    }
+    sendJson(response, { updated })
+    return
+  }
+
+  match = /^\/api\/v1\/notifications\/([^/]+)\/(read|dismiss)$/.exec(path)
+  if (match && method === 'POST') {
+    const id = decodeURIComponent(match[1])
+    const action = match[2]
+    const target = notificationState.find((item) => item.id === id)
+    if (!target) {
+      sendError(response, 404, 'notification_not_found', 'notification not found')
+      return
+    }
+    if (action === 'read') {
+      if (target.read_at === null) target.read_at = fixtures.FIXTURE_NOW
+      if (target.dismissed_at === null) target.status = 'READ'
+    } else {
+      if (target.dismissed_at === null) target.dismissed_at = fixtures.FIXTURE_NOW
+      if (target.read_at === null) target.read_at = fixtures.FIXTURE_NOW
+      target.status = 'DISMISSED'
+    }
+    sendJson(response, target)
+    return
+  }
+
+  if (path === '/api/v1/me/preferences' && method === 'GET') {
+    sendJson(response, preferencesState)
+    return
+  }
+
+  if (path === '/api/v1/me/preferences' && method === 'PATCH') {
+    let body = {}
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      sendError(response, 400, 'invalid_json', 'invalid JSON body')
+      return
+    }
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+      sendError(response, 422, 'unprocessable', 'body must be an object')
+      return
+    }
+    const allowedKeys = new Set([
+      'toast_enabled',
+      'sound_enabled',
+      'default_map_query',
+      'frequency_unit',
+      'distance_unit',
+    ])
+    if (Object.keys(body).some((key) => !allowedKeys.has(key))) {
+      sendError(response, 422, 'unprocessable', 'unknown preference field')
+      return
+    }
+    const next = { ...preferencesState }
+    if (Object.prototype.hasOwnProperty.call(body, 'toast_enabled')) {
+      if (typeof body.toast_enabled !== 'boolean') {
+        sendError(
+          response,
+          422,
+          'invalid_toast_enabled',
+          'toast_enabled must be a boolean',
+        )
+        return
+      }
+      next.toast_enabled = body.toast_enabled
+    }
+    if (Object.prototype.hasOwnProperty.call(body, 'sound_enabled')) {
+      if (typeof body.sound_enabled !== 'boolean') {
+        sendError(
+          response,
+          422,
+          'invalid_sound_enabled',
+          'sound_enabled must be a boolean',
+        )
+        return
+      }
+      next.sound_enabled = body.sound_enabled
+    }
+    if (Object.prototype.hasOwnProperty.call(body, 'default_map_query')) {
+      const query = body.default_map_query
+      if (query !== null && typeof query !== 'string') {
+        sendError(
+          response,
+          422,
+          'invalid_default_map_query',
+          'default_map_query must be null or a non-empty map query string',
+        )
+        return
+      }
+      if (typeof query === 'string') {
+        if (query.trim() === '') {
+          sendError(
+            response,
+            422,
+            'invalid_default_map_query',
+            'default_map_query must be null or a non-empty map query string',
+          )
+          return
+        }
+        const validated = validateViewQuery(query)
+        if (validated.error) {
+          sendError(response, 422, 'invalid_default_map_query', validated.error)
+          return
+        }
+      }
+      next.default_map_query = query
+    }
+    if (Object.prototype.hasOwnProperty.call(body, 'frequency_unit')) {
+      if (!['auto', 'mhz', 'ghz'].includes(body.frequency_unit)) {
+        sendError(
+          response,
+          422,
+          'invalid_frequency_unit',
+          'frequency_unit must be one of auto, mhz, ghz',
+        )
+        return
+      }
+      next.frequency_unit = body.frequency_unit
+    }
+    if (Object.prototype.hasOwnProperty.call(body, 'distance_unit')) {
+      if (!['km', 'mi'].includes(body.distance_unit)) {
+        sendError(
+          response,
+          422,
+          'invalid_distance_unit',
+          'distance_unit must be one of km, mi',
+        )
+        return
+      }
+      next.distance_unit = body.distance_unit
+    }
+    next.updated_at = fixtures.FIXTURE_NOW
+    preferencesState = next
+    sendJson(response, preferencesState)
     return
   }
 
@@ -2135,6 +2879,73 @@ async function handleApi(request, response, url) {
     return
   }
 
+  match = /^\/api\/v1\/satellites\/(\d+)\/passes\.ics$/.exec(path)
+  if (match && method === 'GET') {
+    const noradId = Number(match[1])
+    const detail = fixtures.satelliteDetails[noradId]
+    if (!detail) {
+      sendError(response, 404, 'not_found', 'satellite not found')
+      return
+    }
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for satellite passes')
+      return
+    }
+    const rawLat = url.searchParams.get('lat')
+    const rawLon = url.searchParams.get('lon')
+    if (rawLat === null || rawLon === null) {
+      sendError(response, 400, 'bad_request', 'lat and lon are required')
+      return
+    }
+    const lat = Number(rawLat)
+    const lon = Number(rawLon)
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+      sendError(response, 400, 'bad_request', 'lat must be between -90 and 90')
+      return
+    }
+    if (!Number.isFinite(lon) || lon < -180 || lon > 180) {
+      sendError(response, 400, 'bad_request', 'lon must be between -180 and 180')
+      return
+    }
+    const rawHours = url.searchParams.get('hours')
+    const hours = rawHours === null ? 24 : Number(rawHours)
+    if (!Number.isInteger(hours) || hours < 1 || hours > 72) {
+      sendError(response, 400, 'bad_request', 'hours must be between 1 and 72')
+      return
+    }
+    const rawMinElevation = url.searchParams.get('min_elevation_deg')
+    const minElevation = rawMinElevation === null ? 10 : Number(rawMinElevation)
+    if (!Number.isFinite(minElevation) || minElevation < 0 || minElevation > 90) {
+      sendError(response, 400, 'bad_request', 'min_elevation_deg must be between 0 and 90')
+      return
+    }
+    const rawLimit = url.searchParams.get('limit')
+    const limit = rawLimit === null ? 20 : Number(rawLimit)
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
+      sendError(response, 400, 'bad_request', 'limit must be between 1 and 50')
+      return
+    }
+    if (!detail.tle_epoch) {
+      sendError(response, 422, 'satellite_has_no_tle', 'satellite has no active TLE')
+      return
+    }
+    const body = renderFixturePassesIcs(
+      detail,
+      fixtures.satellitePasses.slice(0, limit),
+      new Date(fixtures.FIXTURE_NOW),
+    )
+    const filenameDate = fixtures.FIXTURE_DATE.replaceAll('-', '')
+    response.writeHead(200, {
+      'Content-Type': 'text/calendar; charset=utf-8',
+      'Content-Disposition': `attachment; filename="rf-passes-${noradId}-${filenameDate}.ics"`,
+      'Content-Length': Buffer.byteLength(body),
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    })
+    response.end(body)
+    return
+  }
+
   match = /^\/api\/v1\/satellites\/(\d+)\/passes$/.exec(path)
   if (match && method === 'GET') {
     const noradId = Number(match[1])
@@ -2204,7 +3015,15 @@ async function handleApi(request, response, url) {
   }
 
   if (path === '/api/v1/satellites' && method === 'GET') {
-    sendJson(response, filterPage(fixtures.satellites, url))
+    const q = (url.searchParams.get('q') ?? '').trim().toLowerCase()
+    const items = q
+      ? fixtures.satellites.filter((satellite) =>
+          `${satellite.name} ${satellite.alt_names ?? ''} ${satellite.norad_cat_id}`
+            .toLowerCase()
+            .includes(q),
+        )
+      : fixtures.satellites
+    sendJson(response, filterPage(items, url))
     return
   }
 
@@ -2320,6 +3139,51 @@ async function handleApi(request, response, url) {
   }
 
   // --- Admin --------------------------------------------------------------
+  if (path === '/api/v1/admin/flags' && method === 'GET') {
+    const flags = [...flagState].sort((left, right) =>
+      left.key.localeCompare(right.key),
+    )
+    sendJson(response, { flags })
+    return
+  }
+
+  const flagPatchMatch = /^\/api\/v1\/admin\/flags\/([^/]+)$/.exec(path)
+  if (flagPatchMatch && method === 'PATCH') {
+    const key = decodeURIComponent(flagPatchMatch[1])
+    const flag = flagState.find((item) => item.key === key)
+    if (!flag) {
+      sendError(response, 404, 'feature_flag_not_found', 'unknown feature flag')
+      return
+    }
+    let body
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      sendError(response, 400, 'bad_request', 'invalid JSON body')
+      return
+    }
+    const keys = body && typeof body === 'object' ? Object.keys(body) : []
+    if (
+      !body ||
+      typeof body !== 'object' ||
+      typeof body.enabled !== 'boolean' ||
+      keys.some((entry) => entry !== 'enabled')
+    ) {
+      sendError(
+        response,
+        422,
+        'unprocessable',
+        'enabled must be a boolean and the only field',
+      )
+      return
+    }
+    flag.enabled = body.enabled
+    flag.updated_by_username = fixtures.ADMIN_USER.username
+    flag.updated_at = fixtures.FLAG_UPDATE_TIME
+    sendJson(response, flag)
+    return
+  }
+
   if (path === '/api/v1/admin/slo' && method === 'GET') {
     sendJson(response, fixtures.adminSlo)
     return
@@ -2331,19 +3195,19 @@ async function handleApi(request, response, url) {
       sendError(response, 400, 'bad_request', parsed.error)
       return
     }
+    // axum's Query<RequestLogQuery> rejects malformed or empty u32 pagination
+    // values with 400 before the handler; the fixture uses the API envelope.
+    const page = parsePageQuery(url)
+    if (page.error) {
+      sendError(response, 400, 'bad_request', page.error)
+      return
+    }
     const items = filteredRequestLogEntries(parsed.filters)
-    const rawLimit = Number(url.searchParams.get('limit') ?? 50)
-    const rawOffset = Number(url.searchParams.get('offset') ?? 0)
-    const limit = Number.isFinite(rawLimit)
-      ? Math.min(200, Math.max(1, Math.trunc(rawLimit)))
-      : 50
-    const offset =
-      Number.isFinite(rawOffset) && rawOffset > 0 ? Math.trunc(rawOffset) : 0
     sendJson(response, {
-      items: items.slice(offset, offset + limit),
+      items: items.slice(page.offset, page.offset + page.limit),
       total: items.length,
-      limit,
-      offset,
+      limit: page.limit,
+      offset: page.offset,
     })
     return
   }
@@ -2362,7 +3226,8 @@ async function handleApi(request, response, url) {
     const rawLimit = (url.searchParams.get('limit') ?? '').trim()
     let limit = 10000
     if (rawLimit) {
-      if (!/^\d+$/.test(rawLimit)) {
+      // Match Rust i64::from_str: optional sign and leading zeroes are valid.
+      if (!/^[+-]?\d+$/.test(rawLimit)) {
         sendError(
           response,
           400,
@@ -2372,7 +3237,7 @@ async function handleApi(request, response, url) {
         return
       }
       limit = Number(rawLimit)
-      if (!Number.isInteger(limit) || limit < 1 || limit > 50000) {
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50000) {
         sendError(
           response,
           400,
@@ -2443,25 +3308,7 @@ async function handleApi(request, response, url) {
   }
 
   if (path === '/api/v1/admin/audit' && method === 'GET') {
-    const parseAuditTimestamp = (raw, field) => {
-      const value = raw.trim()
-      if (!value) {
-        return { value: null }
-      }
-      const validShape =
-        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(
-          value,
-        )
-      const parsed = validShape ? Date.parse(value) : Number.NaN
-      if (!Number.isFinite(parsed)) {
-        return {
-          error: `${field} must be an RFC3339 timestamp`,
-        }
-      }
-      return { value: parsed }
-    }
-
-    const from = parseAuditTimestamp(
+    const from = parseRfc3339Timestamp(
       url.searchParams.get('from') ?? '',
       'from',
     )
@@ -2469,7 +3316,10 @@ async function handleApi(request, response, url) {
       sendError(response, 400, 'bad_request', from.error)
       return
     }
-    const to = parseAuditTimestamp(url.searchParams.get('to') ?? '', 'to')
+    const to = parseRfc3339Timestamp(
+      url.searchParams.get('to') ?? '',
+      'to',
+    )
     if (to.error) {
       sendError(response, 400, 'bad_request', to.error)
       return
@@ -2495,18 +3345,16 @@ async function handleApi(request, response, url) {
         return byTime !== 0 ? byTime : right.id - left.id
       })
 
-    const rawLimit = Number(url.searchParams.get('limit') ?? 50)
-    const rawOffset = Number(url.searchParams.get('offset') ?? 0)
-    const limit = Number.isFinite(rawLimit)
-      ? Math.min(200, Math.max(1, Math.trunc(rawLimit)))
-      : 50
-    const offset =
-      Number.isFinite(rawOffset) && rawOffset > 0 ? Math.trunc(rawOffset) : 0
+    const page = parsePageQuery(url)
+    if (page.error) {
+      sendError(response, 400, 'bad_request', page.error)
+      return
+    }
     sendJson(response, {
-      items: items.slice(offset, offset + limit),
+      items: items.slice(page.offset, page.offset + page.limit),
       total: items.length,
-      limit,
-      offset,
+      limit: page.limit,
+      offset: page.offset,
     })
     return
   }
@@ -2897,7 +3745,7 @@ function serveStatic(response, pathname, request) {
   createReadStream(filePath).pipe(response)
 }
 
-const server = createServer((request, response) => {
+const server = createServer(async (request, response) => {
   const url = new URL(request.url ?? '/', origin)
   const { pathname } = url
 
@@ -2926,6 +3774,46 @@ const server = createServer((request, response) => {
 
   if (pathname === '/health') {
     sendJson(response, { status: 'ok', fixture: true })
+    return
+  }
+
+  if (pathname === '/__fixtures/notifications/reset' && request.method === 'POST') {
+    resetNotificationFixtureState()
+    sendNoContent(response)
+    return
+  }
+
+  if (pathname === '/__fixtures/watchdogs/reset' && request.method === 'POST') {
+    resetWatchdogFixtureState()
+    sendNoContent(response)
+    return
+  }
+
+  if (pathname === '/__fixtures/watchdogs/seed' && request.method === 'POST') {
+    let body = null
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      sendError(response, 400, 'bad_request', 'invalid JSON body')
+      return
+    }
+    const items = Array.isArray(body) ? body : body?.items
+    if (!Array.isArray(items)) {
+      sendError(response, 400, 'bad_request', 'items must be an array')
+      return
+    }
+    watchdogState.splice(
+      0,
+      watchdogState.length,
+      ...items.map((item) => ({ ...(item ?? {}) })),
+    )
+    sendNoContent(response)
+    return
+  }
+
+  if (pathname === '/__fixtures/flags/reset' && request.method === 'POST') {
+    resetFlagFixtureState()
+    sendNoContent(response)
     return
   }
 

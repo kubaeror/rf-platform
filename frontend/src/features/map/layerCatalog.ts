@@ -17,6 +17,12 @@ import {
 } from '@/features/bts/bts'
 import type { MapFilters } from './mapUiState'
 
+import {
+  BTS_CLUSTERS_LAYER_LABEL,
+  BTS_CLUSTERS_NOTE,
+  BTS_HEATMAP_LAYER_LABEL,
+  BTS_HEATMAP_NOTE,
+} from './btsDensity'
 import { LAYER_IDS } from './mapLayers'
 import type { MapLayerKey } from './mapSearch'
 
@@ -44,6 +50,8 @@ export interface LayerDefinition {
   styleLayers: readonly string[]
   /** Indent child toggles whose parent must be enabled first. */
   parentKey?: MapLayerKey
+  /** Wave 5 experimental layer exposed only when experimental_map_layers is on. */
+  experimental?: boolean
 }
 
 export const LAYER_CATEGORIES: readonly LayerCategory[] = [
@@ -56,7 +64,7 @@ export const LAYER_CATEGORIES: readonly LayerCategory[] = [
 ]
 
 /**
- * Single source of truth for the 33 map layer toggles. The labels are part of
+ * Single source of truth for the 35 map layer toggles. The labels are part of
  * the public accessible surface and must stay stable (Polish).
  */
 export const LAYER_CATALOG: readonly LayerDefinition[] = [
@@ -81,6 +89,15 @@ export const LAYER_CATALOG: readonly LayerDefinition[] = [
     title: `BTS (połączone) — UKE (${BTS_UKE_LICENSE}) i OpenCelliD (${BTS_OPENCELLID_LICENSE}). ${BTS_OPENCELLID_ATTRIBUTION}`,
     category: 'infrastructure',
     styleLayers: [LAYER_IDS.btsSiteCircles, LAYER_IDS.btsSiteLabels],
+  },
+  {
+    key: 'bts-clusters',
+    filter: 'showBtsClusters',
+    label: BTS_CLUSTERS_LAYER_LABEL,
+    title: `BTS — klastry (zoom < 10). ${BTS_CLUSTERS_NOTE} ${BTS_OPENCELLID_ATTRIBUTION}`,
+    category: 'infrastructure',
+    styleLayers: [LAYER_IDS.btsClusterCircles, LAYER_IDS.btsClusterLabels],
+    experimental: true,
   },
   {
     key: 'network-sites',
@@ -349,6 +366,28 @@ export const LAYER_CATALOG: readonly LayerDefinition[] = [
     styleLayers: [LAYER_IDS.satellitePositionCircles],
   },
   {
+    key: 'bts-heatmap',
+    filter: 'showBtsHeatmap',
+    label: BTS_HEATMAP_LAYER_LABEL,
+    title: `BTS — zagęszczenie (heatmapa). ${BTS_HEATMAP_NOTE} ${BTS_OPENCELLID_ATTRIBUTION}`,
+    category: 'display',
+    styleLayers: [LAYER_IDS.btsHeatmap],
+    experimental: true,
+  },
+  {
+    key: 'maidenhead-grid',
+    filter: 'showMaidenheadGrid',
+    label: 'Siatka Maidenhead',
+    title:
+      'Siatka lokatorów Maidenhead (2/4/6 znaków) — niezależna od danych, widoczna także w trybie historycznym',
+    category: 'display',
+    styleLayers: [
+      LAYER_IDS.maidenheadGridLines,
+      LAYER_IDS.maidenheadGridLabels,
+    ],
+    experimental: true,
+  },
+  {
     key: 'labels',
     filter: 'showLabels',
     label: 'Etykiety',
@@ -376,6 +415,7 @@ for (const layer of LAYER_CATALOG) {
 const CANONICAL_LAYER_IDS: Readonly<Record<string, string>> = {
   [LAYER_IDS.stationLabels]: LAYER_IDS.stationCircles,
   [LAYER_IDS.btsSiteLabels]: LAYER_IDS.btsSiteCircles,
+  [LAYER_IDS.btsClusterLabels]: LAYER_IDS.btsClusterCircles,
   [LAYER_IDS.airportLabels]: LAYER_IDS.airportCircles,
   [LAYER_IDS.navaidLabels]: LAYER_IDS.navaidCircles,
   [LAYER_IDS.airspaceLines]: LAYER_IDS.airspaceFill,
@@ -421,4 +461,43 @@ export function layersByCategory(
   categoryId: LayerCategoryId,
 ): LayerDefinition[] {
   return LAYER_CATALOG.filter((layer) => layer.category === categoryId)
+}
+
+const EXPERIMENTAL_LAYER_DEFINITIONS = LAYER_CATALOG.filter(
+  (layer) => layer.experimental === true,
+)
+
+/** Experimental Wave 5 layers gated by the `experimental_map_layers` flag. */
+export const EXPERIMENTAL_LAYER_KEYS: readonly MapLayerKey[] =
+  EXPERIMENTAL_LAYER_DEFINITIONS.map((layer) => layer.key)
+
+export function isExperimentalLayer(key: MapLayerKey): boolean {
+  return EXPERIMENTAL_LAYER_KEYS.includes(key)
+}
+
+/** Layer catalog visible for the current `experimental_map_layers` flag. */
+export function visibleLayerCatalog(
+  experimentalMapLayers: boolean,
+): readonly LayerDefinition[] {
+  return experimentalMapLayers
+    ? LAYER_CATALOG
+    : LAYER_CATALOG.filter((layer) => !layer.experimental)
+}
+
+/** Drop experimental filters when the flag is off so hidden layers never render. */
+export function filterExperimentalLayers(
+  filters: MapFilters,
+  experimentalMapLayers: boolean,
+): MapFilters {
+  if (experimentalMapLayers) {
+    return filters
+  }
+
+  const next = { ...filters } as unknown as Record<string, unknown>
+  for (const layer of EXPERIMENTAL_LAYER_DEFINITIONS) {
+    if (typeof next[layer.filter] === 'boolean') {
+      next[layer.filter] = false
+    }
+  }
+  return next as unknown as MapFilters
 }

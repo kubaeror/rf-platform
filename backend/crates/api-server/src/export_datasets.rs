@@ -1130,18 +1130,17 @@ async fn dispatch(
 ) -> Result<DatasetResult, ApiError> {
     match spec.key {
         "stations" => stations_dataset(pool, spec, query, limit, fetch_limit).await,
-        "live-repeaters" => repeaters_dataset(pool, spec, query, limit, fetch_limit).await,
+        "live-repeaters" => repeaters_dataset(pool, query, limit, fetch_limit).await,
         "live-sondes" => sondes_dataset(pool, spec, query, limit, fetch_limit).await,
         "live-aprs" => aprs_dataset(pool, spec, query, limit, fetch_limit).await,
-        "live-mesh" => mesh_dataset(pool, spec, query, limit, fetch_limit).await,
+        "live-mesh" => mesh_dataset(pool, query, limit, fetch_limit).await,
         "web-sdrs" => web_sdrs_dataset(pool, spec, query, limit, fetch_limit).await,
-        "open-data/operators" => operators_dataset(pool, spec, query, limit, fetch_limit).await,
-        "open-data/equipment" => equipment_dataset(pool, spec, query, limit, fetch_limit).await,
-        "open-data/numbering" => numbering_dataset(pool, spec, query, limit, fetch_limit).await,
+        "open-data/operators" => operators_dataset(pool, query, limit, fetch_limit).await,
+        "open-data/equipment" => equipment_dataset(pool, query, limit, fetch_limit).await,
+        "open-data/numbering" => numbering_dataset(pool, query, limit, fetch_limit).await,
         "open-data/dab" => {
             broadcast_dataset(
                 pool,
-                spec,
                 BroadcastService::Dab,
                 "UKE_DAB",
                 query,
@@ -1153,7 +1152,6 @@ async fn dispatch(
         "open-data/dvb" => {
             broadcast_dataset(
                 pool,
-                spec,
                 BroadcastService::Dvb,
                 "UKE_DVB",
                 query,
@@ -1162,10 +1160,10 @@ async fn dispatch(
             )
             .await
         }
-        "open-data/air-quality" => air_quality_dataset(pool, spec, query, limit, fetch_limit).await,
-        "open-data/amateur" => amateur_dataset(pool, spec, query, limit, fetch_limit).await,
-        "open-data/maritime" => maritime_dataset(pool, spec, query, limit, fetch_limit).await,
-        "open-data/atlas" => atlas_dataset(pool, spec, query, limit, fetch_limit).await,
+        "open-data/air-quality" => air_quality_dataset(pool, query, limit, fetch_limit).await,
+        "open-data/amateur" => amateur_dataset(pool, query, limit, fetch_limit).await,
+        "open-data/maritime" => maritime_dataset(pool, query, limit, fetch_limit).await,
+        "open-data/atlas" => atlas_dataset(pool, query, limit, fetch_limit).await,
         "satellites" => satellites_dataset(pool, spec, query, limit, fetch_limit).await,
         "analytics/coverage" => coverage_dataset(pool, spec, query, limit).await,
         _ => Err(ApiError::bad_request_with_code(
@@ -1456,7 +1454,6 @@ fn repeater_provenance(source_type: &str) -> (&'static str, &'static str) {
 
 async fn repeaters_dataset(
     pool: &PgPool,
-    _spec: &ResourceSpec,
     query: &HashMap<String, String>,
     limit: i64,
     fetch_limit: i64,
@@ -1593,7 +1590,7 @@ async fn aprs_dataset(
         }
         None => None,
     };
-    let since_hours = parse_int_param(query, "since")?.unwrap_or(24).clamp(1, 48);
+    let since_hours = parse_aprs_since(query)?;
     let filters = AprsFilters {
         q: param(query, "q"),
         packet_type,
@@ -1630,6 +1627,19 @@ async fn aprs_dataset(
     ))
 }
 
+/// APRS export `since` is an integer hour window in 1..=48 (default 24).
+/// Out-of-range and non-integer values are rejected with 400 like the API
+/// query validation instead of being silently clamped.
+fn parse_aprs_since(query: &HashMap<String, String>) -> Result<i64, ApiError> {
+    match parse_int_param(query, "since")? {
+        None => Ok(24),
+        Some(hours) if (1..=48).contains(&hours) => Ok(hours),
+        Some(_) => Err(ApiError::bad_request(
+            "since must be an integer between 1 and 48 hours",
+        )),
+    }
+}
+
 const MESH_COLUMNS: &[&str] = &[
     "id",
     "source",
@@ -1660,7 +1670,6 @@ const MESH_COLUMNS: &[&str] = &[
 
 async fn mesh_dataset(
     pool: &PgPool,
-    _spec: &ResourceSpec,
     query: &HashMap<String, String>,
     limit: i64,
     fetch_limit: i64,
@@ -1824,7 +1833,6 @@ const OPERATOR_COLUMNS: &[&str] = &[
 
 async fn operators_dataset(
     pool: &PgPool,
-    _spec: &ResourceSpec,
     query: &HashMap<String, String>,
     limit: i64,
     fetch_limit: i64,
@@ -1844,6 +1852,7 @@ async fn operators_dataset(
         q: param(query, "q"),
         nip: param(query, "nip"),
         source_gated: true,
+        rank_by_relevance: false,
     };
     let gated = !source_open(pool, TELECOM_OPERATORS_SOURCE).await?;
     let page = external::list_external_operators(
@@ -1887,7 +1896,6 @@ const EQUIPMENT_COLUMNS: &[&str] = &[
 
 async fn equipment_dataset(
     pool: &PgPool,
-    _spec: &ResourceSpec,
     query: &HashMap<String, String>,
     limit: i64,
     fetch_limit: i64,
@@ -1897,6 +1905,7 @@ async fn equipment_dataset(
         status: param(query, "status"),
         q: param(query, "q"),
         source_gated: true,
+        rank_by_relevance: false,
     };
     let gated = !source_open(pool, EQUIPMENT_SOURCE).await?;
     let page = external::list_equipment(
@@ -1950,7 +1959,6 @@ const NUMBERING_COLUMNS: &[&str] = &[
 
 async fn numbering_dataset(
     pool: &PgPool,
-    _spec: &ResourceSpec,
     query: &HashMap<String, String>,
     limit: i64,
     fetch_limit: i64,
@@ -2020,7 +2028,6 @@ const BROADCAST_SITE_COLUMNS: &[&str] = &[
 
 async fn broadcast_dataset(
     pool: &PgPool,
-    _spec: &ResourceSpec,
     service: BroadcastService,
     source_key: &str,
     query: &HashMap<String, String>,
@@ -2032,6 +2039,7 @@ async fn broadcast_dataset(
         bbox: bbox_param(query)?,
         voivodeship: param(query, "voivodeship"),
         network: param(query, "network"),
+        rank_by_relevance: false,
     };
     if !source_open(pool, source_key).await? {
         return Ok(empty_points(BROADCAST_SITE_COLUMNS, true));
@@ -2084,7 +2092,6 @@ const AIR_QUALITY_COLUMNS: &[&str] = &[
 
 async fn air_quality_dataset(
     pool: &PgPool,
-    _spec: &ResourceSpec,
     query: &HashMap<String, String>,
     limit: i64,
     fetch_limit: i64,
@@ -2166,7 +2173,6 @@ const AMATEUR_COLUMNS: &[&str] = &[
 
 async fn amateur_dataset(
     pool: &PgPool,
-    _spec: &ResourceSpec,
     query: &HashMap<String, String>,
     limit: i64,
     fetch_limit: i64,
@@ -2183,6 +2189,7 @@ async fn amateur_dataset(
         q: param(query, "q"),
         status: param(query, "status").map(|value| value.to_ascii_lowercase()),
         country,
+        rank_by_relevance: false,
     };
     let pzk_open = source_open(pool, "PZK").await?;
     let allstar_open = source_open(pool, "ALLSTAR").await?;
@@ -2241,7 +2248,6 @@ const MARITIME_COLUMNS: &[&str] = &[
 
 async fn maritime_dataset(
     pool: &PgPool,
-    _spec: &ResourceSpec,
     query: &HashMap<String, String>,
     limit: i64,
     fetch_limit: i64,
@@ -2350,7 +2356,6 @@ const ATLAS_COLUMNS: &[&str] = &[
 
 async fn atlas_dataset(
     pool: &PgPool,
-    _spec: &ResourceSpec,
     query: &HashMap<String, String>,
     limit: i64,
     fetch_limit: i64,
@@ -2990,5 +2995,47 @@ mod tests {
         assert!(parse_limit(Some(&"0".to_string())).is_err());
         assert!(parse_limit(Some(&"5001".to_string())).is_err());
         assert!(parse_limit(Some(&"x".to_string())).is_err());
+    }
+
+    #[tokio::test]
+    async fn aprs_dataset_since_out_of_range_returns_bad_request_before_querying() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(50))
+            .connect_lazy("postgres://rf:rf@127.0.0.1:1/unused")
+            .expect("lazy pool");
+        for invalid in ["0", "49", "-1", "1.5"] {
+            let mut query = HashMap::new();
+            query.insert("resource".to_string(), "live-aprs".to_string());
+            query.insert("format".to_string(), "json".to_string());
+            query.insert("since".to_string(), invalid.to_string());
+            let error = download_dataset(&pool, &query, Utc::now())
+                .await
+                .err()
+                .expect("invalid since must be rejected");
+            assert_eq!(
+                error.code(),
+                "bad_request",
+                "since={invalid} error: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn aprs_since_rejects_non_integer_and_out_of_range_hours() {
+        let mut query = HashMap::new();
+        assert_eq!(parse_aprs_since(&query).expect("default"), 24);
+        query.insert("since".to_string(), "   ".to_string());
+        assert_eq!(parse_aprs_since(&query).expect("blank default"), 24);
+        for valid in [1, 12, 24, 48] {
+            query.insert("since".to_string(), valid.to_string());
+            assert_eq!(parse_aprs_since(&query).expect("valid"), valid);
+        }
+        for invalid in ["0", "-1", "49", "1.5", "abc"] {
+            query.insert("since".to_string(), invalid.to_string());
+            assert!(
+                parse_aprs_since(&query).is_err(),
+                "since={invalid:?} must be rejected"
+            );
+        }
     }
 }

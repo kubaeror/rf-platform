@@ -56,7 +56,10 @@ API at `http://127.0.0.1:8080`.
   (top-level and nested 404, `/auth/me` failure, route chunk failure), no
   horizontal overflow, responsive navigation (mobile bottom nav hidden and
   desktop sidebar active at 1024px), both themes, keyboard navigation,
-  dialogs/sheets with Polish close and focus restore, map keyboard/time-travel
+  dialogs/sheets with Polish close and focus restore, the `?` help dialog
+  (input exclusion, tabs, glossary search, axe and overflow), `/changelog` and
+  `/settings` smoke/axe/overflow, settings export/import and default-map-view
+  scenarios, map keyboard/time-travel
   controls, saved view/preset and favorite flows, station/BTS watchdog creation
   from detail panels, the measurement deep link, and quiet-hours/daily-digest
   scheduling, map views menu geometry,
@@ -83,6 +86,26 @@ builds, while production and Docker builds leave it unset and still use the
 build-time `VITE_MAP_STYLE_*` values (defaults: positron/dark). `frontend/.npmrc`
 sets `legacy-peer-deps=true` because `eslint-plugin-jsx-a11y` 6.10.2 declares an
 ESLint <=9 peer range while the project uses ESLint 10 flat config.
+
+## Help, shortcuts, glossary, and changelog
+
+The app and map shells register a global `?` shortcut (ignored inside
+`input`/`textarea`/`select`/`contenteditable`, with Ctrl/Cmd/Alt modifiers or
+auto-repeat, or while another Radix dialog/alert dialog/menu is open) that
+opens the lazy `HelpDialog` from
+`src/features/help/`. The lazy chunk shows an accessible `Ładowanie pomocy…`
+status while loading and a local Polish error with retry/dismiss if loading
+fails. Its tabs show the accessible shortcuts table
+(`ShortcutsTab.tsx` + `shortcuts.ts`, matching the actual map and shell
+bindings), a locally searchable Polish glossary (`GlossaryTab.tsx` +
+`glossary.ts` + `SearchField`), and links to About/RODO, export pages, map,
+tools, and the changelog. The user menu exposes **Pomoc i skróty** and **Co
+nowego**; the About footer and Tools header open the glossary dialog or link to
+`/changelog`. `/changelog` is a lazy AppShell route rendering the static
+newest-first entries from `src/features/changelog/changelog.ts` and is listed
+in `searchStatic` (`/settings`, `/changelog`, and the admin-only `/admin/flags`
+are listed now that their routes exist). The dialog is lazily imported so it
+does not add to the entry JS chunk.
 
 ## Environment
 
@@ -164,7 +187,71 @@ live repeater, or `/watchdogs` fallback for `TEST`/unknown/malformed ids).
 Malformed JSON is ignored, repeated ids in the latest 50 alerts are
 deduplicated, `error` marks the stream disconnected while the browser retries
 natively, and logout/user change/unmount closes the source. Existing polling
-remains unchanged as a fallback.
+remains unchanged as a fallback. The hook reads `usePreferences` (key
+`['me','preferences']`): `toast_enabled=false` suppresses the toast while query
+invalidation still runs, and `sound_enabled=true` independently plays a short
+Web Audio beep (lazily created/resumed `AudioContext`; unsupported or blocked
+audio is ignored without blocking SSE).
+
+## Notification center and preferences
+
+- `src/features/notifications/useNotifications.ts` exposes `useNotifications`
+  (key `['notifications', status, page]`, page size 20), `useUnreadCount`
+  (key `['notifications','unread']`), and read/dismiss/read-all mutations that
+  invalidate the `['notifications']` prefix; SSE alerts refresh both keys.
+- `NotificationBell` is mounted in the `AppShell` and `MapShell` topbars and
+  linked from the user menu. It shows the unread badge (capped at `99+`) and
+  accessible label `Powiadomienia: N (N nieprzeczytanych)` and navigates to
+  `/notifications`.
+- The lazy `/notifications` `NotificationsPage` (in `searchStatic`) keeps its
+  `?status=unread|all|dismissed` tabs and `page` canonicalized through
+  `notificationsSearch.ts`, renders notification cards with Polish event
+  labels (`labelOf('eventType', …)`, including `SATELLITE_PASS`), supports
+  **Otwórz**, **Oznacz jako przeczytane**, **Ukryj**, pagination, and
+  **Oznacz wszystkie jako przeczytane** on the unread tab, plus the
+  **Preferencje powiadomień** panel (`Pokazuj powiadomienia toast`,
+  `Dźwięk nowego alertu`) backed by `usePreferences` /
+  `useUpdatePreferences` (`['me','preferences']`).
+
+## User settings, preferences provider and formatters
+
+- `src/features/preferences/PreferencesProvider.tsx` exposes
+  `usePreferencesContext()` (`preferences`, `isLoading`, `isError`, `refetch`,
+  `updatePreferences`) around the `['me','preferences']` TanStack Query key and
+  is mounted in `RootLayout` inside `AuthProvider`. Children render immediately
+  with fallback defaults (`toast_enabled=true`, `sound_enabled=false`,
+  `default_map_query=null`, `frequency_unit=auto`, `distance_unit=km`); the
+  protected query is enabled only when a session user exists, so `/login` and
+  anonymous visits make no preferences request. `useUpdatePreferences` writes
+  each PATCH response into the cache; `AuthProvider` logout/401 cleanup removes
+  `['me','preferences']` along with other personal `['me', …]` keys.
+- The lazy `/settings` route (title **Ustawienia**, user-menu link,
+  `searchStatic`) has sections **Mapa**, **Jednostki i format**,
+  **Powiadomienia**, **Dane lokalne**, and **Kopia ustawień**. Map default
+  actions PATCH `default_map_query` (clear via `null`; saved empty views clear
+  too); the map **Widoki** menu item **Ustaw jako domyślny widok mapy** PATCHes
+  the current `savedViewQueryFromSearch` query without `site`/unknown params and
+  invalidates preferences. `MapPage` applies a non-null default query only for
+  an empty `/map` search via a one-shot `replace` navigation guarded by a ref;
+  explicit deep links and later clears never loop or override the URL.
+- Settings export downloads
+  `{ version: 1, preferences: { toast_enabled, sound_enabled,
+  default_map_query, frequency_unit, distance_unit } }` as
+  `rf-settings-YYYYMMDD.json`. Import (`input type=file`, ≤ 64 KB) uses strict
+  `settingsExport.ts` validation (`version=1`, exact known fields only,
+  booleans/enums, `default_map_query` null or shared allowlist query, no extra
+  IDs/secrets), shows Polish `Nieprawidłowy plik ustawień: …` errors, and
+  PATCHes all five fields on success with a toast. `settingsExport.test.ts`
+  covers round-trip/error cases.
+- `src/lib/format.ts` adds preference-aware `formatFrequencyHz(hz,
+  unitPreference='auto')` (`auto` keeps existing MHz output, `mhz` forces MHz,
+  `ghz` forces GHz), `formatDistanceKm(km, unit='km')` (`mi` converts with
+  `1 mi = 1.609344 km`), `formatKm(value, unit)` and
+  `formatDistanceMeters(meters, unit)`. `src/lib/useFormat.ts` binds them to
+  the preferences context; applied to `ToolsPage`, `MeasurePanel`,
+  `StationDetailPanel` (channels, coverage, nearby distances), `ScanResults`,
+  and satellite transponder frequencies while `auto`/`km` remains the existing
+  display everywhere else.
 
 ## State and routing
 
@@ -188,8 +275,9 @@ remains unchanged as a fallback.
   **Dane**, breadcrumb **Ulubione**), and in the dashboard **Ulubione** card.
   Mutations use Polish toasts, optimistic favorite cache updates, and clear
   duplicate-name conflicts as field errors. The fixture server keeps saved
-  views and favorites in memory (with sample data) and mirrors backend
-  validation/status codes for e2e scenarios.
+  views, favorites, notifications, and preferences in memory (with sample
+  data, read/dismiss mutations, and reset hooks for e2e isolation) and mirrors
+  backend validation/status codes for e2e scenarios.
 
 ## Testing
 

@@ -157,6 +157,38 @@ describe('AboutPage', () => {
     expect(screen.getByTestId('about-location')).toHaveTextContent('/about')
   })
 
+  it('opens the help glossary and links to the changelog from the footer', async () => {
+    const user = userEvent.setup()
+    renderAbout()
+
+    const changelog = await screen.findByRole('link', { name: 'Co nowego' })
+    expect(changelog).toHaveAttribute('href', '/changelog')
+
+    const helpButton = screen.getByRole('button', {
+      name: 'Pomoc i słowniczek',
+    })
+    await user.click(helpButton)
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Pomoc i skróty',
+    })
+    expect(
+      within(dialog).getByRole('tab', { name: 'Słowniczek' }),
+    ).toHaveAttribute('aria-selected', 'true')
+    expect(
+      within(dialog).getByRole('searchbox', { name: 'Szukaj w słowniczku' }),
+    ).toBeInTheDocument()
+    expect(within(dialog).getByText('ERP / EIRP')).toBeInTheDocument()
+
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    await waitFor(() => {
+      expect(helpButton).toHaveFocus()
+    })
+  })
+
   it('deep-links to the sources tab and shows grouped licences, statuses, attribution, and safe terms links', async () => {
     server.use(sourcesHandler())
 
@@ -296,6 +328,18 @@ describe('AboutPage', () => {
       screen.getByText(/rf-cache-YYYYMMDD\.json/i),
     ).toBeInTheDocument()
     expect(
+      screen.getByRole('heading', {
+        level: 3,
+        name: 'Mapa offline niedostępna',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/kafelki mapy nie są zapisywane offline/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/unikalnego User-Agent aplikacji.*przeglądarka nie pozwala ustawić/i),
+    ).toBeInTheDocument()
+    expect(
       screen.getByRole('heading', { level: 3, name: 'Log zapytań API' }),
     ).toBeInTheDocument()
     expect(
@@ -314,6 +358,14 @@ describe('AboutPage', () => {
     expect(screen.getByText(/30 dni/i)).toBeInTheDocument()
     expect(screen.getByText(/wyłącznie administratorzy/i)).toBeInTheDocument()
     expect(screen.getByText(/eksport.*panel \/admin\/request-log/i)).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { level: 3, name: 'Preferencje konta' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/user_preferences/i)).toBeInTheDocument()
+    expect(screen.getByText(/rf-settings-YYYYMMDD\.json/i)).toBeInTheDocument()
+    expect(
+      screen.getByText(/bez identyfikatorów konta.*haseł.*tokenów/i),
+    ).toBeInTheDocument()
   })
 
   it('falls back to the default tab for an unknown section value', async () => {

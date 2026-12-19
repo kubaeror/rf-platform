@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0053_api_request_log.sql.
+-- 0059_alert_notify_bounds.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -589,7 +589,8 @@ DECLARE
         'watchdogs:watchdogs_quiet_range_chk',
         'watchdogs:watchdogs_quiet_diff_chk',
         'watchdogs:watchdogs_quiet_tz_chk',
-        'watchdogs:watchdogs_digest_hour_chk'
+        'watchdogs:watchdogs_digest_hour_chk',
+        'watchdogs:watchdogs_satellite_chk'
     ];
     tbl text;
     con text;
@@ -1514,9 +1515,9 @@ BEGIN
           AND (
               SELECT array_agg(m[1] ORDER BY m[1])
               FROM regexp_matches(pg_get_constraintdef(c.oid), '''([A-Z_]+)''', 'g') AS m
-          ) = ARRAY['BTS_SITE', 'CHANNEL', 'REPEATER', 'STATION', 'TEST']
+          ) = ARRAY['BTS_SITE', 'CHANNEL', 'REPEATER', 'SATELLITE', 'STATION', 'TEST']
     ) THEN
-        RAISE EXCEPTION 'alert_events_entity_chk must allow STATION, CHANNEL, REPEATER, TEST, and BTS_SITE only';
+        RAISE EXCEPTION 'alert_events_entity_chk must allow STATION, CHANNEL, REPEATER, TEST, BTS_SITE, and SATELLITE only';
     END IF;
 
     IF NOT EXISTS (
@@ -8771,6 +8772,16 @@ DECLARE
     fn_oid oid := to_regprocedure('public.notify_alert_event()');
     fn_def text;
     status_attnum smallint;
+    expected_literals text[] := ARRAY[
+        'created_at', 'entity_id', 'entity_type', 'event_type', 'id',
+        'rf_alert_events', 'status', 'title', 'user_id', 'watchdog_id'
+    ];
+    expected_new_columns text[] := ARRAY[
+        'created_at', 'entity_id', 'entity_type', 'event_type', 'id',
+        'status', 'title', 'user_id', 'watchdog_id'
+    ];
+    actual_literals text[];
+    actual_new_columns text[];
 BEGIN
     IF fn_oid IS NULL THEN
         RAISE EXCEPTION 'missing function notify_alert_event()';
@@ -8790,6 +8801,7 @@ BEGIN
 
     fn_def := pg_get_functiondef(fn_oid);
     IF fn_def NOT LIKE '%pg_notify%'
+       OR fn_def NOT LIKE '%json_build_object%'
        OR fn_def NOT LIKE '%rf_alert_events%'
        OR fn_def NOT LIKE '%NEW.user_id%'
        OR fn_def NOT LIKE '%NEW.watchdog_id%'
@@ -8800,6 +8812,31 @@ BEGIN
     END IF;
     IF fn_def ~* '(NEW\.(body|payload|dedupe_key)|target_endpoint)' THEN
         RAISE EXCEPTION 'notify_alert_event() must not copy body, payload, dedupe_key, or endpoint data';
+    END IF;
+
+    -- Exact key/column allowlist: reject any extra JSON key or extra NEW
+    -- column reference beyond the 9 public envelope fields plus the channel.
+    SELECT COALESCE(array_agg(match[1] ORDER BY match[1]), ARRAY[]::text[])
+    INTO actual_literals
+    FROM regexp_matches(fn_def, '''([A-Za-z_][A-Za-z0-9_]*)''', 'g') AS match;
+    IF actual_literals <> expected_literals THEN
+        RAISE EXCEPTION 'notify_alert_event() literals must be exactly %, found %',
+            expected_literals, actual_literals;
+    END IF;
+
+    SELECT COALESCE(array_agg(DISTINCT match[1] ORDER BY match[1]), ARRAY[]::text[])
+    INTO actual_new_columns
+    FROM regexp_matches(fn_def, 'NEW\.([a-z_][a-z0-9_]*)', 'g') AS match;
+    IF actual_new_columns <> expected_new_columns THEN
+        RAISE EXCEPTION 'notify_alert_event() may read only the public alert columns %, found %',
+            expected_new_columns, actual_new_columns;
+    END IF;
+
+    IF fn_def !~* 'left\s*\(\s*NEW\.entity_id\s*,\s*128\s*\)' THEN
+        RAISE EXCEPTION 'notify_alert_event() must bound entity_id with left(NEW.entity_id, 128)';
+    END IF;
+    IF fn_def !~* 'left\s*\(\s*NEW\.title\s*,\s*512\s*\)' THEN
+        RAISE EXCEPTION 'notify_alert_event() must bound title with left(NEW.title, 512)';
     END IF;
 
     IF NOT EXISTS (
@@ -8837,6 +8874,98 @@ BEGIN
           AND t.tgattr::text = status_attnum::text
     ) THEN
         RAISE EXCEPTION 'missing AFTER UPDATE OF status trigger alert_events_notify_update on public.alert_events';
+    END IF;
+
+    -- Reject extra notify triggers anywhere (including duplicates on
+    -- alert_events or triggers on other tables) firing notify_alert_event(),
+    -- and extra trigger objects on alert_events beyond the two notify ones.
+    IF (SELECT count(*)
+        FROM pg_trigger t
+        WHERE NOT t.tgisinternal AND t.tgfoid = fn_oid) <> 2
+       OR EXISTS (
+           SELECT 1
+           FROM pg_trigger t
+           WHERE NOT t.tgisinternal
+             AND t.tgfoid = fn_oid
+             AND (t.tgrelid <> to_regclass('public.alert_events')
+                  OR t.tgname NOT IN (
+                      'alert_events_notify_insert',
+                      'alert_events_notify_update'
+                  ))
+       )
+       OR (SELECT count(*)
+           FROM pg_trigger t
+           WHERE t.tgrelid = to_regclass('public.alert_events')
+             AND NOT t.tgisinternal) <> 2
+       OR EXISTS (
+           SELECT 1
+           FROM pg_trigger t
+           WHERE t.tgrelid = to_regclass('public.alert_events')
+             AND NOT t.tgisinternal
+             AND t.tgname NOT IN (
+                 'alert_events_notify_insert',
+                 'alert_events_notify_update'
+             )
+       ) THEN
+        RAISE EXCEPTION 'notify_alert_event() must be used only by the two notify triggers on public.alert_events';
+    END IF;
+END
+$$;
+
+-- 0059 watchdog test-alert queue helper. `rf_api` keeps only SELECT plus
+-- column-level UPDATE on alert_events (migration 0054), so the test-alert
+-- route calls this narrow SECURITY DEFINER function instead of inserting
+-- directly. It must pin search_path, insert the fixed TEST/TEST/PENDING row
+-- shape, and remain executable only by rf_api (role grants are asserted by
+-- scripts/check-db-roles.sh).
+DO $$
+DECLARE
+    fn_oid oid := to_regprocedure(
+        'public.queue_watchdog_test_alert(uuid, uuid, text, text, text, text)'
+    );
+    fn_def text;
+BEGIN
+    IF fn_oid IS NULL THEN
+        RAISE EXCEPTION 'missing function public.queue_watchdog_test_alert(uuid, uuid, text, text, text, text)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE p.oid = fn_oid
+          AND n.nspname = 'public'
+          AND p.prorettype = 'uuid'::regtype
+          AND p.prosecdef
+    ) THEN
+        RAISE EXCEPTION 'queue_watchdog_test_alert(...) must be a SECURITY DEFINER function returning uuid';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_proc p
+        WHERE p.oid = fn_oid
+          AND p.proconfig IS NOT NULL
+          AND EXISTS (
+              SELECT 1
+              FROM unnest(p.proconfig) AS cfg
+              WHERE cfg ~ '^search_path='
+                AND replace(replace(replace(cfg, ' ', ''), '"', ''), '''', '') =
+                    'search_path=public,pg_temp'
+          )
+    ) THEN
+        RAISE EXCEPTION 'queue_watchdog_test_alert(...) must SET search_path = public, pg_temp';
+    END IF;
+
+    fn_def := pg_get_functiondef(fn_oid);
+    IF fn_def NOT ILIKE '%INSERT INTO public.alert_events%' THEN
+        RAISE EXCEPTION 'queue_watchdog_test_alert(...) must insert into public.alert_events';
+    END IF;
+    IF fn_def !~ $re$'TEST'\s*,\s*'TEST'$re$ THEN
+        RAISE EXCEPTION 'queue_watchdog_test_alert(...) must insert fixed event_type and entity_type TEST values';
+    END IF;
+    IF fn_def !~ $re$'PENDING'$re$ THEN
+        RAISE EXCEPTION 'queue_watchdog_test_alert(...) must insert fixed status PENDING';
     END IF;
 END
 $$;
@@ -9315,6 +9444,777 @@ BEGIN
           AND pg_get_indexdef(i.indexrelid) LIKE '%created_at DESC%'
     ) THEN
         RAISE EXCEPTION 'api_request_log_status_created_idx must be (status, created_at DESC)';
+    END IF;
+END
+$$;
+
+-- 0054: notification center read/dismiss timestamps, unread/list indexes, and
+-- the per-user preferences table with check constraints and updated_at trigger.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'alert_events:read_at:timestamp with time zone:YES',
+        'alert_events:dismissed_at:timestamp with time zone:YES'
+    ];
+    tbl text;
+    col text;
+    expected_type text;
+    expected_nullable text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        col := split_part(spec, ':', 2);
+        expected_type := split_part(spec, ':', 3);
+        expected_nullable := split_part(spec, ':', 4);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public'
+              AND c.table_name = tbl
+              AND c.column_name = col
+              AND c.data_type = expected_type
+              AND c.is_nullable = expected_nullable
+        ) THEN
+            RAISE EXCEPTION '%.% must be % nullable=%',
+                tbl, col, expected_type, expected_nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        WHERE i.indexrelid = to_regclass('public.alert_events_user_unread_idx')
+          AND i.indrelid = to_regclass('public.alert_events')
+          AND i.indisvalid
+          AND i.indnkeyatts = 2
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'user_id'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'created_at'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%created_at DESC%'
+          AND i.indpred IS NOT NULL
+          AND pg_get_expr(i.indpred, i.indrelid) ILIKE '%read_at IS NULL%'
+          AND pg_get_expr(i.indpred, i.indrelid) ILIKE '%dismissed_at IS NULL%'
+    ) THEN
+        RAISE EXCEPTION 'alert_events_user_unread_idx must be a partial index on (user_id, created_at DESC) WHERE read_at IS NULL AND dismissed_at IS NULL';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        WHERE i.indexrelid = to_regclass('public.alert_events_user_created_idx2')
+          AND i.indrelid = to_regclass('public.alert_events')
+          AND i.indisvalid
+          AND i.indnkeyatts = 3
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'user_id'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'created_at'
+          AND pg_get_indexdef(i.indexrelid, 3, true) = 'id'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%created_at DESC, id DESC%'
+    ) THEN
+        RAISE EXCEPTION 'alert_events_user_created_idx2 must be (user_id, created_at DESC, id DESC)';
+    END IF;
+
+    IF to_regclass('public.user_preferences') IS NULL THEN
+        RAISE EXCEPTION 'missing table user_preferences';
+    END IF;
+
+    FOREACH spec IN ARRAY ARRAY[
+        'user_id:uuid:NO',
+        'toast_enabled:boolean:NO',
+        'sound_enabled:boolean:NO',
+        'default_map_query:text:YES',
+        'frequency_unit:character varying:NO',
+        'distance_unit:character varying:NO',
+        'updated_at:timestamp with time zone:NO'
+    ] LOOP
+        col := split_part(spec, ':', 1);
+        expected_type := split_part(spec, ':', 2);
+        expected_nullable := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public'
+              AND c.table_name = 'user_preferences'
+              AND c.column_name = col
+              AND c.data_type = expected_type
+              AND c.is_nullable = expected_nullable
+        ) THEN
+            RAISE EXCEPTION 'user_preferences.% must be % nullable=%',
+                col, expected_type, expected_nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'user_preferences'
+          AND column_name = 'frequency_unit'
+          AND character_maximum_length = 10
+          AND column_default LIKE '''auto''%'
+    ) THEN
+        RAISE EXCEPTION 'user_preferences.frequency_unit must be varchar(10) DEFAULT ''auto''';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'user_preferences'
+          AND column_name = 'distance_unit'
+          AND character_maximum_length = 5
+          AND column_default LIKE '''km''%'
+    ) THEN
+        RAISE EXCEPTION 'user_preferences.distance_unit must be varchar(5) DEFAULT ''km''';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'user_preferences'
+          AND column_name = 'toast_enabled'
+          AND column_default = 'true'
+    ) THEN
+        RAISE EXCEPTION 'user_preferences.toast_enabled must default to true';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'user_preferences'
+          AND column_name = 'sound_enabled'
+          AND column_default = 'false'
+    ) THEN
+        RAISE EXCEPTION 'user_preferences.sound_enabled must default to false';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'user_preferences'
+          AND column_name = 'updated_at'
+          AND column_default = 'now()'
+    ) THEN
+        RAISE EXCEPTION 'user_preferences.updated_at must default to now()';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'user_preferences_pkey'
+          AND conrelid = to_regclass('public.user_preferences')
+          AND contype = 'p'
+          AND pg_get_constraintdef(oid) = 'PRIMARY KEY (user_id)'
+    ) THEN
+        RAISE EXCEPTION 'user_preferences must use user_id as its primary key';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'user_preferences_user_id_fkey'
+          AND conrelid = to_regclass('public.user_preferences')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.users')
+          AND confdeltype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE%'
+    ) THEN
+        RAISE EXCEPTION 'user_preferences.user_id must reference users(id) ON DELETE CASCADE';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'user_preferences_map_query_len_chk'
+          AND conrelid = to_regclass('public.user_preferences')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%default_map_query IS NULL%'
+          AND pg_get_constraintdef(oid) ILIKE '%char_length(default_map_query)%'
+          AND pg_get_constraintdef(oid) ILIKE '%2000%'
+    ) THEN
+        RAISE EXCEPTION 'user_preferences_map_query_len_chk must bound default_map_query to 2000 characters or NULL';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint c
+        WHERE c.conname = 'user_preferences_freq_unit_chk'
+          AND c.conrelid = to_regclass('public.user_preferences')
+          AND c.contype = 'c'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(pg_get_constraintdef(c.oid), '''([a-z]+)''', 'g') AS m
+          ) = ARRAY['auto', 'ghz', 'mhz']
+    ) THEN
+        RAISE EXCEPTION 'user_preferences_freq_unit_chk must allow exactly auto, mhz, ghz';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint c
+        WHERE c.conname = 'user_preferences_distance_unit_chk'
+          AND c.conrelid = to_regclass('public.user_preferences')
+          AND c.contype = 'c'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(pg_get_constraintdef(c.oid), '''([a-z]+)''', 'g') AS m
+          ) = ARRAY['km', 'mi']
+    ) THEN
+        RAISE EXCEPTION 'user_preferences_distance_unit_chk must allow exactly km, mi';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger t
+        WHERE t.tgname = 'user_preferences_set_updated_at'
+          AND t.tgrelid = to_regclass('public.user_preferences')
+          AND NOT t.tgisinternal
+          AND t.tgfoid = 'public.set_updated_at()'::regprocedure
+          AND (t.tgtype & 1) = 1
+          AND (t.tgtype & 2) = 2
+          AND (t.tgtype & 16) = 16
+    ) THEN
+        RAISE EXCEPTION 'missing BEFORE UPDATE trigger user_preferences_set_updated_at on user_preferences';
+    END IF;
+END
+$$;
+
+
+-- 0055: satellite pass watchdogs. A satellite target is nullable; min
+-- elevation and reminder lead time default to 10/15 and are bounded; the
+-- observer is stored in center_point. The FK references satellites(norad_cat_id)
+-- with ON DELETE RESTRICT, alert events accept SATELLITE, and rf_watchdog may
+-- SELECT satellites for the reminder scheduler.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'watchdogs:satellite_norad_id:bigint:YES',
+        'watchdogs:satellite_min_elevation_deg:smallint:NO',
+        'watchdogs:satellite_notify_before_min:smallint:NO'
+    ];
+    tbl text;
+    col text;
+    expected_type text;
+    expected_nullable text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        col := split_part(spec, ':', 2);
+        expected_type := split_part(spec, ':', 3);
+        expected_nullable := split_part(spec, ':', 4);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public'
+              AND c.table_name = tbl
+              AND c.column_name = col
+              AND c.data_type = expected_type
+              AND c.is_nullable = expected_nullable
+        ) THEN
+            RAISE EXCEPTION '%.% must be % nullable=%',
+                tbl, col, expected_type, expected_nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'watchdogs'
+          AND column_name = 'satellite_min_elevation_deg'
+          AND column_default = '10'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs.satellite_min_elevation_deg must default to 10';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'watchdogs'
+          AND column_name = 'satellite_notify_before_min'
+          AND column_default = '15'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs.satellite_notify_before_min must default to 15';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'watchdogs_satellite_norad_id_fkey'
+          AND conrelid = to_regclass('public.watchdogs')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.satellites')
+          AND confdeltype = 'r'
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (satellite_norad_id) REFERENCES satellites(norad_cat_id) ON DELETE RESTRICT%'
+    ) THEN
+        RAISE EXCEPTION 'missing foreign key watchdogs.satellite_norad_id -> satellites(norad_cat_id) with ON DELETE RESTRICT';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'watchdogs_target_chk'
+          AND conrelid = to_regclass('public.watchdogs')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%satellite_norad_id IS NOT NULL%'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs_target_chk must accept a satellite target';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'watchdogs_satellite_chk'
+          AND conrelid = to_regclass('public.watchdogs')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%satellite_norad_id IS NULL%'
+          AND pg_get_constraintdef(oid) ILIKE '%center_point IS NOT NULL%'
+          AND pg_get_constraintdef(oid) ILIKE '%satellite_min_elevation_deg >= 0%'
+          AND pg_get_constraintdef(oid) ILIKE '%satellite_min_elevation_deg <= 90%'
+          AND pg_get_constraintdef(oid) ILIKE '%satellite_notify_before_min >= 0%'
+          AND pg_get_constraintdef(oid) ILIKE '%satellite_notify_before_min <= 180%'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs_satellite_chk must require observer center and bounded satellite settings';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'watchdogs_satellite_idx'
+          AND tc.relname = 'watchdogs'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND i.indpred IS NOT NULL
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'satellite_norad_id'
+          AND pg_get_expr(i.indpred, i.indrelid) ILIKE '%satellite_norad_id IS NOT NULL%'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs_satellite_idx must be a partial index on (satellite_norad_id) WHERE satellite_norad_id IS NOT NULL';
+    END IF;
+END
+$$;
+
+-- 0056: global search indexes. `rf_unaccent(text)` must stay an IMMUTABLE
+-- PARALLEL SAFE STRICT SECURITY INVOKER wrapper around the explicit
+-- `public.unaccent` dictionary so it is usable in expression GIN indexes.
+-- Each trigram index expression must remain identical to the predicate in
+-- `db/search.rs` (COALESCE order, lower, and wrapper included), including the
+-- broadcast/amateur detail-field indexes. The PUBLIC-executable defaults on
+-- the extension overloads `unaccent(regdictionary, text)` and
+-- `similarity(text, text)` are converged by `scripts/bootstrap-db-roles.sh`
+-- and asserted by `scripts/check-db-roles.sh` because applied migration 0056
+-- is immutable.
+DO $$
+DECLARE
+    fn_def text;
+    fn_volatile "char";
+    fn_parallel "char";
+    fn_strict boolean;
+    fn_security_definer boolean;
+    idx_names text[] := ARRAY[
+        'stations_search_trgm_idx',
+        'bts_sites_search_trgm_idx',
+        'external_operators_search_trgm_idx',
+        'external_equipment_search_trgm_idx',
+        'broadcast_sites_search_trgm_idx',
+        'amateur_nodes_search_trgm_idx',
+        'broadcast_sites_search_details_trgm_idx',
+        'amateur_nodes_search_details_trgm_idx'
+    ];
+    tbl_names text[] := ARRAY[
+        'stations',
+        'bts_sites',
+        'external_operators',
+        'external_equipment',
+        'broadcast_sites',
+        'amateur_nodes',
+        'broadcast_sites',
+        'amateur_nodes'
+    ];
+    idx_exprs text[] := ARRAY[
+        $idx$rf_unaccent(lower((((((COALESCE(station_name, ''::character varying)::text || ' '::text) || COALESCE(callsign, ''::character varying)::text) || ' '::text) || COALESCE(location_name, ''::character varying)::text) || ' '::text) || COALESCE(permit_number, ''::character varying)::text))$idx$,
+        $idx$rf_unaccent(lower((COALESCE(site_key, ''::text) || ' '::text) || COALESCE(operator_key, ''::text)))$idx$,
+        $idx$rf_unaccent(lower((COALESCE(name, ''::text) || ' '::text) || COALESCE(nip, ''::text)))$idx$,
+        $idx$rf_unaccent(lower((COALESCE(entity_name, ''::text) || ' '::text) || COALESCE(external_id, ''::text)))$idx$,
+        $idx$rf_unaccent(lower((COALESCE(name, ''::text) || ' '::text) || COALESCE(city, ''::text)))$idx$,
+        $idx$rf_unaccent(lower((COALESCE(callsign, ''::text) || ' '::text) || COALESCE(name, ''::text)))$idx$,
+        $idx$rf_unaccent(lower((((COALESCE(address, ''::text) || ' '::text) || COALESCE(external_id, ''::text)) || ' '::text) || COALESCE(voivodeship, ''::text)))$idx$,
+        $idx$rf_unaccent(lower((COALESCE(location_text, ''::text) || ' '::text) || COALESCE(external_id, ''::text)))$idx$
+    ];
+    idx integer;
+BEGIN
+    SELECT p.provolatile, p.proparallel, p.proisstrict, p.prosecdef,
+           pg_get_functiondef(p.oid)
+    INTO fn_volatile, fn_parallel, fn_strict, fn_security_definer, fn_def
+    FROM pg_proc p
+    WHERE p.oid = to_regprocedure('public.rf_unaccent(text)');
+
+    IF fn_def IS NULL THEN
+        RAISE EXCEPTION 'missing function public.rf_unaccent(text)';
+    END IF;
+    IF fn_volatile <> 'i'
+       OR fn_parallel <> 's'
+       OR NOT fn_strict
+       OR fn_security_definer THEN
+        RAISE EXCEPTION 'rf_unaccent(text) must be IMMUTABLE PARALLEL SAFE STRICT SECURITY INVOKER';
+    END IF;
+    IF position('public.unaccent' in fn_def) = 0
+       OR position('''public.unaccent''::regdictionary' in fn_def) = 0 THEN
+        RAISE EXCEPTION 'rf_unaccent(text) must pin public.unaccent(regdictionary, text) with the public.unaccent dictionary';
+    END IF;
+
+    FOR idx IN 1..array_length(idx_names, 1) LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            JOIN pg_opclass oc ON oc.oid = i.indclass[0]
+            WHERE ic.relname = idx_names[idx]
+              AND tc.relname = tbl_names[idx]
+              AND tc.relnamespace = 'public'::regnamespace
+              AND i.indisvalid
+              AND i.indisunique = false
+              AND i.indpred IS NULL
+              AND i.indexprs IS NOT NULL
+              AND i.indnkeyatts = 1
+              AND am.amname = 'gin'
+              AND oc.opcname = 'gin_trgm_ops'
+              AND pg_get_indexdef(i.indexrelid, 1, true) = idx_exprs[idx]
+        ) THEN
+            RAISE EXCEPTION 'index % on public.% must be a valid gin_trgm_ops expression index using rf_unaccent(lower(...)) matching the search query',
+                idx_names[idx], tbl_names[idx];
+        END IF;
+    END LOOP;
+END
+$$;
+
+-- 0057: append-only backup_runs history. Columns, defaults, allowlist and
+-- terminal-finished/error-length checks, and the (backup_kind, finished_at
+-- DESC) read-path index are asserted here.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'id:bigint:NO',
+        'backup_kind:character varying:NO',
+        'status:character varying:NO',
+        'started_at:timestamp with time zone:NO',
+        'finished_at:timestamp with time zone:YES',
+        'size_bytes:bigint:YES',
+        'error:text:YES',
+        'created_at:timestamp with time zone:NO'
+    ];
+    col text;
+    expected_type text;
+    expected_nullable text;
+BEGIN
+    IF to_regclass('public.backup_runs') IS NULL THEN
+        RAISE EXCEPTION 'missing table backup_runs';
+    END IF;
+
+    FOREACH spec IN ARRAY specs LOOP
+        col := split_part(spec, ':', 1);
+        expected_type := split_part(spec, ':', 2);
+        expected_nullable := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public'
+              AND c.table_name = 'backup_runs'
+              AND c.column_name = col
+              AND c.data_type = expected_type
+              AND c.is_nullable = expected_nullable
+        ) THEN
+            RAISE EXCEPTION 'backup_runs.% must be % nullable=%',
+                col, expected_type, expected_nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'backup_runs'
+          AND column_name = 'backup_kind'
+          AND character_maximum_length = 20
+    ) THEN
+        RAISE EXCEPTION 'backup_runs.backup_kind must be varchar(20)';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'backup_runs'
+          AND column_name = 'status'
+          AND character_maximum_length = 20
+    ) THEN
+        RAISE EXCEPTION 'backup_runs.status must be varchar(20)';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'backup_runs'
+          AND column_name = 'id'
+          AND column_default = 'nextval(''backup_runs_id_seq''::regclass)'
+    ) THEN
+        RAISE EXCEPTION 'backup_runs.id must default to backup_runs_id_seq';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'backup_runs'
+          AND column_name = 'started_at'
+          AND column_default = 'now()'
+    ) THEN
+        RAISE EXCEPTION 'backup_runs.started_at must default to now()';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'backup_runs'
+          AND column_name = 'created_at'
+          AND column_default = 'now()'
+    ) THEN
+        RAISE EXCEPTION 'backup_runs.created_at must default to now()';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'backup_runs_pkey'
+          AND conrelid = to_regclass('public.backup_runs')
+          AND contype = 'p'
+          AND pg_get_constraintdef(oid) = 'PRIMARY KEY (id)'
+    ) THEN
+        RAISE EXCEPTION 'backup_runs must use id as its primary key';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint c
+        WHERE c.conname = 'backup_runs_kind_chk'
+          AND c.conrelid = to_regclass('public.backup_runs')
+          AND c.contype = 'c'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(pg_get_constraintdef(c.oid), '''([A-Z]+)''', 'g') AS m
+          ) = ARRAY['POSTGIS', 'SEAWEEDFS']
+    ) THEN
+        RAISE EXCEPTION 'backup_runs_kind_chk must allow exactly POSTGIS and SEAWEEDFS';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint c
+        WHERE c.conname = 'backup_runs_status_chk'
+          AND c.conrelid = to_regclass('public.backup_runs')
+          AND c.contype = 'c'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(pg_get_constraintdef(c.oid), '''([A-Z]+)''', 'g') AS m
+          ) = ARRAY['FAILED', 'RUNNING', 'SUCCESS']
+    ) THEN
+        RAISE EXCEPTION 'backup_runs_status_chk must allow exactly RUNNING, SUCCESS, and FAILED';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'backup_runs_finished_chk'
+          AND conrelid = to_regclass('public.backup_runs')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%''RUNNING''%'
+          AND pg_get_constraintdef(oid) ILIKE '%finished_at IS NOT NULL%'
+    ) THEN
+        RAISE EXCEPTION 'backup_runs_finished_chk must require finished_at unless status is RUNNING';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'backup_runs_size_chk'
+          AND conrelid = to_regclass('public.backup_runs')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%size_bytes IS NULL%'
+          AND pg_get_constraintdef(oid) ILIKE '%size_bytes >= 0%'
+    ) THEN
+        RAISE EXCEPTION 'backup_runs_size_chk must require nonnegative size_bytes or NULL';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'backup_runs_error_len_chk'
+          AND conrelid = to_regclass('public.backup_runs')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%error IS NULL%'
+          AND pg_get_constraintdef(oid) ILIKE '%char_length(error)%'
+          AND pg_get_constraintdef(oid) ILIKE '%1000%'
+    ) THEN
+        RAISE EXCEPTION 'backup_runs_error_len_chk must bound error to 1000 characters or NULL';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'backup_runs_kind_finished_idx'
+          AND tc.relname = 'backup_runs'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND i.indnkeyatts = 2
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'backup_kind'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'finished_at'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%finished_at DESC%'
+    ) THEN
+        RAISE EXCEPTION 'backup_runs_kind_finished_idx must be (backup_kind, finished_at DESC)';
+    END IF;
+END
+$$;
+
+-- 0058: feature_flags operational flags. Columns, key regex check, updated_by
+-- FK (ON DELETE SET NULL), shared updated_at trigger, and the three seeded
+-- default-off rows are asserted here.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'key:character varying:NO',
+        'enabled:boolean:NO',
+        'description:text:NO',
+        'updated_by:uuid:YES',
+        'updated_at:timestamp with time zone:NO'
+    ];
+    col text;
+    expected_type text;
+    expected_nullable text;
+BEGIN
+    IF to_regclass('public.feature_flags') IS NULL THEN
+        RAISE EXCEPTION 'missing table feature_flags';
+    END IF;
+
+    FOREACH spec IN ARRAY specs LOOP
+        col := split_part(spec, ':', 1);
+        expected_type := split_part(spec, ':', 2);
+        expected_nullable := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public'
+              AND c.table_name = 'feature_flags'
+              AND c.column_name = col
+              AND c.data_type = expected_type
+              AND c.is_nullable = expected_nullable
+        ) THEN
+            RAISE EXCEPTION 'feature_flags.% must be % nullable=%',
+                col, expected_type, expected_nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'feature_flags'
+          AND column_name = 'key'
+          AND character_maximum_length = 64
+    ) THEN
+        RAISE EXCEPTION 'feature_flags.key must be varchar(64)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'feature_flags'
+          AND column_name = 'enabled'
+          AND column_default LIKE 'false%'
+    ) THEN
+        RAISE EXCEPTION 'feature_flags.enabled must default to false';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'feature_flags'
+          AND column_name = 'description'
+          AND column_default ILIKE '''''::text%'
+    ) THEN
+        RAISE EXCEPTION 'feature_flags.description must default to an empty string';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'feature_flags'
+          AND column_name = 'updated_at'
+          AND column_default ILIKE 'now()%'
+    ) THEN
+        RAISE EXCEPTION 'feature_flags.updated_at must default to now()';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint c
+        WHERE c.conname = 'feature_flags_key_chk'
+          AND c.conrelid = to_regclass('public.feature_flags')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%^[a-z][a-z0-9_]{1,63}$%'
+    ) THEN
+        RAISE EXCEPTION 'feature_flags_key_chk must enforce ^[a-z][a-z0-9_]{1,63}$';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint c
+        WHERE c.conrelid = to_regclass('public.feature_flags')
+          AND c.contype = 'f'
+          AND pg_get_constraintdef(c.oid) ILIKE '%FOREIGN KEY (updated_by) REFERENCES users(id)%'
+          AND pg_get_constraintdef(c.oid) ILIKE '%ON DELETE SET NULL%'
+    ) THEN
+        RAISE EXCEPTION 'feature_flags.updated_by must reference users(id) ON DELETE SET NULL';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger t
+        WHERE t.tgrelid = to_regclass('public.feature_flags')
+          AND t.tgname = 'feature_flags_set_updated_at'
+          AND NOT t.tgisinternal
+          AND pg_get_triggerdef(t.oid) ILIKE '%BEFORE UPDATE%'
+          AND pg_get_triggerdef(t.oid) ILIKE '%EXECUTE FUNCTION set_updated_at()%'
+    ) THEN
+        RAISE EXCEPTION 'feature_flags_set_updated_at must call set_updated_at() BEFORE UPDATE';
+    END IF;
+
+    IF (SELECT count(*) FROM feature_flags) <> 3 THEN
+        RAISE EXCEPTION 'feature_flags must seed exactly three rows';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM feature_flags
+        WHERE key = 'maintenance_mode'
+          AND enabled = false
+          AND description = 'Tryb konserwacji: zwykli użytkownicy widzą komunikat, API zwraca 503 (admini mają dostęp).'
+    ) THEN
+        RAISE EXCEPTION 'feature_flags maintenance_mode seed does not match migration 0058';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM feature_flags
+        WHERE key = 'read_only_mode'
+          AND enabled = false
+          AND description = 'Tryb tylko do odczytu: mutacje zwykłych użytkowników zwracają 503 (admini mogą zapisywać).'
+    ) THEN
+        RAISE EXCEPTION 'feature_flags read_only_mode seed does not match migration 0058';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM feature_flags
+        WHERE key = 'experimental_map_layers'
+          AND enabled = false
+          AND description = 'Pokazuj eksperymentalne warstwy mapy (BTS klastry/heatmapa, siatka Maidenhead, offline pack).'
+    ) THEN
+        RAISE EXCEPTION 'feature_flags experimental_map_layers seed does not match migration 0058';
     END IF;
 END
 $$;

@@ -71,6 +71,10 @@ test.describe('station and BTS watchdogs', () => {
     await expect(
       row.getByRole('link', { name: 'Stacja: Warszawa RRL' }),
     ).toHaveAttribute('href', '/map?station=station-1')
+    await page.mouse.move(0, 0)
+    await expect(page.getByText('Utworzono watchdog')).toHaveCount(0, {
+      timeout: 10_000,
+    })
     await expectNoHorizontalOverflow(page)
     await expectNoSeriousAxeViolations(page)
 
@@ -127,6 +131,10 @@ test.describe('station and BTS watchdogs', () => {
         name: 'BTS: Orange · uke:1111111111111111',
       }),
     ).toHaveAttribute('href', '/bts?site=uke%3A1111111111111111')
+    await page.mouse.move(0, 0)
+    await expect(page.getByText('Utworzono watchdog')).toHaveCount(0, {
+      timeout: 10_000,
+    })
     await expectNoHorizontalOverflow(page)
     await expectNoSeriousAxeViolations(page)
 
@@ -393,6 +401,65 @@ test.describe('station and BTS watchdogs', () => {
     await dialog.getByRole('button', { name: 'Anuluj' }).click()
     await expect(dialog).toHaveCount(0)
     await expect(page).toHaveURL(/\/watchdogs\?keep=1$/)
+    issues.expectClean()
+  })
+
+  test('creates a satellite watchdog from satellite detail and shows the deep link summary', async ({
+    page,
+  }, testInfo) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    const name = `E2E satelita ${testInfo.project.name}`
+
+    await gotoFixture(page, '/open-data/satellites?sat=25544')
+    const drawer = page.getByRole('dialog', { name: 'ISS' })
+    await expect(drawer).toBeVisible()
+    await drawer.getByRole('button', { name: 'Przypomnij o przelotach' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Nowy watchdog' })
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByTestId('watchdog-satellite-target')).toHaveText(
+      'ISS · NORAD 25544',
+    )
+    await expect(
+      dialog.getByRole('combobox', { name: 'Tryb celu' }),
+    ).toContainText('Przelot satelity')
+    await expect(
+      dialog.getByRole('checkbox', { name: 'Obszar' }),
+    ).toHaveCount(0)
+
+    await dialog.getByLabel('Nazwa', { exact: true }).fill(name)
+    await dialog.getByLabel('Adres docelowy').fill(WEBHOOK)
+    await dialog.getByLabel('Minimalna elewacja (°)').fill('15')
+    await dialog.getByLabel('Powiadom przed przelotem (min)').fill('20')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await dialog.getByRole('button', { name: 'Utwórz watchdoga' }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(page.getByText('Utworzono watchdog')).toBeVisible()
+    await page.getByRole('button', { name: 'Przejdź do watchdogów' }).click()
+
+    await expect(page).toHaveURL(/\/watchdogs$/)
+    await waitForRouteReady(page, { heading: 'Watchdogi' })
+    const row = page.getByTestId('watchdog-row').filter({ hasText: name })
+    await expect(row).toBeVisible()
+    const link = row.getByRole('link', {
+      name: 'Przeloty: ISS (min. 15°, 20 min przed)',
+    })
+    await expect(link).toHaveAttribute(
+      'href',
+      '/open-data/satellites?sat=25544',
+    )
+    await expect(row).toContainText('Przelot satelity')
+    await page.mouse.move(0, 0)
+    await expect(page.getByText('Utworzono watchdog')).toHaveCount(0, {
+      timeout: 10_000,
+    })
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await deleteWatchdog(page, name)
+    await expect(row).toHaveCount(0)
     issues.expectClean()
   })
 })

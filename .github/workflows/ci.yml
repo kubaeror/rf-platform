@@ -42,6 +42,19 @@ jobs:
       - name: Test Coolify worker fleet script
         run: ./scripts/tests/test-coolify-worker-fleet.sh
 
+      - name: Shellcheck docs and infrastructure scripts
+        run: |
+          shellcheck \
+            scripts/check-source-catalog.sh \
+            scripts/tests/test-source-catalog.sh \
+            scripts/bench-search.sh \
+            scripts/bootstrap-db-roles.sh \
+            scripts/check-db-roles.sh \
+            scripts/check-docs.sh \
+            scripts/role-behavior-smoke.sh \
+            scripts/role-smoke.sh \
+            deploy/backup/lib-status.sh
+
       - name: Install native build dependencies
         run: |
           sudo apt-get update
@@ -265,6 +278,11 @@ jobs:
         env:
           OWNER_DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
 
+      - name: Test source catalog gate regression rules
+        run: ./scripts/tests/test-source-catalog.sh
+        env:
+          OWNER_DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
+
       - name: Build API server for role smokes
         run: (cd backend && cargo build -p api-server)
 
@@ -392,6 +410,7 @@ jobs:
           bash -n deploy/backup/backup-postgis.sh
           bash -n deploy/backup/restore-postgis.sh
           bash -n deploy/backup/backup-seaweedfs.sh
+          bash -n deploy/backup/lib-status.sh
           bash -n scripts/backup-restore-smoke.sh
           bash -n scripts/backup-seaweedfs-smoke.sh
           bash -n scripts/backup-s3-verify-smoke.sh
@@ -405,6 +424,7 @@ jobs:
               deploy/backup/backup-postgis.sh \
               deploy/backup/restore-postgis.sh \
               deploy/backup/backup-seaweedfs.sh \
+              deploy/backup/lib-status.sh \
               scripts/backup-restore-smoke.sh \
               scripts/backup-seaweedfs-smoke.sh \
               scripts/backup-s3-verify-smoke.sh \

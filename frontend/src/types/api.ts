@@ -336,7 +336,7 @@ export interface MultiPolygonGeometry {
 
 export type ChoroplethGeometry = PolygonGeometry | MultiPolygonGeometry
 
-/** One voivodeship feature from `/analytics/coverage/regions`. */
+/** One voivodeship or county feature from `/analytics/coverage/regions`. */
 export interface RegionChoroplethFeature {
   teryt_code: string
   name: string
@@ -346,10 +346,55 @@ export interface RegionChoroplethFeature {
   geometry: ChoroplethGeometry
 }
 
-/** Voivodeship choropleth features over the filtered coverage set. */
+/** Voivodeship (level 1) or county (level 2) choropleth features. */
 export interface RegionChoroplethResponse {
   generated_at: string
+  level: 1 | 2
   features: RegionChoroplethFeature[]
+}
+
+/** Derived BTS analytics snapshot from `/api/v1/analytics/bts`. */
+export interface BtsAnalyticsResponse {
+  generated_at: string
+  gated: boolean
+  totals: BtsAnalyticsTotals
+  by_operator: BtsOperatorAnalytics[]
+  by_match_state: BtsMatchStateAnalytics[]
+  by_member_source: BtsMemberSourceAnalytics[]
+  by_location_precision: BtsLocationPrecisionAnalytics[]
+  freshness: SourceFreshness | null
+}
+
+export interface BtsAnalyticsTotals {
+  sites: number
+  matched: number
+  uke_only: number
+  opencellid_only: number
+  ambiguous: number
+  uke_permits: number
+  opencellid_cells: number
+}
+
+export interface BtsOperatorAnalytics {
+  operator_key: string
+  operator_name: string | null
+  sites: number
+  matched: number
+}
+
+export interface BtsMatchStateAnalytics {
+  match_state: string
+  sites: number
+}
+
+export interface BtsMemberSourceAnalytics {
+  source_key: string
+  members: number
+}
+
+export interface BtsLocationPrecisionAnalytics {
+  location_precision: string
+  sites: number
 }
 
 export interface ScanItem {
@@ -776,6 +821,7 @@ export type WatchdogEventType =
   | 'BTS_CHANGED'
   | 'BTS_MATCH_CHANGED'
   | 'BTS_EXPIRED'
+  | 'SATELLITE_PASS'
 
 /** One watchdog owned by the current user. */
 export interface WatchdogSummary {
@@ -791,6 +837,10 @@ export interface WatchdogSummary {
   station_name: string | null
   bts_site_key: string | null
   bts_operator_key: string | null
+  satellite_norad_id: number | null
+  satellite_name: string | null
+  satellite_min_elevation_deg: number
+  satellite_notify_before_min: number
   freq_min_hz: number | null
   freq_max_hz: number | null
   event_types: string[]
@@ -815,6 +865,9 @@ export interface WatchdogCreateInput {
   teryt_code: string | null
   station_id: string | null
   bts_site_key: string | null
+  satellite_norad_id?: number | null
+  satellite_min_elevation_deg?: number
+  satellite_notify_before_min?: number
   freq_min_hz: number | null
   freq_max_hz: number | null
   event_types: WatchdogEventType[]
@@ -839,6 +892,9 @@ export interface WatchdogUpdateInput {
   teryt_code?: string | null
   station_id?: string | null
   bts_site_key?: string | null
+  satellite_norad_id?: number | null
+  satellite_min_elevation_deg?: number
+  satellite_notify_before_min?: number
   freq_min_hz?: number | null
   freq_max_hz?: number | null
   event_types?: WatchdogEventType[]
@@ -2658,13 +2714,6 @@ export interface StationDiffResponse {
   offset: number
 }
 
-export interface StationDiffParams {
-  from: string
-  to: string
-  limit?: number
-  offset?: number
-}
-
 /** One row of the append-only BTS site-event feed. */
 export interface BtsSiteEventSummary {
   id: number
@@ -2679,13 +2728,6 @@ export interface BtsSiteEventSummary {
 }
 
 export type BtsEventsResponse = Page<BtsSiteEventSummary>
-
-export interface BtsEventsParams {
-  event_type?: string
-  site_key?: string
-  limit?: number
-  offset?: number
-}
 
 /** Allowed kind of a manifest-driven export filter input. */
 export type ExportParamKind = 'string' | 'number' | 'date' | 'enum' | 'bbox'
@@ -2828,9 +2870,132 @@ export interface SloIngest {
   recent_failures: SloIngestFailure[]
 }
 
+export interface BackupSloRow {
+  kind: string
+  status: string
+  started_at: string
+  finished_at: string
+  age_seconds: number
+  size_bytes: number | null
+  stale: boolean
+  error: string | null
+}
+
+export interface BackupRunSummary {
+  id: number
+  kind: string
+  status: string
+  started_at: string
+  finished_at: string | null
+  size_bytes: number | null
+  error: string | null
+}
+
+export interface SloBackups {
+  rpo_hours: number
+  postgis: BackupSloRow | null
+  seaweedfs: BackupSloRow | null
+  stale_after_secs: number
+  recent_runs: BackupRunSummary[]
+}
+
 export interface SloResponse {
   generated_at: string
   sources: SloSources
   workers: SloWorkers
   ingest: SloIngest
+  backups: SloBackups
+}
+
+// ---------------------------------------------------------------------------
+// Wave 5 notification center and user preferences
+// ---------------------------------------------------------------------------
+
+/** Derived notification status: dismissed wins over read, otherwise unread. */
+export type NotificationStatus = 'UNREAD' | 'READ' | 'DISMISSED'
+
+/** Query filter for the notification center tabs. */
+export type NotificationFilter = 'unread' | 'all' | 'dismissed'
+
+/**
+ * One alert in the owner's notification center. Internal payload, dedupe key,
+ * delivery attempts, and watchdog endpoints are never returned by the API.
+ */
+export interface NotificationSummary {
+  id: string
+  watchdog_id: string
+  watchdog_name: string | null
+  event_type: string
+  entity_type: string
+  entity_id: string
+  title: string
+  body: string
+  status: NotificationStatus
+  read_at: string | null
+  dismissed_at: string | null
+  created_at: string
+}
+
+export interface UnreadCountResponse {
+  unread: number
+}
+
+export interface MarkAllReadResponse {
+  updated: number
+}
+
+export type FrequencyUnit = 'auto' | 'mhz' | 'ghz'
+export type DistanceUnit = 'km' | 'mi'
+
+/**
+ * Per-user notification and map/measurement preferences. GET returns
+ * synthetic defaults without writing a row; PATCH passes any subset.
+ */
+export interface UserPreferences {
+  toast_enabled: boolean
+  sound_enabled: boolean
+  default_map_query: string | null
+  frequency_unit: FrequencyUnit
+  distance_unit: DistanceUnit
+  updated_at: string
+}
+
+export interface UpdateUserPreferencesInput {
+  toast_enabled?: boolean
+  sound_enabled?: boolean
+  default_map_query?: string | null
+  frequency_unit?: FrequencyUnit
+  distance_unit?: DistanceUnit
+}
+
+/** Public feature switches returned by `GET /api/v1/config`. */
+export interface PublicFeatures {
+  experimental_map_layers: boolean
+}
+
+/** Public, unauthenticated operational configuration for the SPA. */
+export interface PublicConfigResponse {
+  maintenance_mode: boolean
+  read_only_mode: boolean
+  features: PublicFeatures
+  version: string | null
+}
+
+/** One row returned by `GET /api/v1/admin/flags`. */
+export interface FeatureFlagRow {
+  key: string
+  enabled: boolean
+  description: string
+  updated_by_username: string | null
+  updated_at: string
+}
+
+/** Admin feature flag list response. */
+export interface FeatureFlagsResponse {
+  flags: FeatureFlagRow[]
+}
+
+/** Body for `PATCH /api/v1/admin/flags/{key}`. */
+export interface UpdateFeatureFlagInput {
+  enabled: boolean
 }

@@ -9,6 +9,10 @@ import { ShellMainContext } from '@/components/layout/shell-main-context'
 import { UserMenu } from '@/components/layout/user-menu'
 import { Button } from '@/components/ui/button'
 import { OfflineBanner } from '@/features/cache/OfflineBanner'
+import { ModeBanners } from '@/features/config/ReadOnlyBanner'
+import { LazyHelpDialog } from '@/features/help/LazyHelpDialog'
+import { useHelpDialogShortcut } from '@/features/help/useHelpDialogShortcut'
+import { NotificationBell } from '@/features/notifications/NotificationBell'
 import { SearchPalette, useSearchPaletteShortcut } from '@/features/search/SearchPalette'
 import { ThemeToggle } from '@/theme/ThemeToggle'
 import { useTheme } from '@/theme/ThemeProvider'
@@ -51,9 +55,16 @@ export interface AppShellProps {
 export function AppShell({ children }: AppShellProps) {
   const [collapsed, setCollapsed] = useState(readSidebarCollapsed)
   const [searchOpen, setSearchOpen] = useState(false)
+  const [helpOpen, setHelpOpen] = useState(false)
+  const [helpMounted, setHelpMounted] = useState(false)
   const openSearch = useCallback(() => setSearchOpen(true), [])
+  const openHelp = useCallback(() => {
+    setHelpMounted(true)
+    setHelpOpen(true)
+  }, [])
   const { theme } = useTheme()
   useSearchPaletteShortcut(openSearch)
+  useHelpDialogShortcut(openHelp)
 
   function handleToggleSidebar() {
     setCollapsed((current) => {
@@ -136,6 +147,7 @@ export function AppShell({ children }: AppShellProps) {
       </aside>
 
       <div className="flex min-h-dvh min-w-0 flex-1 flex-col">
+        <ModeBanners />
         <OfflineBanner />
         <header
           role="banner"
@@ -155,6 +167,7 @@ export function AppShell({ children }: AppShellProps) {
               <Search aria-hidden="true" />
               <span className="hidden sm:inline">Szukaj</span>
             </Button>
+            <NotificationBell />
             <ThemeToggle />
             <UserMenu />
           </div>
@@ -173,6 +186,9 @@ export function AppShell({ children }: AppShellProps) {
 
       <MobileBottomNav onSearchOpen={openSearch} />
       <SearchPalette open={searchOpen} onOpenChange={setSearchOpen} />
+      {helpMounted ? (
+        <LazyHelpDialog open={helpOpen} onOpenChange={setHelpOpen} />
+      ) : null}
     </div>
   )
 }

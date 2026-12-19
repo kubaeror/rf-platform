@@ -73,6 +73,8 @@ export const LAYER_FILTERS = [
   { key: 'stations', filter: 'showStations' },
   { key: 'links', filter: 'showLinks' },
   { key: 'bts', filter: 'showBtsSites' },
+  { key: 'bts-clusters', filter: 'showBtsClusters' },
+  { key: 'bts-heatmap', filter: 'showBtsHeatmap' },
   { key: 'network-sites', filter: 'showNetworkSites' },
   { key: 'repeaters', filter: 'showLiveRepeaters' },
   { key: 'sondes', filter: 'showSondes' },
@@ -102,6 +104,7 @@ export const LAYER_FILTERS = [
   { key: 'atlas-probes', filter: 'showAtlasProbes' },
   { key: 'cell-sites', filter: 'showCellSites' },
   { key: 'satellite-positions', filter: 'showSatellitePositions' },
+  { key: 'maidenhead-grid', filter: 'showMaidenheadGrid' },
   { key: 'labels', filter: 'showLabels' },
 ] as const satisfies ReadonlyArray<{
   key: string
@@ -510,6 +513,34 @@ export function stripMapSessionParams(search: string): string {
 }
 
 const MAP_SEARCH_PARAM_KEY_SET = new Set<string>(MAP_SEARCH_PARAM_KEYS)
+
+/**
+ * Validate a raw durable map query string using the same allowlist rules as
+ * the backend saved-view/default-map-query validator. Returns a safe reason
+ * when invalid, or null when the query can be stored verbatim.
+ */
+export function mapQueryValidationError(raw: string): string | null {
+  if (raw.startsWith('?')) {
+    return "query must not start with a leading '?'"
+  }
+
+  if ([...raw].length > 2000) {
+    return 'query must be at most 2000 characters'
+  }
+
+  const seen = new Set<string>()
+  for (const [key] of new URLSearchParams(raw)) {
+    if (!MAP_SEARCH_PARAM_KEY_SET.has(key)) {
+      return 'query parameter is not allowed'
+    }
+    if (seen.has(key)) {
+      return 'query parameters must not repeat'
+    }
+    seen.add(key)
+  }
+
+  return null
+}
 
 /**
  * Keep only durable map search params for a saved view. Values are preserved

@@ -1,12 +1,15 @@
 /**
- * URL-owned filter state and canonical serialization for the `/analytics`
- * coverage page.
+ * URL-owned filter and choropleth-level state for the `/analytics` coverage
+ * page.
  *
- * Supported query parameters are `band`, `region`, `operator`, and `source`.
- * Values outside the documented allowlists (or malformed/empty values) are
- * dropped from state and reported in `invalidKeys` so the page can rewrite the
- * URL once with `replace`. Canonical serialization keeps a fixed key order,
- * trims values, and omits unset parameters.
+ * Supported query parameters are `band`, `region`, `operator`, `source`, and
+ * `regionLevel` (`1` voivodeships default, `2` counties). Values outside the
+ * documented allowlists (or malformed/empty values) are dropped from state and
+ * reported in `invalidKeys` so the page can rewrite the URL once with
+ * `replace`; the default `regionLevel=1` is valid but canonicalized to absent.
+ * Canonical serialization keeps a fixed key order, trims values, and omits
+ * unset parameters. `regionLevel` is view state, not a data filter: it never
+ * changes `/coverage` requests or the active-filter count.
  */
 
 export const COVERAGE_BANDS = ['HF', 'VHF', 'UHF', 'SHF', 'EHF'] as const
@@ -47,12 +50,21 @@ export const COVERAGE_SOURCE_MAX_LENGTH = 30
 /** Maximum operator-name filter length accepted by the API. */
 export const COVERAGE_OPERATOR_MAX_LENGTH = 255
 
-/** Canonical query parameter order for the `/analytics` URL. */
-export const COVERAGE_SEARCH_PARAM_KEYS = [
+/** Choropleth boundary levels: `1` voivodeships (default), `2` counties. */
+export const COVERAGE_REGION_LEVELS = ['1', '2'] as const
+export type CoverageRegionLevel = (typeof COVERAGE_REGION_LEVELS)[number]
+
+const COVERAGE_FILTER_PARAM_KEYS = [
   'band',
   'region',
   'operator',
   'source',
+] as const
+
+/** Canonical query parameter order for the `/analytics` URL. */
+export const COVERAGE_SEARCH_PARAM_KEYS = [
+  ...COVERAGE_FILTER_PARAM_KEYS,
+  'regionLevel',
 ] as const
 
 export type CoverageSearchParamKey = (typeof COVERAGE_SEARCH_PARAM_KEYS)[number]
@@ -62,6 +74,8 @@ export interface CoverageFilters {
   region?: string
   operator?: string
   source?: string
+  /** `'1'` voivodeships, `'2'` counties; absent means the default `1`. */
+  regionLevel?: string
 }
 
 export interface ParsedCoverageSearch {
@@ -78,7 +92,22 @@ export function isCoverageBand(value: string): value is CoverageBand {
 }
 
 export function isCoverageRegion(value: string): boolean {
-  return value === COVERAGE_REGION_UNASSIGNED || REGION_CODES.has(value)
+  return (
+    value === COVERAGE_REGION_UNASSIGNED ||
+    REGION_CODES.has(value) ||
+    /^\d{4}$/.test(value)
+  )
+}
+
+export function isCoverageRegionLevel(
+  value: string,
+): value is CoverageRegionLevel {
+  return (COVERAGE_REGION_LEVELS as readonly string[]).includes(value)
+}
+
+/** Effective choropleth level (`1` default, `2` counties) for URL state. */
+export function coverageRegionLevel(filters: CoverageFilters): 1 | 2 {
+  return filters.regionLevel === '2' ? 2 : 1
 }
 
 export function isValidCoverageOperator(value: string): boolean {
@@ -110,6 +139,11 @@ function canonicalValue(
       return isValidCoverageOperator(value) ? value : null
     case 'source':
       return isValidCoverageSource(value) ? value : null
+    case 'regionLevel':
+      if (!isCoverageRegionLevel(value) || value === '1') {
+        return null
+      }
+      return value
   }
 }
 
@@ -153,6 +187,9 @@ export function parseCoverageSearch(search: string): ParsedCoverageSearch {
       continue
     }
     const raw = params.get(key) ?? ''
+    if (key === 'regionLevel' && raw.trim() === '1') {
+      continue
+    }
     const parsed = canonicalValue(key, raw)
     if (parsed === null) {
       invalid.add(key)
@@ -190,14 +227,28 @@ export function buildCoverageSearch(
   return params
 }
 
-/** True when at least one valid filter is active. */
-export function hasCoverageFilters(filters: CoverageFilters): boolean {
-  return buildCoverageSearch(filters).toString().length > 0
+/**
+ * Clear only coverage data filters while preserving the view-level choice of
+ * county boundaries (`regionLevel=2`); default level 1 is canonicalized away.
+ */
+export function clearCoverageDataFilters(
+  filters: CoverageFilters,
+): CoverageFilters {
+  const next: CoverageFilters = {}
+  if (coverageRegionLevel(filters) === 2) {
+    next.regionLevel = '2'
+  }
+  return next
 }
 
-/** Number of active filters (used by status summaries and tests). */
+/** True when at least one valid data filter is active. */
+export function hasCoverageFilters(filters: CoverageFilters): boolean {
+  return coverageFilterCount(filters) > 0
+}
+
+/** Number of active data filters (used by status summaries and tests). */
 export function coverageFilterCount(filters: CoverageFilters): number {
-  return COVERAGE_SEARCH_PARAM_KEYS.filter(
+  return COVERAGE_FILTER_PARAM_KEYS.filter(
     (key) => canonicalValue(key, filters[key] ?? '') !== null,
   ).length
 }

@@ -1,5 +1,9 @@
 import type { StatusTone } from '@/components/data/status-badge'
+import { ApiError } from '@/lib/api'
 import { EMPTY_VALUE, formatFrequencyHz } from '@/lib/format'
+import type { FrequencyUnit } from '@/types/api'
+
+export { SATELLITE_NO_TLE_MESSAGE } from '@/lib/apiErrors'
 
 /** Default observer used by the satellite passes panel (Warszawa). */
 export const DEFAULT_OBSERVER_LABEL = 'Warszawa'
@@ -30,9 +34,6 @@ export const SATELLITE_GEOLOCATION_UNAVAILABLE =
   'Lokalizacja nie jest dostępna w tej przeglądarce. Wpisz współrzędne ręcznie.'
 export const SATELLITE_GEOLOCATION_ERROR =
   'Nie udało się pobrać lokalizacji. Spróbuj ponownie lub wpisz współrzędne ręcznie.'
-
-export const SATELLITE_NO_TLE_MESSAGE =
-  'Ten satelita nie ma aktualnych danych TLE — nie można obliczyć przelotów.'
 
 export const SATELLITE_TLE_STALE_WARNING =
   'Epoka TLE jest starsza niż 7 dni — pozycje i przeloty mogą być niedokładne.'
@@ -133,6 +134,18 @@ export function validateSatellitePassForm(
   }
 }
 
+/**
+ * Only a 422 carrying the specific `satellite_has_no_tle` code is treated as
+ * a no-TLE condition; other 422 responses are generic validation failures.
+ */
+export function isSatelliteNoTleError(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 422 &&
+    error.code.trim().toLowerCase() === 'satellite_has_no_tle'
+  )
+}
+
 /** Guard so a query is never issued with invalid observer/window input. */
 export function isValidSatellitePassRequest(
   request: SatellitePassRequest,
@@ -206,24 +219,25 @@ export function formatPassDuration(seconds: number): string {
   return parts.length > 0 ? parts.join(' ') : '0 s'
 }
 
-/** Format a transponder uplink/downlink range in MHz. */
+/** Format a transponder uplink/downlink range using the frequency preference. */
 export function formatTransponderFrequency(
   lowHz: number | null,
   highHz: number | null,
+  unit: FrequencyUnit = 'auto',
 ): string {
   if (lowHz === null && highHz === null) {
     return EMPTY_VALUE
   }
 
   if (lowHz === null) {
-    return formatFrequencyHz(highHz)
+    return formatFrequencyHz(highHz, unit)
   }
 
   if (highHz === null || highHz === lowHz) {
-    return formatFrequencyHz(lowHz)
+    return formatFrequencyHz(lowHz, unit)
   }
 
-  return `${formatFrequencyHz(lowHz)} – ${formatFrequencyHz(highHz)}`
+  return `${formatFrequencyHz(lowHz, unit)} – ${formatFrequencyHz(highHz, unit)}`
 }
 
 const TLE_AGE_FORMAT = new Intl.NumberFormat('pl-PL', {

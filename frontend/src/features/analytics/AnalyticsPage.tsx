@@ -22,7 +22,12 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { EMPTY_VALUE, formatCount, formatDateTime } from '@/lib/format'
-import { UNKNOWN_LABEL, labelOf } from '@/lib/labels'
+import {
+  freshnessLevelLabel,
+  freshnessSourceLabel,
+  freshnessStatusLabel,
+  freshnessStatusTone,
+} from '@/lib/freshnessLabels'
 import { cn } from '@/lib/utils'
 import type {
   BandCoverage,
@@ -35,33 +40,17 @@ import type {
 import { coverageBarPercent, formatCoveragePercent } from './analytics'
 import {
   buildCoverageSearch,
-  emptyCoverageFilters,
+  clearCoverageDataFilters,
+  coverageRegionLevel,
   hasCoverageFilters,
   parseCoverageSearch,
   type CoverageFilters as CoverageFilterState,
 } from './analyticsSearch'
+import { BtsAnalyticsSection } from './BtsAnalyticsSection'
 import { CoverageFilters } from './CoverageFilters'
 import { CoverageTrendChart } from './CoverageTrendChart'
 import { RegionChoropleth } from './RegionChoropleth'
 import { useCoverage, useCoverageOptions } from './useAnalytics'
-
-function freshnessSourceLabel(value: string): string {
-  const direct = labelOf('freshnessSource', value)
-  if (direct !== UNKNOWN_LABEL) {
-    return direct
-  }
-
-  return labelOf('freshnessSource', value.trim().toUpperCase())
-}
-
-function freshnessLevelLabel(value: string): string {
-  const direct = labelOf('dataFreshness', value)
-  if (direct !== UNKNOWN_LABEL) {
-    return direct
-  }
-
-  return labelOf('dataFreshness', value.trim().toUpperCase())
-}
 
 function SummaryCard({
   label,
@@ -283,8 +272,8 @@ const freshnessColumns: DataTableColumn<SourceFreshness>[] = [
     header: 'Status',
     mobile: 'actions',
     cell: (row) => (
-      <StatusBadge tone={row.stale ? 'danger' : 'success'}>
-        {row.stale ? 'Nieaktualne' : 'Aktualne'}
+      <StatusBadge tone={freshnessStatusTone(row.stale)}>
+        {freshnessStatusLabel(row.stale)}
       </StatusBadge>
     ),
   },
@@ -337,11 +326,14 @@ function CoverageContent({
   coverage,
   filters,
   onSelectRegion,
+  onRegionLevelChange,
 }: {
   coverage: CoverageResponse
   filters: CoverageFilterState
   onSelectRegion: (code: string | undefined) => void
+  onRegionLevelChange: (level: 1 | 2) => void
 }) {
+  const regionLevel = coverageRegionLevel(filters)
   const qualityItems: MetricListItem[] = [
     {
       label: 'Stacje bez lokalizacji',
@@ -408,13 +400,21 @@ function CoverageContent({
       </div>
 
       <Section
-        title="Choroplet województw"
-        description="Aktywne stacje lub kanały według województw. Kliknięcie regionu ustawia filtr regionu; lista obok jest dostępną alternatywą klawiaturową."
+        title={
+          regionLevel === 2 ? 'Choroplet powiatów' : 'Choroplet województw'
+        }
+        description={
+          regionLevel === 2
+            ? 'Aktywne stacje lub kanały według powiatów (TERYT 4-cyfrowy, uproszczona geometria). Kliknięcie powiatu ustawia filtr regionu; lista obok jest dostępną alternatywą klawiaturową.'
+            : 'Aktywne stacje lub kanały według województw. Kliknięcie regionu ustawia filtr regionu; lista obok jest dostępną alternatywą klawiaturową.'
+        }
       >
         <RegionChoropleth
           filters={filters}
           selectedRegion={filters.region}
           onSelectRegion={onSelectRegion}
+          level={regionLevel}
+          onLevelChange={onRegionLevelChange}
         />
       </Section>
 
@@ -535,6 +535,19 @@ export function AnalyticsPage() {
     [filters, writeSearch],
   )
 
+  const changeRegionLevel = useCallback(
+    (level: 1 | 2) => {
+      const next: CoverageFilterState = { ...filters }
+      if (level === 2) {
+        next.regionLevel = '2'
+      } else {
+        delete next.regionLevel
+      }
+      writeSearch(next)
+    },
+    [filters, writeSearch],
+  )
+
   const { data, isPending, isFetching, isError, error, refetch } =
     useCoverage(filters)
   const baseCoverage = useCoverageOptions()
@@ -554,7 +567,7 @@ export function AnalyticsPage() {
         filters={filters}
         baseCoverage={baseCoverage.data}
         onChange={writeSearch}
-        onClear={() => writeSearch(emptyCoverageFilters())}
+        onClear={() => writeSearch(clearCoverageDataFilters(filters))}
       />
 
       {hasActiveFilters ? (
@@ -623,6 +636,7 @@ export function AnalyticsPage() {
                 coverage={data}
                 filters={filters}
                 onSelectRegion={selectRegion}
+                onRegionLevelChange={changeRegionLevel}
               />
             ) : hasActiveFilters ? (
               <EmptyState
@@ -640,6 +654,8 @@ export function AnalyticsPage() {
       >
         <CoverageTrendChart />
       </Section>
+
+      <BtsAnalyticsSection />
     </section>
   )
 }

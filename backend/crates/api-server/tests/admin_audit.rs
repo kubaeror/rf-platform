@@ -15,6 +15,7 @@ use api_server::{AppState, CurrentUser, app};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::Request;
+use axum::http::header::CACHE_CONTROL;
 use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -222,9 +223,39 @@ async fn admin_mutations_record_success_with_actor_target_detail_and_ip(pool: Pg
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
+        response
+            .headers()
+            .get(CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store"),
+        "GET /api/v1/admin/audit must be non-cacheable"
+    );
+    for method in [Method::HEAD, Method::OPTIONS] {
+        let response = send(
+            &app,
+            request(
+                method.clone(),
+                "/api/v1/admin/audit",
+                IP_ADMIN,
+                &jar,
+                false,
+                None,
+            ),
+        )
+        .await;
+        assert!(
+            matches!(
+                response.status(),
+                StatusCode::OK | StatusCode::METHOD_NOT_ALLOWED
+            ),
+            "{method} /api/v1/admin/audit returned {}",
+            response.status()
+        );
+    }
+    assert_eq!(
         audit_entries(&pool).await.len(),
         3,
-        "GET and HEAD/OPTIONS requests must not be audited"
+        "GET, HEAD, and OPTIONS requests must not be audited"
     );
 }
 
@@ -413,6 +444,14 @@ async fn admin_audit_list_filters_orders_and_paginates(pool: PgPool) {
         )
         .await;
         let status = response.status();
+        assert_eq!(
+            response
+                .headers()
+                .get(CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("no-store"),
+            "{query}: admin audit JSON must be no-store"
+        );
         (status, body_json(response).await)
     }
 

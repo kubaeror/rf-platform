@@ -436,6 +436,186 @@ describe('MapViewsMenu', () => {
     expect(calls).toBe(2)
   })
 
+  it('sets the current map query (without site/unknown params) as the default view via PATCH', async () => {
+    const user = userEvent.setup()
+    let patched: unknown = null
+    const updated = {
+      toast_enabled: true,
+      sound_enabled: false,
+      default_map_query:
+        'as_of=2026-09-30&station=station-1&lat=52.2&lon=21&z=10&layers=stations',
+      frequency_unit: 'auto',
+      distance_unit: 'km',
+      updated_at: '2026-12-14T12:30:00Z',
+    }
+    server.use(
+      viewsHandler(() => []),
+      http.patch('/api/v1/me/preferences', async ({ request }) => {
+        patched = await request.json()
+        return HttpResponse.json(updated)
+      }),
+    )
+
+    const { queryClient } = renderWithProviders(<MapViewsMenu />, {
+      route:
+        '/map?as_of=2026-09-30&station=station-1&lat=52.2&lon=21&z=10&layers=stations&site=uke%3A0123456789abcdef&utm_source=test',
+    })
+
+    const menu = await openMenu(user)
+    await user.click(
+      within(menu).getByRole('menuitem', {
+        name: 'Ustaw jako domyślny widok mapy',
+      }),
+    )
+
+    await waitFor(() => {
+      expect(patched).toEqual({
+        default_map_query:
+          'as_of=2026-09-30&station=station-1&lat=52.2&lon=21&z=10&layers=stations',
+      })
+    })
+    expect(queryClient.getQueryData(['me', 'preferences'])).toEqual(updated)
+    expect(toast.success).toHaveBeenCalledWith(
+      'Ustawiono domyślny widok mapy.',
+    )
+  })
+
+  it('clears the default map view when the current map URL has no map query', async () => {
+    const user = userEvent.setup()
+    let patched: unknown = null
+    const updated = {
+      toast_enabled: true,
+      sound_enabled: false,
+      default_map_query: null,
+      frequency_unit: 'auto',
+      distance_unit: 'km',
+      updated_at: '2026-12-14T12:30:00Z',
+    }
+    server.use(
+      viewsHandler(() => []),
+      http.patch('/api/v1/me/preferences', async ({ request }) => {
+        patched = await request.json()
+        return HttpResponse.json(updated)
+      }),
+    )
+
+    renderWithProviders(<MapViewsMenu />, { route: '/map?site=cell%3A1' })
+
+    const menu = await openMenu(user)
+    await user.click(
+      within(menu).getByRole('menuitem', {
+        name: 'Ustaw jako domyślny widok mapy',
+      }),
+    )
+
+    await waitFor(() => {
+      expect(patched).toEqual({ default_map_query: null })
+    })
+    expect(toast.success).toHaveBeenCalledWith(
+      'Wyczyszczono domyślny widok mapy.',
+    )
+  })
+
+  it('shows a Polish error when setting the default map view fails', async () => {
+    const user = userEvent.setup()
+    server.use(
+      viewsHandler(() => []),
+      http.patch('/api/v1/me/preferences', () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'raw default failure' } },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    renderWithProviders(<MapViewsMenu />, { route: '/map?lat=52.2' })
+
+    const menu = await openMenu(user)
+    await user.click(
+      within(menu).getByRole('menuitem', {
+        name: 'Ustaw jako domyślny widok mapy',
+      }),
+    )
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith(
+        'Wystąpił błąd serwera. Spróbuj ponownie później.',
+      )
+    })
+    expect(screen.queryByText('raw default failure')).not.toBeInTheDocument()
+  })
+
+  it('restores focus to the Widoki trigger with aria-expanded false after the save dialog closes', async () => {
+    const user = userEvent.setup()
+    server.use(viewsHandler(() => []))
+    renderWithProviders(<MapViewsMenu />, { route: '/map' })
+
+    const trigger = screen.getByRole('button', { name: 'Widoki' })
+    await user.click(trigger)
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    const menu = await screen.findByRole('menu')
+    await user.click(
+      within(menu).getByRole('menuitem', { name: 'Zapisz bieżący widok' }),
+    )
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Zapisz bieżący widok',
+    })
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+
+    await user.click(within(dialog).getByRole('button', { name: 'Anuluj' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    await waitFor(() => {
+      expect(trigger).toHaveFocus()
+    })
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('restores trigger focus after the rename and delete dialogs close', async () => {
+    const user = userEvent.setup()
+    server.use(viewsHandler(() => [makeView()]))
+    renderWithProviders(<MapViewsMenu />, { route: '/map' })
+
+    const trigger = screen.getByRole('button', { name: 'Widoki' })
+    let menu = await openMenu(user)
+    await user.click(
+      await within(menu).findByRole('menuitem', {
+        name: 'Zmień nazwę widoku Domowy',
+      }),
+    )
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Zmień nazwę widoku',
+    })
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    await user.click(within(dialog).getByRole('button', { name: 'Anuluj' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    await waitFor(() => {
+      expect(trigger).toHaveFocus()
+    })
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+
+    menu = await openMenu(user)
+    await user.click(
+      await within(menu).findByRole('menuitem', {
+        name: 'Usuń widok Domowy',
+      }),
+    )
+    const confirm = await screen.findByRole('alertdialog', {
+      name: 'Usuń widok',
+    })
+    await user.click(within(confirm).getByRole('button', { name: 'Anuluj' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    })
+    await waitFor(() => {
+      expect(trigger).toHaveFocus()
+    })
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  })
+
   it('renders in MapShellControls top-left next to Warstwy', () => {
     renderWithProviders(<MapShellControls />)
 

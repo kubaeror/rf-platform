@@ -6,3 +6,4 @@
 
 pub mod chirp;
 pub mod propagation;
+pub mod satellite_pass;

@@ -40,6 +40,7 @@ import type {
 
 import { exportChirp } from '../chirp/exportChirp'
 import { AnalysisPanel } from '../map/AnalysisPanel'
+import { PreferencesProvider } from '@/features/preferences/PreferencesProvider'
 import { StationPanel } from './StationPanel'
 
 const virtualizer = vi.hoisted(() => ({
@@ -883,6 +884,95 @@ describe('StationDetailPanel', () => {
     expect(screen.getByText('Odbiorcza')).toBeInTheDocument()
     expect(screen.getByText('Wygasła')).toBeInTheDocument()
     expect(screen.getAllByText('RRL').length).toBeGreaterThan(0)
+  })
+
+  it('applies frequency and distance preferences to channel frequency and coverage radius', async () => {
+    server.use(
+      http.get('/api/v1/me/preferences', () =>
+        HttpResponse.json({
+          toast_enabled: true,
+          sound_enabled: false,
+          default_map_query: null,
+          frequency_unit: 'ghz',
+          distance_unit: 'mi',
+          updated_at: '2026-12-14T12:00:00Z',
+        }),
+      ),
+      stationDetailHandler(() =>
+        makeDetail({
+          coverage_radius_km: 5,
+          channels: [
+            makeChannel({
+              freq_tx_hz: 2_400_000_000,
+              freq_rx_hz: 2_400_000_000,
+            }),
+          ],
+        }),
+      ),
+      stationHistoryHandler(() => page([])),
+    )
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
+
+    renderWithProviders(
+      <PreferencesProvider>
+        <StationPanel onFlyTo={vi.fn()} />
+      </PreferencesProvider>,
+    )
+
+    expect(
+      await screen.findByRole('heading', { name: 'Alpha FM' }),
+    ).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getAllByText('2,4 GHz').length).toBeGreaterThan(0)
+      expect(screen.getAllByText('3,1 mi').length).toBeGreaterThan(0)
+    })
+  })
+
+  it('shows external context links for a station with coordinates and hides them without a location', async () => {
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => page([])),
+    )
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
+
+    const { unmount } = renderStationPanel()
+
+    expect(
+      await screen.findByRole('heading', { name: 'Alpha FM' }),
+    ).toBeInTheDocument()
+    const section = screen.getByTestId('context-links')
+    expect(
+      within(section).getByRole('heading', {
+        level: 3,
+        name: 'Linki zewnętrzne',
+      }),
+    ).toBeInTheDocument()
+    const gpsjam = within(section).getByRole('link', {
+      name: 'GPSJam — zakłócenia GNSS (otwiera nową kartę)',
+    })
+    expect(gpsjam).toHaveAttribute(
+      'href',
+      'https://gpsjam.org/?lat=52.22970&lon=21.01220&z=10',
+    )
+    expect(gpsjam).toHaveAttribute('target', '_blank')
+    expect(gpsjam).toHaveAttribute('rel', 'noopener noreferrer')
+    for (const link of within(section).getAllByRole('link')) {
+      expect(link.getAttribute('href')).toMatch(/^https:\/\//)
+    }
+    unmount()
+
+    server.use(
+      stationDetailHandler(() =>
+        makeDetail({ location: null, location_name: null }),
+      ),
+      stationHistoryHandler(() => page([])),
+    )
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
+    renderStationPanel()
+    expect(
+      await screen.findByRole('heading', { name: 'Alpha FM' }),
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('context-links')).not.toBeInTheDocument()
   })
 
   it('uses DataTable cards for channels on narrow panels and keeps LOS accessible', async () => {

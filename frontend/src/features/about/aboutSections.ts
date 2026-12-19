@@ -124,6 +124,14 @@ export const ABOUT_METHODOLOGY: readonly {
   },
 ]
 
+export const ABOUT_HELP = {
+  helpLabel: 'Pomoc i słowniczek',
+  helpDescription:
+    'Skróty klawiszowe, słowniczek pojęć RF i skróty do najważniejszych stron.',
+  changelogLabel: 'Co nowego',
+  changelogTo: '/changelog',
+} as const
+
 export const ABOUT_RODO = {
   intro:
     'Platforma przestrzega RODO (GDPR) i ogranicza przetwarzanie danych do niezbędnego minimum.',
@@ -172,6 +180,16 @@ export const ABOUT_RODO = {
       id: 'cache-export',
       title: 'Eksport cache',
       body: 'Panel „Dane lokalne” umożliwia eksport zapisanego cache do pliku JSON (rf-cache-YYYYMMDD.json) oraz ręczne wyczyszczenie danych offline. Eksport zawiera wyłącznie lokalnie zapisane odpowiedzi API i można go usunąć w każdej chwili.',
+    },
+    {
+      id: 'offline-map',
+      title: 'Mapa offline niedostępna',
+      body: 'Kafelki mapy nie są zapisywane offline. Regulamin OpenFreeMap wymaga m.in. unikalnego User-Agent aplikacji, którego przeglądarka nie pozwala ustawić; lokalny cache odpowiedzi API opisany wyżej pozostaje bez zmian.',
+    },
+    {
+      id: 'preferences',
+      title: 'Preferencje konta',
+      body: 'Preferencje powiadomień, domyślnego widoku mapy i jednostek są zapisywane wyłącznie dla Twojego konta w tabeli user_preferences. Eksport i import ustawień (rf-settings-YYYYMMDD.json) obejmują tylko te pięć ustawień — bez identyfikatorów konta, haseł, tokenów ani innych danych wrażliwych.',
     },
     {
       id: 'request-log',

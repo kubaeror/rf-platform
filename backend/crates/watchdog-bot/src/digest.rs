@@ -2,34 +2,45 @@
 //!
 //! A digest-enabled watchdog leaves non-test alert events in `PENDING` for the
 //! regular dispatcher and instead receives one grouped message per local
-//! calendar day once `digest_hour` has been reached. Each due watchdog is
-//! locked with `FOR UPDATE SKIP LOCKED` across its delivery attempt so two
-//! overlapping loops cannot send the same digest twice. Delivery reuses the
-//! single-alert channel/retry classifier; failures keep events `PENDING` and
-//! reschedule them according to `retry_decision`, while a successful send marks
-//! the grouped events `SENT` and records `watchdogs.last_digest_at`.
+//! calendar day once `digest_hour` has been reached. Quiet hours apply to the
+//! digest too: a digest due inside a quiet window is deferred to the window's
+//! end using the same `next_quiet_end` helper as the dispatcher.
+//!
+//! To avoid holding a database row lock across provider network calls, a
+//! digest pass first claims the due events in a short transaction by pushing
+//! their `next_attempt_at` to a lease timestamp, commits, performs the
+//! channel/WebPush fan-out, and then records the outcome (SENT, retry, FAILED,
+//! or SKIPPED) in a second short transaction. Concurrent passes skip claimed
+//! events while the lease is active; a crash after claiming leaves the events
+//! `PENDING` for a later pass after the lease expires. Delivery is at-least-once
+//! across a crash between provider acceptance and the completion commit.
 
 use std::time::Duration;
 
 use anyhow::Context;
 use chrono::{DateTime, Utc};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::config::Config;
 use crate::delivery::{AlertEventRow, DeliveryOutcome, deliver_digest, target_from_channel};
-use crate::dispatcher::{RetryDecision, max_attempts, retry_decision, retry_error};
-use crate::schedule::digest_due;
+use crate::dispatcher::{
+    RetryDecision, apply_webpush_fanout, mark_alert_failed, mark_alert_retry, max_attempts,
+    retry_decision, retry_error, summarize_webpush_outcomes,
+};
+use crate::schedule::{digest_due_with_quiet, is_quiet};
 use crate::webpush::{
     PushOutcome, PushSender, PushSubscription, WebPushSender, build_digest_payload,
-    serialize_payload,
+    fan_out_webpush, serialize_payload,
 };
 
 /// Maximum number of events marked/delivered in one digest pass.
 pub const MAX_DIGEST_EVENTS: i64 = 100;
 /// Maximum number of events listed in the message body.
 pub const MAX_DIGEST_ITEMS: usize = 20;
+/// Lease applied to claimed digest events while the network delivery runs.
+const DIGEST_CLAIM_LEASE: Duration = Duration::from_secs(300);
 
 const DUE_WATCHDOG_IDS_SQL: &str = r"
 SELECT id
@@ -41,7 +52,8 @@ ORDER BY id
 ";
 
 const LOCK_WATCHDOG_SQL: &str = r"
-SELECT id, user_id, name, channel_type, target_endpoint, digest_hour, last_digest_at
+SELECT id, user_id, name, channel_type, target_endpoint, digest_hour,
+       last_digest_at, quiet_hours_start_min, quiet_hours_end_min
 FROM watchdogs
 WHERE id = $1
   AND is_active
@@ -73,6 +85,8 @@ struct DigestWatchdogRow {
     target_endpoint: String,
     digest_hour: i16,
     last_digest_at: Option<DateTime<Utc>>,
+    quiet_hours_start_min: Option<i16>,
+    quiet_hours_end_min: Option<i16>,
 }
 
 /// Build one digest message from up to [`MAX_DIGEST_EVENTS`] queued events.
@@ -160,6 +174,12 @@ pub async fn run_digest_with_shutdown(
     run_digest_with_shutdown_sender(pool, config, client, shutdown, now, &sender).await
 }
 
+enum WebPushDigestDelivery {
+    ConfigDisabled,
+    NoSubscription,
+    FanOut(Vec<PushOutcome>),
+}
+
 async fn run_digest_with_shutdown_sender(
     pool: &PgPool,
     config: &Config,
@@ -180,23 +200,49 @@ async fn run_digest_with_shutdown_sender(
             break;
         }
 
-        let mut tx = pool.begin().await.context("starting digest transaction")?;
+        // Claim phase: lock only long enough to validate the schedule and mark
+        // the selected events with a short delivery lease, then commit before
+        // any provider request.
+        let mut claim_tx = pool
+            .begin()
+            .await
+            .context("starting digest claim transaction")?;
         let watchdog: Option<DigestWatchdogRow> = sqlx::query_as(LOCK_WATCHDOG_SQL)
             .bind(watchdog_id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut *claim_tx)
             .await
             .context("locking a digest watchdog")?;
         let Some(watchdog) = watchdog else {
-            tx.rollback()
+            claim_tx
+                .rollback()
                 .await
                 .context("releasing skipped digest watchdog")?;
             continue;
         };
 
-        if !digest_due(true, watchdog.digest_hour, watchdog.last_digest_at, now) {
-            tx.commit()
+        if !digest_due_with_quiet(
+            true,
+            watchdog.digest_hour,
+            watchdog.quiet_hours_start_min,
+            watchdog.quiet_hours_end_min,
+            watchdog.last_digest_at,
+            now,
+        ) {
+            claim_tx
+                .commit()
                 .await
                 .context("committing skipped digest transaction")?;
+            continue;
+        }
+        if is_quiet(
+            watchdog.quiet_hours_start_min,
+            watchdog.quiet_hours_end_min,
+            now,
+        ) {
+            claim_tx
+                .commit()
+                .await
+                .context("committing quiet digest transaction")?;
             continue;
         }
 
@@ -204,7 +250,7 @@ async fn run_digest_with_shutdown_sender(
             .bind(watchdog.id)
             .bind(now)
             .bind(MAX_DIGEST_EVENTS)
-            .fetch_all(&mut *tx)
+            .fetch_all(&mut *claim_tx)
             .await
             .context("loading due digest events")?;
 
@@ -212,7 +258,8 @@ async fn run_digest_with_shutdown_sender(
             // A failed digest leaves its events PENDING with a future
             // `next_attempt_at`; only advance `last_digest_at` when the
             // watchdog truly has no non-test events waiting, otherwise the
-            // scheduled retry would be skipped until the next local day.
+            // scheduled retry (or another pass's lease) would be skipped until
+            // the next local day.
             let has_pending: bool = sqlx::query_scalar(
                 "SELECT EXISTS(\
                      SELECT 1 FROM alert_events \
@@ -221,12 +268,13 @@ async fn run_digest_with_shutdown_sender(
                  )",
             )
             .bind(watchdog.id)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut *claim_tx)
             .await
             .context("checking pending digest events")?;
 
             if has_pending {
-                tx.commit()
+                claim_tx
+                    .commit()
                     .await
                     .context("committing waiting digest transaction")?;
                 continue;
@@ -235,10 +283,11 @@ async fn run_digest_with_shutdown_sender(
             sqlx::query("UPDATE watchdogs SET last_digest_at = $2 WHERE id = $1")
                 .bind(watchdog.id)
                 .bind(now)
-                .execute(&mut *tx)
+                .execute(&mut *claim_tx)
                 .await
                 .context("recording empty digest pass")?;
-            tx.commit()
+            claim_tx
+                .commit()
                 .await
                 .context("committing empty digest transaction")?;
             processed += 1;
@@ -246,9 +295,103 @@ async fn run_digest_with_shutdown_sender(
             continue;
         }
 
-        if watchdog.channel_type.eq_ignore_ascii_case("WEBPUSH") {
-            process_webpush_digest(&mut tx, config, &watchdog, &events, now, push_sender).await?;
-            tx.commit().await.context("committing digest transaction")?;
+        let lease_until = now
+            + chrono::Duration::from_std(DIGEST_CLAIM_LEASE)
+                .unwrap_or_else(|_| chrono::Duration::minutes(5));
+        for event in &events {
+            sqlx::query(
+                "UPDATE alert_events SET next_attempt_at = $2 \
+                 WHERE id = $1 AND status = 'PENDING'",
+            )
+            .bind(event.id)
+            .bind(lease_until)
+            .execute(&mut *claim_tx)
+            .await
+            .context("claiming digest event")?;
+        }
+
+        let is_webpush = watchdog.channel_type.eq_ignore_ascii_case("WEBPUSH");
+        let subscriptions: Vec<PushSubscription> = if is_webpush {
+            sqlx::query_as(
+                "SELECT id, endpoint, p256dh, auth FROM push_subscriptions \
+                 WHERE user_id = $1 ORDER BY created_at, id",
+            )
+            .bind(watchdog.user_id)
+            .fetch_all(&mut *claim_tx)
+            .await
+            .context("loading digest WebPush subscriptions")?
+        } else {
+            Vec::new()
+        };
+        claim_tx
+            .commit()
+            .await
+            .context("committing digest claim transaction")?;
+
+        if is_webpush {
+            let delivery =
+                deliver_webpush_digest(config, &watchdog, &events, &subscriptions, push_sender)
+                    .await;
+            let mut final_tx = pool
+                .begin()
+                .await
+                .context("starting digest completion transaction")?;
+            match delivery {
+                WebPushDigestDelivery::ConfigDisabled => {
+                    mark_digest_permanent_failed(&mut final_tx, &events, "webpush_not_configured")
+                        .await?;
+                    tracing::warn!(
+                        watchdog_id = %watchdog.id,
+                        "digest WebPush failed: webpush_not_configured"
+                    );
+                }
+                WebPushDigestDelivery::NoSubscription => {
+                    mark_digest_skipped(&mut final_tx, &events, "webpush_no_subscription").await?;
+                }
+                WebPushDigestDelivery::FanOut(outcomes) => {
+                    apply_webpush_fanout(&mut final_tx, &subscriptions, &outcomes, now).await?;
+                    let summary = summarize_webpush_outcomes(&outcomes);
+                    if summary.delivered {
+                        for event in &events {
+                            mark_digest_event_sent(&mut final_tx, event.id, now).await?;
+                        }
+                        sqlx::query("UPDATE watchdogs SET last_digest_at = $2 WHERE id = $1")
+                            .bind(watchdog.id)
+                            .bind(now)
+                            .execute(&mut *final_tx)
+                            .await
+                            .context("recording digest WebPush delivery")?;
+                        tracing::debug!(
+                            watchdog_id = %watchdog.id,
+                            events = events.len(),
+                            "daily digest delivered via WebPush"
+                        );
+                    } else if let Some(reason) = summary.transient_reason {
+                        schedule_digest_retry(
+                            &mut final_tx,
+                            &events,
+                            config,
+                            summary.retry_after.unwrap_or(Duration::ZERO),
+                            &reason,
+                            now,
+                        )
+                        .await?;
+                    } else if let Some(reason) = summary.permanent_reason {
+                        mark_digest_permanent_failed(&mut final_tx, &events, &reason).await?;
+                    } else {
+                        let reason = if summary.gone {
+                            "webpush_subscription_gone"
+                        } else {
+                            "webpush_no_subscription"
+                        };
+                        mark_digest_skipped(&mut final_tx, &events, reason).await?;
+                    }
+                }
+            }
+            final_tx
+                .commit()
+                .await
+                .context("committing digest completion transaction")?;
             processed += 1;
             continue;
         }
@@ -261,25 +404,19 @@ async fn run_digest_with_shutdown_sender(
             ),
         };
 
+        let mut final_tx = pool
+            .begin()
+            .await
+            .context("starting digest completion transaction")?;
         match outcome {
             DeliveryOutcome::Sent => {
                 for event in &events {
-                    sqlx::query(
-                        "UPDATE alert_events \
-                         SET status = 'SENT', sent_at = $2, \
-                             attempts = attempts + 1, error = NULL \
-                         WHERE id = $1",
-                    )
-                    .bind(event.id)
-                    .bind(now)
-                    .execute(&mut *tx)
-                    .await
-                    .context("marking digest event sent")?;
+                    mark_digest_event_sent(&mut final_tx, event.id, now).await?;
                 }
                 sqlx::query("UPDATE watchdogs SET last_digest_at = $2 WHERE id = $1")
                     .bind(watchdog.id)
                     .bind(now)
-                    .execute(&mut *tx)
+                    .execute(&mut *final_tx)
                     .await
                     .context("recording digest delivery")?;
                 tracing::debug!(
@@ -289,333 +426,138 @@ async fn run_digest_with_shutdown_sender(
                 );
             }
             DeliveryOutcome::Retry { after, reason } => {
-                for event in &events {
-                    let attempts = event.attempts.saturating_add(1);
-                    match retry_decision(attempts, max_attempts(config), after) {
-                        RetryDecision::Fail => {
-                            let error = retry_error(&reason, true);
-                            sqlx::query(
-                                "UPDATE alert_events \
-                                 SET status = 'FAILED', attempts = $2, error = $3 \
-                                 WHERE id = $1",
-                            )
-                            .bind(event.id)
-                            .bind(attempts)
-                            .bind(&error)
-                            .execute(&mut *tx)
-                            .await
-                            .context("marking digest event failed")?;
-                            tracing::warn!(
-                                event_id = %event.id,
-                                attempts,
-                                reason,
-                                "digest event exhausted delivery attempts"
-                            );
-                        }
-                        RetryDecision::Retry(delay) => {
-                            let next_attempt_at = now
-                                + chrono::Duration::from_std(delay)
-                                    .unwrap_or_else(|_| chrono::Duration::hours(6));
-                            let error = retry_error(&reason, false);
-                            sqlx::query(
-                                "UPDATE alert_events \
-                                 SET attempts = $2, next_attempt_at = $3, error = $4 \
-                                 WHERE id = $1",
-                            )
-                            .bind(event.id)
-                            .bind(attempts)
-                            .bind(next_attempt_at)
-                            .bind(&error)
-                            .execute(&mut *tx)
-                            .await
-                            .context("scheduling digest event retry")?;
-                            tracing::warn!(
-                                event_id = %event.id,
-                                attempts,
-                                delay_secs = delay.as_secs_f64(),
-                                reason,
-                                "digest event scheduled for retry"
-                            );
-                        }
-                    }
-                }
+                schedule_digest_retry(&mut final_tx, &events, config, after, &reason, now).await?;
             }
             DeliveryOutcome::Permanent(message) => {
-                for event in &events {
-                    let attempts = event.attempts.saturating_add(1);
-                    sqlx::query(
-                        "UPDATE alert_events \
-                         SET status = 'FAILED', attempts = $2, error = $3 \
-                         WHERE id = $1",
-                    )
-                    .bind(event.id)
-                    .bind(attempts)
-                    .bind(&message)
-                    .execute(&mut *tx)
-                    .await
-                    .context("marking digest event permanently failed")?;
-                    tracing::warn!(
-                        event_id = %event.id,
-                        attempts,
-                        "digest event failed permanently"
-                    );
-                }
+                mark_digest_permanent_failed(&mut final_tx, &events, &message).await?;
             }
         }
-
-        tx.commit().await.context("committing digest transaction")?;
+        final_tx
+            .commit()
+            .await
+            .context("committing digest completion transaction")?;
         processed += 1;
     }
 
     Ok(processed)
 }
 
-async fn process_webpush_digest(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+async fn deliver_webpush_digest(
     config: &Config,
     watchdog: &DigestWatchdogRow,
     events: &[AlertEventRow],
-    now: DateTime<Utc>,
+    subscriptions: &[PushSubscription],
     sender: &dyn PushSender,
-) -> anyhow::Result<()> {
+) -> WebPushDigestDelivery {
     if !config.webpush_enabled() {
-        for event in events {
-            let attempts = event.attempts.saturating_add(1);
-            sqlx::query(
-                "UPDATE alert_events \
-                 SET status = 'FAILED', attempts = $2, error = $3 \
-                 WHERE id = $1",
-            )
-            .bind(event.id)
-            .bind(attempts)
-            .bind("webpush_not_configured")
-            .execute(&mut **tx)
-            .await
-            .context("marking digest event failed without WebPush config")?;
-        }
-        tracing::warn!(
-            watchdog_id = %watchdog.id,
-            "digest WebPush failed: webpush_not_configured"
-        );
-        return Ok(());
+        return WebPushDigestDelivery::ConfigDisabled;
     }
-
-    let subscriptions: Vec<PushSubscription> = sqlx::query_as(
-        "SELECT id, endpoint, p256dh, auth FROM push_subscriptions \
-         WHERE user_id = $1 ORDER BY created_at, id",
-    )
-    .bind(watchdog.user_id)
-    .fetch_all(&mut **tx)
-    .await
-    .context("loading digest WebPush subscriptions")?;
-
     if subscriptions.is_empty() {
-        mark_digest_skipped(tx, events, "webpush_no_subscription").await?;
-        return Ok(());
+        return WebPushDigestDelivery::NoSubscription;
     }
-
     let payload = serialize_payload(&build_digest_payload(
         watchdog.id,
         &watchdog.name,
         events,
         &config.public_base_url,
     ));
-    let mut delivered = false;
-    let mut transient_reason: Option<String> = None;
-    let mut retry_after: Option<Duration> = None;
-    let mut permanent_reason: Option<String> = None;
-    let mut gone = false;
-
-    for subscription in &subscriptions {
-        match sender.send(&payload, subscription).await {
-            PushOutcome::Success => {
-                delivered = true;
-                sqlx::query(
-                    "UPDATE push_subscriptions \
-                     SET last_success_at = $2, failure_count = 0 WHERE id = $1",
-                )
-                .bind(subscription.id)
-                .bind(now)
-                .execute(&mut **tx)
-                .await
-                .context("recording digest WebPush success")?;
-            }
-            PushOutcome::Gone => {
-                gone = true;
-                sqlx::query("DELETE FROM push_subscriptions WHERE id = $1")
-                    .bind(subscription.id)
-                    .execute(&mut **tx)
-                    .await
-                    .context("removing stale digest WebPush subscription")?;
-                tracing::info!(
-                    subscription_id = %subscription.id,
-                    "removed stale WebPush subscription during digest"
-                );
-            }
-            PushOutcome::RateLimited(after) => {
-                record_digest_webpush_failure(tx, subscription.id, now).await?;
-                if after > Duration::ZERO {
-                    retry_after = Some(retry_after.map_or(after, |current| current.max(after)));
-                }
-                transient_reason.get_or_insert_with(|| "HTTP 429".to_string());
-            }
-            PushOutcome::TransientFailure(reason) => {
-                record_digest_webpush_failure(tx, subscription.id, now).await?;
-                transient_reason.get_or_insert(reason);
-            }
-            PushOutcome::PermanentFailure(reason) => {
-                record_digest_webpush_failure(tx, subscription.id, now).await?;
-                permanent_reason.get_or_insert(reason);
-            }
-        }
-    }
-
-    if delivered {
-        for event in events {
-            sqlx::query(
-                "UPDATE alert_events \
-                 SET status = 'SENT', sent_at = $2, \
-                     attempts = attempts + 1, error = NULL \
-                 WHERE id = $1",
-            )
-            .bind(event.id)
-            .bind(now)
-            .execute(&mut **tx)
-            .await
-            .context("marking digest event sent")?;
-        }
-        sqlx::query("UPDATE watchdogs SET last_digest_at = $2 WHERE id = $1")
-            .bind(watchdog.id)
-            .bind(now)
-            .execute(&mut **tx)
-            .await
-            .context("recording digest WebPush delivery")?;
-        tracing::debug!(
-            watchdog_id = %watchdog.id,
-            events = events.len(),
-            "daily digest delivered via WebPush"
-        );
-        return Ok(());
-    }
-
-    if let Some(reason) = transient_reason {
-        let after = retry_after.unwrap_or(Duration::ZERO);
-        for event in events {
-            let attempts = event.attempts.saturating_add(1);
-            match retry_decision(attempts, max_attempts(config), after) {
-                RetryDecision::Fail => {
-                    let error = retry_error(&reason, true);
-                    sqlx::query(
-                        "UPDATE alert_events \
-                         SET status = 'FAILED', attempts = $2, error = $3 \
-                         WHERE id = $1",
-                    )
-                    .bind(event.id)
-                    .bind(attempts)
-                    .bind(&error)
-                    .execute(&mut **tx)
-                    .await
-                    .context("marking digest event failed")?;
-                    tracing::warn!(
-                        event_id = %event.id,
-                        attempts,
-                        reason,
-                        "digest event exhausted delivery attempts"
-                    );
-                }
-                RetryDecision::Retry(delay) => {
-                    let next_attempt_at = now
-                        + chrono::Duration::from_std(delay)
-                            .unwrap_or_else(|_| chrono::Duration::hours(6));
-                    let error = retry_error(&reason, false);
-                    sqlx::query(
-                        "UPDATE alert_events \
-                         SET attempts = $2, next_attempt_at = $3, error = $4 \
-                         WHERE id = $1",
-                    )
-                    .bind(event.id)
-                    .bind(attempts)
-                    .bind(next_attempt_at)
-                    .bind(&error)
-                    .execute(&mut **tx)
-                    .await
-                    .context("scheduling digest event retry")?;
-                    tracing::warn!(
-                        event_id = %event.id,
-                        attempts,
-                        delay_secs = delay.as_secs_f64(),
-                        reason,
-                        "digest event scheduled for retry"
-                    );
-                }
-            }
-        }
-        return Ok(());
-    }
-
-    if let Some(reason) = permanent_reason {
-        for event in events {
-            let attempts = event.attempts.saturating_add(1);
-            sqlx::query(
-                "UPDATE alert_events \
-                 SET status = 'FAILED', attempts = $2, error = $3 \
-                 WHERE id = $1",
-            )
-            .bind(event.id)
-            .bind(attempts)
-            .bind(&reason)
-            .execute(&mut **tx)
-            .await
-            .context("marking digest event permanently failed")?;
-            tracing::warn!(
-                event_id = %event.id,
-                attempts,
-                "digest event failed permanently"
-            );
-        }
-        return Ok(());
-    }
-
-    let reason = if gone {
-        "webpush_subscription_gone"
-    } else {
-        "webpush_no_subscription"
-    };
-    mark_digest_skipped(tx, events, reason).await
+    let outcomes = fan_out_webpush(sender, subscriptions, &payload).await;
+    WebPushDigestDelivery::FanOut(outcomes)
 }
 
-async fn mark_digest_skipped(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+async fn mark_digest_event_sent(
+    tx: &mut Transaction<'_, Postgres>,
+    event_id: Uuid,
+    now: DateTime<Utc>,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE alert_events \
+         SET status = 'SENT', sent_at = $2, \
+             attempts = attempts + 1, error = NULL \
+         WHERE id = $1 AND status = 'PENDING'",
+    )
+    .bind(event_id)
+    .bind(now)
+    .execute(&mut **tx)
+    .await
+    .context("marking digest event sent")?;
+    Ok(())
+}
+
+async fn mark_digest_permanent_failed(
+    tx: &mut Transaction<'_, Postgres>,
     events: &[AlertEventRow],
     reason: &str,
 ) -> anyhow::Result<()> {
     for event in events {
-        sqlx::query("UPDATE alert_events SET status = 'SKIPPED', error = $2 WHERE id = $1")
-            .bind(event.id)
-            .bind(reason)
-            .execute(&mut **tx)
-            .await
-            .context("marking digest event skipped")?;
+        let attempts = event.attempts.saturating_add(1);
+        mark_alert_failed(tx, event.id, attempts, reason).await?;
+        tracing::warn!(
+            event_id = %event.id,
+            attempts,
+            "digest event failed permanently"
+        );
     }
-    tracing::warn!(reason, "digest events skipped");
     Ok(())
 }
 
-async fn record_digest_webpush_failure(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    subscription_id: Uuid,
+async fn schedule_digest_retry(
+    tx: &mut Transaction<'_, Postgres>,
+    events: &[AlertEventRow],
+    config: &Config,
+    after: Duration,
+    reason: &str,
     now: DateTime<Utc>,
 ) -> anyhow::Result<()> {
-    sqlx::query(
-        "UPDATE push_subscriptions \
-         SET last_failure_at = $2, failure_count = failure_count + 1 \
-         WHERE id = $1",
-    )
-    .bind(subscription_id)
-    .bind(now)
-    .execute(&mut **tx)
-    .await
-    .context("recording digest WebPush failure")?;
+    for event in events {
+        let attempts = event.attempts.saturating_add(1);
+        match retry_decision(attempts, max_attempts(config), after) {
+            RetryDecision::Fail => {
+                let error = retry_error(reason, true);
+                mark_alert_failed(tx, event.id, attempts, &error).await?;
+                tracing::warn!(
+                    event_id = %event.id,
+                    attempts,
+                    reason,
+                    "digest event exhausted delivery attempts"
+                );
+            }
+            RetryDecision::Retry(delay) => {
+                let next_attempt_at = now
+                    + chrono::Duration::from_std(delay)
+                        .unwrap_or_else(|_| chrono::Duration::hours(6));
+                let error = retry_error(reason, false);
+                mark_alert_retry(tx, event.id, attempts, next_attempt_at, &error).await?;
+                tracing::warn!(
+                    event_id = %event.id,
+                    attempts,
+                    delay_secs = delay.as_secs_f64(),
+                    reason,
+                    "digest event scheduled for retry"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn mark_digest_skipped(
+    tx: &mut Transaction<'_, Postgres>,
+    events: &[AlertEventRow],
+    reason: &str,
+) -> anyhow::Result<()> {
+    for event in events {
+        sqlx::query(
+            "UPDATE alert_events SET status = 'SKIPPED', error = $2 \
+             WHERE id = $1 AND status = 'PENDING'",
+        )
+        .bind(event.id)
+        .bind(reason)
+        .execute(&mut **tx)
+        .await
+        .context("marking digest event skipped")?;
+    }
+    tracing::warn!(reason, "digest events skipped");
     Ok(())
 }
 
@@ -1548,5 +1490,77 @@ mod tests {
             .expect("subscription exists");
         assert!(success_at.is_some());
         assert_eq!(failure_count, 0);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn digest_respects_quiet_hours_and_catches_up_after_window_end(pool: PgPool) {
+        let user = create_user(&pool, "digest-quiet").await;
+        let (base, server) = spawn_server(vec![MockReply {
+            status: "204 No Content",
+            body: "",
+        }])
+        .await;
+        let watchdog = create_digest_watchdog(
+            &pool,
+            user,
+            "DISCORD_WEBHOOK",
+            &format!("{base}/webhook"),
+            true,
+            23,
+        )
+        .await;
+        sqlx::query(
+            "UPDATE watchdogs
+             SET quiet_hours_start_min = 22 * 60, quiet_hours_end_min = 7 * 60
+             WHERE id = $1",
+        )
+        .bind(watchdog)
+        .execute(&pool)
+        .await
+        .expect("quiet hours configured");
+
+        let quiet_now = fixed_time("2026-12-17T22:30:00Z"); // 23:30 CET, inside quiet
+        let event = insert_event(
+            &pool,
+            watchdog,
+            user,
+            "STATION_NEW",
+            "Alert",
+            "Treść",
+            None,
+            quiet_now - chrono::Duration::minutes(1),
+        )
+        .await;
+        let client = delivery_client().expect("delivery client");
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let processed =
+            run_digest_with_shutdown(&pool, &test_config(), &client, &shutdown_rx, quiet_now)
+                .await
+                .expect("quiet digest pass");
+        assert_eq!(processed, 0, "digest waits out quiet hours");
+        assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+        let (status, attempts, sent_at, next_attempt_at, error) = event_state(&pool, event).await;
+        assert_eq!(status, "PENDING");
+        assert_eq!(attempts, 0);
+        assert!(sent_at.is_none());
+        assert_eq!(next_attempt_at, quiet_now - chrono::Duration::minutes(1));
+        assert!(error.is_none());
+        assert_eq!(last_digest_at(&pool, watchdog).await, None);
+
+        // 07:00 CET next morning = 06:00 UTC: quiet window over, catch-up sends.
+        let morning = fixed_time("2026-12-18T06:00:00Z");
+        let processed =
+            run_digest_with_shutdown(&pool, &test_config(), &client, &shutdown_rx, morning)
+                .await
+                .expect("catch-up digest pass");
+        assert_eq!(processed, 1);
+        assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+        let (status, attempts, sent_at, _, error) = event_state(&pool, event).await;
+        assert_eq!(status, "SENT");
+        assert_eq!(attempts, 1);
+        assert_eq!(sent_at, Some(morning));
+        assert!(error.is_none());
+        assert_eq!(last_digest_at(&pool, watchdog).await, Some(morning));
     }
 }

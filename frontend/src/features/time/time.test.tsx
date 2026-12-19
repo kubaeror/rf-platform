@@ -17,6 +17,21 @@ function offsetOf(asOf: string): number {
   return differenceInCalendarDays(parseISO(asOf), parseISO(MIN_AS_OF))
 }
 
+function ControlledTimeTravel({
+  initialAsOf,
+}: {
+  initialAsOf: string | null
+}) {
+  const [asOf, setAsOf] = useState<string | null>(initialAsOf)
+
+  return (
+    <>
+      <TimeTravelControl asOf={asOf} onChange={setAsOf} />
+      <output data-testid="controlled-as-of">{asOf ?? 'live'}</output>
+    </>
+  )
+}
+
 beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(TODAY)
@@ -137,7 +152,10 @@ describe('TimeTravelControl', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Poprzedni dzień' }))
     expect(onChange).toHaveBeenLastCalledWith('2026-03-14')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Następny dzień' }))
+    const nextDay = screen.getByRole('button', { name: 'Następny dzień' })
+    expect(nextDay.querySelector('svg')).toHaveClass('lucide-chevron-right')
+    expect(nextDay.querySelector('.lucide-skip-forward')).toBeNull()
+    fireEvent.click(nextDay)
     expect(onChange).toHaveBeenLastCalledWith('2026-03-15')
 
     fireEvent.change(dateInput, { target: { value: '2026-04-02' } })
@@ -250,6 +268,74 @@ describe('TimeTravelControl', () => {
       vi.advanceTimersByTime(800)
     })
     expect(onChange).toHaveBeenLastCalledWith('2026-04-14')
+  })
+
+  it('flushes a pending slider date before starting playback', () => {
+    render(<ControlledTimeTravel initialAsOf="2026-03-15" />)
+
+    const slider = screen.getByRole('slider', { name: 'Data historyczna' })
+    fireEvent.change(slider, {
+      target: { value: String(offsetOf('2026-06-01')) },
+    })
+
+    expect(screen.getByTestId('time-badge')).toHaveTextContent('01.06.2026')
+    expect(screen.getByTestId('controlled-as-of')).toHaveTextContent(
+      '2026-03-15',
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Odtwórz' }))
+
+    expect(screen.getByTestId('controlled-as-of')).toHaveTextContent(
+      '2026-06-01',
+    )
+    expect(screen.getByRole('button', { name: 'Zatrzymaj' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+
+    act(() => {
+      vi.advanceTimersByTime(150)
+    })
+    expect(screen.getByTestId('controlled-as-of')).toHaveTextContent(
+      '2026-06-01',
+    )
+    expect(screen.getByTestId('time-badge')).toHaveTextContent('01.06.2026')
+
+    act(() => {
+      vi.advanceTimersByTime(650)
+    })
+    expect(screen.getByTestId('controlled-as-of')).toHaveTextContent(
+      '2026-06-08',
+    )
+    expect(screen.getByTestId('time-badge')).toHaveTextContent('08.06.2026')
+  })
+
+  it('flushes a slider draft and starts playback directly from live', () => {
+    render(<ControlledTimeTravel initialAsOf={null} />)
+
+    const slider = screen.getByRole('slider', { name: 'Data historyczna' })
+    fireEvent.change(slider, {
+      target: { value: String(offsetOf('2026-06-01')) },
+    })
+
+    const play = screen.getByRole('button', { name: 'Odtwórz' })
+    expect(play).toBeEnabled()
+    fireEvent.click(play)
+
+    expect(screen.getByTestId('controlled-as-of')).toHaveTextContent(
+      '2026-06-01',
+    )
+    expect(screen.getByRole('button', { name: 'Zatrzymaj' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+
+    act(() => {
+      vi.advanceTimersByTime(800)
+    })
+    expect(screen.getByTestId('controlled-as-of')).toHaveTextContent(
+      '2026-06-08',
+    )
   })
 
   it('stops playing at today and switches to Teraz (asOf null)', () => {
