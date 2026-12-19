@@ -111,7 +111,7 @@ async fn mock_overpass(responses: Vec<MockResponse>, captured: Arc<Mutex<Vec<Str
 async fn configure_source(pool: &PgPool, url: &str) {
     sqlx::query(
         "UPDATE source_catalog
-         SET bulk_source_url = $1, refresh_interval_secs = 0, daily_budget = 10
+         SET bulk_source_url = $1, refresh_interval_secs = 0, daily_budget = 100
          WHERE key = 'OSM'",
     )
     .bind(url)
@@ -237,9 +237,10 @@ async fn overpass_run_upserts_dedupes_and_prunes(pool: PgPool) {
     .unwrap();
     assert_eq!(channels, 0, "OSM never writes frequency channels");
 
-    let (heartbeat, cache, run): (String, String, String) = sqlx::query_as(
+    let (heartbeat, cache_rows, cache_ok, run): (String, i64, bool, String) = sqlx::query_as(
         "SELECT (SELECT status FROM worker_heartbeats WHERE worker = 'osm-overpass-worker'),
-                (SELECT status FROM fetch_cache WHERE source_key = 'OSM'),
+                (SELECT count(*) FROM fetch_cache WHERE source_key = 'OSM'),
+                (SELECT bool_and(status = 'OK') FROM fetch_cache WHERE source_key = 'OSM'),
                 (SELECT status FROM worker_runs
                  WHERE worker = 'osm-overpass-worker' ORDER BY id DESC LIMIT 1)",
     )
@@ -247,7 +248,8 @@ async fn overpass_run_upserts_dedupes_and_prunes(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(heartbeat, "OK");
-    assert_eq!(cache, "OK");
+    assert_eq!(cache_rows, 16, "one cache row per voivodeship/endpoint");
+    assert!(cache_ok);
     assert_eq!(run, "OK");
     let freshness: Option<chrono::DateTime<Utc>> =
         sqlx::query_scalar("SELECT last_success_at FROM source_freshness WHERE source_key = 'OSM'")
@@ -339,10 +341,11 @@ async fn fallback_tries_the_next_endpoint_and_succeeds(pool: PgPool) {
         "the fresh fallback snapshot replaces the seeded row"
     );
 
+    let secondary_key = worker_runtime::sources::osm_overpass::cache_request_key(0, &secondary);
     let status: String = sqlx::query_scalar(
         "SELECT status FROM fetch_cache WHERE source_key = 'OSM' AND request_key = $1",
     )
-    .bind(&secondary)
+    .bind(&secondary_key)
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -401,10 +404,11 @@ async fn invalid_json_primary_falls_through_to_a_healthy_endpoint(pool: PgPool) 
         "valid fallback data replaces the stale snapshot"
     );
 
+    let secondary_key = worker_runtime::sources::osm_overpass::cache_request_key(0, &secondary);
     let status: String = sqlx::query_scalar(
         "SELECT status FROM fetch_cache WHERE source_key = 'OSM' AND request_key = $1",
     )
-    .bind(&secondary)
+    .bind(&secondary_key)
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -494,10 +498,11 @@ async fn rate_limited_primary_falls_through_to_a_healthy_endpoint(pool: PgPool) 
         VOIVODESHIP_BBOXES.len()
     );
 
+    let secondary_key = worker_runtime::sources::osm_overpass::cache_request_key(0, &secondary);
     let status: String = sqlx::query_scalar(
         "SELECT status FROM fetch_cache WHERE source_key = 'OSM' AND request_key = $1",
     )
-    .bind(&secondary)
+    .bind(&secondary_key)
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -621,9 +626,9 @@ async fn remark_aborts_the_run_without_pruning(pool: PgPool) {
         "a partial response must not prune the last snapshot"
     );
 
-    let (heartbeat, cache, run): (String, String, String) = sqlx::query_as(
+    let (heartbeat, cache_error, run): (String, bool, String) = sqlx::query_as(
         "SELECT (SELECT status FROM worker_heartbeats WHERE worker = 'osm-overpass-worker'),
-                (SELECT status FROM fetch_cache WHERE source_key = 'OSM'),
+                (SELECT bool_or(status = 'ERROR') FROM fetch_cache WHERE source_key = 'OSM'),
                 (SELECT status FROM worker_runs
                  WHERE worker = 'osm-overpass-worker' ORDER BY id DESC LIMIT 1)",
     )
@@ -631,7 +636,7 @@ async fn remark_aborts_the_run_without_pruning(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(heartbeat, "FAILED");
-    assert_eq!(cache, "ERROR");
+    assert!(cache_error, "the failed query records an ERROR row");
     assert_eq!(run, "FAILED");
 }
 
@@ -663,9 +668,9 @@ async fn empty_200_responses_abort_without_pruning(pool: PgPool) {
         "an all-empty snapshot must not prune the last good data"
     );
 
-    let (heartbeat, cache, run): (String, String, String) = sqlx::query_as(
+    let (heartbeat, cache_error, run): (String, bool, String) = sqlx::query_as(
         "SELECT (SELECT status FROM worker_heartbeats WHERE worker = 'osm-overpass-worker'),
-                (SELECT status FROM fetch_cache WHERE source_key = 'OSM'),
+                (SELECT bool_or(status = 'ERROR') FROM fetch_cache WHERE source_key = 'OSM'),
                 (SELECT status FROM worker_runs
                  WHERE worker = 'osm-overpass-worker' ORDER BY id DESC LIMIT 1)",
     )
@@ -673,7 +678,7 @@ async fn empty_200_responses_abort_without_pruning(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(heartbeat, "FAILED");
-    assert_eq!(cache, "ERROR");
+    assert!(cache_error, "the failed query records an ERROR row");
     assert_eq!(run, "FAILED");
 }
 
@@ -702,11 +707,13 @@ async fn rate_limit_aborts_the_run_without_pruning(pool: PgPool) {
         .unwrap();
     assert_eq!(rows, 1, "429 must not prune the last snapshot");
 
-    let (cache, next_allowed): (String, Option<chrono::DateTime<Utc>>) =
-        sqlx::query_as("SELECT status, next_allowed_at FROM fetch_cache WHERE source_key = 'OSM'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let (cache, next_allowed): (String, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+        "SELECT status, next_allowed_at FROM fetch_cache
+         WHERE source_key = 'OSM' AND status = 'RATE_LIMITED' LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(cache, "RATE_LIMITED");
     assert!(next_allowed.is_some_and(|value| value > Utc::now()));
 }
@@ -736,13 +743,13 @@ async fn server_error_aborts_the_run_without_pruning(pool: PgPool) {
         .unwrap();
     assert_eq!(rows, 1, "5xx must not prune the last snapshot");
 
-    let (cache, heartbeat): (String, String) = sqlx::query_as(
-        "SELECT (SELECT status FROM fetch_cache WHERE source_key = 'OSM'),
+    let (cache_error, heartbeat): (bool, String) = sqlx::query_as(
+        "SELECT (SELECT bool_or(status = 'ERROR') FROM fetch_cache WHERE source_key = 'OSM'),
                 (SELECT status FROM worker_heartbeats WHERE worker = 'osm-overpass-worker')",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(cache, "ERROR");
+    assert!(cache_error);
     assert_eq!(heartbeat, "FAILED");
 }

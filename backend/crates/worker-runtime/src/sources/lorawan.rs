@@ -15,11 +15,12 @@
 //!   are marked `EU_863_870`/`inferred_pl`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
-use reqwest::header::{ACCEPT_ENCODING, RETRY_AFTER, USER_AGENT};
+use reqwest::header::{ACCEPT_ENCODING, USER_AGENT};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::Postgres;
@@ -27,6 +28,7 @@ use sqlx::{PgPool, QueryBuilder};
 
 use crate::heartbeat::RunStats;
 use crate::run::SourcePolicy;
+use crate::sources::http_cache;
 
 const SOURCE: &str = "LORAWAN";
 const DEFAULT_ENDPOINT: &str = "https://mapper.packetbroker.net/api/v2/gateways";
@@ -298,17 +300,8 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         .unwrap_or(DEFAULT_ENDPOINT);
 
     let now = Utc::now();
-    let budget = fetch_runtime::reserve_budget(pool, SOURCE, now).await?;
-    if !budget.allowed {
-        tracing::info!(
-            next_allowed_at = ?budget.next_allowed_at,
-            "LORAWAN budget exhausted; skipping fetch"
-        );
-        return Ok(Some(RunStats {
-            skipped: true,
-            ..RunStats::default()
-        }));
-    }
+    let previous_last_success = http_cache::last_success_at(pool, SOURCE).await?;
+    let requests_started = AtomicUsize::new(0);
 
     let client = reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
@@ -317,9 +310,47 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         .gzip(true)
         .build()?;
 
-    let fetched = fetch_all_gateways(pool, &client, base, now).await?;
-    let fetched_count = fetched.len();
-    let (filtered, duplicates) = filter_to_bbox(fetched);
+    let fetched = match fetch_all_gateways(pool, &client, base, now, &requests_started).await {
+        Ok(fetched) => fetched,
+        Err(error) => {
+            if let Some(budget) = http_cache::is_budget_exhausted(&error)
+                && budget.first_request
+            {
+                tracing::info!(
+                    next_allowed_at = ?budget.next_allowed_at,
+                    "LORAWAN budget exhausted; skipping fetch"
+                );
+                return Ok(Some(RunStats {
+                    skipped: true,
+                    ..RunStats::default()
+                }));
+            }
+            let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+            return Err(error);
+        }
+    };
+
+    if fetched.unchanged {
+        let visible: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM lorawan_gateways
+             WHERE hidden_at IS NULL AND retired_at IS NULL",
+        )
+        .fetch_one(pool)
+        .await?;
+        tracing::info!(
+            seen = visible,
+            "LoRaWAN snapshot unchanged; skipping rewrite"
+        );
+        return Ok(Some(RunStats {
+            seen: visible,
+            changed: 0,
+            skipped: false,
+        }));
+    }
+
+    let fetched_gateways = fetched.gateways;
+    let fetched_count = fetched_gateways.len();
+    let (filtered, duplicates) = filter_to_bbox(fetched_gateways);
 
     let mut by_id: BTreeMap<String, LorawanGateway> = BTreeMap::new();
     for gateway in &filtered {
@@ -370,13 +401,14 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         let message = "LoRaWAN response contains no gateways inside the Poland bbox";
         record_cache_error(
             pool,
-            base,
+            "lorawan:page:0",
             now,
             fetch_runtime::ErrorStatus::Error,
             message,
-            None,
+            Some(now + chrono::Duration::seconds(300)),
         )
         .await;
+        let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
         bail!("{message}");
     }
 
@@ -395,13 +427,14 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         );
         record_cache_error(
             pool,
-            base,
+            "lorawan:page:0",
             now,
             fetch_runtime::ErrorStatus::Error,
             &message,
             Some(now + chrono::Duration::seconds(300)),
         )
         .await;
+        let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
         bail!("{message}");
     }
 
@@ -411,19 +444,17 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         Err(error) => {
             record_cache_error(
                 pool,
-                base,
+                "lorawan:page:0",
                 now,
                 fetch_runtime::ErrorStatus::Error,
                 "LoRaWAN database write failed",
-                None,
+                Some(now + chrono::Duration::seconds(300)),
             )
             .await;
+            let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
             return Err(error);
         }
     };
-
-    let content_hash = snapshot_hash(&normalized);
-    fetch_runtime::record_success(pool, SOURCE, base, now, None, None, &content_hash).await?;
 
     tracing::info!(
         seen = stats.seen,
@@ -474,17 +505,30 @@ async fn read_body(response: reqwest::Response) -> Result<Vec<u8>> {
 
 async fn record_cache_error(
     pool: &PgPool,
-    base: &str,
+    request_key: &str,
     now: DateTime<Utc>,
     status: fetch_runtime::ErrorStatus,
     message: &str,
     next_allowed_at: Option<DateTime<Utc>>,
 ) {
-    if let Err(error) =
-        fetch_runtime::record_error(pool, SOURCE, base, now, status, message, next_allowed_at).await
-    {
-        tracing::error!(%error, "LoRaWAN fetch cache error write failed");
-    }
+    http_cache::log_record_error(
+        pool,
+        SOURCE,
+        request_key,
+        now,
+        status,
+        message,
+        next_allowed_at,
+    )
+    .await;
+}
+
+enum PageFetch {
+    NotModified,
+    Fetched {
+        rows: Vec<PacketBrokerGateway>,
+        unchanged: bool,
+    },
 }
 
 async fn fetch_page(
@@ -493,28 +537,41 @@ async fn fetch_page(
     base: &str,
     offset: usize,
     now: DateTime<Utc>,
-) -> Result<Vec<PacketBrokerGateway>> {
+    requests_started: &AtomicUsize,
+) -> Result<PageFetch> {
     let url = page_url(base, offset)?;
+    let request_key = http_cache::redacted_key("lorawan", &["page", &offset.to_string()]);
+    let first_request = requests_started.fetch_add(1, Ordering::SeqCst) == 0;
+    http_cache::reserve_request_budget(pool, SOURCE, &request_key, now, first_request).await?;
+    let conditional = http_cache::conditional_headers(pool, SOURCE, &request_key).await?;
+    let previous_hash = http_cache::cached_content_sha256(pool, SOURCE, &request_key).await?;
     let mut retries = 0u32;
 
     loop {
-        let response = client
-            .get(&url)
-            .header(USER_AGENT, USER_AGENT_VALUE)
-            .header(ACCEPT_ENCODING, "gzip")
-            .send()
-            .await;
+        let request = http_cache::apply_conditionals(
+            client
+                .get(&url)
+                .header(USER_AGENT, USER_AGENT_VALUE)
+                .header(ACCEPT_ENCODING, "gzip"),
+            &conditional,
+        );
+        let response = request.send().await;
 
         match response {
             Ok(response) => {
                 let status = response.status();
+                if status == reqwest::StatusCode::NOT_MODIFIED {
+                    http_cache::record_not_modified(pool, SOURCE, &request_key, now).await?;
+                    return Ok(PageFetch::NotModified);
+                }
                 if status.is_success() {
+                    let (etag, last_modified) = http_cache::response_validators(&response);
                     let bytes = match read_body(response).await {
                         Ok(bytes) => bytes,
                         Err(error) => {
                             record_cache_error(
                                 pool,
-                                base,
+                                &request_key,
                                 now,
                                 fetch_runtime::ErrorStatus::Error,
                                 &error.to_string(),
@@ -524,37 +581,45 @@ async fn fetch_page(
                             return Err(error);
                         }
                     };
-                    return match parse_gateways(&bytes) {
-                        Ok(rows) => Ok(rows),
+                    let sha256 = http_cache::sha256_hex(&bytes);
+                    let rows = match parse_gateways(&bytes) {
+                        Ok(rows) => rows,
                         Err(error) => {
                             record_cache_error(
                                 pool,
-                                base,
+                                &request_key,
                                 now,
                                 fetch_runtime::ErrorStatus::Error,
                                 &format!("LoRaWAN response rejected at offset {offset}: {error}"),
                                 Some(now + chrono::Duration::seconds(300)),
                             )
                             .await;
-                            Err(error)
+                            return Err(error);
                         }
                     };
+                    http_cache::record_success(
+                        pool,
+                        SOURCE,
+                        &request_key,
+                        now,
+                        etag.as_deref(),
+                        last_modified.as_deref(),
+                        &sha256,
+                    )
+                    .await?;
+                    let unchanged = previous_hash.as_deref() == Some(sha256.as_str());
+                    return Ok(PageFetch::Fetched { rows, unchanged });
                 }
 
                 if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                    let retry_after = response
-                        .headers()
-                        .get(RETRY_AFTER)
-                        .and_then(|value| value.to_str().ok());
-                    let next = fetch_runtime::policy::parse_retry_after(retry_after, now)
-                        .or(Some(now + chrono::Duration::seconds(60)));
+                    let next = http_cache::retry_after_at(response.headers(), now, 60);
                     record_cache_error(
                         pool,
-                        base,
+                        &request_key,
                         now,
                         fetch_runtime::ErrorStatus::RateLimited,
                         &format!("LoRaWAN HTTP {status} at offset {offset}"),
-                        next,
+                        Some(next),
                     )
                     .await;
                     bail!("LoRaWAN rate limited at offset {offset}: HTTP {status}");
@@ -579,7 +644,7 @@ async fn fetch_page(
                     }
                     record_cache_error(
                         pool,
-                        base,
+                        &request_key,
                         now,
                         fetch_runtime::ErrorStatus::Error,
                         &format!("LoRaWAN HTTP {status} at offset {offset}"),
@@ -594,7 +659,7 @@ async fn fetch_page(
 
                 record_cache_error(
                     pool,
-                    base,
+                    &request_key,
                     now,
                     fetch_runtime::ErrorStatus::Error,
                     &format!("LoRaWAN HTTP {status} at offset {offset}"),
@@ -604,10 +669,13 @@ async fn fetch_page(
                 bail!("LoRaWAN fetch failed: HTTP {status} at offset {offset}");
             }
             Err(error) => {
-                let message = format!("LoRaWAN request failed: {}", error.without_url());
+                let message = format!(
+                    "LoRaWAN request failed: {}",
+                    http_cache::without_url_message(&anyhow::Error::new(error))
+                );
                 record_cache_error(
                     pool,
-                    base,
+                    &request_key,
                     now,
                     fetch_runtime::ErrorStatus::Error,
                     &message,
@@ -620,25 +688,66 @@ async fn fetch_page(
     }
 }
 
+struct SnapshotFetch {
+    gateways: Vec<PacketBrokerGateway>,
+    unchanged: bool,
+}
+
 /// Fetches pages until the API returns an empty page. An empty page after the
 /// first is a normal end-of-pagination; an empty first page is an outage.
+/// A 304 on the first page ends pagination as an unchanged snapshot.
 async fn fetch_all_gateways(
     pool: &PgPool,
     client: &reqwest::Client,
     base: &str,
     now: DateTime<Utc>,
-) -> Result<Vec<PacketBrokerGateway>> {
+    requests_started: &AtomicUsize,
+) -> Result<SnapshotFetch> {
     let mut gateways = Vec::new();
+    let mut unchanged = true;
 
     for page in 0..MAX_PAGES {
         let offset = page * PAGE_LIMIT;
-        let rows = fetch_page(pool, client, base, offset, now).await?;
+        let fetched = fetch_page(pool, client, base, offset, now, requests_started).await?;
+        let rows = match fetched {
+            PageFetch::NotModified => {
+                if page == 0 {
+                    return Ok(SnapshotFetch {
+                        gateways: Vec::new(),
+                        unchanged: true,
+                    });
+                }
+                let message = format!(
+                    "LoRaWAN page at offset {offset} was not modified after a changed page; \
+                     refusing a partial snapshot"
+                );
+                record_cache_error(
+                    pool,
+                    &http_cache::redacted_key("lorawan", &["page", &offset.to_string()]),
+                    now,
+                    fetch_runtime::ErrorStatus::Error,
+                    &message,
+                    Some(now + chrono::Duration::seconds(300)),
+                )
+                .await;
+                bail!("{message}");
+            }
+            PageFetch::Fetched {
+                rows,
+                unchanged: page_unchanged,
+            } => {
+                if !page_unchanged {
+                    unchanged = false;
+                }
+                rows
+            }
+        };
         if rows.is_empty() {
             if page == 0 {
                 let message = "LoRaWAN returned an empty first page";
                 record_cache_error(
                     pool,
-                    base,
+                    "lorawan:page:0",
                     now,
                     fetch_runtime::ErrorStatus::Error,
                     message,
@@ -647,14 +756,18 @@ async fn fetch_all_gateways(
                 .await;
                 bail!("{message}");
             }
-            return Ok(gateways);
+            return Ok(SnapshotFetch {
+                gateways,
+                unchanged,
+            });
         }
         gateways.extend(rows);
         if page + 1 == MAX_PAGES {
             let message = format!("LoRaWAN pagination exceeded {MAX_PAGES} pages");
+            let key = http_cache::redacted_key("lorawan", &["page", &offset.to_string()]);
             record_cache_error(
                 pool,
-                base,
+                &key,
                 now,
                 fetch_runtime::ErrorStatus::Error,
                 &message,
@@ -681,14 +794,6 @@ fn filter_to_bbox(gateways: Vec<PacketBrokerGateway>) -> (Vec<PacketBrokerGatewa
     let unique: BTreeSet<String> = inside.iter().map(external_id).collect();
     let duplicates = inside.len().saturating_sub(unique.len());
     (inside, duplicates)
-}
-
-fn snapshot_hash(gateways: &[LorawanGateway]) -> String {
-    let mut hasher = Sha256::new();
-    for gateway in gateways {
-        hasher.update(gateway.raw_hash.as_bytes());
-    }
-    hex::encode(hasher.finalize())
 }
 
 async fn upsert(

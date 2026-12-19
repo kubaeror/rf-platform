@@ -47,7 +47,7 @@ impl MockReply {
 }
 
 struct MockState {
-    pages: Vec<Vec<Value>>,
+    pages: Mutex<Vec<Vec<Value>>>,
     indices: Mutex<HashMap<String, MockReply>>,
     requests: Mutex<Vec<String>>,
     active: AtomicUsize,
@@ -69,7 +69,7 @@ impl MockGios {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let state = Arc::new(MockState {
-            pages,
+            pages: Mutex::new(pages),
             indices: Mutex::new(indices),
             requests: Mutex::new(Vec::new()),
             active: AtomicUsize::new(0),
@@ -96,6 +96,10 @@ impl MockGios {
 
     async fn set_indices(&self, indices: HashMap<String, MockReply>) {
         *self.state.indices.lock().await = indices;
+    }
+
+    async fn set_pages(&self, pages: Vec<Vec<Value>>) {
+        *self.state.pages.lock().await = pages;
     }
 
     async fn requests(&self) -> Vec<String> {
@@ -148,10 +152,12 @@ async fn serve_once(mut stream: tokio::net::TcpStream, state: Arc<MockState>) {
 async fn reply_for(state: &MockState, path: &str) -> MockReply {
     if path.starts_with("/pjp-api/v1/rest/station/findAll") {
         let page = query_param(path, "page").unwrap_or(0);
-        let rows = state.pages.get(page).cloned().unwrap_or_default();
+        let pages = state.pages.lock().await.clone();
+        let rows = pages.get(page).cloned().unwrap_or_default();
+        let total_pages = pages.len().max(1);
         let body = serde_json::to_vec(&json!({
             "Lista stacji pomiarowych": rows,
-            "totalPages": state.pages.len().max(1),
+            "totalPages": total_pages,
         }))
         .unwrap();
         return MockReply::ok(body);
@@ -419,19 +425,27 @@ async fn full_run_upserts_stations_and_current_rows(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(budget.0, 1, "one reservation for the whole sweep");
+    assert_eq!(
+        budget.0, 2,
+        "one reservation per request: station-list page plus station index"
+    );
     assert_eq!(budget.1, Some(24));
 
-    let cache: (String, String, String) = sqlx::query_as(
+    let cache: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT status, content_sha256, request_key FROM fetch_cache
-         WHERE source_key = 'GIOS'",
+         WHERE source_key = 'GIOS' ORDER BY request_key",
     )
-    .fetch_one(&pool)
+    .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(cache.0, "OK");
-    assert_eq!(cache.1.len(), 64);
-    assert!(cache.2.contains("/station/findAll?page=0&size=1000"));
+    assert_eq!(cache.len(), 2, "list page and station index rows");
+    for (status, hash, key) in &cache {
+        assert_eq!(status, "OK");
+        assert_eq!(hash.len(), 64);
+        assert!(!key.contains("http"), "no raw URL in key: {key}");
+    }
+    assert!(cache.iter().any(|(_, _, key)| key == "gios:list:page:0"));
+    assert!(cache.iter().any(|(_, _, key)| key == "gios:index:52"));
 
     let heartbeat: (String, String, i64) = sqlx::query_as(
         "SELECT (SELECT status FROM worker_heartbeats WHERE worker = 'gios-air-quality'),
@@ -632,19 +646,32 @@ async fn failed_index_keeps_last_good_and_alerts_above_ten_percent(pool: PgPool)
         "a failed sweep must not advance last_success_at"
     );
 
-    let (heartbeat, run_status, cache): (String, String, String) = sqlx::query_as(
+    let (heartbeat, run_status): (String, String) = sqlx::query_as(
         "SELECT (SELECT status FROM worker_heartbeats WHERE worker = 'gios-air-quality'),
                 (SELECT status FROM worker_runs WHERE worker = 'gios-air-quality'
-                 ORDER BY id DESC LIMIT 1),
-                (SELECT status FROM fetch_cache WHERE source_key = 'GIOS'
-                 ORDER BY fetched_at DESC LIMIT 1)",
+                 ORDER BY id DESC LIMIT 1)",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
     assert_eq!(heartbeat, "FAILED");
     assert_eq!(run_status, "FAILED");
-    assert_eq!(cache, "ERROR");
+    let failed_keys: Vec<String> = sqlx::query_scalar(
+        "SELECT request_key FROM fetch_cache WHERE source_key = 'GIOS'
+         AND status = 'ERROR' ORDER BY request_key",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        failed_keys,
+        vec![
+            "gios:index:53".to_string(),
+            "gios:index:54".to_string(),
+            "gios:list:page:0".to_string(),
+        ],
+        "each failed station index and the swept list record an error"
+    );
 
     let after_last_seen: DateTime<Utc> =
         sqlx::query_scalar("SELECT last_seen_at FROM env_stations WHERE external_id = '53'")
@@ -911,6 +938,13 @@ async fn repeated_runs_are_idempotent_and_refresh_last_seen(pool: PgPool) {
 
     tokio::time::sleep(Duration::from_millis(5)).await;
     mock.set_indices(indices(&[(52, 5, "Bardzo zły")])).await;
+    mock.set_pages(vec![vec![station_row(
+        52,
+        "Legnica refreshed",
+        51.204503,
+        16.180513,
+    )]])
+    .await;
     let second = run_gios(&pool).await.unwrap().unwrap();
     assert_eq!(second.seen, 1);
 
@@ -943,10 +977,14 @@ async fn repeated_runs_are_idempotent_and_refresh_last_seen(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn budget_is_reserved_once_per_run_and_blocks_the_next_hour(pool: PgPool) {
+async fn budget_is_reserved_per_request_and_blocks_after_exhaustion(pool: PgPool) {
     let pages = vec![vec![station_row(52, "Legnica", 51.204503, 16.180513)]];
     let mock = MockGios::start(pages, indices(&[(52, 1, "Dobry")]), Duration::ZERO).await;
-    configure_source(&pool, &mock.base_url, 3600).await;
+    configure_source(&pool, &mock.base_url, 0).await;
+    sqlx::query("UPDATE source_catalog SET daily_budget = 2 WHERE key = 'GIOS'")
+        .execute(&pool)
+        .await
+        .unwrap();
 
     let stats = run_gios(&pool).await.unwrap().unwrap();
     assert_eq!(stats.seen, 1);
@@ -954,7 +992,7 @@ async fn budget_is_reserved_once_per_run_and_blocks_the_next_hour(pool: PgPool) 
     assert_eq!(requests_after_first, 2, "station list plus one index");
 
     let skipped = run_gios(&pool).await.unwrap().unwrap();
-    assert!(skipped.skipped, "the second run is inside the hour window");
+    assert!(skipped.skipped, "the daily request budget is exhausted");
     assert_eq!(
         mock.requests().await.len(),
         requests_after_first,
@@ -968,7 +1006,10 @@ async fn budget_is_reserved_once_per_run_and_blocks_the_next_hour(pool: PgPool) 
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(used_today, 1, "one reservation covers the whole sweep");
+    assert_eq!(
+        used_today, 2,
+        "one reservation per HTTP request, so the run stops at the cap"
+    );
     assert_eq!(heartbeat, "DEGRADED");
 }
 

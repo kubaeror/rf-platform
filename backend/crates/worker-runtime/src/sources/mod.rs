@@ -7,6 +7,7 @@ pub mod emodnet_bathymetry;
 pub mod emodnet_ha;
 pub mod emodnet_habitats;
 pub mod gios_air_quality;
+pub mod http_cache;
 pub mod lorawan;
 pub mod m17;
 pub mod noaa_swpc;

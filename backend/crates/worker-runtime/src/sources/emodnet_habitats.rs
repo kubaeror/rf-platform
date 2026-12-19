@@ -13,6 +13,7 @@
 //! the previous rows untouched.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::AtomicUsize;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
@@ -23,6 +24,7 @@ use sqlx::{PgPool, QueryBuilder};
 
 use crate::heartbeat::RunStats;
 use crate::run::SourcePolicy;
+use crate::sources::http_cache;
 use crate::sources::wfs;
 
 pub const SOURCE: &str = "EMODNET_HABITATS";
@@ -39,7 +41,7 @@ pub const DATASET_VERSION: &str = "EUSeaMap_2025";
 pub const LAYER: &str = "emodnet_view:eusm2025_eunis2019_800";
 pub const HELCOM_LAYER: &str = "emodnet_view:eusm2025_helcom_800";
 pub const BBOX: &str = "14.2,53.8,19.0,54.9,EPSG:4326";
-pub const CACHE_REQUEST_KEY: &str = "wfs:eusm2025_eunis2019_800:pl-bbox";
+pub const CACHE_KEY_PREFIX: &str = "emodnet_habitats:wfs:eusm2025_eunis2019_800:pl:bbox";
 pub const CONFIDENCE: &str = "MEDIUM";
 
 /// Inclusive Poland/Baltic envelope: `(min_lon, min_lat, max_lon, max_lat)`.
@@ -374,67 +376,98 @@ async fn run_inner(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunSta
     validate_endpoint(endpoint)?;
 
     let now = Utc::now();
-    let budget = fetch_runtime::reserve_budget(pool, SOURCE, now).await?;
-    if !budget.allowed {
-        tracing::info!(
-            next_allowed_at = ?budget.next_allowed_at,
-            "EMODnet seabed-habitats budget exhausted; skipping run"
-        );
-        return Ok(Some(RunStats {
-            skipped: true,
-            ..RunStats::default()
-        }));
-    }
-
+    let previous_last_success = http_cache::last_success_at(pool, SOURCE).await?;
     let client = wfs::client(USER_AGENT_VALUE)?;
     let license = policy.license.as_deref().unwrap_or(LICENSE);
     let attribution = policy.attribution.as_deref().unwrap_or(ATTRIBUTION);
     let url = layer_url(endpoint)?;
-
-    let collection = wfs::fetch_features(&client, &url, USER_AGENT_VALUE)
-        .await
-        .context("EMODnet seabed-habitats fetch failed")?;
-    let parsed = parse_features(&collection.features);
-    for skip in &parsed.skipped {
-        tracing::warn!(
-            index = skip.index,
-            reason = %skip.reason,
-            "EMODnet seabed-habitat feature skipped"
-        );
-    }
-    let parsed_skipped = parsed.skipped.len();
-    let (features, geometry_skips) = filter_degenerate_geometry(pool, parsed.features).await?;
-    for skip in &geometry_skips {
-        tracing::warn!(
-            index = skip.index,
-            external_id = %skip.external_id,
-            reason = %skip.reason,
-            "EMODnet seabed-habitat feature skipped after geometry normalization"
-        );
-    }
-    if features.len() < MIN_FEATURES {
-        bail!(
-            "EMODnet seabed-habitats layer returned {} usable polygon(s); at least \
-             {MIN_FEATURES} are required ({} skipped, {} degenerate geometry)",
-            features.len(),
-            parsed_skipped,
-            geometry_skips.len()
-        );
-    }
-
-    let (changed, pruned) =
-        upsert_habitats(pool, &features, now, license, attribution, &url).await?;
-
-    fetch_runtime::record_success(
+    let requests_started = AtomicUsize::new(0);
+    let cache = wfs::WfsCache {
         pool,
-        SOURCE,
-        CACHE_REQUEST_KEY,
+        source_key: SOURCE,
+        key_prefix: CACHE_KEY_PREFIX,
         now,
-        None,
-        None,
-        &collection.sha256,
-    )
-    .await?;
+        requests_started: &requests_started,
+    };
+
+    let collection = match wfs::fetch_features(&client, &url, USER_AGENT_VALUE, Some(&cache)).await
+    {
+        Ok(collection) => collection,
+        Err(error) => {
+            if let Some(budget) = http_cache::is_budget_exhausted(&error)
+                && budget.first_request
+            {
+                tracing::info!(
+                    next_allowed_at = ?budget.next_allowed_at,
+                    "EMODnet seabed-habitats budget exhausted; skipping run"
+                );
+                return Ok(Some(RunStats {
+                    skipped: true,
+                    ..RunStats::default()
+                }));
+            }
+            return Err(error.context("EMODnet seabed-habitats fetch failed"));
+        }
+    };
+    if collection.unchanged {
+        tracing::info!("EMODnet seabed-habitats snapshot unchanged; skipping rewrite");
+        return Ok(Some(RunStats {
+            seen: collection.features.len() as i64,
+            changed: 0,
+            skipped: false,
+        }));
+    }
+    let processed = async {
+        let parsed = parse_features(&collection.features);
+        for skip in &parsed.skipped {
+            tracing::warn!(
+                index = skip.index,
+                reason = %skip.reason,
+                "EMODnet seabed-habitat feature skipped"
+            );
+        }
+        let parsed_skipped = parsed.skipped.len();
+        let (features, geometry_skips) = filter_degenerate_geometry(pool, parsed.features).await?;
+        for skip in &geometry_skips {
+            tracing::warn!(
+                index = skip.index,
+                external_id = %skip.external_id,
+                reason = %skip.reason,
+                "EMODnet seabed-habitat feature skipped after geometry normalization"
+            );
+        }
+        if features.len() < MIN_FEATURES {
+            bail!(
+                "EMODnet seabed-habitats layer returned {} usable polygon(s); at least \
+             {MIN_FEATURES} are required ({} skipped, {} degenerate geometry)",
+                features.len(),
+                parsed_skipped,
+                geometry_skips.len()
+            );
+        }
+
+        upsert_habitats(pool, &features, now, license, attribution, &url).await
+    }
+    .await;
+    let (changed, pruned) = match processed {
+        Ok(result) => result,
+        Err(error) => {
+            for key in &collection.request_keys {
+                http_cache::log_record_error(
+                    pool,
+                    SOURCE,
+                    key,
+                    now,
+                    http_cache::ErrorStatus::Error,
+                    &http_cache::without_url_message(&error),
+                    Some(now + chrono::Duration::seconds(300)),
+                )
+                .await;
+            }
+            let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+            return Err(error);
+        }
+    };
 
     tracing::info!(
         seen = collection.features.len(),

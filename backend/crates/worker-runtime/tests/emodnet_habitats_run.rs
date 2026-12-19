@@ -474,7 +474,10 @@ async fn full_run_upserts_410_habitats_with_eunis_fields_and_provenance(pool: Pg
     .unwrap();
     assert_eq!(
         cache,
-        vec![("wfs:eusm2025_eunis2019_800:pl-bbox".to_string(), 64)]
+        vec![(
+            "emodnet_habitats:wfs:eusm2025_eunis2019_800:pl:bbox:page:0".to_string(),
+            64
+        )]
     );
 
     let (last_success, last_error): (Option<DateTime<Utc>>, Option<String>) = sqlx::query_as(
@@ -547,6 +550,10 @@ async fn pagination_fetches_all_four_hundred_and_ten_habitats(pool: PgPool) {
     })
     .await;
     configure_source(&pool, &mock.base_url, 0).await;
+    sqlx::query("UPDATE source_catalog SET daily_budget = 10 WHERE key = 'EMODNET_HABITATS'")
+        .execute(&pool)
+        .await
+        .unwrap();
 
     let stats = run_habitats(&pool).await.unwrap().unwrap();
     assert_eq!(stats.seen, 410);

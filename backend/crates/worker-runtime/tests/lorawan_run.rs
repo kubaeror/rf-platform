@@ -168,6 +168,18 @@ fn success_responses() -> Vec<MockResponse> {
     vec![ok(PAGE1), ok(PAGE2), ok(EMPTY)]
 }
 
+fn changed_success_responses(marker: &str) -> Vec<MockResponse> {
+    let mut page1: Value = serde_json::from_slice(PAGE1).unwrap();
+    for row in page1.as_array_mut().unwrap() {
+        row["clusterID"] = json!(marker);
+    }
+    vec![
+        ok(serde_json::to_vec(&page1).unwrap()),
+        ok(PAGE2),
+        ok(EMPTY),
+    ]
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
 async fn lorawan_is_seeded_disabled_and_pending(pool: PgPool) {
@@ -423,18 +435,25 @@ async fn complete_sync_paginates_dedupes_and_scrubs(pool: PgPool) {
     assert_eq!(uppercase.eui.as_deref(), Some("000000000000000B"));
     assert_eq!(uppercase.online, None, "missing online stays unknown");
 
-    let (cache, heartbeat, run, freshness): (String, String, String, Option<DateTime<Utc>>) =
-        sqlx::query_as(
-            "SELECT (SELECT status FROM fetch_cache WHERE source_key = 'LORAWAN'),
+    let (cache_rows, cache_ok, heartbeat, run, freshness): (
+        i64,
+        bool,
+        String,
+        String,
+        Option<DateTime<Utc>>,
+    ) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM fetch_cache WHERE source_key = 'LORAWAN'),
+                (SELECT bool_and(status = 'OK') FROM fetch_cache WHERE source_key = 'LORAWAN'),
                 (SELECT status FROM worker_heartbeats WHERE worker = 'lorawan-gateways'),
                 (SELECT status FROM worker_runs
                  WHERE worker = 'lorawan-gateways' ORDER BY id DESC LIMIT 1),
                 (SELECT last_success_at FROM source_freshness WHERE source_key = 'LORAWAN')",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(cache, "OK");
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache_rows, 3, "one cache row per page offset");
+    assert!(cache_ok);
     assert_eq!(heartbeat, "OK");
     assert_eq!(run, "OK");
     assert!(freshness.is_some());
@@ -525,7 +544,14 @@ async fn rows_with_missing_updated_at_stay_visible_but_are_not_upserted(pool: Pg
     let body = serde_json::to_vec(&snapshot).unwrap();
 
     for attempt in 1..=2 {
-        let (result, requests) = sync(&pool, vec![ok(body.clone()), ok(EMPTY)]).await;
+        let mut attempt_body: Value = serde_json::from_slice(&body).unwrap();
+        for row in attempt_body.as_array_mut().unwrap() {
+            if row.get("clusterID").is_some() {
+                row["clusterID"] = json!(format!("attempt-{attempt}"));
+            }
+        }
+        let attempt_body = serde_json::to_vec(&attempt_body).unwrap();
+        let (result, requests) = sync(&pool, vec![ok(attempt_body), ok(EMPTY)]).await;
         let stats = result.unwrap_or_else(|error| panic!("sync {attempt} must succeed: {error}"));
         assert_eq!(
             stats.seen, 4,
@@ -672,7 +698,7 @@ async fn first_miss_hides_second_retires_and_reappearance_clears(pool: PgPool) {
     .unwrap();
     seed_gateway(&pool, "pb:000013:example-tenant:gone-1", "gone-1").await;
 
-    let (second, _) = sync(&pool, success_responses()).await;
+    let (second, _) = sync(&pool, changed_success_responses("run-2")).await;
     let stats = second.expect("a valid smaller sync succeeds");
     assert_eq!(stats.seen, 4, "the gone row is not part of the snapshot");
 
@@ -699,7 +725,7 @@ async fn first_miss_hides_second_retires_and_reappearance_clears(pool: PgPool) {
     assert!(missed.1.is_none(), "first miss does not retire");
     assert_eq!(missed.2, 1);
 
-    let (third, _) = sync(&pool, success_responses()).await;
+    let (third, _) = sync(&pool, changed_success_responses("run-3")).await;
     third.expect("the second sync still succeeds");
     let retired: (Option<DateTime<Utc>>, Option<DateTime<Utc>>, i32) = sqlx::query_as(
         "SELECT hidden_at, retired_at, missing_count FROM lorawan_gateways
@@ -768,7 +794,7 @@ async fn a_row_count_drop_under_eighty_percent_aborts_before_visibility_changes(
     .await
     .unwrap();
 
-    let (result, requests) = sync(&pool, success_responses()).await;
+    let (result, requests) = sync(&pool, changed_success_responses("row-drop")).await;
     let error = result.expect_err("a >20% row-count drop must abort");
     assert!(
         error.to_string().contains("80"),

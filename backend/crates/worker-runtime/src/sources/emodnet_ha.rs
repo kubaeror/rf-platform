@@ -28,6 +28,7 @@
 //! sync; the run then fails so source freshness records the partial failure.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::AtomicUsize;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
@@ -38,6 +39,7 @@ use sqlx::{PgPool, QueryBuilder};
 
 use crate::heartbeat::RunStats;
 use crate::run::SourcePolicy;
+use crate::sources::http_cache;
 use crate::sources::wfs;
 
 pub const SOURCE: &str = "EMODNET_HA";
@@ -601,7 +603,7 @@ struct LayerOutcome {
     seen: i64,
     changed: i64,
     pruned: i64,
-    sha256: String,
+    unchanged: bool,
 }
 
 pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats>> {
@@ -630,19 +632,8 @@ async fn run_inner(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunSta
     validate_endpoint(endpoint)?;
 
     let now = Utc::now();
-    // One budget reservation per run; the run issues four WFS requests and
-    // fits the source daily_budget=20.
-    let budget = fetch_runtime::reserve_budget(pool, SOURCE, now).await?;
-    if !budget.allowed {
-        tracing::info!(
-            next_allowed_at = ?budget.next_allowed_at,
-            "EMODNET_HA budget exhausted; skipping run"
-        );
-        return Ok(Some(RunStats {
-            skipped: true,
-            ..RunStats::default()
-        }));
-    }
+    let previous_last_success = http_cache::last_success_at(pool, SOURCE).await?;
+    let requests_started = AtomicUsize::new(0);
 
     let client = wfs::client(USER_AGENT_VALUE)?;
     let license = policy.license.as_deref().unwrap_or(LICENSE);
@@ -651,52 +642,66 @@ async fn run_inner(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunSta
     let mut seen = 0_i64;
     let mut changed = 0_i64;
     let mut failures: Vec<String> = Vec::new();
-    let mut hashes: Vec<(&'static str, String)> = Vec::with_capacity(LAYERS.len());
 
     for layer in LAYERS {
-        match sync_layer(pool, &client, endpoint, layer, now, license, attribution).await {
+        match sync_layer(
+            pool,
+            &client,
+            endpoint,
+            layer,
+            now,
+            license,
+            attribution,
+            &requests_started,
+        )
+        .await
+        {
             Ok(outcome) => {
                 seen += outcome.seen;
                 changed += outcome.changed;
-                hashes.push((layer.dataset, outcome.sha256));
                 tracing::info!(
                     dataset = layer.dataset,
                     seen = outcome.seen,
                     changed = outcome.changed,
                     pruned = outcome.pruned,
+                    unchanged = outcome.unchanged,
                     "EMODNET_HA layer synced"
                 );
             }
             Err(error) => {
+                if let Some(budget) = http_cache::is_budget_exhausted(&error)
+                    && budget.first_request
+                {
+                    tracing::info!(
+                        next_allowed_at = ?budget.next_allowed_at,
+                        "EMODNET_HA budget exhausted; skipping run"
+                    );
+                    return Ok(Some(RunStats {
+                        skipped: true,
+                        ..RunStats::default()
+                    }));
+                }
                 tracing::error!(
                     dataset = layer.dataset,
                     %error,
                     "EMODNET_HA layer failed; keeping its previous rows and prune"
                 );
+                let budget_exhausted = http_cache::is_budget_exhausted(&error).is_some();
                 failures.push(format!("{}: {error:#}", layer.dataset));
+                if budget_exhausted {
+                    break;
+                }
             }
         }
     }
 
     if !failures.is_empty() {
+        let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
         bail!(
             "EMODNET_HA partial sync: {} layer(s) failed: {}",
             failures.len(),
             failures.join("; ")
         );
-    }
-
-    for (dataset, hash) in hashes {
-        fetch_runtime::record_success(
-            pool,
-            SOURCE,
-            &format!("wfs:{dataset}:pl"),
-            now,
-            None,
-            None,
-            &hash,
-        )
-        .await?;
     }
 
     tracing::info!(seen, changed, "EMODNET_HA snapshot upserted");
@@ -707,6 +712,7 @@ async fn run_inner(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunSta
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn sync_layer(
     pool: &PgPool,
     client: &reqwest::Client,
@@ -715,61 +721,99 @@ async fn sync_layer(
     run_start: DateTime<Utc>,
     license: &str,
     attribution: &str,
+    requests_started: &AtomicUsize,
 ) -> Result<LayerOutcome> {
     let url = layer_url(endpoint, layer)?;
-    let collection = wfs::fetch_features(client, &url, USER_AGENT_VALUE)
+    let key_prefix = format!("emodnet_ha:{}:pl", layer.dataset);
+    let cache = wfs::WfsCache {
+        pool,
+        source_key: SOURCE,
+        key_prefix: &key_prefix,
+        now: run_start,
+        requests_started,
+    };
+    let collection = wfs::fetch_features(client, &url, USER_AGENT_VALUE, Some(&cache))
         .await
         .with_context(|| format!("EMODNET_HA layer {} fetch failed", layer.dataset))?;
-
-    let parsed = parse_features(layer, &collection.features);
-    for skip in &parsed.skipped {
-        tracing::warn!(
-            dataset = layer.dataset,
-            index = skip.index,
-            reason = %skip.reason,
-            "EMODNET_HA feature skipped"
-        );
-    }
-    let parsed_skipped = parsed.skipped.len();
-    let (features, geometry_skips) =
-        filter_degenerate_geometry(pool, parsed.features, layer.geometry).await?;
-    for skip in &geometry_skips {
-        tracing::warn!(
-            dataset = layer.dataset,
-            index = skip.index,
-            external_id = %skip.external_id,
-            reason = %skip.reason,
-            "EMODNET_HA feature skipped after geometry normalization"
-        );
-    }
-    if features.len() < layer.min_features {
-        bail!(
-            "EMODNET_HA layer {} returned {} usable feature(s); at least {} are \
-             required ({} skipped, {} degenerate geometry)",
-            layer.dataset,
-            features.len(),
-            layer.min_features,
-            parsed_skipped,
-            geometry_skips.len()
-        );
+    if collection.unchanged {
+        return Ok(LayerOutcome {
+            seen: collection.features.len() as i64,
+            changed: 0,
+            pruned: 0,
+            unchanged: true,
+        });
     }
 
-    let (changed, pruned) = upsert_layer(
-        pool,
-        layer,
-        &features,
-        run_start,
-        license,
-        attribution,
-        &url,
-    )
-    .await?;
+    let processed = async {
+        let parsed = parse_features(layer, &collection.features);
+        for skip in &parsed.skipped {
+            tracing::warn!(
+                dataset = layer.dataset,
+                index = skip.index,
+                reason = %skip.reason,
+                "EMODNET_HA feature skipped"
+            );
+        }
+        let parsed_skipped = parsed.skipped.len();
+        let (features, geometry_skips) =
+            filter_degenerate_geometry(pool, parsed.features, layer.geometry).await?;
+        for skip in &geometry_skips {
+            tracing::warn!(
+                dataset = layer.dataset,
+                index = skip.index,
+                external_id = %skip.external_id,
+                reason = %skip.reason,
+                "EMODNET_HA feature skipped after geometry normalization"
+            );
+        }
+        if features.len() < layer.min_features {
+            bail!(
+                "EMODNET_HA layer {} returned {} usable feature(s); at least {} are \
+                 required ({} skipped, {} degenerate geometry)",
+                layer.dataset,
+                features.len(),
+                layer.min_features,
+                parsed_skipped,
+                geometry_skips.len()
+            );
+        }
+
+        upsert_layer(
+            pool,
+            layer,
+            &features,
+            run_start,
+            license,
+            attribution,
+            &url,
+        )
+        .await
+    }
+    .await;
+    let (changed, pruned) = match processed {
+        Ok(result) => result,
+        Err(error) => {
+            for key in &collection.request_keys {
+                http_cache::log_record_error(
+                    pool,
+                    SOURCE,
+                    key,
+                    run_start,
+                    http_cache::ErrorStatus::Error,
+                    &http_cache::without_url_message(&error),
+                    Some(run_start + chrono::Duration::seconds(300)),
+                )
+                .await;
+            }
+            return Err(error);
+        }
+    };
 
     Ok(LayerOutcome {
         seen: collection.features.len() as i64,
         changed,
         pruned,
-        sha256: collection.sha256,
+        unchanged: false,
     })
 }
 

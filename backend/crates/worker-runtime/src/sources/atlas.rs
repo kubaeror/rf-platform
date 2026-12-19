@@ -14,19 +14,20 @@
 //! retained only for schema compatibility and is cleared on every upsert.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
 use reqwest::header::{RETRY_AFTER, USER_AGENT};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
 
 use crate::heartbeat::RunStats;
 use crate::run::SourcePolicy;
+use crate::sources::http_cache;
 
 pub const SOURCE: &str = "RIPE_ATLAS";
 pub const DEFAULT_ENDPOINT: &str =
@@ -54,7 +55,7 @@ const BACKOFF_MAX: Duration = Duration::from_secs(30);
 const MAX_RETRY_AFTER_SLEEP: Duration = Duration::from_secs(5);
 
 /// One Atlas tag. Only `name`/`slug` are retained; other members are ignored.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AtlasTag {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -306,37 +307,129 @@ fn page_url(endpoint: &str, page: u32) -> Result<String> {
     Ok(url.into())
 }
 
-struct FetchedPage {
-    count: u64,
-    probes: Vec<AtlasProbe>,
-    body: Vec<u8>,
-}
-
 enum FetchFailure {
     Retryable {
         message: String,
         retry_after: Option<Duration>,
+        rate_limited: bool,
     },
     Fatal(String),
 }
 
-async fn fetch_page(client: &reqwest::Client, url: &str, label: &str) -> Result<FetchedPage> {
+enum PageResponse {
+    NotModified,
+    Fetched {
+        page: ProbePage,
+        body: Vec<u8>,
+        etag: Option<String>,
+        last_modified: Option<String>,
+    },
+}
+
+struct AtlasPageCache<'a> {
+    pool: &'a PgPool,
+    now: DateTime<Utc>,
+    requests_started: &'a AtomicUsize,
+}
+
+fn page_cache_key(page: u32) -> String {
+    http_cache::redacted_key("atlas", &["page", &page.to_string()])
+}
+
+enum PageData {
+    NotModified,
+    Fetched { page: ProbePage, changed: bool },
+}
+
+async fn fetch_page(
+    client: &reqwest::Client,
+    url: &str,
+    label: &str,
+    page: u32,
+    cache: &AtlasPageCache<'_>,
+) -> Result<PageData> {
+    let key = page_cache_key(page);
+    let first_request = cache.requests_started.fetch_add(1, Ordering::SeqCst) == 0;
+    http_cache::reserve_request_budget(cache.pool, SOURCE, &key, cache.now, first_request).await?;
+    let conditional = http_cache::conditional_headers(cache.pool, SOURCE, &key).await?;
+    let previous_hash = http_cache::cached_content_sha256(cache.pool, SOURCE, &key).await?;
+
     let mut last_error = String::new();
+    let mut last_retry_after: Option<Duration> = None;
+    let mut last_rate_limited = false;
 
     for attempt in 0..MAX_ATTEMPTS {
-        match fetch_page_once(client, url).await {
-            Ok(page) => return Ok(page),
-            Err(FetchFailure::Fatal(message)) => return Err(anyhow!("{message}")),
+        match fetch_page_once(client, url, &conditional).await {
+            Ok(PageResponse::NotModified) => {
+                http_cache::record_not_modified(cache.pool, SOURCE, &key, cache.now).await?;
+                return Ok(PageData::NotModified);
+            }
+            Ok(PageResponse::Fetched {
+                page: parsed,
+                body,
+                etag,
+                last_modified,
+            }) => {
+                let sha256 = http_cache::sha256_hex(&body);
+                http_cache::record_success(
+                    cache.pool,
+                    SOURCE,
+                    &key,
+                    cache.now,
+                    etag.as_deref(),
+                    last_modified.as_deref(),
+                    &sha256,
+                )
+                .await?;
+                let changed = previous_hash.as_deref() != Some(sha256.as_str());
+                return Ok(PageData::Fetched {
+                    page: parsed,
+                    changed,
+                });
+            }
+            Err(FetchFailure::Fatal(message)) => {
+                http_cache::log_record_error(
+                    cache.pool,
+                    SOURCE,
+                    &key,
+                    cache.now,
+                    http_cache::ErrorStatus::Error,
+                    &message,
+                    Some(cache.now + chrono::Duration::seconds(300)),
+                )
+                .await;
+                return Err(anyhow!("{message}"));
+            }
             Err(FetchFailure::Retryable {
                 message,
                 retry_after,
+                rate_limited,
             }) => {
                 last_error = message;
+                last_retry_after = retry_after;
+                last_rate_limited = rate_limited;
                 if attempt + 1 >= MAX_ATTEMPTS {
                     break;
                 }
                 let delay = if let Some(retry_after) = retry_after {
                     if retry_after > MAX_RETRY_AFTER_SLEEP {
+                        let next = cache.now
+                            + chrono::Duration::from_std(retry_after)
+                                .unwrap_or_else(|_| chrono::Duration::seconds(60));
+                        http_cache::log_record_error(
+                            cache.pool,
+                            SOURCE,
+                            &key,
+                            cache.now,
+                            if rate_limited {
+                                http_cache::ErrorStatus::RateLimited
+                            } else {
+                                http_cache::ErrorStatus::Error
+                            },
+                            &last_error,
+                            Some(next),
+                        )
+                        .await;
                         bail!(
                             "{last_error} (Retry-After {}s; the worker retries hourly)",
                             retry_after.as_secs()
@@ -353,24 +446,60 @@ async fn fetch_page(client: &reqwest::Client, url: &str, label: &str) -> Result<
         }
     }
 
-    bail!("Atlas {label} request failed after {MAX_ATTEMPTS} attempts: {last_error}")
+    let message =
+        format!("Atlas {label} request failed after {MAX_ATTEMPTS} attempts: {last_error}");
+    let next = cache.now
+        + last_retry_after
+            .and_then(|delay| chrono::Duration::from_std(delay).ok())
+            .unwrap_or_else(|| {
+                if last_rate_limited {
+                    chrono::Duration::seconds(60)
+                } else {
+                    chrono::Duration::seconds(300)
+                }
+            });
+    http_cache::log_record_error(
+        cache.pool,
+        SOURCE,
+        &key,
+        cache.now,
+        if last_rate_limited {
+            http_cache::ErrorStatus::RateLimited
+        } else {
+            http_cache::ErrorStatus::Error
+        },
+        &message,
+        Some(next),
+    )
+    .await;
+    bail!("{message}")
 }
 
 async fn fetch_page_once(
     client: &reqwest::Client,
     url: &str,
-) -> std::result::Result<FetchedPage, FetchFailure> {
-    let response = client
-        .get(url)
-        .header(USER_AGENT, USER_AGENT_VALUE)
+    conditional: &fetch_runtime::ConditionalHeaders,
+) -> std::result::Result<PageResponse, FetchFailure> {
+    let request = http_cache::apply_conditionals(
+        client.get(url).header(USER_AGENT, USER_AGENT_VALUE),
+        conditional,
+    );
+    let response = request
         .send()
         .await
         .map_err(|error| FetchFailure::Retryable {
-            message: format!("Atlas request failed: {}", error_chain(&error)),
+            message: format!(
+                "Atlas request failed: {}",
+                http_cache::without_url_message(&anyhow::Error::new(error))
+            ),
             retry_after: None,
+            rate_limited: false,
         })?;
 
     let status = response.status();
+    if status == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(PageResponse::NotModified);
+    }
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
         let retry_after = response
             .headers()
@@ -381,12 +510,14 @@ async fn fetch_page_once(
         return Err(FetchFailure::Retryable {
             message: format!("Atlas request failed: HTTP {status}"),
             retry_after,
+            rate_limited: true,
         });
     }
     if status.is_server_error() {
         return Err(FetchFailure::Retryable {
             message: format!("Atlas request failed: HTTP {status}"),
             retry_after: None,
+            rate_limited: false,
         });
     }
     if !status.is_success() {
@@ -394,6 +525,7 @@ async fn fetch_page_once(
             "Atlas request failed: HTTP {status}"
         )));
     }
+    let (etag, last_modified) = http_cache::response_validators(&response);
     if response
         .content_length()
         .is_some_and(|length| length > MAX_BODY_BYTES)
@@ -406,8 +538,12 @@ async fn fetch_page_once(
         .bytes()
         .await
         .map_err(|error| FetchFailure::Retryable {
-            message: format!("Atlas body read failed: {}", error.without_url()),
+            message: format!(
+                "Atlas body read failed: {}",
+                http_cache::without_url_message(&anyhow::Error::new(error))
+            ),
             retry_after: None,
+            rate_limited: false,
         })?;
     if bytes.len() as u64 > MAX_BODY_BYTES {
         return Err(FetchFailure::Fatal(
@@ -416,10 +552,11 @@ async fn fetch_page_once(
     }
     let body = bytes.to_vec();
     let page = parse_page(&body).map_err(|error| FetchFailure::Fatal(error.to_string()))?;
-    Ok(FetchedPage {
-        count: page.count,
-        probes: page.probes,
+    Ok(PageResponse::Fetched {
+        page,
         body,
+        etag,
+        last_modified,
     })
 }
 
@@ -443,17 +580,6 @@ fn is_loopback_endpoint(url: &str) -> bool {
         return false;
     };
     rest.starts_with("127.0.0.1:") || rest.starts_with("localhost:") || rest.starts_with("[::1]:")
-}
-
-fn error_chain(error: &reqwest::Error) -> String {
-    let mut message = error.to_string();
-    let mut source = std::error::Error::source(error);
-    while let Some(cause) = source {
-        message.push_str(": ");
-        message.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    message
 }
 
 // ---------------------------------------------------------------------------
@@ -572,6 +698,85 @@ async fn sync_snapshot(
 // Run
 // ---------------------------------------------------------------------------
 
+#[derive(sqlx::FromRow)]
+struct StoredProbe {
+    probe_id: i64,
+    status_id: Option<i16>,
+    status_name: Option<String>,
+    country_code: Option<String>,
+    asn_v4: Option<i64>,
+    asn_v6: Option<i64>,
+    is_anchor: Option<bool>,
+    is_public: Option<bool>,
+    tags_json: Option<Value>,
+    prefix_v4: Option<String>,
+    prefix_v6: Option<String>,
+    first_connected: Option<DateTime<Utc>>,
+    last_connected: Option<DateTime<Utc>>,
+    total_uptime: Option<i64>,
+    longitude: Option<f64>,
+    latitude: Option<f64>,
+}
+
+async fn previous_active_probes(pool: &PgPool) -> Result<Vec<AtlasProbe>> {
+    let rows: Vec<StoredProbe> = sqlx::query_as(
+        "SELECT probe_id, status_id, status_name, country_code, asn_v4, asn_v6,
+                is_anchor, is_public, tags_json, prefix_v4, prefix_v6,
+                first_connected, last_connected, total_uptime,
+                ST_X(geom) AS longitude, ST_Y(geom) AS latitude
+         FROM infra_atlas_probe
+         WHERE active
+         ORDER BY probe_id",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| AtlasProbe {
+            probe_id: row.probe_id,
+            status_id: row.status_id,
+            status_name: row.status_name,
+            country_code: row.country_code,
+            asn_v4: row.asn_v4,
+            asn_v6: row.asn_v6,
+            is_anchor: row.is_anchor,
+            is_public: row.is_public,
+            tags: row
+                .tags_json
+                .and_then(|value| serde_json::from_value::<Option<Vec<AtlasTag>>>(value).ok())
+                .flatten(),
+            prefix_v4: row.prefix_v4,
+            prefix_v6: row.prefix_v6,
+            first_connected: row.first_connected,
+            last_connected: row.last_connected,
+            total_uptime: row.total_uptime,
+            geometry: row.longitude.zip(row.latitude),
+        })
+        .collect())
+}
+
+fn pick_previous_page(
+    mut previous: Vec<AtlasProbe>,
+    needed: usize,
+    excluded: &HashSet<i64>,
+    prefer_high_ids: bool,
+) -> Vec<AtlasProbe> {
+    previous.retain(|probe| !excluded.contains(&probe.probe_id));
+    previous.sort_by_key(|probe| probe.probe_id);
+    if needed == 0 {
+        return Vec::new();
+    }
+    if previous.len() < needed {
+        return previous;
+    }
+    if prefer_high_ids {
+        previous.split_off(previous.len() - needed)
+    } else {
+        previous.truncate(needed);
+        previous
+    }
+}
+
 /// Fetches page 1 and page 2, validates the complete snapshot, and syncs it.
 /// No database write happens until both pages have been fetched, parsed, and
 /// checked against the minimum/current-catalog guards.
@@ -594,17 +799,13 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         .unwrap_or(DEFAULT_ENDPOINT);
 
     let now = Utc::now();
-    let budget = fetch_runtime::reserve_budget(pool, SOURCE, now).await?;
-    if !budget.allowed {
-        tracing::info!(
-            next_allowed_at = ?budget.next_allowed_at,
-            "RIPE Atlas budget exhausted; skipping fetch"
-        );
-        return Ok(Some(RunStats {
-            skipped: true,
-            ..RunStats::default()
-        }));
-    }
+    let previous_last_success = http_cache::last_success_at(pool, SOURCE).await?;
+    let requests_started = AtomicUsize::new(0);
+    let cache = AtlasPageCache {
+        pool,
+        now,
+        requests_started: &requests_started,
+    };
 
     let client = reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
@@ -616,33 +817,195 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
 
     let page1_url = page_url(endpoint, 1)?;
     let page2_url = page_url(endpoint, 2)?;
-    let page1 = fetch_page(&client, &page1_url, "page 1").await?;
-    let two_page_capacity = (2 * PAGE_SIZE) as u64;
-    if page1.count > two_page_capacity {
-        bail!(
-            "Atlas count {} exceeds the two-page capacity of {two_page_capacity}; \
-             a third page is not supported",
-            page1.count
-        );
-    }
-    let page2 = fetch_page(&client, &page2_url, "page 2").await?;
+    let page1 = match fetch_page(&client, &page1_url, "page 1", 1, &cache).await {
+        Ok(page) => page,
+        Err(error) => {
+            if let Some(budget) = http_cache::is_budget_exhausted(&error)
+                && budget.first_request
+            {
+                tracing::info!(
+                    next_allowed_at = ?budget.next_allowed_at,
+                    "RIPE Atlas budget exhausted; skipping fetch"
+                );
+                return Ok(Some(RunStats {
+                    skipped: true,
+                    ..RunStats::default()
+                }));
+            }
+            let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+            return Err(error);
+        }
+    };
 
-    if page1.count != page2.count {
-        bail!(
-            "Atlas count changed during pagination ({} -> {})",
-            page1.count,
-            page2.count
-        );
+    if let PageData::Fetched { page, .. } = &page1 {
+        let two_page_capacity = (2 * PAGE_SIZE) as u64;
+        if page.count > two_page_capacity {
+            let message = format!(
+                "Atlas count {} exceeds the two-page capacity of {two_page_capacity}; \
+                 a third page is not supported",
+                page.count
+            );
+            record_page_error(pool, now, 1, &message).await;
+            let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+            bail!("{message}");
+        }
     }
-    let total = page1.probes.len() + page2.probes.len();
-    if total as u64 != page1.count {
-        bail!(
-            "Atlas snapshot has {total} probes but the API declares {} (two-page snapshot is incomplete)",
-            page1.count
-        );
+
+    let page2 = match fetch_page(&client, &page2_url, "page 2", 2, &cache).await {
+        Ok(page) => page,
+        Err(error) => {
+            let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+            return Err(error);
+        }
+    };
+
+    let processed = process_pages(pool, page1, page2, now).await;
+    match processed {
+        Ok(stats) => {
+            tracing::info!(
+                seen = stats.seen,
+                changed = stats.changed,
+                "RIPE Atlas probe snapshot processed"
+            );
+            Ok(Some(stats))
+        }
+        Err(error) => {
+            let message = http_cache::without_url_message(&error);
+            record_page_error(pool, now, 2, &message).await;
+            let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+            Err(error)
+        }
     }
+}
+
+async fn record_page_error(pool: &PgPool, now: DateTime<Utc>, page: u32, message: &str) {
+    let key = page_cache_key(page);
+    http_cache::log_record_error(
+        pool,
+        SOURCE,
+        &key,
+        now,
+        http_cache::ErrorStatus::Error,
+        message,
+        Some(now + chrono::Duration::seconds(300)),
+    )
+    .await;
+}
+
+async fn process_pages(
+    pool: &PgPool,
+    page1: PageData,
+    page2: PageData,
+    now: DateTime<Utc>,
+) -> Result<RunStats> {
+    if matches!(
+        (&page1, &page2),
+        (PageData::NotModified, PageData::NotModified)
+    ) {
+        return Ok(RunStats::default());
+    }
+
+    let mut probes: Vec<AtlasProbe> = Vec::new();
+    let mut unchanged = true;
+
+    match &page1 {
+        PageData::NotModified => {
+            let (count, page2_probes, page2_changed) = match &page2 {
+                PageData::Fetched { page, changed, .. } => {
+                    (page.count, page.probes.clone(), *changed)
+                }
+                PageData::NotModified => bail!("Atlas page count is unavailable"),
+            };
+            if page2_changed {
+                unchanged = false;
+            }
+            let required_page1 = (count as usize).min(PAGE_SIZE);
+            if page2_probes.len() + required_page1 != count as usize {
+                bail!(
+                    "Atlas snapshot has {} probes (page 1 unchanged plus {} page-2 probes) \
+                     but the API declares {count} (two-page snapshot is incomplete)",
+                    page2_probes.len() + required_page1,
+                    page2_probes.len()
+                );
+            }
+            let previous = previous_active_probes(pool).await?;
+            let restored = pick_previous_page(previous, required_page1, &HashSet::new(), false);
+            if restored.len() != required_page1 {
+                bail!(
+                    "Atlas page 1 is not modified but only {} previous probe row(s) \
+                     are available for {required_page1} expected page-1 probes",
+                    restored.len()
+                );
+            }
+            probes.extend(restored);
+            probes.extend(page2_probes);
+            if probes.len() as u64 != count {
+                bail!(
+                    "Atlas snapshot has {} probes but the API declares {count} \
+                     (two-page snapshot is incomplete)",
+                    probes.len()
+                );
+            }
+        }
+        PageData::Fetched {
+            page: page1_data,
+            changed: page1_changed,
+        } => {
+            if *page1_changed {
+                unchanged = false;
+            }
+            let count = page1_data.count;
+            let page1_ids: HashSet<i64> = page1_data
+                .probes
+                .iter()
+                .map(|probe| probe.probe_id)
+                .collect();
+            probes.extend(page1_data.probes.clone());
+            match &page2 {
+                PageData::NotModified => {
+                    let page1_len = page1_data.probes.len();
+                    let needed = count.saturating_sub(page1_len as u64) as usize;
+                    let previous = previous_active_probes(pool).await?;
+                    let restored = pick_previous_page(previous, needed, &page1_ids, true);
+                    if restored.len() != needed {
+                        bail!(
+                            "Atlas page 2 is not modified but only {} previous probe row(s) \
+                             are available for {needed} expected page-2 probes",
+                            restored.len()
+                        );
+                    }
+                    probes.extend(restored);
+                }
+                PageData::Fetched {
+                    page: page2_data,
+                    changed: page2_changed,
+                } => {
+                    if *page2_changed {
+                        unchanged = false;
+                    }
+                    if page2_data.count != count {
+                        bail!(
+                            "Atlas count changed during pagination ({} -> {})",
+                            count,
+                            page2_data.count
+                        );
+                    }
+                    probes.extend(page2_data.probes.clone());
+                }
+            }
+            if probes.len() as u64 != count {
+                bail!(
+                    "Atlas snapshot has {} probes but the API declares {count} \
+                     (two-page snapshot is incomplete)",
+                    probes.len()
+                );
+            }
+        }
+    }
+
+    let total = probes.len();
     let mut seen = HashSet::with_capacity(total);
-    for probe in page1.probes.iter().chain(page2.probes.iter()) {
+    for probe in &probes {
         if !seen.insert(probe.probe_id) {
             bail!(
                 "Atlas snapshot contains duplicate probe id {} across pages",
@@ -651,23 +1014,15 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         }
     }
 
+    if unchanged {
+        return Ok(RunStats {
+            seen: total as i64,
+            changed: total as i64,
+            skipped: false,
+        });
+    }
+
     let current = current_active_count(pool).await?;
     ensure_complete(total, current)?;
-
-    let probes: Vec<AtlasProbe> = page1.probes.into_iter().chain(page2.probes).collect();
-    let stats = sync_snapshot(pool, &probes, now).await?;
-
-    let mut hasher = Sha256::new();
-    hasher.update(&page1.body);
-    hasher.update(&page2.body);
-    let sha256 = hex::encode(hasher.finalize());
-    fetch_runtime::record_success(pool, SOURCE, &page1_url, now, None, None, &sha256).await?;
-
-    tracing::info!(
-        seen = stats.seen,
-        changed = stats.changed,
-        previous_active = current,
-        "RIPE Atlas probe snapshot upserted"
-    );
-    Ok(Some(stats))
+    sync_snapshot(pool, &probes, now).await
 }

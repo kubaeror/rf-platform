@@ -11,14 +11,18 @@
 //! `User-Agent`, and a 60 s request timeout. Tests always point this client at
 //! a loopback mock server.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use reqwest::header::{ACCEPT, RETRY_AFTER, USER_AGENT};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+
+use crate::sources::http_cache;
 
 /// WFS 2.0 page size used by the maritime workers.
 pub const PAGE_SIZE: usize = 500;
@@ -52,6 +56,21 @@ pub struct FeatureCollection {
     /// SHA-256 of every response body in the paginated snapshot.
     #[serde(skip)]
     pub sha256: String,
+    /// True when every page was 304 or returned a previously cached hash.
+    #[serde(skip)]
+    pub unchanged: bool,
+    /// Per-page cache keys touched by this fetch.
+    #[serde(skip)]
+    pub request_keys: Vec<String>,
+}
+
+/// Per-run cache context for one WFS layer fetch.
+pub struct WfsCache<'a> {
+    pub pool: &'a PgPool,
+    pub source_key: &'a str,
+    pub key_prefix: &'a str,
+    pub now: DateTime<Utc>,
+    pub requests_started: &'a AtomicUsize,
 }
 
 /// One GeoJSON feature. Unknown members (for example `geometry_name`) and
@@ -151,6 +170,8 @@ pub fn parse_page(body: &[u8]) -> Result<FeatureCollection> {
         number_matched,
         number_returned,
         sha256: hex::encode(Sha256::digest(body)),
+        unchanged: false,
+        request_keys: Vec::new(),
     })
 }
 
@@ -164,6 +185,7 @@ pub async fn fetch_features(
     client: &reqwest::Client,
     url: &str,
     user_agent: &str,
+    cache: Option<&WfsCache<'_>>,
 ) -> Result<FeatureCollection> {
     let first_start = url_start_index(url);
     let mut start_index = first_start;
@@ -171,11 +193,70 @@ pub async fn fetch_features(
     let mut features: Vec<Feature> = Vec::new();
     let mut number_matched: Option<u64> = None;
     let mut hasher = Sha256::new();
+    let mut unchanged = true;
+    let mut request_keys = Vec::new();
 
     for page_index in 0..MAX_PAGES {
-        let page = fetch_page(client, &next_url, user_agent)
+        let request_key = cache.map(|cache| {
+            http_cache::redacted_key(cache.key_prefix, &["page", &start_index.to_string()])
+        });
+        if let Some(key) = request_key.as_deref() {
+            request_keys.push(key.to_string());
+        }
+        let fetched = match fetch_page(client, &next_url, user_agent, cache, request_key.as_deref())
             .await
-            .with_context(|| format!("WFS page {page_index} at startIndex {start_index} failed"))?;
+        {
+            Ok(fetched) => fetched,
+            Err(error) if http_cache::is_budget_exhausted(&error).is_some() => return Err(error),
+            Err(error) => {
+                return Err(error.context(format!(
+                    "WFS page {page_index} at startIndex {start_index} failed"
+                )));
+            }
+        };
+        let page = match fetched {
+            PageOutcome::NotModified { previous_sha256 } => {
+                if page_index > 0 {
+                    let message = format!(
+                        "WFS page {page_index} at startIndex {start_index} was not modified \
+                         after a changed page; refusing a mixed snapshot"
+                    );
+                    if let (Some(cache), Some(key)) = (cache, request_key.as_deref()) {
+                        http_cache::log_record_error(
+                            cache.pool,
+                            cache.source_key,
+                            key,
+                            cache.now,
+                            http_cache::ErrorStatus::Error,
+                            &message,
+                            Some(cache.now + chrono::Duration::seconds(300)),
+                        )
+                        .await;
+                    }
+                    bail!("{message}");
+                }
+                let previous_sha256 = previous_sha256.unwrap_or_default();
+                return Ok(FeatureCollection {
+                    features: Vec::new(),
+                    number_matched: 0,
+                    number_returned: 0,
+                    sha256: previous_sha256,
+                    unchanged: true,
+                    request_keys,
+                });
+            }
+            PageOutcome::Fetched {
+                page,
+                previous_sha256,
+            } => {
+                let page_sha = page.collection.sha256.clone();
+                if previous_sha256.as_deref() != Some(page_sha.as_str()) {
+                    unchanged = false;
+                }
+                let _ = page_sha;
+                page
+            }
+        };
         let page_matched = page.collection.number_matched;
         match number_matched {
             Some(matched) if matched != page_matched => {
@@ -207,34 +288,153 @@ pub async fn fetch_features(
         number_returned: features.len() as u64,
         features,
         sha256: hex::encode(hasher.finalize()),
+        unchanged,
+        request_keys,
     })
+}
+
+enum PageOutcome {
+    NotModified {
+        previous_sha256: Option<String>,
+    },
+    Fetched {
+        page: FetchedPage,
+        previous_sha256: Option<String>,
+    },
 }
 
 enum FetchFailure {
     Retryable {
         message: String,
         retry_after: Option<Duration>,
+        rate_limited: bool,
     },
     Fatal(String),
 }
 
-async fn fetch_page(client: &reqwest::Client, url: &str, user_agent: &str) -> Result<FetchedPage> {
+enum PageResponse {
+    NotModified,
+    Fetched {
+        collection: FeatureCollection,
+        body: Vec<u8>,
+        etag: Option<String>,
+        last_modified: Option<String>,
+    },
+}
+
+async fn fetch_page(
+    client: &reqwest::Client,
+    url: &str,
+    user_agent: &str,
+    cache: Option<&WfsCache<'_>>,
+    request_key: Option<&str>,
+) -> Result<PageOutcome> {
+    let mut conditional = fetch_runtime::ConditionalHeaders {
+        etag: None,
+        last_modified: None,
+    };
+    let mut previous_sha256 = None;
+    if let (Some(cache), Some(key)) = (cache, request_key) {
+        let first_request = cache.requests_started.fetch_add(1, Ordering::SeqCst) == 0;
+        http_cache::reserve_request_budget(
+            cache.pool,
+            cache.source_key,
+            key,
+            cache.now,
+            first_request,
+        )
+        .await?;
+        conditional = http_cache::conditional_headers(cache.pool, cache.source_key, key).await?;
+        previous_sha256 =
+            http_cache::cached_content_sha256(cache.pool, cache.source_key, key).await?;
+    }
+
     let mut last_error = String::new();
+    let mut last_retry_after: Option<Duration> = None;
+    let mut last_rate_limited = false;
 
     for attempt in 0..MAX_ATTEMPTS {
-        match fetch_page_once(client, url, user_agent).await {
-            Ok(page) => return Ok(page),
-            Err(FetchFailure::Fatal(message)) => return Err(anyhow!("{message}")),
+        match fetch_page_once(client, url, user_agent, &conditional).await {
+            Ok(PageResponse::NotModified) => {
+                if let (Some(cache), Some(key)) = (cache, request_key) {
+                    http_cache::record_not_modified(cache.pool, cache.source_key, key, cache.now)
+                        .await?;
+                }
+                return Ok(PageOutcome::NotModified { previous_sha256 });
+            }
+            Ok(PageResponse::Fetched {
+                collection,
+                body,
+                etag,
+                last_modified,
+            }) => {
+                if let (Some(cache), Some(key)) = (cache, request_key) {
+                    let hash = http_cache::sha256_hex(&body);
+                    http_cache::record_success(
+                        cache.pool,
+                        cache.source_key,
+                        key,
+                        cache.now,
+                        etag.as_deref(),
+                        last_modified.as_deref(),
+                        &hash,
+                    )
+                    .await?;
+                }
+                return Ok(PageOutcome::Fetched {
+                    page: FetchedPage { collection, body },
+                    previous_sha256,
+                });
+            }
+            Err(FetchFailure::Fatal(message)) => {
+                if let (Some(cache), Some(key)) = (cache, request_key) {
+                    http_cache::log_record_error(
+                        cache.pool,
+                        cache.source_key,
+                        key,
+                        cache.now,
+                        http_cache::ErrorStatus::Error,
+                        &message,
+                        Some(cache.now + chrono::Duration::seconds(300)),
+                    )
+                    .await;
+                }
+                return Err(anyhow!("{message}"));
+            }
             Err(FetchFailure::Retryable {
                 message,
                 retry_after,
+                rate_limited,
             }) => {
                 last_error = message;
+                last_retry_after = retry_after;
+                last_rate_limited = rate_limited;
                 if attempt + 1 >= MAX_ATTEMPTS {
                     break;
                 }
                 let delay = if let Some(retry_after) = retry_after {
                     if retry_after > MAX_RETRY_AFTER_SLEEP {
+                        let next = cache.map(|cache| {
+                            cache.now
+                                + chrono::Duration::from_std(retry_after)
+                                    .unwrap_or_else(|_| chrono::Duration::seconds(60))
+                        });
+                        if let (Some(cache), Some(key)) = (cache, request_key) {
+                            http_cache::log_record_error(
+                                cache.pool,
+                                cache.source_key,
+                                key,
+                                cache.now,
+                                if rate_limited {
+                                    http_cache::ErrorStatus::RateLimited
+                                } else {
+                                    http_cache::ErrorStatus::Error
+                                },
+                                &last_error,
+                                next,
+                            )
+                            .await;
+                        }
                         return Err(anyhow!(
                             "{last_error} (retry after {}s; worker retries hourly)",
                             retry_after.as_secs()
@@ -251,28 +451,65 @@ async fn fetch_page(client: &reqwest::Client, url: &str, user_agent: &str) -> Re
         }
     }
 
-    Err(anyhow!(
-        "WFS request failed after {MAX_ATTEMPTS} attempts: {last_error}"
-    ))
+    let message = format!("WFS request failed after {MAX_ATTEMPTS} attempts: {last_error}");
+    if let (Some(cache), Some(key)) = (cache, request_key) {
+        let next = cache.now
+            + last_retry_after
+                .and_then(|delay| chrono::Duration::from_std(delay).ok())
+                .unwrap_or_else(|| {
+                    if last_rate_limited {
+                        chrono::Duration::seconds(60)
+                    } else {
+                        chrono::Duration::seconds(300)
+                    }
+                });
+        http_cache::log_record_error(
+            cache.pool,
+            cache.source_key,
+            key,
+            cache.now,
+            if last_rate_limited {
+                http_cache::ErrorStatus::RateLimited
+            } else {
+                http_cache::ErrorStatus::Error
+            },
+            &message,
+            Some(next),
+        )
+        .await;
+    }
+    Err(anyhow!("{message}"))
 }
 
 async fn fetch_page_once(
     client: &reqwest::Client,
     url: &str,
     user_agent: &str,
-) -> std::result::Result<FetchedPage, FetchFailure> {
-    let response = client
-        .get(url)
-        .header(ACCEPT, "application/json")
-        .header(USER_AGENT, user_agent)
+    conditional: &fetch_runtime::ConditionalHeaders,
+) -> std::result::Result<PageResponse, FetchFailure> {
+    let request = http_cache::apply_conditionals(
+        client
+            .get(url)
+            .header(ACCEPT, "application/json")
+            .header(USER_AGENT, user_agent),
+        conditional,
+    );
+    let response = request
         .send()
         .await
         .map_err(|error| FetchFailure::Retryable {
-            message: format!("WFS request failed: {}", error_chain(&error)),
+            message: format!(
+                "WFS request failed: {}",
+                http_cache::without_url_message(&anyhow::Error::new(error))
+            ),
             retry_after: None,
+            rate_limited: false,
         })?;
 
     let status = response.status();
+    if status == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(PageResponse::NotModified);
+    }
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
         let retry_after = response
             .headers()
@@ -283,12 +520,14 @@ async fn fetch_page_once(
         return Err(FetchFailure::Retryable {
             message: format!("WFS rate limited: HTTP {status}"),
             retry_after,
+            rate_limited: true,
         });
     }
     if status.is_server_error() {
         return Err(FetchFailure::Retryable {
             message: format!("WFS request failed: HTTP {status}"),
             retry_after: None,
+            rate_limited: false,
         });
     }
     if !status.is_success() {
@@ -296,6 +535,7 @@ async fn fetch_page_once(
             "WFS request failed: HTTP {status}"
         )));
     }
+    let (etag, last_modified) = http_cache::response_validators(&response);
     if response
         .content_length()
         .is_some_and(|length| length > MAX_BODY_BYTES)
@@ -308,8 +548,12 @@ async fn fetch_page_once(
         .bytes()
         .await
         .map_err(|error| FetchFailure::Retryable {
-            message: format!("WFS body read failed: {}", error.without_url()),
+            message: format!(
+                "WFS body read failed: {}",
+                http_cache::without_url_message(&anyhow::Error::new(error))
+            ),
             retry_after: None,
+            rate_limited: false,
         })?;
     if bytes.len() as u64 > MAX_BODY_BYTES {
         return Err(FetchFailure::Fatal(
@@ -318,7 +562,12 @@ async fn fetch_page_once(
     }
     let body = bytes.to_vec();
     let collection = parse_page(&body).map_err(|error| FetchFailure::Fatal(error.to_string()))?;
-    Ok(FetchedPage { collection, body })
+    Ok(PageResponse::Fetched {
+        collection,
+        body,
+        etag,
+        last_modified,
+    })
 }
 
 fn retry_delay(url: &str, attempt: u32) -> Duration {
@@ -341,17 +590,6 @@ fn is_loopback_endpoint(url: &str) -> bool {
         return false;
     };
     rest.starts_with("127.0.0.1:") || rest.starts_with("localhost:") || rest.starts_with("[::1]:")
-}
-
-fn error_chain(error: &reqwest::Error) -> String {
-    let mut message = error.to_string();
-    let mut source = std::error::Error::source(error);
-    while let Some(cause) = source {
-        message.push_str(": ");
-        message.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    message
 }
 
 fn url_start_index(url: &str) -> usize {

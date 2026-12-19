@@ -773,7 +773,10 @@ async fn rerunning_the_same_snapshot_is_idempotent(pool: PgPool) {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(cache_rows, 1, "the cache row is upserted, not duplicated");
+    assert_eq!(
+        cache_rows, 2,
+        "one cache row per page is upserted, not duplicated"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -883,19 +886,27 @@ async fn long_retry_after_defers_to_the_hourly_worker_retry(pool: PgPool) {
 
     // `source_freshness`/heartbeats are authoritative on failure; the last
     // successful snapshot stays marked OK in `fetch_cache`.
-    let (last_error, cache_status): (Option<String>, String) = sqlx::query_as(
-        "SELECT (SELECT last_error FROM source_freshness WHERE source_key = 'RIPE_ATLAS'),
-                (SELECT status FROM fetch_cache WHERE source_key = 'RIPE_ATLAS')",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let (last_error, page1_status, page2_status): (Option<String>, String, String) =
+        sqlx::query_as(
+            "SELECT (SELECT last_error FROM source_freshness WHERE source_key = 'RIPE_ATLAS'),
+                    (SELECT status FROM fetch_cache WHERE source_key = 'RIPE_ATLAS'
+                     AND request_key = 'atlas:page:1'),
+                    (SELECT status FROM fetch_cache WHERE source_key = 'RIPE_ATLAS'
+                     AND request_key = 'atlas:page:2')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert!(
         last_error
             .as_deref()
             .is_some_and(|error| error.contains("Retry-After"))
     );
-    assert_eq!(cache_status, "OK");
+    assert_eq!(page1_status, "OK", "the healthy page keeps its status");
+    assert_eq!(
+        page2_status, "RATE_LIMITED",
+        "the rate-limited page records its status"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]

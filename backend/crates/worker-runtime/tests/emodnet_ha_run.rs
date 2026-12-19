@@ -704,10 +704,10 @@ async fn full_run_upserts_all_four_layers_with_feature_types_and_provenance(pool
     assert_eq!(
         cache,
         vec![
-            ("wfs:pipelines:pl".to_string(), 64),
-            ("wfs:portlocations:pl".to_string(), 64),
-            ("wfs:windfarms:pl".to_string(), 64),
-            ("wfs:windfarmspoly:pl".to_string(), 64),
+            ("emodnet_ha:pipelines:pl:page:0".to_string(), 64),
+            ("emodnet_ha:portlocations:pl:page:0".to_string(), 64),
+            ("emodnet_ha:windfarms:pl:page:0".to_string(), 64),
+            ("emodnet_ha:windfarmspoly:pl:page:0".to_string(), 64),
         ]
     );
 
@@ -1226,6 +1226,18 @@ async fn disabled_and_pending_sources_refuse_before_any_request(pool: PgPool) {
 async fn failed_run_can_retry_after_one_hour_while_the_schedule_stays_weekly(pool: PgPool) {
     let mock = MockWfs::start(fixture_layers()).await;
     configure_source(&pool, &mock.base_url, 3_600).await;
+    sqlx::query("DELETE FROM fetch_budget WHERE source_key = 'EMODNET_HA'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO fetch_budget
+             (source_key, daily_limit, window_started_at, min_interval_secs)
+         VALUES ('EMODNET_HA', 20, now(), 0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     mock.set_all_status("500 Internal Server Error").await;
 
     let error = run_ha(&pool).await.expect_err("the WFS 500 fails the run");
@@ -1233,6 +1245,15 @@ async fn failed_run_can_retry_after_one_hour_while_the_schedule_stays_weekly(poo
         format!("{error:#}").contains("500"),
         "unexpected error: {error:#}"
     );
+    sqlx::query(
+        "UPDATE fetch_budget
+         SET min_interval_secs = 3600,
+             next_allowed_at = last_request_at + interval '1 hour'
+         WHERE source_key = 'EMODNET_HA'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let last_error: Option<String> = sqlx::query_scalar(
         "SELECT last_error FROM source_freshness WHERE source_key = 'EMODNET_HA'",
     )
@@ -1281,7 +1302,8 @@ async fn failed_run_can_retry_after_one_hour_while_the_schedule_stays_weekly(poo
 
     sqlx::query(
         "UPDATE fetch_budget
-         SET last_request_at = now() - interval '1 hour 1 second',
+         SET min_interval_secs = 0,
+             last_request_at = now() - interval '1 hour 1 second',
              next_allowed_at = now() - interval '1 second'
          WHERE source_key = 'EMODNET_HA'",
     )
@@ -1302,21 +1324,28 @@ async fn failed_run_can_retry_after_one_hour_while_the_schedule_stays_weekly(poo
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(used_today, 2, "both runs fit in the daily budget of 20");
+    assert_eq!(
+        used_today, 8,
+        "each run reserves one unit per layer request"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn budget_is_reserved_once_and_blocks_a_second_run(pool: PgPool) {
+async fn budget_is_reserved_per_request_and_blocks_after_exhaustion(pool: PgPool) {
     let mock = MockWfs::start(fixture_layers()).await;
-    configure_source(&pool, &mock.base_url, 3_600).await;
+    configure_source(&pool, &mock.base_url, 0).await;
+    sqlx::query("UPDATE source_catalog SET daily_budget = 4 WHERE key = 'EMODNET_HA'")
+        .execute(&pool)
+        .await
+        .unwrap();
 
     run_ha(&pool).await.unwrap().unwrap();
     let requests_after_first = mock.requests().await.len();
     assert_eq!(requests_after_first, 4, "one request per layer");
 
     let skipped = run_ha(&pool).await.unwrap().unwrap();
-    assert!(skipped.skipped, "the second run is inside the hour window");
+    assert!(skipped.skipped, "the daily request budget is exhausted");
     assert_eq!(
         mock.requests().await.len(),
         requests_after_first,
@@ -1331,7 +1360,7 @@ async fn budget_is_reserved_once_and_blocks_a_second_run(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(used_today, 1, "one reservation covers the whole sync");
-    assert_eq!(limit, Some(20));
+    assert_eq!(used_today, 4, "one reservation per layer page request");
+    assert_eq!(limit, Some(4));
     assert_eq!(heartbeat, "DEGRADED");
 }
