@@ -1,11 +1,12 @@
 //! Public data-source catalog read query.
 //!
 //! The About page lists every curated source with its licence, attribution,
-//! safe terms URL, enablement, licence status, freshness tier, and last
-//! successful sync. This is catalog metadata only: it never selects
-//! `api_key_env`, `bulk_source_url`, `privacy_review`, `confidence`,
-//! `refresh_interval_secs`, `daily_budget`, or `auth_mode`, and it never reads
-//! data tables or environments.
+//! safe terms URL, enablement, licence status, consent requirement, freshness
+//! tier, and last successful sync. This is catalog metadata only: it never
+//! selects `api_key_env`, `bulk_source_url`, `privacy_review`,
+//! `consent_reference`, `consent_date`, `confidence`, `refresh_interval_secs`,
+//! `daily_budget`, or `auth_mode`, and it never reads data tables or
+//! environments.
 
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
@@ -17,7 +18,8 @@ use crate::models::{DataSourceInfo, DataSourcesResponse};
 
 const SOURCE_SELECT: &str = "\
     SELECT s.key, s.name, s.category, s.license, s.attribution, s.terms_url,
-           s.enabled, s.license_status, s.data_freshness, f.last_success_at
+           s.enabled, s.license_status, s.consent_required, s.data_freshness,
+           f.last_success_at
     FROM source_catalog s
     LEFT JOIN source_freshness f ON f.source_key = s.key
     ORDER BY s.category, s.name, s.key";
@@ -65,6 +67,7 @@ pub async fn list_data_sources(pool: &PgPool) -> Result<DataSourcesResponse, Api
             terms_url: safe_terms_url(row.terms_url),
             enabled: row.enabled,
             license_status: row.license_status,
+            consent_required: row.consent_required,
             data_freshness: row.data_freshness,
             last_success_at: row.last_success_at,
         })
@@ -86,6 +89,7 @@ struct DataSourceRow {
     terms_url: Option<String>,
     enabled: bool,
     license_status: String,
+    consent_required: bool,
     data_freshness: String,
     last_success_at: Option<DateTime<Utc>>,
 }

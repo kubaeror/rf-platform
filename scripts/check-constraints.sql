@@ -2913,4 +2913,101 @@ BEGIN
   DELETE FROM feature_flags WHERE key = 'flag_test_ok';
 END $$;
 
+-- 0060 network source gate: NETWORK_INFRA metadata checks, written-consent
+-- reference/date requirement on approval, and the bounded consent reference.
+DO $$
+BEGIN
+  INSERT INTO source_catalog (
+      key, name, category, license, attribution, terms_url, privacy_review,
+      enabled, auth_mode, key_free, license_status, data_freshness,
+      consent_required
+  ) VALUES (
+      'TEST_CONSENT', 'Consent check', 'NETWORK_INFRA', 'Test licence',
+      'Test attribution', 'https://example.test/terms', 'Test privacy review',
+      false, 'FREE_NO_KEY', true, 'pending', 'DAILY', true
+  );
+
+  BEGIN
+    UPDATE source_catalog SET license_status = 'approved'
+    WHERE key = 'TEST_CONSENT';
+    RAISE EXCEPTION 'approving consent-required source without consent accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    UPDATE source_catalog
+    SET license_status = 'approved',
+        consent_reference = '   ',
+        consent_date = '2026-12-18'
+    WHERE key = 'TEST_CONSENT';
+    RAISE EXCEPTION 'approving consent-required source with blank reference accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    UPDATE source_catalog
+    SET license_status = 'approved',
+        consent_reference = 'https://example.test/consent-1',
+        consent_date = NULL
+    WHERE key = 'TEST_CONSENT';
+    RAISE EXCEPTION 'approving consent-required source without consent date accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO source_catalog (
+        key, name, category, license, attribution, enabled, auth_mode,
+        key_free, license_status, data_freshness, consent_reference
+    ) VALUES (
+        'TEST_CONSENT_LONG', 'Long consent check', 'EXTERNAL_STATIC',
+        'Test licence', 'Test attribution', false, 'FREE_NO_KEY', true,
+        'pending', 'DAILY', repeat('x', 501)
+    );
+    RAISE EXCEPTION 'consent reference longer than 500 characters accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  UPDATE source_catalog
+  SET license_status = 'approved',
+      consent_reference = 'https://example.test/consent-1',
+      consent_date = '2026-12-18'
+  WHERE key = 'TEST_CONSENT';
+
+  IF NOT EXISTS (
+      SELECT 1 FROM source_catalog
+      WHERE key = 'TEST_CONSENT'
+        AND license_status = 'approved'
+        AND consent_required
+        AND consent_reference = 'https://example.test/consent-1'
+        AND consent_date = '2026-12-18'
+  ) THEN
+    RAISE EXCEPTION 'approved consent-required source with reference and date was not stored';
+  END IF;
+
+  BEGIN
+    UPDATE source_catalog SET terms_url = NULL WHERE key = 'PEERINGDB';
+    RAISE EXCEPTION 'NETWORK_INFRA source without terms_url accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    UPDATE source_catalog SET privacy_review = '   ' WHERE key = 'PEERINGDB';
+    RAISE EXCEPTION 'NETWORK_INFRA source with blank privacy_review accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    UPDATE source_catalog SET license = '' WHERE key = 'PEERINGDB';
+    RAISE EXCEPTION 'NETWORK_INFRA source with blank license accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END $$;
+
 ROLLBACK;

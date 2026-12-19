@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0059_alert_notify_bounds.sql.
+-- 0060_network_source_gate.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -2491,7 +2491,7 @@ DO $$
 DECLARE
     spec text;
     specs text[] := ARRAY[
-        'source_catalog:key,name,category,license,attribution,enabled,auth_mode,key_free,api_key_env,terms_url,license_status,privacy_review,data_freshness,refresh_interval_secs,daily_budget,bulk_source_url,stale_after_secs,confidence,updated_at,acquisition_mode,manual_file_types,manual_max_bytes',
+        'source_catalog:key,name,category,license,attribution,enabled,auth_mode,key_free,api_key_env,terms_url,license_status,privacy_review,data_freshness,refresh_interval_secs,daily_budget,bulk_source_url,stale_after_secs,confidence,updated_at,acquisition_mode,manual_file_types,manual_max_bytes,consent_required,consent_reference,consent_date',
         'worker_catalog:worker,source_key,category,data_category,worker_kind,fetch_mode,deployment_kind,health_mode,endpoint,schedule,priority,enabled,needs_network,needs_secrets,secret_env_prefix,retention_days,updated_at',
         'worker_runs:id,worker,started_at,finished_at,status,items_seen,items_changed,error',
         'manual_imports:id,source_key,filename,content_sha256,bytes,content_type,storage_key,uploaded_by,uploaded_at,status,error,processed_at,license_confirmed,attempts,claimed_at',
@@ -2572,6 +2572,9 @@ DECLARE
         'external_site_channels:external_site_channels_valid_window_chk',
         'source_catalog:source_catalog_manual_file_types_chk',
         'source_catalog:source_catalog_manual_max_bytes_chk',
+        'source_catalog:source_catalog_consent_chk',
+        'source_catalog:source_catalog_consent_ref_len_chk',
+        'source_catalog:source_catalog_network_meta_chk',
         'callsign_directory:callsign_directory_dmr_id_chk',
         'external_equipment:external_equipment_station_count_chk',
         'numbering_plans:numbering_plans_category_chk'
@@ -2602,11 +2605,11 @@ DO $$
 DECLARE
     spec text;
     specs text[] := ARRAY[
-        'source_catalog:source_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED,AMATEUR,MARITIME,SPECTRUM,CELLULAR',
+        'source_catalog:source_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED,AMATEUR,MARITIME,SPECTRUM,CELLULAR,NETWORK_INFRA',
         'source_catalog:source_catalog_auth_mode_chk:FREE_NO_KEY,FREE_KEY,FREE_ACCOUNT,FREE_APPROVAL,RECIPROCITY,RESTRICTED,NO_API,PAID',
         'source_catalog:source_catalog_license_status_chk:pending,approved,rejected',
-        'worker_catalog:worker_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED,BROADCAST,AMATEUR,MARITIME,SPECTRUM,CELLULAR',
-        'worker_catalog:worker_catalog_data_category_chk:STATIONS,NETWORK_SITES,REGISTRY,EXTERNAL_SITES,CALLSIGNS,LIVE_NODES,LIVE_AIRCRAFT,LIVE_VESSELS,HF_SPOTS,WEATHER,GEOSPATIAL,BROADCAST,SATELLITES,ANALYTICS,OPERATORS,EQUIPMENT,BROADBAND,NUMBERING,AMATEUR,MARITIME,SPECTRUM,CELL_SITES',
+        'worker_catalog:worker_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED,BROADCAST,AMATEUR,MARITIME,SPECTRUM,CELLULAR,NETWORK_INFRA',
+        'worker_catalog:worker_catalog_data_category_chk:STATIONS,NETWORK_SITES,REGISTRY,EXTERNAL_SITES,CALLSIGNS,LIVE_NODES,LIVE_AIRCRAFT,LIVE_VESSELS,HF_SPOTS,WEATHER,GEOSPATIAL,BROADCAST,SATELLITES,ANALYTICS,OPERATORS,EQUIPMENT,BROADBAND,NUMBERING,AMATEUR,MARITIME,SPECTRUM,CELL_SITES,NETWORK_CITIES,NETWORK_FACILITIES,NETWORK_ROUTES,SUBMARINE_CABLES',
         'worker_catalog:worker_catalog_kind_chk:BATCH_INGEST,FETCH_SYNC,LIVE_STREAM,LIVE_POLL,DERIVED,EXPORT',
         'worker_catalog:worker_catalog_fetch_mode_chk:HTTP_JSON,HTTP_CSV,HTTP_XLSX,HTTP_ZIP,HTTP_POST,FILE,S3,MQTT,WEBSOCKET,TCP,SCRAPE,DATABASE,COMPUTE,MANUAL',
         'worker_catalog:worker_catalog_deployment_kind_chk:scheduled_task,service',
@@ -6909,11 +6912,11 @@ BEGIN
                 'approved', 'DAILY', 3600, 4, 259200, 'HIGH'
             ),
             (
-                'PEERINGDB', 'PeeringDB infrastructure (pending permission)',
-                'GEOSPATIAL', 'PeeringDB AUP', 'PeeringDB',
-                false, 'FREE_NO_KEY', true,
+                'PEERINGDB', 'PeeringDB', 'NETWORK_INFRA',
+                'PeeringDB Acceptable Use Policy (Internet research and analysis, non-commercial)',
+                'PeeringDB', true, 'FREE_NO_KEY', true,
                 'https://www.peeringdb.com/aup',
-                'pending', 'DAILY', 3600, 20, 604800, 'HIGH'
+                'approved', 'DAILY', 3600, 20, 172800, 'HIGH'
             )
         ) AS e (
             key, name, category, license, attribution, enabled, auth_mode,
@@ -6958,9 +6961,12 @@ BEGIN
         SELECT 1
         FROM source_catalog
         WHERE key = 'PEERINGDB'
-          AND privacy_review ILIKE '%prior permission%'
+          AND NOT consent_required
+          AND privacy_review ILIKE '%niekomercyjny%'
+          AND privacy_review ILIKE '%public.peeringdb.com%'
+          AND privacy_review ILIKE '%Atrybucja PeeringDB%'
     ) THEN
-        RAISE EXCEPTION 'PeeringDB privacy review must record the prior-permission gate';
+        RAISE EXCEPTION 'PeeringDB privacy review must record the non-commercial AUP basis and allowlist';
     END IF;
 
     IF (SELECT count(*) FROM source_catalog WHERE key IN (
@@ -6976,10 +6982,10 @@ BEGIN
              'FETCH_SYNC', 'HTTP_JSON', 'service', 'interval',
              'https://atlas.ripe.net/api/v2/probes/?country_code=PL&page_size=500',
              '86400s', 50, true, true, false, NULL::text, 3650),
-            ('c13-peeringdb', 'PEERINGDB', 'GEOSPATIAL', 'GEOSPATIAL',
-             'FETCH_SYNC', 'HTTP_JSON', 'service', 'interval',
-             'https://www.peeringdb.com/api/ix?country=PL', '86400s', 51,
-             false, true, false, NULL::text, NULL::int)
+            ('c13-peeringdb', 'PEERINGDB', 'NETWORK_INFRA',
+             'NETWORK_FACILITIES', 'FETCH_SYNC', 'HTTP_JSON', 'service',
+             'interval', 'https://public.peeringdb.com/', '86400s', 51,
+             true, true, false, NULL::text, NULL::int)
         ) AS e (
             worker, source_key, category, data_category, worker_kind,
             fetch_mode, deployment_kind, health_mode, endpoint, schedule,
@@ -10215,6 +10221,110 @@ BEGIN
           AND description = 'Pokazuj eksperymentalne warstwy mapy (BTS klastry/heatmapa, siatka Maidenhead, offline pack).'
     ) THEN
         RAISE EXCEPTION 'feature_flags experimental_map_layers seed does not match migration 0058';
+    END IF;
+END
+$$;
+
+-- 0060 network source gate and written-consent metadata. The consent columns
+-- are additive with safe defaults; NETWORK_INFRA requires full licence and
+-- privacy metadata, and approved consent-required sources need a recorded
+-- reference and date. PeeringDB is approved/enabled on its AUP basis with
+-- consent_required=false.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'source_catalog'
+          AND column_name = 'consent_required'
+          AND data_type = 'boolean' AND is_nullable = 'NO'
+          AND column_default LIKE 'false%'
+    ) THEN
+        RAISE EXCEPTION 'source_catalog.consent_required must be boolean NOT NULL DEFAULT false';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'source_catalog'
+          AND column_name = 'consent_reference'
+          AND data_type = 'text' AND is_nullable = 'YES'
+    ) THEN
+        RAISE EXCEPTION 'source_catalog.consent_reference must be nullable text';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'source_catalog'
+          AND column_name = 'consent_date'
+          AND data_type = 'date' AND is_nullable = 'YES'
+    ) THEN
+        RAISE EXCEPTION 'source_catalog.consent_date must be nullable date';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'source_catalog_consent_chk'
+          AND c.conrelid = to_regclass('public.source_catalog')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%consent_reference%'
+          AND pg_get_constraintdef(c.oid) ILIKE '%btrim(consent_reference)%'
+          AND pg_get_constraintdef(c.oid) ILIKE '%consent_date%'
+    ) THEN
+        RAISE EXCEPTION 'source_catalog_consent_chk must require reference and date for approved consent-required sources';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'source_catalog_consent_ref_len_chk'
+          AND c.conrelid = to_regclass('public.source_catalog')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%char_length(consent_reference)%'
+          AND pg_get_constraintdef(c.oid) ILIKE '%500%'
+    ) THEN
+        RAISE EXCEPTION 'source_catalog_consent_ref_len_chk must bound consent_reference to 1..500 characters';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'source_catalog_network_meta_chk'
+          AND c.conrelid = to_regclass('public.source_catalog')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%NETWORK_INFRA%'
+          AND pg_get_constraintdef(c.oid) ILIKE '%terms_url%'
+          AND pg_get_constraintdef(c.oid) ILIKE '%privacy_review%'
+    ) THEN
+        RAISE EXCEPTION 'source_catalog_network_meta_chk must require NETWORK_INFRA licence, attribution, terms_url, and privacy_review';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM source_catalog
+        WHERE key = 'PEERINGDB'
+          AND name = 'PeeringDB'
+          AND category = 'NETWORK_INFRA'
+          AND license = 'PeeringDB Acceptable Use Policy (Internet research and analysis, non-commercial)'
+          AND attribution = 'PeeringDB'
+          AND terms_url = 'https://www.peeringdb.com/aup'
+          AND consent_required = false
+          AND consent_reference IS NULL
+          AND consent_date IS NULL
+          AND license_status = 'approved'
+          AND enabled = true
+          AND data_freshness = 'DAILY'
+          AND refresh_interval_secs = 3600
+          AND daily_budget = 20
+          AND stale_after_secs = 172800
+          AND confidence = 'HIGH'
+          AND privacy_review ILIKE '%public.peeringdb.com%'
+          AND privacy_review ILIKE '%ipaddr4/6%'
+    ) THEN
+        RAISE EXCEPTION 'PeeringDB source seed does not match migration 0060';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM worker_catalog
+        WHERE worker = 'c13-peeringdb'
+          AND source_key = 'PEERINGDB'
+          AND category = 'NETWORK_INFRA'
+          AND data_category = 'NETWORK_FACILITIES'
+          AND endpoint = 'https://public.peeringdb.com/'
+          AND enabled = true
+    ) THEN
+        RAISE EXCEPTION 'c13-peeringdb worker seed does not match migration 0060';
     END IF;
 END
 $$;

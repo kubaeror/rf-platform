@@ -34,18 +34,20 @@ function makeSources(): DataSourcesResponse {
         terms_url: 'https://dane.gov.pl/pl/dataset/1070',
         enabled: true,
         license_status: 'approved',
+        consent_required: false,
         data_freshness: 'DAILY',
         last_success_at: '2026-12-14T06:00:00Z',
       },
       {
         key: 'PEERINGDB',
         name: 'PeeringDB infrastructure',
-        category: 'EXTERNAL_STATIC',
-        license: 'PeeringDB AUP',
+        category: 'NETWORK_INFRA',
+        license: 'PeeringDB Acceptable Use Policy (Internet research and analysis, non-commercial)',
         attribution: 'PeeringDB',
         terms_url: 'https://www.peeringdb.com/aup',
         enabled: false,
         license_status: 'pending',
+        consent_required: true,
         data_freshness: 'DAILY',
         last_success_at: null,
       },
@@ -58,6 +60,7 @@ function makeSources(): DataSourcesResponse {
         terms_url: 'javascript:alert(1)',
         enabled: false,
         license_status: 'approved',
+        consent_required: false,
         data_freshness: 'MANUAL',
         last_success_at: null,
       },
@@ -70,6 +73,7 @@ function makeSources(): DataSourcesResponse {
         terms_url: 'https://opencellid.org',
         enabled: true,
         license_status: 'approved',
+        consent_required: false,
         data_freshness: 'DAILY',
         last_success_at: FIXTURE_NOW,
       },
@@ -207,6 +211,7 @@ describe('AboutPage', () => {
     expect(await screen.findByText('Rejestry UKE')).toBeInTheDocument()
     expect(screen.getByText('Dane zewnętrzne')).toBeInTheDocument()
     expect(screen.getByText('Sieci komórkowe')).toBeInTheDocument()
+    expect(screen.getByText('Infrastruktura sieciowa')).toBeInTheDocument()
 
     const rrl = screen.getByTestId('about-source-RRL')
     expect(within(rrl).getByText('RRL registry')).toBeInTheDocument()

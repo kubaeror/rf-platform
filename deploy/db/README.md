@@ -578,6 +578,21 @@ passwords, and `API_SERVER_BIN`. It never truncates the main database.
 - Production passwords live only in Coolify. Never commit an `.env` or
   `.secrets` file, and never reuse the local development values.
 
+## Source catalog network gate (migration 0060)
+
+Migration `0060_network_source_gate.sql` adds the additive consent columns
+`consent_required`, `consent_reference`, and `consent_date` to
+`source_catalog`, extends the source/worker category allowlists with
+`NETWORK_INFRA`, and adds the `NETWORK_*`/`SUBMARINE_CABLES` worker data
+categories. The new columns inherit the existing table-level privileges on
+`source_catalog`; there are no new tables, sequences, or roles and no changes
+to `scripts/bootstrap-db-roles.sh` or `scripts/check-db-roles.sh`.
+`consent_reference`/`consent_date` stay internal and are never returned by the
+API. The migration updates `PEERINGDB` to approved/enabled on its AUP basis
+with `consent_required = false` and moves `c13-peeringdb` to
+`NETWORK_INFRA`/`NETWORK_FACILITIES`; `check-schema.sql` and
+`check-constraints.sql` pin the columns, constraints, seed, and consent gate.
+
 ## Satellite pass reminders and ICS export (migration 0055)
 
 Migration `0055_satellite_pass_watch.sql` extends the existing `watchdogs`

@@ -278,14 +278,14 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
         (
             "c13-peeringdb",
             "PEERINGDB",
-            "GEOSPATIAL",
-            "GEOSPATIAL",
+            "NETWORK_INFRA",
+            "NETWORK_FACILITIES",
             "FETCH_SYNC",
             "HTTP_JSON",
             "service",
             "interval",
             51,
-            false,
+            true,
             true,
             false,
             None,
@@ -1089,12 +1089,12 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
         ),
         (
             "PEERINGDB",
-            "GEOSPATIAL",
+            "NETWORK_INFRA",
             "FREE_NO_KEY",
             true,
-            "pending",
+            "approved",
             "DAILY",
-            false,
+            true,
         ),
         (
             "PKP",
@@ -1313,8 +1313,17 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             .await
             .expect("geospatial source count");
     assert_eq!(
-        geospatial, 3,
-        "the OSM, RIPE Atlas, and pending PeeringDB geospatial sources are seeded"
+        geospatial, 2,
+        "the OSM and RIPE Atlas geospatial sources are seeded"
+    );
+    let network_infra: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM source_catalog WHERE category = 'NETWORK_INFRA'")
+            .fetch_one(&pool)
+            .await
+            .expect("network infrastructure source count");
+    assert_eq!(
+        network_infra, 1,
+        "PeeringDB is seeded as the network infrastructure source"
     );
     let amateur: i64 =
         sqlx::query_scalar("SELECT count(*) FROM source_catalog WHERE category = 'AMATEUR'")
@@ -1595,7 +1604,6 @@ async fn worker_list_defaults_to_category_priority_worker_and_shows_not_yet_run(
             "future-b",
             "osm-overpass-worker",
             "c13-atlas",
-            "c13-peeringdb",
             "aprs",
             "brandmeister",
             "fm-poland",
@@ -1609,6 +1617,7 @@ async fn worker_list_defaults_to_category_priority_worker_and_shows_not_yet_run(
             "lorawan-gateways",
             "meshcore",
             "meshtastic",
+            "c13-peeringdb",
             "efis-spectrum",
             "uke-hotspots-worker",
             "uke-telecom-operators-worker",
@@ -1867,6 +1876,14 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         vec!["efis-spectrum"]
     );
     assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "category=NETWORK_INFRA").await,
+        vec!["c13-peeringdb"]
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "data_category=NETWORK_FACILITIES").await,
+        vec!["c13-peeringdb"]
+    );
+    assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "category=CELLULAR").await,
         vec!["opencellid"]
     );
@@ -1920,7 +1937,6 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
             "satnogs-worker",
             "osm-overpass-worker",
             "c13-atlas",
-            "c13-peeringdb",
             "aprs",
             "fm-poland",
             "sondehub",
@@ -1933,6 +1949,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
             "lorawan-gateways",
             "meshcore",
             "meshtastic",
+            "c13-peeringdb",
             "efis-spectrum",
             "uke-hotspots-worker",
             "uke-telecom-operators-worker",
@@ -1946,7 +1963,6 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         vec![
             "dvref-ysf",
             "openaip-worker",
-            "c13-peeringdb",
             "aprs",
             "gfw-fishing",
             "lorawan-gateways",
@@ -1959,7 +1975,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         list_names(&app, &jar, IP_FILTERS, "enabled=true")
             .await
             .len(),
-        31
+        32
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "q=brand").await,

@@ -2597,8 +2597,10 @@ export interface BtsQualityResponse {
 }
 
 /**
- * One infrastructure source from `/api/infra/v1/sources`. PeeringDB is
- * disabled/pending with `record_count=0` and must stay a notice only.
+ * One infrastructure source from `/api/infra/v1/sources`. PeeringDB is an
+ * approved/enabled `NETWORK_INFRA` catalog entry with `record_count=0` until
+ * snapshots are ingested; `consent_required` is additive catalog metadata and
+ * the internal consent reference is never exposed.
  */
 export interface InfraSource {
   key: string
@@ -2608,6 +2610,7 @@ export interface InfraSource {
   terms_url: string | null
   enabled: boolean
   license_status: string
+  consent_required?: boolean
   data_freshness: string
   last_success_at: string | null
   last_attempt_at: string | null
@@ -2634,6 +2637,7 @@ export interface DataSourceInfo {
   terms_url: string | null
   enabled: boolean
   license_status: string
+  consent_required?: boolean
   data_freshness: string
   last_success_at: string | null
 }

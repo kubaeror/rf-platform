@@ -190,7 +190,7 @@ const WORKER_RUNS_SQL: &str = "\
 ///
 /// `UNCATEGORIZED` is an API fallback for heartbeat-only rows, not a database
 /// catalog value.
-pub const WORKER_CATEGORIES: [&str; 15] = [
+pub const WORKER_CATEGORIES: [&str; 16] = [
     "UKE_PL",
     "UKE_OPEN_DATA",
     "EXTERNAL_STATIC",
@@ -205,11 +205,12 @@ pub const WORKER_CATEGORIES: [&str; 15] = [
     "MARITIME",
     "SPECTRUM",
     "CELLULAR",
+    "NETWORK_INFRA",
     "UNCATEGORIZED",
 ];
 
 /// Data-category labels accepted by `GET /api/v1/admin/workers?data_category=`.
-pub const WORKER_DATA_CATEGORIES: [&str; 23] = [
+pub const WORKER_DATA_CATEGORIES: [&str; 27] = [
     "STATIONS",
     "NETWORK_SITES",
     "REGISTRY",
@@ -232,6 +233,10 @@ pub const WORKER_DATA_CATEGORIES: [&str; 23] = [
     "MARITIME",
     "SPECTRUM",
     "CELL_SITES",
+    "NETWORK_CITIES",
+    "NETWORK_FACILITIES",
+    "NETWORK_ROUTES",
+    "SUBMARINE_CABLES",
     "UNCATEGORIZED",
 ];
 

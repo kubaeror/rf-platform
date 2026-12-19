@@ -26,7 +26,20 @@ Bramka wymaga:
   `license` oraz `attribution` (również dla źródeł wyłączonych);
 - źródło z `license_status = 'approved'` i `auth_mode` z `FREE_KEY`,
   `RESTRICTED` albo `PAID` ma niepusty `api_key_env` (wartość zmiennej nie
-  jest sprawdzana; sekret żyje wyłącznie w runtime).
+  jest sprawdzana; sekret żyje wyłącznie w runtime);
+- źródło z `category = 'NETWORK_INFRA'` ma niepuste `license`,
+  `attribution`, `terms_url` oraz `privacy_review`
+  (reguła `network_requires_license_attribution_terms_privacy`);
+- źródło z `consent_required = true` i `license_status = 'approved'` ma
+  niepusty `consent_reference` oraz ustawione `consent_date`
+  (reguła `consent_required_requires_reference_and_date`).
+
+Migracja `0060_network_source_gate.sql` przenosi `PEERINGDB` do
+`approved`/`enabled` z `consent_required = false` na podstawie AUP
+(niekomercyjne badania i analiza Internetu, wyłącznie oficjalne dzienne
+snapshoty, allowlista pól biznesowych, bez kontaktów i raw). `EUROSTAT_GISCO`
+w kolejnym zadaniu również startuje jako `approved`/`enabled` z
+`consent_required = false` na podstawie licencji GISCO/EuroGeographics.
 
 Historyczne wyjątki seedów, których nie wolno kopiować dla nowych źródeł:
 `MESHTASTIC` jest jedynym dozwolonym wierszem `enabled = true` z
@@ -40,6 +53,47 @@ oraz `attribution = 'Meshtastic MQTT via MeshMap.net (https://meshmap.net/)'`.
 parę wartości — zmiana lub nowa pusta wartość na tym samym kluczu włącza pełną
 bramkę. Każdy inny wiersz, w tym nowy, musi spełniać wszystkie reguły.
 
+## Kategoria `NETWORK_INFRA` i bramka pisemnej zgody (migracja 0060)
+
+Migracja `0060_network_source_gate.sql` rozszerza `source_catalog` o kolumny
+`consent_required boolean NOT NULL DEFAULT false`, `consent_reference text`
+oraz `consent_date date`. `consent_reference` i `consent_date` są dowodem
+wewnętrznym/licencyjnym: żyją wyłącznie w katalogu i repozytorium (migracja,
+testy, runbook), nigdy w API, MVT, UI ani eksportach. Publiczne endpointy
+katalogu mogą zwracać wyłącznie addytywne `consent_required`; nie wolno
+selekcjonować ani serializować `consent_reference`.
+
+- `NETWORK_INFRA` jest dozwoloną kategorią w `source_catalog` i
+  `worker_catalog`; kategorie danych workera obejmują `NETWORK_CITIES`,
+  `NETWORK_FACILITIES`, `NETWORK_ROUTES` i `SUBMARINE_CABLES`.
+- Źródło `NETWORK_INFRA` musi mieć niepuste `license`, `attribution`,
+  `terms_url` i `privacy_review` — zarówno w bazie (constraint
+  `source_catalog_network_meta_chk`), jak i w bramce
+  `scripts/check-source-catalog.sh`. Projekt jest niekomercyjny/badawczy:
+  nie scrapujemy, nie włączamy źródeł bez jasnej podstawy licencyjnej ani nie
+  zapisujemy w repozytorium rzeczywistych danych, snapshotów, surowych
+  payloadów, kontaktów, sekretów ani danych osobowych. Worker pobiera dane w
+  runtime z oficjalnego źródła, minimalizuje pola (allowlista publicznych pól
+  biznesowych) i odrzuca e-maile, telefony, osoby kontaktowe, notatki,
+  adresy, IP, identyfikatory wewnętrzne oraz `raw`.
+- Nowe źródło startuje `enabled = false`, `license_status = 'pending'`; jeśli
+  wymaga pisemnej zgody, ustaw też `consent_required = true` bez
+  `consent_reference`/`consent_date` do czasu jej uzyskania. Przejście na
+  `approved` wymaga jednoczesnego ustawienia obu pól zgody; bramka
+  `consent_required_requires_reference_and_date` i constraint
+  `source_catalog_consent_chk` pilnują tej reguły.
+- Bramkę źródła nadal egzekwuje para `enabled = true AND
+  license_status = 'approved'`; `consent_required` jest dodatkowym dowodem
+  zgody, a nie osobnym przełącznikiem danych. `scripts/tests/test-source-catalog-gate.sh`
+  sprawdza czystą zmigrowaną bazę (w tym `PEERINGDB` i `EUROSTAT_GISCO` jako
+  `approved`/`enabled`/`consent_required = false`) oraz odrzucenie
+  tymczasowego źródła `pending` z `enabled = true`. Test Rust
+  `source_catalog_consent.rs` (uruchamiany z `--ignored` na lokalnej bazie)
+  sprawdza constrainty zgody i metadanych.
+- Przed włączeniem nowego źródła/worker-a przetestuj ingest w trybie
+  `--dry-run` (jeśli worker/ingestor go udostępnia) i upewnij się, że test nie
+  zapisuje danych do bazy ani S3; dopiero potem włącz `enabled = true`.
+
 ## Lista kontrolna
 
 ### 1. Bramka prawna
@@ -48,13 +102,19 @@ bramkę. Każdy inny wiersz, w tym nowy, musi spełniać wszystkie reguły.
       pisemną zgodę, jeśli jest wymagana, i zapisz w `source_catalog`: `key`,
       `name`, `category`, `license`, `attribution` (dokładny tekst),
       `terms_url`, `license_status` (`pending` → `approved` tylko po zgodzie),
-      `privacy_review`, `data_freshness`, `stale_after_secs`,
-      `refresh_interval_secs`, `daily_budget`, `auth_mode`, `api_key_env`.
-      Źródło startuje `enabled = false`.
+      `privacy_review`, `consent_required`, `consent_reference`, `consent_date`,
+      `data_freshness`, `stale_after_secs`, `refresh_interval_secs`,
+      `daily_budget`, `auth_mode`, `api_key_env`. Źródło startuje
+      `enabled = false`.
 - [ ] `license_status = 'approved'` ustawiaj wyłącznie po zapisaniu pisemnej
       zgody albo potwierdzonych warunków licencji w tickecie i PR (link do
       zgody/regulaminu); przy braku zgody pozostaje `pending`, a źródło
-      pozostaje wyłączone (`enabled = false`).
+      pozostaje wyłączone (`enabled = false`). Gdy zgoda pisemna jest
+      wymagana, ustaw `consent_required = true` i przed `approved` zapisz
+      niepusty `consent_reference` (maks. 500 znaków) oraz `consent_date`;
+      constraint `source_catalog_consent_chk` odrzuci `approved` bez tych pól.
+      Dla `NETWORK_INFRA` constraint `source_catalog_network_meta_chk` wymaga
+      niepustych `license`, `attribution`, `terms_url` i `privacy_review`.
 - [ ] `enabled = true` może pojawić się dopiero razem z
       `license_status = 'approved'`; źródło `pending` lub `rejected` nigdy nie
       jest włączone.
@@ -140,7 +200,11 @@ bramkę. Każdy inny wiersz, w tym nowy, musi spełniać wszystkie reguły.
 
 - [ ] `scripts/check-source-catalog.sh` przechodzi lokalnie (`make
       check-source-catalog` lub bezpośrednie uruchomienie), a CI wykonuje krok
-      `Check source catalog gates`.
+      `Check source catalog gates`; `scripts/tests/test-source-catalog.sh` i
+      `scripts/tests/test-source-catalog-gate.sh` przechodzą na lokalnej bazie.
+- [ ] Dla `NETWORK_INFRA` i źródeł z `consent_required = true` sprawdzono
+      constrainty w `scripts/check-constraints.sql` oraz test `--dry-run`
+      ingestu bez zapisu danych.
 - [ ] Pełne CI jest zielone, w tym testy DB, frontendu i docs.
 - [ ] PR zawiera link do zapisanej zgody lub regulaminu/termów oraz
       potwierdzenie `license_status` i `privacy_review`.

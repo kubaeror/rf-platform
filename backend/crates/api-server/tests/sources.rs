@@ -151,7 +151,7 @@ async fn source_list_is_admin_only_and_grouped_by_default(pool: PgPool) {
     );
     assert!(
         names.iter().any(|name| name == "PEERINGDB"),
-        "the disabled pending PeeringDB source is listed: {names:?}"
+        "the approved PeeringDB source is listed: {names:?}"
     );
     assert!(
         names.iter().any(|name| name == "OPENCELLID"),
@@ -263,7 +263,7 @@ async fn source_list_filters_and_sort_are_validated(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         source_names(&body_json(response).await),
-        vec!["OSM", "PEERINGDB", "RIPE_ATLAS"]
+        vec!["OSM", "RIPE_ATLAS"]
     );
 
     let response = get(

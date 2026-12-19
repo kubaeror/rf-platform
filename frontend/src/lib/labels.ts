@@ -282,6 +282,7 @@ const categoryLabels = {
   MARITIME: 'Dane morskie',
   SPECTRUM: 'Widmo',
   CELLULAR: 'Sieci komórkowe',
+  NETWORK_INFRA: 'Infrastruktura sieciowa',
   UNCATEGORIZED: 'Bez kategorii',
 } as const
 
@@ -367,6 +368,10 @@ const workerDataCategoryLabels = {
   MARITIME: 'Dane morskie',
   SPECTRUM: 'Widmo',
   CELL_SITES: 'Stacje bazowe',
+  NETWORK_CITIES: 'Miasta sieciowe',
+  NETWORK_FACILITIES: 'Obiekty infrastruktury sieciowej',
+  NETWORK_ROUTES: 'Trasy sieciowe',
+  SUBMARINE_CABLES: 'Kable podmorskie',
   UNCATEGORIZED: 'Bez kategorii',
 } as const
 

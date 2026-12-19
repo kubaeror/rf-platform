@@ -580,8 +580,8 @@ pub struct SourcesResponse {
 /// One public data-source catalog entry for the About page.
 ///
 /// This is the safe allowlist only: no API-key environment name, bulk URL,
-/// privacy review, confidence, budget, refresh cadence, or auth mode is
-/// selected or serialized.
+/// privacy review, consent reference, confidence, budget, refresh cadence, or
+/// auth mode is selected or serialized.
 #[derive(Debug, Clone, Serialize)]
 pub struct DataSourceInfo {
     pub key: String,
@@ -592,6 +592,7 @@ pub struct DataSourceInfo {
     pub terms_url: Option<String>,
     pub enabled: bool,
     pub license_status: String,
+    pub consent_required: bool,
     pub data_freshness: String,
     pub last_success_at: Option<DateTime<Utc>>,
 }
@@ -1449,9 +1450,11 @@ pub struct AtlasProbe {
 
 /// One infrastructure source and its current availability/freshness.
 ///
-/// PeeringDB is listed with `enabled=false`, `license_status="pending"`, and
-/// `record_count=0`; C13a adds no PeeringDB data or worker. `data_available` is
-/// true only when the source is enabled, approved, and has a current row.
+/// PeeringDB is listed as an approved/enabled `NETWORK_INFRA` catalog entry
+/// with `consent_required=false` and `record_count=0` until its snapshots are
+/// ingested. `data_available` is true only when the source is enabled,
+/// approved, and has a current row. The internal consent reference is never
+/// selected or serialized.
 #[derive(Debug, Clone, Serialize)]
 pub struct InfraSource {
     pub key: String,
@@ -1461,6 +1464,7 @@ pub struct InfraSource {
     pub terms_url: Option<String>,
     pub enabled: bool,
     pub license_status: String,
+    pub consent_required: bool,
     pub data_freshness: String,
     pub last_success_at: Option<DateTime<Utc>>,
     pub last_attempt_at: Option<DateTime<Utc>>,
