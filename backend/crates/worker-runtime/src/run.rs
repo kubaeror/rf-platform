@@ -42,6 +42,7 @@ pub enum WorkerSource {
     EmodnetHa,
     Atlas,
     OpenCellId,
+    GeonamesCities,
 }
 
 impl WorkerSource {
@@ -75,6 +76,7 @@ impl WorkerSource {
             Self::EmodnetHa => "emodnet-human-activities",
             Self::Atlas => "c13-atlas",
             Self::OpenCellId => "opencellid",
+            Self::GeonamesCities => "geonames-cities-europe",
         }
     }
 
@@ -108,6 +110,7 @@ impl WorkerSource {
             Self::EmodnetHa => "EMODNET_HA",
             Self::Atlas => "RIPE_ATLAS",
             Self::OpenCellId => "OPENCELLID",
+            Self::GeonamesCities => "GEONAMES",
         }
     }
 
@@ -140,6 +143,7 @@ impl WorkerSource {
             Self::EmodnetHa => Duration::from_secs(604_800),
             Self::Atlas => Duration::from_secs(86_400),
             Self::OpenCellId => Duration::from_secs(86_400),
+            Self::GeonamesCities => Duration::from_secs(604_800),
         }
     }
 
@@ -164,7 +168,8 @@ impl WorkerSource {
             | Self::EmodnetHabitats
             | Self::EmodnetHa
             | Self::Atlas
-            | Self::OpenCellId => Duration::from_secs(3_600),
+            | Self::OpenCellId
+            | Self::GeonamesCities => Duration::from_secs(3_600),
             Self::UkeDab | Self::UkeDvb => Duration::from_secs(86_400),
             _ => self.interval(),
         }
@@ -350,6 +355,7 @@ async fn run_inner(
             WorkerSource::EmodnetHa => crate::sources::emodnet_ha::run(pool, &policy).await,
             WorkerSource::Atlas => crate::sources::atlas::run(pool, &policy).await,
             WorkerSource::OpenCellId => crate::sources::opencellid::run(pool, &policy).await,
+            WorkerSource::GeonamesCities => crate::sources::geonames::run(pool, &policy).await,
         }
     })
     .await?;

@@ -6,6 +6,7 @@ pub mod celestrak;
 pub mod emodnet_bathymetry;
 pub mod emodnet_ha;
 pub mod emodnet_habitats;
+pub mod geonames;
 pub mod gios_air_quality;
 pub mod http_cache;
 pub mod lorawan;

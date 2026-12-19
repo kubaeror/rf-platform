@@ -102,6 +102,7 @@ fn parse_source(raw: &str) -> Result<WorkerSource> {
         "emodnet-human-activities" => Ok(WorkerSource::EmodnetHa),
         "c13-atlas" => Ok(WorkerSource::Atlas),
         "opencellid" => Ok(WorkerSource::OpenCellId),
+        "geonames-cities-europe" => Ok(WorkerSource::GeonamesCities),
         other => anyhow::bail!("unsupported WORKER_SOURCE {other:?}"),
     }
 }
@@ -231,6 +232,17 @@ mod tests {
         assert_eq!(source.worker_name(), "opencellid");
         assert_eq!(source.source_key(), "OPENCELLID");
         assert_eq!(source.interval().as_secs(), 86_400);
+        assert_eq!(source.retry_interval().as_secs(), 3_600);
+    }
+
+    #[test]
+    fn geonames_cli_name_maps_to_the_worker_and_source() {
+        let source = parse_source(" GEONAMES-CITIES-EUROPE ")
+            .expect("geonames-cities-europe is a known source");
+        assert_eq!(source, WorkerSource::GeonamesCities);
+        assert_eq!(source.worker_name(), "geonames-cities-europe");
+        assert_eq!(source.source_key(), "GEONAMES");
+        assert_eq!(source.interval().as_secs(), 604_800);
         assert_eq!(source.retry_interval().as_secs(), 3_600);
     }
 
