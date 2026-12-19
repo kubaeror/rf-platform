@@ -40,6 +40,7 @@ const STATIC_ENTRIES: readonly StaticSearchEntry[] = [
     to: `/open-data/${section.id}`,
     group: 'pages' as const,
   })),
+  { id: 'page-network', label: 'Sieć i miasta', to: '/network', group: 'pages' },
   { id: 'page-analytics', label: 'Pokrycie', to: '/analytics', group: 'pages' },
   { id: 'page-changes', label: 'Zmiany', to: '/changes', group: 'pages' },
   { id: 'page-export', label: 'Zrzut danych', to: '/export', group: 'pages' },

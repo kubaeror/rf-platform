@@ -106,6 +106,11 @@ const ExportPolicyPage = lazy(() =>
     default: module.ExportPolicyPage,
   })),
 )
+const NetworkPage = lazy(() =>
+  import('@/features/network/NetworkPage').then((module) => ({
+    default: module.NetworkPage,
+  })),
+)
 const OpenDataLayout = lazy(() =>
   import('@/features/open-data/OpenDataLayout').then((module) => ({
     default: module.OpenDataLayout,
@@ -509,6 +514,10 @@ export const appRoutes: RouteObject[] = [
                   },
                 ],
               },
+              pageRoute('/network', <NetworkPage />, {
+                title: 'Sieć i miasta',
+                breadcrumb: 'Sieć i miasta',
+              }),
               pageRoute('/bts', <BtsPage />, {
                 title: 'BTS — stacje bazowe',
                 breadcrumb: 'BTS',

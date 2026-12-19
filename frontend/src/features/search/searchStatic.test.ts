@@ -26,6 +26,7 @@ describe('searchStatic', () => {
         '/open-data/maritime',
         '/open-data/atlas',
         '/open-data/external',
+        '/network',
         '/analytics',
         '/changes',
         '/export',
@@ -41,6 +42,9 @@ describe('searchStatic', () => {
     expect(paths).toContain('/settings')
     expect(paths.some((path) => path.startsWith('/admin'))).toBe(false)
     expect(results.find((item) => item.to === '/')?.label).toBe('Pulpit')
+    expect(results.find((item) => item.to === '/network')?.label).toBe(
+      'Sieć i miasta',
+    )
     expect(results.find((item) => item.to === '/open-data/dab')?.label).toBe(
       'Radiofonia DAB+',
     )

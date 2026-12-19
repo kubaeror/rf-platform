@@ -675,6 +675,42 @@ const eventTypeLabels = {
   ...WATCHDOG_EVENT_LABELS,
 } as const
 
+const networkFacilityTypeLabels = {
+  DATACENTER: 'Centrum danych',
+  COLOCATION: 'Kolokacja',
+  IXP_FACILITY: 'Obiekt IXP',
+  OTHER: 'Inny obiekt',
+} as const
+
+const networkStatusLabels = {
+  ACTIVE: 'Aktywne',
+  PLANNED: 'Planowane',
+  DECOMMISSIONED: 'Wycofane',
+  UNKNOWN: 'Nieznane',
+} as const
+
+const networkBoundaryTypeLabels = {
+  ADMIN: 'Granica administracyjna',
+  URBAN_AREA: 'Obszar miejski',
+  METRO: 'Obszar metropolitalny',
+  MUNICIPALITY: 'Gmina',
+} as const
+
+const networkOperatorTypeLabels = {
+  NETWORK: 'Sieć',
+  ISP: 'Dostawca internetu',
+  IXP: 'IXP',
+  FACILITY_OPERATOR: 'Operator obiektu',
+  CARRIER: 'Operator transmisji',
+  OTHER: 'Inny',
+} as const
+
+const networkLocationPrecisionLabels = {
+  EXACT_PUBLIC: 'Dokładna publiczna',
+  CITY: 'Miasto',
+  UNKNOWN: 'Nieznana',
+} as const
+
 const atlasTagLabels = {
   anchor: 'Kotwica',
   'system:anchor': 'Kotwica systemowa',
@@ -755,6 +791,11 @@ export const LABEL_GROUPS = {
   numberingService: numberingServiceLabels,
   numberingZone: numberingZoneLabels,
   openDataSource: openDataSourceLabels,
+  networkFacilityType: networkFacilityTypeLabels,
+  networkStatus: networkStatusLabels,
+  networkBoundaryType: networkBoundaryTypeLabels,
+  networkOperatorType: networkOperatorTypeLabels,
+  networkLocationPrecision: networkLocationPrecisionLabels,
 } as const satisfies Record<string, Readonly<Record<string, string>>>
 
 export type LabelGroup = keyof typeof LABEL_GROUPS
