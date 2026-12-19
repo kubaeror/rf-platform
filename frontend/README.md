@@ -17,6 +17,7 @@ npm run dev        # Vite dev server on http://localhost:5173
 npm run build      # type-check and produce static assets in dist/
 npm run preview    # serve the production build
 npm run size       # enforce gzip bundle budgets (entry, map+worker, CSS, fonts, total)
+npm run test:size-budget # node:test coverage of the bundle budget checker
 npm run lighthouse # Lighthouse CI on fixture /login, /map, /bts (desktop + mobile)
 npm run lint       # ESLint + jsx-a11y + colour-token restrictions
 npm run typecheck  # tsc --noEmit
@@ -27,9 +28,14 @@ npx playwright test # fixture app/axe/visual suite (desktop, tablet, mobile)
 `npm run size` requires a fresh `npm run build` (it reads
 `dist/.vite/manifest.json` and emitted `dist/assets/`). It counts the MapLibre
 `maplibre-gl-worker-*.js` asset and the two WOFF2 fonts, fails if an unexpected
-font subset is emitted, and enforces gzip budgets: entry JS <= 180 KB, MapLibre
-chunk + worker <= 500 KB, CSS <= 60 KB, fonts <= 60 KB, total JS + worker <=
-1100 KB (baseline ~873 KB including the worker; see the script comments).
+font subset is emitted, and enforces gzip budgets: entry JS <= 220 KB, MapLibre
+chunk + worker <= 700 KB, CSS <= 90 KB, fonts <= 60 KB, total JS + worker <=
+1600 KB (measured baseline 179.6/452.3/27.3/57.7/1027.5 KB; see the script
+comments). These limits were raised on 2026-12-18 from 180/500/60/60/1100 KB
+for the planned lazy `/network` views, new map layers, and dependency-free
+charts/SVG; fonts stay at 60 KB, MapLibre must stay in the lazy `/map` chunk,
+and Lighthouse/axe/overflow gates are unchanged. `npm run test:size-budget`
+runs the `node:test` suite for the checker.
 
 `npm run lighthouse` builds the fixture bundle once with
 `VITE_FIXTURE_MODE=true`, then starts the deterministic fixture server for each

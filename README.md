@@ -425,9 +425,9 @@ still renders but API requests return `502`.
 | `cd frontend && npm run lighthouse` | Build the fixture bundle once and run Lighthouse CI against fixture `/login`, `/map`, and `/bts` in desktop and mobile profiles. |
 
 `make frontend-size` needs a fresh `make frontend-build` because it reads
-`frontend/dist/.vite/manifest.json`; budgets cover entry JS (180 KB gzip),
-MapLibre chunk + worker (500 KB), CSS (60 KB), latin/latin-ext WOFF2 fonts
-(60 KB), and total JS + worker (1100 KB). `npm run lighthouse` builds the
+`frontend/dist/.vite/manifest.json`; budgets cover entry JS (220 KB gzip),
+MapLibre chunk + worker (700 KB), CSS (90 KB), latin/latin-ext WOFF2 fonts
+(60 KB), and total JS + worker (1600 KB). `npm run lighthouse` builds the
 fixture bundle once with `VITE_FIXTURE_MODE=true`, then starts the
 deterministic fixture server for the desktop and mobile profiles and audits
 `/login`, `/map`, and `/bts` (three runs, median assertions). It falls back to
@@ -1028,15 +1028,26 @@ Git and must never be committed.
 
 | Chunk | Budget |
 | --- | --- |
-| Entry JS (static imports) | 180 KB |
-| Map chunk + worker JS | 500 KB |
-| CSS | 60 KB |
+| Entry JS (static imports) | 220 KB |
+| Map chunk + worker JS | 700 KB |
+| CSS | 90 KB |
 | Fonts (latin + latin-ext WOFF2) | 60 KB |
-| Total JS + worker | 1100 KB |
+| Total JS + worker | 1600 KB |
 
-The total includes every route chunk and counts the MapLibre worker once. It
-was raised to 1100 KB after the UI rebuild; the map chunk keeps its tighter
-500 KB budget, and the total remains an alert against unbounded growth.
+The total includes every route chunk and counts the MapLibre worker once. On
+2026-12-18 the budgets were explicitly raised from 180/500/60/60/1100 KB to
+220/700/90/60/1600 KB (entry +40 KB, map +200 KB, CSS +30 KB, total +500 KB)
+for the planned lazy `/network` views (ASN/routing, coverage, throughput/
+outages, history, admin), new map layers (`network-performance`,
+`network-coverage`, `network-asn-presence`, `network-outage-events`,
+`path-highlight`), and dependency-free charts/SVG. The measured baseline at
+that time was 179.6 KB entry, 452.3 KB map chunk + worker, 27.3 KB CSS,
+57.7 KB fonts, and 1027.5 KB total, so the raise is headroom for planned
+features rather than catching existing debt. Fonts stay at 60 KB until a new
+subset is justified by a separate PR with measurements. No new heavy
+map/chart/UI dependency may be added, MapLibre must stay in the lazy `/map`
+chunk, and these budgets do not replace the Lighthouse, axe, or overflow
+gates.
 
 Lighthouse CI audits fixture `/login`, `/map`, and `/bts` on desktop and mobile
 with three runs per URL and median assertions. Accessibility (and the listed

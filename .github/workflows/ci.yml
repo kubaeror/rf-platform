@@ -128,6 +128,9 @@ jobs:
       - name: Check bundle budgets
         run: npm run size
 
+      - name: Test bundle budget checker
+        run: npm run test:size-budget
+
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
 
