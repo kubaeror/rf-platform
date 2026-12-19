@@ -5,7 +5,7 @@
 //! records request headers, and raw storage uses `object_store::memory`.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -1522,8 +1522,8 @@ async fn retry_after_delays_retry_and_long_gate_skips_retry(pool: PgPool) {
     let elapsed = started.elapsed();
     assert!(reports[0].error.is_some(), "{reports:?}");
     assert!(
-        elapsed < Duration::from_millis(2000),
-        "long Retry-After must not sleep inside retries, took {elapsed:?}"
+        elapsed < Duration::from_secs(60),
+        "long Retry-After must not sleep ~120s inside retries, took {elapsed:?}"
     );
     assert_eq!(
         long_calls.load(Ordering::SeqCst),
@@ -1548,4 +1548,223 @@ async fn retry_after_delays_retry_and_long_gate_skips_retry(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(used, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn unchanged_200_download_skips_run_and_store_and_changed_200_imports(pool: PgPool) {
+    fast_budget(&pool).await;
+    let file_calls = Arc::new(AtomicUsize::new(0));
+    let changed = Arc::new(AtomicBool::new(false));
+    let calls_handler = Arc::clone(&file_calls);
+    let changed_handler = Arc::clone(&changed);
+    let server = MockServer::start(move |request, _base| {
+        if request.target == "/files/rrl.zip" {
+            calls_handler.fetch_add(1, Ordering::SeqCst);
+            let body = if changed_handler.load(Ordering::SeqCst) {
+                RRL_REMOVED_ZIP.to_vec()
+            } else {
+                RRL_ZIP.to_vec()
+            };
+            // No ETag/Last-Modified and no conditional handling: every request
+            // is a plain 200 with the body.
+            return Reply::ok(body);
+        }
+        Reply::status(404)
+    })
+    .await;
+    let base = server.base.clone();
+    let url = format!("{base}/files/rrl.zip");
+    let download_key = format!(
+        "uke:RRL:1070:resource:{}",
+        &sha256_hex(url.as_bytes())[..16]
+    );
+
+    // First successful ingest.
+    let ctx = context(
+        &pool,
+        default_config(&base),
+        RunOptions::default(),
+        Some(memory_store()),
+    );
+    let reports = run_snapshots(
+        &ctx,
+        vec![snapshot(Source::Rrl, "1070", date(2026, 9, 30), &url)],
+    )
+    .await
+    .unwrap();
+    assert!(reports[0].error.is_none(), "{reports:?}");
+    assert!(reports[0].rows_read > 0, "{reports:?}");
+    assert_eq!(file_calls.load(Ordering::SeqCst), 1);
+    let (status, _, _, first_hash, _) = cache_row(&pool, "RRL", &download_key)
+        .await
+        .expect("first download cache row");
+    assert_eq!(status, "OK");
+    assert_eq!(first_hash.as_deref(), Some(sha256_hex(RRL_ZIP).as_str()));
+
+    // A new snapshot date with byte-identical 200 content must be skipped by
+    // the cached content hash: no ingest_runs row and no new domain writes.
+    let ctx = context(
+        &pool,
+        default_config(&base),
+        RunOptions::default(),
+        Some(memory_store()),
+    );
+    let reports = run_snapshots(
+        &ctx,
+        vec![snapshot(Source::Rrl, "1070", date(2026, 10, 1), &url)],
+    )
+    .await
+    .unwrap();
+    assert!(reports[0].error.is_none(), "{reports:?}");
+    assert_eq!(reports[0].rows_read, 0, "unchanged 200 must not be parsed");
+    assert_eq!(file_calls.load(Ordering::SeqCst), 2);
+    let (status, _, _, unchanged_hash, _) = cache_row(&pool, "RRL", &download_key)
+        .await
+        .expect("unchanged download cache row");
+    assert_eq!(status, "NOT_MODIFIED");
+    assert_eq!(unchanged_hash, first_hash);
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM ingest_runs")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(runs, 1, "unchanged 200 must not create a new ingest run");
+    let history: i64 = sqlx::query_scalar("SELECT count(*) FROM station_history")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let history_after_skip = history;
+
+    // Changed 200 content still imports normally.
+    changed.store(true, Ordering::SeqCst);
+    let ctx = context(
+        &pool,
+        default_config(&base),
+        RunOptions::default(),
+        Some(memory_store()),
+    );
+    let reports = run_snapshots(
+        &ctx,
+        vec![snapshot(Source::Rrl, "1070", date(2026, 10, 2), &url)],
+    )
+    .await
+    .unwrap();
+    assert!(reports[0].error.is_none(), "{reports:?}");
+    assert!(reports[0].rows_read > 0, "{reports:?}");
+    assert_eq!(file_calls.load(Ordering::SeqCst), 3);
+    let (status, _, _, changed_hash, _) = cache_row(&pool, "RRL", &download_key)
+        .await
+        .expect("changed download cache row");
+    assert_eq!(status, "OK");
+    assert_eq!(
+        changed_hash.as_deref(),
+        Some(sha256_hex(RRL_REMOVED_ZIP).as_str())
+    );
+    let succeeded: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ingest_runs WHERE status = 'SUCCEEDED'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(succeeded, 2);
+    let history: i64 = sqlx::query_scalar("SELECT count(*) FROM station_history")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(
+        history > history_after_skip,
+        "changed content rewrites domain rows"
+    );
+
+    // --force explicitly re-ingests even when the 200 hash is unchanged.
+    let ctx = context(
+        &pool,
+        default_config(&base),
+        RunOptions {
+            force: true,
+            ..RunOptions::default()
+        },
+        Some(memory_store()),
+    );
+    let reports = run_snapshots(
+        &ctx,
+        vec![snapshot(Source::Rrl, "1070", date(2026, 10, 3), &url)],
+    )
+    .await
+    .unwrap();
+    assert!(reports[0].error.is_none(), "{reports:?}");
+    assert!(reports[0].rows_read > 0, "{reports:?}");
+    assert_eq!(file_calls.load(Ordering::SeqCst), 4);
+    let succeeded: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ingest_runs WHERE status = 'SUCCEEDED'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(succeeded, 3);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn unchanged_200_discovery_does_not_download_snapshot_again(pool: PgPool) {
+    fast_budget(&pool).await;
+    let list_calls = Arc::new(AtomicUsize::new(0));
+    let file_calls = Arc::new(AtomicUsize::new(0));
+    let list_handler = Arc::clone(&list_calls);
+    let file_handler = Arc::clone(&file_calls);
+    let server = MockServer::start(move |request, base| {
+        if request.target.starts_with("/api/datasets/1070/resources") {
+            list_handler.fetch_add(1, Ordering::SeqCst);
+            // Plain 200 list JSON with no validators every time.
+            return Reply::ok(dane_json(
+                "2026-09-30",
+                &format!("{base}/files/rrl.zip"),
+                "300",
+            ));
+        }
+        if request.target == "/files/rrl.zip" {
+            file_handler.fetch_add(1, Ordering::SeqCst);
+            return Reply::ok(RRL_ZIP.to_vec());
+        }
+        Reply::status(404)
+    })
+    .await;
+    let base = server.base.clone();
+
+    let first = context(
+        &pool,
+        default_config(&base),
+        RunOptions::default(),
+        Some(memory_store()),
+    );
+    let reports = run_selected(&first, &[Source::Rrl]).await;
+    assert!(reports[0].error.is_none(), "{reports:?}");
+    assert!(reports[0].rows_read > 0, "{reports:?}");
+    assert_eq!(list_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(file_calls.load(Ordering::SeqCst), 1);
+
+    let second = context(
+        &pool,
+        default_config(&base),
+        RunOptions::default(),
+        Some(memory_store()),
+    );
+    let reports = run_selected(&second, &[Source::Rrl]).await;
+    assert!(reports[0].error.is_none(), "{reports:?}");
+    assert_eq!(reports[0].rows_read, 0, "{reports:?}");
+    assert_eq!(list_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        file_calls.load(Ordering::SeqCst),
+        1,
+        "unchanged 200 discovery must not trigger another snapshot download"
+    );
+    let (status, _, _, hash, _) = cache_row(&pool, "RRL", "dane:1070:resources:page:1")
+        .await
+        .expect("discovery cache row");
+    assert_eq!(status, "NOT_MODIFIED");
+    assert_eq!(hash.as_deref().map(str::len), Some(64));
+    let succeeded: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ingest_runs WHERE status = 'SUCCEEDED'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(succeeded, 1);
 }

@@ -158,6 +158,7 @@ impl HttpClient {
                     etag: None,
                     last_modified: None,
                 },
+                false,
             )
             .await?
         {
@@ -191,6 +192,31 @@ impl HttpClient {
         url: &str,
         conditional: bool,
     ) -> Result<CachedBytes> {
+        self.get_cached_bytes_inner(source_key, request_key, url, conditional, false)
+            .await
+    }
+
+    /// Cache-aware GET that ignores the stored content hash and always
+    /// returns a fresh 200 body for explicit `--force` re-ingestion.
+    pub async fn get_cached_bytes_force(
+        &self,
+        source_key: &str,
+        request_key: &str,
+        url: &str,
+        conditional: bool,
+    ) -> Result<CachedBytes> {
+        self.get_cached_bytes_inner(source_key, request_key, url, conditional, true)
+            .await
+    }
+
+    async fn get_cached_bytes_inner(
+        &self,
+        source_key: &str,
+        request_key: &str,
+        url: &str,
+        conditional: bool,
+        bypass_content_hash: bool,
+    ) -> Result<CachedBytes> {
         let headers = match (&self.pool, conditional) {
             (Some(pool), true) => conditional_headers(pool, source_key, request_key)
                 .await
@@ -200,8 +226,34 @@ impl HttpClient {
                 last_modified: None,
             },
         };
-        self.fetch(url, Some((source_key, request_key)), headers)
-            .await
+        self.fetch(
+            url,
+            Some((source_key, request_key)),
+            headers,
+            bypass_content_hash,
+        )
+        .await
+    }
+
+    async fn cached_content_sha256(
+        &self,
+        source_key: &str,
+        request_key: &str,
+    ) -> Result<Option<String>> {
+        let Some(pool) = &self.pool else {
+            return Ok(None);
+        };
+        sqlx::query_scalar::<_, String>(
+            "SELECT content_sha256 FROM fetch_cache \
+             WHERE source_key = $1 AND request_key = $2 \
+               AND content_sha256 IS NOT NULL \
+               AND status IN ('OK', 'NOT_MODIFIED')",
+        )
+        .bind(source_key)
+        .bind(request_key)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| IngestError::Cache(format!("fetch cache hash lookup failed: {error}")))
     }
 
     async fn fetch(
@@ -209,6 +261,7 @@ impl HttpClient {
         url: &str,
         cache_key: Option<(&str, &str)>,
         conditional_headers: ConditionalHeaders,
+        bypass_content_hash: bool,
     ) -> Result<CachedBytes> {
         let display_url = redacted_url(url);
         let mut attempt = 0u32;
@@ -367,12 +420,33 @@ impl HttpClient {
                     Ok(None) => {
                         let bytes = body.freeze();
                         if let Some((source_key, request_key)) = cache_key {
+                            let content_sha256 = sha256_hex(&bytes);
+                            if !bypass_content_hash
+                                && self
+                                    .cached_content_sha256(source_key, request_key)
+                                    .await?
+                                    .as_deref()
+                                    == Some(content_sha256.as_str())
+                            {
+                                if let Some(pool) = &self.pool {
+                                    record_not_modified(pool, source_key, request_key, Utc::now())
+                                        .await
+                                        .map_err(cache_error)?;
+                                }
+                                self.memory.lock().expect("HTTP cache lock").insert(
+                                    (source_key.to_string(), request_key.to_string()),
+                                    bytes.clone(),
+                                );
+                                return Ok(CachedBytes::NotModified {
+                                    cached_body: Some(bytes),
+                                });
+                            }
                             let meta = CacheMeta {
                                 source_key: source_key.to_string(),
                                 request_key: request_key.to_string(),
                                 etag,
                                 last_modified,
-                                content_sha256: sha256_hex(&bytes),
+                                content_sha256,
                             };
                             self.memory.lock().expect("HTTP cache lock").insert(
                                 (source_key.to_string(), request_key.to_string()),

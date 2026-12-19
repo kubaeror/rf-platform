@@ -848,11 +848,16 @@ async fn fetch_snapshot(ctx: &IngestContext, snapshot: &Snapshot) -> Result<Fetc
     let source_key = snapshot.source.as_str();
     let request_key =
         download_request_key(source_key, &snapshot.dataset_id, &snapshot.resource_url);
-    match ctx
-        .http
-        .get_cached_bytes(source_key, &request_key, &snapshot.resource_url, true)
-        .await?
-    {
+    let first = if ctx.options.force {
+        ctx.http
+            .get_cached_bytes_force(source_key, &request_key, &snapshot.resource_url, true)
+            .await?
+    } else {
+        ctx.http
+            .get_cached_bytes(source_key, &request_key, &snapshot.resource_url, true)
+            .await?
+    };
+    match first {
         CachedBytes::Modified { bytes, meta } => Ok(FetchSnapshot::Downloaded(FetchedSnapshot {
             bytes,
             cache: meta,
@@ -862,11 +867,11 @@ async fn fetch_snapshot(ctx: &IngestContext, snapshot: &Snapshot) -> Result<Fetc
                 return Ok(FetchSnapshot::NotModified);
             }
             // --force still sends the conditional request first; when it gets
-            // a 304 it re-fetches unconditionally to obtain the body and repeat
-            // the explicit PUT/ingest.
+            // a 304 it re-fetches unconditionally (ignoring the content hash)
+            // to obtain the body and repeat the explicit PUT/ingest.
             match ctx
                 .http
-                .get_cached_bytes(source_key, &request_key, &snapshot.resource_url, false)
+                .get_cached_bytes_force(source_key, &request_key, &snapshot.resource_url, false)
                 .await?
             {
                 CachedBytes::Modified { bytes, meta } => {
