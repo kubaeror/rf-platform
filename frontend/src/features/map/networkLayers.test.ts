@@ -182,6 +182,18 @@ describe('networkLayerLegend', () => {
     expect(text).toContain('populacj')
     expect(text).toContain('obiekt')
     expect(text).toContain('typu granicy')
+    expect(text).toContain('Granica administracyjna')
+    expect(text).toContain('Obszar miejski')
+    expect(text).toContain('Obszar metropolitalny')
+    expect(text).toContain('Gmina')
+    for (const rawCode of [
+      'ADMIN',
+      'URBAN_AREA',
+      'METRO',
+      'MUNICIPALITY',
+    ]) {
+      expect(text).not.toContain(rawCode)
+    }
     expect(text).toContain('7')
     expect(text).toContain('5')
     expect(text).toContain('4')

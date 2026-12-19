@@ -107,6 +107,19 @@ describe('MapLegends', () => {
     expect(legend).toHaveTextContent('Granice miast / obszary miejskie')
     expect(legend).toHaveTextContent('Punkty wymiany (IXP)')
     expect(legend).toHaveTextContent('typu granicy')
+    expect(legend).toHaveTextContent('Granica administracyjna')
+    expect(legend).toHaveTextContent('Obszar miejski')
+    expect(legend).toHaveTextContent('Obszar metropolitalny')
+    expect(legend).toHaveTextContent('Gmina')
+    const legendText = legend.textContent ?? ''
+    for (const rawCode of [
+      'ADMIN',
+      'URBAN_AREA',
+      'METRO',
+      'MUNICIPALITY',
+    ]) {
+      expect(legendText).not.toContain(rawCode)
+    }
     expect(legend).toHaveTextContent('Deklarowana pojemność portów IXP')
     expect(legend).toHaveTextContent(NETWORK_DATA_INCOMPLETE_NOTE)
     expect(legend).toHaveTextContent('GeoNames')

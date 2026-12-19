@@ -2,6 +2,7 @@ import {
   DECLARED_IXP_CAPACITY_NOTE,
   EUROSTAT_GISCO_BOUNDARY_ATTRIBUTION,
   PEERINGDB_ATTRIBUTION_NOTE,
+  boundaryTypeLabel,
 } from '@/features/network/network'
 
 import { getMapPalette, type MapPalette } from './mapPalette'
@@ -136,7 +137,11 @@ export function networkLayerLegend(
         },
       ],
       notes: [
-        'Typy granic: ADMIN, URBAN_AREA, METRO, MUNICIPALITY; warstwa widoczna od poziomu zbliżenia 5.',
+        `Typy granic: ${(
+          ['ADMIN', 'URBAN_AREA', 'METRO', 'MUNICIPALITY'] as const
+        )
+          .map((code) => boundaryTypeLabel(code))
+          .join(', ')}; warstwa widoczna od poziomu zbliżenia 5.`,
       ],
     },
     {
