@@ -695,6 +695,71 @@ async fn websdr_304_stays_online_and_cache_tracks_per_receiver(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn websdr_errors_redact_receiver_url_tokens(pool: PgPool) {
+    configure_source(&pool, "WEBSDR", 0, 10).await;
+    let receiver_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO web_sdr_receivers (name, url, status, is_active, sdr_type)
+         VALUES ('Token receiver', $1, 'UNKNOWN', true, 'OTHER')
+         RETURNING id",
+    )
+    .bind("http://127.0.0.1:9/sdr?token=super-secret")
+    .fetch_one(&pool)
+    .await
+    .expect("receiver row");
+    let ctx = context(
+        pool.clone(),
+        config(&[
+            ("WEBSDR_ALLOW_PRIVATE", "true"),
+            ("LIVE_WEBSDR_TIMEOUT_SECS", "1"),
+        ]),
+    );
+
+    let stats = web_sdr::run_once(&ctx).await.expect("failing check");
+    assert_eq!(
+        stats,
+        RunStats {
+            seen: 1,
+            changed: 1
+        }
+    );
+    let (status, receiver_error, receiver_check_error, freshness_error): (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT r.status, r.last_error,
+                (SELECT c.error FROM web_sdr_checks c
+                 WHERE c.receiver_id = r.id ORDER BY c.id DESC LIMIT 1),
+                (SELECT f.last_error FROM source_freshness f
+                 WHERE f.source_key = 'WEBSDR')
+         FROM web_sdr_receivers r WHERE r.id = $1",
+    )
+    .bind(receiver_id)
+    .fetch_one(&pool)
+    .await
+    .expect("receiver errors");
+    assert_eq!(status, "OFFLINE");
+    for message in [receiver_error, receiver_check_error, freshness_error] {
+        let message = message.expect("stored error message");
+        assert!(
+            message.contains("127.0.0.1:9/sdr"),
+            "the redacted receiver URL should stay readable: {message}"
+        );
+        assert!(
+            !message.contains("super-secret"),
+            "receiver URL query token leaked into errors/DB: {message}"
+        );
+    }
+    let (cache_status, _, _, _, _) =
+        fetch_cache_row(&pool, "WEBSDR", &web_sdr::request_key(receiver_id))
+            .await
+            .expect("cache row");
+    assert_eq!(cache_status, "ERROR");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn websdr_timeout_marks_offline_and_records_error(pool: PgPool) {
     configure_source(&pool, "WEBSDR", 0, 10).await;
     let (base, server) = serve(vec![

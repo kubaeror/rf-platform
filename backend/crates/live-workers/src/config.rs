@@ -331,9 +331,15 @@ impl fmt::Debug for Config {
             .field("user_agent", &self.user_agent)
             .field("http_timeout", &self.http_timeout)
             .field("brandmeister_interval", &self.brandmeister_interval)
-            .field("brandmeister_url", &self.brandmeister_url)
+            .field(
+                "brandmeister_url",
+                &crate::redact::redacted_url(&self.brandmeister_url),
+            )
             .field("fm_poland_interval", &self.fm_poland_interval)
-            .field("fm_poland_url", &self.fm_poland_url)
+            .field(
+                "fm_poland_url",
+                &crate::redact::redacted_url(&self.fm_poland_url),
+            )
             .field(
                 "fm_poland_allow_insecure_http",
                 &self.fm_poland_allow_insecure_http,
@@ -347,7 +353,10 @@ impl fmt::Debug for Config {
             .field("sondehub_topic", &self.sondehub_topic)
             .field("sondehub_max_reconnect", &self.sondehub_max_reconnect)
             .field("sondehub_once", &self.sondehub_once)
-            .field("sondehub_presigned_url", &self.sondehub_presigned_url)
+            .field(
+                "sondehub_presigned_url",
+                &crate::redact::redacted_url(&self.sondehub_presigned_url),
+            )
             .field("aprs_enabled", &self.aprs_enabled)
             .field("aprs_server", &self.aprs_server)
             .field("aprs_fallback_server", &self.aprs_fallback_server)
@@ -371,11 +380,17 @@ impl fmt::Debug for Config {
             .field("meshtastic_enabled", &self.meshtastic_enabled)
             .field("meshtastic_interval", &self.meshtastic_interval)
             .field("meshtastic_max_bytes", &self.meshtastic_max_bytes)
-            .field("meshtastic_url", &self.meshtastic_url)
+            .field(
+                "meshtastic_url",
+                &crate::redact::redacted_url(&self.meshtastic_url),
+            )
             .field("meshcore_enabled", &self.meshcore_enabled)
             .field("meshcore_interval", &self.meshcore_interval)
             .field("meshcore_max_bytes", &self.meshcore_max_bytes)
-            .field("meshcore_url", &self.meshcore_url)
+            .field(
+                "meshcore_url",
+                &crate::redact::redacted_url(&self.meshcore_url),
+            )
             .field(
                 "mesh_position_retention_days",
                 &self.mesh_position_retention_days,
@@ -1103,6 +1118,48 @@ mod tests {
         let debug = format!("{config:?}");
         assert!(debug.contains("<redacted>"));
         assert!(!debug.contains("db-password"));
+    }
+
+    #[test]
+    fn debug_redacts_endpoint_urls_and_query_tokens() {
+        let config = Config::from_lookup(lookup_from(&[
+            (
+                "LIVE_BRANDMEISTER_URL",
+                "https://api.brandmeister.example/v2/device?repeater=true&token=bm-secret",
+            ),
+            (
+                "LIVE_FM_POLAND_URL",
+                "https://reflector.fm-poland.example/api/?token=fm-secret",
+            ),
+            (
+                "SONDEHUB_PRESIGNED_URL",
+                "https://api.sondehub.example/sondes/websocket?token=sh-secret",
+            ),
+        ]))
+        .expect("config");
+
+        let debug = format!("{config:?}");
+        for secret in [
+            "bm-secret",
+            "fm-secret",
+            "sh-secret",
+            "repeater=true",
+            "token=",
+        ] {
+            assert!(!debug.contains(secret), "Debug leaked {secret}: {debug}");
+        }
+        assert!(
+            debug.contains("https://api.brandmeister.example/v2/device"),
+            "{debug}"
+        );
+        assert!(
+            debug.contains("https://reflector.fm-poland.example/api/"),
+            "{debug}"
+        );
+        assert!(
+            debug.contains("https://api.sondehub.example/sondes/websocket"),
+            "{debug}"
+        );
     }
 
     #[test]

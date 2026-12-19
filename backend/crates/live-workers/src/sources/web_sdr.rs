@@ -966,6 +966,7 @@ async fn record_cache_outcome(
                 .error
                 .as_deref()
                 .unwrap_or("WebSDR check failed");
+            let message = crate::redact::short_error(&anyhow::anyhow!("{message}"));
             let next = next_allowed_at(now, None, DEFAULT_ERROR_BACKOFF_SECS);
             let result = fetch_runtime::record_error(
                 pool,
@@ -973,7 +974,7 @@ async fn record_cache_outcome(
                 &key,
                 now,
                 fetch_runtime::ErrorStatus::Error,
-                message,
+                &message,
                 Some(next),
             )
             .await;

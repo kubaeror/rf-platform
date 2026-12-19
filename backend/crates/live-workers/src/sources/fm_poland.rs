@@ -16,20 +16,18 @@
 
 use anyhow::{Context, bail};
 use chrono::{DateTime, Utc};
-use reqwest::header::{ACCEPT, ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, RETRY_AFTER};
 use serde_json::{Map, Value};
 
 use crate::RunStats;
 use crate::config::validate_fm_poland_url;
 use crate::context::WorkerContext;
-use crate::db::{GeoPoint, RepeaterDraft, repeater_row_hash, upsert_repeaters};
-use crate::redact::short_error;
+use crate::db::{GeoPoint, RepeaterDraft, repeater_row_hash};
 
-use super::{DEFAULT_ERROR_BACKOFF_SECS, next_allowed_at, sha256_hex};
+use super::run_repeater_poll;
 
 /// FM Poland public node endpoint (HTTPS is preferred; plain HTTP requires an
 /// explicit opt-in).
-pub const API_URL: &str = "https://reflector.fm-poland.pl/api/";
+pub const API_URL: &str = crate::config::DEFAULT_FM_POLAND_URL;
 
 /// `source_type` used in `live_repeaters` and `source_catalog`.
 pub const SOURCE_TYPE: &str = "FM_POLAND";
@@ -54,191 +52,7 @@ pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
 /// `FM_POLAND_ALLOW_INSECURE_HTTP=true` opt-in).
 pub async fn run_once_with_url(ctx: &WorkerContext, url: &str) -> anyhow::Result<RunStats> {
     validate_fm_poland_url(url, ctx.config.fm_poland_allow_insecure_http)?;
-    let now = Utc::now();
-    let budget = fetch_runtime::reserve_budget(&ctx.pool, SOURCE_TYPE, now).await?;
-    if !budget.allowed {
-        tracing::info!(
-            next_allowed_at = ?budget.next_allowed_at,
-            "FM Poland budget exhausted; skipping poll"
-        );
-        return Ok(RunStats::default());
-    }
-
-    let validators =
-        fetch_runtime::conditional_headers(&ctx.pool, SOURCE_TYPE, REQUEST_KEY).await?;
-    let outcome = fetch_body(
-        &ctx.http,
-        url,
-        validators.etag.as_deref(),
-        validators.last_modified.as_deref(),
-    )
-    .await;
-
-    let fetched = match outcome {
-        Ok(FetchOutcome::NotModified) => {
-            fetch_runtime::record_not_modified(&ctx.pool, SOURCE_TYPE, REQUEST_KEY, now).await?;
-            return Ok(RunStats::default());
-        }
-        Ok(FetchOutcome::Body(fetched)) => fetched,
-        Ok(FetchOutcome::HttpError {
-            status,
-            retry_after,
-        }) => {
-            let message = format!("FM Poland HTTP {}", status.as_u16());
-            let error_status = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                fetch_runtime::ErrorStatus::RateLimited
-            } else {
-                fetch_runtime::ErrorStatus::Error
-            };
-            let next = next_allowed_at(now, retry_after.as_deref(), DEFAULT_ERROR_BACKOFF_SECS);
-            fetch_runtime::record_error(
-                &ctx.pool,
-                SOURCE_TYPE,
-                REQUEST_KEY,
-                now,
-                error_status,
-                &message,
-                Some(next),
-            )
-            .await?;
-            bail!("FM Poland fetch failed: {message}");
-        }
-        Err(error) => {
-            let error = error.context("fetching FM Poland node list");
-            let message = short_error(&error);
-            let next = next_allowed_at(now, None, DEFAULT_ERROR_BACKOFF_SECS);
-            fetch_runtime::record_error(
-                &ctx.pool,
-                SOURCE_TYPE,
-                REQUEST_KEY,
-                now,
-                fetch_runtime::ErrorStatus::Error,
-                &message,
-                Some(next),
-            )
-            .await?;
-            return Err(error);
-        }
-    };
-
-    let content_sha256 = sha256_hex(fetched.body.as_bytes());
-    let drafts = match parse_nodes(&fetched.body) {
-        Ok(drafts) => drafts,
-        Err(error) => {
-            let message = short_error(&error);
-            let next = next_allowed_at(now, None, DEFAULT_ERROR_BACKOFF_SECS);
-            fetch_runtime::record_error(
-                &ctx.pool,
-                SOURCE_TYPE,
-                REQUEST_KEY,
-                now,
-                fetch_runtime::ErrorStatus::Error,
-                &message,
-                Some(next),
-            )
-            .await?;
-            return Err(error);
-        }
-    };
-
-    let stats = match upsert_repeaters(&ctx.pool, SOURCE_TYPE, &drafts, true).await {
-        Ok(stats) => stats,
-        Err(error) => {
-            let message = short_error(&error);
-            let next = next_allowed_at(now, None, DEFAULT_ERROR_BACKOFF_SECS);
-            fetch_runtime::record_error(
-                &ctx.pool,
-                SOURCE_TYPE,
-                REQUEST_KEY,
-                now,
-                fetch_runtime::ErrorStatus::Error,
-                &message,
-                Some(next),
-            )
-            .await?;
-            return Err(error);
-        }
-    };
-
-    fetch_runtime::record_success(
-        &ctx.pool,
-        SOURCE_TYPE,
-        REQUEST_KEY,
-        now,
-        fetched.etag.as_deref(),
-        fetched.last_modified.as_deref(),
-        &content_sha256,
-    )
-    .await?;
-
-    Ok(stats)
-}
-
-struct FetchedBody {
-    body: String,
-    etag: Option<String>,
-    last_modified: Option<String>,
-}
-
-enum FetchOutcome {
-    NotModified,
-    Body(FetchedBody),
-    HttpError {
-        status: reqwest::StatusCode,
-        retry_after: Option<String>,
-    },
-}
-
-/// Conditional GET with status classification. Split out so the HTTP failure
-/// paths are testable without reaching the real API.
-async fn fetch_body(
-    client: &reqwest::Client,
-    url: &str,
-    etag: Option<&str>,
-    last_modified: Option<&str>,
-) -> anyhow::Result<FetchOutcome> {
-    let mut request = client.get(url).header(ACCEPT, "application/json");
-    if let Some(etag) = etag {
-        request = request.header(IF_NONE_MATCH, etag);
-    }
-    if let Some(last_modified) = last_modified {
-        request = request.header(IF_MODIFIED_SINCE, last_modified);
-    }
-
-    let response = request.send().await?;
-    let status = response.status();
-    if status == reqwest::StatusCode::NOT_MODIFIED {
-        return Ok(FetchOutcome::NotModified);
-    }
-    if !status.is_success() {
-        let retry_after = response
-            .headers()
-            .get(RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string);
-        return Ok(FetchOutcome::HttpError {
-            status,
-            retry_after,
-        });
-    }
-
-    let etag = response
-        .headers()
-        .get(ETAG)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string);
-    let last_modified = response
-        .headers()
-        .get(LAST_MODIFIED)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string);
-    let body = response.text().await?;
-
-    Ok(FetchOutcome::Body(FetchedBody {
-        body,
-        etag,
-        last_modified,
-    }))
+    run_repeater_poll(ctx, SOURCE_TYPE, REQUEST_KEY, "FM Poland", url, parse_nodes).await
 }
 
 /// Parse an FM Poland `nodes` response into repeater drafts.
@@ -476,12 +290,10 @@ fn ctcss_tenths_hz(node: &Map<String, Value>) -> Option<i32> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use std::thread;
-
     use serde_json::{Value, json};
     use sqlx::PgPool;
+
+    use crate::db::upsert_repeaters;
 
     use super::*;
 
@@ -895,61 +707,12 @@ mod tests {
         );
     }
 
-    fn spawn_http_server(status: &'static str, body: &'static str) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
-        let address = listener.local_addr().expect("mock server address");
-
-        thread::spawn(move || {
-            let Ok((mut stream, _)) = listener.accept() else {
-                return;
-            };
-            let mut request = [0_u8; 1024];
-            let _ = stream.read(&mut request);
-            let response = format!(
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(response.as_bytes());
-            let _ = stream.flush();
-        });
-
-        format!("http://{address}")
-    }
-
     #[test]
     fn endpoint_prefers_https_and_cache_key_is_a_stable_alias() {
         assert!(API_URL.starts_with("https://"));
         assert_eq!(REQUEST_KEY, "fmpoland:api");
         assert!(!REQUEST_KEY.contains("://"));
         assert!(!REQUEST_KEY.contains('?'));
-    }
-
-    #[tokio::test]
-    async fn fetch_body_reports_304_200_and_http_errors() {
-        let client = reqwest::Client::new();
-
-        let ok = spawn_http_server("200 OK", r#"{"nodes":{}}"#);
-        match fetch_body(&client, &ok, None, None).await.expect("200") {
-            FetchOutcome::Body(fetched) => assert_eq!(fetched.body, r#"{"nodes":{}}"#),
-            _ => panic!("expected a body"),
-        }
-
-        let not_modified = spawn_http_server("304 Not Modified", "");
-        assert!(matches!(
-            fetch_body(&client, &not_modified, Some("\"v1\""), None)
-                .await
-                .expect("304"),
-            FetchOutcome::NotModified
-        ));
-
-        let error = spawn_http_server("500 Internal Server Error", "down");
-        match fetch_body(&client, &error, None, None)
-            .await
-            .expect("classified HTTP error")
-        {
-            FetchOutcome::HttpError { status, .. } => assert_eq!(status.as_u16(), 500),
-            _ => panic!("expected an HTTP error"),
-        }
     }
 
     #[sqlx::test(migrations = "../../migrations")]
