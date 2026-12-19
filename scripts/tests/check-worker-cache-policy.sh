@@ -46,29 +46,28 @@ is_allowlisted() {
 # Strip Rust comments (line and nested block comments), string/raw-string and
 # char literals, and #[cfg(test)] sections, so mentions in comments or strings
 # cannot satisfy any policy check.
-sanitized_code() {
+analyze_rust_file() {
   local file="$1"
   python3 - "$file" <<'PY'
 import pathlib
+import re
 import sys
 
 text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
 out = []
+has_url_literal = False
 i = 0
 n = len(text)
 
 
-def emit_literal(start, end):
+def note_literal(start, end):
+    global has_url_literal
     literal = text[start:end]
     if "http://" in literal or "https://" in literal:
-        out.append("__RF_URL_LITERAL__")
-    else:
-        out.append('""')
+        has_url_literal = True
 
 
 while i < n:
-    # Only a real col-0 top-level attribute is cut; the lexer never visits
-    # lines inside comments/string literals from this loop.
     if (i == 0 or text[i - 1] == "\n") and text.startswith("#[cfg(test)]", i):
         break
 
@@ -114,10 +113,12 @@ while i < n:
             closing = '"' + "#" * hashes
             end = text.find(closing, content_start)
             if end == -1:
-                emit_literal(content_start, n)
+                note_literal(content_start, n)
+                out.append('""')
                 i = n
             else:
-                emit_literal(content_start, end)
+                note_literal(content_start, end)
+                out.append('""')
                 i = end + len(closing)
             continue
 
@@ -132,7 +133,8 @@ while i < n:
                 break
             j += 1
         content_end = min(j, n)
-        emit_literal(content_start, content_end)
+        note_literal(content_start, content_end)
+        out.append('""')
         i = j + 1 if j < n else n
         continue
 
@@ -158,64 +160,163 @@ while i < n:
     out.append(ch)
     i += 1
 
-sys.stdout.write("".join(out))
+sanitized = "".join(out)
+HTTP_RE = re.compile(
+    r'reqwest::(?:Client|ClientBuilder|get|post|put|delete|patch|Request|Response|header|StatusCode|Method|redirect|blocking)'
+    r'|use[ \t\r\n]+reqwest|ureq::|hyper::|HttpClient|http_client|TcpStream::connect'
+)
+has_http = has_url_literal or bool(HTTP_RE.search(sanitized))
+
+TOKEN_RE = re.compile(
+    r'r#[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*|[0-9][A-Za-z0-9_]*'
+    r'|::|->|=>|==|!=|<=|>=|&&|\|\||\.\.=|[^\s]',
+    re.S,
+)
+matches = [(m.group(0), m.start(), m.end()) for m in TOKEN_RE.finditer(sanitized)]
+toks = [m[0] for m in matches]
+IDENT_RE = re.compile(r'(?:r#)?[A-Za-z_][A-Za-z0-9_]*|[0-9][A-Za-z0-9_]*')
+
+
+def base_ident(tok):
+    return tok[2:] if tok.startswith("r#") else tok
+
+
+def has_local_mod(*names):
+    wanted = set(names)
+    for idx in range(len(toks) - 1):
+        if toks[idx] == "mod" and base_ident(toks[idx + 1]) in wanted:
+            return True
+    return False
+
+
+def has_fake_use(names):
+    wanted = set(names)
+    for idx, tok in enumerate(toks):
+        if tok != "use":
+            continue
+        path = []
+        j = idx + 1
+        while j < len(toks) and toks[j] != ";":
+            path.append(toks[j])
+            j += 1
+            if len(path) > 256:
+                break
+        if not path:
+            continue
+        found = [k for k, t in enumerate(path) if base_ident(t) in wanted]
+        if not found:
+            continue
+        if base_ident(path[0]) not in wanted or path[0].startswith("r#"):
+            return True
+    return False
+
+
+def root_allowed(idx, expected):
+    tok, start, _ = matches[idx]
+    if tok != expected:
+        return False
+    if idx > 0 and toks[idx - 1] in ("::", "."):
+        return False
+    if start > 0:
+        prev = sanitized[start - 1]
+        if prev.isalnum() or prev in ("_", "#"):
+            return False
+    return True
+
+
+FETCH_FUNCS = {
+    "reserve_budget",
+    "conditional_headers",
+    "record_success",
+    "record_not_modified",
+    "record_error",
+}
+fetch_fake = has_fake_use({"fetch_runtime", "fetch_cache"})
+fetch_local_mod = has_local_mod("fetch_runtime", "fetch_cache")
+has_fetch = False
+has_helper = False
+if not fetch_fake and not fetch_local_mod:
+    for idx in range(len(toks) - 1):
+        if toks[idx + 1] != "::":
+            continue
+        if root_allowed(idx, "fetch_runtime"):
+            has_fetch = True
+            if idx + 2 < len(toks):
+                nxt = toks[idx + 2]
+                if nxt in FETCH_FUNCS:
+                    has_helper = True
+                elif (
+                    nxt == "policy"
+                    and idx + 4 < len(toks)
+                    and toks[idx + 3] == "::"
+                    and toks[idx + 4] == "parse_retry_after"
+                ):
+                    has_helper = True
+        if root_allowed(idx, "fetch_cache"):
+            has_fetch = True
+
+HTTP_CACHE_FUNCS = {
+    "is_request_cap_exceeded",
+    "reserve_run_budget",
+    "acquire_request_slot",
+    "cache_backoff_active",
+    "invalidate_request",
+    "redacted_key",
+    "without_url_message",
+    "sha256_hex",
+    "conditional_headers",
+    "cached_content_sha256",
+    "record_success",
+    "record_not_modified",
+    "record_error",
+    "record_request_error",
+    "apply_conditionals",
+    "response_validators",
+    "retry_after_at",
+    "last_success_at",
+    "restore_last_success",
+    "log_record_error",
+}
+http_cache_local_mod = has_local_mod("http_cache")
+import_ok = False
+for idx, tok in enumerate(toks):
+    if tok != "use":
+        continue
+    if (
+        idx + 6 < len(toks)
+        and toks[idx + 1 : idx + 6] == ["crate", "::", "sources", "::", "http_cache"]
+        and toks[idx + 6] in (";", "::")
+    ):
+        import_ok = True
+        break
+
+call_ok = False
+if import_ok and not http_cache_local_mod:
+    for idx, tok in enumerate(toks):
+        if (
+            tok == "crate"
+            and idx + 7 < len(toks)
+            and toks[idx + 1 : idx + 6] == ["::", "sources", "::", "http_cache", "::"]
+            and toks[idx + 6] in HTTP_CACHE_FUNCS
+            and toks[idx + 7] == "("
+            and root_allowed(idx, "crate")
+        ):
+            call_ok = True
+            break
+        if (
+            tok == "http_cache"
+            and idx + 3 < len(toks)
+            and toks[idx + 1] == "::"
+            and toks[idx + 2] in HTTP_CACHE_FUNCS
+            and toks[idx + 3] == "("
+            and root_allowed(idx, "http_cache")
+        ):
+            call_ok = True
+            break
+
+has_shared = (not http_cache_local_mod) and import_ok and call_ok
+print(f"{int(has_http)} {int(has_fetch)} {int(has_shared)} {int(has_helper)}")
 PY
-}
-
-# Known public wrapper functions exported by worker-runtime's http_cache.rs.
-HTTP_CACHE_ITEMS='is_request_cap_exceeded|reserve_run_budget|acquire_request_slot|cache_backoff_active|invalidate_request|redacted_key|without_url_message|sha256_hex|conditional_headers|cached_content_sha256|record_success|record_not_modified|record_error|record_request_error|apply_conditionals|response_validators|retry_after_at|last_success_at|restore_last_success|log_record_error'
-FETCH_RUNTIME_ITEMS='reserve_budget|conditional_headers|record_success|record_not_modified|record_error|policy::parse_retry_after'
-
-has_local_module_decl() {
-  local code="$1"
-  local name="$2"
-  printf '%s\n' "$code" | grep -E \
-    "(^|[^A-Za-z0-9_])mod[[:space:]]+(r#)?${name}([^A-Za-z0-9_]|$)" >/dev/null
-}
-
-uses_http_client_code() {
-  local code="$1"
-  printf '%s\n' "$code" | grep -E \
-    'reqwest::(Client|ClientBuilder|get|post|put|delete|patch|Request|Response|header|StatusCode|Method|redirect|blocking)|use[[:space:]]+reqwest|ureq::|hyper::|HttpClient|http_client|TcpStream::connect|__RF_URL_LITERAL__' >/dev/null
-}
-
-uses_fetch_runtime_code() {
-  local code="$1"
-  if has_local_module_decl "$code" fetch_runtime || has_local_module_decl "$code" fetch_cache; then
-    return 1
-  fi
-  printf '%s\n' "$code" | grep -E \
-    '(^|[^A-Za-z0-9_:])(fetch_runtime::|fetch_cache(::|[^A-Za-z0-9_:]|$))' >/dev/null
-}
-
-# Actual invocation of a crate-provided shared `http_cache` item. A local
-# `mod http_cache`/`mod r#http_cache`, a nested `other::http_cache::` path or a
-# lookalike module such as `my_http_cache::` is rejected.
-uses_shared_http_cache_code() {
-  local code="$1"
-  if has_local_module_decl "$code" http_cache; then
-    return 1
-  fi
-  printf '%s\n' "$code" | grep -E \
-    '(^|[^A-Za-z0-9_:])use[[:space:]]+crate::sources::http_cache([^A-Za-z0-9_]|$)' >/dev/null || return 1
-  if printf '%s\n' "$code" | grep -E \
-    "(^|[^A-Za-z0-9_:])crate::sources::http_cache::(${HTTP_CACHE_ITEMS})[[:space:]]*\\(" >/dev/null; then
-    return 0
-  fi
-  printf '%s\n' "$code" | grep -E \
-    "(^|[^A-Za-z0-9_:>])http_cache::(${HTTP_CACHE_ITEMS})[[:space:]]*\\(" >/dev/null
-}
-
-# The shared wrapper must itself contain real non-comment/non-string code
-# calling fetch_runtime budget/conditional/record functions (no local fake
-# module or nested fake::fetch_runtime path).
-uses_shared_http_cache_helper_code() {
-  local code="$1"
-  if has_local_module_decl "$code" fetch_runtime || has_local_module_decl "$code" fetch_cache; then
-    return 1
-  fi
-  printf '%s\n' "$code" | grep -E \
-    "(^|[^A-Za-z0-9_:])fetch_runtime::(${FETCH_RUNTIME_ITEMS})([^A-Za-z0-9_]|$)" >/dev/null
 }
 
 check_root() {
@@ -234,13 +335,11 @@ check_root() {
   )
 
   local helper_file="$root/backend/crates/worker-runtime/src/sources/http_cache.rs"
-  local helper_code=""
   local helper_valid=0
   if [[ -f "$helper_file" ]]; then
-    helper_code="$(sanitized_code "$helper_file")"
-  fi
-  if [[ -n "$helper_code" ]] && uses_shared_http_cache_helper_code "$helper_code"; then
-    helper_valid=1
+    local helper_analysis
+    helper_analysis="$(analyze_rust_file "$helper_file")"
+    helper_valid="${helper_analysis##* }"
   fi
 
   shopt -s nullglob
@@ -259,10 +358,11 @@ check_root() {
           continue
           ;;
       esac
-      local file_code
-      file_code="$(sanitized_code "$file")"
-      if uses_http_client_code "$file_code" && ! uses_fetch_runtime_code "$file_code"; then
-        if uses_shared_http_cache_code "$file_code"; then
+      local analysis file_http file_fetch file_shared
+      analysis="$(analyze_rust_file "$file")"
+      read -r file_http file_fetch file_shared _ <<<"$analysis"
+      if [[ "$file_http" == "1" && "$file_fetch" == "0" ]]; then
+        if [[ "$file_shared" == "1" ]]; then
           if (( helper_valid == 1 )); then
             continue
           fi
@@ -300,7 +400,8 @@ self_test() {
 
   cat >"$tmp/backend/crates/worker-runtime/src/sources/http_cache.rs" <<'RS'
 pub fn cached() -> isize {
-    let _ = fetch_runtime::reserve_budget;
+    let quote = '"';
+    let _ = fetch_runtime::reserve_budget(0);
     0
 }
 RS
@@ -407,10 +508,15 @@ RS
   done
 
   local helper_file="$tmp/backend/crates/worker-runtime/src/sources/http_cache.rs"
-  local helper_content='pub fn cached() -> isize {
-    let _ = fetch_runtime::reserve_budget;
+  local helper_content
+  helper_content="$(cat <<'RS'
+pub fn cached() -> isize {
+    let quote = '"';
+    let _ = fetch_runtime::reserve_budget(0);
     0
-}'
+}
+RS
+)"
   local bad_output=""
 
   # Merely mentioning the helper (unused import, comment, or string) is not
@@ -441,8 +547,10 @@ RS
     inline_comment_http block_comment_http fake_helper_module \
     local_http_cache_mod nested_path_http_cache raw_mod_http_cache \
     unknown_http_cache_fn missing_import_http \
+    nested_path_space_http nested_path_raw_http \
     inline_fetch_runtime block_fetch_runtime string_fetch_runtime \
     local_mod_fetch_runtime nested_fake_fetch_runtime \
+    fake_use_fetch_runtime fake_space_fetch_runtime fake_raw_fetch_runtime \
     raw_string_http raw_string_cfg_test char_literal_fetch_runtime \
     url_only_http; do
     bypass_file="$tmp/backend/crates/worker-runtime/src/sources/$bypass_name.rs"
@@ -539,6 +647,28 @@ pub fn missing_import() -> isize {
 }
 RS
         ;;
+      nested_path_space_http)
+        cat >"$bypass_file" <<'RS'
+use reqwest::Client;
+use crate::sources::http_cache;
+pub fn nested_path_space() -> isize {
+    let _ = other:: http_cache::last_success_at(0);
+    let _ = Client::new();
+    0
+}
+RS
+        ;;
+      nested_path_raw_http)
+        cat >"$bypass_file" <<'RS'
+use reqwest::Client;
+use crate::sources::http_cache;
+pub fn nested_path_raw() -> isize {
+    let _ = other::r#http_cache::last_success_at(0);
+    let _ = Client::new();
+    0
+}
+RS
+        ;;
       inline_fetch_runtime)
         cat >"$bypass_file" <<'RS'
 use reqwest::Client;
@@ -591,12 +721,43 @@ pub fn nested_fake_fetch_runtime() -> isize {
 }
 RS
         ;;
+      fake_use_fetch_runtime)
+        cat >"$bypass_file" <<'RS'
+use reqwest::Client;
+use fake::fetch_runtime;
+pub fn fake_use_fetch_runtime() -> isize {
+    let _ = fetch_runtime::reserve_budget(0);
+    let _ = Client::new();
+    0
+}
+RS
+        ;;
+      fake_space_fetch_runtime)
+        cat >"$bypass_file" <<'RS'
+use reqwest::Client;
+pub fn fake_space_fetch_runtime() -> isize {
+    let _ = fake:: fetch_runtime::reserve_budget(0);
+    let _ = Client::new();
+    0
+}
+RS
+        ;;
+      fake_raw_fetch_runtime)
+        cat >"$bypass_file" <<'RS'
+use reqwest::Client;
+pub fn fake_raw_fetch_runtime() -> isize {
+    let _ = fake::r#fetch_runtime::reserve_budget(0);
+    let _ = Client::new();
+    0
+}
+RS
+        ;;
       raw_string_http)
         cat >"$bypass_file" <<'RS'
 use reqwest::Client;
 use crate::sources::http_cache;
 pub fn raw_string_http() -> isize {
-    let _ = r#"http_cache::last_success_at(pool)"#;
+    let _ = r#"noise " http_cache::last_success_at(pool) "#;
     let _ = Client::new();
     0
 }
@@ -616,9 +777,9 @@ RS
         ;;
       char_literal_fetch_runtime)
         cat >"$bypass_file" <<'RS'
+pub const QUOTE: char = '"';
 use reqwest::Client;
 pub fn char_literal_fetch_runtime() -> isize {
-    let quote = '"';
     let _ = Client::new(); // fetch_runtime::reserve_budget
     0
 }
@@ -668,7 +829,8 @@ RS
   # and fake module names; a comment/string-only helper is not a cache layer.
   local helper_mode
   for helper_mode in inline_comment block_comment string_mention fake_module \
-    local_mod_fetch_runtime nested_fake_module raw_string_mention char_literal_mention; do
+    local_mod_fetch_runtime nested_fake_module fake_use fetch_space fetch_raw \
+    raw_string_mention char_literal_mention; do
     case "$helper_mode" in
       inline_comment)
         cat >"$helper_file" <<'RS'
@@ -720,10 +882,35 @@ pub fn cached() -> isize {
 }
 RS
         ;;
+      fake_use)
+        cat >"$helper_file" <<'RS'
+use fake::fetch_runtime;
+pub fn cached() -> isize {
+    let _ = fetch_runtime::reserve_budget(0);
+    0
+}
+RS
+        ;;
+      fetch_space)
+        cat >"$helper_file" <<'RS'
+pub fn cached() -> isize {
+    let _ = fake:: fetch_runtime::reserve_budget(0);
+    0
+}
+RS
+        ;;
+      fetch_raw)
+        cat >"$helper_file" <<'RS'
+pub fn cached() -> isize {
+    let _ = fake::r#fetch_runtime::reserve_budget(0);
+    0
+}
+RS
+        ;;
       raw_string_mention)
         cat >"$helper_file" <<'RS'
 pub fn cached() -> isize {
-    let _ = r#"fetch_runtime::reserve_budget(0)"#;
+    let _ = r#"noise " fetch_runtime::reserve_budget(0) "#;
     0
 }
 RS
