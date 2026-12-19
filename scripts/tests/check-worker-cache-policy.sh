@@ -107,8 +107,12 @@ check_root() {
 }
 
 self_test() {
-  local tmp ok_output bad_output failed=0
-  tmp="$(mktemp -d "${TMPDIR:-/tmp/opencode}/worker-cache-policy.XXXXXX")"
+  local tmp ok_output bad_output failed=0 tmp_parent
+  tmp_parent="${TMPDIR:-/tmp}"
+  if [[ ! -d "$tmp_parent" ]]; then
+    tmp_parent="/tmp"
+  fi
+  tmp="$(mktemp -d "$tmp_parent/worker-cache-policy.XXXXXX")"
   trap 'rm -rf "$tmp"' RETURN
 
   mkdir -p \

@@ -240,12 +240,18 @@ impl DbWriter {
         Ok(id)
     }
 
-    /// Loads the newest successful snapshot metadata per dataset for a source.
+    /// Loads the newest snapshot attempt metadata per dataset for a source.
     ///
-    /// Used when discovery answers 304: the unchanged resource list is mapped
-    /// back to the snapshots already ingested so the normal
-    /// `find_successful_run` skip prevents a redundant snapshot download.
-    pub async fn latest_successful_snapshots(&self, source_type: &str) -> Result<Vec<Snapshot>> {
+    /// Every ingest attempt is included (not only `SUCCEEDED`), so a failed or
+    /// pending newer snapshot is retried after a 304 discovery response instead
+    /// of being masked by an older successful snapshot. When `snapshot_date` is
+    /// provided, history for that exact date is searched so `--snapshot` and
+    /// `--force --snapshot` backfills still work after 304.
+    pub async fn latest_snapshot_candidates(
+        &self,
+        source_type: &str,
+        snapshot_date: Option<NaiveDate>,
+    ) -> Result<Vec<Snapshot>> {
         let Some(source) = Source::all()
             .iter()
             .copied()
@@ -257,13 +263,16 @@ impl DbWriter {
         let rows: Vec<(String, NaiveDate, String)> = sqlx::query_as(
             "SELECT DISTINCT ON (dataset_id) dataset_id, snapshot_date, resource_url \
              FROM ingest_runs \
-             WHERE source_type = $1 AND status = 'SUCCEEDED' \
+             WHERE source_type = $1 \
+               AND (status = 'SUCCEEDED' OR status = 'FAILED' OR status = 'RUNNING') \
+               AND ($2::date IS NULL OR snapshot_date = $2) \
                AND dataset_id IS NOT NULL \
                AND snapshot_date IS NOT NULL \
                AND resource_url IS NOT NULL \
              ORDER BY dataset_id, started_at DESC, id DESC",
         )
         .bind(source_type)
+        .bind(snapshot_date)
         .fetch_all(&self.pool)
         .await?;
 
@@ -286,6 +295,20 @@ impl DbWriter {
                 }
             })
             .collect())
+    }
+
+    /// Reports whether this source already has any successful ingest run.
+    pub async fn has_successful_snapshot(&self, source_type: &str) -> Result<bool> {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS( \
+                 SELECT 1 FROM ingest_runs \
+                 WHERE source_type = $1 AND status = 'SUCCEEDED' \
+             )",
+        )
+        .bind(source_type)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(exists)
     }
 
     /// Writes station drafts, their channels, and their source records.

@@ -604,10 +604,21 @@ async fn discover_source(ctx: &IngestContext, source: Source) -> Result<Vec<Snap
         DiscoveryOutcome::Snapshots(snapshots) => Ok(snapshots),
         DiscoveryOutcome::NotModified => {
             let reconstructed = match &ctx.writer {
-                Some(writer) => writer.latest_successful_snapshots(source.as_str()).await?,
+                Some(writer) => {
+                    writer
+                        .latest_snapshot_candidates(source.as_str(), ctx.options.snapshot)
+                        .await?
+                }
                 None => Vec::new(),
             };
-            if !reconstructed.is_empty() {
+            let represented = reconstructed.iter().any(|snapshot| {
+                snapshot.snapshot_date >= ctx.config.cutoff
+                    && ctx
+                        .options
+                        .snapshot
+                        .is_none_or(|date| snapshot.snapshot_date == date)
+            });
+            if !reconstructed.is_empty() && represented {
                 return Ok(reconstructed);
             }
             source.discover_fresh(ctx).await
@@ -696,19 +707,32 @@ async fn run_snapshot(
         Ok(FetchSnapshot::NotModified) => return Ok(None),
         Ok(FetchSnapshot::Downloaded(fetched)) => fetched,
         Err(error) => {
-            if !matches!(error, IngestError::Budget(_))
-                && !ctx.options.dry_run
+            if !ctx.options.dry_run
                 && let Ok(writer) = ctx.writer()
             {
-                match writer.start_run(snapshot).await {
-                    Ok(run_id) => {
-                        fail_run(ctx, Some(writer), Some(run_id), &error).await;
-                    }
-                    Err(db_error) => {
-                        tracing::error!(
-                            error = %db_error,
-                            "failed to record the failed fetch run"
-                        );
+                // Budget exhaustion normally makes zero writes, but once a
+                // source has an older successful snapshot we must record the
+                // failed attempt so a later 304 discovery does not mask the
+                // pending snapshot behind that older success.
+                let should_record = if matches!(error, IngestError::Budget(_)) {
+                    writer
+                        .has_successful_snapshot(source.as_str())
+                        .await
+                        .unwrap_or(false)
+                } else {
+                    true
+                };
+                if should_record {
+                    match writer.start_run(snapshot).await {
+                        Ok(run_id) => {
+                            fail_run(ctx, Some(writer), Some(run_id), &error).await;
+                        }
+                        Err(db_error) => {
+                            tracing::error!(
+                                error = %db_error,
+                                "failed to record the failed fetch run"
+                            );
+                        }
                     }
                 }
             }

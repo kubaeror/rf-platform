@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{NaiveDate, Utc};
 use object_store::memory::InMemory;
@@ -108,6 +108,7 @@ struct Reply {
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+    declared_len: Option<usize>,
     delay: Duration,
 }
 
@@ -117,6 +118,7 @@ impl Reply {
             status,
             headers: Vec::new(),
             body: Vec::new(),
+            declared_len: None,
             delay: Duration::ZERO,
         }
     }
@@ -132,6 +134,11 @@ impl Reply {
 
     fn header(mut self, name: &str, value: impl Into<String>) -> Self {
         self.headers.push((name.to_string(), value.into()));
+        self
+    }
+
+    fn declared_len(mut self, length: usize) -> Self {
+        self.declared_len = Some(length);
         self
     }
 
@@ -220,10 +227,10 @@ impl MockServer {
                         503 => "Service Unavailable",
                         _ => "Status",
                     };
+                    let content_length = reply.declared_len.unwrap_or(reply.body.len());
                     let mut head = format!(
-                        "HTTP/1.1 {} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
-                        reply.status,
-                        reply.body.len()
+                        "HTTP/1.1 {} {reason}\r\nContent-Length: {content_length}\r\nConnection: close\r\n",
+                        reply.status
                     );
                     for (name, value) in &reply.headers {
                         head.push_str(&format!("{name}: {value}\r\n"));
@@ -1121,4 +1128,424 @@ async fn plk_index_and_year_page_use_separate_cache_keys(pool: PgPool) {
         .await
         .expect("PLK index cache row after 304");
     assert_eq!(index_status, "NOT_MODIFIED");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn failed_snapshot_retries_after_discovery_304(pool: PgPool) {
+    fast_budget(&pool).await;
+    let discovery_calls = Arc::new(AtomicUsize::new(0));
+    let file_calls = Arc::new(AtomicUsize::new(0));
+    let discovery_handler = Arc::clone(&discovery_calls);
+    let file_handler = Arc::clone(&file_calls);
+    let server = MockServer::start(move |request, base| {
+        if request.target.starts_with("/api/datasets/1070/resources") {
+            let call = discovery_handler.fetch_add(1, Ordering::SeqCst);
+            if request.header("if-none-match") == Some("\"list-1\"") {
+                return Reply::status(304).header("ETag", "\"list-1\"");
+            }
+            if call == 0 {
+                return Reply::ok(dane_json(
+                    "2026-09-01",
+                    &format!("{base}/files/rrl.zip"),
+                    "299",
+                ))
+                .header("ETag", "\"list-0\"");
+            }
+            return Reply::ok(dane_json(
+                "2026-09-30",
+                &format!("{base}/files/rrl.zip"),
+                "300",
+            ))
+            .header("ETag", "\"list-1\"");
+        }
+        if request.target == "/files/rrl.zip" {
+            let call = file_handler.fetch_add(1, Ordering::SeqCst);
+            return match call {
+                0 => Reply::ok(RRL_ZIP.to_vec()).header("ETag", "\"file-1\""),
+                1 => Reply::status(500),
+                _ => Reply::ok(RRL_ZIP.to_vec()).header("ETag", "\"file-2\""),
+            };
+        }
+        Reply::status(404)
+    })
+    .await;
+    let base = server.base.clone();
+
+    // Baseline successful snapshot (older date).
+    let ctx = context(
+        &pool,
+        default_config(&base),
+        RunOptions::default(),
+        Some(memory_store()),
+    );
+    let reports = run_selected(&ctx, &[Source::Rrl]).await;
+    assert!(reports[0].error.is_none(), "{reports:?}");
+
+    // Discovery returns a newer snapshot; its download fails after discovery
+    // committed the new list validators.
+    sqlx::query("UPDATE fetch_budget SET next_allowed_at = NULL WHERE source_key = 'RRL'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let ctx = context(
+        &pool,
+        default_config(&base),
+        RunOptions::default(),
+        Some(memory_store()),
+    );
+    let reports = run_selected(&ctx, &[Source::Rrl]).await;
+    assert!(reports[0].error.is_some(), "{reports:?}");
+    let failed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ingest_runs WHERE status = 'FAILED'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(failed, 1);
+
+    // Next run: discovery answers 304 with the same resource-list ETag. The
+    // latest attempt is the failed newer snapshot, so it must be retried
+    // rather than masked by the older successful snapshot.
+    sqlx::query("UPDATE fetch_budget SET next_allowed_at = NULL WHERE source_key = 'RRL'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let ctx = context(
+        &pool,
+        default_config(&base),
+        RunOptions::default(),
+        Some(memory_store()),
+    );
+    let reports = run_selected(&ctx, &[Source::Rrl]).await;
+    assert!(reports[0].error.is_none(), "{reports:?}");
+    assert!(
+        reports[0].rows_read > 0,
+        "the failed newer snapshot must be retried: {reports:?}"
+    );
+    assert_eq!(file_calls.load(Ordering::SeqCst), 3);
+    assert_eq!(server.count_for("/api/datasets/1070/resources"), 3);
+    let discovery_requests: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.target.starts_with("/api/datasets/1070/resources"))
+        .collect();
+    assert_eq!(
+        discovery_requests[2].header("if-none-match"),
+        Some("\"list-1\"")
+    );
+    let succeeded: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ingest_runs WHERE status = 'SUCCEEDED'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(succeeded, 2);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn snapshot_and_force_snapshot_reconstruct_old_dates_after_304(pool: PgPool) {
+    fast_budget(&pool).await;
+    let list_calls = Arc::new(AtomicUsize::new(0));
+    let old_file_calls = Arc::new(AtomicUsize::new(0));
+    let list_handler = Arc::clone(&list_calls);
+    let old_file_handler = Arc::clone(&old_file_calls);
+    let server = MockServer::start(move |request, base| {
+        if request.target.starts_with("/api/datasets/1070/resources") {
+            let call = list_handler.fetch_add(1, Ordering::SeqCst);
+            if request.header("if-none-match") == Some("\"list-2\"") {
+                return Reply::status(304).header("ETag", "\"list-2\"");
+            }
+            if call == 0 {
+                return Reply::ok(dane_json(
+                    "2026-08-01",
+                    &format!("{base}/files/old.zip"),
+                    "200",
+                ))
+                .header("ETag", "\"list-1\"");
+            }
+            return Reply::ok(dane_json(
+                "2026-09-01",
+                &format!("{base}/files/new.zip"),
+                "300",
+            ))
+            .header("ETag", "\"list-2\"");
+        }
+        if request.target == "/files/old.zip" {
+            let call = old_file_handler.fetch_add(1, Ordering::SeqCst);
+            if request.header("if-none-match") == Some("\"old-1\"") {
+                return Reply::status(304).header("ETag", "\"old-1\"");
+            }
+            let etag = if call == 0 { "\"old-1\"" } else { "\"old-2\"" };
+            return Reply::ok(RRL_ZIP.to_vec()).header("ETag", etag);
+        }
+        if request.target == "/files/new.zip" {
+            return Reply::ok(RRL_REMOVED_ZIP.to_vec()).header("ETag", "\"new-1\"");
+        }
+        Reply::status(404)
+    })
+    .await;
+    let base = server.base.clone();
+
+    for options in [RunOptions::default(), RunOptions::default()] {
+        let ctx = context(&pool, default_config(&base), options, Some(memory_store()));
+        let reports = run_selected(&ctx, &[Source::Rrl]).await;
+        assert!(reports[0].error.is_none(), "{reports:?}");
+    }
+    assert_eq!(old_file_calls.load(Ordering::SeqCst), 1);
+
+    // Discovery is now unchanged (304). A non-force --snapshot backfill of
+    // the older date is still reconstructed and skipped as already ingested.
+    let ctx = context(
+        &pool,
+        default_config(&base),
+        RunOptions {
+            snapshot: Some(date(2026, 8, 1)),
+            ..RunOptions::default()
+        },
+        Some(memory_store()),
+    );
+    let reports = run_selected(&ctx, &[Source::Rrl]).await;
+    assert!(reports[0].error.is_none(), "{reports:?}");
+    assert_eq!(
+        reports[0].snapshots, 1,
+        "old snapshot date must survive 304 reconstruction: {reports:?}"
+    );
+    assert_eq!(
+        reports[0].rows_read, 0,
+        "already successful snapshot is skipped"
+    );
+    assert_eq!(old_file_calls.load(Ordering::SeqCst), 1);
+
+    // --force --snapshot on the old date re-downloads and re-ingests it even
+    // though discovery is 304.
+    let ctx = context(
+        &pool,
+        default_config(&base),
+        RunOptions {
+            snapshot: Some(date(2026, 8, 1)),
+            force: true,
+            ..RunOptions::default()
+        },
+        Some(memory_store()),
+    );
+    let reports = run_selected(&ctx, &[Source::Rrl]).await;
+    assert!(reports[0].error.is_none(), "{reports:?}");
+    assert!(reports[0].rows_read > 0, "{reports:?}");
+    assert_eq!(old_file_calls.load(Ordering::SeqCst), 3);
+    let succeeded_old: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ingest_runs WHERE status = 'SUCCEEDED' \
+         AND snapshot_date = DATE '2026-08-01'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(succeeded_old, 2);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn errors_and_ingest_runs_do_not_leak_query_tokens(pool: PgPool) {
+    fast_budget(&pool).await;
+    let secret = "supersecret";
+
+    // Body read failure: declared Content-Length is larger than the body.
+    let server = MockServer::start(|request, _base| {
+        if request.target.starts_with("/files/truncated") {
+            return Reply::ok(b"short".to_vec()).declared_len(100);
+        }
+        Reply::status(404)
+    })
+    .await;
+    let url = format!("{}/files/truncated?token={secret}", server.base);
+    let ctx = context(
+        &pool,
+        default_config(&server.base),
+        RunOptions::default(),
+        Some(memory_store()),
+    );
+    let reports = run_snapshots(
+        &ctx,
+        vec![snapshot(Source::Rrl, "1070", date(2026, 9, 30), &url)],
+    )
+    .await
+    .unwrap();
+    let report_error = reports[0].error.as_deref().expect("body error");
+    assert!(
+        !report_error.contains(secret) && !report_error.contains("token="),
+        "report leaked secret URL: {report_error}"
+    );
+    let ingest_error: Option<String> =
+        sqlx::query_scalar("SELECT error FROM ingest_runs ORDER BY id DESC LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let ingest_error = ingest_error.expect("failed run error");
+    assert!(
+        !ingest_error.contains(secret) && !ingest_error.contains("token="),
+        "ingest_runs.error leaked secret URL: {ingest_error}"
+    );
+    let cache_messages: Vec<String> = sqlx::query_scalar("SELECT status FROM fetch_cache")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(!cache_messages.iter().any(|status| status.contains(secret)));
+
+    // Transport failure with a token-bearing URL.
+    sqlx::query("DELETE FROM fetch_cache")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM fetch_budget")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let refused_url = format!("http://127.0.0.1:{port}/files/refused?token={secret}");
+    let ctx = context(
+        &pool,
+        default_config("http://127.0.0.1:1"),
+        RunOptions::default(),
+        Some(memory_store()),
+    );
+    let reports = run_snapshots(
+        &ctx,
+        vec![snapshot(
+            Source::Rrl,
+            "1070",
+            date(2026, 9, 30),
+            &refused_url,
+        )],
+    )
+    .await
+    .unwrap();
+    let report_error = reports[0].error.as_deref().expect("transport error");
+    assert!(
+        !report_error.contains(secret) && !report_error.contains("token="),
+        "report leaked secret URL: {report_error}"
+    );
+    let ingest_error: Option<String> =
+        sqlx::query_scalar("SELECT error FROM ingest_runs ORDER BY id DESC LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let ingest_error = ingest_error.expect("failed transport run error");
+    assert!(
+        !ingest_error.contains(secret) && !ingest_error.contains("token="),
+        "ingest_runs.error leaked secret URL: {ingest_error}"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn retry_after_delays_retry_and_long_gate_skips_retry(pool: PgPool) {
+    fast_budget(&pool).await;
+
+    // Short Retry-After (2 s) is honored instead of the 1 s exponential
+    // backoff; each attempt reserves its own budget unit.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let handler_calls = Arc::clone(&calls);
+    let server = MockServer::start(move |request, _base| {
+        if request.target == "/files/retry" {
+            let call = handler_calls.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                return Reply::status(429).header("Retry-After", "2");
+            }
+            return Reply::ok(RRL_ZIP.to_vec()).header("ETag", "\"retry-ok\"");
+        }
+        Reply::status(404)
+    })
+    .await;
+    let url = format!("{}/files/retry", server.base);
+    let ctx = context(
+        &pool,
+        config(&server.base, 5, 1),
+        RunOptions::default(),
+        Some(memory_store()),
+    );
+    let started = Instant::now();
+    let reports = run_snapshots(
+        &ctx,
+        vec![snapshot(Source::Rrl, "1070", date(2026, 9, 30), &url)],
+    )
+    .await
+    .unwrap();
+    let elapsed = started.elapsed();
+    assert!(reports[0].error.is_none(), "{reports:?}");
+    assert!(
+        elapsed >= Duration::from_millis(1800),
+        "Retry-After: 2 must delay retry beyond 1s backoff, took {elapsed:?}"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let used: i64 =
+        sqlx::query_scalar("SELECT used_today FROM fetch_budget WHERE source_key = 'RRL'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(used, 2, "retry must reserve a second budget unit");
+
+    // Long Retry-After (120 s) must not retry immediately inside the run; it
+    // records a rate-limit gate and exits without a 120 s sleep.
+    sqlx::query("DELETE FROM fetch_cache")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM fetch_budget")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let long_calls = Arc::new(AtomicUsize::new(0));
+    let long_handler = Arc::clone(&long_calls);
+    let long_server = MockServer::start(move |request, _base| {
+        if request.target == "/files/long" {
+            long_handler.fetch_add(1, Ordering::SeqCst);
+            return Reply::status(429).header("Retry-After", "120");
+        }
+        Reply::status(404)
+    })
+    .await;
+    let long_url = format!("{}/files/long", long_server.base);
+    let ctx = context(
+        &pool,
+        config(&long_server.base, 5, 2),
+        RunOptions::default(),
+        Some(memory_store()),
+    );
+    let started = Instant::now();
+    let reports = run_snapshots(
+        &ctx,
+        vec![snapshot(Source::Rrl, "1070", date(2026, 9, 30), &long_url)],
+    )
+    .await
+    .unwrap();
+    let elapsed = started.elapsed();
+    assert!(reports[0].error.is_some(), "{reports:?}");
+    assert!(
+        elapsed < Duration::from_millis(2000),
+        "long Retry-After must not sleep inside retries, took {elapsed:?}"
+    );
+    assert_eq!(
+        long_calls.load(Ordering::SeqCst),
+        1,
+        "long Retry-After must gate instead of retrying immediately"
+    );
+    let key = format!(
+        "uke:RRL:1070:resource:{}",
+        &sha256_hex(long_url.as_bytes())[..16]
+    );
+    let (status, _, _, _, next_allowed) =
+        cache_row(&pool, "RRL", &key).await.expect("rate limit row");
+    assert_eq!(status, "RATE_LIMITED");
+    let next_allowed = next_allowed.expect("rate-limit gate");
+    assert!(
+        (next_allowed - Utc::now()).num_seconds() > 100,
+        "Retry-After gate must be ~120s"
+    );
+    let used: i64 =
+        sqlx::query_scalar("SELECT used_today FROM fetch_budget WHERE source_key = 'RRL'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(used, 1);
 }

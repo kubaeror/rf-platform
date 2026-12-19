@@ -65,9 +65,12 @@ ich docelowych tabel po parsowaniu i minimalizacji RODO.
   (np. per-request źródła `uke-ingestor`) inicjalizują minimalny interwał
   per-request jako 0, ale nadal honorują bramkę `next_allowed_at` po błędzie.
 - Retry/backoff dotyczy wyłącznie 429, 5xx, błędów transportu/timeoutów i
-  przerwanych body; 4xx inne niż 429 nie są retry'owane. Każdy błąd końcowy
-  ma `record_error` z `next_allowed_at` (dla 429 z `Retry-After`, gdy jest
-  poprawny).
+  przerwanych body; 4xx inne niż 429 nie są retry'owane. Dla 429/5xx
+  opóźnienie retry to maksimum backoffu i `Retry-After`; jeśli `Retry-After`
+  przekracza dopuszczalne opóźnienie w runie, żądanie kończy się
+  `record_error` z bramką `next_allowed_at` bez natychmiastowego retry. Każdy
+  błąd końcowy ma `record_error` z `next_allowed_at` (dla 429 z `Retry-After`,
+  gdy jest poprawny).
 
 ## Klucze per request i redakcja
 

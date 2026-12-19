@@ -27,6 +27,10 @@ use sqlx::PgPool;
 
 use crate::archive::sha256_hex;
 use crate::config::Config;
+
+/// Maximum in-run retry delay. Longer `Retry-After` gates are recorded and the
+/// request fails immediately instead of blocking the whole run.
+const MAX_RETRY_SLEEP: Duration = Duration::from_secs(5);
 use crate::error::{IngestError, Result};
 
 /// Shared cache owner for the UKE BIP page (Airport and Registry use it).
@@ -224,7 +228,8 @@ impl HttpClient {
             let response = match request.send().await {
                 Ok(response) => response,
                 Err(error) => {
-                    let message = format!("request to {display_url} failed: {error}");
+                    let detail = error.without_url();
+                    let message = format!("request to {display_url} failed: {detail}");
                     if attempt < self.max_retries {
                         let delay = backoff(attempt);
                         tracing::warn!(
@@ -272,31 +277,37 @@ impl HttpClient {
                     .get(RETRY_AFTER)
                     .and_then(|value| value.to_str().ok())
                     .map(str::to_string);
-                if retryable && attempt < self.max_retries {
-                    let delay = backoff(attempt);
+                let now = Utc::now();
+                let retry_after_at =
+                    fetch_runtime::policy::parse_retry_after(retry_after.as_deref(), now);
+                let retry_delay = match retry_after_at {
+                    Some(target) => (target - now)
+                        .to_std()
+                        .unwrap_or(Duration::ZERO)
+                        .max(backoff(attempt)),
+                    None => backoff(attempt),
+                };
+                if retryable && attempt < self.max_retries && retry_delay <= MAX_RETRY_SLEEP {
                     tracing::warn!(
                         status = status.as_u16(),
                         attempt,
-                        retry_in_secs = delay.as_secs(),
+                        retry_in_secs = retry_delay.as_secs(),
                         "HTTP error response; retrying"
                     );
-                    tokio::time::sleep(delay).await;
+                    tokio::time::sleep(retry_delay).await;
                     attempt += 1;
                     continue;
                 }
 
-                let now = Utc::now();
                 let (error_status, next_allowed_at) = if status == StatusCode::TOO_MANY_REQUESTS {
                     (
                         ErrorStatus::RateLimited,
-                        fetch_runtime::policy::parse_retry_after(retry_after.as_deref(), now)
-                            .unwrap_or(now + chrono::Duration::seconds(60)),
+                        retry_after_at.unwrap_or(now + chrono::Duration::seconds(60)),
                     )
                 } else if status.is_server_error() {
                     (
                         ErrorStatus::Error,
-                        fetch_runtime::policy::parse_retry_after(retry_after.as_deref(), now)
-                            .unwrap_or(now + chrono::Duration::seconds(60)),
+                        retry_after_at.unwrap_or(now + chrono::Duration::seconds(60)),
                     )
                 } else {
                     (ErrorStatus::Error, now + chrono::Duration::seconds(300))
@@ -375,7 +386,8 @@ impl HttpClient {
                         return Ok(CachedBytes::Modified { bytes, meta: None });
                     }
                     Err(error) => {
-                        let message = format!("failed to read body from {display_url}: {error}");
+                        let detail = error.without_url();
+                        let message = format!("failed to read body from {display_url}: {detail}");
                         if attempt < self.max_retries {
                             let delay = backoff(attempt);
                             tracing::warn!(
