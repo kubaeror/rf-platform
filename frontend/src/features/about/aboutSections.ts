@@ -87,6 +87,20 @@ export const ATTRIBUTION_ANNEX = {
   externalLinksLabel: 'Zobacz pełną listę linków zewnętrznych',
 } as const
 
+export const NETWORK_ATTRIBUTION_ANNEX = {
+  title: 'Aneks atrybucji: warstwa sieciowa (Wave 6)',
+  items: [
+    'GeoNames · CC BY 4.0 — © GeoNames (https://www.geonames.org/); miasta Europy (cities15000), dane publiczne.',
+    'GHSL Urban Centre Database R2024A · CC BY 4.0 — © European Union, Joint Research Centre — GHSL Urban Centre Database R2024A (CC BY 4.0).',
+    'OpenStreetMap contributors · ODbL 1.0 — © OpenStreetMap contributors (https://www.openstreetmap.org/copyright); obiekty building=data_center/data_centre i granice.',
+    'Eurostat/GISCO · © EuroGeographics for the administrative boundaries — Eurostat/GISCO, użycie niekomercyjne/badawcze (zaakceptowane 2026-12-18); dane granic administracyjnych.',
+    'PeeringDB · Acceptable Use Policy: użycie badawcze/niekomercyjne, bez bulk pass-on — atrybucja PeeringDB (https://www.peeringdb.com/aup).',
+    'Wikidata · CC0 1.0 — opcjonalne metadane miast (bez osób fizycznych, kontaktów i notatek).',
+    'Deklarowana pojemność portów IXP (PeeringDB, samodzielnie zgłaszana) — nie jest zmierzonym ruchem ani pojemnością tras backbone.',
+    'OpenCelliD · CC BY-SA 4.0 — istniejący opcjonalny kontekst komórkowy poza warstwą sieciową (bez mieszania z UKE/pokryciem).',
+  ],
+} as const
+
 export const ABOUT_METHODOLOGY: readonly {
   id: string
   title: string
@@ -195,6 +209,11 @@ export const ABOUT_RODO = {
       id: 'request-log',
       title: 'Log zapytań API',
       body: 'Log zapytań API przechowuje wyłącznie metadane operacyjne: metodę, endpoint, zredagowane query (wartości wrażliwych kluczy są zastępowane przez [redacted]), status, czas odpowiedzi, nazwę użytkownika, adres IP i User-Agent. Nie zapisujemy ciał żądań ani odpowiedzi, ciasteczek, haseł ani sekretów. Wpisy przechowujemy 30 dni, a podgląd logu i jego eksport mają wyłącznie administratorzy (panel /admin/request-log).',
+    },
+    {
+      id: 'network-data',
+      title: 'Dane sieciowe (Warstwa sieciowa Europy — Wave 6)',
+      body: 'Dane sieciowe (miasta, granice, obiekty, IXP, operatorzy) pochodzą wyłącznie z publicznych danych biznesowych i obiektowych: nazw, typów, lokalizacji, statusów, populacji i deklarowanych parametrów. Nie przechowujemy ani nie udostępniamy e-maili, telefonów, osób kontaktowych (POC), notatek, adresów, adresów IP ani surowych payloadów (raw). Źródła objęte są bramką katalogu: źródła wyłączone lub oczekujące na zgodę nigdy nie są wyświetlane, a zakres jest niekomercyjny/badawczy (PeeringDB AUP: badania/niekomercyjne, bez bulk pass-on). Deklarowana pojemność portów IXP (PeeringDB) jest samodzielnie zgłaszana — nie jest zmierzonym ruchem ani pojemnością tras backbone. Atrybucje: GeoNames (CC BY 4.0), GHSL UCDB (CC BY 4.0), OpenStreetMap (ODbL), © EuroGeographics for the administrative boundaries (Eurostat/GISCO, użycie niekomercyjne), PeeringDB (AUP, użycie badawcze/niekomercyjne), Wikidata (CC0).',
     },
   ],
 } as const

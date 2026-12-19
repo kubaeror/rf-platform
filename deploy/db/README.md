@@ -7,6 +7,26 @@ idempotent and must run after every migration job so grants cover new tables.
 The checker and bootstrap run as the owner; `check-db-roles.sh` also needs
 `OWNER_DATABASE_URL`.
 
+The current schema is migration `0062` (`EXPECTED_SCHEMA_VERSION` 62). Migrations
+`0060`–`0062` add the Wave 6 network layer with no new roles or sequences:
+`0060_network_source_gate.sql` adds `consent_required`/`consent_reference`/
+`consent_date` to `source_catalog` (inheriting its existing grants; consent
+evidence stays internal and is never returned by the API), enables
+`NETWORK_INFRA`/`NETWORK_*` categories, and approves/enables `PEERINGDB` on
+its AUP basis with `consent_required=false`; `0061_network_cities.sql` adds
+`geo_countries`, `network_cities`, `network_city_external_refs`, and
+`network_city_boundaries`; `0062_network_facilities.sql` adds
+`network_operators`, `network_facilities`, `network_ixps`,
+`network_facility_operators`, `network_ixp_members`,
+`network_ixp_facilities`, and `network_import_runs`, plus the approved/enabled
+`GEONAMES`/`GHSL_UCDB`/`EUROSTAT_GISCO`/`WIKIDATA` sources and
+`geonames-cities-europe` worker seed. All eleven network/geography tables are
+owner/CLI-written read-only reference/audit tables: only `rf_api` and
+`rf_backup` receive `SELECT`; `rf_ingestor`, `rf_live`, `rf_watchdog`,
+`rf_maint`, `rf_bts_matcher`, and `PUBLIC` are explicitly denied. Full details
+are in the migration sections below; `check-schema.sql`, `check-constraints.sql`,
+and `check-db-roles.sh` pin the tables, constraints, seeds, and grants.
+
 **`CREATEROLE` prerequisite:** the owner/migration role must be able to create
 roles. Migration `0040` creates a NOLOGIN `rf_bts_matcher` skeleton so fresh
 `#[sqlx::test]` databases have the real role; `bootstrap-db-roles.sh` then

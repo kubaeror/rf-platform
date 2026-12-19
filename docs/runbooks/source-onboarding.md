@@ -4,6 +4,10 @@ Ten runbook jest obowiązkową listą kontrolną przed dodaniem albo włączenie
 nowego źródła danych w RF Platform. Każdy punkt trzeba odhaczyć w PR. Nowe
 źródło startuje zawsze z `enabled = false` i `license_status = 'pending'`;
 włączenie następuje dopiero po zamknięciu bramki prawnej, RODO i technicznej.
+Polityka HTTP/cache/budżetów dla nowych workerów i CLI jest w
+[`worker-http-cache.md`](worker-http-cache.md), a pełny runbook warstwy
+sieciowej (miasta, granice, obiekty, IXP, RODO, deklarowana pojemność) w
+[`network-data.md`](network-data.md).
 
 ## Bramka katalogu źródeł
 
@@ -38,8 +42,13 @@ Migracja `0060_network_source_gate.sql` przenosi `PEERINGDB` do
 `approved`/`enabled` z `consent_required = false` na podstawie AUP
 (niekomercyjne badania i analiza Internetu, wyłącznie oficjalne dzienne
 snapshoty, allowlista pól biznesowych, bez kontaktów i raw). `EUROSTAT_GISCO`
-w kolejnym zadaniu również startuje jako `approved`/`enabled` z
-`consent_required = false` na podstawie licencji GISCO/EuroGeographics.
+oraz `GEONAMES`, `GHSL_UCDB`, `WIKIDATA` (migracja `0062`) również startują
+jako `approved`/`enabled` z `consent_required = false`: GISCO na podstawie
+zaakceptowanych 2026-12-18 warunków niekomercyjnych z widoczną atrybucją
+`© EuroGeographics for the administrative boundaries`, GeoNames/GHSL na
+podstawie CC BY 4.0, Wikidata na podstawie CC0; OSM pozostaje istniejącym
+`approved`/`enabled` ODbL. Szczegóły, komendy i atrybucje:
+[`network-data.md`](network-data.md).
 
 Historyczne wyjątki seedów, których nie wolno kopiować dla nowych źródeł:
 `MESHTASTIC` jest jedynym dozwolonym wierszem `enabled = true` z
@@ -66,6 +75,14 @@ selekcjonować ani serializować `consent_reference`.
 - `NETWORK_INFRA` jest dozwoloną kategorią w `source_catalog` i
   `worker_catalog`; kategorie danych workera obejmują `NETWORK_CITIES`,
   `NETWORK_FACILITIES`, `NETWORK_ROUTES` i `SUBMARINE_CABLES`.
+- Przykłady `consent_required = false`: `PEERINGDB` (AUP research/
+  non-commercial, `approved`/`enabled`, bez bulk pass-on) i `EUROSTAT_GISCO`
+  (warunki niekomercyjne Eurostat/GISCO, zaakceptowane 2026-12-18,
+  `approved`/`enabled`, widoczna atrybucja EuroGeographics). Dla nich nie
+  wymaga się `consent_reference`/`consent_date`; wystarcza weryfikacja
+  licencji i pełna checklista w PR. `consent_required = true` pozostaje
+  opcjonalną bramką przyszłych źródeł wymagających pisemnej zgody (np. źródeł
+  przywracanych w Wave 7).
 - Źródło `NETWORK_INFRA` musi mieć niepuste `license`, `attribution`,
   `terms_url` i `privacy_review` — zarówno w bazie (constraint
   `source_catalog_network_meta_chk`), jak i w bramce
@@ -142,6 +159,16 @@ selekcjonować ani serializować `consent_reference`.
 - [ ] Worker umieść w `worker-runtime` (sieć, budżet, conditional GET,
       retencja i heartbeaty przez `fetch-runtime`) albo w `live-workers` dla
       strumieni czasu rzeczywistego; nie omijaj wspólnego engine'u budżetu.
+- [ ] **Nowe źródło HTTP (worker lub CLI) musi przejść politykę
+      [`worker-http-cache.md`](worker-http-cache.md):** stabilny zredagowany
+      `request_key` per żądanie, conditional GET/hash (albo jawny wyjątek
+      POST), budżet (`reserve_budget` raz na run + jawny `RequestCap` dla
+      wielu żądań albo udokumentowany budżet per request), `record_success`/
+      `record_not_modified`/`record_error`/`record_request_error` na każdej
+      ścieżce, brak body/sekretów/presigned URL w `fetch_cache`, wpis w
+      allowliście tylko z uzasadnieniem w PR oraz zielony
+      `scripts/tests/check-worker-cache-policy.sh` (`--self-test` i pełny
+      skan). Bez nowej migracji cache — reuse `0021_fetch_runtime.sql`.
 - [ ] Dodaj migrację schematu, seed `source_catalog` (`enabled = false`,
       `license_status = 'pending'`) i `worker_catalog` oraz wpis w
       `source_freshness`, jeśli źródło go wymaga.
@@ -204,7 +231,11 @@ selekcjonować ani serializować `consent_reference`.
       `scripts/tests/test-source-catalog-gate.sh` przechodzą na lokalnej bazie.
 - [ ] Dla `NETWORK_INFRA` i źródeł z `consent_required = true` sprawdzono
       constrainty w `scripts/check-constraints.sql` oraz test `--dry-run`
-      ingestu bez zapisu danych.
+      ingestu bez zapisu danych; udokumentowano źródło i atrybucje w
+      [`network-data.md`](network-data.md).
+- [ ] `./scripts/tests/check-worker-cache-policy.sh --self-test` i pełny skan
+      są zielone, a nowe źródło HTTP jest opisane w
+      [`worker-http-cache.md`](worker-http-cache.md).
 - [ ] Pełne CI jest zielone, w tym testy DB, frontendu i docs.
 - [ ] PR zawiera link do zapisanej zgody lub regulaminu/termów oraz
       potwierdzenie `license_status` i `privacy_review`.

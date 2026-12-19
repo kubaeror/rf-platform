@@ -28,6 +28,7 @@ import {
   DATA_REFERENCE_BANNER,
   DATA_REFERENCE_NOTICES,
   DEFAULT_ABOUT_SECTION_ID,
+  NETWORK_ATTRIBUTION_ANNEX,
   dataSourceCategoryLabel,
   dataSourceFreshnessLabel,
   dataSourceStatus,
@@ -308,6 +309,23 @@ function SourcesSection() {
             {ATTRIBUTION_ANNEX.externalLinksLabel}
           </Link>
         </p>
+      </section>
+
+      <section
+        aria-labelledby="about-network-attribution-annex-heading"
+        className="flex min-w-0 flex-col gap-2 rounded-lg border border-border p-4"
+      >
+        <h3
+          id="about-network-attribution-annex-heading"
+          className="text-base font-semibold break-words"
+        >
+          {NETWORK_ATTRIBUTION_ANNEX.title}
+        </h3>
+        <ul className="list-disc space-y-1 pl-5 text-sm break-words [overflow-wrap:anywhere] text-muted-foreground">
+          {NETWORK_ATTRIBUTION_ANNEX.items.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
+        </ul>
       </section>
     </div>
   )
