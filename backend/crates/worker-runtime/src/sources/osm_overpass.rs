@@ -15,7 +15,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -39,6 +38,9 @@ const BATCH_SIZE: usize = 500;
 const MAX_BODY_BYTES: u64 = 16 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 const DEFAULT_REQUEST_DELAY: Duration = Duration::from_secs(3);
+
+/// Explicit per-run request cap: sixteen queries times the primary plus three public mirrors.
+pub const MAX_REQUESTS_PER_RUN: usize = 64;
 
 /// Public Overpass instances tried after the configured primary endpoint.
 ///
@@ -424,7 +426,7 @@ async fn fetch_voivodeship(
     request_body: &str,
     delay: Duration,
     now: DateTime<Utc>,
-    requests_started: &AtomicUsize,
+    cap: &http_cache::RequestCap,
 ) -> Result<FetchedOverpass> {
     let mut last_error: Option<anyhow::Error> = None;
 
@@ -433,8 +435,13 @@ async fn fetch_voivodeship(
             tokio::time::sleep(delay).await;
         }
         let request_key = cache_request_key(query_index, endpoint);
-        let first_request = requests_started.fetch_add(1, Ordering::SeqCst) == 0;
-        http_cache::reserve_request_budget(pool, SOURCE, &request_key, now, first_request).await?;
+        if http_cache::cache_backoff_active(pool, SOURCE, &request_key, now).await? {
+            last_error = Some(anyhow::anyhow!(
+                "OSM Overpass endpoint {endpoint} is in cache backoff"
+            ));
+            continue;
+        }
+        http_cache::acquire_request_slot(cap, pool, SOURCE, &request_key, now).await?;
         let previous_hash = http_cache::cached_content_sha256(pool, SOURCE, &request_key).await?;
 
         let response = match client
@@ -451,7 +458,7 @@ async fn fetch_voivodeship(
                     "OSM Overpass request failed: {}",
                     http_cache::without_url_message(&anyhow::Error::new(error))
                 );
-                http_cache::log_record_error_keep_budget(
+                http_cache::log_record_error(
                     pool,
                     SOURCE,
                     &request_key,
@@ -481,7 +488,7 @@ async fn fetch_voivodeship(
             };
             let message =
                 format!("OSM Overpass {voivodeship} rate limited or unavailable: HTTP {status}");
-            http_cache::log_record_error_keep_budget(
+            http_cache::log_record_error(
                 pool,
                 SOURCE,
                 &request_key,
@@ -504,7 +511,7 @@ async fn fetch_voivodeship(
         }
         if !status.is_success() {
             let message = format!("OSM Overpass {voivodeship} HTTP {status}");
-            http_cache::log_record_error_keep_budget(
+            http_cache::log_record_error(
                 pool,
                 SOURCE,
                 &request_key,
@@ -521,7 +528,7 @@ async fn fetch_voivodeship(
             .is_some_and(|length| length > MAX_BODY_BYTES)
         {
             let message = "OSM Overpass response exceeds the size limit";
-            http_cache::log_record_error_keep_budget(
+            http_cache::log_record_error(
                 pool,
                 SOURCE,
                 &request_key,
@@ -541,7 +548,7 @@ async fn fetch_voivodeship(
                     "OSM Overpass body read failed: {}",
                     http_cache::without_url_message(&anyhow::Error::new(error))
                 );
-                http_cache::log_record_error_keep_budget(
+                http_cache::log_record_error(
                     pool,
                     SOURCE,
                     &request_key,
@@ -556,7 +563,7 @@ async fn fetch_voivodeship(
         };
         if bytes.len() as u64 > MAX_BODY_BYTES {
             let message = "OSM Overpass response exceeds the size limit";
-            http_cache::log_record_error_keep_budget(
+            http_cache::log_record_error(
                 pool,
                 SOURCE,
                 &request_key,
@@ -588,7 +595,7 @@ async fn fetch_voivodeship(
             Ok(sites) => sites,
             Err(error) => {
                 let message = format!("OSM Overpass response rejected: {error}");
-                http_cache::log_record_error_keep_budget(
+                http_cache::log_record_error(
                     pool,
                     SOURCE,
                     &request_key,
@@ -637,8 +644,15 @@ pub async fn run_with_endpoints(pool: &PgPool, endpoints: &[String]) -> Result<O
         .first()
         .ok_or_else(|| anyhow::anyhow!("OSM has no Overpass endpoint"))?;
     let now = Utc::now();
+    if !http_cache::reserve_run_budget(pool, SOURCE, now).await? {
+        tracing::info!("OSM budget exhausted; skipping fetch");
+        return Ok(Some(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        }));
+    }
     let previous_last_success = http_cache::last_success_at(pool, SOURCE).await?;
-    let requests_started = AtomicUsize::new(0);
+    let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
 
     let client = reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
@@ -664,24 +678,12 @@ pub async fn run_with_endpoints(pool: &PgPool, endpoints: &[String]) -> Result<O
             &request_body,
             delay,
             now,
-            &requests_started,
+            &cap,
         )
         .await
         {
             Ok(fetched) => fetched,
             Err(error) => {
-                if let Some(budget) = http_cache::is_budget_exhausted(&error)
-                    && budget.first_request
-                {
-                    tracing::info!(
-                        next_allowed_at = ?budget.next_allowed_at,
-                        "OSM budget exhausted; skipping fetch"
-                    );
-                    return Ok(Some(RunStats {
-                        skipped: true,
-                        ..RunStats::default()
-                    }));
-                }
                 let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
                 return Err(error);
             }
@@ -728,7 +730,7 @@ pub async fn run_with_endpoints(pool: &PgPool, endpoints: &[String]) -> Result<O
                 Ok(sites) => sites,
                 Err(error) => {
                     let message = format!("OSM Overpass response rejected: {error}");
-                    http_cache::log_record_error_keep_budget(
+                    http_cache::log_record_error(
                         pool,
                         SOURCE,
                         &query.request_key,
@@ -752,7 +754,7 @@ pub async fn run_with_endpoints(pool: &PgPool, endpoints: &[String]) -> Result<O
     }
     if sites.is_empty() {
         let message = "OSM Overpass response contains no valid sites";
-        http_cache::log_record_error_keep_budget(
+        http_cache::log_record_error(
             pool,
             SOURCE,
             &first_key,
@@ -774,7 +776,7 @@ pub async fn run_with_endpoints(pool: &PgPool, endpoints: &[String]) -> Result<O
                 "OSM Overpass database write failed: {}",
                 http_cache::without_url_message(&error)
             );
-            http_cache::log_record_error_keep_budget(
+            http_cache::log_record_error(
                 pool,
                 SOURCE,
                 &first_key,

@@ -709,6 +709,13 @@ async fn prune_needs_three_hundred_rows_and_half_of_current(pool: PgPool) {
         "the 300-row guard keeps old rows"
     );
 
+    sqlx::query(
+        "UPDATE fetch_cache SET next_allowed_at = now() - interval '1 second'
+         WHERE source_key = 'EMODNET_HABITATS'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     // 300 is exactly 50% of 600: a complete snapshot may prune the missing rows.
     mock.set_reply(LayerReply::features(habitats(300))).await;
     run_habitats(&pool).await.unwrap().unwrap();
@@ -1009,6 +1016,13 @@ async fn failed_run_can_retry_after_one_hour_while_the_schedule_stays_quarterly(
         "UPDATE fetch_budget
          SET last_request_at = now() - interval '1 hour 1 second',
              next_allowed_at = now() - interval '1 second'
+         WHERE source_key = 'EMODNET_HABITATS'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE fetch_cache SET next_allowed_at = now() - interval '1 second'
          WHERE source_key = 'EMODNET_HABITATS'",
     )
     .execute(&pool)

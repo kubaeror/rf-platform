@@ -1165,3 +1165,50 @@ async fn never_writes_uke_c11_c8_or_c12_tables(pool: PgPool) {
     }
     assert_eq!(counts(&pool).await, (SNAPSHOT as i64, SNAPSHOT as i64));
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn production_interval_runs_two_pages_with_one_reservation(pool: PgPool) {
+    let (page1, page2) = snapshot(SNAPSHOT, &[]);
+    let mock = MockAtlas::start(MockReply::ok(page1), MockReply::ok(page2)).await;
+    configure_source(&pool, &mock.base_url).await;
+    sqlx::query(
+        "UPDATE source_catalog
+         SET refresh_interval_secs = 3600, daily_budget = 1
+         WHERE key = 'RIPE_ATLAS'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let stats = run_atlas(&pool).await.unwrap().unwrap();
+    assert_eq!(stats.seen, SNAPSHOT as i64);
+    assert_eq!(mock.requests().await.len(), 2);
+    let used: i64 =
+        sqlx::query_scalar("SELECT used_today FROM fetch_budget WHERE source_key = 'RIPE_ATLAS'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(used, 1, "one run-level reservation");
+
+    let skipped = run_atlas(&pool).await.unwrap().unwrap();
+    assert!(skipped.skipped, "production interval blocks the next run");
+    assert_eq!(
+        mock.requests().await.len(),
+        2,
+        "no HTTP inside the interval"
+    );
+
+    sqlx::query(
+        "UPDATE fetch_budget
+         SET last_request_at = now() - interval '2 hours',
+             next_allowed_at = now() - interval '1 second'
+         WHERE source_key = 'RIPE_ATLAS'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let skipped = run_atlas(&pool).await.unwrap().unwrap();
+    assert!(skipped.skipped, "daily budget 1 blocks the second run");
+    assert_eq!(mock.requests().await.len(), 2);
+}

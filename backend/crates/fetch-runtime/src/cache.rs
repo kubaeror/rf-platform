@@ -8,6 +8,7 @@ pub struct ConditionalHeaders {
     pub last_modified: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorStatus {
     Error,
     RateLimited,
@@ -119,6 +120,59 @@ pub async fn record_error(
     message: &str,
     next_allowed_at: Option<DateTime<Utc>>,
 ) -> Result<()> {
+    record_error_with_budget(
+        pool,
+        source_key,
+        request_key,
+        now,
+        status,
+        message,
+        next_allowed_at,
+        true,
+    )
+    .await
+}
+
+/// Records a per-request error transactionally.
+///
+/// Ordinary `Error` statuses never touch the source-wide `fetch_budget` gate;
+/// `RateLimited` updates that gate with `GREATEST(existing, next_allowed_at)` in
+/// the same transaction so future runs/reservations respect `Retry-After`
+/// without racing concurrent sweeps.
+pub async fn record_request_error(
+    pool: &PgPool,
+    source_key: &str,
+    request_key: &str,
+    now: DateTime<Utc>,
+    status: ErrorStatus,
+    message: &str,
+    next_allowed_at: Option<DateTime<Utc>>,
+) -> Result<()> {
+    let move_budget = matches!(status, ErrorStatus::RateLimited);
+    record_error_with_budget(
+        pool,
+        source_key,
+        request_key,
+        now,
+        status,
+        message,
+        next_allowed_at,
+        move_budget,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn record_error_with_budget(
+    pool: &PgPool,
+    source_key: &str,
+    request_key: &str,
+    now: DateTime<Utc>,
+    status: ErrorStatus,
+    message: &str,
+    next_allowed_at: Option<DateTime<Utc>>,
+    move_budget: bool,
+) -> Result<()> {
     let mut tx = pool.begin().await?;
 
     sqlx::query(
@@ -153,7 +207,7 @@ pub async fn record_error(
     .execute(&mut *tx)
     .await?;
 
-    if let Some(next_allowed_at) = next_allowed_at {
+    if move_budget && let Some(next_allowed_at) = next_allowed_at {
         sqlx::query(
             "INSERT INTO fetch_budget
                  (source_key, daily_limit, window_started_at, min_interval_secs)
@@ -180,6 +234,23 @@ pub async fn record_error(
 
     tx.commit().await?;
     Ok(())
+}
+
+/// Returns the active per-request backoff gate, if any.
+pub async fn request_next_allowed_at(
+    pool: &PgPool,
+    source_key: &str,
+    request_key: &str,
+) -> Result<Option<DateTime<Utc>>> {
+    let value: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
+        "SELECT next_allowed_at FROM fetch_cache
+         WHERE source_key = $1 AND request_key = $2",
+    )
+    .bind(source_key)
+    .bind(request_key)
+    .fetch_optional(pool)
+    .await?;
+    Ok(value.flatten())
 }
 
 async fn mark_fresh(
@@ -361,5 +432,76 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(budget_next, Some(at(120)));
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn request_error_preserves_budget_for_errors_and_moves_it_for_rate_limits(pool: PgPool) {
+        let initial = reserve_budget(&pool, "RRL", at(0)).await.unwrap();
+        assert!(initial.allowed);
+        let gate_after_reserve: Option<DateTime<Utc>> =
+            sqlx::query_scalar("SELECT next_allowed_at FROM fetch_budget WHERE source_key = 'RRL'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(gate_after_reserve, Some(at(60)));
+
+        record_request_error(
+            &pool,
+            "RRL",
+            "/rrl.zip",
+            at(1),
+            ErrorStatus::Error,
+            "server error",
+            Some(at(300)),
+        )
+        .await
+        .unwrap();
+        let cache: (String, Option<DateTime<Utc>>) = sqlx::query_as(
+            "SELECT status, next_allowed_at FROM fetch_cache
+             WHERE source_key = 'RRL' AND request_key = '/rrl.zip'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(cache, ("ERROR".to_string(), Some(at(300))));
+        let gate_after_error: Option<DateTime<Utc>> =
+            sqlx::query_scalar("SELECT next_allowed_at FROM fetch_budget WHERE source_key = 'RRL'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            gate_after_error, gate_after_reserve,
+            "ordinary request errors must not move the source budget gate"
+        );
+        let request_next = request_next_allowed_at(&pool, "RRL", "/rrl.zip")
+            .await
+            .unwrap();
+        assert_eq!(request_next, Some(at(300)));
+
+        record_request_error(
+            &pool,
+            "RRL",
+            "/rrl.zip",
+            at(2),
+            ErrorStatus::RateLimited,
+            "429",
+            Some(at(180)),
+        )
+        .await
+        .unwrap();
+        let budget_next: Option<DateTime<Utc>> =
+            sqlx::query_scalar("SELECT next_allowed_at FROM fetch_budget WHERE source_key = 'RRL'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            budget_next,
+            Some(at(180)),
+            "rate limits transactionally move the source budget gate"
+        );
+        let denied = reserve_budget(&pool, "RRL", at(30)).await.unwrap();
+        assert!(!denied.allowed);
+        assert_eq!(denied.next_allowed_at, Some(at(180)));
     }
 }

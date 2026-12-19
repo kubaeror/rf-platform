@@ -15,7 +15,6 @@
 //!   are marked `EU_863_870`/`inferred_pl`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -40,6 +39,9 @@ const MAX_BODY_BYTES: u64 = 8 * 1024 * 1024;
 const PAGE_LIMIT: usize = 1_000;
 const MAX_PAGES: usize = 10;
 const MAX_SERVER_RETRIES: u32 = 3;
+
+/// Explicit per-run request cap: ten pages times up to four attempts.
+pub const MAX_REQUESTS_PER_RUN: usize = 40;
 const BATCH_SIZE: usize = 500;
 
 /// The geographic clip applied after the 500 km API circle.
@@ -300,8 +302,15 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         .unwrap_or(DEFAULT_ENDPOINT);
 
     let now = Utc::now();
+    if !http_cache::reserve_run_budget(pool, SOURCE, now).await? {
+        tracing::info!("LORAWAN budget exhausted; skipping fetch");
+        return Ok(Some(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        }));
+    }
     let previous_last_success = http_cache::last_success_at(pool, SOURCE).await?;
-    let requests_started = AtomicUsize::new(0);
+    let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
 
     let client = reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
@@ -310,21 +319,9 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         .gzip(true)
         .build()?;
 
-    let fetched = match fetch_all_gateways(pool, &client, base, now, &requests_started).await {
+    let fetched = match fetch_all_gateways(pool, &client, base, now, &cap).await {
         Ok(fetched) => fetched,
         Err(error) => {
-            if let Some(budget) = http_cache::is_budget_exhausted(&error)
-                && budget.first_request
-            {
-                tracing::info!(
-                    next_allowed_at = ?budget.next_allowed_at,
-                    "LORAWAN budget exhausted; skipping fetch"
-                );
-                return Ok(Some(RunStats {
-                    skipped: true,
-                    ..RunStats::default()
-                }));
-            }
             let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
             return Err(error);
         }
@@ -525,6 +522,7 @@ async fn record_cache_error(
 
 enum PageFetch {
     NotModified,
+    Backoff,
     Fetched {
         rows: Vec<PacketBrokerGateway>,
         unchanged: bool,
@@ -537,17 +535,28 @@ async fn fetch_page(
     base: &str,
     offset: usize,
     now: DateTime<Utc>,
-    requests_started: &AtomicUsize,
+    cap: &http_cache::RequestCap,
+    unconditional: bool,
 ) -> Result<PageFetch> {
     let url = page_url(base, offset)?;
     let request_key = http_cache::redacted_key("lorawan", &["page", &offset.to_string()]);
-    let first_request = requests_started.fetch_add(1, Ordering::SeqCst) == 0;
-    http_cache::reserve_request_budget(pool, SOURCE, &request_key, now, first_request).await?;
-    let conditional = http_cache::conditional_headers(pool, SOURCE, &request_key).await?;
+    if !unconditional && http_cache::cache_backoff_active(pool, SOURCE, &request_key, now).await? {
+        tracing::info!(offset, "LoRaWAN page is in cache backoff; skipping");
+        return Ok(PageFetch::Backoff);
+    }
+    let conditional = if unconditional {
+        fetch_runtime::ConditionalHeaders {
+            etag: None,
+            last_modified: None,
+        }
+    } else {
+        fetch_runtime::conditional_headers(pool, SOURCE, &request_key).await?
+    };
     let previous_hash = http_cache::cached_content_sha256(pool, SOURCE, &request_key).await?;
     let mut retries = 0u32;
 
     loop {
+        http_cache::acquire_request_slot(cap, pool, SOURCE, &request_key, now).await?;
         let request = http_cache::apply_conditionals(
             client
                 .get(&url)
@@ -561,6 +570,11 @@ async fn fetch_page(
             Ok(response) => {
                 let status = response.status();
                 if status == reqwest::StatusCode::NOT_MODIFIED {
+                    if unconditional {
+                        bail!(
+                            "LoRaWAN page at offset {offset} returned 304 on an unconditional fetch"
+                        );
+                    }
                     http_cache::record_not_modified(pool, SOURCE, &request_key, now).await?;
                     return Ok(PageFetch::NotModified);
                 }
@@ -607,7 +621,8 @@ async fn fetch_page(
                         &sha256,
                     )
                     .await?;
-                    let unchanged = previous_hash.as_deref() == Some(sha256.as_str());
+                    let unchanged =
+                        !unconditional && previous_hash.as_deref() == Some(sha256.as_str());
                     return Ok(PageFetch::Fetched { rows, unchanged });
                 }
 
@@ -693,44 +708,98 @@ struct SnapshotFetch {
     unchanged: bool,
 }
 
-/// Fetches pages until the API returns an empty page. An empty page after the
-/// first is a normal end-of-pagination; an empty first page is an outage.
-/// A 304 on the first page ends pagination as an unchanged snapshot.
+async fn known_page_offsets(pool: &PgPool) -> Result<Vec<usize>> {
+    let prefix = "lorawan:page:";
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT request_key FROM fetch_cache
+         WHERE source_key = $1 AND left(request_key, length($2)) = $2",
+    )
+    .bind(SOURCE)
+    .bind(prefix)
+    .fetch_all(pool)
+    .await?;
+    let mut offsets: Vec<usize> = keys
+        .iter()
+        .filter_map(|key| key.strip_prefix(prefix)?.parse::<usize>().ok())
+        .collect();
+    offsets.sort_unstable();
+    offsets.dedup();
+    Ok(offsets)
+}
+
+async fn fetch_whole_snapshot_unconditional(
+    pool: &PgPool,
+    client: &reqwest::Client,
+    base: &str,
+    now: DateTime<Utc>,
+    cap: &http_cache::RequestCap,
+) -> Result<SnapshotFetch> {
+    let mut gateways = Vec::new();
+    for page in 0..MAX_PAGES {
+        let offset = page * PAGE_LIMIT;
+        let fetched = fetch_page(pool, client, base, offset, now, cap, true).await?;
+        let rows = match fetched {
+            PageFetch::Fetched { rows, .. } => rows,
+            PageFetch::NotModified | PageFetch::Backoff => {
+                bail!("LoRaWAN unconditional refetch at offset {offset} did not return data")
+            }
+        };
+        if rows.is_empty() {
+            if page == 0 {
+                bail!("LoRaWAN returned an empty first page");
+            }
+            return Ok(SnapshotFetch {
+                gateways,
+                unchanged: false,
+            });
+        }
+        gateways.extend(rows);
+        if page + 1 == MAX_PAGES {
+            bail!("LoRaWAN pagination exceeded {MAX_PAGES} pages");
+        }
+    }
+    unreachable!("the full-fetch pagination loop always returns or bails")
+}
+
+/// Fetch every page conditionally, proving the full snapshot before skipping a
+/// rewrite. A 304 on an earlier page is cross-checked against the known page
+/// offsets; if any later page changed, the full snapshot is fetched without
+/// conditionals so no update is ever missed from a 304 body-less page.
 async fn fetch_all_gateways(
     pool: &PgPool,
     client: &reqwest::Client,
     base: &str,
     now: DateTime<Utc>,
-    requests_started: &AtomicUsize,
+    cap: &http_cache::RequestCap,
 ) -> Result<SnapshotFetch> {
+    let known_offsets = known_page_offsets(pool).await?;
+    let last_known = known_offsets.last().copied();
     let mut gateways = Vec::new();
     let mut unchanged = true;
+    let mut saw_not_modified = false;
 
     for page in 0..MAX_PAGES {
         let offset = page * PAGE_LIMIT;
-        let fetched = fetch_page(pool, client, base, offset, now, requests_started).await?;
-        let rows = match fetched {
-            PageFetch::NotModified => {
+        let fetched = fetch_page(pool, client, base, offset, now, cap, false).await?;
+        match fetched {
+            PageFetch::Backoff => {
                 if page == 0 {
                     return Ok(SnapshotFetch {
                         gateways: Vec::new(),
                         unchanged: true,
                     });
                 }
-                let message = format!(
-                    "LoRaWAN page at offset {offset} was not modified after a changed page; \
-                     refusing a partial snapshot"
-                );
-                record_cache_error(
-                    pool,
-                    &http_cache::redacted_key("lorawan", &["page", &offset.to_string()]),
-                    now,
-                    fetch_runtime::ErrorStatus::Error,
-                    &message,
-                    Some(now + chrono::Duration::seconds(300)),
-                )
-                .await;
-                bail!("{message}");
+                bail!("LoRaWAN page at offset {offset} is in cache backoff");
+            }
+            PageFetch::NotModified => {
+                saw_not_modified = true;
+                if last_known.is_none_or(|last| offset >= last) {
+                    return Ok(SnapshotFetch {
+                        gateways,
+                        unchanged,
+                    });
+                }
+                continue;
             }
             PageFetch::Fetched {
                 rows,
@@ -739,42 +808,56 @@ async fn fetch_all_gateways(
                 if !page_unchanged {
                     unchanged = false;
                 }
-                rows
+                if rows.is_empty() {
+                    if page == 0 {
+                        let message = "LoRaWAN returned an empty first page";
+                        record_cache_error(
+                            pool,
+                            "lorawan:page:0",
+                            now,
+                            fetch_runtime::ErrorStatus::Error,
+                            message,
+                            Some(now + chrono::Duration::seconds(300)),
+                        )
+                        .await;
+                        bail!("{message}");
+                    }
+                    if saw_not_modified && !unchanged {
+                        return fetch_whole_snapshot_unconditional(pool, client, base, now, cap)
+                            .await;
+                    }
+                    return Ok(SnapshotFetch {
+                        gateways,
+                        unchanged,
+                    });
+                }
+                gateways.extend(rows);
+                if saw_not_modified && !unchanged {
+                    return fetch_whole_snapshot_unconditional(pool, client, base, now, cap).await;
+                }
+                if let Some(last) = last_known
+                    && offset >= last
+                {
+                    return Ok(SnapshotFetch {
+                        gateways,
+                        unchanged,
+                    });
+                }
+                if page + 1 == MAX_PAGES {
+                    let message = format!("LoRaWAN pagination exceeded {MAX_PAGES} pages");
+                    let key = http_cache::redacted_key("lorawan", &["page", &offset.to_string()]);
+                    record_cache_error(
+                        pool,
+                        &key,
+                        now,
+                        fetch_runtime::ErrorStatus::Error,
+                        &message,
+                        Some(now + chrono::Duration::seconds(300)),
+                    )
+                    .await;
+                    bail!("{message}");
+                }
             }
-        };
-        if rows.is_empty() {
-            if page == 0 {
-                let message = "LoRaWAN returned an empty first page";
-                record_cache_error(
-                    pool,
-                    "lorawan:page:0",
-                    now,
-                    fetch_runtime::ErrorStatus::Error,
-                    message,
-                    Some(now + chrono::Duration::seconds(300)),
-                )
-                .await;
-                bail!("{message}");
-            }
-            return Ok(SnapshotFetch {
-                gateways,
-                unchanged,
-            });
-        }
-        gateways.extend(rows);
-        if page + 1 == MAX_PAGES {
-            let message = format!("LoRaWAN pagination exceeded {MAX_PAGES} pages");
-            let key = http_cache::redacted_key("lorawan", &["page", &offset.to_string()]);
-            record_cache_error(
-                pool,
-                &key,
-                now,
-                fetch_runtime::ErrorStatus::Error,
-                &message,
-                Some(now + chrono::Duration::seconds(300)),
-            )
-            .await;
-            bail!("{message}");
         }
     }
 

@@ -283,6 +283,10 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         }));
     }
 
+    if http_cache::cache_backoff_active(pool, SOURCE, &request_key, now).await? {
+        tracing::info!("UKE_HOTSPOTS request is in cache backoff; skipping fetch");
+        return Ok(Some(RunStats::default()));
+    }
     let conditional = fetch_runtime::conditional_headers(pool, SOURCE, &request_key).await?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(120))
@@ -300,7 +304,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         Ok(response) => response,
         Err(error) => {
             let message = format!("UKE hotspot request failed: {}", error.without_url());
-            if let Err(cache_error) = fetch_runtime::record_error(
+            if let Err(cache_error) = http_cache::record_error(
                 pool,
                 SOURCE,
                 &request_key,
@@ -336,7 +340,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         } else {
             fetch_runtime::ErrorStatus::Error
         };
-        fetch_runtime::record_error(
+        http_cache::record_error(
             pool,
             SOURCE,
             &request_key,
@@ -349,7 +353,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         anyhow::bail!("UKE hotspot rate limited or unavailable: HTTP {status}");
     }
     if !status.is_success() {
-        fetch_runtime::record_error(
+        http_cache::record_error(
             pool,
             SOURCE,
             &request_key,
@@ -405,7 +409,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
             "UKE hotspots response processing failed: {}",
             http_cache::without_url_message(error)
         );
-        if let Err(cache_error) = fetch_runtime::record_error(
+        if let Err(cache_error) = http_cache::record_error(
             pool,
             SOURCE,
             &request_key,

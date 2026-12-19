@@ -540,11 +540,7 @@ async fn first_run_backfills_all_products_with_one_budget_reservation(pool: PgPo
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(
-        budget.0,
-        PRODUCTS.len() as i64,
-        "one reservation per product request"
-    );
+    assert_eq!(budget.0, 1, "one run-level reservation covers all products");
     assert!(budget.1.is_some());
 
     let cache: i64 = sqlx::query_scalar(
@@ -1258,4 +1254,66 @@ async fn kp_forecast_rows_never_overwrite_observed_kp_3h(pool: PgPool) {
             ("predicted".to_string(), 17),
         ]
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn noaa_run_budget_exhaustion_skips_without_http_or_writes(pool: PgPool) {
+    let server = MockServer::new(happy_responses()).await;
+    set_source(&pool, &server.base_url).await;
+    sqlx::query("UPDATE source_catalog SET daily_budget = 0 WHERE key = 'NOAA_SWPC'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let store = ManualImportStore::in_memory();
+    let stats = run_once(&pool, &store, WorkerSource::NoaaSwpc)
+        .await
+        .unwrap()
+        .expect("automatic worker stats");
+    assert!(stats.skipped);
+    assert!(server.requests().await.is_empty());
+    let observations: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM space_weather_observations WHERE source_key = 'NOAA_SWPC'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(observations, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn noaa_production_interval_backfills_all_products_with_one_reservation(pool: PgPool) {
+    let server = MockServer::new(happy_responses()).await;
+    set_source(&pool, &server.base_url).await;
+    sqlx::query(
+        "UPDATE source_catalog
+         SET refresh_interval_secs = 3600, daily_budget = 1
+         WHERE key = 'NOAA_SWPC'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let store = ManualImportStore::in_memory();
+    let stats = run_once(&pool, &store, WorkerSource::NoaaSwpc)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stats.seen > 8_000);
+    assert_eq!(server.requests().await.len(), PRODUCTS.len());
+    let used: i64 =
+        sqlx::query_scalar("SELECT used_today FROM fetch_budget WHERE source_key = 'NOAA_SWPC'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(used, 1, "one run-level reservation");
+
+    suppress_all_but(&pool, &["kp_1m"]).await;
+    let requests_before = server.requests().await.len();
+    let skipped = run_once(&pool, &store, WorkerSource::NoaaSwpc)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(skipped.skipped, "production interval blocks the next run");
+    assert_eq!(server.requests().await.len(), requests_before);
 }

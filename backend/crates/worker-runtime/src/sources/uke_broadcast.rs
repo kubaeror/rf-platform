@@ -46,6 +46,9 @@ use crate::run::SourcePolicy;
 use crate::sources::http_cache;
 
 const REQUEST_TIMEOUT_SECS: u64 = 120;
+
+/// Explicit per-run request cap: resources listing plus one ZIP download.
+pub const MAX_REQUESTS_PER_RUN: usize = 2;
 const MAX_ZIP_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_CSV_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -2168,11 +2171,9 @@ pub async fn run_at(
         .filter(|value| !value.is_empty())
         .unwrap_or(profile.resources_url)
         .to_string();
-    let budget = fetch_runtime::reserve_budget(pool, profile.source_key, now).await?;
-    if !budget.allowed {
+    if !http_cache::reserve_run_budget(pool, profile.source_key, now).await? {
         tracing::info!(
             source = profile.source_key,
-            next_allowed_at = ?budget.next_allowed_at,
             "broadcast source budget exhausted; skipping fetch"
         );
         return Ok(Some(RunStats {
@@ -2180,6 +2181,7 @@ pub async fn run_at(
             ..RunStats::default()
         }));
     }
+    let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
@@ -2187,13 +2189,42 @@ pub async fn run_at(
         .build()?;
 
     let processed = async {
-        let Some(resource) = fetch_resources(pool, &client, &endpoint, now, profile).await? else {
+        let Some(listing) = fetch_resources(pool, &client, &endpoint, &cap, now, profile).await?
+        else {
             return Ok(RunStats::default());
         };
+        let resource = listing.resource.clone();
         let zip_key = resource_cache_key(profile, &resource.id);
-        let Some(zip) =
-            fetch_zip(pool, &client, &resource.file_url, &zip_key, now, profile).await?
-        else {
+        let zip = match fetch_zip(
+            pool,
+            &client,
+            &resource.file_url,
+            &zip_key,
+            &cap,
+            now,
+            profile,
+        )
+        .await
+        {
+            Ok(zip) => zip,
+            Err(error) => {
+                let _ =
+                    http_cache::invalidate_request(pool, profile.source_key, &listing.request_key)
+                        .await;
+                return Err(error);
+            }
+        };
+        let Some(zip) = zip else {
+            fetch_runtime::record_success(
+                pool,
+                profile.source_key,
+                &listing.request_key,
+                now,
+                listing.etag.as_deref(),
+                listing.last_modified.as_deref(),
+                &listing.sha256,
+            )
+            .await?;
             return Ok(RunStats::default());
         };
         let processed = async {
@@ -2219,6 +2250,9 @@ pub async fn run_at(
                     Some(now + chrono::Duration::seconds(300)),
                 )
                 .await;
+                let _ =
+                    http_cache::invalidate_request(pool, profile.source_key, &listing.request_key)
+                        .await;
                 return Err(error);
             }
         };
@@ -2230,6 +2264,16 @@ pub async fn run_at(
             zip.etag.as_deref(),
             zip.last_modified.as_deref(),
             &sha256_hex(&zip.bytes),
+        )
+        .await?;
+        fetch_runtime::record_success(
+            pool,
+            profile.source_key,
+            &listing.request_key,
+            now,
+            listing.etag.as_deref(),
+            listing.last_modified.as_deref(),
+            &listing.sha256,
         )
         .await?;
         cleanup_old_resource_keys(pool, profile, &zip_key).await?;
@@ -2253,7 +2297,7 @@ async fn record_broadcast_error(
     message: &str,
     next_allowed_at: Option<DateTime<Utc>>,
 ) {
-    if let Err(error) = fetch_runtime::record_error(
+    if let Err(error) = http_cache::record_error(
         pool,
         profile.source_key,
         request_key,
@@ -2288,14 +2332,31 @@ async fn cleanup_old_resource_keys(
     Ok(())
 }
 
+struct FetchedListing {
+    resource: UkeResource,
+    request_key: String,
+    etag: Option<String>,
+    last_modified: Option<String>,
+    sha256: String,
+}
+
 async fn fetch_resources(
     pool: &PgPool,
     client: &reqwest::Client,
     url: &str,
+    cap: &http_cache::RequestCap,
     now: DateTime<Utc>,
     profile: &BroadcastProfile,
-) -> Result<Option<UkeResource>> {
+) -> Result<Option<FetchedListing>> {
     let request_key = resources_cache_key(profile);
+    if http_cache::cache_backoff_active(pool, profile.source_key, &request_key, now).await? {
+        tracing::info!(
+            source = profile.source_key,
+            "resources listing is in cache backoff; skipping"
+        );
+        return Ok(None);
+    }
+    http_cache::acquire_request_slot(cap, pool, profile.source_key, &request_key, now).await?;
     let conditional =
         fetch_runtime::conditional_headers(pool, profile.source_key, &request_key).await?;
     let request = http_cache::apply_conditionals(
@@ -2412,17 +2473,13 @@ async fn fetch_resources(
         }
     };
     let sha256 = sha256_hex(&bytes);
-    fetch_runtime::record_success(
-        pool,
-        profile.source_key,
-        &request_key,
-        now,
-        etag.as_deref(),
-        last_modified.as_deref(),
-        &sha256,
-    )
-    .await?;
-    Ok(Some(resource))
+    Ok(Some(FetchedListing {
+        resource,
+        request_key,
+        etag,
+        last_modified,
+        sha256,
+    }))
 }
 
 struct FetchedZip {
@@ -2436,9 +2493,11 @@ async fn fetch_zip(
     client: &reqwest::Client,
     url: &str,
     request_key: &str,
+    cap: &http_cache::RequestCap,
     now: DateTime<Utc>,
     profile: &BroadcastProfile,
 ) -> Result<Option<FetchedZip>> {
+    http_cache::acquire_request_slot(cap, pool, profile.source_key, request_key, now).await?;
     let conditional =
         fetch_runtime::conditional_headers(pool, profile.source_key, request_key).await?;
     let previous_hash =

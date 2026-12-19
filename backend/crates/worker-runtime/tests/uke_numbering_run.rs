@@ -639,3 +639,46 @@ async fn exhausted_budget_skips_all_http_and_degrades(pool: PgPool) {
     assert_eq!(run, "DEGRADED");
     assert_eq!(rows, 0);
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn numbering_304_then_import_failure_restores_last_success(pool: PgPool) {
+    let mut first = default_responses();
+    first.insert("pstn".to_string(), ok("\"pstn-v1\"", table(pstn_rows())));
+    first.insert("aus".to_string(), ok("\"aus-v1\"", table(aus_rows())));
+    let first_server = mock_server(first).await;
+    set_source(&pool, &first_server.base_url, 100).await;
+    let store = ManualImportStore::in_memory();
+    run_once(&pool, &store, WorkerSource::UkeNumbering)
+        .await
+        .unwrap()
+        .unwrap();
+    let last_success: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT last_success_at FROM source_freshness WHERE source_key = 'UKE_NUMBERING'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(last_success.is_some());
+
+    // Every unspecified category returns 304 (marking freshness); aus carries
+    // a malformed 200 body and fails the import after those 304s.
+    let mut second = default_responses();
+    second.insert("aus".to_string(), ok("\"aus-bad\"", b"not json".to_vec()));
+    let second_server = mock_server(second).await;
+    set_source(&pool, &second_server.base_url, 100).await;
+    let error = run_once(&pool, &store, WorkerSource::UkeNumbering)
+        .await
+        .expect_err("malformed category fails the run");
+    assert!(!error.to_string().is_empty());
+    let after: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT last_success_at FROM source_freshness WHERE source_key = 'UKE_NUMBERING'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        after, last_success,
+        "an import failure after 304s must not mark the source fresh"
+    );
+}

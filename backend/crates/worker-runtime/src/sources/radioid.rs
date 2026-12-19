@@ -209,6 +209,10 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> anyhow::Result<Option<
         }));
     }
 
+    if http_cache::cache_backoff_active(pool, "RADIOID", &request_key, now).await? {
+        tracing::info!("RadioID request is in cache backoff; skipping fetch");
+        return Ok(Some(RunStats::default()));
+    }
     let conditional = fetch_runtime::conditional_headers(pool, "RADIOID", &request_key).await?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
@@ -228,7 +232,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> anyhow::Result<Option<
         Ok(response) => response,
         Err(error) => {
             let message = format!("RadioID request failed: {}", error.without_url());
-            fetch_runtime::record_error(
+            http_cache::record_error(
                 pool,
                 "RADIOID",
                 &request_key,
@@ -261,7 +265,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> anyhow::Result<Option<
         } else {
             fetch_runtime::ErrorStatus::Error
         };
-        fetch_runtime::record_error(
+        http_cache::record_error(
             pool,
             "RADIOID",
             &request_key,
@@ -274,7 +278,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> anyhow::Result<Option<
         anyhow::bail!("RadioID rate limited or unavailable: HTTP {status}");
     }
     if !status.is_success() {
-        fetch_runtime::record_error(
+        http_cache::record_error(
             pool,
             "RADIOID",
             &request_key,
@@ -330,7 +334,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> anyhow::Result<Option<
             "RadioID response processing failed: {}",
             http_cache::without_url_message(error)
         );
-        if let Err(cache_error) = fetch_runtime::record_error(
+        if let Err(cache_error) = http_cache::record_error(
             pool,
             "RADIOID",
             &request_key,

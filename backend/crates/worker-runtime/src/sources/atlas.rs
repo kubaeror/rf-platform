@@ -14,7 +14,6 @@
 //! retained only for schema compatibility and is cleared on every upsert.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -47,6 +46,9 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_BODY_BYTES: u64 = 8 * 1024 * 1024;
 /// One initial request plus three retries for transient failures.
 const MAX_ATTEMPTS: u32 = 4;
+
+/// Explicit per-run request cap: two pages times four attempts.
+pub const MAX_REQUESTS_PER_RUN: usize = 8;
 const BATCH_SIZE: usize = 500;
 const BACKOFF_BASE: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
@@ -329,7 +331,7 @@ enum PageResponse {
 struct AtlasPageCache<'a> {
     pool: &'a PgPool,
     now: DateTime<Utc>,
-    requests_started: &'a AtomicUsize,
+    cap: &'a http_cache::RequestCap,
 }
 
 fn page_cache_key(page: u32) -> String {
@@ -338,6 +340,7 @@ fn page_cache_key(page: u32) -> String {
 
 enum PageData {
     NotModified,
+    Backoff,
     Fetched { page: ProbePage, changed: bool },
 }
 
@@ -349,8 +352,10 @@ async fn fetch_page(
     cache: &AtlasPageCache<'_>,
 ) -> Result<PageData> {
     let key = page_cache_key(page);
-    let first_request = cache.requests_started.fetch_add(1, Ordering::SeqCst) == 0;
-    http_cache::reserve_request_budget(cache.pool, SOURCE, &key, cache.now, first_request).await?;
+    if http_cache::cache_backoff_active(cache.pool, SOURCE, &key, cache.now).await? {
+        tracing::info!(request_key = %key, "Atlas page is in cache backoff; skipping");
+        return Ok(PageData::Backoff);
+    }
     let conditional = http_cache::conditional_headers(cache.pool, SOURCE, &key).await?;
     let previous_hash = http_cache::cached_content_sha256(cache.pool, SOURCE, &key).await?;
 
@@ -359,6 +364,7 @@ async fn fetch_page(
     let mut last_rate_limited = false;
 
     for attempt in 0..MAX_ATTEMPTS {
+        http_cache::acquire_request_slot(cache.cap, cache.pool, SOURCE, &key, cache.now).await?;
         match fetch_page_once(client, url, &conditional).await {
             Ok(PageResponse::NotModified) => {
                 http_cache::record_not_modified(cache.pool, SOURCE, &key, cache.now).await?;
@@ -799,12 +805,19 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         .unwrap_or(DEFAULT_ENDPOINT);
 
     let now = Utc::now();
+    if !http_cache::reserve_run_budget(pool, SOURCE, now).await? {
+        tracing::info!("RIPE Atlas budget exhausted; skipping fetch");
+        return Ok(Some(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        }));
+    }
     let previous_last_success = http_cache::last_success_at(pool, SOURCE).await?;
-    let requests_started = AtomicUsize::new(0);
+    let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
     let cache = AtlasPageCache {
         pool,
         now,
-        requests_started: &requests_started,
+        cap: &cap,
     };
 
     let client = reqwest::Client::builder()
@@ -818,20 +831,9 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     let page1_url = page_url(endpoint, 1)?;
     let page2_url = page_url(endpoint, 2)?;
     let page1 = match fetch_page(&client, &page1_url, "page 1", 1, &cache).await {
+        Ok(PageData::Backoff) => return Ok(Some(RunStats::default())),
         Ok(page) => page,
         Err(error) => {
-            if let Some(budget) = http_cache::is_budget_exhausted(&error)
-                && budget.first_request
-            {
-                tracing::info!(
-                    next_allowed_at = ?budget.next_allowed_at,
-                    "RIPE Atlas budget exhausted; skipping fetch"
-                );
-                return Ok(Some(RunStats {
-                    skipped: true,
-                    ..RunStats::default()
-                }));
-            }
             let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
             return Err(error);
         }
@@ -852,6 +854,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     }
 
     let page2 = match fetch_page(&client, &page2_url, "page 2", 2, &cache).await {
+        Ok(PageData::Backoff) => return Ok(Some(RunStats::default())),
         Ok(page) => page,
         Err(error) => {
             let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
@@ -901,6 +904,8 @@ async fn process_pages(
     if matches!(
         (&page1, &page2),
         (PageData::NotModified, PageData::NotModified)
+            | (PageData::Backoff, _)
+            | (_, PageData::Backoff)
     ) {
         return Ok(RunStats::default());
     }
@@ -909,12 +914,15 @@ async fn process_pages(
     let mut unchanged = true;
 
     match &page1 {
+        PageData::Backoff => return Ok(RunStats::default()),
         PageData::NotModified => {
             let (count, page2_probes, page2_changed) = match &page2 {
                 PageData::Fetched { page, changed, .. } => {
                     (page.count, page.probes.clone(), *changed)
                 }
-                PageData::NotModified => bail!("Atlas page count is unavailable"),
+                PageData::NotModified | PageData::Backoff => {
+                    bail!("Atlas page count is unavailable")
+                }
             };
             if page2_changed {
                 unchanged = false;
@@ -962,7 +970,7 @@ async fn process_pages(
                 .collect();
             probes.extend(page1_data.probes.clone());
             match &page2 {
-                PageData::NotModified => {
+                PageData::NotModified | PageData::Backoff => {
                     let page1_len = page1_data.probes.len();
                     let needed = count.saturating_sub(page1_len as u64) as usize;
                     let previous = previous_active_probes(pool).await?;

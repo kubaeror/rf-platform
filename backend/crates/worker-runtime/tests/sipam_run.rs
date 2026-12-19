@@ -347,7 +347,7 @@ fn port_feature_optional_name(port_id: &str, name: Option<&str>) -> Value {
 async fn configure_source(pool: &PgPool, base_url: &str, refresh_interval_secs: i32) {
     let updated = sqlx::query(
         "UPDATE source_catalog
-         SET bulk_source_url = $1, refresh_interval_secs = $2, daily_budget = 100
+         SET bulk_source_url = $1, refresh_interval_secs = $2, daily_budget = 30
          WHERE key = 'SIPAM'",
     )
     .bind(format!("{base_url}/geoserver/SIPAM/ows"))
@@ -1077,6 +1077,13 @@ async fn html_alias_and_projected_crs_fail_closed(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::query(
+        "UPDATE fetch_cache SET next_allowed_at = now() - interval '1 second'
+         WHERE source_key = 'SIPAM'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let mut layers = default_layers();
     for reply in layers.values_mut() {
         reply.crs = Some("urn:ogc:def:crs:EPSG::2180");
@@ -1262,18 +1269,6 @@ async fn failed_run_can_retry_after_one_hour_while_the_worker_schedule_stays_mon
     );
     let mock = MockSipam::start(layers).await;
     configure_source(&pool, &mock.base_url, 3_600).await;
-    sqlx::query("DELETE FROM fetch_budget WHERE source_key = 'SIPAM'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO fetch_budget
-             (source_key, daily_limit, window_started_at, min_interval_secs)
-         VALUES ('SIPAM', 100, now(), 0)",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
 
     let error = run_sipam(&pool)
         .await
@@ -1282,15 +1277,6 @@ async fn failed_run_can_retry_after_one_hour_while_the_worker_schedule_stays_mon
         format!("{error:#}").contains("a_view_port"),
         "unexpected error: {error:#}"
     );
-    sqlx::query(
-        "UPDATE fetch_budget
-         SET min_interval_secs = 3600,
-             next_allowed_at = last_request_at + interval '1 hour'
-         WHERE source_key = 'SIPAM'",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
 
     let (source_interval, schedule, retry_secs, budget_interval, budget_seconds): (
         i32,
@@ -1326,9 +1312,15 @@ async fn failed_run_can_retry_after_one_hour_while_the_worker_schedule_stays_mon
     // Simulate the one hour having elapsed; the same run is then allowed.
     sqlx::query(
         "UPDATE fetch_budget
-         SET min_interval_secs = 0,
-             last_request_at = now() - interval '1 hour 1 second',
+         SET last_request_at = now() - interval '1 hour 1 second',
              next_allowed_at = now() - interval '1 second'
+         WHERE source_key = 'SIPAM'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE fetch_cache SET next_allowed_at = now() - interval '1 second'
          WHERE source_key = 'SIPAM'",
     )
     .execute(&pool)
@@ -1352,28 +1344,21 @@ async fn failed_run_can_retry_after_one_hour_while_the_worker_schedule_stays_mon
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(
-        used_today, 28,
-        "each run reserves one unit per layer request"
-    );
+    assert_eq!(used_today, 2, "one run-level reservation per run");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn budget_is_reserved_per_request_and_blocks_after_exhaustion(pool: PgPool) {
+async fn budget_is_reserved_once_per_run_and_blocks_the_next_hour(pool: PgPool) {
     let mock = MockSipam::start(default_layers()).await;
-    configure_source(&pool, &mock.base_url, 0).await;
-    sqlx::query("UPDATE source_catalog SET daily_budget = 14 WHERE key = 'SIPAM'")
-        .execute(&pool)
-        .await
-        .unwrap();
+    configure_source(&pool, &mock.base_url, 3_600).await;
 
     run_sipam(&pool).await.unwrap().unwrap();
     let requests_after_first = mock.requests().await.len();
     assert_eq!(requests_after_first, 14);
 
     let skipped = run_sipam(&pool).await.unwrap().unwrap();
-    assert!(skipped.skipped, "the daily request budget is exhausted");
+    assert!(skipped.skipped, "the second run is inside the hour window");
     assert_eq!(
         mock.requests().await.len(),
         requests_after_first,
@@ -1388,7 +1373,10 @@ async fn budget_is_reserved_per_request_and_blocks_after_exhaustion(pool: PgPool
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(used_today, 14, "one reservation per layer page request");
-    assert_eq!(limit, Some(14));
+    assert_eq!(
+        used_today, 1,
+        "one run-level reservation covers 14 requests"
+    );
+    assert_eq!(limit, Some(30));
     assert_eq!(heartbeat, "DEGRADED");
 }

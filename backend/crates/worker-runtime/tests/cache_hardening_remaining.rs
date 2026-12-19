@@ -32,6 +32,14 @@ impl MockReply {
         }
     }
 
+    fn status(status: &'static str) -> Self {
+        Self {
+            status,
+            headers: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+
     fn not_modified() -> Self {
         Self {
             status: "304 Not Modified",
@@ -321,6 +329,15 @@ async fn uke_broadcast_listing_validators_304_processing_error_hash_skip_and_res
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::query(
+        "UPDATE fetch_cache
+         SET next_allowed_at = now() - interval '1 second'
+         WHERE source_key = 'UKE_DAB'
+           AND request_key = 'uke_broadcast:UKE_DAB:resources'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 
     // New resource id replaces the old ZIP key.
     *mode.lock().unwrap() = 3;
@@ -512,7 +529,7 @@ async fn celestrak_conditional_validators_per_group_keys_and_per_group_budget(po
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(used, 4, "one reservation per group");
+    assert_eq!(used, 1, "one run-level reservation covers all groups");
 
     let before = mock.requests().len();
     let second = run_source(&pool, WorkerSource::Celestrak)
@@ -538,12 +555,12 @@ async fn celestrak_conditional_validators_per_group_keys_and_per_group_budget(po
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(used, 8, "304 responses still reserve one unit per request");
+    assert_eq!(used, 2, "each run reserves one unit");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn celestrak_budget_exhaustion_stops_after_two_groups_without_writes(pool: PgPool) {
+async fn celestrak_run_budget_exhaustion_skips_without_http_or_writes(pool: PgPool) {
     let mock = MockHttp::start(|_| MockReply::ok(celestrak_csv())).await;
     configure_source(
         &pool,
@@ -552,36 +569,98 @@ async fn celestrak_budget_exhaustion_stops_after_two_groups_without_writes(pool:
             "{}/NORAD/elements/gp.php?GROUP=active&FORMAT=csv",
             mock.base_url
         ),
-        2,
+        0,
     )
     .await;
-    let error = run_source(&pool, WorkerSource::Celestrak)
+    let stats = run_source(&pool, WorkerSource::Celestrak)
         .await
-        .expect_err("third group has no budget");
-    assert!(error.to_string().contains("budget"), "{error}");
-    assert_eq!(mock.requests().len(), 2, "no HTTP after budget exhaustion");
+        .unwrap()
+        .unwrap();
+    assert!(stats.skipped, "daily budget 0 skips the run");
+    assert!(
+        mock.requests().is_empty(),
+        "no HTTP when the run budget is closed"
+    );
     let satellites: i64 = sqlx::query_scalar("SELECT count(*) FROM satellites")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(
-        satellites, 0,
-        "budget exhaustion writes no partial snapshot"
-    );
-    let status: String = sqlx::query_scalar(
-        "SELECT status FROM fetch_cache
-         WHERE source_key = 'CELESTRAK' AND request_key = 'celestrak:weather'",
+    assert_eq!(satellites, 0);
+    let cache_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM fetch_cache WHERE source_key = 'CELESTRAK'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(cache_rows, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn celestrak_production_interval_runs_four_groups_with_one_reservation_and_daily_limit(
+    pool: PgPool,
+) {
+    let mock = MockHttp::start(|_| MockReply::ok(celestrak_csv())).await;
+    configure_source(
+        &pool,
+        "CELESTRAK",
+        &format!(
+            "{}/NORAD/elements/gp.php?GROUP=active&FORMAT=csv",
+            mock.base_url
+        ),
+        1,
     )
-    .fetch_one(&pool)
+    .await;
+    sqlx::query(
+        "UPDATE source_catalog
+         SET refresh_interval_secs = 3600, daily_budget = 1
+         WHERE key = 'CELESTRAK'",
+    )
+    .execute(&pool)
     .await
     .unwrap();
-    assert_eq!(status, "ERROR");
+
+    run_source(&pool, WorkerSource::Celestrak)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(mock.requests().len(), 4, "all four groups are fetched");
     let used: i64 =
         sqlx::query_scalar("SELECT used_today FROM fetch_budget WHERE source_key = 'CELESTRAK'")
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(used, 2);
+    assert_eq!(used, 1, "one run-level reservation");
+
+    let skipped = run_source(&pool, WorkerSource::Celestrak)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(skipped.skipped, "production interval blocks the second run");
+    assert_eq!(mock.requests().len(), 4, "no HTTP inside the interval");
+
+    // Simulate the interval elapsing; the daily run limit still blocks it.
+    sqlx::query(
+        "UPDATE fetch_budget
+         SET last_request_at = now() - interval '2 hours',
+             next_allowed_at = now() - interval '1 second'
+         WHERE source_key = 'CELESTRAK'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let skipped = run_source(&pool, WorkerSource::Celestrak)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        skipped.skipped,
+        "daily budget 1 blocks the second run of the day"
+    );
+    assert_eq!(
+        mock.requests().len(),
+        4,
+        "no HTTP when daily limit is reached"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -663,7 +742,7 @@ async fn satnogs_conditional_304_hash_skip_and_per_request_budget(pool: PgPool) 
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(used, 2, "one reservation per request");
+    assert_eq!(used, 1, "one run-level reservation covers both requests");
 
     let before = mock.requests().len();
     let second = run_source(&pool, WorkerSource::Satnogs)
@@ -702,29 +781,54 @@ async fn satnogs_conditional_304_hash_skip_and_per_request_budget(pool: PgPool) 
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn satnogs_budget_exhaustion_on_second_request_writes_nothing(pool: PgPool) {
-    let mock = MockHttp::start(|request| {
+async fn satnogs_run_budget_exhaustion_skips_without_http_or_writes(pool: PgPool) {
+    let mock = MockHttp::start(|_| MockReply::ok(b"[]".to_vec())).await;
+    configure_source(
+        &pool,
+        "SATNOGS",
+        &format!("{}/api/satellites/", mock.base_url),
+        0,
+    )
+    .await;
+    let stats = run_source(&pool, WorkerSource::Satnogs)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stats.skipped);
+    assert!(mock.requests().is_empty());
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM satellites),
+                (SELECT count(*) FROM satellite_transponders)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(counts, (0, 0));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn satnogs_production_interval_runs_both_endpoints_with_one_reservation(pool: PgPool) {
+    let satellites = serde_json::to_vec(&json!([{
+        "sat_id": "XSKZ-5603-1870-9019-3066",
+        "norad_cat_id": 25544,
+        "name": "ISS (ZARYA)",
+        "status": "In Orbit",
+    }]))
+    .unwrap();
+    let transmitters = serde_json::to_vec(&json!([{
+        "uuid": "00000000-0000-4000-8000-000000000001",
+        "type": "Transmitter",
+        "status": "active",
+        "norad_cat_id": 25544,
+        "description": "FM",
+    }]))
+    .unwrap();
+    let mock = MockHttp::start(move |request| {
         if request_target(request).contains("/satellites/") {
-            MockReply::ok(
-                serde_json::to_vec(&json!([{
-                    "sat_id": "XSKZ-5603-1870-9019-3066",
-                    "norad_cat_id": 25544,
-                    "name": "ISS (ZARYA)",
-                    "status": "In Orbit",
-                }]))
-                .unwrap(),
-            )
+            MockReply::ok(satellites.clone())
         } else {
-            MockReply::ok(
-                serde_json::to_vec(&json!([{
-                    "uuid": "00000000-0000-4000-8000-000000000001",
-                    "type": "Transmitter",
-                    "status": "active",
-                    "norad_cat_id": 25544,
-                    "description": "FM",
-                }]))
-                .unwrap(),
-            )
+            MockReply::ok(transmitters.clone())
         }
     })
     .await;
@@ -735,38 +839,67 @@ async fn satnogs_budget_exhaustion_on_second_request_writes_nothing(pool: PgPool
         1,
     )
     .await;
-    let error = run_source(&pool, WorkerSource::Satnogs)
+    sqlx::query(
+        "UPDATE source_catalog
+         SET refresh_interval_secs = 3600, daily_budget = 1
+         WHERE key = 'SATNOGS'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let first = run_source(&pool, WorkerSource::Satnogs)
         .await
-        .expect_err("the transmitters request has no budget");
-    assert!(error.to_string().contains("budget"), "{error}");
-    assert_eq!(mock.requests().len(), 1);
-    let counts: (i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM satellites),
-                (SELECT count(*) FROM satellite_transponders)",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(counts, (0, 0), "no partial snapshot is written");
-    let status: String = sqlx::query_scalar(
-        "SELECT status FROM fetch_cache
-         WHERE source_key = 'SATNOGS' AND request_key = 'satnogs:transmitters'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(status, "ERROR");
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.seen, 2);
+    assert_eq!(mock.requests().len(), 2);
+    let used: i64 =
+        sqlx::query_scalar("SELECT used_today FROM fetch_budget WHERE source_key = 'SATNOGS'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(used, 1, "one run-level reservation");
+
+    let skipped = run_source(&pool, WorkerSource::Satnogs)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(skipped.skipped);
+    assert_eq!(mock.requests().len(), 2, "interval blocks the next run");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn uke_numbering_budget_exhaustion_on_second_category_writes_nothing(pool: PgPool) {
+async fn uke_numbering_run_budget_exhaustion_skips_without_http_or_writes(pool: PgPool) {
+    let mock = MockHttp::start(|_| MockReply::ok(b"{}".to_vec())).await;
+    configure_source(&pool, "UKE_NUMBERING", &mock.base_url, 0).await;
+    let stats = run_source(&pool, WorkerSource::UkeNumbering)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stats.skipped);
+    assert!(mock.requests().is_empty());
+    let rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM numbering_plans WHERE source = 'UKE_NUMBERING'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn uke_numbering_production_interval_runs_all_categories_with_one_reservation(pool: PgPool) {
     let table = serde_json::to_vec(&json!({
         "recordsTotal": 1,
         "recordsFiltered": 1,
         "data": [{
             "id": "1",
             "scope": "12(5,7)",
+            "number": "19007",
+            "routing_number": "19007",
+            "phone_number": "19007",
             "provider_id": "99991",
             "provider_name": "Rezerwa regulacyjna",
             "zone_ab": "12",
@@ -779,38 +912,350 @@ async fn uke_numbering_budget_exhaustion_on_second_category_writes_nothing(pool:
     .unwrap();
     let mock = MockHttp::start(move |_| MockReply::ok(table.clone())).await;
     configure_source(&pool, "UKE_NUMBERING", &mock.base_url, 1).await;
-    let error = run_source(&pool, WorkerSource::UkeNumbering)
+    sqlx::query(
+        "UPDATE source_catalog
+         SET refresh_interval_secs = 3600, daily_budget = 1
+         WHERE key = 'UKE_NUMBERING'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    run_source(&pool, WorkerSource::UkeNumbering)
         .await
-        .expect_err("the second category has no budget");
-    assert!(error.to_string().contains("budget"), "{error}");
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        mock.requests().len(),
+        14,
+        "all fourteen categories are fetched"
+    );
+    let used: i64 = sqlx::query_scalar(
+        "SELECT used_today FROM fetch_budget WHERE source_key = 'UKE_NUMBERING'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(used, 1, "one run-level reservation");
+
+    let skipped = run_source(&pool, WorkerSource::UkeNumbering)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(skipped.skipped);
+    assert_eq!(mock.requests().len(), 14);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn celestrak_ordinary_error_backoff_blocks_retry_http(pool: PgPool) {
+    let mock = MockHttp::start(|request| {
+        if query_param(request, "GROUP").as_deref() == Some("active") {
+            MockReply::status("500 Internal Server Error")
+        } else {
+            MockReply::ok(celestrak_csv())
+        }
+    })
+    .await;
+    configure_source(
+        &pool,
+        "CELESTRAK",
+        &format!(
+            "{}/NORAD/elements/gp.php?GROUP=active&FORMAT=csv",
+            mock.base_url
+        ),
+        20,
+    )
+    .await;
+    let _ = run_source(&pool, WorkerSource::Celestrak)
+        .await
+        .expect_err("active group 500 fails the run");
     assert_eq!(mock.requests().len(), 1);
-    let rows: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM numbering_plans WHERE source = 'UKE_NUMBERING'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(rows, 0, "no partial snapshot is written");
-    let status: String = sqlx::query_scalar(
-        "SELECT status FROM fetch_cache
-         WHERE source_key = 'UKE_NUMBERING' AND request_key = 'uke_numbering:plmn'",
+    let (status, next): (String, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+        "SELECT status, next_allowed_at FROM fetch_cache
+         WHERE source_key = 'CELESTRAK' AND request_key = 'celestrak:active'",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
     assert_eq!(status, "ERROR");
+    assert!(next.is_some());
+    let stats = run_source(&pool, WorkerSource::Celestrak)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stats.seen, 0);
+    assert_eq!(
+        mock.requests().len(),
+        1,
+        "an active per-request backoff blocks HTTP on the next run"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn snapshot_sources_skip_rewrite_when_content_hash_is_unchanged(pool: PgPool) {
+async fn satnogs_ordinary_error_backoff_blocks_retry_http(pool: PgPool) {
+    let mock = MockHttp::start(|request| {
+        if request_target(request).contains("/satellites/") {
+            MockReply::status("500 Internal Server Error")
+        } else {
+            MockReply::ok(b"[]".to_vec())
+        }
+    })
+    .await;
+    configure_source(
+        &pool,
+        "SATNOGS",
+        &format!("{}/api/satellites/", mock.base_url),
+        20,
+    )
+    .await;
+    let _ = run_source(&pool, WorkerSource::Satnogs)
+        .await
+        .expect_err("satellites 500 fails the run");
+    assert_eq!(mock.requests().len(), 1);
+    let (status, next): (String, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+        "SELECT status, next_allowed_at FROM fetch_cache
+         WHERE source_key = 'SATNOGS' AND request_key = 'satnogs:satellites'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "ERROR");
+    assert!(next.is_some());
+    let stats = run_source(&pool, WorkerSource::Satnogs)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stats.seen, 0);
+    assert_eq!(
+        mock.requests().len(),
+        1,
+        "an active per-request backoff blocks HTTP on the next run"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn uke_broadcast_failed_zip_is_retried_on_the_next_run(pool: PgPool) {
+    let fail_zip = Arc::new(Mutex::new(true));
+    let base = Arc::new(Mutex::new(String::new()));
+    let mock = MockHttp::start({
+        let fail_zip = fail_zip.clone();
+        let base = base.clone();
+        move |request| {
+            let target = request_target(request);
+            let base = base.lock().unwrap().clone();
+            if target.starts_with("/resources") {
+                if request_header(request, "If-None-Match").as_deref() == Some("\"list-e1\"") {
+                    return MockReply::not_modified();
+                }
+                return MockReply::ok(dab_resources(&base, "res-1")).with_etag("\"list-e1\"");
+            }
+            if target.ends_with("/a.zip") {
+                if *fail_zip.lock().unwrap() {
+                    return MockReply::status("500 Internal Server Error");
+                }
+                return MockReply::ok(DAB_ZIP.to_vec()).with_etag("\"zip-e1\"");
+            }
+            MockReply::status("404 Not Found")
+        }
+    })
+    .await;
+    *base.lock().unwrap() = mock.base_url.trim_end_matches('/').to_string();
+    configure_source(
+        &pool,
+        "UKE_DAB",
+        &format!("{}/resources", mock.base_url),
+        20,
+    )
+    .await;
+
+    let error = run_source(&pool, WorkerSource::UkeDab)
+        .await
+        .expect_err("failed ZIP aborts the run");
+    assert!(error.to_string().contains("500"), "{error}");
+    let listing_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM fetch_cache
+         WHERE source_key = 'UKE_DAB' AND request_key = 'uke_broadcast:UKE_DAB:resources'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        listing_rows, 0,
+        "listing validators are invalidated when the ZIP failed"
+    );
+    *fail_zip.lock().unwrap() = false;
+    let stats = run_source(&pool, WorkerSource::UkeDab)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stats.changed > 0);
+    let transmitters: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM broadcast_transmitters WHERE source_key = 'UKE_DAB'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(transmitters > 0);
+    let (status, etag): (String, Option<String>) = sqlx::query_as(
+        "SELECT status, etag FROM fetch_cache
+         WHERE source_key = 'UKE_DAB' AND request_key = 'uke_broadcast:UKE_DAB:resources'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "OK");
+    assert_eq!(etag.as_deref(), Some("\"list-e1\""));
+}
+
+const OPENAIP_AIRPORTS: &str = r#"{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[20.96,52.16]},"properties":{"_id":"apt-1","name":"Warsaw Test","country":"PL"}}]}"#;
+const OPENAIP_NAVAIDS: &str = r#"{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[20.9,52.1]},"properties":{"_id":"nav-1","name":"Warsaw VOR","identifier":"WAR","country":"PL","frequency":{"value":"112.500","unit":2}}}]}"#;
+const OPENAIP_AIRSPACES: &str = r#"{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Polygon","coordinates":[[[19.0,52.0],[19.1,52.0],[19.1,52.1],[19.0,52.1],[19.0,52.0]]]},"properties":{"_id":"asp-1","name":"Warsaw TMA","country":"PL"}}]}"#;
+
+fn openaip_reply(path: &str) -> MockReply {
+    if path.ends_with("/pl_apt.geojson") {
+        MockReply::ok(OPENAIP_AIRPORTS.as_bytes().to_vec())
+    } else if path.ends_with("/pl_nav.geojson") {
+        MockReply::ok(OPENAIP_NAVAIDS.as_bytes().to_vec())
+    } else if path.ends_with("/pl_asp.geojson") {
+        MockReply::ok(OPENAIP_AIRSPACES.as_bytes().to_vec())
+    } else {
+        MockReply::status("404 Not Found")
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn openaip_production_interval_runs_three_files_with_one_reservation(pool: PgPool) {
+    let mock = MockHttp::start(|request| openaip_reply(&request_target(request))).await;
+    configure_source(&pool, "OPENAIP", &mock.base_url, 20).await;
+    sqlx::query(
+        "UPDATE source_catalog
+         SET refresh_interval_secs = 3600, daily_budget = 1
+         WHERE key = 'OPENAIP'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let stats = run_source(&pool, WorkerSource::OpenAip)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stats.seen, 3);
+    assert_eq!(mock.requests().len(), 3, "all three exports are fetched");
+    let used: i64 =
+        sqlx::query_scalar("SELECT used_today FROM fetch_budget WHERE source_key = 'OPENAIP'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(used, 1, "one run-level reservation");
+    let rows: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM external_airports WHERE source = 'OPENAIP'),
+                (SELECT count(*) FROM external_navaids WHERE source = 'OPENAIP'),
+                (SELECT count(*) FROM external_airspaces WHERE source = 'OPENAIP')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, (1, 1, 1));
+
+    let skipped = run_source(&pool, WorkerSource::OpenAip)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(skipped.skipped);
+    assert_eq!(mock.requests().len(), 3, "interval blocks the next run");
+
+    sqlx::query(
+        "UPDATE fetch_budget
+         SET last_request_at = now() - interval '2 hours',
+             next_allowed_at = now() - interval '1 second'
+         WHERE source_key = 'OPENAIP'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let skipped = run_source(&pool, WorkerSource::OpenAip)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        skipped.skipped,
+        "daily budget 1 blocks the second run of the day"
+    );
+    assert_eq!(mock.requests().len(), 3);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn openaip_budget_exhaustion_and_failed_file_write_nothing(pool: PgPool) {
+    let mock = MockHttp::start(|request| openaip_reply(&request_target(request))).await;
+    configure_source(&pool, "OPENAIP", &mock.base_url, 0).await;
+    let stats = run_source(&pool, WorkerSource::OpenAip)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stats.skipped);
+    assert!(mock.requests().is_empty());
+    let rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM external_airports WHERE source = 'OPENAIP'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, 0);
+
+    sqlx::query("DELETE FROM fetch_budget WHERE source_key = 'OPENAIP'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let bad = MockHttp::start(|request| {
+        let target = request_target(request);
+        if target.ends_with("/pl_nav.geojson") {
+            MockReply::ok(b"not json".to_vec())
+        } else {
+            openaip_reply(&target)
+        }
+    })
+    .await;
+    configure_source(&pool, "OPENAIP", &bad.base_url, 20).await;
+    let error = run_source(&pool, WorkerSource::OpenAip)
+        .await
+        .expect_err("invalid export JSON fails the run");
+    assert!(!error.to_string().is_empty());
+    let rows: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM external_airports WHERE source = 'OPENAIP'),
+                (SELECT count(*) FROM external_navaids WHERE source = 'OPENAIP'),
+                (SELECT count(*) FROM external_airspaces WHERE source = 'OPENAIP')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, (0, 0, 0), "no partial OpenAIP write");
+    assert_eq!(bad.requests().len(), 3);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn snapshot_sources_conditional_validators_304_and_hash_skip(pool: PgPool) {
     let body = Arc::new(Mutex::new(Vec::new()));
+    let conditional = Arc::new(Mutex::new(false));
     let mock = MockHttp::start({
         let body = body.clone();
-        move |_request| MockReply::ok(body.lock().unwrap().clone())
+        let conditional = conditional.clone();
+        move |request| {
+            if *conditional.lock().unwrap()
+                && request_header(request, "If-None-Match").as_deref() == Some("\"snap-etag\"")
+            {
+                return MockReply::not_modified();
+            }
+            MockReply::ok(body.lock().unwrap().clone()).with_etag("\"snap-etag\"")
+        }
     })
     .await;
 
-    // AllStar: 30 Polish nodes meets the minimum; same body on the second run.
     let mut allstar = Vec::new();
     for id in 1..=30 {
         allstar.push(format!("{id}|SP9T{id:03}|Node {id}|Site {id}"));
@@ -846,8 +1291,23 @@ async fn snapshot_sources_skip_rewrite_when_content_hash_is_unchanged(pool: PgPo
             .await
             .unwrap();
     assert_eq!(last_seen_after, last_seen, "identical hash skips rewrite");
+    *conditional.lock().unwrap() = true;
+    let not_modified = run_source(&pool, WorkerSource::Allstar)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(not_modified.seen, 0);
+    let status: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, etag FROM fetch_cache
+         WHERE source_key = 'ALLSTAR' AND request_key = 'allstar:snapshot'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status.0, "NOT_MODIFIED");
+    assert_eq!(status.1.as_deref(), Some("\"snap-etag\""));
+    *conditional.lock().unwrap() = false;
 
-    // PZK: 500 rows meets PRUNE_MIN_ROWS.
     let repeaters: Vec<Value> = (1..=500)
         .map(|id| {
             json!({
@@ -888,22 +1348,23 @@ async fn snapshot_sources_skip_rewrite_when_content_hash_is_unchanged(pool: PgPo
     .await;
     let first = run_source(&pool, WorkerSource::Pzk).await.unwrap().unwrap();
     assert_eq!(first.changed, 500);
-    let last_seen: Option<chrono::DateTime<Utc>> =
-        sqlx::query_scalar("SELECT last_seen FROM amateur_networks WHERE network_id = 'PZK'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
     let unchanged = run_source(&pool, WorkerSource::Pzk).await.unwrap().unwrap();
     assert_eq!(unchanged.seen, 0);
     assert_eq!(unchanged.changed, 0);
-    let last_seen_after: Option<chrono::DateTime<Utc>> =
-        sqlx::query_scalar("SELECT last_seen FROM amateur_networks WHERE network_id = 'PZK'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(last_seen_after, last_seen, "identical hash skips rewrite");
+    *conditional.lock().unwrap() = true;
+    let not_modified = run_source(&pool, WorkerSource::Pzk).await.unwrap().unwrap();
+    assert_eq!(not_modified.seen, 0);
+    let status: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, etag FROM fetch_cache
+         WHERE source_key = 'PZK' AND request_key = 'pzk:snapshot'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status.0, "NOT_MODIFIED");
+    assert_eq!(status.1.as_deref(), Some("\"snap-etag\""));
+    *conditional.lock().unwrap() = false;
 
-    // BrandMeister: 1,000 talkgroups meets MIN_TALKGROUPS.
     let mut talkgroups = serde_json::Map::new();
     for id in 1..=1_000 {
         talkgroups.insert(id.to_string(), json!(format!("Talkgroup {id}")));
@@ -921,27 +1382,30 @@ async fn snapshot_sources_skip_rewrite_when_content_hash_is_unchanged(pool: PgPo
         .unwrap()
         .unwrap();
     assert_eq!(first.changed, 1_000);
-    let last_seen: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
-        "SELECT last_seen FROM amateur_networks WHERE network_id = 'BRANDMEISTER'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
     let unchanged = run_source(&pool, WorkerSource::BrandmeisterTalkgroups)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(unchanged.seen, 0);
     assert_eq!(unchanged.changed, 0);
-    let last_seen_after: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
-        "SELECT last_seen FROM amateur_networks WHERE network_id = 'BRANDMEISTER'",
+    *conditional.lock().unwrap() = true;
+    let not_modified = run_source(&pool, WorkerSource::BrandmeisterTalkgroups)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(not_modified.seen, 0);
+    let status: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, etag FROM fetch_cache
+         WHERE source_key = 'BRANDMEISTER_TALKGROUPS'
+           AND request_key = 'brandmeister_talkgroups:snapshot'",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(last_seen_after, last_seen, "identical hash skips rewrite");
+    assert_eq!(status.0, "NOT_MODIFIED");
+    assert_eq!(status.1.as_deref(), Some("\"snap-etag\""));
+    *conditional.lock().unwrap() = false;
 
-    // M17: 100 Polish reflectors meets MIN_REFLECTORS.
     let reflectors: Vec<Value> = (1..=100)
         .map(|id| {
             json!({
@@ -985,18 +1449,244 @@ async fn snapshot_sources_skip_rewrite_when_content_hash_is_unchanged(pool: PgPo
     .await;
     let first = run_source(&pool, WorkerSource::M17).await.unwrap().unwrap();
     assert_eq!(first.changed, 100);
-    let last_seen: Option<chrono::DateTime<Utc>> =
-        sqlx::query_scalar("SELECT last_seen FROM amateur_networks WHERE network_id = 'M17'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
     let unchanged = run_source(&pool, WorkerSource::M17).await.unwrap().unwrap();
     assert_eq!(unchanged.seen, 0);
     assert_eq!(unchanged.changed, 0);
-    let last_seen_after: Option<chrono::DateTime<Utc>> =
-        sqlx::query_scalar("SELECT last_seen FROM amateur_networks WHERE network_id = 'M17'")
+    *conditional.lock().unwrap() = true;
+    let not_modified = run_source(&pool, WorkerSource::M17).await.unwrap().unwrap();
+    assert_eq!(not_modified.seen, 0);
+    let status: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, etag FROM fetch_cache
+         WHERE source_key = 'M17' AND request_key = 'm17:snapshot'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status.0, "NOT_MODIFIED");
+    assert_eq!(status.1.as_deref(), Some("\"snap-etag\""));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn openaip_304_then_import_failure_restores_last_success(pool: PgPool) {
+    let mock = MockHttp::start(|request| openaip_reply(&request_target(request))).await;
+    configure_source(&pool, "OPENAIP", &mock.base_url, 20).await;
+    run_source(&pool, WorkerSource::OpenAip)
+        .await
+        .unwrap()
+        .unwrap();
+    let last_success: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT last_success_at FROM source_freshness WHERE source_key = 'OPENAIP'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(last_success.is_some());
+
+    let partial = MockHttp::start(|request| {
+        let target = request_target(request);
+        if target.ends_with("/pl_apt.geojson") {
+            MockReply::not_modified()
+        } else if target.ends_with("/pl_nav.geojson") {
+            MockReply::ok(b"not json".to_vec())
+        } else {
+            openaip_reply(&target)
+        }
+    })
+    .await;
+    configure_source(&pool, "OPENAIP", &partial.base_url, 20).await;
+    let error = run_source(&pool, WorkerSource::OpenAip)
+        .await
+        .expect_err("malformed navaids fails the run");
+    assert!(!error.to_string().is_empty());
+    let after: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT last_success_at FROM source_freshness WHERE source_key = 'OPENAIP'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        after, last_success,
+        "a post-304 import failure restores last_success"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn celestrak_partial_failure_defers_success_and_retry_imports_changed_group(pool: PgPool) {
+    let initial = celestrak_csv();
+    let changed = format!(
+        "{CSV_HEADER}{CSV_ISS}NEW OBJECT,2026-999A,2026-12-03T16:00:00.000000,14.0,.001,98.0,10.0,20.0,30.0,0,U,101500,999,10,.0001,.0000001,0\n"
+    )
+    .into_bytes();
+    let mode = Arc::new(Mutex::new(0_u8));
+    let mock = MockHttp::start({
+        let mode = mode.clone();
+        let initial = initial.clone();
+        let changed = changed.clone();
+        move |request| {
+            let group = query_param(request, "GROUP").unwrap_or_default();
+            let current = *mode.lock().unwrap();
+            if group == "active" {
+                if current == 0 {
+                    return MockReply::ok(initial.clone()).with_etag("\"active-v1\"");
+                }
+                if current == 1 {
+                    return MockReply::ok(changed.clone()).with_etag("\"active-v2\"");
+                }
+                // Retry: only a request carrying the *new* ETag may 304; the
+                // failed run must not have persisted v2.
+                if request_header(request, "If-None-Match").as_deref() == Some("\"active-v2\"") {
+                    return MockReply::not_modified();
+                }
+                return MockReply::ok(changed.clone()).with_etag("\"active-v2\"");
+            }
+            if group == "weather" && current == 1 {
+                return MockReply::status("500 Internal Server Error");
+            }
+            if request_header(request, "If-None-Match").as_deref()
+                == Some(format!("\"{group}-v1\"").as_str())
+            {
+                return MockReply::not_modified();
+            }
+            MockReply::ok(initial.clone()).with_etag(&format!("\"{group}-v1\""))
+        }
+    })
+    .await;
+    configure_source(
+        &pool,
+        "CELESTRAK",
+        &format!(
+            "{}/NORAD/elements/gp.php?GROUP=active&FORMAT=csv",
+            mock.base_url
+        ),
+        20,
+    )
+    .await;
+
+    run_source(&pool, WorkerSource::Celestrak)
+        .await
+        .unwrap()
+        .unwrap();
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM satellites")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(before, 1);
+
+    *mode.lock().unwrap() = 1;
+    let error = run_source(&pool, WorkerSource::Celestrak)
+        .await
+        .expect_err("weather 500 fails the partial run");
+    assert!(error.to_string().contains("500"), "{error}");
+    let active_status: String = sqlx::query_scalar(
+        "SELECT status FROM fetch_cache
+         WHERE source_key = 'CELESTRAK' AND request_key = 'celestrak:active'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        active_status, "ERROR",
+        "the fresh active group must not be marked OK before the snapshot commits"
+    );
+    let active_etag: Option<String> = sqlx::query_scalar(
+        "SELECT etag FROM fetch_cache
+         WHERE source_key = 'CELESTRAK' AND request_key = 'celestrak:active'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        active_etag.as_deref(),
+        Some("\"active-v1\""),
+        "the failed fresh group keeps the previous validators"
+    );
+
+    *mode.lock().unwrap() = 2;
+    sqlx::query(
+        "UPDATE fetch_cache SET next_allowed_at = now() - interval '1 second'
+         WHERE source_key = 'CELESTRAK'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    run_source(&pool, WorkerSource::Celestrak)
+        .await
+        .unwrap()
+        .unwrap();
+    let new_object: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM satellites WHERE norad_cat_id = 101500")
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(last_seen_after, last_seen, "identical hash skips rewrite");
+    assert_eq!(
+        new_object, 1,
+        "retry imports the changed active group that failed to commit before"
+    );
+    let active_status: String = sqlx::query_scalar(
+        "SELECT status FROM fetch_cache
+         WHERE source_key = 'CELESTRAK' AND request_key = 'celestrak:active'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(active_status, "OK");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn osm_overpass_request_cap_stops_after_documented_limit(pool: PgPool) {
+    let failing = [
+        MockHttp::start(|_| MockReply::status("502 Bad Gateway")).await,
+        MockHttp::start(|_| MockReply::status("502 Bad Gateway")).await,
+        MockHttp::start(|_| MockReply::status("502 Bad Gateway")).await,
+        MockHttp::start(|_| MockReply::status("502 Bad Gateway")).await,
+    ];
+    let healthy_body = serde_json::to_vec(&json!({
+        "version": 0.6,
+        "elements": [{
+            "type": "node",
+            "id": 42,
+            "lat": 52.0,
+            "lon": 21.0,
+            "tags": {"man_made": "tower", "tower:type": "communication"},
+        }],
+    }))
+    .unwrap();
+    let healthy = MockHttp::start(move |_| MockReply::ok(healthy_body.clone())).await;
+    configure_source(
+        &pool,
+        "OSM",
+        &format!("{}/api/interpreter", healthy.base_url),
+        20,
+    )
+    .await;
+    let mut endpoints: Vec<String> = failing
+        .iter()
+        .map(|mock| format!("{}/api/interpreter", mock.base_url))
+        .collect();
+    endpoints.push(format!("{}/api/interpreter", healthy.base_url));
+    let error = worker_runtime::sources::osm_overpass::run_with_endpoints(&pool, &endpoints)
+        .await
+        .expect_err("the per-run POST cap stops the query loop");
+    assert!(
+        error.to_string().contains("request cap"),
+        "unexpected error: {error}"
+    );
+    let total_requests: usize = failing
+        .iter()
+        .map(|mock| mock.requests().len())
+        .sum::<usize>()
+        + healthy.requests().len();
+    assert_eq!(
+        total_requests,
+        worker_runtime::sources::osm_overpass::MAX_REQUESTS_PER_RUN,
+        "exactly the documented number of POST attempts is sent"
+    );
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM external_sites WHERE source = 'OSM'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0, "cap exhaustion writes no partial OSM snapshot");
 }

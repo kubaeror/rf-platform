@@ -716,6 +716,15 @@ async fn rate_limit_aborts_the_run_without_pruning(pool: PgPool) {
     .unwrap();
     assert_eq!(cache, "RATE_LIMITED");
     assert!(next_allowed.is_some_and(|value| value > Utc::now()));
+    let budget_next: Option<chrono::DateTime<Utc>> =
+        sqlx::query_scalar("SELECT next_allowed_at FROM fetch_budget WHERE source_key = 'OSM'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        budget_next.is_some_and(|value| value > Utc::now()),
+        "OSM rate limits must update the transactional source budget gate"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -752,4 +761,57 @@ async fn server_error_aborts_the_run_without_pruning(pool: PgPool) {
     .unwrap();
     assert!(cache_error);
     assert_eq!(heartbeat, "FAILED");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn production_interval_runs_sixteen_queries_with_one_reservation(pool: PgPool) {
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let responses = std::iter::repeat_n(sample_response(), VOIVODESHIP_BBOXES.len()).collect();
+    let url = mock_overpass(responses, captured.clone()).await;
+    configure_source(&pool, &url).await;
+    sqlx::query(
+        "UPDATE source_catalog
+         SET refresh_interval_secs = 3600, daily_budget = 1
+         WHERE key = 'OSM'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let store = ManualImportStore::in_memory();
+    let stats = run_once(&pool, &store, WorkerSource::OsmOverpass)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stats.seen, 2);
+    assert_eq!(captured.lock().await.len(), VOIVODESHIP_BBOXES.len());
+    let used: i64 =
+        sqlx::query_scalar("SELECT used_today FROM fetch_budget WHERE source_key = 'OSM'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(used, 1, "one run-level reservation");
+
+    let skipped = run_once(&pool, &store, WorkerSource::OsmOverpass)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(skipped.skipped);
+    assert_eq!(captured.lock().await.len(), VOIVODESHIP_BBOXES.len());
+
+    sqlx::query(
+        "UPDATE fetch_budget
+         SET last_request_at = now() - interval '2 hours',
+             next_allowed_at = now() - interval '1 second'
+         WHERE source_key = 'OSM'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let skipped = run_once(&pool, &store, WorkerSource::OsmOverpass)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(skipped.skipped, "daily budget 1 blocks the second run");
+    assert_eq!(captured.lock().await.len(), VOIVODESHIP_BBOXES.len());
 }

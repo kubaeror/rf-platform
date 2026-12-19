@@ -11,7 +11,6 @@
 //! The data is CC BY-SA 4.0 and every row keeps its attribution.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -35,6 +34,9 @@ const REQUEST_TIMEOUT_SECS: u64 = 120;
 const MAX_BODY_BYTES: u64 = 16 * 1024 * 1024;
 const BATCH_SIZE: usize = 500;
 const PRUNE_MIN_ROWS: usize = 4_000;
+
+/// Explicit per-run request cap (two snapshot endpoints).
+pub const MAX_REQUESTS_PER_RUN: usize = 2;
 
 /// One SatNOGS satellite row.
 #[derive(Debug, Clone, PartialEq)]
@@ -310,6 +312,7 @@ enum FetchedJson {
         body: Vec<u8>,
     },
     NotModified,
+    Backoff,
 }
 
 async fn fetch_json(
@@ -318,10 +321,16 @@ async fn fetch_json(
     url: &reqwest::Url,
     request_key: &str,
     now: DateTime<Utc>,
-    requests_started: &AtomicUsize,
+    cap: &http_cache::RequestCap,
 ) -> Result<FetchedJson> {
-    let first_request = requests_started.fetch_add(1, Ordering::SeqCst) == 0;
-    http_cache::reserve_request_budget(pool, SOURCE, request_key, now, first_request).await?;
+    if http_cache::cache_backoff_active(pool, SOURCE, request_key, now).await? {
+        tracing::info!(
+            request_key,
+            "SatNOGS endpoint is in cache backoff; skipping"
+        );
+        return Ok(FetchedJson::Backoff);
+    }
+    http_cache::acquire_request_slot(cap, pool, SOURCE, request_key, now).await?;
     let conditional = fetch_runtime::conditional_headers(pool, SOURCE, request_key).await?;
     let previous_hash = http_cache::cached_content_sha256(pool, SOURCE, request_key).await?;
     let request = http_cache::apply_conditionals(
@@ -752,8 +761,15 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         reqwest::Url::parse(bulk_url).context("SATNOGS bulk source URL is invalid")?;
     let transmitters_url = transmitters_url(&satellites_url)?;
     let now = Utc::now();
+    if !http_cache::reserve_run_budget(pool, SOURCE, now).await? {
+        tracing::info!("SATNOGS budget exhausted; skipping fetch");
+        return Ok(Some(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        }));
+    }
     let previous_last_success = http_cache::last_success_at(pool, SOURCE).await?;
-    let requests_started = AtomicUsize::new(0);
+    let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
@@ -762,44 +778,26 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
 
     let satellites_key = http_cache::redacted_key("satnogs", &["satellites"]);
     let transmitters_key = http_cache::redacted_key("satnogs", &["transmitters"]);
-    let satellites_fetch = match fetch_json(
-        pool,
-        &client,
-        &satellites_url,
-        &satellites_key,
-        now,
-        &requests_started,
-    )
-    .await
-    {
-        Ok(fetched) => fetched,
-        Err(error) => {
-            if let Some(budget) = http_cache::is_budget_exhausted(&error)
-                && budget.first_request
-            {
-                tracing::info!(
-                    next_allowed_at = ?budget.next_allowed_at,
-                    "SATNOGS budget exhausted; skipping fetch"
-                );
-                return Ok(Some(RunStats {
-                    skipped: true,
-                    ..RunStats::default()
-                }));
+    let satellites_fetch =
+        match fetch_json(pool, &client, &satellites_url, &satellites_key, now, &cap).await {
+            Ok(FetchedJson::Backoff) => return Ok(Some(RunStats::default())),
+            Ok(fetched) => fetched,
+            Err(error) => {
+                let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                return Err(error);
             }
-            let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
-            return Err(error);
-        }
-    };
+        };
     let transmitters_fetch = match fetch_json(
         pool,
         &client,
         &transmitters_url,
         &transmitters_key,
         now,
-        &requests_started,
+        &cap,
     )
     .await
     {
+        Ok(FetchedJson::Backoff) => return Ok(Some(RunStats::default())),
         Ok(fetched) => fetched,
         Err(error) => {
             let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
@@ -809,68 +807,74 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
 
     let mut metadata = Vec::new();
     let mut satellites = Vec::new();
-    if let FetchedJson::Fresh {
-        request_key,
-        etag,
-        last_modified,
-        sha256,
-        body,
-    } = satellites_fetch
-    {
-        satellites = match parse_satellites(&body) {
-            Ok(satellites) => satellites,
-            Err(error) => {
-                let message = format!(
-                    "SatNOGS satellites response rejected: {}",
-                    http_cache::without_url_message(&error)
-                );
-                http_cache::log_record_error(
-                    pool,
-                    SOURCE,
-                    &request_key,
-                    now,
-                    fetch_runtime::ErrorStatus::Error,
-                    &message,
-                    Some(now + chrono::Duration::seconds(300)),
-                )
-                .await;
-                let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
-                bail!("{message}");
-            }
-        };
-        metadata.push((request_key, etag, last_modified, sha256));
+    match satellites_fetch {
+        FetchedJson::Fresh {
+            request_key,
+            etag,
+            last_modified,
+            sha256,
+            body,
+        } => {
+            satellites = match parse_satellites(&body) {
+                Ok(satellites) => satellites,
+                Err(error) => {
+                    let message = format!(
+                        "SatNOGS satellites response rejected: {}",
+                        http_cache::without_url_message(&error)
+                    );
+                    http_cache::log_record_error(
+                        pool,
+                        SOURCE,
+                        &request_key,
+                        now,
+                        fetch_runtime::ErrorStatus::Error,
+                        &message,
+                        Some(now + chrono::Duration::seconds(300)),
+                    )
+                    .await;
+                    let _ =
+                        http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                    bail!("{message}");
+                }
+            };
+            metadata.push((request_key, etag, last_modified, sha256));
+        }
+        FetchedJson::NotModified | FetchedJson::Backoff => {}
     }
     let mut transmitters = Vec::new();
-    if let FetchedJson::Fresh {
-        request_key,
-        etag,
-        last_modified,
-        sha256,
-        body,
-    } = transmitters_fetch
-    {
-        transmitters = match parse_transmitters(&body) {
-            Ok(transmitters) => transmitters,
-            Err(error) => {
-                let message = format!(
-                    "SatNOGS transmitters response rejected: {}",
-                    http_cache::without_url_message(&error)
-                );
-                http_cache::log_record_error(
-                    pool,
-                    SOURCE,
-                    &request_key,
-                    now,
-                    fetch_runtime::ErrorStatus::Error,
-                    &message,
-                    Some(now + chrono::Duration::seconds(300)),
-                )
-                .await;
-                let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
-                bail!("{message}");
-            }
-        };
-        metadata.push((request_key, etag, last_modified, sha256));
+    match transmitters_fetch {
+        FetchedJson::Fresh {
+            request_key,
+            etag,
+            last_modified,
+            sha256,
+            body,
+        } => {
+            transmitters = match parse_transmitters(&body) {
+                Ok(transmitters) => transmitters,
+                Err(error) => {
+                    let message = format!(
+                        "SatNOGS transmitters response rejected: {}",
+                        http_cache::without_url_message(&error)
+                    );
+                    http_cache::log_record_error(
+                        pool,
+                        SOURCE,
+                        &request_key,
+                        now,
+                        fetch_runtime::ErrorStatus::Error,
+                        &message,
+                        Some(now + chrono::Duration::seconds(300)),
+                    )
+                    .await;
+                    let _ =
+                        http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                    bail!("{message}");
+                }
+            };
+            metadata.push((request_key, etag, last_modified, sha256));
+        }
+        FetchedJson::NotModified | FetchedJson::Backoff => {}
     }
 
     if metadata.is_empty() {

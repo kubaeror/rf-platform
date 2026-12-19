@@ -19,7 +19,6 @@
 //! the partial failure.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicUsize;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
@@ -62,6 +61,9 @@ pub const DOMAIN_ID_KEYS: [&str; 9] = [
 ];
 
 const BATCH_SIZE: usize = 500;
+
+/// Explicit per-run request cap for the fourteen WFS layers and retries.
+pub const MAX_REQUESTS_PER_RUN: usize = 60;
 const NC_SA_KEYS: [&str; 4] = ["description", "comments", "notes", "additional_description"];
 const COLUMN_KEYS: [&str; 5] = [
     "full_name",
@@ -528,8 +530,15 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     validate_endpoint(endpoint)?;
 
     let now = Utc::now();
+    if !http_cache::reserve_run_budget(pool, SOURCE, now).await? {
+        tracing::info!("SIPAM budget exhausted; skipping run");
+        return Ok(Some(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        }));
+    }
     let previous_last_success = http_cache::last_success_at(pool, SOURCE).await?;
-    let requests_started = AtomicUsize::new(0);
+    let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
 
     let client = wfs::client(USER_AGENT_VALUE)?;
     let license = policy.license.as_deref().unwrap_or(LICENSE);
@@ -548,7 +557,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
             now,
             license,
             attribution,
-            &requests_started,
+            &cap,
         )
         .await
         {
@@ -565,26 +574,14 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
                 );
             }
             Err(error) => {
-                if let Some(budget) = http_cache::is_budget_exhausted(&error)
-                    && budget.first_request
-                {
-                    tracing::info!(
-                        next_allowed_at = ?budget.next_allowed_at,
-                        "SIPAM budget exhausted; skipping run"
-                    );
-                    return Ok(Some(RunStats {
-                        skipped: true,
-                        ..RunStats::default()
-                    }));
-                }
                 tracing::error!(
                     dataset = layer.dataset,
                     %error,
                     "SIPAM layer failed; keeping its previous rows and prune"
                 );
-                let budget_exhausted = http_cache::is_budget_exhausted(&error).is_some();
+                let cap_exceeded = http_cache::is_request_cap_exceeded(&error).is_some();
                 failures.push(format!("{}: {error:#}", layer.dataset));
-                if budget_exhausted {
+                if cap_exceeded {
                     break;
                 }
             }
@@ -617,7 +614,7 @@ async fn sync_layer(
     run_start: DateTime<Utc>,
     license: &str,
     attribution: &str,
-    requests_started: &AtomicUsize,
+    cap: &http_cache::RequestCap,
 ) -> Result<LayerOutcome> {
     let url = layer_page_url(endpoint, layer, 0)?;
     let key_prefix = format!("sipam:{}:4326", layer.dataset);
@@ -626,7 +623,7 @@ async fn sync_layer(
         source_key: SOURCE,
         key_prefix: &key_prefix,
         now: run_start,
-        requests_started,
+        cap,
     };
     let collection = wfs::fetch_features(client, &url, USER_AGENT_VALUE, Some(&cache))
         .await

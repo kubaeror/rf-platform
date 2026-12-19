@@ -23,6 +23,7 @@ use crate::run::SourcePolicy;
 use crate::sources::http_cache;
 
 pub const SOURCE: &str = "M17";
+const MAX_REQUESTS_PER_RUN: usize = 1;
 pub const NETWORK_ID: &str = "M17";
 pub const LICENSE: &str = "CC BY 4.0";
 pub const ATTRIBUTION: &str = "M17 Project hostfiles (CC BY 4.0); data provided by DVRef";
@@ -462,7 +463,7 @@ async fn record_cache_error(
     message: &str,
     next_allowed_at: Option<DateTime<Utc>>,
 ) {
-    if let Err(error) = fetch_runtime::record_error(
+    http_cache::log_record_error(
         pool,
         SOURCE,
         request_key,
@@ -471,10 +472,7 @@ async fn record_cache_error(
         message,
         next_allowed_at,
     )
-    .await
-    {
-        tracing::error!(%error, "M17 fetch-cache error write failed");
-    }
+    .await;
 }
 
 async fn fetch_snapshot(
@@ -651,6 +649,12 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         .build()?;
 
     let request_key = http_cache::redacted_key("m17", &["snapshot"]);
+    if http_cache::cache_backoff_active(pool, SOURCE, &request_key, now).await? {
+        tracing::info!("M17 request is in cache backoff; skipping fetch");
+        return Ok(Some(RunStats::default()));
+    }
+    let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
+    http_cache::acquire_request_slot(&cap, pool, SOURCE, &request_key, now).await?;
     let fetched = match fetch_snapshot(pool, &client, url, &request_key, now).await? {
         Some(fetched) => fetched,
         None => return Ok(Some(RunStats::default())),
@@ -689,7 +693,26 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
 
     let license = policy.license.as_deref().unwrap_or(LICENSE);
     let attribution = policy.attribution.as_deref().unwrap_or(ATTRIBUTION);
-    let stats = sync_snapshot(pool, &snapshot, now, license, attribution).await?;
+    let stats = match sync_snapshot(pool, &snapshot, now, license, attribution).await {
+        Ok(stats) => stats,
+        Err(error) => {
+            let message = format!(
+                "M17 snapshot sync failed: {}",
+                http_cache::without_url_message(&error)
+            );
+            http_cache::log_record_error(
+                pool,
+                SOURCE,
+                &fetched.request_key,
+                now,
+                fetch_runtime::ErrorStatus::Error,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
+            )
+            .await;
+            return Err(error);
+        }
+    };
 
     fetch_runtime::record_success(
         pool,

@@ -28,7 +28,6 @@
 //! sync; the run then fails so source freshness records the partial failure.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicUsize;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
@@ -76,6 +75,9 @@ const FACTUAL_KEYS: [&str; 9] = [
 ];
 
 const BATCH_SIZE: usize = 500;
+
+/// Explicit per-run request cap for the four WFS layers and retries.
+pub const MAX_REQUESTS_PER_RUN: usize = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GeometryKind {
@@ -632,8 +634,15 @@ async fn run_inner(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunSta
     validate_endpoint(endpoint)?;
 
     let now = Utc::now();
+    if !http_cache::reserve_run_budget(pool, SOURCE, now).await? {
+        tracing::info!("EMODNET_HA budget exhausted; skipping run");
+        return Ok(Some(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        }));
+    }
     let previous_last_success = http_cache::last_success_at(pool, SOURCE).await?;
-    let requests_started = AtomicUsize::new(0);
+    let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
 
     let client = wfs::client(USER_AGENT_VALUE)?;
     let license = policy.license.as_deref().unwrap_or(LICENSE);
@@ -652,7 +661,7 @@ async fn run_inner(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunSta
             now,
             license,
             attribution,
-            &requests_started,
+            &cap,
         )
         .await
         {
@@ -669,26 +678,14 @@ async fn run_inner(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunSta
                 );
             }
             Err(error) => {
-                if let Some(budget) = http_cache::is_budget_exhausted(&error)
-                    && budget.first_request
-                {
-                    tracing::info!(
-                        next_allowed_at = ?budget.next_allowed_at,
-                        "EMODNET_HA budget exhausted; skipping run"
-                    );
-                    return Ok(Some(RunStats {
-                        skipped: true,
-                        ..RunStats::default()
-                    }));
-                }
                 tracing::error!(
                     dataset = layer.dataset,
                     %error,
                     "EMODNET_HA layer failed; keeping its previous rows and prune"
                 );
-                let budget_exhausted = http_cache::is_budget_exhausted(&error).is_some();
+                let cap_exceeded = http_cache::is_request_cap_exceeded(&error).is_some();
                 failures.push(format!("{}: {error:#}", layer.dataset));
-                if budget_exhausted {
+                if cap_exceeded {
                     break;
                 }
             }
@@ -721,7 +718,7 @@ async fn sync_layer(
     run_start: DateTime<Utc>,
     license: &str,
     attribution: &str,
-    requests_started: &AtomicUsize,
+    cap: &http_cache::RequestCap,
 ) -> Result<LayerOutcome> {
     let url = layer_url(endpoint, layer)?;
     let key_prefix = format!("emodnet_ha:{}:pl", layer.dataset);
@@ -730,7 +727,7 @@ async fn sync_layer(
         source_key: SOURCE,
         key_prefix: &key_prefix,
         now: run_start,
-        requests_started,
+        cap,
     };
     let collection = wfs::fetch_features(client, &url, USER_AGENT_VALUE, Some(&cache))
         .await

@@ -249,7 +249,10 @@ async fn celestrak_run_imports_omm_categories_and_six_digit_norad(pool: PgPool) 
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(budget, 4, "one reservation per group request");
+    assert_eq!(
+        budget, 1,
+        "one run-level reservation covers all four groups"
+    );
 
     // Same bodies immediately: the SHA-256 + two-hour window marks every
     // group as not modified and does not rewrite rows.

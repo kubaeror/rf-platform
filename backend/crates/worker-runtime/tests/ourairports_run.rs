@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use blob_store::ManualImportStore;
+use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -324,7 +325,7 @@ async fn ourairports_run_imports_all_files_and_is_idempotent(pool: PgPool) {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(budget, 4, "one budget reservation per file request");
+    assert_eq!(budget, 1, "one run-level reservation covers four requests");
 
     let cache: Vec<String> = sqlx::query_scalar(
         "SELECT status FROM fetch_cache WHERE source_key = 'OURAIRPORTS' ORDER BY request_key",
@@ -567,4 +568,117 @@ async fn ourairports_partial_snapshot_skips_the_prune(pool: PgPool) {
     .await
     .unwrap();
     assert!(stale, "partial snapshots never delete the previous rows");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn ourairports_run_budget_exhaustion_skips_without_http_or_writes(pool: PgPool) {
+    let server = mock_server(happy_responses()).await;
+    set_source(&pool, &server.base_url).await;
+    sqlx::query("UPDATE source_catalog SET daily_budget = 0 WHERE key = 'OURAIRPORTS'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let store = ManualImportStore::in_memory();
+    let stats = run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stats.skipped);
+    assert!(server.requests().await.is_empty());
+    assert_eq!(counts(&pool).await, (0, 0, 0, 0));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn ourairports_production_interval_runs_four_files_with_one_reservation(pool: PgPool) {
+    let server = mock_server(happy_responses()).await;
+    set_source(&pool, &server.base_url).await;
+    sqlx::query(
+        "UPDATE source_catalog
+         SET refresh_interval_secs = 3600, daily_budget = 1
+         WHERE key = 'OURAIRPORTS'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let store = ManualImportStore::in_memory();
+
+    run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(counts(&pool).await, (4, 2, 2, 4));
+    assert_eq!(server.requests().await.len(), 4);
+    let used: i64 =
+        sqlx::query_scalar("SELECT used_today FROM fetch_budget WHERE source_key = 'OURAIRPORTS'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(used, 1, "one run-level reservation");
+
+    let skipped = run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(skipped.skipped);
+    assert_eq!(server.requests().await.len(), 4, "interval blocks next run");
+
+    sqlx::query(
+        "UPDATE fetch_budget
+         SET last_request_at = now() - interval '2 hours',
+             next_allowed_at = now() - interval '1 second'
+         WHERE source_key = 'OURAIRPORTS'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let skipped = run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(skipped.skipped, "daily budget 1 blocks the second run");
+    assert_eq!(server.requests().await.len(), 4);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn ourairports_304_then_import_failure_restores_last_success(pool: PgPool) {
+    let server = mock_server(happy_responses()).await;
+    set_source(&pool, &server.base_url).await;
+    let store = ManualImportStore::in_memory();
+    run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .unwrap()
+        .unwrap();
+    let last_success: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT last_success_at FROM source_freshness WHERE source_key = 'OURAIRPORTS'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(last_success.is_some());
+
+    server.set("airports.csv", not_modified()).await;
+    server
+        .set(
+            "navaids.csv",
+            ok("\"navaids-bad\"", "not,the,expected,header\n1,2\n"),
+        )
+        .await;
+    let error = run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .expect_err("bad CSV after a 304 fails the run");
+    assert!(!error.to_string().is_empty());
+    let after: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT last_success_at FROM source_freshness WHERE source_key = 'OURAIRPORTS'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        after, last_success,
+        "a post-304 import failure restores last_success"
+    );
+    assert_eq!(counts(&pool).await, (4, 2, 2, 4));
 }

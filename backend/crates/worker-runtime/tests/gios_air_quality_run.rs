@@ -426,8 +426,8 @@ async fn full_run_upserts_stations_and_current_rows(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(
-        budget.0, 2,
-        "one reservation per request: station-list page plus station index"
+        budget.0, 1,
+        "one run-level reservation covers both requests"
     );
     assert_eq!(budget.1, Some(24));
 
@@ -977,14 +977,10 @@ async fn repeated_runs_are_idempotent_and_refresh_last_seen(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn budget_is_reserved_per_request_and_blocks_after_exhaustion(pool: PgPool) {
+async fn budget_is_reserved_once_per_run_and_blocks_the_next_hour(pool: PgPool) {
     let pages = vec![vec![station_row(52, "Legnica", 51.204503, 16.180513)]];
     let mock = MockGios::start(pages, indices(&[(52, 1, "Dobry")]), Duration::ZERO).await;
-    configure_source(&pool, &mock.base_url, 0).await;
-    sqlx::query("UPDATE source_catalog SET daily_budget = 2 WHERE key = 'GIOS'")
-        .execute(&pool)
-        .await
-        .unwrap();
+    configure_source(&pool, &mock.base_url, 3_600).await;
 
     let stats = run_gios(&pool).await.unwrap().unwrap();
     assert_eq!(stats.seen, 1);
@@ -992,7 +988,7 @@ async fn budget_is_reserved_per_request_and_blocks_after_exhaustion(pool: PgPool
     assert_eq!(requests_after_first, 2, "station list plus one index");
 
     let skipped = run_gios(&pool).await.unwrap().unwrap();
-    assert!(skipped.skipped, "the daily request budget is exhausted");
+    assert!(skipped.skipped, "the second run is inside the hour window");
     assert_eq!(
         mock.requests().await.len(),
         requests_after_first,
@@ -1007,8 +1003,8 @@ async fn budget_is_reserved_per_request_and_blocks_after_exhaustion(pool: PgPool
     .await
     .unwrap();
     assert_eq!(
-        used_today, 2,
-        "one reservation per HTTP request, so the run stops at the cap"
+        used_today, 1,
+        "one run-level reservation covers the station list and index"
     );
     assert_eq!(heartbeat, "DEGRADED");
 }

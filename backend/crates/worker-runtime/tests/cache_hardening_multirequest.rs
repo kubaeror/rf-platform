@@ -348,7 +348,7 @@ async fn gios_uses_per_page_and_per_station_keys_validators_and_budget(pool: PgP
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(used, 4, "two list pages plus two station indices");
+    assert_eq!(used, 1, "one run-level reservation");
 
     let fetched_before: chrono::DateTime<Utc> = sqlx::query_scalar(
         "SELECT max(fetched_at) FROM env_current c
@@ -522,18 +522,127 @@ async fn gios_single_station_error_is_recorded_per_station_key(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn gios_budget_exhaustion_mid_run_stops_http_and_writes_nothing(pool: PgPool) {
+async fn gios_production_interval_runs_pages_and_indices_with_one_reservation(pool: PgPool) {
     let mock = MockHttp::start(|request| {
         let path = request_target(request);
         if path.starts_with("/pjp-api/v1/rest/station/findAll") {
+            let page = query_param(request, "page").unwrap_or_default();
+            let rows = if page == "0" {
+                vec![gios_station_row(52, "Legnica", "51.204503", "16.180513")]
+            } else {
+                vec![gios_station_row(53, "Wrocław", "51.1", "17.0")]
+            };
             let body = serde_json::to_vec(&json!({
-                "Lista stacji pomiarowych": [gios_station_row(52, "Legnica", "51.204503", "16.180513")],
+                "Lista stacji pomiarowych": rows,
+                "totalPages": 2,
+            }))
+            .unwrap();
+            return MockReply::ok(body);
+        }
+        if let Some(rest) = path.strip_prefix("/pjp-api/v1/rest/aqindex/getIndex/") {
+            let id: i64 = rest.split('?').next().unwrap().parse().unwrap();
+            return MockReply::ok(gios_index_body(id, 1));
+        }
+        MockReply::status("404 Not Found")
+    })
+    .await;
+    configure_source(
+        &pool,
+        "GIOS",
+        &format!("{}/pjp-api/v1/rest", mock.base_url),
+        3600,
+        24,
+    )
+    .await;
+
+    let stats = run_source(&pool, WorkerSource::GiosAirQuality)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stats.seen, 2);
+    assert_eq!(mock.requests().len(), 4, "two list pages plus two indices");
+    let used: i64 =
+        sqlx::query_scalar("SELECT used_today FROM fetch_budget WHERE source_key = 'GIOS'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(used, 1, "one run-level reservation covers all requests");
+
+    let second = run_source(&pool, WorkerSource::GiosAirQuality)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        second.skipped,
+        "production interval gate blocks the next run"
+    );
+    assert_eq!(
+        mock.requests().len(),
+        4,
+        "skipped run makes no HTTP request"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn gios_run_budget_exhaustion_skips_without_http_or_writes(pool: PgPool) {
+    let mock = MockHttp::start(|_| MockReply::ok(gios_index_body(52, 1))).await;
+    configure_source(
+        &pool,
+        "GIOS",
+        &format!("{}/pjp-api/v1/rest", mock.base_url),
+        0,
+        0,
+    )
+    .await;
+    let stats = run_source(&pool, WorkerSource::GiosAirQuality)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stats.skipped);
+    assert!(mock.requests().is_empty());
+    let rows: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM env_stations WHERE source_key = 'GIOS'),
+                (SELECT count(*) FROM env_current c
+                 JOIN env_stations s ON s.id = c.station_id
+                 WHERE s.source_key = 'GIOS')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, (0, 0));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn gios_request_cap_stops_sweep_before_writes(pool: PgPool) {
+    let total_stations = worker_runtime::sources::gios_air_quality::MAX_REQUESTS_PER_RUN + 5;
+    let stations: Vec<Value> = (0..total_stations)
+        .map(|index| {
+            let id = 5000 + index as i64;
+            gios_station_row(
+                id,
+                &format!("Station {index}"),
+                &format!("{:.5}", 51.0 + (index as f64) * 0.001),
+                &format!("{:.5}", 20.0 + (index as f64) * 0.001),
+            )
+        })
+        .collect();
+    let mock = MockHttp::start(move |request| {
+        let path = request_target(request);
+        if path.starts_with("/pjp-api/v1/rest/station/findAll") {
+            let body = serde_json::to_vec(&json!({
+                "Lista stacji pomiarowych": stations,
                 "totalPages": 1,
             }))
             .unwrap();
             return MockReply::ok(body);
         }
-        MockReply::ok(gios_index_body(52, 1))
+        if let Some(rest) = path.strip_prefix("/pjp-api/v1/rest/aqindex/getIndex/") {
+            let id: i64 = rest.split('?').next().unwrap().parse().unwrap();
+            return MockReply::ok(gios_index_body(id, 1));
+        }
+        MockReply::status("404 Not Found")
     })
     .await;
     configure_source(
@@ -541,39 +650,33 @@ async fn gios_budget_exhaustion_mid_run_stops_http_and_writes_nothing(pool: PgPo
         "GIOS",
         &format!("{}/pjp-api/v1/rest", mock.base_url),
         0,
-        1,
+        50,
     )
     .await;
 
     let error = run_source(&pool, WorkerSource::GiosAirQuality)
         .await
-        .expect_err("the index request is denied by the daily budget");
+        .expect_err("the sweep exceeds the documented per-run request cap");
     assert!(
-        error.to_string().contains("budget"),
+        error.to_string().contains("request cap"),
         "unexpected error: {error}"
     );
-    assert_eq!(
-        mock.requests().len(),
-        1,
-        "only the station-list page may be fetched"
+    assert!(
+        mock.requests().len() <= worker_runtime::sources::gios_air_quality::MAX_REQUESTS_PER_RUN,
+        "no request may exceed the cap, saw {}",
+        mock.requests().len()
     );
-    let (stations, current, cache_ok): (i64, i64, i64) = sqlx::query_as(
+    let (stations, current): (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM env_stations WHERE source_key = 'GIOS'),
                 (SELECT count(*) FROM env_current c
                  JOIN env_stations s ON s.id = c.station_id
-                 WHERE s.source_key = 'GIOS'),
-                (SELECT count(*) FROM fetch_cache
-                 WHERE source_key = 'GIOS' AND status = 'OK')",
+                 WHERE s.source_key = 'GIOS')",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(
-        stations, 0,
-        "budget exhaustion must not write partial station rows"
-    );
+    assert_eq!(stations, 0, "cap exhaustion writes no partial stations");
     assert_eq!(current, 0);
-    assert_eq!(cache_ok, 0);
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -618,13 +721,13 @@ async fn wfs_pagination_uses_per_page_keys_conditional_get_and_budget(pool: PgPo
     configure_source(&pool, "SIPAM", &format!("{}/ows", mock.base_url), 0, 20).await;
     let client = wfs::client("rf-platform-test/0.1").unwrap();
     let url = wfs::layer_url(&format!("{}/ows", mock.base_url), "SIPAM:a_view_port", 0).unwrap();
-    let requests_started = std::sync::atomic::AtomicUsize::new(0);
+    let cap = http_cache::RequestCap::new(100);
     let cache = wfs::WfsCache {
         pool: &pool,
         source_key: "SIPAM",
         key_prefix: "sipam:a_view_port:4326",
         now: Utc::now(),
-        requests_started: &requests_started,
+        cap: &cap,
     };
     let collection = wfs::fetch_features(&client, &url, "rf-platform-test/0.1", Some(&cache))
         .await
@@ -660,20 +763,16 @@ async fn wfs_pagination_uses_per_page_keys_conditional_get_and_budget(pool: PgPo
     .await
     .unwrap();
     assert_eq!(etag.as_deref(), Some("\"wfs-page\""));
-    let used: i64 =
-        sqlx::query_scalar("SELECT used_today FROM fetch_budget WHERE source_key = 'SIPAM'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(used, 2, "one reservation per page");
+    // Direct fetch_features calls do not reserve the run budget; the worker
+    // entry point owns the single run-level reservation.
 
-    let requests_started = std::sync::atomic::AtomicUsize::new(0);
+    let cap = http_cache::RequestCap::new(100);
     let cache = wfs::WfsCache {
         pool: &pool,
         source_key: "SIPAM",
         key_prefix: "sipam:a_view_port:4326",
         now: Utc::now(),
-        requests_started: &requests_started,
+        cap: &cap,
     };
     let again = wfs::fetch_features(&client, &url, "rf-platform-test/0.1", Some(&cache))
         .await
@@ -687,7 +786,10 @@ async fn wfs_pagination_uses_per_page_keys_conditional_get_and_budget(pool: PgPo
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(not_modified, 1);
+    assert_eq!(
+        not_modified, 2,
+        "both changed-layer pages were proven unchanged"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -726,13 +828,13 @@ async fn wfs_page_error_records_error_on_that_page_key_and_budget_exhaustion_sto
     .await;
     let client = wfs::client("rf-platform-test/0.1").unwrap();
     let url = wfs::layer_url(&format!("{}/wfs", mock.base_url), "emodnet:contours", 0).unwrap();
-    let requests_started = std::sync::atomic::AtomicUsize::new(0);
+    let cap = http_cache::RequestCap::new(100);
     let cache = wfs::WfsCache {
         pool: &pool,
         source_key: "EMODNET_BATHY",
         key_prefix: "emodnet_bathy:wfs:contours:pl:bbox",
         now: Utc::now(),
-        requests_started: &requests_started,
+        cap: &cap,
     };
     let error = wfs::fetch_features(&client, &url, "rf-platform-test/0.1", Some(&cache))
         .await
@@ -747,16 +849,11 @@ async fn wfs_page_error_records_error_on_that_page_key_and_budget_exhaustion_sto
     .unwrap();
     assert_eq!(
         rows,
-        vec![
-            (
-                "emodnet_bathy:wfs:contours:pl:bbox:page:0".to_string(),
-                "OK".to_string()
-            ),
-            (
-                "emodnet_bathy:wfs:contours:pl:bbox:page:1".to_string(),
-                "ERROR".to_string()
-            ),
-        ]
+        vec![(
+            "emodnet_bathy:wfs:contours:pl:bbox:page:1".to_string(),
+            "ERROR".to_string()
+        )],
+        "page success is deferred so a later page failure cannot mark the source fresh"
     );
     let next: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
         "SELECT next_allowed_at FROM fetch_cache WHERE source_key = 'EMODNET_BATHY'
@@ -767,33 +864,25 @@ async fn wfs_page_error_records_error_on_that_page_key_and_budget_exhaustion_sto
     .unwrap();
     assert!(next.is_some());
 
-    // Budget exhaustion on a later page stops HTTP before the denied request.
-    configure_source(
-        &pool,
-        "EMODNET_BATHY",
-        &format!("{}/wfs", mock.base_url),
-        0,
-        1,
-    )
-    .await;
-    sqlx::query("DELETE FROM fetch_budget WHERE source_key = 'EMODNET_BATHY'")
+    // Per-run request cap exhaustion on a later page stops HTTP before the denied request.
+    sqlx::query("DELETE FROM fetch_cache WHERE source_key = 'EMODNET_BATHY'")
         .execute(&pool)
         .await
         .unwrap();
     let requests_before = mock.requests().len();
-    let requests_started = std::sync::atomic::AtomicUsize::new(0);
+    let cap = http_cache::RequestCap::new(1);
     let cache = wfs::WfsCache {
         pool: &pool,
         source_key: "EMODNET_BATHY",
         key_prefix: "emodnet_bathy:wfs:contours:pl:bbox",
         now: Utc::now(),
-        requests_started: &requests_started,
+        cap: &cap,
     };
     let error = wfs::fetch_features(&client, &url, "rf-platform-test/0.1", Some(&cache))
         .await
-        .expect_err("page 2 has no budget");
+        .expect_err("page 2 has no request-cap slot");
     assert!(
-        error.to_string().contains("budget"),
+        error.to_string().contains("request cap"),
         "unexpected error: {error}"
     );
     assert_eq!(
@@ -896,7 +985,7 @@ async fn atlas_page2_304_composes_from_domain_rows_and_page2_error_records_error
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(used, 2, "one reservation per page");
+    assert_eq!(used, 1, "one run-level reservation");
 
     let fetched_before: chrono::DateTime<Utc> =
         sqlx::query_scalar("SELECT max(fetched_at) FROM infra_atlas_probe")
@@ -938,6 +1027,14 @@ async fn atlas_page2_304_composes_from_domain_rows_and_page2_error_records_error
         "UPDATE fetch_budget
          SET next_allowed_at = now() - interval '1 second',
              last_request_at = now() - interval '1 hour'
+         WHERE source_key = 'RIPE_ATLAS'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE fetch_cache
+         SET next_allowed_at = now() - interval '1 second'
          WHERE source_key = 'RIPE_ATLAS'",
     )
     .execute(&pool)
@@ -1055,7 +1152,7 @@ async fn osm_overpass_post_has_no_conditional_headers_uses_per_query_endpoint_ke
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(used, 16, "one reservation per POST");
+    assert_eq!(used, 1, "one run-level reservation");
 
     let fetched_before: chrono::DateTime<Utc> =
         sqlx::query_scalar("SELECT max(fetched_at) FROM external_sites WHERE source='OSM'")
@@ -1149,7 +1246,7 @@ async fn lorawan_paginates_with_per_offset_keys_conditional_get_and_budget(pool:
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(used, 3, "one reservation per page");
+    assert_eq!(used, 1, "one run-level reservation");
 
     let synced_before: chrono::DateTime<Utc> =
         sqlx::query_scalar("SELECT max(last_synced_at) FROM lorawan_gateways")
@@ -1164,8 +1261,8 @@ async fn lorawan_paginates_with_per_offset_keys_conditional_get_and_budget(pool:
     assert_eq!(second.seen, 4);
     assert_eq!(
         mock.requests().len() - before_requests,
-        1,
-        "the first 304 ends pagination for an unchanged snapshot"
+        3,
+        "all known page offsets are proven unchanged with conditional 304s"
     );
     let synced_after: chrono::DateTime<Utc> =
         sqlx::query_scalar("SELECT max(last_synced_at) FROM lorawan_gateways")
@@ -1173,4 +1270,265 @@ async fn lorawan_paginates_with_per_offset_keys_conditional_get_and_budget(pool:
             .await
             .unwrap();
     assert_eq!(synced_after, synced_before, "304 skips the rewrite");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn wfs_validation_error_records_error_on_the_current_page_key(pool: PgPool) {
+    let body = |matched: u64, id: &str| {
+        serde_json::to_vec(&json!({
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "id": id,
+                "geometry": {"type": "Point", "coordinates": [18.0, 55.0]},
+                "properties": {},
+            }],
+            "numberMatched": matched,
+            "numberReturned": 1,
+            "crs": {"type": "name", "properties": {"name": "urn:ogc:def:crs:EPSG::4326"}},
+        }))
+        .unwrap()
+    };
+    let mock = MockHttp::start(move |request| {
+        if request_target(request).contains("startIndex=0") {
+            MockReply::ok(body(2, "a"))
+        } else {
+            MockReply::ok(body(3, "b"))
+        }
+    })
+    .await;
+    configure_source(&pool, "SIPAM", &format!("{}/ows", mock.base_url), 0, 20).await;
+    let client = wfs::client("rf-platform-test/0.1").unwrap();
+    let url = wfs::layer_url(&format!("{}/ows", mock.base_url), "SIPAM:a_view_port", 0).unwrap();
+    let cap = http_cache::RequestCap::new(10);
+    let cache = wfs::WfsCache {
+        pool: &pool,
+        source_key: "SIPAM",
+        key_prefix: "sipam:a_view_port:4326",
+        now: Utc::now(),
+        cap: &cap,
+    };
+    let error = wfs::fetch_features(&client, &url, "rf-platform-test/0.1", Some(&cache))
+        .await
+        .expect_err("changing numberMatched aborts");
+    assert!(format!("{error:#}").contains("numberMatched"));
+    let rows: Vec<(String, String, Option<chrono::DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT request_key, status, next_allowed_at FROM fetch_cache
+         WHERE source_key = 'SIPAM' ORDER BY request_key",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![(
+            "sipam:a_view_port:4326:page:1".to_string(),
+            "ERROR".to_string(),
+            rows[0].2
+        )],
+        "validation errors record ERROR on the failing page key"
+    );
+    assert!(rows[0].2.is_some());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn wfs_page0_304_still_detects_and_imports_a_changed_later_page(pool: PgPool) {
+    let page = |id: &str| {
+        serde_json::to_vec(&json!({
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "id": id,
+                "geometry": {"type": "Point", "coordinates": [18.0, 55.0]},
+                "properties": {},
+            }],
+            "numberMatched": 2,
+            "numberReturned": 1,
+            "crs": {"type": "name", "properties": {"name": "urn:ogc:def:crs:EPSG::4326"}},
+        }))
+        .unwrap()
+    };
+    let changed = Arc::new(Mutex::new(false));
+    let mock = MockHttp::start({
+        let changed = changed.clone();
+        move |request| {
+            let target = request_target(request);
+            let is_changed = *changed.lock().unwrap();
+            if target.contains("startIndex=0") {
+                if is_changed
+                    && request_header(request, "If-None-Match").as_deref() == Some("\"p0\"")
+                {
+                    return MockReply::not_modified();
+                }
+                return MockReply::ok(page("a")).with_header("ETag", "\"p0\"");
+            }
+            if is_changed {
+                MockReply::ok(page("c")).with_header("ETag", "\"p1b\"")
+            } else {
+                MockReply::ok(page("b")).with_header("ETag", "\"p1\"")
+            }
+        }
+    })
+    .await;
+    configure_source(&pool, "SIPAM", &format!("{}/ows", mock.base_url), 0, 20).await;
+    let client = wfs::client("rf-platform-test/0.1").unwrap();
+    let url = wfs::layer_url(&format!("{}/ows", mock.base_url), "SIPAM:a_view_port", 0).unwrap();
+    let cap = http_cache::RequestCap::new(10);
+    let cache = wfs::WfsCache {
+        pool: &pool,
+        source_key: "SIPAM",
+        key_prefix: "sipam:a_view_port:4326",
+        now: Utc::now(),
+        cap: &cap,
+    };
+    let first = wfs::fetch_features(&client, &url, "rf-platform-test/0.1", Some(&cache))
+        .await
+        .unwrap();
+    let ids = |collection: &wfs::FeatureCollection| {
+        collection
+            .features
+            .iter()
+            .filter_map(|feature| feature.id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&first), vec!["a", "b"]);
+
+    *changed.lock().unwrap() = true;
+    let cap = http_cache::RequestCap::new(10);
+    let cache = wfs::WfsCache {
+        pool: &pool,
+        source_key: "SIPAM",
+        key_prefix: "sipam:a_view_port:4326",
+        now: Utc::now(),
+        cap: &cap,
+    };
+    let second = wfs::fetch_features(&client, &url, "rf-platform-test/0.1", Some(&cache))
+        .await
+        .unwrap();
+    assert!(
+        !second.unchanged,
+        "a changed later page must not be skipped"
+    );
+    assert_eq!(ids(&second), vec!["a", "c"]);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn lorawan_page0_304_detects_and_imports_a_changed_later_page(pool: PgPool) {
+    let changed = Arc::new(Mutex::new(false));
+    let mock = MockHttp::start({
+        let changed = changed.clone();
+        move |request| {
+            let is_changed = *changed.lock().unwrap();
+            let offset = query_param(request, "offset").unwrap_or_default();
+            let conditional = request_header(request, "If-None-Match").is_some();
+            match offset.as_str() {
+                "0" => {
+                    if is_changed && conditional {
+                        return MockReply::not_modified();
+                    }
+                    MockReply::ok(std::fs::read("tests/fixtures/pb_gateways_page1.json").unwrap())
+                        .with_header("ETag", "\"p0\"")
+                }
+                "1000" if is_changed => {
+                    let mut page2: Value = serde_json::from_slice(
+                        &std::fs::read("tests/fixtures/pb_gateways_page2.json").unwrap(),
+                    )
+                    .unwrap();
+                    page2[0]["clusterID"] = json!("eu1.changed");
+                    MockReply::ok(serde_json::to_vec(&page2).unwrap())
+                        .with_header("ETag", "\"p1b\"")
+                }
+                "1000" => {
+                    MockReply::ok(std::fs::read("tests/fixtures/pb_gateways_page2.json").unwrap())
+                        .with_header("ETag", "\"p1\"")
+                }
+                _ => MockReply::ok(std::fs::read("tests/fixtures/pb_gateways_empty.json").unwrap())
+                    .with_header("ETag", "\"p2\""),
+            }
+        }
+    })
+    .await;
+    configure_source(
+        &pool,
+        "LORAWAN",
+        &format!("{}/api/v2/gateways", mock.base_url),
+        0,
+        60,
+    )
+    .await;
+    run_source(&pool, WorkerSource::LorawanGateways)
+        .await
+        .unwrap()
+        .unwrap();
+
+    *changed.lock().unwrap() = true;
+    run_source(&pool, WorkerSource::LorawanGateways)
+        .await
+        .unwrap()
+        .unwrap();
+    let clusters: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT cluster_id FROM lorawan_gateways ORDER BY external_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(
+        clusters
+            .iter()
+            .any(|cluster| cluster.as_deref() == Some("eu1.changed")),
+        "a page0 304 must not hide a changed page1: {clusters:?}"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn lorawan_page_n_304_after_unchanged_200s_skips_rewrite(pool: PgPool) {
+    let mock = MockHttp::start(|request| {
+        let offset = query_param(request, "offset").unwrap_or_default();
+        let conditional = request_header(request, "If-None-Match").is_some();
+        if offset == "1000" && conditional {
+            return MockReply::not_modified().with_header("ETag", "\"p1\"");
+        }
+        let body = match offset.as_str() {
+            "0" => std::fs::read("tests/fixtures/pb_gateways_page1.json").unwrap(),
+            "1000" => std::fs::read("tests/fixtures/pb_gateways_page2.json").unwrap(),
+            _ => std::fs::read("tests/fixtures/pb_gateways_empty.json").unwrap(),
+        };
+        let etag = format!("\"p{offset}\"");
+        MockReply::ok(body).with_header("ETag", &etag)
+    })
+    .await;
+    configure_source(
+        &pool,
+        "LORAWAN",
+        &format!("{}/api/v2/gateways", mock.base_url),
+        0,
+        60,
+    )
+    .await;
+    run_source(&pool, WorkerSource::LorawanGateways)
+        .await
+        .unwrap()
+        .unwrap();
+    let synced_before: chrono::DateTime<Utc> =
+        sqlx::query_scalar("SELECT max(last_synced_at) FROM lorawan_gateways")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let stats = run_source(&pool, WorkerSource::LorawanGateways)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stats.changed, 0);
+    let synced_after: chrono::DateTime<Utc> =
+        sqlx::query_scalar("SELECT max(last_synced_at) FROM lorawan_gateways")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        synced_after, synced_before,
+        "unchanged snapshot skips rewrite"
+    );
 }

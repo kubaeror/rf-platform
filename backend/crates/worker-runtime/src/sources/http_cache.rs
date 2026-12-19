@@ -6,6 +6,7 @@
 //! `fetch-runtime` cache calls, and keep request URLs out of error messages.
 
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
 use chrono::{DateTime, Duration, Utc};
@@ -18,27 +19,143 @@ use sqlx::PgPool;
 
 pub use fetch_runtime::{ConditionalHeaders, ErrorStatus};
 
-/// Raised when `reserve_budget` denies a request. Callers can downcast this
-/// from an `anyhow::Error`; `first_request` distinguishes a run skipped at its
-/// first request (no cache write, skipped heartbeat) from a mid-run exhaustion.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BudgetExhaustedError {
-    pub request_key: String,
-    pub first_request: bool,
-    pub next_allowed_at: Option<DateTime<Utc>>,
+/// Per-run request cap: one `reserve_budget` reserves the run; every HTTP
+/// attempt then consumes one slot from this atomic counter. Exhausting the cap
+/// stops further HTTP and records an error on the refused request key.
+pub struct RequestCap {
+    used: AtomicUsize,
+    max: usize,
 }
 
-impl fmt::Display for BudgetExhaustedError {
+impl RequestCap {
+    pub const fn new(max: usize) -> Self {
+        Self {
+            used: AtomicUsize::new(0),
+            max,
+        }
+    }
+
+    pub fn try_acquire(&self) -> bool {
+        let mut current = self.used.load(Ordering::SeqCst);
+        loop {
+            if current >= self.max {
+                return false;
+            }
+            match self.used.compare_exchange(
+                current,
+                current + 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return true,
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
+    pub fn used(&self) -> usize {
+        self.used.load(Ordering::SeqCst)
+    }
+
+    pub const fn max(&self) -> usize {
+        self.max
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestCapExceededError {
+    pub source_key: String,
+    pub max: usize,
+}
+
+impl fmt::Display for RequestCapExceededError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "request budget exhausted at {}",
-            self.request_key
+            "{} per-run request cap of {} requests exhausted",
+            self.source_key, self.max
         )
     }
 }
 
-impl std::error::Error for BudgetExhaustedError {}
+impl std::error::Error for RequestCapExceededError {}
+
+pub fn is_request_cap_exceeded(error: &anyhow::Error) -> Option<&RequestCapExceededError> {
+    if let Some(cap) = error.downcast_ref::<RequestCapExceededError>() {
+        return Some(cap);
+    }
+    error
+        .chain()
+        .skip(1)
+        .find_map(|cause| cause.downcast_ref::<RequestCapExceededError>())
+}
+
+/// Reserves the one run-level budget unit. Returns `false` when the source's
+/// run cadence/daily budget gate is closed (the worker returns a skipped run).
+pub async fn reserve_run_budget(
+    pool: &PgPool,
+    source_key: &str,
+    now: DateTime<Utc>,
+) -> fetch_runtime::Result<bool> {
+    Ok(fetch_runtime::reserve_budget(pool, source_key, now)
+        .await?
+        .allowed)
+}
+
+/// Atomically claims one HTTP-attempt slot from the run cap. On exhaustion it
+/// records an ordinary request error (no source-budget move) and returns a
+/// `RequestCapExceededError`.
+pub async fn acquire_request_slot(
+    cap: &RequestCap,
+    pool: &PgPool,
+    source_key: &str,
+    request_key: &str,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    if cap.try_acquire() {
+        return Ok(());
+    }
+    let message = format!(
+        "{} per-run request cap of {} requests exhausted",
+        source_key, cap.max
+    );
+    log_record_error(
+        pool,
+        source_key,
+        request_key,
+        now,
+        ErrorStatus::Error,
+        &message,
+        Some(now + Duration::seconds(300)),
+    )
+    .await;
+    Err(anyhow::Error::new(RequestCapExceededError {
+        source_key: source_key.to_string(),
+        max: cap.max,
+    }))
+}
+
+/// True while a per-request `fetch_cache.next_allowed_at` backoff is active.
+pub async fn cache_backoff_active(
+    pool: &PgPool,
+    source_key: &str,
+    request_key: &str,
+    now: DateTime<Utc>,
+) -> Result<bool> {
+    let next = fetch_runtime::request_next_allowed_at(pool, source_key, request_key).await?;
+    Ok(next.is_some_and(|next| next > now))
+}
+
+/// Removes one request's cache row (used to invalidate listing validators so a
+/// failed dependent download is retried unconditionally next run).
+pub async fn invalidate_request(pool: &PgPool, source_key: &str, request_key: &str) -> Result<()> {
+    sqlx::query("DELETE FROM fetch_cache WHERE source_key = $1 AND request_key = $2")
+        .bind(source_key)
+        .bind(request_key)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
 
 /// Builds a deterministic, redacted key from a source prefix and parts.
 ///
@@ -182,7 +299,7 @@ pub async fn record_error(
     message: &str,
     next_allowed_at: Option<DateTime<Utc>>,
 ) -> fetch_runtime::Result<()> {
-    fetch_runtime::record_error(
+    fetch_runtime::record_request_error(
         pool,
         source_key,
         request_key,
@@ -212,51 +329,6 @@ pub async fn record_request_error(
         next_allowed_at,
     )
     .await
-}
-
-/// Reserves one request from the source budget. A denied mid-run request is
-/// recorded as an error on its own key; the first request of a run is left
-/// untouched so the worker can return a skipped heartbeat without any writes.
-pub async fn reserve_request_budget(
-    pool: &PgPool,
-    source_key: &str,
-    request_key: &str,
-    now: DateTime<Utc>,
-    first_request: bool,
-) -> Result<()> {
-    let budget = fetch_runtime::reserve_budget(pool, source_key, now).await?;
-    if budget.allowed {
-        return Ok(());
-    }
-    if !first_request
-        && let Err(error) = record_error(
-            pool,
-            source_key,
-            request_key,
-            now,
-            ErrorStatus::Error,
-            &format!("{source_key} request budget exhausted"),
-            budget.next_allowed_at,
-        )
-        .await
-    {
-        tracing::error!(%error, "fetch-cache budget error write failed");
-    }
-    Err(anyhow::Error::new(BudgetExhaustedError {
-        request_key: request_key.to_string(),
-        first_request,
-        next_allowed_at: budget.next_allowed_at,
-    }))
-}
-
-pub fn is_budget_exhausted(error: &anyhow::Error) -> Option<&BudgetExhaustedError> {
-    if let Some(budget) = error.downcast_ref::<BudgetExhaustedError>() {
-        return Some(budget);
-    }
-    error
-        .chain()
-        .skip(1)
-        .find_map(|cause| cause.downcast_ref::<BudgetExhaustedError>())
 }
 
 pub fn apply_conditionals(builder: RequestBuilder, headers: &ConditionalHeaders) -> RequestBuilder {
@@ -329,70 +401,6 @@ pub async fn log_record_error(
     message: &str,
     next_allowed_at: Option<DateTime<Utc>>,
 ) {
-    // A per-request error records `next_allowed_at` on its fetch_cache row.
-    // For ordinary errors it must not move the source-wide fetch_budget clock,
-    // otherwise one failed layer/page would block sibling requests in the same
-    // run. Rate limits deliberately keep the budget backoff.
-    let preserve_budget = matches!(status, ErrorStatus::Error);
-    log_record_error_with_budget_policy(
-        pool,
-        source_key,
-        request_key,
-        now,
-        status,
-        message,
-        next_allowed_at,
-        preserve_budget,
-    )
-    .await;
-}
-
-/// Variant for endpoints/queries where a failure (including a rate limit on a
-/// primary mirror) must not move the source-wide budget gate; the fallback or
-/// sibling queries inside the same run still need to reserve budget.
-#[allow(clippy::too_many_arguments)]
-pub async fn log_record_error_keep_budget(
-    pool: &PgPool,
-    source_key: &str,
-    request_key: &str,
-    now: DateTime<Utc>,
-    status: ErrorStatus,
-    message: &str,
-    next_allowed_at: Option<DateTime<Utc>>,
-) {
-    log_record_error_with_budget_policy(
-        pool,
-        source_key,
-        request_key,
-        now,
-        status,
-        message,
-        next_allowed_at,
-        true,
-    )
-    .await;
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn log_record_error_with_budget_policy(
-    pool: &PgPool,
-    source_key: &str,
-    request_key: &str,
-    now: DateTime<Utc>,
-    status: ErrorStatus,
-    message: &str,
-    next_allowed_at: Option<DateTime<Utc>>,
-    preserve_budget: bool,
-) {
-    let previous_gate: Option<Option<DateTime<Utc>>> = if preserve_budget {
-        sqlx::query_scalar("SELECT next_allowed_at FROM fetch_budget WHERE source_key = $1")
-            .bind(source_key)
-            .fetch_optional(pool)
-            .await
-            .unwrap_or(None)
-    } else {
-        None
-    };
     if let Err(error) = record_error(
         pool,
         source_key,
@@ -405,17 +413,6 @@ async fn log_record_error_with_budget_policy(
     .await
     {
         tracing::error!(%error, source = source_key, request_key, "fetch-cache error write failed");
-        return;
-    }
-    if let Some(previous) = previous_gate
-        && let Err(error) =
-            sqlx::query("UPDATE fetch_budget SET next_allowed_at = $2 WHERE source_key = $1")
-                .bind(source_key)
-                .bind(previous)
-                .execute(pool)
-                .await
-    {
-        tracing::error!(%error, source = source_key, "fetch-budget gate restore failed");
     }
 }
 
@@ -447,5 +444,15 @@ mod tests {
         assert!(!message.contains("example.invalid"), "{message}");
         assert!(!message.contains("abc"), "{message}");
         assert!(message.contains("request to"), "{message}");
+    }
+
+    #[test]
+    fn request_cap_allows_exactly_the_documented_limit() {
+        let cap = RequestCap::new(2);
+        assert_eq!(cap.max(), 2);
+        assert!(cap.try_acquire());
+        assert!(cap.try_acquire());
+        assert!(!cap.try_acquire(), "the third request exceeds the cap");
+        assert_eq!(cap.used(), 2);
     }
 }

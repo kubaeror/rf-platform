@@ -14,7 +14,6 @@
 //!   strips with LE/HE ends.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -31,6 +30,9 @@ use crate::sources::http_cache;
 use crate::sources::ourairports::parse_mhz_to_hz;
 
 const SOURCE: &str = "OPENAIP";
+
+/// Explicit per-run request cap (3).
+pub const MAX_REQUESTS_PER_RUN: usize = 3;
 const LICENSE: &str = "CC BY-NC 4.0";
 const ATTRIBUTION: &str = "OpenAIP";
 const CONFIDENCE: &str = "MEDIUM";
@@ -752,10 +754,16 @@ async fn fetch_file(
     url: &str,
     request_key: &str,
     now: DateTime<Utc>,
-    requests_started: &AtomicUsize,
+    cap: &http_cache::RequestCap,
 ) -> Result<Option<FetchedFile>> {
-    let first_request = requests_started.fetch_add(1, Ordering::SeqCst) == 0;
-    http_cache::reserve_request_budget(pool, SOURCE, request_key, now, first_request).await?;
+    if http_cache::cache_backoff_active(pool, SOURCE, request_key, now).await? {
+        tracing::info!(
+            dataset = name,
+            "OpenAIP export is in cache backoff; skipping"
+        );
+        return Ok(None);
+    }
+    http_cache::acquire_request_slot(cap, pool, SOURCE, request_key, now).await?;
     let conditional = fetch_runtime::conditional_headers(pool, SOURCE, request_key).await?;
     let request = http_cache::apply_conditionals(
         client.get(url).header(USER_AGENT, USER_AGENT_VALUE),
@@ -798,7 +806,7 @@ async fn fetch_file(
         } else {
             fetch_runtime::ErrorStatus::Error
         };
-        fetch_runtime::record_error(
+        http_cache::record_error(
             pool,
             SOURCE,
             request_key,
@@ -811,7 +819,7 @@ async fn fetch_file(
         bail!("OpenAIP rate limited or unavailable: HTTP {status}");
     }
     if !status.is_success() {
-        fetch_runtime::record_error(
+        http_cache::record_error(
             pool,
             SOURCE,
             request_key,
@@ -888,17 +896,22 @@ fn header_value(response: &reqwest::Response, name: reqwest::header::HeaderName)
 
 async fn record_cache_error(
     pool: &PgPool,
-    url: &str,
+    request_key: &str,
     now: DateTime<Utc>,
     status: fetch_runtime::ErrorStatus,
     message: &str,
     next_allowed_at: Option<DateTime<Utc>>,
 ) {
-    if let Err(error) =
-        fetch_runtime::record_error(pool, SOURCE, url, now, status, message, next_allowed_at).await
-    {
-        tracing::error!(%error, "OpenAIP cache error write failed");
-    }
+    http_cache::log_record_error(
+        pool,
+        SOURCE,
+        request_key,
+        now,
+        status,
+        message,
+        next_allowed_at,
+    )
+    .await;
 }
 
 fn unique_by_id<'a, T>(rows: &'a [T], external_id: impl Fn(&'a T) -> &'a str) -> Vec<&'a T> {
@@ -1307,8 +1320,15 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     let base = export_base(bulk_source_url)?;
 
     let now = Utc::now();
+    if !http_cache::reserve_run_budget(pool, SOURCE, now).await? {
+        tracing::info!("OPENAIP budget exhausted; skipping fetch");
+        return Ok(Some(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        }));
+    }
     let previous_last_success = http_cache::last_success_at(pool, SOURCE).await?;
-    let requests_started = AtomicUsize::new(0);
+    let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
         .user_agent(USER_AGENT_VALUE)
@@ -1318,33 +1338,15 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     for name in DATASETS {
         let url = format!("{base}/{name}");
         let request_key = http_cache::redacted_key("openaip", &[name]);
-        match fetch_file(
-            pool,
-            &client,
-            name,
-            &url,
-            &request_key,
-            now,
-            &requests_started,
-        )
-        .await
-        {
+        match fetch_file(pool, &client, name, &url, &request_key, now, &cap).await {
             Ok(Some(file)) => fetched.push(file),
             Ok(None) => {}
             Err(error) => {
-                if let Some(budget) = http_cache::is_budget_exhausted(&error)
-                    && budget.first_request
-                {
-                    tracing::info!(
-                        next_allowed_at = ?budget.next_allowed_at,
-                        "OPENAIP budget exhausted; skipping fetch"
-                    );
-                    return Ok(Some(RunStats {
-                        skipped: true,
-                        ..RunStats::default()
-                    }));
-                }
                 let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                if http_cache::is_request_cap_exceeded(&error).is_some() {
+                    let _ =
+                        http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                }
                 return Err(error);
             }
         }
@@ -1397,6 +1399,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     .await;
 
     if let Err(error) = &processed {
+        let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
         for file in &fetched {
             let message = format!(
                 "OpenAIP import failed: {}",

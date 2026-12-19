@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -36,6 +36,9 @@ const STATION_PAGE_SIZE: usize = 1000;
 const MAX_STATION_PAGES: usize = 10;
 pub const INDEX_CONCURRENCY: usize = 4;
 const BATCH_SIZE: usize = 500;
+
+/// Explicit per-run request cap: list pages plus station indices.
+pub const MAX_REQUESTS_PER_RUN: usize = 400;
 
 /// The v1 API base. The worker-catalog seed stores the full station-list URL;
 /// this base is used for the per-station index request.
@@ -604,7 +607,7 @@ async fn fetch_station_list(
     client: &reqwest::Client,
     base: &str,
     now: DateTime<Utc>,
-    requests_started: &AtomicUsize,
+    cap: &http_cache::RequestCap,
 ) -> Result<StationList> {
     let mut stations: BTreeMap<String, GiosStation> = BTreeMap::new();
     let mut writes: Vec<CacheWrite> = Vec::new();
@@ -619,8 +622,10 @@ async fn fetch_station_list(
         if first_key.is_empty() {
             first_key = request_key.clone();
         }
-        let first_request = requests_started.fetch_add(1, AtomicOrdering::SeqCst) == 0;
-        http_cache::reserve_request_budget(pool, SOURCE, &request_key, now, first_request).await?;
+        if http_cache::cache_backoff_active(pool, SOURCE, &request_key, now).await? {
+            bail!("GIOŚ station list page {page} is in cache backoff");
+        }
+        http_cache::acquire_request_slot(cap, pool, SOURCE, &request_key, now).await?;
         let conditional = http_cache::conditional_headers(pool, SOURCE, &request_key).await?;
         let previous_hash = http_cache::cached_content_sha256(pool, SOURCE, &request_key).await?;
 
@@ -811,6 +816,7 @@ struct IndexFailure {
 }
 
 enum IndexResult {
+    Backoff,
     Modified {
         index: GiosIndex,
         changed: bool,
@@ -829,13 +835,22 @@ async fn fetch_index(
     url: &str,
     request_key: &str,
     now: DateTime<Utc>,
-    requests_started: &AtomicUsize,
+    cap: &http_cache::RequestCap,
 ) -> IndexResult {
-    let first_request = requests_started.fetch_add(1, AtomicOrdering::SeqCst) == 0;
-    if let Err(error) =
-        http_cache::reserve_request_budget(pool, SOURCE, request_key, now, first_request).await
+    match http_cache::cache_backoff_active(pool, SOURCE, request_key, now).await {
+        Ok(true) => return IndexResult::Backoff,
+        Ok(false) => {}
+        Err(error) => {
+            return IndexResult::Failed(IndexFailure {
+                message: format!("GIOŚ index cache read failed: {error}"),
+                rate_limited: false,
+                budget_exhausted: false,
+            });
+        }
+    }
+    if let Err(error) = http_cache::acquire_request_slot(cap, pool, SOURCE, request_key, now).await
     {
-        let budget_exhausted = http_cache::is_budget_exhausted(&error).is_some();
+        let budget_exhausted = http_cache::is_request_cap_exceeded(&error).is_some();
         let message = http_cache::without_url_message(&error);
         return IndexResult::Failed(IndexFailure {
             message,
@@ -1003,7 +1018,7 @@ async fn sweep_indices(
     base: &str,
     stations: &[(String, String)],
     now: DateTime<Utc>,
-    requests_started: Arc<AtomicUsize>,
+    cap: Arc<http_cache::RequestCap>,
 ) -> Result<SweepOutcome> {
     let semaphore = Arc::new(Semaphore::new(INDEX_CONCURRENCY));
     let rate_limited = Arc::new(AtomicBool::new(false));
@@ -1038,19 +1053,10 @@ async fn sweep_indices(
         let rate_limited = rate_limited.clone();
         let budget_exhausted_flag = budget_exhausted_flag.clone();
         let pool = pool.clone();
-        let requests_started = requests_started.clone();
+        let cap = cap.clone();
         set.spawn(async move {
             let _permit = permit;
-            let result = fetch_index(
-                &pool,
-                &client,
-                &task_id,
-                &url,
-                &request_key,
-                now,
-                &requests_started,
-            )
-            .await;
+            let result = fetch_index(&pool, &client, &task_id, &url, &request_key, now, &cap).await;
             if let IndexResult::Failed(failure) = &result {
                 if failure.rate_limited {
                     rate_limited.store(true, AtomicOrdering::SeqCst);
@@ -1239,8 +1245,15 @@ async fn run_with_base(
     base: &str,
 ) -> Result<Option<RunStats>> {
     let now = Utc::now();
+    if !http_cache::reserve_run_budget(pool, SOURCE, now).await? {
+        tracing::info!("GIOŚ budget exhausted; skipping run");
+        return Ok(Some(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        }));
+    }
     let previous_last_success = http_cache::last_success_at(pool, SOURCE).await?;
-    let requests_started = Arc::new(AtomicUsize::new(0));
+    let cap = Arc::new(http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN));
 
     let client = reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
@@ -1250,25 +1263,13 @@ async fn run_with_base(
         .http1_only()
         .build()?;
 
-    let station_list =
-        match fetch_station_list(pool, &client, base, now, requests_started.as_ref()).await {
-            Ok(list) => list,
-            Err(error) => {
-                if let Some(budget) = http_cache::is_budget_exhausted(&error)
-                    && budget.first_request
-                {
-                    tracing::info!(
-                        next_allowed_at = ?budget.next_allowed_at,
-                        "GIOŚ budget exhausted; skipping run"
-                    );
-                    return Ok(Some(RunStats {
-                        skipped: true,
-                        ..RunStats::default()
-                    }));
-                }
-                return Err(error);
-            }
-        };
+    let station_list = match fetch_station_list(pool, &client, base, now, &cap).await {
+        Ok(list) => list,
+        Err(error) => {
+            let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+            return Err(error);
+        }
+    };
     let license = policy.license.as_deref().unwrap_or(LICENSE);
     let attribution = policy.attribution.as_deref().unwrap_or(ATTRIBUTION);
 
@@ -1313,20 +1314,12 @@ async fn run_with_base(
             "GIOŚ stations without a usable location are stored as UNKNOWN and not polled"
         );
     }
-    let sweep = sweep_indices(
-        pool,
-        &client,
-        base,
-        &targeted,
-        now,
-        requests_started.clone(),
-    )
-    .await?;
+    let sweep = sweep_indices(pool, &client, base, &targeted, now, cap.clone()).await?;
 
     if sweep.budget_exhausted {
         let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
         bail!(
-            "GIOŚ index sweep failed for {} stations: request budget exhausted",
+            "GIOŚ index sweep failed for {} stations: request cap exhausted",
             targeted_count
         );
     }
@@ -1373,6 +1366,7 @@ async fn run_with_base(
             IndexResult::NotModified { cache } => {
                 writes.push(cache);
             }
+            IndexResult::Backoff => {}
             IndexResult::Failed(failure) => {
                 tracing::error!(
                     station = %external_id,

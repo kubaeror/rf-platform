@@ -27,6 +27,7 @@ use crate::run::SourcePolicy;
 use crate::sources::http_cache;
 
 pub const SOURCE: &str = "PZK";
+const MAX_REQUESTS_PER_RUN: usize = 1;
 pub const NETWORK_ID: &str = "PZK";
 pub const LICENSE: &str = "PZK database rights (private/non-commercial only)";
 pub const ATTRIBUTION: &str = "Dane: przemienniki.net / PZK";
@@ -550,7 +551,7 @@ async fn record_cache_error(
     message: &str,
     next_allowed_at: Option<DateTime<Utc>>,
 ) {
-    if let Err(error) = fetch_runtime::record_error(
+    http_cache::log_record_error(
         pool,
         SOURCE,
         request_key,
@@ -559,10 +560,7 @@ async fn record_cache_error(
         message,
         next_allowed_at,
     )
-    .await
-    {
-        tracing::error!(%error, "PZK fetch-cache error write failed");
-    }
+    .await;
 }
 
 async fn fetch_snapshot(
@@ -739,6 +737,12 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         .build()?;
 
     let request_key = http_cache::redacted_key("pzk", &["snapshot"]);
+    if http_cache::cache_backoff_active(pool, SOURCE, &request_key, now).await? {
+        tracing::info!("PZK request is in cache backoff; skipping fetch");
+        return Ok(Some(RunStats::default()));
+    }
+    let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
+    http_cache::acquire_request_slot(&cap, pool, SOURCE, &request_key, now).await?;
     let fetched = match fetch_snapshot(pool, &client, url, &request_key, now).await? {
         Some(fetched) => fetched,
         None => return Ok(Some(RunStats::default())),
@@ -779,7 +783,26 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
 
     let license = policy.license.as_deref().unwrap_or(LICENSE);
     let attribution = policy.attribution.as_deref().unwrap_or(ATTRIBUTION);
-    let stats = sync_snapshot(pool, &snapshot, now, license, attribution).await?;
+    let stats = match sync_snapshot(pool, &snapshot, now, license, attribution).await {
+        Ok(stats) => stats,
+        Err(error) => {
+            let message = format!(
+                "PZK snapshot sync failed: {}",
+                http_cache::without_url_message(&error)
+            );
+            http_cache::log_record_error(
+                pool,
+                SOURCE,
+                &fetched.request_key,
+                now,
+                fetch_runtime::ErrorStatus::Error,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
+            )
+            .await;
+            return Err(error);
+        }
+    };
 
     fetch_runtime::record_success(
         pool,

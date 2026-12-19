@@ -13,7 +13,6 @@
 //! the previous rows untouched.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicUsize;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
@@ -42,6 +41,9 @@ pub const LAYER: &str = "emodnet_view:eusm2025_eunis2019_800";
 pub const HELCOM_LAYER: &str = "emodnet_view:eusm2025_helcom_800";
 pub const BBOX: &str = "14.2,53.8,19.0,54.9,EPSG:4326";
 pub const CACHE_KEY_PREFIX: &str = "emodnet_habitats:wfs:eusm2025_eunis2019_800:pl:bbox";
+
+/// Explicit per-run request cap for WFS pagination and retries.
+pub const MAX_REQUESTS_PER_RUN: usize = 20;
 pub const CONFIDENCE: &str = "MEDIUM";
 
 /// Inclusive Poland/Baltic envelope: `(min_lon, min_lat, max_lon, max_lat)`.
@@ -376,36 +378,32 @@ async fn run_inner(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunSta
     validate_endpoint(endpoint)?;
 
     let now = Utc::now();
+    if !http_cache::reserve_run_budget(pool, SOURCE, now).await? {
+        tracing::info!("EMODnet seabed-habitats budget exhausted; skipping run");
+        return Ok(Some(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        }));
+    }
     let previous_last_success = http_cache::last_success_at(pool, SOURCE).await?;
     let client = wfs::client(USER_AGENT_VALUE)?;
     let license = policy.license.as_deref().unwrap_or(LICENSE);
     let attribution = policy.attribution.as_deref().unwrap_or(ATTRIBUTION);
     let url = layer_url(endpoint)?;
-    let requests_started = AtomicUsize::new(0);
+    let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
     let cache = wfs::WfsCache {
         pool,
         source_key: SOURCE,
         key_prefix: CACHE_KEY_PREFIX,
         now,
-        requests_started: &requests_started,
+        cap: &cap,
     };
 
     let collection = match wfs::fetch_features(&client, &url, USER_AGENT_VALUE, Some(&cache)).await
     {
         Ok(collection) => collection,
         Err(error) => {
-            if let Some(budget) = http_cache::is_budget_exhausted(&error)
-                && budget.first_request
-            {
-                tracing::info!(
-                    next_allowed_at = ?budget.next_allowed_at,
-                    "EMODnet seabed-habitats budget exhausted; skipping run"
-                );
-                return Ok(Some(RunStats {
-                    skipped: true,
-                    ..RunStats::default()
-                }));
-            }
+            let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
             return Err(error.context("EMODnet seabed-habitats fetch failed"));
         }
     };

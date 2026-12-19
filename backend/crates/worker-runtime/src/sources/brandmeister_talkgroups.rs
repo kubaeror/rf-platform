@@ -26,6 +26,7 @@ use crate::run::SourcePolicy;
 use crate::sources::http_cache;
 
 pub const SOURCE: &str = "BRANDMEISTER_TALKGROUPS";
+const MAX_REQUESTS_PER_RUN: usize = 1;
 pub const NETWORK_ID: &str = "BRANDMEISTER";
 pub const ATTRIBUTION: &str = "Dane: BrandMeister";
 pub const DEFAULT_ENDPOINT: &str = "https://api.brandmeister.network/v2/talkgroup";
@@ -278,7 +279,7 @@ async fn record_cache_error(
     message: &str,
     next_allowed_at: Option<DateTime<Utc>>,
 ) {
-    if let Err(error) = fetch_runtime::record_error(
+    http_cache::log_record_error(
         pool,
         SOURCE,
         request_key,
@@ -287,10 +288,7 @@ async fn record_cache_error(
         message,
         next_allowed_at,
     )
-    .await
-    {
-        tracing::error!(%error, "BrandMeister fetch-cache error write failed");
-    }
+    .await;
 }
 
 async fn fetch_snapshot(
@@ -467,6 +465,12 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         .build()?;
 
     let request_key = http_cache::redacted_key("brandmeister_talkgroups", &["snapshot"]);
+    if http_cache::cache_backoff_active(pool, SOURCE, &request_key, now).await? {
+        tracing::info!("BrandMeister request is in cache backoff; skipping fetch");
+        return Ok(Some(RunStats::default()));
+    }
+    let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
+    http_cache::acquire_request_slot(&cap, pool, SOURCE, &request_key, now).await?;
     let fetched = match fetch_snapshot(pool, &client, url, &request_key, now).await? {
         Some(fetched) => fetched,
         None => return Ok(Some(RunStats::default())),
@@ -504,7 +508,26 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     }
 
     let attribution = policy.attribution.as_deref().unwrap_or(ATTRIBUTION);
-    let stats = sync_snapshot(pool, &snapshot, now, attribution).await?;
+    let stats = match sync_snapshot(pool, &snapshot, now, attribution).await {
+        Ok(stats) => stats,
+        Err(error) => {
+            let message = format!(
+                "BrandMeister snapshot sync failed: {}",
+                http_cache::without_url_message(&error)
+            );
+            http_cache::log_record_error(
+                pool,
+                SOURCE,
+                &fetched.request_key,
+                now,
+                fetch_runtime::ErrorStatus::Error,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
+            )
+            .await;
+            return Err(error);
+        }
+    };
 
     fetch_runtime::record_success(
         pool,

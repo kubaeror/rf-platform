@@ -12,7 +12,6 @@
 //! table.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -28,6 +27,9 @@ use crate::run::SourcePolicy;
 use crate::sources::http_cache;
 
 const SOURCE: &str = "OURAIRPORTS";
+
+/// Explicit per-run request cap (4).
+pub const MAX_REQUESTS_PER_RUN: usize = 4;
 const LICENSE: &str = "Public Domain";
 const ATTRIBUTION: &str = "OurAirports";
 const CONFIDENCE: &str = "HIGH";
@@ -642,10 +644,16 @@ async fn fetch_file(
     url: &str,
     request_key: &str,
     now: DateTime<Utc>,
-    requests_started: &AtomicUsize,
+    cap: &http_cache::RequestCap,
 ) -> Result<Option<FetchedFile>> {
-    let first_request = requests_started.fetch_add(1, Ordering::SeqCst) == 0;
-    http_cache::reserve_request_budget(pool, SOURCE, request_key, now, first_request).await?;
+    if http_cache::cache_backoff_active(pool, SOURCE, request_key, now).await? {
+        tracing::info!(
+            request_key,
+            "OurAirports file is in cache backoff; skipping"
+        );
+        return Ok(None);
+    }
+    http_cache::acquire_request_slot(cap, pool, SOURCE, request_key, now).await?;
     let conditional = fetch_runtime::conditional_headers(pool, SOURCE, request_key).await?;
     let request = http_cache::apply_conditionals(
         client.get(url).header(USER_AGENT, USER_AGENT_VALUE),
@@ -688,7 +696,7 @@ async fn fetch_file(
         } else {
             fetch_runtime::ErrorStatus::Error
         };
-        fetch_runtime::record_error(
+        http_cache::record_error(
             pool,
             SOURCE,
             request_key,
@@ -701,7 +709,7 @@ async fn fetch_file(
         bail!("OurAirports rate limited or unavailable: HTTP {status}");
     }
     if !status.is_success() {
-        fetch_runtime::record_error(
+        http_cache::record_error(
             pool,
             SOURCE,
             request_key,
@@ -777,17 +785,22 @@ fn header_value(response: &reqwest::Response, name: reqwest::header::HeaderName)
 
 async fn record_cache_error(
     pool: &PgPool,
-    url: &str,
+    request_key: &str,
     now: DateTime<Utc>,
     status: fetch_runtime::ErrorStatus,
     message: &str,
     next_allowed_at: Option<DateTime<Utc>>,
 ) {
-    if let Err(error) =
-        fetch_runtime::record_error(pool, SOURCE, url, now, status, message, next_allowed_at).await
-    {
-        tracing::error!(%error, "OurAirports cache error write failed");
-    }
+    http_cache::log_record_error(
+        pool,
+        SOURCE,
+        request_key,
+        now,
+        status,
+        message,
+        next_allowed_at,
+    )
+    .await;
 }
 
 async fn load_airport_ids(pool: &PgPool) -> Result<HashSet<String>> {
@@ -1149,8 +1162,15 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     let base = dataset_base(bulk_source_url)?;
 
     let now = Utc::now();
+    if !http_cache::reserve_run_budget(pool, SOURCE, now).await? {
+        tracing::info!("OURAIRPORTS budget exhausted; skipping fetch");
+        return Ok(Some(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        }));
+    }
     let previous_last_success = http_cache::last_success_at(pool, SOURCE).await?;
-    let requests_started = AtomicUsize::new(0);
+    let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
         .user_agent(USER_AGENT_VALUE)
@@ -1160,22 +1180,10 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     for dataset in DATASETS {
         let url = format!("{base}/{}", dataset.filename);
         let request_key = http_cache::redacted_key("ourairports", &[dataset.filename]);
-        match fetch_file(pool, &client, &url, &request_key, now, &requests_started).await {
+        match fetch_file(pool, &client, &url, &request_key, now, &cap).await {
             Ok(Some(file)) => fetched.push((dataset, file)),
             Ok(None) => {}
             Err(error) => {
-                if let Some(budget) = http_cache::is_budget_exhausted(&error)
-                    && budget.first_request
-                {
-                    tracing::info!(
-                        next_allowed_at = ?budget.next_allowed_at,
-                        "OURAIRPORTS budget exhausted; skipping fetch"
-                    );
-                    return Ok(Some(RunStats {
-                        skipped: true,
-                        ..RunStats::default()
-                    }));
-                }
                 let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
                 return Err(error);
             }
@@ -1259,6 +1267,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     .await;
 
     if let Err(error) = &processed {
+        let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
         for (_, file) in &fetched {
             let message = format!(
                 "OurAirports import failed: {}",
