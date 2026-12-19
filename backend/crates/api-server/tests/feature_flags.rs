@@ -143,13 +143,13 @@ async fn audit_rows(pool: &PgPool) -> Vec<(String, String, String, Option<String
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
 async fn migration_0058_seeds_exact_flags_enforces_key_check_and_updates_timestamp(pool: PgPool) {
-    assert_eq!(EXPECTED_SCHEMA_VERSION, 59);
+    assert_eq!(EXPECTED_SCHEMA_VERSION, 62);
     let applied: Option<i64> =
         sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations WHERE success")
             .fetch_one(&pool)
             .await
             .expect("applied schema version");
-    assert_eq!(applied, Some(59));
+    assert_eq!(applied, Some(62));
 
     let rows: Vec<FlagSeedRow> = sqlx::query_as(
         "SELECT key, enabled, description, updated_by, updated_at
