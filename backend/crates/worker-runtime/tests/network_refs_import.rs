@@ -437,11 +437,6 @@ async fn osm_facility_import_creates_operator_facility_and_presence_without_raw(
         .find(|(external_id, _)| external_id == "city-warszawa-test")
         .unwrap()
         .1;
-    let krakow_id = city_ids
-        .iter()
-        .find(|(external_id, _)| external_id == "city-krakow-test")
-        .unwrap()
-        .1;
 
     let facilities: Vec<FacilityRow> = sqlx::query_as(
         "SELECT external_id, facility_type, status, location_precision,
@@ -469,7 +464,10 @@ async fn osm_facility_import_creates_operator_facility_and_presence_without_raw(
     assert_eq!(second.2, "PLANNED");
     assert_eq!(second.3, "CITY");
     assert!(second.4.is_some());
-    assert_eq!(second.5, Some(krakow_id));
+    assert_eq!(
+        second.5, None,
+        "coordinate-less facility without city_ref must not match by name/country"
+    );
     assert!(!second.6, "Missing geometry must leave location NULL");
     assert!(second.7);
 
@@ -1223,4 +1221,783 @@ async fn facilities_and_boundaries_match_by_distance_name_and_city_key(pool: PgP
     .await
     .unwrap();
     assert_eq!(matched_city, Some(krakow));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn city_import_resolves_cross_source_collisions_with_matched_by(pool: PgPool) {
+    let geonames_csv = concat!(
+        "external_id,name,country_code,latitude,longitude,population,population_year,timezone\n",
+        "geonames-1,Warszawa Testowa,PL,52.25,21.05,100000,2024,Europe/Warsaw\n"
+    );
+    let first = import_refs(
+        &pool,
+        "GEONAMES",
+        RefImportKind::Cities,
+        RefImportFormat::Csv,
+        geonames_csv.as_bytes(),
+        "geonames-cities",
+        None,
+        false,
+    )
+    .await
+    .expect("GeoNames city import");
+    assert_eq!(first.accepted, 1);
+    assert_eq!(first.cities_created, 1);
+    assert_eq!(first.cities_resolved, 0);
+    assert_eq!(first.city_conflicts, 0);
+
+    let canonical_id: i64 = sqlx::query_scalar("SELECT id FROM network_cities")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let refs: Vec<(String, String, String, String, i64)> = sqlx::query_as(
+        "SELECT source_key, ref_type, external_id, matched_by, city_id
+         FROM network_city_external_refs
+         ORDER BY source_key, external_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        refs,
+        vec![(
+            "GEONAMES".to_string(),
+            "CITY".to_string(),
+            "geonames-1".to_string(),
+            "PRIMARY".to_string(),
+            canonical_id,
+        )]
+    );
+
+    let wikidata_csv = concat!(
+        "external_id,name,country_code,latitude,longitude,population,population_year,timezone,city_ref\n",
+        "wd-collision,Warszawa Testowa,PL,52.26,21.06,98000,2023,Europe/Warsaw,\n",
+        "wd-explicit-ref,Other Label,PL,55.0,20.0,10,2020,Europe/Warsaw,geonames-1\n"
+    );
+    let second = import_refs(
+        &pool,
+        "WIKIDATA",
+        RefImportKind::Cities,
+        RefImportFormat::Csv,
+        wikidata_csv.as_bytes(),
+        "wikidata-cities",
+        Some("2026-12-19"),
+        false,
+    )
+    .await
+    .expect("Wikidata colliding city import");
+    assert_eq!(second.accepted, 2);
+    assert_eq!(second.cities_created, 0);
+    assert_eq!(second.cities_resolved, 2);
+    assert_eq!(second.city_conflicts, 0);
+    assert_eq!(count(&pool, "network_cities").await, 1);
+
+    let canonical: (String, String) =
+        sqlx::query_as("SELECT source_key, external_id FROM network_cities")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        canonical,
+        ("GEONAMES".to_string(), "geonames-1".to_string())
+    );
+
+    let refs: Vec<(String, String, String, String, i64)> = sqlx::query_as(
+        "SELECT source_key, external_id, ref_type, matched_by, city_id
+         FROM network_city_external_refs
+         ORDER BY source_key, external_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        refs,
+        vec![
+            (
+                "GEONAMES".to_string(),
+                "geonames-1".to_string(),
+                "CITY".to_string(),
+                "PRIMARY".to_string(),
+                canonical_id,
+            ),
+            (
+                "WIKIDATA".to_string(),
+                "wd-collision".to_string(),
+                "CITY".to_string(),
+                "NAME_DISTANCE".to_string(),
+                canonical_id,
+            ),
+            (
+                "WIKIDATA".to_string(),
+                "wd-explicit-ref".to_string(),
+                "CITY".to_string(),
+                "PRIMARY".to_string(),
+                canonical_id,
+            ),
+        ]
+    );
+
+    let run: (Value, Option<String>) = sqlx::query_as(
+        "SELECT record_counts, error
+         FROM network_import_runs
+         WHERE source_key = 'WIKIDATA' AND import_kind = 'CITIES'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(run.0["cities_resolved"], 2);
+    assert_eq!(run.0["cities_created"], 0);
+    assert_eq!(run.0["city_conflicts"], 0);
+    assert!(run.1.is_none());
+
+    let osm_csv = concat!(
+        "external_id,name,country_code,latitude,longitude,population,population_year,timezone\n",
+        "osm-collision,Warszawa Testowa,PL,52.25,21.05,100000,2024,Europe/Warsaw\n"
+    );
+    let third = import_refs(
+        &pool,
+        "OSM",
+        RefImportKind::Cities,
+        RefImportFormat::Csv,
+        osm_csv.as_bytes(),
+        "osm-cities",
+        None,
+        false,
+    )
+    .await
+    .expect("OSM colliding city import");
+    assert_eq!(third.accepted, 1);
+    assert_eq!(third.cities_resolved, 1);
+    assert_eq!(third.city_conflicts, 0);
+    assert_eq!(count(&pool, "network_cities").await, 1);
+    let osm_ref: (String, i64) = sqlx::query_as(
+        "SELECT matched_by, city_id FROM network_city_external_refs
+         WHERE source_key = 'OSM' AND ref_type = 'CITY' AND external_id = 'osm-collision'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(osm_ref, ("NAME_DISTANCE".to_string(), canonical_id));
+
+    let far_csv = concat!(
+        "external_id,name,country_code,latitude,longitude,population,population_year,timezone\n",
+        "wd-far,Warszawa Testowa,PL,52.6,21.05,1000,2020,Europe/Warsaw\n"
+    );
+    let far = import_refs(
+        &pool,
+        "WIKIDATA",
+        RefImportKind::Cities,
+        RefImportFormat::Csv,
+        far_csv.as_bytes(),
+        "wikidata-far",
+        None,
+        false,
+    )
+    .await
+    .expect("far city import");
+    assert_eq!(far.accepted, 1);
+    assert_eq!(far.cities_created, 1);
+    assert_eq!(far.cities_resolved, 0);
+    assert_eq!(far.city_conflicts, 0);
+
+    let different_name_csv = concat!(
+        "external_id,name,country_code,latitude,longitude,population,population_year,timezone\n",
+        "osm-other,Inna Nazwa,PL,52.25,21.05,1000,2020,Europe/Warsaw\n"
+    );
+    let other = import_refs(
+        &pool,
+        "OSM",
+        RefImportKind::Cities,
+        RefImportFormat::Csv,
+        different_name_csv.as_bytes(),
+        "osm-other",
+        None,
+        false,
+    )
+    .await
+    .expect("different-name city import");
+    assert_eq!(other.accepted, 1);
+    assert_eq!(other.cities_created, 1);
+    assert_eq!(other.cities_resolved, 0);
+    assert_eq!(other.city_conflicts, 0);
+    assert_eq!(count(&pool, "network_cities").await, 3);
+
+    let own_refs: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT source_key, external_id, matched_by, ref_type
+         FROM network_city_external_refs
+         WHERE external_id IN ('wd-far', 'osm-other')
+         ORDER BY external_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        own_refs,
+        vec![
+            (
+                "OSM".to_string(),
+                "osm-other".to_string(),
+                "PRIMARY".to_string(),
+                "CITY".to_string(),
+            ),
+            (
+                "WIKIDATA".to_string(),
+                "wd-far".to_string(),
+                "PRIMARY".to_string(),
+                "CITY".to_string(),
+            ),
+        ]
+    );
+
+    for summary in [&first, &second, &third, &far, &other] {
+        let json = serde_json::to_string(summary).unwrap();
+        assert_no_contact_values(&json);
+    }
+    for table in [
+        "network_cities",
+        "network_city_external_refs",
+        "network_import_runs",
+    ] {
+        assert_no_sensitive_columns(&pool, table).await;
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn ambiguous_city_candidates_report_conflicts_without_guessing(pool: PgPool) {
+    sqlx::query(
+        "INSERT INTO network_cities
+             (country_code, city_key, name, normalized_name, location,
+              source_key, external_id, fetched_at, active)
+         VALUES
+             ('PL', 'seed:amb-1', 'Ambiguous City', rf_unaccent(lower('Ambiguous City')),
+              ST_SetSRID(ST_MakePoint(21.05, 52.25), 4326)::geography,
+              'GEONAMES', 'seed-amb-1', now(), true),
+             ('PL', 'seed:amb-2', 'Ambiguous City', rf_unaccent(lower('Ambiguous City')),
+              ST_SetSRID(ST_MakePoint(21.06, 52.25), 4326)::geography,
+              'WIKIDATA', 'seed-amb-2', now(), true)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let csv = concat!(
+        "external_id,name,country_code,latitude,longitude,population,population_year,timezone\n",
+        "wd-amb,Ambiguous City,PL,52.25,21.055,1000,2024,Europe/Warsaw\n"
+    );
+    let city_summary = import_refs(
+        &pool,
+        "WIKIDATA",
+        RefImportKind::Cities,
+        RefImportFormat::Csv,
+        csv.as_bytes(),
+        "ambiguous-city",
+        None,
+        false,
+    )
+    .await
+    .expect("ambiguous city import");
+    assert_eq!(city_summary.accepted, 1);
+    assert_eq!(city_summary.cities_created, 1);
+    assert_eq!(city_summary.cities_resolved, 0);
+    assert_eq!(city_summary.city_conflicts, 1);
+    assert_eq!(count(&pool, "network_cities").await, 3);
+    let new_city: (String, String, String) = sqlx::query_as(
+        "SELECT c.source_key, r.matched_by, r.ref_type
+         FROM network_cities c
+         JOIN network_city_external_refs r ON r.city_id = c.id
+         WHERE c.source_key = 'WIKIDATA' AND c.external_id = 'wd-amb'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        new_city,
+        (
+            "WIKIDATA".to_string(),
+            "PRIMARY".to_string(),
+            "CITY".to_string()
+        )
+    );
+    let run_counts: Value = sqlx::query_scalar(
+        "SELECT record_counts FROM network_import_runs
+         WHERE source_key = 'WIKIDATA' AND import_kind = 'CITIES'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(run_counts["city_conflicts"], 1);
+    assert_eq!(run_counts["cities_created"], 1);
+
+    let boundary_bytes = serde_json::to_vec(&json!({
+        "type": "FeatureCollection",
+        "features": [{
+            "type": "Feature",
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [[
+                    [21.04, 52.24], [21.08, 52.24], [21.08, 52.26], [21.04, 52.26], [21.04, 52.24]
+                ]]
+            },
+            "properties": {
+                "external_id": "ambiguous-boundary",
+                "name": "Ambiguous City",
+                "boundary_type": "ADMIN",
+                "country_code": "PL"
+            }
+        }]
+    }))
+    .unwrap();
+    let boundary_summary = import_refs(
+        &pool,
+        "OSM",
+        RefImportKind::Boundaries,
+        RefImportFormat::GeoJson,
+        &boundary_bytes,
+        "ambiguous-boundary",
+        None,
+        false,
+    )
+    .await
+    .expect("ambiguous boundary import");
+    assert_eq!(boundary_summary.accepted, 1);
+    assert_eq!(boundary_summary.cities_resolved, 0);
+    assert_eq!(boundary_summary.city_conflicts, 1);
+    let boundary_city: Option<i64> = sqlx::query_scalar(
+        "SELECT city_id FROM network_city_boundaries
+         WHERE source_key = 'OSM' AND external_id = 'ambiguous-boundary'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(boundary_city, None);
+    let boundary_refs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM network_city_external_refs
+         WHERE source_key = 'OSM' AND external_id = 'ambiguous-boundary'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(boundary_refs, 0);
+
+    let facility_bytes = serde_json::to_vec(&json!({
+        "type": "FeatureCollection",
+        "features": [{
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [21.05, 52.25]},
+            "properties": {
+                "external_id": "ambiguous-facility",
+                "name": "Ambiguous Facility",
+                "country_code": "PL",
+                "facility_type": "OTHER",
+                "status": "ACTIVE",
+                "location_precision": "EXACT_PUBLIC",
+                "city_name": "Ambiguous City"
+            }
+        }]
+    }))
+    .unwrap();
+    let facility_summary = import_refs(
+        &pool,
+        "OSM",
+        RefImportKind::Facilities,
+        RefImportFormat::GeoJson,
+        &facility_bytes,
+        "ambiguous-facility",
+        None,
+        false,
+    )
+    .await
+    .expect("ambiguous facility import");
+    assert_eq!(facility_summary.accepted, 1);
+    assert_eq!(facility_summary.cities_resolved, 0);
+    assert_eq!(facility_summary.city_conflicts, 1);
+    let facility_city: Option<i64> = sqlx::query_scalar(
+        "SELECT city_id FROM network_facilities
+         WHERE source_key = 'OSM' AND external_id = 'ambiguous-facility'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(facility_city, None);
+
+    let facility_run: Value = sqlx::query_scalar(
+        "SELECT record_counts FROM network_import_runs
+         WHERE source_key = 'OSM' AND import_kind = 'FACILITIES'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(facility_run["city_conflicts"], 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn boundary_and_facility_links_record_matched_by_and_boundary_refs(pool: PgPool) {
+    let geonames_csv = concat!(
+        "external_id,name,country_code,latitude,longitude,population,population_year,timezone\n",
+        "PL-ADMIN-99,Admin Seed City,PL,50.0,20.0,1000,2024,Europe/Warsaw\n",
+        "geonames-warszawa,Warszawa Testowa,PL,52.25,21.05,100000,2024,Europe/Warsaw\n"
+    );
+    import_refs(
+        &pool,
+        "GEONAMES",
+        RefImportKind::Cities,
+        RefImportFormat::Csv,
+        geonames_csv.as_bytes(),
+        "geonames-links",
+        None,
+        false,
+    )
+    .await
+    .expect("GeoNames seed cities");
+    let cities: Vec<(String, i64)> =
+        sqlx::query_as("SELECT external_id, id FROM network_cities WHERE source_key = 'GEONAMES'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let admin_city = cities
+        .iter()
+        .find(|(external_id, _)| external_id == "PL-ADMIN-99")
+        .unwrap()
+        .1;
+    let warszawa_city = cities
+        .iter()
+        .find(|(external_id, _)| external_id == "geonames-warszawa")
+        .unwrap()
+        .1;
+
+    let boundary_bytes = serde_json::to_vec(&json!({
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [[
+                        [19.99, 49.99], [20.01, 49.99], [20.01, 50.01], [19.99, 50.01], [19.99, 49.99]
+                    ]]
+                },
+                "properties": {
+                    "external_id": "b-admin",
+                    "name": "Different Label",
+                    "boundary_type": "ADMIN",
+                    "country_code": "PL",
+                    "admin_code": "PL-ADMIN-99"
+                }
+            },
+            {
+                "type": "Feature",
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [[
+                        [30.0, 55.0], [30.02, 55.0], [30.02, 55.02], [30.0, 55.02], [30.0, 55.0]
+                    ]]
+                },
+                "properties": {
+                    "external_id": "b-ref",
+                    "name": "Ref Label",
+                    "boundary_type": "URBAN_AREA",
+                    "country_code": "PL",
+                    "city_ref": "geonames-warszawa"
+                }
+            },
+            {
+                "type": "Feature",
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [[
+                        [21.04, 52.24], [21.06, 52.24], [21.06, 52.26], [21.04, 52.26], [21.04, 52.24]
+                    ]]
+                },
+                "properties": {
+                    "external_id": "b-name",
+                    "name": "Warszawa Testowa",
+                    "boundary_type": "METRO",
+                    "country_code": "PL"
+                }
+            }
+        ]
+    }))
+    .unwrap();
+    let boundary_summary = import_refs(
+        &pool,
+        "OSM",
+        RefImportKind::Boundaries,
+        RefImportFormat::GeoJson,
+        &boundary_bytes,
+        "osm-links-boundaries",
+        None,
+        false,
+    )
+    .await
+    .expect("boundary links import");
+    assert_eq!(boundary_summary.accepted, 3);
+    assert_eq!(boundary_summary.cities_resolved, 3);
+    assert_eq!(boundary_summary.city_conflicts, 0);
+
+    let boundary_links: Vec<(String, i64, String, String, String)> = sqlx::query_as(
+        "SELECT b.external_id, b.city_id, r.ref_type, r.matched_by, r.confidence
+         FROM network_city_boundaries b
+         JOIN network_city_external_refs r
+           ON r.city_id = b.city_id
+          AND r.source_key = b.source_key
+          AND r.external_id = b.external_id
+          AND r.ref_type IN ('BOUNDARY', 'URBAN_AREA')
+         WHERE b.source_key = 'OSM'
+         ORDER BY b.external_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        boundary_links,
+        vec![
+            (
+                "b-admin".to_string(),
+                admin_city,
+                "BOUNDARY".to_string(),
+                "ADMIN_CODE".to_string(),
+                "HIGH".to_string(),
+            ),
+            (
+                "b-name".to_string(),
+                warszawa_city,
+                "BOUNDARY".to_string(),
+                "NAME_DISTANCE".to_string(),
+                "MEDIUM".to_string(),
+            ),
+            (
+                "b-ref".to_string(),
+                warszawa_city,
+                "URBAN_AREA".to_string(),
+                "PRIMARY".to_string(),
+                "HIGH".to_string(),
+            ),
+        ]
+    );
+    let boundary_run: Value = sqlx::query_scalar(
+        "SELECT record_counts FROM network_import_runs
+         WHERE source_key = 'OSM' AND import_kind = 'BOUNDARIES'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(boundary_run["cities_resolved"], 3);
+    assert_eq!(boundary_run["city_conflicts"], 0);
+
+    let facility_bytes = serde_json::to_vec(&json!({
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": null,
+                "properties": {
+                    "external_id": "f-ref",
+                    "name": "Ref Facility",
+                    "country_code": "PL",
+                    "facility_type": "OTHER",
+                    "status": "ACTIVE",
+                    "location_precision": "CITY",
+                    "city_ref": "geonames-warszawa"
+                }
+            },
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [21.05, 52.25]},
+                "properties": {
+                    "external_id": "f-distance",
+                    "name": "Distance Facility",
+                    "country_code": "PL",
+                    "facility_type": "OTHER",
+                    "status": "ACTIVE",
+                    "location_precision": "EXACT_PUBLIC",
+                    "city_name": "Warszawa Testowa"
+                }
+            },
+            {
+                "type": "Feature",
+                "geometry": null,
+                "properties": {
+                    "external_id": "f-name-only",
+                    "name": "Name Only Facility",
+                    "country_code": "PL",
+                    "facility_type": "OTHER",
+                    "status": "ACTIVE",
+                    "location_precision": "CITY",
+                    "city_name": "Warszawa Testowa"
+                }
+            },
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [21.05, 52.6]},
+                "properties": {
+                    "external_id": "f-far",
+                    "name": "Far Facility",
+                    "country_code": "PL",
+                    "facility_type": "OTHER",
+                    "status": "ACTIVE",
+                    "location_precision": "EXACT_PUBLIC",
+                    "city_name": "Warszawa Testowa"
+                }
+            }
+        ]
+    }))
+    .unwrap();
+    let facility_summary = import_refs(
+        &pool,
+        "OSM",
+        RefImportKind::Facilities,
+        RefImportFormat::GeoJson,
+        &facility_bytes,
+        "osm-links-facilities",
+        None,
+        false,
+    )
+    .await
+    .expect("facility links import");
+    assert_eq!(facility_summary.accepted, 4);
+    assert_eq!(facility_summary.cities_resolved, 2);
+    assert_eq!(facility_summary.city_conflicts, 0);
+
+    let facility_cities: Vec<(String, Option<i64>)> = sqlx::query_as(
+        "SELECT external_id, city_id
+         FROM network_facilities
+         WHERE source_key = 'OSM'
+         ORDER BY external_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        facility_cities,
+        vec![
+            ("f-distance".to_string(), Some(warszawa_city)),
+            ("f-far".to_string(), None),
+            ("f-name-only".to_string(), None),
+            ("f-ref".to_string(), Some(warszawa_city)),
+        ]
+    );
+    let facility_run: Value = sqlx::query_scalar(
+        "SELECT record_counts FROM network_import_runs
+         WHERE source_key = 'OSM' AND import_kind = 'FACILITIES'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(facility_run["cities_resolved"], 2);
+    assert_eq!(facility_run["city_conflicts"], 0);
+    assert_eq!(facility_run["city_match_primary"], 1);
+    assert_eq!(facility_run["city_match_name_distance"], 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn facility_location_precision_inconsistency_is_rejected_and_not_saved(pool: PgPool) {
+    let bytes = serde_json::to_vec(&json!({
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": null,
+                "properties": {
+                    "external_id": "bad-exact",
+                    "name": "Bad Exact",
+                    "country_code": "PL",
+                    "facility_type": "OTHER",
+                    "status": "ACTIVE",
+                    "location_precision": "EXACT_PUBLIC"
+                }
+            },
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [21.0, 52.0]},
+                "properties": {
+                    "external_id": "bad-city",
+                    "name": "Bad City Precision",
+                    "country_code": "PL",
+                    "facility_type": "OTHER",
+                    "status": "ACTIVE",
+                    "location_precision": "CITY"
+                }
+            },
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [21.0, 52.0]},
+                "properties": {
+                    "external_id": "ok-exact",
+                    "name": "Good Exact",
+                    "country_code": "PL",
+                    "facility_type": "OTHER",
+                    "status": "ACTIVE",
+                    "location_precision": "EXACT_PUBLIC",
+                    "email": "leak@example.invalid"
+                }
+            },
+            {
+                "type": "Feature",
+                "geometry": null,
+                "properties": {
+                    "external_id": "ok-city",
+                    "name": "Good City Precision",
+                    "country_code": "PL",
+                    "facility_type": "OTHER",
+                    "status": "ACTIVE",
+                    "location_precision": "CITY",
+                    "phone": "+48 000 000 000"
+                }
+            }
+        ]
+    }))
+    .unwrap();
+    let summary = import_refs(
+        &pool,
+        "OSM",
+        RefImportKind::Facilities,
+        RefImportFormat::GeoJson,
+        &bytes,
+        "precision-check",
+        None,
+        false,
+    )
+    .await
+    .expect("precision import");
+    assert_eq!(summary.accepted, 2);
+    assert_eq!(summary.rejected, 2);
+    assert_eq!(summary.errors.len(), 2);
+    assert_eq!(summary.errors[0].code, "invalid_location_precision");
+    assert_eq!(summary.errors[0].row, Some(1));
+    assert_eq!(summary.errors[1].code, "invalid_location_precision");
+    assert_eq!(summary.errors[1].row, Some(2));
+    assert_no_contact_values(&serde_json::to_string(&summary).unwrap());
+
+    let saved: Vec<(String, String, bool)> = sqlx::query_as(
+        "SELECT external_id, location_precision, (location IS NOT NULL)
+         FROM network_facilities
+         WHERE source_key = 'OSM'
+         ORDER BY external_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        saved,
+        vec![
+            ("ok-city".to_string(), "CITY".to_string(), false),
+            ("ok-exact".to_string(), "EXACT_PUBLIC".to_string(), true),
+        ]
+    );
+    let run: (String, Value, Option<String>) = sqlx::query_as(
+        "SELECT status, record_counts, error
+         FROM network_import_runs
+         WHERE source_key = 'OSM' AND import_kind = 'FACILITIES'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(run.0, "SUCCEEDED");
+    assert_eq!(run.1["accepted"], 2);
+    assert_eq!(run.1["rejected"], 2);
+    assert!(run.2.is_none());
 }

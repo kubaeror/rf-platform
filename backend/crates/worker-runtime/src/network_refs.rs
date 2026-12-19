@@ -55,6 +55,9 @@ pub struct ImportSummary {
     pub rejected: usize,
     pub skipped: usize,
     pub deactivated: usize,
+    pub cities_resolved: usize,
+    pub cities_created: usize,
+    pub city_conflicts: usize,
     pub errors: Vec<ImportIssue>,
 }
 
@@ -567,6 +570,18 @@ fn parse_facility_feature(feature: &Value) -> RowResult<ParsedFacility> {
                     "location_precision is not allowlisted",
                 ));
             }
+            if value == "EXACT_PUBLIC" && latitude.is_none() {
+                return Err((
+                    "invalid_location_precision",
+                    "EXACT_PUBLIC requires valid coordinates",
+                ));
+            }
+            if value != "EXACT_PUBLIC" && latitude.is_some() {
+                return Err((
+                    "invalid_location_precision",
+                    "coordinates contradict CITY/UNKNOWN location_precision",
+                ));
+            }
             value
         }
         None => {
@@ -827,38 +842,221 @@ async fn geometry_is_valid(conn: &mut PgConnection, geojson: &str) -> Result<boo
     Ok(valid.unwrap_or(false))
 }
 
-async fn match_city_ref(conn: &mut PgConnection, city_ref: &str) -> Result<Option<i64>> {
-    let id: Option<i64> = sqlx::query_scalar(
-        "SELECT id FROM (
-             SELECT r.city_id AS id, 0 AS priority
-             FROM network_city_external_refs r
-             JOIN network_cities c ON c.id = r.city_id AND c.active
-             WHERE r.external_id = $1 AND r.active
-             UNION ALL
-             SELECT c.id AS id, 1 AS priority
-             FROM network_cities c
-             WHERE c.city_key = $1 AND c.active
-         ) matches
-         ORDER BY priority ASC, id ASC
-         LIMIT 1",
-    )
-    .bind(city_ref)
-    .fetch_optional(&mut *conn)
-    .await?;
-    Ok(id)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CityMatchMethod {
+    Primary,
+    AdminCode,
+    NameDistance,
+    Manual,
 }
 
-async fn resolve_boundary_city(
-    conn: &mut PgConnection,
-    boundary: &ParsedBoundary,
-) -> Result<Option<i64>> {
-    if let Some(city_ref) = boundary.city_ref.as_deref()
-        && let Some(id) = match_city_ref(&mut *conn, city_ref).await?
-    {
-        return Ok(Some(id));
+impl CityMatchMethod {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Primary => "PRIMARY",
+            Self::AdminCode => "ADMIN_CODE",
+            Self::NameDistance => "NAME_DISTANCE",
+            Self::Manual => "MANUAL",
+        }
     }
-    let geojson = serde_json::to_string(&boundary.geometry_geojson)?;
-    let id: Option<i64> = sqlx::query_scalar(
+
+    fn confidence(self) -> &'static str {
+        match self {
+            Self::NameDistance => "MEDIUM",
+            Self::Primary | Self::AdminCode | Self::Manual => "HIGH",
+        }
+    }
+
+    fn from_db(raw: &str) -> Self {
+        match raw {
+            "ADMIN_CODE" => Self::AdminCode,
+            "NAME_DISTANCE" => Self::NameDistance,
+            "MANUAL" => Self::Manual,
+            _ => Self::Primary,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CityLink {
+    city_id: i64,
+    method: CityMatchMethod,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct CityLinkResolution {
+    link: Option<CityLink>,
+    conflict: bool,
+}
+
+#[derive(Debug, Default)]
+struct MatchTally {
+    primary: usize,
+    admin_code: usize,
+    name_distance: usize,
+    manual: usize,
+}
+
+impl MatchTally {
+    fn record(&mut self, method: CityMatchMethod) {
+        match method {
+            CityMatchMethod::Primary => self.primary += 1,
+            CityMatchMethod::AdminCode => self.admin_code += 1,
+            CityMatchMethod::NameDistance => self.name_distance += 1,
+            CityMatchMethod::Manual => self.manual += 1,
+        }
+    }
+}
+
+enum CityResolution {
+    Matched(CityLink),
+    Ambiguous,
+    Unmatched,
+}
+
+enum CandidateSet {
+    None,
+    One(i64),
+    Multiple,
+}
+
+fn classify_candidates(mut ids: Vec<i64>) -> CandidateSet {
+    ids.sort_unstable();
+    ids.dedup();
+    match ids.as_slice() {
+        [] => CandidateSet::None,
+        [id] => CandidateSet::One(*id),
+        _ => CandidateSet::Multiple,
+    }
+}
+
+async fn resolve_city_ref(
+    conn: &mut PgConnection,
+    source_key: &str,
+    city_ref: &str,
+) -> Result<CityResolution> {
+    let same_source: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT r.city_id
+         FROM network_city_external_refs r
+         JOIN network_cities c ON c.id = r.city_id AND c.active
+         WHERE r.active AND r.external_id = $1 AND r.source_key = $2
+         ORDER BY r.city_id
+         LIMIT 2",
+    )
+    .bind(city_ref)
+    .bind(source_key)
+    .fetch_all(&mut *conn)
+    .await?;
+    let candidates = if !same_source.is_empty() {
+        same_source
+    } else {
+        sqlx::query_scalar(
+            "SELECT DISTINCT r.city_id
+             FROM network_city_external_refs r
+             JOIN network_cities c ON c.id = r.city_id AND c.active
+             WHERE r.active AND r.external_id = $1
+             ORDER BY r.city_id
+             LIMIT 2",
+        )
+        .bind(city_ref)
+        .fetch_all(&mut *conn)
+        .await?
+    };
+    match classify_candidates(candidates) {
+        CandidateSet::One(city_id) => {
+            return Ok(CityResolution::Matched(CityLink {
+                city_id,
+                method: CityMatchMethod::Primary,
+            }));
+        }
+        CandidateSet::Multiple => return Ok(CityResolution::Ambiguous),
+        CandidateSet::None => {}
+    }
+    let key_ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM network_cities
+         WHERE city_key = $1 AND active
+         ORDER BY id
+         LIMIT 2",
+    )
+    .bind(city_ref)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(match classify_candidates(key_ids) {
+        CandidateSet::One(city_id) => CityResolution::Matched(CityLink {
+            city_id,
+            method: CityMatchMethod::Primary,
+        }),
+        CandidateSet::Multiple => CityResolution::Ambiguous,
+        CandidateSet::None => CityResolution::Unmatched,
+    })
+}
+
+async fn find_cities_by_admin_codes(
+    conn: &mut PgConnection,
+    country_code: &str,
+    codes: Vec<String>,
+) -> Result<Vec<i64>> {
+    if codes.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_scalar(
+        "SELECT DISTINCT r.city_id
+         FROM network_city_external_refs r
+         JOIN network_cities c ON c.id = r.city_id AND c.active
+         WHERE r.active
+           AND r.ref_type = 'CITY'
+           AND c.country_code = $2::char(2)
+           AND r.external_id = ANY($1::text[])
+         ORDER BY r.city_id
+         LIMIT 2",
+    )
+    .bind(codes)
+    .bind(country_code)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(Into::into)
+}
+
+async fn find_cities_by_point_name_distance(
+    conn: &mut PgConnection,
+    name: &str,
+    country_code: &str,
+    longitude: f64,
+    latitude: f64,
+) -> Result<Vec<i64>> {
+    sqlx::query_scalar(
+        "SELECT c.id
+         FROM network_cities c
+         WHERE c.active
+           AND c.country_code = $2::char(2)
+           AND c.normalized_name = rf_unaccent(lower($1))
+           AND ST_DWithin(
+               c.location,
+               ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography,
+               25000
+           )
+         ORDER BY ST_Distance(
+               c.location,
+               ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography
+           ) ASC, c.id ASC
+         LIMIT 2",
+    )
+    .bind(name)
+    .bind(country_code)
+    .bind(longitude)
+    .bind(latitude)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(Into::into)
+}
+
+async fn find_cities_by_boundary_name_distance(
+    conn: &mut PgConnection,
+    name: &str,
+    country_code: &str,
+    geojson: &str,
+) -> Result<Vec<i64>> {
+    sqlx::query_scalar(
         "SELECT c.id
          FROM network_cities c
          WHERE c.active
@@ -873,79 +1071,221 @@ async fn resolve_boundary_city(
                c.location,
                ST_Centroid(ST_SetSRID(ST_Multi(ST_GeomFromGeoJSON($3)), 4326))::geography
            ) ASC, c.id ASC
-         LIMIT 1",
+         LIMIT 2",
     )
-    .bind(boundary.name.as_str())
-    .bind(boundary.country_code.as_str())
+    .bind(name)
+    .bind(country_code)
     .bind(geojson)
-    .fetch_optional(&mut *conn)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(Into::into)
+}
+
+async fn resolve_boundary_city(
+    conn: &mut PgConnection,
+    source_key: &str,
+    boundary: &ParsedBoundary,
+) -> Result<CityLinkResolution> {
+    if let Some(city_ref) = boundary.city_ref.as_deref() {
+        match resolve_city_ref(&mut *conn, source_key, city_ref).await? {
+            CityResolution::Matched(link) => {
+                return Ok(CityLinkResolution {
+                    link: Some(link),
+                    conflict: false,
+                });
+            }
+            CityResolution::Ambiguous => {
+                return Ok(CityLinkResolution {
+                    link: None,
+                    conflict: true,
+                });
+            }
+            CityResolution::Unmatched => {}
+        }
+    }
+    let admin_codes: Vec<String> = [
+        &boundary.admin_code,
+        &boundary.nuts_code,
+        &boundary.lau_code,
+        &boundary.teryt_code,
+    ]
+    .into_iter()
+    .filter_map(|value| value.clone())
+    .collect();
+    let ids = find_cities_by_admin_codes(&mut *conn, &boundary.country_code, admin_codes).await?;
+    match classify_candidates(ids) {
+        CandidateSet::One(city_id) => {
+            return Ok(CityLinkResolution {
+                link: Some(CityLink {
+                    city_id,
+                    method: CityMatchMethod::AdminCode,
+                }),
+                conflict: false,
+            });
+        }
+        CandidateSet::Multiple => {
+            return Ok(CityLinkResolution {
+                link: None,
+                conflict: true,
+            });
+        }
+        CandidateSet::None => {}
+    }
+    let geojson = serde_json::to_string(&boundary.geometry_geojson)?;
+    let ids = find_cities_by_boundary_name_distance(
+        &mut *conn,
+        &boundary.name,
+        &boundary.country_code,
+        &geojson,
+    )
     .await?;
-    Ok(id)
+    Ok(match classify_candidates(ids) {
+        CandidateSet::One(city_id) => CityLinkResolution {
+            link: Some(CityLink {
+                city_id,
+                method: CityMatchMethod::NameDistance,
+            }),
+            conflict: false,
+        },
+        CandidateSet::Multiple => CityLinkResolution {
+            link: None,
+            conflict: true,
+        },
+        CandidateSet::None => CityLinkResolution::default(),
+    })
 }
 
 async fn resolve_facility_city(
     conn: &mut PgConnection,
+    source_key: &str,
     facility: &ParsedFacility,
-) -> Result<Option<i64>> {
-    if let Some(city_ref) = facility.city_ref.as_deref()
-        && let Some(id) = match_city_ref(&mut *conn, city_ref).await?
-    {
-        return Ok(Some(id));
+) -> Result<CityLinkResolution> {
+    if let Some(city_ref) = facility.city_ref.as_deref() {
+        match resolve_city_ref(&mut *conn, source_key, city_ref).await? {
+            CityResolution::Matched(link) => {
+                return Ok(CityLinkResolution {
+                    link: Some(link),
+                    conflict: false,
+                });
+            }
+            CityResolution::Ambiguous => {
+                return Ok(CityLinkResolution {
+                    link: None,
+                    conflict: true,
+                });
+            }
+            CityResolution::Unmatched => {}
+        }
     }
-    let Some(city_name) = facility.city_name.as_deref() else {
-        return Ok(None);
+    let (Some(city_name), Some(latitude), Some(longitude)) = (
+        facility.city_name.as_deref(),
+        facility.latitude,
+        facility.longitude,
+    ) else {
+        return Ok(CityLinkResolution::default());
     };
-    let id: Option<i64> = match (facility.latitude, facility.longitude) {
-        (Some(latitude), Some(longitude)) => {
-            sqlx::query_scalar(
-                "SELECT c.id
-                 FROM network_cities c
-                 WHERE c.active
-                   AND c.country_code = $2::char(2)
-                   AND c.normalized_name = rf_unaccent(lower($1))
-                   AND ST_DWithin(
-                       c.location,
-                       ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography,
-                       25000
-                   )
-                 ORDER BY ST_Distance(
-                       c.location,
-                       ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography
-                   ) ASC, c.id ASC
-                 LIMIT 1",
-            )
-            .bind(city_name)
-            .bind(facility.country_code.as_str())
-            .bind(longitude)
-            .bind(latitude)
-            .fetch_optional(&mut *conn)
-            .await?
-        }
-        _ => {
-            sqlx::query_scalar(
-                "SELECT c.id
-                 FROM network_cities c
-                 WHERE c.active
-                   AND c.country_code = $2::char(2)
-                   AND c.normalized_name = rf_unaccent(lower($1))
-                 ORDER BY c.id ASC
-                 LIMIT 1",
-            )
-            .bind(city_name)
-            .bind(facility.country_code.as_str())
-            .fetch_optional(&mut *conn)
-            .await?
-        }
-    };
-    Ok(id)
+    let ids = find_cities_by_point_name_distance(
+        &mut *conn,
+        city_name,
+        &facility.country_code,
+        longitude,
+        latitude,
+    )
+    .await?;
+    Ok(match classify_candidates(ids) {
+        CandidateSet::One(city_id) => CityLinkResolution {
+            link: Some(CityLink {
+                city_id,
+                method: CityMatchMethod::NameDistance,
+            }),
+            conflict: false,
+        },
+        CandidateSet::Multiple => CityLinkResolution {
+            link: None,
+            conflict: true,
+        },
+        CandidateSet::None => CityLinkResolution::default(),
+    })
 }
 
-async fn upsert_city(
+async fn upsert_city_external_ref(
+    conn: &mut PgConnection,
+    source_key: &str,
+    ref_type: &str,
+    external_id: &str,
+    city_id: i64,
+    method: CityMatchMethod,
+    fetched_at: DateTime<Utc>,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO network_city_external_refs
+             (source_key, ref_type, external_id, city_id, source_name,
+              matched_by, confidence, fetched_at, active)
+         VALUES ($1, $2, $3, $4, $1, $5, $6, $7, true)
+         ON CONFLICT (source_key, ref_type, external_id) DO UPDATE SET
+             city_id = EXCLUDED.city_id,
+             source_name = EXCLUDED.source_name,
+             matched_by = EXCLUDED.matched_by,
+             confidence = EXCLUDED.confidence,
+             fetched_at = EXCLUDED.fetched_at,
+             active = true",
+    )
+    .bind(source_key)
+    .bind(ref_type)
+    .bind(external_id)
+    .bind(city_id)
+    .bind(method.as_str())
+    .bind(method.confidence())
+    .bind(fetched_at)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+async fn upsert_boundary_city_ref(
+    conn: &mut PgConnection,
+    source_key: &str,
+    boundary: &ParsedBoundary,
+    link: Option<CityLink>,
+    fetched_at: DateTime<Utc>,
+) -> Result<()> {
+    let ref_type = if boundary.boundary_type == "URBAN_AREA" {
+        "URBAN_AREA"
+    } else {
+        "BOUNDARY"
+    };
+    if let Some(link) = link {
+        upsert_city_external_ref(
+            &mut *conn,
+            source_key,
+            ref_type,
+            &boundary.external_id,
+            link.city_id,
+            link.method,
+            fetched_at,
+        )
+        .await?;
+    } else {
+        sqlx::query(
+            "UPDATE network_city_external_refs
+             SET active = false
+             WHERE source_key = $1 AND ref_type = $2 AND external_id = $3",
+        )
+        .bind(source_key)
+        .bind(ref_type)
+        .bind(&boundary.external_id)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn insert_canonical_city(
     conn: &mut PgConnection,
     source_key: &str,
     city: &ParsedCity,
     fetched_at: DateTime<Utc>,
-) -> Result<()> {
+) -> Result<i64> {
     let city_key = format!("{}:{}", source_key.to_ascii_lowercase(), city.external_id);
     let city_id: i64 = sqlx::query_scalar(
         "INSERT INTO network_cities
@@ -981,28 +1321,174 @@ async fn upsert_city(
     .bind(fetched_at)
     .fetch_one(&mut *conn)
     .await?;
+    Ok(city_id)
+}
 
+async fn update_own_city(
+    conn: &mut PgConnection,
+    source_key: &str,
+    city_id: i64,
+    city: &ParsedCity,
+    fetched_at: DateTime<Utc>,
+) -> Result<()> {
+    let city_key = format!("{}:{}", source_key.to_ascii_lowercase(), city.external_id);
     sqlx::query(
-        "INSERT INTO network_city_external_refs
-             (source_key, ref_type, external_id, city_id, source_name,
-              matched_by, confidence, fetched_at, active)
-         VALUES ($1, 'CITY', $2, $3, $4, 'PRIMARY', 'HIGH', $5, true)
-         ON CONFLICT (source_key, ref_type, external_id) DO UPDATE SET
-             city_id = EXCLUDED.city_id,
-             source_name = EXCLUDED.source_name,
-             matched_by = 'PRIMARY',
-             confidence = 'HIGH',
-             fetched_at = EXCLUDED.fetched_at,
-             active = true",
+        "UPDATE network_cities
+         SET country_code = $3::char(2),
+             city_key = $4,
+             name = $5,
+             normalized_name = rf_unaccent(lower($5)),
+             location = ST_SetSRID(ST_MakePoint($7, $6), 4326)::geography,
+             population = $8,
+             population_year = $9,
+             timezone = $10,
+             fetched_at = $11,
+             active = true
+         WHERE id = $1 AND source_key = $2",
     )
-    .bind(source_key)
-    .bind(city.external_id.as_str())
     .bind(city_id)
     .bind(source_key)
+    .bind(city.country_code.as_str())
+    .bind(city_key)
+    .bind(city.name.as_str())
+    .bind(city.latitude)
+    .bind(city.longitude)
+    .bind(city.population)
+    .bind(city.population_year)
+    .bind(city.timezone.as_deref())
     .bind(fetched_at)
     .execute(&mut *conn)
     .await?;
     Ok(())
+}
+
+enum CityUpsertOutcome {
+    Created,
+    Resolved(CityMatchMethod),
+    ConflictCreated,
+}
+
+async fn resolve_or_upsert_city(
+    conn: &mut PgConnection,
+    source_key: &str,
+    city: &ParsedCity,
+    fetched_at: DateTime<Utc>,
+) -> Result<CityUpsertOutcome> {
+    let own_id: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM network_cities WHERE source_key = $1 AND external_id = $2",
+    )
+    .bind(source_key)
+    .bind(city.external_id.as_str())
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some(city_id) = own_id {
+        update_own_city(&mut *conn, source_key, city_id, city, fetched_at).await?;
+        upsert_city_external_ref(
+            &mut *conn,
+            source_key,
+            "CITY",
+            &city.external_id,
+            city_id,
+            CityMatchMethod::Primary,
+            fetched_at,
+        )
+        .await?;
+        return Ok(CityUpsertOutcome::Resolved(CityMatchMethod::Primary));
+    }
+
+    let existing_ref: Option<(i64, String)> = sqlx::query_as(
+        "SELECT r.city_id, r.matched_by
+         FROM network_city_external_refs r
+         JOIN network_cities c ON c.id = r.city_id AND c.active
+         WHERE r.source_key = $1
+           AND r.ref_type = 'CITY'
+           AND r.external_id = $2
+           AND r.active
+         LIMIT 1",
+    )
+    .bind(source_key)
+    .bind(city.external_id.as_str())
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some((city_id, matched_by)) = existing_ref {
+        let method = CityMatchMethod::from_db(&matched_by);
+        upsert_city_external_ref(
+            &mut *conn,
+            source_key,
+            "CITY",
+            &city.external_id,
+            city_id,
+            method,
+            fetched_at,
+        )
+        .await?;
+        return Ok(CityUpsertOutcome::Resolved(method));
+    }
+
+    let mut conflict = false;
+    if let Some(city_ref) = city.city_ref.as_deref() {
+        match resolve_city_ref(&mut *conn, source_key, city_ref).await? {
+            CityResolution::Matched(link) => {
+                upsert_city_external_ref(
+                    &mut *conn,
+                    source_key,
+                    "CITY",
+                    &city.external_id,
+                    link.city_id,
+                    link.method,
+                    fetched_at,
+                )
+                .await?;
+                return Ok(CityUpsertOutcome::Resolved(link.method));
+            }
+            CityResolution::Ambiguous => conflict = true,
+            CityResolution::Unmatched => {}
+        }
+    }
+    if !conflict {
+        let ids = find_cities_by_point_name_distance(
+            &mut *conn,
+            &city.name,
+            &city.country_code,
+            city.longitude,
+            city.latitude,
+        )
+        .await?;
+        match classify_candidates(ids) {
+            CandidateSet::One(city_id) => {
+                upsert_city_external_ref(
+                    &mut *conn,
+                    source_key,
+                    "CITY",
+                    &city.external_id,
+                    city_id,
+                    CityMatchMethod::NameDistance,
+                    fetched_at,
+                )
+                .await?;
+                return Ok(CityUpsertOutcome::Resolved(CityMatchMethod::NameDistance));
+            }
+            CandidateSet::Multiple => conflict = true,
+            CandidateSet::None => {}
+        }
+    }
+
+    let city_id = insert_canonical_city(&mut *conn, source_key, city, fetched_at).await?;
+    upsert_city_external_ref(
+        &mut *conn,
+        source_key,
+        "CITY",
+        &city.external_id,
+        city_id,
+        CityMatchMethod::Primary,
+        fetched_at,
+    )
+    .await?;
+    if conflict {
+        Ok(CityUpsertOutcome::ConflictCreated)
+    } else {
+        Ok(CityUpsertOutcome::Created)
+    }
 }
 
 async fn upsert_boundary(
@@ -1290,6 +1776,7 @@ pub async fn import_refs(
     .await?;
 
     let mut summary = ImportSummary::default();
+    let mut tally = MatchTally::default();
     match parsed {
         Parsed::Cities(rows, issues) => {
             summary.errors = issues;
@@ -1302,7 +1789,17 @@ pub async fn import_refs(
                     summary.skipped += 1;
                     continue;
                 }
-                upsert_city(&mut tx, source_key, &city, fetched_at).await?;
+                match resolve_or_upsert_city(&mut tx, source_key, &city, fetched_at).await? {
+                    CityUpsertOutcome::Created => summary.cities_created += 1,
+                    CityUpsertOutcome::Resolved(method) => {
+                        summary.cities_resolved += 1;
+                        tally.record(method);
+                    }
+                    CityUpsertOutcome::ConflictCreated => {
+                        summary.cities_created += 1;
+                        summary.city_conflicts += 1;
+                    }
+                }
                 summary.accepted += 1;
             }
         }
@@ -1333,8 +1830,30 @@ pub async fn import_refs(
                     push_boundary_geometry_issue(&mut summary.errors, index + 1);
                     continue;
                 }
-                let city_id = resolve_boundary_city(&mut tx, &boundary).await?;
-                upsert_boundary(&mut tx, source_key, &boundary, city_id, fetched_at).await?;
+                let resolution = resolve_boundary_city(&mut tx, source_key, &boundary).await?;
+                if resolution.conflict {
+                    summary.city_conflicts += 1;
+                }
+                if let Some(link) = resolution.link {
+                    summary.cities_resolved += 1;
+                    tally.record(link.method);
+                }
+                upsert_boundary(
+                    &mut tx,
+                    source_key,
+                    &boundary,
+                    resolution.link.map(|link| link.city_id),
+                    fetched_at,
+                )
+                .await?;
+                upsert_boundary_city_ref(
+                    &mut tx,
+                    source_key,
+                    &boundary,
+                    resolution.link,
+                    fetched_at,
+                )
+                .await?;
                 summary.accepted += 1;
             }
             let deactivated = sqlx::query(
@@ -1370,7 +1889,17 @@ pub async fn import_refs(
                     summary.skipped += 1;
                     continue;
                 }
-                let city_id = resolve_facility_city(&mut tx, &facility).await?;
+                let resolution = resolve_facility_city(&mut tx, source_key, &facility).await?;
+                if resolution.conflict {
+                    summary.city_conflicts += 1;
+                }
+                let city_id = if let Some(link) = resolution.link {
+                    summary.cities_resolved += 1;
+                    tally.record(link.method);
+                    Some(link.city_id)
+                } else {
+                    None
+                };
                 upsert_facility(&mut tx, source_key, &facility, city_id, fetched_at).await?;
                 summary.accepted += 1;
             }
@@ -1394,6 +1923,13 @@ pub async fn import_refs(
         "rejected": summary.rejected,
         "skipped": summary.skipped,
         "deactivated": summary.deactivated,
+        "cities_resolved": summary.cities_resolved,
+        "cities_created": summary.cities_created,
+        "city_conflicts": summary.city_conflicts,
+        "city_match_primary": tally.primary,
+        "city_match_admin_code": tally.admin_code,
+        "city_match_name_distance": tally.name_distance,
+        "city_match_manual": tally.manual,
     });
     sqlx::query(
         "UPDATE network_import_runs
@@ -1864,6 +2400,76 @@ mod tests {
 
         assert!(parse_cities_csv(b"external_id,name,country_code,latitude\nx,y,PL,50\n").is_err());
         assert!(parse_cities_csv(b"").is_err());
+    }
+
+    #[test]
+    fn facility_location_precision_must_match_coordinates() {
+        let point = json!({"type": "Point", "coordinates": [21.0, 52.0]});
+        let make = |external_id: &str,
+                    precision: Option<&str>,
+                    geometry: Value,
+                    city_name: Option<&str>| {
+            let mut properties = json!({
+                "external_id": external_id,
+                "name": "Precision Test",
+                "country_code": "PL",
+                "facility_type": "OTHER",
+                "status": "ACTIVE"
+            });
+            if let Some(precision) = precision {
+                properties["location_precision"] = json!(precision);
+            }
+            if let Some(city_name) = city_name {
+                properties["city_name"] = json!(city_name);
+            }
+            json!({
+                "type": "Feature",
+                "geometry": geometry,
+                "properties": properties
+            })
+        };
+        let bytes = collection(vec![
+            make("bad-exact", Some("EXACT_PUBLIC"), Value::Null, None),
+            make("bad-city", Some("CITY"), point.clone(), None),
+            make("bad-unknown", Some("UNKNOWN"), point.clone(), None),
+            make("ok-exact", Some("EXACT_PUBLIC"), point.clone(), None),
+            make("ok-city", Some("CITY"), Value::Null, Some("Some City")),
+            make("ok-unknown", Some("UNKNOWN"), Value::Null, None),
+            make("derive-exact", None, point, None),
+            make("derive-city", None, Value::Null, Some("Some City")),
+        ]);
+
+        let (rows, issues) = parse_facilities_geojson(&bytes).expect("feature collection");
+        assert_eq!(
+            codes(&issues),
+            vec![
+                "invalid_location_precision",
+                "invalid_location_precision",
+                "invalid_location_precision",
+            ]
+        );
+        assert_eq!(
+            issues.iter().map(|issue| issue.row).collect::<Vec<_>>(),
+            vec![Some(1), Some(2), Some(3)]
+        );
+        let ids: Vec<&str> = rows.iter().map(|row| row.external_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "ok-exact",
+                "ok-city",
+                "ok-unknown",
+                "derive-exact",
+                "derive-city"
+            ]
+        );
+        assert_eq!(rows[0].location_precision, "EXACT_PUBLIC");
+        assert_eq!(rows[0].latitude, Some(52.0));
+        assert_eq!(rows[1].location_precision, "CITY");
+        assert!(rows[1].latitude.is_none());
+        assert_eq!(rows[2].location_precision, "UNKNOWN");
+        assert_eq!(rows[3].location_precision, "EXACT_PUBLIC");
+        assert_eq!(rows[4].location_precision, "CITY");
     }
 
     #[test]
