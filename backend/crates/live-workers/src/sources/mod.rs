@@ -138,6 +138,23 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
+/// Previous `fetch_cache.content_sha256` for a source/request key, if any.
+pub(crate) async fn cached_content_sha256(
+    pool: &PgPool,
+    source_key: &str,
+    request_key: &str,
+) -> anyhow::Result<Option<String>> {
+    let row: Option<(Option<String>,)> = sqlx::query_as(
+        "SELECT content_sha256 FROM fetch_cache
+         WHERE source_key = $1 AND request_key = $2",
+    )
+    .bind(source_key)
+    .bind(request_key)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.and_then(|(hash,)| hash))
+}
+
 /// Record an error outcome in `fetch_cache`/`source_freshness` with a redacted
 /// message and error backoff. The response body is never stored.
 pub(crate) async fn record_cache_error(
@@ -308,6 +325,20 @@ pub(crate) async fn run_repeater_poll(
     };
 
     let content_sha256 = sha256_hex(fetched.body.as_bytes());
+    if cached_content_sha256(&ctx.pool, source_key, request_key)
+        .await?
+        .as_deref()
+        == Some(content_sha256.as_str())
+    {
+        // Same body hash as the last accepted 200: do not re-parse, reconcile,
+        // or touch repeater rows. Keep validators/hash and mark freshness.
+        fetch_runtime::record_not_modified(&ctx.pool, source_key, request_key, now).await?;
+        tracing::debug!(
+            source = source_key,
+            "unchanged repeater body hash; skipping parse and reconcile"
+        );
+        return Ok(RunStats::default());
+    }
     let drafts = match parse(&fetched.body) {
         Ok(drafts) => drafts,
         Err(error) => {

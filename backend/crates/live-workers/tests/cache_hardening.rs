@@ -218,6 +218,199 @@ type CacheRow = (
     Option<DateTime<Utc>>,
 );
 
+#[derive(Clone, Copy, Debug)]
+enum RepeaterCase {
+    Brandmeister,
+    FmPoland,
+}
+
+impl RepeaterCase {
+    fn source_key(self) -> &'static str {
+        match self {
+            Self::Brandmeister => "BRANDMEISTER",
+            Self::FmPoland => "FM_POLAND",
+        }
+    }
+
+    fn request_key(self) -> &'static str {
+        match self {
+            Self::Brandmeister => brandmeister::REQUEST_KEY,
+            Self::FmPoland => fm_poland::REQUEST_KEY,
+        }
+    }
+
+    fn main_source_id(self) -> &'static str {
+        match self {
+            Self::Brandmeister => "110123",
+            Self::FmPoland => "HF2K",
+        }
+    }
+
+    fn body1(self) -> String {
+        match self {
+            Self::Brandmeister => brandmeister_body(),
+            Self::FmPoland => fm_poland_body(),
+        }
+    }
+
+    fn body2(self) -> String {
+        match self {
+            Self::Brandmeister => brandmeister_body().replace("439.375", "439.400"),
+            Self::FmPoland => fm_poland_body().replace("145.25", "145.30"),
+        }
+    }
+
+    fn config(self, base: &str) -> Config {
+        match self {
+            Self::Brandmeister => config(&[("LIVE_BRANDMEISTER_URL", base)]),
+            Self::FmPoland => config(&[
+                ("LIVE_FM_POLAND_URL", base),
+                ("FM_POLAND_ALLOW_INSECURE_HTTP", "true"),
+            ]),
+        }
+    }
+
+    async fn run(self, ctx: &WorkerContext) -> anyhow::Result<RunStats> {
+        match self {
+            Self::Brandmeister => brandmeister::run_once(ctx).await,
+            Self::FmPoland => fm_poland::run_once(ctx).await,
+        }
+    }
+}
+
+async fn exercise_identical_repeater_body_skip(pool: &PgPool, case: RepeaterCase) {
+    let source = case.source_key();
+    let key = case.request_key();
+    configure_source(pool, source, 0, 10).await;
+    let body1 = case.body1();
+    let body2 = case.body2();
+    let hash1 = sha256_hex(body1.as_bytes());
+    assert_ne!(hash1, sha256_hex(body2.as_bytes()));
+    let (base, server) = serve(vec![
+        json_ok("\"v1\"", &body1),
+        json_ok("\"v1\"", &body1),
+        json_ok("\"v2\"", &body2),
+    ])
+    .await;
+    let ctx = context(pool.clone(), case.config(base.as_str()));
+
+    let stats = case.run(&ctx).await.expect("first poll");
+    assert_eq!(
+        stats,
+        RunStats {
+            seen: 1,
+            changed: 1
+        },
+        "{case:?}: first poll inserts"
+    );
+    let (status, etag, _, hash, next_allowed) = fetch_cache_row(pool, source, key)
+        .await
+        .expect("cache row after first poll");
+    assert_eq!(status, "OK", "{case:?}");
+    assert_eq!(etag.as_deref(), Some("\"v1\""), "{case:?}");
+    assert_eq!(hash.as_deref(), Some(hash1.as_str()), "{case:?}");
+    assert_eq!(next_allowed, None, "{case:?}");
+
+    // An absent row must stay ONLINE when the next 200 body is identical.
+    sqlx::query(
+        "INSERT INTO live_repeaters (source_type, source_id, status, row_hash)
+         VALUES ($1, 'absent-row', 'ONLINE', repeat('c', 64))",
+    )
+    .bind(source)
+    .execute(pool)
+    .await
+    .expect("absent row");
+    let freshness_before: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT last_success_at FROM source_freshness WHERE source_key = $1")
+            .bind(source)
+            .fetch_one(pool)
+            .await
+            .expect("freshness before");
+    tokio::time::sleep(Duration::from_millis(10)).await;
+
+    let stats = case.run(&ctx).await.expect("identical 200 poll");
+    assert_eq!(
+        stats,
+        RunStats::default(),
+        "{case:?}: identical 200 body must skip parse/reconcile/upsert"
+    );
+    let (status, etag, _, hash, next_allowed) = fetch_cache_row(pool, source, key)
+        .await
+        .expect("cache row after identical 200");
+    assert_eq!(status, "NOT_MODIFIED", "{case:?}");
+    assert_eq!(etag.as_deref(), Some("\"v1\""), "{case:?}");
+    assert_eq!(hash.as_deref(), Some(hash1.as_str()), "{case:?}");
+    assert_eq!(next_allowed, None, "{case:?}");
+    let absent_status: String = sqlx::query_scalar(
+        "SELECT status FROM live_repeaters
+         WHERE source_type = $1 AND source_id = 'absent-row'",
+    )
+    .bind(source)
+    .fetch_one(pool)
+    .await
+    .expect("absent row after identical 200");
+    assert_eq!(
+        absent_status, "ONLINE",
+        "{case:?}: identical 200 must not reconcile absent rows offline"
+    );
+    let freshness_after: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT last_success_at FROM source_freshness WHERE source_key = $1")
+            .bind(source)
+            .fetch_one(pool)
+            .await
+            .expect("freshness after");
+    assert!(
+        freshness_after > freshness_before,
+        "{case:?}: identical 200 must refresh source_freshness ({freshness_before:?} -> {freshness_after:?})"
+    );
+    let live_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM live_repeaters
+         WHERE source_type = $1 AND source_id = $2 AND status = 'ONLINE'",
+    )
+    .bind(source)
+    .bind(case.main_source_id())
+    .fetch_one(pool)
+    .await
+    .expect("main repeater row");
+    assert_eq!(live_count, 1, "{case:?}: previous data preserved");
+
+    // A genuinely changed 200 body still parses, reconciles, and records OK.
+    let stats = case.run(&ctx).await.expect("changed 200 poll");
+    assert_eq!(stats.seen, 1, "{case:?}");
+    assert!(stats.changed >= 1, "{case:?}: changed body reconciles");
+    let (status, etag, _, hash, next_allowed) = fetch_cache_row(pool, source, key)
+        .await
+        .expect("cache row after changed 200");
+    assert_eq!(status, "OK", "{case:?}");
+    assert_eq!(etag.as_deref(), Some("\"v2\""), "{case:?}");
+    let hash2 = hash.expect("changed hash");
+    assert_eq!(hash2.len(), 64, "{case:?}");
+    assert_ne!(hash2, hash1, "{case:?}");
+    assert_eq!(next_allowed, None, "{case:?}");
+    let absent_status: String = sqlx::query_scalar(
+        "SELECT status FROM live_repeaters
+         WHERE source_type = $1 AND source_id = 'absent-row'",
+    )
+    .bind(source)
+    .fetch_one(pool)
+    .await
+    .expect("absent row after changed 200");
+    assert_eq!(
+        absent_status, "OFFLINE",
+        "{case:?}: changed 200 must reconcile absent rows offline"
+    );
+
+    let requests = finish_requests(server).await;
+    assert_eq!(requests.len(), 3, "{case:?}");
+    assert!(
+        requests[1]
+            .to_ascii_lowercase()
+            .contains("if-none-match: \"v1\""),
+        "{case:?}: identical 200 request must be conditional: {}",
+        requests[1]
+    );
+}
+
 async fn fetch_cache_row(pool: &PgPool, source: &str, request_key: &str) -> Option<CacheRow> {
     sqlx::query_as(
         "SELECT status, etag, last_modified, content_sha256, next_allowed_at
@@ -248,6 +441,18 @@ fn stable_cache_keys_are_redacted_aliases() {
         assert!(!key.contains("://"), "{key}");
         assert!(!key.contains('?'), "{key}");
     }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn brandmeister_identical_200_body_skips_reconcile_and_changed_body_reconciles(pool: PgPool) {
+    exercise_identical_repeater_body_skip(&pool, RepeaterCase::Brandmeister).await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn fm_poland_identical_200_body_skips_reconcile_and_changed_body_reconciles(pool: PgPool) {
+    exercise_identical_repeater_body_skip(&pool, RepeaterCase::FmPoland).await;
 }
 
 #[sqlx::test(migrations = "../../migrations")]

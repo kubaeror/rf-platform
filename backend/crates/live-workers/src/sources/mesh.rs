@@ -33,7 +33,7 @@ use crate::context::WorkerContext;
 use crate::db::{self, MeshNodeDraft};
 use crate::redact::short_error;
 
-use super::{next_allowed_at, sha256_hex};
+use super::{cached_content_sha256, next_allowed_at, sha256_hex};
 
 /// DB/API source labels (also `fetch_cache.source_key`).
 pub const SOURCE_MESHTASTIC: &str = "MESHTASTIC";
@@ -721,22 +721,6 @@ fn retry_delay(attempt: usize, retry_after: Option<u64>) -> Duration {
     }
     let seconds = 2_u64.pow(u32::try_from(attempt.saturating_sub(1)).unwrap_or(0) * 2 + 1);
     Duration::from_secs(seconds.min(30))
-}
-
-async fn cached_content_sha256(
-    pool: &sqlx::PgPool,
-    source: &str,
-    request_key: &str,
-) -> anyhow::Result<Option<String>> {
-    let row: Option<(Option<String>,)> = sqlx::query_as(
-        "SELECT content_sha256 FROM fetch_cache
-         WHERE source_key = $1 AND request_key = $2",
-    )
-    .bind(source)
-    .bind(request_key)
-    .fetch_optional(pool)
-    .await?;
-    Ok(row.and_then(|(hash,)| hash))
 }
 
 /// Run one Meshtastic poll.
