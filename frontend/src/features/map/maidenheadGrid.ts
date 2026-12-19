@@ -6,9 +6,12 @@ import { latLonToMaidenhead } from '@/features/tools/geoMath'
  * Client-side Maidenhead locator overlay for the current map viewport.
  *
  * Precision follows the zoom level: 2-character fields at zoom 5, 4-character
- * squares from zoom 6, and 6-character subsquares from zoom 9. Below zoom 5
- * or above the cell cap the grid stays empty so low zoom views never render a
- * dense mesh. The geometry is data-independent and works in historical mode.
+ * squares from zoom 6, and 6-character subsquares from zoom 9. If the
+ * requested precision would exceed the cell cap (common at zoom 9 for a
+ * country-sized viewport), the grid coarsens to 4-character cells and then to
+ * 2-character fields instead of disappearing. Below zoom 5 or for invalid
+ * bounds the grid stays empty so low zoom views never render a dense mesh. The
+ * geometry is data-independent and works in historical mode.
  */
 export const MAIDENHEAD_MIN_ZOOM = 5
 export const MAIDENHEAD_SQUARE_MIN_ZOOM = 6
@@ -93,17 +96,76 @@ function lineKey(
   return a <= b ? `${a}|${b}` : `${b}|${a}`
 }
 
+interface GridRange {
+  spec: GridSpec
+  startCol: number
+  endCol: number
+  startRow: number
+  endRow: number
+}
+
+function gridRangeForBounds(
+  bounds: MaidenheadBounds,
+  precision: MaidenheadPrecision,
+): GridRange | null {
+  const { west, south, east, north } = bounds
+  const spec = GRID_SPECS[precision]
+  const epsilon = 1e-9
+  const startCol = Math.max(
+    0,
+    Math.floor((west + 180) / spec.cellWidth),
+  )
+  const endCol = Math.min(
+    spec.cols - 1,
+    Math.max(0, Math.floor((east + 180 - epsilon) / spec.cellWidth)),
+  )
+  const startRow = Math.max(
+    0,
+    Math.floor((south + 90) / spec.cellHeight),
+  )
+  const endRow = Math.min(
+    spec.rows - 1,
+    Math.max(0, Math.floor((north + 90 - epsilon) / spec.cellHeight)),
+  )
+
+  if (startCol > endCol || startRow > endRow) {
+    return null
+  }
+
+  return { spec, startCol, endCol, startRow, endRow }
+}
+
+function cellCount(range: GridRange): number {
+  return (
+    (range.endCol - range.startCol + 1) *
+    (range.endRow - range.startRow + 1)
+  )
+}
+
+function coarserPrecision(
+  precision: MaidenheadPrecision,
+): MaidenheadPrecision | null {
+  if (precision === 6) {
+    return 4
+  }
+  if (precision === 4) {
+    return 2
+  }
+  return null
+}
+
 /**
  * Build the visible Maidenhead cells and the deduplicated grid lines for a
- * viewport. Invalid, out-of-range, degenerate, antimeridian-wrapping or
- * oversized bounds return an empty grid.
+ * viewport. Invalid, out-of-range, degenerate or antimeridian-wrapping bounds
+ * return an empty grid. Oversized grids coarsen to a precision within the
+ * cell cap instead of rendering nothing.
  */
 export function maidenheadGridForViewport(
   bounds: MaidenheadBounds,
   zoom: number,
 ): MaidenheadGrid {
-  const precision = maidenheadPrecisionForZoom(zoom)
-  if (!precision) {
+  const requestedPrecision = maidenheadPrecisionForZoom(zoom)
+  if (!requestedPrecision) {
     return emptyGrid()
   }
 
@@ -132,33 +194,31 @@ export function maidenheadGridForViewport(
     return emptyGrid()
   }
 
-  const spec = GRID_SPECS[precision]
-  const epsilon = 1e-9
-  const startCol = Math.max(
-    0,
-    Math.floor((west + 180) / spec.cellWidth),
-  )
-  const endCol = Math.min(
-    spec.cols - 1,
-    Math.max(0, Math.floor((east + 180 - epsilon) / spec.cellWidth)),
-  )
-  const startRow = Math.max(
-    0,
-    Math.floor((south + 90) / spec.cellHeight),
-  )
-  const endRow = Math.min(
-    spec.rows - 1,
-    Math.max(0, Math.floor((north + 90 - epsilon) / spec.cellHeight)),
-  )
-  if (startCol > endCol || startRow > endRow) {
+  let precision: MaidenheadPrecision | null = requestedPrecision
+  let range: GridRange | null = null
+  while (precision !== null) {
+    const candidate = gridRangeForBounds(bounds, precision)
+    if (!candidate) {
+      return emptyGrid()
+    }
+    if (cellCount(candidate) <= MAIDENHEAD_MAX_CELLS) {
+      range = candidate
+      break
+    }
+    precision = coarserPrecision(precision)
+  }
+
+  if (!precision || !range) {
     return emptyGrid()
   }
 
-  const colCount = endCol - startCol + 1
-  const rowCount = endRow - startRow + 1
-  if (colCount * rowCount > MAIDENHEAD_MAX_CELLS) {
-    return emptyGrid()
-  }
+  const {
+    spec,
+    startCol,
+    endCol,
+    startRow,
+    endRow,
+  } = range
 
   const cells: MaidenheadCell[] = []
   const lines = new Map<string, MaidenheadLineFeature>()

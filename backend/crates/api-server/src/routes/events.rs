@@ -18,14 +18,21 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use tokio_stream::StreamExt as _;
-use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
+use tokio_stream::wrappers::{BroadcastStream, WatchStream};
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::models::{AlertNotification, AlertStreamEvent, CurrentUser};
 
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
+
+/// Internal stream item so the shutdown watch can be merged with the ready
+/// frame and alerts and end the SSE response immediately.
+enum StreamItem {
+    Event(Result<Event, Infallible>),
+    Shutdown,
+}
 
 pub fn router() -> Router<AppState> {
     Router::new().route("/api/v1/events/stream", get(stream_events))
@@ -40,17 +47,31 @@ pub async fn stream_events(
 
     let ready = tokio_stream::once(Ok::<Event, Infallible>(
         Event::default().event("ready").data("{\"connected\":true}"),
-    ));
+    ))
+    .map(StreamItem::Event);
 
     let alerts = BroadcastStream::new(receiver).filter_map(move |item| match item {
         Ok(notification) => public_alert_event(notification, user.id)
-            .map(|event| Ok::<Event, Infallible>(alert_sse_event(event))),
-        Err(BroadcastStreamRecvError::Lagged(_)) => {
-            Some(Ok(Event::default().event("lagged").data("{}")))
-        }
+            .map(|event| StreamItem::Event(Ok::<Event, Infallible>(alert_sse_event(event)))),
+        Err(BroadcastStreamRecvError::Lagged(_)) => Some(StreamItem::Event(
+            Ok::<Event, Infallible>(Event::default().event("lagged").data("{}")),
+        )),
     });
 
-    let stream = ready.chain(alerts);
+    // `BroadcastStream` never completes while the hub is alive, so merge a
+    // watch stream that terminates the response when the server signals
+    // shutdown. This lets graceful shutdown finish with open SSE clients.
+    let shutdown = WatchStream::new(state.events.subscribe_shutdown())
+        .filter_map(|shutdown| shutdown.then_some(StreamItem::Shutdown));
+
+    let stream = ready
+        .chain(alerts)
+        .merge(shutdown)
+        .take_while(|item| !matches!(item, StreamItem::Shutdown))
+        .filter_map(|item| match item {
+            StreamItem::Event(event) => Some(event),
+            StreamItem::Shutdown => None,
+        });
 
     let mut headers = HeaderMap::new();
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
@@ -100,7 +121,11 @@ fn alert_sse_event(event: AlertStreamEvent) -> Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::extract::State;
     use chrono::{DateTime, Utc};
+    use http_body_util::BodyExt;
+    use std::time::Duration;
+    use tokio::time::timeout;
 
     fn notification(user_id: Uuid) -> AlertNotification {
         AlertNotification {
@@ -156,5 +181,71 @@ mod tests {
         assert!(!object.contains_key("dedupe_key"));
         assert_eq!(object.len(), 8);
         assert!(!serialized.contains(&owner.to_string()));
+    }
+
+    async fn next_frame_text(body: &mut axum::body::Body, wait: Duration) -> Option<String> {
+        let frame = timeout(wait, body.frame())
+            .await
+            .expect("SSE frame within timeout")?;
+        let frame = frame.expect("valid SSE frame");
+        let data = frame.into_data().expect("SSE data frame");
+        Some(String::from_utf8(data.to_vec()).expect("UTF-8 SSE frame"))
+    }
+
+    #[tokio::test]
+    async fn hub_shutdown_closes_open_sse_stream_after_ready_and_alert() {
+        let state = crate::AppState::for_test();
+        let user = CurrentUser {
+            id: Uuid::new_v4(),
+            username: "sse-shutdown-user".to_string(),
+            role: crate::models::Role::User,
+        };
+        let response = stream_events(State(state.clone()), Extension(user.clone())).await;
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let mut body = response.into_body();
+
+        let ready = next_frame_text(&mut body, Duration::from_secs(2))
+            .await
+            .expect("ready frame");
+        assert!(ready.contains("event: ready"), "ready frame: {ready:?}");
+
+        state.events.publish(notification(user.id));
+        let alert = next_frame_text(&mut body, Duration::from_secs(2))
+            .await
+            .expect("alert frame");
+        assert!(alert.contains("event: alert"), "alert frame: {alert:?}");
+        assert!(!state.events.is_shutdown());
+
+        state.events.shutdown();
+        assert!(state.events.is_shutdown());
+        assert_eq!(
+            next_frame_text(&mut body, Duration::from_secs(2)).await,
+            None,
+            "open SSE stream must end promptly when the hub shuts down"
+        );
+    }
+
+    #[tokio::test]
+    async fn hub_shutdown_before_subscribe_closes_stream_without_waiting() {
+        let state = crate::AppState::for_test();
+        state.events.shutdown();
+        let user = CurrentUser {
+            id: Uuid::new_v4(),
+            username: "sse-already-shutdown".to_string(),
+            role: crate::models::Role::User,
+        };
+        let response = stream_events(State(state), Extension(user)).await;
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let mut body = response.into_body();
+
+        // The stream may emit the queued ready frame before the merged
+        // shutdown sentinel, but it must terminate promptly in either case.
+        timeout(Duration::from_secs(2), async {
+            while let Some(frame) = body.frame().await {
+                frame.expect("valid frame");
+            }
+        })
+        .await
+        .expect("already-shutdown stream must terminate promptly");
     }
 }

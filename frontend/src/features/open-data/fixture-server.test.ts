@@ -268,4 +268,183 @@ describe('fixture server satellite passes ICS and watchdogs', () => {
       error: { code: 'satellite_target_conflict' },
     })
   })
+
+  it('auto-adds SATELLITE_PASS for satellite watchdogs and rejects other event types', async () => {
+    await fixtureRequest(port, 'POST', '/__fixtures/watchdogs/reset')
+
+    const autoAdded = await fixtureRequest(port, 'POST', '/api/v1/watchdogs', {
+      name: 'ISS automatyczny',
+      channel_type: 'DISCORD_WEBHOOK',
+      target_endpoint:
+        'https://discord.com/api/webhooks/123456789012345678/token',
+      center: { lat: 52.2297, lon: 21.0122 },
+      satellite_norad_id: 25544,
+      event_types: [],
+    })
+    expect(autoAdded.status).toBe(201)
+    expect(autoAdded.json).toMatchObject({
+      satellite_norad_id: 25544,
+      event_types: ['SATELLITE_PASS'],
+    })
+
+    const normalized = await fixtureRequest(port, 'POST', '/api/v1/watchdogs', {
+      name: 'ISS małe litery',
+      channel_type: 'DISCORD_WEBHOOK',
+      target_endpoint:
+        'https://discord.com/api/webhooks/123456789012345678/token',
+      center: { lat: 52.2297, lon: 21.0122 },
+      satellite_norad_id: 25544,
+      event_types: [' satellite_pass '],
+    })
+    expect(normalized.status).toBe(201)
+    expect(normalized.json).toMatchObject({
+      event_types: ['SATELLITE_PASS'],
+    })
+
+    for (const eventTypes of [
+      ['STATION_NEW'],
+      ['SATELLITE_PASS', 'BTS_NEW'],
+    ]) {
+      const mixed = await fixtureRequest(port, 'POST', '/api/v1/watchdogs', {
+        name: 'ISS mieszane typy',
+        channel_type: 'DISCORD_WEBHOOK',
+        target_endpoint:
+          'https://discord.com/api/webhooks/123456789012345678/token',
+        center: { lat: 52.2297, lon: 21.0122 },
+        satellite_norad_id: 25544,
+        event_types: eventTypes,
+      })
+      expect(mixed.status, JSON.stringify(eventTypes)).toBe(422)
+      expect(mixed.json).toMatchObject({
+        error: { code: 'satellite_target_conflict' },
+      })
+    }
+
+    const id = (autoAdded.json as { id: string }).id
+    const mixedPatch = await fixtureRequest(
+      port,
+      'PATCH',
+      `/api/v1/watchdogs/${id}`,
+      { event_types: ['STATION_NEW', 'SATELLITE_PASS'] },
+    )
+    expect(mixedPatch.status).toBe(422)
+    expect(mixedPatch.json).toMatchObject({
+      error: { code: 'satellite_target_conflict' },
+    })
+
+    const emptyTarget = await fixtureRequest(port, 'POST', '/api/v1/watchdogs', {
+      name: 'Brak celu',
+      channel_type: 'DISCORD_WEBHOOK',
+      target_endpoint:
+        'https://discord.com/api/webhooks/123456789012345678/token',
+      event_types: ['STATION_NEW'],
+    })
+    expect(emptyTarget.status).toBe(400)
+    expect(emptyTarget.json).toMatchObject({
+      error: { code: 'validation_error' },
+    })
+    expect(
+      (emptyTarget.json as { error: { message: string } }).error.message,
+    ).toContain('satellite_norad_id')
+  })
+
+  it('does not revalidate an unchanged missing satellite target on an unrelated PATCH', async () => {
+    const stale = {
+      id: 'watchdog-stale-sat',
+      name: 'Stary satelita',
+      channel_type: 'DISCORD_WEBHOOK',
+      target_endpoint:
+        'https://discord.com/api/webhooks/123456789012345678/token',
+      target_masked: false,
+      center: { lat: 52.2297, lon: 21.0122 },
+      radius_meters: null,
+      teryt_code: null,
+      station_id: null,
+      station_name: null,
+      bts_site_key: null,
+      bts_operator_key: null,
+      satellite_norad_id: 99999,
+      satellite_name: null,
+      satellite_min_elevation_deg: 10,
+      satellite_notify_before_min: 15,
+      freq_min_hz: null,
+      freq_max_hz: null,
+      event_types: ['SATELLITE_PASS'],
+      is_active: true,
+      quiet_hours_start_min: null,
+      quiet_hours_end_min: null,
+      quiet_hours_timezone: 'Europe/Warsaw',
+      digest_enabled: false,
+      digest_hour: 8,
+      last_digest_at: null,
+      last_fired_at: null,
+      created_at: '2026-12-14T12:00:00Z',
+      updated_at: '2026-12-14T12:00:00Z',
+    }
+    const seeded = await fixtureRequest(
+      port,
+      'POST',
+      '/__fixtures/watchdogs/seed',
+      { items: [stale] },
+    )
+    expect(seeded.status).toBe(204)
+
+    const renamed = await fixtureRequest(
+      port,
+      'PATCH',
+      '/api/v1/watchdogs/watchdog-stale-sat',
+      { name: 'Zmieniona nazwa' },
+    )
+    expect(renamed.status).toBe(200)
+    expect(renamed.json).toMatchObject({
+      name: 'Zmieniona nazwa',
+      satellite_norad_id: 99999,
+    })
+
+    const replaced = await fixtureRequest(
+      port,
+      'PATCH',
+      '/api/v1/watchdogs/watchdog-stale-sat',
+      { satellite_norad_id: 99999 },
+    )
+    expect(replaced.status).toBe(400)
+    expect(replaced.json).toMatchObject({
+      error: { code: 'satellite_not_found' },
+    })
+
+    const reset = await fixtureRequest(
+      port,
+      'POST',
+      '/__fixtures/watchdogs/reset',
+    )
+    expect(reset.status).toBe(204)
+    const listed = await fixtureRequest(port, 'GET', '/api/v1/watchdogs')
+    expect(listed.json).toMatchObject({ total: 2 })
+  })
+
+  it('validates APRS export since as an integer hour window 1..48', async () => {
+    for (const since of ['0', '49', '-1', '1.5', 'abc', '999999999999999999999']) {
+      const response = await fixtureRequest(
+        port,
+        'GET',
+        `/api/v1/export/dataset?resource=live-aprs&format=json&since=${encodeURIComponent(since)}`,
+      )
+      expect(response.status, since).toBe(400)
+      expect(response.json, since).toMatchObject({
+        error: { code: 'bad_request' },
+      })
+    }
+
+    for (const since of ['', '  ', '1', '24', '48', '+2']) {
+      const response = await fixtureRequest(
+        port,
+        'GET',
+        `/api/v1/export/dataset?resource=live-aprs&format=json&since=${encodeURIComponent(since)}`,
+      )
+      expect(response.status, since).toBe(200)
+      expect(response.json, since).toMatchObject({
+        resource: 'live-aprs',
+      })
+    }
+  })
 })

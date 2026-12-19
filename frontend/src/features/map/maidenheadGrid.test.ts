@@ -57,21 +57,58 @@ describe('maidenheadGridForViewport', () => {
     ).toEqual({ cells: [], lineFeatures: [] })
   })
 
-  it('returns empty when the viewport exceeds the cell cap', () => {
-    const result = maidenheadGridForViewport(
+  it('coarsens oversized grids instead of rendering nothing', () => {
+    expect(MAIDENHEAD_MAX_CELLS).toBe(400)
+
+    const polandAtZoom9 = maidenheadGridForViewport(
       { west: 14, south: 49, east: 24.2, north: 54.9 },
       9,
     )
-    expect(result.cells).toEqual([])
-    expect(result.lineFeatures).toEqual([])
-    expect(MAIDENHEAD_MAX_CELLS).toBe(400)
+    expect(polandAtZoom9.cells.length).toBeGreaterThan(0)
+    expect(polandAtZoom9.cells.length).toBeLessThanOrEqual(
+      MAIDENHEAD_MAX_CELLS,
+    )
+    expect(polandAtZoom9.cells.every((cell) => cell.id.length === 4)).toBe(
+      true,
+    )
+    expect(
+      polandAtZoom9.cells.every((cell) => cell.label === cell.id.toUpperCase()),
+    ).toBe(true)
+    expect(polandAtZoom9.lineFeatures.length).toBeGreaterThan(0)
 
-    // Slightly larger world-spanning bounds at zoom 6 also exceed the cap.
+    // A world-spanning viewport at zoom 7 also coarsens, down to 2-character
+    // fields (18 x 18 = 324 cells) instead of returning an empty grid.
     const world = maidenheadGridForViewport(
       { west: -180, south: -90, east: 180, north: 90 },
       7,
     )
-    expect(world.cells).toEqual([])
+    expect(world.cells).toHaveLength(18 * 18)
+    expect(world.cells.every((cell) => cell.id.length === 2)).toBe(true)
+    expect(world.lineFeatures.length).toBeGreaterThan(0)
+  })
+
+  it('falls back to 4-character cells at zoom 9 for common large viewports', () => {
+    // At 6-character precision this viewport covers 30 x 18 = 540 cells,
+    // which exceeds the 400-cell cap.
+    const result = maidenheadGridForViewport(
+      { west: 21, south: 52, east: 23.5, north: 52.75 },
+      9,
+    )
+
+    expect(result.cells.length).toBeGreaterThan(0)
+    expect(result.cells.length).toBeLessThanOrEqual(MAIDENHEAD_MAX_CELLS)
+    expect(result.cells.every((cell) => cell.id.length === 4)).toBe(true)
+    expect(result.cells.every((cell) => cell.label === cell.id.toUpperCase())).toBe(
+      true,
+    )
+    for (const cell of result.cells) {
+      expect(cell.bounds[2] - cell.bounds[0]).toBeCloseTo(2, 10)
+      expect(cell.bounds[3] - cell.bounds[1]).toBeCloseTo(1, 10)
+      expect(
+        latLonToMaidenhead(cell.labelAt[1], cell.labelAt[0], 4),
+      ).toBe(cell.id)
+    }
+    expect(result.lineFeatures.length).toBeGreaterThan(0)
   })
 
   it('builds 2-character fields at zoom 5 with exact bounds and labels', () => {

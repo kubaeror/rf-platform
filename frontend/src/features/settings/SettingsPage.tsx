@@ -19,6 +19,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { armAlertAudio } from '@/features/events/useAlertStream'
 import { parseMapSearch } from '@/features/map/mapSearch'
 import { usePreferencesContext } from '@/features/preferences/PreferencesProvider'
 import { useSavedMapViews } from '@/features/views/useSavedViews'
@@ -594,6 +595,9 @@ export function SettingsPage() {
               checked={preferences.sound_enabled}
               disabled={controlsDisabled}
               onCheckedChange={(checked) => {
+                if (checked) {
+                  armAlertAudio()
+                }
                 void updateSetting('sound', { sound_enabled: checked })
               }}
             />

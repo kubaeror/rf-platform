@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use super::query_error;
 use crate::db::stations::Pagination;
+use crate::db::watchdogs::begin_repeatable_read;
 use crate::error::ApiError;
 use crate::models::{NotificationSummary, Page};
 
@@ -87,13 +88,17 @@ fn push_filter(builder: &mut QueryBuilder<Postgres>, filter: NotificationFilter)
 }
 
 /// List the current user's notifications for one status filter, newest first
-/// (`created_at DESC, id DESC`), with total count for pagination.
+/// (`created_at DESC, id DESC`), with total count for pagination. The page and
+/// its total run in one repeatable-read read-only transaction so concurrent
+/// inserts or status changes cannot make them disagree.
 pub async fn list_notifications(
     pool: &PgPool,
     user_id: Uuid,
     filter: NotificationFilter,
     page: Pagination,
 ) -> Result<Page<NotificationSummary>, ApiError> {
+    let mut transaction = begin_repeatable_read(pool, "notification list begin").await?;
+
     let mut query = QueryBuilder::<Postgres>::new(NOTIFICATION_SELECT);
     query.push(" WHERE a.user_id = ");
     query.push_bind(user_id);
@@ -105,7 +110,7 @@ pub async fn list_notifications(
 
     let items = query
         .build_query_as::<NotificationSummary>()
-        .fetch_all(pool)
+        .fetch_all(&mut *transaction)
         .await
         .map_err(|error| {
             query_error(
@@ -122,7 +127,7 @@ pub async fn list_notifications(
     push_filter(&mut count, filter);
     let total = count
         .build_query_scalar::<i64>()
-        .fetch_one(pool)
+        .fetch_one(&mut *transaction)
         .await
         .map_err(|error| {
             query_error(
@@ -132,6 +137,15 @@ pub async fn list_notifications(
                 error,
             )
         })?;
+
+    transaction.commit().await.map_err(|error| {
+        query_error(
+            "notification list commit",
+            "notification list failed",
+            "notifications unavailable",
+            error,
+        )
+    })?;
 
     Ok(Page {
         items,

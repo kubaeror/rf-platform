@@ -187,7 +187,9 @@ Walidacja i kontrakt `GET /api/v1/export/dataset`:
   tymi samymi regułami: bbox, zakresy częstotliwości, enumy, daty, limity
   znaków). Nieznane klucze zwracają `400`. `as_of` jest przyjmowany tylko dla
   `stations`; zasoby bieżące odrzucają `as_of` z `400`. Dla `stations` wynik z
-  `as_of` pochodzi wyłącznie z migawek historii.
+  `as_of` pochodzi wyłącznie z migawek historii. Dla `live-aprs` parametr
+  `since` to całkowita liczba godzin z zakresu `1..48` (domyślnie `24`);
+  wartość niecałkowita lub poza zakresem zwraca `400`.
 - CSV ma nagłówek z jawną listą kolumn, cytowanie pól przez wspólny
   `csv_field` (RFC 4180) i kolumny `license,attribution`, jeśli nie występują
   już w wierszach (dla źródeł wieloźródłowych licencja/atrybucja są per wiersz).

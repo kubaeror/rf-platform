@@ -64,6 +64,44 @@ describe('useHelpDialogShortcut', () => {
     expect(onOpen).not.toHaveBeenCalled()
   })
 
+  it('ignores IME composition events carrying ?', () => {
+    const onOpen = vi.fn()
+    renderHook(() => useHelpDialogShortcut(onOpen))
+    const button = createButton('Przycisk')
+    button.focus()
+
+    fireEvent.keyDown(button, { key: '?', isComposing: true })
+    const legacyImeEvent = new KeyboardEvent('keydown', {
+      key: '?',
+      bubbles: true,
+      cancelable: true,
+    })
+    Object.defineProperty(legacyImeEvent, 'keyCode', { value: 229 })
+    button.dispatchEvent(legacyImeEvent)
+
+    expect(onOpen).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(button, { key: '?' })
+    expect(onOpen).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not stack help while an open help loading/error marker exists', () => {
+    const onOpen = vi.fn()
+    renderHook(() => useHelpDialogShortcut(onOpen))
+    const button = createButton('Przycisk')
+    button.focus()
+    const overlay = document.createElement('div')
+    overlay.setAttribute('data-help-overlay-open', 'true')
+    document.body.appendChild(overlay)
+
+    fireEvent.keyDown(button, { key: '?' })
+    expect(onOpen).not.toHaveBeenCalled()
+
+    overlay.remove()
+    fireEvent.keyDown(button, { key: '?' })
+    expect(onOpen).toHaveBeenCalledTimes(1)
+  })
+
   it.each([
     ['dialog', 'dialog'],
     ['alertdialog', 'alertdialog'],

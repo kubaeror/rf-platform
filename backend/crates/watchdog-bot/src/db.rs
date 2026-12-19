@@ -134,6 +134,7 @@ SELECT id,
        teryt_code,
        station_id,
        bts_site_key,
+       satellite_norad_id,
        freq_min_hz,
        freq_max_hz,
        event_types,
@@ -260,6 +261,7 @@ struct WatchdogDbRow {
     teryt_code: Option<String>,
     station_id: Option<Uuid>,
     bts_site_key: Option<String>,
+    satellite_norad_id: Option<i64>,
     freq_min_hz: Option<i64>,
     freq_max_hz: Option<i64>,
     event_types: Vec<String>,
@@ -287,6 +289,7 @@ impl std::fmt::Debug for WatchdogDbRow {
             .field("teryt_code", &self.teryt_code)
             .field("station_id", &self.station_id)
             .field("bts_site_key", &self.bts_site_key)
+            .field("satellite_norad_id", &self.satellite_norad_id)
             .field("freq_min_hz", &self.freq_min_hz)
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
@@ -311,6 +314,7 @@ impl WatchdogDbRow {
             teryt_code: self.teryt_code,
             station_id: self.station_id,
             bts_site_key: self.bts_site_key,
+            satellite_norad_id: self.satellite_norad_id,
             freq_min_hz: self.freq_min_hz,
             freq_max_hz: self.freq_max_hz,
             event_types: self.event_types,
@@ -1013,6 +1017,7 @@ mod tests {
             teryt_code: None,
             station_id: None,
             bts_site_key: None,
+            satellite_norad_id: None,
             freq_min_hz: None,
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
@@ -1098,6 +1103,7 @@ mod tests {
             teryt_code: None,
             station_id: None,
             bts_site_key: None,
+            satellite_norad_id: None,
             freq_min_hz: None,
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],

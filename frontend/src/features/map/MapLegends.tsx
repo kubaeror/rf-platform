@@ -73,12 +73,15 @@ export function hasActiveLegends(
   filters: MapFilters,
   asOf: string | null,
 ): boolean {
+  // The Maidenhead grid is data-independent and stays visible in historical
+  // mode; every other legend describes current-only data.
   if (asOf !== null) {
-    return false
+    return Boolean(filters.showMaidenheadGrid)
   }
 
   return Boolean(
-    filters.showMaritimeZones ||
+    filters.showMaidenheadGrid ||
+      filters.showMaritimeZones ||
       filters.showMaritimePorts ||
       filters.showMaritimeFeatures ||
       filters.showMaritimeBathymetry ||
@@ -159,18 +162,16 @@ function LegendList({
 export function MapLegends({ filters, asOf }: MapLegendsProps) {
   const { theme } = useTheme()
   const palette = getMapPalette(theme)
-
-  if (asOf !== null) {
-    return null
-  }
+  const current = asOf === null
 
   const maritimeVisible =
-    filters.showMaritimeZones ||
-    filters.showMaritimePorts ||
-    filters.showMaritimeFeatures ||
-    filters.showMaritimeBathymetry ||
-    filters.showSeabedHabitats ||
-    filters.showHumanActivities
+    current &&
+    (filters.showMaritimeZones ||
+      filters.showMaritimePorts ||
+      filters.showMaritimeFeatures ||
+      filters.showMaritimeBathymetry ||
+      filters.showSeabedHabitats ||
+      filters.showHumanActivities)
 
   const depthItems = MARITIME_DEPTH_LEGEND.map((entry) => ({
     key: entry.key,
@@ -320,6 +321,15 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
       data-testid="map-bottom-legends"
       className="flex min-w-0 max-w-[calc(100vw-2rem)] flex-col gap-2"
     >
+      {filters.showMaidenheadGrid ? (
+        <Legend testId="maidenhead-map-legend" title="Siatka Maidenhead">
+          <p>
+            Siatka lokatorów Maidenhead (2/4/6 znaków) — niezależna od danych,
+            widoczna także w trybie historycznym.
+          </p>
+        </Legend>
+      ) : null}
+
       {maritimeVisible ? (
         <Legend testId="maritime-map-attribution" title="Atrybucja morska">
           {filters.showMaritimeZones ||
@@ -339,14 +349,14 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
         </Legend>
       ) : null}
 
-      {filters.showMaritimeBathymetry ? (
+      {current && filters.showMaritimeBathymetry ? (
         <Legend testId="maritime-bathymetry-legend" title="Batymetria">
           <LegendList items={depthItems} />
           <p>{MARITIME_BATHYMETRY_WARNING}</p>
         </Legend>
       ) : null}
 
-      {filters.showSeabedHabitats ? (
+      {current && filters.showSeabedHabitats ? (
         <Legend
           testId="maritime-habitats-legend"
           title="Siedliska denne (EUNIS)"
@@ -356,7 +366,7 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
         </Legend>
       ) : null}
 
-      {filters.showMaritimeFeatures ? (
+      {current && filters.showMaritimeFeatures ? (
         <Legend
           testId="maritime-restrictions-legend"
           title="Bezpieczeństwo i infrastruktura"
@@ -365,7 +375,7 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
         </Legend>
       ) : null}
 
-      {filters.showHumanActivities ? (
+      {current && filters.showHumanActivities ? (
         <Legend
           testId="maritime-wind-legend"
           title="Aktywność człowieka (EMODnet)"
@@ -374,14 +384,14 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
         </Legend>
       ) : null}
 
-      {filters.showAmateurNodes ? (
+      {current && filters.showAmateurNodes ? (
         <Legend testId="amateur-map-legend" title={AMATEUR_LAYER_LABEL}>
           <LegendList items={amateurItems} />
           <p>{AMATEUR_PZK_ATTRIBUTION}</p>
         </Legend>
       ) : null}
 
-      {filters.showAtlasProbes ? (
+      {current && filters.showAtlasProbes ? (
         <Legend testId="atlas-map-legend" title={ATLAS_LAYER_LABEL}>
           <LegendList items={atlasItems} />
           <p>{ATLAS_APPROXIMATE_NOTE}</p>
@@ -389,7 +399,7 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
         </Legend>
       ) : null}
 
-      {filters.showCellSites ? (
+      {current && filters.showCellSites ? (
         <Legend testId="cells-map-legend" title={CELLS_LAYER_LABEL}>
           <LegendList items={cellItems} />
           <p>{CELLS_ZOOM_NOTE}</p>
@@ -399,13 +409,13 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
         </Legend>
       ) : null}
 
-      {filters.showBtsSites ? (
+      {current && filters.showBtsSites ? (
         <Legend testId="bts-map-legend" title="BTS (połączone)">
           <p>{BTS_OPENCELLID_ATTRIBUTION}</p>
         </Legend>
       ) : null}
 
-      {filters.showBtsClusters ? (
+      {current && filters.showBtsClusters ? (
         <Legend testId="bts-clusters-map-legend" title={BTS_CLUSTERS_LAYER_LABEL}>
           <LegendList items={btsClusterItems} />
           <p>{BTS_CLUSTERS_NOTE}</p>
@@ -413,7 +423,7 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
         </Legend>
       ) : null}
 
-      {filters.showBtsHeatmap ? (
+      {current && filters.showBtsHeatmap ? (
         <Legend testId="bts-heatmap-map-legend" title={BTS_HEATMAP_LAYER_LABEL}>
           <LegendList items={btsHeatmapItems} />
           <p>{BTS_HEATMAP_NOTE}</p>
@@ -421,7 +431,7 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
         </Legend>
       ) : null}
 
-      {filters.showSatellitePositions ? (
+      {current && filters.showSatellitePositions ? (
         <Legend
           testId="satellite-positions-legend"
           title={SATELLITE_POSITIONS_LAYER_LABEL}
@@ -431,21 +441,21 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
         </Legend>
       ) : null}
 
-      {filters.showBroadcastDvbSites ? (
+      {current && filters.showBroadcastDvbSites ? (
         <Legend testId="dvb-map-legend" title={DVB_LAYER_LABEL}>
           <LegendList items={dvbItems} />
           <p>{DVB_ATTRIBUTION}</p>
         </Legend>
       ) : null}
 
-      {filters.showBroadcastSites ? (
+      {current && filters.showBroadcastSites ? (
         <Legend testId="dab-map-legend" title={DAB_LAYER_LABEL}>
           <LegendList items={dabItems} />
           <p>{DAB_ATTRIBUTION}</p>
         </Legend>
       ) : null}
 
-      {filters.showAirQuality ? (
+      {current && filters.showAirQuality ? (
         <Legend
           testId="air-quality-map-attribution"
           title="Jakość powietrza"
@@ -456,7 +466,7 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
         </Legend>
       ) : null}
 
-      {filters.showDrapHaf ? (
+      {current && filters.showDrapHaf ? (
         <Legend testId="drap-map-attribution" title="D-RAP HAF">
           <p>{SPACE_WEATHER_ATTRIBUTION}</p>
         </Legend>

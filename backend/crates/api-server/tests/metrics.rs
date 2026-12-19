@@ -249,24 +249,33 @@ async fn metrics_is_404_when_disabled_or_token_is_missing_or_empty() {
         let state = state_with_config(config.clone());
         let router = app(state);
 
-        for request in [
-            request(Method::GET, "/metrics"),
-            request_with_bearer(Method::GET, "/metrics", TOKEN),
-        ] {
-            let response = router.clone().oneshot(request).await.expect("request");
-            assert_eq!(
-                response.status(),
-                StatusCode::NOT_FOUND,
-                "config {enabled}/{token:?} must return 404",
-                enabled = config.metrics_enabled,
-                token = config.metrics_bearer_token
-            );
-            let body = common::body_text(response).await;
-            assert!(
-                !body.contains("rf_http_requests_total")
-                    && !body.contains("rf_sources_enabled_total"),
-                "404 response must not expose metrics: {body}"
-            );
+        for method in [Method::GET, Method::POST, Method::HEAD, Method::PUT] {
+            for request in [
+                request(method.clone(), "/metrics"),
+                request_with_bearer(method.clone(), "/metrics", TOKEN),
+            ] {
+                let response = router.clone().oneshot(request).await.expect("request");
+                assert_eq!(
+                    response.status(),
+                    StatusCode::NOT_FOUND,
+                    "config {enabled}/{token:?} must return 404 for {method}",
+                    enabled = config.metrics_enabled,
+                    token = config.metrics_bearer_token
+                );
+                assert_eq!(
+                    response
+                        .headers()
+                        .get(CACHE_CONTROL)
+                        .and_then(|value| value.to_str().ok()),
+                    Some("no-store")
+                );
+                let body = common::body_text(response).await;
+                assert!(
+                    !body.contains("rf_http_requests_total")
+                        && !body.contains("rf_sources_enabled_total"),
+                    "404 response must not expose metrics: {body}"
+                );
+            }
         }
     }
 }
@@ -412,35 +421,41 @@ async fn metrics_headers_format_and_public_route_without_session() {
     assert!(body.contains("rf_http_requests_total{"));
     assert!(body.contains("rf_http_request_duration_seconds_bucket{"));
 
-    // Only GET is accepted; other methods (including HEAD, which axum's `get`
-    // would otherwise route to the GET handler) return 405 without metrics.
+    // Only GET is accepted once a token is configured; other methods
+    // (including HEAD, which axum's `get` would otherwise route to the GET
+    // handler) return 405 without auth or metrics.
     for method in [Method::POST, Method::HEAD, Method::PUT] {
-        let response = router
-            .clone()
-            .oneshot(request_with_bearer(method.clone(), "/metrics", TOKEN))
-            .await
-            .expect("non-get metrics");
-        assert_eq!(
-            response.status(),
-            StatusCode::METHOD_NOT_ALLOWED,
-            "{method} must be rejected"
-        );
-        assert_eq!(
-            response
-                .headers()
-                .get(ALLOW)
-                .and_then(|value| value.to_str().ok()),
-            Some("GET")
-        );
-        assert_eq!(
-            response
-                .headers()
-                .get(CACHE_CONTROL)
-                .and_then(|value| value.to_str().ok()),
-            Some("no-store")
-        );
-        let body = common::body_text(response).await;
-        assert!(!body.contains("rf_http_requests_total"));
+        for request in [
+            request(method.clone(), "/metrics"),
+            request_with_bearer(method.clone(), "/metrics", TOKEN),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(request)
+                .await
+                .expect("non-get metrics");
+            assert_eq!(
+                response.status(),
+                StatusCode::METHOD_NOT_ALLOWED,
+                "{method} must be rejected before auth"
+            );
+            assert_eq!(
+                response
+                    .headers()
+                    .get(ALLOW)
+                    .and_then(|value| value.to_str().ok()),
+                Some("GET")
+            );
+            assert_eq!(
+                response
+                    .headers()
+                    .get(CACHE_CONTROL)
+                    .and_then(|value| value.to_str().ok()),
+                Some("no-store")
+            );
+            let body = common::body_text(response).await;
+            assert!(!body.contains("rf_http_requests_total"));
+        }
     }
 }
 
@@ -823,6 +838,58 @@ async fn gauge_refresh_cache_skips_within_15s_and_refreshes_after_expiry() {
     assert!(
         connections.load(Ordering::SeqCst) > after_first,
         "expired cache must query the database again"
+    );
+
+    accept_task.abort();
+}
+
+#[tokio::test]
+async fn gauge_refresh_cache_rollback_refreshes_and_restarts_15s_window() {
+    let _guard = serial_metrics_test().await;
+    let handle = metrics::install_recorder().expect("install recorder");
+    let metrics_state = MetricsState::new(handle);
+    let (pool, connections, accept_task) = hanging_pg_pool(Duration::from_millis(25)).await;
+
+    let t0 = Utc
+        .with_ymd_and_hms(2026, 12, 18, 12, 0, 0)
+        .single()
+        .expect("timestamp");
+    metrics_state.refresh_gauges_if_stale(&pool, t0).await;
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let after_initial = connections.load(Ordering::SeqCst);
+    assert!(after_initial > 0, "initial refresh must query the database");
+
+    // Rolling the clock back 5s must not pin the cache: it is stale and
+    // refreshes, overwriting the cached timestamp with the rolled-back clock.
+    let rolled_back = t0 - chrono::Duration::seconds(5);
+    metrics_state
+        .refresh_gauges_if_stale(&pool, rolled_back)
+        .await;
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let after_rollback = connections.load(Ordering::SeqCst);
+    assert!(
+        after_rollback > after_initial,
+        "clock rollback must trigger a fresh database attempt"
+    );
+
+    // The new 15s window is anchored at the rolled-back timestamp.
+    metrics_state
+        .refresh_gauges_if_stale(&pool, rolled_back + chrono::Duration::seconds(14))
+        .await;
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        after_rollback,
+        "cache must stay fresh for 15s after the rolled-back refresh"
+    );
+
+    metrics_state
+        .refresh_gauges_if_stale(&pool, rolled_back + chrono::Duration::seconds(15))
+        .await;
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert!(
+        connections.load(Ordering::SeqCst) > after_rollback,
+        "15s after the rolled-back attempt must refresh again"
     );
 
     accept_task.abort();

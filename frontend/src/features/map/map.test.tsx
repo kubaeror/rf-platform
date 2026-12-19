@@ -6319,6 +6319,37 @@ describe('BTS density layers', () => {
     })
     expect(mocks.popup.remove).toHaveBeenCalled()
   })
+
+  it('caps the cluster Przybliż target at zoom 10 even when clicked from zoom 9', async () => {
+    const onSelectBts = vi.fn()
+    const button = document.createElement('button')
+    button.setAttribute('data-bts-cluster-zoom', 'true')
+    const element = document.createElement('div')
+    element.appendChild(button)
+    mocks.popup.getElement.mockReturnValue(element)
+    mocks.map.getZoom.mockReturnValue(9)
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { count: 6 },
+        geometry: { type: 'Point', coordinates: [21.0, 52.2] },
+        layer: { id: LAYER_IDS.btsClusterCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps({ onSelectBts })} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.0, lng: 20.0 },
+    })
+    button.click()
+
+    expect(mocks.map.flyTo).toHaveBeenCalledWith({
+      center: [21.0, 52.2],
+      zoom: 10,
+    })
+  })
 })
 
 describe('BTS map deep link', () => {

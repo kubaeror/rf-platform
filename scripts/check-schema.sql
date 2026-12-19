@@ -8912,6 +8912,77 @@ BEGIN
 END
 $$;
 
+-- 0059 watchdog test-alert queue helper. `rf_api` keeps only SELECT plus
+-- column-level UPDATE on alert_events (migration 0054), so the test-alert
+-- route calls this narrow SECURITY DEFINER function instead of inserting
+-- directly. It must pin search_path, insert the fixed TEST/TEST/PENDING row
+-- shape, and remain executable only by rf_api (role grants are asserted by
+-- scripts/check-db-roles.sh).
+DO $$
+DECLARE
+    fn_oid oid := to_regprocedure(
+        'public.queue_watchdog_test_alert(uuid, uuid, text, text, text, text)'
+    );
+    fn_def text;
+BEGIN
+    IF fn_oid IS NULL THEN
+        RAISE EXCEPTION 'missing function public.queue_watchdog_test_alert(uuid, uuid, text, text, text, text)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE p.oid = fn_oid
+          AND n.nspname = 'public'
+          AND p.prorettype = 'uuid'::regtype
+          AND p.prosecdef
+    ) THEN
+        RAISE EXCEPTION 'queue_watchdog_test_alert(...) must be a SECURITY DEFINER function returning uuid';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_proc p
+        WHERE p.oid = fn_oid
+          AND p.proconfig IS NOT NULL
+          AND EXISTS (
+              SELECT 1
+              FROM unnest(p.proconfig) AS cfg
+              WHERE cfg ~ '^search_path='
+                AND replace(replace(replace(cfg, ' ', ''), '"', ''), '''', '') =
+                    'search_path=public,pg_temp'
+          )
+    ) THEN
+        RAISE EXCEPTION 'queue_watchdog_test_alert(...) must SET search_path = public, pg_temp';
+    END IF;
+
+    fn_def := pg_get_functiondef(fn_oid);
+    IF fn_def NOT ILIKE '%INSERT INTO public.alert_events%' THEN
+        RAISE EXCEPTION 'queue_watchdog_test_alert(...) must insert into public.alert_events';
+    END IF;
+    IF fn_def !~ $re$'TEST'\s*,\s*'TEST'$re$ THEN
+        RAISE EXCEPTION 'queue_watchdog_test_alert(...) must insert fixed event_type and entity_type TEST values';
+    END IF;
+    IF fn_def !~ $re$'PENDING'$re$ THEN
+        RAISE EXCEPTION 'queue_watchdog_test_alert(...) must insert fixed status PENDING';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace,
+             aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) acl
+        WHERE p.oid = fn_oid
+          AND n.nspname = 'public'
+          AND acl.grantee = 0
+          AND acl.privilege_type = 'EXECUTE'
+    ) THEN
+        RAISE EXCEPTION 'PUBLIC must not EXECUTE queue_watchdog_test_alert(...)';
+    END IF;
+END
+$$;
+
 -- 0052: append-only admin audit log. `detail` is a JSON object (never secrets
 -- or raw request bodies), `outcome` is the three-value enum, action/actor are
 -- bounded, actor deletion only nulls the FK, and the read-path indexes match

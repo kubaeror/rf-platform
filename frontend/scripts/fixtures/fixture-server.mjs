@@ -415,6 +415,26 @@ function sendDatasetFile(response, url) {
     sendError(response, 400, 'bad_request', 'format is not supported for this resource')
     return
   }
+  if (resourceKey === 'live-aprs') {
+    const rawSince = url.searchParams.get('since')
+    const trimmedSince = (rawSince ?? '').trim()
+    if (trimmedSince !== '') {
+      if (!/^[+-]?\d+$/.test(trimmedSince)) {
+        sendError(response, 400, 'bad_request', 'since must be an integer')
+        return
+      }
+      const since = Number(trimmedSince)
+      if (!Number.isSafeInteger(since) || since < 1 || since > 48) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          'since must be an integer between 1 and 48 hours',
+        )
+        return
+      }
+    }
+  }
   const meta = {
     ...EXPORT_TYPE_META[format],
   }
@@ -931,6 +951,14 @@ function publicConfigPayload() {
   }
 }
 const watchdogState = fixtures.watchdogs.map((watchdog) => ({ ...watchdog }))
+
+function resetWatchdogFixtureState() {
+  watchdogState.splice(
+    0,
+    watchdogState.length,
+    ...fixtures.watchdogs.map((watchdog) => ({ ...watchdog })),
+  )
+}
 let feedTokenState = null
 let feedTokenSequence = 0
 const pushSubscriptionState = []
@@ -1052,6 +1080,23 @@ function resolveFavorite(entityType, entityKey) {
   }
   return null
 }
+
+const WATCHDOG_EVENT_TYPES = [
+  'STATION_NEW',
+  'STATION_CHANGED',
+  'STATION_EXPIRED',
+  'CHANNEL_NEW',
+  'CHANNEL_CHANGED',
+  'CHANNEL_EXPIRED',
+  'REPEATER_NEW',
+  'REPEATER_CHANGED',
+  'REPEATER_STATUS',
+  'BTS_NEW',
+  'BTS_CHANGED',
+  'BTS_MATCH_CHANGED',
+  'BTS_EXPIRED',
+  'SATELLITE_PASS',
+]
 
 const WATCHDOG_BODY_KEYS = [
   'name',
@@ -1259,8 +1304,12 @@ function mergeWatchdogBody(existing, body, isCreate) {
     }
   }
 
+  const satelliteSupplied = Object.prototype.hasOwnProperty.call(
+    body ?? {},
+    'satellite_norad_id',
+  )
   if (
-    Object.prototype.hasOwnProperty.call(body ?? {}, 'satellite_norad_id') &&
+    satelliteSupplied &&
     (body.satellite_norad_id === null || body.satellite_norad_id === '')
   ) {
     next.satellite_norad_id = null
@@ -1285,7 +1334,7 @@ function mergeWatchdogBody(existing, body, isCreate) {
     const satellite = fixtures.satellites.find(
       (item) => item.norad_cat_id === next.satellite_norad_id,
     )
-    if (!satellite) {
+    if (satelliteSupplied && !satellite) {
       return {
         error: {
           status: 400,
@@ -1294,7 +1343,10 @@ function mergeWatchdogBody(existing, body, isCreate) {
         },
       }
     }
-    next.satellite_name = satellite.name
+    // PATCH revalidates only target fields supplied in the payload; an
+    // unchanged satellite target that later disappeared must not block
+    // unrelated edits (parity with the backend target checks).
+    next.satellite_name = satellite?.name ?? null
     if (next.center == null) {
       return {
         error: {
@@ -1444,12 +1496,12 @@ function mergeWatchdogBody(existing, body, isCreate) {
         status: 400,
         code: 'validation_error',
         message:
-          'at least one of center, teryt_code, freq_min_hz, station_id, or bts_site_key is required',
+          'at least one of center, teryt_code, freq_min_hz, station_id, bts_site_key, or satellite_norad_id is required',
       },
     }
   }
 
-  if (!Array.isArray(next.event_types) || next.event_types.length === 0) {
+  if (!Array.isArray(next.event_types)) {
     return {
       error: {
         status: 400,
@@ -1458,6 +1510,54 @@ function mergeWatchdogBody(existing, body, isCreate) {
       },
     }
   }
+  const eventTypes = []
+  for (const raw of next.event_types) {
+    if (typeof raw !== 'string') {
+      return {
+        error: {
+          status: 400,
+          code: 'validation_error',
+          message: 'event_types must contain strings',
+        },
+      }
+    }
+    const eventType = raw.trim().toUpperCase()
+    if (!WATCHDOG_EVENT_TYPES.includes(eventType)) {
+      return {
+        error: {
+          status: 400,
+          code: 'bad_request',
+          message: `unknown event type: ${eventType}`,
+        },
+      }
+    }
+    if (!eventTypes.includes(eventType)) {
+      eventTypes.push(eventType)
+    }
+  }
+  if (next.satellite_norad_id != null) {
+    if (eventTypes.some((eventType) => eventType !== 'SATELLITE_PASS')) {
+      return {
+        error: {
+          status: 422,
+          code: 'satellite_target_conflict',
+          message: 'satellite target allows only SATELLITE_PASS event type',
+        },
+      }
+    }
+    if (!eventTypes.includes('SATELLITE_PASS')) {
+      eventTypes.push('SATELLITE_PASS')
+    }
+  } else if (eventTypes.length === 0) {
+    return {
+      error: {
+        status: 400,
+        code: 'validation_error',
+        message: 'event_types must not be empty',
+      },
+    }
+  }
+  next.event_types = eventTypes
 
   return { value: next }
 }
@@ -1912,7 +2012,7 @@ async function handleApi(request, response, url) {
   // --- BTS ----------------------------------------------------------------
   if (path === '/api/v1/bts/events' && method === 'GET') {
     const eventTypeRaw = (url.searchParams.get('event_type') ?? '').trim()
-    const eventType = eventTypeRaw ? eventTypeRaw.toUpperCase() : ''
+    const eventType = eventTypeRaw
     const siteKey = (url.searchParams.get('site_key') ?? '').trim()
     if (eventType && !BTS_EVENT_TYPES.includes(eventType)) {
       sendError(
@@ -2196,14 +2296,24 @@ async function handleApi(request, response, url) {
     const next = { ...preferencesState }
     if (Object.prototype.hasOwnProperty.call(body, 'toast_enabled')) {
       if (typeof body.toast_enabled !== 'boolean') {
-        sendError(response, 422, 'unprocessable', 'toast_enabled must be boolean')
+        sendError(
+          response,
+          422,
+          'invalid_toast_enabled',
+          'toast_enabled must be a boolean',
+        )
         return
       }
       next.toast_enabled = body.toast_enabled
     }
     if (Object.prototype.hasOwnProperty.call(body, 'sound_enabled')) {
       if (typeof body.sound_enabled !== 'boolean') {
-        sendError(response, 422, 'unprocessable', 'sound_enabled must be boolean')
+        sendError(
+          response,
+          422,
+          'invalid_sound_enabled',
+          'sound_enabled must be a boolean',
+        )
         return
       }
       next.sound_enabled = body.sound_enabled
@@ -3635,7 +3745,7 @@ function serveStatic(response, pathname, request) {
   createReadStream(filePath).pipe(response)
 }
 
-const server = createServer((request, response) => {
+const server = createServer(async (request, response) => {
   const url = new URL(request.url ?? '/', origin)
   const { pathname } = url
 
@@ -3669,6 +3779,34 @@ const server = createServer((request, response) => {
 
   if (pathname === '/__fixtures/notifications/reset' && request.method === 'POST') {
     resetNotificationFixtureState()
+    sendNoContent(response)
+    return
+  }
+
+  if (pathname === '/__fixtures/watchdogs/reset' && request.method === 'POST') {
+    resetWatchdogFixtureState()
+    sendNoContent(response)
+    return
+  }
+
+  if (pathname === '/__fixtures/watchdogs/seed' && request.method === 'POST') {
+    let body = null
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      sendError(response, 400, 'bad_request', 'invalid JSON body')
+      return
+    }
+    const items = Array.isArray(body) ? body : body?.items
+    if (!Array.isArray(items)) {
+      sendError(response, 400, 'bad_request', 'items must be an array')
+      return
+    }
+    watchdogState.splice(
+      0,
+      watchdogState.length,
+      ...items.map((item) => ({ ...(item ?? {}) })),
+    )
     sendNoContent(response)
     return
   }

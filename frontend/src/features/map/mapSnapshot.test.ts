@@ -188,6 +188,7 @@ describe('captureMapSnapshot', () => {
       .map((call) => String(call[0]))
       .join(' ')
     expect(allText).toContain('© autorzy OpenStreetMap (ODbL)')
+    expect(allText).toContain('OpenFreeMap')
     expect(ctx.fillText.mock.calls[0]?.[1]).toBe(24)
     expect(outputCanvas.renderedHeight).toBe(600)
     expect(outputCanvas.width).toBe(0)

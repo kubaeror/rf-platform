@@ -36,6 +36,7 @@ const IP_ZOOM: &str = "198.51.100.167";
 const IP_ETAG: &str = "198.51.100.168";
 const IP_ZOOMS: &str = "198.51.100.169";
 const IP_CROSS_TILE: &str = "198.51.100.170";
+const IP_CLUSTER_GATE: &str = "198.51.100.171";
 const MVT_CONTENT_TYPE: &str = "application/vnd.mapbox-vector-tile";
 const CURRENT_CACHE_CONTROL: &str = "private, max-age=60";
 
@@ -424,22 +425,47 @@ async fn bts_cluster_tile_caps_at_3000_clusters_deterministically(pool: PgPool) 
 
     // 3,005 distinct 0.01° cells inside the z=9 equatorial tile at
     // x=256, y=255 (lon 0–0.703°, lat 0–0.703°); each gets one derived site
-    // so the tile must truncate to the documented 3,000 cap.
+    // with a visible active OpenCelliD member so the tile must truncate to the
+    // documented 3,000 cap.
     sqlx::query(
-        "INSERT INTO bts_sites
-             (site_key, operator_key, location, location_precision, match_state,
-              confidence, refreshed_at)
-         SELECT 'cell:' || g, 'cap',
+        "INSERT INTO cell_sites
+             (source_key, external_id, radio, mcc, mnc, lac, cid, location,
+              fetched_at, active, license, attribution, raw)
+         SELECT 'OPENCELLID', 'BTS-CAP-GRID:' || g, 'LTE', 260, 9, 900, g,
                 ST_SetSRID(ST_MakePoint(
                     0.005 + ((g - 1) % 70) * 0.01,
                     0.005 + ((g - 1) / 70) * 0.01
                 ), 4326)::geography,
-                'ESTIMATED', 'OPENCELLID_ONLY', 0, now()
+                now(), true, 'CC BY-SA 4.0', 'OpenCelliD test', '{}'::jsonb
          FROM generate_series(1, 3005) AS g",
     )
     .execute(&state.db)
     .await
+    .expect("cluster cap cells");
+
+    sqlx::query(
+        "INSERT INTO bts_sites
+             (site_key, operator_key, location, location_precision, match_state,
+              confidence, refreshed_at)
+         SELECT 'cell:' || c.id, 'cap', c.location,
+                'ESTIMATED', 'OPENCELLID_ONLY', 0, now()
+         FROM cell_sites c
+         WHERE c.external_id LIKE 'BTS-CAP-GRID:%'",
+    )
+    .execute(&state.db)
+    .await
     .expect("cluster cap sites");
+
+    sqlx::query(
+        "INSERT INTO bts_site_members
+             (site_key, source_key, cell_site_id, confidence, match_method)
+         SELECT 'cell:' || c.id, 'OPENCELLID', c.id, 0, 'test'
+         FROM cell_sites c
+         WHERE c.external_id LIKE 'BTS-CAP-GRID:%'",
+    )
+    .execute(&state.db)
+    .await
+    .expect("cluster cap members");
 
     let uri = tile_uri(9, 256, 255);
     let first = get(&app, &uri, &jar, IP_CAP).await;
@@ -614,20 +640,47 @@ async fn bts_cluster_tile_cross_tile_cell_keeps_full_count_without_split(pool: P
 
     // z=5 uses 0.5° cells; tile boundary lon=11.25 falls inside cell 22
     // [11.0,11.5). Two sites on opposite sides of the boundary share that
-    // cell; the centroid at lon=11.2 belongs to tile x=16.
+    // cell; the centroid at lon=11.2 belongs to tile x=16. Both derive from
+    // visible active OpenCelliD members.
+    sqlx::query(
+        "INSERT INTO cell_sites
+             (source_key, external_id, radio, mcc, mnc, lac, cid, location,
+              fetched_at, active, license, attribution, raw)
+         VALUES
+             ('OPENCELLID', 'BTS-CROSS-TILE-1', 'LTE', 260, 3, 100, 90001,
+              ST_SetSRID(ST_MakePoint(11.1, 52.1), 4326)::geography,
+              now(), true, 'CC BY-SA 4.0', 'OpenCelliD test', '{}'::jsonb),
+             ('OPENCELLID', 'BTS-CROSS-TILE-2', 'LTE', 260, 3, 100, 90002,
+              ST_SetSRID(ST_MakePoint(11.3, 52.1), 4326)::geography,
+              now(), true, 'CC BY-SA 4.0', 'OpenCelliD test', '{}'::jsonb)",
+    )
+    .execute(&state.db)
+    .await
+    .expect("cross-tile cluster cells");
+
     sqlx::query(
         "INSERT INTO bts_sites
              (site_key, operator_key, location, location_precision, match_state,
               confidence, refreshed_at)
-         VALUES
-             ('cell:90001', 'cross', ST_SetSRID(ST_MakePoint(11.1, 52.1), 4326)::geography,
-              'ESTIMATED', 'OPENCELLID_ONLY', 0, now()),
-             ('cell:90002', 'cross', ST_SetSRID(ST_MakePoint(11.3, 52.1), 4326)::geography,
-              'ESTIMATED', 'OPENCELLID_ONLY', 0, now())",
+         SELECT 'cell:' || c.id, 'cross', c.location,
+                'ESTIMATED', 'OPENCELLID_ONLY', 0, now()
+         FROM cell_sites c
+         WHERE c.external_id IN ('BTS-CROSS-TILE-1', 'BTS-CROSS-TILE-2')",
     )
     .execute(&state.db)
     .await
     .expect("cross-tile cluster sites");
+
+    sqlx::query(
+        "INSERT INTO bts_site_members
+             (site_key, source_key, cell_site_id, confidence, match_method)
+         SELECT 'cell:' || c.id, 'OPENCELLID', c.id, 0, 'test'
+         FROM cell_sites c
+         WHERE c.external_id IN ('BTS-CROSS-TILE-1', 'BTS-CROSS-TILE-2')",
+    )
+    .execute(&state.db)
+    .await
+    .expect("cross-tile cluster members");
     let (_, y) = tile_for(11.2, 52.1, 5);
     let left_uri = tile_uri(5, 16, y);
     let right_uri = tile_uri(5, 17, y);
@@ -697,4 +750,84 @@ async fn bts_cluster_tile_uses_half_degree_grid_at_z5_and_z6_and_tenth_at_z8(poo
         assert_property_keys(clusters, &clusters.features[count_index], &["count"]);
         assert_feature_point(clusters, count_index, expected_lon, expected_lat, z, x, y);
     }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_cluster_tile_hides_cell_only_sites_when_opencellid_is_gated(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_CLUSTER_GATE,
+        "bts-cluster-source-gate-admin",
+        "bts cluster source gate password",
+    )
+    .await;
+    bts::seed(&state.db).await;
+
+    let uri = tile_uri(LOW_TILE_Z, LOW_TILE_X, LOW_TILE_Y);
+    let baseline = get(&app, &uri, &jar, IP_CLUSTER_GATE).await;
+    assert_eq!(baseline.status(), StatusCode::OK);
+    let baseline_bytes = body_bytes(baseline).await;
+    assert_no_sentinel(&baseline_bytes);
+    let baseline_layers = mvt_layers(&baseline_bytes);
+    let baseline_clusters = layer(&baseline_layers, "bts_clusters");
+    assert_eq!(
+        baseline_clusters.features.len(),
+        2,
+        "approved fixture renders the Warsaw clusters"
+    );
+    cluster_by_count(baseline_clusters, 2);
+
+    for (enabled, status) in [(false, "approved"), (true, "pending"), (true, "rejected")] {
+        bts::set_opencellid_gate(&state.db, enabled, status).await;
+        let response = get(&app, &uri, &jar, IP_CLUSTER_GATE).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = body_bytes(response).await;
+        assert_no_sentinel(&bytes);
+        let layers = mvt_layers(&bytes);
+        let clusters = layer(&layers, "bts_clusters");
+        assert_eq!(
+            clusters.features.len(),
+            2,
+            "enabled={enabled} status={status}: both UKE sites still cluster"
+        );
+        for tags in &clusters.features {
+            assert_property_keys(clusters, tags, &["count"]);
+            let props = properties(clusters, tags);
+            assert_eq!(
+                value(&props, "count").and_then(MvtValue::as_i64),
+                Some(1),
+                "enabled={enabled} status={status}: the cell-only site must disappear, leaving each UKE site alone in its z9 cell"
+            );
+        }
+
+        let (z7_x, z7_y) = tile_for(PLUS_LON, PLUS_LAT, 7);
+        let z7 = get(&app, &tile_uri(7, z7_x, z7_y), &jar, IP_CLUSTER_GATE).await;
+        assert_eq!(z7.status(), StatusCode::OK);
+        let z7_bytes = body_bytes(z7).await;
+        assert_no_sentinel(&z7_bytes);
+        let z7_layers = mvt_layers(&z7_bytes);
+        let z7_clusters = layer(&z7_layers, "bts_clusters");
+        assert_eq!(
+            z7_clusters.features.len(),
+            1,
+            "enabled={enabled} status={status}: one z7 Warsaw cluster"
+        );
+        let count_index = cluster_by_count(z7_clusters, 2);
+        assert_property_keys(z7_clusters, &z7_clusters.features[count_index], &["count"]);
+    }
+
+    bts::set_opencellid_gate(&state.db, true, "approved").await;
+    let restored = get(&app, &uri, &jar, IP_CLUSTER_GATE).await;
+    assert_eq!(restored.status(), StatusCode::OK);
+    let restored_bytes = body_bytes(restored).await;
+    assert_no_sentinel(&restored_bytes);
+    let restored_layers = mvt_layers(&restored_bytes);
+    let restored_clusters = layer(&restored_layers, "bts_clusters");
+    assert_eq!(restored_clusters.features.len(), 2);
+    cluster_by_count(restored_clusters, 2);
 }

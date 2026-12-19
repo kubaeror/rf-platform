@@ -2778,6 +2778,37 @@ async fn satellite_watchdog_crud_validation_and_summary(pool: PgPool) {
     assert_eq!(defaults["satellite_min_elevation_deg"], 10);
     assert_eq!(defaults["satellite_notify_before_min"], 15);
 
+    let auto_added = create_ok(
+        &app,
+        &jar,
+        IP_SATELLITE,
+        json!({
+            "name": "Przeloty auto",
+            "channel_type": "WEBPUSH",
+            "target_endpoint": "",
+            "center": {"lat": 50.0647, "lon": 19.945},
+            "satellite_norad_id": 25544,
+            "event_types": []
+        }),
+    )
+    .await;
+    assert_eq!(auto_added["event_types"], json!(["SATELLITE_PASS"]));
+
+    let rejected_event_types = patch_json(
+        &app,
+        &jar,
+        IP_SATELLITE,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"event_types": ["STATION_NEW"]}),
+    )
+    .await;
+    assert_eq!(
+        rejected_event_types.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let rejected_body = body_json(rejected_event_types).await;
+    assert_eq!(rejected_body["error"]["code"], "satellite_target_conflict");
+
     let updated = patch_json(
         &app,
         &jar,
@@ -2905,6 +2936,30 @@ async fn satellite_watchdog_crud_validation_and_summary(pool: PgPool) {
                 "bts_site_key": "uke:0123456789abcdef",
                 "satellite_norad_id": 25544,
                 "event_types": ["SATELLITE_PASS"]
+            }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("satellite_target_conflict"),
+        ),
+        (
+            json!({
+                "name": "Mieszanie zdarzeń",
+                "channel_type": "DISCORD_WEBHOOK",
+                "target_endpoint": DISCORD_WEBHOOK,
+                "center": {"lat": 52.2297, "lon": 21.0122},
+                "satellite_norad_id": 25544,
+                "event_types": ["STATION_NEW"]
+            }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("satellite_target_conflict"),
+        ),
+        (
+            json!({
+                "name": "Mieszanie zdarzeń z pass",
+                "channel_type": "DISCORD_WEBHOOK",
+                "target_endpoint": DISCORD_WEBHOOK,
+                "center": {"lat": 52.2297, "lon": 21.0122},
+                "satellite_norad_id": 25544,
+                "event_types": ["SATELLITE_PASS", "BTS_NEW"]
             }),
             StatusCode::UNPROCESSABLE_ENTITY,
             Some("satellite_target_conflict"),

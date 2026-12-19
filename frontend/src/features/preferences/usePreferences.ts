@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from '@tanstack/react-query'
 
 import { apiFetch, type ApiError } from '@/lib/api'
 import type {
@@ -7,6 +12,23 @@ import type {
 } from '@/types/api'
 
 export const PREFERENCES_QUERY_KEY = ['me', 'preferences'] as const
+
+/**
+ * Client-side mutation sequence per query client. Server `updated_at` values
+ * can collide within a millisecond (or be synthetic/invalid), so ordering is
+ * tracked by the order PATCH requests were issued instead.
+ */
+const requestSequenceByClient = new WeakMap<QueryClient, number>()
+
+function nextRequestSequence(queryClient: QueryClient): number {
+  const next = (requestSequenceByClient.get(queryClient) ?? 0) + 1
+  requestSequenceByClient.set(queryClient, next)
+  return next
+}
+
+function latestRequestSequence(queryClient: QueryClient): number {
+  return requestSequenceByClient.get(queryClient) ?? 0
+}
 
 /**
  * Current user's preferences. `enabled = false` keeps the query idle (used by
@@ -28,28 +50,29 @@ export function usePreferences(enabled = true) {
 export function useUpdatePreferences() {
   const queryClient = useQueryClient()
 
-  return useMutation<UserPreferences, ApiError, UpdateUserPreferencesInput>({
+  return useMutation<
+    UserPreferences,
+    ApiError,
+    UpdateUserPreferencesInput,
+    { requestSeq: number }
+  >({
     mutationFn: (input) =>
       apiFetch<UserPreferences>('/api/v1/me/preferences', {
         method: 'PATCH',
         body: input,
       }),
-    onSuccess: (updated) => {
-      const current = queryClient.getQueryData<UserPreferences>(
-        PREFERENCES_QUERY_KEY,
-      )
-      if (current) {
-        const currentTime = Date.parse(current.updated_at)
-        const updatedTime = Date.parse(updated.updated_at)
-        // Responses from overlapping PATCHes can arrive out of order; never
-        // let an older server snapshot overwrite a newer cached one.
-        if (
-          Number.isFinite(currentTime) &&
-          Number.isFinite(updatedTime) &&
-          updatedTime < currentTime
-        ) {
-          return
-        }
+    onMutate: () => ({
+      requestSeq: nextRequestSequence(queryClient),
+    }),
+    onSuccess: (updated, _variables, onMutateResult) => {
+      // Overlapping PATCHes can resolve out of order; only the latest issued
+      // request may update the cache, even when timestamps are equal or
+      // non-monotonic.
+      if (
+        !onMutateResult ||
+        onMutateResult.requestSeq !== latestRequestSequence(queryClient)
+      ) {
+        return
       }
       queryClient.setQueryData(PREFERENCES_QUERY_KEY, updated)
     },

@@ -21,6 +21,8 @@ use super::satellites::validate_pass_query;
 const ICS_MAX_LINE_OCTETS: usize = 75;
 
 /// Escape one ICS TEXT value: backslash, semicolon, comma, and newlines.
+/// Disallowed RFC 5545 TEXT control characters (C0 controls other than HTAB
+/// and CR/LF, plus DEL and C1 controls) are dropped; CR/CRLF/LF become `\n`.
 pub fn escape_ics_text(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len() + 8);
     let mut chars = value.chars().peekable();
@@ -36,6 +38,8 @@ pub fn escape_ics_text(value: &str) -> String {
                 escaped.push_str("\\n");
             }
             '\n' => escaped.push_str("\\n"),
+            '\t' => escaped.push('\t'),
+            control if control.is_control() => {}
             other => escaped.push(other),
         }
     }
@@ -178,6 +182,42 @@ mod tests {
         assert_eq!(
             escape_ics_text("a\\b;c,d\r\ne\nf"),
             "a\\\\b\\;c\\,d\\ne\\nf"
+        );
+    }
+
+    #[test]
+    fn escapes_ics_text_drops_disallowed_control_characters() {
+        assert_eq!(
+            escape_ics_text(
+                "a\u{0000}\u{0001}\u{0002}\u{0007}\u{0008}\t\u{000B}\u{000C}\u{000E}\u{001F}\u{007F}\u{0085}b"
+            ),
+            "a\tb",
+            "HTAB is allowed; other C0/DEL/C1 controls must be dropped"
+        );
+        assert_eq!(
+            escape_ics_text("a\r\nb\rc\nd"),
+            "a\\nb\\nc\\nd",
+            "CR, CRLF, and LF become escaped newlines"
+        );
+        let escaped = escape_ics_text("name\u{0008} with \u{001B}controls");
+        assert_eq!(escaped, "name with controls");
+        assert!(
+            escaped
+                .chars()
+                .all(|character| character == '\t' || !character.is_control())
+        );
+        assert!(
+            !render_passes_ics(
+                25544,
+                "ISS\u{0001}\u{0008}\u{001B}",
+                utc(2026, 12, 14, 10, 0, 0),
+                &[]
+            )
+            .chars()
+            .any(|character| character != '\t'
+                && character != '\r'
+                && character != '\n'
+                && character.is_control())
         );
     }
 

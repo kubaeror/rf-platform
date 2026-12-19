@@ -49,7 +49,10 @@ and indexes, the API-owned `user_preferences` table with checks and the shared
 `UPDATE (read_at, dismissed_at)` only on `alert_events` (no table-level
 UPDATE/INSERT/DELETE), `rf_watchdog` DML unchanged, `rf_backup` SELECT on both,
 `rf_api` DML on `user_preferences`, and explicit denials for all other service
-roles and PUBLIC; migration `0055` adds the satellite pass-watchdog columns,
+roles and PUBLIC; the migration-0059 SECURITY DEFINER
+`queue_watchdog_test_alert(...)` helper keeps the API test-alert route working
+without table-level `INSERT` on `alert_events` (EXECUTE only for `rf_api`,
+PUBLIC and every other runtime role denied); migration `0055` adds the satellite pass-watchdog columns,
 partial index, `SATELLITE` alert entity, and `rf_watchdog` SELECT on
 `satellites`; migration `0056` adds the IMMUTABLE `rf_unaccent(text)` wrapper
 and trigram GIN search indexes with EXECUTE restricted to `rf_api`,
@@ -75,10 +78,10 @@ owner is the PostGIS superuser, so this works there; a managed owner without
 
 | Role | Used by | Access |
 | --- | --- | --- |
-| `rf_api` | API server | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on every public table, view, and materialized view except the bookkeeping tables, the SELECT-only `bts_site_aliases` alias table (migration 0041), the SELECT-only `bts_site_events` history stream (migration 0044), the append-only `admin_audit_log` table (migration 0052: only `SELECT`/`INSERT`, never `UPDATE`/`DELETE`/`TRUNCATE`), the retention-prunable `api_request_log` table (migration 0053: `SELECT`/`INSERT`/`DELETE`, never `UPDATE`/`TRUNCATE`), `alert_events` (migration 0054: only `SELECT` plus column-level `UPDATE (read_at, dismissed_at)`, never table-level `UPDATE`/`INSERT`/`DELETE` or other columns), and the append-only `backup_runs` status history (migration 0057: only `SELECT`, no `INSERT`/`UPDATE`/`DELETE`/`TRUNCATE`, no sequence access); the DML set includes the API-owned `bts_operator_mnc_aliases` admin map (migration 0042) and the API-owned `bts_match_overrides` review decisions (migration 0043), the API-owned personal `saved_map_views` and `user_favorites` tables (migration 0046), the API-owned `watchdog_feed_tokens` table (migration 0049), the API-owned `push_subscriptions` table (migration 0050), the API-owned `user_preferences` table (migration 0054), and the API-owned `feature_flags` table (migration 0058); `EXECUTE` on the SECURITY INVOKER trigger function `notify_alert_event()` (migration 0051), the search wrapper `rf_unaccent(text)` (migration 0056), and the ranking function `similarity(text, text)` (migration 0056); `SELECT` on `_sqlx_migrations` and `spatial_ref_sys`; `USAGE/SELECT` on sequences except `backup_runs_id_seq` (migration 0057, rf_backup-only). No `CREATE`, no `TRUNCATE`, no `TEMP`. |
+| `rf_api` | API server | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on every public table, view, and materialized view except the bookkeeping tables, the SELECT-only `bts_site_aliases` alias table (migration 0041), the SELECT-only `bts_site_events` history stream (migration 0044), the append-only `admin_audit_log` table (migration 0052: only `SELECT`/`INSERT`, never `UPDATE`/`DELETE`/`TRUNCATE`), the retention-prunable `api_request_log` table (migration 0053: `SELECT`/`INSERT`/`DELETE`, never `UPDATE`/`TRUNCATE`), `alert_events` (migration 0054: only `SELECT` plus column-level `UPDATE (read_at, dismissed_at)`, never table-level `UPDATE`/`INSERT`/`DELETE` or other columns), and the append-only `backup_runs` status history (migration 0057: only `SELECT`, no `INSERT`/`UPDATE`/`DELETE`/`TRUNCATE`, no sequence access); the DML set includes the API-owned `bts_operator_mnc_aliases` admin map (migration 0042) and the API-owned `bts_match_overrides` review decisions (migration 0043), the API-owned personal `saved_map_views` and `user_favorites` tables (migration 0046), the API-owned `watchdog_feed_tokens` table (migration 0049), the API-owned `push_subscriptions` table (migration 0050), the API-owned `user_preferences` table (migration 0054), and the API-owned `feature_flags` table (migration 0058); `EXECUTE` on the SECURITY INVOKER trigger function `notify_alert_event()` (migration 0051), the SECURITY DEFINER `queue_watchdog_test_alert(uuid, uuid, text, text, text, text)` helper for the watchdog test-alert route (migration 0059; `alert_events` itself stays without table-level `INSERT`), the search wrapper `rf_unaccent(text)` (migration 0056), and the ranking function `similarity(text, text)` (migration 0056); `SELECT` on `_sqlx_migrations` and `spatial_ref_sys`; `USAGE/SELECT` on sequences except `backup_runs_id_seq` (migration 0057, rf_backup-only). No `CREATE`, no `TRUNCATE`, no `TEMP`. |
 | `rf_ingestor` | Scheduled ingest | `CONNECT`; `USAGE` on `public`; `TEMP`; DML on `stations`, `station_channels`, `station_sources`, `station_history`, `network_sites`, `operators`, `admin_boundaries`, `ingest_runs`, `registry_entries`, `reference_channels`, `reference_sectors`, `pkp_lines`, `pkp_gsm_r_segments`; `INSERT` on `station_state_history`, `station_channel_state_history`, `network_site_state_history`, `station_source_state_history`; `SELECT` on `city_centroids`, `city_centroid_unique`, and `spatial_ref_sys` (the PostGIS SRID catalog used to transform RADIOLINK permit coordinates); `USAGE/SELECT` on sequences except the API-only `admin_audit_log_id_seq` (migration 0052), `api_request_log_id_seq` (migration 0053), and rf_backup-only `backup_runs_id_seq` (migration 0057); `EXECUTE` on `rf_unaccent(text)` and `unaccent(regdictionary, text)` (migration 0056, needed when inserting/updating `stations` expression-index rows); no access to `admin_audit_log` (migration 0052), `api_request_log` (migration 0053), or `backup_runs` (migration 0057). No access to `users`, `sessions`, or `watchdogs`. |
 | `rf_live` | Live workers | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on `live_repeaters`, `live_repeater_history`, `live_sondes`, `sonde_positions`, `live_aprs`, `live_mesh_nodes`, `mesh_node_positions`, `mesh_node_optouts`, `mesh_source_state`, `web_sdr_receivers`, `web_sdr_checks`, `worker_heartbeats`; `SELECT` on `worker_catalog`; `SELECT/INSERT/DELETE` on `worker_runs`; `USAGE/SELECT` on sequences except the API-only `admin_audit_log_id_seq` (migration 0052), `api_request_log_id_seq` (migration 0053), and rf_backup-only `backup_runs_id_seq` (migration 0057); no access to `admin_audit_log`, `api_request_log`, or `backup_runs`. No access to `source_catalog`, `users`, or `sessions`; no station history writes. |
-| `rf_watchdog` | Watchdog | `CONNECT`; `USAGE` on `public`; DML on `watchdogs`, `alert_events`, `alert_scan_state` (alert_events DML including INSERT unchanged by migration 0054); `EXECUTE` on the SECURITY INVOKER trigger function `notify_alert_event()` (migration 0051); no access to `user_preferences` (migration 0054); `SELECT/UPDATE/DELETE` (never `INSERT`) on `push_subscriptions` (migration 0050: read subscriptions, update delivery stats, delete stale 404/410 rows); `SELECT` on `worker_heartbeats`, `station_history`, `station_channel_state_history`, `live_repeater_history`, `live_repeaters`, `ingest_runs`, `stations` (channel alerts read the current station row), `bts_site_events` (migration 0044), and `satellites` (migration 0055: TLE pass predictions; the bot never returns or logs TLE lines); no access to `admin_audit_log` or `admin_audit_log_id_seq` (migration 0052), `api_request_log` or `api_request_log_id_seq` (migration 0053), or `backup_runs` or `backup_runs_id_seq` (migration 0057); `USAGE/SELECT` on sequences except those excluded sequences. No writes to `users` or `sessions`; no access to `watchdog_feed_tokens` (migration 0049); no history, BTS-event, or heartbeat writes. |
+| `rf_watchdog` | Watchdog | `CONNECT`; `USAGE` on `public`; DML on `watchdogs`, `alert_events`, `alert_scan_state` (alert_events DML including INSERT unchanged by migration 0054); `EXECUTE` on the SECURITY INVOKER trigger function `notify_alert_event()` (migration 0051) and is denied `EXECUTE` on the `queue_watchdog_test_alert(uuid, uuid, text, text, text, text)` helper (migration 0059; `rf_api`-only) while keeping its `alert_events` DML; no access to `user_preferences` (migration 0054); `SELECT/UPDATE/DELETE` (never `INSERT`) on `push_subscriptions` (migration 0050: read subscriptions, update delivery stats, delete stale 404/410 rows); `SELECT` on `worker_heartbeats`, `station_history`, `station_channel_state_history`, `live_repeater_history`, `live_repeaters`, `ingest_runs`, `stations` (channel alerts read the current station row), `bts_site_events` (migration 0044), and `satellites` (migration 0055: TLE pass predictions; the bot never returns or logs TLE lines); no access to `admin_audit_log` or `admin_audit_log_id_seq` (migration 0052), `api_request_log` or `api_request_log_id_seq` (migration 0053), or `backup_runs` or `backup_runs_id_seq` (migration 0057); `USAGE/SELECT` on sequences except those excluded sequences. No writes to `users` or `sessions`; no access to `watchdog_feed_tokens` (migration 0049); no history, BTS-event, or heartbeat writes. |
 | `rf_backup` | `pg_dump` + backup status | `CONNECT`; `USAGE` on `public`; `SELECT` on every public table, view, and materialized view, plus append-only `INSERT` on `backup_runs` (migration 0057: `SELECT`/`INSERT` only, never `UPDATE`/`DELETE`/`TRUNCATE`; it still writes no other table); `USAGE/SELECT` on sequences (including `backup_runs_id_seq`, which is restricted to this role). No other writes, no `TEMP`. |
 | `rf_maint` | State-history backfill | `CONNECT`; `USAGE` on `public`; DML on `station_history`, `station_state_history`, `station_channel_state_history`, `network_site_state_history`, `alert_scan_state`; `TRUNCATE` on the three state-history tables; `SELECT` on `operators`, `station_history`, `network_sites`; `USAGE/SELECT` on sequences except the API-only `admin_audit_log_id_seq` (migration 0052), `api_request_log_id_seq` (migration 0053), and rf_backup-only `backup_runs_id_seq` (migration 0057); no access to `admin_audit_log`, `api_request_log`, or `backup_runs`. No `TEMP`. |
 | `rf_bts_matcher` | DB-only derived `bts-matcher` worker | `CONNECT`; `USAGE` on `public`; `SELECT` on `network_sites`, `cell_sites`, `operators`, `spatial_ref_sys` (the PostGIS SRID catalog behind `ST_Transform`/`ST_ClusterDBSCAN`), `source_catalog`, `source_freshness`, `worker_catalog`, `worker_heartbeats` (the runtime upsert preserves `last_success_at`), `bts_operator_mnc_aliases` (SELECT only, migration 0042), `bts_match_overrides` (SELECT only, migration 0043), and `alert_scan_state` (SELECT only, migration 0044); `INSERT/UPDATE` on `worker_heartbeats`, `worker_runs`, `source_freshness`; `SELECT/INSERT/UPDATE/DELETE` on `bts_sites`, `bts_site_members`, `bts_site_aliases` (migration 0041); append-only `SELECT/INSERT/DELETE` on `bts_site_events` (migration 0044, never `UPDATE`); `USAGE` on `bts_site_members_id_seq`, `bts_site_events_id_seq`, and `worker_runs_id_seq` only; `EXECUTE` on `rf_unaccent(text)` and `unaccent(regdictionary, text)` (migration 0056, needed when rebuilding `bts_sites` expression-index rows). No DML on `network_sites`/`cell_sites`/`bts_operator_mnc_aliases`/`bts_match_overrides`/`alert_scan_state`/`spatial_ref_sys`, no `TEMP`, no other sequence privileges. |
@@ -103,7 +106,12 @@ feature flags (migration 0058), `rf_api` has `SELECT/INSERT/UPDATE/DELETE` on
 `feature_flags`, `rf_backup` has `SELECT`, and every other service role and
 PUBLIC are denied the table. For alert notify bounds (migration 0059),
 `notify_alert_event()` keeps `EXECUTE` only for `rf_api` and `rf_watchdog`
-with PUBLIC and the other runtime roles denied.
+with PUBLIC and the other runtime roles denied. The migration's
+`queue_watchdog_test_alert(uuid, uuid, text, text, text, text)` SECURITY
+DEFINER helper is executable only by `rf_api`; PUBLIC and every other
+runtime role (including `rf_watchdog`) are denied. It is the sole permitted
+SECURITY DEFINER function in `public`; `check-db-roles.sh` asserts all
+function grants and denials.
 
 ## BTS site events
 
@@ -364,7 +372,10 @@ state and user preferences:
   PUBLIC are denied. The migration guards role grants by `pg_roles`;
   `bootstrap-db-roles.sh` converges the same matrix and `check-db-roles.sh`
   asserts the column-level allowlist, table-level denials, and PUBLIC ACLs. No
-  new roles or sequences are introduced.
+  new roles or sequences are introduced. Because this leaves `rf_api` without
+  table-level `INSERT`, `POST /api/v1/watchdogs/{id}/test` queues its fixed
+  `TEST` alert through the migration-0059 SECURITY DEFINER helper
+  `queue_watchdog_test_alert(...)` described below.
 
 Migration `0055_satellite_pass_watch.sql` adds nullable
 `watchdogs.satellite_norad_id` with foreign key
@@ -438,12 +449,15 @@ columns only), `rf_watchdog` DML unchanged, `rf_backup` SELECT on both tables,
 `rf_api` DML on `user_preferences`, and explicit denials for every other
 service role and PUBLIC; no new roles or sequences.
 
-`check-db-roles.sh` asserts that every trigger function is `SECURITY INVOKER`,
-that `PUBLIC` has no `EXECUTE` on them, that only `rf_api` and `rf_watchdog`
-can execute `notify_alert_event()`, and that `rf_ingestor` has `INSERT` but
-no other privilege on the four history tables. If a database still carries the
-old `SECURITY DEFINER` state from an unreleased test, reset it manually with
-`ALTER FUNCTION ... SECURITY INVOKER RESET search_path`; the bootstrap
+`check-db-roles.sh` asserts that every trigger function is `SECURITY INVOKER`
+(the only permitted `SECURITY DEFINER` function is the 0059
+`queue_watchdog_test_alert(...)` helper), that `PUBLIC` has no `EXECUTE` on
+them, that only `rf_api` and `rf_watchdog` can execute `notify_alert_event()`,
+that only `rf_api` can execute `queue_watchdog_test_alert(...)` while PUBLIC
+and every other service role are denied, and that `rf_ingestor` has `INSERT`
+but no other privilege on the four history tables. If a database still carries
+the old `SECURITY DEFINER` state from an unreleased test, reset it manually
+with `ALTER FUNCTION ... SECURITY INVOKER RESET search_path`; the bootstrap
 deliberately does not do that.
 
 PostGIS gives `PUBLIC` `SELECT` on `geography_columns` and `geometry_columns`;
@@ -512,10 +526,16 @@ the `PG*` variable names, never their values on the command line.
 `scripts/role-smoke.sh` starts `api-server` with `DATABASE_URL` set to
 `RF_API_DATABASE_URL`, creates a temporary admin through the same role, logs
 in, and asserts `200` from `/api/v1/auth/me`, the station MVT tile,
-`/api/v1/scan`, and `/api/v1/live/summary`. It verifies `current_user` and a
+`/api/v1/scan`, and `/api/v1/live/summary`. It then extracts the `rf_csrf`
+cookie and proves the authenticated write path as `rf_api`: creates a temporary
+watchdog (`POST /api/v1/watchdogs`, 201), queues its test alert
+(`POST /api/v1/watchdogs/{id}/test`, 202) with `x-csrf-token`, verifies the
+resulting `TEST|TEST|PENDING` row in `alert_events` (through the SECURITY
+DEFINER `queue_watchdog_test_alert` helper because `rf_api` has no table-level
+INSERT there), and deletes the watchdog (204). It verifies `current_user` and a
 `pg_stat_activity` row for `rf_api`/`application_name=rf_role_smoke`, so it is
-testing the new process and the intended role. It removes the admin and stops
-the API on exit, including after a failure.
+testing the new process and the intended role. It removes the watchdog and
+admin and stops the API on exit, including after a failure.
 
 ```bash
 RF_API_DATABASE_URL="postgres://rf_api:<password>@localhost:5432/rf_platform" \
@@ -726,6 +746,24 @@ and nine public alert keys as migration 0051, but bounds `entity_id` with
   grants match migration 0051: `rf_api` and `rf_watchdog` receive `EXECUTE`;
   `rf_ingestor`, `rf_live`, `rf_backup`, `rf_maint`, and `rf_bts_matcher` are
   denied.
+- Watchdog test alerts: migration 0054 removed table-level `INSERT` on
+  `alert_events` from `rf_api`, so migration 0059 adds
+  `public.queue_watchdog_test_alert(p_watchdog_id uuid, p_user_id uuid,
+  p_entity_id text, p_title text, p_body text, p_dedupe_key text) RETURNS
+  uuid`, a narrow `SECURITY DEFINER` function with
+  `SET search_path = public, pg_temp`. It requires non-null ids, verifies the
+  watchdog belongs to the supplied user, bounds `entity_id` to 128, `title` to
+  512, and `body` to 4000 characters, requires a 64-character dedupe key
+  (the table's `(watchdog_id, dedupe_key)` unique constraint still enforces
+  uniqueness), and inserts only `event_type='TEST'`,
+  `entity_type='TEST'`, `status='PENDING'` with the given fields, returning
+  the new alert id. `PUBLIC` and every runtime role except `rf_api` are
+  revoked; `rf_watchdog` keeps its table DML but is denied the helper. The
+  bootstrap converges the same grant/deny matrix, `check-db-roles.sh` asserts
+  it (including that this is the sole permitted SECURITY DEFINER function),
+  `check-schema.sql` asserts the signature, SECURITY DEFINER, pinned
+  search_path, fixed TEST/TEST/PENDING literals, and PUBLIC revoke, and
+  `scripts/role-smoke.sh` exercises the real `rf_api` HTTP create/test flow.
 - Extension-function convergence: PostgreSQL extensions grant `EXECUTE` to
   `PUBLIC` by default. The migration revokes `PUBLIC` on
   `public.unaccent(regdictionary, text)` and `public.similarity(text, text)`

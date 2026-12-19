@@ -503,6 +503,20 @@ REVOKE EXECUTE ON FUNCTION public.notify_alert_event() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.notify_alert_event() TO rf_api, rf_watchdog;
 REVOKE EXECUTE ON FUNCTION public.notify_alert_event() FROM
     rf_ingestor, rf_live, rf_backup, rf_maint, rf_bts_matcher;
+-- 0059 watchdog test alert queue: narrow SECURITY DEFINER helper so rf_api
+-- can insert the fixed TEST/TEST/PENDING alert while its alert_events table
+-- grant stays SELECT plus column-level UPDATE(read_at, dismissed_at). Only
+-- rf_api may execute it; rf_watchdog keeps table DML but not this helper.
+REVOKE ALL ON FUNCTION public.queue_watchdog_test_alert(
+    uuid, uuid, text, text, text, text
+) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.queue_watchdog_test_alert(
+    uuid, uuid, text, text, text, text
+) TO rf_api;
+REVOKE ALL ON FUNCTION public.queue_watchdog_test_alert(
+    uuid, uuid, text, text, text, text
+) FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint, rf_bts_matcher;
 -- 0056 global search: rf_unaccent(text) is the IMMUTABLE expression-index
 -- wrapper around the pinned public.unaccent dictionary. Only its callers and
 -- the writers of the indexed tables may execute it (PostgreSQL evaluates

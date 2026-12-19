@@ -274,17 +274,39 @@ BEGIN
         END IF;
     END LOOP;
 
-    -- History and alert-notify trigger functions must stay SECURITY INVOKER
-    -- exactly as the migrations define them, and PUBLIC must not be able to
-    -- call them from a temporary table trigger.
+    -- Trigger functions and the search wrapper must stay SECURITY INVOKER.
+    -- The only permitted SECURITY DEFINER function is the narrow 0059
+    -- watchdog test-alert queue helper, which pins its search_path and is
+    -- asserted by check-schema.sql; PUBLIC must not execute trigger functions
+    -- from a temporary-table trigger.
     IF EXISTS (
         SELECT 1
         FROM pg_proc p
         JOIN pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname = 'public'
           AND p.prosecdef
+          AND p.oid <> COALESCE(
+              to_regprocedure(
+                  'public.queue_watchdog_test_alert(uuid, uuid, text, text, text, text)'
+              ),
+              0::oid
+          )
     ) THEN
-        failures := failures || 'public functions must not be SECURITY DEFINER'::text;
+        failures := failures || 'only queue_watchdog_test_alert(...) may be SECURITY DEFINER'::text;
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE p.oid = to_regprocedure(
+                  'public.queue_watchdog_test_alert(uuid, uuid, text, text, text, text)'
+              )
+          AND n.nspname = 'public'
+          AND p.prosecdef
+    ) THEN
+        failures := failures
+            || 'missing SECURITY DEFINER function public.queue_watchdog_test_alert(...)'::text;
     END IF;
 
     FOREACH function_name IN ARRAY ARRAY[
@@ -348,6 +370,53 @@ BEGIN
             );
         END IF;
     END LOOP;
+
+    -- 0059 watchdog test-alert queue helper: SECURITY DEFINER and PUBLIC
+    -- revoked; only rf_api may execute it, while rf_watchdog keeps its table
+    -- DML and every other service role plus PUBLIC stay denied.
+    IF NOT ('rf_api' = ANY (missing_roles)) THEN
+        IF NOT has_function_privilege(
+            'rf_api',
+            'public.queue_watchdog_test_alert(uuid, uuid, text, text, text, text)',
+            'EXECUTE'
+        ) THEN
+            failures := failures
+                || 'rf_api must have EXECUTE on queue_watchdog_test_alert(...)'::text;
+        END IF;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_backup', 'rf_maint',
+        'rf_bts_matcher'
+    ] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        IF has_function_privilege(
+            role_name,
+            'public.queue_watchdog_test_alert(uuid, uuid, text, text, text, text)',
+            'EXECUTE'
+        ) THEN
+            failures := failures || format(
+                '%s must not have EXECUTE on queue_watchdog_test_alert(...)',
+                role_name
+            );
+        END IF;
+    END LOOP;
+
+    IF EXISTS (
+        SELECT 1
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace,
+             aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) acl
+        WHERE p.oid = to_regprocedure(
+                  'public.queue_watchdog_test_alert(uuid, uuid, text, text, text, text)'
+              )
+          AND n.nspname = 'public'
+          AND acl.grantee = 0
+          AND acl.privilege_type = 'EXECUTE'
+    ) THEN
+        failures := failures
+            || 'PUBLIC must not EXECUTE queue_watchdog_test_alert(...)'::text;
+    END IF;
 
     -- rf_api: DML on every application relation, including the API-owned
     -- `bts_operator_mnc_aliases` admin map and the API-owned

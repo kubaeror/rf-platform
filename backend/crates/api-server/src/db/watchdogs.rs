@@ -502,8 +502,10 @@ pub async fn delete_watchdog(pool: &PgPool, id: Uuid) -> Result<bool, ApiError> 
     Ok(deleted > 0)
 }
 
-/// Queue one PENDING `TEST` alert. The dedupe key is a hash of a random UUID,
-/// so repeated test alerts never collide with matcher events.
+/// Queue one PENDING `TEST` alert through the SECURITY DEFINER
+/// `queue_watchdog_test_alert()` helper. The dedupe key is a hash of a random
+/// UUID, so repeated test alerts never collide with matcher events. The helper
+/// keeps `rf_api` from needing table-level INSERT on `alert_events`.
 pub async fn insert_test_alert(
     pool: &PgPool,
     watchdog_id: Uuid,
@@ -517,11 +519,8 @@ pub async fn insert_test_alert(
          Jeśli ją otrzymujesz, powiadomienia działają poprawnie."
     );
 
-    sqlx::query(
-        "INSERT INTO alert_events (\
-             watchdog_id, user_id, event_type, entity_type, entity_id, \
-             title, body, dedupe_key, status\
-         ) VALUES ($1, $2, 'TEST', 'TEST', $3, $4, $5, $6, 'PENDING')",
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT public.queue_watchdog_test_alert($1, $2, $3, $4, $5, $6)",
     )
     .bind(watchdog_id)
     .bind(user_id)
@@ -529,7 +528,7 @@ pub async fn insert_test_alert(
     .bind(title)
     .bind(body)
     .bind(dedupe_key)
-    .execute(pool)
+    .fetch_one(pool)
     .await
     .map_err(|error| query_error("watchdog test alert insert", error))?;
 

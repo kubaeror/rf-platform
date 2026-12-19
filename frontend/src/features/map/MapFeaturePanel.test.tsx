@@ -16,6 +16,7 @@ import {
   MapUiTestProvider,
   resetRenderedMapUi,
 } from '@/test/render'
+import { ConfigTestProvider } from '@/test/config'
 
 import { MapFeatureDetails } from './MapFeatureDetails'
 import { MapFeatureList } from './MapFeatureList'
@@ -488,5 +489,49 @@ describe('MapFeaturePanel', () => {
     await user.keyboard('{Escape}')
 
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('hides experimental layers from the active layer list when the flag is off and shows them when enabled', async () => {
+    const user = userEvent.setup()
+    const { handle } = mockHandle()
+    registerMapHandle(handle)
+    const experimentalFilters = {
+      showBtsClusters: true,
+      showMaidenheadGrid: true,
+    }
+
+    mapUiInitial = { filters: experimentalFilters }
+    const first = render(<MapFeaturePanel open onOpenChange={() => {}} />)
+    let dialog = await screen.findByRole('dialog', { name: 'Obiekty mapy' })
+    await user.click(
+      within(dialog).getByRole('combobox', { name: 'Warstwa' }),
+    )
+    expect(
+      screen.queryByRole('option', { name: 'BTS — klastry (zoom < 10)' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('option', { name: 'Siatka Maidenhead' }),
+    ).not.toBeInTheDocument()
+    first.unmount()
+
+    rtlRender(
+      <ConfigTestProvider experimentalMapLayers>
+        <MapUiTestProvider initialState={{ filters: experimentalFilters }}>
+          <MapFeaturePanel open onOpenChange={() => {}} />
+        </MapUiTestProvider>
+      </ConfigTestProvider>,
+    )
+    dialog = await screen.findByRole('dialog', { name: 'Obiekty mapy' })
+    await user.click(
+      within(dialog).getByRole('combobox', { name: 'Warstwa' }),
+    )
+    expect(
+      await screen.findByRole('option', {
+        name: 'BTS — klastry (zoom < 10)',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('option', { name: 'Siatka Maidenhead' }),
+    ).toBeInTheDocument()
   })
 })

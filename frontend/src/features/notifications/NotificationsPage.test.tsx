@@ -4,9 +4,16 @@ import { http, HttpResponse } from 'msw'
 import { useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { AlertStreamBridge } from '@/features/events/AlertStreamBridge'
+import { resetAlertAudioForTests } from '@/features/events/useAlertStream'
+import { FakeEventSource } from '@/test/fakeEventSource'
 import { server } from '@/test/msw'
 import { renderApp, renderWithProviders } from '@/test/render'
-import type { NotificationSummary, UserPreferences } from '@/types/api'
+import type {
+  AlertStreamEvent,
+  NotificationSummary,
+  UserPreferences,
+} from '@/types/api'
 import { formatDateTime } from '@/lib/format'
 
 import { NotificationsPage } from './NotificationsPage'
@@ -68,15 +75,77 @@ function LocationDisplay() {
   )
 }
 
+function makeAlertEvent(
+  overrides: Partial<AlertStreamEvent> = {},
+): AlertStreamEvent {
+  return {
+    id: 'alert-1',
+    watchdog_id: 'watchdog-1',
+    event_type: 'STATION_NEW',
+    entity_type: 'STATION',
+    entity_id: 'station-1',
+    status: 'PENDING',
+    title: 'Nowa stacja: SP1ABC',
+    created_at: '2026-12-18T01:02:03Z',
+    ...overrides,
+  }
+}
+
+function installMockAudioContext() {
+  const created: MockAudioContext[] = []
+
+  class MockAudioContext {
+    state: 'suspended' | 'running' | 'closed'
+    currentTime = 0.25
+    destination = {}
+    oscillator = {
+      type: 'sine',
+      frequency: { value: 0 },
+      connect: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn(),
+    }
+    gainNode = {
+      gain: {
+        setValueAtTime: vi.fn(),
+        exponentialRampToValueAtTime: vi.fn(),
+      },
+      connect: vi.fn(),
+    }
+    resume = vi.fn(() => {
+      this.state = 'running'
+      return Promise.resolve()
+    })
+    close = vi.fn(() => {
+      this.state = 'closed'
+      return Promise.resolve()
+    })
+    createOscillator = vi.fn(() => this.oscillator)
+    createGain = vi.fn(() => this.gainNode)
+
+    constructor() {
+      this.state = 'suspended'
+      created.push(this)
+    }
+  }
+
+  vi.stubGlobal('AudioContext', MockAudioContext)
+  return { created }
+}
+
 function preferencesHandler() {
   return http.get('/api/v1/me/preferences', () => HttpResponse.json(DEFAULTS))
 }
 
 beforeEach(() => {
+  resetAlertAudioForTests()
   vi.clearAllMocks()
 })
 
 afterEach(() => {
+  resetAlertAudioForTests()
+  vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
   document.title = 'RF Platform'
 })
 
@@ -295,6 +364,100 @@ describe('NotificationsPage', () => {
     expect(
       screen.queryByRole('button', { name: 'Oznacz wszystkie jako przeczytane' }),
     ).not.toBeInTheDocument()
+  })
+
+  it('replaces an out-of-range page with the clamped page and never flashes the empty state', async () => {
+    const requests: URL[] = []
+    let releaseFirstPage!: () => void
+    const firstPageGate = new Promise<void>((resolve) => {
+      releaseFirstPage = resolve
+    })
+    let markedRead = false
+    server.use(
+      preferencesHandler(),
+      http.get('/api/v1/notifications', async ({ request }) => {
+        const url = new URL(request.url)
+        requests.push(url)
+        const offset = Number(url.searchParams.get('offset') ?? 0)
+        if (offset === 20) {
+          return HttpResponse.json(
+            makePage(
+              markedRead
+                ? []
+                : [
+                    makeNotification({
+                      id: 'n21',
+                      title: 'Ostatnia na stronie 2',
+                    }),
+                  ],
+              { total: markedRead ? 20 : 21, offset, limit: 20 },
+            ),
+          )
+        }
+        if (offset === 0) {
+          await firstPageGate
+          return HttpResponse.json(
+            makePage(
+              [
+                makeNotification({
+                  id: 'n1',
+                  title: 'Pierwsza strona',
+                }),
+              ],
+              { total: 20, offset: 0, limit: 20 },
+            ),
+          )
+        }
+        return HttpResponse.json(
+          makePage([], { total: 0, offset, limit: 20 }),
+        )
+      }),
+      http.post('/api/v1/notifications/:id/read', ({ params }) => {
+        markedRead = true
+        return HttpResponse.json(
+          makeNotification({
+            id: String(params.id),
+            status: 'READ',
+            read_at: '2026-12-14T12:00:00Z',
+          }),
+        )
+      }),
+    )
+    const user = userEvent.setup()
+
+    const { router } = renderApp({ route: '/notifications?page=2' })
+
+    expect(
+      await screen.findByText('Ostatnia na stronie 2'),
+    ).toBeInTheDocument()
+    const card = screen
+      .getByText('Ostatnia na stronie 2')
+      .closest('[data-testid="notification-card"]') as HTMLElement
+    await user.click(
+      within(card).getByRole('button', {
+        name: 'Oznacz jako przeczytane',
+      }),
+    )
+
+    await waitFor(() => {
+      expect(requests.at(-1)?.searchParams.get('offset')).toBe('0')
+    })
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('')
+    })
+    expect(router.state.historyAction).toBe('REPLACE')
+    expect(requests.at(-1)?.searchParams.get('offset')).toBe('0')
+    expect(screen.queryByText('Brak powiadomień')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Ładowanie…')).toBeInTheDocument()
+
+    await act(async () => {
+      releaseFirstPage()
+    })
+
+    expect(await screen.findByText('Pierwsza strona')).toBeInTheDocument()
+    expect(screen.queryByText('Brak powiadomień')).not.toBeInTheDocument()
+    expect(screen.getByText('Strona 1 z 1')).toBeInTheDocument()
+    expect(screen.getByText('Łącznie: 20')).toBeInTheDocument()
   })
 
   it('marks one notification read and dismisses another with list refreshes', async () => {
@@ -580,6 +743,62 @@ describe('NotificationsPage', () => {
       { toast_enabled: false },
     ])
     expect(screen.queryByTestId('preferences-save-error')).not.toBeInTheDocument()
+  })
+
+  it('arms audio synchronously when enabling sound and plays a tone for an SSE alert', async () => {
+    FakeEventSource.reset()
+    vi.stubGlobal('EventSource', FakeEventSource)
+    vi.stubEnv('VITE_FIXTURE_MODE', '')
+    const { created } = installMockAudioContext()
+    let preferences = DEFAULTS
+    server.use(
+      http.get('/api/v1/me/preferences', () => HttpResponse.json(preferences)),
+      http.patch('/api/v1/me/preferences', async ({ request }) => {
+        const body = (await request.json()) as Partial<UserPreferences>
+        preferences = {
+          ...preferences,
+          ...body,
+          updated_at: '2026-12-14T12:30:00Z',
+        }
+        return HttpResponse.json(preferences)
+      }),
+      http.get('/api/v1/notifications', () =>
+        HttpResponse.json(makePage([makeNotification()])),
+      ),
+    )
+    const user = userEvent.setup()
+
+    renderWithProviders(
+      <>
+        <AlertStreamBridge />
+        <NotificationsPage />
+      </>,
+      { route: '/notifications' },
+    )
+
+    const soundCheckbox = await screen.findByRole('checkbox', {
+      name: 'Dźwięk nowego alertu',
+    })
+    expect(soundCheckbox).not.toBeChecked()
+    await waitFor(() => {
+      expect(FakeEventSource.instances).toHaveLength(1)
+    })
+
+    await user.click(soundCheckbox)
+
+    await waitFor(() => {
+      expect(soundCheckbox).toBeChecked()
+    })
+    expect(created).toHaveLength(1)
+    const context = created[0]
+    expect(context.resume).toHaveBeenCalledTimes(1)
+    expect(context.state).toBe('running')
+
+    const source = FakeEventSource.instances[0]
+    act(() => source.emitAlert(makeAlertEvent()))
+    expect(context.createOscillator).toHaveBeenCalledTimes(1)
+    expect(context.oscillator.start).toHaveBeenCalledTimes(1)
+    expect(context.oscillator.stop).toHaveBeenCalledTimes(1)
   })
 
   it('shows Polish preferences load/save errors without raw messages or blocking notifications', async () => {

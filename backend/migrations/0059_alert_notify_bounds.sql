@@ -13,6 +13,16 @@
 -- `rf_watchdog` may execute `notify_alert_event()`, guarded by `pg_roles` for
 -- migration-only databases.
 --
+-- `queue_watchdog_test_alert()` is a narrow SECURITY DEFINER helper used by
+-- `POST /api/v1/watchdogs/{id}/test`. Migration 0054 leaves `rf_api` with only
+-- SELECT plus column-level UPDATE on `alert_events`, so the API cannot insert
+-- the fixed TEST alert directly. The function validates and bounds its
+-- inputs, verifies the watchdog belongs to the supplied user, inserts one
+-- `event_type='TEST'`, `entity_type='TEST'`, `status='PENDING'` row with the
+-- generated title/body/dedupe key, and returns its id. It pins its
+-- `search_path`, revokes PUBLIC and every runtime role except `rf_api`, and
+-- lets `rf_watchdog` keep its table-level DML without executing the helper.
+--
 -- Migration 0056 revoked PUBLIC on `rf_unaccent(text)` and granted it to the
 -- search writers, but the extension functions `public.unaccent(regdictionary,
 -- text)` and `public.similarity(text, text)` are PUBLIC-executable by default
@@ -48,6 +58,114 @@ $$;
 REVOKE ALL ON FUNCTION notify_alert_event() FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.unaccent(regdictionary, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.similarity(text, text) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION public.queue_watchdog_test_alert(
+    p_watchdog_id uuid,
+    p_user_id uuid,
+    p_entity_id text,
+    p_title text,
+    p_body text,
+    p_dedupe_key text
+) RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    inserted_id uuid;
+BEGIN
+    IF p_watchdog_id IS NULL OR p_user_id IS NULL THEN
+        RAISE EXCEPTION 'watchdog_id and user_id are required'
+            USING ERRCODE = '22004';
+    END IF;
+    IF p_entity_id IS NULL OR btrim(p_entity_id) = ''
+       OR char_length(p_entity_id) > 128 THEN
+        RAISE EXCEPTION 'entity_id must be 1 to 128 characters'
+            USING ERRCODE = '22023';
+    END IF;
+    IF p_title IS NULL OR btrim(p_title) = ''
+       OR char_length(p_title) > 512 THEN
+        RAISE EXCEPTION 'title must be 1 to 512 characters'
+            USING ERRCODE = '22023';
+    END IF;
+    IF p_body IS NULL OR btrim(p_body) = ''
+       OR char_length(p_body) > 4000 THEN
+        RAISE EXCEPTION 'body must be 1 to 4000 characters'
+            USING ERRCODE = '22023';
+    END IF;
+    IF p_dedupe_key IS NULL OR char_length(p_dedupe_key) <> 64 THEN
+        RAISE EXCEPTION 'dedupe_key must be 64 characters'
+            USING ERRCODE = '22023';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM public.watchdogs w
+        WHERE w.id = p_watchdog_id
+          AND w.user_id = p_user_id
+    ) THEN
+        RAISE EXCEPTION 'watchdog does not belong to user'
+            USING ERRCODE = 'P0002';
+    END IF;
+
+    INSERT INTO public.alert_events (
+        watchdog_id,
+        user_id,
+        event_type,
+        entity_type,
+        entity_id,
+        title,
+        body,
+        dedupe_key,
+        status
+    ) VALUES (
+        p_watchdog_id,
+        p_user_id,
+        'TEST',
+        'TEST',
+        p_entity_id,
+        p_title,
+        p_body,
+        p_dedupe_key,
+        'PENDING'
+    )
+    RETURNING id INTO inserted_id;
+
+    RETURN inserted_id;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.queue_watchdog_test_alert(
+    uuid, uuid, text, text, text, text
+) FROM PUBLIC;
+
+DO $$
+DECLARE
+    role_name text;
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rf_api') THEN
+        GRANT EXECUTE ON FUNCTION public.queue_watchdog_test_alert(
+            uuid, uuid, text, text, text, text
+        ) TO rf_api;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_ingestor',
+        'rf_live',
+        'rf_watchdog',
+        'rf_backup',
+        'rf_maint',
+        'rf_bts_matcher'
+    ] LOOP
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+            EXECUTE format(
+                'REVOKE ALL ON FUNCTION public.queue_watchdog_test_alert(uuid, uuid, text, text, text, text) FROM %I',
+                role_name
+            );
+        END IF;
+    END LOOP;
+END
+$$;
 
 DO $$
 DECLARE

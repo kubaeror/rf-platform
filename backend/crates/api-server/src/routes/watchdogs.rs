@@ -587,12 +587,6 @@ fn validate_values(values: WatchdogValues) -> Result<WatchdogValues, ApiError> {
         }
     }
 
-    if values.event_types.is_empty() {
-        return Err(ApiError::bad_request(
-            "event_types must contain at least one event type",
-        ));
-    }
-
     let mut event_types = Vec::with_capacity(values.event_types.len());
     for raw in values.event_types {
         let event_type = raw.trim().to_ascii_uppercase();
@@ -605,14 +599,29 @@ fn validate_values(values: WatchdogValues) -> Result<WatchdogValues, ApiError> {
             event_types.push(event_type);
         }
     }
-    if values.satellite_norad_id.is_some()
-        && !event_types
+    if values.satellite_norad_id.is_some() {
+        // A satellite target is driven solely by the pass reminder scheduler;
+        // auto-add its event type when absent, then reject every other event
+        // type so the stored subscription is exactly ["SATELLITE_PASS"].
+        if !event_types
             .iter()
             .any(|event_type| event_type == "SATELLITE_PASS")
-    {
-        // A satellite target is driven solely by the pass reminder scheduler;
-        // auto-add its event type so the target always subscribes to it.
-        event_types.push("SATELLITE_PASS".to_string());
+        {
+            event_types.push("SATELLITE_PASS".to_string());
+        }
+        if event_types
+            .iter()
+            .any(|event_type| event_type != "SATELLITE_PASS")
+        {
+            return Err(ApiError::unprocessable_with_code(
+                "satellite_target_conflict",
+                "satellite target only supports the SATELLITE_PASS event type",
+            ));
+        }
+    } else if event_types.is_empty() {
+        return Err(ApiError::bad_request(
+            "event_types must contain at least one event type",
+        ));
     }
 
     let quiet_hours_timezone = values.quiet_hours_timezone.trim();
@@ -1189,17 +1198,32 @@ mod tests {
     }
 
     #[test]
-    fn satellite_target_auto_adds_satellite_pass_event_type() {
+    fn satellite_target_requires_exactly_satellite_pass_event_type() {
         let mut merged = values(DISCORD_WEBHOOK_FOR_TESTS, "DISCORD_WEBHOOK");
         merged.satellite_norad_id = Some(25544);
-        let validated = validate_values(merged).expect("satellite watchdog");
-        assert_eq!(validated.event_types, vec!["STATION_NEW", "SATELLITE_PASS"]);
-
-        let mut merged = values(DISCORD_WEBHOOK_FOR_TESTS, "DISCORD_WEBHOOK");
-        merged.satellite_norad_id = Some(25544);
-        merged.event_types = vec!["SATELLITE_PASS".to_string()];
-        let validated = validate_values(merged).expect("already subscribed");
+        merged.event_types.clear();
+        let validated = validate_values(merged.clone()).expect("satellite target auto-adds pass");
         assert_eq!(validated.event_types, vec!["SATELLITE_PASS"]);
+
+        merged.event_types = vec!["SATELLITE_PASS".to_string()];
+        let validated = validate_values(merged.clone()).expect("already subscribed");
+        assert_eq!(validated.event_types, vec!["SATELLITE_PASS"]);
+
+        for event_types in [
+            vec!["STATION_NEW".to_string()],
+            vec!["STATION_NEW".to_string(), "SATELLITE_PASS".to_string()],
+            vec!["SATELLITE_PASS".to_string(), "BTS_NEW".to_string()],
+            vec![
+                "REPEATER_NEW".to_string(),
+                "SATELLITE_PASS".to_string(),
+                "STATION_NEW".to_string(),
+            ],
+        ] {
+            merged.event_types = event_types;
+            let error = validate_values(merged.clone())
+                .expect_err("satellite target rejects non-satellite event types");
+            assert_eq!(error.code(), "satellite_target_conflict");
+        }
     }
 
     #[test]

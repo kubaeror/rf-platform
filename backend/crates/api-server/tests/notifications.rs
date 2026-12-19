@@ -1215,4 +1215,54 @@ async fn notification_center_grants_are_column_level_and_least_privilege(pool: P
         .expect("public acl");
         assert!(!public_acl, "PUBLIC must have no privileges on {relation}");
     }
+
+    // 0059: the rf_api test-alert path uses the SECURITY DEFINER queue helper
+    // instead of table-level INSERT on alert_events. Only rf_api may execute
+    // it; rf_watchdog keeps table DML without the helper and every other role
+    // plus PUBLIC stays denied.
+    let queue_fn = "public.queue_watchdog_test_alert(uuid, uuid, text, text, text, text)";
+    let api_queue: bool =
+        sqlx::query_scalar("SELECT has_function_privilege('rf_api', $1, 'EXECUTE')")
+            .bind(queue_fn)
+            .fetch_one(&pool)
+            .await
+            .expect("api queue function execute");
+    assert!(
+        api_queue,
+        "rf_api must have EXECUTE on queue_watchdog_test_alert(...)"
+    );
+    for role in [
+        "rf_watchdog",
+        "rf_backup",
+        "rf_ingestor",
+        "rf_live",
+        "rf_maint",
+        "rf_bts_matcher",
+    ] {
+        let allowed: bool = sqlx::query_scalar("SELECT has_function_privilege($1, $2, 'EXECUTE')")
+            .bind(role)
+            .bind(queue_fn)
+            .fetch_one(&pool)
+            .await
+            .expect("role queue function execute");
+        assert!(
+            !allowed,
+            "{role} must not have EXECUTE on queue_watchdog_test_alert(...)"
+        );
+    }
+    let queue_public_acl: bool = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM pg_proc p, \
+                  aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) acl \
+             WHERE p.oid = to_regprocedure($1) AND acl.grantee = 0 \
+         )",
+    )
+    .bind(queue_fn)
+    .fetch_one(&pool)
+    .await
+    .expect("queue function public acl");
+    assert!(
+        !queue_public_acl,
+        "PUBLIC must not have privileges on queue_watchdog_test_alert(...)"
+    );
 }

@@ -38,11 +38,14 @@ page with a new updated date.
 OpenStreetMap data is licensed under **ODbL 1.0**, which requires attribution
 (“© OpenStreetMap contributors”) and, for a publicly used derived database,
 ShareAlike compliance. The current web map always shows active-layer
-attributions (including the OpenStreetMap/ODbL entry) and the PNG map snapshot
-draws the active attribution strings into its footer. Caching tiles locally for
-offline display would not remove the attribution obligation, and any offline
-copy would still be subject to OpenStreetMap's attribution/ODbL rules as well
-as OpenFreeMap's contractual ToS limits above. OpenFreeMap also supplies
+attributions together with the always-present OpenFreeMap / OpenStreetMap
+basemap entry (`© autorzy OpenStreetMap (ODbL) · OpenFreeMap.`), and the PNG
+map snapshot always draws the OpenFreeMap / OpenStreetMap basemap attribution
+plus any active-layer attribution strings into its footer even when no data
+layer is active. Caching
+tiles locally for offline display would not remove the attribution obligation,
+and any offline copy would still be subject to OpenStreetMap's attribution/ODbL
+rules as well as OpenFreeMap's contractual ToS limits above. OpenFreeMap also supplies
 style, glyph and sprite assets alongside vector tiles; caching them offline
 would fall under the same ToS restrictions.
 

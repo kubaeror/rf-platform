@@ -26,7 +26,7 @@ powstaje jeden wiersz:
 | `method` | `varchar(8) NOT NULL` | `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` lub `OPTIONS` |
 | `route` | `text NOT NULL` | znormalizowana ścieżka, 1–300 znaków |
 | `query` | `text` | zredagowany i zdekodowany query string, ≤ 1000 znaków |
-| `query_keys` | `text[] NOT NULL DEFAULT '{}'` | posortowane unikalne nazwy kluczy, maks. 30 |
+| `query_keys` | `text[] NOT NULL DEFAULT '{}'` | posortowane unikalne nazwy kluczy, każda przycięta do 100 znaków, maks. 30 |
 | `status` | `smallint NOT NULL` | status HTTP odpowiedzi, 100–599 |
 | `duration_ms` | `integer NOT NULL` | czas obsługi żądania w ms, ≥ 0 |
 | `response_bytes` | `bigint` | wartość nagłówka `Content-Length`, jeśli obecna i ≥ 0 |
@@ -60,7 +60,9 @@ administratora są zapisywane z aktorem — bez zmiany zachowania auth, CSRF ani
   łączone są przez `&`, a wynik przycinany jest do 1000 znaków. Puste query
   daje `query = NULL` i pustą tablicę `query_keys`.
 - **`query_keys`:** posortowane leksykograficznie, unikalne nazwy kluczy
-  (maks. 30); nigdy nie zawierają wartości.
+  (maks. 30); każda nazwa klucza jest przycinana do 100 znaków przed
+  deduplikacją i renderowaniem par `klucz=wartość`; nigdy nie zawierają
+  wartości.
 - **`User-Agent`:** maksymalnie pierwsze 300 znaków; brak nagłówka daje
   `NULL`.
 - **Czego nigdy nie logujemy:** ciał żądań i odpowiedzi, ciasteczek,

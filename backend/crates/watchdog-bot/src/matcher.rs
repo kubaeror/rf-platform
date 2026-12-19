@@ -132,6 +132,7 @@ pub struct WatchdogRow {
     pub teryt_code: Option<String>,
     pub station_id: Option<Uuid>,
     pub bts_site_key: Option<String>,
+    pub satellite_norad_id: Option<i64>,
     pub freq_min_hz: Option<i64>,
     pub freq_max_hz: Option<i64>,
     pub event_types: Vec<String>,
@@ -158,6 +159,7 @@ impl std::fmt::Debug for WatchdogRow {
             .field("teryt_code", &self.teryt_code)
             .field("station_id", &self.station_id)
             .field("bts_site_key", &self.bts_site_key)
+            .field("satellite_norad_id", &self.satellite_norad_id)
             .field("freq_min_hz", &self.freq_min_hz)
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
@@ -257,6 +259,12 @@ pub fn channel_event_kind(
 /// the candidate does not carry the corresponding attribute.
 pub fn matches(watchdog: &WatchdogRow, candidate: &AlertCandidate) -> bool {
     if !watchdog.is_active {
+        return false;
+    }
+    // Satellite watchdogs are handled exclusively by the pass reminder
+    // scheduler. Never let a malformed stored event_types list deliver
+    // station/channel/repeater/BTS events through the generic matcher.
+    if watchdog.satellite_norad_id.is_some() {
         return false;
     }
     if !watchdog
@@ -508,6 +516,7 @@ mod tests {
             teryt_code: teryt_code.map(str::to_string),
             station_id: None,
             bts_site_key: None,
+            satellite_norad_id: None,
             freq_min_hz,
             freq_max_hz,
             event_types: all_event_types(),
@@ -583,6 +592,39 @@ mod tests {
             frequencies: Vec::new(),
             change_id: 1,
         }
+    }
+
+    #[test]
+    fn satellite_watchdogs_are_skipped_by_the_non_satellite_matcher() {
+        let candidate = candidate_at(warsaw(), 145_500_000);
+        let mut watchdog = watchdog_with(
+            Some(warsaw()),
+            Some(50_000),
+            None,
+            Some(145_000_000),
+            Some(146_000_000),
+        );
+        watchdog.event_types = vec!["STATION_NEW".to_string(), "SATELLITE_PASS".to_string()];
+        assert!(
+            matches(&watchdog, &candidate),
+            "a non-satellite watchdog still matches its subscribed events"
+        );
+
+        watchdog.satellite_norad_id = Some(25544);
+        assert!(
+            !matches(&watchdog, &candidate),
+            "a satellite target must never receive generic matcher events"
+        );
+        assert!(!matches(
+            &watchdog,
+            &bts_candidate_with_key("uke:0123456789abcdef")
+        ));
+
+        watchdog.satellite_norad_id = None;
+        assert!(
+            matches(&watchdog, &candidate),
+            "clearing the satellite target restores normal matching"
+        );
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { useState, type ComponentProps } from 'react'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -9,6 +9,12 @@ import {
   HELP_DIALOG_LOADING_LABEL,
   LazyHelpDialog,
 } from './LazyHelpDialog'
+import { useHelpDialogShortcut } from './useHelpDialogShortcut'
+
+function HelpShortcutProbe({ onOpen }: { onOpen: () => void }) {
+  useHelpDialogShortcut(onOpen)
+  return null
+}
 
 beforeAll(() => {
   Element.prototype.hasPointerCapture = () => false
@@ -139,6 +145,90 @@ describe('LazyHelpDialog', () => {
 
     await user.click(screen.getByRole('button', { name: 'Odśwież stronę' }))
     expect(reloadPage).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not stack shell help with ? while loading or showing a load error', async () => {
+    const onOpen = vi.fn()
+    const pending = new Promise<{ default: typeof HelpDialog }>(() => {})
+    const consoleError = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+
+    const pendingView = render(
+      <MemoryRouter>
+        <HelpShortcutProbe onOpen={onOpen} />
+        <button type="button">Przycisk pomocy</button>
+        <LazyHelpDialog open onOpenChange={() => {}} loadDialog={() => pending} />
+      </MemoryRouter>,
+    )
+
+    const button = screen.getByRole('button', { name: 'Przycisk pomocy' })
+    button.focus()
+    const status = screen.getByRole('status')
+    expect(status).toHaveAttribute('data-help-overlay-open', 'true')
+    fireEvent.keyDown(button, { key: '?' })
+    expect(onOpen).not.toHaveBeenCalled()
+    pendingView.unmount()
+
+    const failing = vi.fn().mockRejectedValue(new Error('chunk failed'))
+    render(
+      <MemoryRouter>
+        <HelpShortcutProbe onOpen={onOpen} />
+        <button type="button">Przycisk pomocy</button>
+        <LazyHelpDialog open onOpenChange={() => {}} loadDialog={failing} />
+      </MemoryRouter>,
+    )
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveAttribute('data-help-overlay-open', 'true')
+    const errorButton = screen.getByRole('button', { name: 'Przycisk pomocy' })
+    errorButton.focus()
+    fireEvent.keyDown(errorButton, { key: '?' })
+    expect(onOpen).not.toHaveBeenCalled()
+    consoleError.mockRestore()
+  })
+
+  it('restores opener focus when the error panel is dismissed with Escape or Zamknij', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const loadDialog = vi
+      .fn()
+      .mockRejectedValue(new Error('chunk failed'))
+
+    function FocusHarness() {
+      const [open, setOpen] = useState(false)
+
+      return (
+        <MemoryRouter>
+          <button type="button" onClick={() => setOpen(true)}>
+            Otwórz pomoc
+          </button>
+          <LazyHelpDialog
+            open={open}
+            onOpenChange={setOpen}
+            loadDialog={loadDialog}
+          />
+        </MemoryRouter>
+      )
+    }
+
+    render(<FocusHarness />)
+    const trigger = screen.getByRole('button', { name: 'Otwórz pomoc' })
+
+    await user.click(trigger)
+    await screen.findByRole('alert')
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+    expect(trigger).toHaveFocus()
+
+    await user.click(trigger)
+    await screen.findByRole('alert')
+    await user.click(screen.getByRole('button', { name: 'Zamknij' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+    expect(trigger).toHaveFocus()
   })
 
   it('closes the load error through onOpenChange when Zamknij is chosen', async () => {

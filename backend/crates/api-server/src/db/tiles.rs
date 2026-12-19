@@ -1379,6 +1379,11 @@ const CURRENT_BTS_SITES_SQL: &str = tile_sql!(
 
 // Wave 5 Mapa 2.0 low-zoom BTS density clusters. The layer is current-only,
 // zoom-gated to 5–9 in `tile()` and gated on BTS_MATCH enabled + approved.
+// The `sites` CTE applies the same canonical visibility as `/api/v1/bts`:
+// each derived site needs a valid UKE `network_sites` member OR an active
+// `cell_sites` member while OPENCELLID is enabled + approved. EXISTS keeps
+// member joins from multiplying sites; a cell-only site disappears when
+// OPENCELLID is gated out while a site with a UKE member still clusters.
 // Sites are grouped by stable integer cell keys `floor(lon / cell)` /
 // `floor(lat / cell)` with a zoom-dependent degree cell (0.5° at z5–6, 0.1°
 // at z7–8, 0.01° at z9); the feature sits at the mean coordinate of all sites
@@ -1405,6 +1410,29 @@ const CURRENT_BTS_CLUSTERS_SQL: &str = tile_sql!(
         CROSS JOIN bounds \
         CROSS JOIN cluster_grid cell \
         WHERE bs.location IS NOT NULL \
+          AND ( \
+              EXISTS ( \
+                  SELECT 1 \
+                  FROM bts_site_members m \
+                  JOIN network_sites n ON n.id = m.network_site_id \
+                  WHERE m.site_key = bs.site_key \
+                    AND m.source_key = 'UKE' \
+              ) \
+              OR EXISTS ( \
+                  SELECT 1 \
+                  FROM bts_site_members m \
+                  JOIN cell_sites c ON c.id = m.cell_site_id \
+                  WHERE m.site_key = bs.site_key \
+                    AND m.source_key = 'OPENCELLID' \
+                    AND c.active \
+                    AND EXISTS ( \
+                        SELECT 1 FROM source_catalog opencellid \
+                        WHERE opencellid.key = 'OPENCELLID' \
+                          AND opencellid.enabled \
+                          AND opencellid.license_status = 'approved' \
+                    ) \
+              ) \
+          ) \
           AND ST_DWithin( \
               bs.location, \
               bounds.center, \

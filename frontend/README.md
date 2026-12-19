@@ -103,8 +103,8 @@ tools, and the changelog. The user menu exposes **Pomoc i skróty** and **Co
 nowego**; the About footer and Tools header open the glossary dialog or link to
 `/changelog`. `/changelog` is a lazy AppShell route rendering the static
 newest-first entries from `src/features/changelog/changelog.ts` and is listed
-in `searchStatic` (`/settings` and `/changelog` are listed; `/admin/flags`
-stays absent until that route exists). The dialog is lazily imported so it
+in `searchStatic` (`/settings`, `/changelog`, and the admin-only `/admin/flags`
+are listed now that their routes exist). The dialog is lazily imported so it
 does not add to the entry JS chunk.
 
 ## Environment
@@ -201,7 +201,7 @@ audio is ignored without blocking SSE).
   invalidate the `['notifications']` prefix; SSE alerts refresh both keys.
 - `NotificationBell` is mounted in the `AppShell` and `MapShell` topbars and
   linked from the user menu. It shows the unread badge (capped at `99+`) and
-  accessible label `Powiadomienia (N nieprzeczytanych)` and navigates to
+  accessible label `Powiadomienia: N (N nieprzeczytanych)` and navigates to
   `/notifications`.
 - The lazy `/notifications` `NotificationsPage` (in `searchStatic`) keeps its
   `?status=unread|all|dismissed` tabs and `page` canonicalized through

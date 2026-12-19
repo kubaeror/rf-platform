@@ -26,6 +26,7 @@ import {
   renderWithProviders,
   resetRenderedMapUi,
 } from '@/test/render'
+import { ConfigTestProvider } from '@/test/config'
 
 import { MapAttributionsButton } from './MapAttributions'
 import { MapShellControls } from './MapShellControls'
@@ -203,9 +204,72 @@ describe('MapAttributionsButton', () => {
     ).toBeInTheDocument()
   })
 
+  it('always includes the OpenFreeMap/OpenStreetMap basemap attribution historically with showOsm off', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<MapAttributionsButton />, {
+      mapUi: {
+        asOf: '2026-09-30',
+        filters: { showStations: true, showOsm: false },
+      },
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Atrybucje' }))
+    const panel = screen.getByTestId('map-attributions-panel')
+    const basemap = within(panel).getByTestId('map-attribution-basemap')
+    expect(basemap).toHaveTextContent(
+      '© autorzy OpenStreetMap (ODbL) · OpenFreeMap',
+    )
+    expect(basemap).toHaveTextContent('ODbL')
+    expect(
+      within(basemap).getByRole('link', {
+        name: 'OpenStreetMap — prawa autorskie',
+      }),
+    ).toHaveAttribute('href', 'https://www.openstreetmap.org/copyright')
+    expect(
+      within(basemap).getByRole('link', {
+        name: 'OpenFreeMap — regulamin',
+      }),
+    ).toHaveAttribute('href', 'https://openfreemap.org/tos/')
+    expect(
+      within(panel).queryByTestId('map-attribution-osm'),
+    ).not.toBeInTheDocument()
+    expect(
+      within(panel).getByTestId('map-attribution-uke-registry'),
+    ).toHaveTextContent(BTS_UKE_ATTRIBUTION)
+  })
+
+  it('hides attributions for experimental layers when experimental_map_layers is off', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<MapAttributionsButton />, {
+      mapUi: {
+        filters: {
+          showStations: false,
+          showLinks: false,
+          showNetworkSites: false,
+          showBtsClusters: true,
+          showBtsHeatmap: true,
+          showMaidenheadGrid: true,
+        },
+      },
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Atrybucje' }))
+    const panel = screen.getByTestId('map-attributions-panel')
+    expect(
+      within(panel).getByTestId('map-attribution-basemap'),
+    ).toBeInTheDocument()
+    expect(
+      within(panel).queryByTestId('map-attribution-bts'),
+    ).not.toBeInTheDocument()
+  })
+
   it('shows BTS attribution for clusters and heatmap and hides it historically', async () => {
     const user = userEvent.setup()
-    renderWithProviders(<MapAttributionsButton />)
+    renderWithProviders(
+      <ConfigTestProvider experimentalMapLayers>
+        <MapAttributionsButton />
+      </ConfigTestProvider>,
+    )
 
     await user.click(screen.getByRole('button', { name: 'Atrybucje' }))
     const panel = screen.getByTestId('map-attributions-panel')
@@ -237,6 +301,9 @@ describe('MapAttributionsButton', () => {
         within(panel).queryByTestId('map-attribution-bts'),
       ).not.toBeInTheDocument()
     })
+    expect(
+      within(panel).getByTestId('map-attribution-basemap'),
+    ).toBeInTheDocument()
   })
 
   it('includes both BTS source attributions when only BTS is active', async () => {

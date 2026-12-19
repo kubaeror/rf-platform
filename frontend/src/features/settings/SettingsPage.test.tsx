@@ -4,11 +4,18 @@ import { http, HttpResponse } from 'msw'
 import { toast } from 'sonner'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { AlertStreamBridge } from '@/features/events/AlertStreamBridge'
+import { resetAlertAudioForTests } from '@/features/events/useAlertStream'
 import { PreferencesProvider } from '@/features/preferences/PreferencesProvider'
 import { expectHeadingHierarchy } from '@/test/accessibility'
+import { FakeEventSource } from '@/test/fakeEventSource'
 import { server } from '@/test/msw'
 import { renderApp, renderWithProviders } from '@/test/render'
-import type { SavedMapView, UserPreferences } from '@/types/api'
+import type {
+  AlertStreamEvent,
+  SavedMapView,
+  UserPreferences,
+} from '@/types/api'
 
 import { SettingsPage } from './SettingsPage'
 
@@ -107,6 +114,76 @@ function renderSettings() {
   )
 }
 
+function renderSettingsWithAlertStream() {
+  return renderWithProviders(
+    <>
+      <AlertStreamBridge />
+      <PreferencesProvider>
+        <SettingsPage />
+      </PreferencesProvider>
+    </>,
+    { route: '/settings' },
+  )
+}
+
+function makeAlertEvent(
+  overrides: Partial<AlertStreamEvent> = {},
+): AlertStreamEvent {
+  return {
+    id: 'alert-1',
+    watchdog_id: 'watchdog-1',
+    event_type: 'STATION_NEW',
+    entity_type: 'STATION',
+    entity_id: 'station-1',
+    status: 'PENDING',
+    title: 'Nowa stacja: SP1ABC',
+    created_at: '2026-12-18T01:02:03Z',
+    ...overrides,
+  }
+}
+
+function installMockAudioContext() {
+  const created: MockAudioContext[] = []
+
+  class MockAudioContext {
+    state: 'suspended' | 'running' | 'closed'
+    currentTime = 0.25
+    destination = {}
+    oscillator = {
+      type: 'sine',
+      frequency: { value: 0 },
+      connect: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn(),
+    }
+    gainNode = {
+      gain: {
+        setValueAtTime: vi.fn(),
+        exponentialRampToValueAtTime: vi.fn(),
+      },
+      connect: vi.fn(),
+    }
+    resume = vi.fn(() => {
+      this.state = 'running'
+      return Promise.resolve()
+    })
+    close = vi.fn(() => {
+      this.state = 'closed'
+      return Promise.resolve()
+    })
+    createOscillator = vi.fn(() => this.oscillator)
+    createGain = vi.fn(() => this.gainNode)
+
+    constructor() {
+      this.state = 'suspended'
+      created.push(this)
+    }
+  }
+
+  vi.stubGlobal('AudioContext', MockAudioContext)
+  return { created }
+}
+
 function captureDownloads(): HTMLAnchorElement[] {
   const anchors: HTMLAnchorElement[] = []
   const original = document.createElement.bind(document)
@@ -150,6 +227,7 @@ beforeAll(() => {
 })
 
 beforeEach(() => {
+  resetAlertAudioForTests()
   vi.mocked(toast.success).mockClear()
   vi.mocked(toast.error).mockClear()
   Object.defineProperty(URL, 'createObjectURL', {
@@ -166,8 +244,11 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  resetAlertAudioForTests()
   document.title = 'RF Platform'
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
 })
 
 describe('SettingsPage', () => {
@@ -396,6 +477,43 @@ describe('SettingsPage', () => {
     expect(
       screen.getByRole('link', { name: /przejdź do powiadomień/i }),
     ).toHaveAttribute('href', '/notifications')
+  })
+
+  it('arms audio synchronously when enabling sound and plays a tone for an SSE alert', async () => {
+    FakeEventSource.reset()
+    vi.stubGlobal('EventSource', FakeEventSource)
+    vi.stubEnv('VITE_FIXTURE_MODE', '')
+    const { created } = installMockAudioContext()
+    const fixture = preferencesFixture()
+    server.use(...fixture.handlers)
+    const user = userEvent.setup()
+
+    renderSettingsWithAlertStream()
+
+    const soundCheckbox = await screen.findByRole('checkbox', {
+      name: 'Dźwięk nowego alertu',
+    })
+    expect(soundCheckbox).not.toBeChecked()
+    await waitFor(() => {
+      expect(FakeEventSource.instances).toHaveLength(1)
+    })
+
+    await user.click(soundCheckbox)
+
+    await waitFor(() => {
+      expect(soundCheckbox).toBeChecked()
+      expect(fixture.patches).toEqual([{ sound_enabled: true }])
+    })
+    expect(created).toHaveLength(1)
+    const context = created[0]
+    expect(context.resume).toHaveBeenCalledTimes(1)
+    expect(context.state).toBe('running')
+
+    const source = FakeEventSource.instances[0]
+    act(() => source.emitAlert(makeAlertEvent()))
+    expect(context.createOscillator).toHaveBeenCalledTimes(1)
+    expect(context.oscillator.start).toHaveBeenCalledTimes(1)
+    expect(context.oscillator.stop).toHaveBeenCalledTimes(1)
   })
 
   it('shows Polish load and save errors with retry while keeping fallback defaults', async () => {

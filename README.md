@@ -488,7 +488,8 @@ does not cache API responses, tiles, assets, or fonts, and only falls back to
 - **Allowlist and TTL:** station list/detail/history/diff (7 days; nearby and
   diff 24 h), BTS list/detail (7 days; events 24 h), live repeaters/sondes/
   APRS/mesh-nodes/web-SDRs/summary (24 h max age offline; online fetches always
-  refresh), propagation (6 h), analytics coverage (24 h), open/reference data
+  refresh), propagation (6 h), analytics coverage and derived BTS analytics
+  (`/api/v1/analytics/bts`) (24 h), open/reference data
   (`external-*`, `equipment*`, `numbering-plans`, `satellites*`, `lorawan*`,
   `environment/*`, `broadcast/*`, `amateur/*`, `maritime/*`, `/api/infra/v1/*`,
   `data-sources`) for 7 days. Query parameters are part of the sorted cache key.
@@ -563,8 +564,8 @@ changelog.
 `/changelog` is a lazy AppShell route with a static Polish changelog
 (`src/features/changelog/changelog.ts`) ordered newest first and free of
 internal PR numbers. It is listed in `searchStatic` for all signed-in roles;
-`/settings` is listed as well now that its route exists, while `/admin/flags`
-remains absent until that route exists.
+`/settings` is listed as well now that its route exists, and `/admin/flags` is
+listed for admins only now that its admin route exists.
 The help dialog code is split into its own lazy chunk so the entry JS budget
 stays unchanged.
 
@@ -934,14 +935,15 @@ Git and must never be committed.
   OpenCelliD-only, ambiguous, UKE permits, OpenCelliD cells), top 20 operators
   (with the same UKE operator label as `/api/v1/bts`), match states, member
   sources, location precisions, and the `BTS_MATCH` freshness row (from
-  `source_freshness`/`source_catalog`). `BTS_MATCH` being disabled, pending, or
-  rejected returns HTTP 200 with `gated: true`, zero totals, empty lists, and
-  `freshness: null`; the UI shows an explicit disabled-source empty state
-  instead of an error. When populated it shows seven KPI cards, tables for
-  operators/match states/sources/precision, loading/error/retry states, a link
-  to `/bts`, and full attribution: UKE CC BY 4.0 + OpenCelliD CC BY-SA 4.0
-  (including the exact OpenCelliD notice) with a “warstwa pochodna — szacowane
-  pozycje” note. No raw rows or payloads are exposed.
+  `source_freshness`/`source_catalog`). When either `BTS_MATCH` or `OPENCELLID`
+  is disabled, pending, or rejected, the endpoint returns HTTP 200 with
+  `gated: true`, zero totals, empty lists, and `freshness: null`; the UI shows
+  an explicit disabled-source empty state instead of an error. When populated
+  it shows seven KPI cards, tables for operators/match states/sources/precision,
+  loading/error/retry states, a link to `/bts`, and full attribution: UKE
+  CC BY 4.0 + OpenCelliD CC BY-SA 4.0 (including the exact OpenCelliD notice)
+  with a “warstwa pochodna — szacowane pozycje” note. No raw rows or payloads
+  are exposed.
 - The station detail drawer shows **W pobliżu** for current data: a 5 km
   (bounded 100 m–50 km) cross-reference to OpenCelliD, UKE DAB+/DVB-T, PZK,
   OurAirports, OSM, SIPAM, and EMODnet Human Activities points. Each group is
@@ -978,7 +980,10 @@ Git and must never be committed.
   measure panel, and hides without valid coordinates. The „Zapisz mapę jako
   PNG” button in the map shell captures the rendered canvas with a
   semi-transparent footer containing active-layer attributions from
-  `activeMapAttributions`, a local ISO timestamp, scale bar and north arrow
+  `activeMapAttributions` together with the always-present OpenFreeMap /
+  OpenStreetMap basemap attribution (`© autorzy OpenStreetMap (ODbL) ·
+  OpenFreeMap.`) even when no data layer is active, a local ISO timestamp,
+  scale bar and north arrow
   (optional title), downloads `rf-map-YYYYMMDD-HHMM.png`, and reports
   loading/error toasts. Fixture e2e covers the Maidenhead toggle, a popup with
   context links (fixture network-site point), and a non-empty PNG download with
@@ -1180,7 +1185,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `WATCHDOG_POLL_SECS` | Watchdog matcher interval, default `60`. |
 | `WATCHDOG_DISPATCH_SECS` | Watchdog dispatcher interval, default `10`. |
 | `WATCHDOG_HEALTH_SECS` | Watchdog health-check interval, default `60`. |
-| `PASS_REMINDER_INTERVAL_SECS` | Satellite pass reminder scheduler interval, default `300` (minimum `60`; smaller values fail startup). |
+| `PASS_REMINDER_INTERVAL_SECS` | Satellite pass reminder scheduler interval, default `300` (minimum `60`; smaller values fail startup); also sets the minimum effective reminder lead (`max(configured minutes, interval)`), so `0` alerts on the next run. |
 | `WATCHDOG_MAX_ATTEMPTS` | Delivery retries before an alert is marked `FAILED`, default `5`. |
 | `WATCHDOG_INGEST_STALE_SECS` | Maximum age of the newest successful ingest run before the watchdog alerts, default `3024000` (35 days). |
 | `WATCHDOG_INGEST_RUNNING_MAX_SECS` | Maximum time a `RUNNING` ingest is treated as in progress, default `86400` (24 hours); longer runs alert as stuck. |
@@ -1302,8 +1307,15 @@ converges the extension-function grants: PUBLIC EXECUTE is revoked on
 `public.unaccent(regdictionary, text)` and `public.similarity(text, text)`,
 with guarded role grants matching `scripts/bootstrap-db-roles.sh` (`rf_api`,
 `rf_ingestor`, and `rf_bts_matcher` for `unaccent`; `rf_api` only for
-`similarity`; all other runtime roles denied). No new tables, roles, or
-sequences are introduced.
+`similarity`; all other runtime roles denied). The same migration adds the
+narrowly scoped `queue_watchdog_test_alert(...)` SECURITY DEFINER function used
+by `POST /api/v1/watchdogs/{id}/test` to insert one `TEST` alert event while
+`rf_api`'s direct `alert_events` grant remains `SELECT` plus column-level
+`UPDATE (read_at, dismissed_at)` only; the function pins `search_path = public,
+pg_temp`, validates and bounds its six inputs, verifies the watchdog belongs to
+the supplied user, and returns the new alert id. PUBLIC and every other runtime
+role (including `rf_watchdog`) are denied; EXECUTE is granted only to `rf_api`.
+No new tables, roles, or sequences are introduced.
 The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
 rows, and the `/admin/data-status` worker list has the same 39 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
@@ -1531,8 +1543,11 @@ API_SERVER_BIN=backend/target/debug/api-server \
   ./scripts/backfill-role-smoke.sh
 
 # Start the API as rf_api and exercise login, /auth/me, a station tile, the
-# scanner, and the live summary. The default is a dynamic free loopback port;
-# set ROLE_SMOKE_BIND to pin one, which must then be free.
+# scanner, the live summary, and a CSRF-protected watchdog create -> test
+# alert -> delete write path (the test alert is queued by the rf_api-only
+# SECURITY DEFINER helper introduced in migration 0059). The default is a
+# dynamic free loopback port; set ROLE_SMOKE_BIND to pin one, which must then
+# be free.
 RF_API_DATABASE_URL="$RF_API_DATABASE_URL" REDIS_URL="$REDIS_URL" \
   ./scripts/role-smoke.sh
 ```
@@ -2770,9 +2785,10 @@ The request-log middleware records one row per HTTP request in
 `username`), method, normalized `route` (UUID/numeric/`uke:`/`cell:`
 segments become `:id`; the public feed token in
 `/api/v1/feeds/watchdogs/<token>.atom` is masked as `[redacted]`), redacted
-`query` and sorted unique `query_keys`, `status`, `duration_ms`, optional
-response `Content-Length` as `response_bytes`, trusted-proxy `source_ip`, and
-`User-Agent` truncated to 300 characters. Request bodies, cookies,
+`query` and sorted unique `query_keys` (each key name truncated to 100 characters
+before deduplication and pair rendering), `status`, `duration_ms`,
+optional response `Content-Length` as `response_bytes`, trusted-proxy
+`source_ip`, and `User-Agent` truncated to 300 characters. Request bodies, cookies,
 authorization/CSRF headers, raw feed tokens, and raw values of sensitive query
 keys (`token`/`secret`/`password`/`passcode`/`key`/`auth`/`csrf`/`code`
 substrings or `api_key`) are never stored. `401` responses have no actor;
@@ -3195,12 +3211,15 @@ are omitted, `raw` is never selected, and null-location rows never render.
 `category` and `source` are rejected with `400`. The popup labels every point
 as an **estimated position** and keeps the exact CC BY-SA 4.0 attribution.
 `bts_sites` is the C14b canonical BTS layer: current-only, gated on `BTS_MATCH`
-enabled and licence-approved, visible from zoom 6 (OpenCelliD-only and
-ambiguous sites only at zoom 10+), and capped at 5,000 features; it carries no
-raw rows or licence text, and its React popover fetches detail separately.
+enabled and licence-approved, with OpenCelliD members/cells dropped while
+`OPENCELLID` is gated (so matched sites degrade to UKE-only and OpenCelliD-only
+sites disappear), visible from zoom 6 (OpenCelliD-only and ambiguous sites only
+at zoom 10+), and capped at 5,000 features; it carries no raw rows or licence
+text, and its React popover fetches detail separately.
 `bts_clusters` is the Wave 5 low-zoom density layer over `bts_sites`: it is
-current-only, gated on `BTS_MATCH` enabled/approved, rejects `as_of`,
-`category`, and `source` with `400`, and renders only at zooms 5–9 (outside
+current-only, gated on both `BTS_MATCH` and `OPENCELLID` enabled/approved
+(an empty tile when either source is gated), rejects `as_of`, `category`, and
+`source` with `400`, and renders only at zooms 5–9 (outside
 that range the tile is empty). Points with a location are aggregated into
 zoom-dependent degree cells — 0.5° at z5–6, 0.1° at z7–8, and 0.01° at z9 —
 at their mean coordinate; each feature carries only `count` (an integer),
@@ -3470,12 +3489,12 @@ attempts, or watchdog endpoints.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/v1/me/preferences` | Full `UserPreferences { toast_enabled, sound_enabled, default_map_query, frequency_unit, distance_unit, updated_at }`. When no row exists, returns synthetic defaults (`true`, `false`, `null`, `auto`, `km`) with `updated_at=now()` and writes nothing. |
-| `PATCH` | `/api/v1/me/preferences` | Accepts any subset of the fields; unknown fields and invalid types are `422`. `default_map_query` accepts `null` (clear) or a non-empty map query string ≤ 2000 characters validated with the shared saved-view allowlist (`MAP_SEARCH_PARAM_KEYS`; leading `?`, unknown keys, duplicate keys, empty keys, and explicit empty/whitespace strings are `422 invalid_default_map_query`). Invalid enums return `422 invalid_frequency_unit` / `invalid_distance_unit`. An empty object returns current preferences without writing. Successful PATCH upserts and returns the full preferences. |
+| `PATCH` | `/api/v1/me/preferences` | Accepts any subset of the fields; unknown fields and invalid types are `422`. `default_map_query` accepts `null` (clear) or a non-empty map query string ≤ 2000 characters validated with the shared saved-view allowlist (`MAP_SEARCH_PARAM_KEYS`; leading `?`, unknown keys, duplicate keys, empty keys, and explicit empty/whitespace strings are `422 invalid_default_map_query`). Explicit `null` is accepted only for `default_map_query`; non-nullable `toast_enabled`, `sound_enabled`, `frequency_unit`, and `distance_unit` reject `null` with `422 invalid_toast_enabled` (`toast_enabled must be a boolean`), `invalid_sound_enabled` (`sound_enabled must be a boolean`), `invalid_frequency_unit`, and `invalid_distance_unit` respectively. An empty object `{}` returns current preferences without writing. Successful PATCH upserts and returns the full preferences. |
 
 Frontend: the app shell and map shell topbars include `NotificationBell`
 (`['notifications','unread']`, badge capped at `99+`, aria-label
-`Powiadomienia (N nieprzeczytanych)`, navigates to `/notifications`); the user
-menu also links there. The lazy `/notifications` page renders the unread/all/
+`Powiadomienia: N (N nieprzeczytanych)`, navigates to `/notifications`); the
+user menu also links there. The lazy `/notifications` page renders the unread/all/
 dismissed tabs synced to `?status=` (canonicalized by
 `notificationsSearch.ts`), notification cards with Polish event labels
 (`labelOf('eventType', …)`, including `SATELLITE_PASS`) and actions
@@ -3561,25 +3580,30 @@ RESTRICT`), `satellite_min_elevation_deg` (default 10, 0–90), and
 observer `center_point`, is exclusive with `station_id`, `bts_site_key`,
 `teryt_code`, and frequency targets (`422 satellite_target_conflict`), and must
 reference an existing satellite (`400 satellite_not_found`); clearing the
-satellite target resets the satellite fields to defaults. `event_types`
-accepts `SATELLITE_PASS` (creating or updating a watchdog with a satellite
-target automatically adds `SATELLITE_PASS` when missing), `alert_events_entity_chk`
-accepts `SATELLITE`, and
-`rf_watchdog` receives `SELECT` on `satellites` for TLE predictions (the bot
-never returns or logs TLE lines). Partial index `watchdogs_satellite_idx`
-covers non-null satellite targets.
+satellite target resets the satellite fields to defaults. Target existence is
+validated on create and, on PATCH, only for target fields supplied in the
+payload, so an unchanged target that later disappeared does not block unrelated
+edits. A satellite watchdog allows only `SATELLITE_PASS` in `event_types`
+(other event types return `422 satellite_target_conflict`) and automatically
+adds `SATELLITE_PASS` when the list is omitted/empty; `alert_events_entity_chk`
+accepts `SATELLITE`, and `rf_watchdog` receives `SELECT` on `satellites` for
+TLE predictions (the bot never returns or logs TLE lines). Partial index
+`watchdogs_satellite_idx` covers non-null satellite targets.
 
 The watchdog bot runs a shutdown-aware pass reminder loop every
 `PASS_REMINDER_INTERVAL_SECS` (default 300, minimum 60). For each active owned
 satellite watchdog it computes passes from `now` with the shared
-`rf_engine::satellite_pass` SGP4 math over `max(24h, notify_before + 2h)`,
-selects passes with `aos_at > now` and `aos_at - now <= notify_before_min`,
+`rf_engine::satellite_pass` SGP4 math over `max(24h, effective_lead + 2h)`,
+where the effective reminder lead is `max(configured minutes, scheduler
+interval)` so a configured 0-minute lead still alerts on the next scheduler
+run; it selects passes with `aos_at > now` and `aos_at - now <= effective_lead`,
 skips inactive watchdogs and satellites without usable TLE with a log, and
 inserts `SATELLITE_PASS` alert events (entity type `SATELLITE`, entity id NORAD
 id, Polish title `Przelot <name> za <N> min` or `za chwilę`, safe payload
-without TLE) deduplicated by `sha256(watchdog_id|norad_id|aos_unix)`. Existing
-dispatcher behavior applies: quiet hours and daily digest group these non-TEST
-alerts, while WebPush, SSE, and the notification center work unchanged.
+without TLE) deduplicated by `sha256(watchdog_id|norad_id|aos_bucket)` with a
+5-minute epoch-anchored `aos_bucket`. Existing dispatcher behavior applies:
+quiet hours and daily digest group these non-TEST alerts, while WebPush, SSE,
+and the notification center work unchanged.
 
 The API exports the same pass query as RFC 5545 `.ics` at
 `GET /api/v1/satellites/{norad_id}/passes.ics`: `text/calendar; charset=utf-8`,

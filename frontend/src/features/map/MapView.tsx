@@ -1548,18 +1548,14 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                     action?.addEventListener('click', (clickEvent) => {
                       clickEvent.stopPropagation()
                       popup.remove()
-                      const currentZoom =
-                        typeof instance.getZoom === 'function'
-                          ? instance.getZoom()
-                          : BTS_CLUSTERS_MAX_ZOOM
+                      // Always land on zoom 10 where individual BTS sites
+                      // replace the low-zoom clusters (never jump to z11 from
+                      // a cluster clicked at z9).
                       instance.flyTo({
                         center: [point[0], point[1]],
                         zoom: Math.min(
                           MAP_MAX_ZOOM,
-                          Math.max(
-                            currentZoom + 2,
-                            BTS_CLUSTERS_MAX_ZOOM + 1,
-                          ),
+                          BTS_CLUSTERS_MAX_ZOOM + 1,
                         ),
                       })
                     })

@@ -156,6 +156,8 @@ describe('fixture changes routes', () => {
   it('validates /bts/events filters and paginates results', async () => {
     for (const path of [
       '/api/v1/bts/events?event_type=UNKNOWN',
+      '/api/v1/bts/events?event_type=bts_changed',
+      '/api/v1/bts/events?event_type=Bts_New',
       '/api/v1/bts/events?site_key=office%3A12',
     ]) {
       const response = await fixtureGet(port, path)
@@ -163,6 +165,12 @@ describe('fixture changes routes', () => {
       expect(response.body).toMatchObject({
         error: { code: 'bad_request' },
       })
+    }
+
+    for (const query of ['event_type=', 'event_type=%20%20']) {
+      const response = await fixtureGet(port, `/api/v1/bts/events?${query}`)
+      expect(response.status, query).toBe(200)
+      expect(response.body).toMatchObject({ total: 5 })
     }
 
     const changed = await fixtureGet(

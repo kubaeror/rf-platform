@@ -90,7 +90,9 @@ pub struct Config {
     pub dispatch_interval: Duration,
     /// Health-check interval (`WATCHDOG_HEALTH_SECS`).
     pub health_interval: Duration,
-    /// Satellite pass reminder interval (`PASS_REMINDER_INTERVAL_SECS`).
+    /// Satellite pass reminder interval (`PASS_REMINDER_INTERVAL_SECS`). This
+    /// is also the minimum pass-selection lookahead per tick, so short/zero
+    /// `satellite_notify_before_min` watchdogs remind on the run before AOS.
     pub pass_reminder_interval: Duration,
     /// Delivery retries before an alert is marked failed (`WATCHDOG_MAX_ATTEMPTS`).
     pub max_attempts: u32,

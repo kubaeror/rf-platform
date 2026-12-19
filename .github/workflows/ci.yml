@@ -48,6 +48,11 @@ jobs:
             scripts/check-source-catalog.sh \
             scripts/tests/test-source-catalog.sh \
             scripts/bench-search.sh \
+            scripts/bootstrap-db-roles.sh \
+            scripts/check-db-roles.sh \
+            scripts/check-docs.sh \
+            scripts/role-behavior-smoke.sh \
+            scripts/role-smoke.sh \
             deploy/backup/lib-status.sh
 
       - name: Install native build dependencies

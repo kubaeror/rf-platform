@@ -115,60 +115,193 @@ function getAudioContextConstructor(): AudioContextConstructor | null {
   return typeof AudioContextCtor === 'function' ? AudioContextCtor : null
 }
 
-function closeAudioContext(contextRef: { current: AudioContext | null }): void {
+/**
+ * Shared singleton audio controller. Every alert-stream consumer and the
+ * preference checkboxes talk to this single AudioContext, so the enabling
+ * click itself can arm audio even before the PATCH response flips
+ * `sound_enabled` and the stream hook sees the new preference.
+ */
+let alertAudioContext: AudioContext | null = null
+let alertAudioListenersAttached = false
+let alertAudioGeneration = 0
+
+function closeSharedAudioContext(): void {
+  const context = alertAudioContext
+  alertAudioContext = null
+  if (!context || typeof context.close !== 'function') {
+    return
+  }
+
   try {
-    const context = contextRef.current
-    contextRef.current = null
-    if (context && typeof context.close === 'function') {
-      void Promise.resolve(context.close()).catch(() => {})
-    }
+    void Promise.resolve(context.close()).catch(() => {})
   } catch {
     // Closing audio is best-effort.
   }
 }
 
-/**
- * Create or resume the Web Audio context from inside a user gesture handler
- * (`pointerdown`/`keydown`). Strict autoplay policies only allow audio to
- * start after an interaction, so the context is never created by an SSE
- * alert handler.
- */
-function armAudioContext(contextRef: { current: AudioContext | null }): void {
-  const AudioContextCtor = getAudioContextConstructor()
-  if (AudioContextCtor === null) {
+function handleAlertAudioGesture(): void {
+  armAlertAudio()
+}
+
+function detachAlertAudioListeners(): void {
+  if (!alertAudioListenersAttached) {
     return
   }
+  alertAudioListenersAttached = false
+  if (typeof document === 'undefined') {
+    return
+  }
+  document.removeEventListener('pointerdown', handleAlertAudioGesture)
+  document.removeEventListener('keydown', handleAlertAudioGesture)
+}
 
+function attachAlertAudioListeners(): void {
+  if (alertAudioListenersAttached || typeof document === 'undefined') {
+    return
+  }
+  alertAudioListenersAttached = true
+  document.addEventListener('pointerdown', handleAlertAudioGesture, {
+    passive: true,
+  })
+  document.addEventListener('keydown', handleAlertAudioGesture)
+}
+
+function tryArmSharedAudioContext(): AudioContext | null {
+  const AudioContextCtor = getAudioContextConstructor()
+  if (AudioContextCtor === null) {
+    // Stay armed in case support becomes available; cleanup removes listeners.
+    attachAlertAudioListeners()
+    return null
+  }
+
+  const generation = alertAudioGeneration
   try {
-    let context = contextRef.current
-    if (!context) {
+    let context = alertAudioContext
+    if (!context || context.state === 'closed') {
       context = new AudioContextCtor()
-      contextRef.current = context
+      alertAudioContext = context
     }
 
-    if (context.state === 'suspended') {
-      const resumed = context.resume()
-      if (resumed && typeof resumed.catch === 'function') {
-        void resumed.catch(() => {})
+    if (context.state === 'suspended' && typeof context.resume === 'function') {
+      let resumed: Promise<void> | undefined
+      try {
+        resumed = context.resume()
+      } catch {
+        resumed = undefined
+      }
+
+      if (resumed && typeof resumed.then === 'function') {
+        void resumed.then(
+          () => {
+            if (
+              generation !== alertAudioGeneration ||
+              alertAudioContext !== context
+            ) {
+              return
+            }
+            if (context.state === 'running') {
+              detachAlertAudioListeners()
+            } else {
+              attachAlertAudioListeners()
+            }
+          },
+          () => {
+            if (
+              generation !== alertAudioGeneration ||
+              alertAudioContext !== context
+            ) {
+              return
+            }
+            // Resume failed: keep listening so the next user gesture retries.
+            attachAlertAudioListeners()
+          },
+        )
       }
     }
+
+    if (context.state === 'running') {
+      detachAlertAudioListeners()
+    } else {
+      attachAlertAudioListeners()
+    }
+    return context
   } catch {
-    // Audio is best-effort; missing support and blocked audio stay silent.
+    // Construction/resume failed: stay armed for the next gesture.
+    attachAlertAudioListeners()
+    return null
   }
 }
 
 /**
- * Play a short, quiet Web Audio beep for a new alert only when the context
- * was already armed by a user gesture and is running. Missing support,
+ * Create or resume the shared Web Audio context from inside a user gesture
+ * (`pointerdown`/`keydown`, or synchronously from a preference toggle before
+ * it mutates the preference). Strict autoplay policies only allow audio to
+ * start after an interaction, so SSE alert handlers never create it. Listeners
+ * are only dropped once the context is actually running; a failed or still
+ * suspended arm stays armed for the next gesture.
+ */
+export function armAlertAudio(): void {
+  try {
+    const context = tryArmSharedAudioContext()
+    if (context === null) {
+      return
+    }
+    if (context.state === 'running') {
+      detachAlertAudioListeners()
+    } else {
+      attachAlertAudioListeners()
+    }
+  } catch {
+    attachAlertAudioListeners()
+  }
+}
+
+function activateAlertAudio(): void {
+  if (alertAudioContext?.state === 'closed') {
+    alertAudioContext = null
+  }
+  if (alertAudioContext?.state === 'running') {
+    detachAlertAudioListeners()
+  } else {
+    attachAlertAudioListeners()
+  }
+}
+
+function deactivateAlertAudio(): void {
+  alertAudioGeneration += 1
+  detachAlertAudioListeners()
+  closeSharedAudioContext()
+}
+
+/** Reset the module-level audio singleton between tests. */
+export function resetAlertAudioForTests(): void {
+  deactivateAlertAudio()
+}
+
+/**
+ * Play a short, quiet Web Audio beep for a new alert only when the shared
+ * context was already armed by a user gesture and is running. Missing support,
  * blocked autoplay, and audio errors are silently ignored so SSE handling and
  * query invalidation are never blocked.
  */
-function playAlertSound(
-  contextRef: { current: AudioContext | null },
-): void {
+function playAlertSound(): void {
   try {
-    const context = contextRef.current
-    if (!context || context.state !== 'running') {
+    let context = alertAudioContext
+    if (context?.state === 'closed') {
+      alertAudioContext = null
+      context = null
+    }
+    if (!context) {
+      // Without a context the hook should already be listening; keeping the
+      // listeners attached lets the next gesture create it when supported.
+      if (getAudioContextConstructor() !== null) {
+        attachAlertAudioListeners()
+      }
+      return
+    }
+    if (context.state !== 'running') {
+      // E.g. the browser suspended the context again: re-arm on the next gesture.
+      attachAlertAudioListeners()
       return
     }
 
@@ -213,7 +346,6 @@ export function useAlertStream({
   const seenIdsRef = useRef<Set<string>>(new Set())
   const onOpenRef = useRef(onOpen)
   const preferencesRef = useRef<UserPreferences | null>(null)
-  const audioContextRef = useRef<AudioContext | null>(null)
 
   useEffect(() => {
     onOpenRef.current = onOpen
@@ -234,37 +366,30 @@ export function useAlertStream({
     userId !== null && preferences.data?.sound_enabled === true
 
   // Arm audio only from a user gesture for the current signed-in session.
-  // The first pointerdown/keydown creates/resumes the AudioContext inside the
-  // gesture handler; alerts never create it. Changing user or disabling sound
-  // removes listeners and closes the old context so a new session re-arms.
+  // The shared controller keeps listeners armed until the context is running;
+  // alerts never create it. Changing user, logging out, disabling sound, or
+  // unmounting removes listeners and closes the old context.
   useEffect(() => {
-    let disposed = false
-
-    const handleGesture = () => {
-      if (disposed) {
-        return
-      }
-      document.removeEventListener('pointerdown', handleGesture)
-      document.removeEventListener('keydown', handleGesture)
-      armAudioContext(audioContextRef)
+    if (userId === null || !soundEnabled) {
+      deactivateAlertAudio()
+      return
     }
 
-    if (userId !== null && soundEnabled && typeof document !== 'undefined') {
-      document.addEventListener('pointerdown', handleGesture, {
-        passive: true,
-      })
-      document.addEventListener('keydown', handleGesture)
-    }
+    activateAlertAudio()
 
     return () => {
-      disposed = true
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('pointerdown', handleGesture)
-        document.removeEventListener('keydown', handleGesture)
-      }
-      closeAudioContext(audioContextRef)
+      deactivateAlertAudio()
     }
   }, [soundEnabled, userId])
+
+  // Ensure a context armed from an enabling click (before sound_enabled has
+  // flipped) is still cleaned up if this consumer unmounts in the meantime.
+  useEffect(
+    () => () => {
+      deactivateAlertAudio()
+    },
+    [],
+  )
   const supportsEventSource = typeof EventSource !== 'undefined'
   const fixtureMode = Boolean(import.meta.env.VITE_FIXTURE_MODE)
   const defaultEnabled =
@@ -316,7 +441,7 @@ export function useAlertStream({
       // Preferences default to toast on, sound off while loading/unavailable.
       const currentPreferences = preferencesRef.current
       if (currentPreferences?.sound_enabled === true) {
-        playAlertSound(audioContextRef)
+        playAlertSound()
       }
 
       if (currentPreferences?.toast_enabled !== false) {

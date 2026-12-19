@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentType } from 'react'
+import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react'
 
 import { Button } from '@/components/ui/button'
 
@@ -17,7 +17,12 @@ export const HELP_DIALOG_LOADING_LABEL = 'Ładowanie pomocy…'
 
 function HelpDialogLoadingFallback() {
   return (
-    <span role="status" aria-live="polite" className="sr-only">
+    <span
+      role="status"
+      aria-live="polite"
+      data-help-overlay-open="true"
+      className="sr-only"
+    >
       {HELP_DIALOG_LOADING_LABEL}
     </span>
   )
@@ -52,6 +57,8 @@ export function LazyHelpDialog({
     status: 'loading',
   })
   const [previousOpen, setPreviousOpen] = useState(open)
+  const openerRef = useRef<HTMLElement | null>(null)
+  const wasOpenRef = useRef(false)
 
   // Reopening after a failed chunk import must not show a stale error and a
   // no-op `?`: reset to loading and try the loader again.
@@ -63,6 +70,28 @@ export function LazyHelpDialog({
     }
   }
 
+  // Remember what had focus when help opened so the loading/error fallbacks
+  // (which are not Radix dialogs) can restore it on Escape or Zamknij.
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      const active = document.activeElement
+      openerRef.current =
+        active instanceof HTMLElement && active !== document.body
+          ? active
+          : null
+    }
+    wasOpenRef.current = open
+  }, [open])
+
+  const closeErrorPanel = useCallback(() => {
+    const opener = openerRef.current
+    openerRef.current = null
+    onOpenChange(false)
+    if (opener?.isConnected) {
+      opener.focus()
+    }
+  }, [onOpenChange])
+
   useEffect(() => {
     if (!open || state.status !== 'error') {
       return
@@ -73,14 +102,14 @@ export function LazyHelpDialog({
         return
       }
       event.preventDefault()
-      onOpenChange(false)
+      closeErrorPanel()
     }
 
     window.addEventListener('keydown', handleKeyDown)
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
     }
-  }, [onOpenChange, open, state.status])
+  }, [closeErrorPanel, open, state.status])
 
   useEffect(() => {
     let cancelled = false
@@ -121,6 +150,7 @@ export function LazyHelpDialog({
       <div
         role="alert"
         data-testid="help-load-error"
+        data-help-overlay-open="true"
         className="fixed bottom-4 left-1/2 z-50 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-lg border border-destructive/40 bg-popover px-3 py-2 text-sm text-foreground shadow-lg"
       >
         <span className="min-w-0 break-words">
@@ -146,7 +176,7 @@ export function LazyHelpDialog({
           type="button"
           variant="ghost"
           size="sm"
-          onClick={() => onOpenChange(false)}
+          onClick={closeErrorPanel}
         >
           Zamknij
         </Button>

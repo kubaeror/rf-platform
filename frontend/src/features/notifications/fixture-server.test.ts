@@ -304,6 +304,37 @@ describe('fixture server notifications and preferences', () => {
     )
     expect(unchanged.body).toEqual(updated.body)
 
+    for (const [field, code, message] of [
+      ['toast_enabled', 'invalid_toast_enabled', 'toast_enabled must be a boolean'],
+      ['sound_enabled', 'invalid_sound_enabled', 'sound_enabled must be a boolean'],
+      [
+        'frequency_unit',
+        'invalid_frequency_unit',
+        'frequency_unit must be one of auto, mhz, ghz',
+      ],
+      ['distance_unit', 'invalid_distance_unit', 'distance_unit must be one of km, mi'],
+    ] as const) {
+      const invalidNull = await fixtureFetch(
+        port,
+        'PATCH',
+        '/api/v1/me/preferences',
+        { [field]: null },
+      )
+      expect(invalidNull.status, field).toBe(422)
+      expect(invalidNull.body, field).toMatchObject({
+        error: { code, message },
+      })
+    }
+
+    const noop = await fixtureFetch(
+      port,
+      'PATCH',
+      '/api/v1/me/preferences',
+      {},
+    )
+    expect(noop.status).toBe(200)
+    expect(noop.body).toEqual(updated.body)
+
     const cleared = await fixtureFetch(
       port,
       'PATCH',

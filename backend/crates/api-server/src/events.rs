@@ -13,7 +13,7 @@
 use std::time::Duration;
 
 use sqlx::postgres::{PgConnectOptions, PgListener, PgPoolOptions};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 
 use crate::models::AlertNotification;
@@ -34,12 +34,16 @@ const STABLE_CONNECTION: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 pub struct EventHub {
     tx: broadcast::Sender<AlertNotification>,
+    shutdown_tx: watch::Sender<bool>,
 }
 
 impl EventHub {
     pub fn new(capacity: usize) -> Self {
         let (tx, _) = broadcast::channel(capacity.max(1));
-        Self { tx }
+        // `send_replace` always updates the watch value, even when no SSE
+        // stream is currently subscribed.
+        let (shutdown_tx, _) = watch::channel(false);
+        Self { tx, shutdown_tx }
     }
 
     /// Publish an alert to all current subscribers. A missing subscriber is
@@ -50,6 +54,22 @@ impl EventHub {
 
     pub fn subscribe(&self) -> broadcast::Receiver<AlertNotification> {
         self.tx.subscribe()
+    }
+
+    /// Signal every open SSE stream to finish and prevent new streams from
+    /// staying open. Idempotent; subscribers observe the current state.
+    pub fn shutdown(&self) {
+        self.shutdown_tx.send_replace(true);
+    }
+
+    /// Whether [`EventHub::shutdown`] has been called.
+    pub fn is_shutdown(&self) -> bool {
+        *self.shutdown_tx.borrow()
+    }
+
+    /// Watch sender state for streams that need to end on shutdown.
+    pub fn subscribe_shutdown(&self) -> watch::Receiver<bool> {
+        self.shutdown_tx.subscribe()
     }
 }
 

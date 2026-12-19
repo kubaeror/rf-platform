@@ -599,6 +599,7 @@ mod tests {
             teryt_code: None,
             station_id: None,
             bts_site_key: None,
+            satellite_norad_id: None,
             freq_min_hz: Some(145_000_000),
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],

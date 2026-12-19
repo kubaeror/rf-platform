@@ -2,6 +2,7 @@ import { useId, useMemo, useState } from 'react'
 import { MapPin } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
+import { useAppConfig } from '@/features/config/useAppConfig'
 import { Label } from '@/components/ui/label'
 import {
   Select,
@@ -26,6 +27,7 @@ import { MapFeatureList } from './MapFeatureList'
 import { useMapUiFilters } from './MapUiProvider'
 import type { MapFilters } from './mapUiState'
 import {
+  filterExperimentalLayers,
   LAYER_CATALOG,
   LAYER_CATEGORIES,
   type LayerDefinition,
@@ -51,11 +53,20 @@ function activeLayers(filters: MapFilters): LayerDefinition[] {
 export function MapFeaturePanel({ open, onOpenChange }: MapFeaturePanelProps) {
   const selectId = useId()
   const filters = useMapUiFilters()
+  const { config } = useAppConfig()
+  const experimentalMapLayers = config.features.experimental_map_layers
+  const effectiveFilters = useMemo(
+    () => filterExperimentalLayers(filters, experimentalMapLayers),
+    [filters, experimentalMapLayers],
+  )
   const [layerFilter, setLayerFilter] = useState<string>('all')
   const [selectedFeature, setSelectedFeature] =
     useState<MapFeatureSummary | null>(null)
 
-  const active = useMemo(() => activeLayers(filters), [filters])
+  const active = useMemo(
+    () => activeLayers(effectiveFilters),
+    [effectiveFilters],
+  )
   const activeKeys = useMemo(
     () => new Set(active.map((layer) => layer.key)),
     [active],

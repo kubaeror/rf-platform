@@ -170,11 +170,15 @@ async fn serve() -> anyhow::Result<()> {
     );
 
     let router = app(state.clone());
+    // Once the signal arrives, close open SSE streams before waiting for
+    // graceful shutdown to finish; the hub's broadcast sender never ends on
+    // its own. Cleanup below runs unconditionally after `serve` returns.
+    let graceful_shutdown = graceful_shutdown_with_events(shutdown_signal(), state.events.clone());
     let serve_result = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
+    .with_graceful_shutdown(graceful_shutdown)
     .await;
 
     // Shutdown order matters for the final request-log flush: stop the gauge
@@ -321,6 +325,16 @@ fn validate_admin_credentials(username: &str, password: &str) -> anyhow::Result<
     validate_password(username, password).map_err(|error| anyhow::anyhow!("{error}"))
 }
 
+/// Wait for the shutdown signal, then close SSE streams before axum waits for
+/// graceful shutdown to drain active connections.
+async fn graceful_shutdown_with_events<F>(signal: F, events: api_server::events::EventHub)
+where
+    F: std::future::Future<Output = ()>,
+{
+    signal.await;
+    events.shutdown();
+}
+
 async fn shutdown_signal() {
     let ctrl_c = async {
         tokio::signal::ctrl_c()
@@ -376,5 +390,22 @@ mod tests {
 
         validate_admin_credentials("admin", "twelve chars")
             .expect("a valid bootstrap password must be accepted");
+    }
+
+    #[tokio::test]
+    async fn graceful_shutdown_signals_the_event_hub_after_the_signal() {
+        let hub = api_server::events::EventHub::default();
+        let (signal_tx, signal_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(graceful_shutdown_with_events(
+            async move {
+                let _ = signal_rx.await;
+            },
+            hub.clone(),
+        ));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(!hub.is_shutdown(), "hub must stay open before the signal");
+        signal_tx.send(()).expect("send shutdown signal");
+        task.await.expect("shutdown task");
+        assert!(hub.is_shutdown(), "shutdown must close the event hub");
     }
 }

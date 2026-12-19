@@ -94,6 +94,7 @@ struct CacheState {
 #[derive(Clone)]
 pub struct FlagStore {
     state: Arc<RwLock<CacheState>>,
+    refresh_lock: Arc<tokio::sync::Mutex<()>>,
     ttl: Duration,
 }
 
@@ -115,6 +116,7 @@ impl FlagStore {
                 entry: None,
                 generation: 0,
             })),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             ttl,
         }
     }
@@ -141,7 +143,9 @@ impl FlagStore {
         (elapsed < self.ttl).then_some(entry.snapshot)
     }
 
-    /// Store a snapshot at `now` unless an invalidate happened in between.
+    /// Store a snapshot at `now` unless an invalidate or newer store happened
+    /// in between. A successful write also advances the generation so an
+    /// older in-flight load cannot overwrite this newer snapshot.
     pub fn store_at(&self, snapshot: FlagSnapshot, now: DateTime<Utc>, generation: u64) {
         if let Ok(mut state) = self.state.write()
             && state.generation == generation
@@ -150,6 +154,7 @@ impl FlagStore {
                 snapshot,
                 fetched_at: now,
             });
+            state.generation = state.generation.wrapping_add(1);
         }
     }
 
@@ -176,11 +181,20 @@ impl FlagStore {
     /// Cache-refresh seam: capture the generation before loading and the
     /// cache timestamp only after the load (or fallback) completes, so a slow
     /// database query does not immediately expire the freshly stored snapshot.
+    /// Concurrent cold/expired loads are serialized so only one query runs
+    /// and waiters reuse the fresh snapshot (or fail-open fallback) instead of
+    /// racing to overwrite newer state.
     async fn snapshot_with<F, Fut>(&self, load: F) -> FlagSnapshot
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<FlagSnapshot, sqlx::Error>>,
     {
+        let now = Utc::now();
+        if let Some(snapshot) = self.cached_at(now) {
+            return snapshot;
+        }
+
+        let _refresh_guard = self.refresh_lock.lock().await;
         let now = Utc::now();
         if let Some(snapshot) = self.cached_at(now) {
             return snapshot;
@@ -468,6 +482,95 @@ mod tests {
             store.cached_at(Utc::now()),
             None,
             "generation guard must drop an in-flight load that crossed invalidation"
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_cold_loads_coalesce_and_reuse_the_fresh_snapshot() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let store = FlagStore::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+
+        let first_store = store.clone();
+        let first_calls = Arc::clone(&calls);
+        let first = tokio::spawn(async move {
+            first_store
+                .snapshot_with(|| async move {
+                    first_calls.fetch_add(1, Ordering::SeqCst);
+                    let _ = started_tx.send(());
+                    let _ = release_rx.await;
+                    Ok(snapshot(true, false))
+                })
+                .await
+        });
+        started_rx.await.expect("first cold load started");
+
+        let second_store = store.clone();
+        let second_calls = Arc::clone(&calls);
+        let second = tokio::spawn(async move {
+            second_store
+                .snapshot_with(|| async move {
+                    second_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(snapshot(false, true))
+                })
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "second cold caller must wait for the in-flight load"
+        );
+        assert!(
+            !second.is_finished(),
+            "waiting caller must not return before the load completes"
+        );
+
+        release_tx.send(()).expect("release first cold load");
+        assert_eq!(first.await.expect("first load"), snapshot(true, false));
+        assert_eq!(
+            second.await.expect("second load"),
+            snapshot(true, false),
+            "waiter must reuse the freshly cached snapshot"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "coalesced waiters must not run a second load"
+        );
+    }
+
+    #[tokio::test]
+    async fn slow_fallback_load_cannot_overwrite_a_newer_snapshot() {
+        let store = FlagStore::new();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let task_store = store.clone();
+        let load = tokio::spawn(async move {
+            task_store
+                .snapshot_with(|| async move {
+                    let _ = started_tx.send(());
+                    let _ = release_rx.await;
+                    Err(sqlx::Error::RowNotFound)
+                })
+                .await
+        });
+        started_rx.await.expect("slow fallback load started");
+
+        let newer = Utc::now();
+        store.store_at(snapshot(false, true), newer, store.current_generation());
+        release_tx.send(()).expect("release slow fallback load");
+        assert_eq!(
+            load.await.expect("fallback load task"),
+            FlagSnapshot::default()
+        );
+        assert_eq!(
+            store.cached_at(newer),
+            Some(snapshot(false, true)),
+            "older fallback load must not overwrite a newer stored snapshot"
         );
     }
 

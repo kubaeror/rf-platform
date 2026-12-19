@@ -721,7 +721,11 @@ Verify the release after the first matcher run:
   UKE and/or OpenCelliD provenance sections with the exact licence/attribution;
 - the default-off `bts_sites` MVT returns current, gated points for a Poland
   tile and carries no licence property; licence and attribution come from the
-  detail response and the UI legend;
+  detail response and the UI legend; OpenCelliD members/cells are dropped while
+  `OPENCELLID` is gated (matched sites degrade to `UKE_ONLY`, OpenCelliD-only
+  sites disappear), while the default-off `bts_clusters` MVT and
+  `/api/v1/analytics/bts` require both `BTS_MATCH` and `OPENCELLID` enabled and
+  licence-approved (an empty tile or `gated: true` zero snapshot otherwise);
 - the raw `network_sites` BTS subtotal and active `cell_sites` count are the
   same before and after the matcher run;
 - `/admin/bts` shows the read-only BTS overview (the `BTS_MATCH` source and
@@ -857,7 +861,10 @@ SELECT/INSERT/DELETE without UPDATE/TRUNCATE, `rf_backup` SELECT, explicit
 denials for all other roles and PUBLIC on table and sequence, four read-path
 indexes; no new roles). Request bodies, cookies, auth/CSRF headers, raw feed
 tokens, and raw sensitive query values are never stored; routes are normalized
-and sensitive query values redacted. The server writes batches of 100 rows or
+and sensitive query values redacted. Query key names are truncated to 100
+characters before deduplication and pair rendering, the joined query is capped
+at 1000 characters, and `query_keys` holds at most 30 sorted unique names. The
+server writes batches of 100 rows or
 500 ms over a bounded non-blocking queue and prunes entries older than
 `API_REQUEST_LOG_RETENTION_DAYS` (default 30, clamp 1–365) every 6 hours in
 batches of 10,000; `API_REQUEST_LOG_QUEUE_CAPACITY` defaults to 1024 (clamp
@@ -877,8 +884,13 @@ on `satellites` for TLE pass predictions. Run `scripts/bootstrap-db-roles.sh`
 after the migration and verify with `scripts/check-db-roles.sh`. The API adds
 `GET /api/v1/satellites/{norad_id}/passes.ics` (RFC 5545, CRLF, 75-octet
 folding, no-store) and the watchdog bot runs the pass reminder loop configured
-by `PASS_REMINDER_INTERVAL_SECS`. Deploy the migration before the API so
-`/ready` reports schema 59.
+by `PASS_REMINDER_INTERVAL_SECS`. Satellite watchdogs allow only
+`SATELLITE_PASS` in `event_types` (auto-added when omitted/empty; any other
+type returns `422 satellite_target_conflict`), and PATCH revalidates only the
+target fields supplied in the payload. The effective reminder lead is
+`max(satellite_notify_before_min, PASS_REMINDER_INTERVAL_SECS)` so a configured
+0-minute lead still alerts on the next scheduler run. Deploy the migration
+before the API so `/ready` reports schema 59.
 
 Migration `0054_notification_center.sql` adds the notification center
 read/dismiss timestamps on `alert_events` (existing rows backfilled as read
@@ -895,8 +907,12 @@ before the API so `/ready` reports schema 59. The authenticated API exposes
 `/api/v1/notifications`, `/api/v1/notifications/unread-count`,
 `/api/v1/notifications/{id}/read`, `/api/v1/notifications/read-all`,
 `/api/v1/notifications/{id}/dismiss`, and `/api/v1/me/preferences`; the SPA
-shows the bell in the app/map shell topbars and the lazy `/notifications` page
-with notification preferences.
+shows the bell in the app/map shell topbars (`Powiadomienia: N (N
+nieprzeczytanych)`) and the lazy `/notifications` page with notification
+preferences. Preferences PATCH accepts explicit `null` only for
+`default_map_query` (clear); non-nullable fields reject `null` with `422`
+`invalid_toast_enabled`, `invalid_sound_enabled`, `invalid_frequency_unit`, or
+`invalid_distance_unit`, and `{}` is a no-op.
 
 Migration `0051_realtime_notify.sql` adds the SECURITY INVOKER
 `notify_alert_event()` trigger function and AFTER INSERT / AFTER UPDATE OF
@@ -905,7 +921,17 @@ trigger publishes only the small public alert envelope on `rf_alert_events`
 (no body, payload, dedupe key, or endpoint); PUBLIC EXECUTE is revoked and
 only `rf_api` and `rf_watchdog` receive EXECUTE, with table grants and roles
 unchanged. Run `scripts/bootstrap-db-roles.sh` after the migration to converge
-the function grant. Deploy the migration before the API so `/ready` reports
+the function grant. Migration `0059_alert_notify_bounds.sql` keeps that
+SECURITY INVOKER trigger contract and bounds `entity_id`/`title` with
+`left(..., 128)`/`left(..., 512)`, and adds the narrow `SECURITY DEFINER`
+`queue_watchdog_test_alert(...)` used by `POST /api/v1/watchdogs/{id}/test`
+to validate inputs and ownership and queue one pending `TEST` alert event
+because `rf_api` has no direct `INSERT` on `alert_events`; it pins
+`search_path = public, pg_temp`, PUBLIC and every other runtime role (including
+`rf_watchdog`) are denied, and EXECUTE is granted only to `rf_api`. Migration
+0059 also converges PUBLIC/runtime-role
+EXECUTE grants on the extension `unaccent`/`similarity` functions to the
+bootstrap matrix. Deploy the migration before the API so `/ready` reports
 schema 59.
 
 Migration `0050_webpush_subscriptions.sql` adds the API-owned
@@ -987,11 +1013,11 @@ schema 59 is applied. Then check the dashboard and the API:
   confidence, location deltas, freshness, recent runs). It is admin-only and
   links from `/admin/bts` and the admin user menu.
 
-The watchdog API now accepts **13 event types**: `STATION_NEW`,
+The watchdog API now accepts **14 event types**: `STATION_NEW`,
 `STATION_CHANGED`, `STATION_EXPIRED`, `CHANNEL_NEW`, `CHANNEL_CHANGED`,
-`CHANNEL_EXPIRED`, `REPEATER_NEW`, `REPEATER_CHANGED`, `REPEATER_STATUS`, plus
-`BTS_NEW`, `BTS_CHANGED`, `BTS_MATCH_CHANGED`, and `BTS_EXPIRED`. `TEST` remains
-a trigger-only type and is not selectable. `/watchdogs` groups the four BTS
+`CHANNEL_EXPIRED`, `REPEATER_NEW`, `REPEATER_CHANGED`, `REPEATER_STATUS`,
+`BTS_NEW`, `BTS_CHANGED`, `BTS_MATCH_CHANGED`, `BTS_EXPIRED`, and
+`SATELLITE_PASS`. `TEST` remains a trigger-only type and is not selectable. `/watchdogs` groups the four BTS
 types under **BTS (warstwa pochodna)**. The watchdog scans `bts_site_events` as
 a fourth history stream with its own cursor and builds `BTS_SITE` alerts whose
 deep link is `/bts?site=<site_key>` (for example
@@ -1544,9 +1570,13 @@ To verify the runtime role without deploying it, run `scripts/role-smoke.sh`
 from a host that can reach PostGIS and Redis with `RF_API_DATABASE_URL`,
 `REDIS_URL`, and `API_SERVER_BIN`. It uses a dynamic free loopback port by
 default; set `ROLE_SMOKE_BIND` (for example `127.0.0.1:18080`) to pin one, in
-which case a busy port fails the smoke. `scripts/role-behavior-smoke.sh` and
-`scripts/backfill-role-smoke.sh` add the trigger-path, negative-write,
-`pg_dump`, and scratch-database backfill checks.
+which case a busy port fails the smoke. The smoke also exercises the
+CSRF-protected write path (`rf_csrf` cookie / `x-csrf-token` header): create a
+watchdog (`201`), queue its test alert (`202`, verified `TEST|TEST|PENDING` via
+the `rf_api`-only `queue_watchdog_test_alert` helper), and delete the watchdog
+(`204`). `scripts/role-behavior-smoke.sh` and `scripts/backfill-role-smoke.sh`
+add the trigger-path, negative-write, `pg_dump`, and scratch-database backfill
+checks.
 
 ## 2. Redis
 
@@ -1881,9 +1911,11 @@ the API-owned `feature_flags` table (`rf_api` DML, `rf_backup` SELECT,
 explicit denials for every other service role and PUBLIC, three default-off
 seeded flags, and no new roles or sequences), and `0059_alert_notify_bounds.sql`
 bounds `notify_alert_event()` `entity_id`/`title` to keep every JSON-escaped
-NOTIFY payload under 8 KB and converges PUBLIC/runtime-role EXECUTE grants on
-the extension `unaccent`/`similarity` functions to the bootstrap matrix (no
-new tables, roles, or sequences). The
+NOTIFY payload under 8 KB, converges PUBLIC/runtime-role EXECUTE grants on the
+extension `unaccent`/`similarity` functions to the bootstrap matrix, and adds
+the `queue_watchdog_test_alert(...)` SECURITY DEFINER helper for the watchdog
+`/test` endpoint granted only to `rf_api` (PUBLIC and other runtime roles
+denied; no new tables, roles, or sequences). The
 deploy script
 requires every deploy trigger to return a deployment UUID and waits for each deployment to finish; it never uses
 application status as a success signal. The migration deployment finishing is
@@ -2619,7 +2651,7 @@ configurable below.
 | `WATCHDOG_POLL_SECS` | `60` |
 | `WATCHDOG_DISPATCH_SECS` | `10` |
 | `WATCHDOG_HEALTH_SECS` | `60` |
-| `PASS_REMINDER_INTERVAL_SECS` | Satellite pass reminder loop interval, default `300`; values below `60` fail startup |
+| `PASS_REMINDER_INTERVAL_SECS` | Satellite pass reminder loop interval, default `300`; values below `60` fail startup; also sets the minimum effective reminder lead (`max(configured minutes, interval)`), so `0` alerts on the next run |
 | `WATCHDOG_MAX_ATTEMPTS` | `5` |
 | `WATCHDOG_INGEST_STALE_SECS` | `3024000` (35 days) |
 | `WATCHDOG_INGEST_RUNNING_MAX_SECS` | `86400` (24 hours); longer `RUNNING` ingests alert as stuck |

@@ -3,14 +3,15 @@ import type { Map as MapLibreMap } from 'maplibre-gl'
 import { scaleBarForZoom } from '@/lib/geo'
 
 export interface MapSnapshotOptions {
-  /** Active-layer attribution strings from `activeMapAttributions`. */
+  /** Attribution strings from `activeMapAttributions` (basemap always first). */
   attributions: string[]
   title?: string
   /** Optional clock override for deterministic tests. */
   now?: Date
 }
 
-const FALLBACK_ATTRIBUTION = '© autorzy OpenStreetMap (ODbL)'
+const FALLBACK_ATTRIBUTION =
+  '© autorzy OpenStreetMap (ODbL) · OpenFreeMap'
 const SNAPSHOT_BAR_BACKGROUND = 'rgba(15, 23, 42, 0.78)'
 const SNAPSHOT_TEXT_COLOR = 'rgba(248, 250, 252, 1)'
 const RENDER_FALLBACK_MS = 500

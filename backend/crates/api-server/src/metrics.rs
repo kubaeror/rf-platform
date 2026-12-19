@@ -1,10 +1,11 @@
 //! Prometheus metrics endpoint, HTTP middleware, and database gauges.
 //!
-//! `GET /metrics` is mounted on the public router but is fail-closed: it
-//! returns `404` when `METRICS_ENABLED=false` or `METRICS_BEARER_TOKEN` is
-//! missing/empty, `405` for non-GET methods (including `HEAD`), and `401`
-//! unless the request carries `Authorization: Bearer <token>` (constant-time
-//! byte comparison). The endpoint renders Prometheus text format 0.0.4 with
+//! `GET /metrics` is mounted on the public router but is fail-closed: every
+//! method returns `404` when `METRICS_ENABLED=false` or
+//! `METRICS_BEARER_TOKEN` is missing/empty, then non-GET methods (including
+//! `HEAD`) return `405`, and requests without the exact
+//! `Authorization: Bearer <token>` (constant-time byte comparison) return
+//! `401`. The endpoint renders Prometheus text format 0.0.4 with
 //! `Cache-Control: no-store`.
 //!
 //! The HTTP middleware observes every response except `/metrics` itself and
@@ -142,23 +143,38 @@ impl RouteLabelTracker {
     }
 }
 
+struct GaugeCacheState {
+    last_attempt: Option<DateTime<Utc>>,
+    /// Incremented when an in-flight refresh attempt finishes (including when
+    /// it is cancelled by the scrape timeout). Waiters compare this to decide
+    /// whether another refresh completed while they waited on `refresh_lock`.
+    epoch: u64,
+}
+
 struct GaugeCache {
-    last_attempt: Mutex<Option<DateTime<Utc>>>,
+    state: Mutex<GaugeCacheState>,
     refresh_lock: AsyncMutex<()>,
 }
 
 impl GaugeCache {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(GaugeCacheState {
+                last_attempt: None,
+                epoch: 0,
+            }),
+            refresh_lock: AsyncMutex::new(()),
+        }
+    }
+
     /// Whether the cache is still fresh at the injected clock time. A clock
-    /// rollback (negative elapsed) is treated as stale so it cannot pin the
-    /// cache indefinitely.
+    /// rollback (negative elapsed) is stale so it cannot pin the cache; the
+    /// refresh path then overwrites the timestamp with the rolled-back clock.
     fn is_fresh(&self, now: DateTime<Utc>) -> bool {
-        // A clock rollback (negative elapsed) is stale here; the refresh path
-        // then clamps its effective timestamp to the monotonic max of `now`
-        // and the last attempt so concurrent stale scrapes cannot regress it.
-        let Ok(last) = self.last_attempt.lock() else {
+        let Ok(state) = self.state.lock() else {
             return true;
         };
-        last.is_some_and(|previous| {
+        state.last_attempt.is_some_and(|previous| {
             now.signed_duration_since(previous)
                 .to_std()
                 .is_ok_and(|elapsed| elapsed < GAUGE_CACHE_TTL)
@@ -166,13 +182,36 @@ impl GaugeCache {
     }
 
     fn mark_attempt(&self, now: DateTime<Utc>) {
-        if let Ok(mut last) = self.last_attempt.lock() {
-            *last = Some(now);
+        if let Ok(mut state) = self.state.lock() {
+            state.last_attempt = Some(now);
         }
     }
 
+    #[cfg(test)]
     fn latest_attempt(&self) -> Option<DateTime<Utc>> {
-        self.last_attempt.lock().ok().and_then(|last| *last)
+        self.state.lock().ok().and_then(|state| state.last_attempt)
+    }
+
+    fn epoch(&self) -> u64 {
+        self.state.lock().map(|state| state.epoch).unwrap_or(0)
+    }
+
+    fn finish_attempt(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.epoch = state.epoch.wrapping_add(1);
+        }
+    }
+}
+
+/// Marks a refresh attempt complete even if its future is dropped by the
+/// scrape timeout, so waiters queued on the lock skip a duplicate refresh.
+struct GaugeAttemptGuard<'a> {
+    cache: &'a GaugeCache,
+}
+
+impl Drop for GaugeAttemptGuard<'_> {
+    fn drop(&mut self) {
+        self.cache.finish_attempt();
     }
 }
 
@@ -186,10 +225,7 @@ impl MetricsState {
         Self {
             handle,
             route_labels: Arc::new(Mutex::new(RouteLabelTracker::new(limit))),
-            gauge_cache: Arc::new(GaugeCache {
-                last_attempt: Mutex::new(None),
-                refresh_lock: AsyncMutex::new(()),
-            }),
+            gauge_cache: Arc::new(GaugeCache::new()),
             gauge_refresh_enabled: true,
             gauge_refresh_timeout: GAUGE_REFRESH_TIMEOUT,
         }
@@ -226,8 +262,8 @@ impl MetricsState {
     /// running queries so a database outage does not turn every scrape into a
     /// fresh burst of failing queries.
     pub async fn refresh_gauges_if_stale(&self, pool: &PgPool, now: DateTime<Utc>) {
-        self.refresh_gauges_with(now, |effective_now| async move {
-            refresh_gauges_at(pool, effective_now).await
+        self.refresh_gauges_with(now, |attempt_at| async move {
+            refresh_gauges_at(pool, attempt_at).await
         })
         .await;
     }
@@ -237,23 +273,29 @@ impl MetricsState {
         F: FnOnce(DateTime<Utc>) -> Fut,
         Fut: std::future::Future<Output = ()>,
     {
-        if !self.gauge_refresh_enabled || self.gauge_cache.is_fresh(now) {
+        if !self.gauge_refresh_enabled {
+            return;
+        }
+        // Capture the completion epoch before the freshness check so a refresh
+        // that finishes while this scrape waits behind it is detected even
+        // when our timestamp is older than the cached one (clock rollback).
+        let observed_epoch = self.gauge_cache.epoch();
+        if self.gauge_cache.is_fresh(now) {
             return;
         }
         let _guard = self.gauge_cache.refresh_lock.lock().await;
-        // Re-check after waiting with a monotonic timestamp: a concurrent
-        // scrape may have refreshed at a newer time while this call waited
-        // behind the lock, and an older captured clock must not trigger a
-        // duplicate query burst or move the cache timestamp backwards.
-        let effective_now = self
-            .gauge_cache
-            .latest_attempt()
-            .map_or(now, |last| last.max(now));
-        if self.gauge_cache.is_fresh(effective_now) {
+        // Only one queued waiter needs to refresh; skip if another attempt
+        // completed while waiting. Otherwise record this attempt at the
+        // actual (possibly rolled-back) clock time and refresh, overwriting
+        // the old timestamp.
+        if self.gauge_cache.epoch() != observed_epoch {
             return;
         }
-        self.gauge_cache.mark_attempt(effective_now);
-        refresh(effective_now).await;
+        self.gauge_cache.mark_attempt(now);
+        let _attempt_guard = GaugeAttemptGuard {
+            cache: &self.gauge_cache,
+        };
+        refresh(now).await;
     }
 }
 
@@ -401,19 +443,21 @@ fn metrics_method_not_allowed() -> Response {
 }
 
 /// `GET /metrics` handler. Mounted on the public router outside auth/CSRF.
-/// Non-GET methods (including `HEAD`) are rejected with `405` rather than
-/// executed through axum's implicit GET-for-HEAD fallback.
+/// Disabled/unconfigured metrics return `404` for every method first; once a
+/// token is configured, non-GET methods (including `HEAD`) are rejected with
+/// `405` before auth so axum's implicit GET-for-HEAD fallback cannot execute
+/// the handler.
 pub async fn metrics_handler(
     State(state): State<AppState>,
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    if method != Method::GET {
-        return metrics_method_not_allowed();
-    }
     let Some(expected_token) = state.config.metrics_token() else {
         return metrics_not_found();
     };
+    if method != Method::GET {
+        return metrics_method_not_allowed();
+    }
     if !bearer_token_matches(headers.get(AUTHORIZATION), expected_token) {
         return unauthorized_response();
     }
@@ -721,10 +765,7 @@ mod tests {
     fn gauge_cache_freshness_uses_injected_clock_with_15s_ttl() {
         use chrono::TimeZone;
 
-        let cache = GaugeCache {
-            last_attempt: Mutex::new(None),
-            refresh_lock: AsyncMutex::new(()),
-        };
+        let cache = GaugeCache::new();
         let now = Utc
             .with_ymd_and_hms(2026, 12, 18, 12, 0, 0)
             .single()
@@ -743,6 +784,93 @@ mod tests {
             !cache.is_fresh(now - chrono::Duration::seconds(1)),
             "clock rollback must not pin the cache"
         );
+    }
+
+    #[tokio::test]
+    async fn gauge_cache_rollback_refreshes_and_overwrites_timestamp() {
+        use chrono::TimeZone;
+        use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+
+        let handle = install_recorder().expect("install recorder");
+        let state = MetricsState::new(handle);
+        let t0 = Utc
+            .with_ymd_and_hms(2026, 12, 18, 12, 0, 0)
+            .single()
+            .expect("timestamp");
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen_at = Arc::new(AtomicI64::new(0));
+        let first_calls = Arc::clone(&calls);
+        state
+            .refresh_gauges_with(t0, |at| async move {
+                first_calls.fetch_add(1, Ordering::SeqCst);
+                let _ = at;
+            })
+            .await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(state.gauge_cache.latest_attempt(), Some(t0));
+
+        // Rolling the clock back makes the cache immediately stale.
+        let rolled_back = t0 - chrono::Duration::seconds(5);
+        assert!(state.gauge_cache.is_fresh(t0));
+        assert!(!state.gauge_cache.is_fresh(rolled_back));
+
+        let rollback_calls = Arc::clone(&calls);
+        let rollback_at = Arc::clone(&seen_at);
+        state
+            .refresh_gauges_with(rolled_back, |at| async move {
+                rollback_calls.fetch_add(1, Ordering::SeqCst);
+                rollback_at.store(at.timestamp(), Ordering::SeqCst);
+            })
+            .await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "rollback must trigger a refresh"
+        );
+        assert_eq!(
+            seen_at.load(Ordering::SeqCst),
+            rolled_back.timestamp(),
+            "refresh queries must use the rolled-back clock"
+        );
+        assert_eq!(
+            state.gauge_cache.latest_attempt(),
+            Some(rolled_back),
+            "rollback refresh must overwrite the cached timestamp"
+        );
+
+        // Freshness now follows the rolled-back timestamp, not the old one.
+        let fresh = rolled_back + chrono::Duration::seconds(14);
+        let fresh_calls = Arc::clone(&calls);
+        state
+            .refresh_gauges_with(fresh, |_at| async move {
+                fresh_calls.fetch_add(1, Ordering::SeqCst);
+            })
+            .await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "cache must stay fresh for 15s after the rolled-back refresh"
+        );
+        assert!(
+            !state
+                .gauge_cache
+                .is_fresh(rolled_back + chrono::Duration::seconds(15))
+        );
+
+        let expired = rolled_back + chrono::Duration::seconds(15);
+        let expired_calls = Arc::clone(&calls);
+        state
+            .refresh_gauges_with(expired, |_at| async move {
+                expired_calls.fetch_add(1, Ordering::SeqCst);
+            })
+            .await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            3,
+            "15s after the rolled-back attempt must refresh again"
+        );
+        assert_eq!(state.gauge_cache.latest_attempt(), Some(expired));
     }
 
     #[test]

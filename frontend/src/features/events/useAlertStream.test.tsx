@@ -15,7 +15,7 @@ import { FakeEventSource } from '@/test/fakeEventSource'
 import { server } from '@/test/msw'
 import type { AlertStreamEvent, AuthUser } from '@/types/api'
 
-import { useAlertStream } from './useAlertStream'
+import { resetAlertAudioForTests, useAlertStream } from './useAlertStream'
 
 const toastMock = vi.hoisted(() => ({
   info: vi.fn(),
@@ -86,6 +86,7 @@ function createQueryClient() {
 }
 
 beforeEach(() => {
+  resetAlertAudioForTests()
   FakeEventSource.reset()
   toastMock.info.mockClear()
   toastMock.success.mockClear()
@@ -95,6 +96,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  resetAlertAudioForTests()
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
   vi.restoreAllMocks()
@@ -478,6 +480,7 @@ describe('useAlertStream notification preferences', () => {
     options: {
       initialState?: 'suspended' | 'running'
       resumeRejects?: boolean
+      resumeResults?: Array<'running' | 'suspended' | 'reject'>
       throwOnCreate?: boolean
     } = {},
   ) {
@@ -502,10 +505,16 @@ describe('useAlertStream notification preferences', () => {
         connect: vi.fn(),
       }
       resume = vi.fn(() => {
-        if (options.resumeRejects) {
+        const result = options.resumeResults?.shift()
+        if (
+          result === 'reject' ||
+          (result === undefined && options.resumeRejects)
+        ) {
           return Promise.reject(new Error('audio blocked'))
         }
-        this.state = 'running'
+        if (result !== 'suspended') {
+          this.state = 'running'
+        }
         return Promise.resolve()
       })
       close = vi.fn(() => {
@@ -680,6 +689,66 @@ describe('useAlertStream notification preferences', () => {
     expect(toastMock.info).not.toHaveBeenCalled()
   })
 
+  it('keeps gesture listeners armed when resume rejects or stays suspended, then retries on the next gesture', async () => {
+    server.use(
+      http.get('/api/v1/me/preferences', () =>
+        preferencesResponse({ toast_enabled: false, sound_enabled: true }),
+      ),
+    )
+    const { created } = installMockAudioContext({
+      initialState: 'suspended',
+      resumeResults: ['reject', 'suspended', 'running'],
+    })
+    const queryClient = createQueryClient()
+    const authState: AuthState = { user: USER }
+
+    renderHook(() => useAlertStream(), {
+      wrapper: makeWrapper(queryClient, authState),
+    })
+    await waitForPreferences(queryClient)
+    const source = FakeEventSource.instances[0]
+
+    await act(async () => {
+      document.dispatchEvent(new Event('pointerdown'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(created).toHaveLength(1)
+    const context = created[0]
+    expect(context.resume).toHaveBeenCalledTimes(1)
+    expect(context.state).toBe('suspended')
+
+    // Listener stayed armed after the rejected resume; the next gesture retries
+    // and still keeps listening because the context remains suspended.
+    await act(async () => {
+      document.dispatchEvent(new Event('keydown'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(context.resume).toHaveBeenCalledTimes(2)
+    expect(context.state).toBe('suspended')
+
+    await act(async () => {
+      document.dispatchEvent(new Event('pointerdown'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(context.resume).toHaveBeenCalledTimes(3)
+    expect(context.state).toBe('running')
+
+    // Once running, listeners are dropped: later gestures do not resume again.
+    await act(async () => {
+      document.dispatchEvent(new Event('keydown'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(context.resume).toHaveBeenCalledTimes(3)
+
+    act(() => source.emitAlert(makeAlert()))
+    expect(context.createOscillator).toHaveBeenCalledTimes(1)
+    expect(context.oscillator.start).toHaveBeenCalledTimes(1)
+  })
+
   it('does not arm listeners, create or play audio when sound_enabled is false', async () => {
     server.use(
       http.get('/api/v1/me/preferences', () =>
@@ -775,6 +844,125 @@ describe('useAlertStream notification preferences', () => {
       document.dispatchEvent(new Event('keydown'))
     })
     expect(created).toHaveLength(2)
+  })
+
+  it('closes the context and removes still-armed listeners when AuthProvider logs the user out', async () => {
+    server.use(
+      http.get('/api/v1/me/preferences', () =>
+        preferencesResponse({ toast_enabled: false, sound_enabled: true }),
+      ),
+    )
+    const { created } = installMockAudioContext({
+      initialState: 'suspended',
+      resumeRejects: true,
+    })
+    const queryClient = createQueryClient()
+    FakeEventSource.reset()
+
+    function useProbe() {
+      return { stream: useAlertStream(), auth: useAuth() }
+    }
+
+    const { result } = renderHook(useProbe, {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={['/']}>
+            <AuthProvider>{children}</AuthProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      ),
+    })
+
+    await waitForPreferences(queryClient)
+    await waitFor(() => {
+      expect(result.current.auth.user).not.toBeNull()
+    })
+    expect(FakeEventSource.instances).toHaveLength(1)
+
+    await act(async () => {
+      document.dispatchEvent(new Event('pointerdown'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(created).toHaveLength(1)
+    const context = created[0]
+    expect(context.state).toBe('suspended')
+    expect(context.resume).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      await result.current.auth.logout()
+    })
+
+    expect(result.current.auth.user).toBeNull()
+    expect(context.close).toHaveBeenCalledTimes(1)
+    expect(context.state).toBe('closed')
+
+    // Logout removed the retained gesture listeners: no further arm attempts.
+    await act(async () => {
+      document.dispatchEvent(new Event('pointerdown'))
+      document.dispatchEvent(new Event('keydown'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(created).toHaveLength(1)
+    expect(context.resume).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes the context and removes still-armed listeners when sound is disabled', async () => {
+    server.use(
+      http.get('/api/v1/me/preferences', () =>
+        preferencesResponse({ toast_enabled: false, sound_enabled: true }),
+      ),
+    )
+    const { created } = installMockAudioContext({
+      initialState: 'suspended',
+      resumeRejects: true,
+    })
+    const queryClient = createQueryClient()
+    const authState: AuthState = { user: USER }
+
+    renderHook(() => useAlertStream(), {
+      wrapper: makeWrapper(queryClient, authState),
+    })
+    await waitForPreferences(queryClient)
+    const source = FakeEventSource.instances[0]
+
+    await act(async () => {
+      document.dispatchEvent(new Event('pointerdown'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(created).toHaveLength(1)
+    const context = created[0]
+    expect(context.state).toBe('suspended')
+
+    await act(async () => {
+      queryClient.setQueryData(['me', 'preferences'], {
+        toast_enabled: false,
+        sound_enabled: false,
+        default_map_query: null,
+        frequency_unit: 'auto',
+        distance_unit: 'km',
+        updated_at: '2026-12-14T12:30:00Z',
+      })
+      await Promise.resolve()
+    })
+
+    await waitFor(() => {
+      expect(context.close).toHaveBeenCalledTimes(1)
+    })
+    expect(context.state).toBe('closed')
+
+    // Disabling sound dropped the listener that was retained after failure.
+    await act(async () => {
+      document.dispatchEvent(new Event('pointerdown'))
+      document.dispatchEvent(new Event('keydown'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(created).toHaveLength(1)
+    expect(context.resume).toHaveBeenCalledTimes(1)
+    expect(() => act(() => source.emitAlert(makeAlert()))).not.toThrow()
   })
 
   it('removes armed gesture listeners and closes the context on unmount', async () => {

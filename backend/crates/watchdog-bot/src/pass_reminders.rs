@@ -3,7 +3,11 @@
 //! Loads active owned watchdogs with a satellite target, computes upcoming
 //! passes from the shared `rf_engine::satellite_pass` math, and inserts one
 //! `SATELLITE_PASS` alert event for each pass entering the configured
-//! `notify_before` window. Deduplication is keyed by
+//! `notify_before` window. Pass selection uses an effective lookahead of
+//! `max(notify_before_min, pass_reminder_interval)` so a short lead (including
+//! `notify_before_min = 0`) still catches every pass on the scheduler tick
+//! before AOS instead of skipping past it between ticks. Deduplication is
+//! keyed by
 //! `sha256(watchdog_id|norad_id|aos_epoch_bucket)` with a 5-minute epoch-
 //! anchored bucket, so repeated runs whose SGP4 sampling phase shifts the
 //! interpolated AOS by sub-second/second amounts across a second boundary stay
@@ -106,24 +110,46 @@ impl std::fmt::Debug for SatelliteWatchdogRow {
     }
 }
 
-/// Prediction window in whole hours: `max(24h, notify_before + 2h)`.
+/// Prediction window in whole hours: `max(24h, lead + 2h)`.
 pub fn reminder_window_hours(notify_before_min: i16) -> i32 {
     24.max((i32::from(notify_before_min) + 120 + 59) / 60)
 }
 
-/// Returns the passes whose AOS is still in the future and within the reminder
-/// lead time as of `now`. Malformed TLEs or invalid arguments yield no passes.
-pub fn upcoming_reminder_passes(
+/// Prediction window for an arbitrary lead duration (rounded up to whole
+/// minutes), keeping the same `max(24h, lead + 2h)` bound as
+/// [`reminder_window_hours`].
+fn prediction_window_hours_for_lead(lead: Duration) -> i32 {
+    let lead_minutes = (lead.num_seconds().max(0) + 59) / 60;
+    let hours = (lead_minutes.saturating_add(120 + 59)) / 60;
+    i32::try_from(hours.max(24)).unwrap_or(i32::MAX)
+}
+
+/// Effective pass-selection lookahead for one scheduler tick.
+///
+/// The tick period is a lower bound so `notify_before_min = 0` (or any lead
+/// shorter than the tick interval) reminds on the scheduled run before AOS
+/// rather than missing the pass between two ticks.
+pub fn effective_reminder_lead(
+    notify_before_min: i16,
+    pass_reminder_interval: Duration,
+) -> Duration {
+    Duration::minutes(i64::from(notify_before_min)).max(pass_reminder_interval)
+}
+
+/// Returns the passes whose AOS is still in the future and within the explicit
+/// `lead` as of `now`. A zero or negative lead selects no passes; malformed
+/// TLEs or invalid arguments yield no passes.
+pub fn upcoming_reminder_passes_with_lead(
     tle: SatelliteTle<'_>,
     observer: Observer,
     now: DateTime<Utc>,
     min_elevation_deg: i16,
-    notify_before_min: i16,
+    lead: Duration,
 ) -> Vec<SatellitePass> {
-    if !(0..=180).contains(&notify_before_min) || !(0..=90).contains(&min_elevation_deg) {
+    if !(0..=90).contains(&min_elevation_deg) || lead < Duration::zero() {
         return Vec::new();
     }
-    let hours = reminder_window_hours(notify_before_min);
+    let hours = prediction_window_hours_for_lead(lead);
     compute_passes(
         tle,
         observer,
@@ -133,10 +159,32 @@ pub fn upcoming_reminder_passes(
         PASS_REMINDER_LIMIT,
     )
     .into_iter()
-    .filter(|pass| {
-        pass.aos_at > now && pass.aos_at - now <= Duration::minutes(i64::from(notify_before_min))
-    })
+    .filter(|pass| pass.aos_at > now && pass.aos_at - now <= lead)
     .collect()
+}
+
+/// Returns the passes whose AOS is still in the future and within the
+/// configured `notify_before` minutes as of `now`. This pure wrapper keeps the
+/// historical lead semantics; the scheduler passes its effective
+/// `max(notify_before, tick interval)` lead to
+/// [`upcoming_reminder_passes_with_lead`].
+pub fn upcoming_reminder_passes(
+    tle: SatelliteTle<'_>,
+    observer: Observer,
+    now: DateTime<Utc>,
+    min_elevation_deg: i16,
+    notify_before_min: i16,
+) -> Vec<SatellitePass> {
+    if !(0..=180).contains(&notify_before_min) {
+        return Vec::new();
+    }
+    upcoming_reminder_passes_with_lead(
+        tle,
+        observer,
+        now,
+        min_elevation_deg,
+        Duration::minutes(i64::from(notify_before_min)),
+    )
 }
 
 /// Polish alert title: `Przelot <name> za <N> min`, or `za chwilę` under a
@@ -236,6 +284,13 @@ pub async fn run_pass_reminders_with_shutdown(
     now: DateTime<Utc>,
     shutdown: &watch::Receiver<bool>,
 ) -> anyhow::Result<usize> {
+    let tick_interval = Duration::from_std(config.pass_reminder_interval).unwrap_or_else(|_| {
+        tracing::warn!(
+            "PASS_REMINDER_INTERVAL_SECS exceeds chrono duration range; clamping lookahead"
+        );
+        Duration::days(365)
+    });
+
     let watchdogs: Vec<SatelliteWatchdogRow> = sqlx::query_as(SATELLITE_WATCHDOG_SQL)
         .fetch_all(pool)
         .await
@@ -290,7 +345,9 @@ pub async fn run_pass_reminders_with_shutdown(
             .map(str::to_string)
             .unwrap_or_else(|| norad_id.to_string());
 
-        let passes = upcoming_reminder_passes(
+        let effective_lead =
+            effective_reminder_lead(watchdog.satellite_notify_before_min, tick_interval);
+        let passes = upcoming_reminder_passes_with_lead(
             SatelliteTle::new(tle_line1, tle_line2),
             Observer {
                 lat: center_lat,
@@ -298,7 +355,7 @@ pub async fn run_pass_reminders_with_shutdown(
             },
             now,
             watchdog.satellite_min_elevation_deg,
-            watchdog.satellite_notify_before_min,
+            effective_lead,
         );
 
         for pass in passes {
@@ -409,6 +466,63 @@ mod tests {
         );
         assert_eq!(reminder_window_hours(15), 24);
         assert_eq!(reminder_window_hours(180), 24);
+    }
+
+    #[test]
+    fn lead_lookahead_selects_passes_with_zero_and_short_leads() {
+        let tle = SatelliteTle::new(ISS_LINE1, ISS_LINE2);
+        let pass = upcoming_reminder_passes(tle, warsaw(), utc(2008, 9, 20, 18, 10, 0), 10, 15)
+            .into_iter()
+            .next()
+            .expect("known ISS pass");
+        let aos = pass.aos_at;
+        let tick = Duration::seconds(300);
+
+        assert_eq!(effective_reminder_lead(0, tick), tick);
+        assert_eq!(effective_reminder_lead(1, tick), tick);
+        assert_eq!(effective_reminder_lead(15, tick), Duration::minutes(15));
+
+        // A zero pure lead selects nothing; the scheduler combines it with the
+        // tick interval so the pass is caught 30 seconds before AOS.
+        let before = aos - Duration::seconds(30);
+        assert!(
+            upcoming_reminder_passes_with_lead(tle, warsaw(), before, 10, Duration::zero())
+                .is_empty()
+        );
+        let selected = upcoming_reminder_passes_with_lead(tle, warsaw(), before, 10, tick);
+        assert_eq!(selected.len(), 1);
+        assert!(selected[0].aos_at > before);
+
+        // A one-minute watchdog lead 90 seconds before AOS is outside the pure
+        // lead but inside the minimum 300-second tick lookahead.
+        let earlier = aos - Duration::seconds(90);
+        assert!(
+            upcoming_reminder_passes_with_lead(tle, warsaw(), earlier, 10, Duration::minutes(1))
+                .is_empty()
+        );
+        let selected = upcoming_reminder_passes_with_lead(tle, warsaw(), earlier, 10, tick);
+        assert_eq!(selected.len(), 1);
+        assert!(selected[0].aos_at > earlier);
+
+        // AOS is never reminded at or after the pass start, even with a wide
+        // lead, and negative leads select nothing. Shift past AOS because the
+        // interpolated AOS grid phase has sub-second jitter between runs.
+        let after = aos + Duration::seconds(30);
+        assert!(upcoming_reminder_passes_with_lead(tle, warsaw(), after, 10, tick).is_empty());
+        assert!(
+            upcoming_reminder_passes_with_lead(
+                tle,
+                warsaw(),
+                after + Duration::seconds(60),
+                10,
+                tick
+            )
+            .is_empty()
+        );
+        assert!(
+            upcoming_reminder_passes_with_lead(tle, warsaw(), before, 10, Duration::seconds(-1))
+                .is_empty()
+        );
     }
 
     #[test]
@@ -690,6 +804,84 @@ mod tests {
             run_pass_reminders(&pool, &config, now)
                 .await
                 .expect("missing TLE must not fail"),
+            0
+        );
+        assert_eq!(alert_count(&pool).await, 0);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn pass_reminders_honor_minimum_lookahead_for_short_and_zero_leads(pool: PgPool) {
+        let user = create_user(&pool, "pass-reminders-lookahead").await;
+        seed_satellites(&pool).await;
+        let config = test_config();
+        let tle = SatelliteTle::new(ISS_LINE1, ISS_LINE2);
+        let pass = upcoming_reminder_passes(tle, warsaw(), utc(2008, 9, 20, 18, 10, 0), 10, 15)
+            .into_iter()
+            .next()
+            .expect("known ISS pass");
+        let aos_at = pass.aos_at;
+
+        let watchdog = create_satellite_watchdog(&pool, user, 25544, 0).await;
+        let before_zero_lead = aos_at - Duration::seconds(30);
+        assert_eq!(
+            run_pass_reminders(&pool, &config, before_zero_lead)
+                .await
+                .expect("zero lead reminder"),
+            1,
+            "notify_before_min=0 must catch the pass on the tick before AOS"
+        );
+        assert_eq!(
+            run_pass_reminders(&pool, &config, before_zero_lead)
+                .await
+                .expect("duplicate zero lead reminder"),
+            0
+        );
+        assert_eq!(
+            run_pass_reminders(&pool, &config, before_zero_lead + Duration::seconds(7))
+                .await
+                .expect("shifted zero lead reminder"),
+            0,
+            "a shifted tick must not duplicate the same pass reminder"
+        );
+        assert_eq!(alert_count(&pool).await, 1);
+
+        sqlx::query("DELETE FROM alert_events")
+            .execute(&pool)
+            .await
+            .expect("clear events");
+        sqlx::query("UPDATE watchdogs SET satellite_notify_before_min = 1 WHERE id = $1")
+            .bind(watchdog)
+            .execute(&pool)
+            .await
+            .expect("set one minute lead");
+        let before_short_lead = aos_at - Duration::seconds(90);
+        assert_eq!(
+            run_pass_reminders(&pool, &config, before_short_lead)
+                .await
+                .expect("one minute lead reminder"),
+            1,
+            "a one minute lead must use the tick interval lookahead"
+        );
+        assert_eq!(
+            run_pass_reminders(&pool, &config, before_short_lead + Duration::seconds(5))
+                .await
+                .expect("shifted one minute lead reminder"),
+            0,
+            "a shifted tick must not duplicate the short lead reminder"
+        );
+        assert_eq!(alert_count(&pool).await, 1);
+
+        // Once AOS has passed the pass is never reminded, even with a wide
+        // scheduler lookahead.
+        sqlx::query("DELETE FROM alert_events")
+            .execute(&pool)
+            .await
+            .expect("clear events after short lead");
+        assert_eq!(
+            run_pass_reminders(&pool, &config, aos_at + Duration::seconds(30))
+                .await
+                .expect("after AOS reminder"),
             0
         );
         assert_eq!(alert_count(&pool).await, 0);

@@ -3158,6 +3158,11 @@ describe('WatchdogsPage URL prefill', () => {
     const notifyBefore = within(dialog).getByLabelText(
       'Powiadom przed przelotem (min)',
     )
+    expect(
+      within(dialog).getByText(
+        'Zakres: 0–180 minut; 0 = najbliższy przebieg harmonogramu.',
+      ),
+    ).toBeInTheDocument()
     await user.clear(minElevation)
     await user.type(minElevation, '20')
     await user.clear(notifyBefore)

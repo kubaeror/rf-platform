@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { alertDeepLink } from '@/features/events/alertDeepLink'
+import { armAlertAudio } from '@/features/events/useAlertStream'
 import { usePreferences, useUpdatePreferences } from '@/features/preferences/usePreferences'
 import { apiErrorMessage } from '@/lib/apiErrors'
 import { formatDateTime } from '@/lib/format'
@@ -90,6 +91,9 @@ function NotificationPreferencesPanel() {
             checked={preferences.data.sound_enabled}
             disabled={update.isPending}
             onCheckedChange={(checked) => {
+              if (checked) {
+                armAlertAudio()
+              }
               update.mutate({ sound_enabled: checked })
             }}
           />
@@ -261,6 +265,27 @@ export function NotificationsPage() {
   const items = notifications.data?.items ?? []
   const total = notifications.data?.total ?? 0
   const pageCount = Math.max(1, Math.ceil(total / NOTIFICATIONS_PAGE_SIZE))
+  const pageOutOfRange =
+    notifications.data !== undefined && value.page > pageCount
+
+  useEffect(() => {
+    if (
+      location.pathname !== '/notifications' ||
+      notifications.data === undefined ||
+      !pageOutOfRange
+    ) {
+      return
+    }
+
+    writeSearch({ ...value, page: pageCount }, { replace: true })
+  }, [
+    location.pathname,
+    notifications.data,
+    pageCount,
+    pageOutOfRange,
+    value,
+    writeSearch,
+  ])
 
   function handleStatusChange(nextValue: string) {
     if (!isNotificationFilter(nextValue) || nextValue === value.status) {
@@ -279,7 +304,10 @@ export function NotificationsPage() {
     navigate(alertDeepLink(notification))
   }
 
-  const queryPending = notifications.isPending && !notifications.data
+  // While an out-of-range page is being replaced with the clamped page, keep
+  // rendering the loading state instead of flashing the empty list state.
+  const queryPending =
+    (notifications.isPending && !notifications.data) || pageOutOfRange
   const queryError = notifications.isError && !notifications.data
 
   return (
@@ -340,7 +368,10 @@ export function NotificationsPage() {
           onRetry={() => notifications.refetch({ throwOnError: true })}
           errorFallback="Nie udało się pobrać powiadomień."
           isEmpty={
-            !queryPending && !queryError && items.length === 0
+            !queryPending &&
+            !queryError &&
+            !pageOutOfRange &&
+            items.length === 0
           }
           loading={<LoadingState variant="cards" />}
           empty={

@@ -49,6 +49,7 @@ if [[ -z "${catalog_test_USER:-}" || -z "${catalog_test_PASSWORD:-}" ]]; then
   fail "database URL must include a user and password"
 fi
 
+mkdir -p "${TMPDIR:-/tmp/opencode}"
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp/opencode}/rf-source-catalog-test.XXXXXX")"
 schema="rf_source_catalog_test_$$_${RANDOM}"
 

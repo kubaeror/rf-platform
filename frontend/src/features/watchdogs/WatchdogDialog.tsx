@@ -1683,7 +1683,7 @@ export function WatchdogDialog({
                 <Field
                   id="watchdog-satellite-notify-before"
                   label="Powiadom przed przelotem (min)"
-                  hint="Zakres: 0–180 minut."
+                  hint="Zakres: 0–180 minut; 0 = najbliższy przebieg harmonogramu."
                   error={fieldErrors.satelliteNotifyBefore}
                 >
                   {({ id, ...controlProps }) => (

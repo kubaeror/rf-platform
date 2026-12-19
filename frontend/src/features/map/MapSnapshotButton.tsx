@@ -1,15 +1,18 @@
 import { ImageDown, Loader2 } from 'lucide-react'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
+import { useAppConfig } from '@/features/config/useAppConfig'
 import { saveBlob } from '@/features/export/download'
 import { cn } from '@/lib/utils'
 
 import { activeMapAttributionTexts } from './MapAttributions'
+import { filterExperimentalLayers } from './layerCatalog'
 import { captureSnapshot } from './mapHandle'
 import { useMapUiFilters, useMapUiSelection } from './MapUiProvider'
 import { mapSnapshotFilename } from './mapSnapshot'
+import type { MapFilters } from './mapUiState'
 
 const SNAPSHOT_SUCCESS = 'Zapisano mapę jako PNG'
 const SNAPSHOT_ERROR =
@@ -21,11 +24,21 @@ const SNAPSHOT_ERROR =
  */
 export function MapSnapshotButton({
   className,
+  filters: filtersProp,
 }: {
   className?: string
+  /** Optional effective filter override for callers such as MapShellControls. */
+  filters?: MapFilters
 }) {
-  const filters = useMapUiFilters()
+  const storeFilters = useMapUiFilters()
   const { asOf } = useMapUiSelection()
+  const { config } = useAppConfig()
+  const experimentalMapLayers = config.features.experimental_map_layers
+  const baseFilters = filtersProp ?? storeFilters
+  const effectiveFilters = useMemo(
+    () => filterExperimentalLayers(baseFilters, experimentalMapLayers),
+    [baseFilters, experimentalMapLayers],
+  )
   const [busy, setBusy] = useState(false)
 
   async function handleSnapshot() {
@@ -36,7 +49,7 @@ export function MapSnapshotButton({
     setBusy(true)
     try {
       const blob = await captureSnapshot({
-        attributions: activeMapAttributionTexts(filters, asOf),
+        attributions: activeMapAttributionTexts(effectiveFilters, asOf),
         title: 'RF Platform',
       })
       saveBlob(blob, mapSnapshotFilename())

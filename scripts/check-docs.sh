@@ -211,6 +211,13 @@ require deploy/coolify.md "0056_search_indexes.sql"
 require deploy/coolify.md "0057_backup_runs.sql"
 require deploy/coolify.md "0058_feature_flags.sql"
 require deploy/coolify.md "0059_alert_notify_bounds.sql"
+require deploy/coolify.md "queue_watchdog_test_alert"
+require deploy/coolify.md "SECURITY DEFINER"
+require deploy/coolify.md "granted only to \`rf_api\`"
+require deploy/coolify.md "bts_clusters"
+require deploy/coolify.md "OpenCelliD members/cells are dropped"
+require deploy/coolify.md "PASS_REMINDER_INTERVAL_SECS"
+require deploy/coolify.md "effective reminder lead"
 require deploy/coolify.md "/api/v1/config"
 require deploy/coolify.md "/api/v1/admin/flags"
 require deploy/coolify.md "maintenance_mode"
@@ -369,6 +376,7 @@ require .env.example "TELEGRAM_BOT_TOKEN="
 require .env.example "WATCHDOG_ADMIN_DISCORD_WEBHOOK="
 require .env.example "WATCHDOG_ADMIN_TELEGRAM_CHAT_ID="
 require .env.example "WATCHDOG_POLL_SECS="
+require .env.example "PASS_REMINDER_INTERVAL_SECS=300"
 require .env.example "WATCHDOG_INGEST_STALE_SECS="
 require .env.example "WATCHDOG_INGEST_RUNNING_MAX_SECS="
 require .env.example "WATCHDOG_INGEST_SOURCES="
@@ -420,6 +428,7 @@ require README.md "VITE_MAP_STYLE_LIGHT_URL"
 require README.md "VITE_MAP_STYLE_DARK_URL"
 require frontend/README.md "VITE_MAP_STYLE_LIGHT_URL"
 require frontend/README.md "VITE_MAP_STYLE_DARK_URL"
+require frontend/README.md "admin-only \`/admin/flags\`"
 require README.md "make test-db-guard"
 require README.md "snapshot this variable from the shell"
 require README.md "three runs, median assertions"
@@ -434,6 +443,15 @@ require README.md "0056_search_indexes.sql"
 require README.md "0057_backup_runs.sql"
 require README.md "0058_feature_flags.sql"
 require README.md "0059_alert_notify_bounds.sql"
+require README.md "queue_watchdog_test_alert"
+require README.md "SECURITY DEFINER"
+require README.md "granted only to \`rf_api\`"
+require README.md "analytics coverage and derived BTS analytics"
+require README.md "allows only \`SATELLITE_PASS\`"
+require README.md "adds \`SATELLITE_PASS\` when the list is omitted/empty"
+require README.md "OpenCelliD members/cells dropped"
+require README.md "\`/admin/flags\` is"
+require README.md "listed for admins only now that its admin route exists"
 require README.md "feature_flags"
 require README.md "/api/v1/config"
 require README.md "/api/v1/admin/flags"
@@ -451,7 +469,11 @@ require README.md "Satellite pass reminders and ICS export (migration 0055)"
 require README.md "Notification center and preferences (migration 0054)"
 require README.md "/api/v1/notifications/unread-count"
 require README.md "/api/v1/me/preferences"
-require README.md "Powiadomienia (N nieprzeczytanych)"
+require README.md "Powiadomienia: N (N nieprzeczytanych)"
+require frontend/README.md "Powiadomienia: N (N nieprzeczytanych)"
+require README.md "always-present OpenFreeMap /"
+require README.md "effective reminder lead is"
+require README.md "each key name truncated to 100 characters"
 require README.md "admin-audit.md"
 require README.md "api-request-log.md"
 require README.md "/api/v1/admin/audit"
@@ -470,6 +492,7 @@ require README.md "metrics.md"
 require docs/runbooks/admin-audit.md "365 days"
 require docs/runbooks/admin-audit.md "DELETE FROM admin_audit_log WHERE created_at < now() - interval '365 days'"
 require docs/runbooks/api-request-log.md "30 dni"
+require docs/runbooks/api-request-log.md "każda przycięta do 100 znaków"
 require docs/runbooks/api-request-log.md "[redacted]"
 require docs/runbooks/api-request-log.md "API_REQUEST_LOG_ENABLED=false"
 require docs/runbooks/api-request-log.md "RODO"
@@ -512,6 +535,7 @@ require docs/runbooks/offline-map-pack.md "4 parallel requests"
 require docs/runbooks/offline-map-pack.md "unique User-Agent"
 require docs/runbooks/offline-map-pack.md "ODbL 1.0"
 require docs/runbooks/offline-map-pack.md "offline tile caching not implemented"
+require docs/runbooks/offline-map-pack.md "basemap attribution"
 require README.md "offline-map-pack.md"
 require README.md "Siatka Maidenhead"
 require README.md "Zapisz mapę jako"
@@ -580,6 +604,22 @@ require docs/runbooks/source-onboarding.md "Playwright"
 require docs/runbooks/source-onboarding.md "axe"
 require docs/runbooks/source-onboarding.md "check-source-catalog.sh"
 require docs/runbooks/source-onboarding.md "OWNER_DATABASE_URL"
+
+# Stale claims removed in the Wave 5 docs cleanup: the notification bell uses
+# the new label, /admin/flags is listed for admins, and the old absence notes
+# must not reappear.
+if grep -nF "remains absent until that route exists" README.md; then
+  echo "README.md still claims /admin/flags is absent" >&2
+  exit 1
+fi
+if grep -nF "stays absent until that route exists" frontend/README.md; then
+  echo "frontend/README.md still claims /admin/flags is absent" >&2
+  exit 1
+fi
+if grep -nF "Powiadomienia (N nieprzeczytanych)" README.md frontend/README.md deploy/coolify.md; then
+  echo "old notification bell label must not appear in live docs" >&2
+  exit 1
+fi
 
 # SESSION_SECRET and MAP_STYLE_URL were never read by the backend and were
 # removed. Keep them out of live docs; VITE_MAP_STYLE_LIGHT_URL and

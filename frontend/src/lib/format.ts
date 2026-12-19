@@ -200,7 +200,8 @@ export function formatKm(
 
 /**
  * Format a distance supplied in metres. Kilometres keep the existing
- * metres-under-1-km behaviour; miles always render in miles.
+ * metres-under-1-km behaviour; miles always render in miles, using `<0,1 mi`
+ * for non-zero distances below one tenth of a mile (consistent with nearby).
  */
 export function formatDistanceMeters(
   meters: number | null | undefined,
@@ -211,6 +212,10 @@ export function formatDistanceMeters(
   }
 
   if (unit === 'mi') {
+    const miles = meters / (KM_PER_MILE * 1000)
+    if (miles > 0 && miles < 0.1) {
+      return '<0,1 mi'
+    }
     return formatDistanceKm(meters / 1000, 'mi')
   }
 

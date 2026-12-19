@@ -12,21 +12,24 @@ mod common;
 
 use std::time::Duration;
 
+use axum::Extension;
 use axum::Router;
 use axum::http::header::{ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_TYPE};
 use axum::http::{HeaderName, Method, StatusCode};
 use axum::response::Response;
+use axum::routing::get;
 use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
 use sqlx::postgres::PgListener;
 use sqlx::{ConnectOptions, PgPool};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 use uuid::Uuid;
 
 use api_server::events::{ALERT_EVENTS_CHANNEL, EventHub, spawn_alert_listener_with_ready};
-use api_server::models::{AlertNotification, Role};
-use api_server::routes::events::public_alert_event;
+use api_server::models::{AlertNotification, CurrentUser, Role};
+use api_server::routes::events::{public_alert_event, stream_events};
 use api_server::{AppState, app as build_app};
 
 use common::{CookieJar, body_text, login_ok, request, seed_user, send, state};
@@ -131,6 +134,60 @@ fn public_alert_event_filters_other_users_and_hides_private_fields() {
         );
     }
     assert_eq!(object.len(), 8);
+}
+
+#[tokio::test]
+async fn graceful_serve_completes_with_open_sse_stream_after_hub_shutdown() {
+    let state = AppState::for_test();
+    let hub = state.events.clone();
+    let user = CurrentUser {
+        id: Uuid::new_v4(),
+        username: "sse-serve-shutdown".to_string(),
+        role: Role::User,
+    };
+    let router = Router::new()
+        .route("/stream", get(stream_events))
+        .layer(Extension(user))
+        .with_state(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind test listener");
+    let addr = listener.local_addr().expect("listener addr");
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let serve = tokio::spawn(async move {
+        axum::serve(listener, router)
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+                hub.shutdown();
+            })
+            .await
+            .expect("serve exits cleanly");
+    });
+
+    let mut client = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("connect SSE client");
+    client
+        .write_all(b"GET /stream HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .expect("write SSE request");
+    let mut received = String::new();
+    let mut buffer = [0u8; 4096];
+    timeout(Duration::from_secs(2), async {
+        while !received.contains("event: ready") {
+            let read = client.read(&mut buffer).await.expect("read SSE bytes");
+            assert!(read > 0, "stream closed before ready frame");
+            received.push_str(&String::from_utf8_lossy(&buffer[..read]));
+        }
+    })
+    .await
+    .expect("open SSE stream must deliver ready frame");
+
+    shutdown_tx.send(()).expect("trigger graceful shutdown");
+    timeout(Duration::from_secs(2), serve)
+        .await
+        .expect("serve must finish once the open SSE stream is closed by hub shutdown")
+        .expect("serve task join");
 }
 
 #[sqlx::test(migrations = "../../migrations")]

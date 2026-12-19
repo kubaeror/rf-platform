@@ -9,6 +9,7 @@ import {
 } from '@/features/map/MapUiProvider'
 import { registerMapHandle } from '@/features/map/mapHandle'
 import type { MapSnapshotOptions } from '@/features/map/mapSnapshot'
+import { ConfigTestProvider } from '@/test/config'
 
 import { MapSnapshotButton } from './MapSnapshotButton'
 
@@ -19,11 +20,23 @@ vi.mock('sonner', () => ({
   },
 }))
 
-function renderButton(initialState?: MapUiInitialState) {
-  return render(
+function renderButton(
+  initialState?: MapUiInitialState,
+  options: { experimentalMapLayers?: boolean } = {},
+) {
+  const content = (
     <MapUiProvider initialState={initialState}>
       <MapSnapshotButton />
-    </MapUiProvider>,
+    </MapUiProvider>
+  )
+  return render(
+    options.experimentalMapLayers ? (
+      <ConfigTestProvider experimentalMapLayers>
+        {content}
+      </ConfigTestProvider>
+    ) : (
+      content
+    ),
   )
 }
 
@@ -103,6 +116,108 @@ describe('MapSnapshotButton', () => {
     expect(clickSpy).toHaveBeenCalled()
     expect(toast.success).toHaveBeenCalledWith('Zapisano mapę jako PNG')
     expect(button).toBeEnabled()
+  })
+
+  it('includes basemap attribution in historical mode with stations on and showOsm off', async () => {
+    const user = userEvent.setup()
+    const blob = new Blob(['png'], { type: 'image/png' })
+    const captureSnapshot = vi.fn<
+      (options: MapSnapshotOptions) => Promise<Blob>
+    >(async () => blob)
+    registerMapHandle({ captureSnapshot })
+
+    renderButton({
+      asOf: '2026-09-30',
+      filters: {
+        showStations: true,
+        showOsm: false,
+        showLinks: false,
+        showNetworkSites: false,
+      },
+    })
+
+    await user.click(
+      screen.getByRole('button', { name: 'Zapisz mapę jako PNG' }),
+    )
+    await waitFor(() => {
+      expect(captureSnapshot).toHaveBeenCalledTimes(1)
+    })
+
+    const options = captureSnapshot.mock.calls[0]?.[0]
+    const text = options.attributions.join(' ')
+    expect(text).toContain('© autorzy OpenStreetMap (ODbL)')
+    expect(text).toContain('OpenFreeMap')
+    expect(text).toContain('UKE')
+    expect(options.attributions).not.toContainEqual(
+      expect.stringMatching(/^OpenStreetMap \(ODbL\):/),
+    )
+  })
+
+  it('omits experimental layer attributions from the PNG footer when the flag is off', async () => {
+    const user = userEvent.setup()
+    const blob = new Blob(['png'], { type: 'image/png' })
+    const captureSnapshot = vi.fn<
+      (options: MapSnapshotOptions) => Promise<Blob>
+    >(async () => blob)
+    registerMapHandle({ captureSnapshot })
+
+    renderButton({
+      asOf: null,
+      filters: {
+        showStations: false,
+        showLinks: false,
+        showNetworkSites: false,
+        showOsm: false,
+        showBtsClusters: true,
+        showBtsHeatmap: true,
+        showMaidenheadGrid: true,
+      },
+    })
+
+    await user.click(
+      screen.getByRole('button', { name: 'Zapisz mapę jako PNG' }),
+    )
+    await waitFor(() => {
+      expect(captureSnapshot).toHaveBeenCalledTimes(1)
+    })
+
+    const text = captureSnapshot.mock.calls[0]?.[0].attributions.join(' ')
+    expect(text).toContain('OpenFreeMap')
+    expect(text).not.toContain('BTS (połączone)')
+    expect(text).not.toContain('OpenCelliD')
+  })
+
+  it('includes experimental layer attributions when the flag is on', async () => {
+    const user = userEvent.setup()
+    const blob = new Blob(['png'], { type: 'image/png' })
+    const captureSnapshot = vi.fn<
+      (options: MapSnapshotOptions) => Promise<Blob>
+    >(async () => blob)
+    registerMapHandle({ captureSnapshot })
+
+    renderButton(
+      {
+        asOf: null,
+        filters: {
+          showStations: false,
+          showLinks: false,
+          showNetworkSites: false,
+          showBtsClusters: true,
+        },
+      },
+      { experimentalMapLayers: true },
+    )
+
+    await user.click(
+      screen.getByRole('button', { name: 'Zapisz mapę jako PNG' }),
+    )
+    await waitFor(() => {
+      expect(captureSnapshot).toHaveBeenCalledTimes(1)
+    })
+
+    const text = captureSnapshot.mock.calls[0]?.[0].attributions.join(' ')
+    expect(text).toContain('BTS (połączone)')
+    expect(text).toContain('OpenCelliD')
   })
 
   it('shows busy state while capturing and disables duplicate clicks', async () => {

@@ -223,4 +223,148 @@ describe('usePreferences', () => {
       secondUpdated,
     )
   })
+
+  it('keeps the latest issued response when timestamps are equal or non-monotonic', async () => {
+    const firstUpdated: UserPreferences = {
+      ...DEFAULTS,
+      toast_enabled: false,
+      updated_at: '2026-12-14T12:00:00Z',
+    }
+    const secondUpdated: UserPreferences = {
+      ...DEFAULTS,
+      toast_enabled: false,
+      sound_enabled: true,
+      updated_at: '2026-12-14T12:00:00Z',
+    }
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    let releaseSecond!: () => void
+    const secondGate = new Promise<void>((resolve) => {
+      releaseSecond = resolve
+    })
+    server.use(
+      http.get('/api/v1/me/preferences', () => HttpResponse.json(DEFAULTS)),
+      http.patch('/api/v1/me/preferences', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>
+        if ('toast_enabled' in body) {
+          await firstGate
+          return HttpResponse.json(firstUpdated)
+        }
+        await secondGate
+        return HttpResponse.json(secondUpdated)
+      }),
+    )
+    const queryClient = makeQueryClient()
+    const query = renderHook(() => usePreferences(), {
+      wrapper: wrapperFor(queryClient),
+    })
+    await waitFor(() => {
+      expect(query.result.current.data).toEqual(DEFAULTS)
+    })
+
+    const mutation = renderHook(() => useUpdatePreferences(), {
+      wrapper: wrapperFor(queryClient),
+    })
+    let firstPromise!: Promise<UserPreferences>
+    let secondPromise!: Promise<UserPreferences>
+    act(() => {
+      firstPromise = mutation.result.current.mutateAsync({
+        toast_enabled: false,
+      })
+      secondPromise = mutation.result.current.mutateAsync({
+        sound_enabled: true,
+      })
+    })
+    await act(async () => {
+      releaseSecond()
+    })
+    await expect(secondPromise).resolves.toEqual(secondUpdated)
+    await waitFor(() => {
+      expect(queryClient.getQueryData(['me', 'preferences'])).toEqual(
+        secondUpdated,
+      )
+    })
+
+    await act(async () => {
+      releaseFirst()
+    })
+    await expect(firstPromise).resolves.toEqual(firstUpdated)
+    expect(queryClient.getQueryData(['me', 'preferences'])).toEqual(
+      secondUpdated,
+    )
+  })
+
+  it('ignores a later-resolving older PATCH even when its timestamp is newer', async () => {
+    const firstUpdated: UserPreferences = {
+      ...DEFAULTS,
+      toast_enabled: false,
+      updated_at: '2026-12-14T12:20:00Z',
+    }
+    const secondUpdated: UserPreferences = {
+      ...DEFAULTS,
+      toast_enabled: false,
+      sound_enabled: true,
+      updated_at: '2026-12-14T12:10:00Z',
+    }
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    let releaseSecond!: () => void
+    const secondGate = new Promise<void>((resolve) => {
+      releaseSecond = resolve
+    })
+    server.use(
+      http.get('/api/v1/me/preferences', () => HttpResponse.json(DEFAULTS)),
+      http.patch('/api/v1/me/preferences', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>
+        if ('toast_enabled' in body) {
+          await firstGate
+          return HttpResponse.json(firstUpdated)
+        }
+        await secondGate
+        return HttpResponse.json(secondUpdated)
+      }),
+    )
+    const queryClient = makeQueryClient()
+    const query = renderHook(() => usePreferences(), {
+      wrapper: wrapperFor(queryClient),
+    })
+    await waitFor(() => {
+      expect(query.result.current.data).toEqual(DEFAULTS)
+    })
+
+    const mutation = renderHook(() => useUpdatePreferences(), {
+      wrapper: wrapperFor(queryClient),
+    })
+    let firstPromise!: Promise<UserPreferences>
+    let secondPromise!: Promise<UserPreferences>
+    act(() => {
+      firstPromise = mutation.result.current.mutateAsync({
+        toast_enabled: false,
+      })
+      secondPromise = mutation.result.current.mutateAsync({
+        sound_enabled: true,
+      })
+    })
+    await act(async () => {
+      releaseSecond()
+    })
+    await expect(secondPromise).resolves.toEqual(secondUpdated)
+    await waitFor(() => {
+      expect(queryClient.getQueryData(['me', 'preferences'])).toEqual(
+        secondUpdated,
+      )
+    })
+
+    await act(async () => {
+      releaseFirst()
+    })
+    await expect(firstPromise).resolves.toEqual(firstUpdated)
+    expect(queryClient.getQueryData(['me', 'preferences'])).toEqual(
+      secondUpdated,
+    )
+  })
 })
