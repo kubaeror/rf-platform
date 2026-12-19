@@ -1602,6 +1602,7 @@ const CURRENT_NETWORK_FACILITIES_SQL: &str = tile_sql!(
         SELECT f.id AS facility_id, f.name, f.city_id, \
                COALESCE(c.name, f.city_name) AS city_name, \
                f.country_code::text AS country_code, \
+               op.name AS operator_name, \
                f.facility_type, f.status, f.location_precision, \
                f.net_count, f.ix_count, f.carrier_count, \
                agg.declared_ixp_speed_mbps, agg.declared_ixp_port_count, \
@@ -1657,7 +1658,8 @@ const CURRENT_NETWORK_IXPS_SQL: &str = tile_sql!(
     "features AS ( \
         SELECT i.id AS ixp_id, i.name, i.city_id, \
                COALESCE(c.name, i.city_name) AS city_name, \
-               i.country_code::text AS country_code, i.status, \
+               i.country_code::text AS country_code, \
+               op.name AS operator_name, i.status, \
                CASE WHEN i.location IS NULL AND c.location IS NOT NULL \
                     THEN 'CITY' ELSE i.location_precision END AS location_precision, \
                i.net_count, i.fac_count, \
@@ -1679,6 +1681,14 @@ const CURRENT_NETWORK_IXPS_SQL: &str = tile_sql!(
              WHERE cs.key = c.source_key \
                AND cs.enabled AND cs.license_status = 'approved' \
          ) \
+        LEFT JOIN LATERAL ( \
+            SELECT op.name \
+            FROM network_operators op \
+            JOIN source_catalog osc ON osc.key = op.source_key \
+             AND osc.enabled AND osc.license_status = 'approved' \
+            WHERE op.id = i.operator_id AND op.active \
+            LIMIT 1 \
+        ) op ON true \
         LEFT JOIN LATERAL ( \
             SELECT COALESCE(SUM(m.declared_speed_mbps), 0)::bigint AS declared_speed_mbps, \
                    COALESCE(SUM(m.operational_speed_mbps), 0)::bigint AS operational_speed_mbps, \

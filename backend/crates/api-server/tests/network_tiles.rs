@@ -506,6 +506,10 @@ async fn network_tiles_render_exact_safe_properties_and_gated_capacity_aggregate
         Some("PL")
     );
     assert_eq!(
+        value(&facility, "operator_name").and_then(MvtValue::as_str),
+        Some("Test Org")
+    );
+    assert_eq!(
         value(&facility, "facility_type").and_then(MvtValue::as_str),
         Some("COLOCATION")
     );
@@ -546,6 +550,7 @@ async fn network_tiles_render_exact_safe_properties_and_gated_capacity_aggregate
             "city_id",
             "city_name",
             "country_code",
+            "operator_name",
             "facility_type",
             "status",
             "location_precision",
@@ -573,6 +578,10 @@ async fn network_tiles_render_exact_safe_properties_and_gated_capacity_aggregate
     assert_eq!(
         value(&ixp, "country_code").and_then(MvtValue::as_str),
         Some("PL")
+    );
+    assert_eq!(
+        value(&ixp, "operator_name").and_then(MvtValue::as_str),
+        Some("Test Org")
     );
     assert_eq!(
         value(&ixp, "status").and_then(MvtValue::as_str),
@@ -616,6 +625,7 @@ async fn network_tiles_render_exact_safe_properties_and_gated_capacity_aggregate
             "city_id",
             "city_name",
             "country_code",
+            "operator_name",
             "status",
             "location_precision",
             "net_count",
@@ -671,6 +681,10 @@ async fn network_tiles_render_exact_safe_properties_and_gated_capacity_aggregate
     let (gated_facility_tags, gated_facility) =
         feature_with(gated_facilities, "name", "OSM Facility Alpha");
     assert_eq!(
+        value(&gated_facility, "operator_name").and_then(MvtValue::as_str),
+        Some("OSM Operator")
+    );
+    assert_eq!(
         value(&gated_facility, "declared_ixp_speed_mbps").and_then(MvtValue::as_i64),
         Some(0)
     );
@@ -687,6 +701,7 @@ async fn network_tiles_render_exact_safe_properties_and_gated_capacity_aggregate
             "city_id",
             "city_name",
             "country_code",
+            "operator_name",
             "facility_type",
             "status",
             "location_precision",
@@ -703,6 +718,10 @@ async fn network_tiles_render_exact_safe_properties_and_gated_capacity_aggregate
     assert_layer_keys_safe(gated_ixps);
     assert!(feature_with_optional(gated_ixps, "name", "PeeringDB IXP Beta").is_none());
     let (gated_ixp_tags, gated_ixp) = feature_with(gated_ixps, "name", "OSM IXP Alpha");
+    assert_eq!(
+        value(&gated_ixp, "operator_name").and_then(MvtValue::as_str),
+        Some("OSM Operator")
+    );
     for key in [
         "declared_speed_mbps",
         "operational_speed_mbps",
@@ -725,6 +744,7 @@ async fn network_tiles_render_exact_safe_properties_and_gated_capacity_aggregate
             "city_id",
             "city_name",
             "country_code",
+            "operator_name",
             "status",
             "location_precision",
             "net_count",
@@ -736,6 +756,195 @@ async fn network_tiles_render_exact_safe_properties_and_gated_capacity_aggregate
             "rs_peer_port_count",
         ],
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn network_facility_and_ixp_tiles_hide_operator_name_when_operator_is_gated_or_inactive(
+    pool: PgPool,
+) {
+    let (state, app, jar) = logged_in(
+        &pool,
+        "198.51.100.190",
+        "network-tiles-operator-admin",
+        ADMIN_PASSWORD,
+    )
+    .await;
+    let fixtures = seed(&pool).await;
+    let ip = "198.51.100.190";
+    const LON: f64 = 21.03;
+    const LAT: f64 = 52.235;
+
+    let gated_operator: i64 = sqlx::query_scalar(
+        "INSERT INTO network_operators (
+             source_key, external_id, name, normalized_name, operator_type,
+             country_code, active
+         ) VALUES ('GEONAMES', 'test:op:gated', 'Gated Source Operator',
+                   'gated source operator', 'OTHER', 'PL', true)
+         RETURNING id",
+    )
+    .fetch_one(&state.db)
+    .await
+    .expect("insert gated-source operator");
+    let pending_operator: i64 = sqlx::query_scalar(
+        "INSERT INTO network_operators (
+             source_key, external_id, name, normalized_name, operator_type,
+             country_code, active
+         ) VALUES ('TEST_PENDING', 'test:op:pending', 'Pending Source Operator',
+                   'pending source operator', 'OTHER', 'PL', true)
+         RETURNING id",
+    )
+    .fetch_one(&state.db)
+    .await
+    .expect("insert pending-source operator");
+    let inactive_operator: i64 = sqlx::query_scalar(
+        "INSERT INTO network_operators (
+             source_key, external_id, name, normalized_name, operator_type,
+             country_code, active
+         ) VALUES ('GEONAMES', 'test:op:inactive', 'Inactive Operator',
+                   'inactive operator', 'OTHER', 'PL', false)
+         RETURNING id",
+    )
+    .fetch_one(&state.db)
+    .await
+    .expect("insert inactive operator");
+
+    for (external_id, name, operator_id, lon) in [
+        (
+            "test:fac:gated-op",
+            "Gated Operator Facility",
+            gated_operator,
+            21.03,
+        ),
+        (
+            "test:fac:pending-op",
+            "Pending Operator Facility",
+            pending_operator,
+            21.04,
+        ),
+        (
+            "test:fac:inactive-op",
+            "Inactive Operator Facility",
+            inactive_operator,
+            21.05,
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO network_facilities (
+                 source_key, external_id, name, operator_id, city_id, city_name,
+                 country_code, facility_type, location, location_precision, status, active
+             ) VALUES (
+                 'OSM', $1, $2, $3, $4, 'Warszawa', 'PL', 'OTHER',
+                 ST_SetSRID(ST_MakePoint($5, 52.235), 4326)::geography,
+                 'EXACT_PUBLIC', 'ACTIVE', true
+             )",
+        )
+        .bind(external_id)
+        .bind(name)
+        .bind(operator_id)
+        .bind(fixtures.pl_city)
+        .bind(lon)
+        .execute(&state.db)
+        .await
+        .expect("insert operator test facility");
+    }
+
+    for (external_id, name, operator_id, lon) in [
+        (
+            "test:ix:gated-op",
+            "Gated Operator IXP",
+            gated_operator,
+            21.03,
+        ),
+        (
+            "test:ix:pending-op",
+            "Pending Operator IXP",
+            pending_operator,
+            21.04,
+        ),
+        (
+            "test:ix:inactive-op",
+            "Inactive Operator IXP",
+            inactive_operator,
+            21.05,
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO network_ixps (
+                 source_key, external_id, name, operator_id, city_id, city_name,
+                 country_code, location, location_precision, status,
+                 net_count, fac_count, active
+             ) VALUES (
+                 'OSM', $1, $2, $3, $4, 'Warszawa', 'PL',
+                 ST_SetSRID(ST_MakePoint($5, 52.235), 4326)::geography,
+                 'EXACT_PUBLIC', 'ACTIVE', 0, 0, true
+             )",
+        )
+        .bind(external_id)
+        .bind(name)
+        .bind(operator_id)
+        .bind(fixtures.pl_city)
+        .bind(lon)
+        .execute(&state.db)
+        .await
+        .expect("insert operator test IXP");
+    }
+
+    let facility_layers = tile_layers(&app, "network_facilities", LON, LAT, 5, &jar, ip).await;
+    let facilities = layer(&facility_layers, "network_facilities");
+    let (_, gated_facility) = feature_with(facilities, "name", "Gated Operator Facility");
+    assert_eq!(
+        value(&gated_facility, "operator_name").and_then(MvtValue::as_str),
+        Some("Gated Source Operator")
+    );
+    for name in ["Pending Operator Facility", "Inactive Operator Facility"] {
+        let (_, properties) = feature_with(facilities, "name", name);
+        assert!(
+            value(&properties, "operator_name").is_none(),
+            "{name} must omit a gated/inactive operator name"
+        );
+    }
+
+    let ixp_layers = tile_layers(&app, "network_ixps", LON, LAT, 5, &jar, ip).await;
+    let ixps = layer(&ixp_layers, "network_ixps");
+    let (_, gated_ixp) = feature_with(ixps, "name", "Gated Operator IXP");
+    assert_eq!(
+        value(&gated_ixp, "operator_name").and_then(MvtValue::as_str),
+        Some("Gated Source Operator")
+    );
+    for name in ["Pending Operator IXP", "Inactive Operator IXP"] {
+        let (_, properties) = feature_with(ixps, "name", name);
+        assert!(
+            value(&properties, "operator_name").is_none(),
+            "{name} must omit a gated/inactive operator name"
+        );
+    }
+
+    // Disabling the operator's source hides operator_name while the OSM
+    // facility/IXP feature itself remains visible.
+    set_source_gate(&state.db, "GEONAMES", false, "approved").await;
+    let disabled_facility_layers =
+        tile_layers(&app, "network_facilities", LON, LAT, 5, &jar, ip).await;
+    let disabled_facilities = layer(&disabled_facility_layers, "network_facilities");
+    let (_, disabled_facility) =
+        feature_with(disabled_facilities, "name", "Gated Operator Facility");
+    assert!(value(&disabled_facility, "operator_name").is_none());
+    let disabled_ixp_layers = tile_layers(&app, "network_ixps", LON, LAT, 5, &jar, ip).await;
+    let disabled_ixps = layer(&disabled_ixp_layers, "network_ixps");
+    let (_, disabled_ixp) = feature_with(disabled_ixps, "name", "Gated Operator IXP");
+    assert!(value(&disabled_ixp, "operator_name").is_none());
+
+    // A pending licence behaves the same as a disabled source.
+    set_source_gate(&state.db, "GEONAMES", true, "pending").await;
+    let pending_facility_layers =
+        tile_layers(&app, "network_facilities", LON, LAT, 5, &jar, ip).await;
+    let pending_facilities = layer(&pending_facility_layers, "network_facilities");
+    let (_, pending_facility) = feature_with(pending_facilities, "name", "Gated Operator Facility");
+    assert!(value(&pending_facility, "operator_name").is_none());
+    let pending_ixp_layers = tile_layers(&app, "network_ixps", LON, LAT, 5, &jar, ip).await;
+    let pending_ixps = layer(&pending_ixp_layers, "network_ixps");
+    let (_, pending_ixp) = feature_with(pending_ixps, "name", "Gated Operator IXP");
+    assert!(value(&pending_ixp, "operator_name").is_none());
 }
 
 fn feature_with_optional<'a>(
