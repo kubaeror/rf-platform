@@ -13,17 +13,25 @@ use std::collections::HashSet;
 
 use anyhow::{Context, bail};
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
+use reqwest::header::{ACCEPT, ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, RETRY_AFTER};
 use serde_json::Value;
 
 use crate::RunStats;
 use crate::context::WorkerContext;
 use crate::db::{GeoPoint, RepeaterDraft, repeater_row_hash, upsert_repeaters};
+use crate::redact::short_error;
+
+use super::{DEFAULT_ERROR_BACKOFF_SECS, next_allowed_at, sha256_hex};
 
 /// BrandMeister public device endpoint for repeaters.
 pub const DEVICE_URL: &str = "https://api.brandmeister.network/v2/device?repeater=true";
 
-/// `source_type` used in `live_repeaters`.
+/// `source_type` used in `live_repeaters` and `source_catalog`.
 pub const SOURCE_TYPE: &str = "BRANDMEISTER";
+
+/// Stable, redacted `fetch_cache.request_key` alias. No query string or token
+/// ever appears in the cache key.
+pub const REQUEST_KEY: &str = "brandmeister:device:v2";
 
 /// Devices not seen for this long are `OFFLINE`.
 const ONLINE_WINDOW_SECS: i64 = 24 * 60 * 60;
@@ -41,28 +49,199 @@ const POLISH_PREFIXES: [&str; 6] = ["SP", "SQ", "SO", "SN", "HF", "3Z"];
 
 /// Fetch the device list, parse it, and upsert it.
 pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
-    let body = fetch_devices(ctx).await?;
-    let drafts = parse_devices(&body)?;
-    upsert_repeaters(&ctx.pool, SOURCE_TYPE, &drafts, true).await
+    let url = ctx.config.brandmeister_url.clone();
+    run_once_with_url(ctx, &url).await
 }
 
-async fn fetch_devices(ctx: &WorkerContext) -> anyhow::Result<String> {
-    fetch_body(&ctx.http, DEVICE_URL)
-        .await
-        .with_context(|| format!("fetching {DEVICE_URL}"))
+/// Fetch from an explicit endpoint URL. Exposed for mock-HTTP tests; the
+/// production path always uses [`DEVICE_URL`] from the validated config.
+pub async fn run_once_with_url(ctx: &WorkerContext, url: &str) -> anyhow::Result<RunStats> {
+    let now = Utc::now();
+    let budget = fetch_runtime::reserve_budget(&ctx.pool, SOURCE_TYPE, now).await?;
+    if !budget.allowed {
+        tracing::info!(
+            next_allowed_at = ?budget.next_allowed_at,
+            "BrandMeister budget exhausted; skipping poll"
+        );
+        return Ok(RunStats::default());
+    }
+
+    let validators =
+        fetch_runtime::conditional_headers(&ctx.pool, SOURCE_TYPE, REQUEST_KEY).await?;
+    let outcome = fetch_body(
+        &ctx.http,
+        url,
+        validators.etag.as_deref(),
+        validators.last_modified.as_deref(),
+    )
+    .await;
+
+    let fetched = match outcome {
+        Ok(FetchOutcome::NotModified) => {
+            fetch_runtime::record_not_modified(&ctx.pool, SOURCE_TYPE, REQUEST_KEY, now).await?;
+            return Ok(RunStats::default());
+        }
+        Ok(FetchOutcome::Body(fetched)) => fetched,
+        Ok(FetchOutcome::HttpError {
+            status,
+            retry_after,
+        }) => {
+            let message = format!("BrandMeister HTTP {}", status.as_u16());
+            let error_status = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                fetch_runtime::ErrorStatus::RateLimited
+            } else {
+                fetch_runtime::ErrorStatus::Error
+            };
+            let next = next_allowed_at(now, retry_after.as_deref(), DEFAULT_ERROR_BACKOFF_SECS);
+            fetch_runtime::record_error(
+                &ctx.pool,
+                SOURCE_TYPE,
+                REQUEST_KEY,
+                now,
+                error_status,
+                &message,
+                Some(next),
+            )
+            .await?;
+            bail!("BrandMeister fetch failed: {message}");
+        }
+        Err(error) => {
+            let error = error.context(format!("fetching {url}"));
+            let message = short_error(&error);
+            let next = next_allowed_at(now, None, DEFAULT_ERROR_BACKOFF_SECS);
+            fetch_runtime::record_error(
+                &ctx.pool,
+                SOURCE_TYPE,
+                REQUEST_KEY,
+                now,
+                fetch_runtime::ErrorStatus::Error,
+                &message,
+                Some(next),
+            )
+            .await?;
+            return Err(error);
+        }
+    };
+
+    let content_sha256 = sha256_hex(fetched.body.as_bytes());
+    let drafts = match parse_devices(&fetched.body) {
+        Ok(drafts) => drafts,
+        Err(error) => {
+            let message = short_error(&error);
+            let next = next_allowed_at(now, None, DEFAULT_ERROR_BACKOFF_SECS);
+            fetch_runtime::record_error(
+                &ctx.pool,
+                SOURCE_TYPE,
+                REQUEST_KEY,
+                now,
+                fetch_runtime::ErrorStatus::Error,
+                &message,
+                Some(next),
+            )
+            .await?;
+            return Err(error);
+        }
+    };
+
+    let stats = match upsert_repeaters(&ctx.pool, SOURCE_TYPE, &drafts, true).await {
+        Ok(stats) => stats,
+        Err(error) => {
+            let message = short_error(&error);
+            let next = next_allowed_at(now, None, DEFAULT_ERROR_BACKOFF_SECS);
+            fetch_runtime::record_error(
+                &ctx.pool,
+                SOURCE_TYPE,
+                REQUEST_KEY,
+                now,
+                fetch_runtime::ErrorStatus::Error,
+                &message,
+                Some(next),
+            )
+            .await?;
+            return Err(error);
+        }
+    };
+
+    fetch_runtime::record_success(
+        &ctx.pool,
+        SOURCE_TYPE,
+        REQUEST_KEY,
+        now,
+        fetched.etag.as_deref(),
+        fetched.last_modified.as_deref(),
+        &content_sha256,
+    )
+    .await?;
+
+    Ok(stats)
 }
 
-/// Fetch a source body with status checking. Split out so the HTTP failure path
-/// is testable without reaching the real API.
-async fn fetch_body(client: &reqwest::Client, url: &str) -> anyhow::Result<String> {
-    let response = client
-        .get(url)
-        .header(reqwest::header::ACCEPT, "application/json")
-        .send()
-        .await?
-        .error_for_status()?;
+struct FetchedBody {
+    body: String,
+    etag: Option<String>,
+    last_modified: Option<String>,
+}
 
-    Ok(response.text().await?)
+enum FetchOutcome {
+    NotModified,
+    Body(FetchedBody),
+    HttpError {
+        status: reqwest::StatusCode,
+        retry_after: Option<String>,
+    },
+}
+
+/// Conditional GET with status classification. Split out so the HTTP failure
+/// paths are testable without reaching the real API. Response bodies are never
+/// stored in `fetch_cache`; only callers hash them.
+async fn fetch_body(
+    client: &reqwest::Client,
+    url: &str,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+) -> anyhow::Result<FetchOutcome> {
+    let mut request = client.get(url).header(ACCEPT, "application/json");
+    if let Some(etag) = etag {
+        request = request.header(IF_NONE_MATCH, etag);
+    }
+    if let Some(last_modified) = last_modified {
+        request = request.header(IF_MODIFIED_SINCE, last_modified);
+    }
+
+    let response = request.send().await?;
+    let status = response.status();
+    if status == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(FetchOutcome::NotModified);
+    }
+    if !status.is_success() {
+        let retry_after = response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        return Ok(FetchOutcome::HttpError {
+            status,
+            retry_after,
+        });
+    }
+
+    let etag = response
+        .headers()
+        .get(ETAG)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let last_modified = response
+        .headers()
+        .get(LAST_MODIFIED)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let body = response.text().await?;
+
+    Ok(FetchOutcome::Body(FetchedBody {
+        body,
+        etag,
+        last_modified,
+    }))
 }
 
 /// Parse a BrandMeister device array into Polish repeater drafts.
@@ -640,20 +819,39 @@ mod tests {
         format!("http://{address}")
     }
 
+    #[test]
+    fn cache_key_is_a_stable_redacted_alias() {
+        assert_eq!(REQUEST_KEY, "brandmeister:device:v2");
+        assert!(!REQUEST_KEY.contains("://"));
+        assert!(!REQUEST_KEY.contains('?'));
+        assert!(!REQUEST_KEY.contains("repeater=true"));
+    }
+
     #[tokio::test]
-    async fn fetch_body_reports_http_errors() {
+    async fn fetch_body_reports_304_200_and_http_errors() {
         let client = reqwest::Client::new();
 
         let ok = spawn_http_server("200 OK", "[]");
-        assert_eq!(fetch_body(&client, &ok).await.expect("200 body"), "[]");
+        match fetch_body(&client, &ok, None, None).await.expect("200") {
+            FetchOutcome::Body(fetched) => assert_eq!(fetched.body, "[]"),
+            _ => panic!("expected a body"),
+        }
+
+        let not_modified = spawn_http_server("304 Not Modified", "");
+        assert!(matches!(
+            fetch_body(&client, &not_modified, Some("\"v1\""), None)
+                .await
+                .expect("304"),
+            FetchOutcome::NotModified
+        ));
 
         let error = spawn_http_server("503 Service Unavailable", "down");
-        let error = fetch_body(&client, &error)
+        match fetch_body(&client, &error, None, None)
             .await
-            .expect_err("503 must be an error");
-        assert!(
-            format!("{error:#}").contains("503"),
-            "unexpected error: {error:#}"
-        );
+            .expect("classified HTTP error")
+        {
+            FetchOutcome::HttpError { status, .. } => assert_eq!(status.as_u16(), 503),
+            _ => panic!("expected an HTTP error"),
+        }
     }
 }

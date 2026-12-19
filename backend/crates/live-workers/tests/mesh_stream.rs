@@ -99,9 +99,18 @@ async fn context(pool: sqlx::PgPool, config: Config) -> WorkerContext {
     WorkerContext::new(pool, Arc::new(config)).expect("worker context")
 }
 
+async fn allow_immediate_polls(pool: &sqlx::PgPool, source: &str) {
+    sqlx::query("UPDATE source_catalog SET refresh_interval_secs = 0 WHERE key = $1")
+        .bind(source)
+        .execute(pool)
+        .await
+        .expect("allow immediate test polls");
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
 async fn meshtastic_poll_writes_rows_and_honours_304(pool: sqlx::PgPool) {
+    allow_immediate_polls(&pool, "MESHTASTIC").await;
     let body = large_meshtastic_body();
     let (url, server) = serve(vec![
         http_response(
@@ -351,6 +360,7 @@ async fn meshcore_parser_and_writer_are_ready_but_gated(pool: sqlx::PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
 async fn a_parse_failure_does_not_prune_the_last_good_snapshot(pool: sqlx::PgPool) {
+    allow_immediate_polls(&pool, "MESHTASTIC").await;
     let body = large_meshtastic_body();
     let (url, server) = serve(vec![
         http_response("200 OK", &[("Content-Type", "application/json")], &body),

@@ -5,6 +5,8 @@
 use std::time::Duration;
 
 use anyhow::bail;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use sha2::{Digest, Sha256};
 
 use crate::RunStats;
 use crate::config::Config;
@@ -110,6 +112,26 @@ impl SourceKind {
             _ => Duration::from_secs(900),
         }
     }
+}
+
+/// Default backoff before a failed HTTP source is retried when the upstream
+/// does not send a usable `Retry-After`.
+pub(crate) const DEFAULT_ERROR_BACKOFF_SECS: i64 = 300;
+
+/// Earliest allowed retry after an HTTP/parse/processing error.
+pub(crate) fn next_allowed_at(
+    now: DateTime<Utc>,
+    retry_after: Option<&str>,
+    fallback_secs: i64,
+) -> DateTime<Utc> {
+    fetch_runtime::policy::parse_retry_after(retry_after, now)
+        .filter(|next| *next > now)
+        .unwrap_or_else(|| now + ChronoDuration::seconds(fallback_secs))
+}
+
+/// Lower-case hex SHA-256 of raw response bytes for `fetch_cache`.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
 }
 
 /// Dispatch a single run of `kind`.
