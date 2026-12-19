@@ -31,6 +31,7 @@ export const APP_ROUTES: readonly AppRouteCase[] = [
   { path: '/open-data/maritime', heading: 'Dane otwarte', sectionHeading: 'Morze' },
   { path: '/open-data/atlas', heading: 'Dane otwarte', sectionHeading: 'Infrastruktura sieci' },
   { path: '/open-data/external', heading: 'Dane otwarte', sectionHeading: 'Linki zewnętrzne' },
+  { path: '/network', heading: 'Sieć i miasta' },
   { path: '/analytics', heading: 'Pokrycie' },
   { path: '/changes', heading: 'Zmiany' },
   { path: '/export', heading: 'Zrzut danych' },

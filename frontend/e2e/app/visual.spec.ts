@@ -63,6 +63,16 @@ test.describe('visual baselines', () => {
     issues.expectClean()
   })
 
+  test('network page baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/network')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(page.getByTestId('network-city-row')).toHaveCount(2)
+    await capture(page, 'network')
+    issues.expectClean()
+  })
+
   test('open-data operators baseline', async ({ page }) => {
     await prepareFixturePage(page, { auth: true })
     const issues = watchPageIssues(page)

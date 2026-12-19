@@ -80,6 +80,7 @@ module.exports = {
         'http://127.0.0.1:4173/login',
         'http://127.0.0.1:4173/map',
         'http://127.0.0.1:4173/bts',
+        'http://127.0.0.1:4173/network',
       ],
       numberOfRuns,
       puppeteerScript: './scripts/fixtures/lhci-auth.cjs',
