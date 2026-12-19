@@ -2794,6 +2794,21 @@ async fn satellite_watchdog_crud_validation_and_summary(pool: PgPool) {
     .await;
     assert_eq!(auto_added["event_types"], json!(["SATELLITE_PASS"]));
 
+    let omitted_auto_added = create_ok(
+        &app,
+        &jar,
+        IP_SATELLITE,
+        json!({
+            "name": "Przeloty pominięte",
+            "channel_type": "WEBPUSH",
+            "target_endpoint": "",
+            "center": {"lat": 50.0647, "lon": 19.945},
+            "satellite_norad_id": 25544
+        }),
+    )
+    .await;
+    assert_eq!(omitted_auto_added["event_types"], json!(["SATELLITE_PASS"]));
+
     let rejected_event_types = patch_json(
         &app,
         &jar,

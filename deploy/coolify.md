@@ -724,8 +724,10 @@ Verify the release after the first matcher run:
   detail response and the UI legend; OpenCelliD members/cells are dropped while
   `OPENCELLID` is gated (matched sites degrade to `UKE_ONLY`, OpenCelliD-only
   sites disappear), while the default-off `bts_clusters` MVT and
-  `/api/v1/analytics/bts` require both `BTS_MATCH` and `OPENCELLID` enabled and
-  licence-approved (an empty tile or `gated: true` zero snapshot otherwise);
+  `/api/v1/analytics/bts` are gated on `BTS_MATCH` enabled/approved and also
+  drop OpenCelliD members/cells while `OPENCELLID` is gated (UKE-only clusters
+  and a `gated: false` UKE snapshot remain; they are empty/`gated: true` only
+  when `BTS_MATCH` is gated or no visible site/data remains);
 - the raw `network_sites` BTS subtotal and active `cell_sites` count are the
   same before and after the matcher run;
 - `/admin/bts` shows the read-only BTS overview (the `BTS_MATCH` source and
@@ -888,9 +890,9 @@ by `PASS_REMINDER_INTERVAL_SECS`. Satellite watchdogs allow only
 `SATELLITE_PASS` in `event_types` (auto-added when omitted/empty; any other
 type returns `422 satellite_target_conflict`), and PATCH revalidates only the
 target fields supplied in the payload. The effective reminder lead is
-`max(satellite_notify_before_min, PASS_REMINDER_INTERVAL_SECS)` so a configured
-0-minute lead still alerts on the next scheduler run. Deploy the migration
-before the API so `/ready` reports schema 59.
+`max(satellite_notify_before_min minutes, PASS_REMINDER_INTERVAL_SECS seconds)`
+so a configured 0-minute lead still alerts on the next scheduler run. Deploy
+the migration before the API so `/ready` reports schema 59.
 
 Migration `0054_notification_center.sql` adds the notification center
 read/dismiss timestamps on `alert_events` (existing rows backfilled as read
@@ -2651,7 +2653,7 @@ configurable below.
 | `WATCHDOG_POLL_SECS` | `60` |
 | `WATCHDOG_DISPATCH_SECS` | `10` |
 | `WATCHDOG_HEALTH_SECS` | `60` |
-| `PASS_REMINDER_INTERVAL_SECS` | Satellite pass reminder loop interval, default `300`; values below `60` fail startup; also sets the minimum effective reminder lead (`max(configured minutes, interval)`), so `0` alerts on the next run |
+| `PASS_REMINDER_INTERVAL_SECS` | Satellite pass reminder loop interval, default `300`; values below `60` fail startup; also sets the minimum effective reminder lead (`max(configured minutes, interval seconds)`), so `0` alerts on the next run |
 | `WATCHDOG_MAX_ATTEMPTS` | `5` |
 | `WATCHDOG_INGEST_STALE_SECS` | `3024000` (35 days) |
 | `WATCHDOG_INGEST_RUNNING_MAX_SECS` | `86400` (24 hours); longer `RUNNING` ingests alert as stuck |

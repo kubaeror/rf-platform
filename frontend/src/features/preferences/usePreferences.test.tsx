@@ -367,4 +367,66 @@ describe('usePreferences', () => {
       secondUpdated,
     )
   })
+
+  it('still applies an earlier success when the newer overlapping PATCH fails', async () => {
+    const firstUpdated: UserPreferences = {
+      ...DEFAULTS,
+      toast_enabled: false,
+      updated_at: '2026-12-14T12:10:00Z',
+    }
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    server.use(
+      http.get('/api/v1/me/preferences', () => HttpResponse.json(DEFAULTS)),
+      http.patch('/api/v1/me/preferences', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>
+        if ('toast_enabled' in body) {
+          await firstGate
+          return HttpResponse.json(firstUpdated)
+        }
+        return HttpResponse.json(
+          {
+            error: {
+              code: 'invalid_sound_enabled',
+              message: 'sound_enabled must be boolean',
+            },
+          },
+          { status: 422 },
+        )
+      }),
+    )
+    const queryClient = makeQueryClient()
+    const query = renderHook(() => usePreferences(), {
+      wrapper: wrapperFor(queryClient),
+    })
+    await waitFor(() => {
+      expect(query.result.current.data).toEqual(DEFAULTS)
+    })
+
+    const mutation = renderHook(() => useUpdatePreferences(), {
+      wrapper: wrapperFor(queryClient),
+    })
+    let firstPromise!: Promise<UserPreferences>
+    let secondPromise!: Promise<UserPreferences>
+    act(() => {
+      firstPromise = mutation.result.current.mutateAsync({
+        toast_enabled: false,
+      })
+      secondPromise = mutation.result.current.mutateAsync({
+        sound_enabled: true,
+      })
+    })
+    await expect(secondPromise).rejects.toThrow()
+    expect(queryClient.getQueryData(['me', 'preferences'])).toEqual(DEFAULTS)
+
+    await act(async () => {
+      releaseFirst()
+    })
+    await expect(firstPromise).resolves.toEqual(firstUpdated)
+    expect(queryClient.getQueryData(['me', 'preferences'])).toEqual(
+      firstUpdated,
+    )
+  })
 })

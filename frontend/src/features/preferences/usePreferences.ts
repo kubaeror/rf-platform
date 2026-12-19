@@ -19,6 +19,7 @@ export const PREFERENCES_QUERY_KEY = ['me', 'preferences'] as const
  * tracked by the order PATCH requests were issued instead.
  */
 const requestSequenceByClient = new WeakMap<QueryClient, number>()
+const appliedRequestSequenceByClient = new WeakMap<QueryClient, number>()
 
 function nextRequestSequence(queryClient: QueryClient): number {
   const next = (requestSequenceByClient.get(queryClient) ?? 0) + 1
@@ -26,8 +27,8 @@ function nextRequestSequence(queryClient: QueryClient): number {
   return next
 }
 
-function latestRequestSequence(queryClient: QueryClient): number {
-  return requestSequenceByClient.get(queryClient) ?? 0
+function appliedRequestSequence(queryClient: QueryClient): number {
+  return appliedRequestSequenceByClient.get(queryClient) ?? 0
 }
 
 /**
@@ -65,15 +66,21 @@ export function useUpdatePreferences() {
       requestSeq: nextRequestSequence(queryClient),
     }),
     onSuccess: (updated, _variables, onMutateResult) => {
-      // Overlapping PATCHes can resolve out of order; only the latest issued
-      // request may update the cache, even when timestamps are equal or
-      // non-monotonic.
+      // Overlapping PATCHes can resolve out of order; only a response issued
+      // after the last successfully applied request may update the cache, even
+      // when timestamps are equal or non-monotonic. A failed newer request
+      // does not advance the applied sequence, so an earlier successful
+      // response can still fill the cache.
       if (
         !onMutateResult ||
-        onMutateResult.requestSeq !== latestRequestSequence(queryClient)
+        onMutateResult.requestSeq <= appliedRequestSequence(queryClient)
       ) {
         return
       }
+      appliedRequestSequenceByClient.set(
+        queryClient,
+        onMutateResult.requestSeq,
+      )
       queryClient.setQueryData(PREFERENCES_QUERY_KEY, updated)
     },
   })

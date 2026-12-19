@@ -935,12 +935,17 @@ Git and must never be committed.
   OpenCelliD-only, ambiguous, UKE permits, OpenCelliD cells), top 20 operators
   (with the same UKE operator label as `/api/v1/bts`), match states, member
   sources, location precisions, and the `BTS_MATCH` freshness row (from
-  `source_freshness`/`source_catalog`). When either `BTS_MATCH` or `OPENCELLID`
-  is disabled, pending, or rejected, the endpoint returns HTTP 200 with
-  `gated: true`, zero totals, empty lists, and `freshness: null`; the UI shows
-  an explicit disabled-source empty state instead of an error. When populated
-  it shows seven KPI cards, tables for operators/match states/sources/precision,
-  loading/error/retry states, a link to `/bts`, and full attribution: UKE
+  `source_freshness`/`source_catalog`). `BTS_MATCH` gates the endpoint: when
+  `BTS_MATCH` is disabled, pending, or rejected, the endpoint returns HTTP 200
+  with `gated: true`, zero totals, empty lists, and `freshness: null`; the UI
+  shows an explicit disabled-source empty state instead of an error. While the
+  `OPENCELLID` source is gated (disabled, pending, or rejected), OpenCelliD
+  members/cells are excluded from the aggregates — cell-only sites disappear,
+  OpenCelliD cell/member counts drop to zero, and matched sites degrade to
+  UKE-only — but the UKE snapshot remains available with `gated: false`. When
+  populated it shows seven KPI cards, tables for operators/match
+  states/sources/precision, loading/error/retry states, a link to `/bts`, and
+  full attribution: UKE
   CC BY 4.0 + OpenCelliD CC BY-SA 4.0 (including the exact OpenCelliD notice)
   with a “warstwa pochodna — szacowane pozycje” note. No raw rows or payloads
   are exposed.
@@ -3216,9 +3221,13 @@ enabled and licence-approved, with OpenCelliD members/cells dropped while
 sites disappear), visible from zoom 6 (OpenCelliD-only and ambiguous sites only
 at zoom 10+), and capped at 5,000 features; it carries no raw rows or licence
 text, and its React popover fetches detail separately.
-`bts_clusters` is the Wave 5 low-zoom density layer over `bts_sites`: it is
-current-only, gated on both `BTS_MATCH` and `OPENCELLID` enabled/approved
-(an empty tile when either source is gated), rejects `as_of`, `category`, and
+`bts_clusters` is the Wave 5 low-zoom density layer over visible `bts_sites`:
+it is current-only, gated on `BTS_MATCH` enabled/approved, and aggregates only
+sites with a visible UKE `network_sites` member or an active OpenCelliD cell
+while `OPENCELLID` is enabled/approved (when `OPENCELLID` is gated, cell-only
+sites are dropped and matched sites degrade to UKE-only; the tile is empty only
+when `BTS_MATCH` is gated or no visible site remains). It rejects
+`as_of`, `category`, and
 `source` with `400`, and renders only at zooms 5–9 (outside
 that range the tile is empty). Points with a location are aggregated into
 zoom-dependent degree cells — 0.5° at z5–6, 0.1° at z7–8, and 0.01° at z9 —

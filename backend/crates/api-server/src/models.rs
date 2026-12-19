@@ -2772,6 +2772,7 @@ pub struct WatchdogCreateRequest {
     pub satellite_notify_before_min: Option<i16>,
     pub freq_min_hz: Option<i64>,
     pub freq_max_hz: Option<i64>,
+    #[serde(default)]
     pub event_types: Vec<String>,
     pub is_active: Option<bool>,
     pub quiet_hours_start_min: Option<i16>,
