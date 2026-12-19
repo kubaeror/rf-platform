@@ -35,9 +35,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use core_models::coords::parse_coordinate_dms;
 use core_models::dates::parse_optional_date;
 use encoding_rs::{Encoding, WINDOWS_1250};
-use reqwest::header::{
-    ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, RETRY_AFTER, USER_AGENT,
-};
+use reqwest::header::USER_AGENT;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -45,6 +43,7 @@ use sqlx::PgPool;
 
 use crate::heartbeat::RunStats;
 use crate::run::SourcePolicy;
+use crate::sources::http_cache;
 
 const REQUEST_TIMEOUT_SECS: u64 = 120;
 const MAX_ZIP_BYTES: u64 = 32 * 1024 * 1024;
@@ -416,6 +415,19 @@ struct ResourceAttributes {
     file_url: Option<String>,
     data_date: Option<String>,
     file_size: Option<u64>,
+}
+
+/// Stable redacted cache key for the dataset resources listing.
+pub fn resources_cache_key(profile: &BroadcastProfile) -> String {
+    http_cache::redacted_key("uke_broadcast", &[profile.source_key, "resources"])
+}
+
+/// Stable redacted cache key for one discovered ZIP resource id.
+pub fn resource_cache_key(profile: &BroadcastProfile, resource_id: &str) -> String {
+    http_cache::redacted_key(
+        "uke_broadcast",
+        &[profile.source_key, "resource", resource_id],
+    )
 }
 
 /// Selects the newest matching ZIP resource from the dane.gov.pl JSON:API
@@ -2178,31 +2190,49 @@ pub async fn run_at(
         let Some(resource) = fetch_resources(pool, &client, &endpoint, now, profile).await? else {
             return Ok(RunStats::default());
         };
-        let Some(zip) = fetch_zip(pool, &client, &resource.file_url, now, profile).await? else {
+        let zip_key = resource_cache_key(profile, &resource.id);
+        let Some(zip) =
+            fetch_zip(pool, &client, &resource.file_url, &zip_key, now, profile).await?
+        else {
             return Ok(RunStats::default());
         };
-        let snapshot = parse_zip(&zip.bytes, now.date_naive(), profile)?;
-        let stats = sync(pool, &snapshot, now, profile).await?;
+        let processed = async {
+            let snapshot = parse_zip(&zip.bytes, now.date_naive(), profile)?;
+            sync(pool, &snapshot, now, profile).await
+        }
+        .await;
+        let stats = match processed {
+            Ok(stats) => stats,
+            Err(error) => {
+                let message = format!(
+                    "{} snapshot processing failed: {}",
+                    profile.dataset_label,
+                    http_cache::without_url_message(&error)
+                );
+                record_broadcast_error(
+                    pool,
+                    profile,
+                    &zip_key,
+                    now,
+                    fetch_runtime::ErrorStatus::Error,
+                    &message,
+                    Some(now + chrono::Duration::seconds(300)),
+                )
+                .await;
+                return Err(error);
+            }
+        };
         fetch_runtime::record_success(
             pool,
             profile.source_key,
-            &endpoint,
-            now,
-            None,
-            None,
-            &sha256_hex(&resource.id),
-        )
-        .await?;
-        fetch_runtime::record_success(
-            pool,
-            profile.source_key,
-            &resource.file_url,
+            &zip_key,
             now,
             zip.etag.as_deref(),
             zip.last_modified.as_deref(),
             &sha256_hex(&zip.bytes),
         )
         .await?;
+        cleanup_old_resource_keys(pool, profile, &zip_key).await?;
         Ok::<_, anyhow::Error>(stats)
     }
     .await;
@@ -2214,6 +2244,50 @@ pub async fn run_at(
     processed.map(Some)
 }
 
+async fn record_broadcast_error(
+    pool: &PgPool,
+    profile: &BroadcastProfile,
+    request_key: &str,
+    now: DateTime<Utc>,
+    status: fetch_runtime::ErrorStatus,
+    message: &str,
+    next_allowed_at: Option<DateTime<Utc>>,
+) {
+    if let Err(error) = fetch_runtime::record_error(
+        pool,
+        profile.source_key,
+        request_key,
+        now,
+        status,
+        message,
+        next_allowed_at,
+    )
+    .await
+    {
+        tracing::error!(%error, source = profile.source_key, request_key, "broadcast cache error write failed");
+    }
+}
+
+async fn cleanup_old_resource_keys(
+    pool: &PgPool,
+    profile: &BroadcastProfile,
+    current_key: &str,
+) -> Result<()> {
+    let prefix = format!("uke_broadcast:{}:resource:", profile.source_key);
+    sqlx::query(
+        "DELETE FROM fetch_cache
+         WHERE source_key = $1
+           AND left(request_key, length($2)) = $2
+           AND request_key <> $3",
+    )
+    .bind(profile.source_key)
+    .bind(prefix)
+    .bind(current_key)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 async fn fetch_resources(
     pool: &PgPool,
     client: &reqwest::Client,
@@ -2221,72 +2295,134 @@ async fn fetch_resources(
     now: DateTime<Utc>,
     profile: &BroadcastProfile,
 ) -> Result<Option<UkeResource>> {
-    let conditional = fetch_runtime::conditional_headers(pool, profile.source_key, url).await?;
-    let mut request = client.get(url).header(USER_AGENT, profile.user_agent);
-    if let Some(etag) = conditional.etag.as_deref() {
-        request = request.header(IF_NONE_MATCH, etag);
-    }
-    if let Some(last_modified) = conditional.last_modified.as_deref() {
-        request = request.header(IF_MODIFIED_SINCE, last_modified);
-    }
-    let response = request.send().await.map_err(|error| {
-        anyhow!(
-            "{} resources request failed: {}",
-            profile.dataset_label,
-            error.without_url()
-        )
-    })?;
+    let request_key = resources_cache_key(profile);
+    let conditional =
+        fetch_runtime::conditional_headers(pool, profile.source_key, &request_key).await?;
+    let request = http_cache::apply_conditionals(
+        client.get(url).header(USER_AGENT, profile.user_agent),
+        &conditional,
+    );
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(error) => {
+            let message = format!(
+                "{} resources request failed: {}",
+                profile.dataset_label,
+                error.without_url()
+            );
+            record_broadcast_error(
+                pool,
+                profile,
+                &request_key,
+                now,
+                fetch_runtime::ErrorStatus::Error,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
+            )
+            .await;
+            bail!("{message}");
+        }
+    };
     let status = response.status();
     if status == reqwest::StatusCode::NOT_MODIFIED {
-        fetch_runtime::record_not_modified(pool, profile.source_key, url, now).await?;
+        fetch_runtime::record_not_modified(pool, profile.source_key, &request_key, now).await?;
         return Ok(None);
     }
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
-        let retry_after = response
-            .headers()
-            .get(RETRY_AFTER)
-            .and_then(|value| value.to_str().ok());
-        let next = fetch_runtime::policy::parse_retry_after(retry_after, now)
-            .or(Some(now + chrono::Duration::seconds(60)));
+        let next = http_cache::retry_after_at(response.headers(), now, 60);
         let error_status = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             fetch_runtime::ErrorStatus::RateLimited
         } else {
             fetch_runtime::ErrorStatus::Error
         };
-        fetch_runtime::record_error(
+        let message = format!("{} resources HTTP {status}", profile.dataset_label);
+        record_broadcast_error(
             pool,
-            profile.source_key,
-            url,
+            profile,
+            &request_key,
             now,
             error_status,
-            &format!("{} resources HTTP {status}", profile.dataset_label),
-            next,
+            &message,
+            Some(next),
         )
-        .await?;
+        .await;
         bail!(
             "{} resources rate limited or unavailable: HTTP {status}",
             profile.dataset_label
         );
     }
     if !status.is_success() {
-        fetch_runtime::record_error(
+        let message = format!(
+            "{} resources fetch failed: HTTP {status}",
+            profile.dataset_label
+        );
+        record_broadcast_error(
             pool,
-            profile.source_key,
-            url,
+            profile,
+            &request_key,
             now,
             fetch_runtime::ErrorStatus::Error,
             &format!("{} resources HTTP {status}", profile.dataset_label),
             Some(now + chrono::Duration::seconds(300)),
         )
-        .await?;
-        bail!(
-            "{} resources fetch failed: HTTP {status}",
-            profile.dataset_label
-        );
+        .await;
+        bail!("{message}");
     }
-
-    let bytes = read_body(response, profile).await?;
-    select_latest_resource(&bytes, profile).map(Some)
+    let (etag, last_modified) = http_cache::response_validators(&response);
+    let bytes = match read_body(response, profile).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let message = format!(
+                "{} resources body read failed: {}",
+                profile.dataset_label,
+                http_cache::without_url_message(&error)
+            );
+            record_broadcast_error(
+                pool,
+                profile,
+                &request_key,
+                now,
+                fetch_runtime::ErrorStatus::Error,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
+            )
+            .await;
+            return Err(error);
+        }
+    };
+    let resource = match select_latest_resource(&bytes, profile) {
+        Ok(resource) => resource,
+        Err(error) => {
+            let message = format!(
+                "{} resources rejected: {}",
+                profile.dataset_label,
+                http_cache::without_url_message(&error)
+            );
+            record_broadcast_error(
+                pool,
+                profile,
+                &request_key,
+                now,
+                fetch_runtime::ErrorStatus::Error,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
+            )
+            .await;
+            bail!("{message}");
+        }
+    };
+    let sha256 = sha256_hex(&bytes);
+    fetch_runtime::record_success(
+        pool,
+        profile.source_key,
+        &request_key,
+        now,
+        etag.as_deref(),
+        last_modified.as_deref(),
+        &sha256,
+    )
+    .await?;
+    Ok(Some(resource))
 }
 
 struct FetchedZip {
@@ -2299,73 +2435,116 @@ async fn fetch_zip(
     pool: &PgPool,
     client: &reqwest::Client,
     url: &str,
+    request_key: &str,
     now: DateTime<Utc>,
     profile: &BroadcastProfile,
 ) -> Result<Option<FetchedZip>> {
-    let conditional = fetch_runtime::conditional_headers(pool, profile.source_key, url).await?;
-    let mut request = client.get(url).header(USER_AGENT, profile.user_agent);
-    if let Some(etag) = conditional.etag.as_deref() {
-        request = request.header(IF_NONE_MATCH, etag);
-    }
-    if let Some(last_modified) = conditional.last_modified.as_deref() {
-        request = request.header(IF_MODIFIED_SINCE, last_modified);
-    }
-    let response = request.send().await.map_err(|error| {
-        anyhow!(
-            "{} ZIP request failed: {}",
-            profile.dataset_label,
-            error.without_url()
-        )
-    })?;
+    let conditional =
+        fetch_runtime::conditional_headers(pool, profile.source_key, request_key).await?;
+    let previous_hash =
+        http_cache::cached_content_sha256(pool, profile.source_key, request_key).await?;
+    let request = http_cache::apply_conditionals(
+        client.get(url).header(USER_AGENT, profile.user_agent),
+        &conditional,
+    );
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(error) => {
+            let message = format!(
+                "{} ZIP request failed: {}",
+                profile.dataset_label,
+                error.without_url()
+            );
+            record_broadcast_error(
+                pool,
+                profile,
+                request_key,
+                now,
+                fetch_runtime::ErrorStatus::Error,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
+            )
+            .await;
+            bail!("{message}");
+        }
+    };
     let status = response.status();
-    let etag = header_value(&response, ETAG);
-    let last_modified = header_value(&response, LAST_MODIFIED);
     if status == reqwest::StatusCode::NOT_MODIFIED {
-        fetch_runtime::record_not_modified(pool, profile.source_key, url, now).await?;
+        fetch_runtime::record_not_modified(pool, profile.source_key, request_key, now).await?;
         return Ok(None);
     }
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
-        let retry_after = response
-            .headers()
-            .get(RETRY_AFTER)
-            .and_then(|value| value.to_str().ok());
-        let next = fetch_runtime::policy::parse_retry_after(retry_after, now)
-            .or(Some(now + chrono::Duration::seconds(60)));
+        let next = http_cache::retry_after_at(response.headers(), now, 60);
         let error_status = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             fetch_runtime::ErrorStatus::RateLimited
         } else {
             fetch_runtime::ErrorStatus::Error
         };
-        fetch_runtime::record_error(
+        let message = format!("{} ZIP HTTP {status}", profile.dataset_label);
+        record_broadcast_error(
             pool,
-            profile.source_key,
-            url,
+            profile,
+            request_key,
             now,
             error_status,
-            &format!("{} ZIP HTTP {status}", profile.dataset_label),
-            next,
+            &message,
+            Some(next),
         )
-        .await?;
+        .await;
         bail!(
             "{} ZIP rate limited or unavailable: HTTP {status}",
             profile.dataset_label
         );
     }
     if !status.is_success() {
-        fetch_runtime::record_error(
+        record_broadcast_error(
             pool,
-            profile.source_key,
-            url,
+            profile,
+            request_key,
             now,
             fetch_runtime::ErrorStatus::Error,
             &format!("{} ZIP HTTP {status}", profile.dataset_label),
             Some(now + chrono::Duration::seconds(300)),
         )
-        .await?;
+        .await;
         bail!("{} ZIP fetch failed: HTTP {status}", profile.dataset_label);
     }
-
-    let bytes = read_body(response, profile).await?;
+    let (etag, last_modified) = http_cache::response_validators(&response);
+    let bytes = match read_body(response, profile).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let message = format!(
+                "{} ZIP body read failed: {}",
+                profile.dataset_label,
+                http_cache::without_url_message(&error)
+            );
+            record_broadcast_error(
+                pool,
+                profile,
+                request_key,
+                now,
+                fetch_runtime::ErrorStatus::Error,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
+            )
+            .await;
+            return Err(error);
+        }
+    };
+    let sha256 = sha256_hex(&bytes);
+    if previous_hash.as_deref() == Some(sha256.as_str()) {
+        fetch_runtime::record_success(
+            pool,
+            profile.source_key,
+            request_key,
+            now,
+            etag.as_deref(),
+            last_modified.as_deref(),
+            &sha256,
+        )
+        .await?;
+        return Ok(None);
+    }
     Ok(Some(FetchedZip {
         bytes,
         etag,
@@ -2391,12 +2570,4 @@ async fn read_body(response: reqwest::Response, profile: &BroadcastProfile) -> R
         bail!("{} response exceeds the size limit", profile.dataset_label);
     }
     Ok(bytes.to_vec())
-}
-
-fn header_value(response: &reqwest::Response, name: reqwest::header::HeaderName) -> Option<String> {
-    response
-        .headers()
-        .get(name)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string)
 }

@@ -244,7 +244,7 @@ async fn numbering_run_writes_two_fresh_categories_and_is_idempotent(pool: PgPoo
     responses.insert("pstn".to_string(), ok("\"pstn-v1\"", table(pstn_rows())));
     responses.insert("aus".to_string(), ok("\"aus-v1\"", table(aus_rows())));
     let server = mock_server(responses).await;
-    set_source(&pool, &server.base_url, 10).await;
+    set_source(&pool, &server.base_url, 100).await;
     let store = ManualImportStore::in_memory();
 
     let stats = run_once(&pool, &store, WorkerSource::UkeNumbering)
@@ -378,7 +378,7 @@ async fn numbering_failure_in_a_later_category_writes_nothing(pool: PgPool) {
     responses.insert("pstn".to_string(), ok("\"pstn-v1\"", table(pstn_rows())));
     responses.insert("aus".to_string(), server_error());
     let server = mock_server(responses).await;
-    set_source(&pool, &server.base_url, 10).await;
+    set_source(&pool, &server.base_url, 100).await;
     let store = ManualImportStore::in_memory();
 
     let error = run_once(&pool, &store, WorkerSource::UkeNumbering)
@@ -411,10 +411,10 @@ async fn numbering_failure_in_a_later_category_writes_nothing(pool: PgPool) {
     let (cache, pstn_cache, heartbeat, run): (String, i64, String, String) = sqlx::query_as(
         "SELECT (SELECT status FROM fetch_cache
                   WHERE source_key = 'UKE_NUMBERING'
-                    AND request_key LIKE '%/aus_tables.json%'),
+                    AND request_key = 'uke_numbering:aus'),
                 (SELECT count(*) FROM fetch_cache
                   WHERE source_key = 'UKE_NUMBERING'
-                    AND request_key LIKE '%/pstn_tables.json%'),
+                    AND request_key = 'uke_numbering:pstn'),
                 (SELECT status FROM worker_heartbeats WHERE worker = 'uke-numbering-worker'),
                 (SELECT status FROM worker_runs
                   WHERE worker = 'uke-numbering-worker' ORDER BY id DESC LIMIT 1)",
@@ -443,7 +443,7 @@ async fn numbering_prunes_only_fresh_categories(pool: PgPool) {
     first.insert("pstn".to_string(), ok("\"pstn-v1\"", table(pstn_rows())));
     first.insert("aus".to_string(), ok("\"aus-v1\"", table(aus_rows())));
     let first_server = mock_server(first).await;
-    set_source(&pool, &first_server.base_url, 10).await;
+    set_source(&pool, &first_server.base_url, 100).await;
     let store = ManualImportStore::in_memory();
 
     run_once(&pool, &store, WorkerSource::UkeNumbering)
@@ -472,7 +472,7 @@ async fn numbering_prunes_only_fresh_categories(pool: PgPool) {
     let mut second = default_responses();
     second.insert("pstn".to_string(), ok("\"pstn-v2\"", table(pstn_rows())));
     let second_server = mock_server(second).await;
-    set_source(&pool, &second_server.base_url, 10).await;
+    set_source(&pool, &second_server.base_url, 100).await;
     let before_second_run = Utc::now();
 
     let stats = run_once(&pool, &store, WorkerSource::UkeNumbering)
@@ -546,7 +546,7 @@ async fn numbering_prune_guard_keeps_a_small_snapshot(pool: PgPool) {
         ),
     );
     let server = mock_server(responses).await;
-    set_source(&pool, &server.base_url, 10).await;
+    set_source(&pool, &server.base_url, 100).await;
     let store = ManualImportStore::in_memory();
 
     let stats = run_once(&pool, &store, WorkerSource::UkeNumbering)
@@ -573,7 +573,7 @@ async fn numbering_prune_guard_keeps_a_small_snapshot(pool: PgPool) {
 async fn numbering_all_not_modified_is_a_no_op(pool: PgPool) {
     seed_plan(&pool, "PSTN", "seed-pstn", "12(5,7)").await;
     let server = mock_server(default_responses()).await;
-    set_source(&pool, &server.base_url, 10).await;
+    set_source(&pool, &server.base_url, 100).await;
     let store = ManualImportStore::in_memory();
 
     let stats = run_once(&pool, &store, WorkerSource::UkeNumbering)

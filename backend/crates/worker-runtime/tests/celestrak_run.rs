@@ -249,7 +249,7 @@ async fn celestrak_run_imports_omm_categories_and_six_digit_norad(pool: PgPool) 
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(budget, 1, "one reservation covers all four groups");
+    assert_eq!(budget, 4, "one reservation per group request");
 
     // Same bodies immediately: the SHA-256 + two-hour window marks every
     // group as not modified and does not rewrite rows.
@@ -322,7 +322,7 @@ async fn celestrak_403_not_updated_is_a_skip_not_a_failure(pool: PgPool) {
 
     let status: String = sqlx::query_scalar(
         "SELECT status FROM fetch_cache
-         WHERE source_key = 'CELESTRAK' AND request_key LIKE '%GROUP=amateur%'",
+         WHERE source_key = 'CELESTRAK' AND request_key = 'celestrak:amateur'",
     )
     .fetch_one(&pool)
     .await
@@ -345,7 +345,7 @@ async fn celestrak_429_and_5xx_fail_without_writing_partial_snapshots(pool: PgPo
     assert_eq!(satellite_count(&pool).await, 0);
     let status: String = sqlx::query_scalar(
         "SELECT status FROM fetch_cache
-         WHERE source_key = 'CELESTRAK' AND request_key LIKE '%GROUP=active%'",
+         WHERE source_key = 'CELESTRAK' AND request_key = 'celestrak:active'",
     )
     .fetch_one(&pool)
     .await
@@ -369,7 +369,7 @@ async fn celestrak_429_and_5xx_fail_without_writing_partial_snapshots(pool: PgPo
     assert_eq!(satellite_count(&pool).await, 0);
     let next: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
         "SELECT next_allowed_at FROM fetch_cache
-         WHERE source_key = 'CELESTRAK' AND request_key LIKE '%GROUP=active%'",
+         WHERE source_key = 'CELESTRAK' AND request_key = 'celestrak:active'",
     )
     .fetch_one(&pool)
     .await

@@ -384,6 +384,8 @@ async fn opted_out_nodes_are_deleted_and_never_reinserted(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
+    mock.set_body(snapshot_with_description(1..=40, 1, "Changed for opt-out"))
+        .await;
 
     let stats = run_allstar(&pool).await.unwrap().unwrap();
     assert_eq!(stats.seen, 40);
@@ -420,6 +422,8 @@ async fn opted_out_nodes_are_deleted_and_never_reinserted(pool: PgPool) {
     .unwrap();
     assert_eq!(optout, 1, "the opt-out record itself is retained");
 
+    mock.set_body(snapshot_with_description(1..=40, 1, "Changed again"))
+        .await;
     let again = run_allstar(&pool).await.unwrap().unwrap();
     assert_eq!(again.seen, 40);
     assert_eq!(again.changed, 39, "a later run does not re-add it");

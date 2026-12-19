@@ -368,6 +368,8 @@ async fn opted_out_talkgroups_are_deleted_and_never_reinserted(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
+    mock.set_body(snapshot_with(1..=1_200, &[(260, "Changed for opt-out")]))
+        .await;
 
     let stats = run_brandmeister(&pool).await.unwrap().unwrap();
     assert_eq!(stats.seen, 1_200);
@@ -406,6 +408,8 @@ async fn opted_out_talkgroups_are_deleted_and_never_reinserted(pool: PgPool) {
     .unwrap();
     assert_eq!(optout, 1, "the opt-out record itself is retained");
 
+    mock.set_body(snapshot_with(1..=1_200, &[(260, "Changed again")]))
+        .await;
     let again = run_brandmeister(&pool).await.unwrap().unwrap();
     assert_eq!(again.seen, 1_200);
     assert_eq!(again.changed, 1_199, "a later run does not re-add it");

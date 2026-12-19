@@ -338,6 +338,16 @@ async fn repeated_runs_are_idempotent_and_refresh_network_timestamps(pool: PgPoo
     .unwrap();
 
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    mock.set_body(snapshot_from_rows(
+        (1..=520)
+            .map(|id| {
+                let mut row = row(id);
+                row["updated_at"] = json!("2026-12-02 10:00:00");
+                row
+            })
+            .collect(),
+    ))
+    .await;
     let second = run_pzk(&pool).await.unwrap().unwrap();
     assert_eq!(second.seen, 520);
     assert_eq!(second.changed, 520);
@@ -369,6 +379,16 @@ async fn optouts_are_deleted_and_never_reinserted(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
+    mock.set_body(snapshot_from_rows(
+        (1..=520)
+            .map(|id| {
+                let mut row = row(id);
+                row["updated_at"] = json!("2026-12-02 10:00:00");
+                row
+            })
+            .collect(),
+    ))
+    .await;
 
     let stats = run_pzk(&pool).await.unwrap().unwrap();
     assert_eq!(stats.seen, 520);

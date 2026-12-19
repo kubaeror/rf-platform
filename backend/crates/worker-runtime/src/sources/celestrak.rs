@@ -21,11 +21,12 @@
 //! disabled in a test/one-off run.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, NaiveDateTime, Utc};
-use reqwest::header::{RETRY_AFTER, USER_AGENT};
+use reqwest::header::USER_AGENT;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::Postgres;
@@ -33,6 +34,7 @@ use sqlx::{PgPool, QueryBuilder};
 
 use crate::heartbeat::RunStats;
 use crate::run::SourcePolicy;
+use crate::sources::http_cache;
 
 const SOURCE: &str = "CELESTRAK";
 const LICENSE: &str = "USSF GP public data; CelesTrak usage policy";
@@ -41,7 +43,6 @@ const USER_AGENT_VALUE: &str = "rf-platform-celestrak/0.1 (satellite catalog)";
 const REQUEST_TIMEOUT_SECS: u64 = 60;
 const MAX_BODY_BYTES: u64 = 32 * 1024 * 1024;
 const BATCH_SIZE: usize = 1000;
-const REPEAT_WINDOW_HOURS: i64 = 2;
 
 /// Group order is fixed: `active` is the superset, the other three add
 /// category membership.
@@ -236,7 +237,7 @@ fn group_url(base: &reqwest::Url, group: &str) -> Result<reqwest::Url> {
 
 enum FetchedGroup {
     Fresh {
-        url: String,
+        request_key: String,
         group: String,
         sha256: String,
         rows: Vec<CelestrakRow>,
@@ -244,22 +245,24 @@ enum FetchedGroup {
     NotModified,
 }
 
-async fn cached_hash(pool: &PgPool, url: &str, now: DateTime<Utc>) -> Option<String> {
-    let row: Option<(Option<String>, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT content_sha256, fetched_at
-         FROM fetch_cache
-         WHERE source_key = $1 AND request_key = $2",
+async fn record_group_error(
+    pool: &PgPool,
+    request_key: &str,
+    now: DateTime<Utc>,
+    status: fetch_runtime::ErrorStatus,
+    message: &str,
+    next_allowed_at: Option<DateTime<Utc>>,
+) {
+    http_cache::log_record_error(
+        pool,
+        SOURCE,
+        request_key,
+        now,
+        status,
+        message,
+        next_allowed_at,
     )
-    .bind(SOURCE)
-    .bind(url)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-
-    let (hash, fetched_at) = row?;
-    let hash = hash?;
-    (now - fetched_at < chrono::Duration::hours(REPEAT_WINDOW_HOURS)).then_some(hash)
+    .await;
 }
 
 async fn fetch_group(
@@ -268,39 +271,63 @@ async fn fetch_group(
     url: &reqwest::Url,
     group: &str,
     now: DateTime<Utc>,
+    requests_started: &AtomicUsize,
 ) -> Result<FetchedGroup> {
-    let url_text = url.as_str();
-    let response = client
-        .get(url.clone())
-        .header(USER_AGENT, USER_AGENT_VALUE)
-        .send()
-        .await
-        .map_err(|error| anyhow!("CelesTrak request failed: {}", error.without_url()))?;
+    let request_key = http_cache::redacted_key("celestrak", &[group]);
+    let first_request = requests_started.fetch_add(1, Ordering::SeqCst) == 0;
+    http_cache::reserve_request_budget(pool, SOURCE, &request_key, now, first_request).await?;
+    let conditional = fetch_runtime::conditional_headers(pool, SOURCE, &request_key).await?;
+    let previous_hash = http_cache::cached_content_sha256(pool, SOURCE, &request_key).await?;
+    let request = http_cache::apply_conditionals(
+        client.get(url.clone()).header(USER_AGENT, USER_AGENT_VALUE),
+        &conditional,
+    );
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(error) => {
+            let message = format!("CelesTrak request failed: {}", error.without_url());
+            record_group_error(
+                pool,
+                &request_key,
+                now,
+                fetch_runtime::ErrorStatus::Error,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
+            )
+            .await;
+            bail!("{message}");
+        }
+    };
     let status = response.status();
+    let (etag, last_modified) = http_cache::response_validators(&response);
 
+    if status == reqwest::StatusCode::NOT_MODIFIED {
+        fetch_runtime::record_not_modified(pool, SOURCE, &request_key, now).await?;
+        return Ok(FetchedGroup::NotModified);
+    }
     if status == reqwest::StatusCode::FORBIDDEN {
         let body = response.bytes().await.unwrap_or_default();
         if is_not_updated_body(&body) {
-            fetch_runtime::record_not_modified(pool, SOURCE, url_text, now).await?;
+            fetch_runtime::record_not_modified(pool, SOURCE, &request_key, now).await?;
             return Ok(FetchedGroup::NotModified);
         }
-        fetch_runtime::record_error(
+        let message = format!("CelesTrak {group} fetch failed: HTTP {status}");
+        record_group_error(
             pool,
-            SOURCE,
-            url_text,
+            &request_key,
             now,
             fetch_runtime::ErrorStatus::Error,
             &format!("CelesTrak HTTP {status}"),
             Some(now + chrono::Duration::hours(1)),
         )
-        .await?;
-        bail!("CelesTrak {group} fetch failed: HTTP {status}");
+        .await;
+        bail!("{message}");
     }
 
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
         let retry_after = response
             .headers()
-            .get(RETRY_AFTER)
+            .get(reqwest::header::RETRY_AFTER)
             .and_then(|value| value.to_str().ok());
         let minimum = if status.is_server_error() {
             now + chrono::Duration::minutes(15)
@@ -315,56 +342,116 @@ async fn fetch_group(
         } else {
             fetch_runtime::ErrorStatus::Error
         };
-        fetch_runtime::record_error(
+        let message = format!("CelesTrak {group} is rate limited or unavailable: HTTP {status}");
+        record_group_error(
             pool,
-            SOURCE,
-            url_text,
+            &request_key,
             now,
             error_status,
             &format!("CelesTrak HTTP {status}"),
             Some(next),
         )
-        .await?;
-        bail!("CelesTrak {group} is rate limited or unavailable: HTTP {status}");
+        .await;
+        bail!("{message}");
     }
 
     if !status.is_success() {
-        fetch_runtime::record_error(
+        let message = format!("CelesTrak {group} fetch failed: HTTP {status}");
+        record_group_error(
             pool,
-            SOURCE,
-            url_text,
+            &request_key,
             now,
             fetch_runtime::ErrorStatus::Error,
             &format!("CelesTrak HTTP {status}"),
             Some(now + chrono::Duration::minutes(5)),
         )
-        .await?;
-        bail!("CelesTrak {group} fetch failed: HTTP {status}");
+        .await;
+        bail!("{message}");
     }
 
     if response
         .content_length()
         .is_some_and(|length| length > MAX_BODY_BYTES)
     {
-        bail!("CelesTrak {group} response exceeds the size limit");
+        let message = format!("CelesTrak {group} response exceeds the size limit");
+        record_group_error(
+            pool,
+            &request_key,
+            now,
+            fetch_runtime::ErrorStatus::Error,
+            &message,
+            Some(now + chrono::Duration::seconds(300)),
+        )
+        .await;
+        bail!("{message}");
     }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|error| anyhow!("CelesTrak body read failed: {}", error.without_url()))?;
+    let bytes = match response.bytes().await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let message = format!("CelesTrak body read failed: {}", error.without_url());
+            record_group_error(
+                pool,
+                &request_key,
+                now,
+                fetch_runtime::ErrorStatus::Error,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
+            )
+            .await;
+            bail!("{message}");
+        }
+    };
     if bytes.len() as u64 > MAX_BODY_BYTES {
-        bail!("CelesTrak {group} response exceeds the size limit");
+        let message = format!("CelesTrak {group} response exceeds the size limit");
+        record_group_error(
+            pool,
+            &request_key,
+            now,
+            fetch_runtime::ErrorStatus::Error,
+            &message,
+            Some(now + chrono::Duration::seconds(300)),
+        )
+        .await;
+        bail!("{message}");
     }
 
     let sha256 = sha256_hex(&bytes);
-    if cached_hash(pool, url_text, now).await.as_deref() == Some(sha256.as_str()) {
-        fetch_runtime::record_not_modified(pool, SOURCE, url_text, now).await?;
+    if previous_hash.as_deref() == Some(sha256.as_str()) {
+        fetch_runtime::record_not_modified(pool, SOURCE, &request_key, now).await?;
         return Ok(FetchedGroup::NotModified);
     }
 
-    let rows = parse_group(group, &bytes)?;
+    let rows = match parse_group(group, &bytes) {
+        Ok(rows) => rows,
+        Err(error) => {
+            let message = format!(
+                "CelesTrak {group} response rejected: {}",
+                http_cache::without_url_message(&error)
+            );
+            record_group_error(
+                pool,
+                &request_key,
+                now,
+                fetch_runtime::ErrorStatus::Error,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
+            )
+            .await;
+            bail!("{message}");
+        }
+    };
+    fetch_runtime::record_success(
+        pool,
+        SOURCE,
+        &request_key,
+        now,
+        etag.as_deref(),
+        last_modified.as_deref(),
+        &sha256,
+    )
+    .await?;
     Ok(FetchedGroup::Fresh {
-        url: url_text.to_string(),
+        request_key,
         group: group.to_string(),
         sha256,
         rows,
@@ -457,18 +544,8 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         .ok_or_else(|| anyhow!("CELESTRAK has no bulk source URL"))?;
     let base = reqwest::Url::parse(base).context("CELESTRAK bulk source URL is invalid")?;
     let now = Utc::now();
-
-    let budget = fetch_runtime::reserve_budget(pool, SOURCE, now).await?;
-    if !budget.allowed {
-        tracing::info!(
-            next_allowed_at = ?budget.next_allowed_at,
-            "CELESTRAK budget exhausted; skipping fetch"
-        );
-        return Ok(Some(RunStats {
-            skipped: true,
-            ..RunStats::default()
-        }));
-    }
+    let previous_last_success = http_cache::last_success_at(pool, SOURCE).await?;
+    let requests_started = AtomicUsize::new(0);
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
@@ -480,14 +557,33 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     let mut complete = true;
     for group in GROUPS {
         let url = group_url(&base, group)?;
-        match fetch_group(pool, &client, &url, group, now).await? {
+        let fetched = match fetch_group(pool, &client, &url, group, now, &requests_started).await {
+            Ok(fetched) => fetched,
+            Err(error) => {
+                if let Some(budget) = http_cache::is_budget_exhausted(&error)
+                    && budget.first_request
+                {
+                    tracing::info!(
+                        next_allowed_at = ?budget.next_allowed_at,
+                        "CELESTRAK budget exhausted; skipping fetch"
+                    );
+                    return Ok(Some(RunStats {
+                        skipped: true,
+                        ..RunStats::default()
+                    }));
+                }
+                let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                return Err(error);
+            }
+        };
+        match fetched {
             FetchedGroup::Fresh {
-                url,
+                request_key,
                 group,
                 sha256,
                 rows,
             } => {
-                metadata.push((url, sha256));
+                metadata.push((request_key, sha256));
                 snapshots.push((group, rows));
             }
             FetchedGroup::NotModified => complete = false,
@@ -504,31 +600,25 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         bail!("CelesTrak snapshot contains no objects");
     }
 
-    let processed = async {
-        let stats = upsert(pool, &rows, complete, now).await?;
-        for (url, sha256) in &metadata {
-            fetch_runtime::record_success(pool, SOURCE, url, now, None, None, sha256).await?;
-        }
-        Ok::<_, anyhow::Error>(stats)
-    }
-    .await;
+    let processed = async { upsert(pool, &rows, complete, now).await }.await;
 
     if let Err(error) = &processed {
-        for (url, _) in &metadata {
-            if let Err(cache_error) = fetch_runtime::record_error(
+        let message = format!(
+            "CelesTrak import failed: {}",
+            http_cache::without_url_message(error)
+        );
+        for (request_key, _) in &metadata {
+            record_group_error(
                 pool,
-                SOURCE,
-                url,
+                request_key,
                 now,
                 fetch_runtime::ErrorStatus::Error,
-                "CelesTrak import failed",
-                None,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
             )
-            .await
-            {
-                tracing::error!(%cache_error, "CelesTrak cache error write failed");
-            }
+            .await;
         }
+        let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
         tracing::warn!(%error, "CelesTrak import failed");
     }
 

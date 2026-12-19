@@ -185,6 +185,7 @@ use reqwest::header::{
 use sha2::{Digest, Sha256};
 
 use crate::run::SourcePolicy;
+use crate::sources::http_cache;
 
 const MAX_BODY_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -195,6 +196,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> anyhow::Result<Option<
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("RADIOID has no bulk source URL"))?;
     let now = chrono::Utc::now();
+    let request_key = http_cache::redacted_key("radioid", &["user.csv"]);
     let budget = fetch_runtime::reserve_budget(pool, "RADIOID", now).await?;
     if !budget.allowed {
         tracing::info!(
@@ -207,7 +209,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> anyhow::Result<Option<
         }));
     }
 
-    let conditional = fetch_runtime::conditional_headers(pool, "RADIOID", url).await?;
+    let conditional = fetch_runtime::conditional_headers(pool, "RADIOID", &request_key).await?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
         .user_agent("rf-platform-radioid/0.1")
@@ -222,16 +224,29 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> anyhow::Result<Option<
         request = request.header(IF_MODIFIED_SINCE, last_modified);
     }
 
-    let response = request
-        .send()
-        .await
-        .map_err(|error| anyhow::anyhow!("RadioID request failed: {}", error.without_url()))?;
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(error) => {
+            let message = format!("RadioID request failed: {}", error.without_url());
+            fetch_runtime::record_error(
+                pool,
+                "RADIOID",
+                &request_key,
+                now,
+                fetch_runtime::ErrorStatus::Error,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
+            )
+            .await?;
+            anyhow::bail!("{message}");
+        }
+    };
     let status = response.status();
     let etag = header_value(&response, ETAG);
     let last_modified = header_value(&response, LAST_MODIFIED);
 
     if status == reqwest::StatusCode::NOT_MODIFIED {
-        fetch_runtime::record_not_modified(pool, "RADIOID", url, now).await?;
+        fetch_runtime::record_not_modified(pool, "RADIOID", &request_key, now).await?;
         return Ok(Some(RunStats::default()));
     }
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
@@ -249,7 +264,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> anyhow::Result<Option<
         fetch_runtime::record_error(
             pool,
             "RADIOID",
-            url,
+            &request_key,
             now,
             error_status,
             &format!("RadioID HTTP {status}"),
@@ -262,7 +277,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> anyhow::Result<Option<
         fetch_runtime::record_error(
             pool,
             "RADIOID",
-            url,
+            &request_key,
             now,
             fetch_runtime::ErrorStatus::Error,
             &format!("RadioID HTTP {status}"),
@@ -294,7 +309,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> anyhow::Result<Option<
         fetch_runtime::record_success(
             pool,
             "RADIOID",
-            url,
+            &request_key,
             now,
             etag.as_deref(),
             last_modified.as_deref(),
@@ -311,14 +326,18 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> anyhow::Result<Option<
     .await;
 
     if let Err(error) = &processed {
+        let message = format!(
+            "RadioID response processing failed: {}",
+            http_cache::without_url_message(error)
+        );
         if let Err(cache_error) = fetch_runtime::record_error(
             pool,
             "RADIOID",
-            url,
+            &request_key,
             now,
             fetch_runtime::ErrorStatus::Error,
-            "RadioID response processing failed",
-            None,
+            &message,
+            Some(now + chrono::Duration::seconds(300)),
         )
         .await
         {

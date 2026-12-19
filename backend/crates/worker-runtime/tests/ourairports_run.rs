@@ -212,7 +212,7 @@ fn happy_responses() -> HashMap<String, MockResponse> {
 async fn set_source(pool: &PgPool, base_url: &str) {
     sqlx::query(
         "UPDATE source_catalog
-         SET bulk_source_url = $1, refresh_interval_secs = 0, daily_budget = 10
+         SET bulk_source_url = $1, refresh_interval_secs = 0, daily_budget = 100
          WHERE key = 'OURAIRPORTS'",
     )
     .bind(format!("{base_url}/airports.csv"))
@@ -324,7 +324,7 @@ async fn ourairports_run_imports_all_files_and_is_idempotent(pool: PgPool) {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(budget, 1, "one budget reservation covers four requests");
+    assert_eq!(budget, 4, "one budget reservation per file request");
 
     let cache: Vec<String> = sqlx::query_scalar(
         "SELECT status FROM fetch_cache WHERE source_key = 'OURAIRPORTS' ORDER BY request_key",
@@ -437,7 +437,7 @@ async fn ourairports_429_keeps_the_previous_snapshot(pool: PgPool) {
 
     let status: String = sqlx::query_scalar(
         "SELECT status FROM fetch_cache
-         WHERE source_key = 'OURAIRPORTS' AND request_key LIKE '%/navaids.csv'",
+         WHERE source_key = 'OURAIRPORTS' AND request_key = 'ourairports:navaids.csv'",
     )
     .fetch_one(&pool)
     .await

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
-use reqwest::header::{RETRY_AFTER, USER_AGENT};
+use reqwest::header::USER_AGENT;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::Postgres;
@@ -20,6 +20,7 @@ use sqlx::{PgPool, QueryBuilder};
 
 use crate::heartbeat::RunStats;
 use crate::run::SourcePolicy;
+use crate::sources::http_cache;
 
 pub const SOURCE: &str = "M17";
 pub const NETWORK_ID: &str = "M17";
@@ -446,21 +447,31 @@ async fn sync_snapshot(
 }
 
 struct FetchedSnapshot {
-    url: String,
+    request_key: String,
+    etag: Option<String>,
+    last_modified: Option<String>,
     sha256: String,
     body: Vec<u8>,
 }
 
 async fn record_cache_error(
     pool: &PgPool,
-    url: &str,
+    request_key: &str,
     now: DateTime<Utc>,
     status: fetch_runtime::ErrorStatus,
     message: &str,
     next_allowed_at: Option<DateTime<Utc>>,
 ) {
-    if let Err(error) =
-        fetch_runtime::record_error(pool, SOURCE, url, now, status, message, next_allowed_at).await
+    if let Err(error) = fetch_runtime::record_error(
+        pool,
+        SOURCE,
+        request_key,
+        now,
+        status,
+        message,
+        next_allowed_at,
+    )
+    .await
     {
         tracing::error!(%error, "M17 fetch-cache error write failed");
     }
@@ -470,24 +481,26 @@ async fn fetch_snapshot(
     pool: &PgPool,
     client: &reqwest::Client,
     url: &str,
+    request_key: &str,
     now: DateTime<Utc>,
-) -> Result<FetchedSnapshot> {
-    let response = match client
-        .get(url)
-        .header(USER_AGENT, USER_AGENT_VALUE)
-        .send()
-        .await
-    {
+) -> Result<Option<FetchedSnapshot>> {
+    let conditional = fetch_runtime::conditional_headers(pool, SOURCE, request_key).await?;
+    let previous_hash = http_cache::cached_content_sha256(pool, SOURCE, request_key).await?;
+    let request = http_cache::apply_conditionals(
+        client.get(url).header(USER_AGENT, USER_AGENT_VALUE),
+        &conditional,
+    );
+    let response = match request.send().await {
         Ok(response) => response,
         Err(error) => {
             let message = format!("M17 request failed: {}", error.without_url());
             record_cache_error(
                 pool,
-                url,
+                request_key,
                 now,
                 fetch_runtime::ErrorStatus::Error,
                 &message,
-                None,
+                Some(now + chrono::Duration::seconds(300)),
             )
             .await;
             bail!("{message}");
@@ -495,21 +508,21 @@ async fn fetch_snapshot(
     };
 
     let status = response.status();
+    if status == reqwest::StatusCode::NOT_MODIFIED {
+        fetch_runtime::record_not_modified(pool, SOURCE, request_key, now).await?;
+        return Ok(None);
+    }
+    let (etag, last_modified) = http_cache::response_validators(&response);
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        let retry_after = response
-            .headers()
-            .get(RETRY_AFTER)
-            .and_then(|value| value.to_str().ok());
-        let next = fetch_runtime::policy::parse_retry_after(retry_after, now)
-            .or_else(|| Some(now + chrono::Duration::hours(1)));
+        let next = http_cache::retry_after_at(response.headers(), now, 3600);
         let message = format!("M17 rate limited: HTTP {status}");
         record_cache_error(
             pool,
-            url,
+            request_key,
             now,
             fetch_runtime::ErrorStatus::RateLimited,
             &message,
-            next,
+            Some(next),
         )
         .await;
         bail!("{message}");
@@ -518,7 +531,7 @@ async fn fetch_snapshot(
         let message = format!("M17 fetch failed: HTTP {status}");
         record_cache_error(
             pool,
-            url,
+            request_key,
             now,
             fetch_runtime::ErrorStatus::Error,
             &message,
@@ -535,11 +548,11 @@ async fn fetch_snapshot(
         let message = "M17 response exceeds the 1 MiB limit";
         record_cache_error(
             pool,
-            url,
+            request_key,
             now,
             fetch_runtime::ErrorStatus::Error,
             message,
-            None,
+            Some(now + chrono::Duration::seconds(300)),
         )
         .await;
         bail!("{message}");
@@ -550,11 +563,11 @@ async fn fetch_snapshot(
             let message = "M17 response exceeds the 1 MiB limit";
             record_cache_error(
                 pool,
-                url,
+                request_key,
                 now,
                 fetch_runtime::ErrorStatus::Error,
                 message,
-                None,
+                Some(now + chrono::Duration::seconds(300)),
             )
             .await;
             bail!("{message}");
@@ -563,23 +576,38 @@ async fn fetch_snapshot(
             let message = format!("M17 body read failed: {}", error.without_url());
             record_cache_error(
                 pool,
-                url,
+                request_key,
                 now,
                 fetch_runtime::ErrorStatus::Error,
                 &message,
-                None,
+                Some(now + chrono::Duration::seconds(300)),
             )
             .await;
             bail!("{message}");
         }
     };
     let sha256 = hex::encode(Sha256::digest(&body));
+    if previous_hash.as_deref() == Some(sha256.as_str()) {
+        fetch_runtime::record_success(
+            pool,
+            SOURCE,
+            request_key,
+            now,
+            etag.as_deref(),
+            last_modified.as_deref(),
+            &sha256,
+        )
+        .await?;
+        return Ok(None);
+    }
 
-    Ok(FetchedSnapshot {
-        url: url.to_string(),
+    Ok(Some(FetchedSnapshot {
+        request_key: request_key.to_string(),
+        etag,
+        last_modified,
         sha256,
         body,
-    })
+    }))
 }
 
 /// Fetches and imports the complete M17 host file. A snapshot below
@@ -622,18 +650,22 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         .gzip(true)
         .build()?;
 
-    let fetched = fetch_snapshot(pool, &client, url, now).await?;
+    let request_key = http_cache::redacted_key("m17", &["snapshot"]);
+    let fetched = match fetch_snapshot(pool, &client, url, &request_key, now).await? {
+        Some(fetched) => fetched,
+        None => return Ok(Some(RunStats::default())),
+    };
     let snapshot = match parse(&fetched.body) {
         Ok(snapshot) => snapshot,
         Err(error) => {
             let message = format!("M17 snapshot rejected: {error}");
             record_cache_error(
                 pool,
-                &fetched.url,
+                &fetched.request_key,
                 now,
                 fetch_runtime::ErrorStatus::Error,
                 &message,
-                None,
+                Some(now + chrono::Duration::seconds(300)),
             )
             .await;
             bail!("{message}");
@@ -645,11 +677,11 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         let message = format!("M17 snapshot rejected: {error}");
         record_cache_error(
             pool,
-            &fetched.url,
+            &fetched.request_key,
             now,
             fetch_runtime::ErrorStatus::Error,
             &message,
-            None,
+            Some(now + chrono::Duration::seconds(300)),
         )
         .await;
         bail!("{message}");
@@ -659,8 +691,16 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     let attribution = policy.attribution.as_deref().unwrap_or(ATTRIBUTION);
     let stats = sync_snapshot(pool, &snapshot, now, license, attribution).await?;
 
-    fetch_runtime::record_success(pool, SOURCE, &fetched.url, now, None, None, &fetched.sha256)
-        .await?;
+    fetch_runtime::record_success(
+        pool,
+        SOURCE,
+        &fetched.request_key,
+        now,
+        fetched.etag.as_deref(),
+        fetched.last_modified.as_deref(),
+        &fetched.sha256,
+    )
+    .await?;
 
     tracing::info!(
         seen = stats.seen,

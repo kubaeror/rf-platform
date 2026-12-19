@@ -296,7 +296,7 @@ async fn budget_count(pool: &PgPool) -> i64 {
 async fn seed_failed_feed_state(
     pool: &PgPool,
     spec: &ProductSpec,
-    base_url: &str,
+    _base_url: &str,
     next_allowed_at: DateTime<Utc>,
     last_error: &str,
 ) {
@@ -321,7 +321,7 @@ async fn seed_failed_feed_state(
     .await
     .unwrap();
 
-    let request_key = format!("{}{}", base_url.trim_end_matches('/'), spec.path);
+    let request_key = format!("noaa_swpc:{}", spec.name);
     sqlx::query(
         "INSERT INTO fetch_cache
              (source_key, request_key, fetched_at, next_allowed_at, status)
@@ -379,7 +379,7 @@ async fn assert_daily_product_retries_on_cache_backoff(
         "UPDATE fetch_cache SET next_allowed_at = now() - interval '1 second'
          WHERE source_key = 'NOAA_SWPC' AND request_key LIKE $1",
     )
-    .bind(format!("%{}", spec.path))
+    .bind(format!("noaa_swpc:{}", spec.name))
     .execute(pool)
     .await
     .unwrap();
@@ -540,7 +540,11 @@ async fn first_run_backfills_all_products_with_one_budget_reservation(pool: PgPo
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(budget.0, 1, "exactly one reservation for the whole run");
+    assert_eq!(
+        budget.0,
+        PRODUCTS.len() as i64,
+        "one reservation per product request"
+    );
     assert!(budget.1.is_some());
 
     let cache: i64 = sqlx::query_scalar(
@@ -784,10 +788,7 @@ async fn a_304_skips_parsing_and_marks_the_product_healthy(pool: PgPool) {
     let server = MockServer::new(responses).await;
     set_source(&pool, &server.base_url).await;
 
-    let request_key = format!(
-        "{}/json/planetary_k_index_1m.json",
-        server.base_url.trim_end_matches('/')
-    );
+    let request_key = "noaa_swpc:kp_1m".to_string();
     sqlx::query(
         "INSERT INTO fetch_cache
              (source_key, request_key, etag, last_modified, content_sha256,
@@ -828,7 +829,7 @@ async fn a_304_skips_parsing_and_marks_the_product_healthy(pool: PgPool) {
     let cache: (String, Option<String>) = sqlx::query_as(
         "SELECT status, etag FROM fetch_cache
          WHERE source_key = 'NOAA_SWPC'
-           AND request_key LIKE '%/json/planetary_k_index_1m.json'",
+           AND request_key = 'noaa_swpc:kp_1m'",
     )
     .fetch_one(&pool)
     .await
@@ -900,7 +901,7 @@ async fn a_404_fails_only_its_product_and_keeps_the_last_good_rows(pool: PgPool)
     let cache: (String, Option<DateTime<Utc>>) = sqlx::query_as(
         "SELECT status, next_allowed_at FROM fetch_cache
          WHERE source_key = 'NOAA_SWPC'
-           AND request_key LIKE '%/json/planetary_k_index_1m.json'",
+           AND request_key = 'noaa_swpc:kp_1m'",
     )
     .fetch_one(&pool)
     .await
@@ -962,7 +963,7 @@ async fn a_429_backs_off_and_never_blanks_the_last_good_row(pool: PgPool) {
     let cache: (String, Option<DateTime<Utc>>) = sqlx::query_as(
         "SELECT status, next_allowed_at FROM fetch_cache
          WHERE source_key = 'NOAA_SWPC'
-           AND request_key LIKE '%/json/planetary_k_index_1m.json'",
+           AND request_key = 'noaa_swpc:kp_1m'",
     )
     .fetch_one(&pool)
     .await
@@ -1053,7 +1054,7 @@ async fn a_5xx_backs_off_immediately_and_keeps_the_last_good_row(pool: PgPool) {
     let cache: (String, Option<DateTime<Utc>>) = sqlx::query_as(
         "SELECT status, next_allowed_at FROM fetch_cache
          WHERE source_key = 'NOAA_SWPC'
-           AND request_key LIKE '%/json/planetary_k_index_1m.json'",
+           AND request_key = 'noaa_swpc:kp_1m'",
     )
     .fetch_one(&pool)
     .await
