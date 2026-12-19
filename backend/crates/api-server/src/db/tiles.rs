@@ -29,6 +29,12 @@ pub const SATELLITE_POSITIONS_MIN_ZOOM: u32 = 4;
 pub const BTS_CLUSTERS_MIN_ZOOM: u32 = 5;
 pub const BTS_CLUSTERS_MAX_ZOOM: u32 = 9;
 
+/// Wave 6 Europe network layers are current-only and zoom-gated.
+pub const NETWORK_CITIES_MIN_ZOOM: u32 = 4;
+pub const NETWORK_CITY_BOUNDARIES_MIN_ZOOM: u32 = 5;
+pub const NETWORK_FACILITIES_MIN_ZOOM: u32 = 5;
+pub const NETWORK_IXPS_MIN_ZOOM: u32 = 4;
+
 /// A supported vector-tile layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TileLayer {
@@ -61,6 +67,10 @@ pub enum TileLayer {
     BtsSites,
     BtsClusters,
     SatellitePositions,
+    NetworkCities,
+    NetworkCityBoundaries,
+    NetworkFacilities,
+    NetworkIxps,
 }
 
 impl TileLayer {
@@ -95,6 +105,10 @@ impl TileLayer {
             Self::BtsSites => "bts_sites",
             Self::BtsClusters => "bts_clusters",
             Self::SatellitePositions => "satellite_positions",
+            Self::NetworkCities => "network_cities",
+            Self::NetworkCityBoundaries => "network_city_boundaries",
+            Self::NetworkFacilities => "network_facilities",
+            Self::NetworkIxps => "network_ixps",
         }
     }
 
@@ -137,6 +151,10 @@ impl TileLayer {
                     | Self::BtsSites
                     | Self::BtsClusters
                     | Self::SatellitePositions
+                    | Self::NetworkCities
+                    | Self::NetworkCityBoundaries
+                    | Self::NetworkFacilities
+                    | Self::NetworkIxps
             )
     }
 
@@ -172,6 +190,10 @@ impl TileLayer {
             "bts_sites" => Some(Self::BtsSites),
             "bts_clusters" => Some(Self::BtsClusters),
             "satellite_positions" => Some(Self::SatellitePositions),
+            "network_cities" => Some(Self::NetworkCities),
+            "network_city_boundaries" => Some(Self::NetworkCityBoundaries),
+            "network_facilities" => Some(Self::NetworkFacilities),
+            "network_ixps" => Some(Self::NetworkIxps),
             _ => None,
         }
     }
@@ -275,6 +297,10 @@ pub async fn tile(
         (TileLayer::CellSites, false) => CURRENT_CELL_SITES_SQL,
         (TileLayer::BtsSites, false) => CURRENT_BTS_SITES_SQL,
         (TileLayer::BtsClusters, false) => CURRENT_BTS_CLUSTERS_SQL,
+        (TileLayer::NetworkCities, false) => CURRENT_NETWORK_CITIES_SQL,
+        (TileLayer::NetworkCityBoundaries, false) => CURRENT_NETWORK_CITY_BOUNDARIES_SQL,
+        (TileLayer::NetworkFacilities, false) => CURRENT_NETWORK_FACILITIES_SQL,
+        (TileLayer::NetworkIxps, false) => CURRENT_NETWORK_IXPS_SQL,
         (TileLayer::SatellitePositions, false) => {
             unreachable!("satellite_positions is handled before the SQL match")
         }
@@ -311,7 +337,11 @@ pub async fn tile(
             | TileLayer::CellSites
             | TileLayer::BtsSites
             | TileLayer::BtsClusters
-            | TileLayer::SatellitePositions,
+            | TileLayer::SatellitePositions
+            | TileLayer::NetworkCities
+            | TileLayer::NetworkCityBoundaries
+            | TileLayer::NetworkFacilities
+            | TileLayer::NetworkIxps,
             true,
         ) => {
             return Err(ApiError::bad_request(
@@ -327,6 +357,17 @@ pub async fn tile(
     if layer == TileLayer::BtsClusters
         && !(BTS_CLUSTERS_MIN_ZOOM..=BTS_CLUSTERS_MAX_ZOOM).contains(&coords.z)
     {
+        return Ok(Vec::new());
+    }
+
+    let network_below_min_zoom = match layer {
+        TileLayer::NetworkCities => coords.z < NETWORK_CITIES_MIN_ZOOM,
+        TileLayer::NetworkCityBoundaries => coords.z < NETWORK_CITY_BOUNDARIES_MIN_ZOOM,
+        TileLayer::NetworkFacilities => coords.z < NETWORK_FACILITIES_MIN_ZOOM,
+        TileLayer::NetworkIxps => coords.z < NETWORK_IXPS_MIN_ZOOM,
+        _ => false,
+    };
+    if network_below_min_zoom {
         return Ok(Vec::new());
     }
 
@@ -362,6 +403,7 @@ macro_rules! tile_sql {
             "WITH envelope AS (SELECT ST_TileEnvelope($1, $2, $3) AS geom), \
              bounds AS ( \
                  SELECT geom, \
+                        $1::int AS z, \
                         ST_Transform(geom, 4326) AS geom4326, \
                         ST_Transform(ST_Centroid(geom), 4326)::geography AS center, \
                         1.1 * 0.5 * sqrt( \
@@ -1475,6 +1517,189 @@ const CURRENT_BTS_CLUSTERS_SQL: &str = tile_sql!(
         LIMIT 3000 \
     ) \
     SELECT ST_AsMVT(features.*, 'bts_clusters', 4096, 'geom') FROM features"
+);
+
+// Wave 6 Europe network layers are current-only and source-gated. Every
+// parent, child counter, and declared-capacity relation joins `source_catalog`
+// as enabled + approved, so disabled or pending sources contribute no rows and
+// zero aggregates. No raw, contact, e-mail, phone, notes, IP, or consent
+// fields are selected; each SELECT lists only the public properties below.
+const CURRENT_NETWORK_CITIES_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT c.id AS city_id, c.name, \
+               c.country_code::text AS country_code, \
+               c.population, \
+               (SELECT count(*) \
+                FROM network_facilities f \
+                JOIN source_catalog fsc ON fsc.key = f.source_key \
+                 AND fsc.enabled AND fsc.license_status = 'approved' \
+                WHERE f.city_id = c.id AND f.active)::bigint AS facility_count, \
+               (SELECT count(*) \
+                FROM network_ixps ix \
+                JOIN source_catalog isc ON isc.key = ix.source_key \
+                 AND isc.enabled AND isc.license_status = 'approved' \
+                WHERE ix.city_id = c.id AND ix.active)::bigint AS ixp_count, \
+               (SELECT COALESCE(SUM(m.declared_speed_mbps), 0)::bigint \
+                FROM network_ixps ix \
+                JOIN source_catalog isc ON isc.key = ix.source_key \
+                 AND isc.enabled AND isc.license_status = 'approved' \
+                JOIN network_ixp_members m ON m.ixp_id = ix.id AND m.active \
+                JOIN source_catalog msc ON msc.key = m.source_key \
+                 AND msc.enabled AND msc.license_status = 'approved' \
+                WHERE ix.city_id = c.id AND ix.active) AS declared_ixp_speed_mbps, \
+               ST_AsMVTGeom( \
+                   ST_Transform(c.location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM network_cities c \
+        JOIN source_catalog sc ON sc.key = c.source_key \
+         AND sc.enabled AND sc.license_status = 'approved' \
+        CROSS JOIN bounds \
+        WHERE c.active \
+          AND ST_Intersects(c.location::geometry, bounds.geom4326) \
+          AND ( \
+              bounds.z >= 9 \
+              OR (bounds.z <= 5 AND COALESCE(c.population, 0) >= 300000) \
+              OR (bounds.z = 6 AND COALESCE(c.population, 0) >= 100000) \
+              OR (bounds.z = 7 AND COALESCE(c.population, 0) >= 30000) \
+              OR (bounds.z = 8 AND COALESCE(c.population, 0) >= 10000) \
+          ) \
+        ORDER BY c.id \
+        LIMIT 4000 \
+    ) \
+    SELECT ST_AsMVT(features.*, 'network_cities', 4096, 'geom') FROM features"
+);
+
+const CURRENT_NETWORK_CITY_BOUNDARIES_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT b.id AS boundary_id, b.city_id, b.name, \
+               b.country_code::text AS country_code, b.boundary_type, b.source_key, \
+               ST_AsMVTGeom( \
+                   ST_Transform( \
+                       ST_SimplifyPreserveTopology( \
+                           b.geom, \
+                           CASE WHEN bounds.z <= 6 THEN 0.02::double precision \
+                                WHEN bounds.z <= 9 THEN 0.005::double precision \
+                                ELSE 0.001::double precision END \
+                       ), \
+                       3857 \
+                   ), \
+                   bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM network_city_boundaries b \
+        JOIN source_catalog sc ON sc.key = b.source_key \
+         AND sc.enabled AND sc.license_status = 'approved' \
+        CROSS JOIN bounds \
+        WHERE b.active \
+          AND ST_Intersects(b.geom, bounds.geom4326) \
+        ORDER BY b.id \
+        LIMIT 500 \
+    ) \
+    SELECT ST_AsMVT(features.*, 'network_city_boundaries', 4096, 'geom') FROM features"
+);
+
+const CURRENT_NETWORK_FACILITIES_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT f.id AS facility_id, f.name, f.city_id, \
+               COALESCE(c.name, f.city_name) AS city_name, \
+               f.country_code::text AS country_code, \
+               f.facility_type, f.status, f.location_precision, \
+               f.net_count, f.ix_count, f.carrier_count, \
+               agg.declared_ixp_speed_mbps, agg.declared_ixp_port_count, \
+               ST_AsMVTGeom( \
+                   ST_Transform(f.location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM network_facilities f \
+        JOIN source_catalog sc ON sc.key = f.source_key \
+         AND sc.enabled AND sc.license_status = 'approved' \
+        LEFT JOIN LATERAL ( \
+            SELECT op.name \
+            FROM network_operators op \
+            JOIN source_catalog osc ON osc.key = op.source_key \
+             AND osc.enabled AND osc.license_status = 'approved' \
+            WHERE op.id = f.operator_id AND op.active \
+            LIMIT 1 \
+        ) op ON true \
+        LEFT JOIN LATERAL ( \
+            SELECT c.name \
+            FROM network_cities c \
+            JOIN source_catalog csc ON csc.key = c.source_key \
+             AND csc.enabled AND csc.license_status = 'approved' \
+            WHERE c.id = f.city_id AND c.active \
+            LIMIT 1 \
+        ) c ON true \
+        LEFT JOIN LATERAL ( \
+            SELECT COALESCE(SUM(m.declared_speed_mbps), 0)::bigint \
+                     AS declared_ixp_speed_mbps, \
+                   COALESCE(SUM(m.port_count), 0)::bigint \
+                     AS declared_ixp_port_count \
+            FROM network_ixp_facilities ixf \
+            JOIN source_catalog ixfc ON ixfc.key = ixf.source_key \
+             AND ixfc.enabled AND ixfc.license_status = 'approved' \
+            JOIN network_ixps ix ON ix.id = ixf.ixp_id AND ix.active \
+            JOIN source_catalog isc ON isc.key = ix.source_key \
+             AND isc.enabled AND isc.license_status = 'approved' \
+            JOIN network_ixp_members m ON m.ixp_id = ix.id AND m.active \
+            JOIN source_catalog msc ON msc.key = m.source_key \
+             AND msc.enabled AND msc.license_status = 'approved' \
+            WHERE ixf.facility_id = f.id AND ixf.active \
+        ) agg ON true \
+        CROSS JOIN bounds \
+        WHERE f.active \
+          AND f.location IS NOT NULL \
+          AND ST_Intersects(f.location::geometry, bounds.geom4326) \
+        ORDER BY f.id \
+        LIMIT 2000 \
+    ) \
+    SELECT ST_AsMVT(features.*, 'network_facilities', 4096, 'geom') FROM features"
+);
+
+const CURRENT_NETWORK_IXPS_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT i.id AS ixp_id, i.name, i.city_id, \
+               COALESCE(c.name, i.city_name) AS city_name, \
+               i.country_code::text AS country_code, i.status, \
+               CASE WHEN i.location IS NULL AND c.location IS NOT NULL \
+                    THEN 'CITY' ELSE i.location_precision END AS location_precision, \
+               i.net_count, i.fac_count, \
+               agg.declared_speed_mbps, agg.operational_speed_mbps, \
+               agg.declared_port_count, agg.operational_port_count, \
+               agg.rs_peer_port_count, \
+               ST_AsMVTGeom( \
+                   ST_Transform( \
+                       COALESCE(i.location, c.location)::geometry, 3857 \
+                   ), \
+                   bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM network_ixps i \
+        JOIN source_catalog sc ON sc.key = i.source_key \
+         AND sc.enabled AND sc.license_status = 'approved' \
+        LEFT JOIN network_cities c ON c.id = i.city_id AND c.active \
+         AND EXISTS ( \
+             SELECT 1 FROM source_catalog cs \
+             WHERE cs.key = c.source_key \
+               AND cs.enabled AND cs.license_status = 'approved' \
+         ) \
+        LEFT JOIN LATERAL ( \
+            SELECT COALESCE(SUM(m.declared_speed_mbps), 0)::bigint AS declared_speed_mbps, \
+                   COALESCE(SUM(m.operational_speed_mbps), 0)::bigint AS operational_speed_mbps, \
+                   COALESCE(SUM(m.port_count), 0)::bigint AS declared_port_count, \
+                   COALESCE(SUM(m.operational_port_count), 0)::bigint AS operational_port_count, \
+                   COALESCE(SUM(m.rs_peer_port_count), 0)::bigint AS rs_peer_port_count \
+            FROM network_ixp_members m \
+            JOIN source_catalog msc ON msc.key = m.source_key \
+             AND msc.enabled AND msc.license_status = 'approved' \
+            WHERE m.ixp_id = i.id AND m.active \
+        ) agg ON true \
+        CROSS JOIN bounds \
+        WHERE i.active \
+          AND COALESCE(i.location, c.location) IS NOT NULL \
+          AND ST_Intersects( \
+              COALESCE(i.location, c.location)::geometry, bounds.geom4326 \
+          ) \
+        ORDER BY i.id \
+        LIMIT 1000 \
+    ) \
+    SELECT ST_AsMVT(features.*, 'network_ixps', 4096, 'geom') FROM features"
 );
 
 fn query_error(layer: TileLayer, error: sqlx::Error) -> ApiError {

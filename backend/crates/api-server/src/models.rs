@@ -4629,3 +4629,65 @@ pub struct NetworkCityDetail {
     pub operators: Vec<NetworkOperatorSummary>,
     pub sources: Vec<String>,
 }
+
+/// Query parameters accepted by `GET /api/v1/analytics/network`. The endpoint
+/// is current-only and rejects `as_of` with the shared current-data message.
+#[derive(Debug, Deserialize)]
+pub struct NetworkAnalyticsQuery {
+    pub country: Option<String>,
+    pub traffic_class: Option<String>,
+    pub as_of: Option<String>,
+}
+
+/// Gated current-state aggregate for the Wave 6 Europe network layer.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkAnalyticsResponse {
+    pub generated_at: DateTime<Utc>,
+    pub gated: bool,
+    pub totals: NetworkTotals,
+    pub traffic_classes: Vec<NetworkTrafficClassStats>,
+    pub by_country: Vec<NetworkCountryStats>,
+    pub top_cities: Vec<NetworkCitySummary>,
+    pub by_source: Vec<NetworkSourceStats>,
+    pub freshness: Vec<NetworkSource>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct NetworkTotals {
+    pub cities: i64,
+    pub boundaries: i64,
+    pub facilities: i64,
+    pub ixps: i64,
+    pub operators: i64,
+    pub facility_operators: i64,
+    pub ixp_members: i64,
+    pub declared_ixp_speed_mbps: i64,
+    pub operational_ixp_speed_mbps: i64,
+    pub declared_ixp_port_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkTrafficClassStats {
+    pub info_traffic: String,
+    pub networks: i64,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkCountryStats {
+    pub country_code: String,
+    pub country_name_pl: String,
+    pub cities: i64,
+    pub boundaries: i64,
+    pub facilities: i64,
+    pub ixps: i64,
+    pub operators: i64,
+    pub declared_ixp_speed_mbps: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkSourceStats {
+    pub source_key: String,
+    pub record_count: i64,
+    pub data_available: bool,
+    pub stale: bool,
+}

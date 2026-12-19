@@ -184,6 +184,7 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::analytics::router())
         .merge(routes::nearby::router())
         .merge(routes::network::router())
+        .merge(routes::network_analytics::router())
         .merge(routes::search::router())
         .merge(routes::data_sources::router())
         .merge(routes::me::router())
