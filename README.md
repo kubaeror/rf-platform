@@ -105,7 +105,10 @@ rf-platform/
 │   ├── setup-branch-protection.sh # required CI checks on Master
 │   ├── smoke.sh            # end-to-end foundation and API smoke test
 │   └── tests/
-│       └── test-db-guard.sh # regression test for the database guard
+│       ├── test-coolify-deploy.sh # Coolify deploy script regression tests
+│       ├── test-coolify-worker-fleet.sh # worker fleet script regression tests
+│       ├── test-db-guard.sh # regression test for the database guard
+│       └── test-source-catalog.sh # source catalog gate regression tests
 └── backend/
     ├── .dockerignore
     ├── Cargo.toml
@@ -176,7 +179,8 @@ rf-platform/
     │   ├── 0055_satellite_pass_watch.sql
     │   ├── 0056_search_indexes.sql
     │   ├── 0057_backup_runs.sql
-    │   └── 0058_feature_flags.sql
+    │   ├── 0058_feature_flags.sql
+    │   └── 0059_alert_notify_bounds.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -275,8 +279,11 @@ administrators keep an emergency override:
 
 Set `BRANCH=<name>` if the protected branch is not `Master`.
 
-A green CI run never deploys anything. Production remains a manual Coolify
-action; see [`deploy/coolify.md`](deploy/coolify.md).
+A green `Master` CI run can deploy staging through the `deploy-staging` job when
+the staging Coolify variables are configured. Production deploy jobs run only
+on `v*` tags after `promote` and the `production` GitHub Environment approval;
+Coolify's own Git auto-deploy stays disabled. See
+[`deploy/coolify.md`](deploy/coolify.md).
 
 ## Prerequisites
 
@@ -681,7 +688,8 @@ Git and must never be committed.
   matches, then `similarity(...)` descending and name/identifier ascending.
   Migration `0056_search_indexes.sql` backs the six search groups with
   trigram GIN expression indexes; run `./scripts/bench-search.sh` against a
-  local migrated database to inspect the plans and timings.
+  local migrated database for approximate per-expression plans and timings
+  (it is not the full endpoint SQL).
 - The `/tools` page (`src/features/tools/`) is a purely client-side RF toolbox:
   Maidenhead locator conversion (lat/lon ↔ locator, 4/6/8 precision, map link),
   decimal ↔ DMS coordinate conversion with copy, a free-space link-budget
@@ -702,48 +710,51 @@ Git and must never be committed.
   frequencies), and never mixes historical and current snapshots.
 - **Eksporty w UI i raporty do druku.** The station list and station detail
   expose an **Eksportuj** menu (`src/features/export/`) for UKE stations in
-  GeoJSON, CSV, KML and GPX; it forwards the current filters (`q`, `status`,
-  `kind`, `source_type`, `as_of`, map bbox with `POLAND_BOUNDS` as the
-  nationwide fallback; the unpacked detail exports by `q` = station name or
-  callsign because the export API has no station-id filter) and sets the
-  format-specific `Accept` header. The Live repeater list offers the same menu
-  for repeaters with `q`, `source_type`, `status` and map bbox (never `as_of`,
-  since live data is current-only). Downloads reuse the blob/anchor mechanism
-  and show Polish success/error toasts. BTS has no file-export menu or
-  endpoint under the export policy.
-  Printable reports live outside the app shells under `RequireAuth`:
-  `/stations/:id/print` (optional `?as_of=` historical snapshot; station data,
-  channels table, current-only **W pobliżu** with a historical note, sources
-  without `raw`, attribution/licenses, and the footer “Wygenerowano w RF
-  Platform — dane referencyjne”) and `/bts/:siteKey/print` (canonical BTS data,
-  UKE permits, OpenCelliD observations with the estimated-position caveat,
-  exact UKE CC BY 4.0 and OpenCelliD CC BY-SA 4.0 attribution, and the footer
-  “Brak eksportu plikowego BTS — raport do użytku wewnętrznego”). Both pages
-  have **Drukuj** (Polish “Wróć” fallback when opened directly) controls hidden
-  in `@media print`, which also sets `print-color-adjust` and keeps tables
-  readable without clipping. See the
+  GeoJSON, CSV, KML, and GPX. The menu forwards the current filters (`q`,
+  `status`, `kind`, `source_type`, `as_of`, and the map bbox, falling back to
+  `POLAND_BOUNDS` for a nationwide export) and sets the format-specific
+  `Accept` header. The station-detail panel exports by `q` = station name or
+  callsign because the export API has no station-id filter. The Live repeater
+  list offers the same menu for repeaters with `q`, `source_type`, `status`,
+  and map bbox (never `as_of`, since live data is current-only). Downloads
+  reuse the blob/anchor mechanism and show Polish success/error toasts. BTS has
+  no file-export menu or endpoint under the export policy.
+
+  Printable reports live outside the app shells under `RequireAuth`.
+  `/stations/:id/print` (optional `?as_of=` historical snapshot) shows station
+  data, the channels table, current-only **W pobliżu** with a historical note,
+  sources without `raw`, attribution/licenses, and the footer “Wygenerowano w
+  RF Platform — dane referencyjne”. `/bts/:siteKey/print` shows canonical BTS
+  data, UKE permits, OpenCelliD observations with the estimated-position
+  caveat, exact UKE CC BY 4.0 and OpenCelliD CC BY-SA 4.0 attribution, and the
+  footer “Brak eksportu plikowego BTS — raport do użytku wewnętrznego”. Both
+  pages have **Drukuj** controls (with a Polish “Wróć” fallback when opened
+  directly) hidden in `@media print`, which also sets `print-color-adjust` and
+  keeps tables readable without clipping. See the
   [data export policy](docs/runbooks/data-export-policy.md) and the
   `export/stations` / `export/repeaters` endpoints below.
-  The authenticated `/export` page (**Zrzut danych**, lazy-loaded in the app
-  shell, **Dane** navigation group, and **Menu użytkownika**) loads
-  `GET /api/v1/export/manifest` and renders a manifest-driven form: resource
-  select (unavailable resources disabled with reason, including BTS), format
-  select bounded to the resource formats, dynamic Polish-labelled filter inputs
-  (text/number/date/enum/bbox with client validation), a `limit` input
-  (1–5000, default `default_rows`), and the **Pobierz zrzut** action using
+
+  The authenticated `/export` page (**Zrzut danych**) is lazy-loaded in the app
+  shell, appears in the **Dane** navigation group and **Menu użytkownika**,
+  and loads `GET /api/v1/export/manifest`. It renders a manifest-driven form:
+  a resource select (unavailable resources are disabled with their reason,
+  including BTS), a format select bounded to the resource formats, dynamic
+  Polish-labelled filter inputs (text/number/date/enum/bbox with client
+  validation), a `limit` input (1–5000, default `default_rows`), and the
+  **Pobierz zrzut** action. The action calls
   `apiDownload('/api/v1/export/dataset', …)` with format `Accept` headers,
-  Polish toast success/error mapping (`export_unavailable` included), and
-  `saveBlob`. It shows the resource description, full licence/attribution,
-  the limit hint „Maksymalnie 5000 wierszy — zawęź filtry, jeśli wynik jest
-  większy”, the RODO note, and a working link to the in-app policy route
-  `/export/policy` (**Polityka eksportu danych**, lazy-loaded in the app shell)
-  which renders the policy summary (scope/limits, source gates,
-  `analytics/coverage` ungated parity note, BTS-D08 hold, PZK authenticated
-  private/non-commercial exception, RODO/no `raw`) mirroring the runbook
-  `docs/runbooks/data-export-policy.md` as the source of truth; URL state
-  (`resource`, `format`, `limit`, simple filters) is canonicalized by
-  `src/features/export/exportSearch.ts`. The static search palette includes
-  `/export` as „Zrzut danych”.
+  maps errors to Polish toasts (including `export_unavailable`), and saves the
+  result with `saveBlob`. The page shows the resource description, full
+  licence/attribution, the limit hint „Maksymalnie 5000 wierszy — zawęź
+  filtry, jeśli wynik jest większy”, the RODO note, and a working link to the
+  in-app policy route `/export/policy` (**Polityka eksportu danych**,
+  lazy-loaded in the app shell). That route renders the policy summary
+  (scope/limits, source gates, `analytics/coverage` ungated parity note,
+  BTS-D08 hold, PZK authenticated private/non-commercial exception, RODO/no
+  `raw`) mirroring the runbook `docs/runbooks/data-export-policy.md` as the
+  source of truth. URL state (`resource`, `format`, `limit`, simple filters)
+  is canonicalized by `src/features/export/exportSearch.ts`. The static search
+  palette includes `/export` as „Zrzut danych”.
 - The `/about` page (`src/features/about/`) has four tabs whose active section
   is stored in the URL (`?sekcja=zrodla`, `?sekcja=metodologia`,
   `?sekcja=rodo`; the default is the overview): **O platformie** (purpose,
@@ -1182,7 +1193,7 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0058` (`EXPECTED_SCHEMA_VERSION` 58).
+The current schema is migration `0059` (`EXPECTED_SCHEMA_VERSION` 59).
 Migration `0045` adds only read-path indexes for the changes feed and
 historical station diff (snapshot/date/station indexes on the state-history
 tables and `bts_site_events`; no grant changes). Migration `0046` adds the
@@ -1282,6 +1293,17 @@ Migration `0058_feature_flags.sql` adds the API-owned `feature_flags` table
 has `SELECT/INSERT/UPDATE/DELETE` for the admin flags API, middleware, and
 public config endpoint; `rf_backup` has `SELECT`; every other service role
 and PUBLIC are explicitly denied. No new roles or sequences are introduced.
+Migration `0059_alert_notify_bounds.sql` bounds the real-time NOTIFY payload
+from `notify_alert_event()` with `left(NEW.entity_id, 128)` and
+`left(NEW.title, 512)` so even worst-case JSON escaping stays below
+PostgreSQL's 8 KB NOTIFY limit; the SECURITY INVOKER trigger, nine public
+keys, channel, and `rf_api`/`rf_watchdog` EXECUTE grants are unchanged. It also
+converges the extension-function grants: PUBLIC EXECUTE is revoked on
+`public.unaccent(regdictionary, text)` and `public.similarity(text, text)`,
+with guarded role grants matching `scripts/bootstrap-db-roles.sh` (`rf_api`,
+`rf_ingestor`, and `rf_bts_matcher` for `unaccent`; `rf_api` only for
+`similarity`; all other runtime roles denied). No new tables, roles, or
+sequences are introduced.
 The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
 rows, and the `/admin/data-status` worker list has the same 39 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
@@ -1467,10 +1489,14 @@ and removes role memberships, uses `CREATE ROLE ... \gexec` and
 after every migration job so new tables are covered. `rf_ingestor` is the only
 service role with `TEMP`; every other role has it revoked, as does `PUBLIC`.
 `rf_api`, `rf_ingestor`, and `rf_bts_matcher` may execute the search wrapper
-`rf_unaccent(text)` (migration 0056; expression-index writes for stations and
-`bts_sites` need it), while `similarity()` is used by `rf_api` ranking and
-`rf_live`, `rf_watchdog`, `rf_backup`, `rf_maint`, and `PUBLIC` have no
-EXECUTE on `rf_unaccent`. For migration 0057, `rf_backup` may append to
+`rf_unaccent(text)` and its underlying extension `unaccent(regdictionary,
+text)` (migration 0056; expression-index writes for stations and `bts_sites`
+need it), while `rf_api` alone may execute `similarity(text, text)` for
+ranking; `rf_live`, `rf_watchdog`, `rf_backup`, and `rf_maint` are denied all
+three functions, `rf_ingestor`/`rf_bts_matcher` are denied `similarity()`, and
+PUBLIC is denied all three. Migration 0059 revokes the default PUBLIC EXECUTE
+on `unaccent`/`similarity` and converges the role matrix with
+`scripts/bootstrap-db-roles.sh`. For migration 0057, `rf_backup` may append to
 `backup_runs` (`SELECT`/`INSERT` only, no `UPDATE`/`DELETE`/`TRUNCATE`) and use
 `backup_runs_id_seq` (`USAGE`/`SELECT`); `rf_api` reads it `SELECT` only;
 every other service role and PUBLIC are denied both. For migration 0058,
@@ -2239,14 +2265,23 @@ instant (correct across midnight and DST) without changing status or attempt
 count; `TEST` alerts bypass quiet hours. With `digest_enabled` and
 `digest_hour` (0–23, default 8), non-test events stay `PENDING` for the bot's
 digest pass instead of individual delivery, and `TEST` alerts are still sent
-immediately. Once per local calendar day at or after `digest_hour`, the digest
-pass groups up to 100 due events into one message titled
+immediately. Quiet hours apply to the digest too: a daily digest due at
+`digest_hour` inside a quiet window is pushed to that window's end and caught
+up once the window ends, and no digest runs while quiet hours are active. Once
+per local calendar day at or after its effective due instant, the digest pass
+groups up to 100 due events into one message titled
 `Podsumowanie dzienne: <watchdog name>` listing up to 20 entries with deep
-links and `… i N więcej` when more are grouped; success marks the grouped
-events `SENT` and records `last_digest_at`, while failure leaves them pending
-and reschedules them through the normal retry policy (a missing Telegram token
-or permanent response marks them `FAILED`). A due watchdog with no events
-simply advances `last_digest_at`.
+links and `… i N więcej` when more are grouped. The pass claims the selected
+events in a short transaction by setting their `next_attempt_at` to a 5-minute
+delivery lease, commits, sends the grouped message (including WebPush), and
+records the outcome in a second transaction; concurrent passes skip leased
+events, and a crash after claiming leaves them `PENDING` until the lease
+expires. Delivery is at-least-once across a crash between provider acceptance
+and the completion commit. Success marks the grouped events `SENT` and records
+`last_digest_at`, while failure leaves them pending and reschedules them
+through the normal retry policy (a missing Telegram token or permanent response
+marks them `FAILED`). A due watchdog with no events simply advances
+`last_digest_at`.
 
 ### Delivery and retries
 
@@ -2466,7 +2501,7 @@ There is no other public data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `58`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `59`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is
@@ -2820,7 +2855,10 @@ Both endpoints require a session and return JSON with `Cache-Control: no-store`.
 `GET /api/v1/bts/events` exposes the append-only BTS site-event history
 (`BTS_NEW`, `BTS_CHANGED`, `BTS_MATCH_CHANGED`, `BTS_EXPIRED`) as
 `Page<BtsSiteEventSummary>`, sorted `created_at DESC, id DESC`. Optional
-filters are `event_type` (the four-value allowlist, otherwise `400`) and
+filters are `event_type` (strict case-sensitive uppercase allowlist: `BTS_NEW`,
+`BTS_CHANGED`, `BTS_MATCH_CHANGED`, or `BTS_EXPIRED`; surrounding whitespace
+is trimmed, blank/whitespace is treated as absent, and any other value including
+lowercase returns `400`) and
 `site_key` (`^(uke:[0-9a-f]{16}|cell:[0-9]+)$`, otherwise `400`), with `limit`
 (1–200, default 50) and `offset`. Each item carries `id`, `event_type`,
 `site_key`, `operator_key`, `match_state`, `confidence`, `match_method`,
@@ -2866,7 +2904,7 @@ endpoints return the same paginated `Page` envelope as the other list routes
 | `GET` | `/api/v1/airspaces` | Approved airspaces. Query: `q`, `class`, `type`, `bbox`, `limit`, `offset`. |
 | `GET` | `/api/v1/satellites` | Satellite catalog. Query: `q` (name/NORAD), `category` (comma-separated `active`/`amateur`/`weather`/`stations`), `status`, `norad_id`, `freq_hz` or `freq_min_hz`/`freq_max_hz`, `direction` (`any`/`uplink`/`downlink`), `mode`, `has_transponders`, `limit`, `offset`. |
 | `GET` | `/api/v1/satellites/{norad_id}` | One satellite with metadata and up to 500 current transponders, active first. |
-| `GET` | `/api/v1/satellites/{norad_id}/passes` | Protected SGP4 pass predictions for an observer. Required `lat` (−90..90) and `lon` (−180..180); optional `hours` (1–72, default 24), `min_elevation_deg` (0–90, default 10), `limit` (1–50, default 20). `as_of`, unknown, or invalid parameters return `400`; an unknown satellite returns `404`; a missing or unusable TLE returns `422` with code `satellite_has_no_tle`. Returns `observer`, window metadata, and pass fields `aos_at`, `los_at`, `max_elevation_at`, `max_elevation_deg`, `aos_azimuth_deg`, `los_azimuth_deg`, `max_azimuth_deg`, and `duration_secs`; TLE lines are never returned and predictions are not ephemerides. |
+| `GET` | `/api/v1/satellites/{norad_id}/passes` | Protected SGP4 pass predictions for an observer. Required `lat` (−90..90) and `lon` (−180..180); optional `hours` (1–72, default 24), `min_elevation_deg` (0–90, default 10), `limit` (1–50, default 20). `as_of`, unknown, or invalid parameters return `400`; an unknown satellite returns `404`; a missing or unusable TLE returns `422` with code `satellite_has_no_tle`. Returns the exact JSON envelope `{ norad_cat_id, observer: { lat, lon }, generated_at, hours, min_elevation_deg, passes }` (no `meta` key); each pass has `aos_at`, `los_at`, `max_elevation_at`, `max_elevation_deg`, `aos_azimuth_deg`, `los_azimuth_deg`, `max_azimuth_deg`, and `duration_secs`. TLE lines are never returned and predictions are not ephemerides. |
 | `GET` | `/api/v1/satellites/{norad_id}/passes.ics` | Protected RFC 5545 calendar export of the same pass query/validation. Returns `text/calendar; charset=utf-8`, `Content-Disposition: attachment; filename="rf-passes-<norad_id>-YYYYMMDD.ics"`, `Cache-Control: no-store`; CRLF lines, 75-octet UTF-8-safe folding, escaped TEXT fields, UTC `DTSTAMP`/`DTSTART`/`DTEND`, `UID:rf-pass-<norad_id>-<aos_epoch>@rf-platform`, `SUMMARY:Przelot <name>`, max-elevation/AOS/LOS azimuth description, and `CATEGORIES:SATELLITE`. A valid TLE with zero passes returns a valid empty calendar; an unknown satellite is `404` and a missing/unusable TLE is `422` (never a silent empty success). |
 | `GET` | `/api/v1/lorawan/gateways` | Current LoRaWAN gateways grouped by physical gateway: EUI when present, otherwise the `pb:{netID}:{tenantID}:{id}` registration key. Query: `q`, `bbox`, `online`, `tenant`, `placement`, `limit` (default 200, max 2000), `offset`; returns an empty page while `LORAWAN` is disabled/pending. Never returns `raw` or administrative/technical contacts. |
 | `GET` | `/api/v1/lorawan/gateways/{external_id}` | One gateway by its `pb:{netID}:{tenantID}:{id}` key; `404` while the source is pending, or when the row is hidden, retired, or unknown. |
@@ -3196,7 +3234,7 @@ and attribution, and label the data as reference only, not for navigation.
 | `GET` | `/api/v1/live/repeaters/{id}` | Repeater detail; never returns `raw`. |
 | `GET` | `/api/v1/live/sondes` | Live sondes. Query: `bbox`, `q`, `status`, `limit`, `offset`. |
 | `GET` | `/api/v1/live/sondes/{serial}` | Sonde detail plus its recent track. Query: `hours` (1–6, default 2; at most 720 points). |
-| `GET` | `/api/v1/live/aprs` | Current APRS stations. Query: `bbox`, `q`, `packet_type`, `since` (1–48 h, default 24), `limit`, `offset`; never returns `raw`. |
+| `GET` | `/api/v1/live/aprs` | Current APRS stations. Query: `bbox`, `q`, `packet_type`, `since` (integer 1–48 h, default 24; out-of-range or non-integer returns `400`), `limit`, `offset`; never returns `raw`. |
 | `GET` | `/api/v1/live/aprs/{callsign}` | APRS station detail with weather/telemetry, provenance and confidence; 404 outside the 36 h retention window. |
 | `GET` | `/api/v1/live/mesh-nodes` | Current Meshtastic/MeshCore nodes. Query: `source`, `role`, `bbox`, `q`, `limit` (default 500, max 1000), `offset`; never returns `raw`; rejects `as_of`. |
 | `GET` | `/api/v1/live/mesh-nodes/{id}` | Mesh node detail with typed radio parameters and source timestamps; 404 for stale or opted-out rows. |
@@ -3524,7 +3562,9 @@ observer `center_point`, is exclusive with `station_id`, `bts_site_key`,
 `teryt_code`, and frequency targets (`422 satellite_target_conflict`), and must
 reference an existing satellite (`400 satellite_not_found`); clearing the
 satellite target resets the satellite fields to defaults. `event_types`
-accepts `SATELLITE_PASS`, `alert_events_entity_chk` accepts `SATELLITE`, and
+accepts `SATELLITE_PASS` (creating or updating a watchdog with a satellite
+target automatically adds `SATELLITE_PASS` when missing), `alert_events_entity_chk`
+accepts `SATELLITE`, and
 `rf_watchdog` receives `SELECT` on `satellites` for TLE predictions (the bot
 never returns or logs TLE lines). Partial index `watchdogs_satellite_idx`
 covers non-null satellite targets.
@@ -3605,7 +3645,9 @@ is an authenticated download. Unknown resources return `400` with code
 unsupported formats, unknown parameters, invalid filters (the same validators
 as the existing list endpoints), or `limit` outside `1..5000` return `400`.
 `as_of` is accepted only for historical `stations`; current-only resources
-reject it with `400`. The query enforces a hard `LIMIT limit` (default 1000)
+reject it with `400`. The APRS export `since` window is an integer 1–48 hours
+(default 24); out-of-range or non-integer values return `400`. The query
+enforces a hard `LIMIT limit` (default 1000)
 and detects truncation with `limit + 1`. JSON returns
 `{ resource, generated_at, row_count, limit, truncated, license, attribution,
 gated, items }`; CSV uses explicit safe headers with RFC 4180 quoting and

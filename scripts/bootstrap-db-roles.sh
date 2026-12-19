@@ -510,14 +510,23 @@ REVOKE EXECUTE ON FUNCTION public.notify_alert_event() FROM
 -- INSERT/UPDATE into stations and bts_sites); every other runtime role and
 -- PUBLIC stays denied. similarity() ranks results and unaccent() backs the
 -- wrapper; grant EXECUTE for them to the search roles explicitly.
+-- The extension functions are PUBLIC-executable by default and migration
+-- 0056 is already applied, so bootstrap converges those PUBLIC grants too:
+-- PUBLIC (and unrelated service roles) are denied EXECUTE below.
 REVOKE ALL ON FUNCTION public.rf_unaccent(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.rf_unaccent(text) TO
     rf_api, rf_ingestor, rf_bts_matcher;
 REVOKE ALL ON FUNCTION public.rf_unaccent(text) FROM
     rf_live, rf_watchdog, rf_backup, rf_maint;
+REVOKE ALL ON FUNCTION public.unaccent(regdictionary, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.unaccent(regdictionary, text) TO
     rf_api, rf_ingestor, rf_bts_matcher;
+REVOKE ALL ON FUNCTION public.unaccent(regdictionary, text) FROM
+    rf_live, rf_watchdog, rf_backup, rf_maint;
+REVOKE ALL ON FUNCTION public.similarity(text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.similarity(text, text) TO rf_api;
+REVOKE ALL ON FUNCTION public.similarity(text, text) FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint, rf_bts_matcher;
 SQL
 
 echo "database roles bootstrapped"

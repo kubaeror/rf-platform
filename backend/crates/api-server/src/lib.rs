@@ -44,7 +44,7 @@ pub use models::{CurrentUser, Role};
 /// `/ready` refuses to report ready while the database is behind it, so an API
 /// is never sent traffic against an older schema. Update this constant in the
 /// same change that adds a migration under `backend/migrations`.
-pub const EXPECTED_SCHEMA_VERSION: i64 = 58;
+pub const EXPECTED_SCHEMA_VERSION: i64 = 59;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -245,7 +245,7 @@ struct RedactingMakeSpan;
 
 impl<B> MakeSpan<B> for RedactingMakeSpan {
     fn make_span(&mut self, request: &axum::http::Request<B>) -> tracing::Span {
-        let uri = routes::watchdog_feed::redact_feed_token_uri(&request.uri().to_string());
+        let uri = redact_trace_uri(request.uri());
         tracing::debug_span!(
             "request",
             method = %request.method(),
@@ -253,6 +253,35 @@ impl<B> MakeSpan<B> for RedactingMakeSpan {
             version = ?request.version(),
         )
     }
+}
+
+/// Redact a request URI for tracing without assuming origin-form.
+///
+/// `http::Uri` can represent absolute-form targets (`GET http://host/path
+/// HTTP/1.1`) and non-canonical paths; `uri.to_string()` leaves the scheme and
+/// authority in front of the feed prefix, bypassing the path-only redactor.
+/// Log only the path with the token masked plus the same sanitized query form
+/// used by the request log (sensitive values redacted, bounded length).
+fn redact_trace_uri(uri: &axum::http::Uri) -> String {
+    let path = redact_trace_path(uri.path());
+    match request_log::normalize_query(uri.query()) {
+        (Some(query), _) => format!("{path}?{query}"),
+        (None, _) => path,
+    }
+}
+
+/// Mask a feed token even if the feed prefix appears after non-canonical
+/// path prefixes (for example duplicate slashes or dot segments).
+fn redact_trace_path(path: &str) -> String {
+    let prefix = routes::watchdog_feed::FEED_PATH_PREFIX;
+    if let Some(index) = path.find(prefix) {
+        let (before, feed_path) = path.split_at(index);
+        return format!(
+            "{before}{}",
+            routes::watchdog_feed::redact_feed_token_uri(feed_path)
+        );
+    }
+    routes::watchdog_feed::redact_feed_token_uri(path)
 }
 
 /// Marks JSON responses as non-cacheable while leaving MVT tiles untouched.
@@ -316,5 +345,50 @@ async fn ready(State(state): State<AppState>) -> Result<Json<Value>, (StatusCode
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"status": "not_ready"})),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_trace_uri;
+    use axum::http::Uri;
+
+    #[test]
+    fn tracing_uri_redaction_handles_absolute_and_non_canonical_targets() {
+        let cases = [
+            (
+                "http://example.test/api/v1/feeds/watchdogs/rfwf_ABSOLUTE_SECRET.atom?limit=5",
+                "/api/v1/feeds/watchdogs/<redacted>.atom?limit=5",
+            ),
+            (
+                "http://user:pass@example.test/api/v1/feeds/watchdogs/rfwf%2Esecret%2Eatom?token=QUERYSECRET",
+                "/api/v1/feeds/watchdogs/<redacted>.atom?token=[redacted]",
+            ),
+            (
+                "http://example.test//api/v1/feeds/watchdogs/rfwf_DOUBLE_SLASH.atom",
+                "//api/v1/feeds/watchdogs/<redacted>.atom",
+            ),
+            (
+                "http://example.test/api/v1/feeds/watchdogs/../watchdogs/rfwf_DOT_SEGMENT.atom",
+                "/api/v1/feeds/watchdogs/<redacted>.atom",
+            ),
+            (
+                "/api/v1/feeds/watchdogs/rfwf_secret.a%74om?limit=5",
+                "/api/v1/feeds/watchdogs/<redacted>.atom?limit=5",
+            ),
+            ("/health?limit=5", "/health?limit=5"),
+        ];
+
+        for (raw, expected) in cases {
+            let uri: Uri = raw.parse().expect("valid request URI");
+            let redacted = redact_trace_uri(&uri);
+            assert_eq!(redacted, expected, "{raw}");
+            for forbidden in ["rfwf_", "ABSOLUTE_SECRET", "QUERYSECRET"] {
+                assert!(
+                    !redacted.contains(forbidden),
+                    "{raw} leaked {forbidden}: {redacted}"
+                );
+            }
+        }
     }
 }

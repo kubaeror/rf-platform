@@ -545,6 +545,77 @@ describe('MapViewsMenu', () => {
     expect(screen.queryByText('raw default failure')).not.toBeInTheDocument()
   })
 
+  it('restores focus to the Widoki trigger with aria-expanded false after the save dialog closes', async () => {
+    const user = userEvent.setup()
+    server.use(viewsHandler(() => []))
+    renderWithProviders(<MapViewsMenu />, { route: '/map' })
+
+    const trigger = screen.getByRole('button', { name: 'Widoki' })
+    await user.click(trigger)
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    const menu = await screen.findByRole('menu')
+    await user.click(
+      within(menu).getByRole('menuitem', { name: 'Zapisz bieżący widok' }),
+    )
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Zapisz bieżący widok',
+    })
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+
+    await user.click(within(dialog).getByRole('button', { name: 'Anuluj' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    await waitFor(() => {
+      expect(trigger).toHaveFocus()
+    })
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('restores trigger focus after the rename and delete dialogs close', async () => {
+    const user = userEvent.setup()
+    server.use(viewsHandler(() => [makeView()]))
+    renderWithProviders(<MapViewsMenu />, { route: '/map' })
+
+    const trigger = screen.getByRole('button', { name: 'Widoki' })
+    let menu = await openMenu(user)
+    await user.click(
+      await within(menu).findByRole('menuitem', {
+        name: 'Zmień nazwę widoku Domowy',
+      }),
+    )
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Zmień nazwę widoku',
+    })
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    await user.click(within(dialog).getByRole('button', { name: 'Anuluj' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    await waitFor(() => {
+      expect(trigger).toHaveFocus()
+    })
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+
+    menu = await openMenu(user)
+    await user.click(
+      await within(menu).findByRole('menuitem', {
+        name: 'Usuń widok Domowy',
+      }),
+    )
+    const confirm = await screen.findByRole('alertdialog', {
+      name: 'Usuń widok',
+    })
+    await user.click(within(confirm).getByRole('button', { name: 'Anuluj' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    })
+    await waitFor(() => {
+      expect(trigger).toHaveFocus()
+    })
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  })
+
   it('renders in MapShellControls top-left next to Warstwy', () => {
     renderWithProviders(<MapShellControls />)
 

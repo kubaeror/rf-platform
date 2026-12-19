@@ -3,6 +3,10 @@ import { ApiError } from './api'
 /** Default Polish fallback for failures without a known user-facing message. */
 export const DEFAULT_API_ERROR_MESSAGE = 'Nie udało się wykonać operacji.'
 
+/** Single user-facing Polish message for a satellite without an active TLE. */
+export const SATELLITE_NO_TLE_MESSAGE =
+  'Ten satelita nie ma aktualnych danych TLE — nie można obliczyć przelotów.'
+
 /**
  * Known error codes returned by the API envelopes. Codes are matched before
  * the HTTP status so specific cases read better than the generic category.
@@ -24,8 +28,10 @@ const CODE_MESSAGES: Record<string, string> = {
   too_many_requests: 'Zbyt wiele żądań. Spróbuj ponownie za chwilę.',
   rate_limited: 'Zbyt wiele żądań. Spróbuj ponownie za chwilę.',
   payload_too_large: 'Przesłane dane są zbyt duże.',
-  satellite_has_no_tle:
-    'Ten satelita nie ma aktualnych danych TLE — nie można obliczyć przelotów.',
+  satellite_has_no_tle: SATELLITE_NO_TLE_MESSAGE,
+  satellite_not_found: 'Nie znaleziono wybranej satelity.',
+  satellite_target_conflict:
+    'Cel satelity nie może być łączony z innymi celami watchdoga.',
   export_unavailable:
     'Eksport tego zasobu jest chwilowo niedostępny.',
   unknown_export_resource: 'Nieznany zasób eksportu.',

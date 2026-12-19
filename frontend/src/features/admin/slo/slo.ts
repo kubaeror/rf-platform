@@ -68,88 +68,82 @@ export function sloThresholdLabel(
   return 'Brak danych'
 }
 
-const SOURCE_STATE_LABELS: Record<string, string> = {
-  FRESH: 'Świeże',
-  STALE: 'Nieaktualne',
-  UNTRIED: 'Nietestowane',
-}
+const SOURCE_STATE_LABELS = new Map<string, string>([
+  ['FRESH', 'Świeże'],
+  ['STALE', 'Nieaktualne'],
+  ['UNTRIED', 'Nietestowane'],
+])
 
-const SOURCE_STATE_TONES: Record<string, SloThresholdTone> = {
-  FRESH: 'success',
-  STALE: 'danger',
-  UNTRIED: 'neutral',
-}
+const SOURCE_STATE_TONES = new Map<string, SloThresholdTone>([
+  ['FRESH', 'success'],
+  ['STALE', 'danger'],
+  ['UNTRIED', 'neutral'],
+])
 
-const WORKER_STATE_LABELS: Record<string, string> = {
-  HEALTHY: 'Zdrowy',
-  UNHEALTHY: 'Niesprawny',
-  UNKNOWN: 'Nieznany',
-  NEVER_RUN: 'Jeszcze nie uruchomiono',
-}
+const WORKER_STATE_LABELS = new Map<string, string>([
+  ['HEALTHY', 'Zdrowy'],
+  ['UNHEALTHY', 'Niesprawny'],
+  ['UNKNOWN', 'Nieznany'],
+  ['NEVER_RUN', 'Jeszcze nie uruchomiono'],
+])
 
-const WORKER_STATE_TONES: Record<string, SloThresholdTone> = {
-  HEALTHY: 'success',
-  UNHEALTHY: 'danger',
-  UNKNOWN: 'neutral',
-  NEVER_RUN: 'warning',
-}
+const WORKER_STATE_TONES = new Map<string, SloThresholdTone>([
+  ['HEALTHY', 'success'],
+  ['UNHEALTHY', 'danger'],
+  ['UNKNOWN', 'neutral'],
+  ['NEVER_RUN', 'warning'],
+])
 
 /** Polish label for a source SLO state; unknown codes fall back safely. */
 export function sloSourceStateLabel(state: string): string {
-  return Object.prototype.hasOwnProperty.call(SOURCE_STATE_LABELS, state)
-    ? SOURCE_STATE_LABELS[state]
-    : 'Nieznany stan'
+  return SOURCE_STATE_LABELS.get(state) ?? 'Nieznany stan'
 }
 
 /** Semantic tone for a source SLO state. */
 export function sloSourceStateTone(state: string): SloThresholdTone {
-  return SOURCE_STATE_TONES[state] ?? 'neutral'
+  return SOURCE_STATE_TONES.get(state) ?? 'neutral'
 }
 
 /** Polish label for a worker SLO state; unknown codes fall back safely. */
 export function sloWorkerStateLabel(state: string): string {
-  return Object.prototype.hasOwnProperty.call(WORKER_STATE_LABELS, state)
-    ? WORKER_STATE_LABELS[state]
-    : 'Nieznany stan'
+  return WORKER_STATE_LABELS.get(state) ?? 'Nieznany stan'
 }
 
 /** Semantic tone for a worker SLO state. */
 export function sloWorkerStateTone(state: string): SloThresholdTone {
-  return WORKER_STATE_TONES[state] ?? 'neutral'
+  return WORKER_STATE_TONES.get(state) ?? 'neutral'
 }
 
-const BACKUP_STATUS_LABELS: Record<string, string> = {
-  SUCCESS: 'Sukces',
-  FAILED: 'Błąd',
-  RUNNING: 'W toku',
-}
+const BACKUP_STATUS_LABELS = new Map<string, string>([
+  ['SUCCESS', 'Sukces'],
+  ['FAILED', 'Błąd'],
+  ['RUNNING', 'W toku'],
+])
 
-const BACKUP_STATUS_TONES: Record<string, StatusTone> = {
-  SUCCESS: 'success',
-  FAILED: 'danger',
-  RUNNING: 'info',
-}
+const BACKUP_STATUS_TONES = new Map<string, StatusTone>([
+  ['SUCCESS', 'success'],
+  ['FAILED', 'danger'],
+  ['RUNNING', 'info'],
+])
 
-const BACKUP_KIND_LABELS: Record<string, string> = {
-  POSTGIS: 'Backup PostGIS',
-  SEAWEEDFS: 'Backup SeaweedFS',
-}
+const BACKUP_KIND_LABELS = new Map<string, string>([
+  ['POSTGIS', 'Backup PostGIS'],
+  ['SEAWEEDFS', 'Backup SeaweedFS'],
+])
 
 /** Polish label for a backup run status; unknown codes fall back safely. */
 export function sloBackupStatusLabel(status: string): string {
-  return Object.prototype.hasOwnProperty.call(BACKUP_STATUS_LABELS, status)
-    ? BACKUP_STATUS_LABELS[status]
-    : 'Nieznany stan'
+  return BACKUP_STATUS_LABELS.get(status) ?? 'Nieznany stan'
 }
 
 /** Semantic tone for a backup run status. */
 export function sloBackupStatusTone(status: string): StatusTone {
-  return BACKUP_STATUS_TONES[status] ?? 'neutral'
+  return BACKUP_STATUS_TONES.get(status) ?? 'neutral'
 }
 
 /** Human label for a backup kind (keeps an unknown code visible). */
 export function backupKindLabel(kind: string): string {
-  return BACKUP_KIND_LABELS[kind] ?? kind
+  return BACKUP_KIND_LABELS.get(kind) ?? kind
 }
 
 /** Polish stale/fresh label for the latest successful backup. */

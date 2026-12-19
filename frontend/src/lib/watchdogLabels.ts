@@ -131,3 +131,35 @@ export function watchdogChannelLabel(channelType: string): string {
 export function alertEventStatusLabel(status: string): string {
   return lookupWatchdogLabel(ALERT_EVENT_STATUS_LABELS, status)
 }
+
+const BTS_OPERATOR_LABELS = new Map<string, string>([
+  ['plus', 'Plus'],
+  ['t-mobile', 'T-Mobile'],
+  ['orange', 'Orange'],
+  ['play', 'Play'],
+  ['unknown', 'Nieznany'],
+])
+
+function btsOperatorTargetLabel(
+  operatorKey: string,
+  operatorName?: string | null,
+): string {
+  if (operatorName) {
+    return operatorName
+  }
+  return BTS_OPERATOR_LABELS.get(operatorKey) ?? 'Nieznana wartość'
+}
+
+/** Label for a BTS watchdog target, e.g. `Orange · uke:...`. */
+export function formatWatchdogBtsTargetLabel(
+  operatorKey: string | null | undefined,
+  siteKey: string,
+  operatorName?: string | null,
+): string {
+  const operator = operatorKey?.trim()
+  if (!operator) {
+    return operatorName?.trim() || siteKey
+  }
+
+  return `${btsOperatorTargetLabel(operator, operatorName)} · ${siteKey}`
+}

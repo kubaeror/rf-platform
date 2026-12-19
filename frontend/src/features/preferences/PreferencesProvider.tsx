@@ -42,7 +42,9 @@ const fallbackContext: PreferencesContextValue = {
   isLoading: false,
   isError: false,
   refetch: async () => {},
-  updatePreferences: async () => DEFAULT_USER_PREFERENCES,
+  updatePreferences: async () => {
+    throw new Error('Preferences are unavailable.')
+  },
 }
 
 export const PreferencesContext =
@@ -54,7 +56,7 @@ export const PreferencesContext =
  * exists, so /login and anonymous visits never issue a preferences request.
  */
 export function PreferencesProvider({ children }: { children: ReactNode }) {
-  const { user } = useAuth()
+  const { user, isLoading: authLoading } = useAuth()
   const enabled = user !== null
   const {
     data,
@@ -80,12 +82,13 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     () => ({
       preferences:
         enabled && data !== undefined ? data : DEFAULT_USER_PREFERENCES,
-      isLoading: enabled && isPending,
+      isLoading: authLoading || (enabled && isPending),
       isError: enabled && queryIsError,
       refetch,
       updatePreferences,
     }),
     [
+      authLoading,
       data,
       enabled,
       isPending,

@@ -20,6 +20,12 @@ import {
   btsOperatorLabel,
 } from '@/features/bts/bts'
 import { formatCount, formatDateTime } from '@/lib/format'
+import {
+  freshnessLevelLabel,
+  freshnessSourceLabel,
+  freshnessStatusLabel,
+  freshnessStatusTone,
+} from '@/lib/freshnessLabels'
 import { UNKNOWN_LABEL, labelOf } from '@/lib/labels'
 import { cn } from '@/lib/utils'
 import type {
@@ -73,13 +79,6 @@ function memberSourceLabel(sourceKey: string): string {
     return 'OpenCelliD'
   }
   return labelOf('freshnessSource', sourceKey)
-}
-
-function freshnessLevelLabel(value: string): string {
-  const direct = labelOf('dataFreshness', value)
-  return direct === UNKNOWN_LABEL
-    ? labelOf('dataFreshness', value.trim().toUpperCase())
-    : direct
 }
 
 const operatorColumns: DataTableColumn<BtsOperatorAnalytics>[] = [
@@ -223,7 +222,7 @@ function PrecisionTable({ rows }: { rows: BtsLocationPrecisionAnalytics[] }) {
 function AnalyticsContent({ data }: { data: BtsAnalyticsResponse }) {
   const freshness = data.freshness
   const freshnessSource = freshness
-    ? labelOf('freshnessSource', freshness.source)
+    ? freshnessSourceLabel(freshness.source)
     : ''
 
   return (
@@ -284,8 +283,8 @@ function AnalyticsContent({ data }: { data: BtsAnalyticsResponse }) {
                 freshness.data_freshness,
               )} · ostatni sukces: ${formatDateTime(freshness.last_success_at)}`}
             </span>
-            <StatusBadge tone={freshness.stale ? 'danger' : 'success'}>
-              {freshness.stale ? 'Nieaktualne' : 'Aktualne'}
+            <StatusBadge tone={freshnessStatusTone(freshness.stale)}>
+              {freshnessStatusLabel(freshness.stale)}
             </StatusBadge>
           </>
         ) : (

@@ -24,10 +24,8 @@ import {
   formatCellNumber,
 } from '@/features/cells/cells'
 import { FavoriteToggleButton } from '@/features/favorites/FavoriteToggleButton'
-import {
-  WatchdogDialog,
-  formatWatchdogBtsTargetLabel,
-} from '@/features/watchdogs/WatchdogDialog'
+import { WatchdogDialog } from '@/features/watchdogs/WatchdogDialog'
+import { formatWatchdogBtsTargetLabel } from '@/lib/watchdogLabels'
 import { ApiError } from '@/lib/api'
 import { apiErrorMessage } from '@/lib/apiErrors'
 import { EMPTY_VALUE, formatCount, formatDateTime } from '@/lib/format'

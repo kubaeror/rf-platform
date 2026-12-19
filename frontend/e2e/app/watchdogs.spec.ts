@@ -71,6 +71,10 @@ test.describe('station and BTS watchdogs', () => {
     await expect(
       row.getByRole('link', { name: 'Stacja: Warszawa RRL' }),
     ).toHaveAttribute('href', '/map?station=station-1')
+    await page.mouse.move(0, 0)
+    await expect(page.getByText('Utworzono watchdog')).toHaveCount(0, {
+      timeout: 10_000,
+    })
     await expectNoHorizontalOverflow(page)
     await expectNoSeriousAxeViolations(page)
 
@@ -127,6 +131,10 @@ test.describe('station and BTS watchdogs', () => {
         name: 'BTS: Orange · uke:1111111111111111',
       }),
     ).toHaveAttribute('href', '/bts?site=uke%3A1111111111111111')
+    await page.mouse.move(0, 0)
+    await expect(page.getByText('Utworzono watchdog')).toHaveCount(0, {
+      timeout: 10_000,
+    })
     await expectNoHorizontalOverflow(page)
     await expectNoSeriousAxeViolations(page)
 
@@ -443,6 +451,10 @@ test.describe('station and BTS watchdogs', () => {
       '/open-data/satellites?sat=25544',
     )
     await expect(row).toContainText('Przelot satelity')
+    await page.mouse.move(0, 0)
+    await expect(page.getByText('Utworzono watchdog')).toHaveCount(0, {
+      timeout: 10_000,
+    })
     await expectNoHorizontalOverflow(page)
     await expectNoSeriousAxeViolations(page)
 

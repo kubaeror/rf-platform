@@ -11,6 +11,7 @@ import {
 } from '@/features/watchdogs/useWatchdogs'
 import {
   WATCHDOG_VALIDATION_MESSAGES,
+  WatchdogDialog,
   formatDigestHour,
   minutesToTime,
   timeToMinutes,
@@ -194,6 +195,7 @@ function installPushSupport() {
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   restorePushSupport()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -2292,6 +2294,13 @@ describe('WatchdogsPage', () => {
     )
 
     await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    expect(screen.queryByText(/identyfikatorze/)).not.toBeInTheDocument()
+    expect(
+      screen.getByText(/aby wyszukać stację po nazwie/),
+    ).toHaveTextContent('lokalizacji lub operatorze')
+    expect(
+      screen.getByText(/aby wyszukać stację bazową/),
+    ).toHaveTextContent('operatorze, nazwie lub numerze pozwolenia')
     await user.type(screen.getByLabelText('Nazwa'), 'Watchdog celów')
     await user.type(screen.getByLabelText('Adres docelowy'), DISCORD_WEBHOOK)
 
@@ -2486,6 +2495,135 @@ describe('WatchdogsPage', () => {
         },
       })
     })
+  })
+
+  it('debounces shared target search until 250 ms and issues one request', async () => {
+    const searchRequests: URL[] = []
+    server.use(
+      watchdogsHandler([]),
+      eventsHandler([]),
+      searchHandler(searchRequests),
+    )
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    const stationSearch = screen.getByLabelText('Stacja')
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    fireEvent.change(stationSearch, { target: { value: 'Warsz' } })
+    expect(searchRequests).toHaveLength(0)
+
+    act(() => {
+      vi.advanceTimersByTime(249)
+    })
+    expect(searchRequests).toHaveLength(0)
+
+    act(() => {
+      vi.advanceTimersByTime(1)
+    })
+    vi.useRealTimers()
+
+    await waitFor(() => {
+      expect(
+        searchRequests.filter(
+          (url) => url.searchParams.get('q') === 'Warsz',
+        ),
+      ).toHaveLength(1)
+    })
+    expect(searchRequests).toHaveLength(1)
+  })
+
+  it('debounces satellite search until 250 ms and issues one request', async () => {
+    const satelliteRequests: URL[] = []
+    server.use(
+      watchdogsHandler([]),
+      eventsHandler([]),
+      satelliteSearchHandler(satelliteRequests),
+    )
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Nowy watchdog' })
+    await user.click(
+      within(dialog).getByRole('combobox', { name: 'Tryb celu' }),
+    )
+    await user.click(
+      await screen.findByRole('option', { name: 'Przelot satelity' }),
+    )
+    const satelliteSearch = within(dialog).getByLabelText('Satelita')
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    fireEvent.change(satelliteSearch, { target: { value: 'IS' } })
+    expect(satelliteRequests).toHaveLength(0)
+
+    act(() => {
+      vi.advanceTimersByTime(249)
+    })
+    expect(satelliteRequests).toHaveLength(0)
+
+    act(() => {
+      vi.advanceTimersByTime(1)
+    })
+    vi.useRealTimers()
+
+    await waitFor(() => {
+      expect(
+        satelliteRequests.filter(
+          (url) => url.searchParams.get('q') === 'IS',
+        ),
+      ).toHaveLength(1)
+    })
+    expect(satelliteRequests).toHaveLength(1)
+  })
+
+  it('keeps the open dialog and typed values when the prefilled station label changes', async () => {
+    const user = userEvent.setup()
+    const { rerender } = renderWithProviders(
+      <WatchdogDialog
+        open
+        onOpenChange={() => {}}
+        initialStation={{ id: 'station-1', label: 'Warszawa RRL' }}
+      />,
+      { route: '/watchdogs' },
+    )
+
+    const dialog = await screen.findByRole('dialog', { name: 'Nowy watchdog' })
+    await user.type(within(dialog).getByLabelText('Nazwa'), 'Moja nazwa')
+    expect(
+      within(dialog).getByTestId('watchdog-station-target'),
+    ).toHaveTextContent('Warszawa RRL')
+
+    rerender(
+      <WatchdogDialog
+        open
+        onOpenChange={() => {}}
+        initialStation={{
+          id: 'station-1',
+          label: 'Warszawa RRL — po odświeżeniu',
+        }}
+      />,
+    )
+
+    const currentDialog = await screen.findByRole('dialog', {
+      name: 'Nowy watchdog',
+    })
+    expect(within(currentDialog).getByLabelText('Nazwa')).toHaveValue(
+      'Moja nazwa',
+    )
+    expect(
+      within(currentDialog).getByTestId('watchdog-station-target'),
+    ).toHaveTextContent(/^Warszawa RRL$/)
+    expect(
+      within(currentDialog).getByTestId('watchdog-station-target'),
+    ).not.toHaveTextContent('po odświeżeniu')
   })
 
   it('converts between HH:MM time inputs and schedule minutes', () => {

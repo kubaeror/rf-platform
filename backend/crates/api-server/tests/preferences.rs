@@ -315,20 +315,38 @@ async fn preferences_patch_partial_upsert_trigger_and_isolation(pool: PgPool) {
         (true, true, None, "auto".to_string(), "km".to_string())
     );
 
-    // Backdate updated_at so the trigger advancement is explicit and deterministic.
+    // Backdate updated_at without firing the trigger, so the PATCH below
+    // genuinely proves `user_preferences_set_updated_at` advances the value.
+    let mut backdate = state.db.begin().await.expect("begin backdate transaction");
+    sqlx::query("ALTER TABLE user_preferences DISABLE TRIGGER user_preferences_set_updated_at")
+        .execute(&mut *backdate)
+        .await
+        .expect("disable updated_at trigger");
     sqlx::query(
         "UPDATE user_preferences SET updated_at = now() - interval '1 day' WHERE user_id = $1",
     )
     .bind(user_a)
-    .execute(&state.db)
+    .execute(&mut *backdate)
     .await
     .expect("backdate updated_at");
+    sqlx::query("ALTER TABLE user_preferences ENABLE TRIGGER user_preferences_set_updated_at")
+        .execute(&mut *backdate)
+        .await
+        .expect("re-enable updated_at trigger");
+    backdate
+        .commit()
+        .await
+        .expect("commit backdate transaction");
     let old_updated: DateTime<Utc> =
         sqlx::query_scalar("SELECT updated_at FROM user_preferences WHERE user_id = $1")
             .bind(user_a)
             .fetch_one(&state.db)
             .await
             .expect("old updated_at");
+    assert!(
+        old_updated < Utc::now() - chrono::Duration::hours(12),
+        "backdate must persist an old timestamp without firing the trigger: {old_updated}"
+    );
 
     let all_keys_query = "as_of=2026-01-01&panel=stations&panel_closed=1&station=abc&live=1&bts=uke:0123456789abcdef&lat=52.2&lon=21.0&z=12&layers=stations,links";
     let updated = expect_json(
@@ -478,11 +496,11 @@ async fn preferences_patch_validates_map_query_enums_and_unknown_fields(pool: Pg
         ("?lat=1", "query must not start with a leading '?'"),
         (
             "site=uke:0123456789abcdef",
-            "query parameter 'site' is not allowed",
+            "query parameter is not allowed",
         ),
-        ("unknown=1", "query parameter 'unknown' is not allowed"),
+        ("unknown=1", "query parameter is not allowed"),
         ("lat=1&lat=2", "query parameters must not repeat"),
-        ("=1", "query parameter '' is not allowed"),
+        ("=1", "query parameter is not allowed"),
         (too_long.as_str(), "query must be at most 2000 characters"),
     ] {
         let response = patch_preferences(
@@ -530,6 +548,43 @@ async fn preferences_patch_validates_map_query_enums_and_unknown_fields(pool: Pg
         )
         .await;
         assert_eq!(body["error"]["code"], "invalid_distance_unit");
+    }
+
+    // Explicit JSON null is rejected for every non-nullable field with a
+    // fixed safe message (no raw input echo); only default_map_query is
+    // nullable and clears on null (covered above).
+    for (field, code, message) in [
+        (
+            "toast_enabled",
+            "invalid_toast_enabled",
+            "toast_enabled must be a boolean",
+        ),
+        (
+            "sound_enabled",
+            "invalid_sound_enabled",
+            "sound_enabled must be a boolean",
+        ),
+        (
+            "frequency_unit",
+            "invalid_frequency_unit",
+            "frequency_unit must be one of auto, mhz, ghz",
+        ),
+        (
+            "distance_unit",
+            "invalid_distance_unit",
+            "distance_unit must be one of km, mi",
+        ),
+    ] {
+        let response = patch_preferences(&app, &jar, IP_VALIDATION, json!({ field: null })).await;
+        let body = expect_json(
+            response,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &format!("null {field}"),
+        )
+        .await;
+        assert_eq!(body["error"]["code"], code, "{field}");
+        assert_eq!(body["error"]["message"], message, "{field}");
+        assert!(!body.to_string().contains("null"), "{field}: {body}");
     }
 
     // Unknown fields and wrong JSON types are rejected before validation.

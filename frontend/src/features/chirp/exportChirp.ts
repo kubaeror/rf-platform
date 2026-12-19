@@ -1,5 +1,6 @@
 import { toast } from 'sonner'
 
+import { saveBlob } from '@/features/export/download'
 import { apiDownload } from '@/lib/api'
 import { apiErrorMessage } from '@/lib/apiErrors'
 import type { ChirpParams } from '@/types/api'
@@ -7,10 +8,10 @@ import type { ChirpParams } from '@/types/api'
 /**
  * Download a CHIRP CSV for the given filters.
  *
- * The API supplies the filename through `Content-Disposition`; the blob is
- * handed to a temporary anchor and the object URL is released immediately.
- * Failures are mapped to Polish user-facing toasts instead of leaking raw
- * backend/network error text or an unhandled rejection.
+ * The API supplies the filename through `Content-Disposition`; the shared
+ * blob saver hands it to a temporary anchor and releases the object URL
+ * immediately. Failures are mapped to Polish user-facing toasts instead of
+ * leaking raw backend/network error text or an unhandled rejection.
  */
 export async function exportChirp(params: ChirpParams): Promise<void> {
   try {
@@ -19,18 +20,7 @@ export async function exportChirp(params: ChirpParams): Promise<void> {
       { limit: 5000, ...params },
     )
 
-    const url = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-
-    anchor.href = url
-    anchor.download = filename
-    anchor.rel = 'noopener'
-    anchor.style.display = 'none'
-
-    document.body.appendChild(anchor)
-    anchor.click()
-    anchor.remove()
-    URL.revokeObjectURL(url)
+    saveBlob(blob, filename)
 
     toast.success('Wyeksportowano plik CHIRP')
   } catch (error) {

@@ -223,6 +223,12 @@ fn parse_mvt_geometry(bytes: &[u8]) -> Vec<(i64, i64)> {
         let command_integer = read_varint(bytes, &mut position).expect("geometry command") as u32;
         let command = command_integer & 0x7;
         let count = command_integer >> 3;
+        // MoveTo(1)/LineTo(2) carry count parameter pairs; ClosePath(7) is a
+        // command with no parameters (its count is 1). Other commands are not
+        // emitted by the API but skipping their params keeps the cursor safe.
+        if command == 7 {
+            continue;
+        }
         for _ in 0..count {
             let dx_raw = read_varint(bytes, &mut position).expect("geometry dx") as i64;
             let dy_raw = read_varint(bytes, &mut position).expect("geometry dy") as i64;

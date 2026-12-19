@@ -195,6 +195,18 @@ describe('fixture server satellite passes ICS and watchdogs', () => {
     })
   })
 
+  it('returns 422 satellite_has_no_tle for JSON passes when the satellite has no TLE', async () => {
+    const response = await fixtureRequest(
+      port,
+      'GET',
+      '/api/v1/satellites/7530/passes?lat=52.2297&lon=21.0122',
+    )
+    expect(response.status).toBe(422)
+    expect(response.json).toMatchObject({
+      error: { code: 'satellite_has_no_tle' },
+    })
+  })
+
   it('creates satellite watchdogs and rejects missing satellites or mixed targets', async () => {
     const created = await fixtureRequest(port, 'POST', '/api/v1/watchdogs', {
       name: 'Przeloty ISS',

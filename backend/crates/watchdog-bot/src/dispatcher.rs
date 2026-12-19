@@ -20,7 +20,7 @@ use crate::config::Config;
 use crate::delivery::{AlertEventRow, DeliveryOutcome, deliver, target_from_channel};
 use crate::schedule::{is_quiet, next_quiet_end};
 use crate::webpush::{
-    PushOutcome, PushSender, PushSubscription, WebPushSender, build_alert_payload,
+    PushOutcome, PushSender, PushSubscription, WebPushSender, build_alert_payload, fan_out_webpush,
     serialize_payload,
 };
 
@@ -80,7 +80,11 @@ FROM alert_events e
 LEFT JOIN watchdogs w ON w.id = e.watchdog_id
 WHERE e.status = 'PENDING'
   AND e.next_attempt_at <= $1
-  AND NOT (COALESCE(w.digest_enabled, false) AND e.event_type <> 'TEST')
+  AND NOT (
+      COALESCE(w.is_active, false)
+      AND COALESCE(w.digest_enabled, false)
+      AND e.event_type <> 'TEST'
+  )
 ORDER BY e.next_attempt_at, e.created_at
 LIMIT 1
 FOR UPDATE OF e SKIP LOCKED
@@ -276,17 +280,7 @@ async fn process_row(
             match retry_decision(attempts, max_attempts(config), after) {
                 RetryDecision::Fail => {
                     let error = retry_error(&reason, true);
-                    sqlx::query(
-                        "UPDATE alert_events \
-                         SET status = 'FAILED', attempts = $2, error = $3 \
-                         WHERE id = $1",
-                    )
-                    .bind(event.id)
-                    .bind(attempts)
-                    .bind(&error)
-                    .execute(&mut **tx)
-                    .await
-                    .context("marking alert event failed")?;
+                    mark_alert_failed(tx, event.id, attempts, &error).await?;
                     tracing::warn!(
                         event_id = %event.id,
                         attempts,
@@ -299,18 +293,7 @@ async fn process_row(
                         + chrono::Duration::from_std(delay)
                             .unwrap_or_else(|_| chrono::Duration::hours(6));
                     let error = retry_error(&reason, false);
-                    sqlx::query(
-                        "UPDATE alert_events \
-                         SET attempts = $2, next_attempt_at = $3, error = $4 \
-                         WHERE id = $1",
-                    )
-                    .bind(event.id)
-                    .bind(attempts)
-                    .bind(next_attempt_at)
-                    .bind(&error)
-                    .execute(&mut **tx)
-                    .await
-                    .context("scheduling alert event retry")?;
+                    mark_alert_retry(tx, event.id, attempts, next_attempt_at, &error).await?;
                     tracing::warn!(
                         event_id = %event.id,
                         attempts,
@@ -323,17 +306,7 @@ async fn process_row(
         }
         DeliveryOutcome::Permanent(message) => {
             let attempts = event.attempts.saturating_add(1);
-            sqlx::query(
-                "UPDATE alert_events \
-                 SET status = 'FAILED', attempts = $2, error = $3 \
-                 WHERE id = $1",
-            )
-            .bind(event.id)
-            .bind(attempts)
-            .bind(&message)
-            .execute(&mut **tx)
-            .await
-            .context("marking alert event permanently failed")?;
+            mark_alert_failed(tx, event.id, attempts, &message).await?;
             tracing::warn!(
                 event_id = %event.id,
                 attempts,
@@ -354,17 +327,7 @@ async fn process_webpush_event(
 ) -> anyhow::Result<()> {
     if !config.webpush_enabled() {
         let attempts = event.attempts.saturating_add(1);
-        sqlx::query(
-            "UPDATE alert_events \
-             SET status = 'FAILED', attempts = $2, error = $3 \
-             WHERE id = $1",
-        )
-        .bind(event.id)
-        .bind(attempts)
-        .bind("webpush_not_configured")
-        .execute(&mut **tx)
-        .await
-        .context("marking WebPush event failed without configuration")?;
+        mark_alert_failed(tx, event.id, attempts, "webpush_not_configured").await?;
         tracing::warn!(
             event_id = %event.id,
             "WebPush alert failed: webpush_not_configured"
@@ -386,57 +349,11 @@ async fn process_webpush_event(
     }
 
     let payload = serialize_payload(&build_alert_payload(event, &config.public_base_url));
-    let mut delivered = false;
-    let mut transient_reason: Option<String> = None;
-    let mut retry_after: Option<Duration> = None;
-    let mut permanent_reason: Option<String> = None;
-    let mut gone = false;
+    let outcomes = fan_out_webpush(sender, &subscriptions, &payload).await;
+    apply_webpush_fanout(tx, &subscriptions, &outcomes, now).await?;
+    let summary = summarize_webpush_outcomes(&outcomes);
 
-    for subscription in &subscriptions {
-        match sender.send(&payload, subscription).await {
-            PushOutcome::Success => {
-                delivered = true;
-                sqlx::query(
-                    "UPDATE push_subscriptions \
-                     SET last_success_at = $2, failure_count = 0 WHERE id = $1",
-                )
-                .bind(subscription.id)
-                .bind(now)
-                .execute(&mut **tx)
-                .await
-                .context("recording WebPush success")?;
-            }
-            PushOutcome::Gone => {
-                gone = true;
-                sqlx::query("DELETE FROM push_subscriptions WHERE id = $1")
-                    .bind(subscription.id)
-                    .execute(&mut **tx)
-                    .await
-                    .context("removing stale WebPush subscription")?;
-                tracing::info!(
-                    subscription_id = %subscription.id,
-                    "removed stale WebPush subscription"
-                );
-            }
-            PushOutcome::RateLimited(after) => {
-                record_webpush_failure(tx, subscription.id, now).await?;
-                if after > Duration::ZERO {
-                    retry_after = Some(retry_after.map_or(after, |current| current.max(after)));
-                }
-                transient_reason.get_or_insert_with(|| "HTTP 429".to_string());
-            }
-            PushOutcome::TransientFailure(reason) => {
-                record_webpush_failure(tx, subscription.id, now).await?;
-                transient_reason.get_or_insert(reason);
-            }
-            PushOutcome::PermanentFailure(reason) => {
-                record_webpush_failure(tx, subscription.id, now).await?;
-                permanent_reason.get_or_insert(reason);
-            }
-        }
-    }
-
-    if delivered {
+    if summary.delivered {
         sqlx::query(
             "UPDATE alert_events \
              SET status = 'SENT', sent_at = clock_timestamp(), \
@@ -451,23 +368,16 @@ async fn process_webpush_event(
         return Ok(());
     }
 
-    if let Some(reason) = transient_reason {
+    if let Some(reason) = summary.transient_reason {
         let attempts = event.attempts.saturating_add(1);
-        let after = retry_after.unwrap_or(Duration::ZERO);
-        match retry_decision(attempts, max_attempts(config), after) {
+        match retry_decision(
+            attempts,
+            max_attempts(config),
+            summary.retry_after.unwrap_or(Duration::ZERO),
+        ) {
             RetryDecision::Fail => {
                 let error = retry_error(&reason, true);
-                sqlx::query(
-                    "UPDATE alert_events \
-                     SET status = 'FAILED', attempts = $2, error = $3 \
-                     WHERE id = $1",
-                )
-                .bind(event.id)
-                .bind(attempts)
-                .bind(&error)
-                .execute(&mut **tx)
-                .await
-                .context("marking WebPush event failed")?;
+                mark_alert_failed(tx, event.id, attempts, &error).await?;
                 tracing::warn!(
                     event_id = %event.id,
                     attempts,
@@ -480,18 +390,7 @@ async fn process_webpush_event(
                     + chrono::Duration::from_std(delay)
                         .unwrap_or_else(|_| chrono::Duration::hours(6));
                 let error = retry_error(&reason, false);
-                sqlx::query(
-                    "UPDATE alert_events \
-                     SET attempts = $2, next_attempt_at = $3, error = $4 \
-                     WHERE id = $1",
-                )
-                .bind(event.id)
-                .bind(attempts)
-                .bind(next_attempt_at)
-                .bind(&error)
-                .execute(&mut **tx)
-                .await
-                .context("scheduling WebPush alert retry")?;
+                mark_alert_retry(tx, event.id, attempts, next_attempt_at, &error).await?;
                 tracing::warn!(
                     event_id = %event.id,
                     attempts,
@@ -504,19 +403,9 @@ async fn process_webpush_event(
         return Ok(());
     }
 
-    if let Some(reason) = permanent_reason {
+    if let Some(reason) = summary.permanent_reason {
         let attempts = event.attempts.saturating_add(1);
-        sqlx::query(
-            "UPDATE alert_events \
-             SET status = 'FAILED', attempts = $2, error = $3 \
-             WHERE id = $1",
-        )
-        .bind(event.id)
-        .bind(attempts)
-        .bind(&reason)
-        .execute(&mut **tx)
-        .await
-        .context("marking WebPush event permanently failed")?;
+        mark_alert_failed(tx, event.id, attempts, &reason).await?;
         tracing::warn!(
             event_id = %event.id,
             attempts,
@@ -525,12 +414,141 @@ async fn process_webpush_event(
         return Ok(());
     }
 
-    let reason = if gone {
+    let reason = if summary.gone {
         "webpush_subscription_gone"
     } else {
         "webpush_no_subscription"
     };
     skip_event(tx, event.id, reason).await
+}
+
+/// Shared WebPush summary over per-subscription outcomes.
+#[derive(Debug, Default)]
+pub(crate) struct WebPushSummary {
+    pub delivered: bool,
+    pub transient_reason: Option<String>,
+    pub retry_after: Option<Duration>,
+    pub permanent_reason: Option<String>,
+    pub gone: bool,
+}
+
+pub(crate) fn summarize_webpush_outcomes(outcomes: &[PushOutcome]) -> WebPushSummary {
+    let mut summary = WebPushSummary::default();
+    for outcome in outcomes {
+        match outcome {
+            PushOutcome::Success => summary.delivered = true,
+            PushOutcome::Gone => summary.gone = true,
+            PushOutcome::RateLimited(after) => {
+                if *after > Duration::ZERO {
+                    summary.retry_after = Some(
+                        summary
+                            .retry_after
+                            .map_or(*after, |current| current.max(*after)),
+                    );
+                }
+                summary
+                    .transient_reason
+                    .get_or_insert_with(|| "HTTP 429".to_string());
+            }
+            PushOutcome::TransientFailure(reason) => {
+                summary
+                    .transient_reason
+                    .get_or_insert_with(|| reason.clone());
+            }
+            PushOutcome::PermanentFailure(reason) => {
+                summary
+                    .permanent_reason
+                    .get_or_insert_with(|| reason.clone());
+            }
+        }
+    }
+    summary
+}
+
+/// Apply the database side effects of one WebPush fan-out in a short
+/// transaction after the network calls completed.
+pub(crate) async fn apply_webpush_fanout(
+    tx: &mut Transaction<'_, Postgres>,
+    subscriptions: &[PushSubscription],
+    outcomes: &[PushOutcome],
+    now: DateTime<Utc>,
+) -> anyhow::Result<()> {
+    for (subscription, outcome) in subscriptions.iter().zip(outcomes) {
+        match outcome {
+            PushOutcome::Success => {
+                sqlx::query(
+                    "UPDATE push_subscriptions \
+                     SET last_success_at = $2, failure_count = 0 WHERE id = $1",
+                )
+                .bind(subscription.id)
+                .bind(now)
+                .execute(&mut **tx)
+                .await
+                .context("recording WebPush success")?;
+            }
+            PushOutcome::Gone => {
+                sqlx::query("DELETE FROM push_subscriptions WHERE id = $1")
+                    .bind(subscription.id)
+                    .execute(&mut **tx)
+                    .await
+                    .context("removing stale WebPush subscription")?;
+                tracing::info!(
+                    subscription_id = %subscription.id,
+                    "removed stale WebPush subscription"
+                );
+            }
+            PushOutcome::RateLimited(_)
+            | PushOutcome::TransientFailure(_)
+            | PushOutcome::PermanentFailure(_) => {
+                record_webpush_failure(tx, subscription.id, now).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Shared SQL helper: mark a pending event permanently failed.
+pub(crate) async fn mark_alert_failed(
+    tx: &mut Transaction<'_, Postgres>,
+    event_id: Uuid,
+    attempts: i32,
+    error: &str,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE alert_events \
+         SET status = 'FAILED', attempts = $2, error = $3 \
+         WHERE id = $1 AND status = 'PENDING'",
+    )
+    .bind(event_id)
+    .bind(attempts)
+    .bind(error)
+    .execute(&mut **tx)
+    .await
+    .context("marking alert event failed")?;
+    Ok(())
+}
+
+/// Shared SQL helper: record a retry attempt and its next attempt time.
+pub(crate) async fn mark_alert_retry(
+    tx: &mut Transaction<'_, Postgres>,
+    event_id: Uuid,
+    attempts: i32,
+    next_attempt_at: DateTime<Utc>,
+    error: &str,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE alert_events \
+         SET attempts = $2, next_attempt_at = $3, error = $4 \
+         WHERE id = $1 AND status = 'PENDING'",
+    )
+    .bind(event_id)
+    .bind(attempts)
+    .bind(next_attempt_at)
+    .bind(error)
+    .execute(&mut **tx)
+    .await
+    .context("scheduling alert event retry")?;
+    Ok(())
 }
 
 async fn record_webpush_failure(
@@ -1448,6 +1466,46 @@ mod tests {
         assert_eq!(status, "SENT");
         assert_eq!(attempts, 1);
         assert!(sent_at.is_some());
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn dispatcher_skips_pending_events_of_inactive_digest_watchdog(pool: PgPool) {
+        let user = create_user(&pool, "dispatcher-inactive-digest").await;
+        let (base, server) = spawn_server(Vec::new()).await;
+        let watchdog = create_watchdog(&pool, user, &format!("{base}/webhook")).await;
+        set_watchdog_schedule(&pool, watchdog, None, None, true, 8).await;
+        sqlx::query("UPDATE watchdogs SET is_active = false WHERE id = $1")
+            .bind(watchdog)
+            .execute(&pool)
+            .await
+            .expect("deactivate digest watchdog");
+
+        let now = DateTime::parse_from_rfc3339("2026-12-17T12:00:00Z")
+            .expect("fixed now")
+            .with_timezone(&Utc);
+        let pending = insert_event_at(
+            &pool,
+            watchdog,
+            user,
+            &"e".repeat(64),
+            now - chrono::Duration::minutes(1),
+        )
+        .await;
+
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let client = delivery_client().expect("delivery client");
+        let processed =
+            run_dispatcher_with_shutdown_at(&pool, &test_config(), &client, &shutdown_rx, now)
+                .await
+                .expect("inactive digest dispatcher pass");
+        assert_eq!(processed, 1, "the inactive digest watchdog row is claimed");
+        assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+        let (status, attempts, sent_at, _, error) = event_state(&pool, pending).await;
+        assert_eq!(status, "SKIPPED");
+        assert_eq!(attempts, 0);
+        assert!(sent_at.is_none());
+        assert_eq!(error.as_deref(), Some("watchdog is inactive or deleted"));
     }
 
     #[sqlx::test(migrations = "../../migrations")]

@@ -19,7 +19,7 @@ use sqlx::{PgPool, QueryBuilder};
 use uuid::Uuid;
 
 use super::stations::{Bbox, Pagination};
-use super::{push_search_contains, push_search_rank_order, query_error, search_term};
+use super::{push_search_contains, push_search_rank_order, query_error};
 use crate::error::ApiError;
 use crate::models::{
     BtsCellMember, BtsListResponse, BtsSiteDetail, BtsSiteSummary, BtsSourceLicense, BtsUkeMember,
@@ -313,11 +313,10 @@ async fn fetch_site_rows(
     push_sites_query(&mut query, filters);
     if filters.rank_by_relevance {
         if let Some(q) = filters.q.as_deref() {
-            let term = search_term(q);
             push_search_rank_order(
                 &mut query,
                 BTS_RANK_EXPR,
-                &term,
+                q,
                 "s.operator_name",
                 "s.site_key",
             );
@@ -556,7 +555,6 @@ fn push_search_predicate(query: &mut QueryBuilder<Postgres>, q: Option<&str>) {
         query.push("false");
         return;
     };
-    let term = search_term(q);
     for (index, expr) in [
         BTS_SEARCH_EXPR,
         "rf_unaccent(lower(coalesce(o.name,'')))",
@@ -571,7 +569,7 @@ fn push_search_predicate(query: &mut QueryBuilder<Postgres>, q: Option<&str>) {
         if index > 0 {
             query.push(" OR ");
         }
-        push_search_contains(query, expr, &term);
+        push_search_contains(query, expr, q);
     }
 }
 

@@ -100,7 +100,7 @@ describe('MapPage default map query', () => {
     expect(getCalls()).toBe(1)
   })
 
-  it('leaves explicit deep links untouched and does not apply the default query on back/forward', async () => {
+  it('leaves explicit deep links untouched, applies the default on in-app /map navigation, and restores history without looping', async () => {
     mockPreferences('lat=52.2&lon=21&z=10&layers=stations')
 
     const { router } = renderApp({
@@ -123,10 +123,22 @@ describe('MapPage default map query', () => {
     await act(async () => {
       await router.navigate('/map')
     })
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50))
+    await waitFor(() => {
+      expect(router.state.location.search).toBe(
+        '?lat=52.2&lon=21&z=10&layers=stations',
+      )
+      expect(router.state.historyAction).toBe('REPLACE')
+      expect(mapProps.current?.viewRequest).toMatchObject({
+        lat: 52.2,
+        lon: 21,
+        zoom: 10,
+      })
+      expect(mapProps.current?.filters).toMatchObject({
+        showStations: true,
+        showBtsSites: false,
+        showLinks: false,
+      })
     })
-    expect(router.state.location.search).toBe('')
 
     await act(async () => {
       await router.navigate(-1)
@@ -140,10 +152,17 @@ describe('MapPage default map query', () => {
     await act(async () => {
       await router.navigate(1)
     })
+    await waitFor(() => {
+      expect(router.state.location.search).toBe(
+        '?lat=52.2&lon=21&z=10&layers=stations',
+      )
+    })
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50))
     })
-    expect(router.state.location.search).toBe('')
+    expect(router.state.location.search).toBe(
+      '?lat=52.2&lon=21&z=10&layers=stations',
+    )
   })
 
   it('does not navigate when the preference is unset', async () => {

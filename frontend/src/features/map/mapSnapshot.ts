@@ -21,6 +21,10 @@ function pad2(value: number): string {
   return String(value).padStart(2, '0')
 }
 
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(Math.max(value, min), max)
+}
+
 /** Local-time snapshot filename, e.g. `rf-map-20261214-1205.png`. */
 export function mapSnapshotFilename(date: Date = new Date()): string {
   const year = date.getFullYear()
@@ -278,7 +282,9 @@ export async function captureMapSnapshot(
       maxAttributionWidth,
     )
 
-    const metaHeight = 36 * pixelRatio
+    // Extra vertical room keeps the rotated north label inside the footer at
+    // bearings around 180 degrees while preserving the scale/time rows.
+    const metaHeight = 44 * pixelRatio
     const barHeight =
       padding +
       attributionLines.length * lineHeight +
@@ -380,11 +386,23 @@ export async function captureMapSnapshot(
     ctx.font = `bold ${metaFont}px system-ui, sans-serif`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    ctx.fillText(
-      'N',
+    // Clamp the rotated N label to the drawable canvas so it never clips at
+    // bearings where the label points toward an edge (~150–210° and ~270°).
+    const northLabel = 'N'
+    const northLabelHalfWidth = ctx.measureText(northLabel).width / 2
+    const northLabelHalfHeight = metaFont * 0.5
+    const northLabelInset = 2 * pixelRatio
+    const northLabelX = clamp(
       northX + northDx * 17 * pixelRatio,
-      northCenterY + northDy * 17 * pixelRatio,
+      northLabelInset + northLabelHalfWidth,
+      width - northLabelInset - northLabelHalfWidth,
     )
+    const northLabelY = clamp(
+      northCenterY + northDy * 17 * pixelRatio,
+      barTop + northLabelInset + northLabelHalfHeight,
+      outputHeight - northLabelInset - northLabelHalfHeight,
+    )
+    ctx.fillText(northLabel, northLabelX, northLabelY)
     ctx.beginPath()
     ctx.moveTo(tailX, tailY)
     ctx.lineTo(tipX, tipY)

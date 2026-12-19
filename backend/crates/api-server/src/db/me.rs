@@ -17,6 +17,36 @@ pub const MAX_MAP_VIEWS_PER_USER: i64 = 50;
 /// Per-user favorite cap enforced by [`add_favorite`].
 pub const MAX_FAVORITES_PER_USER: i64 = 200;
 
+/// Allowlisted favorite entity types. Parsing is validated at the route layer
+/// so database helpers receive only this exhaustive enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FavoriteEntityType {
+    Station,
+    BtsSite,
+    Repeater,
+}
+
+impl FavoriteEntityType {
+    /// Parse an exact uppercase wire value.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "STATION" => Some(Self::Station),
+            "BTS_SITE" => Some(Self::BtsSite),
+            "REPEATER" => Some(Self::Repeater),
+            _ => None,
+        }
+    }
+
+    /// Database/wire representation.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Station => "STATION",
+            Self::BtsSite => "BTS_SITE",
+            Self::Repeater => "REPEATER",
+        }
+    }
+}
+
 const LIST_MAP_VIEWS_SQL: &str = "\
     SELECT id, name, query, created_at, updated_at \
     FROM saved_map_views \
@@ -240,13 +270,13 @@ const FETCH_FAVORITE_SQL: &str = concat!(
 pub async fn list_favorites(
     pool: &PgPool,
     user_id: Uuid,
-    entity_type: Option<&str>,
+    entity_type: Option<FavoriteEntityType>,
 ) -> Result<Vec<FavoriteItem>, ApiError> {
     let rows = match entity_type {
         Some(entity_type) => {
             sqlx::query_as::<_, FavoriteItem>(LIST_FAVORITES_BY_TYPE_SQL)
                 .bind(user_id)
-                .bind(entity_type)
+                .bind(entity_type.as_str())
                 .fetch_all(pool)
                 .await
         }
@@ -278,7 +308,7 @@ pub async fn list_favorites(
 pub async fn add_favorite(
     pool: &PgPool,
     user_id: Uuid,
-    entity_type: &str,
+    entity_type: FavoriteEntityType,
     entity_key: &str,
 ) -> Result<(FavoriteItem, bool), ApiError> {
     let mut transaction = pool.begin().await.map_err(|error| {
@@ -304,22 +334,12 @@ pub async fn add_favorite(
         })?;
 
     let exists_query = match entity_type {
-        "STATION" => "SELECT EXISTS (SELECT 1 FROM stations WHERE id::text = $1)",
-        "BTS_SITE" => "SELECT EXISTS (SELECT 1 FROM bts_sites WHERE site_key = $1)",
-        "REPEATER" => "SELECT EXISTS (SELECT 1 FROM live_repeaters WHERE id::text = $1)",
-        _ => {
-            transaction.rollback().await.map_err(|error| {
-                query_error(
-                    "favorite add rollback",
-                    "favorite add rollback failed",
-                    "favorites unavailable",
-                    error,
-                )
-            })?;
-            return Err(ApiError::unprocessable_with_code(
-                "invalid_entity_type",
-                "entity_type must be one of STATION, BTS_SITE, REPEATER",
-            ));
+        FavoriteEntityType::Station => "SELECT EXISTS (SELECT 1 FROM stations WHERE id::text = $1)",
+        FavoriteEntityType::BtsSite => {
+            "SELECT EXISTS (SELECT 1 FROM bts_sites WHERE site_key = $1)"
+        }
+        FavoriteEntityType::Repeater => {
+            "SELECT EXISTS (SELECT 1 FROM live_repeaters WHERE id::text = $1)"
         }
     };
 
@@ -358,7 +378,7 @@ pub async fn add_favorite(
          )",
     )
     .bind(user_id)
-    .bind(entity_type)
+    .bind(entity_type.as_str())
     .bind(entity_key)
     .fetch_one(&mut *transaction)
     .await
@@ -408,7 +428,7 @@ pub async fn add_favorite(
              VALUES ($1, $2, $3)",
         )
         .bind(user_id)
-        .bind(entity_type)
+        .bind(entity_type.as_str())
         .bind(entity_key)
         .execute(&mut *transaction)
         .await
@@ -424,6 +444,24 @@ pub async fn add_favorite(
         true
     };
 
+    // Project the favorite inside the same transaction so a concurrent DELETE
+    // cannot remove it between commit and response construction.
+    let item = sqlx::query_as::<_, FavoriteItem>(FETCH_FAVORITE_SQL)
+        .bind(user_id)
+        .bind(entity_type.as_str())
+        .bind(entity_key)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(|error| {
+            query_error(
+                "favorite fetch",
+                "favorite fetch failed",
+                "favorites unavailable",
+                error,
+            )
+        })?
+        .ok_or_else(|| ApiError::internal("favorites unavailable"))?;
+
     transaction.commit().await.map_err(|error| {
         query_error(
             "favorite add commit",
@@ -433,7 +471,6 @@ pub async fn add_favorite(
         )
     })?;
 
-    let item = fetch_favorite(pool, user_id, entity_type, entity_key).await?;
     Ok((item, created))
 }
 
@@ -442,7 +479,7 @@ pub async fn add_favorite(
 pub async fn remove_favorite(
     pool: &PgPool,
     user_id: Uuid,
-    entity_type: &str,
+    entity_type: FavoriteEntityType,
     entity_key: &str,
 ) -> Result<(), ApiError> {
     sqlx::query(
@@ -450,7 +487,7 @@ pub async fn remove_favorite(
          WHERE user_id = $1 AND entity_type = $2 AND entity_key = $3",
     )
     .bind(user_id)
-    .bind(entity_type)
+    .bind(entity_type.as_str())
     .bind(entity_key)
     .execute(pool)
     .await
@@ -464,27 +501,4 @@ pub async fn remove_favorite(
     })?;
 
     Ok(())
-}
-
-async fn fetch_favorite(
-    pool: &PgPool,
-    user_id: Uuid,
-    entity_type: &str,
-    entity_key: &str,
-) -> Result<FavoriteItem, ApiError> {
-    sqlx::query_as::<_, FavoriteItem>(FETCH_FAVORITE_SQL)
-        .bind(user_id)
-        .bind(entity_type)
-        .bind(entity_key)
-        .fetch_optional(pool)
-        .await
-        .map_err(|error| {
-            query_error(
-                "favorite fetch",
-                "favorite fetch failed",
-                "favorites unavailable",
-                error,
-            )
-        })?
-        .ok_or_else(|| ApiError::internal("favorites unavailable"))
 }

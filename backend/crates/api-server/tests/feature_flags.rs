@@ -143,13 +143,13 @@ async fn audit_rows(pool: &PgPool) -> Vec<(String, String, String, Option<String
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
 async fn migration_0058_seeds_exact_flags_enforces_key_check_and_updates_timestamp(pool: PgPool) {
-    assert_eq!(EXPECTED_SCHEMA_VERSION, 58);
+    assert_eq!(EXPECTED_SCHEMA_VERSION, 59);
     let applied: Option<i64> =
         sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations WHERE success")
             .fetch_one(&pool)
             .await
             .expect("applied schema version");
-    assert_eq!(applied, Some(58));
+    assert_eq!(applied, Some(59));
 
     let rows: Vec<FlagSeedRow> = sqlx::query_as(
         "SELECT key, enabled, description, updated_by, updated_at
@@ -656,6 +656,39 @@ async fn admin_flags_list_patch_shape_actor_timestamp_and_audit(pool: PgPool) {
             DateTime::parse_from_rfc3339(flag["updated_at"].as_str().expect("updated_at")).is_ok()
         );
     }
+
+    // A manually inserted non-allowlisted row must stay hidden from the admin
+    // flags API (and cannot be toggled through it).
+    sqlx::query(
+        "INSERT INTO feature_flags (key, enabled, description)
+         VALUES ('manual_hidden_flag', true, 'manual row')",
+    )
+    .execute(&pool)
+    .await
+    .expect("insert manual unknown flag");
+    let response = send_json(
+        &app,
+        Method::GET,
+        FLAGS,
+        &admin_jar,
+        "198.51.100.48",
+        false,
+        None,
+    )
+    .await;
+    let hidden_list = expect_json(response, StatusCode::OK, "flags list with unknown row").await;
+    let hidden_flags = hidden_list["flags"].as_array().expect("flags array");
+    assert_eq!(hidden_flags.len(), 3, "unknown manual row must be hidden");
+    assert!(
+        hidden_flags
+            .iter()
+            .all(|flag| flag["key"] != "manual_hidden_flag"),
+        "unknown manual row leaked: {hidden_list}"
+    );
+    sqlx::query("DELETE FROM feature_flags WHERE key = 'manual_hidden_flag'")
+        .execute(&pool)
+        .await
+        .expect("remove manual unknown flag");
 
     let initial_updated_at: DateTime<Utc> = flags[2]["updated_at"]
         .as_str()

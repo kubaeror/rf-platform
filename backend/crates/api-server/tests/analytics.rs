@@ -35,6 +35,7 @@ const IP_TRENDS_EMPTY: &str = "198.51.100.246";
 const IP_TRENDS_DATA: &str = "198.51.100.247";
 const IP_TRENDS_AUTH: &str = "198.51.100.248";
 const IP_TRENDS_GAPS: &str = "198.51.100.249";
+const IP_UNKNOWN_TERYT: &str = "198.51.100.190";
 
 const REGION_CODES: [&str; 16] = [
     "02", "04", "06", "08", "10", "12", "14", "16", "18", "20", "22", "24", "26", "28", "30", "32",
@@ -1218,4 +1219,85 @@ async fn trends_omit_month_gaps_and_cap_the_latest_months_with_history(pool: PgP
 
     let capped = get_json_uri(&app, &format!("{TRENDS}?months=24"), &jar, IP_TRENDS_GAPS).await;
     assert_eq!(capped["points"].as_array().expect("points").len(), 3);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn region_none_and_unknown_teryt_codes_stay_in_the_unassigned_bucket(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_UNKNOWN_TERYT,
+        "analytics-unknown-teryt-admin",
+        "analytics unknown teryt password",
+    )
+    .await;
+
+    let unknown = Uuid::parse_str("99999999-9999-4999-8999-999999999999").expect("uuid");
+    let missing = Uuid::parse_str("88888888-8888-4888-8888-888888888888").expect("uuid");
+    let known = Uuid::parse_str("77777777-7777-4777-8777-777777777777").expect("uuid");
+    insert_station(
+        &state.db,
+        unknown,
+        "unknown-teryt",
+        "RRL",
+        None,
+        Some("9999999"),
+        Some((21.0, 52.0)),
+        "ACTIVE",
+        "HIGH",
+    )
+    .await;
+    insert_station(
+        &state.db,
+        missing,
+        "missing-teryt",
+        "RRL",
+        None,
+        None,
+        Some((21.0, 52.0)),
+        "ACTIVE",
+        "HIGH",
+    )
+    .await;
+    insert_station(
+        &state.db,
+        known,
+        "known-teryt",
+        "RRL",
+        None,
+        Some("146501"),
+        Some((21.0, 52.0)),
+        "ACTIVE",
+        "HIGH",
+    )
+    .await;
+
+    let all = get_json(&app, &jar, IP_UNKNOWN_TERYT).await;
+    assert_regions_empty_except(&all, &[("14", 1, 1), ("none", 2, 2)]);
+
+    let none = get_json_uri(
+        &app,
+        &format!("{COVERAGE}?region=none"),
+        &jar,
+        IP_UNKNOWN_TERYT,
+    )
+    .await;
+    assert_totals(&none, 2, 2, 0, 0, 1);
+    assert_regions_empty_except(&none, &[("none", 2, 2)]);
+
+    // An unknown two-digit TERYT prefix remains accepted as a literal prefix
+    // filter and its region row still folds into "Nieprzypisane".
+    let unknown_prefix = get_json_uri(
+        &app,
+        &format!("{COVERAGE}?region=99"),
+        &jar,
+        IP_UNKNOWN_TERYT,
+    )
+    .await;
+    assert_totals(&unknown_prefix, 1, 1, 0, 0, 1);
+    assert_regions_empty_except(&unknown_prefix, &[("none", 1, 1)]);
 }

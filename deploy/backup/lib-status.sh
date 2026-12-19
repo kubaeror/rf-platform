@@ -12,8 +12,9 @@
 # never placed in psql/docker argv or in warnings; only the sanitized error
 # text and timestamps are sent via environment variables to psql \getenv.
 
-# Used only when the host has no psql client; same digest as the production
-# PostGIS image and the backup image's Docker fallback.
+# Used when the host has no psql client or its psql is older than PostgreSQL 15
+# (which lacks \getenv); same digest as the production PostGIS image and the
+# backup image's Docker fallback.
 RF_BACKUP_STATUS_PG_IMAGE="${RF_BACKUP_STATUS_PG_IMAGE:-postgis/postgis:18-3.7@sha256:57e61cca60b05756e56da5979c23f8360c13d3eb18d1cfbd9e44c467c5926c87}"
 
 # `\getenv` was added in PostgreSQL 15. An older host psql would silently

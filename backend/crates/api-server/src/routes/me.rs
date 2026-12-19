@@ -12,7 +12,7 @@ use axum::{Extension, Json, Router};
 use uuid::Uuid;
 
 use crate::AppState;
-use crate::db::me;
+use crate::db::me::{self, FavoriteEntityType};
 use crate::error::ApiError;
 use crate::models::{
     CreateSavedMapViewRequest, CurrentUser, FavoriteItem, FavoritesQuery, FavoritesResponse,
@@ -21,8 +21,6 @@ use crate::models::{
 
 const MAX_VIEW_NAME_CHARS: usize = 80;
 const MAX_ENTITY_KEY_CHARS: usize = 128;
-
-const ENTITY_TYPES: [&str; 3] = ["STATION", "BTS_SITE", "REPEATER"];
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -191,35 +189,27 @@ fn validate_view_update(
     Ok((name, query))
 }
 
-fn parse_entity_type(raw: &str) -> Result<&'static str, ApiError> {
-    ENTITY_TYPES
-        .iter()
-        .copied()
-        .find(|entity_type| *entity_type == raw)
-        .ok_or_else(|| {
-            ApiError::unprocessable_with_code(
-                "invalid_entity_type",
-                "entity_type must be one of STATION, BTS_SITE, REPEATER",
-            )
-        })
+fn parse_entity_type(raw: &str) -> Result<FavoriteEntityType, ApiError> {
+    FavoriteEntityType::parse(raw).ok_or_else(|| {
+        ApiError::unprocessable_with_code(
+            "invalid_entity_type",
+            "entity_type must be one of STATION, BTS_SITE, REPEATER",
+        )
+    })
 }
 
-fn validate_entity_key(entity_type: &str, raw: &str) -> Result<String, ApiError> {
+fn validate_entity_key(entity_type: FavoriteEntityType, raw: &str) -> Result<String, ApiError> {
     let length = raw.chars().count();
     if length == 0 || length > MAX_ENTITY_KEY_CHARS {
         return Err(invalid_favorite_key());
     }
 
     match entity_type {
-        "STATION" | "REPEATER" => Uuid::parse_str(raw)
+        FavoriteEntityType::Station | FavoriteEntityType::Repeater => Uuid::parse_str(raw)
             .map(|id| id.to_string())
             .map_err(|_| invalid_favorite_key()),
-        "BTS_SITE" if valid_site_key(raw) => Ok(raw.to_string()),
-        "BTS_SITE" => Err(invalid_favorite_key()),
-        _ => Err(ApiError::unprocessable_with_code(
-            "invalid_entity_type",
-            "entity_type must be one of STATION, BTS_SITE, REPEATER",
-        )),
+        FavoriteEntityType::BtsSite if valid_site_key(raw) => Ok(raw.to_string()),
+        FavoriteEntityType::BtsSite => Err(invalid_favorite_key()),
     }
 }
 
@@ -322,8 +312,12 @@ mod tests {
 
     #[test]
     fn entity_type_is_exact_allowlist() {
-        for valid in ["STATION", "BTS_SITE", "REPEATER"] {
-            assert_eq!(parse_entity_type(valid).expect("valid"), valid);
+        for (valid, expected) in [
+            ("STATION", FavoriteEntityType::Station),
+            ("BTS_SITE", FavoriteEntityType::BtsSite),
+            ("REPEATER", FavoriteEntityType::Repeater),
+        ] {
+            assert_eq!(parse_entity_type(valid).expect("valid"), expected);
         }
         for invalid in ["", "station", "Station", "CHANNEL", "BTS", "OTHER"] {
             assert!(parse_entity_type(invalid).is_err(), "{invalid}");
@@ -334,7 +328,7 @@ mod tests {
     fn entity_key_validates_and_canonicalizes_uuid() {
         let id = Uuid::parse_str("11111111-1111-4111-8111-111111111111").expect("uuid");
         let upper = id.to_string().to_uppercase();
-        for entity_type in ["STATION", "REPEATER"] {
+        for entity_type in [FavoriteEntityType::Station, FavoriteEntityType::Repeater] {
             assert_eq!(
                 validate_entity_key(entity_type, &upper).expect("uuid"),
                 id.to_string()
@@ -357,7 +351,7 @@ mod tests {
             "cell:4103",
         ] {
             assert_eq!(
-                validate_entity_key("BTS_SITE", valid).expect("site key"),
+                validate_entity_key(FavoriteEntityType::BtsSite, valid).expect("site key"),
                 valid
             );
         }
@@ -378,7 +372,7 @@ mod tests {
             too_long.as_str(),
         ] {
             assert!(
-                validate_entity_key("BTS_SITE", invalid).is_err(),
+                validate_entity_key(FavoriteEntityType::BtsSite, invalid).is_err(),
                 "{invalid}"
             );
         }

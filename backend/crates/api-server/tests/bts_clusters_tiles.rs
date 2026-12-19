@@ -32,8 +32,10 @@ const IP_RENDER: &str = "198.51.100.252";
 const IP_GATE: &str = "198.51.100.253";
 const IP_VALIDATE: &str = "198.51.100.254";
 const IP_CAP: &str = "198.51.100.255";
-const IP_ZOOM: &str = "198.51.100.256";
-const IP_ETAG: &str = "198.51.100.257";
+const IP_ZOOM: &str = "198.51.100.167";
+const IP_ETAG: &str = "198.51.100.168";
+const IP_ZOOMS: &str = "198.51.100.169";
+const IP_CROSS_TILE: &str = "198.51.100.170";
 const MVT_CONTENT_TYPE: &str = "application/vnd.mapbox-vector-tile";
 const CURRENT_CACHE_CONTROL: &str = "private, max-age=60";
 
@@ -524,4 +526,175 @@ async fn bts_cluster_tile_has_deterministic_etag_and_current_cache(pool: PgPool)
         Some(CURRENT_CACHE_CONTROL)
     );
     assert!(body_bytes(conditional).await.is_empty());
+}
+
+fn put_varint(mut value: u64, out: &mut Vec<u8>) {
+    loop {
+        let mut byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value != 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if value == 0 {
+            break;
+        }
+    }
+}
+
+fn put_tag(field: u32, wire: u32, out: &mut Vec<u8>) {
+    put_varint(u64::from((field << 3) | wire), out);
+}
+
+fn put_bytes_field(field: u32, bytes: &[u8], out: &mut Vec<u8>) {
+    put_tag(field, 2, out);
+    put_varint(bytes.len() as u64, out);
+    out.extend_from_slice(bytes);
+}
+
+fn zigzag(value: i64) -> u64 {
+    ((value << 1) ^ (value >> 63)) as u64
+}
+
+#[test]
+fn mvt_decoder_handles_polygon_close_path_without_parameters() {
+    // Handcrafted MVT layer with one POLYGON feature:
+    // MoveTo(1) (10,20), LineTo(2) (+10,0) (+0,+10), ClosePath(1) with no
+    // parameters. A decoder that reads dx/dy for ClosePath would truncate or
+    // panic at the end of the geometry stream.
+    let mut geometry = Vec::new();
+    put_varint((1 << 3) | 1, &mut geometry);
+    put_varint(zigzag(10), &mut geometry);
+    put_varint(zigzag(20), &mut geometry);
+    put_varint((2 << 3) | 2, &mut geometry);
+    put_varint(zigzag(10), &mut geometry);
+    put_varint(zigzag(0), &mut geometry);
+    put_varint(zigzag(0), &mut geometry);
+    put_varint(zigzag(10), &mut geometry);
+    put_varint((1 << 3) | 7, &mut geometry);
+
+    let mut feature = Vec::new();
+    put_tag(3, 0, &mut feature); // feature type
+    put_varint(3, &mut feature); // POLYGON
+    put_bytes_field(4, &geometry, &mut feature);
+
+    let mut layer = Vec::new();
+    put_bytes_field(1, b"poly", &mut layer);
+    put_bytes_field(2, &feature, &mut layer);
+
+    let mut tile = Vec::new();
+    put_bytes_field(3, &layer, &mut tile);
+
+    let layers = mvt_layers(&tile);
+    assert_eq!(layers.len(), 1);
+    assert_eq!(layers[0].name, "poly");
+    assert_eq!(layers[0].features.len(), 1);
+    assert_eq!(
+        layers[0].geometries[0],
+        vec![(10, 20), (20, 20), (20, 30)],
+        "polygon vertices decode and ClosePath carries no coordinate pairs"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_cluster_tile_cross_tile_cell_keeps_full_count_without_split(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_CROSS_TILE,
+        "bts-cluster-cross-tile-admin",
+        "bts cluster cross tile password",
+    )
+    .await;
+    bts::set_bts_gate(&state.db, true, "approved").await;
+
+    // z=5 uses 0.5° cells; tile boundary lon=11.25 falls inside cell 22
+    // [11.0,11.5). Two sites on opposite sides of the boundary share that
+    // cell; the centroid at lon=11.2 belongs to tile x=16.
+    sqlx::query(
+        "INSERT INTO bts_sites
+             (site_key, operator_key, location, location_precision, match_state,
+              confidence, refreshed_at)
+         VALUES
+             ('cell:90001', 'cross', ST_SetSRID(ST_MakePoint(11.1, 52.1), 4326)::geography,
+              'ESTIMATED', 'OPENCELLID_ONLY', 0, now()),
+             ('cell:90002', 'cross', ST_SetSRID(ST_MakePoint(11.3, 52.1), 4326)::geography,
+              'ESTIMATED', 'OPENCELLID_ONLY', 0, now())",
+    )
+    .execute(&state.db)
+    .await
+    .expect("cross-tile cluster sites");
+    let (_, y) = tile_for(11.2, 52.1, 5);
+    let left_uri = tile_uri(5, 16, y);
+    let right_uri = tile_uri(5, 17, y);
+
+    let left = get(&app, &left_uri, &jar, IP_CROSS_TILE).await;
+    assert_eq!(left.status(), StatusCode::OK);
+    let left_bytes = body_bytes(left).await;
+    let left_layers = mvt_layers(&left_bytes);
+    let left_clusters = layer(&left_layers, "bts_clusters");
+    assert_eq!(
+        left_clusters.features.len(),
+        1,
+        "the cell spanning the tile boundary renders once"
+    );
+    let count_index = cluster_by_count(left_clusters, 2);
+    assert_property_keys(
+        left_clusters,
+        &left_clusters.features[count_index],
+        &["count"],
+    );
+    assert_feature_point(left_clusters, count_index, 11.2, 52.1, 5, 16, y);
+
+    // The adjacent tile must not emit the same cell with a partial count=1.
+    let right = get(&app, &right_uri, &jar, IP_CROSS_TILE).await;
+    assert_eq!(right.status(), StatusCode::OK);
+    let right_bytes = body_bytes(right).await;
+    assert!(
+        right_bytes.is_empty(),
+        "cluster cell centroid belongs to the left tile, not the right one"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_cluster_tile_uses_half_degree_grid_at_z5_and_z6_and_tenth_at_z8(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_ZOOMS,
+        "bts-cluster-zooms-admin",
+        "bts cluster zooms password",
+    )
+    .await;
+    bts::seed(&state.db).await;
+
+    let (_, cell_only_lat) = offset_point(PLUS_LON, PLUS_LAT, 0.0, 700.0);
+    let expected_lon = (21.0 + 21.05 + 21.05) / 3.0;
+    let expected_lat = (52.2 + 52.25 + cell_only_lat) / 3.0;
+
+    for z in [5u32, 6u32, 8u32] {
+        let (x, y) = tile_for(PLUS_LON, PLUS_LAT, z);
+        let uri = tile_uri(z, x, y);
+        let response = get(&app, &uri, &jar, IP_ZOOMS).await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        let bytes = body_bytes(response).await;
+        assert_no_sentinel(&bytes);
+        let layers = mvt_layers(&bytes);
+        let clusters = layer(&layers, "bts_clusters");
+        assert!(
+            !clusters.features.is_empty(),
+            "z{z} must render the Warsaw cluster"
+        );
+        let count_index = cluster_by_count(clusters, 3);
+        assert_property_keys(clusters, &clusters.features[count_index], &["count"]);
+        assert_feature_point(clusters, count_index, expected_lon, expected_lat, z, x, y);
+    }
 }

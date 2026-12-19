@@ -512,20 +512,113 @@ function requestLogCsvField(value) {
   return text
 }
 
-function parseRequestLogTimestamp(raw, field) {
+const RFC3339_TIMESTAMP_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:([Zz])|([+-])(\d{2}):(\d{2}))$/
+
+const U32_MAX = 4294967295
+
+function parseRfc3339Timestamp(raw, field) {
   const value = (raw ?? '').trim()
   if (!value) {
     return { value: null }
   }
-  const validShape =
-    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(
-      value,
-    )
-  const parsed = validShape ? Date.parse(value) : Number.NaN
+
+  const match = RFC3339_TIMESTAMP_RE.exec(value)
+  if (!match) {
+    return { error: `${field} must be an RFC3339 timestamp` }
+  }
+
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const hour = Number(match[4])
+  const minute = Number(match[5])
+  const secondRaw = Number(match[6])
+  const fractionMs = Number(`${match[7] ?? ''}000`.slice(0, 3))
+  const leapYear =
+    year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+  const daysInMonth = [
+    31,
+    leapYear ? 29 : 28,
+    31,
+    30,
+    31,
+    30,
+    31,
+    31,
+    30,
+    31,
+    30,
+    31,
+  ]
+
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > daysInMonth[month - 1] ||
+    hour > 23 ||
+    minute > 59 ||
+    secondRaw > 60
+  ) {
+    return { error: `${field} must be an RFC3339 timestamp` }
+  }
+
+  let offsetSeconds = 0
+  if (match[8] === undefined) {
+    const offsetHour = Number(match[10])
+    const offsetMinute = Number(match[11])
+    if (offsetHour > 23 || offsetMinute > 59) {
+      return { error: `${field} must be an RFC3339 timestamp` }
+    }
+    const sign = match[9] === '-' ? -1 : 1
+    offsetSeconds = sign * (offsetHour * 3600 + offsetMinute * 60)
+  }
+
+  // RFC 3339 permits a leap second (`:60`); chrono normalizes it to 59 + 1 s.
+  const leapMs = secondRaw === 60 ? 1000 : 0
+  const date = new Date(0)
+  date.setUTCFullYear(year, month - 1, day)
+  date.setUTCHours(hour, minute, Math.min(secondRaw, 59), fractionMs)
+  const parsed = date.getTime() - offsetSeconds * 1000 + leapMs
   if (!Number.isFinite(parsed)) {
     return { error: `${field} must be an RFC3339 timestamp` }
   }
   return { value: parsed }
+}
+
+function parseRequestLogTimestamp(raw, field) {
+  return parseRfc3339Timestamp(raw, field)
+}
+
+function parsePageQuery(url) {
+  const parsePart = (name, fallback) => {
+    const raw = url.searchParams.get(name)
+    if (raw === null) {
+      return { value: fallback }
+    }
+    if (!/^\+?\d+$/.test(raw)) {
+      return { error: `${name} must be a non-negative integer` }
+    }
+    const parsed = Number(raw)
+    if (!Number.isSafeInteger(parsed) || parsed > U32_MAX) {
+      return { error: `${name} must be a non-negative integer` }
+    }
+    return { value: parsed }
+  }
+
+  const limit = parsePart('limit', 50)
+  if (limit.error) {
+    return limit
+  }
+  const offset = parsePart('offset', 0)
+  if (offset.error) {
+    return offset
+  }
+  return {
+    limit: Math.min(200, Math.max(1, limit.value)),
+    offset: offset.value,
+  }
 }
 
 function parseRequestLogFilters(url) {
@@ -548,11 +641,16 @@ function parseRequestLogFilters(url) {
   const statusRaw = (url.searchParams.get('status') ?? '').trim()
   let status = null
   if (statusRaw) {
-    if (!/^\d{1,3}$/.test(statusRaw)) {
+    // Match Rust i16::from_str: optional sign and leading zeroes are valid.
+    if (!/^[+-]?\d+$/.test(statusRaw)) {
       return { error: 'status must be between 100 and 599' }
     }
     status = Number(statusRaw)
-    if (!Number.isInteger(status) || status < 100 || status > 599) {
+    if (
+      !Number.isSafeInteger(status) ||
+      status < 100 ||
+      status > 599
+    ) {
       return { error: 'status must be between 100 and 599' }
     }
   }
@@ -887,7 +985,7 @@ function validateViewQuery(raw) {
   const seen = new Set()
   for (const [key] of new URLSearchParams(raw)) {
     if (!ALLOWED_VIEW_KEYS.has(key)) {
-      return { error: `query parameter '${key}' is not allowed` }
+      return { error: 'query parameter is not allowed' }
     }
     if (seen.has(key)) {
       return { error: 'query parameters must not repeat' }
@@ -2987,19 +3085,19 @@ async function handleApi(request, response, url) {
       sendError(response, 400, 'bad_request', parsed.error)
       return
     }
+    // axum's Query<RequestLogQuery> rejects malformed or empty u32 pagination
+    // values with 400 before the handler; the fixture uses the API envelope.
+    const page = parsePageQuery(url)
+    if (page.error) {
+      sendError(response, 400, 'bad_request', page.error)
+      return
+    }
     const items = filteredRequestLogEntries(parsed.filters)
-    const rawLimit = Number(url.searchParams.get('limit') ?? 50)
-    const rawOffset = Number(url.searchParams.get('offset') ?? 0)
-    const limit = Number.isFinite(rawLimit)
-      ? Math.min(200, Math.max(1, Math.trunc(rawLimit)))
-      : 50
-    const offset =
-      Number.isFinite(rawOffset) && rawOffset > 0 ? Math.trunc(rawOffset) : 0
     sendJson(response, {
-      items: items.slice(offset, offset + limit),
+      items: items.slice(page.offset, page.offset + page.limit),
       total: items.length,
-      limit,
-      offset,
+      limit: page.limit,
+      offset: page.offset,
     })
     return
   }
@@ -3018,7 +3116,8 @@ async function handleApi(request, response, url) {
     const rawLimit = (url.searchParams.get('limit') ?? '').trim()
     let limit = 10000
     if (rawLimit) {
-      if (!/^\d+$/.test(rawLimit)) {
+      // Match Rust i64::from_str: optional sign and leading zeroes are valid.
+      if (!/^[+-]?\d+$/.test(rawLimit)) {
         sendError(
           response,
           400,
@@ -3028,7 +3127,7 @@ async function handleApi(request, response, url) {
         return
       }
       limit = Number(rawLimit)
-      if (!Number.isInteger(limit) || limit < 1 || limit > 50000) {
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50000) {
         sendError(
           response,
           400,
@@ -3099,25 +3198,7 @@ async function handleApi(request, response, url) {
   }
 
   if (path === '/api/v1/admin/audit' && method === 'GET') {
-    const parseAuditTimestamp = (raw, field) => {
-      const value = raw.trim()
-      if (!value) {
-        return { value: null }
-      }
-      const validShape =
-        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(
-          value,
-        )
-      const parsed = validShape ? Date.parse(value) : Number.NaN
-      if (!Number.isFinite(parsed)) {
-        return {
-          error: `${field} must be an RFC3339 timestamp`,
-        }
-      }
-      return { value: parsed }
-    }
-
-    const from = parseAuditTimestamp(
+    const from = parseRfc3339Timestamp(
       url.searchParams.get('from') ?? '',
       'from',
     )
@@ -3125,7 +3206,10 @@ async function handleApi(request, response, url) {
       sendError(response, 400, 'bad_request', from.error)
       return
     }
-    const to = parseAuditTimestamp(url.searchParams.get('to') ?? '', 'to')
+    const to = parseRfc3339Timestamp(
+      url.searchParams.get('to') ?? '',
+      'to',
+    )
     if (to.error) {
       sendError(response, 400, 'bad_request', to.error)
       return
@@ -3151,18 +3235,16 @@ async function handleApi(request, response, url) {
         return byTime !== 0 ? byTime : right.id - left.id
       })
 
-    const rawLimit = Number(url.searchParams.get('limit') ?? 50)
-    const rawOffset = Number(url.searchParams.get('offset') ?? 0)
-    const limit = Number.isFinite(rawLimit)
-      ? Math.min(200, Math.max(1, Math.trunc(rawLimit)))
-      : 50
-    const offset =
-      Number.isFinite(rawOffset) && rawOffset > 0 ? Math.trunc(rawOffset) : 0
+    const page = parsePageQuery(url)
+    if (page.error) {
+      sendError(response, 400, 'bad_request', page.error)
+      return
+    }
     sendJson(response, {
-      items: items.slice(offset, offset + limit),
+      items: items.slice(page.offset, page.offset + page.limit),
       total: items.length,
-      limit,
-      offset,
+      limit: page.limit,
+      offset: page.offset,
     })
     return
   }

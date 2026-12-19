@@ -271,7 +271,7 @@ describe('captureMapSnapshot', () => {
       (call) => call[0] === 'N',
     )
     expect(uprightN?.[1]).toBeCloseTo(772, 5)
-    expect(uprightN?.[2]).toBeCloseTo(563, 5)
+    expect(uprightN?.[2]).toBeCloseTo(555, 5)
 
     const rotated = setupSnapshot({ bearing: 90 })
     await captureMapSnapshot(rotated.map, {
@@ -281,7 +281,7 @@ describe('captureMapSnapshot', () => {
       (call) => call[0] === 'N',
     )
     expect(rotatedN?.[1]).toBeCloseTo(755, 5)
-    expect(rotatedN?.[2]).toBeCloseTo(580, 5)
+    expect(rotatedN?.[2]).toBeCloseTo(572, 5)
 
     const linePoints = rotated.ctx.lineTo.mock.calls as Array<
       [number, number]
@@ -291,15 +291,35 @@ describe('captureMapSnapshot', () => {
     >
     expect(
       linePoints.some(
-        ([x, y]) => Math.abs(x - 761) < 1e-5 && Math.abs(y - 580) < 1e-5,
+        ([x, y]) => Math.abs(x - 761) < 1e-5 && Math.abs(y - 572) < 1e-5,
       ),
     ).toBe(true)
     expect(
       movePoints.some(
-        ([x, y]) => Math.abs(x - 783) < 1e-5 && Math.abs(y - 580) < 1e-5,
+        ([x, y]) => Math.abs(x - 783) < 1e-5 && Math.abs(y - 572) < 1e-5,
       ),
     ).toBe(true)
   })
+
+  it.each([140, 150, 165, 180, 195, 210, 220])(
+    'keeps the north label fully inside the canvas at bearing %i',
+    async (bearing) => {
+      const { ctx, outputCanvas, map } = setupSnapshot({ bearing })
+
+      await captureMapSnapshot(map, { attributions: ['A'] })
+
+      const nCall = ctx.fillText.mock.calls.find((call) => call[0] === 'N')
+      expect(nCall).toBeDefined()
+      const x = Number(nCall?.[1])
+      const y = Number(nCall?.[2])
+      const halfWidth = 3.5
+      const halfHeight = 5.5
+      expect(x - halfWidth).toBeGreaterThanOrEqual(0)
+      expect(x + halfWidth).toBeLessThanOrEqual(800)
+      expect(y - halfHeight).toBeGreaterThanOrEqual(0)
+      expect(y + halfHeight).toBeLessThanOrEqual(outputCanvas.renderedHeight)
+    },
+  )
 
   it('rejects when the canvas has no drawable size or toBlob returns null', async () => {
     const { map, outputCanvas } = setupSnapshot()

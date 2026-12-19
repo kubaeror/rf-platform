@@ -463,12 +463,13 @@ export function layersByCategory(
   return LAYER_CATALOG.filter((layer) => layer.category === categoryId)
 }
 
+const EXPERIMENTAL_LAYER_DEFINITIONS = LAYER_CATALOG.filter(
+  (layer) => layer.experimental === true,
+)
+
 /** Experimental Wave 5 layers gated by the `experimental_map_layers` flag. */
-export const EXPERIMENTAL_LAYER_KEYS: readonly MapLayerKey[] = [
-  'bts-clusters',
-  'bts-heatmap',
-  'maidenhead-grid',
-]
+export const EXPERIMENTAL_LAYER_KEYS: readonly MapLayerKey[] =
+  EXPERIMENTAL_LAYER_DEFINITIONS.map((layer) => layer.key)
 
 export function isExperimentalLayer(key: MapLayerKey): boolean {
   return EXPERIMENTAL_LAYER_KEYS.includes(key)
@@ -492,10 +493,11 @@ export function filterExperimentalLayers(
     return filters
   }
 
-  return {
-    ...filters,
-    showBtsClusters: false,
-    showBtsHeatmap: false,
-    showMaidenheadGrid: false,
+  const next = { ...filters } as unknown as Record<string, unknown>
+  for (const layer of EXPERIMENTAL_LAYER_DEFINITIONS) {
+    if (typeof next[layer.filter] === 'boolean') {
+      next[layer.filter] = false
+    }
   }
+  return next as unknown as MapFilters
 }

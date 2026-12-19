@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
-# Benchmark the unified-search SQL expressions against a local migrated
-# database. Manual diagnostic only: not part of CI and requires no production
-# data. Read-only: runs EXPLAIN (ANALYZE, BUFFERS) plus psql \timing for the
-# normalized/ranked queries used by `/api/v1/search`.
+# Approximate per-expression microbenchmark for the migration 0056
+# unified-search trigram index expressions against a local migrated database.
+# Manual diagnostic only: not part of CI and requires no production data.
+# Read-only: runs EXPLAIN (ANALYZE, BUFFERS) plus psql \timing for simplified
+# LIKE/ranking queries over those expressions.
+#
+# This is not the full `/api/v1/search` endpoint SQL. The endpoint adds source
+# and visibility gates, the Poland BTS bbox, station/operator UNION branches,
+# joins, counts, and per-group limits/ordering; treat these timings as
+# approximate diagnostics for the indexed expressions, not endpoint latency.
 #
 # Connection precedence: DATABASE_URL, then OWNER_DATABASE_URL. The URL is
 # parsed by scripts/lib-db.sh and handed to psql through PG* environment
@@ -56,7 +62,7 @@ PGUSER="$bench_USER" PGPASSWORD="$bench_PASSWORD" \
 \timing on
 SET statement_timeout = '30s';
 
-\echo '=== stations: q=lodz (indexed expression + relevance ranking, limit 5) ==='
+\echo '=== stations: approx index expression q=lodz (+ relevance ranking, limit 5) ==='
 EXPLAIN (ANALYZE, BUFFERS)
 SELECT s.id, s.station_name, s.location_name
 FROM stations s
@@ -72,7 +78,7 @@ ORDER BY (rf_unaccent(lower(coalesce(s.station_name,'') || ' ' || coalesce(s.cal
          s.station_name COLLATE "pl-PL-x-icu" ASC NULLS LAST, s.id ASC
 LIMIT 5;
 
-\echo '=== external_operators: q=orange ==='
+\echo '=== external_operators (approx index expression): q=orange ==='
 EXPLAIN (ANALYZE, BUFFERS)
 SELECT id, name
 FROM external_operators
@@ -85,7 +91,7 @@ ORDER BY (rf_unaccent(lower(coalesce(name,'') || ' ' || coalesce(nip,'')))
          name ASC NULLS LAST, id ASC
 LIMIT 5;
 
-\echo '=== external_equipment: q=radio ==='
+\echo '=== external_equipment (approx index expression): q=radio ==='
 EXPLAIN (ANALYZE, BUFFERS)
 SELECT id, entity_name
 FROM external_equipment
@@ -98,7 +104,7 @@ ORDER BY (rf_unaccent(lower(coalesce(entity_name,'') || ' ' || coalesce(external
          entity_name ASC NULLS LAST, id ASC
 LIMIT 5;
 
-\echo '=== broadcast_sites: q=lodz ==='
+\echo '=== broadcast_sites (approx index expression): q=lodz ==='
 EXPLAIN (ANALYZE, BUFFERS)
 SELECT id, name, city
 FROM broadcast_sites s
@@ -111,7 +117,7 @@ ORDER BY (rf_unaccent(lower(coalesce(s.name,'') || ' ' || coalesce(s.city,'')))
          lower(s.name) ASC NULLS LAST, s.id ASC
 LIMIT 5;
 
-\echo '=== amateur_nodes: q=krakow ==='
+\echo '=== amateur_nodes (approx index expression): q=krakow ==='
 EXPLAIN (ANALYZE, BUFFERS)
 SELECT id, callsign, name
 FROM amateur_nodes n
@@ -124,7 +130,7 @@ ORDER BY (rf_unaccent(lower(coalesce(n.callsign,'') || ' ' || coalesce(n.name,''
          n.callsign ASC NULLS LAST, n.id ASC
 LIMIT 5;
 
-\echo '=== bts_sites: q=orange (site_key/operator_key expression) ==='
+\echo '=== bts_sites (approx index expression): q=orange (site_key/operator_key expression) ==='
 EXPLAIN (ANALYZE, BUFFERS)
 SELECT site_key, operator_key
 FROM bts_sites

@@ -659,18 +659,19 @@ test.describe('keyboard navigation and focus management', () => {
         timeout: 3_000,
       })
       .not.toBe('2026-11-20')
-    const advancedAsOf = new URL(page.url()).searchParams.get('as_of')
     await page.getByRole('button', { name: 'Zatrzymaj' }).click()
     await expect(playButton).toHaveAttribute('aria-pressed', 'false')
     const pausedSearch = new URL(page.url()).search
+    const pausedAsOf = new URL(page.url()).searchParams.get('as_of')
 
-    expect(advancedAsOf).not.toBeNull()
+    expect(pausedAsOf).not.toBeNull()
+    expect(pausedAsOf).not.toBe('2026-11-20')
     for (const [key, value] of beforePlayback) {
       if (key !== 'as_of') {
         expect(new URL(page.url()).searchParams.get(key)).toBe(value)
       }
     }
-    await expect(dateInput).toHaveValue(advancedAsOf ?? '')
+    await expect(dateInput).toHaveValue(pausedAsOf ?? '')
     await expect(badge).not.toHaveText('Teraz')
     await page.waitForTimeout(1_000)
     expect(new URL(page.url()).search).toBe(pausedSearch)

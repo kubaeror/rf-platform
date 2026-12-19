@@ -23,7 +23,7 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
     date: '2026-12-18',
     title: 'Pomoc, skróty klawiszowe i słowniczek',
     items: [
-      'Globalna pomoc otwierana klawiszem ? z paska aplikacji i mapy, z zakładkami skrótów klawiszowych, słowniczka i linków.',
+      'Globalna pomoc otwierana klawiszem ? w aplikacji i na mapie, z zakładkami skrótów klawiszowych, słowniczka i linków.',
       'Pełna lista działających skrótów globalnych i mapowych oraz zamykanie okien dialogowych i menu klawiszem Esc.',
       'Słowniczek pojęć RF z wyszukiwaniem: ERP/EIRP, dBm/dBW, LOS i strefa Fresnela, lokator Maidenhead, TERYT, BTS, 5G NR oraz SGP4/TLE.',
       'Nowa strona „Co nowego” z podsumowaniem zmian oraz skróty w menu użytkownika i w stopce strony „O platformie”.',

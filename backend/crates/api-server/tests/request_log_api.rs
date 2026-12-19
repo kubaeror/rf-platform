@@ -84,6 +84,14 @@ async fn get(app: &Router, jar: &CookieJar, uri: &str) -> Response {
 async fn get_list(app: &Router, jar: &CookieJar, query: &str) -> (StatusCode, Value) {
     let response = get(app, jar, &format!("/api/v1/admin/request-log{query}")).await;
     let status = response.status();
+    assert_eq!(
+        response
+            .headers()
+            .get(CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store"),
+        "request-log list response must be no-store"
+    );
     (status, body_json(response).await)
 }
 

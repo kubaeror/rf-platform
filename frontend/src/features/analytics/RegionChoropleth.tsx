@@ -74,6 +74,26 @@ function metricUnit(metric: ChoroplethMetric): string {
   return metric === 'stations' ? 'stacji' : 'kanałów'
 }
 
+/** Polish plural form for a whole count (1 / 2–4 / 5+, with 12–14 exceptions). */
+function polishPlural(
+  count: number,
+  one: string,
+  few: string,
+  many: string,
+): string {
+  const absolute = Math.abs(Math.trunc(count))
+  const mod10 = absolute % 10
+  const mod100 = absolute % 100
+
+  if (absolute === 1) {
+    return one
+  }
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+    return few
+  }
+  return many
+}
+
 export interface RegionChoroplethProps {
   filters?: CoverageFilters
   selectedRegion?: string
@@ -143,8 +163,19 @@ export function RegionChoropleth({
   )
 
   const metricLabel = metric === 'stations' ? 'Stacje' : 'Kanały'
-  const isCounties = activeLevel === 2
+  // Prefer the response level for labels so stale/cached features are never
+  // described under the wrong administrative level.
+  const responseLevel = data?.level ?? activeLevel
+  const isCounties = responseLevel === 2
   const unitNoun = isCounties ? 'powiatów' : 'województw'
+  const regionNoun = isCounties
+    ? polishPlural(features.length, 'powiat', 'powiaty', 'powiatów')
+    : polishPlural(
+        features.length,
+        'województwo',
+        'województwa',
+        'województw',
+      )
   const selectedFeature = features.find(
     (feature) => feature.teryt_code === selectedRegion,
   )
@@ -154,7 +185,7 @@ export function RegionChoropleth({
   )
   const mapLabel = `Mapa pokrycia ${unitNoun} — ${metricLabel}: ${formatCount(
     features.length,
-  )} ${unitNoun}, suma ${formatCount(total)}${
+  )} ${regionNoun}, suma ${formatCount(total)}${
     selectedFeature ? `, wybrano ${selectedFeature.name}` : ''
   }`
 
@@ -222,7 +253,7 @@ export function RegionChoropleth({
           />
         }
       >
-        {features.length > 0 ? (
+        {data ? (
           <>
             {isError ? (
               <ErrorState
@@ -231,7 +262,16 @@ export function RegionChoropleth({
               />
             ) : null}
 
-            <div className="grid min-w-0 gap-3 @3xl:grid-cols-[minmax(0,1fr)_minmax(0,18rem)]">
+            {features.length === 0 ? (
+              <EmptyState
+                title={
+                  isCounties
+                    ? 'Brak granic powiatów w bazie — pokazano tabelę regionów'
+                    : 'Brak granic administracyjnych w bazie — pokazano tabelę regionów'
+                }
+              />
+            ) : (
+              <div className="grid min-w-0 gap-3 @3xl:grid-cols-[minmax(0,1fr)_minmax(0,18rem)]">
               <div className="min-w-0 rounded-lg border border-border bg-card p-2">
                 <svg
                   data-testid="region-choropleth-svg"
@@ -347,6 +387,7 @@ export function RegionChoropleth({
                 </ul>
               </div>
             </div>
+            )}
           </>
         ) : null}
       </QueryState>

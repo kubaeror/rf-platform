@@ -63,6 +63,24 @@ describe('SLO state helpers', () => {
     expect(sloSourceStateTone('SOMETHING_ELSE')).toBe('neutral')
   })
 
+  it('is safe for inherited Object.prototype keys in state and backup lookups', () => {
+    for (const key of [
+      'constructor',
+      'toString',
+      '__proto__',
+      'hasOwnProperty',
+      'valueOf',
+    ]) {
+      expect(sloSourceStateLabel(key)).toBe('Nieznany stan')
+      expect(sloSourceStateTone(key)).toBe('neutral')
+      expect(sloWorkerStateLabel(key)).toBe('Nieznany stan')
+      expect(sloWorkerStateTone(key)).toBe('neutral')
+      expect(sloBackupStatusLabel(key)).toBe('Nieznany stan')
+      expect(sloBackupStatusTone(key)).toBe('neutral')
+      expect(backupKindLabel(key)).toBe(key)
+    }
+  })
+
   it('labels and tones worker states in Polish', () => {
     expect(sloWorkerStateLabel('HEALTHY')).toBe('Zdrowy')
     expect(sloWorkerStateLabel('UNHEALTHY')).toBe('Niesprawny')

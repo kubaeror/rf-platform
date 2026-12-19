@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0058_feature_flags.sql.
+-- 0059_alert_notify_bounds.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -8772,6 +8772,16 @@ DECLARE
     fn_oid oid := to_regprocedure('public.notify_alert_event()');
     fn_def text;
     status_attnum smallint;
+    expected_literals text[] := ARRAY[
+        'created_at', 'entity_id', 'entity_type', 'event_type', 'id',
+        'rf_alert_events', 'status', 'title', 'user_id', 'watchdog_id'
+    ];
+    expected_new_columns text[] := ARRAY[
+        'created_at', 'entity_id', 'entity_type', 'event_type', 'id',
+        'status', 'title', 'user_id', 'watchdog_id'
+    ];
+    actual_literals text[];
+    actual_new_columns text[];
 BEGIN
     IF fn_oid IS NULL THEN
         RAISE EXCEPTION 'missing function notify_alert_event()';
@@ -8791,6 +8801,7 @@ BEGIN
 
     fn_def := pg_get_functiondef(fn_oid);
     IF fn_def NOT LIKE '%pg_notify%'
+       OR fn_def NOT LIKE '%json_build_object%'
        OR fn_def NOT LIKE '%rf_alert_events%'
        OR fn_def NOT LIKE '%NEW.user_id%'
        OR fn_def NOT LIKE '%NEW.watchdog_id%'
@@ -8801,6 +8812,31 @@ BEGIN
     END IF;
     IF fn_def ~* '(NEW\.(body|payload|dedupe_key)|target_endpoint)' THEN
         RAISE EXCEPTION 'notify_alert_event() must not copy body, payload, dedupe_key, or endpoint data';
+    END IF;
+
+    -- Exact key/column allowlist: reject any extra JSON key or extra NEW
+    -- column reference beyond the 9 public envelope fields plus the channel.
+    SELECT COALESCE(array_agg(match[1] ORDER BY match[1]), ARRAY[]::text[])
+    INTO actual_literals
+    FROM regexp_matches(fn_def, '''([A-Za-z_][A-Za-z0-9_]*)''', 'g') AS match;
+    IF actual_literals <> expected_literals THEN
+        RAISE EXCEPTION 'notify_alert_event() literals must be exactly %, found %',
+            expected_literals, actual_literals;
+    END IF;
+
+    SELECT COALESCE(array_agg(DISTINCT match[1] ORDER BY match[1]), ARRAY[]::text[])
+    INTO actual_new_columns
+    FROM regexp_matches(fn_def, 'NEW\.([a-z_][a-z0-9_]*)', 'g') AS match;
+    IF actual_new_columns <> expected_new_columns THEN
+        RAISE EXCEPTION 'notify_alert_event() may read only the public alert columns %, found %',
+            expected_new_columns, actual_new_columns;
+    END IF;
+
+    IF fn_def !~* 'left\s*\(\s*NEW\.entity_id\s*,\s*128\s*\)' THEN
+        RAISE EXCEPTION 'notify_alert_event() must bound entity_id with left(NEW.entity_id, 128)';
+    END IF;
+    IF fn_def !~* 'left\s*\(\s*NEW\.title\s*,\s*512\s*\)' THEN
+        RAISE EXCEPTION 'notify_alert_event() must bound title with left(NEW.title, 512)';
     END IF;
 
     IF NOT EXISTS (
@@ -8838,6 +8874,40 @@ BEGIN
           AND t.tgattr::text = status_attnum::text
     ) THEN
         RAISE EXCEPTION 'missing AFTER UPDATE OF status trigger alert_events_notify_update on public.alert_events';
+    END IF;
+
+    -- Reject extra notify triggers anywhere (including duplicates on
+    -- alert_events or triggers on other tables) firing notify_alert_event(),
+    -- and extra trigger objects on alert_events beyond the two notify ones.
+    IF (SELECT count(*)
+        FROM pg_trigger t
+        WHERE NOT t.tgisinternal AND t.tgfoid = fn_oid) <> 2
+       OR EXISTS (
+           SELECT 1
+           FROM pg_trigger t
+           WHERE NOT t.tgisinternal
+             AND t.tgfoid = fn_oid
+             AND (t.tgrelid <> to_regclass('public.alert_events')
+                  OR t.tgname NOT IN (
+                      'alert_events_notify_insert',
+                      'alert_events_notify_update'
+                  ))
+       )
+       OR (SELECT count(*)
+           FROM pg_trigger t
+           WHERE t.tgrelid = to_regclass('public.alert_events')
+             AND NOT t.tgisinternal) <> 2
+       OR EXISTS (
+           SELECT 1
+           FROM pg_trigger t
+           WHERE t.tgrelid = to_regclass('public.alert_events')
+             AND NOT t.tgisinternal
+             AND t.tgname NOT IN (
+                 'alert_events_notify_insert',
+                 'alert_events_notify_update'
+             )
+       ) THEN
+        RAISE EXCEPTION 'notify_alert_event() must be used only by the two notify triggers on public.alert_events';
     END IF;
 END
 $$;
@@ -9669,7 +9739,11 @@ $$;
 -- `public.unaccent` dictionary so it is usable in expression GIN indexes.
 -- Each trigram index expression must remain identical to the predicate in
 -- `db/search.rs` (COALESCE order, lower, and wrapper included), including the
--- broadcast/amateur detail-field indexes.
+-- broadcast/amateur detail-field indexes. The PUBLIC-executable defaults on
+-- the extension overloads `unaccent(regdictionary, text)` and
+-- `similarity(text, text)` are converged by `scripts/bootstrap-db-roles.sh`
+-- and asserted by `scripts/check-db-roles.sh` because applied migration 0056
+-- is immutable.
 DO $$
 DECLARE
     fn_def text;
@@ -9741,6 +9815,8 @@ BEGIN
               AND tc.relname = tbl_names[idx]
               AND tc.relnamespace = 'public'::regnamespace
               AND i.indisvalid
+              AND i.indisunique = false
+              AND i.indpred IS NULL
               AND i.indexprs IS NOT NULL
               AND i.indnkeyatts = 1
               AND am.amname = 'gin'

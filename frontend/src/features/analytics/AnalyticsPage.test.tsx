@@ -708,6 +708,101 @@ describe('AnalyticsPage', () => {
     )
   })
 
+  it('clears only data filters and preserves regionLevel=2', async () => {
+    const user = userEvent.setup()
+    server.use(coverageHandler(), levelRegionsHandler())
+
+    renderPage('/analytics?band=VHF&region=14&regionLevel=2')
+    await screen.findByRole('img', { name: /Mapa pokrycia powiatów/ })
+
+    await user.click(screen.getByRole('button', { name: 'Wyczyść filtry' }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        '/analytics?regionLevel=2',
+      )
+    })
+    expect(
+      screen.queryByText('Pokazano dane dla wybranych filtrów'),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('radio', { name: 'Powiaty' }),
+    ).toHaveAttribute('aria-checked', 'true')
+    expect(
+      await screen.findByRole('heading', {
+        level: 2,
+        name: 'Choroplet powiatów',
+      }),
+    ).toBeVisible()
+    expect(
+      await screen.findByRole('img', { name: /Mapa pokrycia powiatów/ }),
+    ).toBeVisible()
+  })
+
+  it('supports a real operator or source named all without colliding with the all-options sentinel', async () => {
+    const user = userEvent.setup()
+    server.use(
+      coverageHandler(() =>
+        makeCoverage({
+          by_source: [
+            { source: 'all', stations: 4, geolocated: 3, channels: 6 },
+            { source: 'RRL', stations: 8, geolocated: 6, channels: 14 },
+          ],
+          by_operator: [
+            { operator: 'all', stations: 3, channels: 5 },
+            { operator: 'Operator A', stations: 8, channels: 14 },
+          ],
+        }),
+      ),
+      regionsHandler(),
+    )
+
+    renderPage()
+    await screen.findByTestId('analytics-card-stations')
+
+    expect(
+      screen.getByRole('combobox', { name: 'Operator' }),
+    ).toHaveTextContent('Wszyscy operatorzy')
+    await user.click(screen.getByRole('combobox', { name: 'Operator' }))
+    await user.click(await screen.findByRole('option', { name: 'all' }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        '/analytics?operator=all',
+      )
+      expect(
+        coverageRequests.some(
+          (url) => url.searchParams.get('operator') === 'all',
+        ),
+      ).toBe(true)
+    })
+    expect(
+      screen.getByRole('combobox', { name: 'Operator' }),
+    ).toHaveTextContent('all')
+
+    expect(
+      screen.getByRole('combobox', { name: 'Źródło' }),
+    ).toHaveTextContent('Wszystkie źródła')
+    await user.click(screen.getByRole('combobox', { name: 'Źródło' }))
+    await user.click(await screen.findByRole('option', { name: 'all' }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        '/analytics?operator=all&source=all',
+      )
+      expect(
+        coverageRequests.some(
+          (url) =>
+            url.searchParams.get('operator') === 'all' &&
+            url.searchParams.get('source') === 'all',
+        ),
+      ).toBe(true)
+    })
+    expect(
+      screen.getByRole('combobox', { name: 'Źródło' }),
+    ).toHaveTextContent('all')
+  })
+
   it('keeps previous cards and choropleth visible while filtered requests are pending', async () => {
     const user = userEvent.setup()
     let releaseCoverage: (() => void) | undefined
@@ -1042,5 +1137,24 @@ describe('AnalyticsPage', () => {
         (url) => url.searchParams.get('level') !== '2',
       ),
     ).toBe(true)
+  })
+
+  it('canonicalizes regionLevel=1 to absent in the URL', async () => {
+    server.use(coverageHandler())
+
+    renderPage('/analytics?regionLevel=1&region=14')
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        '/analytics?region=14',
+      )
+    })
+    expect(screen.getByTestId('location')).not.toHaveTextContent('regionLevel')
+    expect(
+      await screen.findByRole('img', { name: /Mapa pokrycia województw/ }),
+    ).toBeVisible()
+    expect(
+      screen.getByRole('radio', { name: 'Województwa' }),
+    ).toHaveAttribute('aria-checked', 'true')
   })
 })

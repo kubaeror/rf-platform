@@ -38,6 +38,7 @@ const RAW_SENTINEL: &str = "RAW_SECRET_SEARCH";
 struct Fixtures {
     station_id: Uuid,
     orange_bts_key: String,
+    plus_bts_key: String,
 }
 
 async fn get(app: &Router, uri: &str, jar: &CookieJar, ip: &str) -> Response {
@@ -242,6 +243,7 @@ async fn seed_fixtures(pool: &PgPool) -> Fixtures {
     Fixtures {
         station_id,
         orange_bts_key: bts.orange_key,
+        plus_bts_key: bts.plus_key,
     }
 }
 
@@ -561,6 +563,39 @@ async fn search_escapes_like_wildcards(pool: PgPool) {
         array(&body, "equipment").is_empty(),
         "an underscore must not match the backslash wildcard-style: {body}"
     );
+
+    // Special-character queries still rank prefix matches first, then equal
+    // similarity ties deterministically by name.
+    insert_equipment(&pool, "EQ-WILD-ALPHA", "Alpha 100% Radio_Test").await;
+    insert_equipment(&pool, "EQ-WILD-BRAVO", "Bravo 100% Radio_Test").await;
+    let body = get_json(
+        &app,
+        "/api/v1/search?q=100%25%20Radio_Test&limit=10",
+        &jar,
+        IP_ESCAPE,
+    )
+    .await;
+    let names: Vec<&str> = array(&body, "equipment")
+        .iter()
+        .map(|item| item["entity_name"].as_str().expect("entity_name"))
+        .filter(|name| {
+            [
+                "100% Radio_Test",
+                "Alpha 100% Radio_Test",
+                "Bravo 100% Radio_Test",
+            ]
+            .contains(name)
+        })
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "100% Radio_Test",
+            "Alpha 100% Radio_Test",
+            "Bravo 100% Radio_Test"
+        ],
+        "special-character prefix match must precede equal-similarity name ties: {body}"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -597,13 +632,22 @@ async fn search_normalizes_diacritics_across_groups(pool: PgPool) {
     .await
     .expect("diacritic amateur node");
 
-    // The derived BTS site keeps operator_key=orange while the joined
-    // display operator name exercises unaccent normalization in the BTS
-    // member search predicate.
-    sqlx::query("UPDATE operators SET name = 'Oránge' WHERE name = 'Orange'")
+    // Exercise the joined operator display name rather than `operator_key`:
+    // the Plus site's key stays `plus` (and its site key has no "orange"), so
+    // only the unaccent-normalized joined `operators.name = 'Oránge'` can
+    // satisfy the search predicate.
+    sqlx::query("UPDATE operators SET name = 'Oránge' WHERE name = 'Plus'")
         .execute(&pool)
         .await
         .expect("diacritic BTS operator name");
+    let plus_operator_key: String =
+        sqlx::query_scalar("SELECT operator_key FROM bts_sites WHERE site_key = $1")
+            .bind(&fixtures.plus_bts_key)
+            .fetch_one(&pool)
+            .await
+            .expect("plus BTS operator key");
+    assert_eq!(plus_operator_key, "plus");
+    assert!(!fixtures.plus_bts_key.to_lowercase().contains("orange"));
 
     let (jar, app) = admin(&pool, IP_DIACRITICS, "search-diacritics-admin").await;
 
@@ -640,21 +684,23 @@ async fn search_normalizes_diacritics_across_groups(pool: PgPool) {
         assert_no_raw(&body);
     }
 
-    let body = get_json(
-        &app,
-        "/api/v1/search?q=orange&limit=10",
-        &jar,
-        IP_DIACRITICS,
-    )
-    .await;
-    assert!(
-        contains_value(
-            array(&body, "bts_sites"),
-            "site_key",
-            &fixtures.orange_bts_key
-        ),
-        "BTS operator name Oránge must match orange: {body}"
-    );
+    for query in ["orange", "Or%C3%A1nge"] {
+        let body = get_json(
+            &app,
+            &format!("/api/v1/search?q={query}&limit=10"),
+            &jar,
+            IP_DIACRITICS,
+        )
+        .await;
+        let matched = array(&body, "bts_sites")
+            .iter()
+            .find(|item| item["site_key"] == fixtures.plus_bts_key)
+            .unwrap_or_else(|| {
+                panic!("BTS joined operator name Oránge must match {query}: {body}")
+            });
+        assert_eq!(matched["operator_name"], "Oránge");
+        assert_eq!(matched["operator_key"], "plus");
+    }
 
     let body = get_json(
         &app,
@@ -694,4 +740,54 @@ async fn search_ranks_prefix_before_substring_then_similarity_and_name(pool: PgP
     let limited = get_json(&app, "/api/v1/search?q=foo&limit=1", &jar, IP_RANKING).await;
     assert_eq!(array(&limited, "equipment").len(), 1);
     assert_eq!(array(&limited, "equipment")[0]["entity_name"], "Foo Beta");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn search_ranks_higher_trigram_similarity_before_name_tiebreak(pool: PgPool) {
+    seed_fixtures(&pool).await;
+    insert_equipment(&pool, "EQ-SIM-LOW", "Alpha Orange").await;
+    insert_equipment(&pool, "EQ-SIM-HIGH", "ZZZ Orange ZZZ").await;
+
+    // Sanity-check that the fixture genuinely exercises distinct similarity
+    // values and that the lexicographically-earlier row has lower similarity.
+    let low_similarity: f64 = sqlx::query_scalar(
+        "SELECT similarity(rf_unaccent(lower($1)), rf_unaccent(lower($2)))::float8",
+    )
+    .bind("Alpha Orange")
+    .bind("orange")
+    .fetch_one(&pool)
+    .await
+    .expect("low similarity");
+    let high_similarity: f64 = sqlx::query_scalar(
+        "SELECT similarity(rf_unaccent(lower($1)), rf_unaccent(lower($2)))::float8",
+    )
+    .bind("ZZZ Orange ZZZ")
+    .bind("orange")
+    .fetch_one(&pool)
+    .await
+    .expect("high similarity");
+    assert!(
+        high_similarity > low_similarity,
+        "fixture must have distinct trigram similarity: high={high_similarity} low={low_similarity}"
+    );
+
+    let (jar, app) = admin(&pool, IP_RANKING, "search-similarity-admin").await;
+    let body = get_json(&app, "/api/v1/search?q=orange&limit=10", &jar, IP_RANKING).await;
+    let names: Vec<&str> = array(&body, "equipment")
+        .iter()
+        .map(|item| item["entity_name"].as_str().expect("entity_name"))
+        .collect();
+    let high_position = names
+        .iter()
+        .position(|name| *name == "ZZZ Orange ZZZ")
+        .expect("high-similarity row");
+    let low_position = names
+        .iter()
+        .position(|name| *name == "Alpha Orange")
+        .expect("low-similarity row");
+    assert!(
+        high_position < low_position,
+        "higher similarity must win before name tiebreak: {names:?}"
+    );
 }

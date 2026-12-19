@@ -34,6 +34,7 @@ export interface SaveViewDialogProps {
   query?: string
   /** When set, the dialog renames this saved view instead of creating one. */
   view?: SavedMapView | null
+  onCloseAutoFocus?: (event: Event) => void
 }
 
 function charLength(value: string): number {
@@ -50,6 +51,7 @@ export function SaveViewDialog({
   onOpenChange,
   query = '',
   view = null,
+  onCloseAutoFocus,
 }: SaveViewDialogProps) {
   const createView = useCreateMapView()
   const updateView = useUpdateMapView()
@@ -142,7 +144,7 @@ export function SaveViewDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent size="sm">
+      <DialogContent size="sm" onCloseAutoFocus={onCloseAutoFocus}>
         <DialogHeader>
           <DialogTitle>
             {isRename ? 'Zmień nazwę widoku' : 'Zapisz bieżący widok'}

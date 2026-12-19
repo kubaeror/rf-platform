@@ -58,7 +58,6 @@ export function ExportMenu({
           disabled={disabled || isLoading}
           aria-label="Eksportuj"
           aria-busy={isLoading || undefined}
-          className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
         >
           {isLoading ? (
             <Loader2 aria-hidden="true" className="animate-spin" />

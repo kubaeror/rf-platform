@@ -42,6 +42,7 @@ describe('changelog data', () => {
       [entry.title, ...entry.items].join(' '),
     ).join(' ')
     expect(allText).toMatch(/pomoc|skróty|słowniczek/i)
+    expect(allText).toContain('w aplikacji i na mapie')
     expect(allText).toMatch(/mapa|maidenhead|BTS/i)
     expect(allText).toMatch(/powiadomien/i)
     expect(allText).toMatch(/wyszukiwan/i)

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
+import { ApiError } from '@/lib/api'
+import { SATELLITE_NO_TLE_MESSAGE } from '@/lib/apiErrors'
+
 import {
   DEFAULT_MIN_ELEVATION_DEG,
   DEFAULT_OBSERVER_LAT,
@@ -14,6 +17,7 @@ import {
   formatTleAgeHours,
   formatTransponderFrequency,
   isStaleTle,
+  isSatelliteNoTleError,
   isValidSatellitePassRequest,
   satelliteTransponderStatusLabel,
   validateSatellitePassForm,
@@ -126,6 +130,28 @@ describe('satellite pass form validation', () => {
     expect(isValidSatellitePassRequest({ ...valid, minElevationDeg: 91 })).toBe(
       false,
     )
+  })
+})
+
+describe('satellite API error classification', () => {
+  it('only classifies 422 satellite_has_no_tle as a no-TLE error', () => {
+    expect(
+      isSatelliteNoTleError(
+        new ApiError(422, 'satellite_has_no_tle', 'no TLE'),
+      ),
+    ).toBe(true)
+    expect(
+      isSatelliteNoTleError(
+        new ApiError(422, 'validation_error', 'invalid observer'),
+      ),
+    ).toBe(false)
+    expect(
+      isSatelliteNoTleError(
+        new ApiError(400, 'satellite_has_no_tle', 'wrong status'),
+      ),
+    ).toBe(false)
+    expect(isSatelliteNoTleError(new Error('no TLE'))).toBe(false)
+    expect(SATELLITE_NO_TLE_MESSAGE).toMatch(/TLE/)
   })
 })
 

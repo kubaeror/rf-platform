@@ -233,20 +233,59 @@ mod tests {
     #[test]
     fn folds_long_utf8_lines_at_75_octets() {
         let name = "Żółć Bardzo Długa Nazwa Satelity Testowej Łączności Radiowej";
-        let body = render_passes_ics(25544, name, utc(2026, 12, 14, 10, 0, 0), &[]);
-        for line in body.split("\r\n").filter(|line| !line.is_empty()) {
+        let generated = utc(2026, 12, 14, 10, 0, 0);
+        let body = render_passes_ics(25544, name, generated, &[]);
+        assert!(body.ends_with("\r\n"), "{body:?}");
+        let physical: Vec<&str> = body
+            .strip_suffix("\r\n")
+            .expect("trailing CRLF")
+            .split("\r\n")
+            .collect();
+        for line in &physical {
             assert!(
                 line.len() <= 75,
                 "line exceeds 75 octets: {} bytes: {line}",
                 line.len()
             );
         }
-        assert!(body.lines().all(|line| line.is_char_boundary(line.len())));
-        let unfolded = body.replace("\r\n ", "");
         assert!(
-            unfolded.contains(name),
-            "folding must round-trip the original UTF-8 text: {unfolded}"
+            physical.iter().any(|line| line.starts_with(' ')),
+            "long UTF-8 line must use continuation lines: {physical:?}"
         );
-        assert!(body.contains("\r\n "), "long lines must be folded");
+
+        // RFC 5545 unfolding: remove CRLF and exactly one leading space.
+        let mut unfolded: Vec<String> = Vec::new();
+        for line in &physical {
+            if let Some(continuation) = line.strip_prefix(' ') {
+                unfolded
+                    .last_mut()
+                    .expect("continuation has a previous line")
+                    .push_str(continuation);
+            } else {
+                unfolded.push(line.to_string());
+            }
+        }
+        assert_eq!(
+            unfolded,
+            vec![
+                "BEGIN:VCALENDAR".to_string(),
+                "VERSION:2.0".to_string(),
+                "PRODID:-//RF Platform//Satellite Passes//PL".to_string(),
+                "CALSCALE:GREGORIAN".to_string(),
+                format!("X-WR-CALNAME:Rf Platform — przeloty {name}"),
+                "END:VCALENDAR".to_string(),
+            ],
+            "unfolding must round-trip the exact UTF-8 content"
+        );
+        assert_eq!(
+            format!("{}\r\n", physical.join("\r\n")),
+            body,
+            "folded physical lines must reconstruct the body with CRLF endings"
+        );
+        assert_eq!(
+            unfolded.last().map(String::as_str),
+            Some("END:VCALENDAR"),
+            "generated timestamp: {generated}"
+        );
     }
 }

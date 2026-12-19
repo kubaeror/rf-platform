@@ -66,11 +66,12 @@ fn parse_event_type(value: Option<String>) -> Result<Option<&'static str>, ApiEr
         return Ok(None);
     };
 
-    let candidate = value.to_ascii_uppercase();
+    // Case-sensitive allowlist: values must already be the documented uppercase
+    // event names (blank/whitespace stays absent via the shared convention).
     EVENT_TYPES
         .iter()
         .copied()
-        .find(|event_type| *event_type == candidate)
+        .find(|event_type| *event_type == value)
         .map(Some)
         .ok_or_else(|| {
             ApiError::bad_request(format!(
@@ -156,7 +157,7 @@ mod tests {
     fn event_type_filter_accepts_only_the_allowlist() {
         for (input, expected) in [
             (Some("BTS_NEW"), Some("BTS_NEW")),
-            (Some("bts_changed"), Some("BTS_CHANGED")),
+            (Some("BTS_CHANGED"), Some("BTS_CHANGED")),
             (Some(" BTS_MATCH_CHANGED "), Some("BTS_MATCH_CHANGED")),
             (Some("BTS_EXPIRED"), Some("BTS_EXPIRED")),
             (None, None),
@@ -169,7 +170,14 @@ mod tests {
             );
         }
 
-        for invalid in ["BTS_UNKNOWN", "NEW", "BTS_NEW,BTS_CHANGED", "BTS_NEW/"] {
+        for invalid in [
+            "BTS_UNKNOWN",
+            "NEW",
+            "bts_changed",
+            "Bts_New",
+            "BTS_NEW,BTS_CHANGED",
+            "BTS_NEW/",
+        ] {
             assert!(
                 parse_event_type(Some(invalid.to_string())).is_err(),
                 "{invalid}"

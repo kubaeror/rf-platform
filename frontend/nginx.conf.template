@@ -28,6 +28,15 @@ map $uri $rf_cache_control {
     ~^/manifest\.webmanifest$  "no-cache, must-revalidate";
 }
 
+# Only the SSE endpoint emits X-Accel-Buffering: no. Keeping it in the shared
+# server-level add_header set lets the SSE location inherit every security and
+# cache header; a location-level add_header would disable that inheritance.
+# Nginx skips empty add_header values for every other path.
+map $uri $rf_accel_buffering {
+    default                   "";
+    "/api/v1/events/stream"   "no";
+}
+
 # The public Atom alert feed embeds a rotating bearer token in its path.
 # Mask the token before logging; every other request URI is logged verbatim.
 map $request_uri $rf_loggable_uri {
@@ -96,13 +105,15 @@ server {
     add_header X-Frame-Options "DENY" always;
     add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://tiles.openfreemap.org https://*.openfreemap.org; img-src 'self' data: blob: https://tiles.openfreemap.org https://*.openfreemap.org; font-src 'self' data:; connect-src 'self' https://tiles.openfreemap.org https://*.openfreemap.org; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
     add_header Cache-Control $rf_cache_control always;
+    add_header X-Accel-Buffering $rf_accel_buffering always;
 
     # SSE alert stream: buffering and cache are disabled and the read/send
     # timeouts are extended to one hour so the stream stays open. The API also
     # sends `X-Accel-Buffering: no` and keeps `text/event-stream` uncompressed;
-    # Nginx gzip does not include text/event-stream. This location re-declares
-    # the server-level add_header set because defining add_header in a location
-    # disables inheritance for that location.
+    # Nginx gzip does not include text/event-stream. This location defines no
+    # add_header directives so it inherits the server-level security/cache set
+    # above (including the X-Accel-Buffering map); proxy_hide_header replaces
+    # the upstream copy with that canonical server-level header.
     location = /api/v1/events/stream {
         set $api_upstream ${API_UPSTREAM};
         proxy_pass $api_upstream;
@@ -117,13 +128,6 @@ server {
         proxy_read_timeout 1h;
         proxy_send_timeout 1h;
         proxy_hide_header X-Accel-Buffering;
-        add_header X-Accel-Buffering "no" always;
-        add_header X-Content-Type-Options "nosniff" always;
-        add_header Strict-Transport-Security $rf_hsts always;
-        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-        add_header X-Frame-Options "DENY" always;
-        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://tiles.openfreemap.org https://*.openfreemap.org; img-src 'self' data: blob: https://tiles.openfreemap.org https://*.openfreemap.org; font-src 'self' data:; connect-src 'self' https://tiles.openfreemap.org https://*.openfreemap.org; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
-        add_header Cache-Control $rf_cache_control always;
     }
 
     # The public Atom feed has a bearer token in its path. Nginx error logs

@@ -224,6 +224,65 @@ describe('useAlertStream connection lifecycle', () => {
     expect(result.current).toBe('disconnected')
   })
 
+  it('never exposes a transient connected status across a user switch', () => {
+    const queryClient = createQueryClient()
+    const authState: AuthState = { user: USER }
+    const statuses: Array<'connected' | 'disconnected'> = []
+
+    function useStatusProbe() {
+      const status = useAlertStream()
+      statuses.push(status)
+      return status
+    }
+
+    const { result, rerender } = renderHook(useStatusProbe, {
+      wrapper: makeWrapper(queryClient, authState),
+    })
+    const first = FakeEventSource.instances[0]
+    act(() => first.emitOpen())
+    expect(result.current).toBe('connected')
+
+    statuses.length = 0
+    authState.user = OTHER_USER
+    rerender()
+
+    expect(statuses[0]).toBe('disconnected')
+    expect(statuses).not.toContain('connected')
+    expect(result.current).toBe('disconnected')
+    const second = FakeEventSource.instances[1]
+    act(() => second.emitOpen())
+    expect(result.current).toBe('connected')
+  })
+
+  it('clears seen alert ids on user switch and logout so reused ids notify again', () => {
+    const queryClient = createQueryClient()
+    const authState: AuthState = { user: USER }
+    const alert = makeAlert()
+
+    const { rerender } = renderHook(() => useAlertStream(), {
+      wrapper: makeWrapper(queryClient, authState),
+    })
+    const first = FakeEventSource.instances[0]
+    act(() => first.emitAlert(alert))
+    expect(toastMock.info).toHaveBeenCalledTimes(1)
+
+    authState.user = OTHER_USER
+    rerender()
+    const second = FakeEventSource.instances[1]
+    act(() => second.emitAlert(alert))
+    expect(toastMock.info).toHaveBeenCalledTimes(2)
+
+    authState.user = null
+    rerender()
+    authState.user = OTHER_USER
+    rerender()
+    const third = FakeEventSource.instances.at(-1)
+    expect(third).toBeDefined()
+    expect(third).not.toBe(second)
+    act(() => third?.emitAlert(alert))
+    expect(toastMock.info).toHaveBeenCalledTimes(3)
+  })
+
   it('closes the stream when AuthProvider logs the user out', async () => {
     const queryClient = createQueryClient()
     FakeEventSource.reset()

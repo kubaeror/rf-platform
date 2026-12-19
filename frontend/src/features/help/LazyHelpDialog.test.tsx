@@ -78,6 +78,69 @@ describe('LazyHelpDialog', () => {
     consoleError.mockRestore()
   })
 
+  it('retries on reopen after an error instead of showing the stale panel', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const loadDialog = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('chunk failed'))
+      .mockResolvedValue({ default: HelpDialog })
+
+    function ReopenHarness() {
+      const [open, setOpen] = useState(true)
+
+      return (
+        <MemoryRouter>
+          <button type="button" onClick={() => setOpen(true)}>
+            Otwórz ponownie
+          </button>
+          <LazyHelpDialog
+            open={open}
+            onOpenChange={setOpen}
+            loadDialog={loadDialog}
+          />
+        </MemoryRouter>
+      )
+    }
+
+    render(<ReopenHarness />)
+    expect(await screen.findByRole('alert')).toBeVisible()
+    expect(loadDialog).toHaveBeenCalledTimes(1)
+
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Otwórz ponownie' }))
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Pomoc i skróty',
+    })
+    expect(dialog).toBeInTheDocument()
+    expect(loadDialog).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('offers a reload fallback when the retry hits a cached chunk failure', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const reloadPage = vi.fn()
+    const loadDialog = vi.fn().mockRejectedValue(new Error('chunk cached'))
+
+    renderLazy({ loadDialog, reloadPage })
+
+    expect(await screen.findByRole('alert')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
+    await waitFor(() => {
+      expect(loadDialog).toHaveBeenCalledTimes(2)
+    })
+    expect(await screen.findByRole('alert')).toBeVisible()
+
+    await user.click(screen.getByRole('button', { name: 'Odśwież stronę' }))
+    expect(reloadPage).toHaveBeenCalledTimes(1)
+  })
+
   it('closes the load error through onOpenChange when Zamknij is chosen', async () => {
     const user = userEvent.setup()
     vi.spyOn(console, 'error').mockImplementation(() => {})

@@ -42,6 +42,14 @@ jobs:
       - name: Test Coolify worker fleet script
         run: ./scripts/tests/test-coolify-worker-fleet.sh
 
+      - name: Shellcheck docs and infrastructure scripts
+        run: |
+          shellcheck \
+            scripts/check-source-catalog.sh \
+            scripts/tests/test-source-catalog.sh \
+            scripts/bench-search.sh \
+            deploy/backup/lib-status.sh
+
       - name: Install native build dependencies
         run: |
           sudo apt-get update
@@ -262,6 +270,11 @@ jobs:
 
       - name: Check source catalog gates
         run: ./scripts/check-source-catalog.sh
+        env:
+          OWNER_DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
+
+      - name: Test source catalog gate regression rules
+        run: ./scripts/tests/test-source-catalog.sh
         env:
           OWNER_DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
 

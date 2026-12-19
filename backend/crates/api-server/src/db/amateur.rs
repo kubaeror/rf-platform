@@ -23,7 +23,7 @@ use chrono::{DateTime, Duration, Utc};
 use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
 
-use super::{like_pattern, push_search_contains, push_search_rank_order, search_term};
+use super::{like_pattern, push_search_contains, push_search_rank_order};
 use crate::db::stations::{Bbox, Pagination};
 use crate::error::ApiError;
 use crate::models::{
@@ -372,8 +372,7 @@ pub async fn list_nodes(
     push_node_filters(&mut query, filters);
     if filters.rank_by_relevance {
         if let Some(q) = filters.q.as_deref() {
-            let term = search_term(q);
-            push_search_rank_order(&mut query, NODE_SEARCH_EXPR, &term, "n.callsign", "n.id");
+            push_search_rank_order(&mut query, NODE_SEARCH_EXPR, q, "n.callsign", "n.id");
         } else {
             query.push(" ORDER BY n.network_id, n.external_id, n.id");
         }
@@ -666,11 +665,10 @@ fn push_node_filters(query: &mut QueryBuilder<Postgres>, filters: &AmateurNodeFi
         query.push(", 4326))");
     }
     if let Some(q) = filters.q.as_deref() {
-        let term = search_term(q);
         query.push(" AND (");
-        push_search_contains(query, NODE_SEARCH_EXPR, &term);
+        push_search_contains(query, NODE_SEARCH_EXPR, q);
         query.push(" OR ");
-        push_search_contains(query, NODE_DETAILS_SEARCH_EXPR, &term);
+        push_search_contains(query, NODE_DETAILS_SEARCH_EXPR, q);
         query.push(")");
     }
 }

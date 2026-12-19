@@ -19,8 +19,11 @@ import {
   type CoverageFilters as CoverageFilterState,
 } from './analyticsSearch'
 
-const ALL_VALUE = 'all'
-const EMPTY_FILTERS: CoverageFilterState = {}
+/**
+ * Internal sentinel for the "all" select option. Real operators or source
+ * types may literally be named `all`, so the sentinel must not collide.
+ */
+const ALL_VALUE = '__all__'
 
 export interface CoverageFiltersProps {
   filters: CoverageFilterState
@@ -256,5 +259,3 @@ export function CoverageFilters({
     </div>
   )
 }
-
-export { EMPTY_FILTERS }

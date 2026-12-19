@@ -185,20 +185,23 @@ describe('ChangesPage', () => {
     expect(params?.get('offset')).toBe('0')
   })
 
-  it('canonicalizes invalid and unknown URL parameters with replace', async () => {
+  it('canonicalizes invalid and unknown URL parameters with history replace', async () => {
     server.use(
       stationDiffHandler(makeDiffResponse([makeDiffItem()])),
       btsEventsHandler(makeEventsPage([makeEvent()])),
     )
 
-    renderPage(
-      '/changes?unknown=1&tab=bogus&from=2026-02-30&to=abc&page=0&eventType=NOPE&siteKey=bad',
-    )
+    const { router } = renderApp({
+      route:
+        '/changes?unknown=1&tab=bogus&from=2026-02-30&to=abc&page=0&eventType=NOPE&siteKey=bad',
+    })
 
     await screen.findByTestId('station-diff-row-station-1')
     await waitFor(() => {
-      expect(screen.getByTestId('location')).toHaveTextContent('/changes')
+      expect(router.state.location.pathname).toBe('/changes')
+      expect(router.state.location.search).toBe('')
     })
+    expect(router.state.historyAction).toBe('REPLACE')
     const params = stationRequests.at(-1)?.searchParams
     expect(params?.get('from')).toBe('2026-11-14')
     expect(params?.get('to')).toBe('2026-12-14')

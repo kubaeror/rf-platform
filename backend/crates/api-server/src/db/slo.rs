@@ -44,15 +44,15 @@ const INGEST_COUNTS_SQL: &str = "\
            count(*) FILTER (WHERE status = 'FAILED') AS failed, \
            count(*) FILTER (WHERE status = 'RUNNING') AS running \
     FROM ingest_runs \
-    WHERE started_at >= $1::timestamptz - INTERVAL '24 hours'";
+    WHERE started_at >= $1::timestamptz - ($2::bigint * INTERVAL '1 hour')";
 
 const RECENT_FAILURES_SQL: &str = "\
     SELECT id, source_type, snapshot_date, finished_at, error \
     FROM ingest_runs \
     WHERE status = 'FAILED' \
-      AND started_at >= $1::timestamptz - INTERVAL '24 hours' \
+      AND started_at >= $1::timestamptz - ($2::bigint * INTERVAL '1 hour') \
     ORDER BY started_at DESC, id DESC \
-    LIMIT $2";
+    LIMIT $3";
 
 #[derive(Debug, sqlx::FromRow)]
 pub(crate) struct SourceRow {
@@ -221,12 +221,14 @@ pub async fn load_slo(pool: &PgPool, now: DateTime<Utc>) -> Result<SloResponse, 
 
     let counts = sqlx::query_as::<_, IngestCountsRow>(INGEST_COUNTS_SQL)
         .bind(now)
+        .bind(INGEST_WINDOW_HOURS)
         .fetch_one(pool)
         .await
         .map_err(|error| query_error("slo ingest counts", error))?;
 
     let failure_rows = sqlx::query_as::<_, IngestFailureRow>(RECENT_FAILURES_SQL)
         .bind(now)
+        .bind(INGEST_WINDOW_HOURS)
         .bind(RECENT_FAILURES_LIMIT)
         .fetch_all(pool)
         .await
@@ -344,5 +346,21 @@ mod tests {
         let now = fixed_now();
         assert_eq!(age_seconds(now, now - Duration::milliseconds(1509)), 1);
         assert_eq!(age_seconds(now, now - Duration::seconds(30)), 30);
+    }
+
+    #[test]
+    fn ingest_window_hours_is_bound_into_queries() {
+        assert_eq!(INGEST_WINDOW_HOURS, 24);
+        for sql in [INGEST_COUNTS_SQL, RECENT_FAILURES_SQL] {
+            assert!(
+                !sql.contains("INTERVAL '24 hours'"),
+                "ingest window must not be hardcoded: {sql}"
+            );
+            assert!(
+                sql.contains("$2::bigint * INTERVAL '1 hour'"),
+                "ingest window placeholder missing: {sql}"
+            );
+        }
+        assert!(RECENT_FAILURES_SQL.contains("LIMIT $3"));
     }
 }

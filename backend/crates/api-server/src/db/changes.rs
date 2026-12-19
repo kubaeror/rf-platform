@@ -8,7 +8,8 @@
 //! row at or before `from` and `to` with `DISTINCT ON (station_id)` ordered by
 //! `snapshot_date DESC, id DESC`, full-joins the two snapshots, and classifies
 //! ADDED/REMOVED/CHANGED/UNCHANGED. `changed_fields` is derived in Rust from
-//! the same field list and 1 m location tolerance used by the SQL classifier.
+//! the same field list and 1 m spherical location tolerance used by the SQL
+//! classifier (`ST_DistanceSphere(...) <= 1.0` matches the haversine helper).
 
 use chrono::{DateTime, NaiveDate, Utc};
 use sqlx::postgres::Postgres;
@@ -182,7 +183,9 @@ WITH from_state AS (
                OR NOT (
                    (f.location IS NULL AND t.location IS NULL)
                    OR (f.location IS NOT NULL AND t.location IS NOT NULL
-                       AND ST_DWithin(f.location, t.location, 1))
+                       AND ST_DistanceSphere(
+                           f.location::geometry, t.location::geometry
+                       ) <= 1.0)
                )
                OR f.network_type IS DISTINCT FROM t.network_type
                OR f.callsign IS DISTINCT FROM t.callsign
@@ -207,55 +210,54 @@ WITH from_state AS (
 )
 "#;
 
-/// Loads historical totals and the paginated, deterministic changed list.
+/// Loads historical totals and the paginated, deterministic changed list in one
+/// statement so totals and the page come from the same query snapshot.
 pub async fn station_diff(
     pool: &PgPool,
     from: NaiveDate,
     to: NaiveDate,
     page: Pagination,
 ) -> Result<StationDiffResponse, ApiError> {
-    let totals_sql = format!(
+    let sql = format!(
         "{DIFF_CTE}
-         SELECT
-             count(*) FILTER (WHERE change_kind = 'ADDED')::bigint AS added,
-             count(*) FILTER (WHERE change_kind = 'REMOVED')::bigint AS removed,
-             count(*) FILTER (WHERE change_kind = 'CHANGED')::bigint AS changed,
-             count(*) FILTER (WHERE change_kind = 'UNCHANGED')::bigint AS unchanged
-         FROM classified"
+         , totals AS (
+             SELECT
+                 count(*) FILTER (WHERE change_kind = 'ADDED')::bigint AS added,
+                 count(*) FILTER (WHERE change_kind = 'REMOVED')::bigint AS removed,
+                 count(*) FILTER (WHERE change_kind = 'CHANGED')::bigint AS changed,
+                 count(*) FILTER (WHERE change_kind = 'UNCHANGED')::bigint AS unchanged
+             FROM classified
+         )
+         SELECT t.added, t.removed, t.changed, t.unchanged,
+                p.station_id, p.change_kind,
+                p.from_station_name, p.to_station_name,
+                p.from_status, p.to_status,
+                p.from_operator_id, p.to_operator_id,
+                p.from_teryt_code, p.to_teryt_code,
+                p.from_network_type, p.to_network_type,
+                p.from_callsign, p.to_callsign,
+                p.from_source_type, p.to_source_type,
+                p.from_lat, p.from_lon, p.to_lat, p.to_lon
+         FROM totals t
+         LEFT JOIN LATERAL (
+             SELECT station_id, change_kind,
+                    from_station_name, to_station_name,
+                    from_status, to_status,
+                    from_operator_id, to_operator_id,
+                    from_teryt_code, to_teryt_code,
+                    from_network_type, to_network_type,
+                    from_callsign, to_callsign,
+                    from_source_type, to_source_type,
+                    from_lat, from_lon, to_lat, to_lon
+             FROM classified
+             WHERE change_kind <> 'UNCHANGED'
+             ORDER BY station_id
+             LIMIT $3 OFFSET $4
+         ) p ON TRUE
+         ORDER BY p.station_id NULLS LAST"
     );
-    // `DIFF_CTE` is a fixed SQL literal; no user input is interpolated.
-    let totals = sqlx::query_as::<_, StationDiffTotals>(sqlx::AssertSqlSafe(totals_sql))
-        .bind(from)
-        .bind(to)
-        .fetch_one(pool)
-        .await
-        .map_err(|error| {
-            query_error(
-                "station diff totals",
-                "station diff totals query failed",
-                "station data unavailable",
-                error,
-            )
-        })?;
-
-    let page_sql = format!(
-        "{DIFF_CTE}
-         SELECT station_id, change_kind,
-                from_station_name, to_station_name,
-                from_status, to_status,
-                from_operator_id, to_operator_id,
-                from_teryt_code, to_teryt_code,
-                from_network_type, to_network_type,
-                from_callsign, to_callsign,
-                from_source_type, to_source_type,
-                from_lat, from_lon, to_lat, to_lon
-         FROM classified
-         WHERE change_kind <> 'UNCHANGED'
-         ORDER BY station_id
-         LIMIT $3 OFFSET $4"
-    );
-    // `DIFF_CTE` is a fixed SQL literal; no user input is interpolated.
-    let rows = sqlx::query_as::<_, StationDiffRow>(sqlx::AssertSqlSafe(page_sql))
+    // `DIFF_CTE` and the query are fixed SQL literals; all inputs are binds.
+    let combined = sqlx::query_as::<_, StationDiffCombinedRow>(sqlx::AssertSqlSafe(sql))
         .bind(from)
         .bind(to)
         .bind(page.limit)
@@ -264,27 +266,98 @@ pub async fn station_diff(
         .await
         .map_err(|error| {
             query_error(
-                "station diff page",
-                "station diff page query failed",
+                "station diff",
+                "station diff query failed",
                 "station data unavailable",
                 error,
             )
         })?;
 
+    let first = combined
+        .first()
+        .ok_or_else(|| ApiError::internal("station diff query returned no totals row"))?;
+    let totals = StationDiffTotals {
+        added: first.added,
+        removed: first.removed,
+        changed: first.changed,
+        unchanged: first.unchanged,
+    };
     let total = totals
         .added
         .saturating_add(totals.removed)
         .saturating_add(totals.changed);
 
+    let mut items = Vec::with_capacity(combined.len());
+    for row in combined {
+        let Some(station_id) = row.station_id else {
+            continue;
+        };
+        let page_row = StationDiffRow {
+            station_id,
+            change_kind: row
+                .change_kind
+                .ok_or_else(|| ApiError::internal("station diff row missing change_kind"))?,
+            from_station_name: row.from_station_name,
+            to_station_name: row.to_station_name,
+            from_status: row.from_status,
+            to_status: row.to_status,
+            from_operator_id: row.from_operator_id,
+            to_operator_id: row.to_operator_id,
+            from_teryt_code: row.from_teryt_code,
+            to_teryt_code: row.to_teryt_code,
+            from_network_type: row.from_network_type,
+            to_network_type: row.to_network_type,
+            from_callsign: row.from_callsign,
+            to_callsign: row.to_callsign,
+            from_source_type: row.from_source_type,
+            to_source_type: row.to_source_type,
+            from_lat: row.from_lat,
+            from_lon: row.from_lon,
+            to_lat: row.to_lat,
+            to_lon: row.to_lon,
+        };
+        items.push(StationDiffItem::from(page_row));
+    }
+
     Ok(StationDiffResponse {
         from,
         to,
         totals,
-        items: rows.into_iter().map(StationDiffItem::from).collect(),
+        items,
         total,
         limit: page.limit,
         offset: page.offset,
     })
+}
+
+/// Row shape of the single totals+page query; page fields are `None` only on
+/// the synthetic row emitted when the requested page is empty.
+#[derive(Debug, sqlx::FromRow)]
+struct StationDiffCombinedRow {
+    added: i64,
+    removed: i64,
+    changed: i64,
+    unchanged: i64,
+    station_id: Option<Uuid>,
+    change_kind: Option<String>,
+    from_station_name: Option<String>,
+    to_station_name: Option<String>,
+    from_status: Option<String>,
+    to_status: Option<String>,
+    from_operator_id: Option<i32>,
+    to_operator_id: Option<i32>,
+    from_teryt_code: Option<String>,
+    to_teryt_code: Option<String>,
+    from_network_type: Option<String>,
+    to_network_type: Option<String>,
+    from_callsign: Option<String>,
+    to_callsign: Option<String>,
+    from_source_type: Option<String>,
+    to_source_type: Option<String>,
+    from_lat: Option<f64>,
+    from_lon: Option<f64>,
+    to_lat: Option<f64>,
+    to_lon: Option<f64>,
 }
 
 #[derive(Debug, sqlx::FromRow)]

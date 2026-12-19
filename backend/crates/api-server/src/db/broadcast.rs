@@ -19,7 +19,7 @@ use chrono::{DateTime, Duration, NaiveDate, Utc};
 use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
 
-use super::{like_pattern, push_search_contains, push_search_rank_order, search_term};
+use super::{like_pattern, push_search_contains, push_search_rank_order};
 use crate::db::stations::{Bbox, Pagination};
 use crate::error::ApiError;
 use crate::models::{
@@ -622,8 +622,7 @@ pub async fn list_sites(
     query.push(" GROUP BY s.id, catalog.license, catalog.attribution");
     if filters.rank_by_relevance {
         if let Some(q) = filters.q.as_deref() {
-            let term = search_term(q);
-            push_search_rank_order(&mut query, SITE_SEARCH_EXPR, &term, "lower(s.name)", "s.id");
+            push_search_rank_order(&mut query, SITE_SEARCH_EXPR, q, "lower(s.name)", "s.id");
         } else {
             query.push(" ORDER BY lower(s.name), s.id");
         }
@@ -805,11 +804,10 @@ fn push_site_filters(
     filters: &BroadcastSiteFilters,
 ) {
     if let Some(q) = filters.q.as_deref() {
-        let term = search_term(q);
         query.push(" AND (");
-        push_search_contains(query, SITE_SEARCH_EXPR, &term);
+        push_search_contains(query, SITE_SEARCH_EXPR, q);
         query.push(" OR ");
-        push_search_contains(query, SITE_DETAILS_SEARCH_EXPR, &term);
+        push_search_contains(query, SITE_DETAILS_SEARCH_EXPR, q);
         query.push(")");
     }
     if let Some(bbox) = filters.bbox {

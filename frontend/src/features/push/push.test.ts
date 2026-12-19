@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { server } from '../../test/msw'
 import {
   PushError,
+  SERVICE_WORKER_TIMEOUT_MS,
   handlePushNavigationMessages,
   handlePushSubscriptionChange,
   isPushSupported,
@@ -89,6 +90,7 @@ function installPushEnvironment({
   supported = true,
   secureContext = true,
   ready,
+  getRegistration,
 }: {
   permission?: NotificationPermission
   permissionResult?: NotificationPermission
@@ -96,11 +98,13 @@ function installPushEnvironment({
   supported?: boolean
   secureContext?: boolean
   ready?: Promise<unknown>
+  getRegistration?: () => Promise<unknown>
 } = {}) {
   const requestPermission = vi.fn(async () => permissionResult)
   const listeners = new Map<string, Set<(event: MessageEvent) => void>>()
   const serviceWorker = {
     ready: ready ?? Promise.resolve(registration),
+    ...(getRegistration ? { getRegistration } : {}),
     addEventListener: vi.fn(
       (type: string, listener: (event: MessageEvent) => void) => {
         const set = listeners.get(type) ?? new Set()
@@ -164,6 +168,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   restoreWindowProps()
   document.cookie = 'rf_csrf=; Max-Age=0; path=/'
   vi.clearAllMocks()
@@ -338,18 +343,55 @@ describe('subscribeToPush', () => {
     expect(registration.pushManager.getSubscription).not.toHaveBeenCalled()
   })
 
-  it('fails promptly when no service worker registration ever becomes ready', async () => {
+  it('falls back to navigator.serviceWorker.ready when getRegistration initially returns undefined', async () => {
+    const registration = makeRegistration({})
+    const getRegistration = vi.fn(async () => undefined)
     installPushEnvironment({
-      registration: makeRegistration({}),
-      ready: new Promise(() => {}),
+      registration,
+      getRegistration,
+      ready: Promise.resolve(registration),
     })
+    server.use(
+      http.post('/api/v1/push/subscriptions', () =>
+        HttpResponse.json(
+          {
+            id: 'sub-ready',
+            endpoint_host: 'fcm.googleapis.com',
+            created_at: '2026-12-14T12:00:00Z',
+            last_success_at: null,
+            last_failure_at: null,
+            failure_count: 0,
+          },
+          { status: 201 },
+        ),
+      ),
+    )
 
-    const started = Date.now()
-    await expect(subscribeToPush(VAPID_PUBLIC_KEY)).rejects.toMatchObject({
-      name: 'PushError',
-      code: 'service_worker_unavailable',
+    await expect(subscribeToPush(VAPID_PUBLIC_KEY)).resolves.toMatchObject({
+      id: 'sub-ready',
     })
-    expect(Date.now() - started).toBeLessThan(2_000)
+    expect(getRegistration).toHaveBeenCalledTimes(1)
+    expect(registration.pushManager.subscribe).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects after the bounded timeout when no service worker registration ever becomes ready', async () => {
+    vi.useFakeTimers()
+    try {
+      installPushEnvironment({
+        registration: makeRegistration({}),
+        ready: new Promise(() => {}),
+      })
+
+      const pending = subscribeToPush(VAPID_PUBLIC_KEY)
+      const assertion = expect(pending).rejects.toMatchObject({
+        name: 'PushError',
+        code: 'service_worker_unavailable',
+      })
+      await vi.advanceTimersByTimeAsync(SERVICE_WORKER_TIMEOUT_MS)
+      await assertion
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('rejects an invalid VAPID key before requesting permission', async () => {
@@ -504,17 +546,20 @@ describe('unsubscribeFromPush', () => {
     ).rejects.toMatchObject({ status: 500 })
   })
 
-  it('resolves promptly when the service worker ready promise never settles', async () => {
-    installPushEnvironment({
-      registration: makeRegistration({}),
-      ready: new Promise(() => {}),
-    })
+  it('resolves after the bounded timeout when the service worker ready promise never settles', async () => {
+    vi.useFakeTimers()
+    try {
+      installPushEnvironment({
+        registration: makeRegistration({}),
+        ready: new Promise(() => {}),
+      })
 
-    const started = Date.now()
-    await expect(
-      unsubscribeFromPush({ deleteServer: true }),
-    ).resolves.toBeUndefined()
-    expect(Date.now() - started).toBeLessThan(2_000)
+      const pending = unsubscribeFromPush({ deleteServer: true })
+      await vi.advanceTimersByTimeAsync(SERVICE_WORKER_TIMEOUT_MS)
+      await expect(pending).resolves.toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

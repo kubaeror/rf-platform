@@ -80,6 +80,7 @@ function SloSummaryCard({
   children: ReactNode
 }) {
   const tone = sloPercentTone(value)
+  const hasPercent = typeof value === 'number' && Number.isFinite(value)
 
   return (
     <Card data-testid={testId} data-tone={tone} className="min-w-0">
@@ -100,7 +101,9 @@ function SloSummaryCard({
           >
             {sloPercentLabel(value)}
           </p>
-          <StatusBadge tone={tone}>{sloThresholdLabel(value)}</StatusBadge>
+          {hasPercent ? (
+            <StatusBadge tone={tone}>{sloThresholdLabel(value)}</StatusBadge>
+          ) : null}
         </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-1 text-sm text-muted-foreground">
@@ -359,7 +362,7 @@ function SourcesSection({ sources }: { sources: SloSources }) {
       <SectionHeading
         id="slo-sources-title"
         title="Źródła"
-        description="Stan enabled/approved źródeł danych według progu świeżości."
+        description="Stan włączonych źródeł danych z zatwierdzoną licencją według progu świeżości."
         linkTo="/admin/data-status"
         linkTestId="slo-sources-link"
       />

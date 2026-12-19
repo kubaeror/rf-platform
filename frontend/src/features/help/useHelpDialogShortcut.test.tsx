@@ -68,6 +68,7 @@ describe('useHelpDialogShortcut', () => {
     ['dialog', 'dialog'],
     ['alertdialog', 'alertdialog'],
     ['menu', 'menu'],
+    ['listbox', 'listbox'],
   ] as const)(
     'does not stack help while another open %s exists',
     (role, tagRole) => {

@@ -12,7 +12,7 @@ use std::time::Duration;
 use api_server::models::{RequestLogEntry, Role};
 use api_server::request_log::{
     ApiRequestLogEntry, RequestLogHandle, normalize_query, normalize_route, prune_request_log_once,
-    request_log_middleware, run_request_log_writer,
+    request_log_middleware, run_request_log_writer, shutdown_request_log_writer,
 };
 use api_server::{AppState, app};
 use axum::Router;
@@ -586,6 +586,64 @@ async fn writer_flushes_pending_entry_on_interval(pool: PgPool) {
         .await
         .expect("writer exits on close")
         .expect("writer join");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn shutdown_writer_waits_for_final_batch_after_sender_close(pool: PgPool) {
+    let (state, rx) = state_with_log(pool.clone(), 16);
+    let handle = state.request_log.clone();
+    let mut task = Some(tokio::spawn(run_request_log_writer(
+        state.db.clone(),
+        rx,
+        100,
+        Duration::from_secs(60),
+    )));
+    handle.try_record(sample_entry("/api/v1/shutdown-final-flush", 200));
+    // Drop every sender clone so only channel closure can trigger the flush;
+    // the 60 s interval is far beyond the shutdown bound used below.
+    drop(handle);
+    drop(state);
+
+    let flushed = tokio::time::timeout(
+        Duration::from_secs(2),
+        shutdown_request_log_writer(&mut task, Duration::from_secs(3)),
+    )
+    .await
+    .expect("shutdown wait must be bounded");
+    assert!(
+        flushed,
+        "writer must exit cleanly after flushing final batch"
+    );
+    let rows = wait_for_route(&pool, "/api/v1/shutdown-final-flush", 1).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, 200);
+    assert!(
+        task.is_none(),
+        "shutdown takes ownership of the join handle"
+    );
+}
+
+#[tokio::test]
+async fn shutdown_writer_aborts_a_hung_task_within_the_bound() {
+    let mut task = Some(tokio::spawn(std::future::pending::<()>()));
+    let started = std::time::Instant::now();
+    let flushed = shutdown_request_log_writer(&mut task, Duration::from_millis(30)).await;
+    elapsed_bound(&started);
+    assert!(!flushed, "timed out writer must report failure");
+    assert!(task.is_none());
+}
+
+fn elapsed_bound(started: &std::time::Instant) {
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(20),
+        "must wait for timeout: {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "abort must be bounded: {elapsed:?}"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]

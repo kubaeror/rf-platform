@@ -319,6 +319,105 @@ describe('fixture server admin request log', () => {
     })
   })
 
+  it('accepts lowercase RFC3339 separators and parses status like Rust i16', async () => {
+    const mixed = await fixtureFetch(
+      port,
+      '/api/v1/admin/request-log?from=2026-12-14t00%3A00%3A00z&to=2026-12-14%2023%3A59%3A59.999%2B00%3A00',
+    )
+    expect(mixed.status).toBe(200)
+    expect((mixed.body as RequestLogPage).items.map((item) => item.id)).toEqual([
+      7, 6, 5,
+    ])
+
+    const invalidCalendar = await fixtureFetch(
+      port,
+      '/api/v1/admin/request-log?from=2026-02-30T00%3A00%3A00Z',
+    )
+    expect(invalidCalendar.status).toBe(400)
+
+    const leadingZero = await fixtureFetch(
+      port,
+      '/api/v1/admin/request-log?status=0403',
+    )
+    expect(leadingZero.status).toBe(200)
+    expect(
+      (leadingZero.body as RequestLogPage).items.map((item) => item.id),
+    ).toEqual([4])
+
+    const plusSign = await fixtureFetch(
+      port,
+      '/api/v1/admin/request-log?status=%2B200',
+    )
+    expect(plusSign.status).toBe(200)
+    expect(
+      (plusSign.body as RequestLogPage).items.map((item) => item.id),
+    ).toEqual([5])
+  })
+
+  it('rejects malformed or empty pagination like axum Query<u32>', async () => {
+    const invalidPaths = [
+      '/api/v1/admin/request-log?limit=',
+      '/api/v1/admin/request-log?limit=abc',
+      '/api/v1/admin/request-log?limit=-1',
+      '/api/v1/admin/request-log?limit=1.5',
+      '/api/v1/admin/request-log?limit=%205',
+      '/api/v1/admin/request-log?limit=4294967296',
+      '/api/v1/admin/request-log?offset=',
+      '/api/v1/admin/request-log?offset=-1',
+      '/api/v1/admin/request-log?offset=abc',
+    ]
+    for (const path of invalidPaths) {
+      const response = await fixtureFetch(port, path)
+      expect(response.status, path).toBe(400)
+      expect(response.body, path).toMatchObject({
+        error: { code: 'bad_request' },
+      })
+    }
+
+    const plusLimit = await fixtureFetch(
+      port,
+      '/api/v1/admin/request-log?limit=%2B2',
+    )
+    expect(plusLimit.status).toBe(200)
+    expect((plusLimit.body as RequestLogPage).limit).toBe(2)
+
+    const zeroLimit = await fixtureFetch(
+      port,
+      '/api/v1/admin/request-log?limit=0',
+    )
+    expect(zeroLimit.status).toBe(200)
+    expect((zeroLimit.body as RequestLogPage).limit).toBe(1)
+
+    const leadingZeroLimit = await fixtureFetch(
+      port,
+      '/api/v1/admin/request-log?limit=02',
+    )
+    expect(leadingZeroLimit.status).toBe(200)
+    expect((leadingZeroLimit.body as RequestLogPage).limit).toBe(2)
+  })
+
+  it('accepts signed leading-zero export limits and rejects malformed ones', async () => {
+    const signed = await fixtureFetch(
+      port,
+      '/api/v1/admin/request-log/export?format=json&limit=%2B2',
+    )
+    expect(signed.status).toBe(200)
+    expect((signed.body as { limit: number }).limit).toBe(2)
+
+    const leadingZero = await fixtureFetch(
+      port,
+      '/api/v1/admin/request-log/export?format=json&limit=002',
+    )
+    expect(leadingZero.status).toBe(200)
+    expect((leadingZero.body as { limit: number }).limit).toBe(2)
+
+    const malformed = await fixtureFetch(
+      port,
+      '/api/v1/admin/request-log/export?format=json&limit=%2B',
+    )
+    expect(malformed.status).toBe(400)
+  })
+
   it('exports filtered JSON with headers, filters, truncation and row shape', async () => {
     const response = await fixtureFetch(
       port,

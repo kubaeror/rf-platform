@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, renderHook, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
@@ -207,11 +207,13 @@ describe('PreferencesProvider', () => {
 
     await waitFor(() => {
       expect(meCalls).toBe(1)
+      expect(screen.getByTestId('prefs-loading')).toHaveTextContent('false')
     })
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    await act(async () => {
+      await Promise.resolve()
+    })
 
     expect(preferenceCalls).toBe(0)
-    expect(screen.getByTestId('prefs-loading')).toHaveTextContent('false')
     expect(screen.getByTestId('prefs-error')).toHaveTextContent('false')
     expect(screen.getByTestId('prefs-toast')).toHaveTextContent('true')
     expect(screen.getByTestId('prefs-frequency')).toHaveTextContent('auto')
@@ -239,7 +241,7 @@ describe('PreferencesProvider', () => {
     renderProvider()
 
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20))
+      await Promise.resolve()
     })
     expect(preferenceCalls).toBe(0)
 
@@ -251,5 +253,13 @@ describe('PreferencesProvider', () => {
       expect(preferenceCalls).toBe(1)
       expect(screen.getByTestId('prefs-frequency')).toHaveTextContent('ghz')
     })
+  })
+
+  it('rejects updates through the fallback context outside a provider', async () => {
+    const { result } = renderHook(() => usePreferencesContext())
+
+    await expect(
+      result.current.updatePreferences({ frequency_unit: 'ghz' }),
+    ).rejects.toThrow()
   })
 })

@@ -176,6 +176,7 @@ export function AuditLogPage() {
     to: value.to,
   })
   const [previousRange, setPreviousRange] = useState({
+    key: location.key,
     from: value.from,
     to: value.to,
   })
@@ -183,9 +184,19 @@ export function AuditLogPage() {
   const [selected, setSelected] = useState<AdminAuditEntry | null>(null)
 
   // Adopt router-driven date changes during render so the first paint already
-  // shows the URL values without an effect-driven cascading update.
-  if (previousRange.from !== value.from || previousRange.to !== value.to) {
-    setPreviousRange({ from: value.from, to: value.to })
+  // shows the URL values without an effect-driven cascading update. Keying on
+  // location.key also resets an invalid local draft on back/forward or repeated
+  // navigation to the same date range.
+  if (
+    previousRange.key !== location.key ||
+    previousRange.from !== value.from ||
+    previousRange.to !== value.to
+  ) {
+    setPreviousRange({
+      key: location.key,
+      from: value.from,
+      to: value.to,
+    })
     setDateDraft({ from: value.from, to: value.to })
     setDateError(null)
   }

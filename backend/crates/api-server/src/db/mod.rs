@@ -68,37 +68,33 @@ pub(crate) fn like_pattern(query: &str) -> String {
     format!("%{}%", escape_like(query))
 }
 
-/// Escapes text for the normalized search parameters bound into
-/// `rf_unaccent(lower($n))` expressions. The bound value is already escaped
-/// for `ESCAPE '\'`; PostgreSQL applies the same normalization to it as the
-/// indexed expression.
-pub(crate) fn search_term(query: &str) -> String {
-    escape_like(query)
-}
-
 /// Appends `expr LIKE '%' || rf_unaccent(lower($n)) || '%' ESCAPE '\'`.
 ///
 /// `expr` must be the exact indexed expression, including `COALESCE`/aliases,
-/// so PostgreSQL can use the matching `gin_trgm_ops` expression index.
+/// so PostgreSQL can use the matching `gin_trgm_ops` expression index. The
+/// bound term is escaped for `LIKE` here; callers pass the raw normalized
+/// query so similarity ranking uses the unescaped value.
 pub(crate) fn push_search_contains(query: &mut QueryBuilder<Postgres>, expr: &str, term: &str) {
     query.push(expr);
     query.push(" LIKE '%' || rf_unaccent(lower(");
-    query.push_bind(term.to_string());
+    query.push_bind(escape_like(term));
     query.push(")) || '%' ESCAPE '\\'");
 }
 
 /// Appends the prefix-match predicate used before substring matches in
 /// relevance ordering: `expr LIKE rf_unaccent(lower($n)) || '%' ESCAPE '\'`.
+/// The bound term is escaped for `LIKE` internally.
 pub(crate) fn push_search_prefix(query: &mut QueryBuilder<Postgres>, expr: &str, term: &str) {
     query.push(expr);
     query.push(" LIKE rf_unaccent(lower(");
-    query.push_bind(term.to_string());
+    query.push_bind(escape_like(term));
     query.push(")) || '%' ESCAPE '\\'");
 }
 
 /// Appends the deterministic global-search `ORDER BY`: prefix matches first,
 /// then trigram similarity descending, then the group's name/identifier and
-/// stable tie-breaker ascending.
+/// stable tie-breaker ascending. The prefix predicate uses the LIKE-escaped
+/// query while `similarity()` receives the raw normalized query.
 pub(crate) fn push_search_rank_order(
     query: &mut QueryBuilder<Postgres>,
     expr: &str,
@@ -132,7 +128,7 @@ pub(crate) fn query_error(
 
 #[cfg(test)]
 mod tests {
-    use super::{escape_like, like_pattern, search_term};
+    use super::{escape_like, like_pattern};
 
     #[test]
     fn like_pattern_wraps_query_in_wildcards() {
@@ -155,10 +151,32 @@ mod tests {
     }
 
     #[test]
-    fn escape_like_and_search_term_escape_without_wrapping() {
+    fn escape_like_escapes_without_wrapping() {
         assert_eq!(escape_like("100%_\\"), "100\\%\\_\\\\");
-        assert_eq!(search_term("100%_\\"), "100\\%\\_\\\\");
-        assert_eq!(search_term("Radio Kraków 101,5"), "Radio Kraków 101,5");
-        assert_eq!(search_term(""), "");
+        assert_eq!(escape_like("Radio Kraków 101,5"), "Radio Kraków 101,5");
+        assert_eq!(escape_like(""), "");
+    }
+
+    #[test]
+    fn search_helpers_bind_separate_like_and_similarity_terms() {
+        let mut query = sqlx::QueryBuilder::<sqlx::postgres::Postgres>::new("");
+        super::push_search_rank_order(&mut query, "expr", "100%_\\", "name", "id");
+        let sql = query.sql().as_str().to_string();
+        assert!(
+            sql.contains("LIKE rf_unaccent(lower($1)) || '%' ESCAPE '\\'"),
+            "prefix LIKE must bind its own escaped term: {sql}"
+        );
+        assert!(
+            sql.contains("similarity(expr, rf_unaccent(lower($2)))"),
+            "similarity must bind the raw normalized term separately: {sql}"
+        );
+
+        let mut contains = sqlx::QueryBuilder::<sqlx::postgres::Postgres>::new("");
+        super::push_search_contains(&mut contains, "expr", "100%_\\");
+        let sql = contains.sql().as_str().to_string();
+        assert!(
+            sql.contains("LIKE '%' || rf_unaccent(lower($1)) || '%' ESCAPE '\\'"),
+            "contains LIKE must bind its escaped term: {sql}"
+        );
     }
 }

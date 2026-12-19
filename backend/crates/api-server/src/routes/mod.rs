@@ -72,8 +72,10 @@ pub(crate) const ALLOWED_MAP_QUERY_KEYS: [&str; 10] = [
 pub(crate) const MAX_MAP_QUERY_CHARS: usize = 2000;
 
 /// Validate the shared durable map-query syntax (without a leading `?`, up to
-/// 2000 characters, allowlisted unique keys). Returns a user-facing Polish
-/// safe reason on failure; callers attach the route-specific error code.
+/// 2000 characters, allowlisted unique keys). Returns a fixed, user-facing
+/// English safe reason on failure (never echoes raw input); callers attach the
+/// route-specific error code. The frontend `mapQueryValidationError` helper
+/// and fixture server should mirror these messages.
 pub(crate) fn map_query_validation_error(raw: &str) -> Option<String> {
     if raw.starts_with('?') {
         return Some("query must not start with a leading '?'".to_string());
@@ -88,7 +90,7 @@ pub(crate) fn map_query_validation_error(raw: &str) -> Option<String> {
     let mut seen = HashSet::new();
     for (key, _value) in url::form_urlencoded::parse(raw.as_bytes()) {
         if !ALLOWED_MAP_QUERY_KEYS.contains(&key.as_ref()) {
-            return Some(format!("query parameter '{key}' is not allowed"));
+            return Some("query parameter is not allowed".to_string());
         }
         if !seen.insert(key.into_owned()) {
             return Some("query parameters must not repeat".to_string());

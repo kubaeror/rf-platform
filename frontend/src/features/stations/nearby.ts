@@ -1,6 +1,6 @@
 /** Display helpers for the station “W pobliżu” panel. */
 
-import { formatDistanceKm } from '@/lib/format'
+import { formatDistanceKm, KM_PER_MILE } from '@/lib/format'
 import type { DistanceUnit } from '@/types/api'
 
 const KILOMETRE_FORMAT = new Intl.NumberFormat('pl-PL', {
@@ -44,6 +44,10 @@ export function formatNearbyDistance(
   }
 
   if (unit === 'mi') {
+    const miles = distanceM / (KM_PER_MILE * 1000)
+    if (miles > 0 && miles < 0.1) {
+      return '<0,1 mi'
+    }
     return formatDistanceKm(distanceM / 1000, 'mi')
   }
 

@@ -145,10 +145,10 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.expiredLinkLines,
   LAYER_IDS.networkSiteCircles,
   LAYER_IDS.btsHeatmap,
-  LAYER_IDS.btsClusterCircles,
-  LAYER_IDS.btsClusterLabels,
   LAYER_IDS.btsSiteCircles,
   LAYER_IDS.btsSiteLabels,
+  LAYER_IDS.btsClusterCircles,
+  LAYER_IDS.btsClusterLabels,
   LAYER_IDS.externalSiteCircles,
   LAYER_IDS.osmSiteCircles,
   LAYER_IDS.broadbandSiteCircles,
@@ -2497,8 +2497,8 @@ export function addLayers(
   addLayerForTileLayer(map, 'links', palette)
   addLayerForTileLayer(map, 'network_sites', palette)
   map.addLayer(btsHeatmapLayer(palette))
-  addLayerForTileLayer(map, 'bts_clusters', palette)
   addLayerForTileLayer(map, 'bts_sites', palette)
+  addLayerForTileLayer(map, 'bts_clusters', palette)
   addLayerForTileLayer(map, 'external_sites', palette)
   addLayerForTileLayer(map, 'osm', palette)
   addLayerForTileLayer(map, 'broadband_sites', palette)

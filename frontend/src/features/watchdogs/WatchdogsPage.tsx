@@ -44,13 +44,13 @@ import {
   formatKm,
 } from '@/lib/format'
 import { labelOf } from '@/lib/labels'
+import { formatWatchdogBtsTargetLabel } from '@/lib/watchdogLabels'
 import type { WatchdogSummary } from '@/types/api'
 
 import {
   WatchdogDialog,
   type WatchdogDialogPrefill,
   formatDigestHour,
-  formatWatchdogBtsTargetLabel,
   minutesToTime,
 } from './WatchdogDialog'
 import { WatchdogEvents } from './WatchdogEvents'

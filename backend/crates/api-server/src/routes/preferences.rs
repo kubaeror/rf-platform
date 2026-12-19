@@ -5,7 +5,9 @@
 //! writing a row; `PATCH` validates every supplied field before upserting and
 //! returns the full preferences. Unknown JSON fields are rejected by
 //! `deny_unknown_fields` (422 from the JSON extractor). Validation failures
-//! use the standard API error envelope (422) and never echo raw input.
+//! use the standard API error envelope (422) with fixed safe messages that
+//! never echo raw input; explicit JSON `null` is accepted only for
+//! `default_map_query` (where it clears the stored value).
 
 use axum::extract::State;
 use axum::routing::get;
@@ -80,9 +82,31 @@ fn validate_update(payload: UpdatePreferencesRequest) -> Result<PreferencesChang
         }
     };
 
+    let toast_enabled = match payload.toast_enabled {
+        None => None,
+        Some(Some(value)) => Some(value),
+        Some(None) => {
+            return Err(ApiError::unprocessable_with_code(
+                "invalid_toast_enabled",
+                "toast_enabled must be a boolean",
+            ));
+        }
+    };
+
+    let sound_enabled = match payload.sound_enabled {
+        None => None,
+        Some(Some(value)) => Some(value),
+        Some(None) => {
+            return Err(ApiError::unprocessable_with_code(
+                "invalid_sound_enabled",
+                "sound_enabled must be a boolean",
+            ));
+        }
+    };
+
     let frequency_unit = match payload.frequency_unit {
         None => None,
-        Some(value) if ALLOWED_FREQUENCY_UNITS.contains(&value.as_str()) => Some(value),
+        Some(Some(value)) if ALLOWED_FREQUENCY_UNITS.contains(&value.as_str()) => Some(value),
         Some(_) => {
             return Err(ApiError::unprocessable_with_code(
                 "invalid_frequency_unit",
@@ -93,7 +117,7 @@ fn validate_update(payload: UpdatePreferencesRequest) -> Result<PreferencesChang
 
     let distance_unit = match payload.distance_unit {
         None => None,
-        Some(value) if ALLOWED_DISTANCE_UNITS.contains(&value.as_str()) => Some(value),
+        Some(Some(value)) if ALLOWED_DISTANCE_UNITS.contains(&value.as_str()) => Some(value),
         Some(_) => {
             return Err(ApiError::unprocessable_with_code(
                 "invalid_distance_unit",
@@ -103,8 +127,8 @@ fn validate_update(payload: UpdatePreferencesRequest) -> Result<PreferencesChang
     };
 
     Ok(PreferencesChanges {
-        toast_enabled: payload.toast_enabled,
-        sound_enabled: payload.sound_enabled,
+        toast_enabled,
+        sound_enabled,
         default_map_query,
         frequency_unit,
         distance_unit,
@@ -140,8 +164,8 @@ mod tests {
             changes.default_map_query,
             Some(Some("lat=52.2&lon=21.0&panel=stations".to_string()))
         );
-        assert_eq!(changes.frequency_unit.as_deref(), Some("ghz"));
-        assert_eq!(changes.distance_unit.as_deref(), Some("mi"));
+        assert_eq!(changes.frequency_unit, Some("ghz".to_string()));
+        assert_eq!(changes.distance_unit, Some("mi".to_string()));
     }
 
     #[test]
@@ -180,10 +204,10 @@ mod tests {
                 match query {
                     "" | "   " => "default_map_query must be null or a non-empty map query string",
                     "?lat=1" => "query must not start with a leading '?'",
-                    "site=uke:0123456789abcdef" => "query parameter 'site' is not allowed",
-                    "unknown=1" => "query parameter 'unknown' is not allowed",
+                    "site=uke:0123456789abcdef" | "unknown=1" | "=1" => {
+                        "query parameter is not allowed"
+                    }
                     "lat=1&lat=2" => "query parameters must not repeat",
-                    "=1" => "query parameter '' is not allowed",
                     _ => "query must be at most 2000 characters",
                 }
             );
@@ -203,6 +227,39 @@ mod tests {
 
         let empty = validate_update(request(serde_json::json!({}))).expect("empty");
         assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn explicit_null_is_rejected_for_non_nullable_fields() {
+        for (field, code, message) in [
+            (
+                "toast_enabled",
+                "invalid_toast_enabled",
+                "toast_enabled must be a boolean",
+            ),
+            (
+                "sound_enabled",
+                "invalid_sound_enabled",
+                "sound_enabled must be a boolean",
+            ),
+            (
+                "frequency_unit",
+                "invalid_frequency_unit",
+                "frequency_unit must be one of auto, mhz, ghz",
+            ),
+            (
+                "distance_unit",
+                "invalid_distance_unit",
+                "distance_unit must be one of km, mi",
+            ),
+        ] {
+            let parsed: UpdatePreferencesRequest =
+                serde_json::from_value(serde_json::json!({ field: null }))
+                    .expect("null is a valid JSON shape");
+            let error = validate_update(parsed).expect_err(field);
+            assert_eq!(error.code(), code, "{field}");
+            assert_eq!(error.to_string(), message, "{field}");
+        }
     }
 
     #[test]

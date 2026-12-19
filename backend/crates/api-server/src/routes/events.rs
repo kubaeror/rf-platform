@@ -42,17 +42,13 @@ pub async fn stream_events(
         Event::default().event("ready").data("{\"connected\":true}"),
     ));
 
-    let alerts = BroadcastStream::new(receiver)
-        .map_while(move |item| match item {
-            Ok(notification) => Some(
-                public_alert_event(notification, user.id)
-                    .map(|event| Ok::<Event, Infallible>(alert_sse_event(event))),
-            ),
-            Err(BroadcastStreamRecvError::Lagged(_)) => {
-                Some(Some(Ok(Event::default().event("lagged").data("{}"))))
-            }
-        })
-        .filter_map(|item| item);
+    let alerts = BroadcastStream::new(receiver).filter_map(move |item| match item {
+        Ok(notification) => public_alert_event(notification, user.id)
+            .map(|event| Ok::<Event, Infallible>(alert_sse_event(event))),
+        Err(BroadcastStreamRecvError::Lagged(_)) => {
+            Some(Ok(Event::default().event("lagged").data("{}")))
+        }
+    });
 
     let stream = ready.chain(alerts);
 

@@ -6137,16 +6137,55 @@ describe('BTS density layers', () => {
     )
   })
 
-  it('orders the heatmap below clusters and the individual BTS sites', () => {
+  it('orders the heatmap below individual sites and clusters above sites', () => {
     expect(LAYER_ORDER.indexOf(LAYER_IDS.btsHeatmap)).toBeLessThan(
-      LAYER_ORDER.indexOf(LAYER_IDS.btsClusterCircles),
-    )
-    expect(LAYER_ORDER.indexOf(LAYER_IDS.btsClusterCircles)).toBeLessThan(
       LAYER_ORDER.indexOf(LAYER_IDS.btsSiteCircles),
+    )
+    expect(LAYER_ORDER.indexOf(LAYER_IDS.btsSiteCircles)).toBeLessThan(
+      LAYER_ORDER.indexOf(LAYER_IDS.btsClusterCircles),
     )
     expect(LAYER_ORDER.indexOf(LAYER_IDS.btsClusterLabels)).toBeGreaterThan(
       LAYER_ORDER.indexOf(LAYER_IDS.btsClusterCircles),
     )
+  })
+
+  it('adds clusters above unified sites and lets a cluster win an overlapping click', async () => {
+    const onSelectBts = vi.fn()
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { site_key: 'uke:1' },
+        geometry: { type: 'Point', coordinates: [21.0, 52.2] },
+        layer: { id: LAYER_IDS.btsSiteCircles },
+      },
+      {
+        properties: { count: 4 },
+        geometry: { type: 'Point', coordinates: [21.0, 52.2] },
+        layer: { id: LAYER_IDS.btsClusterCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps({ onSelectBts })} />)
+    await waitForMap()
+
+    const addedIds = addedLayers().map((layer) => layer.id)
+    expect(addedIds.indexOf(LAYER_IDS.btsHeatmap)).toBeLessThan(
+      addedIds.indexOf(LAYER_IDS.btsSiteCircles),
+    )
+    expect(addedIds.indexOf(LAYER_IDS.btsSiteCircles)).toBeLessThan(
+      addedIds.indexOf(LAYER_IDS.btsClusterCircles),
+    )
+    expect(addedIds.indexOf(LAYER_IDS.btsClusterCircles)).toBeLessThan(
+      addedIds.indexOf(LAYER_IDS.btsClusterLabels),
+    )
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lon: 21.0 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('Klaster BTS: 4 stacji — przybliż')
+    expect(onSelectBts).not.toHaveBeenCalled()
   })
 
   it('shows the cluster and heatmap toggles, legends and visibility', async () => {

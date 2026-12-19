@@ -147,8 +147,11 @@ export function SettingsPage() {
   const [importError, setImportError] = useState<string | null>(null)
   const [cacheOpen, setCacheOpen] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const pendingLockRef = useRef(false)
 
   const items = views.data?.items ?? []
+  const busy = pending !== null
+  const controlsDisabled = isLoading || isError || busy
   const defaultMapQuery = preferences.default_map_query
   const defaultMapParts = defaultMapQuery
     ? describeDefaultMapQuery(defaultMapQuery)
@@ -159,6 +162,10 @@ export function SettingsPage() {
     input: UpdateUserPreferencesInput,
     successMessage?: string,
   ): Promise<boolean> {
+    if (pendingLockRef.current) {
+      return false
+    }
+    pendingLockRef.current = true
     setSaveError(null)
     setPending(key)
     try {
@@ -176,6 +183,7 @@ export function SettingsPage() {
       toast.error(message)
       return false
     } finally {
+      pendingLockRef.current = false
       setPending(null)
     }
   }
@@ -192,6 +200,10 @@ export function SettingsPage() {
   }
 
   function handleExport(): void {
+    if (controlsDisabled) {
+      return
+    }
+
     try {
       const blob = new Blob([serializeSettingsExport(preferences)], {
         type: 'application/json',
@@ -210,6 +222,10 @@ export function SettingsPage() {
     const file = input.files?.[0] ?? null
     input.value = ''
     if (!file) {
+      return
+    }
+
+    if (pendingLockRef.current || isLoading || isError) {
       return
     }
 
@@ -235,6 +251,10 @@ export function SettingsPage() {
       return
     }
 
+    if (pendingLockRef.current) {
+      return
+    }
+    pendingLockRef.current = true
     setPending('import')
     try {
       await updatePreferences(parsed.preferences)
@@ -247,11 +267,10 @@ export function SettingsPage() {
       setImportError(message)
       toast.error(message)
     } finally {
+      pendingLockRef.current = false
       setPending(null)
     }
   }
-
-  const busy = pending !== null
 
   return (
     <section
@@ -353,7 +372,7 @@ export function SettingsPage() {
               variant="outline"
               size="sm"
               className="pointer-coarse:min-h-11"
-              disabled={!defaultMapQuery || busy}
+              disabled={!defaultMapQuery || controlsDisabled}
               onClick={() =>
                 void updateSetting(
                   'map',
@@ -393,7 +412,12 @@ export function SettingsPage() {
                   variant="outline"
                   size="sm"
                   className="w-fit pointer-coarse:min-h-11"
-                  onClick={() => void views.refetch({ throwOnError: true })}
+                  disabled={views.isFetching}
+                  onClick={() => {
+                    void views
+                      .refetch({ throwOnError: true })
+                      .catch(() => undefined)
+                  }}
                 >
                   Spróbuj ponownie
                 </Button>
@@ -418,7 +442,7 @@ export function SettingsPage() {
                       size="sm"
                       className="pointer-coarse:min-h-11"
                       aria-label={`Ustaw jako domyślny widok: ${view.name}`}
-                      disabled={busy}
+                      disabled={controlsDisabled}
                       onClick={() => setSavedViewDefault(view)}
                     >
                       Ustaw jako domyślny
@@ -451,7 +475,7 @@ export function SettingsPage() {
               {({ id, ...controlProps }) => (
                 <Select
                   value={preferences.frequency_unit}
-                  disabled={pending === 'frequency'}
+                  disabled={controlsDisabled}
                   onValueChange={(value) => {
                     if (
                       !isFrequencyUnit(value) ||
@@ -489,7 +513,7 @@ export function SettingsPage() {
               {({ id, ...controlProps }) => (
                 <Select
                   value={preferences.distance_unit}
-                  disabled={pending === 'distance'}
+                  disabled={controlsDisabled}
                   onValueChange={(value) => {
                     if (
                       !isDistanceUnit(value) ||
@@ -559,7 +583,7 @@ export function SettingsPage() {
               id="settings-pref-toast-enabled"
               label="Pokazuj powiadomienia toast"
               checked={preferences.toast_enabled}
-              disabled={busy}
+              disabled={controlsDisabled}
               onCheckedChange={(checked) => {
                 void updateSetting('toast', { toast_enabled: checked })
               }}
@@ -568,7 +592,7 @@ export function SettingsPage() {
               id="settings-pref-sound-enabled"
               label="Dźwięk nowego alertu"
               checked={preferences.sound_enabled}
-              disabled={busy}
+              disabled={controlsDisabled}
               onCheckedChange={(checked) => {
                 void updateSetting('sound', { sound_enabled: checked })
               }}
@@ -655,6 +679,7 @@ export function SettingsPage() {
               variant="outline"
               size="sm"
               className="pointer-coarse:min-h-11"
+              disabled={controlsDisabled}
               onClick={handleExport}
             >
               Eksportuj ustawienia
@@ -664,6 +689,7 @@ export function SettingsPage() {
               variant="outline"
               size="sm"
               className="pointer-coarse:min-h-11"
+              disabled={controlsDisabled}
               aria-busy={pending === 'import' || undefined}
               onClick={() => fileInputRef.current?.click()}
             >
@@ -676,6 +702,7 @@ export function SettingsPage() {
               accept=".json,application/json"
               aria-label="Plik ustawień JSON"
               className="sr-only"
+              disabled={controlsDisabled}
               onChange={(event) => void handleImportFile(event)}
             />
           </div>

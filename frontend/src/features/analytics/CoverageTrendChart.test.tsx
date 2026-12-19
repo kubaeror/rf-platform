@@ -152,6 +152,66 @@ describe('CoverageTrendChart', () => {
     expect(screen.queryByTestId('analytics-trends-table')).not.toBeInTheDocument()
   })
 
+  it('keeps cached chart data with an inline retry error after a failed background refresh', async () => {
+    const user = userEvent.setup()
+    let twelveMonthCalls = 0
+    server.use(
+      http.get('/api/v1/analytics/coverage/trends', ({ request }) => {
+        const url = new URL(request.url)
+        trendRequests.push(url)
+        if (url.searchParams.get('months') === '24') {
+          return HttpResponse.json(makeTrends())
+        }
+        twelveMonthCalls += 1
+        if (twelveMonthCalls === 2) {
+          return HttpResponse.json(
+            { error: { code: 'internal', message: 'raw refresh failure' } },
+            { status: 500 },
+          )
+        }
+        return HttpResponse.json(makeTrends())
+      }),
+    )
+
+    renderWithProviders(<CoverageTrendChart />)
+
+    await screen.findByRole('img', {
+      name: 'Trendy pokrycia — stacje i kanały (12 miesięcy)',
+    })
+
+    await user.click(screen.getByRole('radio', { name: '24 miesiące' }))
+    await screen.findByRole('img', {
+      name: 'Trendy pokrycia — stacje i kanały (24 miesiące)',
+    })
+
+    await user.click(screen.getByRole('radio', { name: '12 miesięcy' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Nie udało się odświeżyć trendów pokrycia. Pokazuję ostatnie znane dane.',
+    )
+    expect(alert).not.toHaveTextContent('raw refresh failure')
+    expect(
+      screen.getByRole('img', {
+        name: 'Trendy pokrycia — stacje i kanały (12 miesięcy)',
+      }),
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('analytics-trends-table')).toBeInTheDocument()
+
+    await user.click(
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+    expect(twelveMonthCalls).toBe(3)
+    expect(
+      screen.getByRole('img', {
+        name: 'Trendy pokrycia — stacje i kanały (12 miesięcy)',
+      }),
+    ).toBeInTheDocument()
+  })
+
   it('shows an error state and retries the request', async () => {
     const user = userEvent.setup()
     let attempts = 0

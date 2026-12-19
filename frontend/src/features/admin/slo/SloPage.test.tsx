@@ -306,6 +306,12 @@ describe('SloPage', () => {
     expect(within(ingestCard).getByText('Nieudane: 1')).toBeInTheDocument()
     expect(within(ingestCard).getByText('W toku: 1')).toBeInTheDocument()
 
+    expect(screen.getByTestId('slo-sources-section')).toHaveTextContent(
+      'Stan włączonych źródeł danych z zatwierdzoną licencją według progu świeżości.',
+    )
+    expect(screen.getByTestId('slo-sources-section')).not.toHaveTextContent(
+      /enabled|approved/i,
+    )
     expect(screen.getByTestId('slo-sources-note')).toHaveTextContent(
       SLO_SOURCES_NOTE,
     )
@@ -439,9 +445,11 @@ describe('SloPage', () => {
       'data-tone',
       'neutral',
     )
+    const sourcesCard = screen.getByTestId('slo-card-sources')
     expect(screen.getByTestId('slo-card-sources-value')).toHaveTextContent(
       'Brak danych',
     )
+    expect(within(sourcesCard).getAllByText('Brak danych')).toHaveLength(1)
     expect(screen.getByTestId('slo-card-workers')).toHaveAttribute(
       'data-tone',
       'neutral',
@@ -449,6 +457,11 @@ describe('SloPage', () => {
     expect(screen.getByTestId('slo-card-workers-value')).toHaveTextContent(
       'Brak danych',
     )
+    expect(
+      within(screen.getByTestId('slo-card-workers')).getAllByText(
+        'Brak danych',
+      ),
+    ).toHaveLength(1)
     expect(screen.getByTestId('slo-card-ingest')).toHaveAttribute(
       'data-tone',
       'neutral',
@@ -456,6 +469,11 @@ describe('SloPage', () => {
     expect(screen.getByTestId('slo-card-ingest-value')).toHaveTextContent(
       'Brak danych',
     )
+    expect(
+      within(screen.getByTestId('slo-card-ingest')).getAllByText(
+        'Brak danych',
+      ),
+    ).toHaveLength(1)
 
     expect(screen.getByText('Brak monitorowanych źródeł')).toBeInTheDocument()
     expect(screen.getByText('Brak workerów')).toBeInTheDocument()

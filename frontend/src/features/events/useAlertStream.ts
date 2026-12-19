@@ -206,7 +206,10 @@ export function useAlertStream({
   const { user } = useAuth()
   const queryClient = useQueryClient()
   const preferences = usePreferences(user !== null)
-  const [status, setStatus] = useState<AlertStreamStatus>('disconnected')
+  const [connection, setConnection] = useState<{
+    userId: string | null
+    status: AlertStreamStatus
+  }>({ userId: null, status: 'disconnected' })
   const seenIdsRef = useRef<Set<string>>(new Set())
   const onOpenRef = useRef(onOpen)
   const preferencesRef = useRef<UserPreferences | null>(null)
@@ -221,6 +224,12 @@ export function useAlertStream({
   }, [preferences.data, user?.id])
 
   const userId = user?.id ?? null
+
+  // Recent alert ids belong to one signed-in session; a new user (or a fresh
+  // session after logout) must still see notifications reusing an old id.
+  useEffect(() => {
+    seenIdsRef.current.clear()
+  }, [userId])
   const soundEnabled =
     userId !== null && preferences.data?.sound_enabled === true
 
@@ -270,11 +279,15 @@ export function useAlertStream({
     const source = new EventSource(ALERT_STREAM_URL)
 
     const handleOpen = () => {
-      setStatus('connected')
+      setConnection({ userId, status: 'connected' })
     }
 
     const handleError = () => {
-      setStatus('disconnected')
+      setConnection((current) =>
+        current.userId === userId
+          ? { userId, status: 'disconnected' }
+          : current,
+      )
     }
 
     const handleAlert = (event: Event) => {
@@ -335,9 +348,19 @@ export function useAlertStream({
       source.removeEventListener('alert', handleAlert)
       source.removeEventListener('lagged', handleLagged)
       source.close()
-      setStatus('disconnected')
+      setConnection((current) =>
+        current.userId === userId
+          ? { userId, status: 'disconnected' }
+          : current,
+      )
     }
   }, [queryClient, shouldConnect, userId])
 
-  return shouldConnect && status === 'connected' ? 'connected' : 'disconnected'
+  const connected =
+    shouldConnect &&
+    userId !== null &&
+    connection.userId === userId &&
+    connection.status === 'connected'
+
+  return connected ? 'connected' : 'disconnected'
 }

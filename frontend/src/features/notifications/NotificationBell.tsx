@@ -19,7 +19,7 @@ export function NotificationBell() {
       type="button"
       variant="ghost"
       size="icon"
-      aria-label={`Powiadomienia (${count} nieprzeczytanych)`}
+      aria-label={`Powiadomienia: ${badgeText} (${count} nieprzeczytanych)`}
       className="relative size-9 pointer-coarse:size-11"
       onClick={() => navigate('/notifications')}
     >
@@ -29,8 +29,10 @@ export function NotificationBell() {
           data-testid="notification-badge"
           data-count={badgeText}
           aria-hidden="true"
-          className="pointer-events-none absolute -top-0.5 -right-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] leading-4 font-semibold text-primary-foreground tabular-nums after:content-[attr(data-count)]"
-        />
+          className="pointer-events-none absolute -top-0.5 -right-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] leading-4 font-semibold text-primary-foreground tabular-nums"
+        >
+          {badgeText}
+        </span>
       ) : null}
     </Button>
   )

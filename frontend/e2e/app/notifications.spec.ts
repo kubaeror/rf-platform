@@ -27,7 +27,7 @@ test.describe('notification center, bell and preferences', () => {
     await gotoFixture(page, '/bts')
     await waitForRouteReady(page, { heading: 'BTS — stacje bazowe' })
     const appBell = page.getByRole('button', {
-      name: 'Powiadomienia (3 nieprzeczytanych)',
+      name: 'Powiadomienia: 3 (3 nieprzeczytanych)',
     })
     await expect(appBell).toBeVisible()
     await expect(appBell.getByTestId('notification-badge')).toHaveAttribute('data-count', '3')
@@ -35,7 +35,7 @@ test.describe('notification center, bell and preferences', () => {
     await gotoFixture(page, '/map')
     await waitForRouteReady(page, { region: 'Mapa stacji' })
     const mapBell = page.getByRole('button', {
-      name: 'Powiadomienia (3 nieprzeczytanych)',
+      name: 'Powiadomienia: 3 (3 nieprzeczytanych)',
     })
     await expect(mapBell).toBeVisible()
     await expect(mapBell.getByTestId('notification-badge')).toHaveAttribute('data-count', '3')
@@ -103,7 +103,7 @@ test.describe('notification center, bell and preferences', () => {
       .click()
     await expect(page.getByText('Nowy BTS: Orange')).toHaveCount(0)
     await expect(
-      page.getByRole('button', { name: 'Powiadomienia (2 nieprzeczytanych)' }),
+      page.getByRole('button', { name: 'Powiadomienia: 2 (2 nieprzeczytanych)' }),
     ).toBeVisible()
 
     // Open a notification: it is marked read and deep-links to the map.
@@ -115,7 +115,7 @@ test.describe('notification center, bell and preferences', () => {
       /\/map\?station=station-1&layers=stations$/,
     )
     await expect(
-      page.getByRole('button', { name: 'Powiadomienia (1 nieprzeczytanych)' }),
+      page.getByRole('button', { name: 'Powiadomienia: 1 (1 nieprzeczytanych)' }),
     ).toBeVisible()
 
     await gotoFixture(page, '/notifications')

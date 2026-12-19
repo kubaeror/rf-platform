@@ -71,6 +71,12 @@ export function MapViewsMenu() {
   const [renameView, setRenameView] = useState<SavedMapView | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<SavedMapView | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+
+  function restoreTriggerFocus(event: Event) {
+    event.preventDefault()
+    triggerRef.current?.focus()
+  }
 
   const savedQuery = savedViewQueryFromSearch(location.search)
   const items = views.data?.items ?? []
@@ -135,6 +141,7 @@ export function MapViewsMenu() {
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen} modal={false}>
         <DropdownMenuTrigger asChild>
           <Button
+            ref={triggerRef}
             type="button"
             variant="secondary"
             size="sm"
@@ -259,6 +266,7 @@ export function MapViewsMenu() {
         open={saveOpen}
         onOpenChange={setSaveOpen}
         query={savedQuery}
+        onCloseAutoFocus={restoreTriggerFocus}
       />
 
       <SaveViewDialog
@@ -269,6 +277,7 @@ export function MapViewsMenu() {
           }
         }}
         view={renameView}
+        onCloseAutoFocus={restoreTriggerFocus}
       />
 
       <AlertDialog
@@ -280,7 +289,7 @@ export function MapViewsMenu() {
           }
         }}
       >
-        <AlertDialogContent>
+        <AlertDialogContent onCloseAutoFocus={restoreTriggerFocus}>
           <AlertDialogHeader>
             <AlertDialogTitle>Usuń widok</AlertDialogTitle>
             <AlertDialogDescription>

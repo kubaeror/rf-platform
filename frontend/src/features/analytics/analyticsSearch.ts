@@ -6,9 +6,10 @@
  * `regionLevel` (`1` voivodeships default, `2` counties). Values outside the
  * documented allowlists (or malformed/empty values) are dropped from state and
  * reported in `invalidKeys` so the page can rewrite the URL once with
- * `replace`. Canonical serialization keeps a fixed key order, trims values, and
- * omits unset parameters. `regionLevel` is view state, not a data filter: it
- * never changes `/coverage` requests or the active-filter count.
+ * `replace`; the default `regionLevel=1` is valid but canonicalized to absent.
+ * Canonical serialization keeps a fixed key order, trims values, and omits
+ * unset parameters. `regionLevel` is view state, not a data filter: it never
+ * changes `/coverage` requests or the active-filter count.
  */
 
 export const COVERAGE_BANDS = ['HF', 'VHF', 'UHF', 'SHF', 'EHF'] as const
@@ -139,7 +140,10 @@ function canonicalValue(
     case 'source':
       return isValidCoverageSource(value) ? value : null
     case 'regionLevel':
-      return isCoverageRegionLevel(value) ? value : null
+      if (!isCoverageRegionLevel(value) || value === '1') {
+        return null
+      }
+      return value
   }
 }
 
@@ -183,6 +187,9 @@ export function parseCoverageSearch(search: string): ParsedCoverageSearch {
       continue
     }
     const raw = params.get(key) ?? ''
+    if (key === 'regionLevel' && raw.trim() === '1') {
+      continue
+    }
     const parsed = canonicalValue(key, raw)
     if (parsed === null) {
       invalid.add(key)
@@ -218,6 +225,20 @@ export function buildCoverageSearch(
   }
 
   return params
+}
+
+/**
+ * Clear only coverage data filters while preserving the view-level choice of
+ * county boundaries (`regionLevel=2`); default level 1 is canonicalized away.
+ */
+export function clearCoverageDataFilters(
+  filters: CoverageFilters,
+): CoverageFilters {
+  const next: CoverageFilters = {}
+  if (coverageRegionLevel(filters) === 2) {
+    next.regionLevel = '2'
+  }
+  return next
 }
 
 /** True when at least one valid data filter is active. */

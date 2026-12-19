@@ -29,9 +29,10 @@ const OPEN_OVERLAY_SELECTOR = [
   '[role="dialog"][data-state="open"]',
   '[role="alertdialog"][data-state="open"]',
   '[role="menu"][data-state="open"]',
+  '[role="listbox"][data-state="open"]',
 ].join(', ')
 
-/** True when a Radix dialog, alert dialog, or menu is already open. */
+/** True when a Radix dialog, alert dialog, menu, or listbox is already open. */
 export function hasOpenHelpOverlay(): boolean {
   if (typeof document === 'undefined') {
     return false
@@ -44,8 +45,9 @@ export function hasOpenHelpOverlay(): boolean {
  * Register the global `?` shortcut that opens help. Typing in form controls
  * or contenteditable elements is never intercepted, combinations with
  * Ctrl/Cmd/Alt and auto-repeat are ignored (Shift is allowed because `?`
- * usually needs it), and pressing `?` while another dialog, alert dialog, or
- * menu is open is ignored so help never stacks over an active overlay.
+ * usually needs it), and pressing `?` while another dialog, alert dialog,
+ * menu, or listbox is open is ignored so help never stacks over an active
+ * overlay.
  */
 export function useHelpDialogShortcut(onOpen: () => void): void {
   useEffect(() => {

@@ -2714,13 +2714,6 @@ export interface StationDiffResponse {
   offset: number
 }
 
-export interface StationDiffParams {
-  from: string
-  to: string
-  limit?: number
-  offset?: number
-}
-
 /** One row of the append-only BTS site-event feed. */
 export interface BtsSiteEventSummary {
   id: number
@@ -2735,13 +2728,6 @@ export interface BtsSiteEventSummary {
 }
 
 export type BtsEventsResponse = Page<BtsSiteEventSummary>
-
-export interface BtsEventsParams {
-  event_type?: string
-  site_key?: string
-  limit?: number
-  offset?: number
-}
 
 /** Allowed kind of a manifest-driven export filter input. */
 export type ExportParamKind = 'string' | 'number' | 'date' | 'enum' | 'bbox'

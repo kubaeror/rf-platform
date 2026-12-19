@@ -5,6 +5,7 @@ import {
   type DataTableColumn,
 } from '@/components/data/data-table'
 import { EmptyState } from '@/components/data/empty-state'
+import { ErrorState } from '@/components/data/error-state'
 import { LoadingState } from '@/components/data/loading-state'
 import { QueryState } from '@/components/data/query-state'
 import { SegmentedControl } from '@/components/ui/segmented-control'
@@ -288,6 +289,12 @@ export function CoverageTrendChart() {
     useCoverageTrends(months)
   const points = data?.points ?? []
   const chartLabel = `Trendy pokrycia — stacje i kanały (${monthLabel(months)})`
+  const emptyState = (
+    <EmptyState
+      title="Brak danych trendu"
+      description="Historia migawek nie zawiera jeszcze danych do wykresu."
+    />
+  )
 
   return (
     <div
@@ -337,15 +344,22 @@ export function CoverageTrendChart() {
         errorFallback="Nie udało się pobrać trendów pokrycia."
         isEmpty={!isError && data !== undefined && points.length === 0}
         loading={<LoadingState />}
-        empty={
-          <EmptyState
-            title="Brak danych trendu"
-            description="Historia migawek nie zawiera jeszcze danych do wykresu."
-          />
-        }
+        empty={emptyState}
       >
-        {points.length > 0 ? (
-          <TrendPlot points={points} palette={palette} label={chartLabel} />
+        {data ? (
+          <>
+            {isError ? (
+              <ErrorState
+                message="Nie udało się odświeżyć trendów pokrycia. Pokazuję ostatnie znane dane."
+                onRetry={() => refetch({ throwOnError: true })}
+              />
+            ) : null}
+            {points.length > 0 ? (
+              <TrendPlot points={points} palette={palette} label={chartLabel} />
+            ) : (
+              emptyState
+            )}
+          </>
         ) : null}
       </QueryState>
     </div>

@@ -25,42 +25,54 @@ export interface ExportFormatOption {
   accept: string
 }
 
-export const EXPORT_FORMATS: readonly ExportFormatOption[] = [
-  {
-    value: 'geojson',
+const EXPORT_FORMAT_ORDER: readonly ExportFormat[] = [
+  'geojson',
+  'csv',
+  'kml',
+  'gpx',
+]
+
+const EXPORT_FORMAT_METADATA: Record<
+  ExportFormat,
+  { label: string; accept: string }
+> = {
+  geojson: {
     label: 'GeoJSON',
     accept: 'application/geo+json',
   },
-  {
-    value: 'csv',
+  csv: {
     label: 'CSV',
     accept: 'text/csv',
   },
-  {
-    value: 'kml',
+  kml: {
     label: 'KML',
     accept: 'application/vnd.google-earth.kml+xml',
   },
-  {
-    value: 'gpx',
+  gpx: {
     label: 'GPX',
     accept: 'application/gpx+xml',
   },
-]
-
-export const EXPORT_ACCEPT: Record<ExportFormat, string> = {
-  geojson: 'application/geo+json',
-  csv: 'text/csv',
-  kml: 'application/vnd.google-earth.kml+xml',
-  gpx: 'application/gpx+xml',
 }
 
-export const EXPORT_FORMAT_LABELS: Record<ExportFormat, string> = {
-  geojson: 'GeoJSON',
-  csv: 'CSV',
-  kml: 'KML',
-  gpx: 'GPX',
-}
+export const EXPORT_FORMATS: readonly ExportFormatOption[] =
+  EXPORT_FORMAT_ORDER.map((value) => ({
+    value,
+    ...EXPORT_FORMAT_METADATA[value],
+  }))
+
+export const EXPORT_ACCEPT = Object.fromEntries(
+  EXPORT_FORMAT_ORDER.map((format) => [
+    format,
+    EXPORT_FORMAT_METADATA[format].accept,
+  ]),
+) as Record<ExportFormat, string>
+
+export const EXPORT_FORMAT_LABELS = Object.fromEntries(
+  EXPORT_FORMAT_ORDER.map((format) => [
+    format,
+    EXPORT_FORMAT_METADATA[format].label,
+  ]),
+) as Record<ExportFormat, string>
 
 export function exportPath(resource: ExportResource): string {
   return `/api/v1/export/${resource}`

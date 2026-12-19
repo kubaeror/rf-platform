@@ -62,13 +62,12 @@ const BY_MATCH_STATE_SQL: &str = "\
     GROUP BY match_state \
     ORDER BY match_state";
 
-/// Member counts by derived-layer source key. `OPENCELLID` is catalogued in
-/// `source_catalog` while UKE permits use the layer's `UKE` member key, so the
-/// taxonomy join is a LEFT JOIN that keeps every member group.
+/// Member counts by derived-layer source key (`UKE` for UKE permits,
+/// `OPENCELLID` for OpenCelliD cells), grouped directly from the membership
+/// table without a catalog join.
 const BY_MEMBER_SOURCE_SQL: &str = "\
     SELECT m.source_key, count(*) AS members \
     FROM bts_site_members m \
-    LEFT JOIN source_catalog sc ON sc.key = m.source_key \
     GROUP BY m.source_key \
     ORDER BY m.source_key";
 

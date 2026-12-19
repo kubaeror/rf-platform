@@ -35,6 +35,22 @@ export function useUpdatePreferences() {
         body: input,
       }),
     onSuccess: (updated) => {
+      const current = queryClient.getQueryData<UserPreferences>(
+        PREFERENCES_QUERY_KEY,
+      )
+      if (current) {
+        const currentTime = Date.parse(current.updated_at)
+        const updatedTime = Date.parse(updated.updated_at)
+        // Responses from overlapping PATCHes can arrive out of order; never
+        // let an older server snapshot overwrite a newer cached one.
+        if (
+          Number.isFinite(currentTime) &&
+          Number.isFinite(updatedTime) &&
+          updatedTime < currentTime
+        ) {
+          return
+        }
+      }
       queryClient.setQueryData(PREFERENCES_QUERY_KEY, updated)
     },
   })

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from 'react'
+import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { Eye, EyeOff, Loader2, RadioTower } from 'lucide-react'
@@ -9,15 +9,8 @@ import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { ApiError } from '@/lib/api'
 import { apiErrorMessage } from '@/lib/apiErrors'
-import { useAppConfig } from '@/features/config/useAppConfig'
 import { ThemeToggle } from '@/theme/ThemeToggle'
 import { useAuth } from './useAuth'
-
-const MaintenanceScreen = lazy(() =>
-  import('@/features/config/MaintenanceScreen').then((module) => ({
-    default: module.MaintenanceScreen,
-  })),
-)
 
 const INVALID_CREDENTIALS = 'Nieprawidłowa nazwa użytkownika lub hasło'
 const RATE_LIMITED = 'Zbyt wiele prób logowania. Spróbuj ponownie później.'
@@ -65,7 +58,6 @@ function loginErrorMessage(error: unknown): string {
 
 export function LoginPage() {
   const { user, login } = useAuth()
-  const { config } = useAppConfig()
   const navigate = useNavigate()
   const location = useLocation()
   const returnTo = safeReturnTo(
@@ -77,14 +69,6 @@ export function LoginPage() {
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
-
-  if (config.maintenance_mode && user?.role !== 'admin') {
-    return (
-      <Suspense fallback={<main className="min-h-dvh bg-background" />}>
-        <MaintenanceScreen />
-      </Suspense>
-    )
-  }
 
   if (user) {
     return <Navigate to={returnTo} replace />

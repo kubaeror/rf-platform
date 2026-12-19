@@ -712,6 +712,9 @@ describe('context links in popups', () => {
     expect(html).toContain('class="rf-popup__links"')
     expect(html).toContain('data-popup-context-links="true"')
     expect(html).toContain('<section class="rf-popup__links"')
+    expect(html).toContain(
+      '<h3 class="rf-popup__links-title">Linki zewnętrzne</h3>',
+    )
     expect(html).toContain('aria-label="Linki zewnętrzne"')
     expect(html).toContain('class="rf-popup__link-icon"')
     expect(html).toContain('aria-hidden="true"')

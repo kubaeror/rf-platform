@@ -25,14 +25,16 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { btsOperatorLabel } from '@/features/bts/bts'
 import { apiFetch } from '@/lib/api'
 import { apiErrorMessage } from '@/lib/apiErrors'
 import { labelOf } from '@/lib/labels'
 import { useDebouncedValue } from '@/lib/useDebouncedValue'
 import { PUSH_MESSAGES, isPushSupported } from '@/features/push/push'
 import { usePushConfig } from '@/features/push/usePush'
-import { WATCHDOG_EVENT_GROUPS } from '@/lib/watchdogLabels'
+import {
+  WATCHDOG_EVENT_GROUPS,
+  formatWatchdogBtsTargetLabel,
+} from '@/lib/watchdogLabels'
 import type {
   GeoPoint,
   SearchResponse,
@@ -192,19 +194,6 @@ const SATELLITE_SEARCH_LIMIT = 5
 const DEFAULT_OBSERVER_CENTER = { lat: 52.2297, lon: 21.0122 }
 const SATELLITE_EVENT_TYPES: WatchdogEventType[] = ['SATELLITE_PASS']
 
-export function formatWatchdogBtsTargetLabel(
-  operatorKey: string | null | undefined,
-  siteKey: string,
-  operatorName?: string | null,
-): string {
-  const operator = operatorKey?.trim()
-  if (!operator) {
-    return operatorName?.trim() || siteKey
-  }
-
-  return `${btsOperatorLabel(operator, operatorName)} · ${siteKey}`
-}
-
 function formatStationTargetLabel(station: StationSummary): string {
   const name = station.station_name?.trim()
   const callsign = station.callsign?.trim()
@@ -336,8 +325,8 @@ function WatchdogTargetPicker({
       />
       <p id={hintId} className="text-xs text-muted-foreground">
         {isStation
-          ? 'Wpisz co najmniej 2 znaki, aby wyszukać stację po nazwie, callsignie lub identyfikatorze.'
-          : 'Wpisz co najmniej 2 znaki, aby wyszukać stację bazową po operatorze lub identyfikatorze.'}
+          ? 'Wpisz co najmniej 2 znaki, aby wyszukać stację po nazwie, callsignie, lokalizacji lub operatorze.'
+          : 'Wpisz co najmniej 2 znaki, aby wyszukać stację bazową po operatorze, nazwie lub numerze pozwolenia.'}
       </p>
       {searching ? (
         <p role="status" className="text-xs text-muted-foreground">
@@ -685,28 +674,24 @@ export function WatchdogDialog({
     watchdog: typeof watchdog
     prefill: typeof prefill
     initialStationId: string | null
-    initialStationLabel: string | null
     initialBtsKey: string | null
-    initialBtsLabel: string | null
     initialSatelliteNorad: number | null
-    initialSatelliteName: string | null
     initialSatelliteLat: number | null
     initialSatelliteLon: number | null
   } | null>(null)
 
   // Reset the form for the record being edited, during render so the first
-  // paint already reflects the dialog's payload.
+  // paint already reflects the dialog's payload. Prefill labels are snapshotted
+  // when the dialog opens/id changes; a detail refetch updating the label must
+  // not wipe what the user has typed while the dialog is open.
   if (
     !previousSync ||
     previousSync.open !== open ||
     previousSync.watchdog !== watchdog ||
     previousSync.prefill !== prefill ||
     previousSync.initialStationId !== initialStationId ||
-    previousSync.initialStationLabel !== initialStationLabel ||
     previousSync.initialBtsKey !== initialBtsKey ||
-    previousSync.initialBtsLabel !== initialBtsLabel ||
     previousSync.initialSatelliteNorad !== initialSatelliteNorad ||
-    previousSync.initialSatelliteName !== initialSatelliteName ||
     previousSync.initialSatelliteLat !== initialSatelliteLat ||
     previousSync.initialSatelliteLon !== initialSatelliteLon
   ) {
@@ -715,11 +700,8 @@ export function WatchdogDialog({
       watchdog,
       prefill,
       initialStationId,
-      initialStationLabel,
       initialBtsKey,
-      initialBtsLabel,
       initialSatelliteNorad,
-      initialSatelliteName,
       initialSatelliteLat,
       initialSatelliteLon,
     })

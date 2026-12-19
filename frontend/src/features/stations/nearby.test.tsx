@@ -10,6 +10,7 @@ import {
 } from '@/test/render'
 import type { NearbyResponse, StationDetail } from '@/types/api'
 
+import { formatNearbyDistance } from './nearby'
 import { StationPanel } from './StationPanel'
 
 const nearByRequests: URL[] = []
@@ -280,5 +281,16 @@ describe('Station nearby panel', () => {
     ).toBeInTheDocument()
     expect(screen.queryByText(/dla snapshotu/)).not.toBeInTheDocument()
     expect(nearByRequests).toHaveLength(0)
+  })
+})
+
+describe('nearby distance formatting', () => {
+  it('formats sub-tenth-mile distances without showing 0,0 mi', () => {
+    expect(formatNearbyDistance(10, 'mi')).toBe('<0,1 mi')
+    expect(formatNearbyDistance(50, 'mi')).toBe('<0,1 mi')
+    expect(formatNearbyDistance(342.6, 'mi')).toBe('0,2 mi')
+    expect(formatNearbyDistance(5000, 'mi')).toBe('3,1 mi')
+    expect(formatNearbyDistance(10, 'km')).toBe('10 m')
+    expect(formatNearbyDistance(0, 'mi')).toBe('0,0 mi')
   })
 })

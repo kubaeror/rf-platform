@@ -8,6 +8,7 @@ import {
   COVERAGE_REGION_UNASSIGNED,
   COVERAGE_SEARCH_PARAM_KEYS,
   buildCoverageSearch,
+  clearCoverageDataFilters,
   coverageFilterCount,
   coverageRegionLevel,
   emptyCoverageFilters,
@@ -127,14 +128,24 @@ describe('parseCoverageSearch / buildCoverageSearch', () => {
     })
   })
 
-  it('parses, defaults, and rejects regionLevel values', () => {
+  it('parses, defaults, canonicalizes, and rejects regionLevel values', () => {
     for (const level of COVERAGE_REGION_LEVELS) {
       expect(isCoverageRegionLevel(level)).toBe(true)
-      expect(parseCoverageSearch(`?regionLevel=${level}`)).toEqual({
-        value: { regionLevel: level },
-        invalidKeys: [],
-      })
     }
+    expect(parseCoverageSearch('?regionLevel=1')).toEqual({
+      value: {},
+      invalidKeys: [],
+    })
+    expect(parseCoverageSearch('?regionLevel=2')).toEqual({
+      value: { regionLevel: '2' },
+      invalidKeys: [],
+    })
+    expect(parseCoverageSearch('?regionLevel=%201%20')).toEqual({
+      value: {},
+      invalidKeys: [],
+    })
+    expect(buildCoverageSearch({ regionLevel: '1' }).toString()).toBe('')
+    expect(normalizeCoverageFilters({ regionLevel: '1' })).toEqual({})
     for (const invalid of ['', '0', '3', '2.0', 'powiaty', ' 2 ']) {
       expect(isCoverageRegionLevel(invalid), invalid).toBe(false)
     }
@@ -152,6 +163,22 @@ describe('parseCoverageSearch / buildCoverageSearch', () => {
     expect(coverageRegionLevel({})).toBe(1)
     expect(coverageRegionLevel({ regionLevel: '1' })).toBe(1)
     expect(coverageRegionLevel({ regionLevel: '2' })).toBe(2)
+  })
+
+  it('clears only data filters while preserving a non-default regionLevel', () => {
+    expect(
+      clearCoverageDataFilters({
+        band: 'VHF',
+        region: '14',
+        operator: 'Operator A',
+        source: 'RRL',
+        regionLevel: '2',
+      }),
+    ).toEqual({ regionLevel: '2' })
+    expect(
+      clearCoverageDataFilters({ band: 'VHF', regionLevel: '1' }),
+    ).toEqual({})
+    expect(clearCoverageDataFilters({})).toEqual({})
   })
 
   it('hasCoverageFilters and coverageFilterCount ignore invalid values and regionLevel', () => {

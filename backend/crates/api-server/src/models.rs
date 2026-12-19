@@ -4152,30 +4152,35 @@ pub struct UserPreferences {
 
 /// Partial preferences update. Unknown fields are rejected by serde (422).
 ///
-/// `default_map_query` is doubly optional so an omitted field keeps the
-/// stored value while an explicit JSON `null` clears it. An explicit empty
-/// string is rejected with 422; use `null` to clear.
+/// Every field is doubly optional so an explicit JSON `null` (`Some(None)`) is
+/// distinguishable from an omitted field (`None`). Only `default_map_query`
+/// is nullable and clears on `null`; the route rejects `null` for every other
+/// field with 422. An explicit empty string for `default_map_query` is also
+/// rejected with 422; use `null` to clear.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdatePreferencesRequest {
-    pub toast_enabled: Option<bool>,
-    pub sound_enabled: Option<bool>,
-    #[serde(default, deserialize_with = "deserialize_optional_nullable_string")]
+    #[serde(default, deserialize_with = "deserialize_present")]
+    pub toast_enabled: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    pub sound_enabled: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "deserialize_present")]
     pub default_map_query: Option<Option<String>>,
-    pub frequency_unit: Option<String>,
-    pub distance_unit: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    pub frequency_unit: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    pub distance_unit: Option<Option<String>>,
 }
 
-/// Keep three states for `default_map_query`: omitted (`None`), explicit JSON
-/// `null` (`Some(None)` meaning clear), or a string (`Some(Some(value))`).
+/// Keep three states for a present field: absent (serde default `None`),
+/// explicit JSON `null` (`Some(None)`), or a value (`Some(Some(value))`).
 /// Serde's derived `Option<Option<T>>` would collapse `null` into `None`.
-fn deserialize_optional_nullable_string<'de, D>(
-    deserializer: D,
-) -> Result<Option<Option<String>>, D::Error>
+fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
 {
-    Option::<String>::deserialize(deserializer).map(Some)
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 /// Read-only SLO/data-health snapshot for `GET /api/v1/admin/slo`.

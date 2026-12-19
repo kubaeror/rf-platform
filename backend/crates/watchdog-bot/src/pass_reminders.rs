@@ -4,8 +4,10 @@
 //! passes from the shared `rf_engine::satellite_pass` math, and inserts one
 //! `SATELLITE_PASS` alert event for each pass entering the configured
 //! `notify_before` window. Deduplication is keyed by
-//! `sha256(watchdog_id|norad_id|aos_unix)`, so repeated runs never duplicate a
-//! reminder. The regular dispatcher then applies quiet hours, daily digest,
+//! `sha256(watchdog_id|norad_id|aos_epoch_bucket)` with a 5-minute epoch-
+//! anchored bucket, so repeated runs whose SGP4 sampling phase shifts the
+//! interpolated AOS by sub-second/second amounts across a second boundary stay
+//! on the same dedupe key. The regular dispatcher then applies quiet hours, daily digest,
 //! WebPush, SSE, and notification-center visibility to these events exactly
 //! like other non-test alerts.
 
@@ -45,6 +47,7 @@ LEFT JOIN satellites s ON s.norad_cat_id = w.satellite_norad_id
 WHERE w.is_active
   AND w.user_id IS NOT NULL
   AND w.satellite_norad_id IS NOT NULL
+  AND 'SATELLITE_PASS' = ANY(w.event_types)
 ORDER BY w.id
 ";
 
@@ -188,10 +191,29 @@ pub fn reminder_body_and_payload(
     (body, payload)
 }
 
-/// Dedupe key: SHA-256 hex of `watchdog_id|norad_id|aos_unix`.
+/// Width of the epoch-anchored dedupe bucket for interpolated AOS timestamps.
+/// Same-satellite passes are tens of minutes apart, so a five-minute bucket
+/// cannot merge distinct passes while absorbing the few-second SGP4 grid phase
+/// jitter between scheduler ticks.
+pub const PASS_REMINDER_DEDUPE_BUCKET_SECS: i64 = 300;
+
+/// Epoch-anchored AOS bucket used in the dedupe key.
+pub fn pass_reminder_aos_bucket(aos_at: DateTime<Utc>) -> i64 {
+    aos_at
+        .timestamp()
+        .div_euclid(PASS_REMINDER_DEDUPE_BUCKET_SECS)
+}
+
+/// Dedupe key: SHA-256 hex of `watchdog_id|norad_id|aos_bucket`.
 pub fn pass_reminder_dedupe_key(watchdog_id: Uuid, norad_id: i64, aos_at: DateTime<Utc>) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(format!("{watchdog_id}|{norad_id}|{}", aos_at.timestamp()).as_bytes());
+    hasher.update(
+        format!(
+            "{watchdog_id}|{norad_id}|{}",
+            pass_reminder_aos_bucket(aos_at)
+        )
+        .as_bytes(),
+    );
     hex::encode(hasher.finalize())
 }
 
@@ -431,11 +453,34 @@ mod tests {
         let key = pass_reminder_dedupe_key(watchdog_id, 25544, pass.aos_at);
         let expected = {
             let mut hasher = Sha256::new();
-            hasher.update(format!("{watchdog_id}|25544|{}", pass.aos_at.timestamp()).as_bytes());
+            hasher.update(
+                format!(
+                    "{watchdog_id}|25544|{}",
+                    pass_reminder_aos_bucket(pass.aos_at)
+                )
+                .as_bytes(),
+            );
             hex::encode(hasher.finalize())
         };
         assert_eq!(key, expected);
         assert_eq!(key.len(), 64);
+
+        // Sub-second phase jitter across an integer-second boundary must not
+        // change the dedupe key; a different bucket must.
+        let near_boundary = utc(2026, 12, 17, 18, 22, 12);
+        let before = near_boundary - Duration::milliseconds(1);
+        let after = near_boundary + Duration::milliseconds(1);
+        assert_eq!(before.timestamp(), near_boundary.timestamp() - 1);
+        assert_eq!(
+            pass_reminder_dedupe_key(watchdog_id, 25544, before),
+            pass_reminder_dedupe_key(watchdog_id, 25544, after)
+        );
+        let later_bucket = after + Duration::seconds(PASS_REMINDER_DEDUPE_BUCKET_SECS);
+        assert_ne!(
+            pass_reminder_dedupe_key(watchdog_id, 25544, after),
+            pass_reminder_dedupe_key(watchdog_id, 25544, later_bucket),
+            "passes in different epoch buckets keep distinct dedupe keys"
+        );
     }
 
     async fn create_user(pool: &PgPool, username: &str) -> Uuid {
@@ -607,6 +652,37 @@ mod tests {
         );
         assert_eq!(alert_count(&pool).await, 0);
 
+        // Re-activate and run with a tick phase shifted by 7 seconds across the
+        // interpolated AOS second boundary; the pass must still dedupe.
+        sqlx::query("UPDATE watchdogs SET is_active = true WHERE id = $1")
+            .bind(watchdog)
+            .execute(&pool)
+            .await
+            .expect("reactivate watchdog");
+        assert_eq!(
+            run_pass_reminders(&pool, &config, now)
+                .await
+                .expect("baseline reminder"),
+            1
+        );
+        assert_eq!(
+            run_pass_reminders(&pool, &config, now + Duration::seconds(7))
+                .await
+                .expect("phase shifted reminder"),
+            0,
+            "a shifted tick must not duplicate the pass reminder"
+        );
+        assert_eq!(alert_count(&pool).await, 1);
+        sqlx::query("DELETE FROM alert_events")
+            .execute(&pool)
+            .await
+            .expect("clear events after shifted check");
+        sqlx::query("UPDATE watchdogs SET is_active = false WHERE id = $1")
+            .bind(watchdog)
+            .execute(&pool)
+            .await
+            .expect("deactivate watchdog again");
+
         // A satellite without an active TLE is skipped without failing.
         let second_user = create_user(&pool, "pass-reminders-no-tle").await;
         let _no_tle = create_satellite_watchdog(&pool, second_user, 7530, 15).await;
@@ -699,5 +775,38 @@ mod tests {
             .await
             .expect("digest event status");
         assert_eq!(status, "PENDING");
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn pass_reminders_skip_satellite_watchdogs_without_satellite_pass_event_type(
+        pool: PgPool,
+    ) {
+        let user = create_user(&pool, "pass-reminders-event-filter").await;
+        seed_satellites(&pool).await;
+        sqlx::query(
+            "INSERT INTO watchdogs
+                 (user_id, name, channel_type, target_endpoint, center_point,
+                  satellite_norad_id, satellite_min_elevation_deg,
+                  satellite_notify_before_min, event_types)
+             VALUES
+                 ($1, 'No pass event', 'DISCORD_WEBHOOK',
+                  'https://discord.com/api/webhooks/1/token',
+                  ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography,
+                  25544, 10, 15, ARRAY['STATION_NEW'])",
+        )
+        .bind(user)
+        .execute(&pool)
+        .await
+        .expect("satellite watchdog without SATELLITE_PASS");
+
+        let now = utc(2008, 9, 20, 18, 10, 0);
+        assert_eq!(
+            run_pass_reminders(&pool, &test_config(), now)
+                .await
+                .expect("filtered pass reminders"),
+            0
+        );
+        assert_eq!(alert_count(&pool).await, 0);
     }
 }

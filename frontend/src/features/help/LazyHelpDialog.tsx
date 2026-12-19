@@ -31,6 +31,8 @@ type HelpDialogLoadState =
 export interface LazyHelpDialogProps extends HelpDialogProps {
   /** Test seam for exercising the loading fallback and load failures. */
   loadDialog?: HelpDialogLoader
+  /** Test seam for the hard-reload recovery after a cached chunk failure. */
+  reloadPage?: () => void
 }
 
 /**
@@ -40,12 +42,45 @@ export interface LazyHelpDialogProps extends HelpDialogProps {
  */
 export function LazyHelpDialog({
   loadDialog = loadHelpDialog,
+  reloadPage = () => window.location.reload(),
+  open,
+  onOpenChange,
   ...props
 }: LazyHelpDialogProps) {
   const [attempt, setAttempt] = useState(0)
   const [state, setState] = useState<HelpDialogLoadState>({
     status: 'loading',
   })
+  const [previousOpen, setPreviousOpen] = useState(open)
+
+  // Reopening after a failed chunk import must not show a stale error and a
+  // no-op `?`: reset to loading and try the loader again.
+  if (previousOpen !== open) {
+    setPreviousOpen(open)
+    if (open && state.status === 'error') {
+      setState({ status: 'loading' })
+      setAttempt((value) => value + 1)
+    }
+  }
+
+  useEffect(() => {
+    if (!open || state.status !== 'error') {
+      return
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key !== 'Escape') {
+        return
+      }
+      event.preventDefault()
+      onOpenChange(false)
+    }
+
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [onOpenChange, open, state.status])
 
   useEffect(() => {
     let cancelled = false
@@ -74,11 +109,11 @@ export function LazyHelpDialog({
   }
 
   if (state.status === 'loading') {
-    return props.open ? <HelpDialogLoadingFallback /> : null
+    return open ? <HelpDialogLoadingFallback /> : null
   }
 
   if (state.status === 'error') {
-    if (!props.open) {
+    if (!open) {
       return null
     }
 
@@ -101,9 +136,17 @@ export function LazyHelpDialog({
         </Button>
         <Button
           type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => reloadPage()}
+        >
+          Odśwież stronę
+        </Button>
+        <Button
+          type="button"
           variant="ghost"
           size="sm"
-          onClick={() => props.onOpenChange(false)}
+          onClick={() => onOpenChange(false)}
         >
           Zamknij
         </Button>
@@ -112,5 +155,11 @@ export function LazyHelpDialog({
   }
 
   const LoadedHelpDialog = state.Component
-  return <LoadedHelpDialog {...props} />
+  return (
+    <LoadedHelpDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      {...props}
+    />
+  )
 }

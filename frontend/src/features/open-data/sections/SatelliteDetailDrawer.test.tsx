@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { toast } from 'sonner'
@@ -31,6 +31,7 @@ import type {
 import { SatelliteDetailDrawer } from './SatelliteDetailDrawer'
 import {
   SATELLITE_ELEVATION_ERROR,
+  SATELLITE_GEOLOCATION_ERROR,
   SATELLITE_HOURS_ERROR,
   SATELLITE_LAT_ERROR,
   SATELLITE_LON_ERROR,
@@ -418,6 +419,42 @@ describe('SatelliteDetailDrawer', () => {
     expect(screen.queryByTestId('satellite-passes-table')).not.toBeInTheDocument()
   })
 
+  it('treats other 422 responses as generic validation errors, not no-TLE', async () => {
+    const user = userEvent.setup()
+    server.use(
+      detailHandler(),
+      http.get('/api/v1/satellites/:noradId/passes', ({ request }) => {
+        passRequests.push(new URL(request.url))
+        return HttpResponse.json(
+          {
+            error: {
+              code: 'validation_error',
+              message: 'raw observer validation detail',
+            },
+          },
+          { status: 422 },
+        )
+      }),
+    )
+
+    renderDrawer()
+
+    const panel = await screen.findByTestId('satellite-passes-panel')
+    await user.click(screen.getByRole('button', { name: 'Oblicz przeloty' }))
+
+    const alert = await within(panel).findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Nieprawidłowe dane. Popraw zaznaczone pola.',
+    )
+    expect(alert).not.toHaveTextContent('raw observer validation detail')
+    expect(
+      within(panel).queryByTestId('satellite-passes-no-tle'),
+    ).not.toBeInTheDocument()
+    expect(
+      within(panel).getByRole('button', { name: 'Spróbuj ponownie' }),
+    ).toBeInTheDocument()
+  })
+
   it('shows a clear Polish no-TLE message for 422 without retry', async () => {
     const user = userEvent.setup()
     server.use(
@@ -530,6 +567,76 @@ describe('SatelliteDetailDrawer', () => {
     expect(error).toHaveTextContent(/Brak zgody na dostęp do lokalizacji/i)
     expect(error).toHaveAttribute('role', 'alert')
     expect(getCurrentPosition).toHaveBeenCalledTimes(2)
+  })
+
+  it('disables geolocation while locating and maps position errors code 2/3 to the generic message', async () => {
+    const user = userEvent.setup()
+    let reportError:
+      | ((positionError: { code: number; PERMISSION_DENIED: number }) => void)
+      | null = null
+    const getCurrentPosition = vi.fn(
+      (
+        _success: unknown,
+        error: (positionError: {
+          code: number
+          PERMISSION_DENIED: number
+        }) => void,
+      ) => {
+        reportError = error
+      },
+    )
+    Object.defineProperty(window.navigator, 'geolocation', {
+      configurable: true,
+      value: { getCurrentPosition },
+    })
+    server.use(detailHandler())
+
+    renderDrawer()
+
+    const panel = await screen.findByTestId('satellite-passes-panel')
+    const locationButton = within(panel).getByRole('button', {
+      name: 'Użyj mojej lokalizacji',
+    })
+
+    await user.click(locationButton)
+    expect(locationButton).toBeDisabled()
+    expect(locationButton).toHaveAttribute('aria-busy', 'true')
+
+    act(() => {
+      reportError?.({ code: 2, PERMISSION_DENIED: 1 })
+    })
+    expect(
+      await within(panel).findByTestId('satellite-geolocation-error'),
+    ).toHaveTextContent(SATELLITE_GEOLOCATION_ERROR)
+    expect(locationButton).toBeEnabled()
+
+    await user.click(locationButton)
+    expect(locationButton).toBeDisabled()
+    act(() => {
+      reportError?.({ code: 3, PERMISSION_DENIED: 1 })
+    })
+    expect(
+      await within(panel).findByTestId('satellite-geolocation-error'),
+    ).toHaveTextContent(SATELLITE_GEOLOCATION_ERROR)
+    expect(locationButton).toBeEnabled()
+    expect(getCurrentPosition).toHaveBeenCalledTimes(2)
+  })
+
+  it('closes the drawer on Escape', async () => {
+    const user = userEvent.setup()
+    server.use(detailHandler())
+    const { onClose } = renderDrawer()
+
+    await screen.findByTestId('satellite-detail-drawer')
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'ISS' }),
+    ).toBeInTheDocument()
+
+    await user.keyboard('{Escape}')
+
+    await waitFor(() => {
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('reports missing browser geolocation support', async () => {

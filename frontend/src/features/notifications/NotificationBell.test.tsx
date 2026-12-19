@@ -78,12 +78,12 @@ describe('NotificationBell', () => {
     )
 
     const trigger = await screen.findByRole('button', {
-      name: 'Powiadomienia (7 nieprzeczytanych)',
+      name: 'Powiadomienia: 7 (7 nieprzeczytanych)',
     })
-    expect(screen.getByTestId('notification-badge')).toHaveAttribute(
-      'data-count',
-      '7',
-    )
+    const badge = screen.getByTestId('notification-badge')
+    expect(badge).toHaveAttribute('data-count', '7')
+    expect(badge).toHaveTextContent('7')
+    expect(badge.textContent).toBe('7')
 
     await user.click(trigger)
     expect(await screen.findByTestId('location')).toHaveTextContent(
@@ -97,13 +97,13 @@ describe('NotificationBell', () => {
     renderWithProviders(<NotificationBell />, { route: '/bts' })
 
     const trigger = await screen.findByRole('button', {
-      name: 'Powiadomienia (150 nieprzeczytanych)',
+      name: 'Powiadomienia: 99+ (150 nieprzeczytanych)',
     })
     expect(trigger).toBeInTheDocument()
-    expect(screen.getByTestId('notification-badge')).toHaveAttribute(
-      'data-count',
-      '99+',
-    )
+    const badge = screen.getByTestId('notification-badge')
+    expect(badge).toHaveAttribute('data-count', '99+')
+    expect(badge).toHaveTextContent('99+')
+    expect(badge.textContent).toBe('99+')
   })
 
   it('hides the badge at zero and still exposes a Polish label and navigation', async () => {
@@ -119,7 +119,7 @@ describe('NotificationBell', () => {
     )
 
     const trigger = await screen.findByRole('button', {
-      name: 'Powiadomienia (0 nieprzeczytanych)',
+      name: 'Powiadomienia: 0 (0 nieprzeczytanych)',
     })
     expect(screen.queryByTestId('notification-badge')).not.toBeInTheDocument()
 
@@ -165,7 +165,7 @@ describe('NotificationBell', () => {
 
     expect(
       await screen.findByRole('button', {
-        name: 'Powiadomienia (2 nieprzeczytanych)',
+        name: 'Powiadomienia: 2 (2 nieprzeczytanych)',
       }),
     ).toBeInTheDocument()
     expect(FakeEventSource.instances).toHaveLength(1)
@@ -188,14 +188,13 @@ describe('NotificationBell', () => {
     await waitFor(() => {
       expect(
         screen.getByRole('button', {
-          name: 'Powiadomienia (3 nieprzeczytanych)',
+          name: 'Powiadomienia: 3 (3 nieprzeczytanych)',
         }),
       ).toBeInTheDocument()
     })
-    expect(screen.getByTestId('notification-badge')).toHaveAttribute(
-      'data-count',
-      '3',
-    )
+    const badge = screen.getByTestId('notification-badge')
+    expect(badge).toHaveAttribute('data-count', '3')
+    expect(badge.textContent).toBe('3')
     expect(toastMock.info).toHaveBeenCalledTimes(1)
   })
 })

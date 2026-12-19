@@ -107,6 +107,21 @@ impl PushSender for WebPushSender<'_> {
     }
 }
 
+/// Send one serialized payload to every subscription and collect each result.
+/// Network fan-out is separated from database bookkeeping so callers can keep
+/// their transactions and row locks short.
+pub async fn fan_out_webpush(
+    sender: &dyn PushSender,
+    subscriptions: &[PushSubscription],
+    payload_json: &str,
+) -> Vec<PushOutcome> {
+    let mut outcomes = Vec::with_capacity(subscriptions.len());
+    for subscription in subscriptions {
+        outcomes.push(sender.send(payload_json, subscription).await);
+    }
+    outcomes
+}
+
 /// Validate that a push endpoint uses HTTPS, carries no credentials or custom
 /// port, is not an IP literal, and belongs to an allowed push provider.
 ///

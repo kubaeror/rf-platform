@@ -1072,7 +1072,7 @@ function renderContextLinksHtml(
   return (
     '<section class="rf-popup__links" data-popup-context-links="true" ' +
     'aria-label="Linki zewnętrzne">' +
-    '<p class="rf-popup__links-title">Linki zewnętrzne</p>' +
+    '<h3 class="rf-popup__links-title">Linki zewnętrzne</h3>' +
     `<ul>${items}</ul>` +
     '</section>'
   )

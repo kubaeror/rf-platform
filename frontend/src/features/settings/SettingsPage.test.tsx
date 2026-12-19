@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { toast } from 'sonner'
@@ -120,6 +120,14 @@ function captureDownloads(): HTMLAnchorElement[] {
     }) as typeof document.createElement,
   )
   return anchors
+}
+
+async function waitForSettingsReady() {
+  await waitFor(() => {
+    expect(
+      screen.getByRole('button', { name: 'Eksportuj ustawienia' }),
+    ).toBeEnabled()
+  })
 }
 
 async function chooseOption(
@@ -259,6 +267,7 @@ describe('SettingsPage', () => {
         name: 'Ustaw jako domyślny widok: Pusty',
       }),
     ).toBeInTheDocument()
+    await waitForSettingsReady()
     await user.click(setDefault)
 
     await waitFor(() => {
@@ -331,6 +340,7 @@ describe('SettingsPage', () => {
     const preview = await screen.findByTestId('settings-units-preview')
     expect(preview).toHaveTextContent('145,850 MHz')
     expect(preview).toHaveTextContent('10,0 km')
+    await waitForSettingsReady()
 
     await chooseOption(
       user,
@@ -367,6 +377,7 @@ describe('SettingsPage', () => {
     })
     expect(toastCheckbox).toBeChecked()
     expect(soundCheckbox).not.toBeChecked()
+    await waitForSettingsReady()
 
     await user.click(soundCheckbox)
     await waitFor(() => {
@@ -413,6 +424,7 @@ describe('SettingsPage', () => {
         '0,146 GHz',
       )
     })
+    await waitForSettingsReady()
 
     await user.click(
       screen.getByRole('checkbox', { name: 'Dźwięk nowego alertu' }),
@@ -509,6 +521,7 @@ describe('SettingsPage', () => {
         distance_unit: 'mi',
       },
     }
+    await waitForSettingsReady()
     const input = screen.getByLabelText('Plik ustawień JSON')
     await user.upload(
       input,
@@ -548,6 +561,9 @@ describe('SettingsPage', () => {
 
     renderSettings()
     await screen.findByRole('checkbox', { name: 'Dźwięk nowego alertu' })
+    await waitFor(() => {
+      expect(screen.getByLabelText('Plik ustawień JSON')).toBeEnabled()
+    })
     const input = screen.getByLabelText('Plik ustawień JSON')
 
     const invalidContents = [
@@ -615,6 +631,7 @@ describe('SettingsPage', () => {
     const user = userEvent.setup()
 
     renderSettings()
+    await waitForSettingsReady()
     const input = screen.getByLabelText('Plik ustawień JSON')
     const big = new File(['x'.repeat(70_000)], 'big.json', {
       type: 'application/json',
@@ -625,5 +642,223 @@ describe('SettingsPage', () => {
       'Plik ustawień jest zbyt duży.',
     )
     expect(fixture.patches).toEqual([])
+  })
+
+  it('shows a Polish error and keeps controls usable when import PATCH fails', async () => {
+    const fixture = preferencesFixture(undefined, { failPatch: true })
+    server.use(...fixture.handlers)
+    const user = userEvent.setup()
+
+    renderSettings()
+    await waitForSettingsReady()
+
+    const imported = {
+      version: 1,
+      preferences: {
+        toast_enabled: false,
+        sound_enabled: true,
+        default_map_query: null,
+        frequency_unit: 'ghz',
+        distance_unit: 'mi',
+      },
+    }
+    await user.upload(
+      screen.getByLabelText('Plik ustawień JSON'),
+      new File([JSON.stringify(imported)], 'settings.json', {
+        type: 'application/json',
+      }),
+    )
+
+    const error = await screen.findByTestId('settings-import-error')
+    expect(error).toHaveTextContent(
+      'Wystąpił błąd serwera. Spróbuj ponownie później.',
+    )
+    expect(error).not.toHaveTextContent('raw patch failure')
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(toast.error).toHaveBeenCalled()
+    expect(
+      screen.getByRole('button', { name: 'Importuj ustawienia' }),
+    ).toBeEnabled()
+    expect(screen.getByLabelText('Plik ustawień JSON')).toHaveValue('')
+  })
+
+  it('disables controls, export and import while preferences load', async () => {
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.use(
+      http.get('/api/v1/me/preferences', async () => {
+        await pending
+        return HttpResponse.json(DEFAULTS)
+      }),
+      savedViewsHandler([makeView()]),
+    )
+    const user = userEvent.setup()
+
+    renderSettings()
+
+    const exportButton = screen.getByRole('button', {
+      name: 'Eksportuj ustawienia',
+    })
+    const importButton = screen.getByRole('button', {
+      name: 'Importuj ustawienia',
+    })
+    await waitFor(() => {
+      expect(exportButton).toBeDisabled()
+      expect(importButton).toBeDisabled()
+    })
+    expect(screen.getByLabelText('Plik ustawień JSON')).toBeDisabled()
+    expect(
+      screen.getByRole('combobox', { name: 'Jednostka częstotliwości' }),
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('checkbox', { name: 'Dźwięk nowego alertu' }),
+    ).toBeDisabled()
+    await user.click(exportButton)
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+    expect(toast.success).not.toHaveBeenCalled()
+
+    await act(async () => {
+      release()
+    })
+
+    await waitFor(() => {
+      expect(exportButton).toBeEnabled()
+      expect(importButton).toBeEnabled()
+    })
+  })
+
+  it('does not export fallback defaults when the preferences request fails', async () => {
+    const fixture = preferencesFixture(
+      { frequency_unit: 'ghz' },
+      { failFirstGet: true },
+    )
+    server.use(...fixture.handlers)
+    const user = userEvent.setup()
+
+    renderSettings()
+
+    expect(
+      await screen.findByTestId('settings-preferences-error'),
+    ).toBeInTheDocument()
+    const exportButton = screen.getByRole('button', {
+      name: 'Eksportuj ustawienia',
+    })
+    expect(exportButton).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Importuj ustawienia' }),
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('checkbox', { name: 'Dźwięk nowego alertu' }),
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Wyczyść' }),
+    ).toBeDisabled()
+
+    await user.click(exportButton)
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+
+  it('blocks overlapping preference PATCHes while the first update is pending', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const patches: Array<Record<string, unknown>> = []
+    server.use(
+      http.get('/api/v1/me/preferences', () =>
+        HttpResponse.json(DEFAULTS),
+      ),
+      http.patch('/api/v1/me/preferences', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>
+        patches.push(body)
+        await gate
+        return HttpResponse.json({
+          ...DEFAULTS,
+          ...body,
+          updated_at: '2026-12-14T12:30:00Z',
+        })
+      }),
+      savedViewsHandler([makeView()]),
+    )
+    const user = userEvent.setup()
+
+    renderSettings()
+    await waitForSettingsReady()
+
+    await user.click(
+      screen.getByRole('combobox', { name: 'Jednostka częstotliwości' }),
+    )
+    await user.click(await screen.findByRole('option', { name: 'GHz' }))
+
+    expect(patches).toEqual([{ frequency_unit: 'ghz' }])
+    expect(
+      screen.getByRole('combobox', { name: 'Jednostka częstotliwości' }),
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('combobox', { name: 'Jednostka odległości' }),
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('checkbox', { name: 'Dźwięk nowego alertu' }),
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('button', {
+        name: 'Ustaw jako domyślny widok: Domowy',
+      }),
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Eksportuj ustawienia' }),
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Importuj ustawienia' }),
+    ).toBeDisabled()
+
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: 'Dźwięk nowego alertu' }),
+    )
+    expect(patches).toHaveLength(1)
+
+    await act(async () => {
+      release()
+    })
+    await waitFor(() => {
+      expect(
+        screen.getByRole('checkbox', { name: 'Dźwięk nowego alertu' }),
+      ).toBeEnabled()
+    })
+    expect(patches).toHaveLength(1)
+    expect(screen.getByTestId('settings-units-preview')).toHaveTextContent(
+      '2,4 GHz',
+    )
+  })
+
+  it('keeps a failed saved-views retry handled and shows the error state', async () => {
+    let calls = 0
+    server.use(
+      preferencesFixture().handlers[0]!,
+      http.get('/api/v1/me/map-views', () => {
+        calls += 1
+        return HttpResponse.json(
+          { error: { code: 'internal', message: 'raw views failure' } },
+          { status: 500 },
+        )
+      }),
+    )
+    const user = userEvent.setup()
+
+    renderSettings()
+
+    expect(
+      await screen.findByText('Nie udało się pobrać zapisanych widoków.'),
+    ).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
+    await waitFor(() => {
+      expect(calls).toBe(2)
+    })
+    expect(
+      screen.getByText('Nie udało się pobrać zapisanych widoków.'),
+    ).toBeInTheDocument()
   })
 })

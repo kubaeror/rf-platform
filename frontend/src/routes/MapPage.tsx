@@ -194,9 +194,9 @@ export const MapPage = Object.assign(
       }
 
       if (location.search !== '' && location.search !== '?') {
-        // An explicit deep link/query owns the URL; never override it with the
-        // default view. Marking it consumed also keeps later clears loop-free.
-        appliedDefaultQueryRef.current = true
+        // An explicit deep link/query owns the URL; never override it. Leave
+        // the guard unset so a later in-app navigation to a bare /map can
+        // still apply the default once; only applying sets the loop guard.
         return
       }
 

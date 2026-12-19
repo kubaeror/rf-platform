@@ -7,19 +7,14 @@
  * so a single `<path fill-rule="evenodd">` renders holes correctly.
  */
 
-export type GeoPosition = [number, number]
+import type { GeoPosition } from '@/types/api'
 
-export interface PolygonGeometry {
-  type: 'Polygon'
-  coordinates: GeoPosition[][]
-}
-
-export interface MultiPolygonGeometry {
-  type: 'MultiPolygon'
-  coordinates: GeoPosition[][][]
-}
-
-export type ChoroplethGeometry = PolygonGeometry | MultiPolygonGeometry
+export type {
+  ChoroplethGeometry,
+  GeoPosition,
+  MultiPolygonGeometry,
+  PolygonGeometry,
+} from '@/types/api'
 
 export interface ChoroplethBounds {
   minLon: number

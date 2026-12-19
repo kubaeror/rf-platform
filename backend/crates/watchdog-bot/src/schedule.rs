@@ -5,9 +5,7 @@
 //! wraps past midnight. DST transitions are resolved by building local datetimes
 //! in `chrono-tz` and converting the chosen instant back to UTC.
 
-use chrono::{
-    DateTime, Duration, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc,
-};
+use chrono::{DateTime, Duration, LocalResult, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc};
 use chrono_tz::Europe::Warsaw;
 
 /// Local minute of day (0..1439) in `Europe/Warsaw`.
@@ -25,12 +23,9 @@ pub fn is_quiet(start_min: Option<i16>, end_min: Option<i16>, now: DateTime<Utc>
     let (Some(start), Some(end)) = (start_min, end_min) else {
         return false;
     };
-    let (Ok(start), Ok(end)) = (u16::try_from(start), u16::try_from(end)) else {
+    let Some((start, end)) = quiet_bounds(start, end) else {
         return false;
     };
-    if start >= 1440 || end >= 1440 || start == end {
-        return false;
-    }
 
     let minute = local_minute(now);
     if start < end {
@@ -40,21 +35,25 @@ pub fn is_quiet(start_min: Option<i16>, end_min: Option<i16>, now: DateTime<Utc>
     }
 }
 
+fn quiet_bounds(start_min: i16, end_min: i16) -> Option<(u16, u16)> {
+    let start = u16::try_from(start_min).ok()?;
+    let end = u16::try_from(end_min).ok()?;
+    (start < 1440 && end < 1440 && start != end).then_some((start, end))
+}
+
 /// Next UTC instant at which the quiet window ends, strictly after `now`.
 ///
 /// The returned instant is the next local occurrence of `end_min` in
-/// `Europe/Warsaw`. Spring-forward gaps resolve to the first valid local
-/// instant after the missing time; fall-back overlaps pick the earliest
-/// occurrence strictly after `now`.
+/// `Europe/Warsaw`, validated with the same start/end rules as [`is_quiet`]
+/// (so an invalid pair cannot silently produce a deferral). Spring-forward
+/// gaps resolve to the first valid local instant after the missing time;
+/// fall-back overlaps pick the earliest occurrence strictly after `now`.
 pub fn next_quiet_end(start_min: i16, end_min: i16, now: DateTime<Utc>) -> DateTime<Utc> {
-    let _ = start_min;
-    let end_min = end_min.clamp(0, 1439);
-    let end_time = NaiveTime::from_hms_opt(
-        u32::try_from(end_min / 60).unwrap_or(0),
-        u32::try_from(end_min % 60).unwrap_or(0),
-        0,
-    )
-    .unwrap_or_else(|| NaiveTime::from_hms_opt(0, 0, 0).expect("midnight is valid"));
+    let Some((_, end_min)) = quiet_bounds(start_min, end_min) else {
+        return now + Duration::hours(24);
+    };
+    let end_time = NaiveTime::from_hms_opt(u32::from(end_min / 60), u32::from(end_min % 60), 0)
+        .unwrap_or_else(|| NaiveTime::from_hms_opt(0, 0, 0).expect("midnight is valid"));
 
     let local_today = now.with_timezone(&Warsaw).date_naive();
     for day_offset in 0..=2_i64 {
@@ -122,9 +121,81 @@ pub fn digest_due(
     }
 }
 
-/// Local date helper used by tests and digest bookkeeping.
-pub fn local_date(now: DateTime<Utc>) -> NaiveDate {
-    now.with_timezone(&Warsaw).date_naive()
+/// Whether a daily digest is due after accounting for quiet hours.
+///
+/// The digest occurrence for each local calendar day is `digest_hour` local
+/// time; if that instant falls inside a valid quiet-hours window, the
+/// occurrence is pushed to the quiet window's end (the same `next_quiet_end`
+/// used by the dispatcher). A deferred occurrence keeps its effective local
+/// date so a digest due after quiet ends still runs once per day. A watchdog
+/// with no previous digest waits for today's effective occurrence. The caller
+/// still checks [`is_quiet`] for `now` so an in-progress quiet window suppresses
+/// even a catch-up digest.
+pub fn digest_due_with_quiet(
+    digest_enabled: bool,
+    digest_hour: i16,
+    quiet_hours_start_min: Option<i16>,
+    quiet_hours_end_min: Option<i16>,
+    last_digest_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> bool {
+    if !digest_enabled {
+        return false;
+    }
+
+    let local_date = now.with_timezone(&Warsaw).date_naive();
+    let mut latest_due: Option<DateTime<Utc>> = None;
+    for days_back in 0..=3 {
+        let date = local_date - Duration::days(days_back);
+        let candidate = effective_digest_instant(
+            date,
+            digest_hour,
+            quiet_hours_start_min,
+            quiet_hours_end_min,
+        );
+        if candidate <= now {
+            latest_due = Some(candidate);
+            break;
+        }
+    }
+    let Some(latest_due) = latest_due else {
+        return false;
+    };
+    let latest_date = latest_due.with_timezone(&Warsaw).date_naive();
+    match last_digest_at {
+        None => latest_date == local_date,
+        Some(last) => latest_date > last.with_timezone(&Warsaw).date_naive(),
+    }
+}
+
+fn effective_digest_instant(
+    date: chrono::NaiveDate,
+    digest_hour: i16,
+    quiet_hours_start_min: Option<i16>,
+    quiet_hours_end_min: Option<i16>,
+) -> DateTime<Utc> {
+    let instant = local_digest_instant(date, digest_hour);
+    if is_quiet(quiet_hours_start_min, quiet_hours_end_min, instant)
+        && let (Some(start), Some(end)) = (quiet_hours_start_min, quiet_hours_end_min)
+    {
+        next_quiet_end(start, end, instant)
+    } else {
+        instant
+    }
+}
+
+fn local_digest_instant(date: chrono::NaiveDate, digest_hour: i16) -> DateTime<Utc> {
+    let hour = u32::try_from(digest_hour.clamp(0, 23)).unwrap_or(0);
+    let naive = NaiveDateTime::new(
+        date,
+        NaiveTime::from_hms_opt(hour, 0, 0).expect("digest hour is valid"),
+    );
+    let mut candidates = resolve_local_candidates(naive);
+    candidates.sort();
+    candidates
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| Utc.from_utc_datetime(&naive))
 }
 
 #[cfg(test)]
@@ -241,5 +312,112 @@ mod tests {
         assert!(!digest_due(true, 8, Some(previous_day), now));
         let yesterday = utc("2026-12-16T12:00:00Z");
         assert!(digest_due(true, 8, Some(yesterday), now));
+    }
+
+    #[test]
+    fn digest_due_with_quiet_defers_occurrences_inside_the_window() {
+        // 09:00-17:00 local quiet; digest at 12:00 local (+01:00 => 11:00 UTC).
+        let start = Some(9 * 60);
+        let end = Some(17 * 60);
+        assert!(!digest_due_with_quiet(
+            true,
+            12,
+            start,
+            end,
+            None,
+            utc("2026-12-17T10:59:00Z") // 11:59 local, still quiet
+        ));
+        // 17:00 local = 16:00 UTC: the occurrence is deferred to window end.
+        assert!(digest_due_with_quiet(
+            true,
+            12,
+            start,
+            end,
+            None,
+            utc("2026-12-17T16:00:00Z")
+        ));
+        assert!(!digest_due_with_quiet(
+            true,
+            12,
+            start,
+            end,
+            Some(utc("2026-12-17T16:00:00Z")),
+            utc("2026-12-17T18:00:00Z") // 19:00 local same day
+        ));
+        assert!(digest_due_with_quiet(
+            true,
+            12,
+            start,
+            end,
+            Some(utc("2026-12-17T16:00:00Z")),
+            utc("2026-12-18T16:00:00Z")
+        ));
+
+        // Overnight quiet 22:00-07:00 with digest at 23:00 local: the
+        // occurrence is pushed to 07:00 next local morning and does not fire
+        // again until the next day's 07:00.
+        let night_start = Some(22 * 60);
+        let night_end = Some(7 * 60);
+        assert!(!digest_due_with_quiet(
+            true,
+            23,
+            night_start,
+            night_end,
+            None,
+            utc("2026-12-17T05:00:00Z") // 06:00 CET, still quiet
+        ));
+        assert!(is_quiet(
+            night_start,
+            night_end,
+            utc("2026-12-17T22:30:00Z")
+        ));
+        // 07:00 CET on Dec 17 is the deferred end of Dec 16's occurrence.
+        assert!(digest_due_with_quiet(
+            true,
+            23,
+            night_start,
+            night_end,
+            None,
+            utc("2026-12-17T06:00:00Z")
+        ));
+        assert!(digest_due_with_quiet(
+            true,
+            23,
+            night_start,
+            night_end,
+            Some(utc("2026-12-17T06:00:00Z")),
+            utc("2026-12-18T12:00:00Z")
+        ));
+        assert!(!digest_due_with_quiet(
+            true,
+            23,
+            night_start,
+            night_end,
+            Some(utc("2026-12-18T06:00:00Z")),
+            utc("2026-12-18T12:00:00Z")
+        ));
+        assert!(digest_due_with_quiet(
+            true,
+            23,
+            night_start,
+            night_end,
+            Some(utc("2026-12-18T06:00:00Z")),
+            utc("2026-12-19T06:00:00Z")
+        ));
+    }
+
+    #[test]
+    fn next_quiet_end_rejects_invalid_windows() {
+        let now = utc("2026-12-17T22:30:00Z");
+        assert_eq!(
+            next_quiet_end(60, 60, now),
+            now + Duration::hours(24),
+            "equal bounds are invalid"
+        );
+        assert_eq!(
+            next_quiet_end(22 * 60, 1440, now),
+            now + Duration::hours(24),
+            "out-of-range bounds are invalid"
+        );
     }
 }

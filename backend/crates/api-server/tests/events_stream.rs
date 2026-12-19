@@ -20,11 +20,11 @@ use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
 use sqlx::postgres::PgListener;
 use sqlx::{ConnectOptions, PgPool};
-use tokio::sync::broadcast;
+use tokio::sync::oneshot;
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use api_server::events::{ALERT_EVENTS_CHANNEL, EventHub, spawn_alert_listener};
+use api_server::events::{ALERT_EVENTS_CHANNEL, EventHub, spawn_alert_listener_with_ready};
 use api_server::models::{AlertNotification, Role};
 use api_server::routes::events::public_alert_event;
 use api_server::{AppState, app as build_app};
@@ -74,7 +74,11 @@ fn sample_notification(user_id: Uuid) -> AlertNotification {
 }
 
 async fn read_frame(body: &mut axum::body::Body) -> String {
-    let frame = timeout(Duration::from_secs(2), body.frame())
+    read_frame_timeout(body, Duration::from_secs(2)).await
+}
+
+async fn read_frame_timeout(body: &mut axum::body::Body, wait: Duration) -> String {
+    let frame = timeout(wait, body.frame())
         .await
         .expect("SSE frame within timeout")
         .expect("stream has another frame")
@@ -308,30 +312,67 @@ async fn listener_publishes_pg_notify_payloads_to_hub(pool: PgPool) {
     let hub = EventHub::new(16);
     let mut receiver = hub.subscribe();
     let database_url = pool.connect_options().to_url_lossy().to_string();
-    let task = spawn_alert_listener(database_url, hub.clone());
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let task = spawn_alert_listener_with_ready(database_url, hub.clone(), Some(ready_tx));
+    timeout(Duration::from_secs(5), ready_rx)
+        .await
+        .expect("listener readiness within 5s")
+        .expect("listener ready signal");
 
     let expected = sample_notification(Uuid::new_v4());
     let payload = serde_json::to_string(&expected).expect("serialize notification");
+    sqlx::query("SELECT pg_notify($1, $2)")
+        .bind(ALERT_EVENTS_CHANNEL)
+        .bind(&payload)
+        .execute(&pool)
+        .await
+        .expect("send pg_notify");
 
-    let received = timeout(Duration::from_secs(5), async {
-        loop {
-            sqlx::query("SELECT pg_notify($1, $2)")
-                .bind(ALERT_EVENTS_CHANNEL)
-                .bind(&payload)
-                .execute(&pool)
-                .await
-                .expect("send pg_notify");
-            match tokio::time::timeout(Duration::from_millis(100), receiver.recv()).await {
-                Ok(Ok(event)) => break event,
-                Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
-                Ok(Err(broadcast::error::RecvError::Closed)) => panic!("event hub closed"),
-                Err(_) => continue,
-            }
-        }
-    })
-    .await
-    .expect("listener must deliver notification within 5s");
+    let received = timeout(Duration::from_secs(5), receiver.recv())
+        .await
+        .expect("listener must deliver notification within 5s")
+        .expect("event hub open");
+    assert_eq!(received, expected);
+    task.abort();
+    let _ = task.await;
+}
 
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn listener_skips_malformed_payloads_and_keeps_valid_notifications(pool: PgPool) {
+    let hub = EventHub::new(16);
+    let mut receiver = hub.subscribe();
+    let database_url = pool.connect_options().to_url_lossy().to_string();
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let task = spawn_alert_listener_with_ready(database_url, hub.clone(), Some(ready_tx));
+    timeout(Duration::from_secs(5), ready_rx)
+        .await
+        .expect("listener readiness within 5s")
+        .expect("listener ready signal");
+
+    // Error messages from serde may echo invalid values; the listener logs
+    // only category/line/column and must not publish this malformed envelope.
+    let malformed = "{\"id\":\"MALFORMED_SECRET_TITLE\",\"user_id\":7}";
+    sqlx::query("SELECT pg_notify($1, $2)")
+        .bind(ALERT_EVENTS_CHANNEL)
+        .bind(malformed)
+        .execute(&pool)
+        .await
+        .expect("send malformed pg_notify");
+
+    let expected = sample_notification(Uuid::new_v4());
+    let payload = serde_json::to_string(&expected).expect("serialize notification");
+    sqlx::query("SELECT pg_notify($1, $2)")
+        .bind(ALERT_EVENTS_CHANNEL)
+        .bind(&payload)
+        .execute(&pool)
+        .await
+        .expect("send valid pg_notify");
+
+    let received = timeout(Duration::from_secs(5), receiver.recv())
+        .await
+        .expect("valid notification after malformed one")
+        .expect("event hub open");
     assert_eq!(received, expected);
     task.abort();
     let _ = task.await;
@@ -479,4 +520,128 @@ async fn alert_event_triggers_notify_safe_envelope_on_insert_and_status_update(p
         .expect("status update payload parses as AlertNotification");
     assert_eq!(event.id, alert_id);
     assert_eq!(event.status, "SENT");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn alert_event_trigger_bounds_notify_payload(pool: PgPool) {
+    let mut listener = PgListener::connect_with(&pool)
+        .await
+        .expect("connect test listener");
+    listener
+        .listen(ALERT_EVENTS_CHANNEL)
+        .await
+        .expect("listen to alert channel");
+
+    let user_id = seed_user(
+        &pool,
+        "sse-bounds-user",
+        "sse bounds password",
+        Role::User,
+        true,
+    )
+    .await;
+    let watchdog_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO watchdogs (
+             user_id, name, channel_type, target_endpoint, teryt_code, event_types
+         ) VALUES (
+             $1, 'SSE bounds watchdog', 'DISCORD_WEBHOOK',
+             'https://discord.com/api/webhooks/1/bounds-secret-token', '1465',
+             ARRAY['STATION_NEW']
+         )
+         RETURNING id",
+    )
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await
+    .expect("insert watchdog");
+
+    // Control characters take the worst-case six-byte JSON escape each. The
+    // untruncated title alone would exceed PostgreSQL's 8000-byte NOTIFY limit
+    // and fail the insert, so this verifies the migration 0059 guard.
+    let title = "\u{0001}".repeat(5000);
+    let entity_id = "\u{0001}".repeat(300);
+    let alert_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO alert_events (
+             watchdog_id, user_id, event_type, entity_type, entity_id, title,
+             body, dedupe_key
+         ) VALUES (
+             $1, $2, 'STATION_NEW', 'STATION', $3, $4,
+             'bounded body', $5
+         )
+         RETURNING id",
+    )
+    .bind(watchdog_id)
+    .bind(user_id)
+    .bind(&entity_id)
+    .bind(&title)
+    .bind("b".repeat(64))
+    .fetch_one(&pool)
+    .await
+    .expect("oversized alert event insert must succeed");
+
+    let notification = timeout(Duration::from_secs(5), listener.recv())
+        .await
+        .expect("bounded INSERT notification within 5s")
+        .expect("notification receive");
+    assert_eq!(notification.channel(), ALERT_EVENTS_CHANNEL);
+    let payload_text = notification.payload();
+    assert!(
+        payload_text.len() < 8000,
+        "bounded NOTIFY payload must stay under 8 KB, got {} bytes",
+        payload_text.len()
+    );
+
+    let raw: serde_json::Value =
+        serde_json::from_str(payload_text).expect("NOTIFY payload is JSON");
+    let expected_entity_id = "\u{0001}".repeat(128);
+    let expected_title = "\u{0001}".repeat(512);
+    assert_eq!(raw["entity_id"].as_str(), Some(expected_entity_id.as_str()));
+    assert_eq!(raw["title"].as_str(), Some(expected_title.as_str()));
+
+    let event: AlertNotification =
+        serde_json::from_str(payload_text).expect("trigger payload parses as AlertNotification");
+    assert_eq!(event.id, alert_id);
+    assert_eq!(event.user_id, user_id);
+    assert_eq!(event.watchdog_id, watchdog_id);
+    assert_eq!(event.entity_id.chars().count(), 128);
+    assert_eq!(event.entity_id, expected_entity_id);
+    assert_eq!(event.title.chars().count(), 512);
+    assert_eq!(event.title, expected_title);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn stream_sends_keepalive_comment_after_interval(pool: PgPool) {
+    let state = state(pool.clone());
+    let app = build_app(state.clone());
+    let (jar, _) = login_as_user(
+        &pool,
+        &state,
+        &app,
+        "198.51.100.187",
+        "sse-keepalive-user",
+        "sse keepalive password",
+    )
+    .await;
+
+    let response = timeout(
+        Duration::from_secs(5),
+        send(
+            &app,
+            request(Method::GET, STREAM_URI, "198.51.100.187", &jar, false, None),
+        ),
+    )
+    .await
+    .expect("SSE handler returns");
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body();
+    let ready = read_frame(&mut body).await;
+    assert!(ready.contains("event: ready"), "{ready:?}");
+
+    let keepalive = read_frame_timeout(&mut body, Duration::from_secs(20)).await;
+    assert!(
+        keepalive.contains("keep-alive"),
+        "expected keep-alive comment frame, got {keepalive:?}"
+    );
 }

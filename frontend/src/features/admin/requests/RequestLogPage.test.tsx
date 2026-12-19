@@ -613,6 +613,41 @@ describe('RequestLogPage', () => {
     })
   })
 
+  it('shows the initial loading state while the first GET is pending', async () => {
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.use(
+      http.get('/api/v1/admin/request-log', async ({ request }) => {
+        requests.push(new URL(request.url))
+        await pending
+        return HttpResponse.json({
+          items: [makeEntry()],
+          total: 1,
+          limit: REQUEST_LOG_PAGE_SIZE,
+          offset: 0,
+        })
+      }),
+    )
+
+    renderPage()
+
+    expect(
+      await screen.findByRole('status', { name: 'Ładowanie…' }),
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('request-log-table')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('Brak zapisów w wybranym zakresie'),
+    ).not.toBeInTheDocument()
+
+    await act(async () => {
+      release()
+    })
+
+    expect(await screen.findByTestId('request-log-table')).toBeInTheDocument()
+  })
+
   it('shows a Polish error without raw details and retries the request', async () => {
     let calls = 0
     server.use(

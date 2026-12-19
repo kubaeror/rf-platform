@@ -254,7 +254,7 @@ describe('offline cache operations', () => {
     )
   })
 
-  it('swallows backend failures and logs at most once', async () => {
+  it('swallows non-clear backend failures, logs at most once, and propagates clear failures', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const failure = new Error('backend down')
     setOfflineCacheBackendForTests({
@@ -280,7 +280,7 @@ describe('offline cache operations', () => {
     ).resolves.toBeUndefined()
     expect(await readCachedResponse('key', HOUR)).toBeNull()
     await expect(deleteCachedResponse('key')).resolves.toBeUndefined()
-    await expect(clearOfflineCache()).resolves.toBeUndefined()
+    await expect(clearOfflineCache()).rejects.toBe(failure)
     expect(await getOfflineCacheStats()).toEqual({
       supported: false,
       entries: 0,
@@ -396,8 +396,65 @@ describe('offline cache operations', () => {
       await expect(failedBackend!.get('k')).resolves.toBeNull()
       await expect(failedBackend!.entries()).resolves.toEqual([])
       await expect(failedBackend!.delete('k')).resolves.toBeUndefined()
-      await expect(failedBackend!.clear()).resolves.toBeUndefined()
+      await expect(failedBackend!.clear()).rejects.toThrow('open failed')
       expect(warn).toHaveBeenCalledTimes(1)
+    } finally {
+      if (original) {
+        Object.defineProperty(globalThis, 'indexedDB', original)
+      } else {
+        Reflect.deleteProperty(globalThis, 'indexedDB')
+      }
+    }
+  })
+
+  it('propagates a native IndexedDB clear request failure', async () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB')
+    const clearError = new Error('clear transaction failed')
+    const db = {
+      objectStoreNames: { contains: () => true },
+      transaction: vi.fn(() => ({
+        error: null,
+        oncomplete: null,
+        onerror: null,
+        onabort: null,
+        objectStore: () => ({
+          clear: () => {
+            const request: {
+              error?: Error
+              onsuccess?: (() => void) | null
+              onerror?: (() => void) | null
+            } = { error: clearError }
+            queueMicrotask(() => request.onerror?.())
+            return request
+          },
+        }),
+      })),
+    }
+    Object.defineProperty(globalThis, 'indexedDB', {
+      configurable: true,
+      value: {
+        open: vi.fn(() => {
+          const request: {
+            result?: unknown
+            error?: Error
+            onerror?: (() => void) | null
+            onblocked?: (() => void) | null
+            onsuccess?: (() => void) | null
+            onupgradeneeded?: (() => void) | null
+          } = {}
+          queueMicrotask(() => {
+            request.result = db
+            request.onsuccess?.()
+          })
+          return request
+        }),
+      },
+    })
+
+    try {
+      const nativeBackend = createIndexedDbBackend()
+      expect(nativeBackend).not.toBeNull()
+      await expect(nativeBackend!.clear()).rejects.toBe(clearError)
     } finally {
       if (original) {
         Object.defineProperty(globalThis, 'indexedDB', original)

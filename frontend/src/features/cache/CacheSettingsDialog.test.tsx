@@ -387,6 +387,36 @@ describe('CacheSettingsDialog', () => {
     expect(await getOfflineCacheStats()).toMatchObject({ entries: 1 })
   })
 
+  it('surfaces a real backend clear failure without closing the confirmation', async () => {
+    await seedEntries(1)
+    vi.spyOn(backend, 'clear').mockRejectedValueOnce(
+      new Error('idb clear failed'),
+    )
+    renderDialog()
+    const user = userEvent.setup()
+
+    const dialog = await screen.findByRole('dialog', { name: 'Dane lokalne' })
+    await within(dialog).findByTestId('cache-stats')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Wyczyść dane offline' }),
+    )
+    const confirm = await screen.findByRole('alertdialog', {
+      name: 'Wyczyść dane offline',
+    })
+    await user.click(within(confirm).getByRole('button', { name: 'Wyczyść' }))
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith(
+        'Nie udało się wyczyścić danych offline. Spróbuj ponownie.',
+      )
+    })
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(
+      screen.getByRole('alertdialog', { name: 'Wyczyść dane offline' }),
+    ).toBeInTheDocument()
+    expect(await getOfflineCacheStats()).toMatchObject({ entries: 1 })
+  })
+
   it('shows an error toast and skips the download when exporting fails', async () => {
     await seedEntries(1)
     const offlineCache = await import('@/lib/offlineCache')

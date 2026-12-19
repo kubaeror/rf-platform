@@ -350,6 +350,13 @@ fn constant_time_comparison_handles_equal_and_unequal_inputs() {
     assert!(!constant_time_eq(b"metrics-secret", b"short"));
     assert!(constant_time_eq(b"", b""));
     assert!(!constant_time_eq(b"", b"x"));
+    // Arbitrary byte lengths and high bytes are hashed to fixed 32-byte
+    // digests before constant-time comparison.
+    let long = vec![0xff_u8; 4096];
+    assert!(constant_time_eq(&long, &long));
+    assert!(!constant_time_eq(&long, &long[..4095]));
+    assert!(constant_time_eq(&[0, 1, 2, 3], &[0, 1, 2, 3]));
+    assert!(!constant_time_eq(&[0, 1, 2, 3], &[3, 2, 1, 0]));
 }
 
 #[tokio::test]

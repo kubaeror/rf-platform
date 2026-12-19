@@ -31,10 +31,14 @@ Bramka wymaga:
 Historyczne wyjątki seedów, których nie wolno kopiować dla nowych źródeł:
 `MESHTASTIC` jest jedynym dozwolonym wierszem `enabled = true` z
 `license_status = 'pending'` (stan z C6 jest przypięty przez
-`scripts/check-schema.sql`), a `BRANDMEISTER`, `FM_POLAND`, `SONDEHUB` i
-`BRANDMEISTER_TALKGROUPS` są zwolnione z wymogu niepustych `license` i
-`attribution`, bo poprzedzają tę bramkę i są przypięte w testach. Każdy inny
-wiersz, w tym nowy, musi spełniać wszystkie reguły.
+`scripts/check-schema.sql`) i tylko z dokładnymi wartościami historycznymi:
+`license = 'Public MQTT; no explicit data licence; MeshMap.net code AGPL-3.0'`
+oraz `attribution = 'Meshtastic MQTT via MeshMap.net (https://meshmap.net/)'`.
+`BRANDMEISTER`, `FM_POLAND` i `SONDEHUB` mają historyczne `license = NULL` i
+`attribution = NULL`, a `BRANDMEISTER_TALKGROUPS` ma `license = NULL` i
+`attribution = 'Dane: BrandMeister'`; wyjątek obejmuje wyłącznie tę dokładną
+parę wartości — zmiana lub nowa pusta wartość na tym samym kluczu włącza pełną
+bramkę. Każdy inny wiersz, w tym nowy, musi spełniać wszystkie reguły.
 
 ## Lista kontrolna
 

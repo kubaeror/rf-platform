@@ -33,6 +33,7 @@ const IP_GATE: &str = "198.51.100.181";
 const IP_AGGREGATES: &str = "198.51.100.182";
 const IP_OPERATORS: &str = "198.51.100.183";
 const IP_VALIDATION: &str = "198.51.100.184";
+const IP_MISSING_FRESHNESS: &str = "198.51.100.185";
 
 async fn get(app: &Router, uri: &str, jar: &CookieJar, ip: &str) -> Response {
     send(app, request(Method::GET, uri, ip, jar, false, None)).await
@@ -481,4 +482,40 @@ async fn bts_analytics_rejects_as_of_and_keeps_auth(pool: PgPool) {
         let response = get(&app, &uri, &jar, IP_VALIDATION).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
     }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn missing_bts_match_freshness_row_returns_null_freshness(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_MISSING_FRESHNESS,
+        "bts-analytics-missing-freshness-admin",
+        "bts analytics missing freshness password",
+    )
+    .await;
+
+    insert_site(
+        &state.db,
+        "uke:0000000000000101",
+        "orange",
+        "UKE_ONLY",
+        "UKE_PERMIT",
+        Some((21.0, 52.2)),
+    )
+    .await;
+    sqlx::query("DELETE FROM source_freshness WHERE source_key = 'BTS_MATCH'")
+        .execute(&state.db)
+        .await
+        .expect("delete BTS_MATCH freshness row");
+
+    let body = get_json(&app, BTS_ANALYTICS, &jar, IP_MISSING_FRESHNESS).await;
+    assert_no_raw(&body);
+    assert_eq!(body["gated"], false, "{body}");
+    assert_eq!(body["totals"]["sites"], 1, "{body}");
+    assert!(body["freshness"].is_null(), "{body}");
 }

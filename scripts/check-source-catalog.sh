@@ -54,6 +54,7 @@ if ! PGHOST="$catalog_HOST" PGPORT="$catalog_PORT" PGDATABASE="$catalog_DB" \
   psql_catalog -q -v ON_ERROR_STOP=1 <<'SQL'
 DO $$
 DECLARE
+    whitespace_chars CONSTANT text := E' \t\n\r\f' || chr(11);
     src record;
     failures text[] := ARRAY[]::text[];
 BEGIN
@@ -65,12 +66,15 @@ BEGIN
     LOOP
         -- Historical seed exception: MESHTASTIC shipped enabled while its
         -- data licence was still pending. It is the only allowed enabled
-        -- pending row; do not copy this pattern for new sources.
+        -- pending row, and only with its exact legacy licence/attribution
+        -- values; do not copy this pattern for new sources.
         IF src.enabled
            AND src.license_status IS DISTINCT FROM 'approved'
            AND NOT (
                src.key = 'MESHTASTIC'
                AND src.license_status = 'pending'
+               AND src.license = 'Public MQTT; no explicit data licence; MeshMap.net code AGPL-3.0'
+               AND src.attribution = 'Meshtastic MQTT via MeshMap.net (https://meshmap.net/)'
            ) THEN
             failures := failures || format(
                 'source %s: rule enabled_requires_approved: enabled source must have license_status = approved (found %s)',
@@ -80,7 +84,11 @@ BEGIN
 
         IF src.license_status = 'pending'
            AND src.enabled
-           AND src.key <> 'MESHTASTIC' THEN
+           AND NOT (
+               src.key = 'MESHTASTIC'
+               AND src.license = 'Public MQTT; no explicit data licence; MeshMap.net code AGPL-3.0'
+               AND src.attribution = 'Meshtastic MQTT via MeshMap.net (https://meshmap.net/)'
+           ) THEN
             failures := failures || format(
                 'source %s: rule pending_must_be_disabled: pending source must have enabled = false',
                 src.key
@@ -88,7 +96,7 @@ BEGIN
         END IF;
 
         IF src.enabled
-           AND (src.name IS NULL OR btrim(src.name) = '') THEN
+           AND (src.name IS NULL OR btrim(src.name, whitespace_chars) = '') THEN
             failures := failures || format(
                 'source %s: rule enabled_requires_name: enabled source must have a non-empty name',
                 src.key
@@ -97,19 +105,32 @@ BEGIN
 
         -- Historical seed exceptions: these four rows predate the onboarding
         -- metadata gate and are pinned by check-schema/tests; do not copy this
-        -- pattern for new sources.
+        -- pattern for new sources. The exemption applies only to the exact
+        -- legacy values (NULL licence; NULL attribution for the three live
+        -- sources, or "Dane: BrandMeister" for the talkgroup source), not to
+        -- changed or newly blank metadata on the same key.
         IF src.category NOT IN ('UKE_PL', 'UKE_OPEN_DATA')
-           AND src.key NOT IN (
-               'BRANDMEISTER', 'FM_POLAND', 'SONDEHUB',
-               'BRANDMEISTER_TALKGROUPS'
+           AND NOT (
+               (
+                   src.key IN ('BRANDMEISTER', 'FM_POLAND', 'SONDEHUB')
+                   AND src.license IS NULL
+                   AND src.attribution IS NULL
+               )
+               OR (
+                   src.key = 'BRANDMEISTER_TALKGROUPS'
+                   AND src.license IS NULL
+                   AND src.attribution = 'Dane: BrandMeister'
+               )
            ) THEN
-            IF src.license IS NULL OR btrim(src.license) = '' THEN
+            IF src.license IS NULL
+               OR btrim(src.license, whitespace_chars) = '' THEN
                 failures := failures || format(
                     'source %s: rule external_requires_license: category %s requires a non-empty license',
                     src.key, src.category
                 );
             END IF;
-            IF src.attribution IS NULL OR btrim(src.attribution) = '' THEN
+            IF src.attribution IS NULL
+               OR btrim(src.attribution, whitespace_chars) = '' THEN
                 failures := failures || format(
                     'source %s: rule external_requires_attribution: category %s requires a non-empty attribution',
                     src.key, src.category
@@ -119,7 +140,8 @@ BEGIN
 
         IF src.license_status = 'approved'
            AND src.auth_mode IN ('FREE_KEY', 'RESTRICTED', 'PAID')
-           AND (src.api_key_env IS NULL OR btrim(src.api_key_env) = '') THEN
+           AND (src.api_key_env IS NULL
+                OR btrim(src.api_key_env, whitespace_chars) = '') THEN
             failures := failures || format(
                 'source %s: rule approved_key_source_requires_api_key_env: auth_mode %s requires a non-empty api_key_env (value is not inspected)',
                 src.key, src.auth_mode

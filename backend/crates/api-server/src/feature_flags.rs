@@ -30,7 +30,7 @@ use std::time::Duration;
 use axum::extract::{Request, State};
 use axum::http::Method;
 use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -119,13 +119,10 @@ impl FlagStore {
         }
     }
 
-    pub fn ttl(&self) -> Duration {
-        self.ttl
-    }
-
     /// Whether the cached snapshot is still fresh at `now`. A clock rollback
     /// is treated as stale rather than pinning the cache indefinitely.
-    pub fn is_fresh_at(&self, now: DateTime<Utc>) -> bool {
+    #[cfg(test)]
+    fn is_fresh_at(&self, now: DateTime<Utc>) -> bool {
         let Ok(state) = self.state.read() else {
             return false;
         };
@@ -173,13 +170,24 @@ impl FlagStore {
     /// stale. Database failures fail open to all-disabled defaults and are
     /// logged without sensitive data; the fallback is cached for the TTL too.
     pub async fn snapshot(&self, pool: &PgPool) -> FlagSnapshot {
+        self.snapshot_with(|| load_snapshot(pool)).await
+    }
+
+    /// Cache-refresh seam: capture the generation before loading and the
+    /// cache timestamp only after the load (or fallback) completes, so a slow
+    /// database query does not immediately expire the freshly stored snapshot.
+    async fn snapshot_with<F, Fut>(&self, load: F) -> FlagSnapshot
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<FlagSnapshot, sqlx::Error>>,
+    {
         let now = Utc::now();
         if let Some(snapshot) = self.cached_at(now) {
             return snapshot;
         }
 
         let generation = self.current_generation();
-        let snapshot = match load_snapshot(pool).await {
+        let snapshot = match load().await {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 tracing::error!(
@@ -189,7 +197,8 @@ impl FlagStore {
                 FlagSnapshot::default()
             }
         };
-        self.store_at(snapshot, now, generation);
+        let fetched_at = Utc::now();
+        self.store_at(snapshot, fetched_at, generation);
         snapshot
     }
 }
@@ -215,15 +224,18 @@ pub async fn load_snapshot(pool: &PgPool) -> Result<FlagSnapshot, sqlx::Error> {
     Ok(snapshot)
 }
 
-/// List every flag row (newest state) for the admin API, sorted by key.
+/// List every allowlisted flag row (newest state) for the admin API, sorted by
+/// key. Extra non-allowlisted rows are hidden from the admin surface.
 pub async fn list_flags(pool: &PgPool) -> Result<Vec<FlagRow>, sqlx::Error> {
     sqlx::query_as::<_, FlagRow>(
         "SELECT f.key, f.enabled, f.description,
                 u.username AS updated_by_username, f.updated_at
          FROM feature_flags f
          LEFT JOIN users u ON u.id = f.updated_by
+         WHERE f.key = ANY($1)
          ORDER BY f.key ASC",
     )
+    .bind(KNOWN_FLAGS.to_vec())
     .fetch_all(pool)
     .await
 }
@@ -327,7 +339,10 @@ pub async fn feature_flag_middleware(
 
     let flags = state.flags.snapshot(&state.db).await;
     if let Some((code, message)) = block_reason(flags, user.role, &method, &path) {
-        return ApiError::service_unavailable_with_code(code, message).into_response();
+        // Expected operational blocks are not server failures; keep the 503
+        // envelope/codes without flooding error logs on every request.
+        return ApiError::service_unavailable_with_code(code, message)
+            .into_response_without_error_log();
     }
 
     next.run(request).await
@@ -392,6 +407,68 @@ mod tests {
         // Clock rollback is stale, not indefinitely fresh.
         assert_eq!(store.cached_at(start - chrono::Duration::seconds(1)), None);
         assert!(!store.is_fresh_at(start - chrono::Duration::seconds(1)));
+    }
+
+    #[tokio::test]
+    async fn snapshot_captures_cache_timestamp_after_slow_load() {
+        let store = FlagStore::new();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let task_store = store.clone();
+        let load = tokio::spawn(async move {
+            task_store
+                .snapshot_with(|| async move {
+                    let _ = started_tx.send(());
+                    let _ = release_rx.await;
+                    Ok(snapshot(true, false))
+                })
+                .await
+        });
+        started_rx.await.expect("slow load started");
+        let before_completion = Utc::now();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        release_tx.send(()).expect("release slow load");
+        assert_eq!(load.await.expect("load task"), snapshot(true, false));
+
+        let fetched_at = store
+            .state
+            .read()
+            .expect("cache state")
+            .entry
+            .as_ref()
+            .expect("cached entry")
+            .fetched_at;
+        assert!(
+            fetched_at >= before_completion,
+            "cache timestamp must be captured after the load completes: {fetched_at} < {before_completion}"
+        );
+        assert_eq!(store.cached_at(Utc::now()), Some(snapshot(true, false)));
+    }
+
+    #[tokio::test]
+    async fn slow_load_does_not_resurrect_after_invalidate() {
+        let store = FlagStore::new();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let task_store = store.clone();
+        let load = tokio::spawn(async move {
+            task_store
+                .snapshot_with(|| async move {
+                    let _ = started_tx.send(());
+                    let _ = release_rx.await;
+                    Ok(snapshot(true, false))
+                })
+                .await
+        });
+        started_rx.await.expect("slow load started");
+        store.invalidate();
+        release_tx.send(()).expect("release slow load");
+        assert_eq!(load.await.expect("load task"), snapshot(true, false));
+        assert_eq!(
+            store.cached_at(Utc::now()),
+            None,
+            "generation guard must drop an in-flight load that crossed invalidation"
+        );
     }
 
     #[test]

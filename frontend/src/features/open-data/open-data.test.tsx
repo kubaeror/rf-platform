@@ -1321,6 +1321,30 @@ describe('OpenDataPage', () => {
     expect(screen.queryByTestId('satellite-detail-drawer')).not.toBeInTheDocument()
   })
 
+  it('closes the selected satellite drawer and clears ?sat on Escape', async () => {
+    const user = userEvent.setup()
+    server.use(
+      satelliteHandler(() => [makeSatellite()]),
+      satelliteDetailHandler(),
+    )
+
+    const { router } = renderPage('/open-data/satellites?q=ISS&sat=25544')
+
+    const drawer = await screen.findByTestId('satellite-detail-drawer')
+    expect(
+      await within(drawer).findByRole('heading', { name: 'ISS' }),
+    ).toBeInTheDocument()
+
+    await user.keyboard('{Escape}')
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('?q=ISS')
+    })
+    expect(
+      screen.queryByTestId('satellite-detail-drawer'),
+    ).not.toBeInTheDocument()
+  })
+
   it('opens satellite details from the row and the Szczegóły button', async () => {
     const user = userEvent.setup()
     server.use(

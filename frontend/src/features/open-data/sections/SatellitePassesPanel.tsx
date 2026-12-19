@@ -37,6 +37,7 @@ import {
   formatPassDateTime,
   formatPassDuration,
   formatSatelliteCoordinateInput,
+  isSatelliteNoTleError,
   validateSatellitePassForm,
   type SatellitePassFormErrors,
   type SatellitePassRequest,
@@ -171,6 +172,10 @@ export function SatellitePassesPanel({
   }
 
   function handleUseLocation() {
+    if (locating) {
+      return
+    }
+
     setGeoError(null)
     setGeoStatus(null)
 
@@ -293,9 +298,7 @@ export function SatellitePassesPanel({
 
   const apiError = error instanceof ApiError ? error : null
   const noTle =
-    isError &&
-    submitted !== null &&
-    (apiError?.code === 'satellite_has_no_tle' || apiError?.status === 422)
+    isError && submitted !== null && isSatelliteNoTleError(error)
   const notFound =
     isError && submitted !== null && apiError?.status === 404
   const passes = data?.passes ?? []
@@ -373,6 +376,7 @@ export function SatellitePassesPanel({
             type="button"
             variant="outline"
             size="sm"
+            disabled={locating}
             aria-busy={locating || undefined}
             onClick={handleUseLocation}
           >

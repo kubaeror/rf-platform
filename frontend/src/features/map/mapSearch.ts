@@ -531,7 +531,7 @@ export function mapQueryValidationError(raw: string): string | null {
   const seen = new Set<string>()
   for (const [key] of new URLSearchParams(raw)) {
     if (!MAP_SEARCH_PARAM_KEY_SET.has(key)) {
-      return `query parameter '${key}' is not allowed`
+      return 'query parameter is not allowed'
     }
     if (seen.has(key)) {
       return 'query parameters must not repeat'

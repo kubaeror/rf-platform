@@ -22,7 +22,12 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { EMPTY_VALUE, formatCount, formatDateTime } from '@/lib/format'
-import { UNKNOWN_LABEL, labelOf } from '@/lib/labels'
+import {
+  freshnessLevelLabel,
+  freshnessSourceLabel,
+  freshnessStatusLabel,
+  freshnessStatusTone,
+} from '@/lib/freshnessLabels'
 import { cn } from '@/lib/utils'
 import type {
   BandCoverage,
@@ -35,8 +40,8 @@ import type {
 import { coverageBarPercent, formatCoveragePercent } from './analytics'
 import {
   buildCoverageSearch,
+  clearCoverageDataFilters,
   coverageRegionLevel,
-  emptyCoverageFilters,
   hasCoverageFilters,
   parseCoverageSearch,
   type CoverageFilters as CoverageFilterState,
@@ -46,24 +51,6 @@ import { CoverageFilters } from './CoverageFilters'
 import { CoverageTrendChart } from './CoverageTrendChart'
 import { RegionChoropleth } from './RegionChoropleth'
 import { useCoverage, useCoverageOptions } from './useAnalytics'
-
-function freshnessSourceLabel(value: string): string {
-  const direct = labelOf('freshnessSource', value)
-  if (direct !== UNKNOWN_LABEL) {
-    return direct
-  }
-
-  return labelOf('freshnessSource', value.trim().toUpperCase())
-}
-
-function freshnessLevelLabel(value: string): string {
-  const direct = labelOf('dataFreshness', value)
-  if (direct !== UNKNOWN_LABEL) {
-    return direct
-  }
-
-  return labelOf('dataFreshness', value.trim().toUpperCase())
-}
 
 function SummaryCard({
   label,
@@ -285,8 +272,8 @@ const freshnessColumns: DataTableColumn<SourceFreshness>[] = [
     header: 'Status',
     mobile: 'actions',
     cell: (row) => (
-      <StatusBadge tone={row.stale ? 'danger' : 'success'}>
-        {row.stale ? 'Nieaktualne' : 'Aktualne'}
+      <StatusBadge tone={freshnessStatusTone(row.stale)}>
+        {freshnessStatusLabel(row.stale)}
       </StatusBadge>
     ),
   },
@@ -580,7 +567,7 @@ export function AnalyticsPage() {
         filters={filters}
         baseCoverage={baseCoverage.data}
         onChange={writeSearch}
-        onClear={() => writeSearch(emptyCoverageFilters())}
+        onClear={() => writeSearch(clearCoverageDataFilters(filters))}
       />
 
       {hasActiveFilters ? (

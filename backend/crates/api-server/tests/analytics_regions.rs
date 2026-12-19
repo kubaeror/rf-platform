@@ -33,6 +33,7 @@ const IP_FEATURES: &str = "198.51.100.252";
 const IP_FILTERS: &str = "198.51.100.253";
 const IP_VALIDATION: &str = "198.51.100.254";
 const IP_CAP: &str = "198.51.100.255";
+const IP_GEOMETRY: &str = "198.51.100.189";
 
 async fn get(app: &Router, uri: &str, jar: &CookieJar, ip: &str) -> Response {
     send(app, request(Method::GET, uri, ip, jar, false, None)).await
@@ -770,5 +771,149 @@ async fn county_features_are_ordered_capped_at_four_hundred_and_bounded(pool: Pg
         serialized.len() < 2_000_000,
         "level-2 response must stay bounded by simplification and the 400-feature cap: {} bytes",
         serialized.len()
+    );
+}
+
+fn rings(geometry: &Value) -> Vec<&Vec<Value>> {
+    let coordinates = geometry["coordinates"]
+        .as_array()
+        .unwrap_or_else(|| panic!("missing coordinates: {geometry}"));
+    match geometry["type"].as_str().expect("geometry type") {
+        "Polygon" => coordinates
+            .iter()
+            .map(|ring| ring.as_array().expect("polygon ring"))
+            .collect(),
+        "MultiPolygon" => coordinates
+            .iter()
+            .flat_map(|polygon| {
+                polygon
+                    .as_array()
+                    .expect("multipolygon polygon")
+                    .iter()
+                    .map(|ring| ring.as_array().expect("multipolygon ring"))
+            })
+            .collect(),
+        other => panic!("unexpected geometry type {other}: {geometry}"),
+    }
+}
+
+fn assert_five_decimal_coordinates(value: &Value) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                assert_five_decimal_coordinates(item);
+            }
+        }
+        Value::Number(number) => {
+            let text = number.to_string();
+            if let Some((_, fraction)) = text.split_once('.') {
+                assert!(
+                    fraction.trim_end_matches('0').len() <= 5,
+                    "coordinate exceeds 5 decimals: {text}"
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn region_geometry_keeps_holes_rounds_to_five_decimals_and_bounds_dense_polygons(
+    pool: PgPool,
+) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_GEOMETRY,
+        "analytics-regions-geometry-admin",
+        "analytics regions geometry password",
+    )
+    .await;
+
+    // A level-1 polygon with a hole and >5 decimal coordinate precision; its
+    // outer and inner rings must survive simplification and be rounded.
+    insert_boundary(
+        &state.db,
+        "04",
+        "kujawsko-pomorskie",
+        1,
+        "MULTIPOLYGON(((15.123456789 51.123456789, 16.987654321 51.123456789,          16.987654321 52.987654321, 15.123456789 52.987654321,          15.123456789 51.123456789), (15.823456789 51.823456789,          16.287654321 51.823456789, 16.287654321 52.287654321,          15.823456789 52.287654321, 15.823456789 51.823456789)))",
+    )
+    .await;
+
+    // A dense level-2 circle (1024 buffer segments) must be simplified to a
+    // bounded feature/byte size instead of echoing every vertex.
+    sqlx::query(
+        "INSERT INTO admin_boundaries (teryt_code, name, level, geom)
+         SELECT '0401', 'gęsty powiat', 2,
+                ST_Multi(ST_SetSRID(ST_Buffer(
+                    ST_SetSRID(ST_MakePoint(20.0, 52.0), 4326),
+                    1.0,
+                    'quad_segs=256'
+                ), 4326))",
+    )
+    .execute(&state.db)
+    .await
+    .expect("dense level-2 boundary");
+
+    let level1 = get_json_uri(
+        &app,
+        &format!("{REGIONS}?level=1&region=04"),
+        &jar,
+        IP_GEOMETRY,
+    )
+    .await;
+    let hole_feature = feature(&level1, "04");
+    assert_feature(hole_feature, "kujawsko-pomorskie", 0, 0, 0);
+    let hole_geometry = &hole_feature["geometry"];
+    let hole_rings = rings(hole_geometry);
+    assert_eq!(
+        hole_rings.len(),
+        2,
+        "polygon with a hole must keep both rings: {hole_geometry}"
+    );
+    assert_eq!(
+        hole_rings[0].first(),
+        hole_rings[0].last(),
+        "outer ring closed"
+    );
+    assert_eq!(
+        hole_rings[1].first(),
+        hole_rings[1].last(),
+        "inner ring closed"
+    );
+    assert_ne!(hole_rings[0].first(), hole_rings[1].first());
+    assert_five_decimal_coordinates(hole_geometry);
+    let serialized = serde_json::to_string(hole_geometry).expect("serialize geometry");
+    assert!(serialized.contains("15.12346"), "{serialized}");
+    assert!(serialized.contains("52.98765"), "{serialized}");
+    assert!(!serialized.contains("15.123456789"), "{serialized}");
+
+    let level2 = get_json_uri(
+        &app,
+        &format!("{REGIONS}?level=2&region=0401"),
+        &jar,
+        IP_GEOMETRY,
+    )
+    .await;
+    assert_eq!(feature_codes(&level2), ["0401"]);
+    let dense = feature(&level2, "0401");
+    assert_feature(dense, "gęsty powiat", 0, 0, 0);
+    let dense_geometry = &dense["geometry"];
+    assert_five_decimal_coordinates(dense_geometry);
+    let dense_vertices: usize = rings(dense_geometry).iter().map(|ring| ring.len()).sum();
+    assert!(
+        (4..=200).contains(&dense_vertices),
+        "dense polygon must be simplified, got {dense_vertices} vertices"
+    );
+    let dense_bytes = serde_json::to_vec(&level2).expect("serialize dense response");
+    assert!(
+        dense_bytes.len() < 200_000,
+        "dense choropleth response must stay bounded, got {} bytes",
+        dense_bytes.len()
     );
 }

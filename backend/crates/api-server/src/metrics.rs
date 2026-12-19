@@ -31,6 +31,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use metrics::{counter, gauge, histogram};
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -151,6 +152,9 @@ impl GaugeCache {
     /// rollback (negative elapsed) is treated as stale so it cannot pin the
     /// cache indefinitely.
     fn is_fresh(&self, now: DateTime<Utc>) -> bool {
+        // A clock rollback (negative elapsed) is stale here; the refresh path
+        // then clamps its effective timestamp to the monotonic max of `now`
+        // and the last attempt so concurrent stale scrapes cannot regress it.
         let Ok(last) = self.last_attempt.lock() else {
             return true;
         };
@@ -165,6 +169,10 @@ impl GaugeCache {
         if let Ok(mut last) = self.last_attempt.lock() {
             *last = Some(now);
         }
+    }
+
+    fn latest_attempt(&self) -> Option<DateTime<Utc>> {
+        self.last_attempt.lock().ok().and_then(|last| *last)
     }
 }
 
@@ -218,30 +226,48 @@ impl MetricsState {
     /// running queries so a database outage does not turn every scrape into a
     /// fresh burst of failing queries.
     pub async fn refresh_gauges_if_stale(&self, pool: &PgPool, now: DateTime<Utc>) {
+        self.refresh_gauges_with(now, |effective_now| async move {
+            refresh_gauges_at(pool, effective_now).await
+        })
+        .await;
+    }
+
+    async fn refresh_gauges_with<F, Fut>(&self, now: DateTime<Utc>, refresh: F)
+    where
+        F: FnOnce(DateTime<Utc>) -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         if !self.gauge_refresh_enabled || self.gauge_cache.is_fresh(now) {
             return;
         }
         let _guard = self.gauge_cache.refresh_lock.lock().await;
-        // Re-check after waiting: a concurrent scrape may have refreshed while
-        // this call waited for the refresh lock.
-        if self.gauge_cache.is_fresh(now) {
+        // Re-check after waiting with a monotonic timestamp: a concurrent
+        // scrape may have refreshed at a newer time while this call waited
+        // behind the lock, and an older captured clock must not trigger a
+        // duplicate query burst or move the cache timestamp backwards.
+        let effective_now = self
+            .gauge_cache
+            .latest_attempt()
+            .map_or(now, |last| last.max(now));
+        if self.gauge_cache.is_fresh(effective_now) {
             return;
         }
-        self.gauge_cache.mark_attempt(now);
-        refresh_gauges_at(pool, now).await;
+        self.gauge_cache.mark_attempt(effective_now);
+        refresh(effective_now).await;
     }
 }
 
-/// Constant-time byte comparison used for bearer-token verification.
-/// Both inputs are folded over the longer length and the length difference is
-/// part of the result, so unequal lengths do not short-circuit early.
+/// Constant-time token comparison used for bearer-token verification.
+///
+/// Both inputs are hashed to fixed-size SHA-256 digests before folding over
+/// exactly 32 bytes, so comparison work does not depend on input lengths or
+/// leak the expected token length via early exit.
 pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    let max_len = left.len().max(right.len());
-    let mut difference = left.len() ^ right.len();
-    for index in 0..max_len {
-        let left_byte = left.get(index).copied().unwrap_or(0);
-        let right_byte = right.get(index).copied().unwrap_or(0);
-        difference |= usize::from(left_byte ^ right_byte);
+    let left_digest = Sha256::digest(left);
+    let right_digest = Sha256::digest(right);
+    let mut difference = 0u8;
+    for (left_byte, right_byte) in left_digest.iter().zip(right_digest.iter()) {
+        difference |= left_byte ^ right_byte;
     }
     difference == 0
 }
@@ -547,10 +573,11 @@ async fn refresh_ingest_gauges(pool: &PgPool, now: DateTime<Utc>) {
     let rows = match sqlx::query_as::<_, IngestStatusRow>(
         "SELECT status, count(*) AS runs
          FROM ingest_runs
-         WHERE started_at >= $1::timestamptz - INTERVAL '24 hours'
+         WHERE started_at >= $1::timestamptz - ($2::bigint * INTERVAL '1 hour')
          GROUP BY status",
     )
     .bind(now)
+    .bind(crate::db::slo::INGEST_WINDOW_HOURS)
     .fetch_all(pool)
     .await
     {
@@ -725,6 +752,66 @@ mod tests {
         assert_eq!(
             normalized_method(&Method::from_bytes(b"BREW").expect("method")),
             "OTHER"
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_older_timestamp_does_not_refresh_behind_newer_scrape() {
+        use chrono::TimeZone;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let handle = install_recorder().expect("install recorder");
+        let state = MetricsState::new(handle);
+        let newer = Utc
+            .with_ymd_and_hms(2026, 12, 18, 12, 0, 5)
+            .single()
+            .expect("timestamp");
+        let older = newer - chrono::Duration::seconds(5);
+
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let first_state = state.clone();
+        let first = tokio::spawn(async move {
+            first_state
+                .refresh_gauges_with(newer, |_at| async move {
+                    let _ = started_tx.send(());
+                    let _ = release_rx.await;
+                })
+                .await;
+        });
+        started_rx.await.expect("first refresh entered");
+
+        let second_calls = Arc::new(AtomicUsize::new(0));
+        let (second_entered_tx, mut second_entered_rx) = tokio::sync::oneshot::channel();
+        let calls = Arc::clone(&second_calls);
+        let second_state = state.clone();
+        let second = tokio::spawn(async move {
+            second_state
+                .refresh_gauges_with(older, |_at| async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    let _ = second_entered_tx.send(());
+                })
+                .await;
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(25), &mut second_entered_rx)
+                .await
+                .is_err(),
+            "older scrape must wait behind the in-flight newer refresh"
+        );
+        release_tx.send(()).expect("release first refresh");
+        first.await.expect("first refresh join");
+        second.await.expect("second refresh join");
+
+        assert_eq!(
+            second_calls.load(Ordering::SeqCst),
+            0,
+            "older concurrent timestamp must not trigger a duplicate refresh"
+        );
+        assert_eq!(
+            state.gauge_cache.latest_attempt(),
+            Some(newer),
+            "older timestamp must not move the cached attempt backwards"
         );
     }
 }

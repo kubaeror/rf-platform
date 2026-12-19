@@ -1379,34 +1379,48 @@ const CURRENT_BTS_SITES_SQL: &str = tile_sql!(
 
 // Wave 5 Mapa 2.0 low-zoom BTS density clusters. The layer is current-only,
 // zoom-gated to 5–9 in `tile()` and gated on BTS_MATCH enabled + approved.
-// Sites are grouped by `floor(lon / cell)` / `floor(lat / cell)` with a
-// zoom-dependent degree cell (0.5° at z5–6, 0.1° at z7–8, 0.01° at z9); the
-// feature sits at the mean coordinate of the sites in its cell. The property
-// set is exactly `count`: operators, keys, raw payloads and other PII never
-// reach the tile. Ordering by count then cell index makes the 3,000-feature
-// cap deterministic.
+// Sites are grouped by stable integer cell keys `floor(lon / cell)` /
+// `floor(lat / cell)` with a zoom-dependent degree cell (0.5° at z5–6, 0.1°
+// at z7–8, 0.01° at z9); the feature sits at the mean coordinate of all sites
+// in its cell. The site prefilter expands the tile bbox/radius by one cell so
+// every tile overlapping a cell sees the same complete cell contents instead
+// of double-counting a split cell with partial counts; the final centroid
+// filter assigns each cluster to the tile containing its mean coordinate.
+// Decimal grid keys use numeric arithmetic so boundary values do not drift
+// between tiles. The property set is exactly `count`: operators, keys, raw
+// payloads and other PII never reach the tile. Ordering by count then cell
+// index makes the 3,000-feature cap deterministic.
 const CURRENT_BTS_CLUSTERS_SQL: &str = tile_sql!(
-    "sites AS ( \
+    "cluster_grid AS ( \
+        SELECT CASE WHEN $1 <= 6 THEN 0.5 \
+                    WHEN $1 <= 8 THEN 0.1 \
+                    ELSE 0.01 END AS size \
+    ), \
+    sites AS ( \
         SELECT ST_X(bs.location::geometry)::float8 AS lon, \
                ST_Y(bs.location::geometry)::float8 AS lat \
         FROM bts_sites bs \
         JOIN source_catalog bts_gate ON bts_gate.key = 'BTS_MATCH' \
          AND bts_gate.enabled AND bts_gate.license_status = 'approved' \
         CROSS JOIN bounds \
+        CROSS JOIN cluster_grid cell \
         WHERE bs.location IS NOT NULL \
-          AND ST_DWithin(bs.location, bounds.center, bounds.radius) \
-          AND ST_Intersects(bs.location::geometry, bounds.geom4326) \
+          AND ST_DWithin( \
+              bs.location, \
+              bounds.center, \
+              bounds.radius + cell.size::float8 * 160000.0 \
+          ) \
+          AND ST_Intersects( \
+              bs.location::geometry, \
+              ST_Expand(bounds.geom4326, cell.size::float8) \
+          ) \
     ), \
     celled AS ( \
-        SELECT floor(s.lon / cell.size)::bigint AS cx, \
-               floor(s.lat / cell.size)::bigint AS cy, \
+        SELECT floor(s.lon::numeric / cell.size)::bigint AS cx, \
+               floor(s.lat::numeric / cell.size)::bigint AS cy, \
                s.lon, s.lat \
         FROM sites s \
-        CROSS JOIN ( \
-            SELECT CASE WHEN $1 <= 6 THEN 0.5 \
-                        WHEN $1 <= 8 THEN 0.1 \
-                        ELSE 0.01 END AS size \
-        ) cell \
+        CROSS JOIN cluster_grid cell \
     ), \
     clustered AS ( \
         SELECT cx, cy, count(*)::int AS count, \

@@ -12,7 +12,7 @@ use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
 use uuid::Uuid;
 
-use super::{push_search_contains, push_search_rank_order, search_term};
+use super::{push_search_contains, push_search_rank_order};
 use crate::error::ApiError;
 use crate::models::{
     ChannelSummary, GeoPoint, HistoryItem, Page, SourceSummary, StationDetail, StationSummary,
@@ -112,11 +112,15 @@ fn push_station_search_order(
     if filters.rank_by_relevance
         && let Some(q) = filters.q.as_deref()
     {
-        let term = search_term(q);
+        let rank_expr = if filters.extended_q {
+            SEARCH_EXPR
+        } else {
+            BASE_SEARCH_EXPR
+        };
         push_search_rank_order(
             builder,
-            SEARCH_EXPR,
-            &term,
+            rank_expr,
+            q,
             "s.station_name COLLATE \"pl-PL-x-icu\"",
             id_column,
         );
@@ -156,6 +160,9 @@ const SUMMARY_COLUMNS: &str = "\
 /// `COALESCE` order and `rf_unaccent(lower(...))` wrapper identical to the
 /// index definition so the trigram GIN index can serve the search predicate.
 const SEARCH_EXPR: &str = "rf_unaccent(lower(coalesce(s.station_name,'') || ' ' || coalesce(s.callsign,'') || ' ' || coalesce(s.location_name,'') || ' ' || coalesce(s.permit_number,'')))";
+/// Relevance expression for the non-extended station list (which does not
+/// project `permit_number`), matching the three base summary fields.
+const BASE_SEARCH_EXPR: &str = "rf_unaccent(lower(coalesce(s.station_name,'') || ' ' || coalesce(s.callsign,'') || ' ' || coalesce(s.location_name,'')))";
 const OPERATOR_SEARCH_EXPR: &str = "rf_unaccent(lower(coalesce(o.name,'')))";
 
 const DETAIL_COLUMNS: &str = "\
@@ -623,11 +630,10 @@ pub async fn list_station_history(
 
 fn current_summary_query(filters: &StationFilters) -> QueryBuilder<Postgres> {
     if let Some(q) = filters.q.as_deref().filter(|_| filters.extended_q) {
-        let term = search_term(q);
         let mut builder = QueryBuilder::new("SELECT * FROM (");
-        push_station_search_branch(&mut builder, filters, &term, true, false);
+        push_station_search_branch(&mut builder, filters, q, true, false);
         builder.push(" UNION ");
-        push_station_search_branch(&mut builder, filters, &term, true, true);
+        push_station_search_branch(&mut builder, filters, q, true, true);
         builder.push(") s");
         return builder;
     }
@@ -640,11 +646,10 @@ fn current_summary_query(filters: &StationFilters) -> QueryBuilder<Postgres> {
 
 fn current_count_query(filters: &StationFilters) -> QueryBuilder<Postgres> {
     if let Some(q) = filters.q.as_deref().filter(|_| filters.extended_q) {
-        let term = search_term(q);
         let mut builder = QueryBuilder::new("SELECT count(*) FROM (");
-        push_station_search_branch(&mut builder, filters, &term, false, false);
+        push_station_search_branch(&mut builder, filters, q, false, false);
         builder.push(" UNION ");
-        push_station_search_branch(&mut builder, filters, &term, false, true);
+        push_station_search_branch(&mut builder, filters, q, false, true);
         builder.push(") counted");
         return builder;
     }
@@ -655,7 +660,9 @@ fn current_count_query(filters: &StationFilters) -> QueryBuilder<Postgres> {
 
 /// One arm of the unified-search station query. The indexed expression arm is
 /// separate from the operator-name arm so PostgreSQL can use
-/// `stations_search_trgm_idx` without an unindexed `OR` branch.
+/// `stations_search_trgm_idx` without an unindexed `OR` branch. The extra
+/// `permit_number` projection is added only when extended relevance ranking
+/// needs `SEARCH_EXPR` in the outer `ORDER BY`.
 fn push_station_search_branch(
     builder: &mut QueryBuilder<Postgres>,
     filters: &StationFilters,
@@ -667,7 +674,9 @@ fn push_station_search_branch(
     if include_summary {
         builder.push(", ");
         builder.push(SUMMARY_COLUMNS);
-        builder.push(", s.permit_number");
+        if filters.rank_by_relevance {
+            builder.push(", s.permit_number");
+        }
     }
     builder.push(" FROM stations s WHERE TRUE");
     push_summary_non_q_filters(builder, filters);
@@ -778,12 +787,11 @@ fn push_envelope(builder: &mut QueryBuilder<Postgres>, bbox: Bbox) {
 /// itself index-backed.
 fn push_summary_filters(builder: &mut QueryBuilder<Postgres>, filters: &StationFilters) {
     if let Some(q) = filters.q.as_deref() {
-        let term = search_term(q);
         builder.push(" AND (");
         if filters.extended_q {
-            push_search_contains(builder, SEARCH_EXPR, &term);
+            push_search_contains(builder, SEARCH_EXPR, q);
             builder.push(" OR ");
-            push_operator_match(builder, &term);
+            push_operator_match(builder, q);
         } else {
             for (index, expr) in [
                 "rf_unaccent(lower(coalesce(s.station_name,'')))",
@@ -796,7 +804,7 @@ fn push_summary_filters(builder: &mut QueryBuilder<Postgres>, filters: &StationF
                 if index > 0 {
                     builder.push(" OR ");
                 }
-                push_search_contains(builder, expr, &term);
+                push_search_contains(builder, expr, q);
             }
         }
         builder.push(")");
@@ -937,6 +945,62 @@ mod tests {
                 "{sort:?}"
             );
         }
+    }
+
+    #[test]
+    fn rank_by_relevance_and_extended_search_match_projected_columns() {
+        let base = StationFilters {
+            q: Some("alpha".to_string()),
+            ..StationFilters::default()
+        };
+
+        // Non-extended relevance ranking must not reference or project the
+        // extended permit number column.
+        let mut filters = StationFilters {
+            rank_by_relevance: true,
+            ..base.clone()
+        };
+        let mut query = current_summary_query(&filters);
+        push_station_search_order(&mut query, &filters, "s.id");
+        let sql = query.sql().as_str().to_string();
+        assert!(
+            !sql.contains("permit_number"),
+            "non-extended ranked query must not require permit_number: {sql}"
+        );
+        assert!(sql.contains(BASE_SEARCH_EXPR), "{sql}");
+
+        // Extended search without relevance ordering does not need the extra
+        // projection solely for the outer ORDER BY.
+        filters = StationFilters {
+            extended_q: true,
+            ..base.clone()
+        };
+        let sql = current_summary_query(&filters).sql().as_str().to_string();
+        assert!(
+            !sql.contains(", s.permit_number"),
+            "unranked extended query must not project unused permit_number: {sql}"
+        );
+
+        // Extended relevance ranking projects permit_number in both UNION arms
+        // and uses the indexed SEARCH_EXPR in the outer ORDER BY.
+        filters = StationFilters {
+            extended_q: true,
+            rank_by_relevance: true,
+            ..base
+        };
+        let mut query = current_summary_query(&filters);
+        push_station_search_order(&mut query, &filters, "s.id");
+        let sql = query.sql().as_str().to_string();
+        assert_eq!(
+            sql.matches(", s.permit_number").count(),
+            2,
+            "both UNION arms must project permit_number for extended ranking: {sql}"
+        );
+        let order = &sql[sql.rfind(" ORDER BY ").expect("order by")..];
+        assert!(
+            order.contains(SEARCH_EXPR),
+            "extended ranking must order by the indexed expression: {order}"
+        );
     }
 
     #[test]

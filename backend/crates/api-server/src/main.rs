@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use api_server::auth::password::validate_password;
 use api_server::request_log::{
-    RequestLogHandle, WRITER_BATCH_SIZE, WRITER_FLUSH_INTERVAL, run_request_log_pruner,
-    run_request_log_writer,
+    RequestLogHandle, WRITER_BATCH_SIZE, WRITER_FLUSH_INTERVAL, WRITER_SHUTDOWN_TIMEOUT,
+    run_request_log_pruner, run_request_log_writer, shutdown_request_log_writer,
 };
 use api_server::{ApiConfig, AppState, app, hash_password};
 use clap::{Parser, Subcommand};
@@ -151,13 +151,13 @@ async fn serve() -> anyhow::Result<()> {
     // The SSE stream is fed by one process-lifetime PostgreSQL listener. It
     // reconnects with backoff on database errors; tests construct app() without
     // spawning it so they never touch the shared database.
-    let _alert_listener = api_server::events::spawn_alert_listener(
+    let alert_listener = api_server::events::spawn_alert_listener(
         state.config.database_url.clone(),
         state.events.clone(),
     );
-    let _request_log_writer = request_log_writer;
-    let _request_log_pruner = request_log_pruner;
-    let _metrics_gauges = state
+    let mut request_log_writer = request_log_writer;
+    let mut request_log_pruner = request_log_pruner;
+    let metrics_gauges = state
         .metrics
         .as_ref()
         .map(|_| api_server::metrics::spawn_gauge_updater(state.clone()));
@@ -169,13 +169,35 @@ async fn serve() -> anyhow::Result<()> {
         "api-server listening on {bind}"
     );
 
-    axum::serve(
+    let router = app(state.clone());
+    let serve_result = axum::serve(
         listener,
-        app(state).into_make_service_with_connect_info::<SocketAddr>(),
+        router.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown_signal())
-    .await?;
+    .await;
 
+    // Shutdown order matters for the final request-log flush: stop the gauge
+    // updater (which holds an AppState clone) and drop the local state/router
+    // sender clones so the writer's channel closes and it flushes its final
+    // batch. The writer join is bounded; the pruner is aborted. The alert
+    // listener is also stopped before the process exits.
+    if let Some(gauges) = metrics_gauges {
+        gauges.abort();
+        let _ = gauges.await;
+    }
+    drop(state);
+    let _ = shutdown_request_log_writer(&mut request_log_writer, WRITER_SHUTDOWN_TIMEOUT).await;
+    if let Some(pruner) = request_log_pruner.take() {
+        pruner.abort();
+        let _ = pruner.await;
+    }
+    if !alert_listener.is_finished() {
+        alert_listener.abort();
+        let _ = alert_listener.await;
+    }
+
+    serve_result?;
     Ok(())
 }
 

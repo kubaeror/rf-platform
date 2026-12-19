@@ -24,8 +24,8 @@ use sqlx::PgPool;
 use sqlx::migrate::Migrator;
 use uuid::Uuid;
 
+use api_server::app;
 use api_server::models::Role;
-use api_server::{app, app as build_app};
 
 use common::{CookieJar, body_json, body_text, login_ok, request, seed_user, send, state};
 
@@ -218,7 +218,7 @@ fn assert_no_private_fields(body: &Value) {
 #[ignore]
 async fn notification_routes_require_auth_and_csrf(pool: PgPool) {
     let state = state(pool);
-    let app = build_app(state.clone());
+    let app = app(state.clone());
     let id = Uuid::new_v4();
     let anonymous = CookieJar::default();
 
@@ -1081,8 +1081,6 @@ async fn notification_migration_backfills_existing_rows_as_read(pool: PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
 async fn notification_center_grants_are_column_level_and_least_privilege(pool: PgPool) {
-    let _ = state(pool.clone());
-
     for role in [
         "rf_api",
         "rf_watchdog",
@@ -1136,15 +1134,9 @@ async fn notification_center_grants_are_column_level_and_least_privilege(pool: P
         "rf_api must not UPDATE other alert_events columns: {updateable_columns:?}"
     );
 
-    // rf_watchdog keeps its alert_events write path (bootstrap owns these
-    // grants in production; the migration must not revoke them).
-    let watchdog_ok: bool = sqlx::query_scalar(
-        "SELECT has_table_privilege('rf_watchdog', 'public.alert_events', 'INSERT')",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("watchdog insert privilege");
-    let _ = watchdog_ok; // Fresh migration-only DBs may not have bootstrapped grants.
+    // rf_watchdog table grants are converged by bootstrap/check-db-roles;
+    // fresh migration-only test databases do not run bootstrap, so this test
+    // asserts only the migration-owned API/backup grants below.
 
     let backup_alert_select: bool = sqlx::query_scalar(
         "SELECT has_table_privilege('rf_backup', 'public.alert_events', 'SELECT')",

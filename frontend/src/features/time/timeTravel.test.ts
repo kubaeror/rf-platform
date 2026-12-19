@@ -213,6 +213,33 @@ describe('useTimePlayback', () => {
     expect(result.current.asOf).toBe('2026-04-01')
   })
 
+  it('keeps playback and interval timing intact across a no-op rerender', () => {
+    const { result, rerender } = renderHook(() =>
+      useControlledPlayback('2026-03-15'),
+    )
+
+    act(() => {
+      result.current.play()
+    })
+    expect(result.current.isPlaying).toBe(true)
+
+    act(() => {
+      vi.advanceTimersByTime(400)
+    })
+    rerender()
+    expect(result.current.isPlaying).toBe(true)
+
+    act(() => {
+      vi.advanceTimersByTime(399)
+    })
+    expect(result.current.asOf).toBe('2026-03-15')
+    act(() => {
+      vi.advanceTimersByTime(1)
+    })
+    expect(result.current.asOf).toBe('2026-03-22')
+    expect(result.current.isPlaying).toBe(true)
+  })
+
   it('clears its interval on unmount', () => {
     const { result, unmount } = renderHook(() => useControlledPlayback('2026-03-15'))
 
@@ -225,7 +252,7 @@ describe('useTimePlayback', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('respects an external isPlaying=false gate', () => {
+  it('respects an external enabled=false gate', () => {
     function useGatedPlayback() {
       const [asOf, setAsOf] = useState<string | null>('2026-03-15')
       return {
@@ -233,7 +260,7 @@ describe('useTimePlayback', () => {
           asOf,
           onChange: setAsOf,
           stepDays: 7,
-          isPlaying: false,
+          enabled: false,
         }),
         asOf,
       }

@@ -9,7 +9,7 @@ use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
 use uuid::Uuid;
 
-use super::{like_pattern, push_search_contains, push_search_rank_order, query_error, search_term};
+use super::{like_pattern, push_search_contains, push_search_rank_order, query_error};
 use crate::db::stations::{Bbox, Pagination};
 use crate::error::ApiError;
 use crate::models::{
@@ -480,8 +480,7 @@ pub async fn list_external_operators(
     push_operator_filters(&mut query, filters);
     if filters.rank_by_relevance {
         if let Some(q) = filters.q.as_deref() {
-            let term = search_term(q);
-            push_search_rank_order(&mut query, OPERATOR_SEARCH_EXPR, &term, "name", "id");
+            push_search_rank_order(&mut query, OPERATOR_SEARCH_EXPR, q, "name", "id");
         } else {
             query.push(" ORDER BY id ASC");
         }
@@ -541,14 +540,7 @@ pub async fn list_equipment(
     push_equipment_filters(&mut query, filters);
     if filters.rank_by_relevance {
         if let Some(q) = filters.q.as_deref() {
-            let term = search_term(q);
-            push_search_rank_order(
-                &mut query,
-                EQUIPMENT_SEARCH_EXPR,
-                &term,
-                "entity_name",
-                "id",
-            );
+            push_search_rank_order(&mut query, EQUIPMENT_SEARCH_EXPR, q, "entity_name", "id");
         } else {
             query.push(" ORDER BY id ASC");
         }
@@ -791,9 +783,8 @@ fn push_operator_filters(query: &mut QueryBuilder<Postgres>, filters: &ExternalO
         query.push_bind(nip);
     }
     if let Some(q) = filters.q.as_deref() {
-        let term = search_term(q);
         query.push(" AND ");
-        push_search_contains(query, OPERATOR_SEARCH_EXPR, &term);
+        push_search_contains(query, OPERATOR_SEARCH_EXPR, q);
     }
 }
 
@@ -815,9 +806,8 @@ fn push_equipment_filters(query: &mut QueryBuilder<Postgres>, filters: &Equipmen
         query.push_bind(status);
     }
     if let Some(q) = filters.q.as_deref() {
-        let term = search_term(q);
         query.push(" AND ");
-        push_search_contains(query, EQUIPMENT_SEARCH_EXPR, &term);
+        push_search_contains(query, EQUIPMENT_SEARCH_EXPR, q);
     }
 }
 

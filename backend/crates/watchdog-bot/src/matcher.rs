@@ -334,9 +334,13 @@ pub fn station_deep_link(public_base_url: &str, station_id: Uuid) -> String {
 }
 
 /// Build the live repeater deep link used by alert bodies.
+///
+/// The colon is percent-encoded consistently with the Atom feed and WebPush
+/// deep links (`URLSearchParams` decodes `%3A` back to the `repeater:<id>`
+/// query value).
 pub fn repeater_deep_link(public_base_url: &str, repeater_id: Uuid) -> String {
     format!(
-        "{}/map?live=repeater:{repeater_id}",
+        "{}/map?live=repeater%3A{repeater_id}",
         public_base_url.trim_end_matches('/')
     )
 }
@@ -969,7 +973,7 @@ mod tests {
         );
         assert_eq!(
             repeater_deep_link("https://rf.example", station_id),
-            "https://rf.example/map?live=repeater:00000000-0000-0000-0000-000000000000"
+            "https://rf.example/map?live=repeater%3A00000000-0000-0000-0000-000000000000"
         );
         assert_eq!(format_frequency(145_500_000), "145.500 MHz");
         assert_eq!(status_label("ONLINE"), "Online");
