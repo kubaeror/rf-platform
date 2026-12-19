@@ -18,7 +18,7 @@ use core_models::models::RegistryEntryDraft;
 use crate::archive::{RawArchive, RawFile};
 use crate::bip::{UKE_BIP_LICENSE, UkeBipClient};
 use crate::common::decode_text;
-use crate::dane::Snapshot;
+use crate::dane::{DiscoveryOutcome, Snapshot};
 use crate::drafts::{ParseContext, ParseIssue, ParseResult, ParsedData};
 use crate::error::{IngestError, Result};
 use crate::pdf;
@@ -43,13 +43,34 @@ const MHZ: i64 = 1_000_000;
 const GHZ: i64 = 1_000_000_000;
 
 /// Discovers the four UKE registry snapshots on the BIP page.
-pub async fn discover(ctx: &IngestContext) -> Result<Vec<Snapshot>> {
-    Ok(UkeBipClient::new()
-        .discover(&ctx.http)
+pub async fn discover(ctx: &IngestContext) -> Result<DiscoveryOutcome> {
+    let client = bip_client(ctx);
+    match client.discover_cached(&ctx.http, true).await? {
+        DiscoveryOutcome::Snapshots(snapshots) => Ok(DiscoveryOutcome::Snapshots(
+            snapshots
+                .into_iter()
+                .filter(|snapshot| REGISTRY_DATASETS.contains(&snapshot.dataset_id.as_str()))
+                .collect(),
+        )),
+        DiscoveryOutcome::NotModified => Ok(DiscoveryOutcome::NotModified),
+    }
+}
+
+/// Unconditional discovery fallback after an unmapped 304.
+pub async fn discover_fresh(ctx: &IngestContext) -> Result<Vec<Snapshot>> {
+    Ok(bip_client(ctx)
+        .discover_fresh(&ctx.http)
         .await?
         .into_iter()
         .filter(|snapshot| REGISTRY_DATASETS.contains(&snapshot.dataset_id.as_str()))
         .collect())
+}
+
+fn bip_client(ctx: &IngestContext) -> UkeBipClient {
+    match &ctx.config.uke_bip_page_url {
+        Some(url) => UkeBipClient::with_page_url(url.clone()),
+        None => UkeBipClient::new(),
+    }
 }
 
 /// Parses the registry PDF (or text) entry in a snapshot archive.

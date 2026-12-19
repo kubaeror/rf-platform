@@ -7,11 +7,15 @@
 //! handled by the source-specific parsers.
 
 use chrono::{Datelike, NaiveDate, Utc};
+use fetch_runtime::ErrorStatus;
 use scraper::{Html, Selector};
 
-use crate::dane::Snapshot;
+use crate::dane::{DiscoveryOutcome, Snapshot};
 use crate::error::{IngestError, Result};
-use crate::http::HttpClient;
+use crate::http::{
+    BIP_SHARED_SOURCE_KEY, CacheMeta, CachedBytes, HttpClient, UKE_BIP_DATASET_KEY,
+    bip_request_key, decode_text, plk_request_key, stable_short_hash,
+};
 use crate::sources::Source;
 
 /// UKE BIP page listing the airport and registry documents.
@@ -66,8 +70,72 @@ impl UkeBipClient {
     /// one snapshot per dataset. Documents without a parseable date fall back
     /// to the current UTC date.
     pub async fn discover(&self, http: &HttpClient) -> Result<Vec<Snapshot>> {
-        let html = http.get_text(&self.page_url).await?;
-        discover_bip_from_html(&self.page_url, &html, Utc::now().date_naive())
+        match self.discover_cached(http, true).await? {
+            DiscoveryOutcome::Snapshots(snapshots) => Ok(snapshots),
+            DiscoveryOutcome::NotModified => Ok(Vec::new()),
+        }
+    }
+
+    /// Cache-aware BIP page discovery shared by Airport and Registry.
+    ///
+    /// Both sources use the same `source_key` (`AIRPORT`) and request key
+    /// `bip:UKE_BIP:page:1`, so the second source gets `NOT_MODIFIED` or an
+    /// in-process cached body instead of downloading the page again.
+    pub async fn discover_cached(
+        &self,
+        http: &HttpClient,
+        conditional: bool,
+    ) -> Result<DiscoveryOutcome> {
+        self.discover_inner(http, conditional).await
+    }
+
+    /// Unconditional BIP discovery used as a recovery fallback.
+    pub async fn discover_fresh(&self, http: &HttpClient) -> Result<Vec<Snapshot>> {
+        match self.discover_inner(http, false).await? {
+            DiscoveryOutcome::Snapshots(snapshots) => Ok(snapshots),
+            DiscoveryOutcome::NotModified => Err(IngestError::Http(
+                "UKE BIP returned 304 to an unconditional request".to_string(),
+            )),
+        }
+    }
+
+    async fn discover_inner(
+        &self,
+        http: &HttpClient,
+        conditional: bool,
+    ) -> Result<DiscoveryOutcome> {
+        let request_key = bip_request_key(UKE_BIP_DATASET_KEY, 1);
+        match fetch_page_text(
+            http,
+            BIP_SHARED_SOURCE_KEY,
+            &request_key,
+            &self.page_url,
+            conditional,
+        )
+        .await?
+        {
+            PageFetch::NotModified => Ok(DiscoveryOutcome::NotModified),
+            PageFetch::Body { html, meta } => {
+                let result = discover_bip_from_html(&self.page_url, &html, Utc::now().date_naive());
+                match result {
+                    Ok(snapshots) => {
+                        commit_page(http, meta).await?;
+                        Ok(DiscoveryOutcome::Snapshots(snapshots))
+                    }
+                    Err(error) => {
+                        record_page_parse_error(
+                            http,
+                            BIP_SHARED_SOURCE_KEY,
+                            &request_key,
+                            meta,
+                            "UKE BIP page parse failed",
+                        )
+                        .await?;
+                        Err(error)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -103,28 +171,171 @@ impl PlkClient {
     /// the current UTC date. When the landing page has no attachments, the
     /// client follows the newest year page once.
     pub async fn discover(&self, http: &HttpClient) -> Result<Vec<Snapshot>> {
-        let today = Utc::now().date_naive();
-        let html = http.get_text(&self.page_url).await?;
-        let snapshots = discover_plk_from_html(&self.page_url, &html, today)?;
-        if !snapshots.is_empty() {
-            return Ok(snapshots);
+        match self.discover_cached(http).await? {
+            DiscoveryOutcome::Snapshots(snapshots) => Ok(snapshots),
+            DiscoveryOutcome::NotModified => Ok(Vec::new()),
         }
+    }
+
+    /// Cache-aware PLK discovery: the index and the year page have separate
+    /// stable keys (`plk:index` and `plk:year:YYYY`).
+    pub async fn discover_cached(&self, http: &HttpClient) -> Result<DiscoveryOutcome> {
+        self.discover_inner(http, true).await
+    }
+
+    /// Unconditional PLK discovery used as a recovery fallback.
+    pub async fn discover_fresh(&self, http: &HttpClient) -> Result<Vec<Snapshot>> {
+        match self.discover_inner(http, false).await? {
+            DiscoveryOutcome::Snapshots(snapshots) => Ok(snapshots),
+            DiscoveryOutcome::NotModified => Err(IngestError::Http(
+                "PLK returned 304 to an unconditional request".to_string(),
+            )),
+        }
+    }
+
+    async fn discover_inner(
+        &self,
+        http: &HttpClient,
+        conditional: bool,
+    ) -> Result<DiscoveryOutcome> {
+        const SOURCE_KEY: &str = "PKP";
+        let today = Utc::now().date_naive();
+        let index_key = plk_request_key("index");
+        let html = match fetch_page_text(http, SOURCE_KEY, &index_key, &self.page_url, conditional)
+            .await?
+        {
+            PageFetch::NotModified => return Ok(DiscoveryOutcome::NotModified),
+            PageFetch::Body { html, meta } => {
+                match discover_plk_from_html(&self.page_url, &html, today) {
+                    Ok(snapshots) => {
+                        commit_page(http, meta).await?;
+                        if !snapshots.is_empty() {
+                            return Ok(DiscoveryOutcome::Snapshots(snapshots));
+                        }
+                    }
+                    Err(error) => {
+                        record_page_parse_error(
+                            http,
+                            SOURCE_KEY,
+                            &index_key,
+                            meta,
+                            "PLK index page parse failed",
+                        )
+                        .await?;
+                        return Err(error);
+                    }
+                }
+                html
+            }
+        };
 
         let Some(year_page_url) = newest_plk_year_page_url(&self.page_url, &html) else {
-            return Ok(Vec::new());
+            return Ok(DiscoveryOutcome::Snapshots(Vec::new()));
         };
         if year_page_url == self.page_url {
-            return Ok(Vec::new());
+            return Ok(DiscoveryOutcome::Snapshots(Vec::new()));
         }
 
-        let html = http.get_text(&year_page_url).await?;
-        discover_plk_from_html(&year_page_url, &html, today)
+        let page_key = plk_year_page_key(&year_page_url);
+        let year_key = plk_request_key(&page_key);
+        match fetch_page_text(http, SOURCE_KEY, &year_key, &year_page_url, conditional).await? {
+            PageFetch::NotModified => Ok(DiscoveryOutcome::NotModified),
+            PageFetch::Body { html, meta } => {
+                match discover_plk_from_html(&year_page_url, &html, today) {
+                    Ok(snapshots) => {
+                        commit_page(http, meta).await?;
+                        Ok(DiscoveryOutcome::Snapshots(snapshots))
+                    }
+                    Err(error) => {
+                        record_page_parse_error(
+                            http,
+                            SOURCE_KEY,
+                            &year_key,
+                            meta,
+                            "PLK year page parse failed",
+                        )
+                        .await?;
+                        Err(error)
+                    }
+                }
+            }
+        }
     }
 }
 
 impl Default for PlkClient {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+enum PageFetch {
+    Body {
+        html: String,
+        meta: Option<CacheMeta>,
+    },
+    NotModified,
+}
+
+async fn fetch_page_text(
+    http: &HttpClient,
+    source_key: &str,
+    request_key: &str,
+    url: &str,
+    conditional: bool,
+) -> Result<PageFetch> {
+    match http
+        .get_cached_bytes(source_key, request_key, url, conditional)
+        .await?
+    {
+        CachedBytes::Modified { bytes, meta } => Ok(PageFetch::Body {
+            html: decode_text(&bytes),
+            meta,
+        }),
+        CachedBytes::NotModified { cached_body } => match cached_body {
+            Some(bytes) => Ok(PageFetch::Body {
+                html: decode_text(&bytes),
+                meta: None,
+            }),
+            None => Ok(PageFetch::NotModified),
+        },
+    }
+}
+
+async fn commit_page(http: &HttpClient, meta: Option<CacheMeta>) -> Result<()> {
+    if let Some(meta) = meta {
+        http.commit_cached_success(&meta).await?;
+    }
+    Ok(())
+}
+
+async fn record_page_parse_error(
+    http: &HttpClient,
+    source_key: &str,
+    request_key: &str,
+    meta: Option<CacheMeta>,
+    message: &str,
+) -> Result<()> {
+    match meta {
+        Some(meta) => http.record_processing_error(&meta, message).await,
+        None => {
+            http.record_cache_error(
+                source_key,
+                request_key,
+                ErrorStatus::Error,
+                message,
+                Some(Utc::now() + chrono::Duration::seconds(300)),
+            )
+            .await
+        }
+    }
+}
+
+fn plk_year_page_key(url: &str) -> String {
+    if let Some(year) = year_page_of(url) {
+        format!("year:{year}")
+    } else {
+        format!("page:{}", stable_short_hash(url))
     }
 }
 

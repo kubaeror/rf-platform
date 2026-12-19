@@ -23,6 +23,15 @@ pub struct RawStore {
     store: Arc<dyn ObjectStore>,
 }
 
+/// Outcome of a raw/object PUT with existence dedup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PutOutcome {
+    /// Content-addressed object key.
+    pub key: String,
+    /// Whether the object was actually written (`false` means HEAD found it).
+    pub written: bool,
+}
+
 impl RawStore {
     /// Wrap an existing object store (used by tests).
     pub fn new(store: Arc<dyn ObjectStore>) -> Self {
@@ -61,6 +70,42 @@ impl RawStore {
             .await
             .map_err(|error| IngestError::Storage(format!("failed to put {key}: {error}")))?;
         Ok(key)
+    }
+
+    /// Check whether an object exists using HEAD.
+    pub async fn exists(&self, key: &str) -> Result<bool> {
+        match self.store.head(&Path::from(key)).await {
+            Ok(_) => Ok(true),
+            Err(object_store::Error::NotFound { .. }) => Ok(false),
+            Err(error) => Err(IngestError::Storage(format!(
+                "failed to head {key}: {error}"
+            ))),
+        }
+    }
+
+    /// Store raw bytes unless the content-addressed key already exists.
+    ///
+    /// `force` explicitly repeats the PUT (used by `--force`). On a non-forced
+    /// rerun an existing identical object is not rewritten.
+    pub async fn put_raw_dedup(
+        &self,
+        snapshot: &Snapshot,
+        bytes: Bytes,
+        force: bool,
+    ) -> Result<PutOutcome> {
+        let sha256 = sha256_hex(&bytes);
+        let key = raw_key(snapshot, &sha256);
+        if !force && self.exists(&key).await? {
+            return Ok(PutOutcome {
+                key,
+                written: false,
+            });
+        }
+        self.store
+            .put(&Path::from(key.as_str()), PutPayload::from(bytes))
+            .await
+            .map_err(|error| IngestError::Storage(format!("failed to put {key}: {error}")))?;
+        Ok(PutOutcome { key, written: true })
     }
 
     /// Read a raw object by key.
@@ -107,6 +152,28 @@ impl RawStore {
             .map_err(|error| IngestError::Storage(format!("failed to put {key}: {error}")))?;
 
         Ok(key)
+    }
+
+    /// Store the manifest unless that exact manifest already exists.
+    ///
+    /// Returns `None` when an existing manifest was left untouched and
+    /// `Some(key)` when it was written (or forced).
+    pub async fn put_manifest_dedup(
+        &self,
+        snapshot: &Snapshot,
+        raw_key: &str,
+        sha256: &str,
+        size: u64,
+        content_type: &str,
+        force: bool,
+    ) -> Result<Option<String>> {
+        let key = format!("{raw_key}.manifest.json");
+        if !force && self.exists(&key).await? {
+            return Ok(None);
+        }
+        self.put_manifest(snapshot, raw_key, sha256, size, content_type)
+            .await
+            .map(Some)
     }
 }
 

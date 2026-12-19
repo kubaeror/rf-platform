@@ -9,7 +9,7 @@
 use core_models::enums::SourceType;
 
 use crate::archive::RawArchive;
-use crate::dane::{DaneClient, Snapshot};
+use crate::dane::{DiscoveryOutcome, Snapshot, client_from_context};
 use crate::drafts::{ParseContext, ParseIssue, ParseResult, ParsedData, ParsedStation};
 use crate::error::{IngestError, Result};
 use crate::pipeline::IngestContext;
@@ -20,9 +20,16 @@ use crate::sources::broadcast::{
 };
 
 /// Discovers the newest TV snapshot on dane.gov.pl (dataset `994`).
-pub async fn discover(ctx: &IngestContext) -> Result<Vec<Snapshot>> {
-    DaneClient::new(ctx.http.clone())
-        .discover(Source::BroadcastTv, ctx.config.cutoff, ctx.options.snapshot)
+pub async fn discover(ctx: &IngestContext) -> Result<DiscoveryOutcome> {
+    client_from_context(ctx)
+        .discover_cached(Source::BroadcastTv, ctx.config.cutoff, ctx.options.snapshot)
+        .await
+}
+
+/// Unconditional discovery fallback after an unmapped 304.
+pub async fn discover_fresh(ctx: &IngestContext) -> Result<Vec<Snapshot>> {
+    client_from_context(ctx)
+        .discover_fresh(Source::BroadcastTv, ctx.config.cutoff, ctx.options.snapshot)
         .await
 }
 
