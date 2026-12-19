@@ -65,11 +65,20 @@ fn fixture_batch() -> SnapshotBatch {
 }
 
 fn expected_file_sha256() -> String {
+    expected_file_sha256_with(&[])
+}
+
+fn expected_file_sha256_with(overrides: &[(&str, &[u8])]) -> String {
     let mut lines = String::new();
     let mut names: Vec<&str> = peeringdb::SNAPSHOT_OBJECTS.to_vec();
     names.sort();
     for name in names {
-        let sha = hex::encode(Sha256::digest(fixture(name)));
+        let body = overrides
+            .iter()
+            .find(|(object, _)| *object == name)
+            .map(|(_, bytes)| (*bytes).to_vec())
+            .unwrap_or_else(|| fixture(name));
+        let sha = hex::encode(Sha256::digest(body));
         lines.push_str(&format!("{name}:{sha}\n"));
     }
     hex::encode(Sha256::digest(lines.as_bytes()))
@@ -1065,17 +1074,28 @@ async fn peeringdb_mixed_200_304_updates_only_changed_object_and_preserves_other
         member_after, member_before,
         "304 relations are not rewritten"
     );
-    let runs: Vec<Option<String>> =
-        sqlx::query_scalar("SELECT dataset_version FROM network_import_runs ORDER BY id")
+    let runs: Vec<(Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT dataset_version, file_sha256 FROM network_import_runs ORDER BY id")
             .fetch_all(&pool)
             .await
             .unwrap();
     assert_eq!(
-        runs,
+        runs.iter().map(|row| row.0.clone()).collect::<Vec<_>>(),
         vec![
             Some("1766000000".to_string()),
             Some("1766000100".to_string())
         ]
+    );
+    assert_eq!(
+        runs[0].1.as_deref(),
+        Some(expected_file_sha256().as_str()),
+        "full 200 snapshot digest covers all nine objects"
+    );
+    let expected_mixed = expected_file_sha256_with(&[("fac", fac_v2.as_ref().as_slice())]);
+    assert_eq!(
+        runs[1].1.as_deref(),
+        Some(expected_mixed.as_str()),
+        "mixed 200/304 digest includes changed and cached 304 hashes for all nine objects"
     );
     let cache: Vec<(String, String, Option<String>)> = sqlx::query_as(
         "SELECT request_key, status, etag FROM fetch_cache

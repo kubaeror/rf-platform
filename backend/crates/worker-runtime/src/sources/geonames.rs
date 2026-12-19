@@ -17,7 +17,6 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
-use reqwest::header::USER_AGENT;
 use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
 
@@ -203,24 +202,6 @@ pub fn parse_cities_zip(
     Ok(cities)
 }
 
-async fn source_gate_open(pool: &PgPool) -> Result<bool> {
-    let row: Option<(bool, String, bool, bool)> = sqlx::query_as(
-        "SELECT enabled, license_status, consent_required,
-                (consent_reference IS NOT NULL AND btrim(consent_reference) <> ''
-                 AND consent_date IS NOT NULL)
-         FROM source_catalog WHERE key = $1",
-    )
-    .bind(SOURCE)
-    .fetch_optional(pool)
-    .await?;
-    Ok(match row {
-        Some((enabled, license_status, consent_required, consent_recorded)) => {
-            enabled && license_status == "approved" && (!consent_required || consent_recorded)
-        }
-        None => false,
-    })
-}
-
 async fn load_in_scope_countries(pool: &PgPool) -> Result<HashSet<String>> {
     let codes: Vec<String> = sqlx::query_scalar("SELECT code FROM geo_countries WHERE in_scope")
         .fetch_all(pool)
@@ -233,48 +214,7 @@ async fn load_in_scope_countries(pool: &PgPool) -> Result<HashSet<String>> {
 
 /// Builds the HTTP client with the GeoNames contract timeouts/user agent.
 pub fn build_client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT)
-        .user_agent(USER_AGENT_VALUE)
-        .gzip(true)
-        .http1_only()
-        .build()
-        .context("could not build the GeoNames HTTP client")
-}
-
-fn is_loopback_endpoint(endpoint: &str) -> bool {
-    let Some(rest) = endpoint
-        .strip_prefix("http://")
-        .or_else(|| endpoint.strip_prefix("https://"))
-    else {
-        return false;
-    };
-    rest.starts_with("127.0.0.1:") || rest.starts_with("localhost:") || rest.starts_with("[::1]:")
-}
-
-fn retry_delay(endpoint: &str, attempt: u32) -> Duration {
-    if is_loopback_endpoint(endpoint) {
-        return Duration::ZERO;
-    }
-    fetch_runtime::policy::backoff_delay(
-        attempt,
-        chrono::Duration::from_std(BACKOFF_BASE).unwrap_or_default(),
-        chrono::Duration::from_std(BACKOFF_MAX).unwrap_or_default(),
-    )
-    .to_std()
-    .unwrap_or(BACKOFF_MAX)
-}
-
-async fn record_error(
-    pool: &PgPool,
-    key: &str,
-    now: DateTime<Utc>,
-    status: http_cache::ErrorStatus,
-    message: &str,
-    next_allowed_at: Option<DateTime<Utc>>,
-) {
-    http_cache::log_record_error(pool, SOURCE, key, now, status, message, next_allowed_at).await;
+    http_cache::build_http_client(USER_AGENT_VALUE, CONNECT_TIMEOUT, REQUEST_TIMEOUT)
 }
 
 /// Fetches, validates and imports one GeoNames cities snapshot. The gate is
@@ -286,7 +226,7 @@ pub async fn run_geonames(
     client: &reqwest::Client,
     endpoint: &str,
 ) -> Result<RunStats> {
-    if !source_gate_open(pool).await? {
+    if !http_cache::source_gate_open(pool, SOURCE).await? {
         tracing::info!(source = SOURCE, "source gate blocked");
         return Ok(RunStats::default());
     }
@@ -301,203 +241,37 @@ pub async fn run_geonames(
         tracing::info!("GeoNames request is in cache backoff; skipping fetch");
         return Ok(RunStats::default());
     }
-    let conditional = http_cache::conditional_headers(pool, SOURCE, key).await?;
-    let previous_hash = http_cache::cached_content_sha256(pool, SOURCE, key).await?;
     let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
-    let mut last_error = String::new();
-    let mut last_rate_limited = false;
-    let mut last_next_allowed: Option<DateTime<Utc>> = None;
-
-    for attempt in 0..MAX_ATTEMPTS {
-        http_cache::acquire_request_slot(&cap, pool, SOURCE, key, now).await?;
-        let request = http_cache::apply_conditionals(
-            client.get(endpoint).header(USER_AGENT, USER_AGENT_VALUE),
-            &conditional,
-        );
-        let response = match request.send().await {
-            Ok(response) => response,
-            Err(error) => {
-                last_error = format!(
-                    "GeoNames request failed: {}",
-                    http_cache::without_url_message(&anyhow::Error::new(error))
-                );
-                last_rate_limited = false;
-                last_next_allowed = Some(now + chrono::Duration::seconds(300));
-                if attempt + 1 >= MAX_ATTEMPTS {
-                    break;
-                }
-                let delay = retry_delay(endpoint, attempt);
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
-                }
-                continue;
-            }
-        };
-
-        let status = response.status();
-        if status == reqwest::StatusCode::NOT_MODIFIED {
+    let outcome = http_cache::fetch_conditional(
+        pool,
+        client,
+        &cap,
+        now,
+        http_cache::ConditionalFetch {
+            source_key: SOURCE,
+            label: "GeoNames",
+            request_key: key,
+            url: endpoint,
+            user_agent: USER_AGENT_VALUE,
+            max_body_bytes: MAX_BODY_BYTES,
+            max_attempts: MAX_ATTEMPTS,
+            backoff_base: BACKOFF_BASE,
+            backoff_max: BACKOFF_MAX,
+            max_retry_after_sleep: MAX_RETRY_AFTER_SLEEP,
+            require_prior_for_304: false,
+        },
+    )
+    .await?;
+    let (body, sha256, etag, last_modified) = match outcome {
+        http_cache::FetchOutcome::NotModified { .. } => {
             http_cache::record_not_modified(pool, SOURCE, key, now).await?;
             return Ok(RunStats::default());
         }
-        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            let retry_at = fetch_runtime::policy::parse_retry_after(
-                response
-                    .headers()
-                    .get(reqwest::header::RETRY_AFTER)
-                    .and_then(|value| value.to_str().ok()),
-                now,
-            );
-            last_error = format!("GeoNames request failed: HTTP {status}");
-            last_rate_limited = true;
-            last_next_allowed = Some(retry_at.unwrap_or_else(|| now + chrono::Duration::hours(1)));
-            if attempt + 1 >= MAX_ATTEMPTS {
-                break;
-            }
-            if let Some(retry_at) = retry_at {
-                let delay = (retry_at - now).to_std().unwrap_or(Duration::ZERO);
-                if delay > MAX_RETRY_AFTER_SLEEP {
-                    let message = format!(
-                        "{last_error} (Retry-After {}s; the worker retries hourly)",
-                        delay.as_secs()
-                    );
-                    record_error(
-                        pool,
-                        key,
-                        now,
-                        http_cache::ErrorStatus::RateLimited,
-                        &message,
-                        Some(retry_at),
-                    )
-                    .await;
-                    bail!("{message}");
-                }
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
-                } else {
-                    let delay = retry_delay(endpoint, attempt);
-                    if !delay.is_zero() {
-                        tokio::time::sleep(delay).await;
-                    }
-                }
-            } else {
-                let delay = retry_delay(endpoint, attempt);
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
-                }
-            }
-            continue;
-        }
-        if status.is_server_error() {
-            let retry_at = fetch_runtime::policy::parse_retry_after(
-                response
-                    .headers()
-                    .get(reqwest::header::RETRY_AFTER)
-                    .and_then(|value| value.to_str().ok()),
-                now,
-            );
-            last_error = format!("GeoNames request failed: HTTP {status}");
-            last_rate_limited = false;
-            last_next_allowed =
-                Some(retry_at.unwrap_or_else(|| now + chrono::Duration::seconds(300)));
-            if attempt + 1 >= MAX_ATTEMPTS {
-                break;
-            }
-            if let Some(retry_at) = retry_at {
-                let delay = (retry_at - now).to_std().unwrap_or(Duration::ZERO);
-                if delay > MAX_RETRY_AFTER_SLEEP {
-                    let message = format!("{last_error} (Retry-After {}s)", delay.as_secs());
-                    record_error(
-                        pool,
-                        key,
-                        now,
-                        http_cache::ErrorStatus::Error,
-                        &message,
-                        Some(retry_at),
-                    )
-                    .await;
-                    bail!("{message}");
-                }
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
-                } else {
-                    let delay = retry_delay(endpoint, attempt);
-                    if !delay.is_zero() {
-                        tokio::time::sleep(delay).await;
-                    }
-                }
-            } else {
-                let delay = retry_delay(endpoint, attempt);
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
-                }
-            }
-            continue;
-        }
-        if !status.is_success() {
-            let message = format!("GeoNames request failed: HTTP {status}");
-            record_error(
-                pool,
-                key,
-                now,
-                http_cache::ErrorStatus::Error,
-                &message,
-                Some(now + chrono::Duration::seconds(300)),
-            )
-            .await;
-            bail!("{message}");
-        }
-
-        let (etag, last_modified) = http_cache::response_validators(&response);
-        if response
-            .content_length()
-            .is_some_and(|length| length > MAX_BODY_BYTES)
-        {
-            let message = format!("GeoNames response exceeds the {MAX_BODY_BYTES} byte limit");
-            record_error(
-                pool,
-                key,
-                now,
-                http_cache::ErrorStatus::Error,
-                &message,
-                Some(now + chrono::Duration::seconds(300)),
-            )
-            .await;
-            bail!("{message}");
-        }
-        let body = match response.bytes().await {
-            Ok(bytes) if bytes.len() as u64 <= MAX_BODY_BYTES => bytes.to_vec(),
-            Ok(_) => {
-                let message = format!("GeoNames response exceeds the {MAX_BODY_BYTES} byte limit");
-                record_error(
-                    pool,
-                    key,
-                    now,
-                    http_cache::ErrorStatus::Error,
-                    &message,
-                    Some(now + chrono::Duration::seconds(300)),
-                )
-                .await;
-                bail!("{message}");
-            }
-            Err(error) => {
-                last_error = format!(
-                    "GeoNames body read failed: {}",
-                    http_cache::without_url_message(&anyhow::Error::new(error))
-                );
-                last_rate_limited = false;
-                last_next_allowed = Some(now + chrono::Duration::seconds(300));
-                if attempt + 1 >= MAX_ATTEMPTS {
-                    break;
-                }
-                let delay = retry_delay(endpoint, attempt);
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
-                }
-                continue;
-            }
-        };
-        let sha256 = http_cache::sha256_hex(&body);
-        if previous_hash.as_deref() == Some(sha256.as_str()) {
+        http_cache::FetchOutcome::Unchanged {
+            sha256,
+            etag,
+            last_modified,
+        } => {
             http_cache::record_success(
                 pool,
                 SOURCE,
@@ -510,33 +284,24 @@ pub async fn run_geonames(
             .await?;
             return Ok(RunStats::default());
         }
+        http_cache::FetchOutcome::Fetched {
+            body,
+            sha256,
+            etag,
+            last_modified,
+        } => (body, sha256, etag, last_modified),
+    };
 
-        let cities = match parse_cities_zip(&body, &in_scope) {
-            Ok(cities) => cities,
-            Err(error) => {
-                let message = format!(
-                    "GeoNames snapshot rejected: {}",
-                    http_cache::without_url_message(&error)
-                );
-                record_error(
-                    pool,
-                    key,
-                    now,
-                    http_cache::ErrorStatus::Error,
-                    &message,
-                    Some(now + chrono::Duration::seconds(300)),
-                )
-                .await;
-                bail!("{message}");
-            }
-        };
-        if cities.len() < MIN_RESULTS {
+    let cities = match parse_cities_zip(&body, &in_scope) {
+        Ok(cities) => cities,
+        Err(error) => {
             let message = format!(
-                "GeoNames snapshot has {} cities, below the {MIN_RESULTS}-city minimum",
-                cities.len()
+                "GeoNames snapshot rejected: {}",
+                http_cache::without_url_message(&error)
             );
-            record_error(
+            http_cache::log_record_error(
                 pool,
+                SOURCE,
                 key,
                 now,
                 http_cache::ErrorStatus::Error,
@@ -546,54 +311,60 @@ pub async fn run_geonames(
             .await;
             bail!("{message}");
         }
-        let stats = match run_geonames_with_cities(pool, &cities, now).await {
-            Ok(stats) => stats,
-            Err(error) => {
-                let message = format!(
-                    "GeoNames snapshot sync failed: {}",
-                    http_cache::without_url_message(&error)
-                );
-                record_error(
-                    pool,
-                    key,
-                    now,
-                    http_cache::ErrorStatus::Error,
-                    &message,
-                    Some(now + chrono::Duration::seconds(300)),
-                )
-                .await;
-                return Err(error);
-            }
-        };
-        http_cache::record_success(
+    };
+    if cities.len() < MIN_RESULTS {
+        let message = format!(
+            "GeoNames snapshot has {} cities, below the {MIN_RESULTS}-city minimum",
+            cities.len()
+        );
+        http_cache::log_record_error(
             pool,
             SOURCE,
             key,
             now,
-            etag.as_deref(),
-            last_modified.as_deref(),
-            &sha256,
+            http_cache::ErrorStatus::Error,
+            &message,
+            Some(now + chrono::Duration::seconds(300)),
         )
-        .await?;
-        tracing::info!(
-            seen = stats.seen,
-            changed = stats.changed,
-            "GeoNames cities snapshot upserted"
-        );
-        return Ok(stats);
+        .await;
+        bail!("{message}");
     }
-
-    let message = format!("GeoNames request failed after {MAX_ATTEMPTS} attempts: {last_error}");
-    let status = if last_rate_limited {
-        http_cache::ErrorStatus::RateLimited
-    } else {
-        http_cache::ErrorStatus::Error
+    let stats = match run_geonames_with_cities(pool, &cities, now).await {
+        Ok(stats) => stats,
+        Err(error) => {
+            let message = format!(
+                "GeoNames snapshot sync failed: {}",
+                http_cache::without_url_message(&error)
+            );
+            http_cache::log_record_error(
+                pool,
+                SOURCE,
+                key,
+                now,
+                http_cache::ErrorStatus::Error,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
+            )
+            .await;
+            return Err(error);
+        }
     };
-    let next = last_next_allowed.unwrap_or_else(|| {
-        now + chrono::Duration::seconds(if last_rate_limited { 3600 } else { 300 })
-    });
-    record_error(pool, key, now, status, &message, Some(next)).await;
-    bail!("{message}")
+    http_cache::record_success(
+        pool,
+        SOURCE,
+        key,
+        now,
+        etag.as_deref(),
+        last_modified.as_deref(),
+        &sha256,
+    )
+    .await?;
+    tracing::info!(
+        seen = stats.seen,
+        changed = stats.changed,
+        "GeoNames cities snapshot upserted"
+    );
+    Ok(stats)
 }
 
 /// Upserts the parsed cities and their `PRIMARY`/`HIGH` external refs inside
@@ -709,7 +480,7 @@ pub async fn run_geonames_with_cities(
 /// comes from `source_catalog.bulk_source_url` when configured, otherwise the
 /// official GeoNames zip URL.
 pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats>> {
-    if !source_gate_open(pool).await? {
+    if !http_cache::source_gate_open(pool, SOURCE).await? {
         tracing::info!(source = SOURCE, "source gate blocked");
         return Ok(Some(RunStats::default()));
     }

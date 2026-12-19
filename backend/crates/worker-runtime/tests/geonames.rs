@@ -27,6 +27,7 @@ struct MockReply {
     status: &'static str,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+    declared_length: Option<usize>,
 }
 
 impl MockReply {
@@ -35,6 +36,7 @@ impl MockReply {
             status: "200 OK",
             headers: Vec::new(),
             body,
+            declared_length: None,
         }
     }
 
@@ -43,6 +45,7 @@ impl MockReply {
             status: "304 Not Modified",
             headers: Vec::new(),
             body: Vec::new(),
+            declared_length: None,
         }
     }
 
@@ -51,11 +54,17 @@ impl MockReply {
             status,
             headers: Vec::new(),
             body: Vec::new(),
+            declared_length: None,
         }
     }
 
     fn with_header(mut self, name: &str, value: &str) -> Self {
         self.headers.push((name.to_string(), value.to_string()));
+        self
+    }
+
+    fn with_declared_length(mut self, length: usize) -> Self {
+        self.declared_length = Some(length);
         self
     }
 }
@@ -92,10 +101,10 @@ impl MockHttp {
                     let request = String::from_utf8_lossy(&buffer[..read]).to_string();
                     captured.lock().unwrap().push(request.clone());
                     let reply = handler(&request);
+                    let declared_length = reply.declared_length.unwrap_or(reply.body.len());
                     let mut head = format!(
-                        "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n",
-                        reply.status,
-                        reply.body.len()
+                        "HTTP/1.1 {}\r\nContent-Length: {declared_length}\r\nConnection: close\r\n",
+                        reply.status
                     );
                     for (name, value) in &reply.headers {
                         head.push_str(&format!("{name}: {value}\r\n"));
@@ -785,4 +794,178 @@ async fn geonames_request_cap_exhaustion_records_error(pool: PgPool) {
     .unwrap();
     assert_eq!(row.0, "ERROR");
     assert!(row.1.is_some());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn geonames_transport_and_body_errors_record_error_without_writes_or_soft_delete(
+    pool: PgPool,
+) {
+    // Existing GEONAMES rows prove a failed fetch never writes or soft-deletes.
+    let fetched_at = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 12, 1, 0, 0, 0).unwrap();
+    geonames::run_geonames_with_cities(
+        &pool,
+        &[city("3093133", "Łódź", "PL", 51.7592, 19.4560)],
+        fetched_at,
+    )
+    .await
+    .unwrap();
+    let before_city: (bool, DateTime<Utc>) = sqlx::query_as(
+        "SELECT active, fetched_at FROM network_cities
+         WHERE source_key = 'GEONAMES' AND external_id = '3093133'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let before_ref: (bool, DateTime<Utc>) = sqlx::query_as(
+        "SELECT active, fetched_at FROM network_city_external_refs
+         WHERE source_key = 'GEONAMES' AND external_id = '3093133'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    // Closed loopback port exercises the transport send-error retry/exhaustion branch.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let endpoint =
+        format!("http://127.0.0.1:{closed_port}/cities15000.zip?token=super-secret-value");
+    configure_source(&pool, "GEONAMES", Some(&endpoint), 0, 4).await;
+    let client = reqwest::Client::new();
+    let error = geonames::run_geonames(&pool, &client, &endpoint)
+        .await
+        .expect_err("connection refused exhausts transport retries");
+    let message = error.to_string();
+    assert!(!message.contains("http://"), "URL leaked: {message}");
+    assert!(!message.contains("127.0.0.1"), "host leaked: {message}");
+    assert!(
+        !message.contains("super-secret-value"),
+        "secret leaked: {message}"
+    );
+    let row: (String, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT status, next_allowed_at FROM fetch_cache
+         WHERE source_key = 'GEONAMES' AND request_key = 'geonames:cities15000'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row.0, "ERROR");
+    let next = row.1.expect("future backoff gate is recorded");
+    let now = Utc::now();
+    assert!(next > now, "next_allowed_at must be in the future");
+    let last_error: Option<String> =
+        sqlx::query_scalar("SELECT last_error FROM source_freshness WHERE source_key = 'GEONAMES'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let last_error = last_error.unwrap_or_default();
+    assert!(
+        !last_error.contains("http://"),
+        "freshness URL leaked: {last_error}"
+    );
+    assert!(
+        !last_error.contains("127.0.0.1"),
+        "freshness host leaked: {last_error}"
+    );
+    assert!(
+        !last_error.contains("super-secret-value"),
+        "freshness secret leaked: {last_error}"
+    );
+    let after_city: (bool, DateTime<Utc>) = sqlx::query_as(
+        "SELECT active, fetched_at FROM network_cities
+         WHERE source_key = 'GEONAMES' AND external_id = '3093133'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        after_city, before_city,
+        "transport error never rewrites or soft-deletes"
+    );
+    let after_ref: (bool, DateTime<Utc>) = sqlx::query_as(
+        "SELECT active, fetched_at FROM network_city_external_refs
+         WHERE source_key = 'GEONAMES' AND external_id = '3093133'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(after_ref, before_ref, "transport error never rewrites refs");
+    let cities: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM network_cities WHERE source_key = 'GEONAMES' AND active",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cities, 1);
+
+    // Update the existing ERROR row so the next path is allowed to try again.
+    sqlx::query("DELETE FROM fetch_cache WHERE source_key = 'GEONAMES'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    open_budget_gate(&pool, "GEONAMES").await;
+
+    // A short body with a larger Content-Length exercises body-read retry exhaustion.
+    let mock_short =
+        MockHttp::start(|_| MockReply::ok(vec![1, 2, 3]).with_declared_length(1024)).await;
+    let short_endpoint = format!("{}/cities15000.zip", mock_short.base_url);
+    configure_source(&pool, "GEONAMES", Some(&short_endpoint), 0, 4).await;
+    let error = geonames::run_geonames(&pool, &client, &short_endpoint)
+        .await
+        .expect_err("incomplete body read exhausts retries");
+    assert!(!error.to_string().contains("http://"), "{error}");
+    assert_eq!(mock_short.requests().len(), geonames::MAX_REQUESTS_PER_RUN);
+    let row: (String, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT status, next_allowed_at FROM fetch_cache
+         WHERE source_key = 'GEONAMES' AND request_key = 'geonames:cities15000'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row.0, "ERROR");
+    assert!(row.1.is_some());
+
+    sqlx::query("DELETE FROM fetch_cache WHERE source_key = 'GEONAMES'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    open_budget_gate(&pool, "GEONAMES").await;
+
+    // Declared oversized Content-Length is rejected before body storage.
+    let mock_large = MockHttp::start(|_| {
+        MockReply::ok(Vec::new()).with_declared_length((geonames::MAX_BODY_BYTES + 1) as usize)
+    })
+    .await;
+    let large_endpoint = format!("{}/cities15000.zip", mock_large.base_url);
+    configure_source(&pool, "GEONAMES", Some(&large_endpoint), 0, 4).await;
+    let error = geonames::run_geonames(&pool, &client, &large_endpoint)
+        .await
+        .expect_err("oversized response is fatal");
+    assert!(error.to_string().contains("limit"), "{error}");
+    assert_eq!(
+        mock_large.requests().len(),
+        1,
+        "body limit error is not retried"
+    );
+    let row: (String, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT status, next_allowed_at FROM fetch_cache
+         WHERE source_key = 'GEONAMES' AND request_key = 'geonames:cities15000'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row.0, "ERROR");
+    assert!(row.1.is_some());
+
+    let final_counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM network_cities WHERE source_key = 'GEONAMES' AND active),
+                (SELECT count(*) FROM network_city_external_refs
+                 WHERE source_key = 'GEONAMES' AND active),
+                (SELECT count(*) FROM network_cities WHERE source_key = 'GEONAMES' AND NOT active)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(final_counts, (1, 1, 0));
 }

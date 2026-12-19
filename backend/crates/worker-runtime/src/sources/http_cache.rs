@@ -7,11 +7,12 @@
 
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration as StdDuration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use reqwest::header::{
-    ETAG, HeaderMap, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, RETRY_AFTER,
+    ETAG, HeaderMap, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, RETRY_AFTER, USER_AGENT,
 };
 use reqwest::{RequestBuilder, Response};
 use sha2::{Digest, Sha256};
@@ -155,6 +156,430 @@ pub async fn invalidate_request(pool: &PgPool, source_key: &str, request_key: &s
         .execute(pool)
         .await?;
     Ok(())
+}
+
+/// Matrix source gate: `enabled` + `approved` + consent evidence when required.
+pub async fn source_gate_open(pool: &PgPool, source_key: &str) -> anyhow::Result<bool> {
+    let row: Option<(bool, String, bool, bool)> = sqlx::query_as(
+        "SELECT enabled, license_status, consent_required,
+                (consent_reference IS NOT NULL AND btrim(consent_reference) <> ''
+                 AND consent_date IS NOT NULL)
+         FROM source_catalog WHERE key = $1",
+    )
+    .bind(source_key)
+    .fetch_optional(pool)
+    .await?;
+    Ok(match row {
+        Some((enabled, license_status, consent_required, consent_recorded)) => {
+            enabled && license_status == "approved" && (!consent_required || consent_recorded)
+        }
+        None => false,
+    })
+}
+
+/// Builds the standard worker HTTP client (rustls, gzip auto-decode, HTTP/1.1).
+pub fn build_http_client(
+    user_agent: &str,
+    connect_timeout: StdDuration,
+    request_timeout: StdDuration,
+) -> anyhow::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .connect_timeout(connect_timeout)
+        .timeout(request_timeout)
+        .user_agent(user_agent)
+        .gzip(true)
+        .http1_only()
+        .build()
+        .with_context(|| format!("could not build the HTTP client for {user_agent}"))
+}
+
+/// Request configuration for [`fetch_conditional`]. The caller owns request
+/// keys (stable/redacted), response parsing, durable writes, and success/304
+/// cache recording; the helper owns conditional headers, the per-request cap,
+/// retries/backoff/`Retry-After`, body limits, and error recording.
+pub struct ConditionalFetch<'a> {
+    pub source_key: &'a str,
+    pub label: &'a str,
+    pub request_key: &'a str,
+    pub url: &'a str,
+    pub user_agent: &'a str,
+    pub max_body_bytes: u64,
+    pub max_attempts: u32,
+    pub backoff_base: StdDuration,
+    pub backoff_max: StdDuration,
+    pub max_retry_after_sleep: StdDuration,
+    /// When true, a 304 is an error unless a previous content hash exists.
+    pub require_prior_for_304: bool,
+}
+
+/// Result of one conditional GET after retries/limits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FetchOutcome {
+    NotModified {
+        prior_sha256: Option<String>,
+    },
+    Unchanged {
+        sha256: String,
+        etag: Option<String>,
+        last_modified: Option<String>,
+    },
+    Fetched {
+        body: Vec<u8>,
+        sha256: String,
+        etag: Option<String>,
+        last_modified: Option<String>,
+    },
+}
+
+fn is_loopback_url(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    rest.starts_with("127.0.0.1:") || rest.starts_with("localhost:") || rest.starts_with("[::1]:")
+}
+
+fn retry_delay(url: &str, attempt: u32, base: StdDuration, max: StdDuration) -> StdDuration {
+    if is_loopback_url(url) {
+        return StdDuration::ZERO;
+    }
+    fetch_runtime::policy::backoff_delay(
+        attempt,
+        chrono::Duration::from_std(base).unwrap_or_default(),
+        chrono::Duration::from_std(max).unwrap_or_default(),
+    )
+    .to_std()
+    .unwrap_or(max)
+}
+
+async fn record_fetch_error(
+    pool: &PgPool,
+    source_key: &str,
+    request_key: &str,
+    now: DateTime<Utc>,
+    status: ErrorStatus,
+    message: &str,
+    next_allowed_at: Option<DateTime<Utc>>,
+) {
+    log_record_error(
+        pool,
+        source_key,
+        request_key,
+        now,
+        status,
+        message,
+        next_allowed_at,
+    )
+    .await;
+}
+
+/// Performs one conditional GET with bounded attempts, backoff, 429/5xx
+/// `Retry-After` handling, body-size limits, and redacted error recording on
+/// every transport/HTTP/body failure. The one run-level budget reservation is
+/// the caller's responsibility; every HTTP attempt consumes one request-cap
+/// slot before any network I/O.
+pub async fn fetch_conditional(
+    pool: &PgPool,
+    client: &reqwest::Client,
+    cap: &RequestCap,
+    now: DateTime<Utc>,
+    request: ConditionalFetch<'_>,
+) -> anyhow::Result<FetchOutcome> {
+    let conditional = conditional_headers(pool, request.source_key, request.request_key).await?;
+    let previous_hash =
+        cached_content_sha256(pool, request.source_key, request.request_key).await?;
+    let mut last_error = String::new();
+    let mut last_rate_limited = false;
+    let mut last_next_allowed: Option<DateTime<Utc>> = None;
+
+    for attempt in 0..request.max_attempts {
+        acquire_request_slot(cap, pool, request.source_key, request.request_key, now).await?;
+        let builder = apply_conditionals(
+            client
+                .get(request.url)
+                .header(USER_AGENT, request.user_agent),
+            &conditional,
+        );
+        let response = match builder.send().await {
+            Ok(response) => response,
+            Err(error) => {
+                last_error = format!(
+                    "{} request failed: {}",
+                    request.label,
+                    without_url_message(&anyhow::Error::new(error))
+                );
+                last_rate_limited = false;
+                last_next_allowed = Some(now + chrono::Duration::seconds(300));
+                if attempt + 1 >= request.max_attempts {
+                    break;
+                }
+                let delay = retry_delay(
+                    request.url,
+                    attempt,
+                    request.backoff_base,
+                    request.backoff_max,
+                );
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                continue;
+            }
+        };
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_MODIFIED {
+            if request.require_prior_for_304 && previous_hash.is_none() {
+                let message = format!(
+                    "{} returned 304 without a previous successful snapshot",
+                    request.label
+                );
+                record_fetch_error(
+                    pool,
+                    request.source_key,
+                    request.request_key,
+                    now,
+                    ErrorStatus::Error,
+                    &message,
+                    Some(now + chrono::Duration::seconds(300)),
+                )
+                .await;
+                anyhow::bail!("{message}");
+            }
+            return Ok(FetchOutcome::NotModified {
+                prior_sha256: previous_hash,
+            });
+        }
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            let retry_at = fetch_runtime::policy::parse_retry_after(
+                response
+                    .headers()
+                    .get(RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok()),
+                now,
+            );
+            last_error = format!("{} request failed: HTTP {status}", request.label);
+            last_rate_limited = true;
+            last_next_allowed = Some(retry_at.unwrap_or_else(|| now + chrono::Duration::hours(1)));
+            if attempt + 1 >= request.max_attempts {
+                break;
+            }
+            if let Some(retry_at) = retry_at {
+                let delay = (retry_at - now).to_std().unwrap_or(StdDuration::ZERO);
+                if delay > request.max_retry_after_sleep {
+                    let message = format!("{last_error} (Retry-After {}s)", delay.as_secs());
+                    record_fetch_error(
+                        pool,
+                        request.source_key,
+                        request.request_key,
+                        now,
+                        ErrorStatus::RateLimited,
+                        &message,
+                        Some(retry_at),
+                    )
+                    .await;
+                    anyhow::bail!("{message}");
+                }
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                } else {
+                    let delay = retry_delay(
+                        request.url,
+                        attempt,
+                        request.backoff_base,
+                        request.backoff_max,
+                    );
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                }
+            } else {
+                let delay = retry_delay(
+                    request.url,
+                    attempt,
+                    request.backoff_base,
+                    request.backoff_max,
+                );
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+            }
+            continue;
+        }
+        if status.is_server_error() {
+            let retry_at = fetch_runtime::policy::parse_retry_after(
+                response
+                    .headers()
+                    .get(RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok()),
+                now,
+            );
+            last_error = format!("{} request failed: HTTP {status}", request.label);
+            last_rate_limited = false;
+            last_next_allowed =
+                Some(retry_at.unwrap_or_else(|| now + chrono::Duration::seconds(300)));
+            if attempt + 1 >= request.max_attempts {
+                break;
+            }
+            if let Some(retry_at) = retry_at {
+                let delay = (retry_at - now).to_std().unwrap_or(StdDuration::ZERO);
+                if delay > request.max_retry_after_sleep {
+                    let message = format!("{last_error} (Retry-After {}s)", delay.as_secs());
+                    record_fetch_error(
+                        pool,
+                        request.source_key,
+                        request.request_key,
+                        now,
+                        ErrorStatus::Error,
+                        &message,
+                        Some(retry_at),
+                    )
+                    .await;
+                    anyhow::bail!("{message}");
+                }
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                } else {
+                    let delay = retry_delay(
+                        request.url,
+                        attempt,
+                        request.backoff_base,
+                        request.backoff_max,
+                    );
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                }
+            } else {
+                let delay = retry_delay(
+                    request.url,
+                    attempt,
+                    request.backoff_base,
+                    request.backoff_max,
+                );
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+            }
+            continue;
+        }
+        if !status.is_success() {
+            let message = format!("{} request failed: HTTP {status}", request.label);
+            record_fetch_error(
+                pool,
+                request.source_key,
+                request.request_key,
+                now,
+                ErrorStatus::Error,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
+            )
+            .await;
+            anyhow::bail!("{message}");
+        }
+
+        let (etag, last_modified) = response_validators(&response);
+        if response
+            .content_length()
+            .is_some_and(|length| length > request.max_body_bytes)
+        {
+            let message = format!(
+                "{} response exceeds the {} byte limit",
+                request.label, request.max_body_bytes
+            );
+            record_fetch_error(
+                pool,
+                request.source_key,
+                request.request_key,
+                now,
+                ErrorStatus::Error,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
+            )
+            .await;
+            anyhow::bail!("{message}");
+        }
+        let body = match response.bytes().await {
+            Ok(bytes) if bytes.len() as u64 <= request.max_body_bytes => bytes.to_vec(),
+            Ok(_) => {
+                let message = format!(
+                    "{} response exceeds the {} byte limit",
+                    request.label, request.max_body_bytes
+                );
+                record_fetch_error(
+                    pool,
+                    request.source_key,
+                    request.request_key,
+                    now,
+                    ErrorStatus::Error,
+                    &message,
+                    Some(now + chrono::Duration::seconds(300)),
+                )
+                .await;
+                anyhow::bail!("{message}");
+            }
+            Err(error) => {
+                last_error = format!(
+                    "{} body read failed: {}",
+                    request.label,
+                    without_url_message(&anyhow::Error::new(error))
+                );
+                last_rate_limited = false;
+                last_next_allowed = Some(now + chrono::Duration::seconds(300));
+                if attempt + 1 >= request.max_attempts {
+                    break;
+                }
+                let delay = retry_delay(
+                    request.url,
+                    attempt,
+                    request.backoff_base,
+                    request.backoff_max,
+                );
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                continue;
+            }
+        };
+        let sha256 = sha256_hex(&body);
+        if previous_hash.as_deref() == Some(sha256.as_str()) {
+            return Ok(FetchOutcome::Unchanged {
+                sha256,
+                etag,
+                last_modified,
+            });
+        }
+        return Ok(FetchOutcome::Fetched {
+            body,
+            sha256,
+            etag,
+            last_modified,
+        });
+    }
+
+    let message = format!(
+        "{} request failed after {} attempts: {last_error}",
+        request.label, request.max_attempts
+    );
+    let status = if last_rate_limited {
+        ErrorStatus::RateLimited
+    } else {
+        ErrorStatus::Error
+    };
+    let next = last_next_allowed.unwrap_or_else(|| {
+        now + chrono::Duration::seconds(if last_rate_limited { 3600 } else { 300 })
+    });
+    record_fetch_error(
+        pool,
+        request.source_key,
+        request.request_key,
+        now,
+        status,
+        &message,
+        Some(next),
+    )
+    .await;
+    anyhow::bail!("{message}")
 }
 
 /// Builds a deterministic, redacted key from a source prefix and parts.

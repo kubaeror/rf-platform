@@ -22,7 +22,6 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
-use reqwest::header::USER_AGENT;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
@@ -396,60 +395,12 @@ pub fn parse_snapshot_batch(parts: &SnapshotParts) -> Result<SnapshotBatch> {
 // Gate / HTTP
 // ---------------------------------------------------------------------------
 
-async fn source_gate_open(pool: &PgPool) -> Result<bool> {
-    let row: Option<(bool, String, bool, bool)> = sqlx::query_as(
-        "SELECT enabled, license_status, consent_required,
-                (consent_reference IS NOT NULL AND btrim(consent_reference) <> ''
-                 AND consent_date IS NOT NULL)
-         FROM source_catalog WHERE key = $1",
-    )
-    .bind(SOURCE)
-    .fetch_optional(pool)
-    .await?;
-    Ok(match row {
-        Some((enabled, license_status, consent_required, consent_recorded)) => {
-            enabled && license_status == "approved" && (!consent_required || consent_recorded)
-        }
-        None => false,
-    })
-}
-
 pub fn build_client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT)
-        .user_agent(USER_AGENT_VALUE)
-        .gzip(true)
-        .http1_only()
-        .build()
-        .context("could not build the PeeringDB HTTP client")
+    http_cache::build_http_client(USER_AGENT_VALUE, CONNECT_TIMEOUT, REQUEST_TIMEOUT)
 }
 
 fn object_request_key(object: &str) -> String {
     format!("peeringdb:{object}:0")
-}
-
-fn is_loopback_base(base_url: &str) -> bool {
-    let Some(rest) = base_url
-        .strip_prefix("http://")
-        .or_else(|| base_url.strip_prefix("https://"))
-    else {
-        return false;
-    };
-    rest.starts_with("127.0.0.1:") || rest.starts_with("localhost:") || rest.starts_with("[::1]:")
-}
-
-fn retry_delay(base_url: &str, attempt: u32) -> Duration {
-    if is_loopback_base(base_url) {
-        return Duration::ZERO;
-    }
-    fetch_runtime::policy::backoff_delay(
-        attempt,
-        chrono::Duration::from_std(BACKOFF_BASE).unwrap_or_default(),
-        chrono::Duration::from_std(BACKOFF_MAX).unwrap_or_default(),
-    )
-    .to_std()
-    .unwrap_or(BACKOFF_MAX)
 }
 
 fn object_url(base_url: &str, object: &str) -> String {
@@ -459,6 +410,7 @@ fn object_url(base_url: &str, object: &str) -> String {
 enum FetchResult {
     NotModified {
         key: String,
+        sha256: String,
     },
     Unchanged {
         key: String,
@@ -486,13 +438,6 @@ async fn record_cache_error_awaited(
     http_cache::log_record_error(pool, SOURCE, key, now, status, message, next_allowed_at).await;
 }
 
-fn transport_message(object: &str, error: reqwest::Error) -> String {
-    format!(
-        "PeeringDB {object} request failed: {}",
-        http_cache::without_url_message(&anyhow::Error::new(error))
-    )
-}
-
 async fn fetch_object(
     pool: &PgPool,
     client: &reqwest::Client,
@@ -505,240 +450,58 @@ async fn fetch_object(
     if http_cache::cache_backoff_active(pool, SOURCE, &key, now).await? {
         bail!("PeeringDB {object} request is in cache backoff");
     }
-    let conditional = http_cache::conditional_headers(pool, SOURCE, &key).await?;
-    let previous_hash = http_cache::cached_content_sha256(pool, SOURCE, &key).await?;
+    let label = format!("PeeringDB {object}");
     let url = object_url(base_url, object);
-    let mut last_error = String::new();
-    let mut last_rate_limited = false;
-    let mut last_next_allowed: Option<DateTime<Utc>> = None;
-
-    for attempt in 0..MAX_ATTEMPTS {
-        http_cache::acquire_request_slot(cap, pool, SOURCE, &key, now).await?;
-        let request = http_cache::apply_conditionals(
-            client.get(&url).header(USER_AGENT, USER_AGENT_VALUE),
-            &conditional,
-        );
-        let response = match request.send().await {
-            Ok(response) => response,
-            Err(error) => {
-                last_error = transport_message(object, error);
-                last_rate_limited = false;
-                last_next_allowed = Some(now + chrono::Duration::seconds(300));
-                if attempt + 1 >= MAX_ATTEMPTS {
-                    break;
-                }
-                let delay = retry_delay(base_url, attempt);
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
-                }
-                continue;
-            }
-        };
-        let status = response.status();
-        if status == reqwest::StatusCode::NOT_MODIFIED {
-            if previous_hash.is_none() {
-                let message = format!(
-                    "PeeringDB {object} returned 304 without a previous successful snapshot"
-                );
-                record_cache_error_awaited(
-                    pool,
-                    &key,
-                    now,
-                    http_cache::ErrorStatus::Error,
-                    &message,
-                    Some(now + chrono::Duration::seconds(300)),
-                )
-                .await;
-                bail!("{message}");
-            }
-            return Ok(FetchResult::NotModified { key });
+    let outcome = http_cache::fetch_conditional(
+        pool,
+        client,
+        cap,
+        now,
+        http_cache::ConditionalFetch {
+            source_key: SOURCE,
+            label: &label,
+            request_key: &key,
+            url: &url,
+            user_agent: USER_AGENT_VALUE,
+            max_body_bytes: MAX_BODY_BYTES,
+            max_attempts: MAX_ATTEMPTS,
+            backoff_base: BACKOFF_BASE,
+            backoff_max: BACKOFF_MAX,
+            max_retry_after_sleep: MAX_RETRY_AFTER_SLEEP,
+            require_prior_for_304: true,
+        },
+    )
+    .await?;
+    match outcome {
+        http_cache::FetchOutcome::NotModified { prior_sha256 } => {
+            let Some(sha256) = prior_sha256 else {
+                bail!("PeeringDB {object} returned 304 without a previous successful snapshot");
+            };
+            Ok(FetchResult::NotModified { key, sha256 })
         }
-        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            let retry_at = fetch_runtime::policy::parse_retry_after(
-                response
-                    .headers()
-                    .get(reqwest::header::RETRY_AFTER)
-                    .and_then(|value| value.to_str().ok()),
-                now,
-            );
-            last_error = format!("PeeringDB {object} request failed: HTTP {status}");
-            last_rate_limited = true;
-            last_next_allowed = Some(retry_at.unwrap_or_else(|| now + chrono::Duration::hours(1)));
-            if attempt + 1 >= MAX_ATTEMPTS {
-                break;
-            }
-            if let Some(retry_at) = retry_at {
-                let delay = (retry_at - now).to_std().unwrap_or(Duration::ZERO);
-                if delay > MAX_RETRY_AFTER_SLEEP {
-                    let message = format!("{last_error} (Retry-After {}s)", delay.as_secs());
-                    record_cache_error_awaited(
-                        pool,
-                        &key,
-                        now,
-                        http_cache::ErrorStatus::RateLimited,
-                        &message,
-                        Some(retry_at),
-                    )
-                    .await;
-                    bail!("{message}");
-                }
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
-                } else {
-                    let delay = retry_delay(base_url, attempt);
-                    if !delay.is_zero() {
-                        tokio::time::sleep(delay).await;
-                    }
-                }
-            } else {
-                let delay = retry_delay(base_url, attempt);
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
-                }
-            }
-            continue;
-        }
-        if status.is_server_error() {
-            let retry_at = fetch_runtime::policy::parse_retry_after(
-                response
-                    .headers()
-                    .get(reqwest::header::RETRY_AFTER)
-                    .and_then(|value| value.to_str().ok()),
-                now,
-            );
-            last_error = format!("PeeringDB {object} request failed: HTTP {status}");
-            last_rate_limited = false;
-            last_next_allowed =
-                Some(retry_at.unwrap_or_else(|| now + chrono::Duration::seconds(300)));
-            if attempt + 1 >= MAX_ATTEMPTS {
-                break;
-            }
-            if let Some(retry_at) = retry_at {
-                let delay = (retry_at - now).to_std().unwrap_or(Duration::ZERO);
-                if delay > MAX_RETRY_AFTER_SLEEP {
-                    let message = format!("{last_error} (Retry-After {}s)", delay.as_secs());
-                    record_cache_error_awaited(
-                        pool,
-                        &key,
-                        now,
-                        http_cache::ErrorStatus::Error,
-                        &message,
-                        Some(retry_at),
-                    )
-                    .await;
-                    bail!("{message}");
-                }
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
-                } else {
-                    let delay = retry_delay(base_url, attempt);
-                    if !delay.is_zero() {
-                        tokio::time::sleep(delay).await;
-                    }
-                }
-            } else {
-                let delay = retry_delay(base_url, attempt);
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
-                }
-            }
-            continue;
-        }
-        if !status.is_success() {
-            let message = format!("PeeringDB {object} request failed: HTTP {status}");
-            record_cache_error_awaited(
-                pool,
-                &key,
-                now,
-                http_cache::ErrorStatus::Error,
-                &message,
-                Some(now + chrono::Duration::seconds(300)),
-            )
-            .await;
-            bail!("{message}");
-        }
-
-        let (etag, last_modified) = http_cache::response_validators(&response);
-        if response
-            .content_length()
-            .is_some_and(|length| length > MAX_BODY_BYTES)
-        {
-            let message =
-                format!("PeeringDB {object} response exceeds the {MAX_BODY_BYTES} byte limit");
-            record_cache_error_awaited(
-                pool,
-                &key,
-                now,
-                http_cache::ErrorStatus::Error,
-                &message,
-                Some(now + chrono::Duration::seconds(300)),
-            )
-            .await;
-            bail!("{message}");
-        }
-        let body = match response.bytes().await {
-            Ok(bytes) if bytes.len() as u64 <= MAX_BODY_BYTES => bytes.to_vec(),
-            Ok(_) => {
-                let message =
-                    format!("PeeringDB {object} response exceeds the {MAX_BODY_BYTES} byte limit");
-                record_cache_error_awaited(
-                    pool,
-                    &key,
-                    now,
-                    http_cache::ErrorStatus::Error,
-                    &message,
-                    Some(now + chrono::Duration::seconds(300)),
-                )
-                .await;
-                bail!("{message}");
-            }
-            Err(error) => {
-                last_error = format!(
-                    "PeeringDB {object} body read failed: {}",
-                    http_cache::without_url_message(&anyhow::Error::new(error))
-                );
-                last_rate_limited = false;
-                last_next_allowed = Some(now + chrono::Duration::seconds(300));
-                if attempt + 1 >= MAX_ATTEMPTS {
-                    break;
-                }
-                let delay = retry_delay(base_url, attempt);
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
-                }
-                continue;
-            }
-        };
-        let sha256 = http_cache::sha256_hex(&body);
-        if previous_hash.as_deref() == Some(sha256.as_str()) {
-            return Ok(FetchResult::Unchanged {
-                key,
-                etag,
-                last_modified,
-                sha256,
-            });
-        }
-        return Ok(FetchResult::Changed {
+        http_cache::FetchOutcome::Unchanged {
+            sha256,
+            etag,
+            last_modified,
+        } => Ok(FetchResult::Unchanged {
+            key,
+            etag,
+            last_modified,
+            sha256,
+        }),
+        http_cache::FetchOutcome::Fetched {
+            body,
+            sha256,
+            etag,
+            last_modified,
+        } => Ok(FetchResult::Changed {
             key,
             etag,
             last_modified,
             sha256,
             body,
-        });
+        }),
     }
-
-    let message =
-        format!("PeeringDB {object} request failed after {MAX_ATTEMPTS} attempts: {last_error}");
-    let status = if last_rate_limited {
-        http_cache::ErrorStatus::RateLimited
-    } else {
-        http_cache::ErrorStatus::Error
-    };
-    let next = last_next_allowed.unwrap_or_else(|| {
-        now + chrono::Duration::seconds(if last_rate_limited { 3600 } else { 300 })
-    });
-    record_cache_error_awaited(pool, &key, now, status, &message, Some(next)).await;
-    bail!("{message}")
 }
 
 #[derive(Clone)]
@@ -1967,7 +1730,7 @@ async fn sync_batch(
 /// Applies a complete nine-object snapshot (all objects changed) in one
 /// transaction. The source gate is checked before any write.
 pub async fn run_peeringdb_with_batch(pool: &PgPool, batch: &SnapshotBatch) -> Result<RunStats> {
-    if !source_gate_open(pool).await? {
+    if !http_cache::source_gate_open(pool, SOURCE).await? {
         tracing::info!(source = SOURCE, "source gate blocked");
         return Ok(RunStats::default());
     }
@@ -1982,7 +1745,7 @@ pub async fn run_peeringdb_with_batch(pool: &PgPool, batch: &SnapshotBatch) -> R
 /// mirror export). Reads `{object}-0.json` files only; never falls back to the
 /// PeeringDB API.
 pub async fn run_peeringdb_from_dir(pool: &PgPool, snapshot_dir: &Path) -> Result<RunStats> {
-    if !source_gate_open(pool).await? {
+    if !http_cache::source_gate_open(pool, SOURCE).await? {
         tracing::info!(source = SOURCE, "source gate blocked");
         return Ok(RunStats::default());
     }
@@ -2015,7 +1778,7 @@ pub async fn run_peeringdb(
     client: &reqwest::Client,
     base_url: &str,
 ) -> Result<RunStats> {
-    if !source_gate_open(pool).await? {
+    if !http_cache::source_gate_open(pool, SOURCE).await? {
         tracing::info!(source = SOURCE, "source gate blocked");
         return Ok(RunStats::default());
     }
@@ -2033,7 +1796,8 @@ pub async fn run_peeringdb(
     for object in SNAPSHOT_OBJECTS {
         let fetched = fetch_object(pool, client, base_url, object, now, &cap).await?;
         match fetched {
-            FetchResult::NotModified { key } => {
+            FetchResult::NotModified { key, sha256 } => {
+                batch.digests.push((object.to_string(), sha256));
                 cache_writes.push(CacheWrite::NotModified { key });
             }
             FetchResult::Unchanged {
@@ -2042,6 +1806,7 @@ pub async fn run_peeringdb(
                 last_modified,
                 sha256,
             } => {
+                batch.digests.push((object.to_string(), sha256.clone()));
                 cache_writes.push(CacheWrite::Success {
                     key,
                     etag,
@@ -2207,7 +1972,7 @@ async fn parse_or_record<T: DeserializeOwned>(
 /// snapshot directory when set, otherwise fetches the official snapshot host.
 /// There is no automatic fallback to the PeeringDB API on failure.
 pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats>> {
-    if !source_gate_open(pool).await? {
+    if !http_cache::source_gate_open(pool, SOURCE).await? {
         tracing::info!(source = SOURCE, "source gate blocked");
         return Ok(Some(RunStats::default()));
     }
