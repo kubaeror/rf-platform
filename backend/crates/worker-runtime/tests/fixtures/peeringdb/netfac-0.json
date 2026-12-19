@@ -1,0 +1,32 @@
+{
+  "data": [
+    {
+      "net_id": 100,
+      "fac_id": 10,
+      "status": "ok",
+      "ipaddr4": "192.0.2.10",
+      "notes": "private"
+    },
+    {
+      "net_id": 101,
+      "fac_id": 11,
+      "status": "ok",
+      "ipaddr4": "192.0.2.10"
+    },
+    {
+      "net_id": 101,
+      "fac_id": 10,
+      "status": "ok",
+      "ipaddr4": "192.0.2.10"
+    },
+    {
+      "net_id": 102,
+      "fac_id": 12,
+      "status": "ok",
+      "ipaddr4": "192.0.2.10"
+    }
+  ],
+  "meta": {
+    "generated": 1766000000
+  }
+}

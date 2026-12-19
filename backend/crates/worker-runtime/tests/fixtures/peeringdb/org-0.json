@@ -1,0 +1,79 @@
+{
+  "data": [
+    {
+      "id": 1,
+      "name": "Test Org PL",
+      "country": "PL",
+      "tech_email": "secret@example.test",
+      "sales_email": "sales@example.test",
+      "tech_phone": "+48000",
+      "address1": "21715 Filigree Ct",
+      "address2": "Suite 9",
+      "zipcode": "00-001",
+      "notes": "private notes",
+      "poc": {
+        "email": "secret@example.test"
+      },
+      "website": "https://example.test",
+      "social_media": "@example",
+      "raw": "raw-secret-blob"
+    },
+    {
+      "id": 2,
+      "name": "Test Org DE",
+      "country": "DE",
+      "tech_email": "secret@example.test",
+      "sales_email": "sales@example.test",
+      "tech_phone": "+48000",
+      "address1": "21715 Filigree Ct",
+      "address2": "Suite 9",
+      "zipcode": "00-001",
+      "notes": "private notes",
+      "poc": {
+        "email": "secret@example.test"
+      },
+      "website": "https://example.test",
+      "social_media": "@example",
+      "raw": "raw-secret-blob"
+    },
+    {
+      "id": 3,
+      "name": "US Org",
+      "country": "US",
+      "tech_email": "secret@example.test",
+      "sales_email": "sales@example.test",
+      "tech_phone": "+48000",
+      "address1": "21715 Filigree Ct",
+      "address2": "Suite 9",
+      "zipcode": "00-001",
+      "notes": "private notes",
+      "poc": {
+        "email": "secret@example.test"
+      },
+      "website": "https://example.test",
+      "social_media": "@example",
+      "raw": "raw-secret-blob"
+    },
+    {
+      "id": 4,
+      "name": "Test Carrier Org",
+      "country": "PL",
+      "tech_email": "secret@example.test",
+      "sales_email": "sales@example.test",
+      "tech_phone": "+48000",
+      "address1": "21715 Filigree Ct",
+      "address2": "Suite 9",
+      "zipcode": "00-001",
+      "notes": "private notes",
+      "poc": {
+        "email": "secret@example.test"
+      },
+      "website": "https://example.test",
+      "social_media": "@example",
+      "raw": "raw-secret-blob"
+    }
+  ],
+  "meta": {
+    "generated": 1766000000
+  }
+}

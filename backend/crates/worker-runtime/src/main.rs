@@ -103,6 +103,7 @@ fn parse_source(raw: &str) -> Result<WorkerSource> {
         "c13-atlas" => Ok(WorkerSource::Atlas),
         "opencellid" => Ok(WorkerSource::OpenCellId),
         "geonames-cities-europe" => Ok(WorkerSource::GeonamesCities),
+        "c13-peeringdb" => Ok(WorkerSource::PeeringDb),
         other => anyhow::bail!("unsupported WORKER_SOURCE {other:?}"),
     }
 }
@@ -243,6 +244,16 @@ mod tests {
         assert_eq!(source.worker_name(), "geonames-cities-europe");
         assert_eq!(source.source_key(), "GEONAMES");
         assert_eq!(source.interval().as_secs(), 604_800);
+        assert_eq!(source.retry_interval().as_secs(), 3_600);
+    }
+
+    #[test]
+    fn peeringdb_cli_name_maps_to_the_worker_and_source() {
+        let source = parse_source(" C13-PEERINGDB ").expect("c13-peeringdb is a known source");
+        assert_eq!(source, WorkerSource::PeeringDb);
+        assert_eq!(source.worker_name(), "c13-peeringdb");
+        assert_eq!(source.source_key(), "PEERINGDB");
+        assert_eq!(source.interval().as_secs(), 86_400);
         assert_eq!(source.retry_interval().as_secs(), 3_600);
     }
 

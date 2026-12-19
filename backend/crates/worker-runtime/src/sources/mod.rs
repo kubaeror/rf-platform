@@ -16,6 +16,7 @@ pub mod openaip;
 pub mod opencellid;
 pub mod osm_overpass;
 pub mod ourairports;
+pub mod peeringdb;
 pub mod pzk;
 pub mod radioid;
 pub mod repeaterbook;
