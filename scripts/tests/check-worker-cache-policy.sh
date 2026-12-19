@@ -43,39 +43,151 @@ is_allowlisted() {
   return 1
 }
 
-# Strip whole-line comments before looking for code references so a comment
-# mentioning fetch_runtime cannot satisfy the gate.
-code_lines() {
+# Strip Rust comments (line and nested block comments), string/raw-string and
+# char literals, and #[cfg(test)] sections, so mentions in comments or strings
+# cannot satisfy any policy check.
+sanitized_code() {
   local file="$1"
-  sed '/^#\[cfg(test)\]/,$d' "$file" | grep -Ev '^[[:space:]]*//' || true
+  python3 - "$file" <<'PY'
+import pathlib
+import sys
+
+text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
+lines = text.splitlines(keepends=True)
+cut = len(lines)
+for idx, line in enumerate(lines):
+    if line.lstrip().startswith("#[cfg(test)]"):
+        cut = idx
+        break
+text = "".join(lines[:cut])
+
+out = []
+i = 0
+n = len(text)
+while i < n:
+    ch = text[i]
+    if ch == "/" and i + 1 < n and text[i + 1] == "/":
+        out.append("  ")
+        i += 2
+        while i < n and text[i] != "\n":
+            out.append(" ")
+            i += 1
+        continue
+    if ch == "/" and i + 1 < n and text[i + 1] == "*":
+        depth = 1
+        out.append("  ")
+        i += 2
+        while i < n and depth:
+            if text.startswith("/*", i):
+                depth += 1
+                out.append("  ")
+                i += 2
+            elif text.startswith("*/", i):
+                depth -= 1
+                out.append("  ")
+                i += 2
+            else:
+                out.append("\n" if text[i] == "\n" else " ")
+                i += 1
+        continue
+
+    raw_prefix = 0
+    if ch == "r":
+        raw_prefix = 1
+    elif ch in ("b", "c") and i + 1 < n and text[i + 1] == "r":
+        raw_prefix = 2
+    if raw_prefix:
+        j = i + raw_prefix
+        hashes = 0
+        while j < n and text[j] == "#":
+            hashes += 1
+            j += 1
+        if j < n and text[j] == '"':
+            out.append('""')
+            j += 1
+            closing = '"' + "#" * hashes
+            end = text.find(closing, j)
+            if end == -1:
+                i = n
+            else:
+                i = end + len(closing)
+            continue
+
+    if ch == '"':
+        out.append('""')
+        i += 1
+        while i < n:
+            if text[i] == "\\":
+                i += 2
+                continue
+            if text[i] == '"':
+                i += 1
+                break
+            i += 1
+        continue
+
+    if ch == "'":
+        if i + 1 < n and text[i + 1] == "\\":
+            j = i + 2
+            if j < n:
+                j += 1
+            while j < n and text[j] != "'" and text[j] != "\n":
+                j += 1
+            if j < n and text[j] == "'":
+                out.append("''")
+                i = j + 1
+                continue
+        elif i + 2 < n and text[i + 2] == "'" and text[i + 1] != "\n":
+            out.append("''")
+            i += 3
+            continue
+        out.append(ch)
+        i += 1
+        continue
+
+    out.append(ch)
+    i += 1
+
+sys.stdout.write("".join(out))
+PY
 }
 
-uses_http_client() {
-  local file="$1"
-  code_lines "$file" | grep -E \
-    'reqwest::(Client|ClientBuilder|get|post|put|delete|patch|Request|Response|header|StatusCode|Method|redirect|blocking)|use[[:space:]]+reqwest|ureq::|hyper::|HttpClient|http_client|TcpStream::connect|https?://' >/dev/null
+uses_http_client_code() {
+  local code="$1"
+  printf '%s\n' "$code" | grep -E \
+    'reqwest::(Client|ClientBuilder|get|post|put|delete|patch|Request|Response|header|StatusCode|Method|redirect|blocking)|use[[:space:]]+reqwest|ureq::|hyper::|HttpClient|http_client|TcpStream::connect' >/dev/null
 }
 
-uses_fetch_runtime() {
-  local file="$1"
-  code_lines "$file" | grep -E 'fetch_runtime|fetch_cache' >/dev/null
+uses_fetch_runtime_code() {
+  local code="$1"
+  printf '%s\n' "$code" | grep -E \
+    '(^|[^A-Za-z0-9_])(fetch_runtime::|fetch_cache([^A-Za-z0-9_]|$))' >/dev/null
 }
 
-# Actual invocation of an item from the shared `http_cache` wrapper. Comments
-# and string literals are stripped so merely mentioning the helper is rejected.
-uses_shared_http_cache() {
-  local file="$1"
-  code_lines "$file" \
-    | sed -E 's/"[^"]*"/""/g; s/'"'"'[^'"'"']*'"'"'/'"'"''"'"'/g' \
-    | grep -E 'http_cache::[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(' >/dev/null
+# Actual invocation of a crate-provided shared `http_cache` item. A local
+# `mod http_cache` or a lookalike module such as `my_http_cache::` is rejected.
+uses_shared_http_cache_code() {
+  local code="$1"
+  printf '%s\n' "$code" | grep -E \
+    '(^|[^A-Za-z0-9_])http_cache::[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(' >/dev/null || return 1
+  if printf '%s\n' "$code" | grep -E \
+    '(^|[^A-Za-z0-9_])mod[[:space:]]+http_cache([^A-Za-z0-9_]|$)' >/dev/null; then
+    return 1
+  fi
+  if printf '%s\n' "$code" | grep -E \
+    'crate::sources::http_cache::[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(' >/dev/null; then
+    return 0
+  fi
+  printf '%s\n' "$code" | grep -E \
+    'use[[:space:]]+crate::sources::http_cache([^A-Za-z0-9_]|$)' >/dev/null
 }
 
-# The shared wrapper must exist and itself implement the fetch_runtime /
-# fetch_cache contract (budget, conditional validators, record_*).
-shared_http_cache_helper_valid() {
-  local helper="$1"
-  [[ -f "$helper" ]] || return 1
-  code_lines "$helper" | grep -E     'fetch_runtime::(reserve_budget|conditional_headers|record_success|record_not_modified|record_error)|fetch_cache' >/dev/null
+# The shared wrapper must itself contain non-comment code calling the
+# fetch_runtime budget/conditional/record functions.
+uses_shared_http_cache_helper_code() {
+  local code="$1"
+  printf '%s\n' "$code" | grep -E \
+    '(^|[^A-Za-z0-9_])fetch_runtime::(reserve_budget|conditional_headers|record_success|record_not_modified|record_error)' >/dev/null
 }
 
 check_root() {
@@ -94,8 +206,12 @@ check_root() {
   )
 
   local helper_file="$root/backend/crates/worker-runtime/src/sources/http_cache.rs"
+  local helper_code=""
   local helper_valid=0
-  if shared_http_cache_helper_valid "$helper_file"; then
+  if [[ -f "$helper_file" ]]; then
+    helper_code="$(sanitized_code "$helper_file")"
+  fi
+  if [[ -n "$helper_code" ]] && uses_shared_http_cache_helper_code "$helper_code"; then
     helper_valid=1
   fi
 
@@ -115,8 +231,10 @@ check_root() {
           continue
           ;;
       esac
-      if uses_http_client "$file" && ! uses_fetch_runtime "$file"; then
-        if uses_shared_http_cache "$file"; then
+      local file_code
+      file_code="$(sanitized_code "$file")"
+      if uses_http_client_code "$file_code" && ! uses_fetch_runtime_code "$file_code"; then
+        if uses_shared_http_cache_code "$file_code"; then
           if (( helper_valid == 1 )); then
             continue
           fi
@@ -281,6 +399,107 @@ RS
   fi
   rm -f "$tmp/backend/crates/worker-runtime/src/sources/mention_only.rs"
 
+  # Inline/block comments, strings, fake module names and a local `mod
+  # http_cache` must not satisfy the shared-helper or fetch_runtime checks.
+  local bypass_name bypass_file bypass_output
+  for bypass_name in     inline_comment_http block_comment_http fake_helper_module \
+    local_http_cache_mod inline_fetch_runtime block_fetch_runtime \
+    string_fetch_runtime raw_string_http; do
+    bypass_file="$tmp/backend/crates/worker-runtime/src/sources/$bypass_name.rs"
+    case "$bypass_name" in
+      inline_comment_http)
+        cat >"$bypass_file" <<'RS'
+use reqwest::Client;
+pub fn inline_comment() -> isize {
+    let _ = Client::new(); // http_cache::last_success_at(pool)
+    0
+}
+RS
+        ;;
+      block_comment_http)
+        cat >"$bypass_file" <<'RS'
+use reqwest::Client;
+/* http_cache::last_success_at(pool) */
+pub fn block_comment() -> isize {
+    let _ = Client::new();
+    0
+}
+RS
+        ;;
+      fake_helper_module)
+        cat >"$bypass_file" <<'RS'
+use reqwest::Client;
+use crate::sources::http_cache;
+pub fn fake_helper_module() -> isize {
+    let _ = my_http_cache::last_success_at(0);
+    let _ = Client::new();
+    0
+}
+RS
+        ;;
+      local_http_cache_mod)
+        cat >"$bypass_file" <<'RS'
+use reqwest::Client;
+mod http_cache {
+    pub fn last_success_at(_: i32) {}
+}
+pub fn local_mod() -> isize {
+    http_cache::last_success_at(0);
+    let _ = Client::new();
+    0
+}
+RS
+        ;;
+      inline_fetch_runtime)
+        cat >"$bypass_file" <<'RS'
+use reqwest::Client;
+pub fn inline_fetch_runtime() -> isize {
+    let _ = Client::new(); // fetch_runtime::reserve_budget
+    0
+}
+RS
+        ;;
+      block_fetch_runtime)
+        cat >"$bypass_file" <<'RS'
+use reqwest::Client;
+/* fetch_runtime::reserve_budget */
+pub fn block_fetch_runtime() -> isize {
+    let _ = Client::new();
+    0
+}
+RS
+        ;;
+      string_fetch_runtime)
+        cat >"$bypass_file" <<'RS'
+use reqwest::Client;
+pub fn string_fetch_runtime() -> isize {
+    let _ = "fetch_runtime::reserve_budget";
+    let _ = Client::new();
+    0
+}
+RS
+        ;;
+      raw_string_http)
+        cat >"$bypass_file" <<'RS'
+use reqwest::Client;
+pub fn raw_string_http() -> isize {
+    let _ = r#"http_cache::last_success_at(pool)"#;
+    let _ = Client::new();
+    0
+}
+RS
+        ;;
+    esac
+    if bypass_output="$(check_root "$tmp" 2>&1)"; then
+      echo "self-test failed: bypass fixture $bypass_name.rs was not rejected" >&2
+      failed=1
+    elif [[ "$bypass_output" != *"$bypass_name.rs"* ]]; then
+      echo "self-test failed: bypass rejection did not name $bypass_name.rs: $bypass_output" >&2
+      failed=1
+    fi
+    rm -f "$bypass_file"
+  done
+
   # A shared-helper HTTP module is rejected while the helper file is missing.
   rm -f "$helper_file"
   if bad_output="$(check_root "$tmp" 2>&1)"; then
@@ -305,6 +524,51 @@ RS
     echo "self-test failed: invalid-helper rejection did not name module: $bad_output" >&2
     failed=1
   fi
+  # Helper validity must also ignore inline comments, block comments, strings
+  # and fake module names; a comment/string-only helper is not a cache layer.
+  local helper_mode
+  for helper_mode in inline_comment block_comment string_mention fake_module; do
+    case "$helper_mode" in
+      inline_comment)
+        cat >"$helper_file" <<'RS'
+pub fn cached() -> isize {
+    0
+} // fetch_runtime::reserve_budget
+RS
+        ;;
+      block_comment)
+        cat >"$helper_file" <<'RS'
+/* fetch_runtime::reserve_budget */
+pub fn cached() -> isize {
+    0
+}
+RS
+        ;;
+      string_mention)
+        cat >"$helper_file" <<'RS'
+pub fn cached() -> isize {
+    let _ = "fetch_cache";
+    0
+}
+RS
+        ;;
+      fake_module)
+        cat >"$helper_file" <<'RS'
+pub fn cached() -> isize {
+    let _ = my_fetch_runtime::reserve_budget;
+    0
+}
+RS
+        ;;
+    esac
+    if bad_output="$(check_root "$tmp" 2>&1)"; then
+      echo "self-test failed: invalid helper fixture mode $helper_mode was accepted" >&2
+      failed=1
+    elif [[ "$bad_output" != *"shared_helper_http.rs"* ]]; then
+      echo "self-test failed: invalid helper mode $helper_mode did not name shared module: $bad_output" >&2
+      failed=1
+    fi
+  done
   printf '%s\n' "$helper_content" >"$helper_file"
   if ! check_root "$tmp" >/dev/null 2>&1; then
     echo "self-test failed: restored valid helper fixture was rejected" >&2
