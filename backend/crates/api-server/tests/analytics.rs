@@ -747,6 +747,24 @@ async fn coverage_filters_narrow_every_aggregate_and_keep_freshness_global(pool:
     assert_regions_empty_except(&region14, &[("14", 2, 1)]);
     check_global_freshness(&region14);
 
+    // Four-digit TERYT filters match the county prefix of station teryt codes
+    // and rebucket the static voivodeship rows from the same filtered set.
+    let region1465 = get_json_uri(&app, &format!("{COVERAGE}?region=1465"), &jar, IP_FILTERS).await;
+    assert_eq!(
+        without_generated_at(&region1465),
+        without_generated_at(&region14),
+        "the fixture's Warszawa county rows equal the mazowieckie subset"
+    );
+
+    let region0221 = get_json_uri(&app, &format!("{COVERAGE}?region=0221"), &jar, IP_FILTERS).await;
+    assert_totals(&region0221, 1, 1, 1, 1, 1);
+    assert_quality(&region0221, 0, 0, 0);
+    assert_bands(&region0221, [(0, 0), (1, 1), (0, 0), (0, 0), (0, 0)]);
+    assert_eq!(source_row(&region0221, "SIIS")["stations"], 1);
+    assert_eq!(operator(&region0221, "Operator B")["stations"], 1);
+    assert_regions_empty_except(&region0221, &[("02", 1, 1)]);
+    check_global_freshness(&region0221);
+
     let region_none =
         get_json_uri(&app, &format!("{COVERAGE}?region=none"), &jar, IP_FILTERS).await;
     assert_totals(&region_none, 1, 1, 0, 0, 1);
@@ -956,6 +974,8 @@ async fn analytics_validation_rejects_malformed_filters_months_and_as_of(pool: P
         format!("{COVERAGE}?band=HF&region=1"),
         format!("{COVERAGE}?region=1"),
         format!("{COVERAGE}?region=146"),
+        format!("{COVERAGE}?region=12345"),
+        format!("{COVERAGE}?region=146501"),
         format!("{COVERAGE}?region=NONE"),
         format!("{COVERAGE}?region=14a"),
         format!("{COVERAGE}?operator={}", "x".repeat(256)),
@@ -972,6 +992,7 @@ async fn analytics_validation_rejects_malformed_filters_months_and_as_of(pool: P
         format!("{COVERAGE}?band="),
         format!("{COVERAGE}?band=+"),
         format!("{COVERAGE}?region="),
+        format!("{COVERAGE}?region=1465"),
         format!("{COVERAGE}?operator="),
         format!("{COVERAGE}?source="),
         format!("{COVERAGE}?source=%20%20%20"),

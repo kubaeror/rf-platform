@@ -234,6 +234,33 @@ test.describe('hard viewport overflow coverage', () => {
     issues.expectClean()
   })
 
+  test('analytics county choropleth and BTS section fit at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/analytics')
+    await waitForRouteReady(page, { heading: 'Pokrycie' })
+    await expect(page.getByTestId('bts-analytics-section')).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+
+    await page.getByRole('radio', { name: 'Powiaty' }).click()
+    await expect(
+      page.getByRole('img', { name: /Mapa pokrycia powiatów/ }),
+    ).toBeVisible()
+    const list = page.getByTestId('choropleth-region-list')
+    await list.getByRole('button', { name: /Warszawa/ }).click()
+    await expect(page).toHaveURL(/region=1465/)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
   test('BTS mobile cards fit at 360x800 with fields, keyboard actions and axe', async ({
     page,
   }, testInfo) => {

@@ -127,8 +127,11 @@ export function cachePolicyForApiPath(path: string): OfflineCachePolicy | null {
     return { maxAgeMs: 6 * HOUR_MS }
   }
 
-  // Analytics coverage.
+  // Analytics coverage and derived BTS analytics.
   if (hasPathPrefix(normalized, '/api/v1/analytics/coverage')) {
+    return { maxAgeMs: DAY_MS }
+  }
+  if (normalized === '/api/v1/analytics/bts') {
     return { maxAgeMs: DAY_MS }
   }
 

@@ -831,6 +831,8 @@ pub struct CoverageQuery {
     pub region: Option<String>,
     pub operator: Option<String>,
     pub source: Option<String>,
+    /// Boundary level for `/coverage/regions` (`1` default, `2` counties).
+    pub level: Option<String>,
     /// Current-state endpoint: a present value is rejected with 400.
     pub as_of: Option<String>,
 }
@@ -862,17 +864,22 @@ pub struct CoverageTrendsResponse {
     pub points: Vec<CoverageTrendPoint>,
 }
 
-/// Voivodeship choropleth features over the same filtered coverage set.
+/// Voivodeship or county choropleth features over the same filtered coverage
+/// set.
 #[derive(Debug, Clone, Serialize)]
 pub struct RegionChoroplethResponse {
     pub generated_at: DateTime<Utc>,
+    /// Boundary level: `1` voivodeships, `2` counties (powiaty).
+    pub level: i16,
     pub features: Vec<RegionChoroplethFeature>,
 }
 
-/// One level-1 voivodeship boundary with its filtered coverage counts.
+/// One level-1 voivodeship or level-2 county boundary with filtered coverage
+/// counts.
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct RegionChoroplethFeature {
-    /// Two-digit TERYT voivodeship prefix (e.g. `14`).
+    /// Two-digit voivodeship prefix (level 1) or four-digit county TERYT code
+    /// (level 2, e.g. `1465`).
     pub teryt_code: String,
     pub name: String,
     pub stations: i64,
@@ -880,6 +887,74 @@ pub struct RegionChoroplethFeature {
     pub channels: i64,
     /// Simplified GeoJSON Polygon/MultiPolygon geometry.
     pub geometry: serde_json::Value,
+}
+
+/// Read-only derived BTS analytics snapshot from `bts_sites` and
+/// `bts_site_members`.
+///
+/// `gated` is true when `BTS_MATCH` is disabled or not licence-approved; the
+/// snapshot then carries zero totals, empty lists, and no freshness. The
+/// response never exposes raw source rows.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsAnalyticsResponse {
+    pub generated_at: DateTime<Utc>,
+    pub gated: bool,
+    pub totals: BtsAnalyticsTotals,
+    pub by_operator: Vec<BtsOperatorAnalytics>,
+    pub by_match_state: Vec<BtsMatchStateAnalytics>,
+    pub by_member_source: Vec<BtsMemberSourceAnalytics>,
+    pub by_location_precision: Vec<BtsLocationPrecisionAnalytics>,
+    pub freshness: Option<SourceFreshness>,
+}
+
+/// Derived BTS site and member headline counts.
+#[derive(Debug, Clone, Copy, Default, Serialize, sqlx::FromRow)]
+pub struct BtsAnalyticsTotals {
+    pub sites: i64,
+    pub matched: i64,
+    pub uke_only: i64,
+    pub opencellid_only: i64,
+    pub ambiguous: i64,
+    pub uke_permits: i64,
+    pub opencellid_cells: i64,
+}
+
+/// Top-20 operators by derived site count; `operator_name` matches the UKE
+/// label shown by `/api/v1/bts` and is `null` for cell-only/unknown labels.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct BtsOperatorAnalytics {
+    pub operator_key: String,
+    pub operator_name: Option<String>,
+    pub sites: i64,
+    pub matched: i64,
+}
+
+/// Derived sites grouped by stored `bts_sites.match_state`.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct BtsMatchStateAnalytics {
+    pub match_state: String,
+    pub sites: i64,
+}
+
+/// Derived members grouped by their source key (joined to `source_catalog`).
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct BtsMemberSourceAnalytics {
+    pub source_key: String,
+    pub members: i64,
+}
+
+/// Derived sites grouped by stored `bts_sites.location_precision`.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct BtsLocationPrecisionAnalytics {
+    pub location_precision: String,
+    pub sites: i64,
+}
+
+/// Query parameters accepted by the BTS analytics endpoint.
+#[derive(Debug, Deserialize)]
+pub struct BtsAnalyticsQuery {
+    /// Current-state endpoint: a present value is rejected with 400.
+    pub as_of: Option<String>,
 }
 
 /// One `station_history` row as returned by the history endpoint.

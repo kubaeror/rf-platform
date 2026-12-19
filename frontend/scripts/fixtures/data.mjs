@@ -1519,18 +1519,18 @@ const COVERAGE_FRESHNESS = [
 // Synthetic active UKE station rows whose unfiltered aggregates equal the
 // documented analytics fixture totals (12 stations, 9 geolocated, 20 channels).
 const COVERAGE_STATIONS = [
-  { id: 'cov-01', source: 'RRL', operator: 'Operator A', region: '02', geolocated: true, quality: 'HIGH', channels: ['HF', 'HF', 'UHF'] },
-  { id: 'cov-02', source: 'RRL', operator: 'Operator A', region: '02', geolocated: true, quality: 'HIGH', channels: ['HF'] },
-  { id: 'cov-03', source: 'RRL', operator: 'Operator A', region: '02', geolocated: false, quality: 'UNKNOWN', channels: ['VHF', 'VHF'] },
-  { id: 'cov-04', source: 'RRL', operator: 'Operator A', region: '02', geolocated: true, quality: 'HIGH', channels: ['VHF'] },
-  { id: 'cov-05', source: 'RRL', operator: 'Operator A', region: '14', geolocated: false, quality: 'HIGH', channels: ['VHF'] },
-  { id: 'cov-06', source: 'RRL', operator: 'Operator A', region: '14', geolocated: true, quality: 'MEDIUM', channels: ['VHF', 'VHF'] },
-  { id: 'cov-07', source: 'RRL', operator: 'Operator A', region: '14', geolocated: true, quality: 'HIGH', channels: ['UHF', 'SHF'] },
-  { id: 'cov-08', source: 'RRL', operator: 'Operator A', region: '14', geolocated: true, quality: 'HIGH', channels: ['UHF', 'SHF'] },
-  { id: 'cov-09', source: 'SIIS', operator: 'Operator B', region: '14', geolocated: true, quality: 'HIGH', channels: ['VHF'] },
-  { id: 'cov-10', source: 'SIIS', operator: 'Operator B', region: '14', geolocated: true, quality: 'HIGH', channels: ['VHF', 'UHF'] },
-  { id: 'cov-11', source: 'SIIS', operator: 'Operator B', region: '14', geolocated: true, quality: 'UNKNOWN', channels: ['SHF', 'VHF'] },
-  { id: 'cov-12', source: 'SIIS', operator: null, region: null, geolocated: false, quality: 'HIGH', channels: ['UHF'] },
+  { id: 'cov-01', source: 'RRL', operator: 'Operator A', region: '02', county: '0201', geolocated: true, quality: 'HIGH', channels: ['HF', 'HF', 'UHF'] },
+  { id: 'cov-02', source: 'RRL', operator: 'Operator A', region: '02', county: '0201', geolocated: true, quality: 'HIGH', channels: ['HF'] },
+  { id: 'cov-03', source: 'RRL', operator: 'Operator A', region: '02', county: '0221', geolocated: false, quality: 'UNKNOWN', channels: ['VHF', 'VHF'] },
+  { id: 'cov-04', source: 'RRL', operator: 'Operator A', region: '02', county: '0221', geolocated: true, quality: 'HIGH', channels: ['VHF'] },
+  { id: 'cov-05', source: 'RRL', operator: 'Operator A', region: '14', county: '1401', geolocated: false, quality: 'HIGH', channels: ['VHF'] },
+  { id: 'cov-06', source: 'RRL', operator: 'Operator A', region: '14', county: '1401', geolocated: true, quality: 'MEDIUM', channels: ['VHF', 'VHF'] },
+  { id: 'cov-07', source: 'RRL', operator: 'Operator A', region: '14', county: '1465', geolocated: true, quality: 'HIGH', channels: ['UHF', 'SHF'] },
+  { id: 'cov-08', source: 'RRL', operator: 'Operator A', region: '14', county: '1465', geolocated: true, quality: 'HIGH', channels: ['UHF', 'SHF'] },
+  { id: 'cov-09', source: 'SIIS', operator: 'Operator B', region: '14', county: '1401', geolocated: true, quality: 'HIGH', channels: ['VHF'] },
+  { id: 'cov-10', source: 'SIIS', operator: 'Operator B', region: '14', county: '1465', geolocated: true, quality: 'HIGH', channels: ['VHF', 'UHF'] },
+  { id: 'cov-11', source: 'SIIS', operator: 'Operator B', region: '14', county: '1465', geolocated: true, quality: 'UNKNOWN', channels: ['SHF', 'VHF'] },
+  { id: 'cov-12', source: 'SIIS', operator: null, region: null, county: null, geolocated: false, quality: 'HIGH', channels: ['UHF'] },
 ]
 
 const COVERAGE_BOUNDARIES = [
@@ -1579,6 +1579,81 @@ const COVERAGE_BOUNDARIES = [
   },
 ]
 
+const COVERAGE_COUNTY_BOUNDARIES = [
+  {
+    code: '0201',
+    name: 'wrocławski',
+    geometry: {
+      type: 'MultiPolygon',
+      coordinates: [
+        [
+          [
+            [16.7, 50.9],
+            [17.35, 50.9],
+            [17.35, 51.4],
+            [16.7, 51.4],
+            [16.7, 50.9],
+          ],
+        ],
+      ],
+    },
+  },
+  {
+    code: '0221',
+    name: 'legnicki',
+    geometry: {
+      type: 'MultiPolygon',
+      coordinates: [
+        [
+          [
+            [15.5, 51.0],
+            [16.2, 51.0],
+            [16.2, 51.5],
+            [15.5, 51.5],
+            [15.5, 51.0],
+          ],
+        ],
+      ],
+    },
+  },
+  {
+    code: '1401',
+    name: 'warszawski',
+    geometry: {
+      type: 'MultiPolygon',
+      coordinates: [
+        [
+          [
+            [20.5, 51.8],
+            [20.95, 51.8],
+            [20.95, 52.35],
+            [20.5, 52.35],
+            [20.5, 51.8],
+          ],
+        ],
+      ],
+    },
+  },
+  {
+    code: '1465',
+    name: 'Warszawa',
+    geometry: {
+      type: 'MultiPolygon',
+      coordinates: [
+        [
+          [
+            [20.95, 52.1],
+            [21.3, 52.1],
+            [21.3, 52.4],
+            [20.95, 52.4],
+            [20.95, 52.1],
+          ],
+        ],
+      ],
+    },
+  },
+]
+
 function filteredCoverageStations(filters = {}) {
   const band = filters.band || undefined
   const source = filters.source || undefined
@@ -1593,6 +1668,10 @@ function filteredCoverageStations(filters = {}) {
     if (region) {
       if (region === 'none') {
         if (station.region && COVERAGE_REGION_CODES.has(station.region)) {
+          return false
+        }
+      } else if (region.length === 4) {
+        if (station.county !== region) {
           return false
         }
       } else if (station.region !== region) {
@@ -1614,14 +1693,18 @@ function filteredCoverageStations(filters = {}) {
   }))
 }
 
-/** Filtered voivodeship choropleth features for `/analytics/coverage/regions`. */
-export function coverageRegionsFor(filters = {}) {
+/** Filtered voivodeship (level 1) or county (level 2) choropleth features. */
+export function coverageRegionsFor(filters = {}, level = 1) {
   const stations = filteredCoverageStations(filters)
+  const boundaries =
+    level === 2 ? COVERAGE_COUNTY_BOUNDARIES : COVERAGE_BOUNDARIES
+  const key = level === 2 ? 'county' : 'region'
 
   return {
     generated_at: FIXTURE_NOW,
-    features: COVERAGE_BOUNDARIES.map((boundary) => {
-      const rows = stations.filter((station) => station.region === boundary.code)
+    level: level === 2 ? 2 : 1,
+    features: boundaries.map((boundary) => {
+      const rows = stations.filter((station) => station[key] === boundary.code)
       return {
         teryt_code: boundary.code,
         name: boundary.name,
@@ -1746,6 +1829,45 @@ export function coverageResponseFor(filters = {}) {
 }
 
 export const coverageResponse = coverageResponseFor()
+
+/** Derived BTS analytics snapshot for `/api/v1/analytics/bts`. */
+export const btsAnalytics = {
+  generated_at: FIXTURE_NOW,
+  gated: false,
+  totals: {
+    sites: 3,
+    matched: 1,
+    uke_only: 1,
+    opencellid_only: 1,
+    ambiguous: 0,
+    uke_permits: 3,
+    opencellid_cells: 2,
+  },
+  by_operator: [
+    { operator_key: 'orange', operator_name: 'Orange', sites: 1, matched: 1 },
+    { operator_key: 'play', operator_name: 'Play', sites: 1, matched: 0 },
+    { operator_key: 'plus', operator_name: 'Plus', sites: 1, matched: 0 },
+  ],
+  by_match_state: [
+    { match_state: 'MATCHED', sites: 1 },
+    { match_state: 'OPENCELLID_ONLY', sites: 1 },
+    { match_state: 'UKE_ONLY', sites: 1 },
+  ],
+  by_member_source: [
+    { source_key: 'OPENCELLID', members: 2 },
+    { source_key: 'UKE', members: 3 },
+  ],
+  by_location_precision: [
+    { location_precision: 'ESTIMATED', sites: 1 },
+    { location_precision: 'UKE_PERMIT', sites: 2 },
+  ],
+  freshness: {
+    source: 'BTS_MATCH',
+    data_freshness: 'HOURLY',
+    last_success_at: FIXTURE_NOW,
+    stale: false,
+  },
+}
 
 const TREND_STATIONS = [
   3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 11, 12, 12, 12,

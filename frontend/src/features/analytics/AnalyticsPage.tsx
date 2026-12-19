@@ -35,11 +35,13 @@ import type {
 import { coverageBarPercent, formatCoveragePercent } from './analytics'
 import {
   buildCoverageSearch,
+  coverageRegionLevel,
   emptyCoverageFilters,
   hasCoverageFilters,
   parseCoverageSearch,
   type CoverageFilters as CoverageFilterState,
 } from './analyticsSearch'
+import { BtsAnalyticsSection } from './BtsAnalyticsSection'
 import { CoverageFilters } from './CoverageFilters'
 import { CoverageTrendChart } from './CoverageTrendChart'
 import { RegionChoropleth } from './RegionChoropleth'
@@ -337,11 +339,14 @@ function CoverageContent({
   coverage,
   filters,
   onSelectRegion,
+  onRegionLevelChange,
 }: {
   coverage: CoverageResponse
   filters: CoverageFilterState
   onSelectRegion: (code: string | undefined) => void
+  onRegionLevelChange: (level: 1 | 2) => void
 }) {
+  const regionLevel = coverageRegionLevel(filters)
   const qualityItems: MetricListItem[] = [
     {
       label: 'Stacje bez lokalizacji',
@@ -408,13 +413,21 @@ function CoverageContent({
       </div>
 
       <Section
-        title="Choroplet województw"
-        description="Aktywne stacje lub kanały według województw. Kliknięcie regionu ustawia filtr regionu; lista obok jest dostępną alternatywą klawiaturową."
+        title={
+          regionLevel === 2 ? 'Choroplet powiatów' : 'Choroplet województw'
+        }
+        description={
+          regionLevel === 2
+            ? 'Aktywne stacje lub kanały według powiatów (TERYT 4-cyfrowy, uproszczona geometria). Kliknięcie powiatu ustawia filtr regionu; lista obok jest dostępną alternatywą klawiaturową.'
+            : 'Aktywne stacje lub kanały według województw. Kliknięcie regionu ustawia filtr regionu; lista obok jest dostępną alternatywą klawiaturową.'
+        }
       >
         <RegionChoropleth
           filters={filters}
           selectedRegion={filters.region}
           onSelectRegion={onSelectRegion}
+          level={regionLevel}
+          onLevelChange={onRegionLevelChange}
         />
       </Section>
 
@@ -535,6 +548,19 @@ export function AnalyticsPage() {
     [filters, writeSearch],
   )
 
+  const changeRegionLevel = useCallback(
+    (level: 1 | 2) => {
+      const next: CoverageFilterState = { ...filters }
+      if (level === 2) {
+        next.regionLevel = '2'
+      } else {
+        delete next.regionLevel
+      }
+      writeSearch(next)
+    },
+    [filters, writeSearch],
+  )
+
   const { data, isPending, isFetching, isError, error, refetch } =
     useCoverage(filters)
   const baseCoverage = useCoverageOptions()
@@ -623,6 +649,7 @@ export function AnalyticsPage() {
                 coverage={data}
                 filters={filters}
                 onSelectRegion={selectRegion}
+                onRegionLevelChange={changeRegionLevel}
               />
             ) : hasActiveFilters ? (
               <EmptyState
@@ -640,6 +667,8 @@ export function AnalyticsPage() {
       >
         <CoverageTrendChart />
       </Section>
+
+      <BtsAnalyticsSection />
     </section>
   )
 }

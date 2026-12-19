@@ -1,4 +1,4 @@
-import { fireEvent, screen, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -76,9 +76,11 @@ function makeResponse(
       },
     }),
   ],
+  level: 1 | 2 = 1,
 ): RegionChoroplethResponse {
   return {
     generated_at: '2026-12-14T12:00:00Z',
+    level,
     features,
   }
 }
@@ -344,5 +346,159 @@ describe('RegionChoropleth', () => {
     expect(
       within(list).getByRole('button', { name: /dolnośląskie/ }),
     ).toBeInTheDocument()
+  })
+
+  it('switches to county level, fetches level=2 with filters, and selects a 4-digit code', async () => {
+    const user = userEvent.setup()
+    const onSelectRegion = vi.fn()
+    const onLevelChange = vi.fn()
+    const countyFeature = makeFeature({
+      teryt_code: '1465',
+      name: 'Warszawa',
+      stations: 4,
+      geolocated: 4,
+      channels: 8,
+    })
+    server.use(
+      http.get('/api/v1/analytics/coverage/regions', ({ request }) => {
+        const url = new URL(request.url)
+        regionRequests.push(url)
+        return HttpResponse.json(
+          url.searchParams.get('level') === '2'
+            ? makeResponse([countyFeature], 2)
+            : makeResponse(),
+        )
+      }),
+    )
+
+    renderWithProviders(
+      <RegionChoropleth
+        filters={{ band: 'VHF', region: '1465' }}
+        selectedRegion="1465"
+        onSelectRegion={onSelectRegion}
+        onLevelChange={onLevelChange}
+      />,
+    )
+
+    await screen.findByRole('img', { name: /Mapa pokrycia województw/ })
+    expect(
+      screen.getByRole('radiogroup', { name: 'Poziom choropletu' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('radio', { name: 'Województwa' }),
+    ).toHaveAttribute('aria-checked', 'true')
+
+    await user.click(screen.getByRole('radio', { name: 'Powiaty' }))
+
+    await waitFor(() => {
+      expect(
+        regionRequests.some(
+          (url) =>
+            url.searchParams.get('level') === '2' &&
+            url.searchParams.get('band') === 'VHF' &&
+            url.searchParams.get('region') === '1465',
+        ),
+      ).toBe(true)
+    })
+    expect(onLevelChange).toHaveBeenCalledWith(2)
+    expect(
+      screen.getByRole('radio', { name: 'Powiaty' }),
+    ).toHaveAttribute('aria-checked', 'true')
+    expect(
+      await screen.findByRole('img', { name: /Mapa pokrycia powiatów/ }),
+    ).toBeVisible()
+    const path = screen.getByTestId('choropleth-region-1465')
+    expect(path).toHaveAttribute('fill-rule', 'evenodd')
+    expect(within(path).getByText(/Warszawa/)).toBeInTheDocument()
+
+    const list = screen.getByTestId('choropleth-region-list')
+    expect(list).toHaveAttribute('aria-label', 'Powiaty na mapie')
+    const button = within(list).getByRole('button', { name: /Warszawa/ })
+    expect(button).toHaveAttribute('aria-pressed', 'true')
+    expect(button).toHaveTextContent('4')
+
+    onSelectRegion.mockClear()
+    await user.click(button)
+    expect(onSelectRegion).toHaveBeenCalledWith('1465')
+    fireEvent.click(path)
+    expect(onSelectRegion).toHaveBeenCalledWith('1465')
+
+    await user.click(screen.getByRole('radio', { name: 'Województwa' }))
+    expect(onLevelChange).toHaveBeenLastCalledWith(1)
+  })
+
+  it('supports a controlled level=2 request and reports county boundaries fallback', async () => {
+    server.use(
+      http.get('/api/v1/analytics/coverage/regions', ({ request }) => {
+        const url = new URL(request.url)
+        regionRequests.push(url)
+        return HttpResponse.json(makeResponse([], 2))
+      }),
+    )
+
+    renderWithProviders(
+      <RegionChoropleth level={2} onSelectRegion={vi.fn()} />,
+    )
+
+    expect(
+      await screen.findByText(
+        'Brak granic powiatów w bazie — pokazano tabelę regionów',
+      ),
+    ).toBeInTheDocument()
+    expect(regionRequests).toHaveLength(1)
+    expect(regionRequests[0]?.searchParams.get('level')).toBe('2')
+    expect(
+      screen.queryByTestId('region-choropleth-svg'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('renders a full county set accessibly without recomputing on metric switches', async () => {
+    const user = userEvent.setup()
+    const counties = Array.from({ length: 380 }, (_, index) => {
+      const code = String(1000 + index).padStart(4, '0')
+      const lon = 14 + (index % 20) * 0.1
+      const lat = 49 + Math.floor(index / 20) * 0.1
+      return makeFeature({
+        teryt_code: code,
+        name: `powiat-${index + 1}`,
+        stations: index,
+        geolocated: Math.floor(index / 2),
+        channels: index * 2,
+        geometry: {
+          type: 'Polygon',
+          coordinates: [
+            [
+              [lon, lat],
+              [lon + 0.05, lat],
+              [lon + 0.05, lat + 0.05],
+              [lon, lat + 0.05],
+              [lon, lat],
+            ],
+          ],
+        },
+      })
+    })
+    server.use(
+      http.get('/api/v1/analytics/coverage/regions', () =>
+        HttpResponse.json(makeResponse(counties, 2)),
+      ),
+    )
+
+    renderWithProviders(
+      <RegionChoropleth level={2} onSelectRegion={vi.fn()} />,
+    )
+
+    await screen.findByRole('img', { name: /Mapa pokrycia powiatów/ })
+    expect(
+      screen.getAllByTestId(/^choropleth-region-\d{4}$/),
+    ).toHaveLength(380)
+    const list = screen.getByTestId('choropleth-region-list')
+    expect(within(list).getAllByRole('button')).toHaveLength(380)
+    expect(list).toHaveClass('overflow-y-auto')
+
+    await user.click(screen.getByRole('radio', { name: 'Kanały' }))
+    expect(
+      screen.getByRole('img', { name: /Mapa pokrycia powiatów — Kanały/ }),
+    ).toBeVisible()
   })
 })

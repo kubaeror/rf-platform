@@ -874,35 +874,63 @@ Git and must never be committed.
   `/changes` as „Zmiany”.
 - The authenticated `/analytics` page (**Pokrycie**) shows current UKE coverage
   with URL-canonicalized optional filters `band` (`HF`–`EHF`), `region` (16
-  TERYT voivodeships or `none` for “Nieprzypisane”), `operator` (top 20 names
-  or `none`) and `source`, a “Pokazano dane dla wybranych filtrów” banner with
-  a result counter, and a “Wyczyść filtry” action. Aggregates cover active
-  stations/channels per source, band, top operator, and the static TERYT
-  voivodeship map plus “Nieprzypisane”, with quality gaps and global
-  enabled/approved worker freshness; invalid/blank parameters are dropped and
-  replaced in the URL. The API is `GET /api/v1/analytics/coverage` (filtering
-  restricts stations for `source`/`region`/`operator` and requires at least one
-  active channel in `band`, with `as_of` rejected); historical `as_of` snapshots
-  and external layers are out of scope. A “Trendy” section renders a
-  dependency-free accessible SVG line chart with a 6/12/24-month selector,
-  “Stacje”/“Kanały” legend, and the same points in a table from
+  TERYT voivodeships, a 4-digit county TERYT code, or `none` for
+  “Nieprzypisane”), `operator` (top 20 names or `none`) and `source`, plus the
+  view state `regionLevel` (`1` voivodeships default, `2` counties; invalid
+  values are dropped and normalized back to level 1), a “Pokazano dane dla
+  wybranych filtrów” banner with a result counter, and a “Wyczyść filtry”
+  action. Aggregates cover active stations/channels per source, band, top
+  operator, and the static TERYT voivodeship map plus “Nieprzypisane”, with
+  quality gaps and global enabled/approved worker freshness; invalid/blank
+  parameters are dropped and replaced in the URL. The API is
+  `GET /api/v1/analytics/coverage` (filtering restricts stations for
+  `source`/`region`/`operator` and requires at least one active channel in
+  `band`, with `as_of` rejected); `region` matches `left(teryt_code, 2)` for
+  2 digits and `left(teryt_code, 4)` for 4 digits in both `/coverage` and
+  `/coverage/regions`. Historical `as_of` snapshots and external layers are out
+  of scope. A “Trendy” section renders a dependency-free accessible SVG line
+  chart with a 6/12/24-month selector, “Stacje”/“Kanały” legend, and the same
+  points in a table from
   `GET /api/v1/analytics/coverage/trends?months=12` (newest snapshot date per
   month from the state-history mirrors, ascending, max 24 months). The page
   uses CSS bars/tables/own SVG (no chart library); the empty state is based on
-  zero active stations. A “Choroplet województw” section renders an inline SVG
-  (no MapLibre) from `GET /api/v1/analytics/coverage/regions` (protected,
-  read-only, same optional `band`/`region`/`operator`/`source` filters and
-  `as_of` rejection as `/coverage`), joining filtered coverage stats to level-1
-  `admin_boundaries` with `left(teryt_code, 2)`, simplified geometry
-  (`ST_SimplifyPreserveTopology(geom, 0.02)`, 5 decimals), at most 16 features,
-  and `features: []` when no boundaries exist. It has a „Stacje”/„Kanały”
-  metric selector (default „Stacje”), a five-class theme-aware legend with
-  contrast-tested `chartPalette` tokens, `<title>` tooltips, and a keyboard-
-  accessible region button list; clicking a path or list button sets the
-  canonical `region` URL filter and „Wyczyść wybór regionu” removes only that
-  filter. Missing boundaries show „Brak granic administracyjnych w bazie —
-  pokazano tabelę regionów” while the static regions table stays visible. The
+  zero active stations. A “Choroplet województw”/“Choroplet powiatów” section
+  renders an inline SVG (no MapLibre) from
+  `GET /api/v1/analytics/coverage/regions?level=1|2` (protected, read-only,
+  same optional `band`/`region`/`operator`/`source` filters and `as_of`
+  rejection as `/coverage`; invalid `level` is `400`). It joins filtered
+  coverage stats to level-1 `admin_boundaries` with `left(teryt_code, 2)`
+  (`ST_SimplifyPreserveTopology(geom, 0.02)`, 5 decimals, at most 16 features)
+  or level-2 county boundaries with `left(teryt_code, 4)` (`0.03`
+  simplification, 5 decimals, sorted by TERYT and capped at 400 features, so
+  all ~380 Polish counties fit while the response stays bounded), and returns
+  `features: []` with the matching `level` field when no boundaries exist. It
+  has a „Stacje”/„Kanały” metric selector (default „Stacje”), a
+  „Województwa”/„Powiaty” level toggle (default „Województwa”, URL
+  `regionLevel=2`), a five-class theme-aware legend with contrast-tested
+  `chartPalette` tokens, `<title>` tooltips, and a keyboard-accessible
+  region/county button list; clicking a path or list button sets the canonical
+  `region` URL filter (`14` for voivodeships, `1465` for counties) and
+  „Wyczyść wybór regionu” removes only that filter while preserving the level
+  and other filters. Missing boundaries show „Brak granic administracyjnych w
+  bazie — pokazano tabelę regionów” (counties: „Brak granic powiatów w bazie —
+  pokazano tabelę regionów”) while the static regions table stays visible. The
   `/analytics` visual baseline is refreshed when this layout changes.
+- The `/analytics` page also renders the **BTS (warstwa pochodna)** section
+  from `GET /api/v1/analytics/bts` (protected, read-only, current-only,
+  `as_of` rejected). The snapshot aggregates only the derived
+  `bts_sites`/`bts_site_members` tables: totals (sites, matched, UKE-only,
+  OpenCelliD-only, ambiguous, UKE permits, OpenCelliD cells), top 20 operators
+  (with the same UKE operator label as `/api/v1/bts`), match states, member
+  sources, location precisions, and the `BTS_MATCH` freshness row (from
+  `source_freshness`/`source_catalog`). `BTS_MATCH` being disabled, pending, or
+  rejected returns HTTP 200 with `gated: true`, zero totals, empty lists, and
+  `freshness: null`; the UI shows an explicit disabled-source empty state
+  instead of an error. When populated it shows seven KPI cards, tables for
+  operators/match states/sources/precision, loading/error/retry states, a link
+  to `/bts`, and full attribution: UKE CC BY 4.0 + OpenCelliD CC BY-SA 4.0
+  (including the exact OpenCelliD notice) with a “warstwa pochodna — szacowane
+  pozycje” note. No raw rows or payloads are exposed.
 - The station detail drawer shows **W pobliżu** for current data: a 5 km
   (bounded 100 m–50 km) cross-reference to OpenCelliD, UKE DAB+/DVB-T, PZK,
   OurAirports, OSM, SIPAM, and EMODnet Human Activities points. Each group is

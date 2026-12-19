@@ -57,10 +57,11 @@ describe('cachePolicyForApiPath', () => {
     expectPolicy('/api/v1/propagation/observations', 6 * HOUR)
   })
 
-  it('allows analytics coverage endpoints for 24 hours', () => {
+  it('allows analytics coverage and derived BTS endpoints for 24 hours', () => {
     expectPolicy('/api/v1/analytics/coverage', DAY)
     expectPolicy('/api/v1/analytics/coverage/trends', DAY)
     expectPolicy('/api/v1/analytics/coverage/regions', DAY)
+    expectPolicy('/api/v1/analytics/bts', DAY)
   })
 
   it('allows open data endpoints for 7 days', () => {

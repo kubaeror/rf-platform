@@ -336,7 +336,7 @@ export interface MultiPolygonGeometry {
 
 export type ChoroplethGeometry = PolygonGeometry | MultiPolygonGeometry
 
-/** One voivodeship feature from `/analytics/coverage/regions`. */
+/** One voivodeship or county feature from `/analytics/coverage/regions`. */
 export interface RegionChoroplethFeature {
   teryt_code: string
   name: string
@@ -346,10 +346,55 @@ export interface RegionChoroplethFeature {
   geometry: ChoroplethGeometry
 }
 
-/** Voivodeship choropleth features over the filtered coverage set. */
+/** Voivodeship (level 1) or county (level 2) choropleth features. */
 export interface RegionChoroplethResponse {
   generated_at: string
+  level: 1 | 2
   features: RegionChoroplethFeature[]
+}
+
+/** Derived BTS analytics snapshot from `/api/v1/analytics/bts`. */
+export interface BtsAnalyticsResponse {
+  generated_at: string
+  gated: boolean
+  totals: BtsAnalyticsTotals
+  by_operator: BtsOperatorAnalytics[]
+  by_match_state: BtsMatchStateAnalytics[]
+  by_member_source: BtsMemberSourceAnalytics[]
+  by_location_precision: BtsLocationPrecisionAnalytics[]
+  freshness: SourceFreshness | null
+}
+
+export interface BtsAnalyticsTotals {
+  sites: number
+  matched: number
+  uke_only: number
+  opencellid_only: number
+  ambiguous: number
+  uke_permits: number
+  opencellid_cells: number
+}
+
+export interface BtsOperatorAnalytics {
+  operator_key: string
+  operator_name: string | null
+  sites: number
+  matched: number
+}
+
+export interface BtsMatchStateAnalytics {
+  match_state: string
+  sites: number
+}
+
+export interface BtsMemberSourceAnalytics {
+  source_key: string
+  members: number
+}
+
+export interface BtsLocationPrecisionAnalytics {
+  location_precision: string
+  sites: number
 }
 
 export interface ScanItem {

@@ -9,6 +9,7 @@ pub mod aviation;
 pub mod broadcast;
 pub mod bts;
 pub mod bts_admin;
+pub mod bts_analytics;
 pub mod bts_quality;
 pub mod cell_sites;
 pub mod changes;

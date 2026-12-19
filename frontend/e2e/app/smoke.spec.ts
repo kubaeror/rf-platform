@@ -522,4 +522,72 @@ test.describe('fixture route smoke and axe', () => {
     await expectNoSeriousAxeViolations(page)
     issues.expectClean()
   })
+
+  test('analytics shows derived BTS analytics and county choropleth toggle/selection', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/analytics')
+    await waitForRouteReady(page, { heading: 'Pokrycie' })
+
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'BTS (warstwa pochodna)' }),
+    ).toBeVisible()
+    await expect(page.getByTestId('bts-card-sites')).toContainText('3')
+    await expect(page.getByTestId('bts-analytics-attribution')).toContainText(
+      'CC BY-SA 4.0',
+    )
+    await expect(page.getByTestId('bts-analytics-attribution')).toContainText(
+      'pochodna',
+    )
+    await expect(page.getByTestId('bts-analytics-link')).toHaveAttribute(
+      'href',
+      '/bts',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByRole('radio', { name: 'Powiaty' }).click()
+    await expect(page).toHaveURL(/\/analytics\?regionLevel=2$/)
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Choroplet powiatów' }),
+    ).toBeVisible()
+    await expect(
+      page.getByRole('img', { name: /Mapa pokrycia powiatów/ }),
+    ).toBeVisible()
+    await expect(page.getByTestId('choropleth-region-1465')).toBeVisible()
+    await expect(
+      page.getByTestId('choropleth-region-list'),
+    ).toHaveAttribute('aria-label', 'Powiaty na mapie')
+
+    await page
+      .getByTestId('choropleth-region-list')
+      .getByRole('button', { name: /Warszawa/ })
+      .click()
+    await expect(page).toHaveURL(/\/analytics\?region=1465&regionLevel=2$/)
+    await expect(page.getByTestId('analytics-filter-count')).toContainText(
+      'Wyniki: 4 stacji, 8 kanałów',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByRole('button', { name: 'Wyczyść wybór regionu' }).click()
+    await expect(page).toHaveURL(/\/analytics\?regionLevel=2$/)
+    await page.getByRole('radio', { name: 'Województwa' }).click()
+    await expect(page).toHaveURL(/\/analytics$/)
+    await expect(
+      page.getByRole('img', { name: /Mapa pokrycia województw/ }),
+    ).toBeVisible()
+
+    await gotoFixture(page, '/analytics?regionLevel=3')
+    await expect(page).toHaveURL(/\/analytics$/)
+    await expect(
+      page.getByRole('img', { name: /Mapa pokrycia województw/ }),
+    ).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
 })

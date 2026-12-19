@@ -639,8 +639,8 @@ function parseCoverageQuery(url) {
     return { error: 'band must be one of HF, VHF, UHF, SHF, EHF' }
   }
   const region = (url.searchParams.get('region') ?? '').trim()
-  if (region && region !== 'none' && !/^\d{2}$/.test(region)) {
-    return { error: 'region must be a two-digit TERYT code or none' }
+  if (region && region !== 'none' && !/^(\d{2}|\d{4})$/.test(region)) {
+    return { error: 'region must be a two- or four-digit TERYT code or none' }
   }
   const operator = (url.searchParams.get('operator') ?? '').trim()
   if (operator.length > 255) {
@@ -1930,7 +1930,27 @@ async function handleApi(request, response, url) {
       sendError(response, 400, 'bad_request', parsed.error)
       return
     }
-    sendJson(response, fixtures.coverageRegionsFor(parsed.filters))
+    const rawLevel = (url.searchParams.get('level') ?? '').trim()
+    if (rawLevel && rawLevel !== '1' && rawLevel !== '2') {
+      sendError(response, 400, 'bad_request', 'level must be 1 or 2')
+      return
+    }
+    const level = rawLevel === '2' ? 2 : 1
+    sendJson(response, fixtures.coverageRegionsFor(parsed.filters, level))
+    return
+  }
+
+  if (path === '/api/v1/analytics/bts' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'as_of is not supported for current data',
+      )
+      return
+    }
+    sendJson(response, fixtures.btsAnalytics)
     return
   }
 

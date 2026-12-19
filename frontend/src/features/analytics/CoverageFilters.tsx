@@ -100,6 +100,22 @@ export function CoverageFilters({
     sourceOptions.push(filters.source)
   }
 
+  const regionOptions: { code: string; name: string }[] = [
+    ...COVERAGE_REGIONS,
+  ]
+  if (
+    filters.region &&
+    filters.region !== COVERAGE_REGION_UNASSIGNED &&
+    !regionOptions.some((region) => region.code === filters.region)
+  ) {
+    regionOptions.push({
+      code: filters.region,
+      name: /^\d{4}$/.test(filters.region)
+        ? `Powiat ${filters.region}`
+        : filters.region,
+    })
+  }
+
   function handleSelect(
     key: keyof CoverageFilterState,
     nextValue: string,
@@ -164,7 +180,7 @@ export function CoverageFilters({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value={ALL_VALUE}>Wszystkie regiony</SelectItem>
-                {COVERAGE_REGIONS.map((region) => (
+                {regionOptions.map((region) => (
                   <SelectItem key={region.code} value={region.code}>
                     {region.name}
                   </SelectItem>
