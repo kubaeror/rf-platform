@@ -258,7 +258,7 @@ pub async fn run_geonames(
             backoff_base: BACKOFF_BASE,
             backoff_max: BACKOFF_MAX,
             max_retry_after_sleep: MAX_RETRY_AFTER_SLEEP,
-            require_prior_for_304: false,
+            require_prior_for_304: true,
         },
     )
     .await?;
@@ -267,21 +267,8 @@ pub async fn run_geonames(
             http_cache::record_not_modified(pool, SOURCE, key, now).await?;
             return Ok(RunStats::default());
         }
-        http_cache::FetchOutcome::Unchanged {
-            sha256,
-            etag,
-            last_modified,
-        } => {
-            http_cache::record_success(
-                pool,
-                SOURCE,
-                key,
-                now,
-                etag.as_deref(),
-                last_modified.as_deref(),
-                &sha256,
-            )
-            .await?;
+        http_cache::FetchOutcome::Unchanged { .. } => {
+            http_cache::record_not_modified(pool, SOURCE, key, now).await?;
             return Ok(RunStats::default());
         }
         http_cache::FetchOutcome::Fetched {

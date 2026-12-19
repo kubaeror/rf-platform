@@ -1330,6 +1330,15 @@ async fn snapshot_sources_conditional_validators_304_and_hash_skip(pool: PgPool)
             .await
             .unwrap();
     assert_eq!(last_seen_after, last_seen, "identical hash skips rewrite");
+    let status: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, etag FROM fetch_cache
+         WHERE source_key = 'ALLSTAR' AND request_key = 'allstar:snapshot'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status.0, "NOT_MODIFIED");
+    assert_eq!(status.1.as_deref(), Some("\"snap-etag\""));
     *conditional.lock().unwrap() = true;
     let not_modified = run_source(&pool, WorkerSource::Allstar)
         .await
@@ -1390,6 +1399,15 @@ async fn snapshot_sources_conditional_validators_304_and_hash_skip(pool: PgPool)
     let unchanged = run_source(&pool, WorkerSource::Pzk).await.unwrap().unwrap();
     assert_eq!(unchanged.seen, 0);
     assert_eq!(unchanged.changed, 0);
+    let status: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, etag FROM fetch_cache
+         WHERE source_key = 'PZK' AND request_key = 'pzk:snapshot'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status.0, "NOT_MODIFIED");
+    assert_eq!(status.1.as_deref(), Some("\"snap-etag\""));
     *conditional.lock().unwrap() = true;
     let not_modified = run_source(&pool, WorkerSource::Pzk).await.unwrap().unwrap();
     assert_eq!(not_modified.seen, 0);
@@ -1427,6 +1445,16 @@ async fn snapshot_sources_conditional_validators_304_and_hash_skip(pool: PgPool)
         .unwrap();
     assert_eq!(unchanged.seen, 0);
     assert_eq!(unchanged.changed, 0);
+    let status: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, etag FROM fetch_cache
+         WHERE source_key = 'BRANDMEISTER_TALKGROUPS'
+           AND request_key = 'brandmeister_talkgroups:snapshot'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status.0, "NOT_MODIFIED");
+    assert_eq!(status.1.as_deref(), Some("\"snap-etag\""));
     *conditional.lock().unwrap() = true;
     let not_modified = run_source(&pool, WorkerSource::BrandmeisterTalkgroups)
         .await
@@ -1491,6 +1519,15 @@ async fn snapshot_sources_conditional_validators_304_and_hash_skip(pool: PgPool)
     let unchanged = run_source(&pool, WorkerSource::M17).await.unwrap().unwrap();
     assert_eq!(unchanged.seen, 0);
     assert_eq!(unchanged.changed, 0);
+    let status: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, etag FROM fetch_cache
+         WHERE source_key = 'M17' AND request_key = 'm17:snapshot'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status.0, "NOT_MODIFIED");
+    assert_eq!(status.1.as_deref(), Some("\"snap-etag\""));
     *conditional.lock().unwrap() = true;
     let not_modified = run_source(&pool, WorkerSource::M17).await.unwrap().unwrap();
     assert_eq!(not_modified.seen, 0);
@@ -2125,15 +2162,16 @@ async fn openaip_304_earlier_file_then_later_backoff_keeps_freshness_and_recover
             ),
             (
                 "openaip:pl_asp.geojson".to_string(),
-                "OK".to_string(),
-                Some("\"asp-v2\"".to_string())
+                "NOT_MODIFIED".to_string(),
+                Some("\"asp-v1\"".to_string())
             ),
             (
                 "openaip:pl_nav.geojson".to_string(),
-                "OK".to_string(),
-                Some("\"nav-v2\"".to_string())
+                "NOT_MODIFIED".to_string(),
+                Some("\"nav-v1\"".to_string())
             ),
-        ]
+        ],
+        "recovered 200 bodies with unchanged hashes are NOT_MODIFIED and retain validators"
     );
     let last_error: Option<String> =
         sqlx::query_scalar("SELECT last_error FROM source_freshness WHERE source_key = 'OPENAIP'")
@@ -2270,10 +2308,11 @@ async fn uke_numbering_304_earlier_category_then_later_backoff_keeps_freshness_a
     assert_eq!(
         statuses,
         vec![
-            ("uke_numbering:aus".to_string(), "OK".to_string()),
+            ("uke_numbering:aus".to_string(), "NOT_MODIFIED".to_string()),
             ("uke_numbering:plmn".to_string(), "NOT_MODIFIED".to_string()),
             ("uke_numbering:pstn".to_string(), "NOT_MODIFIED".to_string()),
-        ]
+        ],
+        "recovered identical 200 categories are NOT_MODIFIED"
     );
     let last_error: Option<String> = sqlx::query_scalar(
         "SELECT last_error FROM source_freshness WHERE source_key = 'UKE_NUMBERING'",
@@ -2282,4 +2321,151 @@ async fn uke_numbering_304_earlier_category_then_later_backoff_keeps_freshness_a
     .await
     .unwrap();
     assert!(last_error.is_none());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn openaip_identical_200_hash_skips_rewrite_and_changed_200_writes(pool: PgPool) {
+    let mode = Arc::new(Mutex::new(0_u8));
+    let changed_airports = OPENAIP_AIRPORTS.replace("Warsaw Test", "Warsaw Test v2");
+    let mock = MockHttp::start({
+        let mode = mode.clone();
+        move |request| {
+            let target = request_target(request);
+            let current = *mode.lock().unwrap();
+            let (body, etag) = if target.ends_with("/pl_apt.geojson") {
+                if current == 2 {
+                    (changed_airports.clone().into_bytes(), "\"apt-v3\"")
+                } else {
+                    (
+                        OPENAIP_AIRPORTS.as_bytes().to_vec(),
+                        if current == 0 {
+                            "\"apt-v1\""
+                        } else {
+                            "\"apt-v2\""
+                        },
+                    )
+                }
+            } else if target.ends_with("/pl_nav.geojson") {
+                (
+                    OPENAIP_NAVAIDS.as_bytes().to_vec(),
+                    if current == 0 {
+                        "\"nav-v1\""
+                    } else {
+                        "\"nav-v2\""
+                    },
+                )
+            } else if target.ends_with("/pl_asp.geojson") {
+                (
+                    OPENAIP_AIRSPACES.as_bytes().to_vec(),
+                    if current == 0 {
+                        "\"asp-v1\""
+                    } else {
+                        "\"asp-v2\""
+                    },
+                )
+            } else {
+                return MockReply::status("404 Not Found");
+            };
+            MockReply::ok(body).with_etag(etag)
+        }
+    })
+    .await;
+    configure_source(&pool, "OPENAIP", &mock.base_url, 20).await;
+    let first = run_source(&pool, WorkerSource::OpenAip)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.seen, 3);
+    let before: (
+        chrono::DateTime<Utc>,
+        chrono::DateTime<Utc>,
+        chrono::DateTime<Utc>,
+    ) = sqlx::query_as(
+        "SELECT (SELECT max(fetched_at) FROM external_airports WHERE source = 'OPENAIP'),
+                    (SELECT max(fetched_at) FROM external_navaids WHERE source = 'OPENAIP'),
+                    (SELECT max(fetched_at) FROM external_airspaces WHERE source = 'OPENAIP')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    *mode.lock().unwrap() = 1;
+    let second = run_source(&pool, WorkerSource::OpenAip)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.seen, 0, "identical 200 bodies skip parse/upsert");
+    assert_eq!(second.changed, 0);
+    let after: (
+        chrono::DateTime<Utc>,
+        chrono::DateTime<Utc>,
+        chrono::DateTime<Utc>,
+    ) = sqlx::query_as(
+        "SELECT (SELECT max(fetched_at) FROM external_airports WHERE source = 'OPENAIP'),
+                    (SELECT max(fetched_at) FROM external_navaids WHERE source = 'OPENAIP'),
+                    (SELECT max(fetched_at) FROM external_airspaces WHERE source = 'OPENAIP')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(after, before, "identical bodies do not rewrite domain rows");
+    let cache: Vec<(String, String, Option<String>, Option<i32>)> = sqlx::query_as(
+        "SELECT request_key, status, etag, length(content_sha256)::int
+         FROM fetch_cache WHERE source_key = 'OPENAIP' ORDER BY request_key",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache.len(), 3);
+    for (key, status, etag, hash_len) in &cache {
+        assert_eq!(status, "NOT_MODIFIED", "{key}");
+        assert!(
+            etag.as_deref()
+                .is_some_and(|value| value.ends_with("-v1\"")),
+            "{key}: {etag:?}"
+        );
+        assert_eq!(*hash_len, Some(64), "{key}");
+    }
+
+    *mode.lock().unwrap() = 2;
+    let third = run_source(&pool, WorkerSource::OpenAip)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(third.seen, 1, "only the changed airport export is parsed");
+    assert_eq!(third.changed, 1);
+    let name: String =
+        sqlx::query_scalar("SELECT name FROM external_airports WHERE source = 'OPENAIP'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(name, "Warsaw Test v2");
+    let cache: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT request_key, status, etag FROM fetch_cache
+         WHERE source_key = 'OPENAIP' ORDER BY request_key",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        cache,
+        vec![
+            (
+                "openaip:pl_apt.geojson".to_string(),
+                "OK".to_string(),
+                Some("\"apt-v3\"".to_string())
+            ),
+            (
+                "openaip:pl_asp.geojson".to_string(),
+                "NOT_MODIFIED".to_string(),
+                Some("\"asp-v1\"".to_string())
+            ),
+            (
+                "openaip:pl_nav.geojson".to_string(),
+                "NOT_MODIFIED".to_string(),
+                Some("\"nav-v1\"".to_string())
+            ),
+        ]
+    );
 }

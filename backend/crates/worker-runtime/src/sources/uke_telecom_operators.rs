@@ -241,6 +241,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         return Ok(Some(RunStats::default()));
     }
     let conditional = fetch_runtime::conditional_headers(pool, SOURCE, &request_key).await?;
+    let previous_hash = http_cache::cached_content_sha256(pool, SOURCE, &request_key).await?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(120))
         .user_agent(USER_AGENT_VALUE)
@@ -339,6 +340,10 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
             anyhow::bail!("UKE telecom operator response exceeds the size limit");
         }
         let sha256 = hex::encode(Sha256::digest(&bytes));
+        if previous_hash.as_deref() == Some(sha256.as_str()) {
+            fetch_runtime::record_not_modified(pool, SOURCE, &request_key, now).await?;
+            return Ok::<_, anyhow::Error>(RunStats::default());
+        }
         let operators = parse_csv(&bytes)?;
         if operators.is_empty() {
             anyhow::bail!("UKE telecom operator response contains no valid operator rows");

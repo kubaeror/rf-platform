@@ -398,6 +398,7 @@ async fn fetch_category(
         return Ok(FetchedCategoryOutcome::Backoff);
     }
     http_cache::acquire_request_slot(cap, pool, SOURCE, &request_key, now).await?;
+    let previous_hash = http_cache::cached_content_sha256(pool, SOURCE, &request_key).await?;
     let conditional = fetch_runtime::conditional_headers(pool, SOURCE, &request_key).await?;
     let request = http_cache::apply_conditionals(
         client.get(&url).header(USER_AGENT, USER_AGENT_VALUE),
@@ -465,16 +466,20 @@ async fn fetch_category(
         bail!("UKE numbering fetch failed: HTTP {status}");
     }
 
-    let processed = async {
+    let processed: Result<Option<(String, Vec<NumberingPlan>)>> = async {
         let bytes = read_body(response).await?;
         let sha256 = sha256_hex(&bytes);
+        if previous_hash.as_deref() == Some(sha256.as_str()) {
+            return Ok(None);
+        }
         let plans = parse_category(category, &bytes)?;
-        Ok::<_, anyhow::Error>((sha256, plans))
+        Ok(Some((sha256, plans)))
     }
     .await;
 
     match processed {
-        Ok((sha256, plans)) => Ok(FetchedCategoryOutcome::Fresh {
+        Ok(None) => Ok(FetchedCategoryOutcome::NotModified),
+        Ok(Some((sha256, plans))) => Ok(FetchedCategoryOutcome::Fresh {
             snapshot: FetchedCategory {
                 request_key,
                 etag,

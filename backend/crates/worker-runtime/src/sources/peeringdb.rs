@@ -414,8 +414,6 @@ enum FetchResult {
     },
     Unchanged {
         key: String,
-        etag: Option<String>,
-        last_modified: Option<String>,
         sha256: String,
     },
     Changed {
@@ -479,16 +477,9 @@ async fn fetch_object(
             };
             Ok(FetchResult::NotModified { key, sha256 })
         }
-        http_cache::FetchOutcome::Unchanged {
-            sha256,
-            etag,
-            last_modified,
-        } => Ok(FetchResult::Unchanged {
-            key,
-            etag,
-            last_modified,
-            sha256,
-        }),
+        http_cache::FetchOutcome::Unchanged { sha256, .. } => {
+            Ok(FetchResult::Unchanged { key, sha256 })
+        }
         http_cache::FetchOutcome::Fetched {
             body,
             sha256,
@@ -1800,19 +1791,9 @@ pub async fn run_peeringdb(
                 batch.digests.push((object.to_string(), sha256));
                 cache_writes.push(CacheWrite::NotModified { key });
             }
-            FetchResult::Unchanged {
-                key,
-                etag,
-                last_modified,
-                sha256,
-            } => {
-                batch.digests.push((object.to_string(), sha256.clone()));
-                cache_writes.push(CacheWrite::Success {
-                    key,
-                    etag,
-                    last_modified,
-                    sha256,
-                });
+            FetchResult::Unchanged { key, sha256 } => {
+                batch.digests.push((object.to_string(), sha256));
+                cache_writes.push(CacheWrite::NotModified { key });
             }
             FetchResult::Changed {
                 key,

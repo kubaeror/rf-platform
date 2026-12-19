@@ -674,16 +674,7 @@ async fn fetch_snapshot(
     };
     let sha256 = hex::encode(Sha256::digest(&body));
     if previous_hash.as_deref() == Some(sha256.as_str()) {
-        fetch_runtime::record_success(
-            pool,
-            SOURCE,
-            request_key,
-            now,
-            etag.as_deref(),
-            last_modified.as_deref(),
-            &sha256,
-        )
-        .await?;
+        fetch_runtime::record_not_modified(pool, SOURCE, request_key, now).await?;
         return Ok(None);
     }
 

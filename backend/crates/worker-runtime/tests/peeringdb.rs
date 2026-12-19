@@ -1652,3 +1652,88 @@ async fn peeringdb_mixed_net_change_preserves_304_objects_and_updates_net_info(p
     .unwrap();
     assert_eq!(inactive, 0);
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn peeringdb_identical_200_hash_skips_domain_rewrite_and_records_not_modified(pool: PgPool) {
+    seed_cities(&pool).await;
+    let mode = Arc::new(Mutex::new(0_u8));
+    let mock = MockHttp::start({
+        let mode = mode.clone();
+        move |request| {
+            let object = object_from_request(request);
+            let etag = if *mode.lock().unwrap() == 0 {
+                format!("\"{object}-v1\"")
+            } else {
+                format!("\"{object}-v2\"")
+            };
+            MockReply::ok(fixture(&object)).with_header("ETag", &etag)
+        }
+    })
+    .await;
+    configure_source(&pool, "PEERINGDB", Some(&mock.base_url), 0, 20).await;
+    let client = reqwest::Client::new();
+    let first = peeringdb::run_peeringdb(&pool, &client, &mock.base_url)
+        .await
+        .unwrap();
+    assert!(first.seen > 0);
+    let domain_before: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT greatest(
+             (SELECT max(fetched_at) FROM network_facilities),
+             (SELECT max(fetched_at) FROM network_ixps),
+             (SELECT max(fetched_at) FROM network_operators),
+             (SELECT max(fetched_at) FROM network_ixp_members)
+         )",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let runs_before: i64 = sqlx::query_scalar("SELECT count(*) FROM network_import_runs")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    *mode.lock().unwrap() = 1;
+    open_budget_gate(&pool, "PEERINGDB").await;
+    let second = peeringdb::run_peeringdb(&pool, &client, &mock.base_url)
+        .await
+        .unwrap();
+    assert_eq!(second, worker_runtime::RunStats::default());
+    let domain_after: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT greatest(
+             (SELECT max(fetched_at) FROM network_facilities),
+             (SELECT max(fetched_at) FROM network_ixps),
+             (SELECT max(fetched_at) FROM network_operators),
+             (SELECT max(fetched_at) FROM network_ixp_members)
+         )",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        domain_after, domain_before,
+        "identical 200 bodies do not rewrite domain rows"
+    );
+    let runs_after: i64 = sqlx::query_scalar("SELECT count(*) FROM network_import_runs")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(runs_after, runs_before, "identical 200 skips import runs");
+    let cache: Vec<(String, String, Option<String>, Option<i32>)> = sqlx::query_as(
+        "SELECT request_key, status, etag, length(content_sha256)::int
+         FROM fetch_cache WHERE source_key = 'PEERINGDB' ORDER BY request_key",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache.len(), 9);
+    for (key, status, etag, hash_len) in &cache {
+        assert_eq!(status, "NOT_MODIFIED", "{key}");
+        assert!(
+            etag.as_deref()
+                .is_some_and(|value| value.ends_with("-v1\"")),
+            "hash-unchanged 200 retains prior validator for {key}: {etag:?}"
+        );
+        assert_eq!(*hash_len, Some(64), "{key}");
+    }
+}

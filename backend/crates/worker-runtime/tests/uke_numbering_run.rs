@@ -338,8 +338,8 @@ async fn numbering_run_writes_two_fresh_categories_and_is_idempotent(pool: PgPoo
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(second.seen, 4);
-    assert_eq!(second.changed, 4);
+    assert_eq!(second.seen, 0, "identical 200 categories skip parse/upsert");
+    assert_eq!(second.changed, 0);
 
     let ids_after: Vec<(String, String)> = sqlx::query_as(
         "SELECT category, external_id FROM numbering_plans
@@ -468,9 +468,11 @@ async fn numbering_prunes_only_fresh_categories(pool: PgPool) {
     seed_plan(&pool, "PSTN", "stale-pstn", "999").await;
     seed_plan(&pool, "AUS", "stale-aus", "999").await;
 
-    // The second server returns a fresh PSTN snapshot and 304 for AUS.
+    // The second server returns a changed PSTN snapshot and 304 for AUS.
     let mut second = default_responses();
-    second.insert("pstn".to_string(), ok("\"pstn-v2\"", table(pstn_rows())));
+    let mut changed_rows = pstn_rows();
+    changed_rows[0]["modification"] = json!("2015-07-21");
+    second.insert("pstn".to_string(), ok("\"pstn-v2\"", table(changed_rows)));
     let second_server = mock_server(second).await;
     set_source(&pool, &second_server.base_url, 100).await;
     let before_second_run = Utc::now();
@@ -680,5 +682,129 @@ async fn numbering_304_then_import_failure_restores_last_success(pool: PgPool) {
     assert_eq!(
         after, last_success,
         "an import failure after 304s must not mark the source fresh"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn numbering_identical_200_hash_skips_rewrite_and_changed_200_writes(pool: PgPool) {
+    let mut first = default_responses();
+    first.insert("pstn".to_string(), ok("\"pstn-v1\"", table(pstn_rows())));
+    first.insert("aus".to_string(), ok("\"aus-v1\"", table(aus_rows())));
+    let first_server = mock_server(first).await;
+    set_source(&pool, &first_server.base_url, 100).await;
+    let store = ManualImportStore::in_memory();
+    let initial = run_once(&pool, &store, WorkerSource::UkeNumbering)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(initial.seen, 4);
+    let before: Vec<(String, String, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT category, external_id, fetched_at, updated_at
+         FROM numbering_plans WHERE source = 'UKE_NUMBERING'
+         ORDER BY category, external_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+
+    let mut second = default_responses();
+    second.insert("pstn".to_string(), ok("\"pstn-v2\"", table(pstn_rows())));
+    second.insert("aus".to_string(), ok("\"aus-v2\"", table(aus_rows())));
+    let second_server = mock_server(second).await;
+    set_source(&pool, &second_server.base_url, 100).await;
+    let repeated = run_once(&pool, &store, WorkerSource::UkeNumbering)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        repeated.seen, 0,
+        "identical 200 categories skip parse/upsert"
+    );
+    assert_eq!(repeated.changed, 0);
+    let after: Vec<(String, String, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT category, external_id, fetched_at, updated_at
+         FROM numbering_plans WHERE source = 'UKE_NUMBERING'
+         ORDER BY category, external_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(after, before, "identical bodies do not rewrite domain rows");
+    let cache: Vec<(String, String, Option<String>, Option<i32>)> = sqlx::query_as(
+        "SELECT request_key, status, etag, length(content_sha256)::int
+         FROM fetch_cache WHERE source_key = 'UKE_NUMBERING'
+           AND request_key IN ('uke_numbering:pstn', 'uke_numbering:aus')
+         ORDER BY request_key",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        cache
+            .iter()
+            .map(|row| (&row.0, &row.1, row.2.as_deref(), row.3))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                &"uke_numbering:aus".to_string(),
+                &"NOT_MODIFIED".to_string(),
+                Some("\"aus-v1\""),
+                Some(64)
+            ),
+            (
+                &"uke_numbering:pstn".to_string(),
+                &"NOT_MODIFIED".to_string(),
+                Some("\"pstn-v1\""),
+                Some(64)
+            ),
+        ]
+    );
+
+    let mut third = default_responses();
+    let mut changed_rows = pstn_rows();
+    changed_rows[0]["modification"] = json!("2015-07-21");
+    third.insert("pstn".to_string(), ok("\"pstn-v3\"", table(changed_rows)));
+    third.insert("aus".to_string(), ok("\"aus-v2\"", table(aus_rows())));
+    let third_server = mock_server(third).await;
+    set_source(&pool, &third_server.base_url, 100).await;
+    let changed = run_once(&pool, &store, WorkerSource::UkeNumbering)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(changed.seen, 2, "only the changed PSTN category is parsed");
+    assert_eq!(changed.changed, 2);
+    let modified: NaiveDate = sqlx::query_scalar(
+        "SELECT modified_at FROM numbering_plans
+         WHERE source = 'UKE_NUMBERING' AND category = 'PSTN'
+           AND number_raw = '12(5,7)'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(modified, NaiveDate::from_ymd_opt(2015, 7, 21).unwrap());
+    let cache: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT request_key, status, etag FROM fetch_cache
+         WHERE source_key = 'UKE_NUMBERING'
+           AND request_key IN ('uke_numbering:pstn', 'uke_numbering:aus')
+         ORDER BY request_key",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        cache,
+        vec![
+            (
+                "uke_numbering:aus".to_string(),
+                "NOT_MODIFIED".to_string(),
+                Some("\"aus-v1\"".to_string())
+            ),
+            (
+                "uke_numbering:pstn".to_string(),
+                "OK".to_string(),
+                Some("\"pstn-v3\"".to_string())
+            ),
+        ]
     );
 }

@@ -660,6 +660,7 @@ async fn fetch_file(
         return Ok(FetchedFileOutcome::Backoff);
     }
     http_cache::acquire_request_slot(cap, pool, SOURCE, request_key, now).await?;
+    let previous_hash = http_cache::cached_content_sha256(pool, SOURCE, request_key).await?;
     let conditional = fetch_runtime::conditional_headers(pool, SOURCE, request_key).await?;
     let request = http_cache::apply_conditionals(
         client.get(url).header(USER_AGENT, USER_AGENT_VALUE),
@@ -727,17 +728,21 @@ async fn fetch_file(
         bail!("OurAirports fetch failed: HTTP {status}");
     }
 
-    let processed = async {
+    let processed: Result<Option<(String, String)>> = async {
         let bytes = read_body(response).await?;
         let sha256 = hex::encode(Sha256::digest(&bytes));
+        if previous_hash.as_deref() == Some(sha256.as_str()) {
+            return Ok(None);
+        }
         let body = String::from_utf8(bytes)
             .map_err(|error| anyhow!("OurAirports CSV is not UTF-8: {error}"))?;
-        Ok::<_, anyhow::Error>((sha256, body))
+        Ok(Some((sha256, body)))
     }
     .await;
 
     match processed {
-        Ok((sha256, body)) => Ok(FetchedFileOutcome::Fresh(FetchedFile {
+        Ok(None) => Ok(FetchedFileOutcome::NotModified),
+        Ok(Some((sha256, body))) => Ok(FetchedFileOutcome::Fresh(FetchedFile {
             request_key: request_key.to_string(),
             etag,
             last_modified,

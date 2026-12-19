@@ -969,3 +969,124 @@ async fn geonames_transport_and_body_errors_record_error_without_writes_or_soft_
     .unwrap();
     assert_eq!(final_counts, (1, 1, 0));
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn geonames_spurious_304_on_fresh_cache_fails_and_records_error(pool: PgPool) {
+    let mock = MockHttp::start(|_| MockReply::not_modified()).await;
+    let endpoint = format!("{}/cities15000.zip", mock.base_url);
+    configure_source(&pool, "GEONAMES", Some(&endpoint), 0, 4).await;
+    let client = reqwest::Client::new();
+    let error = geonames::run_geonames(&pool, &client, &endpoint)
+        .await
+        .expect_err("304 without a prior snapshot must fail");
+    assert!(
+        error
+            .to_string()
+            .contains("without a previous successful snapshot"),
+        "unexpected error: {error}"
+    );
+    assert_eq!(mock.requests().len(), 1);
+    let cache: (String, Option<DateTime<Utc>>, Option<i32>) = sqlx::query_as(
+        "SELECT status, next_allowed_at, length(content_sha256)::int
+         FROM fetch_cache WHERE source_key = 'GEONAMES'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache.0, "ERROR");
+    assert!(cache.1.is_some());
+    assert_eq!(cache.2, None);
+    let cities: i64 = sqlx::query_scalar("SELECT count(*) FROM network_cities")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(cities, 0);
+    let last_error: Option<String> =
+        sqlx::query_scalar("SELECT last_error FROM source_freshness WHERE source_key = 'GEONAMES'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        last_error
+            .as_deref()
+            .is_some_and(|message| message.contains("304")),
+        "{last_error:?}"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn geonames_identical_200_hash_skips_rewrite_and_changed_200_writes(pool: PgPool) {
+    let mode = Arc::new(Mutex::new(0_u8));
+    let initial = zip_with_cities(500);
+    let changed = zip_with_cities(501);
+    let mock = MockHttp::start({
+        let mode = mode.clone();
+        let initial = initial.clone();
+        let changed = changed.clone();
+        move |_| {
+            if *mode.lock().unwrap() == 0 {
+                MockReply::ok(initial.clone())
+                    .with_header("ETag", ETAG)
+                    .with_header("Last-Modified", LAST_MODIFIED)
+            } else {
+                MockReply::ok(changed.clone())
+                    .with_header("ETag", "\"geonames-cities-v2\"")
+                    .with_header("Last-Modified", LAST_MODIFIED)
+            }
+        }
+    })
+    .await;
+    let endpoint = format!("{}/cities15000.zip", mock.base_url);
+    configure_source(&pool, "GEONAMES", Some(&endpoint), 0, 4).await;
+    let client = reqwest::Client::new();
+    let first = geonames::run_geonames(&pool, &client, &endpoint)
+        .await
+        .unwrap();
+    assert_eq!(first.seen, 500);
+    let before: DateTime<Utc> = sqlx::query_scalar("SELECT max(fetched_at) FROM network_cities")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    open_budget_gate(&pool, "GEONAMES").await;
+    let second = geonames::run_geonames(&pool, &client, &endpoint)
+        .await
+        .unwrap();
+    assert_eq!(second, worker_runtime::RunStats::default());
+    let after: DateTime<Utc> = sqlx::query_scalar("SELECT max(fetched_at) FROM network_cities")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(after, before, "identical 200 ZIP does not rewrite cities");
+    let cache: (String, Option<String>, Option<i32>) = sqlx::query_as(
+        "SELECT status, etag, length(content_sha256)::int
+         FROM fetch_cache WHERE source_key = 'GEONAMES'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache.0, "NOT_MODIFIED");
+    assert_eq!(cache.1.as_deref(), Some(ETAG));
+    assert_eq!(cache.2, Some(64));
+
+    *mode.lock().unwrap() = 1;
+    open_budget_gate(&pool, "GEONAMES").await;
+    let third = geonames::run_geonames(&pool, &client, &endpoint)
+        .await
+        .unwrap();
+    assert_eq!(third.seen, 501);
+    let cities: i64 = sqlx::query_scalar("SELECT count(*) FROM network_cities")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(cities, 501);
+    let cache: (String, Option<String>) =
+        sqlx::query_as("SELECT status, etag FROM fetch_cache WHERE source_key = 'GEONAMES'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(cache.0, "OK");
+    assert_eq!(cache.1.as_deref(), Some("\"geonames-cities-v2\""));
+}

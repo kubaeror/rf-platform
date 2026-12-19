@@ -33,6 +33,10 @@ fn node_csv() -> Vec<u8> {
 /// Builds the tiny archive: the node member plus a decoy `networkendpoint_view`
 /// member that must never be parsed.
 fn zip_bytes() -> Vec<u8> {
+    zip_bytes_with_node(&node_csv())
+}
+
+fn zip_bytes_with_node(csv: &[u8]) -> Vec<u8> {
     let mut cursor = Cursor::new(Vec::new());
     {
         let mut zip = zip::ZipWriter::new(&mut cursor);
@@ -40,7 +44,7 @@ fn zip_bytes() -> Vec<u8> {
             .compression_method(zip::CompressionMethod::Deflated);
         zip.start_file("2020/infrastructure_node_view.csv", options)
             .unwrap();
-        zip.write_all(&node_csv()).unwrap();
+        zip.write_all(csv).unwrap();
         zip.start_file("2020/networkendpoint_view.csv", options)
             .unwrap();
         zip.write_all(b"id,name\nnot-a-node,decoy-not-a-network-node\n")
@@ -677,4 +681,87 @@ async fn broadband_5xx_records_error_without_leaking_the_url(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(heartbeat, "FAILED");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn broadband_identical_200_hash_skips_rewrite_and_changed_200_writes(pool: PgPool) {
+    let original = zip_bytes();
+    let changed_csv = String::from_utf8(node_csv())
+        .unwrap()
+        .replace("Węzeł Warszawa Centrum", "Węzeł Warszawa Centrum v2")
+        .into_bytes();
+    let changed = zip_bytes_with_node(&changed_csv);
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let url = mock_sequence(
+        vec![
+            ("200 OK", vec![("ETag", "\"v1\"")], original.clone()),
+            ("200 OK", vec![("ETag", "\"v2\"")], original),
+            ("200 OK", vec![("ETag", "\"v3\"")], changed),
+        ],
+        captured.clone(),
+    )
+    .await;
+    set_source_url(&pool, &url).await;
+    let store = ManualImportStore::in_memory();
+    let first = run_once(&pool, &store, WorkerSource::UkeSiibBroadband)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.seen, 3);
+    let before: Vec<(String, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT external_id, fetched_at, updated_at FROM broadband_sites
+         WHERE source = 'UKE_SIIB_BROADBAND' ORDER BY external_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+
+    let second = run_once(&pool, &store, WorkerSource::UkeSiibBroadband)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.seen, 0, "identical 200 ZIP skips parse/upsert");
+    assert_eq!(second.changed, 0);
+    let after: Vec<(String, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT external_id, fetched_at, updated_at FROM broadband_sites
+         WHERE source = 'UKE_SIIB_BROADBAND' ORDER BY external_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(after, before, "identical 200 ZIP does not rewrite rows");
+    let cache: (String, Option<String>, Option<i32>) = sqlx::query_as(
+        "SELECT status, etag, length(content_sha256)::int
+         FROM fetch_cache WHERE source_key = 'UKE_SIIB_BROADBAND'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache.0, "NOT_MODIFIED");
+    assert_eq!(cache.1.as_deref(), Some("\"v1\""));
+    assert_eq!(cache.2, Some(64));
+
+    let third = run_once(&pool, &store, WorkerSource::UkeSiibBroadband)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(third.seen, 3);
+    assert_eq!(third.changed, 3);
+    let name: String = sqlx::query_scalar(
+        "SELECT name FROM broadband_sites
+         WHERE source = 'UKE_SIIB_BROADBAND' AND external_id = '000123'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(name, "Węzeł Warszawa Centrum v2");
+    let cache: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, etag FROM fetch_cache WHERE source_key = 'UKE_SIIB_BROADBAND'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache.0, "OK");
+    assert_eq!(cache.1.as_deref(), Some("\"v3\""));
 }

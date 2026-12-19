@@ -335,12 +335,46 @@ async fn ourairports_run_imports_all_files_and_is_idempotent(pool: PgPool) {
     .unwrap();
     assert_eq!(cache, vec!["OK", "OK", "OK", "OK"]);
 
+    let fetched_before: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT greatest(
+             (SELECT max(fetched_at) FROM external_airports),
+             (SELECT max(fetched_at) FROM external_runways),
+             (SELECT max(fetched_at) FROM external_navaids),
+             (SELECT max(fetched_at) FROM external_airport_frequencies))",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let second = run_once(&pool, &store, WorkerSource::OurAirports)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(second.seen, 12);
+    assert_eq!(second.seen, 0, "identical 200 bodies skip parse/upsert");
+    assert_eq!(second.changed, 0);
     assert_eq!(counts(&pool).await, (4, 2, 2, 4), "no duplicate rows");
+    let fetched_after: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT greatest(
+             (SELECT max(fetched_at) FROM external_airports),
+             (SELECT max(fetched_at) FROM external_runways),
+             (SELECT max(fetched_at) FROM external_navaids),
+             (SELECT max(fetched_at) FROM external_airport_frequencies))",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        fetched_after, fetched_before,
+        "identical 200 bodies do not rewrite domain rows"
+    );
+    let cache: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT request_key, status, etag FROM fetch_cache
+         WHERE source_key = 'OURAIRPORTS' ORDER BY request_key",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(cache.iter().all(|(_, status, _)| status == "NOT_MODIFIED"));
+    assert!(cache.iter().all(|(_, _, etag)| etag.is_some()), "{cache:?}");
 
     let captured = server.requests().await;
     assert_eq!(captured.len(), 8, "two runs x four files");
@@ -493,11 +527,23 @@ async fn ourairports_complete_snapshot_prunes_stale_rows_and_children(pool: PgPo
     .await
     .expect("stale frequency");
 
+    server
+        .set(
+            "airports.csv",
+            ok(
+                "\"airports-v2\"",
+                &format!(
+                    "{AIRPORTS_HEADER}{}",
+                    AIRPORTS.replace("Warsaw Chopin", "Warsaw Chopin v2")
+                ),
+            ),
+        )
+        .await;
     let stats = run_once(&pool, &store, WorkerSource::OurAirports)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(stats.seen, 12);
+    assert_eq!(stats.seen, 4, "only the changed airports file is parsed");
     assert_eq!(
         counts(&pool).await,
         (4, 2, 2, 4),
@@ -774,8 +820,12 @@ async fn ourairports_304_earlier_file_then_later_backoff_keeps_freshness_and_rec
                 "ourairports:airports.csv".to_string(),
                 "NOT_MODIFIED".to_string()
             ),
-            ("ourairports:runways.csv".to_string(), "OK".to_string()),
-        ]
+            (
+                "ourairports:runways.csv".to_string(),
+                "NOT_MODIFIED".to_string()
+            ),
+        ],
+        "the recovered unchanged 200 body is recorded NOT_MODIFIED"
     );
     let last_error: Option<String> = sqlx::query_scalar(
         "SELECT last_error FROM source_freshness WHERE source_key = 'OURAIRPORTS'",
@@ -784,4 +834,109 @@ async fn ourairports_304_earlier_file_then_later_backoff_keeps_freshness_and_rec
     .await
     .unwrap();
     assert!(last_error.is_none());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn ourairports_identical_200_hash_skips_rewrite_and_changed_200_writes(pool: PgPool) {
+    let server = mock_server(happy_responses()).await;
+    set_source(&pool, &server.base_url).await;
+    let store = ManualImportStore::in_memory();
+    let first = run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.seen, 12);
+    assert_eq!(counts(&pool).await, (4, 2, 2, 4));
+    let before: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT greatest(
+             (SELECT max(fetched_at) FROM external_airports),
+             (SELECT max(fetched_at) FROM external_runways),
+             (SELECT max(fetched_at) FROM external_navaids),
+             (SELECT max(fetched_at) FROM external_airport_frequencies))",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let second = run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.seen, 0, "identical 200 bodies skip parse/upsert");
+    assert_eq!(second.changed, 0);
+    let after: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT greatest(
+             (SELECT max(fetched_at) FROM external_airports),
+             (SELECT max(fetched_at) FROM external_runways),
+             (SELECT max(fetched_at) FROM external_navaids),
+             (SELECT max(fetched_at) FROM external_airport_frequencies))",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(after, before, "identical bodies do not rewrite domain rows");
+    let cache: Vec<(String, String, Option<String>, Option<i32>)> = sqlx::query_as(
+        "SELECT request_key, status, etag, length(content_sha256)::int
+         FROM fetch_cache WHERE source_key = 'OURAIRPORTS' ORDER BY request_key",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache.len(), 4);
+    for (key, status, etag, hash_len) in &cache {
+        assert_eq!(status, "NOT_MODIFIED", "{key}");
+        assert!(
+            etag.as_deref()
+                .is_some_and(|value| value.ends_with("-v1\"")),
+            "{key}: {etag:?}"
+        );
+        assert_eq!(*hash_len, Some(64), "{key}");
+    }
+
+    server
+        .set(
+            "airports.csv",
+            ok(
+                "\"airports-v2\"",
+                &format!(
+                    "{AIRPORTS_HEADER}{}",
+                    AIRPORTS.replace("Warsaw Chopin", "Warsaw Chopin v2")
+                ),
+            ),
+        )
+        .await;
+    let third = run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(third.seen, 4, "only changed airports.csv is parsed");
+    assert!(third.changed > 0);
+    let name: String = sqlx::query_scalar(
+        "SELECT name FROM external_airports
+         WHERE source = 'OURAIRPORTS' AND external_id = '1001'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(name, "Warsaw Chopin v2");
+    let cache: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT request_key, status, etag FROM fetch_cache
+         WHERE source_key = 'OURAIRPORTS' ORDER BY request_key",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let airports = cache
+        .iter()
+        .find(|row| row.0 == "ourairports:airports.csv")
+        .unwrap();
+    assert_eq!(airports.1, "OK");
+    assert_eq!(airports.2.as_deref(), Some("\"airports-v2\""));
+    let runways = cache
+        .iter()
+        .find(|row| row.0 == "ourairports:runways.csv")
+        .unwrap();
+    assert_eq!(runways.1, "NOT_MODIFIED");
+    assert_eq!(runways.2.as_deref(), Some("\"runways-v1\""));
 }

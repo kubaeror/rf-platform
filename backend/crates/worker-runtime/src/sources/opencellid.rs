@@ -33,6 +33,7 @@ use sqlx::{PgPool, QueryBuilder};
 
 use crate::heartbeat::RunStats;
 use crate::run::SourcePolicy;
+use crate::sources::http_cache;
 
 pub const SOURCE: &str = "OPENCELLID";
 pub const DEFAULT_ENDPOINT: &str = "https://opencellid.org/ocid/downloads?type=mcc&file=260.csv.gz";
@@ -556,6 +557,7 @@ async fn fetch_snapshot(
     now: DateTime<Utc>,
 ) -> Result<Option<FetchedSnapshot>> {
     let conditional = fetch_runtime::conditional_headers(pool, SOURCE, CACHE_REQUEST_KEY).await?;
+    let previous_hash = http_cache::cached_content_sha256(pool, SOURCE, CACHE_REQUEST_KEY).await?;
     let mut last_error = String::new();
 
     for attempt in 0..MAX_ATTEMPTS {
@@ -691,6 +693,10 @@ async fn fetch_snapshot(
             bail!("OpenCelliD API error: {api_error}");
         }
         let sha256 = hex::encode(Sha256::digest(&bytes));
+        if previous_hash.as_deref() == Some(sha256.as_str()) {
+            fetch_runtime::record_not_modified(pool, SOURCE, CACHE_REQUEST_KEY, now).await?;
+            return Ok(None);
+        }
         return Ok(Some(FetchedSnapshot {
             body: bytes.to_vec(),
             etag,

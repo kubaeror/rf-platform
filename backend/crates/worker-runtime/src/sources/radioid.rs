@@ -214,6 +214,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> anyhow::Result<Option<
         return Ok(Some(RunStats::default()));
     }
     let conditional = fetch_runtime::conditional_headers(pool, "RADIOID", &request_key).await?;
+    let previous_hash = http_cache::cached_content_sha256(pool, "RADIOID", &request_key).await?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
         .user_agent("rf-platform-radioid/0.1")
@@ -305,6 +306,10 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> anyhow::Result<Option<
             anyhow::bail!("RadioID response exceeds the size limit");
         }
         let sha256 = hex::encode(Sha256::digest(&bytes));
+        if previous_hash.as_deref() == Some(sha256.as_str()) {
+            fetch_runtime::record_not_modified(pool, "RADIOID", &request_key, now).await?;
+            return Ok::<_, anyhow::Error>(RunStats::default());
+        }
         let report = parse_csv(&bytes)?;
         if report.entries.is_empty() {
             anyhow::bail!("RadioID response contains no valid callsign rows");
