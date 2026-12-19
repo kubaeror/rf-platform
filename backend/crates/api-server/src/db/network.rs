@@ -759,7 +759,7 @@ const FACILITY_FROM: &str = "\
         WHERE ixf.facility_id = f.id AND ixf.active
     ) agg ON true";
 
-const FACILITY_SELECT: &str = "\
+const FACILITY_SELECT_COLUMNS: &str = "\
     SELECT f.id, f.name, op.name AS operator_name, f.city_id,
            COALESCE(c.name, f.city_name) AS city_name,
            f.country_code::text AS country_code,
@@ -769,44 +769,7 @@ const FACILITY_SELECT: &str = "\
            f.net_count, f.ix_count, f.carrier_count,
            agg.declared_ixp_speed_mbps, agg.operational_ixp_speed_mbps,
            agg.declared_ixp_port_count,
-           f.source_key, f.fetched_at
-    FROM network_facilities f
-    JOIN source_catalog sc ON sc.key = f.source_key
-     AND sc.enabled AND sc.license_status = 'approved'
-    LEFT JOIN LATERAL (
-        SELECT op.name
-        FROM network_operators op
-        JOIN source_catalog osc ON osc.key = op.source_key
-         AND osc.enabled AND osc.license_status = 'approved'
-        WHERE op.id = f.operator_id AND op.active
-        LIMIT 1
-    ) op ON true
-    LEFT JOIN LATERAL (
-        SELECT c.name
-        FROM network_cities c
-        JOIN source_catalog csc ON csc.key = c.source_key
-         AND csc.enabled AND csc.license_status = 'approved'
-        WHERE c.id = f.city_id AND c.active
-        LIMIT 1
-    ) c ON true
-    LEFT JOIN LATERAL (
-        SELECT COALESCE(SUM(m.declared_speed_mbps), 0)::bigint
-                 AS declared_ixp_speed_mbps,
-               COALESCE(SUM(m.operational_speed_mbps), 0)::bigint
-                 AS operational_ixp_speed_mbps,
-               COALESCE(SUM(m.port_count), 0)::bigint
-                 AS declared_ixp_port_count
-        FROM network_ixp_facilities ixf
-        JOIN source_catalog ixfc ON ixfc.key = ixf.source_key
-         AND ixfc.enabled AND ixfc.license_status = 'approved'
-        JOIN network_ixps ix ON ix.id = ixf.ixp_id AND ix.active
-        JOIN source_catalog isc ON isc.key = ix.source_key
-         AND isc.enabled AND isc.license_status = 'approved'
-        JOIN network_ixp_members m ON m.ixp_id = ix.id AND m.active
-        JOIN source_catalog msc ON msc.key = m.source_key
-         AND msc.enabled AND msc.license_status = 'approved'
-        WHERE ixf.facility_id = f.id AND ixf.active
-    ) agg ON true";
+           f.source_key, f.fetched_at";
 
 #[derive(Debug, sqlx::FromRow)]
 struct FacilityRow {
@@ -940,7 +903,9 @@ pub async fn list_facilities(
     filters: &FacilityFilters,
     page: Pagination,
 ) -> Result<Page<NetworkFacilitySummary>, ApiError> {
-    let mut query = QueryBuilder::<Postgres>::new(FACILITY_SELECT);
+    let mut query = QueryBuilder::<Postgres>::new(FACILITY_SELECT_COLUMNS);
+    query.push(" ");
+    query.push(FACILITY_FROM);
     push_facility_filters(&mut query, filters);
     query.push(" ORDER BY f.name ASC, f.id ASC LIMIT ");
     query.push_bind(page.limit);
@@ -984,7 +949,7 @@ pub async fn list_facilities(
     })
 }
 
-const IXP_SELECT: &str = "\
+const IXP_SELECT_COLUMNS: &str = "\
     SELECT ix.id, ix.name, op.name AS operator_name, ix.city_id,
            COALESCE(c.name, ix.city_name) AS city_name,
            ix.country_code::text AS country_code, ix.status,
@@ -996,37 +961,7 @@ const IXP_SELECT: &str = "\
            agg.declared_speed_mbps, agg.operational_speed_mbps,
            agg.declared_port_count, agg.operational_port_count,
            agg.rs_peer_port_count,
-           ix.source_key, ix.fetched_at
-    FROM network_ixps ix
-    JOIN source_catalog sc ON sc.key = ix.source_key
-     AND sc.enabled AND sc.license_status = 'approved'
-    LEFT JOIN LATERAL (
-        SELECT op.name
-        FROM network_operators op
-        JOIN source_catalog osc ON osc.key = op.source_key
-         AND osc.enabled AND osc.license_status = 'approved'
-        WHERE op.id = ix.operator_id AND op.active
-        LIMIT 1
-    ) op ON true
-    LEFT JOIN LATERAL (
-        SELECT c.name, c.location
-        FROM network_cities c
-        JOIN source_catalog csc ON csc.key = c.source_key
-         AND csc.enabled AND csc.license_status = 'approved'
-        WHERE c.id = ix.city_id AND c.active
-        LIMIT 1
-    ) c ON true
-    LEFT JOIN LATERAL (
-        SELECT COALESCE(SUM(m.declared_speed_mbps), 0)::bigint AS declared_speed_mbps,
-               COALESCE(SUM(m.operational_speed_mbps), 0)::bigint AS operational_speed_mbps,
-               COALESCE(SUM(m.port_count), 0)::bigint AS declared_port_count,
-               COALESCE(SUM(m.operational_port_count), 0)::bigint AS operational_port_count,
-               COALESCE(SUM(m.rs_peer_port_count), 0)::bigint AS rs_peer_port_count
-        FROM network_ixp_members m
-        JOIN source_catalog msc ON msc.key = m.source_key
-         AND msc.enabled AND msc.license_status = 'approved'
-        WHERE m.ixp_id = ix.id AND m.active
-    ) agg ON true";
+           ix.source_key, ix.fetched_at";
 
 const IXP_FROM: &str = "\
     FROM network_ixps ix
@@ -1188,7 +1123,9 @@ pub async fn list_ixps(
     filters: &IxpFilters,
     page: Pagination,
 ) -> Result<Page<NetworkIxpSummary>, ApiError> {
-    let mut query = QueryBuilder::<Postgres>::new(IXP_SELECT);
+    let mut query = QueryBuilder::<Postgres>::new(IXP_SELECT_COLUMNS);
+    query.push(" ");
+    query.push(IXP_FROM);
     push_ixp_filters(&mut query, filters);
     query.push(" ORDER BY ix.name ASC, ix.id ASC LIMIT ");
     query.push_bind(page.limit);
