@@ -22,7 +22,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, TimeDelta, Utc};
+use reqwest::header::RETRY_AFTER;
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS, SubscribeReasonCode, Transport};
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
@@ -39,6 +40,11 @@ use crate::sources::SourceKind;
 
 /// Presigned MQTT-over-WebSocket endpoint.
 pub const PRESIGNED_URL: &str = "https://api.v2.sondehub.org/sondes/websocket";
+
+/// Minimum spacing between presigned GETs in one process. The presigned GET is
+/// an explicit cache exception; it is rate-limited and backed off locally and
+/// never written to `fetch_cache` or logs.
+const PRESIGNED_MIN_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Port used when the presigned URL does not carry one (WebSocket over TLS).
 const MQTT_PORT: u16 = 443;
@@ -299,14 +305,88 @@ impl Default for StreamHealth {
     }
 }
 
+/// Local rate limit and backoff for the SondeHub presigned GET.
+///
+/// This is deliberately in-memory only: the presigned URL is a runtime
+/// credential and must never be stored in `fetch_cache`, the database, or logs.
+#[derive(Debug, Clone)]
+pub struct PresignedLimiter {
+    min_interval: ChronoDuration,
+    backoff_cap: ChronoDuration,
+    failures: u32,
+    next_allowed_at: Option<DateTime<Utc>>,
+}
+
+impl PresignedLimiter {
+    pub fn new(min_interval: Duration, backoff_cap: Duration) -> Self {
+        let min_interval =
+            ChronoDuration::from_std(min_interval).unwrap_or_else(|_| ChronoDuration::seconds(5));
+        let backoff_cap = ChronoDuration::from_std(backoff_cap)
+            .unwrap_or_else(|_| ChronoDuration::seconds(60))
+            .max(min_interval);
+        Self {
+            min_interval,
+            backoff_cap,
+            failures: 0,
+            next_allowed_at: None,
+        }
+    }
+
+    pub fn next_allowed_at(&self) -> Option<DateTime<Utc>> {
+        self.next_allowed_at
+    }
+
+    /// How long the caller must wait before the next presigned GET.
+    pub fn wait_time(&self, now: DateTime<Utc>) -> Option<Duration> {
+        let next = self.next_allowed_at?;
+        if next <= now {
+            return None;
+        }
+        (next - now).to_std().ok().filter(|wait| !wait.is_zero())
+    }
+
+    /// Mark an attempt as started so concurrent/rapid retries respect the
+    /// minimum interval even if the request panics or is cancelled.
+    pub fn record_attempt(&mut self, now: DateTime<Utc>) {
+        self.next_allowed_at = Some(now + self.min_interval);
+    }
+
+    pub fn record_success(&mut self, now: DateTime<Utc>) {
+        self.failures = 0;
+        self.next_allowed_at = Some(now + self.min_interval);
+    }
+
+    pub fn record_failure(&mut self, now: DateTime<Utc>, retry_after: Option<DateTime<Utc>>) {
+        self.failures = self.failures.saturating_add(1);
+        let base = if self.min_interval > ChronoDuration::zero() {
+            self.min_interval
+        } else {
+            ChronoDuration::seconds(1)
+        };
+        let delay = fetch_runtime::policy::backoff_delay(
+            self.failures.saturating_sub(1),
+            base,
+            self.backoff_cap.max(base),
+        );
+        let mut next = (now + delay).max(now + self.min_interval);
+        if let Some(retry_after) = retry_after {
+            next = next.max(retry_after);
+        }
+        self.next_allowed_at = Some(next);
+    }
+}
+
 /// Stream SondeHub until `SONDEHUB_ONCE_SECS` elapses (`--once`) or, in
 /// continuous mode, until the process stops.
 ///
 /// Continuous mode reconnects with exponential backoff capped at
-/// `SONDEHUB_MAX_RECONNECT_SECS`. Each attempt re-fetches the presigned URL.
+/// `SONDEHUB_MAX_RECONNECT_SECS`. Each attempt re-fetches the presigned URL,
+/// rate-limited by [`PresignedLimiter`].
 pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
     let mut filter = SondeFilter::new(ctx.config.sondehub_bbox);
     let mut health = StreamHealth::new();
+    let mut presigned =
+        PresignedLimiter::new(PRESIGNED_MIN_INTERVAL, ctx.config.sondehub_max_reconnect);
 
     if ctx.once {
         health.begin_session();
@@ -314,6 +394,7 @@ pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
             ctx,
             &mut filter,
             &mut health,
+            &mut presigned,
             Some(ctx.config.sondehub_once),
         )
         .await?;
@@ -328,7 +409,7 @@ pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
     let mut backoff = ReconnectBackoff::new(ctx.config.sondehub_max_reconnect);
     loop {
         health.begin_session();
-        match stream_session(ctx, &mut filter, &mut health, None).await {
+        match stream_session(ctx, &mut filter, &mut health, &mut presigned, None).await {
             Ok(()) => backoff.connected(),
             Err(error) => {
                 // Only a session whose subscription was accepted proves the
@@ -380,9 +461,10 @@ async fn stream_session(
     ctx: &WorkerContext,
     filter: &mut SondeFilter,
     health: &mut StreamHealth,
+    presigned: &mut PresignedLimiter,
     once: Option<Duration>,
 ) -> anyhow::Result<()> {
-    match stream_connected(ctx, filter, health, once).await {
+    match stream_connected(ctx, filter, health, presigned, once).await {
         Ok(()) => Ok(()),
         Err(error) => {
             health.disconnected();
@@ -396,9 +478,10 @@ async fn stream_connected(
     ctx: &WorkerContext,
     filter: &mut SondeFilter,
     health: &mut StreamHealth,
+    presigned: &mut PresignedLimiter,
     once: Option<Duration>,
 ) -> anyhow::Result<()> {
-    let url = fetch_stream_url(ctx).await?;
+    let url = fetch_stream_url(ctx, presigned).await?;
     let options = mqtt_options(&url)?;
     let (client, mut eventloop) = AsyncClient::new(options, REQUEST_CAPACITY);
 
@@ -530,22 +613,65 @@ async fn handle_publish(
 }
 
 /// Fetch a fresh presigned URL. Called on every connect and reconnect.
-async fn fetch_stream_url(ctx: &WorkerContext) -> anyhow::Result<String> {
-    let response = ctx
-        .http
-        .get(PRESIGNED_URL)
-        .send()
-        .await
-        .with_context(|| format!("fetching {PRESIGNED_URL}"))?
-        .error_for_status()
-        .with_context(|| format!("fetching {PRESIGNED_URL}"))?;
+///
+/// Explicit cache exception: no `fetch_cache`/database row is written, the
+/// response body (the presigned URL) is never logged, and the URL is returned
+/// only to the in-memory MQTT client. The local limiter enforces the minimum
+/// interval and failure backoff.
+pub async fn fetch_stream_url(
+    ctx: &WorkerContext,
+    limiter: &mut PresignedLimiter,
+) -> anyhow::Result<String> {
+    let endpoint = ctx.config.sondehub_presigned_url.as_str();
+    let redacted_endpoint = redacted_url(endpoint);
+    let now = Utc::now();
+    if let Some(wait) = limiter.wait_time(now) {
+        tokio::time::sleep(wait).await;
+    }
+    let now = Utc::now();
+    limiter.record_attempt(now);
 
-    let body = response
-        .text()
-        .await
-        .with_context(|| format!("reading {PRESIGNED_URL}"))?;
+    let response = match ctx.http.get(endpoint).send().await {
+        Ok(response) => response,
+        Err(error) => {
+            limiter.record_failure(now, None);
+            return Err(anyhow::Error::new(error.without_url())
+                .context(format!("fetching {redacted_endpoint}")));
+        }
+    };
+    let status = response.status();
+    if !status.is_success() {
+        let retry_after = response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|value| value.to_str().ok());
+        let retry_at = fetch_runtime::policy::parse_retry_after(retry_after, now);
+        limiter.record_failure(now, retry_at);
+        bail!(
+            "SondeHub presigned endpoint returned HTTP {}",
+            status.as_u16()
+        );
+    }
 
-    validate_stream_url(&body)
+    let body = match response.text().await {
+        Ok(body) => body,
+        Err(error) => {
+            limiter.record_failure(now, None);
+            return Err(anyhow::Error::new(error.without_url())
+                .context(format!("reading {redacted_endpoint}")));
+        }
+    };
+
+    match validate_stream_url(&body) {
+        Ok(url) => {
+            limiter.record_success(now);
+            Ok(url)
+        }
+        Err(error) => {
+            limiter.record_failure(now, None);
+            Err(error)
+        }
+    }
 }
 
 /// Validate the presigned endpoint returned by SondeHub.
@@ -997,6 +1123,53 @@ mod tests {
         assert_eq!(options.keep_alive(), MQTT_KEEP_ALIVE);
         assert!(matches!(options.transport(), Transport::Wss(_)));
         assert!(options.client_id().starts_with("rf-platform-"));
+    }
+
+    #[test]
+    fn presigned_limiter_enforces_rate_limit_and_failure_backoff() {
+        let t0 = DateTime::parse_from_rfc3339("2026-12-19T00:00:00Z")
+            .expect("timestamp")
+            .with_timezone(&Utc);
+        let mut limiter = PresignedLimiter::new(Duration::from_secs(5), Duration::from_secs(60));
+
+        assert_eq!(limiter.wait_time(t0), None);
+        limiter.record_attempt(t0);
+        assert_eq!(
+            limiter.wait_time(t0 + ChronoDuration::seconds(2)),
+            Some(Duration::from_secs(3))
+        );
+        assert_eq!(limiter.wait_time(t0 + ChronoDuration::seconds(5)), None);
+
+        limiter.record_success(t0 + ChronoDuration::seconds(5));
+        assert_eq!(
+            limiter.wait_time(t0 + ChronoDuration::seconds(6)),
+            Some(Duration::from_secs(4))
+        );
+
+        // A failure backs off multiplicatively (5 s, 10 s, 20 s, ...) and
+        // honours a longer Retry-After without ever shortening the interval.
+        let failure_at = t0 + ChronoDuration::seconds(20);
+        limiter.record_failure(failure_at, None);
+        assert_eq!(
+            limiter.next_allowed_at(),
+            Some(failure_at + ChronoDuration::seconds(5))
+        );
+        limiter.record_failure(failure_at + ChronoDuration::seconds(5), None);
+        assert_eq!(
+            limiter.next_allowed_at(),
+            Some(failure_at + ChronoDuration::seconds(5) + ChronoDuration::seconds(10))
+        );
+        let custom_retry = failure_at + ChronoDuration::seconds(300);
+        limiter.record_failure(failure_at + ChronoDuration::seconds(6), Some(custom_retry));
+        assert_eq!(limiter.next_allowed_at(), Some(custom_retry));
+
+        // A successful session resets the failure streak.
+        limiter.record_success(custom_retry);
+        limiter.record_failure(custom_retry + ChronoDuration::seconds(5), None);
+        assert_eq!(
+            limiter.next_allowed_at(),
+            Some(custom_retry + ChronoDuration::seconds(10))
+        );
     }
 
     #[test]

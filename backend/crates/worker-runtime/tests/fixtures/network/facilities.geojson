@@ -1,0 +1,43 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [21.03, 52.24]
+      },
+      "properties": {
+        "external_id": "osm-fac-1",
+        "name": "Test Data Center One",
+        "operator_name": "TestNet Operator",
+        "country_code": "PL",
+        "building": "data_center",
+        "status": "ACTIVE",
+        "location_precision": "EXACT_PUBLIC",
+        "city_ref": "city-warszawa-test",
+        "city_name": "Warszawa Testowa",
+        "email": "leak@example.invalid",
+        "phone": "+48 000 000 000",
+        "contact": {"name": "Forbidden Person", "email": "person@example.invalid"},
+        "contact:email": "forbidden@example.invalid"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": null,
+      "properties": {
+        "external_id": "osm-fac-2",
+        "name": "Test Data Centre Two",
+        "operator_name": "TestColo Operator",
+        "operator_type": "FACILITY_OPERATOR",
+        "country_code": "PL",
+        "building": "data_centre",
+        "status": "PLANNED",
+        "location_precision": "CITY",
+        "city_name": "Kraków Testowy",
+        "phone": "+48 111 111 111"
+      }
+    }
+  ]
+}

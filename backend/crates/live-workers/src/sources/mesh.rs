@@ -33,9 +33,17 @@ use crate::context::WorkerContext;
 use crate::db::{self, MeshNodeDraft};
 use crate::redact::short_error;
 
-/// DB/API source labels.
+use super::{cached_content_sha256, next_allowed_at, sha256_hex};
+
+/// DB/API source labels (also `fetch_cache.source_key`).
 pub const SOURCE_MESHTASTIC: &str = "MESHTASTIC";
 pub const SOURCE_MESHCORE: &str = "MESHCORE";
+
+/// Stable, redacted `fetch_cache.request_key` aliases.
+pub const REQUEST_KEY_MESHTASTIC: &str = "meshtastic:nodes";
+pub const REQUEST_KEY_MESHCORE: &str = "meshcore:nodes";
+
+const DEFAULT_ERROR_BACKOFF_SECS: i64 = 300;
 
 /// Licence labels stored on every row. The code licences (AGPL-3.0 / MIT) do
 /// not grant a data licence; both datasets stay pending written permission.
@@ -510,6 +518,31 @@ enum FetchOutcome {
     Body(FetchedMesh),
 }
 
+#[derive(Debug)]
+struct MeshFetchError {
+    message: String,
+    rate_limited: bool,
+    retry_after: Option<String>,
+}
+
+impl MeshFetchError {
+    fn plain(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            rate_limited: false,
+            retry_after: None,
+        }
+    }
+}
+
+impl std::fmt::Display for MeshFetchError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for MeshFetchError {}
+
 /// Build a mesh-only client that follows redirects only to the two pinned
 /// public hosts. The initial URL is fixed; this guards against an upstream
 /// redirect to an unrelated origin.
@@ -552,6 +585,8 @@ async fn fetch_mesh(
 ) -> anyhow::Result<FetchOutcome> {
     let client = mesh_http_client(ctx)?;
     let mut last_error = None;
+    let mut last_rate_limited = false;
+    let mut last_retry_after = None;
 
     for attempt in 1..=FETCH_ATTEMPTS {
         let mut request = client
@@ -574,13 +609,18 @@ async fn fetch_mesh(
                     return Ok(FetchOutcome::NotModified);
                 }
 
+                let retry_after_header = response
+                    .headers()
+                    .get(RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_string);
                 if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
-                    let retry_after = response
-                        .headers()
-                        .get(RETRY_AFTER)
-                        .and_then(|value| value.to_str().ok())
+                    let retry_after = retry_after_header
+                        .as_deref()
                         .and_then(|value| value.trim().parse::<u64>().ok());
                     let message = format!("mesh fetch returned HTTP {status}");
+                    last_rate_limited = status == StatusCode::TOO_MANY_REQUESTS;
+                    last_retry_after = retry_after_header;
                     last_error = Some(message);
                     if attempt < FETCH_ATTEMPTS {
                         tokio::time::sleep(retry_delay(attempt, retry_after)).await;
@@ -589,7 +629,11 @@ async fn fetch_mesh(
                 }
 
                 if !status.is_success() {
-                    bail!("mesh fetch returned HTTP {status}");
+                    return Err(anyhow::Error::new(MeshFetchError {
+                        message: format!("mesh fetch returned HTTP {status}"),
+                        rate_limited: status == StatusCode::TOO_MANY_REQUESTS,
+                        retry_after: retry_after_header,
+                    }));
                 }
 
                 if let Some(content_type) = response
@@ -601,7 +645,9 @@ async fn fetch_mesh(
                     if !(content_type.starts_with("application/json")
                         || content_type.starts_with("application/msgpack"))
                     {
-                        bail!("mesh fetch returned an unexpected content type {content_type:?}");
+                        return Err(anyhow::Error::new(MeshFetchError::plain(format!(
+                            "mesh fetch returned an unexpected content type {content_type:?}"
+                        ))));
                     }
                 }
 
@@ -615,7 +661,14 @@ async fn fetch_mesh(
                     .get(LAST_MODIFIED)
                     .and_then(|value| value.to_str().ok())
                     .map(str::to_string);
-                let body = read_capped_body(response, max_bytes).await?;
+                let body = match read_capped_body(response, max_bytes).await {
+                    Ok(body) => body,
+                    Err(error) => {
+                        return Err(anyhow::Error::new(MeshFetchError::plain(short_error(
+                            &error,
+                        ))));
+                    }
+                };
 
                 return Ok(FetchOutcome::Body(FetchedMesh {
                     body,
@@ -625,6 +678,8 @@ async fn fetch_mesh(
             }
             Err(error) => {
                 last_error = Some(short_error(&anyhow::Error::new(error)));
+                last_rate_limited = false;
+                last_retry_after = None;
                 if attempt < FETCH_ATTEMPTS {
                     tokio::time::sleep(retry_delay(attempt, None)).await;
                 }
@@ -632,10 +687,14 @@ async fn fetch_mesh(
         }
     }
 
-    bail!(
-        "mesh fetch failed after {FETCH_ATTEMPTS} attempts: {}",
-        last_error.unwrap_or_else(|| "unknown error".to_string())
-    )
+    Err(anyhow::Error::new(MeshFetchError {
+        message: format!(
+            "mesh fetch failed after {FETCH_ATTEMPTS} attempts: {}",
+            last_error.unwrap_or_else(|| "unknown error".to_string())
+        ),
+        rate_limited: last_rate_limited,
+        retry_after: last_retry_after,
+    }))
 }
 
 async fn read_capped_body(
@@ -671,15 +730,33 @@ pub async fn run_meshtastic(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
     }
 
     let source = SOURCE_MESHTASTIC;
+    let request_key = REQUEST_KEY_MESHTASTIC;
+    let now = Utc::now();
+    let budget = fetch_runtime::reserve_budget(&ctx.pool, source, now).await?;
+    if !budget.allowed {
+        tracing::info!(
+            source,
+            next_allowed_at = ?budget.next_allowed_at,
+            "mesh budget exhausted; skipping poll"
+        );
+        return Ok(RunStats::default());
+    }
+
     let optouts = load_optouts(ctx).await?;
     let state = db::load_mesh_source_state(&ctx.pool, source).await?;
+    let cached = fetch_runtime::conditional_headers(&ctx.pool, source, request_key).await?;
+    let etag = cached.etag.as_deref().or(state.etag.as_deref());
+    let last_modified = cached
+        .last_modified
+        .as_deref()
+        .or(state.last_modified.as_deref());
 
     let outcome = fetch_mesh(
         ctx,
         &ctx.config.meshtastic_url,
         "application/json",
-        state.etag.as_deref(),
-        state.last_modified.as_deref(),
+        etag,
+        last_modified,
         ctx.config.meshtastic_max_bytes,
         MESHTASTIC_TIMEOUT,
     )
@@ -687,12 +764,19 @@ pub async fn run_meshtastic(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
 
     let fetched = match outcome {
         Ok(FetchOutcome::NotModified) => {
+            fetch_runtime::record_not_modified(&ctx.pool, source, request_key, now).await?;
+            let previous_hash = cached_content_sha256(&ctx.pool, source, request_key)
+                .await?
+                .or_else(|| state.body_sha256.clone());
             db::record_mesh_source_success(
                 &ctx.pool,
                 source,
-                state.etag.as_deref(),
-                state.last_modified.as_deref(),
-                state.body_sha256.as_deref(),
+                cached.etag.as_deref().or(state.etag.as_deref()),
+                cached
+                    .last_modified
+                    .as_deref()
+                    .or(state.last_modified.as_deref()),
+                previous_hash.as_deref(),
                 state.last_item_count,
             )
             .await?;
@@ -700,36 +784,87 @@ pub async fn run_meshtastic(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
         }
         Ok(FetchOutcome::Body(fetched)) => fetched,
         Err(error) => {
-            record_fetch_error(ctx, source, &error).await;
+            record_fetch_error(ctx, source, request_key, now, &error).await;
             return Err(error);
         }
     };
 
-    let body = std::str::from_utf8(&fetched.body).context("Meshtastic body is not UTF-8")?;
+    let body_sha256 = sha256_hex(&fetched.body);
+    let previous_hash = cached_content_sha256(&ctx.pool, source, request_key)
+        .await?
+        .or_else(|| state.body_sha256.clone());
+    if previous_hash.as_deref() == Some(body_sha256.as_str()) {
+        fetch_runtime::record_not_modified(&ctx.pool, source, request_key, now).await?;
+        db::record_mesh_source_success(
+            &ctx.pool,
+            source,
+            fetched.etag.as_deref().or(state.etag.as_deref()),
+            fetched
+                .last_modified
+                .as_deref()
+                .or(state.last_modified.as_deref()),
+            Some(&body_sha256),
+            state.last_item_count,
+        )
+        .await?;
+        return Ok(RunStats::default());
+    }
+
+    let body = match std::str::from_utf8(&fetched.body) {
+        Ok(body) => body,
+        Err(error) => {
+            let error = anyhow::Error::new(error).context("Meshtastic body is not UTF-8");
+            record_processing_error(ctx, source, request_key, now, &error).await;
+            return Err(error);
+        }
+    };
     let parsed = match parse_meshtastic(body, Utc::now()) {
         Ok(parsed) => parsed,
         Err(error) => {
-            record_fetch_error(ctx, source, &error).await;
+            record_processing_error(ctx, source, request_key, now, &error).await;
             return Err(error);
         }
     };
     if let Err(error) = validate_snapshot(&parsed, state.last_item_count) {
-        record_fetch_error(ctx, source, &error).await;
+        record_processing_error(ctx, source, request_key, now, &error).await;
         return Err(error);
     }
 
     let item_count = i32::try_from(parsed.total()).unwrap_or(i32::MAX);
     let drafts = filter_optouts(parsed.nodes, &optouts);
-    let stats = db::upsert_mesh_nodes(&ctx.pool, &drafts).await?;
-    prune_mesh_rows(ctx, source, MESHTASTIC_PRUNE_SECS).await?;
+    let stats = match db::upsert_mesh_nodes(&ctx.pool, &drafts).await {
+        Ok(stats) => stats,
+        Err(error) => {
+            record_processing_error(ctx, source, request_key, now, &error).await;
+            return Err(error);
+        }
+    };
+    if let Err(error) = prune_mesh_rows(ctx, source, MESHTASTIC_PRUNE_SECS).await {
+        record_processing_error(ctx, source, request_key, now, &error).await;
+        return Err(error);
+    }
 
-    db::record_mesh_source_success(
+    if let Err(error) = db::record_mesh_source_success(
         &ctx.pool,
         source,
         fetched.etag.as_deref(),
         fetched.last_modified.as_deref(),
-        None,
+        Some(&body_sha256),
         Some(item_count),
+    )
+    .await
+    {
+        record_processing_error(ctx, source, request_key, now, &error).await;
+        return Err(error);
+    }
+    fetch_runtime::record_success(
+        &ctx.pool,
+        source,
+        request_key,
+        now,
+        fetched.etag.as_deref(),
+        fetched.last_modified.as_deref(),
+        &body_sha256,
     )
     .await?;
 
@@ -743,37 +878,78 @@ pub async fn run_meshcore(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
     }
 
     let source = SOURCE_MESHCORE;
+    let request_key = REQUEST_KEY_MESHCORE;
+    let now = Utc::now();
+    let budget = fetch_runtime::reserve_budget(&ctx.pool, source, now).await?;
+    if !budget.allowed {
+        tracing::info!(
+            source,
+            next_allowed_at = ?budget.next_allowed_at,
+            "mesh budget exhausted; skipping poll"
+        );
+        return Ok(RunStats::default());
+    }
+
     let optouts = load_optouts(ctx).await?;
     let state = db::load_mesh_source_state(&ctx.pool, source).await?;
+    let cached = fetch_runtime::conditional_headers(&ctx.pool, source, request_key).await?;
+    let etag = cached.etag.as_deref().or(state.etag.as_deref());
+    let last_modified = cached
+        .last_modified
+        .as_deref()
+        .or(state.last_modified.as_deref());
 
     let fetched = match fetch_mesh(
         ctx,
         &ctx.config.meshcore_url,
         "application/json",
-        None,
-        None,
+        etag,
+        last_modified,
         ctx.config.meshcore_max_bytes,
         MESHCORE_TIMEOUT,
     )
     .await
     {
         Ok(FetchOutcome::NotModified) => {
-            bail!("MeshCore returned 304 despite an unconditional request")
+            fetch_runtime::record_not_modified(&ctx.pool, source, request_key, now).await?;
+            let previous_hash = cached_content_sha256(&ctx.pool, source, request_key)
+                .await?
+                .or_else(|| state.body_sha256.clone());
+            db::record_mesh_source_success(
+                &ctx.pool,
+                source,
+                cached.etag.as_deref().or(state.etag.as_deref()),
+                cached
+                    .last_modified
+                    .as_deref()
+                    .or(state.last_modified.as_deref()),
+                previous_hash.as_deref(),
+                state.last_item_count,
+            )
+            .await?;
+            return Ok(RunStats::default());
         }
         Ok(FetchOutcome::Body(fetched)) => fetched,
         Err(error) => {
-            record_fetch_error(ctx, source, &error).await;
+            record_fetch_error(ctx, source, request_key, now, &error).await;
             return Err(error);
         }
     };
 
-    let body_sha256 = hex::encode(Sha256::digest(&fetched.body));
-    if state.body_sha256.as_deref() == Some(body_sha256.as_str()) {
+    let body_sha256 = sha256_hex(&fetched.body);
+    let previous_hash = cached_content_sha256(&ctx.pool, source, request_key)
+        .await?
+        .or_else(|| state.body_sha256.clone());
+    if previous_hash.as_deref() == Some(body_sha256.as_str()) {
+        fetch_runtime::record_not_modified(&ctx.pool, source, request_key, now).await?;
         db::record_mesh_source_success(
             &ctx.pool,
             source,
-            None,
-            None,
+            fetched.etag.as_deref().or(state.etag.as_deref()),
+            fetched
+                .last_modified
+                .as_deref()
+                .or(state.last_modified.as_deref()),
             Some(&body_sha256),
             state.last_item_count,
         )
@@ -781,31 +957,61 @@ pub async fn run_meshcore(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
         return Ok(RunStats::default());
     }
 
-    let body = std::str::from_utf8(&fetched.body).context("MeshCore body is not UTF-8")?;
+    let body = match std::str::from_utf8(&fetched.body) {
+        Ok(body) => body,
+        Err(error) => {
+            let error = anyhow::Error::new(error).context("MeshCore body is not UTF-8");
+            record_processing_error(ctx, source, request_key, now, &error).await;
+            return Err(error);
+        }
+    };
     let parsed = match parse_meshcore(body, Utc::now()) {
         Ok(parsed) => parsed,
         Err(error) => {
-            record_fetch_error(ctx, source, &error).await;
+            record_processing_error(ctx, source, request_key, now, &error).await;
             return Err(error);
         }
     };
     if let Err(error) = validate_snapshot(&parsed, state.last_item_count) {
-        record_fetch_error(ctx, source, &error).await;
+        record_processing_error(ctx, source, request_key, now, &error).await;
         return Err(error);
     }
 
     let item_count = i32::try_from(parsed.total()).unwrap_or(i32::MAX);
     let drafts = filter_optouts(parsed.nodes, &optouts);
-    let stats = db::upsert_mesh_nodes(&ctx.pool, &drafts).await?;
-    prune_mesh_rows(ctx, source, MESHCORE_PRUNE_SECS).await?;
+    let stats = match db::upsert_mesh_nodes(&ctx.pool, &drafts).await {
+        Ok(stats) => stats,
+        Err(error) => {
+            record_processing_error(ctx, source, request_key, now, &error).await;
+            return Err(error);
+        }
+    };
+    if let Err(error) = prune_mesh_rows(ctx, source, MESHCORE_PRUNE_SECS).await {
+        record_processing_error(ctx, source, request_key, now, &error).await;
+        return Err(error);
+    }
 
-    db::record_mesh_source_success(
+    if let Err(error) = db::record_mesh_source_success(
         &ctx.pool,
         source,
-        None,
-        None,
+        fetched.etag.as_deref(),
+        fetched.last_modified.as_deref(),
         Some(&body_sha256),
         Some(item_count),
+    )
+    .await
+    {
+        record_processing_error(ctx, source, request_key, now, &error).await;
+        return Err(error);
+    }
+    fetch_runtime::record_success(
+        &ctx.pool,
+        source,
+        request_key,
+        now,
+        fetched.etag.as_deref(),
+        fetched.last_modified.as_deref(),
+        &body_sha256,
     )
     .await?;
 
@@ -833,8 +1039,67 @@ async fn prune_mesh_rows(ctx: &WorkerContext, source: &str, seconds: i64) -> any
     Ok(())
 }
 
-async fn record_fetch_error(ctx: &WorkerContext, source: &str, error: &anyhow::Error) {
+async fn record_fetch_error(
+    ctx: &WorkerContext,
+    source: &str,
+    request_key: &str,
+    now: DateTime<Utc>,
+    error: &anyhow::Error,
+) {
+    let (message, rate_limited, retry_after) = match error.downcast_ref::<MeshFetchError>() {
+        Some(fetch_error) => (
+            short_error(&anyhow::anyhow!("{}", fetch_error.message)),
+            fetch_error.rate_limited,
+            fetch_error.retry_after.clone(),
+        ),
+        None => (short_error(error), false, None),
+    };
+    let status = if rate_limited {
+        fetch_runtime::ErrorStatus::RateLimited
+    } else {
+        fetch_runtime::ErrorStatus::Error
+    };
+    let next = next_allowed_at(now, retry_after.as_deref(), DEFAULT_ERROR_BACKOFF_SECS);
+    if let Err(write_error) = fetch_runtime::record_error(
+        &ctx.pool,
+        source,
+        request_key,
+        now,
+        status,
+        &message,
+        Some(next),
+    )
+    .await
+    {
+        tracing::warn!(%write_error, source, "could not record the mesh fetch cache error");
+    }
+    if let Err(write_error) = db::record_mesh_source_error(&ctx.pool, source, &message).await {
+        tracing::warn!(%write_error, source, "could not record the mesh source error");
+    }
+}
+
+async fn record_processing_error(
+    ctx: &WorkerContext,
+    source: &str,
+    request_key: &str,
+    now: DateTime<Utc>,
+    error: &anyhow::Error,
+) {
     let message = short_error(error);
+    let next = next_allowed_at(now, None, DEFAULT_ERROR_BACKOFF_SECS);
+    if let Err(write_error) = fetch_runtime::record_error(
+        &ctx.pool,
+        source,
+        request_key,
+        now,
+        fetch_runtime::ErrorStatus::Error,
+        &message,
+        Some(next),
+    )
+    .await
+    {
+        tracing::warn!(%write_error, source, "could not record the mesh fetch cache error");
+    }
     if let Err(write_error) = db::record_mesh_source_error(&ctx.pool, source, &message).await {
         tracing::warn!(%write_error, source, "could not record the mesh source error");
     }

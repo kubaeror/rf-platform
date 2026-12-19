@@ -16,11 +16,13 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
-use reqwest::header::LOCATION;
+use chrono::{DateTime, Utc};
+use reqwest::header::{ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, LOCATION};
 use serde::Deserialize;
 use sqlx::PgPool;
 use tokio::task::{Id, JoinSet};
 use url::Url;
+use uuid::Uuid;
 
 use crate::RunStats;
 use crate::context::WorkerContext;
@@ -30,6 +32,17 @@ use crate::url_guard::{
     ResolvedReceiverUrl, resolve_receiver_url, resolve_redirect_target, validate_receiver_url,
     validate_receiver_url_syntax,
 };
+
+use super::{DEFAULT_ERROR_BACKOFF_SECS, next_allowed_at, sha256_hex};
+
+/// `source_catalog` / `fetch_cache.source_key`.
+pub const SOURCE_KEY: &str = "WEBSDR";
+
+/// Stable per-receiver `fetch_cache.request_key`: the database UUID only, never
+/// the receiver URL or its query string.
+pub fn request_key(receiver_id: Uuid) -> String {
+    format!("websdr:{receiver_id}")
+}
 
 /// Maximum number of redirects followed for one check.
 pub const MAX_REDIRECTS: usize = 3;
@@ -85,6 +98,39 @@ impl CheckedClient {
     }
 }
 
+/// Cache outcome for one receiver check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckCacheOutcome {
+    NotModified,
+    Success {
+        etag: Option<String>,
+        last_modified: Option<String>,
+        content_sha256: String,
+    },
+    Error,
+}
+
+/// A receiver health check plus the `fetch_cache` outcome to record.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckedReceiver {
+    pub check: ReceiverCheck,
+    pub cache: CheckCacheOutcome,
+}
+
+impl CheckedReceiver {
+    fn error(check: ReceiverCheck) -> Self {
+        Self {
+            check,
+            cache: CheckCacheOutcome::Error,
+        }
+    }
+
+    fn with_type(mut self, sdr_type: &str) -> Self {
+        self.check = self.check.for_type(sdr_type);
+        self
+    }
+}
+
 /// Check one receiver using the generic `/` marker probe.
 ///
 /// `timeout` bounds the whole check: every redirect hop, DNS resolution, and
@@ -111,20 +157,36 @@ pub async fn check_receiver_for(
     timeout: Duration,
     allow_private: bool,
 ) -> ReceiverCheck {
+    check_receiver_for_cached(client, url, sdr_type, timeout, allow_private, None)
+        .await
+        .check
+}
+
+/// Check one receiver with optional conditional validators and report the
+/// cache outcome. A `304 Not Modified` means the receiver is online and
+/// unchanged; it is never treated as `OFFLINE`.
+pub async fn check_receiver_for_cached(
+    client: &CheckedClient,
+    url: &Url,
+    sdr_type: &str,
+    timeout: Duration,
+    allow_private: bool,
+    validators: Option<&fetch_runtime::ConditionalHeaders>,
+) -> CheckedReceiver {
     let started = Instant::now();
     match tokio::time::timeout(
         timeout,
-        check_receiver_for_inner(client, url, sdr_type, allow_private),
+        check_receiver_for_inner(client, url, sdr_type, allow_private, validators),
     )
     .await
     {
-        Ok(check) => check,
-        Err(_) => ReceiverCheck::offline(
+        Ok(checked) => checked,
+        Err(_) => CheckedReceiver::error(ReceiverCheck::offline(
             None,
             Some(elapsed_ms(started)),
             None,
             format!("timed out after {}", display_duration(timeout)),
-        ),
+        )),
     }
 }
 
@@ -133,15 +195,20 @@ async fn check_receiver_for_inner(
     url: &Url,
     sdr_type: &str,
     allow_private: bool,
-) -> ReceiverCheck {
+    validators: Option<&fetch_runtime::ConditionalHeaders>,
+) -> CheckedReceiver {
     match sdr_type.to_ascii_uppercase().as_str() {
         "KIWISDR" => {
             let status_url = match url.join("status") {
                 Ok(url) => url,
-                Err(_) => return marker_check(client, url, allow_private).await,
+                Err(_) => return marker_check(client, url, allow_private, validators).await,
             };
-            match fetch_body(client, &status_url, allow_private).await {
-                Ok(fetched) => match parse_kiwi_status(&fetched.body) {
+            match fetch_body(client, &status_url, allow_private, validators).await {
+                Ok(FetchResult::NotModified { status, latency_ms }) => CheckedReceiver {
+                    check: ReceiverCheck::online(status, latency_ms, None).for_type("KIWISDR"),
+                    cache: CheckCacheOutcome::NotModified,
+                },
+                Ok(FetchResult::Body(fetched)) => match parse_kiwi_status(&fetched.body) {
                     Some(status) => {
                         let mut check = if status.online {
                             ReceiverCheck::online(fetched.status, fetched.latency_ms, status.users)
@@ -158,28 +225,38 @@ async fn check_receiver_for_inner(
                         check.users_max = status.users_max;
                         check.ext_api = status.ext_api;
                         check.bands_hz = status.bands_hz;
-                        check.for_type("KIWISDR")
+                        let check = check.for_type("KIWISDR");
+                        let cache = if check.status == "ONLINE" {
+                            fetched.cache_outcome()
+                        } else {
+                            CheckCacheOutcome::Error
+                        };
+                        CheckedReceiver { check, cache }
                     }
-                    None => marker_check(client, url, allow_private)
+                    None => marker_check(client, url, allow_private, validators)
                         .await
-                        .for_type("KIWISDR"),
+                        .with_type("KIWISDR"),
                 },
-                Err(_) => marker_check(client, url, allow_private)
+                Err(_) => marker_check(client, url, allow_private, validators)
                     .await
-                    .for_type("KIWISDR"),
+                    .with_type("KIWISDR"),
             }
         }
         "WEBSDR" => {
             let status_url = match url.join("~~status") {
                 Ok(url) => url,
                 Err(_) => {
-                    return marker_check(client, url, allow_private)
+                    return marker_check(client, url, allow_private, validators)
                         .await
-                        .for_type("WEBSDR");
+                        .with_type("WEBSDR");
                 }
             };
-            match fetch_body(client, &status_url, allow_private).await {
-                Ok(fetched) => match parse_websdr_status(&fetched.body) {
+            match fetch_body(client, &status_url, allow_private, validators).await {
+                Ok(FetchResult::NotModified { status, latency_ms }) => CheckedReceiver {
+                    check: ReceiverCheck::online(status, latency_ms, None).for_type("WEBSDR"),
+                    cache: CheckCacheOutcome::NotModified,
+                },
+                Ok(FetchResult::Body(fetched)) => match parse_websdr_status(&fetched.body) {
                     Some(status) => {
                         let mut check = if status.online {
                             ReceiverCheck::online(fetched.status, fetched.latency_ms, status.users)
@@ -194,43 +271,60 @@ async fn check_receiver_for_inner(
                             )
                         };
                         check.users_max = status.users_max;
-                        check.for_type("WEBSDR")
+                        let check = check.for_type("WEBSDR");
+                        let cache = if check.status == "ONLINE" {
+                            fetched.cache_outcome()
+                        } else {
+                            CheckCacheOutcome::Error
+                        };
+                        CheckedReceiver { check, cache }
                     }
-                    None => marker_check(client, url, allow_private)
+                    None => marker_check(client, url, allow_private, validators)
                         .await
-                        .for_type("WEBSDR"),
+                        .with_type("WEBSDR"),
                 },
-                Err(_) => marker_check(client, url, allow_private)
+                Err(_) => marker_check(client, url, allow_private, validators)
                     .await
-                    .for_type("WEBSDR"),
+                    .with_type("WEBSDR"),
             }
         }
-        "OPENWEBRX" => marker_check(client, url, allow_private)
+        "OPENWEBRX" => marker_check(client, url, allow_private, validators)
             .await
-            .for_type("OPENWEBRX"),
-        "PHANTOM" => marker_check(client, url, allow_private)
+            .with_type("OPENWEBRX"),
+        "PHANTOM" => marker_check(client, url, allow_private, validators)
             .await
-            .for_type("PHANTOM"),
-        _ => marker_check(client, url, allow_private).await,
+            .with_type("PHANTOM"),
+        _ => marker_check(client, url, allow_private, validators).await,
     }
 }
 
-async fn marker_check(client: &CheckedClient, url: &Url, allow_private: bool) -> ReceiverCheck {
-    match fetch_body(client, url, allow_private).await {
-        Ok(fetched) => {
+async fn marker_check(
+    client: &CheckedClient,
+    url: &Url,
+    allow_private: bool,
+    validators: Option<&fetch_runtime::ConditionalHeaders>,
+) -> CheckedReceiver {
+    match fetch_body(client, url, allow_private, validators).await {
+        Ok(FetchResult::NotModified { status, latency_ms }) => CheckedReceiver {
+            check: ReceiverCheck::online(status, latency_ms, None),
+            cache: CheckCacheOutcome::NotModified,
+        },
+        Ok(FetchResult::Body(fetched)) => {
             let users = parse_users(&fetched.body);
             if has_marker(&fetched.body) {
-                ReceiverCheck::online(fetched.status, fetched.latency_ms, users)
+                let check = ReceiverCheck::online(fetched.status, fetched.latency_ms, users);
+                let cache = fetched.cache_outcome();
+                CheckedReceiver { check, cache }
             } else {
-                ReceiverCheck::offline(
+                CheckedReceiver::error(ReceiverCheck::offline(
                     Some(fetched.status),
                     Some(fetched.latency_ms),
                     users,
                     "receiver marker not found",
-                )
+                ))
             }
         }
-        Err(check) => check,
+        Err(check) => CheckedReceiver::error(check),
     }
 }
 
@@ -238,6 +332,24 @@ struct FetchedBody {
     status: i32,
     latency_ms: i32,
     body: String,
+    etag: Option<String>,
+    last_modified: Option<String>,
+    content_sha256: String,
+}
+
+impl FetchedBody {
+    fn cache_outcome(&self) -> CheckCacheOutcome {
+        CheckCacheOutcome::Success {
+            etag: self.etag.clone(),
+            last_modified: self.last_modified.clone(),
+            content_sha256: self.content_sha256.clone(),
+        }
+    }
+}
+
+enum FetchResult {
+    NotModified { status: i32, latency_ms: i32 },
+    Body(FetchedBody),
 }
 
 /// Fetch one receiver URL, following and revalidating redirects manually.
@@ -246,7 +358,8 @@ async fn fetch_body(
     client: &CheckedClient,
     url: &Url,
     allow_private: bool,
-) -> Result<FetchedBody, ReceiverCheck> {
+    validators: Option<&fetch_runtime::ConditionalHeaders>,
+) -> Result<FetchResult, ReceiverCheck> {
     let mut current = match resolve_receiver_url(url.as_str(), allow_private).await {
         Ok(target) => target,
         Err(error) => {
@@ -275,7 +388,19 @@ async fn fetch_body(
             }
         };
 
-        let response = match request_client.get(current.url.clone()).send().await {
+        let mut request = request_client.get(current.url.clone());
+        if redirects == 0
+            && let Some(validators) = validators
+        {
+            if let Some(etag) = validators.etag.as_deref() {
+                request = request.header(IF_NONE_MATCH, etag);
+            }
+            if let Some(last_modified) = validators.last_modified.as_deref() {
+                request = request.header(IF_MODIFIED_SINCE, last_modified);
+            }
+        }
+
+        let response = match request.send().await {
             Ok(response) => response,
             Err(error) => {
                 return Err(ReceiverCheck::offline(
@@ -289,12 +414,10 @@ async fn fetch_body(
         let status = response.status();
 
         if status == reqwest::StatusCode::NOT_MODIFIED {
-            return Err(ReceiverCheck::offline(
-                Some(304),
-                Some(elapsed_ms(started)),
-                None,
-                "HTTP 304 Not Modified",
-            ));
+            return Ok(FetchResult::NotModified {
+                status: 304,
+                latency_ms: elapsed_ms(started),
+            });
         }
 
         if status.is_redirection() {
@@ -370,6 +493,17 @@ async fn fetch_body(
             ));
         }
 
+        let etag = response
+            .headers()
+            .get(ETAG)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let last_modified = response
+            .headers()
+            .get(LAST_MODIFIED)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+
         let body = match read_capped(response).await {
             Ok(body) => body,
             Err(error) => {
@@ -381,12 +515,16 @@ async fn fetch_body(
                 ));
             }
         };
+        let content_sha256 = sha256_hex(&body);
 
-        return Ok(FetchedBody {
+        return Ok(FetchResult::Body(FetchedBody {
             status: http_status,
             latency_ms,
             body: String::from_utf8_lossy(&body).into_owned(),
-        });
+            etag,
+            last_modified,
+            content_sha256,
+        }));
     }
 }
 
@@ -676,6 +814,19 @@ pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
         return Ok(RunStats::default());
     }
 
+    let now = Utc::now();
+    // One source-level reservation gates the whole fan-out run. The shared
+    // fetch_budget row is per source, not per receiver; per-receiver backoff is
+    // tracked in each `websdr:{receiver_id}` fetch_cache row below.
+    let budget = fetch_runtime::reserve_budget(&ctx.pool, SOURCE_KEY, now).await?;
+    if !budget.allowed {
+        tracing::info!(
+            next_allowed_at = ?budget.next_allowed_at,
+            "WebSDR budget exhausted; skipping receiver checks"
+        );
+        return Ok(RunStats::default());
+    }
+
     let client = build_client(&ctx.config.user_agent)?;
     let timeout = ctx.config.web_sdr_timeout;
     let allow_private = ctx.config.websdr_allow_private;
@@ -684,13 +835,13 @@ pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
     let mut checks = JoinSet::new();
     let mut in_flight: HashMap<Id, db::WebSdrTarget> = HashMap::new();
     for _ in 0..MAX_CONCURRENT_CHECKS {
-        let Some(target) = targets.next() else {
+        let Some(prepared) = next_prepared(&ctx.pool, &mut targets, now).await? else {
             break;
         };
         spawn_check(
             &mut checks,
             &mut in_flight,
-            target,
+            prepared,
             client.clone(),
             timeout,
             allow_private,
@@ -702,9 +853,10 @@ pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
 
     while let Some(joined) = checks.join_next_with_id().await {
         match joined {
-            Ok((id, check)) => {
+            Ok((id, checked)) => {
                 if let Some(target) = in_flight.remove(&id) {
-                    record_check(&ctx.pool, &target, &check, &mut seen, &mut changed).await;
+                    record_cache_outcome(&ctx.pool, &target, &checked, now).await;
+                    record_check(&ctx.pool, &target, &checked.check, &mut seen, &mut changed).await;
                 } else {
                     tracing::warn!("a WebSDR check completed without receiver metadata");
                 }
@@ -719,18 +871,20 @@ pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
                         None,
                         format!("check task failed: {error}"),
                     );
-                    record_check(&ctx.pool, &target, &check, &mut seen, &mut changed).await;
+                    let checked = CheckedReceiver::error(check);
+                    record_cache_outcome(&ctx.pool, &target, &checked, now).await;
+                    record_check(&ctx.pool, &target, &checked.check, &mut seen, &mut changed).await;
                 } else {
                     tracing::warn!(%error, "a WebSDR check task failed without receiver metadata");
                 }
             }
         }
 
-        if let Some(target) = targets.next() {
+        if let Some(prepared) = next_prepared(&ctx.pool, &mut targets, now).await? {
             spawn_check(
                 &mut checks,
                 &mut in_flight,
-                target,
+                prepared,
                 client.clone(),
                 timeout,
                 allow_private,
@@ -739,6 +893,125 @@ pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
     }
 
     Ok(RunStats { seen, changed })
+}
+
+struct PreparedTarget {
+    target: db::WebSdrTarget,
+    validators: fetch_runtime::ConditionalHeaders,
+}
+
+/// Load conditional validators and skip a receiver that is still inside its
+/// per-receiver error backoff window.
+async fn next_prepared(
+    pool: &PgPool,
+    targets: &mut impl Iterator<Item = db::WebSdrTarget>,
+    now: DateTime<Utc>,
+) -> anyhow::Result<Option<PreparedTarget>> {
+    for target in targets {
+        let key = request_key(target.id);
+        let next_allowed_at: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
+            "SELECT next_allowed_at FROM fetch_cache
+             WHERE source_key = $1 AND request_key = $2",
+        )
+        .bind(SOURCE_KEY)
+        .bind(&key)
+        .fetch_optional(pool)
+        .await?;
+        if let Some(Some(next)) = next_allowed_at
+            && next > now
+        {
+            tracing::info!(
+                receiver = %target.name,
+                next_allowed_at = ?next,
+                "WebSDR receiver is backing off; skipping check"
+            );
+            continue;
+        }
+        let validators = fetch_runtime::conditional_headers(pool, SOURCE_KEY, &key).await?;
+        return Ok(Some(PreparedTarget { target, validators }));
+    }
+    Ok(None)
+}
+
+async fn record_cache_outcome(
+    pool: &PgPool,
+    target: &db::WebSdrTarget,
+    checked: &CheckedReceiver,
+    now: DateTime<Utc>,
+) {
+    let key = request_key(target.id);
+    let result = match &checked.cache {
+        CheckCacheOutcome::NotModified => {
+            fetch_runtime::record_not_modified(pool, SOURCE_KEY, &key, now).await
+        }
+        CheckCacheOutcome::Success {
+            etag,
+            last_modified,
+            content_sha256,
+        } => {
+            fetch_runtime::record_success(
+                pool,
+                SOURCE_KEY,
+                &key,
+                now,
+                etag.as_deref(),
+                last_modified.as_deref(),
+                content_sha256,
+            )
+            .await
+        }
+        CheckCacheOutcome::Error => {
+            let message = checked
+                .check
+                .error
+                .as_deref()
+                .unwrap_or("WebSDR check failed");
+            let message = crate::redact::short_error(&anyhow::anyhow!("{message}"));
+            let next = next_allowed_at(now, None, DEFAULT_ERROR_BACKOFF_SECS);
+            let result = fetch_runtime::record_error(
+                pool,
+                SOURCE_KEY,
+                &key,
+                now,
+                fetch_runtime::ErrorStatus::Error,
+                &message,
+                Some(next),
+            )
+            .await;
+            if result.is_ok() {
+                // `record_error` also advances the shared fetch_budget
+                // next_allowed_at; restore the normal reservation window so a
+                // single receiver's backoff does not pause healthy receivers.
+                if let Err(error) = sqlx::query(
+                    "UPDATE fetch_budget
+                     SET next_allowed_at = CASE
+                         WHEN last_request_at IS NULL THEN NULL
+                         ELSE last_request_at
+                              + make_interval(secs => min_interval_secs)
+                     END
+                     WHERE source_key = $1",
+                )
+                .bind(SOURCE_KEY)
+                .execute(pool)
+                .await
+                {
+                    tracing::warn!(
+                        receiver = %target.name,
+                        %error,
+                        "could not restore the WebSDR source budget window"
+                    );
+                }
+            }
+            result
+        }
+    };
+    if let Err(error) = result {
+        tracing::warn!(
+            receiver = %target.name,
+            %error,
+            "could not record the WebSDR fetch cache outcome; continuing"
+        );
+    }
 }
 
 async fn record_check(
@@ -772,22 +1045,39 @@ async fn record_check(
 }
 
 fn spawn_check(
-    checks: &mut JoinSet<ReceiverCheck>,
+    checks: &mut JoinSet<CheckedReceiver>,
     in_flight: &mut HashMap<Id, db::WebSdrTarget>,
-    target: db::WebSdrTarget,
+    prepared: PreparedTarget,
     client: CheckedClient,
     timeout: Duration,
     allow_private: bool,
 ) {
+    let target = prepared.target;
+    let validators = prepared.validators;
     let url = target.url.clone();
     let sdr_type = target.sdr_type.clone();
     let handle = checks.spawn(async move {
         match validate_receiver_url_syntax(&url, allow_private) {
-            Ok(url) => check_receiver_for(&client, &url, &sdr_type, timeout, allow_private).await,
-            Err(error) => {
-                ReceiverCheck::offline(None, None, None, format!("invalid receiver URL: {error:#}"))
-                    .for_type(&sdr_type)
+            Ok(url) => {
+                check_receiver_for_cached(
+                    &client,
+                    &url,
+                    &sdr_type,
+                    timeout,
+                    allow_private,
+                    Some(&validators),
+                )
+                .await
             }
+            Err(error) => CheckedReceiver::error(
+                ReceiverCheck::offline(
+                    None,
+                    None,
+                    None,
+                    format!("invalid receiver URL: {error:#}"),
+                )
+                .for_type(&sdr_type),
+            ),
         }
     });
     in_flight.insert(handle.id(), target);
@@ -1436,11 +1726,11 @@ mod tests {
             Duration::from_secs(2),
         )
         .await;
-        assert_eq!(not_modified.status, "OFFLINE");
+        // A 304 means the receiver is reachable and unchanged; it must never
+        // mark a live receiver OFFLINE.
+        assert_eq!(not_modified.status, "ONLINE", "{not_modified:?}");
         assert_eq!(not_modified.http_status, Some(304));
-        let message = not_modified.error.as_deref().unwrap_or_default();
-        assert!(message.contains("304"), "{not_modified:?}");
-        assert!(!message.contains("Location"), "{not_modified:?}");
+        assert!(not_modified.error.is_none(), "{not_modified:?}");
     }
 
     #[tokio::test]

@@ -296,7 +296,7 @@ async fn budget_count(pool: &PgPool) -> i64 {
 async fn seed_failed_feed_state(
     pool: &PgPool,
     spec: &ProductSpec,
-    base_url: &str,
+    _base_url: &str,
     next_allowed_at: DateTime<Utc>,
     last_error: &str,
 ) {
@@ -321,7 +321,7 @@ async fn seed_failed_feed_state(
     .await
     .unwrap();
 
-    let request_key = format!("{}{}", base_url.trim_end_matches('/'), spec.path);
+    let request_key = format!("noaa_swpc:{}", spec.name);
     sqlx::query(
         "INSERT INTO fetch_cache
              (source_key, request_key, fetched_at, next_allowed_at, status)
@@ -379,7 +379,7 @@ async fn assert_daily_product_retries_on_cache_backoff(
         "UPDATE fetch_cache SET next_allowed_at = now() - interval '1 second'
          WHERE source_key = 'NOAA_SWPC' AND request_key LIKE $1",
     )
-    .bind(format!("%{}", spec.path))
+    .bind(format!("noaa_swpc:{}", spec.name))
     .execute(pool)
     .await
     .unwrap();
@@ -540,7 +540,7 @@ async fn first_run_backfills_all_products_with_one_budget_reservation(pool: PgPo
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(budget.0, 1, "exactly one reservation for the whole run");
+    assert_eq!(budget.0, 1, "one run-level reservation covers all products");
     assert!(budget.1.is_some());
 
     let cache: i64 = sqlx::query_scalar(
@@ -762,12 +762,35 @@ async fn second_run_is_idempotent_and_due_time_gating_limits_fetches(pool: PgPoo
     );
 
     suppress_all_but(&pool, &["kp_1m"]).await;
+    let fetched_before: DateTime<Utc> =
+        sqlx::query_scalar("SELECT max(fetched_at) FROM space_weather_observations")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     let (third, requests) = sync(&pool, happy_responses()).await;
-    let stats = third.expect("one forced-due product succeeds");
+    let stats = third.expect("one forced-due unchanged product succeeds");
     assert_eq!(requests.len(), 1);
     assert!(requests[0].starts_with("GET /json/planetary_k_index_1m.json"));
-    assert_eq!(stats.seen, 359);
+    assert_eq!(stats.seen, 0, "identical 200 body skips parsing");
     assert_eq!(observation_count(&pool, "kp_1m").await, before);
+    let fetched_after: DateTime<Utc> =
+        sqlx::query_scalar("SELECT max(fetched_at) FROM space_weather_observations")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        fetched_after, fetched_before,
+        "identical 200 body does not rewrite observations"
+    );
+    let cache: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, etag FROM fetch_cache
+         WHERE source_key = 'NOAA_SWPC' AND request_key = 'noaa_swpc:kp_1m'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache.0, "NOT_MODIFIED");
+    assert_eq!(cache.1.as_deref(), Some("\"kp_1m-v1\""));
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -784,10 +807,7 @@ async fn a_304_skips_parsing_and_marks_the_product_healthy(pool: PgPool) {
     let server = MockServer::new(responses).await;
     set_source(&pool, &server.base_url).await;
 
-    let request_key = format!(
-        "{}/json/planetary_k_index_1m.json",
-        server.base_url.trim_end_matches('/')
-    );
+    let request_key = "noaa_swpc:kp_1m".to_string();
     sqlx::query(
         "INSERT INTO fetch_cache
              (source_key, request_key, etag, last_modified, content_sha256,
@@ -828,7 +848,7 @@ async fn a_304_skips_parsing_and_marks_the_product_healthy(pool: PgPool) {
     let cache: (String, Option<String>) = sqlx::query_as(
         "SELECT status, etag FROM fetch_cache
          WHERE source_key = 'NOAA_SWPC'
-           AND request_key LIKE '%/json/planetary_k_index_1m.json'",
+           AND request_key = 'noaa_swpc:kp_1m'",
     )
     .fetch_one(&pool)
     .await
@@ -900,7 +920,7 @@ async fn a_404_fails_only_its_product_and_keeps_the_last_good_rows(pool: PgPool)
     let cache: (String, Option<DateTime<Utc>>) = sqlx::query_as(
         "SELECT status, next_allowed_at FROM fetch_cache
          WHERE source_key = 'NOAA_SWPC'
-           AND request_key LIKE '%/json/planetary_k_index_1m.json'",
+           AND request_key = 'noaa_swpc:kp_1m'",
     )
     .fetch_one(&pool)
     .await
@@ -962,7 +982,7 @@ async fn a_429_backs_off_and_never_blanks_the_last_good_row(pool: PgPool) {
     let cache: (String, Option<DateTime<Utc>>) = sqlx::query_as(
         "SELECT status, next_allowed_at FROM fetch_cache
          WHERE source_key = 'NOAA_SWPC'
-           AND request_key LIKE '%/json/planetary_k_index_1m.json'",
+           AND request_key = 'noaa_swpc:kp_1m'",
     )
     .fetch_one(&pool)
     .await
@@ -1053,7 +1073,7 @@ async fn a_5xx_backs_off_immediately_and_keeps_the_last_good_row(pool: PgPool) {
     let cache: (String, Option<DateTime<Utc>>) = sqlx::query_as(
         "SELECT status, next_allowed_at FROM fetch_cache
          WHERE source_key = 'NOAA_SWPC'
-           AND request_key LIKE '%/json/planetary_k_index_1m.json'",
+           AND request_key = 'noaa_swpc:kp_1m'",
     )
     .fetch_one(&pool)
     .await
@@ -1257,4 +1277,184 @@ async fn kp_forecast_rows_never_overwrite_observed_kp_3h(pool: PgPool) {
             ("predicted".to_string(), 17),
         ]
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn noaa_run_budget_exhaustion_skips_without_http_or_writes(pool: PgPool) {
+    let server = MockServer::new(happy_responses()).await;
+    set_source(&pool, &server.base_url).await;
+    sqlx::query("UPDATE source_catalog SET daily_budget = 0 WHERE key = 'NOAA_SWPC'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let store = ManualImportStore::in_memory();
+    let stats = run_once(&pool, &store, WorkerSource::NoaaSwpc)
+        .await
+        .unwrap()
+        .expect("automatic worker stats");
+    assert!(stats.skipped);
+    assert!(server.requests().await.is_empty());
+    let observations: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM space_weather_observations WHERE source_key = 'NOAA_SWPC'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(observations, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn noaa_production_interval_backfills_all_products_with_one_reservation(pool: PgPool) {
+    let server = MockServer::new(happy_responses()).await;
+    set_source(&pool, &server.base_url).await;
+    sqlx::query(
+        "UPDATE source_catalog
+         SET refresh_interval_secs = 3600, daily_budget = 1
+         WHERE key = 'NOAA_SWPC'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let store = ManualImportStore::in_memory();
+    let stats = run_once(&pool, &store, WorkerSource::NoaaSwpc)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stats.seen > 8_000);
+    assert_eq!(server.requests().await.len(), PRODUCTS.len());
+    let used: i64 =
+        sqlx::query_scalar("SELECT used_today FROM fetch_budget WHERE source_key = 'NOAA_SWPC'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(used, 1, "one run-level reservation");
+
+    suppress_all_but(&pool, &["kp_1m"]).await;
+    let requests_before = server.requests().await.len();
+    let skipped = run_once(&pool, &store, WorkerSource::NoaaSwpc)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(skipped.skipped, "production interval blocks the next run");
+    assert_eq!(server.requests().await.len(), requests_before);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn earlier_product_success_then_later_failure_keeps_previous_source_freshness(pool: PgPool) {
+    suppress_all_but(&pool, &["kp_1m", "kp_3h"]).await;
+    let previous = "2026-01-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+    sqlx::query(
+        "UPDATE source_freshness SET last_success_at = $1, last_error = NULL
+         WHERE source_key = 'NOAA_SWPC'",
+    )
+    .bind(previous)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut responses = happy_responses();
+    responses.insert(
+        "/products/noaa-planetary-k-index.json".to_string(),
+        failure("404 Not Found", ERROR_404),
+    );
+    let (result, requests) = sync(&pool, responses).await;
+    let error = result.expect_err("the later product failure fails the run");
+    assert!(error.to_string().contains("404"), "unexpected: {error}");
+    assert_eq!(requests.len(), 2, "kp_1m succeeds before kp_3h fails");
+    assert!(
+        requests[0].starts_with("GET /json/planetary_k_index_1m.json"),
+        "{requests:?}"
+    );
+
+    let (last_success, last_error): (Option<DateTime<Utc>>, Option<String>) = sqlx::query_as(
+        "SELECT last_success_at, last_error FROM source_freshness WHERE source_key = 'NOAA_SWPC'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        last_success,
+        Some(previous),
+        "an earlier successful product must not mark the source fresh after a later failure"
+    );
+    assert!(
+        last_error
+            .as_deref()
+            .is_some_and(|message| message.contains("404")),
+        "the failed product error remains recorded: {last_error:?}"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn identical_200_hash_skips_parse_and_changed_200_rewrites(pool: PgPool) {
+    suppress_all_but(&pool, &["kp_1m"]).await;
+    let (first, requests) = sync(&pool, happy_responses()).await;
+    let first = first.expect("initial kp_1m sync succeeds");
+    assert_eq!(first.seen, 359);
+    assert_eq!(requests.len(), 1);
+    let before_fetched: DateTime<Utc> =
+        sqlx::query_scalar("SELECT max(fetched_at) FROM space_weather_observations")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    suppress_all_but(&pool, &["kp_1m"]).await;
+    let (second, requests) = sync(&pool, happy_responses()).await;
+    let second = second.expect("identical 200 body is a no-op success");
+    assert_eq!(requests.len(), 1, "forced-due product sends one request");
+    assert_eq!(second.seen, 0, "identical 200 body skips parsing");
+    assert_eq!(second.changed, 0);
+    assert_eq!(observation_count(&pool, "kp_1m").await, 359);
+    let after_fetched: DateTime<Utc> =
+        sqlx::query_scalar("SELECT max(fetched_at) FROM space_weather_observations")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        after_fetched, before_fetched,
+        "identical 200 body does not rewrite observations"
+    );
+    let cache: (String, Option<String>, Option<i32>) = sqlx::query_as(
+        "SELECT status, etag, length(content_sha256)::int
+         FROM fetch_cache
+         WHERE source_key = 'NOAA_SWPC' AND request_key = 'noaa_swpc:kp_1m'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache.0, "NOT_MODIFIED");
+    assert_eq!(cache.1.as_deref(), Some("\"kp_1m-v1\""));
+    assert_eq!(cache.2, Some(64));
+
+    suppress_all_but(&pool, &["kp_1m"]).await;
+    let mut changed_responses = happy_responses();
+    let mut changed: Value = serde_json::from_slice(KP_1M).unwrap();
+    changed[0]["kp_index"] = serde_json::json!(9);
+    let changed_body = serde_json::to_vec(&changed).unwrap();
+    let mut response = ok(&changed_body);
+    response.headers.push(("ETag", "\"kp_1m-v2\"".to_string()));
+    changed_responses.insert("/json/planetary_k_index_1m.json".to_string(), response);
+    let (third, requests) = sync(&pool, changed_responses).await;
+    let third = third.expect("changed 200 body rewrites observations");
+    assert_eq!(requests.len(), 1);
+    assert_eq!(third.seen, 359);
+    let changed_fetched: DateTime<Utc> =
+        sqlx::query_scalar("SELECT max(fetched_at) FROM space_weather_observations")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(changed_fetched > before_fetched);
+    let cache: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, etag FROM fetch_cache
+         WHERE source_key = 'NOAA_SWPC' AND request_key = 'noaa_swpc:kp_1m'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache.0, "OK");
+    assert_eq!(cache.1.as_deref(), Some("\"kp_1m-v2\""));
 }

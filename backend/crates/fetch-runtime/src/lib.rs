@@ -6,7 +6,7 @@ pub mod policy;
 pub use budget::{BudgetReservation, reserve_budget, reserve_daily_budget};
 pub use cache::{
     ConditionalHeaders, ErrorStatus, conditional_headers, record_error, record_not_modified,
-    record_success,
+    record_request_error, record_success, request_next_allowed_at,
 };
 pub use lock::with_source_lock;
 

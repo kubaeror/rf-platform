@@ -196,6 +196,14 @@ describe('AtlasPage', () => {
     expect(screen.getByTestId('atlas-pending-sources')).toHaveTextContent(
       ATLAS_PEERINGDB_PENDING,
     )
+    expect(
+      screen.getByTestId('atlas-pending-sources'),
+    ).not.toHaveTextContent(/oczekuje na zgodę/i)
+    expect(
+      within(screen.getByTestId('atlas-pending-sources')).getByRole('link', {
+        name: 'Sieć i miasta',
+      }),
+    ).toHaveAttribute('href', '/network')
     expect(screen.getByTestId('atlas-sources-summary')).toHaveTextContent(
       '831',
     )

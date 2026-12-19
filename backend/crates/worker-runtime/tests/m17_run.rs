@@ -476,6 +476,8 @@ async fn opted_out_reflectors_are_deleted_and_never_reinserted(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
+    mock.set_body(host_file_with_name("M17-512", "Changed for opt-out"))
+        .await;
 
     let stats = run_m17(&pool).await.unwrap().unwrap();
     assert_eq!(stats.seen, 120);
@@ -512,6 +514,8 @@ async fn opted_out_reflectors_are_deleted_and_never_reinserted(pool: PgPool) {
     .unwrap();
     assert_eq!(optout, 1, "the opt-out record itself is retained");
 
+    mock.set_body(host_file_with_name("M17-512", "Changed again"))
+        .await;
     let again = run_m17(&pool).await.unwrap().unwrap();
     assert_eq!(again.seen, 120);
     assert_eq!(again.changed, 119, "a later run does not re-add it");
@@ -735,4 +739,45 @@ async fn source_gate_rejects_disabled_and_unapproved_sources(pool: PgPool) {
     .unwrap();
     let error = run_m17(&pool).await.expect_err("unapproved source");
     assert!(error.to_string().contains("not approved"), "{error}");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn sync_failure_records_error_without_pruning(pool: PgPool) {
+    let mock = MockServer::start(snapshot_with_polish_reflectors()).await;
+    configure_source(&pool, &mock.base_url).await;
+    run_m17(&pool).await.unwrap().unwrap();
+    let before: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM amateur_reflectors WHERE network_id = 'M17'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::raw_sql(
+        "CREATE FUNCTION reject_m17_sync() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'sync boom'; END $$;
+         CREATE TRIGGER reject_m17_sync_trigger BEFORE INSERT OR UPDATE ON amateur_reflectors
+             FOR EACH ROW EXECUTE FUNCTION reject_m17_sync();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    mock.set_body(host_file_with_name("M17-512", "Changed"))
+        .await;
+    let error = run_m17(&pool).await.expect_err("sync error fails the run");
+    assert!(error.to_string().contains("boom"), "{error}");
+    let after: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM amateur_reflectors WHERE network_id = 'M17'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(after, before, "sync failure does not prune rows");
+    let (status, next): (String, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT status, next_allowed_at FROM fetch_cache
+         WHERE source_key = 'M17' AND request_key = 'm17:snapshot'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "ERROR");
+    assert!(next.is_some());
 }

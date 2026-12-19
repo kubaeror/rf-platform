@@ -73,6 +73,8 @@ rf-platform/
 │   └── runbooks/
 │       ├── post-launch-backlog.md # deferred production hardening + priority
 │       ├── source-onboarding.md # mandatory new-source onboarding checklist
+│       ├── worker-http-cache.md # HTTP cache, budget, redaction and exception policy
+│       ├── network-data.md # Europe network sources, import, gates, attribution and RODO
 │       ├── admin-audit.md # admin audit log, grants, and retention
 │       ├── api-request-log.md # API request log, redaction, and retention
 │       ├── metrics.md      # Prometheus /metrics endpoint, scrape, and alerts
@@ -108,7 +110,9 @@ rf-platform/
 │       ├── test-coolify-deploy.sh # Coolify deploy script regression tests
 │       ├── test-coolify-worker-fleet.sh # worker fleet script regression tests
 │       ├── test-db-guard.sh # regression test for the database guard
-│       └── test-source-catalog.sh # source catalog gate regression tests
+│       ├── test-source-catalog.sh # source catalog gate regression tests
+│       ├── test-source-catalog-gate.sh # end-to-end source gate on local DB
+│       └── check-worker-cache-policy.sh # HTTP cache/budget/redaction policy gate
 └── backend/
     ├── .dockerignore
     ├── Cargo.toml
@@ -180,7 +184,10 @@ rf-platform/
     │   ├── 0056_search_indexes.sql
     │   ├── 0057_backup_runs.sql
     │   ├── 0058_feature_flags.sql
-    │   └── 0059_alert_notify_bounds.sql
+    │   ├── 0059_alert_notify_bounds.sql
+    │   ├── 0060_network_source_gate.sql
+    │   ├── 0061_network_cities.sql
+    │   └── 0062_network_facilities.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -204,10 +211,10 @@ runner labels are required. The jobs are:
 
 | Job | What it enforces |
 | --- | --- |
-| `test` | Rust formatting, clippy with `-D warnings`, workspace tests, build, `scripts/check-docs.sh`, and `scripts/backup-s3-verify-smoke.sh`. |
-| `frontend` | `npm ci`, lint (including jsx-a11y and colour rules), type-check, unit tests, production build, bundle budgets, and the fixture Playwright/axe suite (desktop, tablet, mobile, plus 360x800 and 1024x768 overflow projects). |
-| `lighthouse` | Fixture bundle built once with `VITE_FIXTURE_MODE=true`, Playwright Chromium, and Lighthouse CI performance/accessibility budgets for `/login`, `/map`, and `/bts` in desktop and mobile profiles (three runs, median assertions). |
-| `migrations` | Migrations, schema and constraint checks, least-privilege role bootstrap and smokes, `scripts/check-source-catalog.sh` source catalog gates, and the ignored DB suites. |
+| `test` | Rust formatting, clippy with `-D warnings`, workspace tests, build, `scripts/check-docs.sh`, the worker cache policy self-test + full scan (`scripts/tests/check-worker-cache-policy.sh`), and `scripts/backup-s3-verify-smoke.sh`. |
+| `frontend` | `npm ci`, lint (including jsx-a11y and colour rules), type-check, unit tests, production build, bundle budgets, and the fixture Playwright/axe suite (desktop, tablet, mobile, plus 360x800 and 1024x768 overflow projects, including `/network`). |
+| `lighthouse` | Fixture bundle built once with `VITE_FIXTURE_MODE=true`, Playwright Chromium, and Lighthouse CI performance/accessibility budgets for `/login`, `/map`, `/bts`, and `/network` in desktop and mobile profiles (three runs, median assertions). |
+| `migrations` | Migrations, schema and constraint checks, least-privilege role bootstrap and smokes, `scripts/check-source-catalog.sh` source catalog gates with `scripts/tests/test-source-catalog.sh` and `scripts/tests/test-source-catalog-gate.sh`, and the ignored DB suites. |
 | `docker` | Builds the API, frontend, ingestor, live workers, and watchdog images; asserts the API runs as uid 10001 and validates the frontend nginx configuration. |
 | `e2e` | PostGIS and Redis services, migrations, Playwright Chromium, and `make frontend-e2e`. |
 | `audit` | `cargo audit` with the documented `rustls-webpki` and optional-SQLite ignores, plus `npm audit --omit=dev`. |
@@ -216,10 +223,17 @@ runner labels are required. The jobs are:
 The `migrations` job runs `./scripts/check-source-catalog.sh` in the
 `Check source catalog gates` step after migrations and role bootstrap, using
 `OWNER_DATABASE_URL`; the script prefers `OWNER_DATABASE_URL` and falls back to
-`DATABASE_URL`. Follow the mandatory
+`DATABASE_URL`. It then runs `scripts/tests/test-source-catalog.sh` and
+`scripts/tests/test-source-catalog-gate.sh` (disposable schema clone, no
+catalog changes left behind). Follow the mandatory
 [source onboarding runbook](docs/runbooks/source-onboarding.md) before adding
 or enabling any source, and run the same gate locally with
-`make check-source-catalog`.
+`make check-source-catalog`. For a network-layer source, follow the
+[network data runbook](docs/runbooks/network-data.md); for any new worker/CLI
+HTTP fetch, follow the [HTTP cache policy](docs/runbooks/worker-http-cache.md)
+and run `./scripts/tests/check-worker-cache-policy.sh --self-test` and
+`./scripts/tests/check-worker-cache-policy.sh` (also enforced by the `test`
+job).
 
 The `backup-restore` job also runs the PostGIS backup/restore smoke and
 SeaweedFS smoke on every pull request and push to `Master` but is not part of
@@ -422,15 +436,15 @@ still renders but API requests return `502`.
 | `make test-db-guard` | Regression tests for the local-database guard (no database connection). |
 | `cd frontend && npm run lint` | ESLint. |
 | `cd frontend && npm run typecheck` | `tsc --noEmit`. |
-| `cd frontend && npm run lighthouse` | Build the fixture bundle once and run Lighthouse CI against fixture `/login`, `/map`, and `/bts` in desktop and mobile profiles. |
+| `cd frontend && npm run lighthouse` | Build the fixture bundle once and run Lighthouse CI against fixture `/login`, `/map`, `/bts`, and `/network` in desktop and mobile profiles. |
 
 `make frontend-size` needs a fresh `make frontend-build` because it reads
-`frontend/dist/.vite/manifest.json`; budgets cover entry JS (180 KB gzip),
-MapLibre chunk + worker (500 KB), CSS (60 KB), latin/latin-ext WOFF2 fonts
-(60 KB), and total JS + worker (1100 KB). `npm run lighthouse` builds the
+`frontend/dist/.vite/manifest.json`; budgets cover entry JS (220 KB gzip),
+MapLibre chunk + worker (700 KB), CSS (90 KB), latin/latin-ext WOFF2 fonts
+(60 KB), and total JS + worker (1600 KB). `npm run lighthouse` builds the
 fixture bundle once with `VITE_FIXTURE_MODE=true`, then starts the
 deterministic fixture server for the desktop and mobile profiles and audits
-`/login`, `/map`, and `/bts` (three runs, median assertions). It falls back to
+`/login`, `/map`, `/bts`, and `/network` (three runs, median assertions). It falls back to
 Playwright's Chromium when `CHROME_PATH` is unset; install it with
 `npx playwright install chromium` or point `CHROME_PATH` at a system Chrome.
 
@@ -841,11 +855,34 @@ Git and must never be committed.
   pagination, the exact `RIPE Atlas, RIPE NCC` attribution, a terms link, and
   the research/non-commercial notice. Every row is labelled **Lokalizacja
   przybliżona**; a probe without coordinates stays in the table with its
-  country only and is never given a fabricated point. PeeringDB is shown as a
-  disabled/pending notice and never renders data. The default-off **RIPE Atlas
+  country only and is never given a fabricated point. The default-off **RIPE Atlas
   probes** layer in the map group **Infrastruktura sieci** colours probes by
   status, opens the enriched popup with the approximate-location note, and is
-  hidden in historical mode.
+  hidden in historical mode. PeeringDB and the wider Europe network data are
+  available in the lazy **`/network`** page (see
+  [Warstwa sieciowa Europy — Wave 6](#warstwa-sieciowa-europy-wave-6)),
+  not in C13a.
+- The `/network` page (**Sieć i miasta**) has URL-owned tabs **Miasta**,
+  **Obiekty**, **IXP**, **Analityka**, and **Źródła** with filters (country,
+  search, operator, facility type/status, traffic class/scope), 50-row
+  pagination, city detail sheet (`?city=`), comparison of up to three cities
+  (`?compare=`), and map links to `/map?lat=…&lon=…&z=10&layers=network-cities,network-facilities`.
+  Every list/detail/compare/legend/popup shows the source attribution and the
+  exact note **Deklarowana pojemność portów IXP (PeeringDB, samodzielnie
+  zgłaszana) — nie jest zmierzonym ruchem ani pojemnością tras backbone**.
+  Pending/disabled sources show „Oczekuje na zgodę”/„Brak danych” and never
+  render rows; `consent_reference`/`consent_date` are never exposed. The
+  network UI bundle does not import MapLibre (MapLibre stays in `/map`).
+- The map has four current-only, default-off network MVT layers from
+  `GET /api/v1/map/tiles/{layer}/{z}/{x}/{y}.mvt`: `network_cities` and
+  `network_ixps` (min zoom 4), `network_city_boundaries` and
+  `network_facilities` (min zoom 5), gated on enabled/approved sources and
+  hidden in historical `as_of` mode. Legends/popups carry the exact
+  attributions: GeoNames CC BY 4.0, GHSL UCDB CC BY 4.0, OSM ODbL,
+  Eurostat/GISCO **© EuroGeographics for the administrative boundaries**
+  (non-commercial), PeeringDB AUP (research/non-commercial, no bulk pass-on),
+  and Wikidata CC0. `location_precision='CITY'` is labelled **Miasto** (city
+  point, not exact facility address); no raw/contact fields are rendered.
 - The `/bts` page is the single cellular-site list: the canonical BTS layer
   with UKE/OpenCelliD provenance, filters, search, detail, the **estimated
   position** caveat, and the exact CC BY-SA 4.0 attribution. The raw
@@ -1028,17 +1065,27 @@ Git and must never be committed.
 
 | Chunk | Budget |
 | --- | --- |
-| Entry JS (static imports) | 180 KB |
-| Map chunk + worker JS | 500 KB |
-| CSS | 60 KB |
+| Entry JS (static imports) | 220 KB |
+| Map chunk + worker JS | 700 KB |
+| CSS | 90 KB |
 | Fonts (latin + latin-ext WOFF2) | 60 KB |
-| Total JS + worker | 1100 KB |
+| Total JS + worker | 1600 KB |
 
-The total includes every route chunk and counts the MapLibre worker once. It
-was raised to 1100 KB after the UI rebuild; the map chunk keeps its tighter
-500 KB budget, and the total remains an alert against unbounded growth.
+The total includes every route chunk and counts the MapLibre worker once. On
+2026-12-18 the budgets were explicitly raised from 180/500/60/60/1100 KB to
+220/700/90/60/1600 KB (entry +40 KB, map +200 KB, CSS +30 KB, total +500 KB)
+for the Wave 6 `/network` page, new map layers (`network-cities`,
+`network-city-boundaries`, `network-facilities`, `network-ixps`), and
+dependency-free charts/SVG. The measured baseline at
+that time was 179.6 KB entry, 452.3 KB map chunk + worker, 27.3 KB CSS,
+57.7 KB fonts, and 1027.5 KB total, so the raise is headroom for planned
+features rather than catching existing debt. Fonts stay at 60 KB until a new
+subset is justified by a separate PR with measurements. No new heavy
+map/chart/UI dependency may be added, MapLibre must stay in the lazy `/map`
+chunk, and these budgets do not replace the Lighthouse, axe, or overflow
+gates.
 
-Lighthouse CI audits fixture `/login`, `/map`, and `/bts` on desktop and mobile
+Lighthouse CI audits fixture `/login`, `/map`, `/bts`, and `/network` on desktop and mobile
 with three runs per URL and median assertions. Accessibility (and the listed
 accessibility audits) must score 1, with performance floors of 0.8 on desktop
 and 0.65 on mobile.
@@ -1203,7 +1250,7 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0059` (`EXPECTED_SCHEMA_VERSION` 59).
+The current schema is migration `0062` (schema 62, `EXPECTED_SCHEMA_VERSION` 62).
 Migration `0045` adds only read-path indexes for the changes feed and
 historical station diff (snapshot/date/station indexes on the state-history
 tables and `bts_site_events`; no grant changes). Migration `0046` adds the
@@ -1321,8 +1368,29 @@ pg_temp`, validates and bounds its six inputs, verifies the watchdog belongs to
 the supplied user, and returns the new alert id. PUBLIC and every other runtime
 role (including `rf_watchdog`) are denied; EXECUTE is granted only to `rf_api`.
 No new tables, roles, or sequences are introduced.
-The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
-rows, and the `/admin/data-status` worker list has the same 39 rows; the
+Migration `0060_network_source_gate.sql` adds additive consent columns to
+`source_catalog` (`consent_required boolean NOT NULL DEFAULT false`,
+`consent_reference text` limited to 1–500 characters, `consent_date date`),
+extends the source/worker category allowlists with `NETWORK_INFRA` and the
+worker data categories with `NETWORK_CITIES`/`NETWORK_FACILITIES`/
+`NETWORK_ROUTES`/`SUBMARINE_CABLES`, and approves/enables `PEERINGDB` on its
+AUP basis with `consent_required=false`. Consent columns inherit existing
+table grants; the public API exposes only the additive `consent_required`
+boolean and never `consent_reference`/`consent_date`. Migration
+`0061_network_cities.sql` adds `geo_countries` (50 European countries),
+`network_cities`, `network_city_external_refs`, and
+`network_city_boundaries` with PostGIS indexes, allowlists, triggers, and
+`SELECT`-only grants to `rf_api`/`rf_backup` (all other roles and PUBLIC
+denied). Migration `0062_network_facilities.sql` adds `network_operators`,
+`network_facilities`, `network_ixps`, `network_facility_operators`,
+`network_ixp_members`, `network_ixp_facilities`, and `network_import_runs`,
+seeds the approved/enabled `GEONAMES`, `GHSL_UCDB`, `EUROSTAT_GISCO`, and
+`WIKIDATA` network sources plus the `geonames-cities-europe` worker, and
+grants the seven new tables `SELECT` only to `rf_api`/`rf_backup` (all other
+runtime roles and PUBLIC denied). No contact/email/phone/address/IP/`raw`
+columns exist on the network tables.
+The seeded catalogs contain 54 `source_catalog` rows and 40 `worker_catalog`
+rows, and the `/admin/data-status` worker list has the same 40 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
 `enabled=true, license_status='approved'` (CC BY 4.0, key-free); the `PZK`,
 `BRANDMEISTER_TALKGROUPS`, `ALLSTAR`, and `M17` amateur sources are seeded
@@ -1341,10 +1409,16 @@ the worker `schedule` values: SIPAM monthly (`2592000s`), EMODnet Bathymetry and
 Seabed Habitats quarterly (`7776000s`), and Human Activities weekly (`604800s`).
 The C13a `RIPE_ATLAS` source is seeded enabled/approved (key-free, daily,
 attribution `RIPE Atlas, RIPE NCC`) for research/non-commercial use; commercial
-use needs prior RIPE NCC permission. Probes are stored in `infra_atlas_probe` with
-approximate/obfuscated coordinates, while `PEERINGDB` stays `enabled=false`,
-`license_status='pending'` until written permission is on file and has no
-data, worker app, API, MVT, or UI layer. The C14a `OPENCELLID` source is
+use needs prior RIPE NCC permission. Probes are stored in `infra_atlas_probe`
+with approximate/obfuscated coordinates. `PEERINGDB` is approved/enabled on
+its AUP basis (`consent_required=false`) as a `NETWORK_INFRA` source used by
+the Wave 6 `c13-peeringdb` worker and network API/MVT/UI (not by C13a probe
+routes). The network sources `GEONAMES`, `GHSL_UCDB`, `EUROSTAT_GISCO`, and
+`WIKIDATA` are seeded approved/enabled with `consent_required=false` in
+migration `0062`; `OSM` remains the existing approved/enabled ODbL source.
+Restored research-source seeds are intentionally absent from Wave 6 and move
+to Wave 7 migration `0063` (12 `approved+disabled`, 27 `pending+disabled`,
+all `enabled=false`, no data/workers/imports). The C14a `OPENCELLID` source is
 seeded enabled/approved as `CELLULAR`, `auth_mode='FREE_ACCOUNT'`,
 `key_free=false`, `api_key_env='OPENCELLID_API_KEY'`, CC BY-SA 4.0, daily,
 `daily_budget=2`, `stale_after_secs=172800`, `confidence='MEDIUM'`; the token
@@ -1464,7 +1538,20 @@ major PostgreSQL upgrade before restoring or migrating production.
   first/last connected, uptime, and an optional approximate `Point` marked
   `precision='obfuscated'`. A null geometry is kept but never mapped; probes
   that disappear from the API are marked `active=false`, not deleted.
-  PeeringDB is seeded disabled/pending and has no table or data in C13a.
+  PeeringDB has no table or data in C13a; its network data lives in the
+  Wave 6 `network_*` tables and `/network`.
+- **`geo_countries`**, **`network_cities`**, **`network_city_external_refs`**,
+  **`network_city_boundaries`**, **`network_operators`**,
+  **`network_facilities`**, **`network_ixps`**, **`network_facility_operators`**,
+  **`network_ixp_members`**, **`network_ixp_facilities`**,
+  **`network_import_runs`** — Wave 6 Europe network schema (migrations
+  `0061`–`0062`): 50 in-scope European countries; canonical cities/boundaries
+  with PostGIS geometry; operators/facilities/IXPs and presence relations;
+  PeeringDB declared `info_*` and `netixlan` speed/port aggregates in
+  `network_ixp_members`; sanitized import audit runs. All are owner/CLI-written
+  and `SELECT`-only for `rf_api`/`rf_backup` (all other roles and PUBLIC denied);
+  no contact/address/IP/`raw` columns. Declared IXP capacity is self-reported,
+  not measured traffic or backbone capacity.
 - **`cell_sites`** — C14a OpenCelliD community-observed cell/BTS rows for
   Poland (MCC 260), one row per `source_key + external_id`
   (`radio:mcc:mnc:lac:cid[:unit]`). It stores `radio`, MCC/MNC/LAC/CID,
@@ -1496,8 +1583,11 @@ psql "$DATABASE_URL" -f scripts/check-schema.sql
 ### Database roles
 
 Migrations use the owner role. One-off maintenance jobs use `rf_maint` (or the
-owner role in a separate job); runtime processes never connect as the owner.
-`scripts/bootstrap-db-roles.sh` creates the seven service roles and applies the
+owner role in a separate job); runtime processes normally do not connect as
+the owner. The owner/CLI connection is required by the Wave 6
+`network-ref-import` CLI and the `geonames-cities-europe`/`c13-peeringdb`
+workers because the `network_*` tables are `SELECT`-only for `rf_api`/
+`rf_backup` and denied to the other runtime roles. `scripts/bootstrap-db-roles.sh` creates the seven service roles and applies the
 least-privilege grants documented in
 [`deploy/db/README.md`](deploy/db/README.md). It is idempotent, converges role
 attributes (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`)
@@ -1922,6 +2012,8 @@ regulatory `stations`/`network_sites` tables.
 | `emodnet-seabed-habitats` | `EMODNET_HABITATS` | 90 days (1 h retry) | EMODnet Seabed Habitats EUSeaMap 2025 EUNIS 2019 (800 m), layer `emodnet_view:eusm2025_eunis2019_800`, Polish Baltic bbox `14.2,53.8,19.0,54.9`; 410 modelled `MultiPolygon`s in the probe. CC BY 4.0, key-free; `MEDIUM` confidence because the map is modelled, not surveyed. The HELCOM layer is never requested because its sampled geometry was null. A run needs at least 300 polygons; prune only on a complete snapshot above 50% of current. Data stay in `external_seabed_habitats`. |
 | `emodnet-human-activities` | `EMODNET_HA` | 7 days (1 h retry) | Four selected EMODnet Human Activities layers: `windfarms` (26 Polish points), `windfarmspoly` (7 polygons), `pipelines` (17 lines), and `portlocations` (6 ports), each fetched completely with its own country CQL filter. CC BY 4.0, key-free, `MEDIUM` confidence. Before enabling a layer, read its GeoNetwork metadata: EMODnet general terms are CC BY 4.0 “unless indicated otherwise”, and a layer with a different originator licence must be disabled individually. Only factual attributes are stored (`name`, `status`, `power_mw`, `n_turbines`, `area_sqkm`, `length_m`, `year`, `dist_coast`, `operator`); `notes` and place free text are dropped. Per-layer minimums and 50% guards apply; a failed layer keeps its rows. Data stay in `external_maritime_features` with `source='EMODNET_HA'` and never merge into SIPAM rows. |
 | `c13-atlas` | `RIPE_ATLAS` | Daily (1 h retry) | RIPE Atlas Poland probe directory (`https://atlas.ripe.net/api/v2/probes/?country_code=PL&page_size=500`) fetched as two 500-row pages into `infra_atlas_probe`. The 2026-12-06 snapshot had 831 probes: 285 connected, 45 disconnected, 398 abandoned, 80 written off, and 23 never connected, with 14 connected anchors. The worker validates `count`/`results` and every positive `id`, rejects more than two pages (1,000 rows), requires at least 500 rows and half of the current catalog, aborts without partial writes on a short/empty/schema-drift response, and retries 429/5xx three times with backoff. Coordinates are the published approximate/obfuscated points stored with `precision='obfuscated'`; null geometry stays NULL and is never mapped or derived. Absent probes are marked `active=false`, never deleted. Owner `description` and address text are never parsed or stored. RIPE Atlas Service Terms v3.5: research/non-commercial use, attribution `RIPE Atlas, RIPE NCC`; commercial use requires prior RIPE NCC permission. Probes only, never measurements or results. Data stay in `infra_atlas_probe` and never write UKE/C11/C8a/C12a tables. |
+| `geonames-cities-europe` | `GEONAMES` | 7 days | Official GeoNames `cities15000.zip` (CC BY 4.0, key-free) into `network_cities`/`network_city_external_refs` filtered to `geo_countries.in_scope`; allowlisted columns only, ≥500 valid cities per complete snapshot, soft-delete only `GEONAMES` rows absent from a successful snapshot. Cache key `geonames:cities15000`, 304/hash skip, one `reserve_budget`/run, `RequestCap` 4. Never writes UKE/C11/C8a/C12a tables. |
+| `c13-peeringdb` | `PEERINGDB` | Daily snapshot | Nine official daily snapshots `https://public.peeringdb.com/{fac,ix,org,net,carrier,netfac,netixlan,carrierfac,ixfac}-0.json` (no API key; AUP research/non-commercial, no bulk pass-on) into `network_operators`/`network_facilities`/`network_ixps` and relations, filtered to Europe; allowlisted fields only, no contacts/addresses/IP/raw; offline fallback `PEERINGDB_SNAPSHOT_DIR` (files from `peeringdb-py`); atomic full snapshot with `verify_snapshot_fail_atomic`; cache keys `peeringdb:{object}:0`, one `reserve_budget`/run, `RequestCap` 27. |
 | `bts-matcher` | `BTS_MATCH` | 1 hour | DB-only derived BTS canonical layer. Reads UKE `network_sites` (`site_category='BTS'`), active OpenCelliD `cell_sites`, the active admin `bts_operator_mnc_aliases` map, and the active admin `bts_match_overrides` review decisions, matches by operator/technology/distance, and rebuilds `bts_sites`/`bts_site_members` while maintaining `bts_site_aliases` in one transaction. A `MATCH` override pins a cell to a chosen UKE site (`match_method='manual_override'`); `LEAVE_CELL_ONLY` keeps it OpenCelliD-only; a missing target is skipped. Writes only the derived tables plus its own `worker_heartbeats`/`worker_runs`/`source_freshness`; never writes the raw UKE/OpenCelliD rows, the operator alias map, or the overrides. No HTTP, no `OPENCELLID_API_KEY`, no secrets. |
 | `opencellid` | `OPENCELLID` | Daily (1 h retry) | OpenCelliD Poland MCC 260 country export (`https://opencellid.org/ocid/downloads?type=mcc&file=260.csv.gz`, token-gated) into `cell_sites`; at most two file downloads per day. The token comes only from `OPENCELLID_API_KEY`, and the real URL, token, and error URL are never logged or stored in `fetch_cache`/`raw`; conditional requests use the redacted key `opencellid:mcc:260`. The worker reads its endpoint from the `worker_catalog` row; `source_catalog.bulk_source_url` is only a test/ops override. The production export is headerless and the 2026 export mixes 14-column rows with 13-column rows that omit the deprecated trailing `averageSignal`; the parser accepts an optional exact header, pads the 13-column variant only when its coordinates are usable, and filters to MCC 260. Coordinates are published estimates: values outside the Poland envelope keep `location=NULL` and are never mapped or derived. A run requires at least 25,000 valid rows and 50% of the current active count, batch-upserts in one transaction, marks absent cells `active=false` instead of deleting them, and keeps two years of retention. 401/429 gate the next attempt until the next day; the local two-download budget resets at UTC midnight; 5xx is attempted up to three times (two retries); a 304 skips writes but still consumes one of the two daily budget reservations. CC BY-SA 4.0 with the exact attribution on every row; data stay in `cell_sites` and never write UKE/C11/C8a/C12a/C13a tables. The export covers only 18 months; about 1.6M logical cells exist all-time, an observed 2024 Poland export was about 96,348 rows, and the 2026-12-07 export had 107,795 rows; 38,274 were 14-column and the 13-column remainder is recovered by padding the omitted trailing `averageSignal`. |
 | `openaip` | `OPENAIP` | Daily (gated) | OpenAIP Poland airports, navaids, and airspaces. The source is **disabled** and `license_status='pending'` (CC BY-NC 4.0); the worker refuses to run until legal approval. Do not deploy an OpenAIP worker app. |
@@ -1967,13 +2059,16 @@ WORKER_SOURCE=uke-numbering cargo run -p worker-runtime -- run
 ```
 
 In Coolify, deploy one Docker-image application per `WORKER_SOURCE` with the
-shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
+shared `DATABASE_URL`/`S3_*` environment (the network workers
+`geonames-cities-europe` and `c13-peeringdb` need the owner/CLI connection
+because the `network_*` tables are read-only to `rf_api`; no source API key or
+secret), `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0054`
-first, then the API/frontend release, then the twenty-four deployable Phase B/C
-worker apps (including `rf-bts-matcher` with `WORKER_SOURCE=bts-matcher` — the
+secrets and must never be baked into the image or CI. Deploy migration `0062`
+first, then the API/frontend release, then the deployable Phase B/C/F worker apps
+(including `rf-bts-matcher` with `WORKER_SOURCE=bts-matcher` — the
 DB-only derived matcher, image-only, key-free, no `OPENCELLID_API_KEY`). Deploy
 `rf-noaa-swpc-worker` with `WORKER_SOURCE=noaa-swpc`,
 `rf-gios-air-quality-worker` with `WORKER_SOURCE=gios-air-quality`,
@@ -2006,16 +2101,28 @@ default-off map layers render, bathymetry shows **not for navigation**, SIPAM
 `additional_description`, and UKE `stations`/`network_sites`, C11
 `broadcast_*`, and C8a `amateur_*` counts are unchanged.
 Deploy `rf-c13-atlas-worker` with `WORKER_SOURCE=c13-atlas` after the
-API/frontend release; it is key-free and needs no source API secret. **Do not
-create a PeeringDB app**: `PEERINGDB` stays `enabled=false,
-license_status='pending'`, and C13a has no `c13-peeringdb` worker code or data
-surface. After the first Atlas run, confirm 831 `infra_atlas_probe` rows (285
+API/frontend release; it is key-free and needs no source API secret. Deploy
+`rf-geonames-cities-europe-worker` (`WORKER_SOURCE=geonames-cities-europe`) and
+`rf-c13-peeringdb-worker` (`WORKER_SOURCE=c13-peeringdb`) after the Wave 6
+migration `0062` and API/frontend release: both are key-free (no source API
+secret), require the owner `DATABASE_URL` write access to `network_*`, and
+PeeringDB is used under its AUP (research/non-commercial, no bulk pass-on).
+PeeringDB can also be imported offline with `PEERINGDB_SNAPSHOT_DIR` after a
+`peeringdb-py` export. Offline reference imports use the one-off
+`network-ref-import` CLI (`DATABASE_URL=<owner>`; no secrets in repo/CI); the
+binary is not baked into the `worker-runtime` image, so run it from a checkout
+with `cargo run -p worker-runtime --bin network-ref-import -- …` or copy a
+`cargo build --release -p worker-runtime --bin network-ref-import` binary to a
+one-off owner-connected job.
+After the first Atlas run, confirm 831 `infra_atlas_probe` rows (285
 connected, 45 disconnected, 398 abandoned, 80 written off, 23 never connected,
 14 connected anchors) and `active=831` with `precision='obfuscated'`. The
 2026-12-06 live snapshot had geometry for every probe, but null geometry is
 valid and must stay unmapped. Confirm `/api/infra/v1/sources` lists
-`RIPE_ATLAS` enabled/approved with `RIPE Atlas, RIPE NCC` and `PEERINGDB`
-disabled/pending with zero rows, the JSON list defaults to connected/PL, the
+`RIPE_ATLAS` enabled/approved with `RIPE Atlas, RIPE NCC`; the network sources
+endpoint lists `PEERINGDB`/`GEONAMES`/`GHSL_UCDB`/`EUROSTAT_GISCO`/`WIKIDATA`/
+`OSM` as active with zero rows until their own import runs, the JSON list
+defaults to connected/PL, the
 default-off `atlas_probes` MVT and **RIPE Atlas probes** layer render, and UKE
 `stations`/`network_sites`, C11 `broadcast_*`, C8a `amateur_*`, and C12a
 maritime counts unchanged.
@@ -2068,6 +2175,116 @@ deploy workflow does not patch these app UUIDs. Do not deploy a `rf-lorawan-work
 permission is recorded and the row is flipped, deploy it from the same image
 with `WORKER_SOURCE=lorawan-gateways`. See
 [`deploy/coolify.md`](deploy/coolify.md) for the complete list.
+
+## Warstwa sieciowa Europy — Wave 6
+
+Wave 6 (17 zadań) dodaje europejską warstwę sieciową: miasta, granice
+administracyjne, obiekty (centra danych/kolokacja), punkty wymiany (IXP) i
+operatorów. Schemat to migracje `0060`–`0062` i wersja 62
+(`EXPECTED_SCHEMA_VERSION = 62`); polityka cache HTTP nie dodaje migracji i
+ponownie używa `0021_fetch_runtime.sql`. Pełny runbook operatorski (bramki,
+komendy, atrybucje, RODO, soft-delete, troubleshooting): [`docs/runbooks/network-data.md`](docs/runbooks/network-data.md).
+
+**API i UI.** Chronione sesją endpointy JSON (current-only; `as_of` → `400`;
+bramka `enabled AND license_status='approved'`; bez `raw`/kontaktów/PII):
+`GET /api/infra/v1/network/{sources,cities,cities/{id},facilities,ixps,operators}`
+oraz `GET /api/v1/analytics/network`; MVT
+`GET /api/v1/map/tiles/{network_cities,network_city_boundaries,network_facilities,network_ixps}/{z}/{x}/{y}.mvt`.
+Lazy strona `/network` (**Sieć i miasta**) ma zakładki Miasta / Obiekty / IXP /
+Analityka / Źródła, filtry (kraj, wyszukiwanie, operator, typ/status obiektu,
+klasa ruchu), paginację po 50, panel szczegółów miasta, porównanie do
+3 miast i linki do `/map` z warstwami sieciowymi. MapLibre pozostaje wyłącznie
+w `/map`; cztery warstwy `network_cities`/`network_city_boundaries`/
+`network_facilities`/`network_ixps` są domyślnie wyłączone, current-only,
+źródłowo bramkowane i ukryte w trybie historycznym.
+
+**Źródła i atrybucje** (wszystkie zatwierdzone i włączone; `consent_required=false`
+dla dwóch podstaw niekomercyjnych):
+`GEONAMES` (CC BY 4.0, worker `geonames-cities-europe`), `GHSL_UCDB` (CC BY
+4.0, offline CLI GeoJSON), `OSM` (ODbL, istniejący approved/enabled; obiekty
+`building=data_center`/`building=data_centre`), `EUROSTAT_GISCO`
+(niekomercyjne, zaakceptowane 2026-12-18, widoczna atrybucja
+„© EuroGeographics for the administrative boundaries”), `PEERINGDB` (AUP:
+badania/niekomercyjne, bez bulk pass-on; dzienne oficjalne snapshoty
+`https://public.peeringdb.com/{fac,ix,org,net,carrier,netfac,netixlan,carrierfac,ixfac}-0.json`,
+bez klucza API, fallback offline `PEERINGDB_SNAPSHOT_DIR`/`peeringdb-py`),
+`WIKIDATA` (CC0, opcjonalne metadane miast CSV/GeoJSON; `--kind cities --format csv`). `consent_required` pozostaje
+opcjonalną bramką przyszłych źródeł: `approved` + `true` wymaga wewnętrznych
+`consent_reference`/`consent_date`, nigdy zwracanych w API/UI. Przywrócone
+źródła badawcze pozostają wyłączonymi seedami w Wave 7 (`0063`: 12
+`approved+disabled`, 27 `pending+disabled`; bez danych, workerów i importów w
+Wave 6/7). `OPENCELLID` (0039) pozostaje istniejącym, opcjonalnym kontekstem
+komórkowym z notą jakościową/share-alike i nie jest mieszany z UKE/pokryciem.
+Brak scrapingu; żadnych danych/sekretów/`raw`/PII w repo, testach i bazie.
+
+**Deklarowana pojemność portów IXP (PeeringDB).** Zapisywana w
+`network_ixp_members` z `netixlan.speed`/`operational`/`is_rs_peer` i
+`network_operators` z `net.info_traffic`/`info_scope`/`info_types`/
+`info_prefixes4`/`info_prefixes6`; filtrowana przez `traffic_class`/`scope`.
+API i MVT zwracają wyłącznie liczbowe pola deklarowane/operacyjne
+(`declared_*`/`operational_*`) i nie zawierają tekstu noty; UI, popupy mapy i
+legendy renderują wymaganą notę: „Deklarowana pojemność portów IXP
+(PeeringDB, samodzielnie zgłaszana) — nie jest zmierzonym ruchem ani
+pojemnością tras backbone”. To dane self-reported, nigdy zmierzony ruch ani
+pojemność backbone.
+
+**Workery i CLI** (zapisują tylko własne tabele `network_*` w zakresie Europy;
+nie ruszają `network_sites`/`stations`/`external_sites`; bez sekretów):
+
+```bash
+# GeoNames (owner/worker zapisuje, API czyta; bez sekretów)
+WORKER_SOURCE=geonames-cities-europe DATABASE_URL=<owner> \
+  worker-runtime run --once
+
+# PeeringDB (oficjalne snapshoty; opcjonalnie PEERINGDB_SNAPSHOT_DIR)
+WORKER_SOURCE=c13-peeringdb DATABASE_URL=<owner> \
+  worker-runtime run --once
+
+# Offline CLI (owner; --dry-run waliduje bez zapisu, też dla pending/disabled)
+network-ref-import --kind {cities,boundaries,facilities} \
+  --source {GHSL_UCDB|OSM|EUROSTAT_GISCO|WIKIDATA} \
+  --format {geojson|csv} --file <path> --dataset-name <name> \
+  [--dataset-version <ver>] [--dry-run]
+```
+
+Przykład: `cargo run -p worker-runtime --bin network-ref-import -- --kind
+boundaries --source GHSL_UCDB --format geojson --file ghsl.geojson
+--dataset-name ghsl-ucdb-r2024a --dataset-version R2024A` (lub
+`network-ref-import …` z ręcznie zbudowanej binarki). CLI **nie jest** zawarte
+w obrazie `worker-runtime` (`backend/Dockerfile.worker-runtime` kopiuje tylko
+`/app/worker-runtime`): uruchom je z checkoutu na hoście operatorskim przez
+`cargo run -p worker-runtime --bin network-ref-import -- …` albo zbuduj
+`cargo build --release -p worker-runtime --bin network-ref-import` i skopiuj
+binarkę do jednorazowego zadania z owner `DATABASE_URL`. GeoPackage konwertuj
+do GeoJSON przez `ogr2ogr` poza zależnościami
+projektu. OSM obiekty: tagi `building=data_center`/`building=data_centre`,
+allowlista operatorów. Soft-delete dotyczy wyłącznie wierszy własnego źródła
+nieobecnych w udanym pełnym snapshotcie; PeeringDB/GeoNames zapisują
+atomowo (`verify_snapshot_fail_atomic`).
+
+**Cache HTTP/budżety.** Workery `worker-runtime` (w tym nowe
+`geonames-cities-europe` i `c13-peeringdb`), `live-workers`, `uke-ingestor` i
+`watchdog-bot` podlegają polityce [`docs/runbooks/worker-http-cache.md`](docs/runbooks/worker-http-cache.md)
+i skryptowi `scripts/tests/check-worker-cache-policy.sh` (self-test + pełny
+skan w CI): stabilne zredagowane klucze per żądanie (`request_key`,
+conditional GET/304, hash skip), jedno `reserve_budget` na run + jawny
+`RequestCap` per-run (m.in. GIOS 400, SIPAM 60, EMODnet BATHY/HABITATS 20, HA
+40, Atlas 8, LoRaWAN 40, OSM 64, CelesTrak 4, SatNOGS 2, NOAA 17, UKE
+Numbering 14, OpenAIP 3, OurAirports 4, UKE broadcast 2, snapshoty 1,
+GeoNames 4, PeeringDB 27), per-request backoff w `fetch_cache.next_allowed_at`
+i transakcyjny `record_request_error` (zwykły błąd nie przesuwa bramki budżetu
+źródła; `RateLimited` przesuwa ją transakcyjnie). `fetch_cache` to wyłącznie
+metadane (bez body/sekretów/presigned URL), `expires_at` jest nieużywane;
+`source_catalog.daily_budget`/`refresh_interval_secs` pozostają bramką biegu.
+Jawne wyjątki: offline CLI, DB-only `bts-matcher`/`network-history-snapshot`,
+`repeaterbook` (manual blob), APRS TCP, SondeHub MQTT/WSS + presigned (bez
+cache, redakcja, limiter), `watchdog-bot`; OSM Overpass POST bez nagłówków
+warunkowych z hashem/kluczem/budżetem; UKE broadcast z capem 2/run. Testy i
+CI: `cargo test -p worker-runtime -- --ignored` (w tym nowe testy
+GeoNames/PeeringDB/CLI), `scripts/tests/test-source-catalog-gate.sh`,
+`scripts/tests/check-worker-cache-policy.sh`, testy API/MVT/bramek, Vitest
+About/RODO i Playwright `/network` (axe/overflow). Lighthouse `/network` jest
+w `npm run lighthouse` z niezmienionymi progami.
 
 ## Live feeds
 
@@ -3054,7 +3271,7 @@ current-only and reject `as_of` with `400`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/api/infra/v1/sources` | Lists `RIPE_ATLAS` (enabled/approved, record count, last success/attempt, stale flag, licence/attribution/terms) and the `PEERINGDB` seed (disabled/pending, zero records, no data). |
+| `GET` | `/api/infra/v1/sources` | Lists `RIPE_ATLAS` (enabled/approved, record count, last success/attempt, stale flag, licence/attribution/terms). `PEERINGDB` is now approved/enabled on its AUP basis (`consent_required=false`) and appears in the network sources route below; C13a probe routes do not serve PeeringDB rows. |
 | `GET` | `/api/infra/v1/probes` | Current probes ordered by `probe_id`. Query: `status` (`connected`/`disconnected`/`abandoned`/`never_connected`/`written_off`/`all`, default `connected`), `country` (two-letter code, default `PL`), `bbox`, `q` (probe ID, ASN v4/v6, prefix v4/v6, or tag name/slug), `limit` (1–200, default 50), `offset`. A disabled or pending source returns an empty page. |
 
 Each probe row returns `id`, `status`/`status_id`, `country_code`, `asn` (IPv4
@@ -3063,8 +3280,46 @@ public tag names (slug fallback), `prefix_v4`/`prefix_v6`, `first_connected`,
 `last_connected`, `total_uptime`, optional `lat`/`lon`, `precision`, `source`,
 `license`, `attribution`, the public `external_url`
 (`https://atlas.ripe.net/probes/{id}/`), GeoJSON `geometry`, and `bbox`.
-PeeringDB is only a source-catalogue row: C13a adds no PeeringDB data, worker
-app, API route, MVT layer, or UI data until written permission is on file.
+C13a adds no PeeringDB rows to these routes; PeeringDB and the Europe network
+layer are served only by the Wave 6 network routes below.
+
+### Warstwa sieciowa Europy (Wave 6)
+
+All network read routes require a session, are read-only, current-only
+(`as_of` returns `400 as_of is not supported for current data`), source-gated
+on `enabled = true AND license_status = 'approved'`, and never return `raw`,
+contacts, e-mails, phones, POC fields, notes, addresses, or IPs. They never
+write `stations`/`network_sites`/`external_sites`/`broadcast_*`/`amateur_*`/
+`external_*`. Disabled/pending sources return empty pages/counters (or `404`
+for a gated city detail) and the sources route still lists catalogue metadata
+including `consent_required` (never `consent_reference`/`consent_date`).
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/infra/v1/network/sources` | All `NETWORK_INFRA` sources plus `OSM`: name, category, licence, attribution, terms URL, enabled/approval status, `consent_required`, freshness, stale flag, record count, `data_available`. |
+| `GET` | `/api/infra/v1/network/cities` | Active gated cities with population, coordinates, facility/IXP/operator counts, declared IXP capacity and sources. Query: `country`, `q`, `bbox`, `has_facilities`, `has_ixps`, `operator`, `min_population`, `traffic_class`, `limit`, `offset`. |
+| `GET` | `/api/infra/v1/network/cities/{id}` | City detail: summary, up to 20 boundaries, 50 facilities/IXPs/operators, sources, declared capacity aggregates; `404` for missing, inactive, or source-gated city. |
+| `GET` | `/api/infra/v1/network/facilities` | Current facilities with nullable coordinates, operator, city, declared IXP capacity. Query: `country`, `city_id`, `operator`, `type`, `status`, `source`, `bbox`, `q`, `limit`, `offset`. |
+| `GET` | `/api/infra/v1/network/ixps` | Current IXPs with `COALESCE(ix.location, gated city location)` and `location_precision` (`CITY` only when city location was used), member/port aggregates. Query: `country`, `city_id`, `operator`, `status`, `source`, `bbox`, `q`, `limit`, `offset`. |
+| `GET` | `/api/infra/v1/network/operators` | Current operators with type, ASN, `info_traffic`/`info_scope`/`info_types`/`info_prefixes4`/`info_prefixes6`, facility/IXP counts. Query: `country`, `city_id`, `operator_type`, `traffic_class`, `scope`, `q`, `limit`, `offset`. |
+| `GET` | `/api/v1/analytics/network` | Network aggregates: totals, traffic classes, `by_country` (top 30), top cities (top 20), `by_source`, and freshness. Query: `country`, `traffic_class`. Returns `gated=true` plus zeros/empty aggregates when no network source is active. |
+
+JSON responses carry `Cache-Control: no-store`. MVT layers are
+`network_cities`, `network_city_boundaries`, `network_facilities`, and
+`network_ixps` at
+`/api/v1/map/tiles/{layer}/{z}/{x}/{y}.mvt`: current-only, gated per source,
+min zoom 4 (cities, IXPs) or 5 (boundaries, facilities), population thresholds
+at higher zooms for cities, city-boundary polygon simplification, and nullable
+locations never fabricated. The declared IXP capacity is self-reported
+(PeeringDB `net.info_traffic`/`info_scope`/`info_types`/`info_prefixes4`/`6`
+and `netixlan.speed`/`operational`/`is_rs_peer` aggregated in
+`network_ixp_members`) and API/MVT expose only the numeric
+`declared_*`/`operational_*` fields, never a note string. UI, map popups and
+legends render the note **„Deklarowana pojemność portów IXP (PeeringDB,
+samodzielnie zgłaszana) — nie jest zmierzonym ruchem ani pojemnością tras
+backbone”**. It is never described as measured traffic or backbone capacity.
+See [`docs/runbooks/network-data.md`](docs/runbooks/network-data.md) for
+source gates, commands, attributions, and RODO details.
 
 ### Cell sites (C14a)
 
@@ -3166,21 +3421,30 @@ with `Content-Type: application/vnd.mapbox-vector-tile`. Layers are `stations`,
 `lorawan_gateways`, `air_quality`, `broadcast_sites`, `broadcast_dvb_sites`,
 `amateur_nodes`, `maritime_zones`, `maritime_ports`, `maritime_features`,
 `bathymetry`, `seabed_habitats`, `human_activities`, `atlas_probes`,
-`cell_sites`, `bts_sites`, `bts_clusters`, `satellite_positions`, and
-`web_sdrs`; `z` is
+`cell_sites`, `bts_sites`, `bts_clusters`, `satellite_positions`,
+`network_cities`, `network_city_boundaries`, `network_facilities`,
+`network_ixps`, and `web_sdrs`; `z` is
 0–22 and `x`/`y` must fit the zoom. Add `as_of=YYYY-MM-DD` to render a
 regulatory layer at that snapshot date. `external_sites` requires at least one of
 `category=HOTSPOT|TOWER|ANTENNA|BTS|REPEATER|OTHER` or `source=...`; the
 map's OSM layer sends `source=OSM` alone and colours every OSM category in one
 circle layer, while the hotspot layer keeps `category=HOTSPOT`.
-`broadband_sites` is the archival SIIS 2020 layer and rejects `category`. The
-airports, navaids, airspaces, external-site, broadband, LoRaWAN, air-quality,
-broadcast, amateur, maritime, Atlas, cell-site, unified BTS, BTS-cluster, and
-satellite-position layers are current-only and reject `as_of` with `400`.
+`broadband_sites` is the archival SIIS 2020 layer and rejects `category`. The airports, navaids, airspaces, external-site, broadband, LoRaWAN, air-quality,
+broadcast, amateur, maritime, Atlas, cell-site, unified BTS, BTS-cluster,
+satellite-position, and the four network layers are current-only and reject `as_of` with `400`.
 `satellite_positions` is computed from active CelesTrak TLEs with SGP4, cached
 for 10 seconds, empty below zoom 4, capped at 5,000 features, and carries only
 `norad_cat_id`, `name`, `altitude_km`, `velocity_km_s`, and `tle_age_hours`;
 TLE lines and raw catalog payloads are never returned.
+`network_cities`, `network_city_boundaries`, `network_facilities`, and
+`network_ixps` are current-only, source-gated, default off in the map, hidden
+in historical mode, and carry only allowlisted public properties (no
+`raw`/contact/IP). City labels render at zoom 7+; facilities/IXPs show city
+precision when the location comes from a city, with the declared-capacity note
+in popups and legends. Their attributions are GeoNames (CC BY 4.0), GHSL UCDB
+(CC BY 4.0), OSM (ODbL), EuroGeographics/GISCO (`© EuroGeographics for the
+administrative boundaries`, non-commercial), PeeringDB (AUP research/
+non-commercial, no bulk pass-on), and Wikidata (CC0).
 `amateur_nodes` is the PZK repeater layer, default off in the map; it returns
 only PZK nodes with a point and never exposes `raw`, contact fields, or the
 pending DVRef source.
@@ -3763,7 +4027,7 @@ attribution. Before adding or enabling a source, complete the mandatory
 | UKE numbering plans | Numbering tab (`/open-data`) | **CC0 1.0** — attribute UKE; values are stored and shown verbatim. |
 | GUGiK | Administrative boundaries and TERYT codes | GUGiK open data; attribute GUGiK and link the source. |
 | OpenFreeMap / OpenStreetMap | Map tiles and basemap | © OpenStreetMap contributors, ODbL; attribution required on every map. |
-| OSM Overpass | Communication towers, masts, antennas, BTS, repeaters, and telecom exchanges | **ODbL 1.0** — “© OpenStreetMap contributors (https://www.openstreetmap.org/copyright)”; rows stay isolated under `source = OSM` and never merge into UKE records. |
+| OSM Overpass | Communication towers, masts, antennas, BTS, repeaters, and telecom exchanges; Europe network boundaries and `building=data_center`/`building=data_centre` facilities via offline `network-ref-import` | **ODbL 1.0** — “© OpenStreetMap contributors (https://www.openstreetmap.org/copyright)”; rows stay isolated under `source = OSM` and never merge into UKE records. Network reference imports are local GeoJSON only (no scraping), restricted to Europe and allowlisted fields/operators; GeoPackage files convert to GeoJSON via `ogr2ogr` outside project dependencies. |
 | OurAirports | Airports, runways, navaids, and airport voice frequencies | **Public Domain** — attribute OurAirports (https://ourairports.com); data is reference/context, not certified for navigation. |
 | CelesTrak | Satellite catalog, OMM, group categories, frequency search, and SGP4 map positions | USSF GP public data under the **CelesTrak usage policy** — attribute “CelesTrak / Dr. T.S. Kelso”; fetch each group at most once per two-hour update and do not bulk-rehost without legal review. C4b propagates the stored TLEs in-process with SGP4, caches positions for 10 seconds, and serves a current-only `satellite_positions` MVT layer from zoom 4; positions are predictions, TLE lines are never exposed, and the popup carries the prediction caveat and attribution. |
 | SatNOGS DB | Transponders, modes, and satellite metadata | **CC BY-SA 4.0** — attribute “SatNOGS DB contributors / Libre Space Foundation” and link https://db.satnogs.org/about/; share-alike applies to a redistributed derived database. |
@@ -3776,7 +4040,7 @@ attribution. Before adding or enabling a source, complete the mandatory
 | AllStarLink nodes | AllStarLink AllMon node directory (`https://allmondb.allstarlink.org/allmondb.php`) | **CC BY-SA 4.0** — attribute `Dane: AllStarLink (CC BY-SA 4.0)`. Use **AllMon only**; never fetch or parse `gennodes.php`, and store no IP addresses. The free-text location is kept as text and never geocoded, and no coordinates are invented. Filter to Polish callsign prefixes (`SP`/`SQ`/`SR`/`SN`/`SO`/`HF`/`3Z` plus a district digit); about 66 nodes. Opt-outs are honored. The AllStar content is CC BY-SA 4.0; share-alike applies to any bulk re-export of a derived database. |
 | M17 reflectors | M17 Project host-file reflector directory (`https://raw.githubusercontent.com/M17-Project/hostfiles/main/M17Hosts.json`) | **CC BY 4.0** — attribute `M17 Project hostfiles (CC BY 4.0); data provided by DVRef`. Accept a snapshot only when `_metadata.license` is CC BY 4.0 and the attribution credits DVRef. About 234 reflectors (3 PL); public designator/name/modules/port/country/sponsor metadata only, with the public DNS hostname when present; raw IPv4 addresses are never stored or served, and there are no coordinates. Opt-outs are honored. |
 | RIPE Atlas probes | Poland probe directory (`https://atlas.ripe.net/api/v2/probes/?country_code=PL&page_size=500`) | **RIPE Atlas Service Terms v3.5** (https://www.ripe.net/about-us/legal/ripe-atlas-service-terms-and-conditions/) — anonymous read; **research/non-commercial use only**, and commercial use requires prior permission from the RIPE NCC. Attribute `RIPE Atlas, RIPE NCC` wherever probes appear. C13a stores probes only: no measurements, measurement results, or probe results. Probe coordinates are approximate/obfuscated and stored with `precision='obfuscated'`; a null geometry is kept but never mapped, and coordinates are never fabricated. The owner-supplied `description` and address fields are never stored, and the public `is_public` flag is shown in the probe table. The 2026-12-06 snapshot had 831 probes (285 connected, 45 disconnected, 398 abandoned, 80 written off, 23 never connected; 14 connected anchors). Daily cadence with a one-hour retry; data stay in `infra_atlas_probe` and never write UKE/C11/C8a/C12a tables. |
-| PeeringDB | Infrastructure catalog (**disabled/pending**) | **PeeringDB AUP** (https://www.peeringdb.com/aup) — prior permission is required for reproduction/transmission and bulk pass-on is forbidden. The source is seeded `enabled=false`, `license_status='pending'`, and the `c13-peeringdb` worker row is disabled. C13a implements no PeeringDB worker, app, API, MVT, or UI data and no PeeringDB table; keep it absent until written permission is on file. C13a also stores no PeeringDB contact emails or phone numbers. |
+| PeeringDB | Network infrastructure catalog: Europe facilities, IXPs, operators, and declared IXP port/speed aggregates (`network_*` tables, `/network`, four network MVT layers) | **PeeringDB AUP** (https://www.peeringdb.com/aup) — research/non-commercial use; `approved`/`enabled` with `consent_required=false`; daily official snapshots `https://public.peeringdb.com/{fac,ix,org,net,carrier,netfac,netixlan,carrierfac,ixfac}-0.json` (no API key; offline fallback `PEERINGDB_SNAPSHOT_DIR`/`peeringdb-py`); no bulk pass-on; store allowlisted public business fields only (no contacts, emails, phones, POC, notes, addresses, IPs, router IDs, or `raw`). Declared IXP capacity from `netixlan.speed`/`operational`/`is_rs_peer` and `net.info_traffic`/`info_scope`/`info_types`/`info_prefixes4`/`6` is self-reported — not measured traffic or backbone capacity. |
 | BTS_MATCH (derived) | **Derived source, not an external feed**: canonical BTS sites built from UKE `network_sites` (`site_category='BTS'`) and OpenCelliD `cell_sites`, with the API-owned `bts_operator_mnc_aliases` MNC override map read before the built-in constants, the active API-owned `bts_match_overrides` review decisions applied during scoring, `bts_sites`/`bts_site_members` rebuilt, and `bts_site_aliases` maintained hourly in one transaction | **Derived — licence and attribution come from the members, not from a stored per-site column.** The visible UKE members carry **UKE CC BY 4.0**; visible OpenCelliD members carry the exact **CC BY-SA 4.0** attribution below, and ShareAlike applies to the combined derived layer. `bts_sites` deliberately stores no licence/attribution and the API derives it from members. UKE permit coordinates are labelled `UKE_PERMIT` (published permit position, not a surveyed antenna centre); OpenCelliD positions are `ESTIMATED`; a site with no usable point is `UNKNOWN` and detail-only. The matcher is DB-only and never writes a raw `network_sites` or `cell_sites` row; `acquisition_mode='AUTO_BULK'` is nominal because it performs no fetch. |
 | OpenCelliD | Poland cell/BTS observations (MCC 260), country export (`https://opencellid.org/ocid/downloads?type=mcc&file=260.csv.gz`, token-gated) | **CC BY-SA 4.0** — exact attribution: `Cell tower data from OpenCellID (https://opencellid.org), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID.` Cell positions are **estimated**, not exact tower coordinates; expose `range_m` and the estimated-position caveat, keep an unusable coordinate as `location=NULL`, and never map or derive a point from it. ShareAlike applies to the derived cell layer. The API token lives only in the Coolify runtime environment as `OPENCELLID_API_KEY`; never store it in the repository, database, `fetch_cache`, `raw`, logs, or CI. A run downloads the Poland export at most twice per day with a one-hour retry gate; a 304 still consumes one reservation. The 18-month export was observed at about 96,348 rows in 2024, while about 1.6M logical cells exist all-time; the 2026-12-07 export had 107,795 rows; 38,274 were 14-column and the 13-column remainder is recovered by padding the omitted trailing `averageSignal`. The snapshot guard requires at least 25,000 valid MCC-260 rows and 50% of the current active count, batch-upserts in one transaction, and marks absent rows `active=false` instead of deleting them. C14a stores data only in `cell_sites` and never writes UKE/C11/C8a/C12a/C13a tables. |
 | SIPAM | Official Polish maritime zones (EEZ, territorial sea, contiguous zone, baseline, coastline), ports/roadsteads/marinas, wrecks, restricted/traffic/safety zones, cable/pipeline permits, and offshore wind farms (`https://ogc.sipam.gov.pl/geoserver/SIPAM/ows`, 14 layers) | **CC BY 3.0 PL** — attribute `Źródło: SIPAM – System Informacji Przestrzennej Administracji Morskiej (CC BY 3.0 PL)`. Store factual identifiers, names, codes, dates, legal status, dimensions, and geometry only. SIPAM `description`, `comments`, `notes`, and `additional_description` are **CC BY-NC-SA 3.0 PL** and must never be stored, served, or shown; the worker and API drop those keys and `raw`. About 1,944 features in the 2026-12-06 live probe (allow for source growth). The zones API/MVT expose the coastline layer together with the legal zones. Monthly cadence with a one-hour retry; data stay in `external_maritime_features` and never write UKE/C11/C8a tables. |
@@ -3787,7 +4051,10 @@ attribution. Before adding or enabling a source, complete the mandatory
 | Global Fishing Watch | AIS-derived apparent fishing effort (**disabled/pending**) | **CC BY-NC 4.0**, non-commercial only, account/token required. The source is seeded `enabled=false`, `license_status='pending'`, and the `gfw-fishing` worker is disabled. C12a implements no GFW worker, app, API, MVT, or UI data; keep the token out of the browser and do not enable it without a non-commercial legal decision and an approved account. |
 | DVRef YSF reflectors | DVRef YSF reflector directory (**disabled/pending**) | **CC BY 4.0** — attribute `Reflector data provided by DVRef`. The source is seeded `enabled=false`, `auth_mode='FREE_APPROVAL'`, and `api_key_env='DVREF_CALLSIGN'`; it requires a licensed callsign and a DVRef contact, and no DVRef worker is implemented or deployed in C8a. No DVRef data is requested, stored, or shown until that gate is satisfied. Never invent a callsign. |
 | IMGW | Weather/hydrology (**deferred, not enabled**) | No IMGW data are ingested in this release. The source has no seed, worker, API, or map layer; its CC BY-NC-ND legal review is still pending. Do not enable or deploy an IMGW worker until that review is approved and a separate plan lands. |
-| GeoNames | City centroids for city-only stations | **CC BY 4.0** — attribute “GeoNames, CC BY 4.0”; pinned Poland dump (`PL.zip`, 2026-11-07, SHA-256 `3ce3f91f4779da6d3ea0c9c60e96d31ae1dd9c1dfbc0b359020c14050718c96b`), derived table `data/geonames-pl-cities.tsv`. |
+| GeoNames | City centroids for city-only stations and **Europe city layer** (`network_cities`) | **CC BY 4.0** — attribute “GeoNames, CC BY 4.0”; pinned Poland dump (`PL.zip`, 2026-11-07, SHA-256 `3ce3f91f4779da6d3ea0c9c60e96d31ae1dd9c1dfbc0b359020c14050718c96b`), derived table `data/geonames-pl-cities.tsv`; Europe worker `geonames-cities-europe` consumes official `cities15000.zip`, filters `geo_countries.in_scope`, and stores allowlisted place fields in `network_cities` (no user names/contacts/raw). |
+| GHSL UCDB | Europe urban centres/boundaries (`network_city_boundaries`/cities) | **CC BY 4.0** — `© European Union, Joint Research Centre — GHSL Urban Centre Database R2024A (CC BY 4.0)`; offline `network-ref-import` from local GeoJSON, never scraped. |
+| Eurostat/GISCO | Europe administrative statistical boundaries (`network_city_boundaries`) | **Eurostat/GISCO non-commercial use** (`approved`/`enabled`, accepted 2026-12-18, `consent_required=false`) — visible attribution `© EuroGeographics for the administrative boundaries; Eurostat/GISCO`; non-commercial/research only, commercial use excluded; offline `network-ref-import`. |
+| Wikidata | Optional city metadata (no persons/contacts/notes) | **CC0 1.0** — attribute `Wikidata (https://www.wikidata.org/)`; offline CSV (`--kind cities --format csv`) or GeoJSON metadata import, not a geometry source. |
 | OpenAIP | Airspace and aerodrome reference (**disabled/pending**) | **CC BY-NC 4.0** — non-commercial use only; attribute OpenAIP and keep “© OpenAIP” visible whenever an OpenAIP layer is shown. The source is seeded `enabled=false`, `license_status='pending'` until legal approval; no OpenAIP row is served while pending. |
 | Packet Broker Mapper (LoRaWAN gateways) | LoRaWAN gateway registrations (**disabled/pending**) | No explicit data-reuse licence; the OpenAPI metadata is Apache-2.0 only. The source is seeded `enabled=false`, `license_status='pending'` until written permission is recorded; the permission contact is `ops@packetbroker.net`. No API/MVT row is served while pending. Attribute “Packet Broker Mapper API — The Things Network / The Things Industries and contributing network operators. Data shown as published by the operators.” Administrative and technical contacts are scrubbed before storage and are never exposed. The `EU_863_870` frequency plan is inferred for rows inside the Polish bbox (`frequency_plan_source='inferred_pl'`), not published by the API. |
 | BrandMeister | Live DMR repeaters and hotspots | Public API; attribute BrandMeister and link to brandmeister.network. |
@@ -3811,7 +4078,6 @@ for any of them.
 | POTA | Parks on the Air | Pending agreement; no official data licence or stable API for third parties. |
 | IOTA | Islands on the Air | Pending RSGB/IOTA permission; catalogue is personal, non-commercial use only. |
 | HamQTH | Amateur callbook | Pending permission and data-minimisation review; registered-amateur audience only. |
-| PeeringDB | IXP/facility catalogue | Pending prior permission under the PeeringDB AUP; bulk pass-on forbidden. |
 | OpenAIP | Airspace/aerodrome reference | Pending legal review of CC BY-NC 4.0; no OpenAIP row is served while pending. |
 | BeaconDB | Community Wi-Fi/Bluetooth/cell observations | Deferred; public exports are not ready and Wi-Fi data can reveal private locations. |
 | IMGW | Weather/hydrology | Deferred pending the CC BY-NC-ND legal review; no seed, worker, or API. |
@@ -3842,6 +4108,15 @@ The platform follows RODO (GDPR) data minimisation:
 - C13a stores public RIPE Atlas probe metadata only. The owner-supplied
   `description` and address fields are never parsed or stored, and coordinates
   are the published approximate/obfuscated points, never derived or refined.
+- Wave 6 network data (`network_cities`, `network_city_boundaries`,
+  `network_operators`, `network_facilities`, `network_ixps`, and relations)
+  hold public business/object metadata only: names, types, statuses, public or
+  city-precision locations, population, country codes, and declared parameters.
+  Emails, phones, POC/contact persons, notes, addresses, IP addresses, router
+  IDs, and raw payloads (`raw`) are never stored or served; disabled/pending
+  sources never render data; PeeringDB IXP capacity is self-reported and not
+  measured traffic/backbone capacity. See
+  [`docs/runbooks/network-data.md`](docs/runbooks/network-data.md).
 - Raw community submissions are cached for provenance only, are not exposed
   publicly, and are removed on request.
 - Account data (`users`, `sessions`) is limited to what authentication needs

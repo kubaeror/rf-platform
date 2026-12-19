@@ -62,6 +62,12 @@ import { useTheme } from '@/theme/ThemeProvider'
 
 import { getMapPalette, type MapPalette } from './mapPalette'
 import type { MapFilters } from './mapUiState'
+import {
+  NETWORK_DATA_INCOMPLETE_NOTE,
+  networkLayerLegend,
+  type NetworkLegendKey,
+} from './networkLayers'
+import { NETWORK_ATTRIBUTION } from '@/features/network/network'
 
 export interface MapLegendsProps {
   filters: MapFilters
@@ -97,7 +103,11 @@ export function hasActiveLegends(
       filters.showBroadcastDvbSites ||
       filters.showBroadcastSites ||
       filters.showAirQuality ||
-      filters.showDrapHaf,
+      filters.showDrapHaf ||
+      filters.showNetworkCities ||
+      filters.showNetworkCityBoundaries ||
+      filters.showNetworkFacilities ||
+      filters.showNetworkIxps,
   )
 }
 
@@ -312,6 +322,24 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
     },
   ]
 
+  const networkActive =
+    current &&
+    (filters.showNetworkCities ||
+      filters.showNetworkCityBoundaries ||
+      filters.showNetworkFacilities ||
+      filters.showNetworkIxps)
+  const networkFilters: Record<NetworkLegendKey, boolean> = {
+    cities: filters.showNetworkCities,
+    cityBoundaries: filters.showNetworkCityBoundaries,
+    facilities: filters.showNetworkFacilities,
+    ixps: filters.showNetworkIxps,
+  }
+  const networkLegendSections = networkActive
+    ? networkLayerLegend(palette).filter(
+        (section) => networkFilters[section.key],
+      )
+    : []
+
   if (!hasActiveLegends(filters, asOf)) {
     return null
   }
@@ -469,6 +497,35 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
       {current && filters.showDrapHaf ? (
         <Legend testId="drap-map-attribution" title="D-RAP HAF">
           <p>{SPACE_WEATHER_ATTRIBUTION}</p>
+        </Legend>
+      ) : null}
+
+      {networkActive ? (
+        <Legend testId="network-map-legend" title="Warstwa sieciowa Europy">
+          {networkLegendSections.map((section) => (
+            <div
+              key={section.key}
+              data-testid={`network-${section.key
+                .replace(/([a-z])([A-Z])/g, '$1-$2')
+                .toLowerCase()}-map-legend`}
+              className="flex min-w-0 flex-col gap-1"
+            >
+              <div
+                data-testid={section.testId}
+                className="flex min-w-0 flex-col gap-1"
+              >
+                <p className="font-semibold text-foreground">
+                  {section.title}
+                </p>
+                <LegendList items={section.items} />
+                {section.notes.map((note) => (
+                  <p key={note}>{note}</p>
+                ))}
+              </div>
+            </div>
+          ))}
+          <p>{NETWORK_DATA_INCOMPLETE_NOTE}</p>
+          <p>{NETWORK_ATTRIBUTION}</p>
         </Legend>
       ) : null}
     </div>

@@ -98,7 +98,12 @@ DECLARE
         'external_seabed_habitats',
         'infra_atlas_probe',
         'cell_sites',
-        'bts_sites', 'bts_site_members', 'bts_site_aliases'
+        'bts_sites', 'bts_site_members', 'bts_site_aliases',
+        'geo_countries', 'network_cities', 'network_city_external_refs',
+        'network_city_boundaries',
+        'network_operators', 'network_facilities', 'network_ixps',
+        'network_facility_operators', 'network_ixp_members',
+        'network_ixp_facilities', 'network_import_runs'
     ];
     watchdog_dml_tables text[] := ARRAY[
         'watchdogs', 'alert_events', 'alert_scan_state'
@@ -141,7 +146,12 @@ DECLARE
     -- Append-only history: INSERT and DELETE (retention) but never UPDATE.
     bts_matcher_append_tables text[] := ARRAY['bts_site_events'];
     api_read_only_tables text[] := ARRAY[
-        'bts_site_aliases', 'bts_site_events', 'backup_runs'
+        'bts_site_aliases', 'bts_site_events', 'backup_runs',
+        'geo_countries', 'network_cities', 'network_city_external_refs',
+        'network_city_boundaries',
+        'network_operators', 'network_facilities', 'network_ixps',
+        'network_facility_operators', 'network_ixp_members',
+        'network_ixp_facilities', 'network_import_runs'
     ];
     -- 0052 append-only audit log: rf_api may SELECT and INSERT only, never
     -- UPDATE/DELETE/TRUNCATE.
@@ -735,10 +745,19 @@ BEGIN
     FOREACH role_name IN ARRAY service_roles LOOP
         CONTINUE WHEN role_name = ANY (missing_roles);
         FOREACH relation_name IN ARRAY sequence_names LOOP
-            -- 0057 backup_runs_id_seq is rf_backup-only: USAGE for INSERT and
-            -- SELECT for pg_dump sequence state; never UPDATE or any grant to
+            -- 0057 backup_runs_id_seq and the six 0061/0062 network bigserial
+            -- sequences are rf_backup-only: USAGE/SELECT for pg_dump sequence
+            -- state (and backup_runs INSERT), never UPDATE or any grant to
             -- the API or other service roles.
-            IF relation_name = 'backup_runs_id_seq' THEN
+            IF relation_name IN (
+                   'backup_runs_id_seq',
+                   'network_cities_id_seq',
+                   'network_city_boundaries_id_seq',
+                   'network_operators_id_seq',
+                   'network_facilities_id_seq',
+                   'network_ixps_id_seq',
+                   'network_import_runs_id_seq'
+               ) THEN
                 IF role_name = 'rf_backup' THEN
                     FOREACH privilege_name IN ARRAY all_sequence_privileges LOOP
                         IF privilege_name = ANY (ARRAY['USAGE', 'SELECT']) THEN
@@ -1827,6 +1846,37 @@ BEGIN
     ) THEN
         failures := failures || 'PUBLIC must not have privileges on feature_flags'::text;
     END IF;
+
+    -- 0061/0062 network reference/audit bigserial sequences. Pin existence,
+    -- PUBLIC denial, and the exact backup-only matrix: rf_backup has only
+    -- USAGE/SELECT (generic sequence loop above asserts never UPDATE), and
+    -- rf_api plus every other runtime role has no sequence privilege.
+    FOREACH relation_name IN ARRAY ARRAY[
+        'network_cities_id_seq',
+        'network_city_boundaries_id_seq',
+        'network_operators_id_seq',
+        'network_facilities_id_seq',
+        'network_ixps_id_seq',
+        'network_import_runs_id_seq'
+    ] LOOP
+        IF to_regclass(format('public.%I', relation_name)) IS NULL THEN
+            failures := failures || format(
+                'missing network bigserial sequence %s', relation_name
+            );
+            CONTINUE;
+        END IF;
+        IF EXISTS (
+            SELECT 1
+            FROM pg_class c,
+                 aclexplode(COALESCE(c.relacl, acldefault('S', c.relowner))) acl
+            WHERE c.oid = to_regclass(format('public.%I', relation_name))
+              AND acl.grantee = 0
+        ) THEN
+            failures := failures || format(
+                'PUBLIC must not have privileges on sequence %s', relation_name
+            );
+        END IF;
+    END LOOP;
 
     IF array_length(failures, 1) IS NOT NULL THEN
         RAISE EXCEPTION 'database role checks failed: %',

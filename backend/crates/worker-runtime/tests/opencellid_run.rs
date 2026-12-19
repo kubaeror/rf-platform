@@ -1054,3 +1054,62 @@ async fn absent_cell_is_deactivated_and_reactivated_without_deletion(pool: PgPoo
         "the other absent cell is now inactive"
     );
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn identical_200_gzip_hash_skips_parse_and_changed_200_rewrites(pool: PgPool) {
+    let body = gzip(&snapshot(50_000, None));
+    let mock = MockOpenCellId::start(MockReply::gzip(body.clone(), ETAG, LAST_MODIFIED)).await;
+    configure_source(&pool, &mock.base_url).await;
+
+    let first = run_worker(&pool).await.unwrap().unwrap();
+    assert_eq!(first.seen, 50_000);
+    assert_eq!(counts(&pool).await, (50_000, 50_000));
+    let before: DateTime<Utc> = sqlx::query_scalar("SELECT max(fetched_at) FROM cell_sites")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    let second = run_worker(&pool).await.unwrap();
+    assert!(
+        second.is_none(),
+        "identical 200 gzip body is a no-op skipped snapshot"
+    );
+    assert_eq!(counts(&pool).await, (50_000, 50_000));
+    let after: DateTime<Utc> = sqlx::query_scalar("SELECT max(fetched_at) FROM cell_sites")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(after, before, "identical CSV payload does not rewrite rows");
+    let cache: (String, Option<String>, Option<String>, Option<i32>) = sqlx::query_as(
+        "SELECT status, etag, last_modified, length(content_sha256)::int
+         FROM fetch_cache WHERE source_key = $1 AND request_key = $2",
+    )
+    .bind(opencellid::SOURCE)
+    .bind(opencellid::CACHE_REQUEST_KEY)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache.0, "NOT_MODIFIED");
+    assert_eq!(cache.1.as_deref(), Some(ETAG));
+    assert_eq!(cache.2.as_deref(), Some(LAST_MODIFIED));
+    assert_eq!(cache.3, Some(64));
+
+    mock.set_default(MockReply::gzip(
+        gzip(&snapshot(50_001, None)),
+        "\"cells-v2\"",
+        LAST_MODIFIED,
+    ))
+    .await;
+    let third = run_worker(&pool).await.unwrap().unwrap();
+    assert_eq!(third.seen, 50_001);
+    assert_eq!(counts(&pool).await, (50_001, 50_001));
+    let cache: (String, Option<String>) =
+        sqlx::query_as("SELECT status, etag FROM fetch_cache WHERE source_key = $1")
+            .bind(opencellid::SOURCE)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(cache.0, "OK");
+    assert_eq!(cache.1.as_deref(), Some("\"cells-v2\""));
+}

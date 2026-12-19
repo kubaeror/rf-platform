@@ -1,0 +1,20 @@
+{
+  "data": [
+    {
+      "carrier_id": 30,
+      "fac_id": 13,
+      "status": "ok",
+      "notes": "private",
+      "ipaddr4": "192.0.2.10"
+    },
+    {
+      "carrier_id": 31,
+      "fac_id": 12,
+      "status": "ok",
+      "ipaddr4": "192.0.2.10"
+    }
+  ],
+  "meta": {
+    "generated": 1766000000
+  }
+}

@@ -16,9 +16,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
-use reqwest::header::{
-    ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, RETRY_AFTER, USER_AGENT,
-};
+use reqwest::header::{ETAG, LAST_MODIFIED, RETRY_AFTER, USER_AGENT};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::Postgres;
@@ -26,8 +24,12 @@ use sqlx::{PgPool, QueryBuilder};
 
 use crate::heartbeat::RunStats;
 use crate::run::SourcePolicy;
+use crate::sources::http_cache;
 
 const SOURCE: &str = "OURAIRPORTS";
+
+/// Explicit per-run request cap (4).
+pub const MAX_REQUESTS_PER_RUN: usize = 4;
 const LICENSE: &str = "Public Domain";
 const ATTRIBUTION: &str = "OurAirports";
 const CONFIDENCE: &str = "HIGH";
@@ -617,8 +619,14 @@ const DATASETS: [Dataset; 4] = [
     },
 ];
 
+enum FetchedFileOutcome {
+    Fresh(FetchedFile),
+    NotModified,
+    Backoff,
+}
+
 struct FetchedFile {
-    url: String,
+    request_key: String,
     etag: Option<String>,
     last_modified: Option<String>,
     sha256: String,
@@ -640,31 +648,39 @@ async fn fetch_file(
     pool: &PgPool,
     client: &reqwest::Client,
     url: &str,
+    request_key: &str,
     now: DateTime<Utc>,
-) -> Result<Option<FetchedFile>> {
-    let conditional = fetch_runtime::conditional_headers(pool, SOURCE, url).await?;
-    let mut request = client.get(url).header(USER_AGENT, USER_AGENT_VALUE);
-    if let Some(etag) = conditional.etag.as_deref() {
-        request = request.header(IF_NONE_MATCH, etag);
+    cap: &http_cache::RequestCap,
+) -> Result<FetchedFileOutcome> {
+    if http_cache::cache_backoff_active(pool, SOURCE, request_key, now).await? {
+        tracing::info!(
+            request_key,
+            "OurAirports file is in cache backoff; skipping"
+        );
+        return Ok(FetchedFileOutcome::Backoff);
     }
-    if let Some(last_modified) = conditional.last_modified.as_deref() {
-        request = request.header(IF_MODIFIED_SINCE, last_modified);
-    }
+    http_cache::acquire_request_slot(cap, pool, SOURCE, request_key, now).await?;
+    let previous_hash = http_cache::cached_content_sha256(pool, SOURCE, request_key).await?;
+    let conditional = fetch_runtime::conditional_headers(pool, SOURCE, request_key).await?;
+    let request = http_cache::apply_conditionals(
+        client.get(url).header(USER_AGENT, USER_AGENT_VALUE),
+        &conditional,
+    );
 
     let response = match request.send().await {
         Ok(response) => response,
         Err(error) => {
-            let error = anyhow!("OurAirports request failed: {}", error.without_url());
+            let message = format!("OurAirports request failed: {}", error.without_url());
             record_cache_error(
                 pool,
-                url,
+                request_key,
                 now,
                 fetch_runtime::ErrorStatus::Error,
-                "OurAirports request failed",
-                None,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
             )
             .await;
-            return Err(error);
+            return Err(anyhow!(message));
         }
     };
     let status = response.status();
@@ -672,8 +688,7 @@ async fn fetch_file(
     let last_modified = header_value(&response, LAST_MODIFIED);
 
     if status == reqwest::StatusCode::NOT_MODIFIED {
-        fetch_runtime::record_not_modified(pool, SOURCE, url, now).await?;
-        return Ok(None);
+        return Ok(FetchedFileOutcome::NotModified);
     }
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
         let retry_after = response
@@ -687,10 +702,10 @@ async fn fetch_file(
         } else {
             fetch_runtime::ErrorStatus::Error
         };
-        fetch_runtime::record_error(
+        http_cache::record_error(
             pool,
             SOURCE,
-            url,
+            request_key,
             now,
             error_status,
             &format!("OurAirports HTTP {status}"),
@@ -700,10 +715,10 @@ async fn fetch_file(
         bail!("OurAirports rate limited or unavailable: HTTP {status}");
     }
     if !status.is_success() {
-        fetch_runtime::record_error(
+        http_cache::record_error(
             pool,
             SOURCE,
-            url,
+            request_key,
             now,
             fetch_runtime::ErrorStatus::Error,
             &format!("OurAirports HTTP {status}"),
@@ -713,31 +728,39 @@ async fn fetch_file(
         bail!("OurAirports fetch failed: HTTP {status}");
     }
 
-    let processed = async {
+    let processed: Result<Option<(String, String)>> = async {
         let bytes = read_body(response).await?;
         let sha256 = hex::encode(Sha256::digest(&bytes));
+        if previous_hash.as_deref() == Some(sha256.as_str()) {
+            return Ok(None);
+        }
         let body = String::from_utf8(bytes)
             .map_err(|error| anyhow!("OurAirports CSV is not UTF-8: {error}"))?;
-        Ok::<_, anyhow::Error>((sha256, body))
+        Ok(Some((sha256, body)))
     }
     .await;
 
     match processed {
-        Ok((sha256, body)) => Ok(Some(FetchedFile {
-            url: url.to_string(),
+        Ok(None) => Ok(FetchedFileOutcome::NotModified),
+        Ok(Some((sha256, body))) => Ok(FetchedFileOutcome::Fresh(FetchedFile {
+            request_key: request_key.to_string(),
             etag,
             last_modified,
             sha256,
             body,
         })),
         Err(error) => {
+            let message = format!(
+                "OurAirports response processing failed: {}",
+                http_cache::without_url_message(&error)
+            );
             record_cache_error(
                 pool,
-                url,
+                request_key,
                 now,
                 fetch_runtime::ErrorStatus::Error,
-                "OurAirports response processing failed",
-                None,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
             )
             .await;
             Err(error)
@@ -772,17 +795,22 @@ fn header_value(response: &reqwest::Response, name: reqwest::header::HeaderName)
 
 async fn record_cache_error(
     pool: &PgPool,
-    url: &str,
+    request_key: &str,
     now: DateTime<Utc>,
     status: fetch_runtime::ErrorStatus,
     message: &str,
     next_allowed_at: Option<DateTime<Utc>>,
 ) {
-    if let Err(error) =
-        fetch_runtime::record_error(pool, SOURCE, url, now, status, message, next_allowed_at).await
-    {
-        tracing::error!(%error, "OurAirports cache error write failed");
-    }
+    http_cache::log_record_error(
+        pool,
+        SOURCE,
+        request_key,
+        now,
+        status,
+        message,
+        next_allowed_at,
+    )
+    .await;
 }
 
 async fn load_airport_ids(pool: &PgPool) -> Result<HashSet<String>> {
@@ -1144,31 +1172,47 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     let base = dataset_base(bulk_source_url)?;
 
     let now = Utc::now();
-    let budget = fetch_runtime::reserve_budget(pool, SOURCE, now).await?;
-    if !budget.allowed {
-        tracing::info!(
-            next_allowed_at = ?budget.next_allowed_at,
-            "OURAIRPORTS budget exhausted; skipping fetch"
-        );
+    if !http_cache::reserve_run_budget(pool, SOURCE, now).await? {
+        tracing::info!("OURAIRPORTS budget exhausted; skipping fetch");
         return Ok(Some(RunStats {
             skipped: true,
             ..RunStats::default()
         }));
     }
-
+    let previous_last_success = http_cache::last_success_at(pool, SOURCE).await?;
+    let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
         .user_agent(USER_AGENT_VALUE)
         .build()?;
 
     let mut fetched: Vec<(Dataset, FetchedFile)> = Vec::new();
+    let mut not_modified: Vec<String> = Vec::new();
     for dataset in DATASETS {
         let url = format!("{base}/{}", dataset.filename);
-        if let Some(file) = fetch_file(pool, &client, &url, now).await? {
-            fetched.push((dataset, file));
+        let request_key = http_cache::redacted_key("ourairports", &[dataset.filename]);
+        match fetch_file(pool, &client, &url, &request_key, now, &cap).await {
+            Ok(FetchedFileOutcome::Fresh(file)) => fetched.push((dataset, file)),
+            Ok(FetchedFileOutcome::NotModified) => not_modified.push(request_key),
+            Ok(FetchedFileOutcome::Backoff) => {
+                let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                bail!("OurAirports file {} is in cache backoff", dataset.filename);
+            }
+            Err(error) => {
+                let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                return Err(error);
+            }
         }
     }
     if fetched.is_empty() {
+        for request_key in &not_modified {
+            if let Err(error) =
+                fetch_runtime::record_not_modified(pool, SOURCE, request_key, now).await
+            {
+                let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                return Err(error.into());
+            }
+        }
         tracing::info!("OurAirports import complete: all four files not modified");
         return Ok(Some(RunStats::default()));
     }
@@ -1233,7 +1277,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
             fetch_runtime::record_success(
                 pool,
                 SOURCE,
-                &file.url,
+                &file.request_key,
                 now,
                 file.etag.as_deref(),
                 file.last_modified.as_deref(),
@@ -1241,19 +1285,27 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
             )
             .await?;
         }
+        for request_key in &not_modified {
+            fetch_runtime::record_not_modified(pool, SOURCE, request_key, now).await?;
+        }
         Ok::<_, anyhow::Error>(stats)
     }
     .await;
 
     if let Err(error) = &processed {
+        let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
         for (_, file) in &fetched {
+            let message = format!(
+                "OurAirports import failed: {}",
+                http_cache::without_url_message(error)
+            );
             record_cache_error(
                 pool,
-                &file.url,
+                &file.request_key,
                 now,
                 fetch_runtime::ErrorStatus::Error,
-                "OurAirports import failed",
-                None,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
             )
             .await;
         }

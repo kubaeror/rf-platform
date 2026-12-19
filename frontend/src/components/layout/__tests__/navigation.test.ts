@@ -33,6 +33,7 @@ describe('navigation configuration', () => {
       ['BTS', '/bts'],
       ['Ulubione', '/favorites'],
       ['Dane otwarte', '/open-data'],
+      ['Sieć i miasta', '/network'],
       ['Pokrycie', '/analytics'],
       ['Zmiany', '/changes'],
       ['Zrzut danych', '/export'],

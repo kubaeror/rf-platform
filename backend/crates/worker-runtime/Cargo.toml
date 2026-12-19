@@ -13,6 +13,10 @@ path = "src/lib.rs"
 name = "worker-runtime"
 path = "src/main.rs"
 
+[[bin]]
+name = "network-ref-import"
+path = "src/bin/network_ref_import.rs"
+
 [dependencies]
 anyhow = "1.0.104"
 blob-store = { path = "../blob-store" }

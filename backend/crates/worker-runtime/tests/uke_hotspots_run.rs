@@ -589,3 +589,86 @@ async fn network_error_does_not_persist_the_source_url(pool: PgPool) {
         );
     }
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn hotspots_identical_200_hash_skips_rewrite_and_changed_200_writes(pool: PgPool) {
+    let original = workbook(&sample_rows());
+    let mut changed_rows = sample_rows();
+    changed_rows[0][1] = json!("Teren przy Basenie KAPRY v2");
+    let changed = workbook(&changed_rows);
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let url = mock_sequence(
+        vec![
+            ("200 OK", vec![("ETag", "\"v1\"")], original.clone()),
+            ("200 OK", vec![("ETag", "\"v2\"")], original),
+            ("200 OK", vec![("ETag", "\"v3\"")], changed),
+        ],
+        captured.clone(),
+    )
+    .await;
+    set_source_url(&pool, &url).await;
+    let store = ManualImportStore::in_memory();
+    let first = run_once(&pool, &store, WorkerSource::UkeHotspots)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(first.seen > 0);
+    let before: Vec<(String, chrono::DateTime<Utc>, chrono::DateTime<Utc>)> = sqlx::query_as(
+        "SELECT external_id, fetched_at, updated_at FROM external_sites
+         WHERE source = 'UKE_HOTSPOTS' ORDER BY external_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+
+    let second = run_once(&pool, &store, WorkerSource::UkeHotspots)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.seen, 0, "identical 200 workbook skips parse/upsert");
+    assert_eq!(second.changed, 0);
+    let after: Vec<(String, chrono::DateTime<Utc>, chrono::DateTime<Utc>)> = sqlx::query_as(
+        "SELECT external_id, fetched_at, updated_at FROM external_sites
+         WHERE source = 'UKE_HOTSPOTS' ORDER BY external_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        after, before,
+        "identical 200 workbook does not rewrite rows"
+    );
+    let cache: (String, Option<String>, Option<i32>) = sqlx::query_as(
+        "SELECT status, etag, length(content_sha256)::int
+         FROM fetch_cache WHERE source_key = 'UKE_HOTSPOTS'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache.0, "NOT_MODIFIED");
+    assert_eq!(cache.1.as_deref(), Some("\"v1\""));
+    assert_eq!(cache.2, Some(64));
+
+    let third = run_once(&pool, &store, WorkerSource::UkeHotspots)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(third.seen > 0);
+    assert!(third.changed > 0);
+    let name: String = sqlx::query_scalar(
+        "SELECT name FROM external_sites
+         WHERE source = 'UKE_HOTSPOTS' AND name = 'Teren przy Basenie KAPRY v2'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(name, "Teren przy Basenie KAPRY v2");
+    let cache: (String, Option<String>) =
+        sqlx::query_as("SELECT status, etag FROM fetch_cache WHERE source_key = 'UKE_HOTSPOTS'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(cache.0, "OK");
+    assert_eq!(cache.1.as_deref(), Some("\"v3\""));
+}

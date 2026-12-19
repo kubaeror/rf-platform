@@ -1,0 +1,526 @@
+import {
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { HttpResponse, http } from 'msw'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { expectHeadingHierarchy } from '@/test/accessibility'
+import { server } from '@/test/msw'
+import { renderApp } from '@/test/render'
+
+import {
+  DECLARED_IXP_CAPACITY_NOTE,
+  NETWORK_ATTRIBUTION,
+  NETWORK_NONCOMMERCIAL_NOTE,
+  NETWORK_PENDING_NOTE,
+} from './network'
+import {
+  FUTURE_SOURCE,
+  GISCO_SOURCE,
+  PEERINGDB_SOURCE,
+  makeAnalytics,
+  makeCityDetail,
+  makeCitySummary,
+  makeFacility,
+  makeIxp,
+  makePage,
+} from './testFixtures'
+
+const requests = {
+  cities: [] as URL[],
+  cityDetails: [] as string[],
+  facilities: [] as URL[],
+  ixps: [] as URL[],
+  analytics: [] as URL[],
+  sources: [] as URL[],
+}
+
+function citiesHandler(
+  items = [
+    makeCitySummary(),
+    makeCitySummary({
+      id: 2,
+      city_key: 'de:testburg-2',
+      name: 'Testburg',
+      country_code: 'DE',
+      population: 123_456,
+      facility_count: 4,
+      ixp_count: 1,
+      operator_count: 7,
+      boundary_count: 1,
+      declared_ixp_speed_mbps: 40_000,
+      declared_ixp_port_count: 1,
+      sources: ['GEONAMES'],
+    }),
+  ],
+  total = 120,
+) {
+  return http.get('/api/infra/v1/network/cities', ({ request }) => {
+    const url = new URL(request.url)
+    requests.cities.push(url)
+    const offset = Number(url.searchParams.get('offset') ?? 0)
+    return HttpResponse.json(
+      makePage(
+        offset === 0
+          ? items
+          : [makeCitySummary({ id: 3, name: 'Offset City', country_code: 'PL' })],
+        total,
+        offset,
+      ),
+    )
+  })
+}
+
+function cityDetailHandler() {
+  const detail = makeCityDetail({
+    city: makeCitySummary(),
+    // Simulate unexpected raw fields; the UI must never surface them.
+    ...({
+      raw: { email: 'raw@example.test' },
+      email: 'raw@example.test',
+      phone: '+48 500 000 000',
+      notes: 'raw notes',
+      ipaddr4: '198.51.100.4',
+      ipaddr6: '2001:db8::5',
+    } as object),
+  })
+  return http.get('/api/infra/v1/network/cities/:id', ({ params }) => {
+    requests.cityDetails.push(String(params.id))
+    return HttpResponse.json(detail)
+  })
+}
+
+function facilitiesHandler(items = [makeFacility()], total = items.length) {
+  return http.get('/api/infra/v1/network/facilities', ({ request }) => {
+    const url = new URL(request.url)
+    requests.facilities.push(url)
+    return HttpResponse.json(makePage(items, total, Number(url.searchParams.get('offset') ?? 0)))
+  })
+}
+
+function ixpsHandler(items = [makeIxp()], total = items.length) {
+  return http.get('/api/infra/v1/network/ixps', ({ request }) => {
+    const url = new URL(request.url)
+    requests.ixps.push(url)
+    return HttpResponse.json(makePage(items, total, Number(url.searchParams.get('offset') ?? 0)))
+  })
+}
+
+function analyticsHandler(response = makeAnalytics()) {
+  return http.get('/api/v1/analytics/network', ({ request }) => {
+    requests.analytics.push(new URL(request.url))
+    return HttpResponse.json(response)
+  })
+}
+
+function sourcesHandler(
+  sources = [GISCO_SOURCE, PEERINGDB_SOURCE, FUTURE_SOURCE],
+) {
+  return http.get('/api/infra/v1/network/sources', ({ request }) => {
+    requests.sources.push(new URL(request.url))
+    return HttpResponse.json({
+      generated_at: '2026-12-01T03:00:00Z',
+      sources,
+    })
+  })
+}
+
+beforeAll(() => {
+  Element.prototype.hasPointerCapture = () => false
+  Element.prototype.setPointerCapture = () => {}
+  Element.prototype.releasePointerCapture = () => {}
+  Element.prototype.scrollIntoView = () => {}
+})
+
+beforeEach(() => {
+  requests.cities.length = 0
+  requests.cityDetails.length = 0
+  requests.facilities.length = 0
+  requests.ixps.length = 0
+  requests.analytics.length = 0
+  requests.sources.length = 0
+  server.use(
+    citiesHandler(),
+    cityDetailHandler(),
+    facilitiesHandler(),
+    ixpsHandler(),
+    analyticsHandler(),
+    sourcesHandler(),
+  )
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+async function selectOption(
+  user: ReturnType<typeof userEvent.setup>,
+  combobox: string,
+  option: string,
+) {
+  await user.click(screen.getByRole('combobox', { name: combobox }))
+  await user.click(await screen.findByRole('option', { name: option }))
+}
+
+describe('NetworkPage', () => {
+  it('renders the title, tabs, heading hierarchy and city table with hidden raw fields absent', async () => {
+    renderApp({ route: '/network' })
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Sieć i miasta' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Miasta' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    expect(screen.getByRole('tab', { name: 'Obiekty' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'IXP' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Analityka' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Źródła' })).toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'Miasta' }),
+    ).toBeInTheDocument()
+    expectHeadingHierarchy()
+
+    const rows = await screen.findAllByTestId('network-city-row')
+    expect(rows).toHaveLength(2)
+    expect(within(rows[0]!).getByText('Warszawa')).toBeInTheDocument()
+    expect(within(rows[0]!).getByText('PL')).toBeInTheDocument()
+    expect(within(rows[0]!).getByText(/1\s860\s281/)).toBeInTheDocument()
+    expect(within(rows[0]!).getByText('12')).toBeInTheDocument()
+    expect(within(rows[0]!).getByText('21')).toBeInTheDocument()
+    expect(screen.getByText('140 Gb/s')).toBeInTheDocument()
+    expect(screen.getByText(DECLARED_IXP_CAPACITY_NOTE)).toBeInTheDocument()
+    expect(screen.getByText(NETWORK_ATTRIBUTION)).toBeInTheDocument()
+
+    const headers = screen.getAllByRole('columnheader').map((cell) => cell.textContent)
+    expect(headers).toEqual(
+      expect.arrayContaining([
+        'Miasto',
+        'Kraj',
+        'Populacja',
+        'Obiekty',
+        'IXP',
+        'Operatorzy',
+        'Źródła',
+        'Deklarowana pojemność portów IXP (PeeringDB)',
+        'Akcje',
+      ]),
+    )
+
+    expect(requests.cities[0]?.searchParams.get('limit')).toBe('50')
+    expect(requests.cities[0]?.searchParams.get('offset')).toBe('0')
+    expect(screen.queryByText('raw@example.test')).not.toBeInTheDocument()
+  })
+
+  it('canonicalizes the country field to uppercase and updates the URL and API request', async () => {
+    const user = userEvent.setup()
+    const { router } = renderApp({ route: '/network' })
+    await screen.findAllByTestId('network-city-row')
+
+    const country = screen.getByLabelText('Kraj (ISO2)')
+    expect(country).toHaveAttribute('placeholder', 'np. PL, DE')
+    await user.type(country, 'pl')
+
+    await waitFor(() => {
+      expect(new URLSearchParams(router.state.location.search).get('country')).toBe('PL')
+      expect(requests.cities.at(-1)?.searchParams.get('country')).toBe('PL')
+      expect(requests.cities.at(-1)?.searchParams.get('offset')).toBe('0')
+    })
+    expect(country).toHaveValue('PL')
+  })
+
+  it('commits debounced search and resets the page', async () => {
+    const { router } = renderApp({ route: '/network?page=2' })
+    await screen.findByTestId('network-city-row')
+    await waitFor(() =>
+      expect(requests.cities.at(-1)?.searchParams.get('offset')).toBe('50'),
+    )
+
+    const searchbox = screen.getByRole('searchbox', { name: 'Szukaj miasta' })
+    fireEvent.change(searchbox, { target: { value: 'Testowo ' } })
+    expect(router.state.location.search).toContain('page=2')
+
+    await waitFor(() => {
+      const params = new URLSearchParams(router.state.location.search)
+      expect(params.get('q')).toBe('Testowo')
+      expect(params.get('page')).toBeNull()
+      expect(requests.cities.at(-1)?.searchParams.get('q')).toBe('Testowo')
+      expect(requests.cities.at(-1)?.searchParams.get('offset')).toBe('0')
+    })
+  })
+
+  it('paginates through cities and restores URL state', async () => {
+    const user = userEvent.setup()
+    const { router } = renderApp({ route: '/network' })
+    await screen.findAllByTestId('network-city-row')
+    expect(screen.getByText('Strona 1 z 3')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Następna strona' }))
+    await waitFor(() => {
+      expect(new URLSearchParams(router.state.location.search).get('page')).toBe('2')
+      expect(requests.cities.at(-1)?.searchParams.get('offset')).toBe('50')
+    })
+    expect(await screen.findByText('Offset City')).toBeInTheDocument()
+  })
+
+  it('opens city details from the URL and closing keeps the remaining parameters', async () => {
+    const user = userEvent.setup()
+    const { router } = renderApp({
+      route: '/network?country=PL&q=War&page=1',
+    })
+    const rows = await screen.findAllByTestId('network-city-row')
+
+    await user.click(within(rows[0]!).getByRole('button', { name: 'Szczegóły' }))
+
+    await waitFor(() =>
+      expect(new URLSearchParams(router.state.location.search).get('city')).toBe('1'),
+    )
+    expect(
+      await screen.findByRole('heading', { name: 'Warszawa' }),
+    ).toBeInTheDocument()
+    expect(requests.cityDetails).toContain('1')
+    expect(screen.queryByText('raw@example.test')).not.toBeInTheDocument()
+    expect(screen.queryByText('raw notes')).not.toBeInTheDocument()
+
+    const dialog = screen.getByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Zamknij' }))
+    await waitFor(() => {
+      const params = new URLSearchParams(router.state.location.search)
+      expect(params.get('city')).toBeNull()
+      expect(params.get('country')).toBe('PL')
+      expect(params.get('q')).toBe('War')
+    })
+  })
+
+  it('adds up to three cities to compare, disables invalid additions and clears the comparison', async () => {
+    const user = userEvent.setup()
+    server.use(
+      citiesHandler(
+        [
+          makeCitySummary({ id: 1, name: 'Warszawa' }),
+          makeCitySummary({ id: 2, name: 'Kraków', city_key: 'pl:krakow-2' }),
+          makeCitySummary({ id: 3, name: 'Gdańsk', city_key: 'pl:gdansk-3' }),
+          makeCitySummary({ id: 4, name: 'Poznań', city_key: 'pl:poznan-4' }),
+        ],
+        4,
+      ),
+    )
+    const { router } = renderApp({ route: '/network' })
+    const rows = await screen.findAllByTestId('network-city-row')
+
+    await user.click(within(rows[0]!).getByRole('button', { name: 'Porównaj' }))
+    await user.click(within(rows[1]!).getByRole('button', { name: 'Porównaj' }))
+    await waitFor(() => {
+      const compare = new URLSearchParams(router.state.location.search).get('compare')
+      expect(compare?.split(',')).toEqual(['1', '2'])
+    })
+    expect(within(rows[0]!).getByRole('button', { name: 'Porównaj' })).toBeDisabled()
+    expect(
+      await screen.findByRole('heading', { name: 'Porównanie miast' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('table', { name: 'Porównanie miast' }),
+    ).toBeInTheDocument()
+
+    await user.click(within(rows[2]!).getByRole('button', { name: 'Porównaj' }))
+    await waitFor(() =>
+      expect(
+        new URLSearchParams(router.state.location.search)
+          .get('compare')
+          ?.split(','),
+      ).toEqual(['1', '2', '3']),
+    )
+    expect(within(rows[3]!).getByRole('button', { name: 'Porównaj' })).toBeDisabled()
+
+    await user.click(screen.getByRole('link', { name: 'Wyczyść porównanie' }))
+    await waitFor(() => {
+      expect(
+        new URLSearchParams(router.state.location.search).get('compare'),
+      ).toBeNull()
+    })
+    expect(
+      screen.queryByRole('heading', { name: 'Porównanie miast' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('filter and pagination state for facilities and IXPs is URL-owned and rendered', async () => {
+    const user = userEvent.setup()
+    const { router } = renderApp({ route: '/network' })
+    await screen.findAllByTestId('network-city-row')
+
+    await user.click(screen.getByRole('tab', { name: 'Obiekty' }))
+    await waitFor(() =>
+      expect(new URLSearchParams(router.state.location.search).get('tab')).toBe(
+        'facilities',
+      ),
+    )
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'Obiekty' }),
+    ).toBeInTheDocument()
+    expect(await screen.findByText('Test Data Center A')).toBeInTheDocument()
+    expect(screen.getByText('Centrum danych')).toBeInTheDocument()
+    expect(screen.getByText('Aktywne')).toBeInTheDocument()
+    expect(screen.getAllByText(DECLARED_IXP_CAPACITY_NOTE).length).toBeGreaterThan(0)
+
+    await selectOption(user, 'Filtr typu obiektu', 'Centrum danych')
+    await waitFor(() => {
+      const params = new URLSearchParams(router.state.location.search)
+      expect(params.get('type')).toBe('DATACENTER')
+      expect(requests.facilities.at(-1)?.searchParams.get('type')).toBe('DATACENTER')
+    })
+
+    await selectOption(user, 'Filtr statusu obiektu', 'Planowane')
+    await waitFor(() => {
+      expect(requests.facilities.at(-1)?.searchParams.get('status')).toBe('PLANNED')
+    })
+
+    await user.click(screen.getByRole('tab', { name: 'IXP' }))
+    await waitFor(() =>
+      expect(new URLSearchParams(router.state.location.search).get('tab')).toBe('ixps'),
+    )
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'IXP' }),
+    ).toBeInTheDocument()
+    expect(await screen.findByText('TEST-IX-A')).toBeInTheDocument()
+    expect(
+      within(screen.getByTestId('network-ixp-row')).getByText('Miasto'),
+    ).toBeInTheDocument()
+    expect(within(screen.getByTestId('network-ixp-row')).getByText('140 Gb/s')).toBeInTheDocument()
+    expect(within(screen.getByTestId('network-ixp-row')).getByText('Porty: 2 (operacyjne: 1)')).toBeInTheDocument()
+    expect(within(screen.getByTestId('network-ixp-row')).getByText('100 Gb/s')).toBeInTheDocument()
+    expect(screen.getByText(DECLARED_IXP_CAPACITY_NOTE)).toBeInTheDocument()
+    expect(requests.ixps.at(-1)?.searchParams.get('limit')).toBe('50')
+  })
+
+  it('renders analytics and sources tabs including the pending FUTURE_SOURCE note', async () => {
+    const user = userEvent.setup()
+    renderApp({ route: '/network' })
+    await screen.findAllByTestId('network-city-row')
+
+    await user.click(screen.getByRole('tab', { name: 'Analityka' }))
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'Analityka sieci' }),
+    ).toBeInTheDocument()
+    expect(await screen.findByTestId('network-kpi-declared-ixp')).toHaveTextContent(
+      '140 Gb/s',
+    )
+    expect(requests.analytics.length).toBeGreaterThan(0)
+
+    await user.click(screen.getByRole('tab', { name: 'Źródła' }))
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'Źródła danych' }),
+    ).toBeInTheDocument()
+    expect(await screen.findByText('Future research source')).toBeInTheDocument()
+    expect(screen.getByText('Oczekuje na zgodę')).toBeInTheDocument()
+    expect(screen.getByText('Wymagana pisemna zgoda')).toBeInTheDocument()
+    expect(screen.getByText(NETWORK_PENDING_NOTE)).toBeInTheDocument()
+    expect(screen.getByText(NETWORK_NONCOMMERCIAL_NOTE)).toBeInTheDocument()
+    expect(
+      screen.getAllByText(/© EuroGeographics for the administrative boundaries/).length,
+    ).toBeGreaterThan(0)
+    expect(
+      screen.getByText('PeeringDB — AUP, użycie badawcze/niekomercyjne'),
+    ).toBeInTheDocument()
+    expect(requests.sources.length).toBe(1)
+  })
+
+  it('shows loading, empty and error/retry states', async () => {
+    const user = userEvent.setup()
+    let calls = 0
+    let release: (() => void) | undefined
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.use(
+      http.get('/api/infra/v1/network/cities', async () => {
+        calls += 1
+        if (calls === 1) {
+          await pending
+          return HttpResponse.json(makePage([]))
+        }
+        if (calls === 2) {
+          return HttpResponse.json(
+            { error: { code: 'internal', message: 'raw backend error' } },
+            { status: 500 },
+          )
+        }
+        return HttpResponse.json(makePage([makeCitySummary()], 1))
+      }),
+    )
+
+    const { unmount } = renderApp({ route: '/network' })
+    expect(await screen.findByTestId('network-page')).toBeInTheDocument()
+    await waitFor(() =>
+      expect(
+        document.querySelector(
+          '[data-slot="loading-state"][data-variant="table"]',
+        ),
+      ).not.toBeNull(),
+    )
+    release?.()
+    expect(
+      await screen.findByText(/Brak danych/),
+    ).toBeInTheDocument()
+    unmount()
+
+    renderApp({ route: '/network?page=2' })
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Wystąpił błąd serwera')
+    expect(alert).not.toHaveTextContent('raw backend error')
+    await user.click(
+      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
+    expect(await screen.findByText('Warszawa')).toBeInTheDocument()
+  })
+
+  it('restores malformed URL parameters to defaults and canonicalizes valid ones', async () => {
+    const { router } = renderApp({
+      route: '/network?tab=bogus&country=pl&page=0',
+    })
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('')
+    })
+    expect(await screen.findAllByTestId('network-city-row')).toHaveLength(2)
+    expect(requests.cities.at(-1)?.searchParams.get('country')).toBeNull()
+  })
+
+  it('keeps the city list and detail usable on mobile cards', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: query === '(max-width: 767px)',
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    )
+    const user = userEvent.setup()
+    renderApp({ route: '/network' })
+
+    expect((await screen.findAllByTestId('network-city-row')).length).toBeGreaterThan(0)
+    expect(
+      document.querySelector('[data-slot="data-table-cards"]'),
+    ).not.toBeNull()
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+
+    await user.click(
+      within(screen.getAllByTestId('network-city-row')[0]!).getByRole('button', {
+        name: 'Szczegóły',
+      }),
+    )
+    expect(
+      await screen.findByRole('heading', { name: 'Warszawa' }),
+    ).toBeInTheDocument()
+  })
+})

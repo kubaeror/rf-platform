@@ -948,7 +948,7 @@ RETURNING id
 const UPDATE_WEBSDR_CHECK_SQL: &str = r"
 UPDATE web_sdr_receivers
 SET status = $2,
-    users = $3,
+    users = CASE WHEN $9 = 304 THEN users ELSE $3 END,
     users_max = COALESCE($4, users_max),
     ext_api = COALESCE($5, ext_api),
     bands_hz = COALESCE($6, bands_hz),
@@ -1095,6 +1095,7 @@ pub async fn record_web_sdr_check(
         .bind(&check.bands_hz)
         .bind(checked_at)
         .bind(check.error.as_deref())
+        .bind(check.http_status)
         .execute(&mut *tx)
         .await?
         .rows_affected();

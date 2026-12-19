@@ -34,18 +34,20 @@ function makeSources(): DataSourcesResponse {
         terms_url: 'https://dane.gov.pl/pl/dataset/1070',
         enabled: true,
         license_status: 'approved',
+        consent_required: false,
         data_freshness: 'DAILY',
         last_success_at: '2026-12-14T06:00:00Z',
       },
       {
         key: 'PEERINGDB',
         name: 'PeeringDB infrastructure',
-        category: 'EXTERNAL_STATIC',
-        license: 'PeeringDB AUP',
+        category: 'NETWORK_INFRA',
+        license: 'PeeringDB Acceptable Use Policy (Internet research and analysis, non-commercial)',
         attribution: 'PeeringDB',
         terms_url: 'https://www.peeringdb.com/aup',
         enabled: false,
         license_status: 'pending',
+        consent_required: true,
         data_freshness: 'DAILY',
         last_success_at: null,
       },
@@ -58,6 +60,7 @@ function makeSources(): DataSourcesResponse {
         terms_url: 'javascript:alert(1)',
         enabled: false,
         license_status: 'approved',
+        consent_required: false,
         data_freshness: 'MANUAL',
         last_success_at: null,
       },
@@ -70,6 +73,7 @@ function makeSources(): DataSourcesResponse {
         terms_url: 'https://opencellid.org',
         enabled: true,
         license_status: 'approved',
+        consent_required: false,
         data_freshness: 'DAILY',
         last_success_at: FIXTURE_NOW,
       },
@@ -207,6 +211,7 @@ describe('AboutPage', () => {
     expect(await screen.findByText('Rejestry UKE')).toBeInTheDocument()
     expect(screen.getByText('Dane zewnętrzne')).toBeInTheDocument()
     expect(screen.getByText('Sieci komórkowe')).toBeInTheDocument()
+    expect(screen.getByText('Infrastruktura sieciowa')).toBeInTheDocument()
 
     const rrl = screen.getByTestId('about-source-RRL')
     expect(within(rrl).getByText('RRL registry')).toBeInTheDocument()
@@ -270,6 +275,33 @@ describe('AboutPage', () => {
     expect(notices).toHaveLength(2)
     expect(
       screen.getByText(/Aneks atrybucji: dane morskie i lotnicze/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', {
+        level: 3,
+        name: 'Aneks atrybucji: warstwa sieciowa (Wave 6)',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/GeoNames · CC BY 4\.0/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/GHSL Urban Centre Database R2024A.*CC BY 4\.0/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/OpenStreetMap contributors.*ODbL/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/© EuroGeographics for the administrative boundaries.*Eurostat\/GISCO.*niekomercyjne/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/PeeringDB.*Acceptable Use Policy.*badawcze.*niekomercyjne.*bez bulk pass-on/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/Wikidata.*CC0 1\.0/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/Deklarowana pojemność portów IXP \(PeeringDB, samodzielnie zgłaszana\).*nie jest zmierzonym ruchem/i),
     ).toBeInTheDocument()
     expect(
       screen.getByRole('link', { name: /listę linków zewnętrznych/i }),
@@ -358,6 +390,27 @@ describe('AboutPage', () => {
     expect(screen.getByText(/30 dni/i)).toBeInTheDocument()
     expect(screen.getByText(/wyłącznie administratorzy/i)).toBeInTheDocument()
     expect(screen.getByText(/eksport.*panel \/admin\/request-log/i)).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', {
+        level: 3,
+        name: 'Dane sieciowe (Warstwa sieciowa Europy — Wave 6)',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/wyłącznie z publicznych danych biznesowych i obiektowych/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/Nie przechowujemy ani nie udostępniamy.*e-maili.*telefonów.*osób kontaktowych.*notatek.*adresów.*adresów IP.*surowych payloadów/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/źródła wyłączone lub oczekujące na zgodę nigdy nie są wyświetlane/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/Deklarowana pojemność portów IXP.*PeeringDB.*samodzielnie zgłaszana.*nie jest zmierzonym ruchem ani pojemnością tras backbone/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/GeoNames \(CC BY 4\.0\).*GHSL UCDB \(CC BY 4\.0\).*OpenStreetMap \(ODbL\).*EuroGeographics for the administrative boundaries.*PeeringDB.*AUP.*Wikidata \(CC0\)/i),
+    ).toBeInTheDocument()
     expect(
       screen.getByRole('heading', { level: 3, name: 'Preferencje konta' }),
     ).toBeInTheDocument()

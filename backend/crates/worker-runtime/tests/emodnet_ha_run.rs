@@ -704,10 +704,10 @@ async fn full_run_upserts_all_four_layers_with_feature_types_and_provenance(pool
     assert_eq!(
         cache,
         vec![
-            ("wfs:pipelines:pl".to_string(), 64),
-            ("wfs:portlocations:pl".to_string(), 64),
-            ("wfs:windfarms:pl".to_string(), 64),
-            ("wfs:windfarmspoly:pl".to_string(), 64),
+            ("emodnet_ha:pipelines:pl:page:0".to_string(), 64),
+            ("emodnet_ha:portlocations:pl:page:0".to_string(), 64),
+            ("emodnet_ha:windfarms:pl:page:0".to_string(), 64),
+            ("emodnet_ha:windfarmspoly:pl:page:0".to_string(), 64),
         ]
     );
 
@@ -1288,6 +1288,13 @@ async fn failed_run_can_retry_after_one_hour_while_the_schedule_stays_weekly(poo
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::query(
+        "UPDATE fetch_cache SET next_allowed_at = now() - interval '1 second'
+         WHERE source_key = 'EMODNET_HA'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     mock.restore_fixtures().await;
 
     let requests_before = mock.requests().await.len();
@@ -1302,12 +1309,12 @@ async fn failed_run_can_retry_after_one_hour_while_the_schedule_stays_weekly(poo
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(used_today, 2, "both runs fit in the daily budget of 20");
+    assert_eq!(used_today, 2, "one run-level reservation per run");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn budget_is_reserved_once_and_blocks_a_second_run(pool: PgPool) {
+async fn budget_is_reserved_once_per_run_and_blocks_the_next_hour(pool: PgPool) {
     let mock = MockWfs::start(fixture_layers()).await;
     configure_source(&pool, &mock.base_url, 3_600).await;
 
@@ -1331,7 +1338,10 @@ async fn budget_is_reserved_once_and_blocks_a_second_run(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(used_today, 1, "one reservation covers the whole sync");
+    assert_eq!(
+        used_today, 1,
+        "one run-level reservation covers four requests"
+    );
     assert_eq!(limit, Some(20));
     assert_eq!(heartbeat, "DEGRADED");
 }

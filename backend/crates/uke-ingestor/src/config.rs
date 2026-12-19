@@ -62,6 +62,12 @@ pub struct Config {
     pub cutoff: NaiveDate,
     /// Scratch directory for downloads and extraction (`INGEST_TEMP_DIR`).
     pub temp_dir: PathBuf,
+    /// Optional override for the dane.gov.pl API base (`INGEST_DANE_API_BASE`).
+    pub dane_api_base: Option<String>,
+    /// Optional override for the UKE BIP page URL (`INGEST_UKE_BIP_PAGE_URL`).
+    pub uke_bip_page_url: Option<String>,
+    /// Optional override for the PLK index URL (`INGEST_PLK_PAGE_URL`).
+    pub plk_page_url: Option<String>,
     /// Maximum size of one downloaded payload (`INGEST_MAX_DOWNLOAD_BYTES`).
     pub max_download_bytes: u64,
     /// Maximum combined uncompressed size of ZIP entries
@@ -99,6 +105,9 @@ impl fmt::Debug for Config {
             .field("max_retries", &self.max_retries)
             .field("cutoff", &self.cutoff)
             .field("temp_dir", &self.temp_dir)
+            .field("dane_api_base", &self.dane_api_base)
+            .field("uke_bip_page_url", &self.uke_bip_page_url)
+            .field("plk_page_url", &self.plk_page_url)
             .field("max_download_bytes", &self.max_download_bytes)
             .field("max_uncompressed_bytes", &self.max_uncompressed_bytes)
             .field("max_pdf_bytes", &self.max_pdf_bytes)
@@ -175,6 +184,9 @@ impl Config {
             max_retries,
             cutoff,
             temp_dir,
+            dane_api_base: non_empty(lookup("INGEST_DANE_API_BASE")),
+            uke_bip_page_url: non_empty(lookup("INGEST_UKE_BIP_PAGE_URL")),
+            plk_page_url: non_empty(lookup("INGEST_PLK_PAGE_URL")),
             max_download_bytes,
             max_uncompressed_bytes,
             max_pdf_bytes,

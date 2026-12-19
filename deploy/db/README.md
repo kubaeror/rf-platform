@@ -7,6 +7,34 @@ idempotent and must run after every migration job so grants cover new tables.
 The checker and bootstrap run as the owner; `check-db-roles.sh` also needs
 `OWNER_DATABASE_URL`.
 
+The current schema is migration `0062` (`EXPECTED_SCHEMA_VERSION` 62). Migrations
+`0060`–`0062` add the Wave 6 network layer with no new roles and six new
+bigserial sequences (`network_cities_id_seq`, `network_city_boundaries_id_seq`,
+`network_operators_id_seq`, `network_facilities_id_seq`,
+`network_ixps_id_seq`, `network_import_runs_id_seq`):
+`0060_network_source_gate.sql` adds `consent_required`/`consent_reference`/
+`consent_date` to `source_catalog` (inheriting its existing grants; consent
+evidence stays internal and is never returned by the API), enables
+`NETWORK_INFRA`/`NETWORK_*` categories, and approves/enables `PEERINGDB` on
+its AUP basis with `consent_required=false`; `0061_network_cities.sql` adds
+`geo_countries`, `network_cities`, `network_city_external_refs`, and
+`network_city_boundaries`; `0062_network_facilities.sql` adds
+`network_operators`, `network_facilities`, `network_ixps`,
+`network_facility_operators`, `network_ixp_members`,
+`network_ixp_facilities`, and `network_import_runs`, plus the approved/enabled
+`GEONAMES`/`GHSL_UCDB`/`EUROSTAT_GISCO`/`WIKIDATA` sources and
+`geonames-cities-europe` worker seed. All eleven network/geography tables are
+owner/CLI-written read-only reference/audit tables: only `rf_api` and
+`rf_backup` receive `SELECT`; `rf_ingestor`, `rf_live`, `rf_watchdog`,
+`rf_maint`, `rf_bts_matcher`, and `PUBLIC` are explicitly denied. The six
+bigserial sequences are reserved for owner/CLI writes plus the deliberate
+backup dump grant: `PUBLIC`, `rf_api`, `rf_ingestor`, `rf_live`,
+`rf_watchdog`, `rf_maint`, and `rf_bts_matcher` have no sequence privileges;
+only `rf_backup` keeps `USAGE, SELECT` for pg_dump sequence state (never
+`UPDATE`, and it has no table write grant in those schemas). Full details are in the migration sections below;
+`check-schema.sql`, `check-constraints.sql`, and `check-db-roles.sh` pin the
+tables, constraints, seeds, sequences, and grants.
+
 **`CREATEROLE` prerequisite:** the owner/migration role must be able to create
 roles. Migration `0040` creates a NOLOGIN `rf_bts_matcher` skeleton so fresh
 `#[sqlx::test]` databases have the real role; `bootstrap-db-roles.sh` then
@@ -78,12 +106,12 @@ owner is the PostGIS superuser, so this works there; a managed owner without
 
 | Role | Used by | Access |
 | --- | --- | --- |
-| `rf_api` | API server | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on every public table, view, and materialized view except the bookkeeping tables, the SELECT-only `bts_site_aliases` alias table (migration 0041), the SELECT-only `bts_site_events` history stream (migration 0044), the append-only `admin_audit_log` table (migration 0052: only `SELECT`/`INSERT`, never `UPDATE`/`DELETE`/`TRUNCATE`), the retention-prunable `api_request_log` table (migration 0053: `SELECT`/`INSERT`/`DELETE`, never `UPDATE`/`TRUNCATE`), `alert_events` (migration 0054: only `SELECT` plus column-level `UPDATE (read_at, dismissed_at)`, never table-level `UPDATE`/`INSERT`/`DELETE` or other columns), and the append-only `backup_runs` status history (migration 0057: only `SELECT`, no `INSERT`/`UPDATE`/`DELETE`/`TRUNCATE`, no sequence access); the DML set includes the API-owned `bts_operator_mnc_aliases` admin map (migration 0042) and the API-owned `bts_match_overrides` review decisions (migration 0043), the API-owned personal `saved_map_views` and `user_favorites` tables (migration 0046), the API-owned `watchdog_feed_tokens` table (migration 0049), the API-owned `push_subscriptions` table (migration 0050), the API-owned `user_preferences` table (migration 0054), and the API-owned `feature_flags` table (migration 0058); `EXECUTE` on the SECURITY INVOKER trigger function `notify_alert_event()` (migration 0051), the SECURITY DEFINER `queue_watchdog_test_alert(uuid, uuid, text, text, text, text)` helper for the watchdog test-alert route (migration 0059; `alert_events` itself stays without table-level `INSERT`), the search wrapper `rf_unaccent(text)` (migration 0056), and the ranking function `similarity(text, text)` (migration 0056); `SELECT` on `_sqlx_migrations` and `spatial_ref_sys`; `USAGE/SELECT` on sequences except `backup_runs_id_seq` (migration 0057, rf_backup-only). No `CREATE`, no `TRUNCATE`, no `TEMP`. |
-| `rf_ingestor` | Scheduled ingest | `CONNECT`; `USAGE` on `public`; `TEMP`; DML on `stations`, `station_channels`, `station_sources`, `station_history`, `network_sites`, `operators`, `admin_boundaries`, `ingest_runs`, `registry_entries`, `reference_channels`, `reference_sectors`, `pkp_lines`, `pkp_gsm_r_segments`; `INSERT` on `station_state_history`, `station_channel_state_history`, `network_site_state_history`, `station_source_state_history`; `SELECT` on `city_centroids`, `city_centroid_unique`, and `spatial_ref_sys` (the PostGIS SRID catalog used to transform RADIOLINK permit coordinates); `USAGE/SELECT` on sequences except the API-only `admin_audit_log_id_seq` (migration 0052), `api_request_log_id_seq` (migration 0053), and rf_backup-only `backup_runs_id_seq` (migration 0057); `EXECUTE` on `rf_unaccent(text)` and `unaccent(regdictionary, text)` (migration 0056, needed when inserting/updating `stations` expression-index rows); no access to `admin_audit_log` (migration 0052), `api_request_log` (migration 0053), or `backup_runs` (migration 0057). No access to `users`, `sessions`, or `watchdogs`. |
-| `rf_live` | Live workers | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on `live_repeaters`, `live_repeater_history`, `live_sondes`, `sonde_positions`, `live_aprs`, `live_mesh_nodes`, `mesh_node_positions`, `mesh_node_optouts`, `mesh_source_state`, `web_sdr_receivers`, `web_sdr_checks`, `worker_heartbeats`; `SELECT` on `worker_catalog`; `SELECT/INSERT/DELETE` on `worker_runs`; `USAGE/SELECT` on sequences except the API-only `admin_audit_log_id_seq` (migration 0052), `api_request_log_id_seq` (migration 0053), and rf_backup-only `backup_runs_id_seq` (migration 0057); no access to `admin_audit_log`, `api_request_log`, or `backup_runs`. No access to `source_catalog`, `users`, or `sessions`; no station history writes. |
-| `rf_watchdog` | Watchdog | `CONNECT`; `USAGE` on `public`; DML on `watchdogs`, `alert_events`, `alert_scan_state` (alert_events DML including INSERT unchanged by migration 0054); `EXECUTE` on the SECURITY INVOKER trigger function `notify_alert_event()` (migration 0051) and is denied `EXECUTE` on the `queue_watchdog_test_alert(uuid, uuid, text, text, text, text)` helper (migration 0059; `rf_api`-only) while keeping its `alert_events` DML; no access to `user_preferences` (migration 0054); `SELECT/UPDATE/DELETE` (never `INSERT`) on `push_subscriptions` (migration 0050: read subscriptions, update delivery stats, delete stale 404/410 rows); `SELECT` on `worker_heartbeats`, `station_history`, `station_channel_state_history`, `live_repeater_history`, `live_repeaters`, `ingest_runs`, `stations` (channel alerts read the current station row), `bts_site_events` (migration 0044), and `satellites` (migration 0055: TLE pass predictions; the bot never returns or logs TLE lines); no access to `admin_audit_log` or `admin_audit_log_id_seq` (migration 0052), `api_request_log` or `api_request_log_id_seq` (migration 0053), or `backup_runs` or `backup_runs_id_seq` (migration 0057); `USAGE/SELECT` on sequences except those excluded sequences. No writes to `users` or `sessions`; no access to `watchdog_feed_tokens` (migration 0049); no history, BTS-event, or heartbeat writes. |
-| `rf_backup` | `pg_dump` + backup status | `CONNECT`; `USAGE` on `public`; `SELECT` on every public table, view, and materialized view, plus append-only `INSERT` on `backup_runs` (migration 0057: `SELECT`/`INSERT` only, never `UPDATE`/`DELETE`/`TRUNCATE`; it still writes no other table); `USAGE/SELECT` on sequences (including `backup_runs_id_seq`, which is restricted to this role). No other writes, no `TEMP`. |
-| `rf_maint` | State-history backfill | `CONNECT`; `USAGE` on `public`; DML on `station_history`, `station_state_history`, `station_channel_state_history`, `network_site_state_history`, `alert_scan_state`; `TRUNCATE` on the three state-history tables; `SELECT` on `operators`, `station_history`, `network_sites`; `USAGE/SELECT` on sequences except the API-only `admin_audit_log_id_seq` (migration 0052), `api_request_log_id_seq` (migration 0053), and rf_backup-only `backup_runs_id_seq` (migration 0057); no access to `admin_audit_log`, `api_request_log`, or `backup_runs`. No `TEMP`. |
+| `rf_api` | API server | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on every public table, view, and materialized view except the bookkeeping tables, the SELECT-only `bts_site_aliases` alias table (migration 0041), the SELECT-only `bts_site_events` history stream (migration 0044), the append-only `admin_audit_log` table (migration 0052: only `SELECT`/`INSERT`, never `UPDATE`/`DELETE`/`TRUNCATE`), the retention-prunable `api_request_log` table (migration 0053: `SELECT`/`INSERT`/`DELETE`, never `UPDATE`/`TRUNCATE`), `alert_events` (migration 0054: only `SELECT` plus column-level `UPDATE (read_at, dismissed_at)`, never table-level `UPDATE`/`INSERT`/`DELETE` or other columns), and the append-only `backup_runs` status history (migration 0057: only `SELECT`, no `INSERT`/`UPDATE`/`DELETE`/`TRUNCATE`, no sequence access); the DML set includes the API-owned `bts_operator_mnc_aliases` admin map (migration 0042) and the API-owned `bts_match_overrides` review decisions (migration 0043), the API-owned personal `saved_map_views` and `user_favorites` tables (migration 0046), the API-owned `watchdog_feed_tokens` table (migration 0049), the API-owned `push_subscriptions` table (migration 0050), the API-owned `user_preferences` table (migration 0054), and the API-owned `feature_flags` table (migration 0058); `EXECUTE` on the SECURITY INVOKER trigger function `notify_alert_event()` (migration 0051), the SECURITY DEFINER `queue_watchdog_test_alert(uuid, uuid, text, text, text, text)` helper for the watchdog test-alert route (migration 0059; `alert_events` itself stays without table-level `INSERT`), the search wrapper `rf_unaccent(text)` (migration 0056), and the ranking function `similarity(text, text)` (migration 0056); `SELECT` on `_sqlx_migrations` and `spatial_ref_sys`; `USAGE/SELECT` on sequences except `backup_runs_id_seq` (migration 0057) and the six 0061/0062 network sequences (`network_cities_id_seq`, `network_city_boundaries_id_seq`, `network_operators_id_seq`, `network_facilities_id_seq`, `network_ixps_id_seq`, `network_import_runs_id_seq`), which are rf_backup-only. No `CREATE`, no `TRUNCATE`, no `TEMP`. |
+| `rf_ingestor` | Scheduled ingest | `CONNECT`; `USAGE` on `public`; `TEMP`; DML on `stations`, `station_channels`, `station_sources`, `station_history`, `network_sites`, `operators`, `admin_boundaries`, `ingest_runs`, `registry_entries`, `reference_channels`, `reference_sectors`, `pkp_lines`, `pkp_gsm_r_segments`; `INSERT` on `station_state_history`, `station_channel_state_history`, `network_site_state_history`, `station_source_state_history`; `SELECT` on `city_centroids`, `city_centroid_unique`, and `spatial_ref_sys` (the PostGIS SRID catalog used to transform RADIOLINK permit coordinates); `USAGE/SELECT` on sequences except the API-only `admin_audit_log_id_seq` (migration 0052), `api_request_log_id_seq` (migration 0053), and rf_backup-only `backup_runs_id_seq` (migration 0057) plus the six 0061/0062 network sequences; `EXECUTE` on `rf_unaccent(text)` and `unaccent(regdictionary, text)` (migration 0056, needed when inserting/updating `stations` expression-index rows); no access to `admin_audit_log` (migration 0052), `api_request_log` (migration 0053), or `backup_runs` (migration 0057). No access to `users`, `sessions`, or `watchdogs`. |
+| `rf_live` | Live workers | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on `live_repeaters`, `live_repeater_history`, `live_sondes`, `sonde_positions`, `live_aprs`, `live_mesh_nodes`, `mesh_node_positions`, `mesh_node_optouts`, `mesh_source_state`, `web_sdr_receivers`, `web_sdr_checks`, `worker_heartbeats`; `SELECT` on `worker_catalog`; `SELECT/INSERT/DELETE` on `worker_runs`; `USAGE/SELECT` on sequences except the API-only `admin_audit_log_id_seq` (migration 0052), `api_request_log_id_seq` (migration 0053), and rf_backup-only `backup_runs_id_seq` (migration 0057) plus the six 0061/0062 network sequences; no access to `admin_audit_log`, `api_request_log`, or `backup_runs`. No access to `source_catalog`, `users`, or `sessions`; no station history writes. |
+| `rf_watchdog` | Watchdog | `CONNECT`; `USAGE` on `public`; DML on `watchdogs`, `alert_events`, `alert_scan_state` (alert_events DML including INSERT unchanged by migration 0054); `EXECUTE` on the SECURITY INVOKER trigger function `notify_alert_event()` (migration 0051) and is denied `EXECUTE` on the `queue_watchdog_test_alert(uuid, uuid, text, text, text, text)` helper (migration 0059; `rf_api`-only) while keeping its `alert_events` DML; no access to `user_preferences` (migration 0054); `SELECT/UPDATE/DELETE` (never `INSERT`) on `push_subscriptions` (migration 0050: read subscriptions, update delivery stats, delete stale 404/410 rows); `SELECT` on `worker_heartbeats`, `station_history`, `station_channel_state_history`, `live_repeater_history`, `live_repeaters`, `ingest_runs`, `stations` (channel alerts read the current station row), `bts_site_events` (migration 0044), and `satellites` (migration 0055: TLE pass predictions; the bot never returns or logs TLE lines); no access to `admin_audit_log` or `admin_audit_log_id_seq` (migration 0052), `api_request_log` or `api_request_log_id_seq` (migration 0053), or `backup_runs` or `backup_runs_id_seq` (migration 0057); `USAGE/SELECT` on sequences except those excluded sequences (and the six 0061/0062 rf_backup-only network sequences). No writes to `users` or `sessions`; no access to `watchdog_feed_tokens` (migration 0049); no history, BTS-event, or heartbeat writes. |
+| `rf_backup` | `pg_dump` + backup status | `CONNECT`; `USAGE` on `public`; `SELECT` on every public table, view, and materialized view, plus append-only `INSERT` on `backup_runs` (migration 0057: `SELECT`/`INSERT` only, never `UPDATE`/`DELETE`/`TRUNCATE`; it still writes no other table); `USAGE/SELECT` on sequences (including `backup_runs_id_seq` and the six 0061/0062 network bigserial sequences, which are restricted to this role). No other writes, no `TEMP`. |
+| `rf_maint` | State-history backfill | `CONNECT`; `USAGE` on `public`; DML on `station_history`, `station_state_history`, `station_channel_state_history`, `network_site_state_history`, `alert_scan_state`; `TRUNCATE` on the three state-history tables; `SELECT` on `operators`, `station_history`, `network_sites`; `USAGE/SELECT` on sequences except the API-only `admin_audit_log_id_seq` (migration 0052), `api_request_log_id_seq` (migration 0053), and rf_backup-only `backup_runs_id_seq` (migration 0057) plus the six 0061/0062 network sequences; no access to `admin_audit_log`, `api_request_log`, or `backup_runs`. No `TEMP`. |
 | `rf_bts_matcher` | DB-only derived `bts-matcher` worker | `CONNECT`; `USAGE` on `public`; `SELECT` on `network_sites`, `cell_sites`, `operators`, `spatial_ref_sys` (the PostGIS SRID catalog behind `ST_Transform`/`ST_ClusterDBSCAN`), `source_catalog`, `source_freshness`, `worker_catalog`, `worker_heartbeats` (the runtime upsert preserves `last_success_at`), `bts_operator_mnc_aliases` (SELECT only, migration 0042), `bts_match_overrides` (SELECT only, migration 0043), and `alert_scan_state` (SELECT only, migration 0044); `INSERT/UPDATE` on `worker_heartbeats`, `worker_runs`, `source_freshness`; `SELECT/INSERT/UPDATE/DELETE` on `bts_sites`, `bts_site_members`, `bts_site_aliases` (migration 0041); append-only `SELECT/INSERT/DELETE` on `bts_site_events` (migration 0044, never `UPDATE`); `USAGE` on `bts_site_members_id_seq`, `bts_site_events_id_seq`, and `worker_runs_id_seq` only; `EXECUTE` on `rf_unaccent(text)` and `unaccent(regdictionary, text)` (migration 0056, needed when rebuilding `bts_sites` expression-index rows). No DML on `network_sites`/`cell_sites`/`bts_operator_mnc_aliases`/`bts_match_overrides`/`alert_scan_state`/`spatial_ref_sys`, no `TEMP`, no other sequence privileges. |
 
 `rf_ingestor` also reads the `city_centroid_unique` view used by geocoding.
@@ -578,6 +606,21 @@ passwords, and `API_SERVER_BIN`. It never truncates the main database.
 - Production passwords live only in Coolify. Never commit an `.env` or
   `.secrets` file, and never reuse the local development values.
 
+## Source catalog network gate (migration 0060)
+
+Migration `0060_network_source_gate.sql` adds the additive consent columns
+`consent_required`, `consent_reference`, and `consent_date` to
+`source_catalog`, extends the source/worker category allowlists with
+`NETWORK_INFRA`, and adds the `NETWORK_*`/`SUBMARINE_CABLES` worker data
+categories. The new columns inherit the existing table-level privileges on
+`source_catalog`; there are no new tables, sequences, or roles and no changes
+to `scripts/bootstrap-db-roles.sh` or `scripts/check-db-roles.sh`.
+`consent_reference`/`consent_date` stay internal and are never returned by the
+API. The migration updates `PEERINGDB` to approved/enabled on its AUP basis
+with `consent_required = false` and moves `c13-peeringdb` to
+`NETWORK_INFRA`/`NETWORK_FACILITIES`; `check-schema.sql` and
+`check-constraints.sql` pin the columns, constraints, seed, and consent gate.
+
 ## Satellite pass reminders and ICS export (migration 0055)
 
 Migration `0055_satellite_pass_watch.sql` extends the existing `watchdogs`
@@ -780,3 +823,111 @@ and nine public alert keys as migration 0051, but bounds `entity_id` with
   integration test inserts an oversized title/entity id and verifies the
   NOTIFY payload is truncated and under 8 KB. No tables, sequences, or roles
   are added.
+
+## Network cities and boundaries (migration 0061)
+
+Migration `0061_network_cities.sql` adds the Europe-wide geography reference
+schema:
+
+- `geo_countries` is the closed seed of exactly 50 countries (`code char(2)`
+  primary key, `iso3 char(3)` unique, Polish/English names, `region` allowlist
+  `EU`/`EEA`/`OTHER_EUROPE`, `eu_member`, `in_scope` defaulting to true).
+  `iso3` and `code` must be uppercase two-/three-letter codes; adding a country
+  requires a migration.
+- `network_cities` stores canonical city rows with country FK, unique
+  `city_key`, name/normalized name checks, `location geography(Point,4326)`,
+  optional population (`>= 0`), population year (`1800..2100`), timezone,
+  unique `(source_key, external_id)`, source provenance, active flag, and
+  `updated_at` via `set_updated_at()`. `network_city_external_refs` maps
+  upstream refs (`CITY`/`BOUNDARY`/`URBAN_AREA`) with matched-by and confidence
+  allowlists and cascades when the city is deleted. `network_city_boundaries`
+  stores `MultiPolygon(4326)` boundaries (`ADMIN`/`URBAN_AREA`/`METRO`/
+  `MUNICIPALITY`) with optional admin/NUTS/LAU/TERYT codes, population/area
+  checks, unique `(source_key, external_id, boundary_type)`, nullable city FK
+  (`ON DELETE SET NULL`), and its own `updated_at` trigger.
+- Indexes: GiST on `network_cities.location` and
+  `network_city_boundaries.geom`; plus `network_cities_country_idx`
+  (`country_code, active`), `network_cities_normalized_idx`,
+  `network_cities_source_idx`, `network_city_external_refs_city_idx`,
+  `network_city_boundaries_city_idx`, and
+  `network_city_boundaries_country_idx` (`country_code, boundary_type`).
+- Grants: all four tables are owner/CLI-written read-only reference tables.
+  The migration uses guarded `pg_roles` blocks to revoke PUBLIC and revoke
+  every service role, then grants `SELECT` only to `rf_api` and `rf_backup`;
+  `rf_ingestor`, `rf_live`, `rf_watchdog`, `rf_maint`, and `rf_bts_matcher`
+  have no privileges on the tables. The two new bigserial sequences
+  `network_cities_id_seq` and `network_city_boundaries_id_seq` are reserved
+  for owner/CLI writes plus the backup dump grant: the migration revokes
+  PUBLIC and every service role (including `rf_api`) and grants only
+  `USAGE, SELECT` to `rf_backup` for pg_dump sequence state (never `UPDATE`
+  and no table write grant). No new roles are
+  created. `scripts/bootstrap-db-roles.sh` narrows the generic `rf_api` DML
+  loop to `SELECT` on these tables, overrides the generic sequence grant so
+  only `rf_backup` keeps `USAGE, SELECT`, and `scripts/check-db-roles.sh` pins
+  the tables in `api_read_only_tables` and `worker_runtime_tables` (explicit
+  `rf_live` denial) and the sequence matrix. `check-schema.sql` and
+  `check-constraints.sql` pin the tables, columns, constraints, indexes,
+  triggers, geometry types, sequence existence/ownership, country seed, and
+  rejection of blank city keys, unknown boundary types/countries, and country
+  deletes referenced by cities.
+
+## Network operators, facilities, IXP and import audit (migration 0062)
+
+Migration `0062_network_facilities.sql` adds the network-infrastructure
+catalog and audit schema:
+
+- `network_operators` stores allowlisted public operator metadata
+  (`operator_type` allowlist, optional ASN in `1..4294967295`, optional
+  country, and PeeringDB `info_traffic`/`info_scope`/`info_types`/
+  `info_prefixes4`/`info_prefixes6` with exact label allowlists and nonnegative
+  prefix counts; no `info_ratio` or contact columns). Indexes cover
+  `normalized_name`, partial `asn WHERE asn IS NOT NULL`, `country_code`,
+  `operator_type`, GIN `info_types`, and `info_traffic`.
+- `network_facilities` and `network_ixps` store public facility/IXP rows with
+  `facility_type` / `location_precision` / `status` allowlists, optional
+  `geography(Point,4326)` location, source/city/operator links, nullable
+  nonnegative counters, and unique `(source_key, external_id)`. They contain
+  no email, phone, `raw`, `ipaddr4`, `ipaddr6`, address, or contact columns;
+  GiST indexes cover locations and btree indexes cover country/active, source,
+  city, and status. `network_ixp_members` stores PeeringDB self-reported
+  port/speed aggregates (no IP/UUID/raw columns) with checks enforcing
+  nonnegative values, `operational_port_count`/`rs_peer_port_count <=
+  port_count`, and `operational_speed_mbps <= declared_speed_mbps`.
+  `network_facility_operators` and `network_ixp_facilities` record
+  source-scoped presence relations with `(facility_id, operator_id, role,
+  source_key)` and `(ixp_id, facility_id, source_key)` primary keys.
+- `network_import_runs` is the import audit trail with `import_kind` allowlist
+  (`CITIES`, `BOUNDARIES`, `FACILITIES`, `ROUTES`, `LANDINGS`, `PERFORMANCE`),
+  `status` allowlist (`RUNNING`, `SUCCEEDED`, `FAILED`), jsonb object-only
+  `record_counts` defaulting to `{}`, and the `(source_key, started_at DESC)`
+  index. `network_operators`, `network_facilities`, and `network_ixps` use the
+  shared `set_updated_at()` BEFORE UPDATE trigger.
+- Seeds: `GEONAMES`, `GHSL_UCDB`, `EUROSTAT_GISCO`, and `WIKIDATA` are
+  `NETWORK_INFRA` sources with `enabled = true`, `license_status = 'approved'`,
+  `consent_required = false`, exact licence/attribution/terms/privacy-review
+  metadata, and their freshness/refresh/budget/staleness/confidence values
+  (GISCO records its accepted 2026-12-18 non-commercial terms and
+  EuroGeographics attribution). `worker_catalog` gains
+  `geonames-cities-europe` (`GEONAMES`, `NETWORK_INFRA`/`NETWORK_CITIES`,
+  `FETCH_SYNC`/`HTTP_ZIP`, service/interval, the GeoNames `cities15000.zip`
+  endpoint, schedule `604800s`, priority 60, retention 3650 days, no secrets),
+  and `source_freshness` gets the four matching rows idempotently. Restored
+  research-source seeds remain absent until Wave 7 migration 0063.
+- Grants: all seven and the four 0061 tables are owner/CLI-written read-only
+  reference/audit tables. The guarded migration grants `SELECT` only to
+  `rf_api` and `rf_backup`; PUBLIC and `rf_ingestor`, `rf_live`, `rf_watchdog`,
+  `rf_maint`, and `rf_bts_matcher` are explicitly denied. The four new
+  bigserial sequences `network_operators_id_seq`,
+  `network_facilities_id_seq`, `network_ixps_id_seq`, and
+  `network_import_runs_id_seq` are reserved for owner/CLI writes plus the
+  backup dump grant: the migration revokes PUBLIC and every service role
+  (including `rf_api`) and grants only `USAGE, SELECT` to `rf_backup` for
+  pg_dump sequence state (never `UPDATE` and no table write grant).
+  The bootstrap narrows the generic `rf_api` DML loop to `SELECT` on all of
+  the tables, overrides the generic sequence grant so only `rf_backup` keeps
+  `USAGE, SELECT` on the six 0061/0062 sequences, and `check-db-roles.sh` pins
+  them in `api_read_only_tables` and `worker_runtime_tables` and asserts the
+  exact sequence privilege matrix. `check-schema.sql` and
+  `check-constraints.sql` pin the tables, columns, constraints, indexes,
+  triggers, geometry, seed metadata, sequence existence/ownership, absence of
+  forbidden columns, and all allowlist/invariant rejections.

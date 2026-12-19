@@ -421,8 +421,8 @@ async fn data_status_empty_database(pool: PgPool) {
     let workers = body["workers"].as_array().expect("workers");
     assert_eq!(
         workers.len(),
-        39,
-        "the seeded catalog workers appear before their first heartbeat"
+        40,
+        "the 40 seeded catalog workers appear before their first heartbeat"
     );
     assert!(
         workers
@@ -478,7 +478,7 @@ async fn data_status_empty_database(pool: PgPool) {
         workers
             .iter()
             .any(|worker| worker["worker"] == "c13-peeringdb"),
-        "the disabled PeeringDB worker seed is listed: {body}"
+        "the PeeringDB network-infrastructure worker seed is listed: {body}"
     );
     assert!(
         workers

@@ -117,14 +117,7 @@ import {
   BTS_CLUSTERS_MIN_ZOOM,
   BTS_HEATMAP_LAYER_LABEL,
 } from './btsDensity'
-import {
-  applyVisibility,
-  BTS_MATCH_STATE_COLORS,
-  LAYER_IDS,
-  LAYER_ORDER,
-  OVERLAY_SOURCE_IDS,
-  stationFilterExpression,
-} from './mapLayers'
+import { applyVisibility, BTS_MATCH_STATE_COLORS, LAYER_IDS, LAYER_ORDER, OVERLAY_SOURCE_IDS, stationFilterExpression } from './mapLayers'
 import {
   buildCurrentTileUrl,
   buildLiveTileUrl,
@@ -133,6 +126,18 @@ import {
   syncLiveSourceTiles,
   syncSourceTiles,
 } from './mapSources'
+import { filtersFromLayers, parseMapSearch } from './mapSearch'
+import { DECLARED_IXP_CAPACITY_NOTE, NETWORK_ATTRIBUTION } from '@/features/network/network'
+import {
+  NETWORK_CITIES_MIN_ZOOM,
+  NETWORK_CITY_BOUNDARIES_MIN_ZOOM,
+  NETWORK_CITY_LABELS_MIN_ZOOM,
+  NETWORK_CITY_LOCATION_WARNING,
+  NETWORK_FACILITIES_MIN_ZOOM,
+  NETWORK_IXPS_MIN_ZOOM,
+  NETWORK_LAYER_LABELS,
+} from './networkLayers'
+import { isNetworkLayer } from './mapFeatureDetails'
 
 let latestMapUi: ReturnType<typeof useMapUi> | null = null
 let mapUiInitial: MapUiInitialState | undefined
@@ -340,6 +345,10 @@ const EMPTY_FILTERS: MapFilters = {
   showBtsClusters: true,
   showBtsHeatmap: true,
   showSatellitePositions: true,
+  showNetworkCities: true,
+  showNetworkCityBoundaries: true,
+  showNetworkFacilities: true,
+  showNetworkIxps: true,
   showMaidenheadGrid: false,
   showLabels: true,
 }
@@ -385,6 +394,12 @@ const CURRENT_LAYER_IDS = [
   ...MARITIME_LAYER_IDS,
   LAYER_IDS.atlasProbeCircles,
   LAYER_IDS.cellSiteCircles,
+  LAYER_IDS.networkCityCircles,
+  LAYER_IDS.networkCityLabels,
+  LAYER_IDS.networkCityBoundaryFill,
+  LAYER_IDS.networkCityBoundaryLines,
+  LAYER_IDS.networkFacilityCircles,
+  LAYER_IDS.networkIxpCircles,
   LAYER_IDS.btsHeatmap,
   LAYER_IDS.btsClusterCircles,
   LAYER_IDS.btsClusterLabels,
@@ -624,6 +639,29 @@ describe('buildCurrentTileUrl', () => {
       '/api/v1/map/tiles/bts_clusters/{z}/{x}/{y}.mvt',
     )
     expect(buildCurrentTileUrl('bts_clusters')).not.toContain('as_of')
+
+    for (const layer of [
+      'network_cities',
+      'network_city_boundaries',
+      'network_facilities',
+      'network_ixps',
+    ] as const) {
+      expect(buildCurrentTileUrl(layer)).toBe(
+        `/api/v1/map/tiles/${layer}/{z}/{x}/{y}.mvt`,
+      )
+      expect(buildCurrentTileUrl(layer)).not.toContain('as_of')
+    }
+  })
+})
+
+describe('network layer defaults', () => {
+  it('keeps every Europe network layer off by default', () => {
+    const filters = createDefaultMapFilters()
+
+    expect(filters.showNetworkCities).toBe(false)
+    expect(filters.showNetworkCityBoundaries).toBe(false)
+    expect(filters.showNetworkFacilities).toBe(false)
+    expect(filters.showNetworkIxps).toBe(false)
   })
 })
 
@@ -4439,7 +4477,23 @@ describe('applyVisibility live layers', () => {
     ['showAirQuality', [LAYER_IDS.airQualityCircles]],
     ['showBroadcastSites', [LAYER_IDS.broadcastSiteCircles]],
     ['showBroadcastDvbSites', [LAYER_IDS.broadcastDvbSiteCircles]],
-    ['showAtlasProbes', [LAYER_IDS.atlasProbeCircles]],
+    [
+      'showAtlasProbes',
+      [LAYER_IDS.atlasProbeCircles],
+    ],
+    [
+      'showNetworkCities',
+      [LAYER_IDS.networkCityCircles, LAYER_IDS.networkCityLabels],
+    ],
+    [
+      'showNetworkCityBoundaries',
+      [
+        LAYER_IDS.networkCityBoundaryFill,
+        LAYER_IDS.networkCityBoundaryLines,
+      ],
+    ],
+    ['showNetworkFacilities', [LAYER_IDS.networkFacilityCircles]],
+    ['showNetworkIxps', [LAYER_IDS.networkIxpCircles]],
     ['showCellSites', [LAYER_IDS.cellSiteCircles]],
     ['showBtsSites', [LAYER_IDS.btsSiteCircles, LAYER_IDS.btsSiteLabels]],
     [
@@ -7405,5 +7459,363 @@ describe('Maidenhead grid overlay', () => {
     })
 
     expect(mocks.popup.setHTML).not.toHaveBeenCalled()
+  })
+})
+
+describe('Europe network layers', () => {
+  it('adds the four current-only network sources with zoom gates and no as_of', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const expectedSources = [
+      {
+        id: SOURCE_IDS.networkCities,
+        layer: 'network_cities',
+        minzoom: NETWORK_CITIES_MIN_ZOOM,
+      },
+      {
+        id: SOURCE_IDS.networkCityBoundaries,
+        layer: 'network_city_boundaries',
+        minzoom: NETWORK_CITY_BOUNDARIES_MIN_ZOOM,
+      },
+      {
+        id: SOURCE_IDS.networkFacilities,
+        layer: 'network_facilities',
+        minzoom: NETWORK_FACILITIES_MIN_ZOOM,
+      },
+      {
+        id: SOURCE_IDS.networkIxps,
+        layer: 'network_ixps',
+        minzoom: NETWORK_IXPS_MIN_ZOOM,
+      },
+    ] as const
+
+    for (const source of expectedSources) {
+      const url = buildCurrentTileUrl(source.layer)
+      expect(url).toBe(`/api/v1/map/tiles/${source.layer}/{z}/{x}/{y}.mvt`)
+      expect(url).not.toContain('as_of')
+      expect(mocks.map.addSource).toHaveBeenCalledWith(
+        source.id,
+        expect.objectContaining({
+          type: 'vector',
+          tiles: [url],
+          tileSize: 512,
+          maxzoom: 14,
+          minzoom: source.minzoom,
+        }),
+      )
+    }
+    expect(SOURCE_IDS.networkCities).toBe('network-cities')
+    expect(SOURCE_IDS.networkCityBoundaries).toBe('network-city-boundaries')
+    expect(SOURCE_IDS.networkFacilities).toBe('network-facilities')
+    expect(SOURCE_IDS.networkIxps).toBe('network-ixps')
+  })
+
+  it('creates the network style layers with palette colours, zoom gates and labels', async () => {
+    const palette = getMapPalette('light')
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const layers = addedLayers()
+    const byId = (id: string) => layers.find((layer) => layer.id === id)
+
+    const cities = byId(LAYER_IDS.networkCityCircles)
+    expect(cities).toMatchObject({
+      id: 'network-cities-circles',
+      type: 'circle',
+      source: SOURCE_IDS.networkCities,
+      'source-layer': 'network_cities',
+      minzoom: NETWORK_CITIES_MIN_ZOOM,
+    })
+    expect(cities?.paint?.['circle-color']).toBe(palette.networkCity)
+    expect(cities?.paint?.['circle-stroke-width']).toBeGreaterThan(0)
+    expect(cities?.paint?.['circle-stroke-color']).toBe(palette.markerStroke)
+    const cityRadiusExpression = JSON.stringify(cities?.paint?.['circle-radius'])
+    expect(cityRadiusExpression).toContain('interpolate')
+    expect(cityRadiusExpression).toContain('population')
+    expect(cityRadiusExpression).toContain('facility_count')
+    expect(
+      createExpression(cities?.paint?.['circle-radius'], 'circle-radius')
+        .result,
+    ).toBe('success')
+
+    const labels = byId(LAYER_IDS.networkCityLabels)
+    expect(labels).toMatchObject({
+      type: 'symbol',
+      source: SOURCE_IDS.networkCities,
+      'source-layer': 'network_cities',
+      minzoom: NETWORK_CITY_LABELS_MIN_ZOOM,
+    })
+    expect(labels?.layout?.['text-field']).toEqual(['get', 'name'])
+    expect(labels?.layout?.['text-font']).toEqual(expect.any(Array))
+    expect(labels?.paint?.['text-color']).toBe(palette.labelText)
+
+    const boundaryFill = byId(LAYER_IDS.networkCityBoundaryFill)
+    expect(boundaryFill).toMatchObject({
+      id: 'network-city-boundaries-fill',
+      type: 'fill',
+      source: SOURCE_IDS.networkCityBoundaries,
+      'source-layer': 'network_city_boundaries',
+      minzoom: NETWORK_CITY_BOUNDARIES_MIN_ZOOM,
+    })
+    expect(boundaryFill?.paint?.['fill-color']).toBe(palette.networkBoundary)
+    expect(JSON.stringify(boundaryFill?.paint?.['fill-opacity'])).toContain(
+      'boundary_type',
+    )
+    const boundaryLines = byId(LAYER_IDS.networkCityBoundaryLines)
+    expect(boundaryLines).toMatchObject({
+      id: 'network-city-boundaries-lines',
+      type: 'line',
+      source: SOURCE_IDS.networkCityBoundaries,
+      'source-layer': 'network_city_boundaries',
+      minzoom: NETWORK_CITY_BOUNDARIES_MIN_ZOOM,
+    })
+    expect(boundaryLines?.paint?.['line-color']).toBe(palette.networkBoundary)
+    expect(JSON.stringify(boundaryLines?.paint?.['line-opacity'])).toContain(
+      'boundary_type',
+    )
+
+    const facilities = byId(LAYER_IDS.networkFacilityCircles)
+    expect(facilities).toMatchObject({
+      id: 'network-facilities-circles',
+      type: 'circle',
+      source: SOURCE_IDS.networkFacilities,
+      'source-layer': 'network_facilities',
+      minzoom: NETWORK_FACILITIES_MIN_ZOOM,
+    })
+    expect(facilities?.paint?.['circle-color']).toBe(palette.networkFacility)
+    expect(facilities?.paint?.['circle-stroke-width']).toBeGreaterThan(0)
+    expect(
+      createExpression(facilities?.paint?.['circle-radius'], 'circle-radius')
+        .result,
+    ).toBe('success')
+
+    const ixps = byId(LAYER_IDS.networkIxpCircles)
+    expect(ixps).toMatchObject({
+      id: 'network-ixps-circles',
+      type: 'circle',
+      source: SOURCE_IDS.networkIxps,
+      'source-layer': 'network_ixps',
+      minzoom: NETWORK_IXPS_MIN_ZOOM,
+    })
+    expect(ixps?.paint?.['circle-color']).toBe(palette.networkIxp)
+    expect(ixps?.paint?.['circle-color']).not.toBe(
+      facilities?.paint?.['circle-color'],
+    )
+    expect(ixps?.paint?.['circle-stroke-width']).toBeGreaterThan(0)
+    expect(ixps?.paint?.['circle-stroke-color']).toBe(palette.markerStroke)
+  })
+
+  it('places the network layers after atlas probes and before cell sites', () => {
+    const atlas = LAYER_ORDER.indexOf(LAYER_IDS.atlasProbeCircles)
+    const boundary = LAYER_ORDER.indexOf(LAYER_IDS.networkCityBoundaryFill)
+    const cities = LAYER_ORDER.indexOf(LAYER_IDS.networkCityCircles)
+    const facilities = LAYER_ORDER.indexOf(LAYER_IDS.networkFacilityCircles)
+    const ixps = LAYER_ORDER.indexOf(LAYER_IDS.networkIxpCircles)
+    const cells = LAYER_ORDER.indexOf(LAYER_IDS.cellSiteCircles)
+
+    expect(atlas).toBeGreaterThanOrEqual(0)
+    expect(boundary).toBeGreaterThan(atlas)
+    expect(cities).toBeGreaterThan(atlas)
+    expect(facilities).toBeGreaterThan(atlas)
+    expect(ixps).toBeGreaterThan(atlas)
+    expect(cells).toBeGreaterThan(ixps)
+    expect(LAYER_ORDER.indexOf(LAYER_IDS.networkCityBoundaryLines)).toBeGreaterThan(
+      boundary,
+    )
+    expect(LAYER_ORDER.indexOf(LAYER_IDS.networkCityLabels)).toBeGreaterThan(
+      cities,
+    )
+  })
+
+  it('enables the four network layers from layer toggles and a URL filter', async () => {
+    const { rerender } = render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showNetworkCities: false },
+        })}
+      />,
+    )
+    await waitForMap()
+    await openLayerManager()
+
+    const toggle = screen.getByRole('checkbox', {
+      name: NETWORK_LAYER_LABELS.cities,
+    })
+    expect(toggle).not.toBeChecked()
+    expect(toggle.getAttribute('title')).toContain(
+      'dane źródłowe mogą być niepełne',
+    )
+    expect(toggle.getAttribute('title')).toContain(NETWORK_ATTRIBUTION)
+
+    expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+      LAYER_IDS.networkCityCircles,
+      'visibility',
+      'none',
+    )
+    expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+      LAYER_IDS.networkCityLabels,
+      'visibility',
+      'none',
+    )
+
+    const parsed = parseMapSearch(
+      '?layers=network-cities,network-facilities',
+    )
+    expect(parsed.invalidKeys).toEqual([])
+    const linkedFilters = filtersFromLayers(
+      createDefaultMapFilters(),
+      parsed.value.layers ?? [],
+    )
+    expect(linkedFilters.showNetworkCities).toBe(true)
+    expect(linkedFilters.showNetworkFacilities).toBe(true)
+    expect(linkedFilters.showNetworkCityBoundaries).toBe(false)
+    expect(linkedFilters.showNetworkIxps).toBe(false)
+
+    rerender(<MapView {...makeProps({ filters: linkedFilters })} />)
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.networkCityCircles,
+        'visibility',
+        'visible',
+      )
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.networkFacilityCircles,
+        'visibility',
+        'visible',
+      )
+    })
+    expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+      LAYER_IDS.networkCityBoundaryFill,
+      'visibility',
+      'none',
+    )
+    expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+      LAYER_IDS.networkIxpCircles,
+      'visibility',
+      'none',
+    )
+  })
+
+  it('hides every network layer in historical mode even when toggles are on', async () => {
+    render(<MapView {...makeProps({ asOf: '2026-09-30' })} />)
+    await waitForMap()
+
+    for (const layerId of [
+      LAYER_IDS.networkCityCircles,
+      LAYER_IDS.networkCityLabels,
+      LAYER_IDS.networkCityBoundaryFill,
+      LAYER_IDS.networkCityBoundaryLines,
+      LAYER_IDS.networkFacilityCircles,
+      LAYER_IDS.networkIxpCircles,
+    ]) {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        layerId,
+        'visibility',
+        'none',
+      )
+    }
+  })
+
+  it('opens network city, boundary, facility and IXP popups without raw data or internal links', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValueOnce([
+      {
+        properties: {
+          city_id: 7,
+          name: 'Testowo',
+          country_code: 'PL',
+          population: 1200000,
+          facility_count: 12,
+          ixp_count: 3,
+          declared_ixp_speed_mbps: 140000,
+          raw: 'SECRET_RAW',
+        },
+        layer: { id: LAYER_IDS.networkCityCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    expect(mocks.map.queryRenderedFeatures).toHaveBeenLastCalledWith(
+      { x: 10, y: 12 },
+      {
+        layers: expect.arrayContaining([
+          LAYER_IDS.networkCityCircles,
+          LAYER_IDS.networkCityBoundaryFill,
+          LAYER_IDS.networkCityBoundaryLines,
+          LAYER_IDS.networkFacilityCircles,
+          LAYER_IDS.networkIxpCircles,
+        ]),
+      },
+    )
+    const cityHtml = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(cityHtml).toContain('Miasto — sieć')
+    expect(cityHtml).toContain('<dt>Kraj</dt><dd>PL</dd>')
+    expect(cityHtml).toContain('140 Gb/s')
+    expect(cityHtml).toContain(DECLARED_IXP_CAPACITY_NOTE)
+    expect(cityHtml).toContain(NETWORK_ATTRIBUTION)
+    expect(cityHtml).not.toContain('SECRET_RAW')
+    expect(cityHtml).not.toContain('rf-popup__raw')
+    expect(cityHtml).not.toContain('href="/network')
+
+    mocks.popup.setHTML.mockClear()
+    mocks.map.queryRenderedFeatures.mockReturnValueOnce([
+      {
+        properties: {
+          ixp_id: 3,
+          name: 'TEST-IX-A',
+          city_name: 'Testowo',
+          country_code: 'PL',
+          status: 'ACTIVE',
+          location_precision: 'CITY',
+          net_count: 20,
+          fac_count: 1,
+          declared_speed_mbps: 140000,
+          operational_speed_mbps: 100000,
+          declared_port_count: 2,
+          operational_port_count: 1,
+          raw: 'SECRET_RAW',
+        },
+        layer: { id: LAYER_IDS.networkIxpCircles },
+      },
+    ])
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+    const ixpHtml = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(ixpHtml).toContain('TEST-IX-A')
+    expect(ixpHtml).toContain('Lokalizacja</dt><dd>Miasto')
+    expect(ixpHtml).toContain(NETWORK_CITY_LOCATION_WARNING)
+    expect(ixpHtml).toContain('140 Gb/s')
+    expect(ixpHtml).toContain('100 Gb/s')
+    expect(ixpHtml).toContain(DECLARED_IXP_CAPACITY_NOTE)
+    expect(ixpHtml).not.toContain('SECRET_RAW')
+    expect(ixpHtml).not.toContain('href="/network')
+  })
+
+  it('treats an empty network MVT tile as no feature and opens no popup', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([])
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    expect(mocks.popup.setHTML).not.toHaveBeenCalled()
+  })
+
+  it('exposes the network layer detection helper for popup routing', () => {
+    expect(isNetworkLayer(LAYER_IDS.networkCityCircles)).toBe(true)
+    expect(isNetworkLayer(LAYER_IDS.networkIxpCircles)).toBe(true)
+    expect(isNetworkLayer(LAYER_IDS.stationCircles)).toBe(false)
   })
 })

@@ -87,6 +87,7 @@ import {
   BTS_CLUSTER_ZOOM_ACTION_ATTR,
   buildFeaturePopupHtml,
   buildFeatureSummary,
+  isNetworkLayer,
   withPopupContextLinks,
   type MapFeatureSummary,
 } from './mapFeatureDetails'
@@ -202,6 +203,12 @@ const CLICKABLE_LAYERS = [
   LAYER_IDS.humanActivityPipelineLines,
   LAYER_IDS.humanActivityPointCircles,
   LAYER_IDS.atlasProbeCircles,
+  LAYER_IDS.networkCityCircles,
+  LAYER_IDS.networkCityLabels,
+  LAYER_IDS.networkCityBoundaryFill,
+  LAYER_IDS.networkCityBoundaryLines,
+  LAYER_IDS.networkFacilityCircles,
+  LAYER_IDS.networkIxpCircles,
   LAYER_IDS.cellSiteCircles,
   LAYER_IDS.satellitePositionCircles,
   LAYER_IDS.stationCircles,
@@ -1446,6 +1453,21 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
 
               if (atlasProbe) {
                 openPopup(atlasProbePopupHtml(atlasProbe.properties ?? {}))
+                return
+              }
+
+              const networkFeature = features.find((feature) =>
+                isNetworkLayer(feature.layer?.id ?? ''),
+              )
+
+              if (networkFeature) {
+                openPopup(
+                  buildFeaturePopupHtml(
+                    networkFeature.layer?.id ?? LAYER_IDS.networkCityCircles,
+                    networkFeature.properties ?? {},
+                    popupContextFor(networkFeature),
+                  ),
+                )
                 return
               }
 

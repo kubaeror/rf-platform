@@ -218,6 +218,89 @@ GRANT SELECT ON TABLE bts_site_aliases TO rf_api;
 -- though the generic loop above grants DML on application tables.
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE bts_site_events FROM rf_api;
 GRANT SELECT ON TABLE bts_site_events TO rf_api;
+-- 0061 Europe-wide geography reference tables (countries, cities, source
+-- mappings, boundaries) are owner/CLI-written. The generic rf_api DML loop
+-- above is narrowed to SELECT only; rf_backup gets SELECT; every other
+-- service role and PUBLIC are explicitly denied.
+REVOKE ALL ON TABLE
+    geo_countries,
+    network_cities,
+    network_city_external_refs,
+    network_city_boundaries
+FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE
+    geo_countries,
+    network_cities,
+    network_city_external_refs,
+    network_city_boundaries
+FROM rf_api;
+GRANT SELECT ON TABLE
+    geo_countries,
+    network_cities,
+    network_city_external_refs,
+    network_city_boundaries
+TO rf_api;
+GRANT SELECT ON TABLE
+    geo_countries,
+    network_cities,
+    network_city_external_refs,
+    network_city_boundaries
+TO rf_backup;
+REVOKE ALL ON TABLE
+    geo_countries,
+    network_cities,
+    network_city_external_refs,
+    network_city_boundaries
+FROM rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0062 network operators, facilities, IXPs, presence relations, and import
+-- audit runs are owner/CLI-written read-only reference tables. The generic
+-- rf_api DML loop above is narrowed to SELECT only; rf_backup gets SELECT;
+-- every other service role and PUBLIC are explicitly denied.
+REVOKE ALL ON TABLE
+    network_operators,
+    network_facilities,
+    network_ixps,
+    network_facility_operators,
+    network_ixp_members,
+    network_ixp_facilities,
+    network_import_runs
+FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE
+    network_operators,
+    network_facilities,
+    network_ixps,
+    network_facility_operators,
+    network_ixp_members,
+    network_ixp_facilities,
+    network_import_runs
+FROM rf_api;
+GRANT SELECT ON TABLE
+    network_operators,
+    network_facilities,
+    network_ixps,
+    network_facility_operators,
+    network_ixp_members,
+    network_ixp_facilities,
+    network_import_runs
+TO rf_api;
+GRANT SELECT ON TABLE
+    network_operators,
+    network_facilities,
+    network_ixps,
+    network_facility_operators,
+    network_ixp_members,
+    network_ixp_facilities,
+    network_import_runs
+TO rf_backup;
+REVOKE ALL ON TABLE
+    network_operators,
+    network_facilities,
+    network_ixps,
+    network_facility_operators,
+    network_ixp_members,
+    network_ixp_facilities,
+    network_import_runs
+FROM rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
 -- D12 admin MNC aliases are the opposite: the API owns the admin CRUD. The
 -- generic loop above already grants rf_api SELECT/INSERT/UPDATE/DELETE; the
 -- matcher only reads the table (see its grant list below). The D01 admin
@@ -479,6 +562,37 @@ REVOKE ALL ON SEQUENCE backup_runs_id_seq FROM PUBLIC;
 REVOKE ALL ON SEQUENCE backup_runs_id_seq FROM
     rf_api, rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
 GRANT USAGE, SELECT ON SEQUENCE backup_runs_id_seq TO rf_backup;
+-- 0061/0062 network reference/audit bigserial sequences are reserved for
+-- owner/CLI writes plus the backup dump grant. Revoke the generic sequence
+-- grant and any other privileges from PUBLIC and every runtime role except
+-- rf_backup, whose USAGE/SELECT dump grant is deliberate (pg_dump sequence
+-- state; never UPDATE and no table write grant).
+REVOKE ALL ON SEQUENCE
+    network_cities_id_seq,
+    network_city_boundaries_id_seq,
+    network_operators_id_seq,
+    network_facilities_id_seq,
+    network_ixps_id_seq,
+    network_import_runs_id_seq
+FROM PUBLIC;
+REVOKE ALL ON SEQUENCE
+    network_cities_id_seq,
+    network_city_boundaries_id_seq,
+    network_operators_id_seq,
+    network_facilities_id_seq,
+    network_ixps_id_seq,
+    network_import_runs_id_seq
+FROM
+    rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint,
+    rf_bts_matcher;
+GRANT USAGE, SELECT ON SEQUENCE
+    network_cities_id_seq,
+    network_city_boundaries_id_seq,
+    network_operators_id_seq,
+    network_facilities_id_seq,
+    network_ixps_id_seq,
+    network_import_runs_id_seq
+TO rf_backup;
 
 -- The history trigger functions stay exactly as migrations 0007 and 0011
 -- define them: SECURITY INVOKER. rf_ingestor holds INSERT on the derived

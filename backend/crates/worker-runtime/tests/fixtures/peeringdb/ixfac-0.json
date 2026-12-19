@@ -1,0 +1,23 @@
+{
+  "data": [
+    {
+      "ix_id": 20,
+      "fac_id": 10,
+      "status": "ok",
+      "notes": "private"
+    },
+    {
+      "ix_id": 21,
+      "fac_id": 11,
+      "status": "ok"
+    },
+    {
+      "ix_id": 22,
+      "fac_id": 12,
+      "status": "ok"
+    }
+  ],
+  "meta": {
+    "generated": 1766000000
+  }
+}

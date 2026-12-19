@@ -201,9 +201,13 @@ describe('atlasProbePopupHtml', () => {
     expect(html).toContain('P&lt;L')
   })
 
-  it('keeps the PeeringDB notice separate from Atlas data', () => {
+  it('points the PeeringDB notice to the network section instead of marking it pending', () => {
     expect(ATLAS_PEERINGDB_PENDING).toContain('PeeringDB')
-    expect(ATLAS_PEERINGDB_PENDING.toLowerCase()).toContain('brak danych')
+    expect(ATLAS_PEERINGDB_PENDING).toContain('Sieć i miasta')
+    expect(ATLAS_PEERINGDB_PENDING).toContain('AUP')
+    expect(ATLAS_PEERINGDB_PENDING).toContain('niekomercyjne')
+    expect(ATLAS_PEERINGDB_PENDING).not.toContain('oczekuje')
+    expect(ATLAS_PEERINGDB_PENDING).not.toContain('Brak danych')
     expect(ATLAS_PEERINGDB_PENDING).not.toContain(ATLAS_ATTRIBUTION)
   })
 })

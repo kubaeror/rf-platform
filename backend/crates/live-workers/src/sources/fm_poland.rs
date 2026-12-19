@@ -1,7 +1,9 @@
 //! FM Poland node source.
 //!
-//! `GET http://reflector.fm-poland.pl/api/` returns a `nodes` object keyed by
-//! node name. The parser keeps nodes with finite coordinates (the network is
+//! `GET https://reflector.fm-poland.pl/api/` returns a `nodes` object keyed by
+//! node name. HTTPS is required by default; plain `http://` needs the explicit
+//! `FM_POLAND_ALLOW_INSECURE_HTTP=true` opt-in for upstreams that do not serve
+//! TLS. The parser keeps nodes with finite coordinates (the network is
 //! global), normalizes MHz strings to integer Hz, maps the source `Type` code to
 //! a repeater kind, and hands the drafts to [`crate::db::upsert_repeaters`].
 //!
@@ -17,14 +19,21 @@ use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 
 use crate::RunStats;
+use crate::config::validate_fm_poland_url;
 use crate::context::WorkerContext;
-use crate::db::{GeoPoint, RepeaterDraft, repeater_row_hash, upsert_repeaters};
+use crate::db::{GeoPoint, RepeaterDraft, repeater_row_hash};
 
-/// FM Poland public node endpoint.
-pub const API_URL: &str = "http://reflector.fm-poland.pl/api/";
+use super::run_repeater_poll;
 
-/// `source_type` used in `live_repeaters`.
+/// FM Poland public node endpoint (HTTPS is preferred; plain HTTP requires an
+/// explicit opt-in).
+pub const API_URL: &str = crate::config::DEFAULT_FM_POLAND_URL;
+
+/// `source_type` used in `live_repeaters` and `source_catalog`.
 pub const SOURCE_TYPE: &str = "FM_POLAND";
+
+/// Stable, redacted `fetch_cache.request_key` alias.
+pub const REQUEST_KEY: &str = "fmpoland:api";
 
 /// `live_repeaters.callsign` is `varchar(30)`.
 const MAX_CALLSIGN_CHARS: usize = 30;
@@ -35,28 +44,15 @@ const MAX_CTCSS_TENTHS_HZ: i32 = 3000;
 
 /// Fetch the node list, parse it, and upsert it.
 pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
-    let body = fetch_nodes(ctx).await?;
-    let drafts = parse_nodes(&body)?;
-    upsert_repeaters(&ctx.pool, SOURCE_TYPE, &drafts, true).await
+    let url = ctx.config.fm_poland_url.clone();
+    run_once_with_url(ctx, &url).await
 }
 
-async fn fetch_nodes(ctx: &WorkerContext) -> anyhow::Result<String> {
-    fetch_body(&ctx.http, API_URL)
-        .await
-        .with_context(|| format!("fetching {API_URL}"))
-}
-
-/// Fetch a source body with status checking. Split out so the HTTP failure path
-/// is testable without reaching the real API.
-async fn fetch_body(client: &reqwest::Client, url: &str) -> anyhow::Result<String> {
-    let response = client
-        .get(url)
-        .header(reqwest::header::ACCEPT, "application/json")
-        .send()
-        .await?
-        .error_for_status()?;
-
-    Ok(response.text().await?)
+/// Fetch from an explicit endpoint URL after enforcing HTTPS (or the explicit
+/// `FM_POLAND_ALLOW_INSECURE_HTTP=true` opt-in).
+pub async fn run_once_with_url(ctx: &WorkerContext, url: &str) -> anyhow::Result<RunStats> {
+    validate_fm_poland_url(url, ctx.config.fm_poland_allow_insecure_http)?;
+    run_repeater_poll(ctx, SOURCE_TYPE, REQUEST_KEY, "FM Poland", url, parse_nodes).await
 }
 
 /// Parse an FM Poland `nodes` response into repeater drafts.
@@ -294,12 +290,10 @@ fn ctcss_tenths_hz(node: &Map<String, Value>) -> Option<i32> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use std::thread;
-
     use serde_json::{Value, json};
     use sqlx::PgPool;
+
+    use crate::db::upsert_repeaters;
 
     use super::*;
 
@@ -713,45 +707,12 @@ mod tests {
         );
     }
 
-    fn spawn_http_server(status: &'static str, body: &'static str) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
-        let address = listener.local_addr().expect("mock server address");
-
-        thread::spawn(move || {
-            let Ok((mut stream, _)) = listener.accept() else {
-                return;
-            };
-            let mut request = [0_u8; 1024];
-            let _ = stream.read(&mut request);
-            let response = format!(
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(response.as_bytes());
-            let _ = stream.flush();
-        });
-
-        format!("http://{address}")
-    }
-
-    #[tokio::test]
-    async fn fetch_body_reports_http_errors() {
-        let client = reqwest::Client::new();
-
-        let ok = spawn_http_server("200 OK", r#"{"nodes":{}}"#);
-        assert_eq!(
-            fetch_body(&client, &ok).await.expect("200 body"),
-            r#"{"nodes":{}}"#
-        );
-
-        let error = spawn_http_server("500 Internal Server Error", "down");
-        let error = fetch_body(&client, &error)
-            .await
-            .expect_err("500 must be an error");
-        assert!(
-            format!("{error:#}").contains("500"),
-            "unexpected error: {error:#}"
-        );
+    #[test]
+    fn endpoint_prefers_https_and_cache_key_is_a_stable_alias() {
+        assert!(API_URL.starts_with("https://"));
+        assert_eq!(REQUEST_KEY, "fmpoland:api");
+        assert!(!REQUEST_KEY.contains("://"));
+        assert!(!REQUEST_KEY.contains('?'));
     }
 
     #[sqlx::test(migrations = "../../migrations")]

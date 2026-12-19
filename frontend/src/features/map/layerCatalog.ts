@@ -15,6 +15,10 @@ import {
   BTS_OPENCELLID_LICENSE,
   BTS_UKE_LICENSE,
 } from '@/features/bts/bts'
+import {
+  NETWORK_ATTRIBUTION,
+  NETWORK_NONCOMMERCIAL_NOTE,
+} from '@/features/network/network'
 import type { MapFilters } from './mapUiState'
 
 import {
@@ -25,6 +29,10 @@ import {
 } from './btsDensity'
 import { LAYER_IDS } from './mapLayers'
 import type { MapLayerKey } from './mapSearch'
+import {
+  NETWORK_DATA_INCOMPLETE_NOTE,
+  NETWORK_LAYER_LABELS,
+} from './networkLayers'
 
 export type LayerCategoryId =
   | 'connectivity'
@@ -64,7 +72,7 @@ export const LAYER_CATEGORIES: readonly LayerCategory[] = [
 ]
 
 /**
- * Single source of truth for the 35 map layer toggles. The labels are part of
+ * Single source of truth for the 40 map layer toggles. The labels are part of
  * the public accessible surface and must stay stable (Polish).
  */
 export const LAYER_CATALOG: readonly LayerDefinition[] = [
@@ -107,6 +115,41 @@ export const LAYER_CATALOG: readonly LayerDefinition[] = [
       'UKE — surowe pozwolenia BTS (CC BY 4.0); warstwa diagnostyczna i historyczna',
     category: 'infrastructure',
     styleLayers: [LAYER_IDS.networkSiteCircles],
+  },
+  {
+    key: 'network-cities',
+    filter: 'showNetworkCities',
+    label: NETWORK_LAYER_LABELS.cities,
+    title: `${NETWORK_ATTRIBUTION}. ${NETWORK_NONCOMMERCIAL_NOTE} — ${NETWORK_DATA_INCOMPLETE_NOTE}.`,
+    category: 'infrastructure',
+    styleLayers: [LAYER_IDS.networkCityCircles, LAYER_IDS.networkCityLabels],
+  },
+  {
+    key: 'network-city-boundaries',
+    filter: 'showNetworkCityBoundaries',
+    label: NETWORK_LAYER_LABELS.cityBoundaries,
+    title: `${NETWORK_ATTRIBUTION}. ${NETWORK_NONCOMMERCIAL_NOTE} — ${NETWORK_DATA_INCOMPLETE_NOTE}.`,
+    category: 'infrastructure',
+    styleLayers: [
+      LAYER_IDS.networkCityBoundaryFill,
+      LAYER_IDS.networkCityBoundaryLines,
+    ],
+  },
+  {
+    key: 'network-facilities',
+    filter: 'showNetworkFacilities',
+    label: NETWORK_LAYER_LABELS.facilities,
+    title: `${NETWORK_ATTRIBUTION}. ${NETWORK_NONCOMMERCIAL_NOTE} — ${NETWORK_DATA_INCOMPLETE_NOTE}.`,
+    category: 'infrastructure',
+    styleLayers: [LAYER_IDS.networkFacilityCircles],
+  },
+  {
+    key: 'network-ixps',
+    filter: 'showNetworkIxps',
+    label: NETWORK_LAYER_LABELS.ixps,
+    title: `${NETWORK_ATTRIBUTION}. ${NETWORK_NONCOMMERCIAL_NOTE} — ${NETWORK_DATA_INCOMPLETE_NOTE}.`,
+    category: 'infrastructure',
+    styleLayers: [LAYER_IDS.networkIxpCircles],
   },
   {
     key: 'repeaters',

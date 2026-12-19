@@ -71,6 +71,9 @@ impl ReceiverCheck {
 
 pub(crate) fn short_error(message: impl Into<String>) -> String {
     let message = message.into().replace(['\r', '\n'], " ");
+    // Receiver URLs can carry query tokens; never persist them verbatim in
+    // `web_sdr_checks.error`, `web_sdr_receivers.last_error`, or logs.
+    let message = crate::redact::short_error(&anyhow::anyhow!("{message}"));
     if message.chars().count() <= MAX_ERROR_CHARS {
         return message;
     }

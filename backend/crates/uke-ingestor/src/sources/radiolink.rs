@@ -20,7 +20,7 @@ use core_models::models::{ChannelDraft, SourceDraft, StationDraft};
 
 use crate::archive::RawArchive;
 use crate::common::{Cell, XlsxTable, cell_to_json, read_xlsx_table, read_xlsx_table_named};
-use crate::dane::{DaneClient, Snapshot};
+use crate::dane::{DiscoveryOutcome, Snapshot, client_from_context};
 use crate::drafts::{ParseContext, ParseIssue, ParseResult, ParsedData, ParsedStation};
 use crate::error::{IngestError, Result};
 use crate::pipeline::IngestContext;
@@ -52,9 +52,16 @@ const REQUIRED_HEADERS: [&str; 18] = [
 ];
 
 /// Discovers the newest radiolink snapshot on dane.gov.pl (dataset `1066`).
-pub async fn discover(ctx: &IngestContext) -> Result<Vec<Snapshot>> {
-    DaneClient::new(ctx.http.clone())
-        .discover(Source::Radiolink, ctx.config.cutoff, ctx.options.snapshot)
+pub async fn discover(ctx: &IngestContext) -> Result<DiscoveryOutcome> {
+    client_from_context(ctx)
+        .discover_cached(Source::Radiolink, ctx.config.cutoff, ctx.options.snapshot)
+        .await
+}
+
+/// Unconditional discovery fallback after an unmapped 304.
+pub async fn discover_fresh(ctx: &IngestContext) -> Result<Vec<Snapshot>> {
+    client_from_context(ctx)
+        .discover_fresh(Source::Radiolink, ctx.config.cutoff, ctx.options.snapshot)
         .await
 }
 

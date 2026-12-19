@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -18,7 +18,6 @@ use chrono::{DateTime, LocalResult, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Europe::Warsaw;
 use reqwest::header::USER_AGENT;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
 use tokio::sync::Semaphore;
@@ -27,6 +26,7 @@ use uuid::Uuid;
 
 use crate::heartbeat::RunStats;
 use crate::run::SourcePolicy;
+use crate::sources::http_cache;
 
 const SOURCE: &str = "GIOS";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -36,6 +36,9 @@ const STATION_PAGE_SIZE: usize = 1000;
 const MAX_STATION_PAGES: usize = 10;
 pub const INDEX_CONCURRENCY: usize = 4;
 const BATCH_SIZE: usize = 500;
+
+/// Explicit per-run request cap: list pages plus station indices.
+pub const MAX_REQUESTS_PER_RUN: usize = 400;
 
 /// The v1 API base. The worker-catalog seed stores the full station-list URL;
 /// this base is used for the per-station index request.
@@ -525,44 +528,78 @@ async fn read_body(response: reqwest::Response, label: &str) -> Result<Vec<u8>> 
     Ok(bytes.to_vec())
 }
 
-async fn record_cache_error(
-    pool: &PgPool,
-    request_key: &str,
-    now: DateTime<Utc>,
-    status: fetch_runtime::ErrorStatus,
-    message: &str,
-    next_allowed_at: Option<DateTime<Utc>>,
-) {
-    if let Err(error) = fetch_runtime::record_error(
-        pool,
-        SOURCE,
-        request_key,
-        now,
-        status,
-        message,
-        next_allowed_at,
-    )
-    .await
-    {
-        tracing::error!(%error, "GIOŚ fetch-cache error write failed");
+enum CacheWrite {
+    Success {
+        request_key: String,
+        etag: Option<String>,
+        last_modified: Option<String>,
+        sha256: String,
+    },
+    NotModified {
+        request_key: String,
+    },
+}
+
+async fn apply_cache_writes(pool: &PgPool, writes: &[CacheWrite], now: DateTime<Utc>) {
+    for write in writes {
+        let result = match write {
+            CacheWrite::Success {
+                request_key,
+                etag,
+                last_modified,
+                sha256,
+            } => {
+                http_cache::record_success(
+                    pool,
+                    SOURCE,
+                    request_key,
+                    now,
+                    etag.as_deref(),
+                    last_modified.as_deref(),
+                    sha256,
+                )
+                .await
+            }
+            CacheWrite::NotModified { request_key } => {
+                http_cache::record_not_modified(pool, SOURCE, request_key, now).await
+            }
+        };
+        if let Err(error) = result {
+            tracing::error!(%error, "GIOŚ fetch-cache write failed");
+        }
     }
 }
 
 struct StationList {
     stations: Vec<GiosStation>,
-    url: String,
-    sha256: String,
+    writes: Vec<CacheWrite>,
+    unchanged: bool,
 }
 
-fn error_chain(error: &reqwest::Error) -> String {
-    let mut message = error.to_string();
-    let mut source = std::error::Error::source(error);
-    while let Some(cause) = source {
-        message.push_str(": ");
-        message.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    message
+async fn existing_stations(pool: &PgPool) -> Result<Vec<GiosStation>> {
+    let raws: Vec<Value> = sqlx::query_scalar(
+        "SELECT raw FROM env_stations
+         WHERE source_key = $1 AND station_kind = 'AIR_QUALITY'
+         ORDER BY external_id",
+    )
+    .bind(SOURCE)
+    .fetch_all(pool)
+    .await?;
+    Ok(raws
+        .iter()
+        .filter_map(|raw| raw.as_object().and_then(parse_station_row))
+        .collect())
+}
+
+async fn existing_station_ids(pool: &PgPool) -> Result<HashMap<String, Uuid>> {
+    let rows: Vec<(String, Uuid)> = sqlx::query_as(
+        "SELECT external_id, id FROM env_stations
+         WHERE source_key = $1 AND station_kind = 'AIR_QUALITY'",
+    )
+    .bind(SOURCE)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().collect())
 }
 
 async fn fetch_station_list(
@@ -570,30 +607,47 @@ async fn fetch_station_list(
     client: &reqwest::Client,
     base: &str,
     now: DateTime<Utc>,
+    cap: &http_cache::RequestCap,
 ) -> Result<StationList> {
     let mut stations: BTreeMap<String, GiosStation> = BTreeMap::new();
-    let mut first_url: Option<String> = None;
-    let mut sha256: Option<String> = None;
+    let mut writes: Vec<CacheWrite> = Vec::new();
+    let mut unchanged = true;
     let mut page = 0_usize;
+    let mut declared_pages = 1_usize;
+    let mut first_key = String::new();
 
     loop {
         let url = station_page_url(base, page)?;
-        let response = match client
-            .get(&url)
-            .header(USER_AGENT, USER_AGENT_VALUE)
-            .send()
-            .await
-        {
+        let request_key = http_cache::redacted_key("gios", &["list", &format!("page:{page}")]);
+        if first_key.is_empty() {
+            first_key = request_key.clone();
+        }
+        if http_cache::cache_backoff_active(pool, SOURCE, &request_key, now).await? {
+            bail!("GIOŚ station list page {page} is in cache backoff");
+        }
+        http_cache::acquire_request_slot(cap, pool, SOURCE, &request_key, now).await?;
+        let conditional = http_cache::conditional_headers(pool, SOURCE, &request_key).await?;
+        let previous_hash = http_cache::cached_content_sha256(pool, SOURCE, &request_key).await?;
+
+        let request = http_cache::apply_conditionals(
+            client.get(&url).header(USER_AGENT, USER_AGENT_VALUE),
+            &conditional,
+        );
+        let response = match request.send().await {
             Ok(response) => response,
             Err(error) => {
-                let message = format!("GIOŚ station-list request failed: {}", error_chain(&error));
-                record_cache_error(
+                let message = format!(
+                    "GIOŚ station-list request failed: {}",
+                    http_cache::without_url_message(&anyhow::Error::new(error))
+                );
+                http_cache::log_record_error(
                     pool,
-                    &url,
+                    SOURCE,
+                    &request_key,
                     now,
-                    fetch_runtime::ErrorStatus::Error,
+                    http_cache::ErrorStatus::Error,
                     &message,
-                    None,
+                    Some(now + chrono::Duration::seconds(300)),
                 )
                 .await;
                 bail!("{message}");
@@ -601,70 +655,94 @@ async fn fetch_station_list(
         };
 
         let status = response.status();
+        if status == reqwest::StatusCode::NOT_MODIFIED {
+            writes.push(CacheWrite::NotModified {
+                request_key: request_key.clone(),
+            });
+            for station in existing_stations(pool).await? {
+                stations.insert(station.external_id.clone(), station);
+            }
+            if page == 0 {
+                let known_pages: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM fetch_cache
+                     WHERE source_key = $1 AND request_key LIKE 'gios:list:page:%'",
+                )
+                .bind(SOURCE)
+                .fetch_one(pool)
+                .await
+                .unwrap_or(1);
+                declared_pages = usize::try_from(known_pages).unwrap_or(1).max(1);
+            }
+            if page + 1 >= declared_pages {
+                break;
+            }
+            page += 1;
+            continue;
+        }
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            let retry_after = response
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok());
-            let next = fetch_runtime::policy::parse_retry_after(retry_after, now)
-                .or_else(|| Some(now + chrono::Duration::hours(1)));
+            let next = http_cache::retry_after_at(response.headers(), now, 3600);
             let message = format!("GIOŚ station list rate limited: HTTP {status}");
-            record_cache_error(
+            http_cache::log_record_error(
                 pool,
-                &url,
+                SOURCE,
+                &request_key,
                 now,
-                fetch_runtime::ErrorStatus::RateLimited,
+                http_cache::ErrorStatus::RateLimited,
                 &message,
-                next,
+                Some(next),
             )
             .await;
             bail!("{message}");
         }
         if !status.is_success() {
             let message = format!("GIOŚ station list failed: HTTP {status}");
-            record_cache_error(
+            http_cache::log_record_error(
                 pool,
-                &url,
+                SOURCE,
+                &request_key,
                 now,
-                fetch_runtime::ErrorStatus::Error,
+                http_cache::ErrorStatus::Error,
                 &message,
                 Some(now + chrono::Duration::hours(1)),
             )
             .await;
             bail!("{message}");
         }
+        let (etag, last_modified) = http_cache::response_validators(&response);
 
         let bytes = match read_body(response, "station list").await {
             Ok(bytes) => bytes,
             Err(error) => {
-                record_cache_error(
+                http_cache::log_record_error(
                     pool,
-                    &url,
+                    SOURCE,
+                    &request_key,
                     now,
-                    fetch_runtime::ErrorStatus::Error,
+                    http_cache::ErrorStatus::Error,
                     &error.to_string(),
-                    None,
+                    Some(now + chrono::Duration::seconds(300)),
                 )
                 .await;
                 return Err(error);
             }
         };
-        if first_url.is_none() {
-            first_url = Some(url.clone());
-            sha256 = Some(hex::encode(Sha256::digest(&bytes)));
+        let sha256 = http_cache::sha256_hex(&bytes);
+        if previous_hash.as_deref() != Some(sha256.as_str()) {
+            unchanged = false;
         }
 
         let page_data = match parse_station_page(&bytes) {
             Ok(page_data) => page_data,
             Err(error) => {
                 let message = format!("GIOŚ station list rejected: {error}");
-                record_cache_error(
+                http_cache::log_record_error(
                     pool,
-                    &url,
+                    SOURCE,
+                    &request_key,
                     now,
-                    fetch_runtime::ErrorStatus::Error,
+                    http_cache::ErrorStatus::Error,
                     &message,
-                    None,
+                    Some(now + chrono::Duration::seconds(300)),
                 )
                 .await;
                 bail!("{message}");
@@ -675,17 +753,25 @@ async fn fetch_station_list(
                 "GIOŚ station list declares {} pages, above the {MAX_STATION_PAGES}-page limit",
                 page_data.total_pages
             );
-            record_cache_error(
+            http_cache::log_record_error(
                 pool,
-                &url,
+                SOURCE,
+                &request_key,
                 now,
-                fetch_runtime::ErrorStatus::Error,
+                http_cache::ErrorStatus::Error,
                 &message,
-                None,
+                Some(now + chrono::Duration::seconds(300)),
             )
             .await;
             bail!("{message}");
         }
+        declared_pages = page_data.total_pages;
+        writes.push(CacheWrite::Success {
+            request_key: request_key.clone(),
+            etag,
+            last_modified,
+            sha256,
+        });
         for station in page_data.stations {
             stations.insert(station.external_id.clone(), station);
         }
@@ -696,15 +782,20 @@ async fn fetch_station_list(
     }
 
     if stations.is_empty() {
-        let url = first_url.unwrap_or_else(|| base.to_string());
+        let key = if first_key.is_empty() {
+            "gios:list:page:0".to_string()
+        } else {
+            first_key
+        };
         let message = "GIOŚ station list contains no stations";
-        record_cache_error(
+        http_cache::log_record_error(
             pool,
-            &url,
+            SOURCE,
+            &key,
             now,
-            fetch_runtime::ErrorStatus::Error,
+            http_cache::ErrorStatus::Error,
             message,
-            None,
+            Some(now + chrono::Duration::seconds(300)),
         )
         .await;
         bail!("{message}");
@@ -712,8 +803,8 @@ async fn fetch_station_list(
 
     Ok(StationList {
         stations: stations.into_values().collect(),
-        url: first_url.expect("a non-empty station list has a first page URL"),
-        sha256: sha256.expect("a non-empty station list has a body hash"),
+        writes,
+        unchanged,
     })
 }
 
@@ -721,62 +812,224 @@ async fn fetch_station_list(
 struct IndexFailure {
     message: String,
     rate_limited: bool,
+    budget_exhausted: bool,
+}
+
+enum IndexResult {
+    Backoff,
+    Modified {
+        index: GiosIndex,
+        changed: bool,
+        cache: CacheWrite,
+    },
+    NotModified {
+        cache: CacheWrite,
+    },
+    Failed(IndexFailure),
 }
 
 async fn fetch_index(
+    pool: &PgPool,
     client: &reqwest::Client,
     station_id: &str,
     url: &str,
-) -> std::result::Result<GiosIndex, IndexFailure> {
-    let response = client
-        .get(url)
-        .header(USER_AGENT, USER_AGENT_VALUE)
-        .send()
-        .await
-        .map_err(|error| IndexFailure {
-            message: format!("request failed: {}", error_chain(&error)),
+    request_key: &str,
+    now: DateTime<Utc>,
+    cap: &http_cache::RequestCap,
+) -> IndexResult {
+    match http_cache::cache_backoff_active(pool, SOURCE, request_key, now).await {
+        Ok(true) => return IndexResult::Backoff,
+        Ok(false) => {}
+        Err(error) => {
+            return IndexResult::Failed(IndexFailure {
+                message: format!("GIOŚ index cache read failed: {error}"),
+                rate_limited: false,
+                budget_exhausted: false,
+            });
+        }
+    }
+    if let Err(error) = http_cache::acquire_request_slot(cap, pool, SOURCE, request_key, now).await
+    {
+        let budget_exhausted = http_cache::is_request_cap_exceeded(&error).is_some();
+        let message = http_cache::without_url_message(&error);
+        return IndexResult::Failed(IndexFailure {
+            message,
             rate_limited: false,
-        })?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(IndexFailure {
-            message: format!("HTTP {status}"),
-            rate_limited: status == reqwest::StatusCode::TOO_MANY_REQUESTS,
+            budget_exhausted,
         });
     }
-    let bytes = read_body(response, "station index")
+    let conditional = match http_cache::conditional_headers(pool, SOURCE, request_key).await {
+        Ok(value) => value,
+        Err(error) => {
+            return IndexResult::Failed(IndexFailure {
+                message: format!("GIOŚ index cache read failed: {error}"),
+                rate_limited: false,
+                budget_exhausted: false,
+            });
+        }
+    };
+    let previous_hash = http_cache::cached_content_sha256(pool, SOURCE, request_key)
         .await
-        .map_err(|error| IndexFailure {
-            message: error.to_string(),
+        .unwrap_or(None);
+
+    let request = http_cache::apply_conditionals(
+        client.get(url).header(USER_AGENT, USER_AGENT_VALUE),
+        &conditional,
+    );
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(error) => {
+            let message = format!(
+                "request failed: {}",
+                http_cache::without_url_message(&anyhow::Error::new(error))
+            );
+            http_cache::log_record_error(
+                pool,
+                SOURCE,
+                request_key,
+                now,
+                http_cache::ErrorStatus::Error,
+                &format!("GIOŚ station {station_id} {message}"),
+                Some(now + chrono::Duration::seconds(300)),
+            )
+            .await;
+            return IndexResult::Failed(IndexFailure {
+                message,
+                rate_limited: false,
+                budget_exhausted: false,
+            });
+        }
+    };
+    let status = response.status();
+    if status == reqwest::StatusCode::NOT_MODIFIED {
+        return IndexResult::NotModified {
+            cache: CacheWrite::NotModified {
+                request_key: request_key.to_string(),
+            },
+        };
+    }
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let next = http_cache::retry_after_at(response.headers(), now, 3600);
+        let message = format!("HTTP {status}");
+        http_cache::log_record_error(
+            pool,
+            SOURCE,
+            request_key,
+            now,
+            http_cache::ErrorStatus::RateLimited,
+            &format!("GIOŚ station {station_id} rate limited: {message}"),
+            Some(next),
+        )
+        .await;
+        return IndexResult::Failed(IndexFailure {
+            message,
+            rate_limited: true,
+            budget_exhausted: false,
+        });
+    }
+    if !status.is_success() {
+        let message = format!("HTTP {status}");
+        http_cache::log_record_error(
+            pool,
+            SOURCE,
+            request_key,
+            now,
+            http_cache::ErrorStatus::Error,
+            &format!("GIOŚ station {station_id} failed: {message}"),
+            Some(now + chrono::Duration::hours(1)),
+        )
+        .await;
+        return IndexResult::Failed(IndexFailure {
+            message,
             rate_limited: false,
-        })?;
-    parse_index(station_id, &bytes).map_err(|error| IndexFailure {
-        message: error.to_string(),
-        rate_limited: false,
-    })
+            budget_exhausted: false,
+        });
+    }
+    let (etag, last_modified) = http_cache::response_validators(&response);
+    let bytes = match read_body(response, "station index").await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let message = error.to_string();
+            http_cache::log_record_error(
+                pool,
+                SOURCE,
+                request_key,
+                now,
+                http_cache::ErrorStatus::Error,
+                &format!("GIOŚ station {station_id}: {message}"),
+                Some(now + chrono::Duration::seconds(300)),
+            )
+            .await;
+            return IndexResult::Failed(IndexFailure {
+                message,
+                rate_limited: false,
+                budget_exhausted: false,
+            });
+        }
+    };
+    let sha256 = http_cache::sha256_hex(&bytes);
+    let index = match parse_index(station_id, &bytes) {
+        Ok(index) => index,
+        Err(error) => {
+            let message = error.to_string();
+            http_cache::log_record_error(
+                pool,
+                SOURCE,
+                request_key,
+                now,
+                http_cache::ErrorStatus::Error,
+                &format!("GIOŚ station {station_id} rejected: {message}"),
+                Some(now + chrono::Duration::seconds(300)),
+            )
+            .await;
+            return IndexResult::Failed(IndexFailure {
+                message,
+                rate_limited: false,
+                budget_exhausted: false,
+            });
+        }
+    };
+    let changed = previous_hash.as_deref() != Some(sha256.as_str());
+    IndexResult::Modified {
+        index,
+        changed,
+        cache: CacheWrite::Success {
+            request_key: request_key.to_string(),
+            etag,
+            last_modified,
+            sha256,
+        },
+    }
 }
 
 struct SweepOutcome {
-    results: Vec<(String, std::result::Result<GiosIndex, IndexFailure>)>,
+    results: Vec<(String, IndexResult)>,
     skipped: usize,
     failed_tasks: usize,
+    budget_exhausted: bool,
 }
 
-/// Fetches one index per targeted station with bounded concurrency. A 429 sets
-/// a run-level stop flag so the remaining stations are not attempted; there is
-/// no retry loop.
+/// Fetches one index per targeted station with bounded concurrency. A 429 or
+/// exhausted budget sets a run-level stop flag so remaining stations are not
+/// attempted; there is no retry loop.
 async fn sweep_indices(
+    pool: &PgPool,
     client: &reqwest::Client,
     base: &str,
     stations: &[(String, String)],
+    now: DateTime<Utc>,
+    cap: Arc<http_cache::RequestCap>,
 ) -> Result<SweepOutcome> {
     let semaphore = Arc::new(Semaphore::new(INDEX_CONCURRENCY));
     let rate_limited = Arc::new(AtomicBool::new(false));
+    let budget_exhausted_flag = Arc::new(AtomicBool::new(false));
     let mut set = JoinSet::new();
     let mut skipped = 0_usize;
 
     for (external_id, _name) in stations {
-        if rate_limited.load(Ordering::SeqCst) {
+        if rate_limited.load(AtomicOrdering::SeqCst)
+            || budget_exhausted_flag.load(AtomicOrdering::SeqCst)
+        {
             skipped += 1;
             continue;
         }
@@ -785,21 +1038,32 @@ async fn sweep_indices(
             .acquire_owned()
             .await
             .map_err(|_| anyhow!("GIOŚ index concurrency semaphore closed"))?;
-        if rate_limited.load(Ordering::SeqCst) {
+        if rate_limited.load(AtomicOrdering::SeqCst)
+            || budget_exhausted_flag.load(AtomicOrdering::SeqCst)
+        {
             skipped += 1;
             drop(permit);
             continue;
         }
         let url = index_url(base, external_id)?;
+        let request_key = http_cache::redacted_key("gios", &["index", external_id]);
         let client = client.clone();
         let external_id = external_id.clone();
         let task_id = external_id.clone();
         let rate_limited = rate_limited.clone();
+        let budget_exhausted_flag = budget_exhausted_flag.clone();
+        let pool = pool.clone();
+        let cap = cap.clone();
         set.spawn(async move {
             let _permit = permit;
-            let result = fetch_index(&client, &task_id, &url).await;
-            if result.as_ref().is_err_and(|failure| failure.rate_limited) {
-                rate_limited.store(true, Ordering::SeqCst);
+            let result = fetch_index(&pool, &client, &task_id, &url, &request_key, now, &cap).await;
+            if let IndexResult::Failed(failure) = &result {
+                if failure.rate_limited {
+                    rate_limited.store(true, AtomicOrdering::SeqCst);
+                }
+                if failure.budget_exhausted {
+                    budget_exhausted_flag.store(true, AtomicOrdering::SeqCst);
+                }
             }
             (external_id, result)
         });
@@ -821,6 +1085,7 @@ async fn sweep_indices(
         results,
         skipped,
         failed_tasks,
+        budget_exhausted: budget_exhausted_flag.load(AtomicOrdering::SeqCst),
     })
 }
 
@@ -980,17 +1245,15 @@ async fn run_with_base(
     base: &str,
 ) -> Result<Option<RunStats>> {
     let now = Utc::now();
-    let budget = fetch_runtime::reserve_budget(pool, SOURCE, now).await?;
-    if !budget.allowed {
-        tracing::info!(
-            next_allowed_at = ?budget.next_allowed_at,
-            "GIOS budget exhausted; skipping run"
-        );
+    if !http_cache::reserve_run_budget(pool, SOURCE, now).await? {
+        tracing::info!("GIOŚ budget exhausted; skipping run");
         return Ok(Some(RunStats {
             skipped: true,
             ..RunStats::default()
         }));
     }
+    let previous_last_success = http_cache::last_success_at(pool, SOURCE).await?;
+    let cap = Arc::new(http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN));
 
     let client = reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
@@ -1000,10 +1263,15 @@ async fn run_with_base(
         .http1_only()
         .build()?;
 
-    let station_list = fetch_station_list(pool, &client, base, now).await?;
+    let station_list = match fetch_station_list(pool, &client, base, now, &cap).await {
+        Ok(list) => list,
+        Err(error) => {
+            let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+            return Err(error);
+        }
+    };
     let license = policy.license.as_deref().unwrap_or(LICENSE);
     let attribution = policy.attribution.as_deref().unwrap_or(ATTRIBUTION);
-    let ids = upsert_stations(pool, &station_list.stations, now, license, attribution).await?;
 
     let targeted: Vec<(String, String)> = station_list
         .stations
@@ -1013,16 +1281,29 @@ async fn run_with_base(
         .collect();
     let targeted_count = targeted.len();
     if targeted_count == 0 {
+        let _ = upsert_stations(pool, &station_list.stations, now, license, attribution).await;
+        apply_cache_writes(pool, &station_list.writes, now).await;
+        let first_key = station_list
+            .writes
+            .iter()
+            .map(|write| match write {
+                CacheWrite::Success { request_key, .. }
+                | CacheWrite::NotModified { request_key } => request_key.clone(),
+            })
+            .next()
+            .unwrap_or_else(|| "gios:list:page:0".to_string());
         let message = "GIOŚ station list has no stations with a usable Poland location";
-        record_cache_error(
+        http_cache::log_record_error(
             pool,
-            &station_list.url,
+            SOURCE,
+            &first_key,
             now,
-            fetch_runtime::ErrorStatus::Error,
+            http_cache::ErrorStatus::Error,
             message,
-            None,
+            Some(now + chrono::Duration::hours(1)),
         )
         .await;
+        let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
         bail!("{message}");
     }
     let untargetable = station_list.stations.len() - targeted_count;
@@ -1033,19 +1314,42 @@ async fn run_with_base(
             "GIOŚ stations without a usable location are stored as UNKNOWN and not polled"
         );
     }
-    let sweep = sweep_indices(&client, base, &targeted).await?;
+    let sweep = sweep_indices(pool, &client, base, &targeted, now, cap.clone()).await?;
 
+    if sweep.budget_exhausted {
+        let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+        bail!(
+            "GIOŚ index sweep failed for {} stations: request cap exhausted",
+            targeted_count
+        );
+    }
+
+    let ids = if station_list.unchanged {
+        existing_station_ids(pool).await?
+    } else {
+        upsert_stations(pool, &station_list.stations, now, license, attribution).await?
+    };
+
+    let mut writes: Vec<CacheWrite> = station_list.writes;
     let mut rows: Vec<(Uuid, CurrentValue)> = Vec::with_capacity(targeted_count * 8);
     let mut failures: Vec<String> = Vec::new();
     let mut successful = 0_i64;
     let mut no_data = 0_i64;
     for (external_id, result) in sweep.results {
         match result {
-            Ok(index) => {
+            IndexResult::Modified {
+                index,
+                changed,
+                cache,
+            } => {
+                writes.push(cache);
                 let Some(station_id) = ids.get(&external_id).copied() else {
                     failures.push(format!("{external_id}: station was not upserted"));
                     continue;
                 };
+                if !changed {
+                    continue;
+                }
                 if index.no_data {
                     no_data += 1;
                     tracing::info!(
@@ -1059,7 +1363,11 @@ async fn run_with_base(
                     rows.push((station_id, value));
                 }
             }
-            Err(failure) => {
+            IndexResult::NotModified { cache } => {
+                writes.push(cache);
+            }
+            IndexResult::Backoff => {}
+            IndexResult::Failed(failure) => {
                 tracing::error!(
                     station = %external_id,
                     reason = %failure.message,
@@ -1070,26 +1378,34 @@ async fn run_with_base(
         }
     }
     for _ in 0..sweep.skipped {
-        failures.push("not attempted after a 429 rate limit".to_string());
+        failures.push("not attempted after a rate limit or budget stop".to_string());
     }
     for _ in 0..sweep.failed_tasks {
         failures.push("station-index task failed".to_string());
     }
 
     let written = upsert_current(pool, &rows, now).await?;
+    apply_cache_writes(pool, &writes, now).await;
 
     let failed = failures.len();
     if targeted_count > 0 && failed * 10 > targeted_count {
         let message = format!("GIOŚ index sweep failed for {failed}/{targeted_count} stations");
-        record_cache_error(
+        let first_key = match writes.first() {
+            Some(CacheWrite::Success { request_key, .. })
+            | Some(CacheWrite::NotModified { request_key }) => request_key.clone(),
+            None => "gios:list:page:0".to_string(),
+        };
+        http_cache::log_record_error(
             pool,
-            &station_list.url,
+            SOURCE,
+            &first_key,
             now,
-            fetch_runtime::ErrorStatus::Error,
+            http_cache::ErrorStatus::Error,
             &message,
-            None,
+            Some(now + chrono::Duration::hours(1)),
         )
         .await;
+        let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
         let detail = failures
             .iter()
             .take(5)
@@ -1098,19 +1414,6 @@ async fn run_with_base(
             .join("; ");
         bail!("{message}: {detail}");
     }
-
-    // Only a sweep that stays below the failure threshold may advance
-    // `source_freshness.last_success_at` and mark the fetch cache OK.
-    fetch_runtime::record_success(
-        pool,
-        SOURCE,
-        &station_list.url,
-        now,
-        None,
-        None,
-        &station_list.sha256,
-    )
-    .await?;
 
     if failed > 0 {
         tracing::warn!(

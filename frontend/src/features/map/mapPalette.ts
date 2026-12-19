@@ -121,6 +121,10 @@ export interface MapPalette {
     meshcore: string
   }
   satellite: string
+  networkCity: string
+  networkBoundary: string
+  networkFacility: string
+  networkIxp: string
   drap: {
     transparent: string
     yellow: string
@@ -482,6 +486,10 @@ function lightPalette(): MapPalette {
     liveSonde: '#fbbf24',
     webSdr: '#34d399',
     satellite: '#f59e0b',
+    networkCity: '#0f766e',
+    networkBoundary: '#6d28d9',
+    networkFacility: '#b45309',
+    networkIxp: '#be123c',
     airport: categorical.airport,
     airportTypes: categorical.airportTypes,
     navaid: categorical.navaid,
@@ -578,6 +586,10 @@ function darkPalette(): MapPalette {
     liveSonde: '#fcd34d',
     webSdr: '#6ee7b7',
     satellite: '#fbbf24',
+    networkCity: '#2dd4bf',
+    networkBoundary: '#c4b5fd',
+    networkFacility: '#fbbf24',
+    networkIxp: '#fb7185',
     airport: categorical.airport,
     airportTypes: categorical.airportTypes,
     navaid: categorical.navaid,

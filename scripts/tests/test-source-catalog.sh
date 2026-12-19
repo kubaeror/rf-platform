@@ -79,7 +79,12 @@ CREATE TABLE \"$schema\".source_catalog (
     enabled boolean NOT NULL,
     auth_mode text,
     api_key_env text,
-    license_status text
+    license_status text,
+    terms_url text,
+    privacy_review text,
+    consent_required boolean NOT NULL DEFAULT false,
+    consent_reference text,
+    consent_date date
 )" >/dev/null
 
 baseline_sql="$tmp_dir/baseline.sql"
@@ -113,6 +118,18 @@ VALUES
      'Dane: BrandMeister', true, 'FREE_NO_KEY', NULL, 'approved'),
     ('PENDING_OFF', 'Pending disabled', 'EXTERNAL', 'CC BY 4.0',
      'Pending attribution', false, 'FREE_NO_KEY', NULL, 'pending');
+INSERT INTO "$schema".source_catalog
+    (key, name, category, license, attribution, enabled, auth_mode,
+     api_key_env, license_status, terms_url, privacy_review,
+     consent_required, consent_reference, consent_date)
+VALUES
+    ('EXAMPLE_NET', 'Example network', 'NETWORK_INFRA', 'AUP',
+     'Network attribution', true, 'FREE_NO_KEY', NULL, 'approved',
+     'https://example.test/aup', 'Non-commercial research review', false,
+     NULL, NULL),
+    ('EXAMPLE_CONSENT', 'Example consent', 'EXTERNAL', 'AUP',
+     'Consent attribution', false, 'FREE_NO_KEY', NULL, 'pending',
+     NULL, 'Written consent required', true, NULL, NULL);
 SQL
 
 reset_baseline() {
@@ -224,5 +241,28 @@ reset_baseline
 update_row "UPDATE \"$schema\".source_catalog SET license = E' ' WHERE key = 'PENDING_OFF'"
 expect_failure "disabled external source still requires non-blank licence" \
   "source PENDING_OFF: rule external_requires_license"
+
+reset_baseline
+update_row "UPDATE \"$schema\".source_catalog SET terms_url = E' \\t' WHERE key = 'EXAMPLE_NET'"
+expect_failure "NETWORK_INFRA source requires non-blank terms_url" \
+  "source EXAMPLE_NET: rule network_requires_license_attribution_terms_privacy"
+
+reset_baseline
+update_row "UPDATE \"$schema\".source_catalog SET privacy_review = NULL WHERE key = 'EXAMPLE_NET'"
+expect_failure "NETWORK_INFRA source requires privacy_review" \
+  "source EXAMPLE_NET: rule network_requires_license_attribution_terms_privacy"
+
+reset_baseline
+update_row "UPDATE \"$schema\".source_catalog SET consent_required = true WHERE key = 'EXAMPLE_EXT'"
+expect_failure "approved consent-required source without reference is rejected" \
+  "source EXAMPLE_EXT: rule consent_required_requires_reference_and_date"
+
+reset_baseline
+update_row "UPDATE \"$schema\".source_catalog SET consent_required = true, consent_reference = 'https://example.test/consent', consent_date = '2026-12-18' WHERE key = 'EXAMPLE_EXT'"
+expect_success "approved consent-required source with reference and date passes"
+
+reset_baseline
+update_row "UPDATE \"$schema\".source_catalog SET license_status = 'pending', enabled = false, consent_required = true WHERE key = 'EXAMPLE_CONSENT'"
+expect_success "pending consent-required source without consent record stays allowed while disabled"
 
 echo "source catalog gate regression checks passed"

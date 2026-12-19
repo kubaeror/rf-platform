@@ -65,7 +65,7 @@ describe('LayerManager', () => {
         'checkbox',
       ),
     ).toHaveLength(6)
-    expect(screen.getAllByRole('checkbox')).toHaveLength(36)
+    expect(screen.getAllByRole('checkbox')).toHaveLength(40)
     expect(
       screen.getByRole('checkbox', { name: 'Etykiety' }),
     ).toBeChecked()
@@ -116,7 +116,7 @@ describe('LayerManager', () => {
       screen.getByRole('button', { name: 'Wyczyść wyszukiwanie' }),
     )
 
-    expect(screen.getAllByRole('checkbox')).toHaveLength(36)
+    expect(screen.getAllByRole('checkbox')).toHaveLength(40)
   })
 
   it('updates provider filters and active counters when toggles change', async () => {
@@ -275,6 +275,55 @@ describe('LayerManager Maidenhead grid toggle', () => {
   })
 })
 
+describe('LayerManager network layers', () => {
+  it('shows the four infrastructure toggles with attribution titles and default-off state', async () => {
+    const user = userEvent.setup()
+    render(<LayerManager open onOpenChange={() => {}} />)
+
+    const expected = [
+      ['Miasta — sieć', 'showNetworkCities'],
+      ['Granice miast / obszary miejskie', 'showNetworkCityBoundaries'],
+      ['Centra danych i obiekty', 'showNetworkFacilities'],
+      ['Punkty wymiany (IXP)', 'showNetworkIxps'],
+    ] as const
+    const infrastructure = screen.getByRole('group', {
+      name: 'Infrastruktura i sieci',
+    })
+
+    for (const [label, filter] of expected) {
+      const toggle = within(infrastructure).getByRole('checkbox', { name: label })
+      expect(toggle).not.toBeChecked()
+      expect(toggle.getAttribute('title')).toContain(
+        'dane źródłowe mogą być niepełne',
+      )
+      expect(toggle.getAttribute('title')).toContain('PeeringDB')
+      expect(toggle).not.toBeDisabled()
+      expect(getRenderedMapUi().filters[filter]).toBe(false)
+    }
+
+    await user.click(
+      within(infrastructure).getByRole('checkbox', { name: 'Miasta — sieć' }),
+    )
+    await user.click(
+      within(infrastructure).getByRole('checkbox', {
+        name: 'Centra danych i obiekty',
+      }),
+    )
+
+    expect(getRenderedMapUi().filters.showNetworkCities).toBe(true)
+    expect(getRenderedMapUi().filters.showNetworkFacilities).toBe(true)
+    expect(getRenderedMapUi().filters.showNetworkCityBoundaries).toBe(false)
+    expect(getRenderedMapUi().filters.showNetworkIxps).toBe(false)
+    expect(screen.getByTestId('layer-manager-active-count')).toHaveTextContent(
+      'Aktywne: 15',
+    )
+    expect(screen.getByTestId('network-map-legend')).toBeInTheDocument()
+    expect(screen.getByTestId('network-cities-legend')).toBeInTheDocument()
+    expect(screen.getByTestId('network-facilities-legend')).toBeInTheDocument()
+    expect(screen.queryByTestId('network-ixps-legend')).not.toBeInTheDocument()
+  })
+})
+
 describe('LayerManager experimental_map_layers flag', () => {
   it('hides the BTS cluster/heatmap and Maidenhead toggles by default', async () => {
     rtlRender(<LayerManager open onOpenChange={() => {}} />, {
@@ -294,7 +343,7 @@ describe('LayerManager experimental_map_layers flag', () => {
         screen.queryByRole('checkbox', { name: hidden }),
       ).not.toBeInTheDocument()
     }
-    expect(screen.getAllByRole('checkbox')).toHaveLength(33)
+    expect(screen.getAllByRole('checkbox')).toHaveLength(37)
   })
 
   it('filters experimental layers out of search, active counts, and legends', async () => {

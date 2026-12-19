@@ -105,7 +105,7 @@ async fn source_list_is_admin_only_and_grouped_by_default(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     let body = body_json(response).await;
     let names = source_names(&body);
-    assert_eq!(names.len(), 50);
+    assert_eq!(names.len(), 54);
     // Default order is category ASC, key ASC: AMATEUR sorts first.
     assert_eq!(names.first().map(String::as_str), Some("ALLSTAR"));
     assert_eq!(names.last().map(String::as_str), Some("RRL"));
@@ -151,7 +151,7 @@ async fn source_list_is_admin_only_and_grouped_by_default(pool: PgPool) {
     );
     assert!(
         names.iter().any(|name| name == "PEERINGDB"),
-        "the disabled pending PeeringDB source is listed: {names:?}"
+        "the approved PeeringDB source is listed: {names:?}"
     );
     assert!(
         names.iter().any(|name| name == "OPENCELLID"),
@@ -263,7 +263,7 @@ async fn source_list_filters_and_sort_are_validated(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         source_names(&body_json(response).await),
-        vec!["OSM", "PEERINGDB", "RIPE_ATLAS"]
+        vec!["OSM", "RIPE_ATLAS"]
     );
 
     let response = get(
@@ -285,7 +285,7 @@ async fn source_list_filters_and_sort_are_validated(pool: PgPool) {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let names = source_names(&body_json(response).await);
-    assert_eq!(names.first().map(String::as_str), Some("WEBSDR"));
+    assert_eq!(names.first().map(String::as_str), Some("WIKIDATA"));
 
     for query in [
         "category=NOPE",

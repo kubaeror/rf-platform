@@ -17,7 +17,8 @@ npm run dev        # Vite dev server on http://localhost:5173
 npm run build      # type-check and produce static assets in dist/
 npm run preview    # serve the production build
 npm run size       # enforce gzip bundle budgets (entry, map+worker, CSS, fonts, total)
-npm run lighthouse # Lighthouse CI on fixture /login, /map, /bts (desktop + mobile)
+npm run test:size-budget # node:test coverage of the bundle budget checker
+npm run lighthouse # Lighthouse CI on fixture /login, /map, /bts, /network (desktop + mobile)
 npm run lint       # ESLint + jsx-a11y + colour-token restrictions
 npm run typecheck  # tsc --noEmit
 npm test -- --run  # Vitest once
@@ -27,13 +28,19 @@ npx playwright test # fixture app/axe/visual suite (desktop, tablet, mobile)
 `npm run size` requires a fresh `npm run build` (it reads
 `dist/.vite/manifest.json` and emitted `dist/assets/`). It counts the MapLibre
 `maplibre-gl-worker-*.js` asset and the two WOFF2 fonts, fails if an unexpected
-font subset is emitted, and enforces gzip budgets: entry JS <= 180 KB, MapLibre
-chunk + worker <= 500 KB, CSS <= 60 KB, fonts <= 60 KB, total JS + worker <=
-1100 KB (baseline ~873 KB including the worker; see the script comments).
+font subset is emitted, and enforces gzip budgets: entry JS <= 220 KB, MapLibre
+chunk + worker <= 700 KB, CSS <= 90 KB, fonts <= 60 KB, total JS + worker <=
+1600 KB (measured baseline 179.6/452.3/27.3/57.7/1027.5 KB; see the script
+comments). These limits were raised on 2026-12-18 from 180/500/60/60/1100 KB
+for the Wave 6 `/network` page, new map layers, and dependency-free charts/SVG;
+fonts stay at 60 KB, MapLibre must stay in the lazy `/map` chunk and is not
+imported by the `NetworkPage` chunk, and Lighthouse/axe/overflow gates are
+unchanged. `npm run test:size-budget` runs the `node:test` suite for the
+checker.
 
 `npm run lighthouse` builds the fixture bundle once with
 `VITE_FIXTURE_MODE=true`, then starts the deterministic fixture server for each
-profile and audits `/login`, `/map`, and `/bts` in both desktop and mobile
+profile and audits `/login`, `/map`, `/bts`, and `/network` in both desktop and mobile
 profiles (three runs per URL, median assertions) with accessibility audits
 required to score 1. The fixture server does not rebuild per profile. It uses
 `CHROME_PATH` when set and otherwise falls back to Playwright's bundled
@@ -63,7 +70,12 @@ API at `http://127.0.0.1:8080`.
   controls, saved view/preset and favorite flows, station/BTS watchdog creation
   from detail panels, the measurement deep link, and quiet-hours/daily-digest
   scheduling, map views menu geometry,
-  tablet map popover geometry, and visual baselines in
+  tablet map popover geometry, the `/network` (**Sieć i miasta**) fixtures
+  (city list/detail/compare, facilities, IXPs, sources with pending source,
+  analytics, declared self-reported IXP capacity note, 360/1024 overflow and
+  axe), four current-only network map layers (`network_cities`,
+  `network_city_boundaries`, `network_facilities`, `network_ixps`, with
+  `?layers=network-cities,network-facilities` deep link) and visual baselines in
   `e2e/app/visual.spec.ts-snapshots/` (desktop, tablet and mobile; update with
   `npx playwright test e2e/app/visual.spec.ts --update-snapshots`, or delete
   the PNGs and use `--update-snapshots=missing` to force a full rewrite below
@@ -255,6 +267,17 @@ audio is ignored without blocking SSE).
 
 ## State and routing
 
+- `/network` (**Sieć i miasta**) is a lazy, MapLibre-free page whose tabs and
+  filters are URL-owned (`tab`, `country`, `q`, `city`, `compare`, `operator`,
+  `type`, `status`, `traffic_class`, `page`; 50-row pages, compare at most 3
+  cities). City detail uses `?city=`, comparison `?compare=`, and map links go
+  to `/map?lat=…&lon=…&z=10&layers=network-cities,network-facilities`. Source
+  attributions and the note **Deklarowana pojemność portów IXP (PeeringDB,
+  samodzielnie zgłaszana) — nie jest zmierzonym ruchem ani pojemnością tras
+  backbone** are rendered on lists, detail, compare, sources, map popups and
+  legends; pending/disabled sources show „Oczekuje na zgodę”/„Brak danych”
+  and never render rows (`consent_reference`/`consent_date` are never
+  exposed).
 - Durable map state (`as_of`, panel/panel-closed, station/live/BTS selection,
   camera, and active layers) is URL-owned: `src/routes/MapPage.tsx` parses and
   writes the query string through React Router and mirrors it into map state.

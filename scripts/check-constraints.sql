@@ -2913,4 +2913,437 @@ BEGIN
   DELETE FROM feature_flags WHERE key = 'flag_test_ok';
 END $$;
 
+-- 0060 network source gate: NETWORK_INFRA metadata checks, written-consent
+-- reference/date requirement on approval, and the bounded consent reference.
+DO $$
+BEGIN
+  INSERT INTO source_catalog (
+      key, name, category, license, attribution, terms_url, privacy_review,
+      enabled, auth_mode, key_free, license_status, data_freshness,
+      consent_required
+  ) VALUES (
+      'TEST_CONSENT', 'Consent check', 'NETWORK_INFRA', 'Test licence',
+      'Test attribution', 'https://example.test/terms', 'Test privacy review',
+      false, 'FREE_NO_KEY', true, 'pending', 'DAILY', true
+  );
+
+  BEGIN
+    UPDATE source_catalog SET license_status = 'approved'
+    WHERE key = 'TEST_CONSENT';
+    RAISE EXCEPTION 'approving consent-required source without consent accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    UPDATE source_catalog
+    SET license_status = 'approved',
+        consent_reference = '   ',
+        consent_date = '2026-12-18'
+    WHERE key = 'TEST_CONSENT';
+    RAISE EXCEPTION 'approving consent-required source with blank reference accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    UPDATE source_catalog
+    SET license_status = 'approved',
+        consent_reference = 'https://example.test/consent-1',
+        consent_date = NULL
+    WHERE key = 'TEST_CONSENT';
+    RAISE EXCEPTION 'approving consent-required source without consent date accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO source_catalog (
+        key, name, category, license, attribution, enabled, auth_mode,
+        key_free, license_status, data_freshness, consent_reference
+    ) VALUES (
+        'TEST_CONSENT_LONG', 'Long consent check', 'EXTERNAL_STATIC',
+        'Test licence', 'Test attribution', false, 'FREE_NO_KEY', true,
+        'pending', 'DAILY', repeat('x', 501)
+    );
+    RAISE EXCEPTION 'consent reference longer than 500 characters accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  UPDATE source_catalog
+  SET license_status = 'approved',
+      consent_reference = 'https://example.test/consent-1',
+      consent_date = '2026-12-18'
+  WHERE key = 'TEST_CONSENT';
+
+  IF NOT EXISTS (
+      SELECT 1 FROM source_catalog
+      WHERE key = 'TEST_CONSENT'
+        AND license_status = 'approved'
+        AND consent_required
+        AND consent_reference = 'https://example.test/consent-1'
+        AND consent_date = '2026-12-18'
+  ) THEN
+    RAISE EXCEPTION 'approved consent-required source with reference and date was not stored';
+  END IF;
+
+  BEGIN
+    UPDATE source_catalog SET terms_url = NULL WHERE key = 'PEERINGDB';
+    RAISE EXCEPTION 'NETWORK_INFRA source without terms_url accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    UPDATE source_catalog SET privacy_review = '   ' WHERE key = 'PEERINGDB';
+    RAISE EXCEPTION 'NETWORK_INFRA source with blank privacy_review accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    UPDATE source_catalog SET license = '' WHERE key = 'PEERINGDB';
+    RAISE EXCEPTION 'NETWORK_INFRA source with blank license accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END $$;
+
+-- 0061 Europe-wide cities and boundaries: closed seed, valid city/boundary
+-- inserts, blank city key rejection, boundary type allowlist, and FK guards
+-- for country codes and deleting a country with existing city rows.
+DO $$
+DECLARE
+  v_city_id bigint;
+  v_boundary_id bigint;
+BEGIN
+  INSERT INTO source_catalog (
+      key, name, category, license, attribution, terms_url, privacy_review,
+      enabled, auth_mode, key_free, license_status, data_freshness
+  ) VALUES (
+      'GEONAMES', 'GeoNames cities', 'NETWORK_INFRA', 'CC BY 4.0',
+      '© GeoNames (https://www.geonames.org/)', 'https://www.geonames.org/',
+      'Brak danych osobowych; publiczne nazwy miejscowości, współrzędne, populacja i strefa czasowa; bez nazw użytkowników.',
+      true, 'FREE_NO_KEY', true, 'approved', 'WEEKLY'
+  )
+  ON CONFLICT (key) DO NOTHING;
+
+  IF (SELECT count(*) FROM geo_countries) <> 50 THEN
+    RAISE EXCEPTION 'geo_countries must seed 50 countries';
+  END IF;
+
+  INSERT INTO network_cities (
+      country_code, city_key, name, normalized_name, location,
+      population, population_year, timezone, source_key, external_id
+  ) VALUES (
+      'PL', 'pl:check-city', 'Warszawa', 'warszawa',
+      ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography,
+      1790651, 2021, 'Europe/Warsaw', 'GEONAMES', 'check-city'
+  )
+  RETURNING id INTO v_city_id;
+
+  BEGIN
+    INSERT INTO network_cities (
+        country_code, city_key, name, normalized_name, location,
+        source_key, external_id
+    ) VALUES (
+        'PL', '   ', 'Blank key', 'blank-key',
+        ST_SetSRID(ST_MakePoint(21.0, 52.0), 4326)::geography,
+        'GEONAMES', 'blank-city-key'
+    );
+    RAISE EXCEPTION 'blank network_cities.city_key accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_cities (
+        country_code, city_key, name, normalized_name, location,
+        source_key, external_id
+    ) VALUES (
+        'XX', 'xx:unknown-country', 'Unknown', 'unknown',
+        ST_SetSRID(ST_MakePoint(0.0, 0.0), 4326)::geography,
+        'GEONAMES', 'unknown-country'
+    );
+    RAISE EXCEPTION 'unknown network_cities.country_code XX accepted';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_city_boundaries (
+      city_id, source_key, external_id, boundary_type, name, country_code, geom
+  ) VALUES (
+      v_city_id, 'GEONAMES', 'check-boundary', 'ADMIN', 'Warszawa', 'PL',
+      ST_GeomFromText(
+          'MULTIPOLYGON(((20.8 52.0, 21.3 52.0, 21.3 52.4, 20.8 52.4, 20.8 52.0)))',
+          4326
+      )
+  )
+  RETURNING id INTO v_boundary_id;
+  IF v_boundary_id IS NULL THEN
+    RAISE EXCEPTION 'valid MultiPolygon boundary insert returned no id';
+  END IF;
+
+  BEGIN
+    INSERT INTO network_city_boundaries (
+        city_id, source_key, external_id, boundary_type, name, country_code, geom
+    ) VALUES (
+        v_city_id, 'GEONAMES', 'check-boundary-invalid', 'X', 'Warszawa', 'PL',
+        ST_GeomFromText(
+            'MULTIPOLYGON(((20.8 52.0, 21.3 52.0, 21.3 52.4, 20.8 52.4, 20.8 52.0)))',
+            4326
+        )
+    );
+    RAISE EXCEPTION 'boundary_type X accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    DELETE FROM geo_countries WHERE code = 'PL';
+    RAISE EXCEPTION 'deleting geo_countries PL with existing city accepted';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+END $$;
+
+-- 0062 network operators/facilities/IXPs/members/import audit: valid inserts,
+-- ASN/info allowlists, member count/speed invariants, IXP-facility PK, and
+-- import_kind allowlist including PERFORMANCE.
+DO $$
+DECLARE
+  v_operator_id bigint;
+  v_facility_id bigint;
+  v_ixp_id bigint;
+BEGIN
+  INSERT INTO network_operators (
+      source_key, external_id, name, normalized_name, asn, operator_type,
+      country_code, info_traffic, info_scope, info_types,
+      info_prefixes4, info_prefixes6
+  ) VALUES (
+      'PEERINGDB', 'net:check-64500', 'Test Network', 'test network', 64500,
+      'NETWORK', 'PL', '1-5Gbps', 'Europe', ARRAY['NSP'], 100, 20
+  )
+  RETURNING id INTO v_operator_id;
+
+  BEGIN
+    INSERT INTO network_operators (
+        source_key, external_id, name, normalized_name, asn, operator_type
+    ) VALUES (
+        'PEERINGDB', 'net:check-asn-zero', 'Bad ASN', 'bad asn', 0, 'NETWORK'
+    );
+    RAISE EXCEPTION 'network_operators.asn = 0 accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_operators (
+        source_key, external_id, name, normalized_name, operator_type,
+        info_traffic
+    ) VALUES (
+        'PEERINGDB', 'net:check-traffic', 'Bad Traffic', 'bad traffic',
+        'NETWORK', 'Not-A-Traffic-Class'
+    );
+    RAISE EXCEPTION 'network_operators.info_traffic outside allowlist accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_operators (
+        source_key, external_id, name, normalized_name, operator_type,
+        info_scope
+    ) VALUES (
+        'PEERINGDB', 'net:check-scope', 'Bad Scope', 'bad scope',
+        'NETWORK', 'Mars'
+    );
+    RAISE EXCEPTION 'network_operators.info_scope = Mars accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_operators (
+        source_key, external_id, name, normalized_name, operator_type,
+        info_types
+    ) VALUES (
+        'PEERINGDB', 'net:check-types-unknown', 'Bad Types', 'bad types',
+        'NETWORK', ARRAY['NSP', 'Bogus']
+    );
+    RAISE EXCEPTION 'network_operators.info_types outside allowlist accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_operators (
+        source_key, external_id, name, normalized_name, operator_type,
+        info_types
+    ) VALUES (
+        'PEERINGDB', 'net:check-types-limit', 'Too Many Types', 'too many types',
+        'NETWORK', ARRAY['NSP','NSP','NSP','NSP','NSP','NSP','NSP','NSP','NSP','NSP','NSP']
+    );
+    RAISE EXCEPTION 'network_operators.info_types with >10 entries accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_operators (
+        source_key, external_id, name, normalized_name, operator_type,
+        info_prefixes4
+    ) VALUES (
+        'PEERINGDB', 'net:check-prefixes4', 'Bad Prefixes4', 'bad prefixes4',
+        'NETWORK', -1
+    );
+    RAISE EXCEPTION 'negative network_operators.info_prefixes4 accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_facilities (
+      source_key, external_id, name, facility_type, country_code,
+      location_precision, status, net_count, ix_count, carrier_count
+  ) VALUES (
+      'PEERINGDB', 'fac:check-datacenter', 'Check Data Center', 'DATACENTER',
+      'PL', 'EXACT_PUBLIC', 'ACTIVE', 3, 1, 2
+  )
+  RETURNING id INTO v_facility_id;
+
+  IF v_facility_id IS NULL THEN
+    RAISE EXCEPTION 'valid network_facilities DATACENTER insert returned no id';
+  END IF;
+
+  BEGIN
+    INSERT INTO network_facilities (
+        source_key, external_id, name, facility_type, country_code,
+        location_precision, status
+    ) VALUES (
+        'PEERINGDB', 'fac:check-bad-type', 'Bad Type', 'X', 'PL',
+        'UNKNOWN', 'ACTIVE'
+    );
+    RAISE EXCEPTION 'network_facilities.facility_type X accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_ixps (
+      source_key, external_id, name, country_code, location_precision, status
+  ) VALUES (
+      'PEERINGDB', 'ix:check-ixp', 'Check IXP', 'PL', 'UNKNOWN', 'ACTIVE'
+  )
+  RETURNING id INTO v_ixp_id;
+
+  IF v_ixp_id IS NULL THEN
+    RAISE EXCEPTION 'valid network_ixps insert returned no id';
+  END IF;
+
+  INSERT INTO network_facility_operators (
+      facility_id, operator_id, role, source_key
+  ) VALUES (v_facility_id, v_operator_id, 'NETWORK', 'PEERINGDB');
+
+  INSERT INTO network_ixp_members (
+      ixp_id, operator_id, source_key, port_count, operational_port_count,
+      rs_peer_port_count, declared_speed_mbps, operational_speed_mbps
+  ) VALUES (v_ixp_id, v_operator_id, 'PEERINGDB', 2, 1, 1, 140000, 100000);
+
+  DELETE FROM network_ixp_members
+  WHERE ixp_id = v_ixp_id AND operator_id = v_operator_id
+    AND source_key = 'PEERINGDB';
+
+  BEGIN
+    INSERT INTO network_ixp_members (
+        ixp_id, operator_id, source_key, port_count, operational_port_count,
+        rs_peer_port_count, declared_speed_mbps, operational_speed_mbps
+    ) VALUES (v_ixp_id, v_operator_id, 'PEERINGDB', 2, 3, 0, 0, 0);
+    RAISE EXCEPTION 'operational_port_count > port_count accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_ixp_members (
+        ixp_id, operator_id, source_key, port_count, operational_port_count,
+        rs_peer_port_count, declared_speed_mbps, operational_speed_mbps
+    ) VALUES (v_ixp_id, v_operator_id, 'PEERINGDB', 2, 0, 3, 0, 0);
+    RAISE EXCEPTION 'rs_peer_port_count > port_count accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_ixp_members (
+        ixp_id, operator_id, source_key, port_count, operational_port_count,
+        rs_peer_port_count, declared_speed_mbps, operational_speed_mbps
+    ) VALUES (v_ixp_id, v_operator_id, 'PEERINGDB', 2, 0, 0, 140, 150);
+    RAISE EXCEPTION 'operational_speed_mbps > declared_speed_mbps accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_ixp_members (
+        ixp_id, operator_id, source_key, port_count, operational_port_count,
+        rs_peer_port_count, declared_speed_mbps, operational_speed_mbps
+    ) VALUES (v_ixp_id, v_operator_id, 'PEERINGDB', -1, 0, 0, 0, 0);
+    RAISE EXCEPTION 'negative port_count accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_ixp_members (
+        ixp_id, operator_id, source_key, port_count, operational_port_count,
+        rs_peer_port_count, declared_speed_mbps, operational_speed_mbps
+    ) VALUES (v_ixp_id, v_operator_id, 'PEERINGDB', 2, 0, 0, -1, 0);
+    RAISE EXCEPTION 'negative declared_speed_mbps accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_ixp_facilities (ixp_id, facility_id, source_key)
+  VALUES (v_ixp_id, v_facility_id, 'PEERINGDB');
+
+  BEGIN
+    INSERT INTO network_ixp_facilities (ixp_id, facility_id, source_key)
+    VALUES (v_ixp_id, v_facility_id, 'PEERINGDB');
+    RAISE EXCEPTION 'duplicate network_ixp_facilities PK accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_import_runs (
+        source_key, import_kind, dataset_name, status
+    ) VALUES ('PEERINGDB', 'X', 'bad-kind', 'RUNNING');
+    RAISE EXCEPTION 'network_import_runs.import_kind X accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_import_runs (
+        source_key, import_kind, dataset_name, status
+    ) VALUES ('PEERINGDB', 'FACILITIES', 'bad-status', 'X');
+    RAISE EXCEPTION 'network_import_runs.status X accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_import_runs (
+      source_key, import_kind, dataset_name, status
+  ) VALUES ('PEERINGDB', 'PERFORMANCE', 'check-performance', 'RUNNING');
+
+  IF NOT EXISTS (
+      SELECT 1 FROM network_import_runs
+      WHERE source_key = 'PEERINGDB'
+        AND import_kind = 'PERFORMANCE'
+        AND dataset_name = 'check-performance'
+  ) THEN
+    RAISE EXCEPTION 'network_import_runs PERFORMANCE row not stored';
+  END IF;
+END $$;
+
 ROLLBACK;

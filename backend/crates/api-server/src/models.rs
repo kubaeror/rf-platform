@@ -580,8 +580,8 @@ pub struct SourcesResponse {
 /// One public data-source catalog entry for the About page.
 ///
 /// This is the safe allowlist only: no API-key environment name, bulk URL,
-/// privacy review, confidence, budget, refresh cadence, or auth mode is
-/// selected or serialized.
+/// privacy review, consent reference, confidence, budget, refresh cadence, or
+/// auth mode is selected or serialized.
 #[derive(Debug, Clone, Serialize)]
 pub struct DataSourceInfo {
     pub key: String,
@@ -592,6 +592,7 @@ pub struct DataSourceInfo {
     pub terms_url: Option<String>,
     pub enabled: bool,
     pub license_status: String,
+    pub consent_required: bool,
     pub data_freshness: String,
     pub last_success_at: Option<DateTime<Utc>>,
 }
@@ -1449,9 +1450,11 @@ pub struct AtlasProbe {
 
 /// One infrastructure source and its current availability/freshness.
 ///
-/// PeeringDB is listed with `enabled=false`, `license_status="pending"`, and
-/// `record_count=0`; C13a adds no PeeringDB data or worker. `data_available` is
-/// true only when the source is enabled, approved, and has a current row.
+/// PeeringDB is listed as an approved/enabled `NETWORK_INFRA` catalog entry
+/// with `consent_required=false` and `record_count=0` until its snapshots are
+/// ingested. `data_available` is true only when the source is enabled,
+/// approved, and has a current row. The internal consent reference is never
+/// selected or serialized.
 #[derive(Debug, Clone, Serialize)]
 pub struct InfraSource {
     pub key: String,
@@ -1461,6 +1464,7 @@ pub struct InfraSource {
     pub terms_url: Option<String>,
     pub enabled: bool,
     pub license_status: String,
+    pub consent_required: bool,
     pub data_freshness: String,
     pub last_success_at: Option<DateTime<Utc>>,
     pub last_attempt_at: Option<DateTime<Utc>>,
@@ -4416,4 +4420,274 @@ mod tests {
         };
         assert_redacted(&format!("{update:?}"));
     }
+}
+
+/// Query parameters accepted by every network data route. The current-only
+/// routes reject `as_of` with the standard 400 message.
+#[derive(Debug, Deserialize)]
+pub struct NetworkAsOfQuery {
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkCityDetailQuery {
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkCitiesQuery {
+    pub country: Option<String>,
+    pub q: Option<String>,
+    pub bbox: Option<String>,
+    pub has_facilities: Option<bool>,
+    pub has_ixps: Option<bool>,
+    pub operator: Option<String>,
+    pub min_population: Option<i64>,
+    pub traffic_class: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkFacilitiesQuery {
+    pub country: Option<String>,
+    pub city_id: Option<i64>,
+    pub operator: Option<String>,
+    #[serde(rename = "type")]
+    pub facility_type: Option<String>,
+    pub status: Option<String>,
+    pub source: Option<String>,
+    pub bbox: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkIxpsQuery {
+    pub country: Option<String>,
+    pub city_id: Option<i64>,
+    pub operator: Option<String>,
+    pub status: Option<String>,
+    pub source: Option<String>,
+    pub bbox: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkOperatorsQuery {
+    pub country: Option<String>,
+    pub city_id: Option<i64>,
+    pub operator_type: Option<String>,
+    pub traffic_class: Option<String>,
+    pub scope: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub as_of: Option<String>,
+}
+
+/// `/api/infra/v1/network/sources` response.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkSourcesResponse {
+    pub generated_at: DateTime<Utc>,
+    pub sources: Vec<NetworkSource>,
+}
+
+/// One source relevant to the network-city layer. Internal consent evidence
+/// (`consent_reference`/`consent_date`) is never selected or serialized.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkSource {
+    pub key: String,
+    pub name: String,
+    pub category: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub terms_url: Option<String>,
+    pub enabled: bool,
+    pub license_status: String,
+    pub consent_required: bool,
+    pub data_freshness: String,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub record_count: i64,
+    pub data_available: bool,
+}
+
+/// One gated active city with gated child counters and declared IXP capacity.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkCitySummary {
+    pub id: i64,
+    pub city_key: String,
+    pub name: String,
+    pub country_code: String,
+    pub lat: f64,
+    pub lon: f64,
+    pub population: Option<i32>,
+    pub population_year: Option<i16>,
+    pub timezone: Option<String>,
+    pub facility_count: i64,
+    pub ixp_count: i64,
+    pub operator_count: i64,
+    pub boundary_count: i64,
+    pub declared_ixp_speed_mbps: i64,
+    pub declared_ixp_port_count: i64,
+    pub sources: Vec<String>,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkCityBoundarySummary {
+    pub id: i64,
+    pub name: String,
+    pub boundary_type: String,
+    pub country_code: String,
+    pub admin_code: Option<String>,
+    pub nuts_code: Option<String>,
+    pub lau_code: Option<String>,
+    pub teryt_code: Option<String>,
+    pub population: Option<i32>,
+    pub area_km2: Option<f64>,
+    pub source_key: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkFacilitySummary {
+    pub id: i64,
+    pub name: String,
+    pub operator_name: Option<String>,
+    pub city_id: Option<i64>,
+    pub city_name: Option<String>,
+    pub country_code: Option<String>,
+    pub facility_type: String,
+    pub status: String,
+    pub location_precision: String,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub net_count: Option<i32>,
+    pub ix_count: Option<i32>,
+    pub carrier_count: Option<i32>,
+    pub declared_ixp_speed_mbps: i64,
+    pub operational_ixp_speed_mbps: i64,
+    pub declared_ixp_port_count: i64,
+    pub source_key: String,
+    pub fetched_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkIxpSummary {
+    pub id: i64,
+    pub name: String,
+    pub operator_name: Option<String>,
+    pub city_id: Option<i64>,
+    pub city_name: Option<String>,
+    pub country_code: Option<String>,
+    pub status: String,
+    pub location_precision: String,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub net_count: Option<i32>,
+    pub fac_count: Option<i32>,
+    pub declared_speed_mbps: i64,
+    pub operational_speed_mbps: i64,
+    pub declared_port_count: i64,
+    pub operational_port_count: i64,
+    pub rs_peer_port_count: i64,
+    pub source_key: String,
+    pub fetched_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkOperatorSummary {
+    pub id: i64,
+    pub name: String,
+    pub asn: Option<i64>,
+    pub operator_type: String,
+    pub country_code: Option<String>,
+    pub info_traffic: Option<String>,
+    pub info_scope: Option<String>,
+    pub info_types: Vec<String>,
+    pub info_prefixes4: Option<i32>,
+    pub info_prefixes6: Option<i32>,
+    pub facility_count: i64,
+    pub ixp_count: i64,
+    pub declared_ixp_speed_mbps: i64,
+    pub source_key: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkCityDetail {
+    pub city: NetworkCitySummary,
+    pub boundaries: Vec<NetworkCityBoundarySummary>,
+    pub facilities: Vec<NetworkFacilitySummary>,
+    pub ixps: Vec<NetworkIxpSummary>,
+    pub operators: Vec<NetworkOperatorSummary>,
+    pub sources: Vec<String>,
+}
+
+/// Query parameters accepted by `GET /api/v1/analytics/network`. The endpoint
+/// is current-only and rejects `as_of` with the shared current-data message.
+#[derive(Debug, Deserialize)]
+pub struct NetworkAnalyticsQuery {
+    pub country: Option<String>,
+    pub traffic_class: Option<String>,
+    pub as_of: Option<String>,
+}
+
+/// Gated current-state aggregate for the Wave 6 Europe network layer.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkAnalyticsResponse {
+    pub generated_at: DateTime<Utc>,
+    pub gated: bool,
+    pub totals: NetworkTotals,
+    pub traffic_classes: Vec<NetworkTrafficClassStats>,
+    pub by_country: Vec<NetworkCountryStats>,
+    pub top_cities: Vec<NetworkCitySummary>,
+    pub by_source: Vec<NetworkSourceStats>,
+    pub freshness: Vec<NetworkSource>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct NetworkTotals {
+    pub cities: i64,
+    pub boundaries: i64,
+    pub facilities: i64,
+    pub ixps: i64,
+    pub operators: i64,
+    pub facility_operators: i64,
+    pub ixp_members: i64,
+    pub declared_ixp_speed_mbps: i64,
+    pub operational_ixp_speed_mbps: i64,
+    pub declared_ixp_port_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkTrafficClassStats {
+    pub info_traffic: String,
+    pub networks: i64,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkCountryStats {
+    pub country_code: String,
+    pub country_name_pl: String,
+    pub cities: i64,
+    pub boundaries: i64,
+    pub facilities: i64,
+    pub ixps: i64,
+    pub operators: i64,
+    pub declared_ixp_speed_mbps: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkSourceStats {
+    pub source_key: String,
+    pub record_count: i64,
+    pub data_available: bool,
+    pub stale: bool,
 }

@@ -162,7 +162,7 @@ Convert each of `rf-migrate`, `rf-api`, `rf-frontend`, `rf-live-workers`,
 | `rf-frontend` | `ghcr.io/kubaeror/rf-platform/frontend` | Default entrypoint; port `80`; healthcheck `/`. |
 | `rf-live-workers` | `ghcr.io/kubaeror/rf-platform/live-workers` | Default `run`; no port or domain. |
 | `rf-watchdog` | `ghcr.io/kubaeror/rf-platform/watchdog` | Default `run`; no port or domain. |
-| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `uke-dab`, `uke-dvb`, `pzk-repeaters`, `brandmeister-talkgroups`, `allstar-nodes`, `m17-reflectors`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, `gios-air-quality`, `sipam-maritime`, `emodnet-bathymetry`, `emodnet-seabed-habitats`, `emodnet-human-activities`, `c13-atlas`, `opencellid`, `bts-matcher`, or `lorawan-gateways`. Do not deploy an OpenAIP app while its licence is pending, a LoRaWAN app while `LORAWAN` is disabled/pending, an EFIS/GFW app at all (both C12a spectrum/fishing sources are disabled/pending and have no worker code), or a PeeringDB app (C13a seeds only a disabled/pending `c13-peeringdb` catalog row). `rf-opencellid-worker` is the only Phase C worker with a source API secret: it reads `OPENCELLID_API_KEY` from its app environment and never from CI, the repository, an image layer, or a log line. `rf-bts-matcher` is DB-only: it needs no network key and no `OPENCELLID_API_KEY`. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
+| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `uke-dab`, `uke-dvb`, `pzk-repeaters`, `brandmeister-talkgroups`, `allstar-nodes`, `m17-reflectors`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, `gios-air-quality`, `sipam-maritime`, `emodnet-bathymetry`, `emodnet-seabed-habitats`, `emodnet-human-activities`, `c13-atlas`, `opencellid`, `bts-matcher`, `lorawan-gateways`, `geonames-cities-europe`, and `c13-peeringdb`. Do not deploy an OpenAIP app while its licence is pending, a LoRaWAN app while `LORAWAN` is disabled/pending, an EFIS/GFW app at all (both C12a spectrum/fishing sources are disabled/pending and have no worker code), any restored Wave 7 research source (seeded disabled in migration `0063`), or a DVRef app while its licence is pending. `rf-opencellid-worker` is the only Phase C worker with a source API secret: it reads `OPENCELLID_API_KEY` from its app environment and never from CI, the repository, an image layer, or a log line. The network workers `geonames-cities-europe` and `c13-peeringdb` need **no source API key or secret**, but use the shared owner `DATABASE_URL` (the `network_*` tables are `SELECT`-only for `rf_api`/`rf_backup` and denied to other runtime roles). `rf-bts-matcher` is DB-only: it needs no network key and no `OPENCELLID_API_KEY`. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
 | `rf-ingestor` | `ghcr.io/kubaeror/rf-platform/ingestor` | Image only; no port; run by the host timer. |
 | `rf-backup` | `ghcr.io/kubaeror/rf-platform/backup` | Image only; no port; run by the host timers. |
 
@@ -172,8 +172,10 @@ OSM, OurAirports, CelesTrak, SatNOGS, NOAA SWPC, GIOŚ, UKE DAB+, UKE DVB-T/T2,
 an approved amateur source (PZK, BrandMeister talkgroups, AllStar, M17), an
 approved maritime source (SIPAM, EMODnet Bathymetry/Seabed Habitats/Human
 Activities), the approved RIPE Atlas probe source, the approved OpenCelliD cell
-source, or approved Packet Broker LoRaWAN source. Do not create a DVRef, EFIS,
-GFW, OpenAIP, or PeeringDB app while its licence is pending.
+source, the approved Packet Broker LoRaWAN source, or the approved Wave 6
+network sources (`geonames-cities-europe`, `c13-peeringdb`). Do not create a
+DVRef, EFIS, GFW, or OpenAIP app while its licence is pending, and do not deploy
+any restored Wave 7 research source (seeds only, disabled in `0063`).
 `AMATEUR` is both a pre-existing source key (the UKE Amateur service) and the
 new C8a source category. The admin category filter returns the five C8a
 sources, not the UKE source key; keep the two namespaces distinct in runbooks.
@@ -181,11 +183,18 @@ sources, not the UKE source key; keep the two namespaces distinct in runbooks.
 All share the worker image and the shared `DATABASE_URL`/`S3_*` environment.
 The RadioID worker fetches the public CSV daily; the RepeaterBook worker polls
 the manual inbox every five minutes. The public UKE, OurAirports, CelesTrak,
-SatNOGS, NOAA SWPC, GIOŚ, RIPE Atlas, and Packet Broker endpoints are key-free,
+SatNOGS, NOAA SWPC, GIOŚ, RIPE Atlas, GeoNames, PeeringDB (official snapshot
+host, AUP), and Packet Broker endpoints are key-free,
 so no source API key is needed. OpenCelliD is the exception: its country export
 is token-gated, and only `rf-opencellid-worker` reads `OPENCELLID_API_KEY`.
 The worker endpoint comes from its `worker_catalog` row; the source-catalog
-`bulk_source_url` is only a test/ops override.
+`bulk_source_url` is only a test/ops override. The network workers
+`geonames-cities-europe` and `c13-peeringdb` use the shared owner
+`DATABASE_URL` (same PostGIS service) rather than `rf_live`/`rf_ingestor`
+because the `network_*` tables are read-only for `rf_api`/`rf_backup`; they
+still need the shared `S3_*` values because the image builds the manual-import
+store. Never put secrets or raw/contact data in the repository, CI, or a
+shared environment.
 `S3_*` is a runtime
 secret: the worker apps use the API's manual-import bucket/credentials unless a
 dedicated worker credential is provisioned, and it must never be baked into the
@@ -214,7 +223,7 @@ image or CI.
 | `rf-emodnet-bathymetry-worker` | `emodnet-bathymetry` | 90 days (1 h retry) | EMODnet DTM 2024 depth contours (`emodnet:contours`, Baltic bbox `13.5,53.0,20.0,55.5`) into `external_bathymetry_contours`; about 27 `LineString`s with integer `elevation_m`. CC BY 4.0, key-free. The exact attribution includes **“Not for navigation.”**; never present the layer as a chart or use it for route planning. Needs at least 20 contours; soft-prunes only a complete snapshot above 50% of current. Never writes UKE/C11/C8a tables. |
 | `rf-emodnet-seabed-habitats-worker` | `emodnet-seabed-habitats` | 90 days (1 h retry) | EMODnet EUSeaMap 2025 EUNIS 2019 (800 m) modelled seabed habitats (`emodnet_view:eusm2025_eunis2019_800`, PL bbox `14.2,53.8,19.0,54.9`) into `external_seabed_habitats`; about 410 `MultiPolygon`s. CC BY 4.0, key-free, `MEDIUM` confidence. The HELCOM layer is never requested because its sampled geometry was null. Needs at least 300 polygons; soft-prunes only a complete snapshot above 50% of current. Never writes UKE/C11/C8a tables. |
 | `rf-emodnet-human-activities-worker` | `emodnet-human-activities` | 7 days (1 h retry) | Four selected EMODnet Human Activities layers into `external_maritime_features` (`source='EMODNET_HA'`): wind-farm points 26, wind-farm polygons 7, pipelines 17, and ports 6. CC BY 4.0, key-free, `MEDIUM` confidence. **Check each layer's GeoNetwork metadata before enabling it**: the general CC BY 4.0 applies “unless indicated otherwise”, and a layer with a different originator licence must be disabled individually. Only factual attributes are stored; `notes` and place free text are dropped. Per-layer minimums and 50% guards; a failed layer keeps its rows. Never writes UKE/C11/C8a tables and never merges into SIPAM rows. |
-| `rf-c13-atlas-worker` | `c13-atlas` | Daily (1 h retry) | RIPE Atlas Poland probe directory (`/api/v2/probes/?country_code=PL&page_size=500`) fetched as two 500-row pages into `infra_atlas_probe`; 831 probes in the 2026-12-06 snapshot (285 connected, 45 disconnected, 398 abandoned, 80 written off, 23 never connected; 14 connected anchors). Validates `count`/`results` and every positive `id`, rejects more than 1,000 rows, requires at least 500 rows and half of the current catalog, aborts without partial writes on a short/empty/schema-drift response, and retries 429/5xx three times. Coordinates are approximate/obfuscated (`precision='obfuscated'`); null geometry stays NULL and is never mapped. Absent probes are marked `active=false`, never deleted. Owner `description`/address text is never stored. RIPE Atlas Service Terms v3.5: research/non-commercial use, attribution `RIPE Atlas, RIPE NCC`; commercial use requires prior RIPE NCC permission. Probes only, never measurements/results. Never writes UKE/C11/C8a/C12a tables. **Do not create a PeeringDB app**: C13a has only a disabled/pending `c13-peeringdb` catalog row. |
+| `rf-c13-atlas-worker` | `c13-atlas` | Daily (1 h retry) | RIPE Atlas Poland probe directory (`/api/v2/probes/?country_code=PL&page_size=500`) fetched as two 500-row pages into `infra_atlas_probe`; 831 probes in the 2026-12-06 snapshot (285 connected, 45 disconnected, 398 abandoned, 80 written off, 23 never connected; 14 connected anchors). Validates `count`/`results` and every positive `id`, rejects more than 1,000 rows, requires at least 500 rows and half of the current catalog, aborts without partial writes on a short/empty/schema-drift response, and retries 429/5xx three times. Coordinates are approximate/obfuscated (`precision='obfuscated'`); null geometry stays NULL and is never mapped. Absent probes are marked `active=false`, never deleted. Owner `description`/address text is never stored. RIPE Atlas Service Terms v3.5: research/non-commercial use, attribution `RIPE Atlas, RIPE NCC`; commercial use requires prior RIPE NCC permission. Probes only, never measurements/results. Never writes UKE/C11/C8a/C12a tables. PeeringDB has its own Wave 6 `c13-peeringdb` worker and `/network` surface (see the Wave 6 network layer runbook above). |
 | `rf-opencellid-worker` | `opencellid` | Daily (1 h retry) | OpenCelliD Poland MCC 260 country export (`/ocid/downloads?type=mcc&file=260.csv.gz`, token-gated with `OPENCELLID_API_KEY`) into `cell_sites`; at most two downloads per day. The production gzip is headerless; the worker accepts an optional exact header, pads the 2026 13-column variant (omitted trailing `averageSignal`) only when its coordinates are usable, filters MCC 260, and stores radio/MCC/MNC/LAC/CID, PSC/PCI, estimated coordinates, `range_m`/`samples`, and upstream first/updated times. The worker reads the endpoint from its `worker_catalog` row; `source_catalog.bulk_source_url` is only a test/ops override. Coordinates outside the Poland envelope keep `location=NULL`; they are detail-only and never mapped or derived. Requires at least 25,000 valid rows and 50% of current active, upserts in one transaction, marks absent rows `active=false`, and retries 401/429 only on the next day; the local two-download budget resets at UTC midnight; 5xx is attempted up to three times (two retries). A 304 skips writes but still consumes one of the two daily budget reservations. CC BY-SA 4.0 exact attribution on every row. Never writes UKE/C11/C8a/C12a/C13a tables, stores the token, or logs the token URL. |
 | `rf-lorawan-worker` | `lorawan-gateways` | 3 hours (gated) | **Do not deploy while the source is disabled/pending.** Packet Broker Mapper gateways within 500 km of central Poland, clipped to the national bbox; contacts are scrubbed and `EU_863_870` is inferred for rows in the bbox. The worker exits before any network request until `LORAWAN` is enabled and licence-approved after written permission from `ops@packetbroker.net`. Then deploy this app; the API/MVT return one feature per physical gateway (EUI when present, otherwise the registration key), never `raw` or contact fields. |
 
@@ -227,8 +236,8 @@ DVRef` attribution stay absent until then.
 ### Worker runtime runbook
 
 Each app is a separate Docker-image application with one replica, restart
-always, `ports_exposes=8080`, and no domain. Deploy migration `0059` first,
-then the API/frontend release, then the twenty-four deployable apps (plus the
+always, `ports_exposes=8080`, and no domain. Deploy migration `0062` first,
+then the API/frontend release, then the deployable apps (plus the
 gated LoRaWAN row). The derived matcher is `rf-bts-matcher`
 (`WORKER_SOURCE=bts-matcher`), DB-only and key-free; deploy it with the same
 `DATABASE_URL` (least-privilege `rf_bts_matcher` role) and S3 environment as
@@ -253,9 +262,21 @@ key-free and need no source API secret. **Do not create EFIS or GFW apps**:
 `EFIS` and `GFW` stay `enabled=false, license_status='pending'`, and C12a has no
 worker code for them. Deploy `rf-c13-atlas-worker` (`WORKER_SOURCE=c13-atlas`)
 after the API/frontend release; it is key-free and needs no source API secret.
-**Do not create a PeeringDB app**: `PEERINGDB` stays `enabled=false,
-license_status='pending'`, and C13a has no `c13-peeringdb` worker code or data
-surface. Create `rf-opencellid-worker` (`WORKER_SOURCE=opencellid`) only after
+Deploy the Wave 6 network workers after migration `0062` and the API/frontend
+release: `rf-geonames-cities-europe-worker`
+(`WORKER_SOURCE=geonames-cities-europe`) and `rf-c13-peeringdb-worker`
+(`WORKER_SOURCE=c13-peeringdb`). Both are key-free with no source API secret
+and use the shared owner `DATABASE_URL` (network tables are owner/CLI-written;
+`rf_api`/`rf_backup` SELECT only) plus the shared `S3_*` manual-import store,
+one replica, restart always, `ports_exposes=8080`, no domain. PeeringDB runs
+under the AUP (research/non-commercial, attribution `PeeringDB`, **no bulk
+pass-on**); it fetches only the nine official daily snapshots
+`https://public.peeringdb.com/{fac,ix,org,net,carrier,netfac,netixlan,carrierfac,ixfac}-0.json`
+with no API key, or reads local `{object}-0.json` files from
+`PEERINGDB_SNAPSHOT_DIR` (offline fallback after a `peeringdb-py` export).
+Never pass on bulk dumps; never store contacts/e-mails/phones/POC/notes/
+addresses/IP/raw. See the Wave 6 network runbook below. Create
+`rf-opencellid-worker` (`WORKER_SOURCE=opencellid`) only after
 this branch is merged and the API/frontend release is live; it reads
 `OPENCELLID_API_KEY` from its own app environment. Do not add the token to CI,
 the repository, the image, a shared environment, the worker catalog,
@@ -269,6 +290,113 @@ disabled/pending. The SIIS worker reads only
 `2020/infrastructure_node_view.csv`; its data is the 2020 SIIS archive, not
 current broadband coverage. The OSM worker sends a truthful
 `rf-platform-osm/0.1` User-Agent and spaces its 16 requests 3 seconds apart.
+
+### Wave 6 network layer runbook (migrations 0060–0062)
+
+Deploy in this order: `rf-migrate` with `0060`–`0062` (schema 62) →
+`scripts/bootstrap-db-roles.sh` → `scripts/check-db-roles.sh` →
+`scripts/check-source-catalog.sh` → `rf-api` with `/ready` reporting schema 62
+→ `rf-frontend` (lazy `/network` and four current-only network MVT layers) →
+the two network workers (`rf-geonames-cities-europe-worker`,
+`rf-c13-peeringdb-worker`). Network tables grant only `SELECT` to `rf_api`/
+`rf_backup`; all other runtime roles and PUBLIC are denied. Use the shared owner
+`DATABASE_URL` for the network workers and CLI; the API never receives the
+owner URL.
+
+**Workers** (one Docker-image app per `WORKER_SOURCE`, one replica, restart
+always, `ports_exposes=8080` unused, no domain/healthcheck, shared `S3_*`;
+no secrets or API keys):
+
+- `rf-geonames-cities-europe-worker` with `WORKER_SOURCE=geonames-cities-europe`
+  — official GeoNames `cities15000.zip` (CC BY 4.0, key-free; endpoint from
+  `source_catalog.bulk_source_url` test/ops override or default), filtered to
+  `geo_countries.in_scope`, ≥500 valid cities per complete snapshot; cache key
+  `geonames:cities15000`, one `reserve_budget`/run, `RequestCap` 4. Soft-delete
+  only absent `GEONAMES` rows on successful snapshots.
+- `rf-c13-peeringdb-worker` with `WORKER_SOURCE=c13-peeringdb` — nine official
+  daily snapshots from `https://public.peeringdb.com/{fac,ix,org,net,carrier,netfac,netixlan,carrierfac,ixfac}-0.json`;
+  optional `PEERINGDB_SNAPSHOT_DIR=/path` (files `{object}-0.json` from
+  `peeringdb-py`) for offline fallback with no automatic API fallback. PeeringDB
+  AUP: research/non-commercial, attribution `PeeringDB`, **no bulk pass-on**;
+  cache keys `peeringdb:{object}:0`, one `reserve_budget`/run, `RequestCap` 27;
+  one atomic transaction with `verify_snapshot_fail_atomic`; allowlisted public
+  business fields only (no e-mails/phones/POC/notes/addresses/IP/router IDs/raw).
+  Declared IXP port capacity (`netixlan.speed`/`operational`/`is_rs_peer` and
+  `net.info_traffic`/`info_scope`/`info_types`/`info_prefixes4`/`6`) is
+  self-reported, not measured traffic or backbone capacity. API/MVT responses
+  carry only numeric `declared_*`/`operational_*` fields (no note text); the
+  UI, map popups and legends must keep the note
+  „Deklarowana pojemność portów IXP (PeeringDB, samodzielnie zgłaszana) — nie
+  jest zmierzonym ruchem ani pojemnością tras backbone” visible.
+- Do not deploy restored research sources (Wave 7 `0063` seeds, disabled) or
+  any pending/disabled source; `OPENCELLID` remains the existing optional
+  cellular context (not mixed with UKE/coverage).
+
+**One-off offline CLI** (`network-ref-import`, no scraper, no secrets in repo/
+CI; `DATABASE_URL` must be the owner connection, e.g.
+`DATABASE_URL="$OWNER_DATABASE_URL"`):
+
+```bash
+# Boundaries from GHSL UCDB (CC BY 4.0); analogous for EUROSTAT_GISCO
+# (non-commercial, visible © EuroGeographics for the administrative boundaries)
+network-ref-import --kind boundaries --source GHSL_UCDB --format geojson \
+  --file <ghsl.geojson> --dataset-name ghsl-ucdb-r2024a --dataset-version R2024A
+
+# OSM facilities: building=data_center / building=data_centre, operator allowlist
+network-ref-import --kind facilities --source OSM --format geojson \
+  --file <osm-facilities.geojson> --dataset-name osm-datacenters-europe
+
+# Wikidata optional city metadata CSV (allowlisted fields only, CC0)
+network-ref-import --kind cities --source WIKIDATA --format csv \
+  --file <wikidata-cities.csv> --dataset-name wikidata-city-metadata
+
+# Validate without writes (also allowed for pending/disabled sources)
+network-ref-import --kind boundaries --source GHSL_UCDB --format geojson \
+  --file <ghsl.geojson> --dataset-name ghsl-ucdb-r2024a --dry-run
+```
+
+The `network-ref-import` binary is **not** included in the `worker-runtime`
+Docker image (`backend/Dockerfile.worker-runtime` copies only `/app/worker-runtime`).
+Run it on an operator host from the repository checkout with the owner
+`DATABASE_URL` (`cargo run -p worker-runtime --bin network-ref-import -- …`),
+or build the binary explicitly with
+`cargo build --release -p worker-runtime --bin network-ref-import` and copy
+`backend/target/release/network-ref-import` into a one-off owner-connected
+container/job. No S3 or API secret is needed. GeoPackage
+files must be converted to GeoJSON with `ogr2ogr` outside project dependencies.
+Imports are Europe-scoped (`geo_countries.in_scope`), ignore unknown/contact/
+PII properties (`raw` never stored), soft-delete only absent rows of their own
+source, and never modify `network_sites`/`stations`/`external_sites`. Without
+`--dry-run` the source must be `approved`+`enabled`, otherwise exit 1 with
+`source gate blocked: <KEY>` and zero writes.
+
+After the first runs confirm: `/api/infra/v1/network/sources` lists all active
+network sources with `consent_required` (never `consent_reference`/`consent_date`);
+`/network` tabs/detail/compare/analytics render with attribution and the
+declared-capacity note; the four MVT layers (`network_cities`,
+`network_city_boundaries`, `network_facilities`, `network_ixps`) are current-only
+and reject `as_of`; pending/disabled sources render „Oczekuje na zgodę”/„Brak
+danych”; tables contain no `raw`/contact/IP columns; `stations`, `network_sites`,
+`external_sites`, `broadcast_*`, `amateur_*`, and `external_*` counts are
+unchanged. Full commands, gates, attributions, RODO, soft-delete and
+troubleshooting: [`docs/runbooks/network-data.md`](../docs/runbooks/network-data.md);
+HTTP/cache policy: [`docs/runbooks/worker-http-cache.md`](../docs/runbooks/worker-http-cache.md).
+
+**HTTP cache/budget policy (T13–T16):** all HTTP workers/CLI use
+`fetch-runtime`/`fetch_cache` with stable redacted per-request keys,
+conditional GET/304/hash skip, one `reserve_budget` per run plus explicit hard
+per-run `RequestCap` constants for multi-request `worker-runtime` sources
+(or documented per-request budgets for `uke-ingestor`), per-request
+`fetch_cache.next_allowed_at` backoff and transactional `record_request_error`
+(`Error` preserves the source budget gate; `RateLimited` moves
+`fetch_budget.next_allowed_at`). No body/secrets in `fetch_cache`, `expires_at`
+unused, no new migration (reuse `0021_fetch_runtime.sql`). Explicit exceptions:
+offline CLI, DB-only `bts-matcher`/`network-history-snapshot`, `repeaterbook`
+manual blob, APRS TCP, SondeHub MQTT/WSS + presigned no-cache (redaction +
+limiter), `watchdog-bot`; OSM Overpass POST has no headers but hash/key/budget;
+UKE broadcast has per-run cap 2. New HTTP sources must pass
+`scripts/tests/check-worker-cache-policy.sh --self-test` and the full scan in
+CI and be documented in `worker-http-cache.md`.
 
 **NOAA SWPC moved endpoint or schema change.** SWPC reorganizes product paths
 from time to time (during C9 research, `solar-wind/plasma-7-day.json` returned
@@ -284,7 +412,7 @@ re-check the 90×90 grid, row order (row 0 = 89°N), longitude −178..178 step 
 the 0–100 MHz range, and the Poland bbox summary before deploying. Never relax
 validation or insert empty rows to make a moved endpoint look healthy. If the
 change also needs a migration, bump `EXPECTED_SCHEMA_VERSION`; `/ready` must
-report schema 59 for this release.
+report schema 62 for this release.
 
 **GIOŚ station count or AQI shape changed.** The worker reads the active station
 list once per hourly cycle and one index request per station with bounded
@@ -529,9 +657,9 @@ create one worker app, `rf-c13-atlas-worker`, with `WORKER_SOURCE=c13-atlas`,
 the shared
 `DATABASE_URL`/`S3_*` environment, one replica, restart always,
 `ports_exposes=8080`, and no domain. It is key-free and needs no source API
-secret. **Do not create a PeeringDB app**: `PEERINGDB` is a disabled/pending
-catalogue seed only, and C13a has no `c13-peeringdb` worker code, table, API,
-MVT, or UI data.
+secret. PeeringDB has its own Wave 6 worker (`rf-c13-peeringdb-worker`) after
+migration `0062`; deploy it per the Wave 6 network layer runbook above, not as
+part of C13a.
 
 After the first successful run, confirm the snapshot:
 
@@ -557,8 +685,9 @@ valid row and must stay unmapped; never fabricate coordinates.
 
 - `GET /api/infra/v1/sources` lists `RIPE_ATLAS` enabled/approved with
   `RIPE Atlas, RIPE NCC`, the `RIPE Atlas Service Terms v3.5` licence, and the
-  terms URL, plus `PEERINGDB` disabled/pending with `record_count=0` and
-  `data_available=false`.
+  terms URL. `PEERINGDB` is approved/enabled (`consent_required=false`) and its
+  network rows are served by the Wave 6 `/api/infra/v1/network/*` routes and
+  `/network`, not by C13a.
 - The exact attribution `RIPE Atlas, RIPE NCC` and the research/non-commercial
   notice stay visible in the `/open-data` **Infrastruktura sieci** tab, map
   legend, and popup. Commercial use requires prior RIPE NCC permission; if the
@@ -759,8 +888,8 @@ secret**: it reuses `rf-api`, `rf-frontend`, `rf-watchdog`, and the existing
 `rf-bts-matcher` `worker-runtime` app. Do not create a second BTS app, do not
 start the ingestor, and do not change the UKE/OpenCelliD ingest cadence.
 
-Deploy in this order: migration `0059` → `scripts/bootstrap-db-roles.sh` →
-`scripts/check-db-roles.sh` → API (`/ready` schema 59) → frontend → watchdog →
+Deploy in this order: migration `0062` → `scripts/bootstrap-db-roles.sh` →
+`scripts/check-db-roles.sh` → API (`/ready` schema 62) → frontend → watchdog →
 `rf-bts-matcher` (update the existing worker-fleet app only).
 
 ### Ops 2: maintenance mode, read-only mode and feature flags (migration 0058)
@@ -777,7 +906,7 @@ public config); `rf_backup` gets `SELECT`; `rf_watchdog`, `rf_ingestor`,
 `rf_live`, `rf_maint`, `rf_bts_matcher`, and PUBLIC are explicitly denied. Run
 `scripts/bootstrap-db-roles.sh` after the migration and verify with
 `scripts/check-db-roles.sh`. Deploy the migration before the API so `/ready`
-reports schema 59.
+reports schema 62.
 
 No new application, worker, image, secret, or environment variable is needed:
 the feature uses `rf-api` and `rf-frontend`. Each API replica caches flags in
@@ -843,7 +972,7 @@ append one terminal SUCCESS/FAILED row per run through
 chars); the SLO page shows “Backup PostGIS” / “Backup SeaweedFS” cards (24 h
 RPO, stale after 26 h = `93600` s), ten recent runs, and “Brak zapisu backupu”
 when a kind has no successful row. Deploy the migration before the API so
-`/ready` reports schema 59.
+`/ready` reports schema 62.
 
 Migration `0052_admin_audit_log.sql` adds the append-only `admin_audit_log`
 table for state-changing admin API requests (actor, normalized action and
@@ -855,7 +984,7 @@ gets `SELECT`, and `rf_watchdog`, `rf_ingestor`, `rf_live`, `rf_maint`,
 the admin API exposes `GET /api/v1/admin/audit`. Retention is 365 days with
 owner-only manual cleanup documented in the
 [admin audit runbook](../docs/runbooks/admin-audit.md). Deploy the migration
-before the API so `/ready` reports schema 59.
+before the API so `/ready` reports schema 62.
 
 Migration `0053_api_request_log.sql` adds the retention-prunable
 `api_request_log` table for operational API request metadata (`rf_api`
@@ -872,7 +1001,7 @@ server writes batches of 100 rows or
 batches of 10,000; `API_REQUEST_LOG_QUEUE_CAPACITY` defaults to 1024 (clamp
 64–16384), and `API_REQUEST_LOG_ENABLED=false` disables the middleware, writer,
 and pruner. Run `scripts/bootstrap-db-roles.sh` after the migration. Deploy the
-migration before the API so `/ready` reports schema 59. See the
+migration before the API so `/ready` reports schema 62. See the
 [API request log runbook](../docs/runbooks/api-request-log.md).
 
 Migration `0055_satellite_pass_watch.sql` adds nullable
@@ -892,7 +1021,7 @@ type returns `422 satellite_target_conflict`), and PATCH revalidates only the
 target fields supplied in the payload. The effective reminder lead is
 `max(satellite_notify_before_min minutes, PASS_REMINDER_INTERVAL_SECS seconds)`
 so a configured 0-minute lead still alerts on the next scheduler run. Deploy
-the migration before the API so `/ready` reports schema 59.
+the migration before the API so `/ready` reports schema 62.
 
 Migration `0054_notification_center.sql` adds the notification center
 read/dismiss timestamps on `alert_events` (existing rows backfilled as read
@@ -905,7 +1034,7 @@ including INSERT, `rf_backup` gets `SELECT` on both tables, and `rf_api` gets
 `SELECT/INSERT/UPDATE/DELETE` on `user_preferences`; every other service role
 and PUBLIC is explicitly denied. Run `scripts/bootstrap-db-roles.sh` after the
 migration and verify with `scripts/check-db-roles.sh`. Deploy the migration
-before the API so `/ready` reports schema 59. The authenticated API exposes
+before the API so `/ready` reports schema 62. The authenticated API exposes
 `/api/v1/notifications`, `/api/v1/notifications/unread-count`,
 `/api/v1/notifications/{id}/read`, `/api/v1/notifications/read-all`,
 `/api/v1/notifications/{id}/dismiss`, and `/api/v1/me/preferences`; the SPA
@@ -934,7 +1063,7 @@ because `rf_api` has no direct `INSERT` on `alert_events`; it pins
 0059 also converges PUBLIC/runtime-role
 EXECUTE grants on the extension `unaccent`/`similarity` functions to the
 bootstrap matrix. Deploy the migration before the API so `/ready` reports
-schema 59.
+schema 62.
 
 Migration `0050_webpush_subscriptions.sql` adds the API-owned
 `push_subscriptions` table for browser WebPush registrations and delivery
@@ -944,7 +1073,7 @@ sequences). Configure the same `WEBPUSH_VAPID_PUBLIC_KEY` /
 `WEBPUSH_VAPID_PRIVATE_KEY` pair (and optional `WEBPUSH_SUBJECT`) on both
 `rf-api` and `rf-watchdog`; the frontend must be served over HTTPS for the
 browser Push API. Deploy the migration before the API so `/ready` reports
-schema 59.
+schema 62.
 
 Migration `0049_watchdog_feed_tokens.sql` adds the API-owned
 `watchdog_feed_tokens` table for rotating per-user Atom alert feed tokens
@@ -952,7 +1081,7 @@ Migration `0049_watchdog_feed_tokens.sql` adds the API-owned
 roles or sequences). The raw `rfwf_` token is returned only once by
 `POST /api/v1/watchdogs/feed-token`; only its SHA-256 hash is stored, and the
 public Atom feed at `/api/v1/feeds/watchdogs/{token}.atom` is outside
-auth/CSRF. Deploy the migration before the API so `/ready` reports schema 59.
+auth/CSRF. Deploy the migration before the API so `/ready` reports schema 62.
 
 Migration `0048_watchdog_schedule_digest.sql` adds paired nullable quiet-hour
 minutes (`quiet_hours_start_min`/`quiet_hours_end_min`), fixed
@@ -1004,7 +1133,7 @@ SELECT last_id FROM alert_scan_state WHERE stream = 'bts_site_events'; -- 0 befo
 ```
 
 The API must be released before the frontend: `/ready` returns `503` until
-schema 59 is applied. Then check the dashboard and the API:
+schema 62 is applied. Then check the dashboard and the API:
 
 - `GET /api/v1/admin/bts/quality` (admin only) returns one current snapshot:
   `totals`, `ratios`, fixed `confidence` and `location_delta` buckets,
@@ -1631,7 +1760,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 59), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 62), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -1827,7 +1956,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0059`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0062`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
@@ -2306,6 +2435,13 @@ under `INGEST_TEMP_DIR`. The bundled reference CSV is copied to
 | `INGEST_MAX_PDF_BYTES` | `67108864` (64 MiB); largest accepted PDF input. |
 | `INGEST_MAX_PDF_OUTPUT_BYTES` | `33554432` (32 MiB); largest accepted `pdftotext` output. |
 | `INGEST_PDF_TIMEOUT_SECS` | `60`; per-document `pdftotext` timeout. |
+| `INGEST_DANE_API_BASE`, `INGEST_UKE_BIP_PAGE_URL`, `INGEST_PLK_PAGE_URL` | Optional test/proxy endpoint overrides for cache/HTTP tests; leave unset in production (defaults to official endpoints). |
+
+The ingestor HTTP client uses `fetch-runtime`/`fetch_cache` conditional GET,
+redacted per-request keys (`dane:...`, `bip:UKE_BIP:page:1`, `plk:...`,
+`uke:...`), per-attempt budget reservations, and content-hash/S3 dedup; see
+[`docs/runbooks/worker-http-cache.md`](../docs/runbooks/worker-http-cache.md).
+No bodies or secrets are stored in `fetch_cache`.
 
 The five input limits protect the container from OOM or disk exhaustion if a
 publisher serves an unexpectedly large or malformed file. A snapshot that
@@ -2516,6 +2652,10 @@ is `run`, which starts every enabled source and the maintenance loop.
 | `SONDEHUB_BBOX` | `10,45,28,58` |
 | `SONDEHUB_TOPIC` | `sondes/#`; set it in the process environment when it contains `#` |
 | `SONDEHUB_MAX_RECONNECT_SECS` | `60` |
+| `LIVE_BRANDMEISTER_URL` | Optional override for the BrandMeister repeater API (default public endpoint); test/proxy only, never put tokens in the URL |
+| `LIVE_FM_POLAND_URL` | Optional override for the FM Poland API; default is HTTPS `https://reflector.fm-poland.pl/api/` |
+| `SONDEHUB_PRESIGNED_URL` | Optional override for the SondeHub presigned stream URL endpoint; never logged or cached |
+| `FM_POLAND_ALLOW_INSECURE_HTTP` | `false`; FM Poland rejects plain `http://` unless this explicit opt-in is `true` (logs a warning; credentials still rejected) |
 | `RUST_LOG` | `info` |
 
 Use the limited `rf_live` URL, never the `rf_owner` migration credentials. The
@@ -3477,7 +3617,7 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 59). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 62). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
@@ -3487,7 +3627,7 @@ then the PostGIS and Redis resources, then confirm the migration job ran
 `0047_watchdog_targets.sql`, `0048_watchdog_schedule_digest.sql`,
 `0049_watchdog_feed_tokens.sql`, `0050_webpush_subscriptions.sql`,
 `0051_realtime_notify.sql`, `0052_admin_audit_log.sql`,
-`0053_api_request_log.sql`, `0054_notification_center.sql`, `0055_satellite_pass_watch.sql`, `0056_search_indexes.sql`, `0057_backup_runs.sql`, `0058_feature_flags.sql`, and `0059_alert_notify_bounds.sql`.
+`0053_api_request_log.sql`, `0054_notification_center.sql`, `0055_satellite_pass_watch.sql`, `0056_search_indexes.sql`, `0057_backup_runs.sql`, `0058_feature_flags.sql`, `0059_alert_notify_bounds.sql`, `0060_network_source_gate.sql`, `0061_network_cities.sql`, and `0062_network_facilities.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell
@@ -3533,9 +3673,13 @@ curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/maritime/human-activities?limit
 curl -fsS -b "$COOKIE_JAR" -o /tmp/rf-maritime-tile.mvt -w '%{http_code}\n' \
   https://<host>/api/v1/map/tiles/maritime_zones/0/0/0.mvt
 
-# 200 with the Atlas/PeeringDB source catalogue and the connected PL probe page.
+# 200 with the Atlas source catalogue and connected PL probe page; PeeringDB is
+# listed on the Wave 6 network catalogs too (no secret consent fields).
 curl -fsS -b "$COOKIE_JAR" https://<host>/api/infra/v1/sources
 curl -fsS -b "$COOKIE_JAR" 'https://<host>/api/infra/v1/probes?limit=5'
+curl -fsS -b "$COOKIE_JAR" https://<host>/api/infra/v1/network/sources
+curl -fsS -b "$COOKIE_JAR" 'https://<host>/api/infra/v1/network/cities?limit=5'
+curl -fsS -b "$COOKIE_JAR" 'https://<host>/api/v1/analytics/network?limit=5'
 
 # 200 with an Atlas vector tile; may be an empty tile before ingestion.
 curl -fsS -b "$COOKIE_JAR" -o /tmp/rf-atlas-tile.mvt -w '%{http_code}\n' \
@@ -3583,8 +3727,12 @@ Open `/open-data` → **Morze**, confirm the five sections and the default-off m
 layers render, and check the bathymetry **nie do nawigacji** warning. Open
 `/open-data` → **Infrastruktura sieci**, confirm the Atlas table, the `RIPE
 Atlas, RIPE NCC` attribution, the terms/non-commercial and approximate-location
-notes, and the PeeringDB pending note; turn on **RIPE Atlas probes** and confirm
-the status-coloured points and popup. Open `/bts`, confirm the canonical list,
+notes, and the PeeringDB pointer to `/network`; turn on **RIPE Atlas probes**
+and confirm the status-coloured points and popup. Open `/network`, confirm the
+tabs/filters/city detail/compare/sources/analytics, attributions, and the
+declared self-reported IXP capacity note, and turn on the four default-off
+network map layers; confirm `/api/infra/v1/network/*` rejects `as_of` with
+`400` and no `raw`/contact/IP fields appear. Open `/bts`, confirm the canonical list,
 filters, detail provenance, the estimated-position caveat, and the CC BY-SA
 4.0 attribution; above zoom 10 turn on **Stacje bazowe (OpenCelliD)** and
 confirm the raw radio-coloured points and popup. Open

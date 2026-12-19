@@ -277,6 +277,18 @@ fn parse_category(layer: TileLayer, value: Option<String>) -> Result<Option<Stri
             }
             Ok(None)
         }
+        TileLayer::NetworkCities
+        | TileLayer::NetworkCityBoundaries
+        | TileLayer::NetworkFacilities
+        | TileLayer::NetworkIxps => {
+            if category.is_some() {
+                return Err(ApiError::bad_request(format!(
+                    "category is not supported for {} tiles",
+                    layer.as_str()
+                )));
+            }
+            Ok(None)
+        }
         _ => Ok(None),
     }
 }
@@ -327,6 +339,18 @@ fn parse_source(layer: TileLayer, value: Option<String>) -> Result<Option<String
                 return Err(ApiError::bad_request(
                     "source is not supported for satellite_positions tiles",
                 ));
+            }
+            Ok(None)
+        }
+        TileLayer::NetworkCities
+        | TileLayer::NetworkCityBoundaries
+        | TileLayer::NetworkFacilities
+        | TileLayer::NetworkIxps => {
+            if source.is_some() {
+                return Err(ApiError::bad_request(format!(
+                    "source is not supported for {} tiles",
+                    layer.as_str()
+                )));
             }
             Ok(None)
         }

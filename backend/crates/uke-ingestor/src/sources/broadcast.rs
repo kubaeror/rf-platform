@@ -27,7 +27,7 @@ use core_models::units::{dbw_to_watts, watts_to_dbw};
 
 use crate::archive::RawArchive;
 use crate::common::read_csv_table;
-use crate::dane::{DaneClient, Snapshot};
+use crate::dane::{DiscoveryOutcome, Snapshot, client_from_context};
 use crate::drafts::{ParseContext, ParseIssue, ParseResult, ParsedData, ParsedStation};
 use crate::error::{IngestError, Result};
 use crate::pipeline::IngestContext;
@@ -40,9 +40,20 @@ const DIRECTION_COUNT: usize = 36;
 const DIRECTION_STEP_DEG: u16 = 10;
 
 /// Discovers the newest broadcast radio snapshot on dane.gov.pl (dataset `723`).
-pub async fn discover(ctx: &IngestContext) -> Result<Vec<Snapshot>> {
-    DaneClient::new(ctx.http.clone())
-        .discover(
+pub async fn discover(ctx: &IngestContext) -> Result<DiscoveryOutcome> {
+    client_from_context(ctx)
+        .discover_cached(
+            Source::BroadcastRadio,
+            ctx.config.cutoff,
+            ctx.options.snapshot,
+        )
+        .await
+}
+
+/// Unconditional discovery fallback after an unmapped 304.
+pub async fn discover_fresh(ctx: &IngestContext) -> Result<Vec<Snapshot>> {
+    client_from_context(ctx)
+        .discover_fresh(
             Source::BroadcastRadio,
             ctx.config.cutoff,
             ctx.options.snapshot,

@@ -20,7 +20,7 @@ export const ATLAS_NON_COMMERCIAL_NOTE =
 export const ATLAS_APPROXIMATE_NOTE =
   'Lokalizacja przybliżona — RIPE Atlas obfuskuje współrzędne próbnika.'
 export const ATLAS_PEERINGDB_PENDING =
-  'PeeringDB — źródło wyłączone i oczekujące na zgodę (AUP). Brak danych i warstwy w tej wersji.'
+  'PeeringDB — dane dostępne w sekcji Sieć i miasta (AUP, użycie badawcze/niekomercyjne; bez bulk pass-on)'
 
 /** Probe statuses exposed by the JSON list and the MVT layer. */
 export const ATLAS_STATUS_COLORS = {

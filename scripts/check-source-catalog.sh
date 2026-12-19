@@ -59,8 +59,10 @@ DECLARE
     failures text[] := ARRAY[]::text[];
 BEGIN
     FOR src IN
-        SELECT key, name, category, license, attribution, enabled,
-               auth_mode, api_key_env, license_status
+        SELECT key, name, category, license, attribution, terms_url,
+               privacy_review, enabled, auth_mode, api_key_env,
+               license_status, consent_required, consent_reference,
+               consent_date
         FROM source_catalog
         ORDER BY key
     LOOP
@@ -136,6 +138,36 @@ BEGIN
                     src.key, src.category
                 );
             END IF;
+        END IF;
+
+        IF src.category = 'NETWORK_INFRA'
+           AND (
+               src.license IS NULL
+               OR btrim(src.license, whitespace_chars) = ''
+               OR src.attribution IS NULL
+               OR btrim(src.attribution, whitespace_chars) = ''
+               OR src.terms_url IS NULL
+               OR btrim(src.terms_url, whitespace_chars) = ''
+               OR src.privacy_review IS NULL
+               OR btrim(src.privacy_review, whitespace_chars) = ''
+           ) THEN
+            failures := failures || format(
+                'source %s: rule network_requires_license_attribution_terms_privacy: category NETWORK_INFRA requires non-empty license, attribution, terms_url, and privacy_review',
+                src.key
+            );
+        END IF;
+
+        IF src.license_status = 'approved'
+           AND src.consent_required
+           AND (
+               src.consent_reference IS NULL
+               OR btrim(src.consent_reference, whitespace_chars) = ''
+               OR src.consent_date IS NULL
+           ) THEN
+            failures := failures || format(
+                'source %s: rule consent_required_requires_reference_and_date: approved consent-required source must have non-empty consent_reference and consent_date',
+                src.key
+            );
         END IF;
 
         IF src.license_status = 'approved'

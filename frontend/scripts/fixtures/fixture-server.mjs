@@ -514,6 +514,15 @@ function filterPage(items, url) {
   )
 }
 
+function normalizedParam(url, name) {
+  const raw = url.searchParams.get(name)
+  if (raw === null) {
+    return null
+  }
+  const trimmed = raw.trim()
+  return trimmed === '' ? null : trimmed
+}
+
 const REQUEST_LOG_METHODS = [
   'GET',
   'POST',
@@ -1711,7 +1720,9 @@ async function handleApi(request, response, url) {
     const layer = tileMatch?.[1]
     // `bts_clusters` carries one count point so the fixture cluster layer
     // exercises geometry/symbol rendering; `network_sites` serves one Warsaw
-    // point at z11 for popup/context-link e2e; all other tiles are empty.
+    // point at z11 for popup/context-link e2e; the four network_* layers
+    // (network_cities, network_city_boundaries, network_facilities,
+    // network_ixps) and all other tiles are empty 200 MVT responses.
     const body =
       layer === 'bts_clusters'
         ? fixtureBtsClusterTile()
@@ -3135,6 +3146,259 @@ async function handleApi(request, response, url) {
   }
   if (path === '/api/infra/v1/probes' && method === 'GET') {
     sendJson(response, filterPage(fixtures.atlasProbes, url))
+    return
+  }
+
+  // --- Network cities and infrastructure (Wave 6) --------------------------
+  if (path === '/api/infra/v1/network/sources' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    sendJson(response, {
+      generated_at: fixtures.FIXTURE_NOW,
+      sources: fixtures.networkSources,
+    })
+    return
+  }
+
+  if (path === '/api/infra/v1/network/cities' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const country = normalizedParam(url, 'country')?.toUpperCase()
+    const q = normalizedParam(url, 'q')?.toLowerCase()
+    const operator = normalizedParam(url, 'operator')?.toLowerCase()
+    const trafficClass = normalizedParam(url, 'traffic_class')
+    const minPopulationRaw = normalizedParam(url, 'min_population')
+    const minPopulation =
+      minPopulationRaw && /^\d+$/.test(minPopulationRaw)
+        ? Number(minPopulationRaw)
+        : null
+    const items = fixtures.networkCities.filter((city) => {
+      if (country && city.country_code !== country) return false
+      if (
+        q &&
+        !`${city.name} ${city.city_key} ${city.country_code}`
+          .toLowerCase()
+          .includes(q)
+      ) {
+        return false
+      }
+      const detail = fixtures.networkCityDetails[city.id]
+      const operators = detail?.operators ?? []
+      if (
+        operator &&
+        !operators.some((item) =>
+          `${item.name} ${item.operator_type}`.toLowerCase().includes(operator),
+        )
+      ) {
+        return false
+      }
+      if (
+        trafficClass &&
+        !operators.some((item) => item.info_traffic === trafficClass)
+      ) {
+        return false
+      }
+      if (
+        minPopulation !== null &&
+        (city.population ?? 0) < minPopulation
+      ) {
+        return false
+      }
+      return true
+    })
+    sendJson(response, filterPage(items, url))
+    return
+  }
+
+  match = /^\/api\/infra\/v1\/network\/cities\/([^/]+)$/.exec(path)
+  if (match && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawId = decodeURIComponent(match[1])
+    const detail = /^\d+$/.test(rawId)
+      ? fixtures.networkCityDetails[Number(rawId)]
+      : undefined
+    if (!detail) {
+      sendError(response, 404, 'not_found', 'city not found')
+      return
+    }
+    sendJson(response, detail)
+    return
+  }
+
+  if (path === '/api/infra/v1/network/facilities' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const country = normalizedParam(url, 'country')?.toUpperCase()
+    const cityId = normalizedParam(url, 'city_id')
+    const operator = normalizedParam(url, 'operator')?.toLowerCase()
+    const type = normalizedParam(url, 'type')?.toUpperCase()
+    const status = normalizedParam(url, 'status')?.toUpperCase()
+    const source = normalizedParam(url, 'source')?.toUpperCase()
+    const q = normalizedParam(url, 'q')?.toLowerCase()
+    const items = fixtures.networkFacilities.filter((facility) => {
+      if (country && facility.country_code !== country) return false
+      if (cityId && String(facility.city_id ?? '') !== cityId) return false
+      if (
+        operator &&
+        !(facility.operator_name ?? '').toLowerCase().includes(operator)
+      ) {
+        return false
+      }
+      if (type && facility.facility_type !== type) return false
+      if (status && facility.status !== status) return false
+      if (source && facility.source_key !== source) return false
+      if (
+        q &&
+        !`${facility.name} ${facility.operator_name ?? ''} ${facility.city_name ?? ''} ${facility.country_code ?? ''}`
+          .toLowerCase()
+          .includes(q)
+      ) {
+        return false
+      }
+      return true
+    })
+    sendJson(response, filterPage(items, url))
+    return
+  }
+
+  if (path === '/api/infra/v1/network/ixps' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const country = normalizedParam(url, 'country')?.toUpperCase()
+    const cityId = normalizedParam(url, 'city_id')
+    const operator = normalizedParam(url, 'operator')?.toLowerCase()
+    const status = normalizedParam(url, 'status')?.toUpperCase()
+    const source = normalizedParam(url, 'source')?.toUpperCase()
+    const q = normalizedParam(url, 'q')?.toLowerCase()
+    const items = fixtures.networkIxps.filter((ixp) => {
+      if (country && ixp.country_code !== country) return false
+      if (cityId && String(ixp.city_id ?? '') !== cityId) return false
+      if (
+        operator &&
+        !(ixp.operator_name ?? '').toLowerCase().includes(operator)
+      ) {
+        return false
+      }
+      if (status && ixp.status !== status) return false
+      if (source && ixp.source_key !== source) return false
+      if (
+        q &&
+        !`${ixp.name} ${ixp.operator_name ?? ''} ${ixp.city_name ?? ''} ${ixp.country_code ?? ''}`
+          .toLowerCase()
+          .includes(q)
+      ) {
+        return false
+      }
+      return true
+    })
+    sendJson(response, filterPage(items, url))
+    return
+  }
+
+  if (path === '/api/infra/v1/network/operators' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const country = normalizedParam(url, 'country')?.toUpperCase()
+    const cityId = normalizedParam(url, 'city_id')
+    const operatorType = normalizedParam(url, 'operator_type')?.toUpperCase()
+    const trafficClass = normalizedParam(url, 'traffic_class')
+    const scope = normalizedParam(url, 'scope')
+    const q = normalizedParam(url, 'q')?.toLowerCase()
+    const items = fixtures.networkOperators.filter((operator) => {
+      if (country && operator.country_code !== country) return false
+      if (cityId) {
+        const detail = fixtures.networkCityDetails[Number(cityId)]
+        if (!detail?.operators.some((item) => item.id === operator.id)) {
+          return false
+        }
+      }
+      if (operatorType && operator.operator_type !== operatorType) return false
+      if (trafficClass && operator.info_traffic !== trafficClass) return false
+      if (
+        scope &&
+        (operator.info_scope ?? '').toLowerCase() !== scope.toLowerCase()
+      ) {
+        return false
+      }
+      if (
+        q &&
+        !`${operator.name} ${operator.asn ?? ''} ${operator.country_code ?? ''}`
+          .toLowerCase()
+          .includes(q)
+      ) {
+        return false
+      }
+      return true
+    })
+    sendJson(response, filterPage(items, url))
+    return
+  }
+
+  if (path === '/api/v1/analytics/network' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const country = normalizedParam(url, 'country')?.toUpperCase()
+    if (!country) {
+      sendJson(response, fixtures.networkAnalytics)
+      return
+    }
+    const countries = fixtures.networkAnalytics.by_country.filter(
+      (row) => row.country_code === country,
+    )
+    const topCities = fixtures.networkAnalytics.top_cities.filter(
+      (city) => city.country_code === country,
+    )
+    const totals = countries.reduce(
+      (sum, row) => ({
+        ...sum,
+        cities: sum.cities + row.cities,
+        boundaries: sum.boundaries + row.boundaries,
+        facilities: sum.facilities + row.facilities,
+        ixps: sum.ixps + row.ixps,
+        operators: sum.operators + row.operators,
+        declared_ixp_speed_mbps:
+          sum.declared_ixp_speed_mbps + row.declared_ixp_speed_mbps,
+      }),
+      {
+        cities: 0,
+        boundaries: 0,
+        facilities: 0,
+        ixps: 0,
+        operators: 0,
+        facility_operators: 0,
+        ixp_members: 0,
+        declared_ixp_speed_mbps: 0,
+        operational_ixp_speed_mbps:
+          country === 'PL'
+            ? fixtures.networkAnalytics.totals.operational_ixp_speed_mbps
+            : 0,
+        declared_ixp_port_count:
+          country === 'PL'
+            ? fixtures.networkAnalytics.totals.declared_ixp_port_count
+            : 0,
+      },
+    )
+    sendJson(response, {
+      ...fixtures.networkAnalytics,
+      totals,
+      by_country: countries,
+      top_cities: topCities,
+    })
     return
   }
 

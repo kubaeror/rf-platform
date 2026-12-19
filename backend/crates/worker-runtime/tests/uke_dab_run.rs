@@ -396,7 +396,10 @@ async fn run_imports_the_full_snapshot_and_is_idempotent(pool: PgPool) {
     assert!(requests[1].contains("/dab.zip"));
 
     let second = run_fixed(&pool, &store).await.unwrap().unwrap();
-    assert_eq!(second.seen, 150);
+    assert_eq!(
+        second.seen, 0,
+        "an unchanged ZIP hash skips parsing and reports no newly seen rows"
+    );
     assert_eq!(second.changed, 0, "a repeated snapshot changes no row hash");
     let after = counts(&pool).await;
     assert_eq!(after.networks, first.networks);
@@ -656,7 +659,7 @@ async fn resources_not_modified_is_a_successful_no_op(pool: PgPool) {
 
     let (cache, heartbeat, run): (String, String, String) = sqlx::query_as(
         "SELECT (SELECT status FROM fetch_cache
-                  WHERE source_key = 'UKE_DAB' AND request_key LIKE '%/resources'),
+                  WHERE source_key = 'UKE_DAB' AND request_key = 'uke_broadcast:UKE_DAB:resources'),
                 (SELECT status FROM worker_heartbeats WHERE worker = 'uke-dab-worker'),
                 (SELECT status FROM worker_runs
                   WHERE worker = 'uke-dab-worker' ORDER BY id DESC LIMIT 1)",
@@ -726,7 +729,7 @@ async fn resources_429_records_a_rate_limit(pool: PgPool) {
 
     let (cache, heartbeat): (String, String) = sqlx::query_as(
         "SELECT (SELECT status FROM fetch_cache
-                  WHERE source_key = 'UKE_DAB' AND request_key LIKE '%/resources'),
+                  WHERE source_key = 'UKE_DAB' AND request_key = 'uke_broadcast:UKE_DAB:resources'),
                 (SELECT status FROM worker_heartbeats WHERE worker = 'uke-dab-worker')",
     )
     .fetch_one(&pool)

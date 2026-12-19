@@ -186,7 +186,7 @@ fn collection(features: Vec<Value>, number_matched: u64) -> Vec<u8> {
 async fn fetch(mock: &MockWfs, type_name: &str) -> anyhow::Result<wfs::FeatureCollection> {
     let url = wfs::layer_url(&mock.base_url, type_name, 0).unwrap();
     let client = wfs::client(USER_AGENT).unwrap();
-    wfs::fetch_features(&client, &url, USER_AGENT).await
+    wfs::fetch_features(&client, &url, USER_AGENT, None).await
 }
 
 #[tokio::test]
@@ -418,7 +418,7 @@ async fn retries_a_timeout_then_succeeds() {
         .unwrap();
     let url = wfs::layer_url(&mock.base_url, "SIPAM:a_view_eez", 0).unwrap();
 
-    let collection = wfs::fetch_features(&client, &url, USER_AGENT)
+    let collection = wfs::fetch_features(&client, &url, USER_AGENT, None)
         .await
         .unwrap();
     assert_eq!(collection.features.len(), 1);

@@ -28,9 +28,10 @@ const IP_USER: &str = "198.51.104.201";
 
 const URI: &str = "/api/v1/data-sources";
 
-const ALLOWED_FIELDS: [&str; 10] = [
+const ALLOWED_FIELDS: [&str; 11] = [
     "attribution",
     "category",
+    "consent_required",
     "data_freshness",
     "enabled",
     "key",
@@ -41,11 +42,13 @@ const ALLOWED_FIELDS: [&str; 10] = [
     "terms_url",
 ];
 
-const FORBIDDEN_FIELDS: [&str; 10] = [
+const FORBIDDEN_FIELDS: [&str; 12] = [
     "api_key_env",
     "auth_mode",
     "bulk_source_url",
     "confidence",
+    "consent_date",
+    "consent_reference",
     "daily_budget",
     "key_free",
     "privacy_review",
@@ -54,11 +57,12 @@ const FORBIDDEN_FIELDS: [&str; 10] = [
     "acquisition_mode",
 ];
 
-const FORBIDDEN_SENTINELS: [&str; 5] = [
+const FORBIDDEN_SENTINELS: [&str; 6] = [
     "ZZ_PENDING_KEY_ENV",
     "ZZ_PRIVACY_SENTINEL",
     "ZZ_CONFIDENCE_SENTINEL",
     "ZZ_BULK_TOKEN_SENTINEL",
+    "ZZ_CONSENT_SENTINEL",
     "OPENCELLID_API_KEY",
 ];
 
@@ -72,13 +76,15 @@ async fn seed_catalog_edges(pool: &PgPool) {
     sqlx::query(
         "INSERT INTO source_catalog (
              key, name, category, license, attribution, enabled, auth_mode,
-             key_free, api_key_env, terms_url, license_status, privacy_review,
-             data_freshness, refresh_interval_secs, daily_budget, bulk_source_url,
+             key_free, api_key_env, terms_url, license_status, consent_required,
+             consent_reference, consent_date, privacy_review, data_freshness,
+             refresh_interval_secs, daily_budget, bulk_source_url,
              stale_after_secs, confidence, acquisition_mode
          ) VALUES (
              'ZZ_PENDING', 'ZZ Pending source', 'EXTERNAL_STATIC', 'CC BY 4.0',
              'ZZ Pending attribution', false, 'RESTRICTED', false,
              'ZZ_PENDING_KEY_ENV', 'https://example.test/pending-terms', 'pending',
+             true, 'ZZ_CONSENT_SENTINEL', '2026-12-18',
              'ZZ_PRIVACY_SENTINEL', 'MANUAL', 12345, 99,
              'https://bulk-secret.example.test/ZZ_BULK_TOKEN_SENTINEL', NULL,
              'ZZ_CONFIDENCE_SENTINEL', 'DROP'
@@ -240,6 +246,7 @@ async fn data_sources_returns_allowlisted_catalog_to_regular_users(pool: PgPool)
     let active = source(&body, "ZZ_ACTIVE");
     assert_eq!(active["enabled"], true);
     assert_eq!(active["license_status"], "approved");
+    assert_eq!(active["consent_required"], false);
     assert_eq!(active["license"], "CC BY 4.0");
     assert_eq!(active["attribution"], "ZZ Active attribution");
     assert_eq!(active["terms_url"], "https://example.test/active-terms");
@@ -249,9 +256,18 @@ async fn data_sources_returns_allowlisted_catalog_to_regular_users(pool: PgPool)
     let pending = source(&body, "ZZ_PENDING");
     assert_eq!(pending["enabled"], false);
     assert_eq!(pending["license_status"], "pending");
+    assert_eq!(pending["consent_required"], true);
     assert_eq!(pending["terms_url"], "https://example.test/pending-terms");
     assert_eq!(pending["data_freshness"], "MANUAL");
     assert!(pending["last_success_at"].is_null());
+
+    let peeringdb = source(&body, "PEERINGDB");
+    assert_eq!(peeringdb["name"], "PeeringDB");
+    assert_eq!(peeringdb["category"], "NETWORK_INFRA");
+    assert_eq!(peeringdb["enabled"], true);
+    assert_eq!(peeringdb["license_status"], "approved");
+    assert_eq!(peeringdb["consent_required"], false);
+    assert_eq!(peeringdb["terms_url"], "https://www.peeringdb.com/aup");
 
     let disabled = source(&body, "ZZ_DISABLED_JS");
     assert_eq!(disabled["enabled"], false);

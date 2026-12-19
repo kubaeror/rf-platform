@@ -2597,8 +2597,10 @@ export interface BtsQualityResponse {
 }
 
 /**
- * One infrastructure source from `/api/infra/v1/sources`. PeeringDB is
- * disabled/pending with `record_count=0` and must stay a notice only.
+ * One infrastructure source from `/api/infra/v1/sources`. PeeringDB is an
+ * approved/enabled `NETWORK_INFRA` catalog entry with `record_count=0` until
+ * snapshots are ingested; `consent_required` is additive catalog metadata and
+ * the internal consent reference is never exposed.
  */
 export interface InfraSource {
   key: string
@@ -2608,6 +2610,7 @@ export interface InfraSource {
   terms_url: string | null
   enabled: boolean
   license_status: string
+  consent_required?: boolean
   data_freshness: string
   last_success_at: string | null
   last_attempt_at: string | null
@@ -2634,6 +2637,7 @@ export interface DataSourceInfo {
   terms_url: string | null
   enabled: boolean
   license_status: string
+  consent_required?: boolean
   data_freshness: string
   last_success_at: string | null
 }
@@ -2998,4 +3002,186 @@ export interface FeatureFlagsResponse {
 /** Body for `PATCH /api/v1/admin/flags/{key}`. */
 export interface UpdateFeatureFlagInput {
   enabled: boolean
+}
+
+// ---------------------------------------------------------------------------
+// Wave 6 network cities, facilities and IXP layer
+// ---------------------------------------------------------------------------
+
+/**
+ * One source from `GET /api/infra/v1/network/sources` (NETWORK_INFRA + OSM).
+ * `consent_required` is additive catalog metadata; the internal consent
+ * reference is never exposed by the API or rendered by the UI.
+ */
+export interface NetworkSource {
+  key: string
+  name: string
+  category: string
+  license: string | null
+  attribution: string | null
+  terms_url: string | null
+  enabled: boolean
+  license_status: string
+  consent_required?: boolean
+  data_freshness: string
+  last_success_at: string | null
+  stale: boolean
+  record_count: number
+  data_available: boolean
+}
+
+export interface NetworkSourcesResponse {
+  generated_at: string
+  sources: NetworkSource[]
+}
+
+export interface NetworkCitySummary {
+  id: number
+  city_key: string
+  name: string
+  country_code: string
+  lat: number | null
+  lon: number | null
+  population: number | null
+  population_year: number | null
+  timezone: string | null
+  facility_count: number
+  ixp_count: number
+  operator_count: number
+  boundary_count: number
+  declared_ixp_speed_mbps: number
+  declared_ixp_port_count: number
+  sources: string[]
+  active: boolean
+}
+
+export interface NetworkCityBoundarySummary {
+  id: number
+  name: string
+  boundary_type: string
+  country_code: string
+  admin_code: string | null
+  nuts_code: string | null
+  lau_code: string | null
+  teryt_code: string | null
+  population: number | null
+  area_km2: number | null
+  source_key: string
+}
+
+export interface NetworkFacilitySummary {
+  id: number
+  name: string
+  operator_name: string | null
+  city_id: number | null
+  city_name: string | null
+  country_code: string | null
+  facility_type: string
+  status: string
+  location_precision: string
+  lat: number | null
+  lon: number | null
+  net_count: number
+  ix_count: number
+  carrier_count: number
+  declared_ixp_speed_mbps: number
+  operational_ixp_speed_mbps: number
+  declared_ixp_port_count: number
+  source_key: string
+  fetched_at: string
+}
+
+export interface NetworkIxpSummary {
+  id: number
+  name: string
+  operator_name: string | null
+  city_id: number | null
+  city_name: string | null
+  country_code: string | null
+  status: string
+  location_precision: string
+  lat: number | null
+  lon: number | null
+  net_count: number
+  fac_count: number
+  declared_speed_mbps: number
+  operational_speed_mbps: number
+  declared_port_count: number
+  operational_port_count: number
+  rs_peer_port_count: number
+  source_key: string
+  fetched_at: string
+}
+
+export interface NetworkOperatorSummary {
+  id: number
+  name: string
+  asn: number | null
+  operator_type: string
+  country_code: string | null
+  info_traffic: string | null
+  info_scope: string | null
+  info_types: string[]
+  info_prefixes4: number | null
+  info_prefixes6: number | null
+  facility_count: number
+  ixp_count: number
+  declared_ixp_speed_mbps: number
+  source_key: string
+}
+
+export interface NetworkCityDetail {
+  city: NetworkCitySummary
+  boundaries: NetworkCityBoundarySummary[]
+  facilities: NetworkFacilitySummary[]
+  ixps: NetworkIxpSummary[]
+  operators: NetworkOperatorSummary[]
+  sources: string[]
+}
+
+export interface NetworkTotals {
+  cities: number
+  boundaries: number
+  facilities: number
+  ixps: number
+  operators: number
+  facility_operators: number
+  ixp_members: number
+  declared_ixp_speed_mbps: number
+  operational_ixp_speed_mbps: number
+  declared_ixp_port_count: number
+}
+
+export interface NetworkTrafficClassStats {
+  info_traffic: string
+  networks: number
+}
+
+export interface NetworkCountryStats {
+  country_code: string
+  country_name_pl: string
+  cities: number
+  boundaries: number
+  facilities: number
+  ixps: number
+  operators: number
+  declared_ixp_speed_mbps: number
+}
+
+export interface NetworkSourceStats {
+  source_key: string
+  record_count: number
+  data_available: boolean
+  stale: boolean
+}
+
+export interface NetworkAnalyticsResponse {
+  generated_at: string
+  gated: boolean
+  totals: NetworkTotals
+  traffic_classes: NetworkTrafficClassStats[]
+  by_country: NetworkCountryStats[]
+  top_cities: NetworkCitySummary[]
+  by_source: NetworkSourceStats[]
+  freshness: NetworkSource[]
 }

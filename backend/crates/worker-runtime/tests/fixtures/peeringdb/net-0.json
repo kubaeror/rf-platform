@@ -1,0 +1,70 @@
+{
+  "data": [
+    {
+      "id": 100,
+      "asn": 64500,
+      "name": "Test Network",
+      "org_id": 1,
+      "country": "PL",
+      "info_traffic": "1-5Gbps",
+      "info_scope": "Europe",
+      "info_types": [
+        "NSP",
+        "Content",
+        "BogusType"
+      ],
+      "info_prefixes4": 100,
+      "info_prefixes6": 20,
+      "info_ratio": "Balanced",
+      "ipaddr4": "192.0.2.10",
+      "ipaddr6": "2001:db8::10",
+      "net_side_id": 777,
+      "ix_side_id": 888,
+      "tech_email": "secret@example.test",
+      "tech_phone": "+48000",
+      "notes": "private",
+      "poc": {
+        "email": "secret@example.test"
+      },
+      "address1": "21715 Filigree Ct",
+      "raw": "raw-secret-blob"
+    },
+    {
+      "id": 101,
+      "asn": 64501,
+      "name": "Test Network DE",
+      "org_id": 2,
+      "country": "DE",
+      "info_traffic": "BogusTraffic",
+      "info_scope": "Mars",
+      "info_types": [
+        "NSP",
+        "BogusType"
+      ],
+      "info_prefixes4": -5,
+      "info_prefixes6": 10,
+      "info_ratio": "Open",
+      "ipaddr4": "192.0.2.10",
+      "tech_email": "secret@example.test"
+    },
+    {
+      "id": 102,
+      "asn": 64502,
+      "name": "US Network",
+      "org_id": 3,
+      "country": "US",
+      "info_traffic": "1-5Gbps",
+      "info_scope": "North America",
+      "info_types": [
+        "NSP"
+      ],
+      "info_prefixes4": 5,
+      "info_prefixes6": 0,
+      "ipaddr4": "192.0.2.10",
+      "tech_email": "secret@example.test"
+    }
+  ],
+  "meta": {
+    "generated": 1766000000
+  }
+}

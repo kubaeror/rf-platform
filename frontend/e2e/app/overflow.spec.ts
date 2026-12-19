@@ -420,6 +420,39 @@ test.describe('hard viewport overflow coverage', () => {
     issues.expectClean()
   })
 
+  test('network city comparison panel fits at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/network')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    const rows = page.getByTestId('network-city-row')
+    await expect(rows).toHaveCount(2)
+    await rows
+      .filter({ hasText: 'Testowo' })
+      .getByRole('button', { name: 'Porównaj' })
+      .click()
+    await rows
+      .filter({ hasText: 'Testburg' })
+      .getByRole('button', { name: 'Porównaj' })
+      .click()
+    const compare = page.getByTestId('city-compare')
+    await expect(compare).toBeVisible()
+    await expect(compare).toContainText('Testowo')
+    await expect(compare).toContainText('Testburg')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await compare.getByRole('link', { name: 'Wyczyść porównanie' }).click()
+    await expect(compare).toHaveCount(0)
+    await expect.poll(() => new URL(page.url()).searchParams.get('compare')).toBeNull()
+    issues.expectClean()
+  })
+
   test('station comparison panel fits at 360x800', async ({
     page,
   }, testInfo) => {

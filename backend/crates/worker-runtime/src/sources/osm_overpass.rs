@@ -19,15 +19,15 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
-use reqwest::header::{ACCEPT_ENCODING, RETRY_AFTER, USER_AGENT};
+use reqwest::header::{ACCEPT_ENCODING, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
 
 use crate::heartbeat::RunStats;
 use crate::run::SourcePolicy;
+use crate::sources::http_cache;
 
 const SOURCE: &str = "OSM";
 const LICENSE: &str = "ODbL-1.0";
@@ -38,6 +38,9 @@ const BATCH_SIZE: usize = 500;
 const MAX_BODY_BYTES: u64 = 16 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 const DEFAULT_REQUEST_DELAY: Duration = Duration::from_secs(3);
+
+/// Explicit per-run request cap: sixteen queries times the primary plus three public mirrors.
+pub const MAX_REQUESTS_PER_RUN: usize = 64;
 
 /// Public Overpass instances tried after the configured primary endpoint.
 ///
@@ -85,6 +88,60 @@ pub const VOIVODESHIP_BBOXES: [(&str, &str); 16] = [
     ("lubelskie", "50.2518,21.6155,52.2878,24.1454"),
     ("lubuskie", "51.364,14.535,53.124,16.4162"),
 ];
+
+/// ASCII slugs aligned with [`VOIVODESHIP_BBOXES`], used in redacted keys.
+pub const VOIVODESHIP_SLUGS: [&str; 16] = [
+    "pl-slaskie",
+    "pl-opolskie",
+    "pl-wielkopolskie",
+    "pl-zachodniopomorskie",
+    "pl-swietokrzyskie",
+    "pl-kujawsko-pomorskie",
+    "pl-podlaskie",
+    "pl-dolnoslaskie",
+    "pl-podkarpackie",
+    "pl-malopolskie",
+    "pl-pomorskie",
+    "pl-warminsko-mazurskie",
+    "pl-lodzkie",
+    "pl-mazowieckie",
+    "pl-lubelskie",
+    "pl-lubuskie",
+];
+
+/// Stable redacted endpoint alias; raw URLs and query strings never enter
+/// `fetch_cache`.
+pub fn endpoint_alias(endpoint: &str) -> String {
+    let lower = endpoint.to_ascii_lowercase();
+    if lower.contains("overpass-api.de") {
+        return "overpass-api-de".to_string();
+    }
+    if lower.contains("ovp.dresel.systems") {
+        return "dresel".to_string();
+    }
+    if lower.contains("maps.vk.com") {
+        return "vk-maps".to_string();
+    }
+    if lower.contains("overpass.private.coffee") {
+        return "private-coffee".to_string();
+    }
+    let hash = http_cache::sha256_hex(endpoint.as_bytes());
+    let prefix = if is_loopback_endpoint(endpoint) {
+        "mock"
+    } else {
+        "endpoint"
+    };
+    format!("{prefix}-{}", &hash[..8])
+}
+
+/// Per-query, per-endpoint cache key: `osm:overpass:{slug}:{alias}`.
+pub fn cache_request_key(voivodeship_index: usize, endpoint: &str) -> String {
+    let slug = VOIVODESHIP_SLUGS
+        .get(voivodeship_index)
+        .copied()
+        .unwrap_or("unknown");
+    http_cache::redacted_key("osm", &["overpass", slug, &endpoint_alias(endpoint)])
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct OsmSite {
@@ -343,22 +400,33 @@ pub fn endpoint_chain(primary: &str) -> Vec<String> {
 
 struct FetchedOverpass {
     endpoint: String,
-    sites: Vec<OsmSite>,
+    queries: Vec<QueryFetch>,
+}
+
+struct QueryFetch {
+    request_key: String,
+    sites: Option<Vec<OsmSite>>,
+    body: Option<Vec<u8>>,
+    unchanged: bool,
 }
 
 /// Posts one voivodeship query, trying each endpoint in order.
 ///
-/// The next endpoint is tried on a network error, HTTP 429/502/503/504, and a
-/// `200` body that does not parse as Overpass JSON or carries a top-level
-/// `remark` (which means the query itself was rejected as too heavy). Other
-/// HTTP failures abort immediately.
+/// OSM Overpass POST is the documented conditional-GET exception: no
+/// `If-None-Match`/`If-Modified-Since` headers are sent; instead the response
+/// body hash is stored per query and endpoint, and identical bodies skip the
+/// parse/upsert path.
+#[allow(clippy::too_many_arguments)]
 async fn fetch_voivodeship(
     pool: &PgPool,
     client: &reqwest::Client,
     endpoints: &[String],
+    query_index: usize,
+    voivodeship: &str,
     request_body: &str,
     delay: Duration,
     now: DateTime<Utc>,
+    cap: &http_cache::RequestCap,
 ) -> Result<FetchedOverpass> {
     let mut last_error: Option<anyhow::Error> = None;
 
@@ -366,6 +434,16 @@ async fn fetch_voivodeship(
         if index > 0 && !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
+        let request_key = cache_request_key(query_index, endpoint);
+        if http_cache::cache_backoff_active(pool, SOURCE, &request_key, now).await? {
+            last_error = Some(anyhow::anyhow!(
+                "OSM Overpass endpoint {} is in cache backoff",
+                endpoint_alias(endpoint)
+            ));
+            continue;
+        }
+        http_cache::acquire_request_slot(cap, pool, SOURCE, &request_key, now).await?;
+        let previous_hash = http_cache::cached_content_sha256(pool, SOURCE, &request_key).await?;
 
         let response = match client
             .post(endpoint)
@@ -377,12 +455,16 @@ async fn fetch_voivodeship(
         {
             Ok(response) => response,
             Err(error) => {
-                let message = format!("OSM Overpass request failed: {}", error.without_url());
-                record_cache_error_with_next(
+                let message = format!(
+                    "OSM Overpass request failed: {}",
+                    http_cache::without_url_message(&anyhow::Error::new(error))
+                );
+                http_cache::log_record_error(
                     pool,
-                    endpoint,
+                    SOURCE,
+                    &request_key,
                     now,
-                    fetch_runtime::ErrorStatus::Error,
+                    http_cache::ErrorStatus::Error,
                     &message,
                     Some(now + chrono::Duration::seconds(300)),
                 )
@@ -394,90 +476,149 @@ async fn fetch_voivodeship(
 
         let status = response.status();
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
-            let retry_after = response
-                .headers()
-                .get(RETRY_AFTER)
-                .and_then(|value| value.to_str().ok());
             let fallback = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
                 60
             } else {
                 300
             };
-            let next = fetch_runtime::policy::parse_retry_after(retry_after, now)
-                .or(Some(now + chrono::Duration::seconds(fallback)));
+            let next = http_cache::retry_after_at(response.headers(), now, fallback);
             let error_status = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                fetch_runtime::ErrorStatus::RateLimited
+                http_cache::ErrorStatus::RateLimited
             } else {
-                fetch_runtime::ErrorStatus::Error
+                http_cache::ErrorStatus::Error
             };
-            let message = format!("OSM Overpass rate limited or unavailable: HTTP {status}");
-            record_cache_error_with_next(pool, endpoint, now, error_status, &message, next).await;
+            let message =
+                format!("OSM Overpass {voivodeship} rate limited or unavailable: HTTP {status}");
+            http_cache::log_record_error(
+                pool,
+                SOURCE,
+                &request_key,
+                now,
+                error_status,
+                &message,
+                Some(next),
+            )
+            .await;
             last_error = Some(anyhow::anyhow!(message));
 
-            // A 429 or 502/503/504 is an endpoint problem; try the next mirror.
-            // Any other 5xx remains a hard failure, matching the previous worker.
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS
                 || matches!(status.as_u16(), 502..=504)
             {
                 continue;
             }
             return Err(anyhow::anyhow!(
-                "OSM Overpass rate limited or unavailable: HTTP {status}"
+                "OSM Overpass {voivodeship} rate limited or unavailable: HTTP {status}"
             ));
         }
         if !status.is_success() {
-            record_cache_error(pool, endpoint, now, &format!("OSM Overpass HTTP {status}")).await;
-            bail!("OSM Overpass fetch failed: HTTP {status}");
+            let message = format!("OSM Overpass {voivodeship} HTTP {status}");
+            http_cache::log_record_error(
+                pool,
+                SOURCE,
+                &request_key,
+                now,
+                http_cache::ErrorStatus::Error,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
+            )
+            .await;
+            bail!("OSM Overpass fetch failed: {message}");
         }
         if response
             .content_length()
             .is_some_and(|length| length > MAX_BODY_BYTES)
         {
-            record_cache_error(
+            let message = "OSM Overpass response exceeds the size limit";
+            http_cache::log_record_error(
                 pool,
-                endpoint,
+                SOURCE,
+                &request_key,
                 now,
-                "OSM Overpass response exceeds the size limit",
+                http_cache::ErrorStatus::Error,
+                message,
+                Some(now + chrono::Duration::seconds(300)),
             )
             .await;
-            bail!("OSM Overpass response exceeds the size limit");
+            bail!("{message}");
         }
 
         let bytes = match response.bytes().await {
             Ok(bytes) => bytes,
             Err(error) => {
-                let message = format!("OSM Overpass body read failed: {}", error.without_url());
-                record_cache_error(pool, endpoint, now, &message).await;
+                let message = format!(
+                    "OSM Overpass body read failed: {}",
+                    http_cache::without_url_message(&anyhow::Error::new(error))
+                );
+                http_cache::log_record_error(
+                    pool,
+                    SOURCE,
+                    &request_key,
+                    now,
+                    http_cache::ErrorStatus::Error,
+                    &message,
+                    Some(now + chrono::Duration::seconds(300)),
+                )
+                .await;
                 bail!("{message}");
             }
         };
         if bytes.len() as u64 > MAX_BODY_BYTES {
-            record_cache_error(
+            let message = "OSM Overpass response exceeds the size limit";
+            http_cache::log_record_error(
                 pool,
-                endpoint,
+                SOURCE,
+                &request_key,
                 now,
-                "OSM Overpass response exceeds the size limit",
+                http_cache::ErrorStatus::Error,
+                message,
+                Some(now + chrono::Duration::seconds(300)),
             )
             .await;
-            bail!("OSM Overpass response exceeds the size limit");
+            bail!("{message}");
+        }
+        let sha256 = http_cache::sha256_hex(&bytes);
+        let unchanged = previous_hash.as_deref() == Some(sha256.as_str());
+        if unchanged {
+            http_cache::record_success(pool, SOURCE, &request_key, now, None, None, &sha256)
+                .await?;
+            return Ok(FetchedOverpass {
+                endpoint: endpoint.clone(),
+                queries: vec![QueryFetch {
+                    request_key,
+                    sites: None,
+                    body: Some(bytes.to_vec()),
+                    unchanged: true,
+                }],
+            });
         }
 
-        // A malformed body or a top-level remark is an endpoint problem, not
-        // data. Try the same query on another endpoint; a parse failure must
-        // never reach the upsert/prune path.
         let sites = match parse_overpass(&bytes) {
             Ok(sites) => sites,
             Err(error) => {
                 let message = format!("OSM Overpass response rejected: {error}");
-                record_cache_error(pool, endpoint, now, &message).await;
+                http_cache::log_record_error(
+                    pool,
+                    SOURCE,
+                    &request_key,
+                    now,
+                    http_cache::ErrorStatus::Error,
+                    &message,
+                    Some(now + chrono::Duration::seconds(300)),
+                )
+                .await;
                 last_error = Some(error);
                 continue;
             }
         };
-
+        http_cache::record_success(pool, SOURCE, &request_key, now, None, None, &sha256).await?;
         return Ok(FetchedOverpass {
             endpoint: endpoint.clone(),
-            sites,
+            queries: vec![QueryFetch {
+                request_key,
+                sites: Some(sites),
+                body: None,
+                unchanged: false,
+            }],
         });
     }
 
@@ -504,86 +645,156 @@ pub async fn run_with_endpoints(pool: &PgPool, endpoints: &[String]) -> Result<O
         .first()
         .ok_or_else(|| anyhow::anyhow!("OSM has no Overpass endpoint"))?;
     let now = Utc::now();
-    let budget = fetch_runtime::reserve_budget(pool, SOURCE, now).await?;
-    if !budget.allowed {
-        tracing::info!(
-            next_allowed_at = ?budget.next_allowed_at,
-            "OSM budget exhausted; skipping fetch"
-        );
+    if !http_cache::reserve_run_budget(pool, SOURCE, now).await? {
+        tracing::info!("OSM budget exhausted; skipping fetch");
         return Ok(Some(RunStats {
             skipped: true,
             ..RunStats::default()
         }));
     }
+    let previous_last_success = http_cache::last_success_at(pool, SOURCE).await?;
+    let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
 
     let client = reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
         .user_agent(USER_AGENT_VALUE)
         .build()?;
     let delay = inter_request_delay(url);
-    let mut sites: BTreeMap<String, OsmSite> = BTreeMap::new();
-    let mut successful_endpoint = url.clone();
+    let mut queries: Vec<QueryFetch> = Vec::with_capacity(VOIVODESHIP_BBOXES.len());
+    let mut all_unchanged = true;
+    let mut last_endpoint = String::new();
 
-    for (index, (_, bbox)) in VOIVODESHIP_BBOXES.iter().enumerate() {
+    for (index, (voivodeship, bbox)) in VOIVODESHIP_BBOXES.iter().enumerate() {
         if index > 0 && !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
 
         let request_body = query_for_bbox(bbox);
-        let fetched =
-            fetch_voivodeship(pool, &client, endpoints, &request_body, delay, now).await?;
-        successful_endpoint = fetched.endpoint;
+        let fetched = match fetch_voivodeship(
+            pool,
+            &client,
+            endpoints,
+            index,
+            voivodeship,
+            &request_body,
+            delay,
+            now,
+            &cap,
+        )
+        .await
+        {
+            Ok(fetched) => fetched,
+            Err(error) => {
+                let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                return Err(error);
+            }
+        };
+        last_endpoint = fetched.endpoint;
+        for query in fetched.queries {
+            if !query.unchanged {
+                all_unchanged = false;
+            }
+            queries.push(query);
+        }
+    }
 
-        for site in fetched.sites {
+    let first_key = queries
+        .first()
+        .map(|query| query.request_key.clone())
+        .unwrap_or_else(|| "osm:overpass:pl-slaskie:unknown".to_string());
+
+    if all_unchanged && queries.len() == VOIVODESHIP_BBOXES.len() {
+        let existing: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM external_sites WHERE source = $1")
+                .bind(SOURCE)
+                .fetch_one(pool)
+                .await?;
+        tracing::info!(
+            seen = existing,
+            voivodeships = queries.len(),
+            endpoint = %last_endpoint,
+            "OSM Overpass content unchanged; skipping parse/upsert"
+        );
+        return Ok(Some(RunStats {
+            seen: existing,
+            changed: 0,
+            skipped: false,
+        }));
+    }
+
+    let mut sites: BTreeMap<String, OsmSite> = BTreeMap::new();
+    for query in queries {
+        let parsed = if let Some(sites) = query.sites {
+            sites
+        } else if let Some(body) = query.body {
+            match parse_overpass(&body) {
+                Ok(sites) => sites,
+                Err(error) => {
+                    let message = format!("OSM Overpass response rejected: {error}");
+                    http_cache::log_record_error(
+                        pool,
+                        SOURCE,
+                        &query.request_key,
+                        now,
+                        http_cache::ErrorStatus::Error,
+                        &message,
+                        Some(now + chrono::Duration::seconds(300)),
+                    )
+                    .await;
+                    let _ =
+                        http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                    return Err(error);
+                }
+            }
+        } else {
+            continue;
+        };
+        for site in parsed {
             sites.insert(site.external_id.clone(), site);
         }
     }
-
     if sites.is_empty() {
-        record_cache_error(
+        let message = "OSM Overpass response contains no valid sites";
+        http_cache::log_record_error(
             pool,
-            &successful_endpoint,
+            SOURCE,
+            &first_key,
             now,
-            "OSM Overpass response contains no valid sites",
+            http_cache::ErrorStatus::Error,
+            message,
+            Some(now + chrono::Duration::seconds(300)),
         )
         .await;
-        bail!("OSM Overpass response contains no valid sites");
+        let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+        bail!("{message}");
     }
 
     let entries: Vec<OsmSite> = sites.into_values().collect();
-    let content_sha256 = {
-        let encoded =
-            serde_json::to_vec(&entries).context("serialize OSM sites for content hash")?;
-        hex::encode(Sha256::digest(&encoded))
-    };
     let stats = match upsert(pool, &entries, now).await {
         Ok(stats) => stats,
         Err(error) => {
-            record_cache_error(
+            let message = format!(
+                "OSM Overpass database write failed: {}",
+                http_cache::without_url_message(&error)
+            );
+            http_cache::log_record_error(
                 pool,
-                &successful_endpoint,
+                SOURCE,
+                &first_key,
                 now,
-                "OSM Overpass database write failed",
+                http_cache::ErrorStatus::Error,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
             )
             .await;
+            let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
             return Err(error);
         }
     };
-    fetch_runtime::record_success(
-        pool,
-        SOURCE,
-        &successful_endpoint,
-        now,
-        None,
-        None,
-        &content_sha256,
-    )
-    .await?;
-
     tracing::info!(
         seen = stats.seen,
         voivodeships = VOIVODESHIP_BBOXES.len(),
-        endpoint = %successful_endpoint,
+        endpoint = %last_endpoint,
         "OSM Overpass import complete"
     );
     Ok(Some(stats))
@@ -610,33 +821,6 @@ fn is_loopback_endpoint(url: &str) -> bool {
         return false;
     };
     rest.starts_with("127.0.0.1:") || rest.starts_with("localhost:") || rest.starts_with("[::1]:")
-}
-
-async fn record_cache_error(pool: &PgPool, url: &str, now: DateTime<Utc>, message: &str) {
-    record_cache_error_with_next(
-        pool,
-        url,
-        now,
-        fetch_runtime::ErrorStatus::Error,
-        message,
-        Some(now + chrono::Duration::seconds(300)),
-    )
-    .await;
-}
-
-async fn record_cache_error_with_next(
-    pool: &PgPool,
-    url: &str,
-    now: DateTime<Utc>,
-    status: fetch_runtime::ErrorStatus,
-    message: &str,
-    next_allowed_at: Option<DateTime<Utc>>,
-) {
-    if let Err(error) =
-        fetch_runtime::record_error(pool, SOURCE, url, now, status, message, next_allowed_at).await
-    {
-        tracing::error!(%error, "OSM fetch cache error write failed");
-    }
 }
 
 fn tag_value(tags: &BTreeMap<String, String>, key: &str) -> Option<String> {

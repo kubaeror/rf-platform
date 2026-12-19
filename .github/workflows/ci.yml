@@ -47,6 +47,8 @@ jobs:
           shellcheck \
             scripts/check-source-catalog.sh \
             scripts/tests/test-source-catalog.sh \
+            scripts/tests/test-source-catalog-gate.sh \
+            scripts/tests/check-worker-cache-policy.sh \
             scripts/bench-search.sh \
             scripts/bootstrap-db-roles.sh \
             scripts/check-db-roles.sh \
@@ -78,6 +80,11 @@ jobs:
 
       - name: Run tests
         run: (cd backend && cargo test --workspace)
+
+      - name: Check worker cache policy
+        run: |
+          ./scripts/tests/check-worker-cache-policy.sh --self-test
+          ./scripts/tests/check-worker-cache-policy.sh
 
       - name: Build workspace
         run: (cd backend && cargo build --workspace)
@@ -127,6 +134,9 @@ jobs:
 
       - name: Check bundle budgets
         run: npm run size
+
+      - name: Test bundle budget checker
+        run: npm run test:size-budget
 
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
@@ -280,6 +290,11 @@ jobs:
 
       - name: Test source catalog gate regression rules
         run: ./scripts/tests/test-source-catalog.sh
+        env:
+          OWNER_DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
+
+      - name: Test source catalog gate end to end
+        run: ./scripts/tests/test-source-catalog-gate.sh
         env:
           OWNER_DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
 

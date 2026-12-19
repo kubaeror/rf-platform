@@ -1,0 +1,22 @@
+{
+  "data": [
+    {
+      "id": 30,
+      "org_id": 4,
+      "name": "Test Carrier",
+      "tech_email": "secret@example.test",
+      "tech_phone": "+48000",
+      "notes": "private",
+      "raw": "raw-secret"
+    },
+    {
+      "id": 31,
+      "org_id": 3,
+      "name": "US Carrier",
+      "tech_email": "secret@example.test"
+    }
+  ],
+  "meta": {
+    "generated": 1766000000
+  }
+}

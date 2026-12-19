@@ -262,6 +262,69 @@ describe('parseMapSearch / buildMapSearch', () => {
     expect(layersFromFilters(grid)).toEqual(['maidenhead-grid'])
   })
 
+  it('round-trips the network layer keys in canonical order', () => {
+    const defaults = createDefaultMapFilters()
+
+    expect(defaults.showNetworkCities).toBe(false)
+    expect(defaults.showNetworkCityBoundaries).toBe(false)
+    expect(defaults.showNetworkFacilities).toBe(false)
+    expect(defaults.showNetworkIxps).toBe(false)
+
+    const parsed = parseMapSearch(
+      '?layers=network-ixps,network-facilities,network-cities,network-city-boundaries,network-cities',
+    )
+    expect(parsed.invalidKeys).toEqual([])
+    expect(parsed.value.layers).toEqual([
+      'network-cities',
+      'network-city-boundaries',
+      'network-facilities',
+      'network-ixps',
+    ])
+    expect(
+      normalizeLayerKeys([
+        'network-ixps',
+        'network-cities',
+        'network-facilities',
+        'network-city-boundaries',
+      ]),
+    ).toEqual([
+      'network-cities',
+      'network-city-boundaries',
+      'network-facilities',
+      'network-ixps',
+    ])
+
+    const custom = filtersFromLayers(defaults, [
+      'network-cities',
+      'network-facilities',
+    ])
+    expect(custom.showNetworkCities).toBe(true)
+    expect(custom.showNetworkFacilities).toBe(true)
+    expect(custom.showNetworkCityBoundaries).toBe(false)
+    expect(custom.showNetworkIxps).toBe(false)
+    expect(layersFromFilters(custom)).toEqual([
+      'network-cities',
+      'network-facilities',
+    ])
+
+    const built = buildMapSearch(parsed.value)
+    expect(built.toString()).toContain(
+      'layers=network-cities%2Cnetwork-city-boundaries%2Cnetwork-facilities%2Cnetwork-ixps',
+    )
+    expect(parseMapSearch(built.toString()).value.layers).toEqual(
+      parsed.value.layers,
+    )
+
+    const shared = defaultMapLayersWith(
+      'network-facilities',
+      'network-cities',
+    )
+    expect(shared).toContain('network-cities')
+    expect(shared).toContain('network-facilities')
+    expect(shared).not.toContain('network-ixps')
+    expect(shared).not.toContain('network-city-boundaries')
+  })
+
   it('builds canonical content-page layer sets from defaults plus requested layers', () => {
     const defaults = layersFromFilters(createDefaultMapFilters())
 
