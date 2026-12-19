@@ -100,7 +100,10 @@ DECLARE
         'cell_sites',
         'bts_sites', 'bts_site_members', 'bts_site_aliases',
         'geo_countries', 'network_cities', 'network_city_external_refs',
-        'network_city_boundaries'
+        'network_city_boundaries',
+        'network_operators', 'network_facilities', 'network_ixps',
+        'network_facility_operators', 'network_ixp_members',
+        'network_ixp_facilities', 'network_import_runs'
     ];
     watchdog_dml_tables text[] := ARRAY[
         'watchdogs', 'alert_events', 'alert_scan_state'
@@ -145,7 +148,10 @@ DECLARE
     api_read_only_tables text[] := ARRAY[
         'bts_site_aliases', 'bts_site_events', 'backup_runs',
         'geo_countries', 'network_cities', 'network_city_external_refs',
-        'network_city_boundaries'
+        'network_city_boundaries',
+        'network_operators', 'network_facilities', 'network_ixps',
+        'network_facility_operators', 'network_ixp_members',
+        'network_ixp_facilities', 'network_import_runs'
     ];
     -- 0052 append-only audit log: rf_api may SELECT and INSERT only, never
     -- UPDATE/DELETE/TRUNCATE.

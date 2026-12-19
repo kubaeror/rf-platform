@@ -252,6 +252,55 @@ REVOKE ALL ON TABLE
     network_city_external_refs,
     network_city_boundaries
 FROM rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0062 network operators, facilities, IXPs, presence relations, and import
+-- audit runs are owner/CLI-written read-only reference tables. The generic
+-- rf_api DML loop above is narrowed to SELECT only; rf_backup gets SELECT;
+-- every other service role and PUBLIC are explicitly denied.
+REVOKE ALL ON TABLE
+    network_operators,
+    network_facilities,
+    network_ixps,
+    network_facility_operators,
+    network_ixp_members,
+    network_ixp_facilities,
+    network_import_runs
+FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE
+    network_operators,
+    network_facilities,
+    network_ixps,
+    network_facility_operators,
+    network_ixp_members,
+    network_ixp_facilities,
+    network_import_runs
+FROM rf_api;
+GRANT SELECT ON TABLE
+    network_operators,
+    network_facilities,
+    network_ixps,
+    network_facility_operators,
+    network_ixp_members,
+    network_ixp_facilities,
+    network_import_runs
+TO rf_api;
+GRANT SELECT ON TABLE
+    network_operators,
+    network_facilities,
+    network_ixps,
+    network_facility_operators,
+    network_ixp_members,
+    network_ixp_facilities,
+    network_import_runs
+TO rf_backup;
+REVOKE ALL ON TABLE
+    network_operators,
+    network_facilities,
+    network_ixps,
+    network_facility_operators,
+    network_ixp_members,
+    network_ixp_facilities,
+    network_import_runs
+FROM rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
 -- D12 admin MNC aliases are the opposite: the API owns the admin CRUD. The
 -- generic loop above already grants rf_api SELECT/INSERT/UPDATE/DELETE; the
 -- matcher only reads the table (see its grant list below). The D01 admin

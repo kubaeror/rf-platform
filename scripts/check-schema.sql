@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0061_network_cities.sql.
+-- 0062_network_facilities.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -8758,13 +8758,13 @@ BEGIN
         RAISE EXCEPTION 'the BTS_MATCH source_freshness seed is missing';
     END IF;
 
-    IF (SELECT count(*) FROM source_catalog) <> 50 THEN
-        RAISE EXCEPTION 'expected 50 source_catalog rows, found %',
+    IF (SELECT count(*) FROM source_catalog) <> 54 THEN
+        RAISE EXCEPTION 'expected 54 source_catalog rows, found %',
             (SELECT count(*) FROM source_catalog);
     END IF;
 
-    IF (SELECT count(*) FROM worker_catalog) <> 39 THEN
-        RAISE EXCEPTION 'expected 39 worker_catalog rows, found %',
+    IF (SELECT count(*) FROM worker_catalog) <> 40 THEN
+        RAISE EXCEPTION 'expected 40 worker_catalog rows, found %',
             (SELECT count(*) FROM worker_catalog);
     END IF;
 END
@@ -10840,6 +10840,717 @@ BEGIN
     END IF;
     IF EXISTS (SELECT 1 FROM geo_countries WHERE NOT in_scope) THEN
         RAISE EXCEPTION 'all migration 0061 geo_countries seeds must be in_scope';
+    END IF;
+END
+$$;
+
+-- 0062 network operators, facilities, IXPs, presence relations, import audit
+-- runs, and open/conditional source seeds. Pinned tables, columns, geometry,
+-- checks, foreign keys, indexes, triggers, seeds, and forbidden-column absence
+-- are asserted here.
+DO $$
+DECLARE
+    tbl text;
+    expected text[] := ARRAY[
+        'network_operators', 'network_facilities', 'network_ixps',
+        'network_facility_operators', 'network_ixp_members',
+        'network_ixp_facilities', 'network_import_runs'
+    ];
+BEGIN
+    FOREACH tbl IN ARRAY expected LOOP
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'network_operators:id:bigint:NO',
+        'network_operators:source_key:text:NO',
+        'network_operators:external_id:text:NO',
+        'network_operators:name:text:NO',
+        'network_operators:normalized_name:text:NO',
+        'network_operators:asn:bigint:YES',
+        'network_operators:operator_type:text:NO',
+        'network_operators:country_code:character:YES',
+        'network_operators:info_traffic:text:YES',
+        'network_operators:info_scope:text:YES',
+        'network_operators:info_types:ARRAY:NO',
+        'network_operators:info_prefixes4:integer:YES',
+        'network_operators:info_prefixes6:integer:YES',
+        'network_operators:fetched_at:timestamp with time zone:NO',
+        'network_operators:active:boolean:NO',
+        'network_operators:created_at:timestamp with time zone:NO',
+        'network_operators:updated_at:timestamp with time zone:NO',
+        'network_facilities:id:bigint:NO',
+        'network_facilities:source_key:text:NO',
+        'network_facilities:external_id:text:NO',
+        'network_facilities:name:text:NO',
+        'network_facilities:operator_id:bigint:YES',
+        'network_facilities:city_id:bigint:YES',
+        'network_facilities:city_name:text:YES',
+        'network_facilities:country_code:character:YES',
+        'network_facilities:facility_type:text:NO',
+        'network_facilities:location_precision:text:NO',
+        'network_facilities:status:text:NO',
+        'network_facilities:net_count:integer:YES',
+        'network_facilities:ix_count:integer:YES',
+        'network_facilities:carrier_count:integer:YES',
+        'network_facilities:fetched_at:timestamp with time zone:NO',
+        'network_facilities:active:boolean:NO',
+        'network_facilities:created_at:timestamp with time zone:NO',
+        'network_facilities:updated_at:timestamp with time zone:NO',
+        'network_ixps:id:bigint:NO',
+        'network_ixps:source_key:text:NO',
+        'network_ixps:external_id:text:NO',
+        'network_ixps:name:text:NO',
+        'network_ixps:operator_id:bigint:YES',
+        'network_ixps:city_id:bigint:YES',
+        'network_ixps:city_name:text:YES',
+        'network_ixps:country_code:character:YES',
+        'network_ixps:location_precision:text:NO',
+        'network_ixps:status:text:NO',
+        'network_ixps:net_count:integer:YES',
+        'network_ixps:fac_count:integer:YES',
+        'network_ixps:fetched_at:timestamp with time zone:NO',
+        'network_ixps:active:boolean:NO',
+        'network_ixps:created_at:timestamp with time zone:NO',
+        'network_ixps:updated_at:timestamp with time zone:NO',
+        'network_facility_operators:facility_id:bigint:NO',
+        'network_facility_operators:operator_id:bigint:NO',
+        'network_facility_operators:role:text:NO',
+        'network_facility_operators:source_key:text:NO',
+        'network_facility_operators:fetched_at:timestamp with time zone:NO',
+        'network_facility_operators:active:boolean:NO',
+        'network_ixp_members:ixp_id:bigint:NO',
+        'network_ixp_members:operator_id:bigint:NO',
+        'network_ixp_members:source_key:text:NO',
+        'network_ixp_members:port_count:integer:NO',
+        'network_ixp_members:operational_port_count:integer:NO',
+        'network_ixp_members:rs_peer_port_count:integer:NO',
+        'network_ixp_members:declared_speed_mbps:bigint:NO',
+        'network_ixp_members:operational_speed_mbps:bigint:NO',
+        'network_ixp_members:fetched_at:timestamp with time zone:NO',
+        'network_ixp_members:active:boolean:NO',
+        'network_ixp_facilities:ixp_id:bigint:NO',
+        'network_ixp_facilities:facility_id:bigint:NO',
+        'network_ixp_facilities:source_key:text:NO',
+        'network_ixp_facilities:fetched_at:timestamp with time zone:NO',
+        'network_ixp_facilities:active:boolean:NO',
+        'network_import_runs:id:bigint:NO',
+        'network_import_runs:source_key:text:NO',
+        'network_import_runs:import_kind:text:NO',
+        'network_import_runs:dataset_name:text:NO',
+        'network_import_runs:dataset_version:text:YES',
+        'network_import_runs:file_sha256:character:YES',
+        'network_import_runs:record_counts:jsonb:NO',
+        'network_import_runs:status:text:NO',
+        'network_import_runs:error:text:YES',
+        'network_import_runs:started_at:timestamp with time zone:NO',
+        'network_import_runs:finished_at:timestamp with time zone:YES',
+        'network_import_runs:created_at:timestamp with time zone:NO'
+    ];
+    tbl text;
+    col text;
+    expected_type text;
+    expected_nullable text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        col := split_part(spec, ':', 2);
+        expected_type := split_part(spec, ':', 3);
+        expected_nullable := split_part(spec, ':', 4);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public'
+              AND c.table_name = tbl
+              AND c.column_name = col
+              AND c.data_type = expected_type
+              AND c.is_nullable = expected_nullable
+        ) THEN
+            RAISE EXCEPTION '%.% must be % nullable=%',
+                tbl, col, expected_type, expected_nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_import_runs'
+          AND column_name = 'file_sha256' AND character_maximum_length = 64
+    ) THEN
+        RAISE EXCEPTION 'network_import_runs.file_sha256 must be char(64)';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_operators'
+          AND column_name = 'info_types' AND udt_name = '_text'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_facilities'
+          AND column_name = 'location' AND udt_name = 'geography'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_ixps'
+          AND column_name = 'location' AND udt_name = 'geography'
+    ) THEN
+        RAISE EXCEPTION 'network tables must use text[] info_types and geography locations';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_operators'
+          AND column_name = 'info_types' AND column_default ILIKE '''{}''::text[]'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_import_runs'
+          AND column_name = 'record_counts' AND column_default ILIKE '''{}''::jsonb'
+    ) THEN
+        RAISE EXCEPTION 'network info_types/record_counts must default to empty arrays/objects';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_ixp_members'
+          AND column_name = 'port_count' AND column_default = '0'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_ixp_members'
+          AND column_name = 'operational_port_count' AND column_default = '0'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_ixp_members'
+          AND column_name = 'rs_peer_port_count' AND column_default = '0'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_ixp_members'
+          AND column_name = 'declared_speed_mbps' AND column_default = '0'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_ixp_members'
+          AND column_name = 'operational_speed_mbps' AND column_default = '0'
+    ) THEN
+        RAISE EXCEPTION 'network_ixp_members aggregate counters must default to 0';
+    END IF;
+    IF EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name IN ('network_facilities', 'network_ixps', 'network_ixp_members')
+          AND column_name IN ('email', 'phone', 'raw', 'ipaddr4', 'ipaddr6')
+    ) THEN
+        RAISE EXCEPTION 'network facility/IXP/member tables must not have email/phone/raw/ipaddr columns';
+    END IF;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM geography_columns
+        WHERE f_table_schema = 'public' AND f_table_name = 'network_facilities'
+          AND f_geography_column = 'location'
+          AND srid = 4326 AND type = 'Point'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM geography_columns
+        WHERE f_table_schema = 'public' AND f_table_name = 'network_ixps'
+          AND f_geography_column = 'location'
+          AND srid = 4326 AND type = 'Point'
+    ) THEN
+        RAISE EXCEPTION 'missing geography(Point,4326) location columns on network_facilities/network_ixps';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'network_operators:network_operators_pkey:p:PRIMARY KEY (id)',
+        'network_operators:network_operators_source_external_uq:u:UNIQUE (source_key, external_id)',
+        'network_facilities:network_facilities_pkey:p:PRIMARY KEY (id)',
+        'network_facilities:network_facilities_source_external_uq:u:UNIQUE (source_key, external_id)',
+        'network_ixps:network_ixps_pkey:p:PRIMARY KEY (id)',
+        'network_ixps:network_ixps_source_external_uq:u:UNIQUE (source_key, external_id)',
+        'network_facility_operators:network_facility_operators_pkey:p:PRIMARY KEY (facility_id, operator_id, role, source_key)',
+        'network_ixp_members:network_ixp_members_pkey:p:PRIMARY KEY (ixp_id, operator_id, source_key)',
+        'network_ixp_facilities:network_ixp_facilities_pkey:p:PRIMARY KEY (ixp_id, facility_id, source_key)',
+        'network_import_runs:network_import_runs_pkey:p:PRIMARY KEY (id)'
+    ];
+    tbl text;
+    con text;
+    def text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        def := substr(spec, length(tbl) + length(con) + 5);
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint c
+            WHERE c.conname = con
+              AND c.conrelid = to_regclass(format('public.%I', tbl))
+              AND c.contype = split_part(spec, ':', 3)
+              AND pg_get_constraintdef(c.oid) = def
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must be %', tbl, con, def;
+        END IF;
+    END LOOP;
+
+    FOREACH spec IN ARRAY ARRAY[
+        'network_operators:network_operators_source_key_fkey:source_catalog:a',
+        'network_operators:network_operators_country_code_fkey:geo_countries:a',
+        'network_facilities:network_facilities_source_key_fkey:source_catalog:a',
+        'network_facilities:network_facilities_operator_id_fkey:network_operators:n',
+        'network_facilities:network_facilities_city_id_fkey:network_cities:n',
+        'network_facilities:network_facilities_country_code_fkey:geo_countries:a',
+        'network_ixps:network_ixps_source_key_fkey:source_catalog:a',
+        'network_ixps:network_ixps_operator_id_fkey:network_operators:n',
+        'network_ixps:network_ixps_city_id_fkey:network_cities:n',
+        'network_ixps:network_ixps_country_code_fkey:geo_countries:a',
+        'network_facility_operators:network_facility_operators_facility_id_fkey:network_facilities:c',
+        'network_facility_operators:network_facility_operators_operator_id_fkey:network_operators:c',
+        'network_facility_operators:network_facility_operators_source_key_fkey:source_catalog:a',
+        'network_ixp_members:network_ixp_members_ixp_id_fkey:network_ixps:c',
+        'network_ixp_members:network_ixp_members_operator_id_fkey:network_operators:c',
+        'network_ixp_members:network_ixp_members_source_key_fkey:source_catalog:a',
+        'network_ixp_facilities:network_ixp_facilities_ixp_id_fkey:network_ixps:c',
+        'network_ixp_facilities:network_ixp_facilities_facility_id_fkey:network_facilities:c',
+        'network_ixp_facilities:network_ixp_facilities_source_key_fkey:source_catalog:a',
+        'network_import_runs:network_import_runs_source_key_fkey:source_catalog:a'
+    ] LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND contype = 'f'
+              AND confrelid = to_regclass(format('public.%I', split_part(spec, ':', 3)))
+              AND confdeltype = split_part(spec, ':', 4)
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must reference % with delete action %',
+                tbl, con, split_part(spec, ':', 3), split_part(spec, ':', 4);
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'network_operators:network_operators_operator_type_chk:CARRIER,FACILITY_OPERATOR,ISP,IXP,NETWORK,OTHER',
+        'network_operators:network_operators_info_traffic_chk:0-20Mbps,20-100Mbps,100-1000Mbps,1-5Gbps,5-10Gbps,10-20Gbps,20-50Gbps,50-100Gbps,100-200Gbps,200-300Gbps,300-500Gbps,500-1000Gbps,1-5Tbps,5-10Tbps,10-20Tbps,20-50Tbps,50-100Tbps,100+Tbps',
+        'network_operators:network_operators_info_scope_chk:Global,Regional,Europe,Africa,Asia Pacific,Australia,Middle East,North America,South America,Not Disclosed',
+        'network_facilities:network_facilities_facility_type_chk:DATACENTER,COLOCATION,IXP_FACILITY,OTHER',
+        'network_facilities:network_facilities_location_precision_chk:EXACT_PUBLIC,CITY,UNKNOWN',
+        'network_facilities:network_facilities_status_chk:ACTIVE,PLANNED,DECOMMISSIONED,UNKNOWN',
+        'network_ixps:network_ixps_location_precision_chk:EXACT_PUBLIC,CITY,UNKNOWN',
+        'network_ixps:network_ixps_status_chk:ACTIVE,PLANNED,DECOMMISSIONED,UNKNOWN',
+        'network_facility_operators:network_facility_operators_role_chk:NETWORK,CARRIER,IXP',
+        'network_import_runs:network_import_runs_import_kind_chk:CITIES,BOUNDARIES,FACILITIES,ROUTES,LANDINGS,PERFORMANCE',
+        'network_import_runs:network_import_runs_status_chk:RUNNING,SUCCEEDED,FAILED'
+    ];
+    tbl text;
+    con text;
+    expected_labels text[];
+BEGIN
+    -- Compare label arrays after sorting both sides in the database so the
+    -- closure check does not depend on migration ordering or collation.
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        expected_labels := string_to_array(split_part(spec, ':', 3), ',');
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint c
+            WHERE c.conname = con
+              AND c.conrelid = to_regclass(format('public.%I', tbl))
+              AND c.contype = 'c'
+              AND (
+                  SELECT array_agg(m[1] ORDER BY m[1])
+                  FROM regexp_matches(pg_get_constraintdef(c.oid), '''([^'']+)''', 'g') AS m
+              ) = (
+                  SELECT array_agg(label ORDER BY label)
+                  FROM unnest(expected_labels) AS label
+              )
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must allow exactly %', tbl, con, expected_labels;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_operators_name_chk'
+          AND c.conrelid = to_regclass('public.network_operators')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%btrim(name)%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_operators_asn_chk'
+          AND c.conrelid = to_regclass('public.network_operators')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%4294967295%'
+          AND pg_get_constraintdef(c.oid) ILIKE '%1%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_operators_info_types_chk'
+          AND c.conrelid = to_regclass('public.network_operators')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%cardinality(info_types)%'
+          AND pg_get_constraintdef(c.oid) ILIKE '%Route Collector%'
+          AND pg_get_constraintdef(c.oid) ILIKE '%Government%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_operators_info_prefixes4_chk'
+          AND c.conrelid = to_regclass('public.network_operators')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%info_prefixes4 >= 0%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_operators_info_prefixes6_chk'
+          AND c.conrelid = to_regclass('public.network_operators')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%info_prefixes6 >= 0%'
+    ) THEN
+        RAISE EXCEPTION 'network_operators check constraints are incomplete';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_facilities_name_chk'
+          AND c.conrelid = to_regclass('public.network_facilities')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%btrim(name)%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_facilities_net_count_chk'
+          AND c.conrelid = to_regclass('public.network_facilities')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%net_count >= 0%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_facilities_ix_count_chk'
+          AND c.conrelid = to_regclass('public.network_facilities')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%ix_count >= 0%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_facilities_carrier_count_chk'
+          AND c.conrelid = to_regclass('public.network_facilities')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%carrier_count >= 0%'
+    ) THEN
+        RAISE EXCEPTION 'network_facilities count/name checks are incomplete';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_ixps_name_chk'
+          AND c.conrelid = to_regclass('public.network_ixps')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%btrim(name)%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_ixps_net_count_chk'
+          AND c.conrelid = to_regclass('public.network_ixps')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%net_count >= 0%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_ixps_fac_count_chk'
+          AND c.conrelid = to_regclass('public.network_ixps')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%fac_count >= 0%'
+    ) THEN
+        RAISE EXCEPTION 'network_ixps count/name checks are incomplete';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_ixp_members_port_count_chk'
+          AND c.conrelid = to_regclass('public.network_ixp_members')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%port_count >= 0%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_ixp_members_operational_port_count_chk'
+          AND c.conrelid = to_regclass('public.network_ixp_members')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%operational_port_count >= 0%'
+          AND pg_get_constraintdef(c.oid) ILIKE '%operational_port_count <= port_count%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_ixp_members_rs_peer_port_count_chk'
+          AND c.conrelid = to_regclass('public.network_ixp_members')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%rs_peer_port_count >= 0%'
+          AND pg_get_constraintdef(c.oid) ILIKE '%rs_peer_port_count <= port_count%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_ixp_members_declared_speed_mbps_chk'
+          AND c.conrelid = to_regclass('public.network_ixp_members')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%declared_speed_mbps >= 0%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_ixp_members_operational_speed_mbps_chk'
+          AND c.conrelid = to_regclass('public.network_ixp_members')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%operational_speed_mbps >= 0%'
+          AND pg_get_constraintdef(c.oid) ILIKE '%operational_speed_mbps <= declared_speed_mbps%'
+    ) THEN
+        RAISE EXCEPTION 'network_ixp_members invariant checks are incomplete';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_import_runs_record_counts_chk'
+          AND c.conrelid = to_regclass('public.network_import_runs')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) ILIKE '%jsonb_typeof(record_counts)%'
+          AND pg_get_constraintdef(c.oid) ILIKE '%object%'
+    ) THEN
+        RAISE EXCEPTION 'network_import_runs record_counts must enforce a jsonb object';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'network_operators_normalized_idx:network_operators:btree:normalized_name',
+        'network_operators_asn_idx:network_operators:btree:asn',
+        'network_operators_country_idx:network_operators:btree:country_code',
+        'network_operators_type_idx:network_operators:btree:operator_type',
+        'network_operators_info_types_gin:network_operators:gin:info_types',
+        'network_operators_info_traffic_idx:network_operators:btree:info_traffic',
+        'network_facilities_location_gist:network_facilities:gist:location',
+        'network_facilities_country_idx:network_facilities:btree:country_code',
+        'network_facilities_source_idx:network_facilities:btree:source_key',
+        'network_facilities_city_idx:network_facilities:btree:city_id',
+        'network_facilities_status_idx:network_facilities:btree:status',
+        'network_ixps_location_gist:network_ixps:gist:location',
+        'network_ixps_country_idx:network_ixps:btree:country_code',
+        'network_ixps_source_idx:network_ixps:btree:source_key',
+        'network_ixps_city_idx:network_ixps:btree:city_id',
+        'network_ixps_status_idx:network_ixps:btree:status',
+        'network_facility_operators_operator_idx:network_facility_operators:btree:operator_id',
+        'network_ixp_members_operator_idx:network_ixp_members:btree:operator_id',
+        'network_ixp_facilities_facility_idx:network_ixp_facilities:btree:facility_id',
+        'network_import_runs_source_started_idx:network_import_runs:btree:source_key'
+    ];
+    idx text;
+    tbl text;
+    method text;
+    first_col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        idx := split_part(spec, ':', 1);
+        tbl := split_part(spec, ':', 2);
+        method := split_part(spec, ':', 3);
+        first_col := split_part(spec, ':', 4);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = method
+              AND i.indisvalid
+              AND pg_get_indexdef(i.indexrelid, 1, true) = first_col
+        ) THEN
+            RAISE EXCEPTION 'missing % index % on public.% (%)',
+                method, idx, tbl, first_col;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'network_operators_asn_idx'
+          AND tc.relname = 'network_operators'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND i.indpred IS NOT NULL
+          AND pg_get_expr(i.indpred, i.indrelid) ILIKE '%asn IS NOT NULL%'
+    ) THEN
+        RAISE EXCEPTION 'network_operators_asn_idx must be partial WHERE asn IS NOT NULL';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'network_import_runs_source_started_idx'
+          AND tc.relname = 'network_import_runs'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid AND i.indnkeyatts = 2
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'source_key'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'started_at'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%started_at DESC%'
+    ) THEN
+        RAISE EXCEPTION 'network_import_runs_source_started_idx must be (source_key, started_at DESC)';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'network_operators:network_operators_set_updated_at',
+        'network_facilities:network_facilities_set_updated_at',
+        'network_ixps:network_ixps_set_updated_at'
+    ];
+    tbl text;
+    trg text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        trg := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_trigger t
+            WHERE t.tgname = trg
+              AND t.tgrelid = to_regclass(format('public.%I', tbl))
+              AND NOT t.tgisinternal
+              AND t.tgfoid = 'public.set_updated_at()'::regprocedure
+              AND (t.tgtype & 1) = 1
+              AND (t.tgtype & 2) = 2
+              AND (t.tgtype & 16) = 16
+        ) THEN
+            RAISE EXCEPTION 'missing BEFORE UPDATE trigger % on public.%', trg, tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    seed record;
+BEGIN
+    FOR seed IN
+        SELECT *
+        FROM (VALUES
+            (
+                'GEONAMES', 'GeoNames', 'NETWORK_INFRA', 'CC BY 4.0',
+                '© GeoNames (https://www.geonames.org/)', true, 'FREE_NO_KEY',
+                true, 'https://www.geonames.org/', 'approved', false,
+                'WEEKLY', 3600, 4, 1209600, 'MEDIUM'
+            ),
+            (
+                'GHSL_UCDB', 'GHSL Urban Centre Database R2024A',
+                'NETWORK_INFRA', 'CC BY 4.0',
+                '© European Union, Joint Research Centre — GHSL Urban Centre Database R2024A (CC BY 4.0)',
+                true, 'FREE_NO_KEY', true,
+                'https://ghsl.jrc.ec.europa.eu/ghs_ucdb_2024.php',
+                'approved', false, 'YEARLY', 2592000, 1, 31536000, 'HIGH'
+            ),
+            (
+                'EUROSTAT_GISCO', 'Eurostat GISCO statistical units',
+                'NETWORK_INFRA',
+                'Eurostat/GISCO non-commercial use (© EuroGeographics for the administrative boundaries)',
+                '© EuroGeographics for the administrative boundaries; Eurostat/GISCO',
+                true, 'FREE_NO_KEY', true,
+                'https://ec.europa.eu/eurostat/web/gisco/geodata/statistical-units',
+                'approved', false, 'YEARLY', 2592000, 1, 31536000, 'HIGH'
+            ),
+            (
+                'WIKIDATA', 'Wikidata', 'NETWORK_INFRA', 'CC0 1.0',
+                'Wikidata (https://www.wikidata.org/)', true, 'FREE_NO_KEY',
+                true, 'https://www.wikidata.org/wiki/Wikidata:Licensing',
+                'approved', false, 'WEEKLY', 3600, 4, 1209600, 'MEDIUM'
+            )
+        ) AS e (
+            key, name, category, license, attribution, enabled, auth_mode,
+            key_free, terms_url, license_status, consent_required,
+            data_freshness, refresh_interval_secs, daily_budget,
+            stale_after_secs, confidence
+        )
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM source_catalog s
+            WHERE s.key = seed.key
+              AND s.name = seed.name
+              AND s.category = seed.category
+              AND s.license IS NOT DISTINCT FROM seed.license
+              AND s.attribution IS NOT DISTINCT FROM seed.attribution
+              AND s.enabled = seed.enabled
+              AND s.auth_mode = seed.auth_mode
+              AND s.key_free = seed.key_free
+              AND s.terms_url IS NOT DISTINCT FROM seed.terms_url
+              AND s.license_status = seed.license_status
+              AND s.consent_required = seed.consent_required
+              AND s.data_freshness = seed.data_freshness
+              AND s.refresh_interval_secs = seed.refresh_interval_secs
+              AND s.daily_budget = seed.daily_budget
+              AND s.stale_after_secs = seed.stale_after_secs
+              AND s.confidence = seed.confidence
+        ) THEN
+            RAISE EXCEPTION 'network source seed % is incomplete', seed.key;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM source_catalog
+        WHERE key = 'EUROSTAT_GISCO'
+          AND privacy_review ILIKE '%niekomercyjny%'
+          AND privacy_review ILIKE '%EuroGeographics%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM source_catalog
+        WHERE key = 'WIKIDATA' AND privacy_review ILIKE '%CC0%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM source_catalog
+        WHERE key = 'GEONAMES' AND privacy_review ILIKE '%bez nazw użytkowników%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM source_catalog
+        WHERE key = 'GHSL_UCDB' AND privacy_review ILIKE '%zagregowane%'
+    ) THEN
+        RAISE EXCEPTION 'network source privacy reviews do not match migration 0062';
+    END IF;
+
+    IF (SELECT count(*) FROM source_catalog WHERE category = 'NETWORK_INFRA') <> 5 THEN
+        RAISE EXCEPTION 'Wave 6 must seed exactly five NETWORK_INFRA sources (no restored research seeds)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM worker_catalog
+        WHERE worker = 'geonames-cities-europe'
+          AND source_key = 'GEONAMES'
+          AND category = 'NETWORK_INFRA'
+          AND data_category = 'NETWORK_CITIES'
+          AND worker_kind = 'FETCH_SYNC'
+          AND fetch_mode = 'HTTP_ZIP'
+          AND deployment_kind = 'service'
+          AND health_mode = 'interval'
+          AND endpoint = 'https://download.geonames.org/export/dump/cities15000.zip'
+          AND schedule = '604800s'
+          AND priority = 60
+          AND enabled = true
+          AND needs_network = true
+          AND needs_secrets = false
+          AND secret_env_prefix IS NULL
+          AND retention_days = 3650
+    ) THEN
+        RAISE EXCEPTION 'geonames-cities-europe worker seed does not match migration 0062';
+    END IF;
+
+    IF (SELECT count(*) FROM source_freshness WHERE
+        (source_key, data_freshness) IN (
+            ('GEONAMES', 'WEEKLY'),
+            ('GHSL_UCDB', 'YEARLY'),
+            ('EUROSTAT_GISCO', 'YEARLY'),
+            ('WIKIDATA', 'WEEKLY')
+        )) <> 4 THEN
+        RAISE EXCEPTION 'one or more network source_freshness seeds are missing';
     END IF;
 END
 $$;

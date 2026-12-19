@@ -3108,4 +3108,242 @@ BEGIN
   END;
 END $$;
 
+-- 0062 network operators/facilities/IXPs/members/import audit: valid inserts,
+-- ASN/info allowlists, member count/speed invariants, IXP-facility PK, and
+-- import_kind allowlist including PERFORMANCE.
+DO $$
+DECLARE
+  v_operator_id bigint;
+  v_facility_id bigint;
+  v_ixp_id bigint;
+BEGIN
+  INSERT INTO network_operators (
+      source_key, external_id, name, normalized_name, asn, operator_type,
+      country_code, info_traffic, info_scope, info_types,
+      info_prefixes4, info_prefixes6
+  ) VALUES (
+      'PEERINGDB', 'net:check-64500', 'Test Network', 'test network', 64500,
+      'NETWORK', 'PL', '1-5Gbps', 'Europe', ARRAY['NSP'], 100, 20
+  )
+  RETURNING id INTO v_operator_id;
+
+  BEGIN
+    INSERT INTO network_operators (
+        source_key, external_id, name, normalized_name, asn, operator_type
+    ) VALUES (
+        'PEERINGDB', 'net:check-asn-zero', 'Bad ASN', 'bad asn', 0, 'NETWORK'
+    );
+    RAISE EXCEPTION 'network_operators.asn = 0 accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_operators (
+        source_key, external_id, name, normalized_name, operator_type,
+        info_traffic
+    ) VALUES (
+        'PEERINGDB', 'net:check-traffic', 'Bad Traffic', 'bad traffic',
+        'NETWORK', 'Not-A-Traffic-Class'
+    );
+    RAISE EXCEPTION 'network_operators.info_traffic outside allowlist accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_operators (
+        source_key, external_id, name, normalized_name, operator_type,
+        info_scope
+    ) VALUES (
+        'PEERINGDB', 'net:check-scope', 'Bad Scope', 'bad scope',
+        'NETWORK', 'Mars'
+    );
+    RAISE EXCEPTION 'network_operators.info_scope = Mars accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_operators (
+        source_key, external_id, name, normalized_name, operator_type,
+        info_types
+    ) VALUES (
+        'PEERINGDB', 'net:check-types-unknown', 'Bad Types', 'bad types',
+        'NETWORK', ARRAY['NSP', 'Bogus']
+    );
+    RAISE EXCEPTION 'network_operators.info_types outside allowlist accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_operators (
+        source_key, external_id, name, normalized_name, operator_type,
+        info_types
+    ) VALUES (
+        'PEERINGDB', 'net:check-types-limit', 'Too Many Types', 'too many types',
+        'NETWORK', ARRAY['NSP','NSP','NSP','NSP','NSP','NSP','NSP','NSP','NSP','NSP','NSP']
+    );
+    RAISE EXCEPTION 'network_operators.info_types with >10 entries accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_operators (
+        source_key, external_id, name, normalized_name, operator_type,
+        info_prefixes4
+    ) VALUES (
+        'PEERINGDB', 'net:check-prefixes4', 'Bad Prefixes4', 'bad prefixes4',
+        'NETWORK', -1
+    );
+    RAISE EXCEPTION 'negative network_operators.info_prefixes4 accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_facilities (
+      source_key, external_id, name, facility_type, country_code,
+      location_precision, status, net_count, ix_count, carrier_count
+  ) VALUES (
+      'PEERINGDB', 'fac:check-datacenter', 'Check Data Center', 'DATACENTER',
+      'PL', 'EXACT_PUBLIC', 'ACTIVE', 3, 1, 2
+  )
+  RETURNING id INTO v_facility_id;
+
+  IF v_facility_id IS NULL THEN
+    RAISE EXCEPTION 'valid network_facilities DATACENTER insert returned no id';
+  END IF;
+
+  BEGIN
+    INSERT INTO network_facilities (
+        source_key, external_id, name, facility_type, country_code,
+        location_precision, status
+    ) VALUES (
+        'PEERINGDB', 'fac:check-bad-type', 'Bad Type', 'X', 'PL',
+        'UNKNOWN', 'ACTIVE'
+    );
+    RAISE EXCEPTION 'network_facilities.facility_type X accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_ixps (
+      source_key, external_id, name, country_code, location_precision, status
+  ) VALUES (
+      'PEERINGDB', 'ix:check-ixp', 'Check IXP', 'PL', 'UNKNOWN', 'ACTIVE'
+  )
+  RETURNING id INTO v_ixp_id;
+
+  IF v_ixp_id IS NULL THEN
+    RAISE EXCEPTION 'valid network_ixps insert returned no id';
+  END IF;
+
+  INSERT INTO network_facility_operators (
+      facility_id, operator_id, role, source_key
+  ) VALUES (v_facility_id, v_operator_id, 'NETWORK', 'PEERINGDB');
+
+  INSERT INTO network_ixp_members (
+      ixp_id, operator_id, source_key, port_count, operational_port_count,
+      rs_peer_port_count, declared_speed_mbps, operational_speed_mbps
+  ) VALUES (v_ixp_id, v_operator_id, 'PEERINGDB', 2, 1, 1, 140000, 100000);
+
+  DELETE FROM network_ixp_members
+  WHERE ixp_id = v_ixp_id AND operator_id = v_operator_id
+    AND source_key = 'PEERINGDB';
+
+  BEGIN
+    INSERT INTO network_ixp_members (
+        ixp_id, operator_id, source_key, port_count, operational_port_count,
+        rs_peer_port_count, declared_speed_mbps, operational_speed_mbps
+    ) VALUES (v_ixp_id, v_operator_id, 'PEERINGDB', 2, 3, 0, 0, 0);
+    RAISE EXCEPTION 'operational_port_count > port_count accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_ixp_members (
+        ixp_id, operator_id, source_key, port_count, operational_port_count,
+        rs_peer_port_count, declared_speed_mbps, operational_speed_mbps
+    ) VALUES (v_ixp_id, v_operator_id, 'PEERINGDB', 2, 0, 3, 0, 0);
+    RAISE EXCEPTION 'rs_peer_port_count > port_count accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_ixp_members (
+        ixp_id, operator_id, source_key, port_count, operational_port_count,
+        rs_peer_port_count, declared_speed_mbps, operational_speed_mbps
+    ) VALUES (v_ixp_id, v_operator_id, 'PEERINGDB', 2, 0, 0, 140, 150);
+    RAISE EXCEPTION 'operational_speed_mbps > declared_speed_mbps accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_ixp_members (
+        ixp_id, operator_id, source_key, port_count, operational_port_count,
+        rs_peer_port_count, declared_speed_mbps, operational_speed_mbps
+    ) VALUES (v_ixp_id, v_operator_id, 'PEERINGDB', -1, 0, 0, 0, 0);
+    RAISE EXCEPTION 'negative port_count accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_ixp_members (
+        ixp_id, operator_id, source_key, port_count, operational_port_count,
+        rs_peer_port_count, declared_speed_mbps, operational_speed_mbps
+    ) VALUES (v_ixp_id, v_operator_id, 'PEERINGDB', 2, 0, 0, -1, 0);
+    RAISE EXCEPTION 'negative declared_speed_mbps accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_ixp_facilities (ixp_id, facility_id, source_key)
+  VALUES (v_ixp_id, v_facility_id, 'PEERINGDB');
+
+  BEGIN
+    INSERT INTO network_ixp_facilities (ixp_id, facility_id, source_key)
+    VALUES (v_ixp_id, v_facility_id, 'PEERINGDB');
+    RAISE EXCEPTION 'duplicate network_ixp_facilities PK accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_import_runs (
+        source_key, import_kind, dataset_name, status
+    ) VALUES ('PEERINGDB', 'X', 'bad-kind', 'RUNNING');
+    RAISE EXCEPTION 'network_import_runs.import_kind X accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_import_runs (
+        source_key, import_kind, dataset_name, status
+    ) VALUES ('PEERINGDB', 'FACILITIES', 'bad-status', 'X');
+    RAISE EXCEPTION 'network_import_runs.status X accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_import_runs (
+      source_key, import_kind, dataset_name, status
+  ) VALUES ('PEERINGDB', 'PERFORMANCE', 'check-performance', 'RUNNING');
+
+  IF NOT EXISTS (
+      SELECT 1 FROM network_import_runs
+      WHERE source_key = 'PEERINGDB'
+        AND import_kind = 'PERFORMANCE'
+        AND dataset_name = 'check-performance'
+  ) THEN
+    RAISE EXCEPTION 'network_import_runs PERFORMANCE row not stored';
+  END IF;
+END $$;
+
 ROLLBACK;

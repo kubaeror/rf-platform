@@ -835,3 +835,55 @@ schema:
   columns, constraints, indexes, triggers, geometry types, country seed, and
   rejection of blank city keys, unknown boundary types/countries, and country
   deletes referenced by cities.
+
+## Network operators, facilities, IXP and import audit (migration 0062)
+
+Migration `0062_network_facilities.sql` adds the network-infrastructure
+catalog and audit schema:
+
+- `network_operators` stores allowlisted public operator metadata
+  (`operator_type` allowlist, optional ASN in `1..4294967295`, optional
+  country, and PeeringDB `info_traffic`/`info_scope`/`info_types`/
+  `info_prefixes4`/`info_prefixes6` with exact label allowlists and nonnegative
+  prefix counts; no `info_ratio` or contact columns). Indexes cover
+  `normalized_name`, partial `asn WHERE asn IS NOT NULL`, `country_code`,
+  `operator_type`, GIN `info_types`, and `info_traffic`.
+- `network_facilities` and `network_ixps` store public facility/IXP rows with
+  `facility_type` / `location_precision` / `status` allowlists, optional
+  `geography(Point,4326)` location, source/city/operator links, nullable
+  nonnegative counters, and unique `(source_key, external_id)`. They contain
+  no email, phone, `raw`, `ipaddr4`, `ipaddr6`, address, or contact columns;
+  GiST indexes cover locations and btree indexes cover country/active, source,
+  city, and status. `network_ixp_members` stores PeeringDB self-reported
+  port/speed aggregates (no IP/UUID/raw columns) with checks enforcing
+  nonnegative values, `operational_port_count`/`rs_peer_port_count <=
+  port_count`, and `operational_speed_mbps <= declared_speed_mbps`.
+  `network_facility_operators` and `network_ixp_facilities` record
+  source-scoped presence relations with `(facility_id, operator_id, role,
+  source_key)` and `(ixp_id, facility_id, source_key)` primary keys.
+- `network_import_runs` is the import audit trail with `import_kind` allowlist
+  (`CITIES`, `BOUNDARIES`, `FACILITIES`, `ROUTES`, `LANDINGS`, `PERFORMANCE`),
+  `status` allowlist (`RUNNING`, `SUCCEEDED`, `FAILED`), jsonb object-only
+  `record_counts` defaulting to `{}`, and the `(source_key, started_at DESC)`
+  index. `network_operators`, `network_facilities`, and `network_ixps` use the
+  shared `set_updated_at()` BEFORE UPDATE trigger.
+- Seeds: `GEONAMES`, `GHSL_UCDB`, `EUROSTAT_GISCO`, and `WIKIDATA` are
+  `NETWORK_INFRA` sources with `enabled = true`, `license_status = 'approved'`,
+  `consent_required = false`, exact licence/attribution/terms/privacy-review
+  metadata, and their freshness/refresh/budget/staleness/confidence values
+  (GISCO records its accepted 2026-12-18 non-commercial terms and
+  EuroGeographics attribution). `worker_catalog` gains
+  `geonames-cities-europe` (`GEONAMES`, `NETWORK_INFRA`/`NETWORK_CITIES`,
+  `FETCH_SYNC`/`HTTP_ZIP`, service/interval, the GeoNames `cities15000.zip`
+  endpoint, schedule `604800s`, priority 60, retention 3650 days, no secrets),
+  and `source_freshness` gets the four matching rows idempotently. Restored
+  research-source seeds remain absent until Wave 7 migration 0063.
+- Grants: all seven and the four 0061 tables are owner/CLI-written read-only
+  reference/audit tables. The guarded migration grants `SELECT` only to
+  `rf_api` and `rf_backup`; PUBLIC and `rf_ingestor`, `rf_live`, `rf_watchdog`,
+  `rf_maint`, and `rf_bts_matcher` are explicitly denied. The bootstrap narrows
+  the generic `rf_api` DML loop to `SELECT` on all of them and
+  `check-db-roles.sh` pins them in `api_read_only_tables` and
+  `worker_runtime_tables`. `check-schema.sql` and `check-constraints.sql` pin
+  the tables, columns, constraints, indexes, triggers, geometry, seeds, absence
+  of forbidden columns, and all allowlist/invariant rejections.
