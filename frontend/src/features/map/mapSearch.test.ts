@@ -325,6 +325,62 @@ describe('parseMapSearch / buildMapSearch', () => {
     expect(shared).not.toContain('network-city-boundaries')
   })
 
+  it('round-trips fiber, submarine cable and landing layer keys in canonical order', () => {
+    const defaults = createDefaultMapFilters()
+
+    expect(defaults.showFiberRoutes).toBe(false)
+    expect(defaults.showSubmarineCables).toBe(false)
+    expect(defaults.showSubmarineLandings).toBe(false)
+
+    const parsed = parseMapSearch(
+      '?layers=submarine-landings,submarine-cables,fiber-routes,submarine-cables',
+    )
+    expect(parsed.invalidKeys).toEqual([])
+    expect(parsed.value.layers).toEqual([
+      'fiber-routes',
+      'submarine-cables',
+      'submarine-landings',
+    ])
+
+    const linked = filtersFromLayers(defaults, [
+      'fiber-routes',
+      'submarine-cables',
+      'submarine-landings',
+    ])
+    expect(linked.showFiberRoutes).toBe(true)
+    expect(linked.showSubmarineCables).toBe(true)
+    expect(linked.showSubmarineLandings).toBe(true)
+    expect(layersFromFilters(linked)).toEqual([
+      'fiber-routes',
+      'submarine-cables',
+      'submarine-landings',
+    ])
+
+    const partial = filtersFromLayers(defaults, [
+      'fiber-routes',
+      'submarine-landings',
+    ])
+    expect(partial.showFiberRoutes).toBe(true)
+    expect(partial.showSubmarineCables).toBe(false)
+    expect(partial.showSubmarineLandings).toBe(true)
+
+    const built = buildMapSearch(parsed.value)
+    expect(built.toString()).toContain(
+      'layers=fiber-routes%2Csubmarine-cables%2Csubmarine-landings',
+    )
+    expect(parseMapSearch(built.toString()).value.layers).toEqual(
+      parsed.value.layers,
+    )
+
+    const shared = defaultMapLayersWith(
+      'submarine-landings',
+      'fiber-routes',
+    )
+    expect(shared).toContain('fiber-routes')
+    expect(shared).toContain('submarine-landings')
+    expect(shared).not.toContain('submarine-cables')
+  })
+
   it('builds canonical content-page layer sets from defaults plus requested layers', () => {
     const defaults = layersFromFilters(createDefaultMapFilters())
 

@@ -86,6 +86,17 @@ import {
   NETWORK_OPERATOR_SOURCE_LINKS,
   NETWORK_WIKIDATA_ATTRIBUTION,
 } from './networkLayers'
+import {
+  OPEN_FIBRE_DATA_ATTRIBUTION_NOTE,
+  ROUTE_EMODNET_ATTRIBUTION,
+  ROUTE_EMODNET_LICENSE,
+  ROUTE_EMODNET_TERMS_URL,
+  ROUTE_OSM_ATTRIBUTION,
+  ROUTE_OSM_URL,
+  ROUTE_WIKIDATA_ATTRIBUTION,
+  ROUTE_WIKIDATA_LICENSE,
+  ROUTE_WIKIDATA_LICENSE_URL,
+} from './routeLayers'
 
 const UKE_URL = 'https://www.uke.gov.pl/'
 const OPENSTREETMAP_COPYRIGHT_URL = 'https://www.openstreetmap.org/copyright'
@@ -507,6 +518,55 @@ export function activeMapAttributions(
           href: NETWORK_GEOGRAPHIC_SOURCE_LINKS.osm,
         },
       ],
+    })
+  }
+
+  const routeLayersActive =
+    filters.showFiberRoutes ||
+    filters.showSubmarineCables ||
+    filters.showSubmarineLandings
+
+  if (current && routeLayersActive) {
+    push({
+      id: 'network-routes-osm',
+      title: 'OpenStreetMap',
+      text: `${ROUTE_OSM_ATTRIBUTION} — trasy światłowodowe i punkty lądowania.`,
+      license: 'ODbL',
+      links: [
+        {
+          label: 'OpenStreetMap — prawa autorskie',
+          href: ROUTE_OSM_URL,
+        },
+      ],
+    })
+    push({
+      id: 'network-routes-emodnet',
+      title: 'EMODnet Human Activities',
+      text: ROUTE_EMODNET_ATTRIBUTION,
+      license: ROUTE_EMODNET_LICENSE,
+      links: [
+        {
+          label: 'EMODnet — warunki korzystania',
+          href: ROUTE_EMODNET_TERMS_URL,
+        },
+      ],
+    })
+    push({
+      id: 'network-routes-wikidata',
+      title: 'Wikidata',
+      text: `${ROUTE_WIKIDATA_ATTRIBUTION}.`,
+      license: ROUTE_WIKIDATA_LICENSE,
+      links: [
+        {
+          label: 'Wikidata — licencja',
+          href: ROUTE_WIKIDATA_LICENSE_URL,
+        },
+      ],
+    })
+    push({
+      id: 'network-routes-open-fibre-data',
+      title: 'OPEN_FIBRE_DATA',
+      text: OPEN_FIBRE_DATA_ATTRIBUTION_NOTE,
     })
   }
 

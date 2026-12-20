@@ -149,4 +149,6 @@ export const SOURCE_IDS = {
   networkCityBoundaries: 'network-city-boundaries',
   networkFacilities: 'network-facilities',
   networkIxps: 'network-ixps',
+  networkRoutes: 'network-routes',
+  networkLandingPoints: 'network-landing-points',
 } as const

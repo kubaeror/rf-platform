@@ -50,6 +50,10 @@ import {
   NETWORK_IXP_RADIUS,
   NETWORK_IXPS_MIN_ZOOM,
 } from './networkLayers'
+import {
+  NETWORK_LANDING_POINTS_MIN_ZOOM,
+  NETWORK_ROUTES_MIN_ZOOM,
+} from './routeLayers'
 import type {
   CurrentTileLayer,
   LiveTileLayer,
@@ -104,6 +108,11 @@ export const LAYER_IDS = {
   networkCityBoundaryLines: 'network-city-boundaries-lines',
   networkFacilityCircles: 'network-facilities-circles',
   networkIxpCircles: 'network-ixps-circles',
+  fiberRouteLines: 'fiber-routes-lines',
+  fiberRouteApproxLines: 'fiber-routes-approx-lines',
+  submarineCableLines: 'submarine-cables-lines',
+  submarineCableApproxLines: 'submarine-cables-approx-lines',
+  submarineLandingCircles: 'submarine-landings-circles',
   cellSiteCircles: 'cell-sites-circles',
   btsSiteCircles: 'bts-sites-circles',
   btsSiteLabels: 'bts-sites-labels',
@@ -198,8 +207,13 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.atlasProbeCircles,
   LAYER_IDS.networkCityBoundaryFill,
   LAYER_IDS.networkCityBoundaryLines,
+  LAYER_IDS.fiberRouteLines,
+  LAYER_IDS.fiberRouteApproxLines,
+  LAYER_IDS.submarineCableLines,
+  LAYER_IDS.submarineCableApproxLines,
   LAYER_IDS.networkCityCircles,
   LAYER_IDS.networkCityLabels,
+  LAYER_IDS.submarineLandingCircles,
   LAYER_IDS.networkFacilityCircles,
   LAYER_IDS.networkIxpCircles,
   LAYER_IDS.cellSiteCircles,
@@ -2053,6 +2067,132 @@ function networkIxpCircleLayer(palette: MapPalette): AddLayerObject {
 }
 
 /**
+ * Wave 7 Europe fiber routes, submarine cables and landing points. All three
+ * sources are current-only and server-gated; exact/source geometry is solid,
+ * city-to-city approximations are dashed, and landing points use a thicker
+ * outline only for EXACT_PUBLIC coordinates.
+ */
+function fiberRouteLineLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.fiberRouteLines,
+    type: 'line',
+    source: SOURCE_IDS.networkRoutes,
+    'source-layer': 'network_routes',
+    minzoom: NETWORK_ROUTES_MIN_ZOOM,
+    filter: [
+      'all',
+      ['==', ['get', 'route_type'], 'TERRESTRIAL_FIBER'],
+      ['==', ['get', 'is_approximate'], false],
+    ],
+    layout: {
+      'line-cap': 'round',
+      'line-join': 'round',
+    },
+    paint: {
+      'line-color': palette.fiberRoute,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 2, 0.75, 8, 2.0],
+      'line-opacity': 0.85,
+    },
+  }
+}
+
+function fiberRouteApproxLineLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.fiberRouteApproxLines,
+    type: 'line',
+    source: SOURCE_IDS.networkRoutes,
+    'source-layer': 'network_routes',
+    minzoom: NETWORK_ROUTES_MIN_ZOOM,
+    filter: [
+      'all',
+      ['==', ['get', 'route_type'], 'TERRESTRIAL_FIBER'],
+      ['==', ['get', 'is_approximate'], true],
+    ],
+    layout: {
+      'line-cap': 'butt',
+      'line-join': 'round',
+    },
+    paint: {
+      'line-color': palette.fiberRoute,
+      'line-width': 1.5,
+      'line-dasharray': [2, 2],
+      'line-opacity': 0.7,
+    },
+  }
+}
+
+function submarineCableLineLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.submarineCableLines,
+    type: 'line',
+    source: SOURCE_IDS.networkRoutes,
+    'source-layer': 'network_routes',
+    minzoom: NETWORK_ROUTES_MIN_ZOOM,
+    filter: [
+      'all',
+      ['==', ['get', 'route_type'], 'SUBMARINE_CABLE'],
+      ['==', ['get', 'is_approximate'], false],
+    ],
+    layout: {
+      'line-cap': 'round',
+      'line-join': 'round',
+    },
+    paint: {
+      'line-color': palette.submarineCable,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 2, 0.9, 8, 2.5],
+      'line-opacity': 0.9,
+    },
+  }
+}
+
+function submarineCableApproxLineLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.submarineCableApproxLines,
+    type: 'line',
+    source: SOURCE_IDS.networkRoutes,
+    'source-layer': 'network_routes',
+    minzoom: NETWORK_ROUTES_MIN_ZOOM,
+    filter: [
+      'all',
+      ['==', ['get', 'route_type'], 'SUBMARINE_CABLE'],
+      ['==', ['get', 'is_approximate'], true],
+    ],
+    layout: {
+      'line-cap': 'butt',
+      'line-join': 'round',
+    },
+    paint: {
+      'line-color': palette.submarineCable,
+      'line-width': 1.8,
+      'line-dasharray': [3, 2],
+      'line-opacity': 0.75,
+    },
+  }
+}
+
+function submarineLandingCircleLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.submarineLandingCircles,
+    type: 'circle',
+    source: SOURCE_IDS.networkLandingPoints,
+    'source-layer': 'network_landing_points',
+    minzoom: NETWORK_LANDING_POINTS_MIN_ZOOM,
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 4, 8, 5],
+      'circle-color': palette.landingPoint,
+      'circle-stroke-width': [
+        'case',
+        ['==', ['get', 'location_precision'], 'EXACT_PUBLIC'],
+        2,
+        1,
+      ] as unknown as ExpressionSpecification,
+      'circle-stroke-color': palette.markerStroke,
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
+/**
  * Phase C14a OpenCelliD cells. The MVT endpoint only answers z >= 10, so the
  * layer is hidden below that zoom instead of drawing overzoomed low-zoom
  * markers. Colours follow the radio legend; the popup carries the estimated
@@ -2505,6 +2645,15 @@ export function layersForTileLayer(
       return [LAYER_IDS.networkFacilityCircles]
     case 'network_ixps':
       return [LAYER_IDS.networkIxpCircles]
+    case 'network_routes':
+      return [
+        LAYER_IDS.fiberRouteLines,
+        LAYER_IDS.fiberRouteApproxLines,
+        LAYER_IDS.submarineCableLines,
+        LAYER_IDS.submarineCableApproxLines,
+      ]
+    case 'network_landing_points':
+      return [LAYER_IDS.submarineLandingCircles]
     case 'cell_sites':
       return [LAYER_IDS.cellSiteCircles]
     case 'satellite_positions':
@@ -2637,6 +2786,15 @@ export function addLayerForTileLayer(
     case 'network_ixps':
       map.addLayer(networkIxpCircleLayer(palette))
       return
+    case 'network_routes':
+      map.addLayer(fiberRouteLineLayer(palette))
+      map.addLayer(fiberRouteApproxLineLayer(palette))
+      map.addLayer(submarineCableLineLayer(palette))
+      map.addLayer(submarineCableApproxLineLayer(palette))
+      return
+    case 'network_landing_points':
+      map.addLayer(submarineLandingCircleLayer(palette))
+      return
     case 'cell_sites':
       map.addLayer(cellSiteCircleLayer(palette))
       return
@@ -2752,8 +2910,10 @@ export function addLayers(
   addLayerForTileLayer(map, 'seabed_habitats', palette)
   addLayerForTileLayer(map, 'human_activities', palette)
   addLayerForTileLayer(map, 'atlas_probes', palette)
-  addLayerForTileLayer(map, 'network_cities', palette)
   addLayerForTileLayer(map, 'network_city_boundaries', palette)
+  addLayerForTileLayer(map, 'network_routes', palette)
+  addLayerForTileLayer(map, 'network_cities', palette)
+  addLayerForTileLayer(map, 'network_landing_points', palette)
   addLayerForTileLayer(map, 'network_facilities', palette)
   addLayerForTileLayer(map, 'network_ixps', palette)
   addLayerForTileLayer(map, 'cell_sites', palette)
@@ -3076,6 +3236,34 @@ export function applyVisibility(
     map,
     LAYER_IDS.networkIxpCircles,
     currentVisible && filters.showNetworkIxps,
+  )
+  const fiberRoutesVisible = currentVisible && filters.showFiberRoutes
+  setLayerVisibility(
+    map,
+    LAYER_IDS.fiberRouteLines,
+    fiberRoutesVisible,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.fiberRouteApproxLines,
+    fiberRoutesVisible,
+  )
+  const submarineCablesVisible =
+    currentVisible && filters.showSubmarineCables
+  setLayerVisibility(
+    map,
+    LAYER_IDS.submarineCableLines,
+    submarineCablesVisible,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.submarineCableApproxLines,
+    submarineCablesVisible,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.submarineLandingCircles,
+    currentVisible && filters.showSubmarineLandings,
   )
   setLayerVisibility(
     map,

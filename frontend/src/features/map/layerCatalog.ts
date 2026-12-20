@@ -33,6 +33,15 @@ import {
   NETWORK_DATA_INCOMPLETE_NOTE,
   NETWORK_LAYER_LABELS,
 } from './networkLayers'
+import {
+  OPEN_FIBRE_DATA_ATTRIBUTION_NOTE,
+  ROUTE_APPROXIMATION_NOTE,
+  ROUTE_LAYER_LABELS,
+} from './routeLayers'
+import {
+  LANDING_PRECISION_NOTE,
+  NETWORK_ROUTES_ATTRIBUTION,
+} from '@/features/network/network'
 
 export type LayerCategoryId =
   | 'connectivity'
@@ -72,7 +81,7 @@ export const LAYER_CATEGORIES: readonly LayerCategory[] = [
 ]
 
 /**
- * Single source of truth for the 40 map layer toggles. The labels are part of
+ * Single source of truth for the 43 map layer toggles. The labels are part of
  * the public accessible surface and must stay stable (Polish).
  */
 export const LAYER_CATALOG: readonly LayerDefinition[] = [
@@ -150,6 +159,36 @@ export const LAYER_CATALOG: readonly LayerDefinition[] = [
     title: `${NETWORK_ATTRIBUTION}. ${NETWORK_NONCOMMERCIAL_NOTE} — ${NETWORK_DATA_INCOMPLETE_NOTE}.`,
     category: 'infrastructure',
     styleLayers: [LAYER_IDS.networkIxpCircles],
+  },
+  {
+    key: 'fiber-routes',
+    filter: 'showFiberRoutes',
+    label: ROUTE_LAYER_LABELS.fiberRoutes,
+    title: `${NETWORK_ROUTES_ATTRIBUTION}. ${ROUTE_APPROXIMATION_NOTE} ${OPEN_FIBRE_DATA_ATTRIBUTION_NOTE}`,
+    category: 'infrastructure',
+    styleLayers: [
+      LAYER_IDS.fiberRouteLines,
+      LAYER_IDS.fiberRouteApproxLines,
+    ],
+  },
+  {
+    key: 'submarine-cables',
+    filter: 'showSubmarineCables',
+    label: ROUTE_LAYER_LABELS.submarineCables,
+    title: `${NETWORK_ROUTES_ATTRIBUTION}. ${ROUTE_APPROXIMATION_NOTE} ${OPEN_FIBRE_DATA_ATTRIBUTION_NOTE}`,
+    category: 'infrastructure',
+    styleLayers: [
+      LAYER_IDS.submarineCableLines,
+      LAYER_IDS.submarineCableApproxLines,
+    ],
+  },
+  {
+    key: 'submarine-landings',
+    filter: 'showSubmarineLandings',
+    label: ROUTE_LAYER_LABELS.submarineLandings,
+    title: `${NETWORK_ROUTES_ATTRIBUTION}. ${LANDING_PRECISION_NOTE} ${ROUTE_APPROXIMATION_NOTE} ${OPEN_FIBRE_DATA_ATTRIBUTION_NOTE}`,
+    category: 'infrastructure',
+    styleLayers: [LAYER_IDS.submarineLandingCircles],
   },
   {
     key: 'repeaters',

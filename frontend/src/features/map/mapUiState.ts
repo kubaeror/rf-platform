@@ -114,6 +114,10 @@ export interface MapFilters {
   showNetworkCityBoundaries: boolean
   showNetworkFacilities: boolean
   showNetworkIxps: boolean
+  /** Wave 7 Europe fiber routes, submarine cables and landing points; default off, current-only. */
+  showFiberRoutes: boolean
+  showSubmarineCables: boolean
+  showSubmarineLandings: boolean
   /** CelesTrak SGP4 positions; default off, current-state only, z >= 4. */
   showSatellitePositions: boolean
   /** Data-independent Maidenhead locator overlay; default off, allowed in as_of. */
@@ -221,6 +225,9 @@ export function createDefaultMapFilters(): MapFilters {
     showNetworkCityBoundaries: false,
     showNetworkFacilities: false,
     showNetworkIxps: false,
+    showFiberRoutes: false,
+    showSubmarineCables: false,
+    showSubmarineLandings: false,
     showSatellitePositions: false,
     showMaidenheadGrid: false,
     showLabels: true,

@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest'
 
 import { formatCount } from '@/lib/format'
 import {
+  APPROXIMATE_ROUTE_WARNING,
   DECLARED_IXP_CAPACITY_NOTE,
+  LANDING_PRECISION_NOTE,
   NETWORK_ATTRIBUTION,
+  ROUTE_CAPACITY_NOTE,
 } from '@/features/network/network'
 
 import { LAYER_IDS } from './mapLayers'
@@ -11,8 +14,13 @@ import {
   buildFeatureDetail,
   buildFeaturePopupHtml,
   buildFeatureSummary,
+  isApproximateFlag,
+  isLandingLayer,
   isNetworkLayer,
+  isRouteLayer,
+  landingDetailRows,
   renderFeaturePopupHtml,
+  routeDetailRows,
   withPopupContextLinks,
 } from './mapFeatureDetails'
 import {
@@ -930,6 +938,226 @@ describe('network feature details', () => {
         [21, 52],
       ).subtitle,
     ).toBe('Aktywne')
+  })
+})
+
+describe('route and landing feature details', () => {
+  const routeProperties = {
+    route_id: 11,
+    segment_id: 22,
+    name: 'Test Fiber A–B',
+    route_type: 'TERRESTRIAL_FIBER',
+    status: 'ACTIVE',
+    cross_border: true,
+    is_approximate: false,
+    geometry_kind: 'SOURCE_GEOMETRY',
+    confidence: 'HIGH',
+    owners: 'Orange; Test Fiber',
+    capacity_gbps: 400,
+    fiber_pairs: 48,
+    raw: 'PRIVATE_RAW',
+    contact_email: 'secret@example.test',
+  }
+
+  it('detects route and landing layers as network layers', () => {
+    for (const layerId of [
+      LAYER_IDS.fiberRouteLines,
+      LAYER_IDS.fiberRouteApproxLines,
+      LAYER_IDS.submarineCableLines,
+      LAYER_IDS.submarineCableApproxLines,
+    ]) {
+      expect(isRouteLayer(layerId), layerId).toBe(true)
+      expect(isNetworkLayer(layerId), layerId).toBe(true)
+    }
+    expect(isRouteLayer(LAYER_IDS.submarineLandingCircles)).toBe(false)
+    expect(isLandingLayer(LAYER_IDS.submarineLandingCircles)).toBe(true)
+    expect(isNetworkLayer(LAYER_IDS.submarineLandingCircles)).toBe(true)
+    expect(isRouteLayer(LAYER_IDS.stationCircles)).toBe(false)
+    expect(isLandingLayer(LAYER_IDS.stationCircles)).toBe(false)
+  })
+
+  it('renders route rows with declared capacity, owners and no raw or contact fields', () => {
+    expect(routeDetailRows(routeProperties)).toEqual([
+      { label: 'Typ', value: 'Światłowód lądowy' },
+      { label: 'Status', value: 'Aktywny' },
+      { label: 'Właściciele', value: 'Orange; Test Fiber' },
+      {
+        label: 'Deklarowana przepustowość (dane źródłowe)',
+        value: `400 Gb/s — ${ROUTE_CAPACITY_NOTE}`,
+      },
+      { label: 'Włókna', value: '48' },
+      { label: 'Przebieg', value: 'Geometria źródłowa' },
+      { label: 'Transgraniczna', value: 'Tak' },
+      { label: 'Dokładność', value: 'Wysoka' },
+    ])
+    expect(detailMap(LAYER_IDS.fiberRouteLines, routeProperties)).toEqual({
+      Typ: 'Światłowód lądowy',
+      Status: 'Aktywny',
+      Właściciele: 'Orange; Test Fiber',
+      'Deklarowana przepustowość (dane źródłowe)': `400 Gb/s — ${ROUTE_CAPACITY_NOTE}`,
+      Włókna: '48',
+      Przebieg: 'Geometria źródłowa',
+      Transgraniczna: 'Tak',
+      Dokładność: 'Wysoka',
+    })
+
+    const missing = detailMap(LAYER_IDS.submarineCableLines, {
+      name: 'Test Cable',
+      route_type: 'SUBMARINE_CABLE',
+      status: 'PLANNED',
+      cross_border: false,
+      geometry_kind: 'SIMPLIFIED_GEOMETRY',
+      confidence: 'LOW',
+    })
+    expect(missing).toMatchObject({
+      Typ: 'Kabel podmorski',
+      Status: 'Planowany',
+      Właściciele: 'Brak danych',
+      'Deklarowana przepustowość (dane źródłowe)': `Brak danych — ${ROUTE_CAPACITY_NOTE}`,
+      Włókna: 'Brak danych',
+      Przebieg: 'Geometria uproszczona',
+      Transgraniczna: 'Nie',
+      Dokładność: 'Niska',
+    })
+
+    const html = buildFeaturePopupHtml(
+      LAYER_IDS.fiberRouteLines,
+      routeProperties,
+      { point: { lat: 52.23, lon: 21.01 }, zoom: 6 },
+    )
+    expect(html).toContain('Test Fiber A–B')
+    expect(html).toContain('400 Gb/s')
+    expect(html).toContain(ROUTE_CAPACITY_NOTE)
+    expect(html).not.toContain('PRIVATE_RAW')
+    expect(html).not.toContain('secret@example.test')
+    expect(html).not.toContain('rf-popup__raw')
+    expect(html).not.toContain('href="/network')
+    expect(html).not.toContain(APPROXIMATE_ROUTE_WARNING)
+  })
+
+  it('normalizes approximate flags and shows the route approximation warning', () => {
+    for (const value of [true, 1, 'true']) {
+      expect(isApproximateFlag(value), String(value)).toBe(true)
+    }
+    for (const value of [false, 0, 'false', '0', null, undefined, '']) {
+      expect(isApproximateFlag(value), String(value)).toBe(false)
+    }
+
+    for (const flag of [true, 1, 'true']) {
+      const html = buildFeaturePopupHtml(LAYER_IDS.fiberRouteApproxLines, {
+        ...routeProperties,
+        is_approximate: flag,
+        geometry_kind: 'STRAIGHT_APPROX',
+      })
+      expect(html).toContain(APPROXIMATE_ROUTE_WARNING)
+      expect(html).toContain('Przybliżenie proste (miasto–miasto)')
+    }
+
+    const curved = buildFeaturePopupHtml(
+      LAYER_IDS.submarineCableApproxLines,
+      {
+        ...routeProperties,
+        route_type: 'SUBMARINE_CABLE',
+        is_approximate: true,
+        geometry_kind: 'CURVED_APPROX',
+      },
+    )
+    expect(curved).toContain(APPROXIMATE_ROUTE_WARNING)
+    expect(curved).toContain('Przybliżenie łukowe (miasto–miasto)')
+  })
+
+  it('renders landing rows, precision note and external country safely', () => {
+    const exactProperties = {
+      landing_id: 5,
+      name: 'Test Landing A',
+      scope: 'EUROPE',
+      country_code: 'PL',
+      external_country_code: null,
+      city_name: 'Gdańsk',
+      location_precision: 'EXACT_PUBLIC',
+      status: 'ACTIVE',
+      raw: 'PRIVATE_RAW',
+      contact_email: 'secret@example.test',
+    }
+    expect(landingDetailRows(exactProperties)).toEqual([
+      { label: 'Miasto', value: 'Gdańsk' },
+      { label: 'Kraj', value: 'PL' },
+      { label: 'Precyzja lokalizacji', value: 'Dokładna publiczna' },
+      { label: 'Status', value: 'Aktywny' },
+    ])
+    expect(detailMap(LAYER_IDS.submarineLandingCircles, exactProperties)).toEqual({
+      Miasto: 'Gdańsk',
+      Kraj: 'PL',
+      'Precyzja lokalizacji': 'Dokładna publiczna',
+      Status: 'Aktywny',
+    })
+
+    const exactHtml = buildFeaturePopupHtml(
+      LAYER_IDS.submarineLandingCircles,
+      exactProperties,
+      { point: { lat: 54.35, lon: 18.65 }, zoom: 6 },
+    )
+    expect(exactHtml).toContain('Test Landing A')
+    expect(exactHtml).not.toContain(LANDING_PRECISION_NOTE)
+    expect(exactHtml).not.toContain('PRIVATE_RAW')
+    expect(exactHtml).not.toContain('secret@example.test')
+    expect(exactHtml).not.toContain('rf-popup__raw')
+    expect(exactHtml).not.toContain('href="/network')
+
+    const externalCity = {
+      landing_id: 6,
+      name: 'Test External Landing',
+      scope: 'EXTERNAL',
+      country_code: null,
+      external_country_code: 'US',
+      city_name: null,
+      location_precision: 'CITY',
+      status: 'PLANNED',
+    }
+    expect(detailMap(LAYER_IDS.submarineLandingCircles, externalCity)).toMatchObject({
+      Miasto: '—',
+      Kraj: 'US',
+      'Precyzja lokalizacji': 'Miasto',
+      Status: 'Planowany',
+    })
+    const externalHtml = buildFeaturePopupHtml(
+      LAYER_IDS.submarineLandingCircles,
+      externalCity,
+    )
+    expect(externalHtml).toContain(LANDING_PRECISION_NOTE)
+    expect(externalHtml).not.toContain('EXACT_PUBLIC')
+
+    const unknown = detailMap(LAYER_IDS.submarineLandingCircles, {
+      ...exactProperties,
+      location_precision: 'ALIEN_PRECISION',
+      status: 'ALIEN_STATUS',
+    })
+    expect(unknown['Precyzja lokalizacji']).toBe('Nieznana wartość')
+    expect(unknown.Status).toBe('Nieznana wartość')
+  })
+
+  it('translates unknown route enums to Polish instead of raw codes', () => {
+    const details = detailMap(LAYER_IDS.fiberRouteLines, {
+      name: 'Unknown route',
+      route_type: 'ALIEN_TYPE',
+      status: 'ALIEN_STATUS',
+      geometry_kind: 'ALIEN_GEOMETRY',
+      confidence: 'ALIEN_CONFIDENCE',
+    })
+    expect(details).toMatchObject({
+      Typ: 'Nieznana wartość',
+      Status: 'Nieznana wartość',
+      Przebieg: 'Nieznana wartość',
+      Dokładność: 'Nieznana wartość',
+    })
+    const html = buildFeaturePopupHtml(LAYER_IDS.fiberRouteLines, {
+      name: 'Unknown route',
+      route_type: 'ALIEN_TYPE',
+      status: 'ALIEN_STATUS',
+      geometry_kind: 'ALIEN_GEOMETRY',
+      confidence: 'ALIEN_CONFIDENCE',
+    })
+    expect(html).not.toContain('ALIEN_')
   })
 })
 

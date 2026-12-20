@@ -67,6 +67,10 @@ import {
   networkLayerLegend,
   type NetworkLegendKey,
 } from './networkLayers'
+import {
+  routeLayerLegend,
+  type RouteLegendKey,
+} from './routeLayers'
 import { NETWORK_ATTRIBUTION } from '@/features/network/network'
 
 export interface MapLegendsProps {
@@ -107,7 +111,10 @@ export function hasActiveLegends(
       filters.showNetworkCities ||
       filters.showNetworkCityBoundaries ||
       filters.showNetworkFacilities ||
-      filters.showNetworkIxps,
+      filters.showNetworkIxps ||
+      filters.showFiberRoutes ||
+      filters.showSubmarineCables ||
+      filters.showSubmarineLandings,
   )
 }
 
@@ -141,21 +148,34 @@ function Legend({
 function LegendList({
   items,
 }: {
-  items: readonly { key: string; label: string; swatch: string; shape: 'dot' | 'bar' }[]
+  items: readonly {
+    key: string
+    label: string
+    swatch: string
+    shape: 'dot' | 'bar' | 'dashed'
+  }[]
 }) {
   return (
     <ul className="flex flex-wrap gap-x-3 gap-y-1">
       {items.map((item) => (
         <li key={item.key} className="flex items-center gap-1">
-          <span
-            aria-hidden="true"
-            className={
-              item.shape === 'bar'
-                ? 'inline-block h-0.5 w-4 shrink-0'
-                : 'inline-block size-2 shrink-0 rounded-full'
-            }
-            style={{ backgroundColor: item.swatch }}
-          />
+          {item.shape === 'dashed' ? (
+            <span
+              aria-hidden="true"
+              className="inline-block h-0 w-4 shrink-0 border-t-2 border-dashed"
+              style={{ borderColor: item.swatch }}
+            />
+          ) : (
+            <span
+              aria-hidden="true"
+              className={
+                item.shape === 'bar'
+                  ? 'inline-block h-0.5 w-4 shrink-0'
+                  : 'inline-block size-2 shrink-0 rounded-full'
+              }
+              style={{ backgroundColor: item.swatch }}
+            />
+          )}
           {item.label}
         </li>
       ))}
@@ -337,6 +357,22 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
   const networkLegendSections = networkActive
     ? networkLayerLegend(palette).filter(
         (section) => networkFilters[section.key],
+      )
+    : []
+
+  const routeActive =
+    current &&
+    (filters.showFiberRoutes ||
+      filters.showSubmarineCables ||
+      filters.showSubmarineLandings)
+  const routeFilters: Record<RouteLegendKey, boolean> = {
+    fiberRoutes: filters.showFiberRoutes,
+    submarineCables: filters.showSubmarineCables,
+    submarineLandings: filters.showSubmarineLandings,
+  }
+  const routeLegendSections = routeActive
+    ? routeLayerLegend(palette).filter(
+        (section) => routeFilters[section.key],
       )
     : []
 
@@ -526,6 +562,29 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
           ))}
           <p>{NETWORK_DATA_INCOMPLETE_NOTE}</p>
           <p>{NETWORK_ATTRIBUTION}</p>
+        </Legend>
+      ) : null}
+
+      {routeActive ? (
+        <Legend
+          testId="network-routes-map-legend"
+          title="Światłowody i kable podmorskie"
+        >
+          {routeLegendSections.map((section) => (
+            <div
+              key={section.key}
+              data-testid={section.testId}
+              className="flex min-w-0 flex-col gap-1"
+            >
+              <p className="font-semibold text-foreground">
+                {section.title}
+              </p>
+              <LegendList items={section.items} />
+              {section.notes.map((note) => (
+                <p key={note}>{note}</p>
+              ))}
+            </div>
+          ))}
         </Legend>
       ) : null}
     </div>

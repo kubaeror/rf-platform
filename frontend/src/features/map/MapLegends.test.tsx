@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
+import { APPROXIMATE_ROUTE_WARNING } from '@/features/network/network'
 import { ThemeProvider } from '@/theme/ThemeProvider'
 
 import { hasActiveLegends, MapLegends } from './MapLegends'
@@ -8,6 +9,10 @@ import { createDefaultMapFilters } from './mapUiState'
 import {
   NETWORK_DATA_INCOMPLETE_NOTE,
 } from './networkLayers'
+import {
+  OPEN_FIBRE_DATA_ATTRIBUTION_NOTE,
+  ROUTE_APPROXIMATION_NOTE,
+} from './routeLayers'
 
 function renderLegends(
   filters = createDefaultMapFilters(),
@@ -124,5 +129,66 @@ describe('MapLegends', () => {
     expect(legend).toHaveTextContent(NETWORK_DATA_INCOMPLETE_NOTE)
     expect(legend).toHaveTextContent('GeoNames')
     expect(legend).toHaveTextContent('PeeringDB')
+  })
+
+  it('shows Polish route, cable and landing legends only while active and current', () => {
+    const filters = {
+      ...createDefaultMapFilters(),
+      showFiberRoutes: true,
+      showSubmarineCables: false,
+      showSubmarineLandings: true,
+    }
+
+    expect(hasActiveLegends(filters, null)).toBe(true)
+    expect(hasActiveLegends(filters, '2026-09-30')).toBe(false)
+
+    const { rerender } = renderLegends(filters, null)
+    const legend = screen.getByTestId('network-routes-map-legend')
+    expect(legend.tagName).toBe('DETAILS')
+    const fiber = screen.getByTestId('fiber-routes-legend')
+    expect(fiber).toHaveTextContent('Światłowody lądowe')
+    expect(fiber).toHaveTextContent('Linia ciągła')
+    expect(fiber).toHaveTextContent('Linia przerywana')
+    expect(fiber).toHaveTextContent('przybliżenie miasto–miasto')
+    expect(fiber).toHaveTextContent(ROUTE_APPROXIMATION_NOTE)
+
+    const landings = screen.getByTestId('submarine-landings-legend')
+    expect(landings).toHaveTextContent('Punkty lądowania kabli')
+    expect(landings).toHaveTextContent('Punkt lądowania kabla')
+    expect(landings).toHaveTextContent('Dokładna publiczna')
+    expect(landings).toHaveTextContent('Przybliżona')
+    expect(landings).toHaveTextContent('Miasto')
+    expect(landings).toHaveTextContent('Nieznana')
+    expect(landings).toHaveTextContent('Punkt zewnętrzny — poza Europą')
+    expect(landings).not.toHaveTextContent('EXACT_PUBLIC')
+    expect(landings).not.toHaveTextContent('APPROXIMATE')
+
+    expect(screen.queryByTestId('submarine-cables-legend')).not.toBeInTheDocument()
+    expect(legend).toHaveTextContent('OpenStreetMap')
+    expect(legend).toHaveTextContent('EMODnet')
+    expect(legend).toHaveTextContent('Wikidata')
+    expect(legend).toHaveTextContent(OPEN_FIBRE_DATA_ATTRIBUTION_NOTE)
+
+    rerender(
+      <ThemeProvider>
+        <MapLegends filters={filters} asOf="2026-09-30" />
+      </ThemeProvider>,
+    )
+    expect(
+      screen.queryByTestId('network-routes-map-legend'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('shows the submarine cable legend with dashed approximations when active', () => {
+    const filters = {
+      ...createDefaultMapFilters(),
+      showSubmarineCables: true,
+    }
+    renderLegends(filters, null)
+
+    const cable = screen.getByTestId('submarine-cables-legend')
+    expect(cable).toHaveTextContent('Kable podmorskie')
+    expect(cable).toHaveTextContent('Linia przerywana')
+    expect(cable).toHaveTextContent(APPROXIMATE_ROUTE_WARNING)
   })
 })

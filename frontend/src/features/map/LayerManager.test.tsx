@@ -65,7 +65,7 @@ describe('LayerManager', () => {
         'checkbox',
       ),
     ).toHaveLength(6)
-    expect(screen.getAllByRole('checkbox')).toHaveLength(40)
+    expect(screen.getAllByRole('checkbox')).toHaveLength(43)
     expect(
       screen.getByRole('checkbox', { name: 'Etykiety' }),
     ).toBeChecked()
@@ -116,7 +116,7 @@ describe('LayerManager', () => {
       screen.getByRole('button', { name: 'Wyczyść wyszukiwanie' }),
     )
 
-    expect(screen.getAllByRole('checkbox')).toHaveLength(40)
+    expect(screen.getAllByRole('checkbox')).toHaveLength(43)
   })
 
   it('updates provider filters and active counters when toggles change', async () => {
@@ -324,6 +324,67 @@ describe('LayerManager network layers', () => {
   })
 })
 
+describe('LayerManager route layers', () => {
+  it('shows the three infrastructure toggles with attribution titles and default-off state', async () => {
+    const user = userEvent.setup()
+    render(<LayerManager open onOpenChange={() => {}} />)
+
+    const expected = [
+      ['Światłowody lądowe', 'showFiberRoutes'],
+      ['Kable podmorskie', 'showSubmarineCables'],
+      ['Punkty lądowania kabli', 'showSubmarineLandings'],
+    ] as const
+    const infrastructure = screen.getByRole('group', {
+      name: 'Infrastruktura i sieci',
+    })
+
+    for (const [label, filter] of expected) {
+      const toggle = within(infrastructure).getByRole('checkbox', {
+        name: label,
+      })
+      expect(toggle).not.toBeChecked()
+      expect(toggle).not.toBeDisabled()
+      const title = toggle.getAttribute('title') ?? ''
+      expect(title).toContain('OpenStreetMap')
+      expect(title).toContain('ODbL')
+      expect(title).toContain('EMODnet')
+      expect(title).toContain('CC BY 4.0')
+      expect(title).toContain('Wikidata')
+      expect(title).toContain('CC0')
+      expect(title).toContain('OPEN_FIBRE_DATA')
+      expect(title).toContain('przerywan')
+      expect(getRenderedMapUi().filters[filter]).toBe(false)
+    }
+
+    await user.click(
+      within(infrastructure).getByRole('checkbox', {
+        name: 'Światłowody lądowe',
+      }),
+    )
+    await user.click(
+      within(infrastructure).getByRole('checkbox', {
+        name: 'Kable podmorskie',
+      }),
+    )
+    await user.click(
+      within(infrastructure).getByRole('checkbox', {
+        name: 'Punkty lądowania kabli',
+      }),
+    )
+
+    expect(getRenderedMapUi().filters.showFiberRoutes).toBe(true)
+    expect(getRenderedMapUi().filters.showSubmarineCables).toBe(true)
+    expect(getRenderedMapUi().filters.showSubmarineLandings).toBe(true)
+    expect(screen.getByTestId('layer-manager-active-count')).toHaveTextContent(
+      'Aktywne: 16',
+    )
+    expect(screen.getByTestId('network-routes-map-legend')).toBeInTheDocument()
+    expect(screen.getByTestId('fiber-routes-legend')).toBeInTheDocument()
+    expect(screen.getByTestId('submarine-cables-legend')).toBeInTheDocument()
+    expect(screen.getByTestId('submarine-landings-legend')).toBeInTheDocument()
+  })
+})
+
 describe('LayerManager experimental_map_layers flag', () => {
   it('hides the BTS cluster/heatmap and Maidenhead toggles by default', async () => {
     rtlRender(<LayerManager open onOpenChange={() => {}} />, {
@@ -343,7 +404,7 @@ describe('LayerManager experimental_map_layers flag', () => {
         screen.queryByRole('checkbox', { name: hidden }),
       ).not.toBeInTheDocument()
     }
-    expect(screen.getAllByRole('checkbox')).toHaveLength(37)
+    expect(screen.getAllByRole('checkbox')).toHaveLength(40)
   })
 
   it('filters experimental layers out of search, active counts, and legends', async () => {

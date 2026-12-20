@@ -29,6 +29,15 @@ import {
 import { ConfigTestProvider } from '@/test/config'
 
 import { MapAttributionsButton } from './MapAttributions'
+import {
+  OPEN_FIBRE_DATA_ATTRIBUTION_NOTE,
+  ROUTE_EMODNET_ATTRIBUTION,
+  ROUTE_EMODNET_TERMS_URL,
+  ROUTE_OSM_ATTRIBUTION,
+  ROUTE_OSM_URL,
+  ROUTE_WIKIDATA_ATTRIBUTION,
+  ROUTE_WIKIDATA_LICENSE_URL,
+} from './routeLayers'
 import { MapShellControls } from './MapShellControls'
 import {
   NETWORK_GEOGRAPHIC_SOURCE_LINKS,
@@ -503,5 +512,92 @@ describe('network layer attributions', () => {
     expect(panel).not.toHaveTextContent(NETWORK_PEERINGDB_ATTRIBUTION)
     expect(panel).not.toHaveTextContent(NETWORK_WIKIDATA_ATTRIBUTION)
     expect(within(panel).getByTestId('map-attribution-basemap')).toBeInTheDocument()
+  })
+})
+
+describe('route and landing layer attributions', () => {
+  it('adds OSM, EMODnet, Wikidata and pending OPEN_FIBRE_DATA entries for active route layers', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<MapAttributionsButton />)
+
+    await user.click(screen.getByRole('button', { name: 'Atrybucje' }))
+    const panel = screen.getByTestId('map-attributions-panel')
+
+    act(() => {
+      getRenderedMapUi().setFilters({
+        showFiberRoutes: true,
+        showSubmarineCables: true,
+        showSubmarineLandings: true,
+      })
+    })
+
+    await waitFor(() => {
+      expect(panel).toHaveTextContent(ROUTE_OSM_ATTRIBUTION)
+    })
+    expect(panel).toHaveTextContent(ROUTE_EMODNET_ATTRIBUTION)
+    expect(panel).toHaveTextContent('CC BY 4.0')
+    expect(panel).toHaveTextContent(ROUTE_WIKIDATA_ATTRIBUTION)
+    expect(panel).toHaveTextContent('CC0')
+    expect(panel).toHaveTextContent(OPEN_FIBRE_DATA_ATTRIBUTION_NOTE)
+
+    const osm = within(panel).getByTestId('map-attribution-network-routes-osm')
+    expect(
+      within(osm).getByRole('link', { name: /OpenStreetMap/ }),
+    ).toHaveAttribute('href', ROUTE_OSM_URL)
+    const emodnet = within(panel).getByTestId(
+      'map-attribution-network-routes-emodnet',
+    )
+    expect(emodnet).toHaveTextContent('originator')
+    const emodnetLink = within(emodnet).getByRole('link', { name: /EMODnet/ })
+    expect(emodnetLink).toHaveAttribute('href', ROUTE_EMODNET_TERMS_URL)
+    expect(emodnetLink).toHaveAttribute('target', '_blank')
+    expect(emodnetLink).toHaveAttribute('rel', 'noopener noreferrer')
+    const wikidata = within(panel).getByTestId(
+      'map-attribution-network-routes-wikidata',
+    )
+    expect(
+      within(wikidata).getByRole('link', { name: /Wikidata/ }),
+    ).toHaveAttribute('href', ROUTE_WIKIDATA_LICENSE_URL)
+
+    const text = panel.textContent ?? ''
+    for (const forbidden of [
+      'TeleGeography',
+      'Infrapedia',
+      'Submarine Networks',
+      'ITU',
+      'IX-F',
+    ]) {
+      expect(text).not.toContain(forbidden)
+    }
+  })
+
+  it('hides route attributions in historical mode and when route layers are off', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<MapAttributionsButton />)
+
+    await user.click(screen.getByRole('button', { name: 'Atrybucje' }))
+    const panel = screen.getByTestId('map-attributions-panel')
+    expect(panel).not.toHaveTextContent(ROUTE_OSM_ATTRIBUTION)
+
+    act(() => {
+      getRenderedMapUi().setFilters({ showFiberRoutes: true })
+    })
+    await waitFor(() => {
+      expect(panel).toHaveTextContent(ROUTE_OSM_ATTRIBUTION)
+    })
+
+    act(() => {
+      getRenderedMapUi().setAsOf('2026-09-30')
+    })
+    await waitFor(() => {
+      expect(panel).not.toHaveTextContent(ROUTE_OSM_ATTRIBUTION)
+    })
+    expect(panel).not.toHaveTextContent(ROUTE_EMODNET_ATTRIBUTION)
+    expect(panel).not.toHaveTextContent(
+      OPEN_FIBRE_DATA_ATTRIBUTION_NOTE,
+    )
+    expect(
+      within(panel).getByTestId('map-attribution-basemap'),
+    ).toBeInTheDocument()
   })
 })

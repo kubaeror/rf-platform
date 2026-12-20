@@ -125,6 +125,9 @@ export interface MapPalette {
   networkBoundary: string
   networkFacility: string
   networkIxp: string
+  fiberRoute: string
+  submarineCable: string
+  landingPoint: string
   drap: {
     transparent: string
     yellow: string
@@ -490,6 +493,9 @@ function lightPalette(): MapPalette {
     networkBoundary: '#6d28d9',
     networkFacility: '#b45309',
     networkIxp: '#be123c',
+    fiberRoute: '#047857',
+    submarineCable: '#4338ca',
+    landingPoint: '#9f1239',
     airport: categorical.airport,
     airportTypes: categorical.airportTypes,
     navaid: categorical.navaid,
@@ -590,6 +596,9 @@ function darkPalette(): MapPalette {
     networkBoundary: '#c4b5fd',
     networkFacility: '#fbbf24',
     networkIxp: '#fb7185',
+    fiberRoute: '#34d399',
+    submarineCable: '#a5b4fc',
+    landingPoint: '#fda4af',
     airport: categorical.airport,
     airportTypes: categorical.airportTypes,
     navaid: categorical.navaid,

@@ -133,3 +133,84 @@ describe('network layer catalog entries', () => {
     expect(filtered.showBtsClusters).toBe(false)
   })
 })
+
+describe('route and landing layer catalog entries', () => {
+  it('defines the three infrastructure toggles with attribution titles and no pending gate', () => {
+    const expected = [
+      {
+        key: 'fiber-routes',
+        filter: 'showFiberRoutes',
+        label: 'Światłowody lądowe',
+        styleLayers: [
+          LAYER_IDS.fiberRouteLines,
+          LAYER_IDS.fiberRouteApproxLines,
+        ],
+      },
+      {
+        key: 'submarine-cables',
+        filter: 'showSubmarineCables',
+        label: 'Kable podmorskie',
+        styleLayers: [
+          LAYER_IDS.submarineCableLines,
+          LAYER_IDS.submarineCableApproxLines,
+        ],
+      },
+      {
+        key: 'submarine-landings',
+        filter: 'showSubmarineLandings',
+        label: 'Punkty lądowania kabli',
+        styleLayers: [LAYER_IDS.submarineLandingCircles],
+      },
+    ] as const
+
+    const infrastructure = layersByCategory('infrastructure')
+    for (const item of expected) {
+      const definition = LAYER_BY_KEY[item.key]
+      expect(definition, item.key).toMatchObject({
+        key: item.key,
+        filter: item.filter,
+        label: item.label,
+        category: 'infrastructure',
+        styleLayers: item.styleLayers,
+      })
+      expect(definition.pending).toBeUndefined()
+      expect(definition.experimental).not.toBe(true)
+      for (const required of [
+        'OpenStreetMap',
+        'ODbL',
+        'EMODnet',
+        'CC BY 4.0',
+        'Wikidata',
+        'CC0',
+        'OPEN_FIBRE_DATA',
+        'przerywan',
+      ]) {
+        expect(definition.title, `${item.key}:${required}`).toContain(required)
+      }
+      expect(infrastructure).toContain(definition)
+      expect(visibleLayerCatalog(false)).toContain(definition)
+    }
+  })
+
+  it('keeps every route filter off by default and retains them when experimental layers are filtered', () => {
+    const filters = createDefaultMapFilters()
+    expect(filters.showFiberRoutes).toBe(false)
+    expect(filters.showSubmarineCables).toBe(false)
+    expect(filters.showSubmarineLandings).toBe(false)
+
+    const filtered = filterExperimentalLayers(
+      {
+        ...filters,
+        showFiberRoutes: true,
+        showSubmarineCables: true,
+        showSubmarineLandings: true,
+        showBtsClusters: true,
+      },
+      false,
+    )
+    expect(filtered.showFiberRoutes).toBe(true)
+    expect(filtered.showSubmarineCables).toBe(true)
+    expect(filtered.showSubmarineLandings).toBe(true)
+    expect(filtered.showBtsClusters).toBe(false)
+  })
+})

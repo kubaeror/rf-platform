@@ -34,13 +34,22 @@ import {
 } from '@/features/linkouts/contextLinks'
 import { satellitePositionDetailRows } from '@/features/satellites/satellitePositions'
 import {
+  APPROXIMATE_ROUTE_WARNING,
   DECLARED_IXP_CAPACITY_NOTE,
+  LANDING_PRECISION_NOTE,
   NETWORK_ATTRIBUTION,
+  ROUTE_CAPACITY_NOTE,
   boundaryTypeLabel,
   facilityStatusLabel,
   facilityTypeLabel,
+  formatCapacityGbps,
   formatDeclaredGbps,
+  geometryKindLabel,
+  landingPrecisionLabel,
   networkLocationPrecisionLabel,
+  routeConfidenceLabel,
+  routeStatusLabel,
+  routeTypeLabel,
 } from '@/features/network/network'
 import {
   EMPTY_VALUE,
@@ -120,14 +129,33 @@ const NETWORK_FACILITY_LAYERS = new Set<string>([
   LAYER_IDS.networkFacilityCircles,
 ])
 const NETWORK_IXP_LAYERS = new Set<string>([LAYER_IDS.networkIxpCircles])
+const ROUTE_LAYERS = new Set<string>([
+  LAYER_IDS.fiberRouteLines,
+  LAYER_IDS.fiberRouteApproxLines,
+  LAYER_IDS.submarineCableLines,
+  LAYER_IDS.submarineCableApproxLines,
+])
+const LANDING_LAYERS = new Set<string>([LAYER_IDS.submarineLandingCircles])
 
-/** Whether a style layer belongs to the Wave 6 Europe network layer family. */
+/** Whether a style layer is a fiber route or submarine cable line. */
+export function isRouteLayer(layerId: string): boolean {
+  return ROUTE_LAYERS.has(layerId)
+}
+
+/** Whether a style layer is a submarine landing point. */
+export function isLandingLayer(layerId: string): boolean {
+  return LANDING_LAYERS.has(layerId)
+}
+
+/** Whether a style layer belongs to the Europe network layer family. */
 export function isNetworkLayer(layerId: string): boolean {
   return (
     NETWORK_CITY_LAYERS.has(layerId) ||
     NETWORK_BOUNDARY_LAYERS.has(layerId) ||
     NETWORK_FACILITY_LAYERS.has(layerId) ||
-    NETWORK_IXP_LAYERS.has(layerId)
+    NETWORK_IXP_LAYERS.has(layerId) ||
+    ROUTE_LAYERS.has(layerId) ||
+    LANDING_LAYERS.has(layerId)
   )
 }
 
@@ -449,6 +477,80 @@ function declaredCapacityLabel(
   return `${value} — ${DECLARED_IXP_CAPACITY_NOTE}`
 }
 
+/**
+ * Normalize an MVT boolean flag for approximate geometry. Vector tiles may
+ * encode booleans as `true`, `1` or `"true"`.
+ */
+export function isApproximateFlag(value: unknown): boolean {
+  return value === true || value === 1 || value === 'true'
+}
+
+function routeOwnersValue(value: unknown): string {
+  if (Array.isArray(value)) {
+    const owners = value
+      .map((entry) => textValue(entry))
+      .filter((entry): entry is string => entry !== null)
+    return owners.length > 0 ? owners.join(', ') : 'Brak danych'
+  }
+
+  return textValue(value) ?? 'Brak danych'
+}
+
+function routeFiberPairsValue(value: unknown): string {
+  const pairs = numericValue(value)
+  if (pairs === null || pairs < 0) {
+    return 'Brak danych'
+  }
+
+  return formatCount(Math.trunc(pairs))
+}
+
+function landingCountryValue(
+  properties: Record<string, unknown>,
+): unknown {
+  const external =
+    textValue(properties.scope)?.toUpperCase() === 'EXTERNAL'
+  if (external) {
+    return properties.external_country_code
+  }
+
+  return properties.country_code ?? properties.external_country_code
+}
+
+/** Curated route popup rows; owners are business names, never contacts/raw. */
+export function routeDetailRows(
+  properties: Record<string, unknown>,
+): FeatureDetail[] {
+  return [
+    { label: 'Typ', value: routeTypeLabel(properties.route_type) },
+    { label: 'Status', value: routeStatusLabel(properties.status) },
+    { label: 'Właściciele', value: routeOwnersValue(properties.owners) },
+    {
+      label: 'Deklarowana przepustowość (dane źródłowe)',
+      value: `${formatCapacityGbps(numericValue(properties.capacity_gbps))} — ${ROUTE_CAPACITY_NOTE}`,
+    },
+    { label: 'Włókna', value: routeFiberPairsValue(properties.fiber_pairs) },
+    { label: 'Przebieg', value: geometryKindLabel(properties.geometry_kind) },
+    { label: 'Transgraniczna', value: booleanLabel(properties.cross_border) },
+    { label: 'Dokładność', value: routeConfidenceLabel(properties.confidence) },
+  ]
+}
+
+/** Curated landing point popup rows; EXTERNAL points use their country code. */
+export function landingDetailRows(
+  properties: Record<string, unknown>,
+): FeatureDetail[] {
+  return [
+    { label: 'Miasto', value: valueOrEmpty(properties.city_name) },
+    { label: 'Kraj', value: valueOrEmpty(landingCountryValue(properties)) },
+    {
+      label: 'Precyzja lokalizacji',
+      value: landingPrecisionLabel(properties.location_precision),
+    },
+    { label: 'Status', value: routeStatusLabel(properties.status) },
+  ]
+}
+
 function enumValue(
   value: unknown,
   labels: Record<string, string>,
@@ -560,6 +662,14 @@ function rowsForLayer(
   layerId: string,
   properties: Record<string, unknown>,
 ): FeatureDetail[] | null {
+  if (ROUTE_LAYERS.has(layerId)) {
+    return routeDetailRows(properties)
+  }
+
+  if (LANDING_LAYERS.has(layerId)) {
+    return landingDetailRows(properties)
+  }
+
   if (NETWORK_CITY_LAYERS.has(layerId)) {
     return [
       { label: 'Kraj', value: valueOrEmpty(properties.country_code) },
@@ -1341,6 +1451,20 @@ export function buildFeaturePopupHtml(
     warnings.push(NETWORK_CITY_LOCATION_WARNING)
   }
 
+  if (
+    ROUTE_LAYERS.has(layerId) &&
+    isApproximateFlag(properties.is_approximate)
+  ) {
+    warnings.push(APPROXIMATE_ROUTE_WARNING)
+  }
+
+  if (
+    LANDING_LAYERS.has(layerId) &&
+    textValue(properties.location_precision)?.toUpperCase() !== 'EXACT_PUBLIC'
+  ) {
+    warnings.push(LANDING_PRECISION_NOTE)
+  }
+
   const networkName = isNetworkLayer(layerId)
     ? textValue(properties.name)
     : null
@@ -1390,6 +1514,11 @@ const LAYER_TITLES: Record<string, string> = {
   [LAYER_IDS.networkCityBoundaryLines]: 'Granica miasta',
   [LAYER_IDS.networkFacilityCircles]: 'Obiekt sieciowy',
   [LAYER_IDS.networkIxpCircles]: 'Punkt wymiany (IXP)',
+  [LAYER_IDS.fiberRouteLines]: 'Światłowód lądowy',
+  [LAYER_IDS.fiberRouteApproxLines]: 'Światłowód lądowy (przybliżony)',
+  [LAYER_IDS.submarineCableLines]: 'Kabel podmorski',
+  [LAYER_IDS.submarineCableApproxLines]: 'Kabel podmorski (przybliżony)',
+  [LAYER_IDS.submarineLandingCircles]: 'Punkt lądowania kabla',
   [LAYER_IDS.cellSiteCircles]: 'Stacja bazowa OpenCelliD',
   [LAYER_IDS.satellitePositionCircles]: 'Satelita',
   [LAYER_IDS.liveRepeaterCircles]: 'Przemiennik',
@@ -1480,6 +1609,9 @@ function subtitleForLayer(
   if (status !== null) {
     if (NETWORK_FACILITY_LAYERS.has(layerId) || NETWORK_IXP_LAYERS.has(layerId)) {
       return facilityStatusLabel(status)
+    }
+    if (ROUTE_LAYERS.has(layerId) || LANDING_LAYERS.has(layerId)) {
+      return routeStatusLabel(status)
     }
     if (STATUS_GROUPS[layerId]) {
       return translated(STATUS_GROUPS[layerId]!, status)
@@ -1579,6 +1711,9 @@ export function buildFeatureSummary(
   const id =
     firstText(properties, [
       'id',
+      'segment_id',
+      'route_id',
+      'landing_id',
       'site_key',
       'site_id',
       'node_id',

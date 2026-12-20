@@ -68,6 +68,25 @@ describe('mapPalette', () => {
     }
   })
 
+  it('provides accessible fiber route, submarine cable and landing tokens', () => {
+    for (const theme of ['light', 'dark'] as const) {
+      const palette = getMapPalette(theme)
+      const tokens = [
+        palette.fiberRoute,
+        palette.submarineCable,
+        palette.landingPoint,
+      ]
+
+      expect(new Set(tokens).size).toBe(3)
+      for (const token of tokens) {
+        expect(token).toMatch(/^#[0-9a-f]{6}$/i)
+        expect(contrastRatio(token, palette.background)).toBeGreaterThanOrEqual(
+          3,
+        )
+      }
+    }
+  })
+
   it('uses valid hex colours everywhere in both palettes', () => {
     for (const theme of ['light', 'dark'] as const) {
       const values = paletteHexValues(getMapPalette(theme))
