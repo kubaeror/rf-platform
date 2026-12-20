@@ -24,7 +24,7 @@ use crate::audit::{AuditOutcome, AuditRecord, record as record_audit};
 use crate::db::network_curation::{
     AUDIT_CURATION_CREATE, AUDIT_CURATION_REMOVE, AUDIT_CURATION_TARGET_TYPE, ExportDataset,
     ExportPayload, IMPORT_STATUSES, counts_object, create_curation_rule, deactivate_curation_rule,
-    export_dataset, list_conflicts, list_import_runs, load_overview,
+    export_dataset, list_active_curation_rules, list_conflicts, list_import_runs, load_overview,
 };
 use crate::error::ApiError;
 use crate::export;
@@ -44,6 +44,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/admin/network/conflicts", get(get_conflicts))
         .route("/api/admin/network/curation", post(create_curation))
         .route("/api/v1/admin/network/curation", post(create_curation))
+        .route("/api/admin/network/rules", get(get_rules))
+        .route("/api/v1/admin/network/rules", get(get_rules))
         .route("/api/admin/network/curation/{id}", delete(remove_curation))
         .route(
             "/api/v1/admin/network/curation/{id}",
@@ -149,6 +151,12 @@ async fn get_conflicts(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<NetworkConflictCandidate>>, ApiError> {
     Ok(Json(list_conflicts(&state.db).await?))
+}
+
+async fn get_rules(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<NetworkCurationRule>>, ApiError> {
+    Ok(Json(list_active_curation_rules(&state.db).await?))
 }
 
 async fn create_curation(

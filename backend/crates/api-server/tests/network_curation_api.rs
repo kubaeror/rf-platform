@@ -7,7 +7,7 @@
 mod common;
 
 use axum::Router;
-use axum::http::header::CONTENT_TYPE;
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -153,6 +153,8 @@ async fn admin_network_routes_require_admin_and_csrf(pool: PgPool) {
         "/api/admin/network/import-runs",
         "/api/admin/network/conflicts",
         "/api/admin/network/export?dataset=routes&format=csv",
+        "/api/admin/network/rules",
+        "/api/v1/admin/network/rules",
     ];
     for uri in admin_endpoints {
         let response = get(&app, uri, &anonymous, ANON_IP).await;
@@ -4386,4 +4388,152 @@ async fn mvt_dynamic_layers_resolve_merge_and_operator_prefix_curation(pool: PgP
     for id in [merge_asn, merge_operator, merge_ixp, merge_city] {
         deactivate_rule(&state.db, id).await;
     }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn admin_network_rules_lists_only_active_ordered_rules_safely(pool: PgPool) {
+    let fixture = seed(&pool).await;
+    let (state, app, jar) =
+        logged_in(&pool, ADMIN_IP, "network-rules-admin", "admin password 123").await;
+    let admin_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM users WHERE username = 'network-rules-admin'")
+            .fetch_one(&state.db)
+            .await
+            .expect("admin id");
+
+    let old_id: i64 = sqlx::query_scalar(
+        "INSERT INTO network_curation_rules (
+             action, entity_type, entity_id, reason, active, created_at, updated_at
+         ) VALUES ('APPROXIMATE', 'FACILITY', $1, 'old rule', true,
+                   '2026-12-18T10:00:00Z', '2026-12-18T10:00:00Z')
+         RETURNING id",
+    )
+    .bind(fixture.facility_a)
+    .fetch_one(&state.db)
+    .await
+    .expect("insert old rule");
+    let new_id: i64 = sqlx::query_scalar(
+        "INSERT INTO network_curation_rules (
+             action, entity_type, entity_id, target_id, reason, active,
+             created_at, updated_at
+         ) VALUES ('MERGE', 'ROUTE', $1, $2, 'new rule', true,
+                   '2026-12-19T10:00:00Z', '2026-12-19T10:00:00Z')
+         RETURNING id",
+    )
+    .bind(fixture.route_a)
+    .bind(fixture.route_target)
+    .fetch_one(&state.db)
+    .await
+    .expect("insert new rule");
+    let _inactive_id: i64 = sqlx::query_scalar(
+        "INSERT INTO network_curation_rules (
+             action, entity_type, entity_id, reason, active, created_at, updated_at
+         ) VALUES ('SUPPRESS', 'CITY', $1, 'inactive rule', false,
+                   '2026-12-20T10:00:00Z', '2026-12-20T10:00:00Z')
+         RETURNING id",
+    )
+    .bind(fixture.pl_city)
+    .fetch_one(&state.db)
+    .await
+    .expect("insert inactive rule");
+
+    let created = create_rule_via_api(
+        &app,
+        &jar,
+        json!({
+            "action": "DISMISS_CONFLICT",
+            "entity_type": "CONFLICT",
+            "conflict_key": "key123",
+            "reason": "created rule",
+        }),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created = body_json(created).await;
+    let created_id = created["id"].as_i64().expect("created id");
+
+    let response = get(&app, "/api/admin/network/rules", &jar, ADMIN_IP).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    let body = body_json(response).await;
+    assert_no_forbidden_keys(&body);
+    let rules = body.as_array().expect("rules array");
+    let ids: Vec<i64> = rules
+        .iter()
+        .map(|rule| rule["id"].as_i64().expect("rule id"))
+        .collect();
+    assert_eq!(ids, vec![created_id, new_id, old_id]);
+    for rule in rules {
+        assert_eq!(rule["active"], true);
+        let mut keys: Vec<&str> = rule
+            .as_object()
+            .expect("rule object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec![
+                "action",
+                "active",
+                "actor_user_id",
+                "conflict_key",
+                "created_at",
+                "entity_id",
+                "entity_type",
+                "id",
+                "reason",
+                "target_id",
+                "updated_at",
+            ]
+        );
+    }
+    assert_eq!(rules[0]["action"], "DISMISS_CONFLICT");
+    assert_eq!(rules[0]["entity_type"], "CONFLICT");
+    assert_eq!(rules[0]["entity_id"], Value::Null);
+    assert_eq!(rules[0]["target_id"], Value::Null);
+    assert_eq!(rules[0]["conflict_key"], "key123");
+    assert_eq!(rules[0]["reason"], "created rule");
+    assert_eq!(rules[0]["actor_user_id"], admin_id.to_string());
+    assert_eq!(rules[0]["created_at"], created["created_at"]);
+    assert_eq!(rules[0]["updated_at"], created["updated_at"]);
+    assert_eq!(rules[1]["action"], "MERGE");
+    assert_eq!(rules[1]["entity_type"], "ROUTE");
+    assert_eq!(rules[1]["entity_id"], fixture.route_a);
+    assert_eq!(rules[1]["target_id"], fixture.route_target);
+    assert_eq!(rules[1]["conflict_key"], Value::Null);
+
+    // The /api/v1 alias returns the same list.
+    let alias = get_json(&app, "/api/v1/admin/network/rules", &jar, ADMIN_IP).await;
+    assert_eq!(alias, body);
+    assert!(!alias.to_string().contains("inactive rule"));
+
+    // Deactivating a rule removes it from the active rules list.
+    let deleted = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/admin/network/curation/{created_id}"),
+        &jar,
+        ADMIN_IP,
+        true,
+        None,
+    )
+    .await;
+    assert_eq!(deleted.status(), StatusCode::OK);
+    let after = get_json(&app, "/api/admin/network/rules", &jar, ADMIN_IP).await;
+    let after_ids: Vec<i64> = after
+        .as_array()
+        .expect("rules array")
+        .iter()
+        .map(|rule| rule["id"].as_i64().expect("rule id"))
+        .collect();
+    assert_eq!(after_ids, vec![new_id, old_id]);
 }

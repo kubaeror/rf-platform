@@ -1189,6 +1189,29 @@ pub async fn create_curation_rule(
     Ok(rule)
 }
 
+/// Lists active curation rules newest first (`created_at DESC, id DESC`).
+pub async fn list_active_curation_rules(
+    pool: &PgPool,
+) -> Result<Vec<NetworkCurationRule>, ApiError> {
+    sqlx::query_as::<_, NetworkCurationRule>(
+        "SELECT id, action, entity_type, entity_id, target_id, conflict_key,
+                reason, actor_user_id, active, created_at, updated_at
+         FROM network_curation_rules
+         WHERE active
+         ORDER BY created_at DESC, id DESC",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|error| {
+        query_error(
+            "network curation rules list",
+            "network curation rules list failed",
+            "network curation unavailable",
+            error,
+        )
+    })
+}
+
 pub async fn deactivate_curation_rule(
     pool: &PgPool,
     id: i64,
