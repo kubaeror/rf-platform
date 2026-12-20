@@ -644,6 +644,79 @@ pub async fn insert_temp_consent_traffic_source(pool: &PgPool, fixture: &Fixture
     .await;
 }
 
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_temp_traffic_source(
+    pool: &PgPool,
+    fixture: &Fixture,
+    key: &str,
+    consent_required: bool,
+    consent_reference: Option<&str>,
+    consent_date: Option<&str>,
+    value: f64,
+    sample_kind: &str,
+) {
+    sqlx::query(
+        "INSERT INTO source_catalog (
+             key, name, category, license, attribution, terms_url,
+             privacy_review, enabled, auth_mode, key_free, license_status,
+             consent_required, consent_reference, consent_date,
+             data_freshness, refresh_interval_secs, daily_budget,
+             stale_after_secs, confidence
+         ) VALUES (
+             $1, 'Test IXP traffic source', 'NETWORK_INFRA',
+             'Test licence', 'Test attribution', 'https://example.test/terms',
+             'Brak danych osobowych; test', true, 'FREE_NO_KEY', true,
+             'approved', $2, $3, $4::date,
+             'WEEKLY', 3600, 4, 1209600, 'LOW'
+         )",
+    )
+    .bind(key)
+    .bind(consent_required)
+    .bind(consent_reference)
+    .bind(consent_date)
+    .execute(pool)
+    .await
+    .expect("insert temporary traffic source");
+
+    insert_extra_ixp_sample(
+        pool,
+        fixture,
+        key,
+        "TRAFFIC_GBPS_AVG",
+        "2026-12-10",
+        "2026-12-11",
+        value,
+        sample_kind,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_extra_ixp_sample(
+    pool: &PgPool,
+    fixture: &Fixture,
+    source_key: &str,
+    metric: &str,
+    period_start: &str,
+    period_end: &str,
+    value: f64,
+    sample_kind: &str,
+) {
+    insert_ixp_sample(
+        pool,
+        source_key,
+        Some(fixture.pch_ixp_pl),
+        "ix:pl-waw",
+        metric,
+        period_start,
+        period_end,
+        value,
+        sample_kind,
+        true,
+    )
+    .await;
+}
+
 pub async fn insert_recent_cloudflare_outage(pool: &PgPool, external_id: &str) {
     sqlx::query(
         "INSERT INTO network_outage_events (

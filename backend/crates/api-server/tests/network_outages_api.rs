@@ -283,6 +283,107 @@ async fn outages_list_contract_filters_sorting_pagination_and_default_range(pool
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn outages_date_only_to_includes_fractional_final_second(pool: PgPool) {
+    let (_state, app, jar) =
+        logged_in(&pool, IP, "network-outages-boundary-admin", ADMIN_PASSWORD).await;
+    let _fixtures = seed(&pool).await;
+    sqlx::query(
+        "INSERT INTO network_outage_events (
+             source_key, external_id, title, scope, country_code,
+             detected_at, active
+         ) VALUES (
+             'CLOUDFLARE_RADAR', 'cf:outage:boundary', 'Boundary outage',
+             'COUNTRY', 'PL', '2026-12-31T23:59:59.999999Z', true
+         )",
+    )
+    .execute(&pool)
+    .await
+    .expect("insert fractional-second boundary outage");
+
+    let inclusive = get_json(
+        &app,
+        &format!("{OUTAGES}?from=2026-12-01&to=2026-12-31"),
+        &jar,
+        IP,
+    )
+    .await;
+    assert_eq!(inclusive["total"], 3, "{inclusive}");
+    assert_eq!(
+        outage_items(&inclusive)[0]["external_id"],
+        "cf:outage:boundary"
+    );
+
+    let previous_day = get_json(
+        &app,
+        &format!("{OUTAGES}?from=2026-12-01&to=2026-12-30"),
+        &jar,
+        IP,
+    )
+    .await;
+    assert_eq!(previous_day["total"], 2, "{previous_day}");
+    assert!(
+        outage_items(&previous_day)
+            .iter()
+            .all(|item| item["external_id"] != "cf:outage:boundary")
+    );
+
+    let analytics = get_json(
+        &app,
+        &format!("{ANALYTICS}?from=2026-12-01&to=2026-12-31"),
+        &jar,
+        IP,
+    )
+    .await;
+    assert_eq!(analytics["totals"]["outages"], 3, "{analytics}");
+    assert!(
+        analytics["outages"]
+            .as_array()
+            .expect("outages")
+            .iter()
+            .any(|item| item["external_id"] == "cf:outage:boundary")
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn asn_metric_country_mapping_ignores_non_numeric_entity_codes(pool: PgPool) {
+    let (_state, app, jar) =
+        logged_in(&pool, IP, "network-outages-asn-guard-admin", ADMIN_PASSWORD).await;
+    let _fixtures = seed(&pool).await;
+    sqlx::query(
+        "INSERT INTO network_network_metrics (
+             source_key, scope, entity_code, metric, period_start, period_end,
+             value, unit, active
+         ) VALUES (
+             'OONI', 'ASN', 'not-a-number', 'ANOMALY_INDEX',
+             '2026-12-17T00:00:00Z', '2026-12-18T00:00:00Z', 55.0, 'percent',
+             true
+         )",
+    )
+    .execute(&pool)
+    .await
+    .expect("insert malformed ASN metric entity");
+
+    let pl = get_json(&app, &format!("{ANALYTICS}?country=PL&{RANGE}"), &jar, IP).await;
+    assert_eq!(pl["totals"]["metric_points"], 5, "{pl}");
+    assert_eq!(pl["by_metric"][0]["metric"], "ANOMALY_INDEX");
+    assert_eq!(pl["by_metric"][0]["points"], 2);
+
+    let all = get_json(&app, &format!("{ANALYTICS}?{RANGE}"), &jar, IP).await;
+    assert_eq!(all["totals"]["metric_points"], 7, "{all}");
+    assert_eq!(all["by_metric"][0]["metric"], "ANOMALY_INDEX");
+    assert_eq!(all["by_metric"][0]["points"], 3);
+    let pl_country = all["by_country"]
+        .as_array()
+        .expect("by_country")
+        .iter()
+        .find(|row| row["country_code"] == "PL")
+        .expect("PL country");
+    assert_eq!(pl_country["metric_points"], 5);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn outage_analytics_returns_contract_totals_breakdowns_notices_and_sources(pool: PgPool) {
     let (_state, app, jar) =
         logged_in(&pool, IP, "network-outages-analytics-admin", ADMIN_PASSWORD).await;

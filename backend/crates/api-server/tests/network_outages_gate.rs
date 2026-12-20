@@ -11,7 +11,8 @@ use sqlx::PgPool;
 use common::network_outages::{
     ANALYTICS, CLOUDFLARE_RADAR_SAMPLE_NOTICE, IXP_TRAFFIC, IXP_TRAFFIC_PENDING_NOTICE,
     OONI_ANOMALY_NOTICE, OUTAGES, PCH_TRAFFIC_UNIT_NOTICE, RANGE, assert_no_outage_forbidden,
-    get_json, insert_temp_consent_traffic_source, logged_in, seed, set_source_gate,
+    get_json, insert_extra_ixp_sample, insert_temp_consent_traffic_source,
+    insert_temp_traffic_source, logged_in, seed, set_source_gate,
 };
 
 const IP: &str = "198.51.100.261";
@@ -513,6 +514,161 @@ async fn temp_approved_consent_traffic_source_is_visible_and_pending_ixp_optiona
             .expect("samples")
             .iter()
             .any(|row| row["source_key"] == "TEST_IXP_TRAFFIC")
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn ixp_traffic_admissibility_requires_complete_consent_and_excludes_ooni_samples(
+    pool: PgPool,
+) {
+    let (state, app, jar) = logged_in(
+        &pool,
+        IP,
+        "network-outages-admissibility-admin",
+        ADMIN_PASSWORD,
+    )
+    .await;
+    let fixtures = seed(&pool).await;
+    set_source_gate(&state.db, "PCH_IXP_DIRECTORY", false, "approved").await;
+
+    let baseline = get_json(&app, &format!("{IXP_TRAFFIC}?{RANGE}"), &jar, IP).await;
+    assert_eq!(baseline["available"], false);
+    assert_eq!(baseline["gated"], true);
+    assert_eq!(baseline["samples"], json!([]));
+
+    // OONI is approved+enabled, but a generic IXP traffic row under OONI must
+    // not satisfy either availability or the sample query.
+    insert_extra_ixp_sample(
+        &pool,
+        &fixtures,
+        "OONI",
+        "TRAFFIC_GBPS_AVG",
+        "2026-12-03",
+        "2026-12-04",
+        777.0,
+        "PUBLIC_STATS",
+    )
+    .await;
+    let ooni_only = get_json(&app, &format!("{IXP_TRAFFIC}?{RANGE}"), &jar, IP).await;
+    assert_eq!(ooni_only["available"], false, "{ooni_only}");
+    assert_eq!(ooni_only["gated"], true);
+    assert_eq!(ooni_only["samples"], json!([]));
+    let ooni_analytics = get_json(&app, &format!("{ANALYTICS}?{RANGE}"), &jar, IP).await;
+    assert_eq!(
+        ooni_analytics["gated"], false,
+        "outages/metrics still available"
+    );
+    assert_eq!(ooni_analytics["ixp_traffic_available"], false);
+    assert_eq!(ooni_analytics["ixp_samples"], json!([]));
+    assert_eq!(by_source(&ooni_analytics, "OONI")["ixp_samples"], 0);
+
+    // Temporary approved source missing all written-consent evidence.
+    insert_temp_traffic_source(
+        &pool,
+        &fixtures,
+        "TEST_IXP_INCOMPLETE",
+        false,
+        None,
+        None,
+        11.1,
+        "CUSTOMER_SCOPED",
+    )
+    .await;
+    for (label, expected_reference, expected_date) in [
+        ("missing reference and date", None, None),
+        ("missing date only", Some("REF-ONLY"), None),
+        ("missing reference only", None, Some("2026-12-01")),
+    ] {
+        sqlx::query(
+            "UPDATE source_catalog
+             SET consent_reference = $1, consent_date = $2::date
+             WHERE key = 'TEST_IXP_INCOMPLETE'",
+        )
+        .bind(expected_reference)
+        .bind(expected_date)
+        .execute(&pool)
+        .await
+        .expect("update incomplete consent evidence");
+        let ixp = get_json(&app, &format!("{IXP_TRAFFIC}?{RANGE}"), &jar, IP).await;
+        assert_eq!(ixp["available"], false, "{label}: {ixp}");
+        assert_eq!(ixp["gated"], true, "{label}: {ixp}");
+        assert_eq!(ixp["samples"], json!([]), "{label}: {ixp}");
+        let analytics = get_json(&app, &format!("{ANALYTICS}?{RANGE}"), &jar, IP).await;
+        assert_eq!(
+            analytics["ixp_traffic_available"], false,
+            "{label}: {analytics}"
+        );
+        assert_eq!(analytics["ixp_samples"], json!([]), "{label}: {analytics}");
+        assert!(
+            analytics["by_source"]
+                .as_array()
+                .expect("by_source")
+                .iter()
+                .all(|row| row["source_key"] != "TEST_IXP_INCOMPLETE"),
+            "{label}: temporary source must not enter canonical by_source: {analytics}"
+        );
+    }
+
+    // Complete reference + date written-consent evidence is admissible even
+    // when the temporary source leaves consent_required=false.
+    sqlx::query(
+        "UPDATE source_catalog
+         SET consent_reference = 'COMPLETE-TEMP-REF', consent_date = '2026-12-01'::date
+         WHERE key = 'TEST_IXP_INCOMPLETE'",
+    )
+    .execute(&pool)
+    .await
+    .expect("complete temporary consent evidence");
+    let complete = get_json(&app, &format!("{IXP_TRAFFIC}?{RANGE}"), &jar, IP).await;
+    assert_no_outage_forbidden(&complete);
+    assert_eq!(complete["available"], true);
+    assert_eq!(complete["gated"], false);
+    let complete_samples = complete["samples"].as_array().expect("samples");
+    assert_eq!(complete_samples.len(), 1, "{complete}");
+    assert_eq!(complete_samples[0]["source_key"], "TEST_IXP_INCOMPLETE");
+    assert_eq!(complete_samples[0]["value"], 11.1);
+    assert_eq!(complete_samples[0]["sample_kind"], "CUSTOMER_SCOPED");
+    assert!(
+        complete_samples
+            .iter()
+            .all(|row| row["source_key"] != "OONI"),
+        "OONI generic traffic row must remain excluded: {complete}"
+    );
+    let complete_analytics = get_json(&app, &format!("{ANALYTICS}?{RANGE}"), &jar, IP).await;
+    assert_eq!(complete_analytics["ixp_traffic_available"], true);
+    assert_eq!(
+        complete_analytics["ixp_samples"]
+            .as_array()
+            .expect("samples")
+            .len(),
+        1
+    );
+    assert_eq!(
+        complete_analytics["ixp_samples"][0]["source_key"],
+        "TEST_IXP_INCOMPLETE"
+    );
+    assert_eq!(by_source(&complete_analytics, "OONI")["ixp_samples"], 0);
+
+    // Restoring PCH shows PCH + admissible temporary samples only.
+    set_source_gate(&state.db, "PCH_IXP_DIRECTORY", true, "approved").await;
+    let restored = get_json(&app, &format!("{IXP_TRAFFIC}?{RANGE}"), &jar, IP).await;
+    assert_eq!(restored["available"], true);
+    let restored_samples = restored["samples"].as_array().expect("samples");
+    assert_eq!(restored_samples.len(), 4, "{restored}");
+    assert_eq!(restored_samples[0]["source_key"], "TEST_IXP_INCOMPLETE");
+    assert!(
+        restored_samples
+            .iter()
+            .all(|row| row["source_key"] != "OONI"),
+        "OONI generic traffic row must remain excluded: {restored}"
+    );
+    assert_eq!(
+        restored_samples
+            .iter()
+            .filter(|row| row["source_key"] == "PCH_IXP_DIRECTORY")
+            .count(),
+        3
     );
 }
 

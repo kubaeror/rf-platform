@@ -57,7 +57,48 @@ pub const OUTAGE_ANALYTICS_SOURCE_KEYS: [&str; 6] = [
     "ISOC_PULSE",
 ];
 
-const AVAILABILITY_SQL: &str = r#"
+/// Single admissible-source predicate shared by IXP traffic availability and
+/// sample/analytics queries. `sc` must alias `source_catalog`:
+/// - `PCH_IXP_DIRECTORY`: approved+enabled (plus DB consent gate if ever
+///   flagged); the sample query additionally enforces PUBLIC_STATS.
+/// - `IXP_TRAFFIC_OPTIONAL`: key-level written consent gate
+///   (`consent_required = true` plus non-empty reference and date).
+/// - any other temporary source: approved+enabled with complete written
+///   consent evidence (non-empty `consent_reference` and non-null
+///   `consent_date`); generic approved sources without that evidence (e.g.
+///   OONI) are never admissible.
+const IXP_TRAFFIC_ADMISSIBLE_SOURCE_SQL: &str = r#"
+    sc.enabled
+    AND sc.license_status = 'approved'
+    AND (
+        sc.key = 'PCH_IXP_DIRECTORY'
+        OR (
+            sc.key = 'IXP_TRAFFIC_OPTIONAL'
+            AND sc.consent_required
+            AND sc.consent_reference IS NOT NULL
+            AND btrim(sc.consent_reference) <> ''
+            AND sc.consent_date IS NOT NULL
+        )
+        OR (
+            sc.key NOT IN ('PCH_IXP_DIRECTORY', 'IXP_TRAFFIC_OPTIONAL')
+            AND sc.consent_reference IS NOT NULL
+            AND btrim(sc.consent_reference) <> ''
+            AND sc.consent_date IS NOT NULL
+        )
+    )
+    AND (
+        NOT sc.consent_required
+        OR (
+            sc.consent_reference IS NOT NULL
+            AND btrim(sc.consent_reference) <> ''
+            AND sc.consent_date IS NOT NULL
+        )
+    )
+"#;
+
+fn availability_sql() -> String {
+    format!(
+        r#"
     SELECT
         EXISTS (
             SELECT 1
@@ -100,32 +141,7 @@ const AVAILABILITY_SQL: &str = r#"
         EXISTS (
             SELECT 1
             FROM source_catalog sc
-            WHERE sc.enabled
-              AND sc.license_status = 'approved'
-              AND (
-                  NOT sc.consent_required
-                  OR (
-                      sc.consent_reference IS NOT NULL
-                      AND btrim(sc.consent_reference) <> ''
-                      AND sc.consent_date IS NOT NULL
-                  )
-              )
-              AND (
-                  sc.key IN ('PCH_IXP_DIRECTORY', 'IXP_TRAFFIC_OPTIONAL')
-                  OR EXISTS (
-                      SELECT 1
-                      FROM network_ixp_traffic_samples s
-                      WHERE s.source_key = sc.key AND s.active
-                  )
-              )
-              AND (
-                  sc.key <> 'IXP_TRAFFIC_OPTIONAL'
-                  OR (
-                      sc.consent_reference IS NOT NULL
-                      AND btrim(sc.consent_reference) <> ''
-                      AND sc.consent_date IS NOT NULL
-                  )
-              )
+            WHERE {IXP_TRAFFIC_ADMISSIBLE_SOURCE_SQL}
         ) AS ixp_traffic_available,
         EXISTS (
             SELECT 1
@@ -133,11 +149,14 @@ const AVAILABILITY_SQL: &str = r#"
             WHERE sc.key = 'IXP_TRAFFIC_OPTIONAL'
               AND sc.enabled
               AND sc.license_status = 'approved'
+              AND sc.consent_required
               AND sc.consent_reference IS NOT NULL
               AND btrim(sc.consent_reference) <> ''
               AND sc.consent_date IS NOT NULL
         ) AS ixp_traffic_optional_active
-"#;
+"#
+    )
+}
 
 const OUTAGE_SELECT_SQL: &str = r#"
     SELECT o.id, o.source_key, o.external_id, o.title, o.scope,
@@ -307,8 +326,12 @@ const OUTAGE_ANALYTICS_CTE: &str = r#"
                      AND msc.consent_date IS NOT NULL
                  )
              )
-            WHERE a.active
-              AND a.asn::text = m.entity_code
+            WHERE m.scope = 'ASN'
+              AND a.active
+              AND a.asn = CASE
+                  WHEN m.entity_code ~ '^[1-9][0-9]{0,9}$'
+                  THEN m.entity_code::bigint
+              END
             LIMIT 1
         ) ma ON true
         WHERE m.active
@@ -398,32 +421,12 @@ const IXP_TRAFFIC_SELECT_SQL: &str = r#"
            s.value::float8 AS value, 'Gbps'::text AS unit, s.sample_kind
 "#;
 
-const IXP_TRAFFIC_FROM_SQL: &str = r#"
+fn ixp_traffic_from_sql() -> String {
+    format!(
+        r#"
     FROM network_ixp_traffic_samples s
     JOIN source_catalog sc ON sc.key = s.source_key
-     AND sc.enabled
-     AND sc.license_status = 'approved'
-     AND (
-         NOT sc.consent_required
-         OR (
-             sc.consent_reference IS NOT NULL
-             AND btrim(sc.consent_reference) <> ''
-             AND sc.consent_date IS NOT NULL
-         )
-     )
-     AND (
-         sc.key IN ('PCH_IXP_DIRECTORY', 'IXP_TRAFFIC_OPTIONAL')
-         OR sc.consent_required
-         OR sc.consent_reference IS NOT NULL
-     )
-     AND (
-         sc.key <> 'IXP_TRAFFIC_OPTIONAL'
-         OR (
-             sc.consent_reference IS NOT NULL
-             AND btrim(sc.consent_reference) <> ''
-             AND sc.consent_date IS NOT NULL
-         )
-     )
+     AND {IXP_TRAFFIC_ADMISSIBLE_SOURCE_SQL}
      AND (sc.key <> 'PCH_IXP_DIRECTORY' OR s.sample_kind = 'PUBLIC_STATS')
     LEFT JOIN LATERAL (
         SELECT ix.id, ix.name, ix.country_code::text AS country_code
@@ -444,7 +447,9 @@ const IXP_TRAFFIC_FROM_SQL: &str = r#"
     ) ix ON true
     WHERE s.active
       AND s.sample_kind IN ('PUBLIC_STATS', 'CUSTOMER_SCOPED')
-"#;
+"#
+    )
+}
 
 const IXP_TRAFFIC_ORDER_SQL: &str = r#"
     ORDER BY s.period_end DESC, s.period_start DESC, s.source_key ASC,
@@ -507,7 +512,7 @@ fn traffic_error(context: &'static str, error: sqlx::Error) -> ApiError {
 }
 
 async fn load_availability(pool: &PgPool) -> Result<AvailabilityRow, ApiError> {
-    sqlx::query_as::<_, AvailabilityRow>(AVAILABILITY_SQL)
+    sqlx::query_as::<_, AvailabilityRow>(AssertSqlSafe(availability_sql()))
         .fetch_one(pool)
         .await
         .map_err(|error| outage_error("network outage availability", error))
@@ -601,9 +606,10 @@ async fn fetch_ixp_samples(
     to_date: NaiveDate,
     limit: i64,
 ) -> Result<Vec<NetworkIxpTrafficSummary>, ApiError> {
+    let from_sql = ixp_traffic_from_sql();
     let mut query = QueryBuilder::<Postgres>::new(IXP_TRAFFIC_SELECT_SQL);
     query.push(" ");
-    query.push(IXP_TRAFFIC_FROM_SQL);
+    query.push(from_sql.as_str());
     push_ixp_traffic_filters(&mut query, ixp_id, country, from_date, to_date);
     query.push(IXP_TRAFFIC_ORDER_SQL);
     query.push(" LIMIT ");
@@ -622,10 +628,11 @@ async fn fetch_ixp_source_counts(
     from_date: NaiveDate,
     to_date: NaiveDate,
 ) -> Result<HashMap<String, i64>, ApiError> {
+    let from_sql = ixp_traffic_from_sql();
     let mut query =
         QueryBuilder::<Postgres>::new("SELECT s.source_key, count(*)::bigint AS count ");
     query.push(" ");
-    query.push(IXP_TRAFFIC_FROM_SQL);
+    query.push(from_sql.as_str());
     push_ixp_traffic_filters(&mut query, None, country, from_date, to_date);
     query.push(" GROUP BY s.source_key");
 

@@ -63,11 +63,13 @@ fn parse_timestamp(
         && bytes[7] == b'-'
         && bytes[8..].iter().all(u8::is_ascii_digit);
     if strict_date && let Ok(date) = NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
-        let (hour, minute, second) = if end_of_day { (23, 59, 59) } else { (0, 0, 0) };
-        let timestamp = date
-            .and_hms_opt(hour, minute, second)
-            .expect("valid fixed time")
-            .and_utc();
+        let timestamp = if end_of_day {
+            date.and_hms_micro_opt(23, 59, 59, 999_999)
+                .expect("valid fixed time")
+        } else {
+            date.and_hms_opt(0, 0, 0).expect("valid fixed time")
+        }
+        .and_utc();
         return Ok(timestamp);
     }
 
@@ -279,7 +281,7 @@ mod tests {
         )
         .expect("valid date range");
         assert_eq!(from.to_rfc3339(), "2026-12-01T00:00:00+00:00");
-        assert_eq!(to.to_rfc3339(), "2026-12-31T23:59:59+00:00");
+        assert_eq!(to.to_rfc3339(), "2026-12-31T23:59:59.999999+00:00");
 
         let (from, to) = parse_range(
             Some("2026-12-17T01:00:00+01:00".to_string()),
