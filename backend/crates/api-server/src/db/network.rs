@@ -261,8 +261,7 @@ fn city_operator_linked_sql() -> String {
 }
 
 fn source_list_sql() -> String {
-    format!(
-        r#"
+    r#"
     SELECT s.key, s.name, s.category, s.license, s.attribution, s.terms_url,
            s.enabled, s.license_status, s.consent_required, s.data_freshness,
            f.last_success_at,
@@ -332,10 +331,25 @@ fn source_list_sql() -> String {
              + (SELECT count(*)
                 FROM network_ixp_traffic_samples t
                 JOIN source_catalog sc ON sc.key = t.source_key
-                 AND {ixp_admissible}
-                 AND (sc.key <> 'PCH_IXP_DIRECTORY' OR t.sample_kind = 'PUBLIC_STATS')
                 WHERE t.source_key = s.key AND t.active
-                  AND t.sample_kind IN ('PUBLIC_STATS', 'CUSTOMER_SCOPED'))
+                  AND t.sample_kind IN ('PUBLIC_STATS', 'CUSTOMER_SCOPED')
+                  AND (
+                      (sc.key = 'PCH_IXP_DIRECTORY'
+                          AND t.sample_kind = 'PUBLIC_STATS')
+                      OR (
+                          sc.key = 'IXP_TRAFFIC_OPTIONAL'
+                          AND sc.consent_required
+                          AND sc.consent_reference IS NOT NULL
+                          AND btrim(sc.consent_reference) <> ''
+                          AND sc.consent_date IS NOT NULL
+                      )
+                      OR (
+                          sc.key NOT IN ('PCH_IXP_DIRECTORY', 'IXP_TRAFFIC_OPTIONAL')
+                          AND sc.consent_reference IS NOT NULL
+                          AND btrim(sc.consent_reference) <> ''
+                          AND sc.consent_date IS NOT NULL
+                      )
+                  ))
              + (SELECT count(*) FROM network_coverage_units t
                 WHERE t.source_key = s.key AND t.active)
              + (SELECT count(*) FROM network_coverage_stats t
@@ -351,9 +365,8 @@ fn source_list_sql() -> String {
     FROM source_catalog s
     LEFT JOIN source_freshness f ON f.source_key = s.key
     WHERE s.category = 'NETWORK_INFRA' OR s.key IN ('OSM', 'EMODNET_HA')
-    ORDER BY s.key"#,
-        ixp_admissible = super::network_outages::IXP_TRAFFIC_ADMISSIBLE_SOURCE_SQL,
-    )
+    ORDER BY s.key"#
+        .to_string()
 }
 
 #[derive(Debug, sqlx::FromRow)]
