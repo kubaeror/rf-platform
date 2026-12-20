@@ -2,6 +2,7 @@ pub mod allstar;
 pub mod atlas;
 pub mod brandmeister_talkgroups;
 pub mod bts_matcher;
+pub(crate) mod cable_common;
 pub mod celestrak;
 pub mod emodnet_bathymetry;
 pub mod emodnet_cables;

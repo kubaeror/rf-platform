@@ -17,13 +17,18 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
-use reqwest::header::{ACCEPT_ENCODING, HeaderMap, RETRY_AFTER, USER_AGENT};
+use reqwest::header::{ACCEPT_ENCODING, USER_AGENT};
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 
 use crate::heartbeat::RunStats;
 use crate::network_geo::{haversine_km, line_length_km, validate_coordinates};
 use crate::run::SourcePolicy;
+use crate::sources::cable_common::{
+    FetchFailure, RetryAction, RetryFailure, RetryOptions, is_loopback_endpoint, nearest_city,
+    normalize_owner_vec, plan_retry, retry_after_duration, sanitize_owner_entries, skipped_stats,
+    valid_lon_lat,
+};
 use crate::sources::http_cache;
 
 pub const SOURCE: &str = "OSM";
@@ -54,6 +59,12 @@ const BACKOFF_MAX: Duration = Duration::from_secs(30);
 const MAX_RETRY_AFTER_SLEEP: Duration = Duration::from_secs(5);
 const QUERY_KEY: &str = "europe";
 const CONFIDENCE: &str = "MEDIUM";
+const RETRY_OPTIONS: RetryOptions = RetryOptions {
+    max_attempts: MAX_ATTEMPTS,
+    backoff_base: BACKOFF_BASE,
+    backoff_max: BACKOFF_MAX,
+    max_retry_after_sleep: MAX_RETRY_AFTER_SLEEP,
+};
 
 /// The only OSM tags this module may read. Everything else, including
 /// `contact:*`, `phone`, `email`, `website`, `description`, and `note`, is
@@ -134,23 +145,6 @@ pub fn cache_request_key(endpoint: &str) -> String {
         "osm-network-routes",
         &["overpass", QUERY_KEY, &endpoint_alias(endpoint)],
     )
-}
-
-fn is_loopback_endpoint(url: &str) -> bool {
-    let Some(rest) = url
-        .strip_prefix("http://")
-        .or_else(|| url.strip_prefix("https://"))
-    else {
-        return false;
-    };
-    rest.starts_with("127.0.0.1:") || rest.starts_with("localhost:") || rest.starts_with("[::1]:")
-}
-
-fn valid_lon_lat(lon: f64, lat: f64) -> bool {
-    lon.is_finite()
-        && lat.is_finite()
-        && (-180.0..=180.0).contains(&lon)
-        && (-90.0..=90.0).contains(&lat)
 }
 
 fn json_number(value: Option<&Value>) -> Option<f64> {
@@ -260,38 +254,6 @@ fn element_landing_point(element: &Value) -> Option<(f64, f64)> {
     let lon = points.iter().map(|(lon, _)| lon).sum::<f64>() / count;
     let lat = points.iter().map(|(_, lat)| lat).sum::<f64>() / count;
     valid_lon_lat(lon, lat).then_some((lon, lat))
-}
-
-fn sanitize_owner_entries<'a>(entries: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let mut owners = Vec::new();
-    let mut seen = HashSet::new();
-    for entry in entries {
-        for raw in entry.split(';') {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let char_count = trimmed.chars().count();
-            if !(1..=200).contains(&char_count)
-                || trimmed.contains('@')
-                || trimmed.starts_with('+')
-                || trimmed.chars().any(char::is_control)
-            {
-                continue;
-            }
-            if seen.insert(trimmed.to_string()) {
-                owners.push(trimmed.to_string());
-                if owners.len() == 20 {
-                    return owners;
-                }
-            }
-        }
-    }
-    owners
-}
-
-fn normalize_owner_vec(values: &[String]) -> Vec<String> {
-    sanitize_owner_entries(values.iter().map(String::as_str))
 }
 
 fn nearest_landing(landings: &[OsmLanding], point: (f64, f64)) -> Option<String> {
@@ -414,9 +376,7 @@ pub fn parse_overpass(body: &serde_json::Value) -> Result<(Vec<OsmLanding>, Vec<
         let name = tag_value(tags, "name")
             .or_else(|| tag_value(tags, "ref"))
             .unwrap_or_else(|| format!("OSM route {kind}/{id}"));
-        let owners = tag_value(tags, "operator")
-            .map(|operator| sanitize_owner_entries([operator.as_str()]))
-            .unwrap_or_default();
+        let owners = sanitize_owner_entries(tag_value(tags, "operator"));
 
         let mut segments = Vec::new();
         for (index, coordinates) in coordinates_lines.into_iter().enumerate() {
@@ -464,15 +424,6 @@ pub fn parse_overpass(body: &serde_json::Value) -> Result<(Vec<OsmLanding>, Vec<
     Ok((landings, routes))
 }
 
-enum FetchFailure {
-    Retryable {
-        message: String,
-        retry_after: Option<Duration>,
-        rate_limited: bool,
-    },
-    Fatal(String),
-}
-
 enum PostOutcome {
     NotModified,
     Fetched { body: Vec<u8>, sha256: String },
@@ -486,24 +437,6 @@ enum OverpassOutcome {
         sha256: String,
         unchanged: bool,
     },
-}
-
-fn retry_after_duration(headers: &HeaderMap, now: DateTime<Utc>) -> Option<Duration> {
-    let raw = headers.get(RETRY_AFTER)?.to_str().ok()?;
-    let retry_at = fetch_runtime::policy::parse_retry_after(Some(raw), now)?;
-    (retry_at - now).to_std().ok()
-}
-
-fn retry_delay(url: &str, attempt: u32) -> Duration {
-    if is_loopback_endpoint(url) {
-        return Duration::ZERO;
-    }
-    let delay = fetch_runtime::policy::backoff_delay(
-        attempt,
-        chrono::Duration::from_std(BACKOFF_BASE).unwrap_or_default(),
-        chrono::Duration::from_std(BACKOFF_MAX).unwrap_or_default(),
-    );
-    delay.to_std().unwrap_or(BACKOFF_MAX)
 }
 
 async fn post_overpass_once(
@@ -592,9 +525,6 @@ async fn fetch_overpass(
         return Ok(OverpassOutcome::Backoff);
     }
     let previous_hash = http_cache::cached_content_sha256(pool, SOURCE, request_key).await?;
-    let mut last_error = String::new();
-    let mut last_retry_after: Option<Duration> = None;
-    let mut last_rate_limited = false;
 
     for attempt in 0..MAX_ATTEMPTS {
         http_cache::acquire_request_slot(cap, pool, SOURCE, request_key, now).await?;
@@ -626,79 +556,46 @@ async fn fetch_overpass(
                 retry_after,
                 rate_limited,
             }) => {
-                last_error = message;
-                last_retry_after = retry_after;
-                last_rate_limited = rate_limited;
-                if attempt + 1 >= MAX_ATTEMPTS {
-                    break;
-                }
-                let delay = if let Some(retry_after) = retry_after {
-                    if retry_after > MAX_RETRY_AFTER_SLEEP {
-                        let next = now
-                            + chrono::Duration::from_std(retry_after)
-                                .unwrap_or_else(|_| chrono::Duration::seconds(60));
-                        let message = format!(
-                            "{last_error} (Retry-After {}s; the worker retries hourly)",
-                            retry_after.as_secs()
-                        );
+                let plan = plan_retry(
+                    endpoint,
+                    "OSM Overpass request",
+                    attempt,
+                    &RETRY_OPTIONS,
+                    now,
+                    RetryFailure {
+                        message,
+                        retry_after,
+                        rate_limited,
+                    },
+                );
+                match plan.action {
+                    RetryAction::Sleep(delay) => {
+                        if !delay.is_zero() {
+                            tokio::time::sleep(delay).await;
+                        }
+                    }
+                    RetryAction::RecordAndFail => {
                         http_cache::log_record_error(
                             pool,
                             SOURCE,
                             request_key,
                             now,
-                            if rate_limited {
+                            if plan.rate_limited {
                                 http_cache::ErrorStatus::RateLimited
                             } else {
                                 http_cache::ErrorStatus::Error
                             },
-                            &message,
-                            Some(next),
+                            &plan.message,
+                            Some(plan.next_allowed_at),
                         )
                         .await;
-                        bail!("{message}");
+                        bail!("{}", plan.message);
                     }
-                    if is_loopback_endpoint(endpoint) {
-                        Duration::ZERO
-                    } else {
-                        retry_after
-                    }
-                } else {
-                    retry_delay(endpoint, attempt)
-                };
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
                 }
             }
         }
     }
-
-    let message =
-        format!("OSM Overpass request failed after {MAX_ATTEMPTS} attempts: {last_error}");
-    let next = now
-        + last_retry_after
-            .and_then(|delay| chrono::Duration::from_std(delay).ok())
-            .unwrap_or_else(|| {
-                if last_rate_limited {
-                    chrono::Duration::seconds(60)
-                } else {
-                    chrono::Duration::seconds(300)
-                }
-            });
-    http_cache::log_record_error(
-        pool,
-        SOURCE,
-        request_key,
-        now,
-        if last_rate_limited {
-            http_cache::ErrorStatus::RateLimited
-        } else {
-            http_cache::ErrorStatus::Error
-        },
-        &message,
-        Some(next),
-    )
-    .await;
-    bail!("{message}")
+    bail!("OSM Overpass request failed after {MAX_ATTEMPTS} attempts")
 }
 
 pub async fn run_osm_network_routes(
@@ -708,12 +605,12 @@ pub async fn run_osm_network_routes(
 ) -> Result<RunStats> {
     if !http_cache::source_gate_open(pool, SOURCE).await? {
         tracing::info!(source = SOURCE, "source gate blocked");
-        return Ok(RunStats::default());
+        return Ok(skipped_stats());
     }
     let now = Utc::now();
     if !http_cache::reserve_run_budget(pool, SOURCE, now).await? {
         tracing::info!(source = SOURCE, "OSM route budget exhausted; skipping run");
-        return Ok(RunStats::default());
+        return Ok(skipped_stats());
     }
     let request_key = cache_request_key(endpoint);
     let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
@@ -721,7 +618,7 @@ pub async fn run_osm_network_routes(
     match outcome {
         OverpassOutcome::Backoff => {
             tracing::info!(request_key = %request_key, "OSM Overpass request is in cache backoff");
-            Ok(RunStats::default())
+            Ok(skipped_stats())
         }
         OverpassOutcome::NotModified => {
             http_cache::record_not_modified(pool, SOURCE, &request_key, now).await?;
@@ -807,34 +704,6 @@ pub async fn run_osm_network_routes(
     }
 }
 
-async fn nearest_city(
-    conn: &mut sqlx::PgConnection,
-    point: (f64, f64),
-) -> Result<Option<(i64, String)>> {
-    let (lon, lat) = point;
-    let row: Option<(i64, String)> = sqlx::query_as(
-        "SELECT c.id, c.country_code::text
-         FROM network_cities c
-         WHERE c.active
-           AND ST_DWithin(
-               c.location,
-               ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography,
-               $3
-           )
-         ORDER BY ST_Distance(
-             c.location,
-             ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography
-         )
-         LIMIT 1",
-    )
-    .bind(lon)
-    .bind(lat)
-    .bind(CITY_SNAP_METERS)
-    .fetch_optional(conn)
-    .await?;
-    Ok(row)
-}
-
 pub async fn run_osm_network_routes_with_data(
     pool: &PgPool,
     landings: &[OsmLanding],
@@ -843,7 +712,7 @@ pub async fn run_osm_network_routes_with_data(
 ) -> Result<RunStats> {
     if !http_cache::source_gate_open(pool, SOURCE).await? {
         tracing::info!(source = SOURCE, "source gate blocked");
-        return Ok(RunStats::default());
+        return Ok(skipped_stats());
     }
     let mut tx = pool.begin().await?;
     let mut seen_landings = HashSet::new();
@@ -863,6 +732,9 @@ pub async fn run_osm_network_routes_with_data(
         })
         .collect();
 
+    let mut landing_map: HashMap<String, (i64, Option<String>)> = HashMap::new();
+    let mut upserted_landings = 0_i64;
+    let mut skipped_landings = 0_i64;
     for landing in &unique_landings {
         let name = {
             let trimmed = landing.name.trim();
@@ -892,32 +764,22 @@ pub async fn run_osm_network_routes_with_data(
         .bind(LANDING_SNAP_METERS)
         .fetch_optional(&mut *tx)
         .await?;
-        let (city_id, city_name, country_code, scope, external_code, external_name) = match city {
-            Some((id, name, country)) => (
-                Some(id),
-                Some(name),
-                Some(country),
-                "EUROPE",
-                None::<String>,
-                None::<String>,
-            ),
-            None => (
-                None,
-                None,
-                None,
-                "EXTERNAL",
-                Some("XX".to_string()),
-                Some("Unknown".to_string()),
-            ),
+        let Some((city_id, city_name, country_code)) = city else {
+            skipped_landings += 1;
+            tracing::info!(
+                external_id = %landing.external_id,
+                "OSM landing skipped: no gated city within LANDING_SNAP_METERS"
+            );
+            continue;
         };
-        sqlx::query(
+        let landing_id: i64 = sqlx::query_scalar(
             "INSERT INTO network_landing_points
                  (source_key, external_id, name, city_id, city_name, country_code,
                   scope, external_country_code, external_country_name, location,
                   location_precision, status, fetched_at, active)
-             VALUES ($1, $2, $3, $4, $5, $6::char(2), $7, $8::char(2), $9,
-                     ST_SetSRID(ST_MakePoint($10, $11), 4326)::geography,
-                     'EXACT_PUBLIC', 'ACTIVE', $12, true)
+             VALUES ($1, $2, $3, $4, $5, $6::char(2), 'EUROPE', NULL, NULL,
+                     ST_SetSRID(ST_MakePoint($7, $8), 4326)::geography,
+                     'EXACT_PUBLIC', 'ACTIVE', $9, true)
              ON CONFLICT (source_key, external_id) DO UPDATE SET
                  name = EXCLUDED.name,
                  city_id = EXCLUDED.city_id,
@@ -930,7 +792,8 @@ pub async fn run_osm_network_routes_with_data(
                  location_precision = EXCLUDED.location_precision,
                  status = EXCLUDED.status,
                  fetched_at = EXCLUDED.fetched_at,
-                 active = true",
+                 active = true
+             RETURNING id",
         )
         .bind(SOURCE)
         .bind(&landing.external_id)
@@ -938,29 +801,17 @@ pub async fn run_osm_network_routes_with_data(
         .bind(city_id)
         .bind(&city_name)
         .bind(&country_code)
-        .bind(scope)
-        .bind(&external_code)
-        .bind(&external_name)
         .bind(landing.lon)
         .bind(landing.lat)
         .bind(fetched_at)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
+        landing_map.insert(
+            landing.external_id.clone(),
+            (landing_id, Some(country_code)),
+        );
+        upserted_landings += 1;
     }
-
-    type LandingRow = (String, i64, Option<String>);
-    let landing_rows: Vec<LandingRow> = sqlx::query_as(
-        "SELECT external_id, id, country_code::text
-         FROM network_landing_points
-         WHERE source_key = $1 AND active",
-    )
-    .bind(SOURCE)
-    .fetch_all(&mut *tx)
-    .await?;
-    let landing_map: HashMap<String, (i64, Option<String>)> = landing_rows
-        .into_iter()
-        .map(|(external_id, id, country)| (external_id, (id, country)))
-        .collect();
 
     let mut rejected_segments = 0_i64;
     for route in &unique_routes {
@@ -1052,8 +903,8 @@ pub async fn run_osm_network_routes_with_data(
                 .as_deref()
                 .and_then(|external_id| landing_map.get(external_id))
                 .map(|(id, country)| (*id, country.clone()));
-            let from_city = nearest_city(&mut tx, first).await?;
-            let to_city = nearest_city(&mut tx, last).await?;
+            let from_city = nearest_city(&mut tx, first, CITY_SNAP_METERS).await?;
+            let to_city = nearest_city(&mut tx, last, CITY_SNAP_METERS).await?;
             if from_city.is_none()
                 && to_city.is_none()
                 && from_landing.is_none()
@@ -1245,13 +1096,14 @@ pub async fn run_osm_network_routes_with_data(
     .await?;
     tx.commit().await?;
 
-    if rejected_segments > 0 {
+    if rejected_segments > 0 || skipped_landings > 0 {
         tracing::info!(
             rejected = rejected_segments,
-            "OSM segments rejected without endpoints"
+            skipped_landings,
+            "OSM snapshot skipped unmatched landings/segments"
         );
     }
-    let seen = (unique_landings.len() + unique_routes.len()) as i64;
+    let seen = upserted_landings + unique_routes.len() as i64;
     Ok(RunStats {
         seen,
         changed: seen,

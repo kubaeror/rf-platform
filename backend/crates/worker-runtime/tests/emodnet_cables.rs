@@ -21,6 +21,13 @@ use worker_runtime::sources::emodnet_cables::{
 use worker_runtime::sources::http_cache;
 use worker_runtime::{WorkerSource, run_once};
 
+fn skipped_stats() -> worker_runtime::RunStats {
+    worker_runtime::RunStats {
+        skipped: true,
+        ..worker_runtime::RunStats::default()
+    }
+}
+
 #[derive(Clone)]
 struct MockReply {
     status: &'static str,
@@ -304,6 +311,7 @@ struct MockState {
     fail_page: Option<(&'static str, usize)>,
     empty_layer: Option<&'static str>,
     always_200: bool,
+    always_200_layer: Option<&'static str>,
 }
 
 impl MockState {
@@ -319,6 +327,7 @@ impl MockState {
             fail_page: None,
             empty_layer: None,
             always_200: false,
+            always_200_layer: None,
         }
     }
 }
@@ -351,16 +360,22 @@ fn handler(state: Arc<Mutex<MockState>>) -> impl Fn(&str) -> MockReply + Send + 
             let count = state.layer_counts.get(layer.as_str()).copied().unwrap_or(0);
             (0..count).map(|index| feature_for(&layer, index)).collect()
         };
-        let etag = format!(
-            "\"{layer}-v{}\"",
-            if state.empty_layer == Some(layer.as_str()) {
-                "empty"
-            } else {
-                "1"
-            }
-        );
+        let version = if state.empty_layer == Some(layer.as_str()) {
+            "empty".to_string()
+        } else {
+            state
+                .layer_counts
+                .get(layer.as_str())
+                .copied()
+                .unwrap_or(0)
+                .to_string()
+        };
+        let etag = format!("\"{layer}-v{version}\"");
         let conditional_etag = header_value(request, "If-None-Match");
-        if !state.always_200 && conditional_etag.as_deref() == Some(etag.as_str()) {
+        if !state.always_200
+            && state.always_200_layer != Some(layer.as_str())
+            && conditional_etag.as_deref() == Some(etag.as_str())
+        {
             return MockReply::not_modified();
         }
         let body = wfs_page(&features, start_index, count);
@@ -442,39 +457,50 @@ fn synthetic_feature_body() -> Value {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn emodnet_gate_disabled_returns_default_without_http_or_writes(pool: PgPool) {
+async fn emodnet_gate_disabled_pending_rejected_returns_skipped_without_http_or_writes(
+    pool: PgPool,
+) {
     let state = Arc::new(Mutex::new(MockState::normal(1)));
     let mock = MockHttp::start(handler(state)).await;
     configure_source(&pool, &mock.base_url, 0, 10).await;
-    sqlx::query(
-        "UPDATE source_catalog SET enabled = false, license_status = 'approved' WHERE key = 'EMODNET_HA'",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
     let client = reqwest::Client::new();
-    let stats = emodnet_cables::run_emodnet_cables(&pool, &client, &mock.base_url)
+    let routes = CABLE_LAYERS[0];
+    let manual_layer = [(
+        routes,
+        vec![EmodnetCableRoute {
+            external_id: "emodnet:bshcontiscables:GATE".to_string(),
+            name: "Gate Cable".to_string(),
+            status: "ACTIVE".to_string(),
+            owners: vec![],
+            length_km: 1.0,
+            segments: vec![vec![(18.6466, 54.352), (18.66, 54.36)]],
+        }],
+    )];
+
+    for (enabled, status) in [(false, "approved"), (true, "pending"), (true, "rejected")] {
+        sqlx::query(
+            "UPDATE source_catalog SET enabled = $1, license_status = $2 WHERE key = 'EMODNET_HA'",
+        )
+        .bind(enabled)
+        .bind(status)
+        .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(stats, worker_runtime::RunStats::default());
-    let routes = CABLE_LAYERS[0];
-    let stats = emodnet_cables::run_emodnet_cables_with_layers(
-        &pool,
-        &[(
-            routes,
-            vec![EmodnetCableRoute {
-                external_id: "emodnet:bshcontiscables:GATE".to_string(),
-                name: "Gate Cable".to_string(),
-                status: "ACTIVE".to_string(),
-                owners: vec![],
-                length_km: 1.0,
-                segments: vec![vec![(18.6466, 54.352), (18.66, 54.36)]],
-            }],
-        )],
-    )
-    .await
-    .unwrap();
-    assert_eq!(stats, worker_runtime::RunStats::default());
+        let stats = emodnet_cables::run_emodnet_cables(&pool, &client, &mock.base_url)
+            .await
+            .unwrap();
+        assert_eq!(stats, skipped_stats());
+        let outcome: anyhow::Result<Option<worker_runtime::RunStats>> = Ok(Some(stats));
+        assert_eq!(
+            WorkerSource::EmodnetCables.wait_after(&outcome).as_secs(),
+            3_600,
+            "gate skip retries hourly"
+        );
+        let stats = emodnet_cables::run_emodnet_cables_with_layers(&pool, &manual_layer)
+            .await
+            .unwrap();
+        assert_eq!(stats, skipped_stats());
+    }
     assert!(mock.requests().is_empty());
     let counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM network_routes WHERE source_key = 'EMODNET_HA'),
@@ -487,6 +513,22 @@ async fn emodnet_gate_disabled_returns_default_without_http_or_writes(pool: PgPo
     .await
     .unwrap();
     assert_eq!(counts, (0, 0, 0, 0, 0));
+
+    // Recorded consent opens the approved+enabled gate.
+    sqlx::query(
+        "UPDATE source_catalog
+         SET enabled = true, license_status = 'approved', consent_required = true,
+             consent_reference = 'TEST-CONSENT', consent_date = current_date
+         WHERE key = 'EMODNET_HA'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let accepted = emodnet_cables::run_emodnet_cables_with_layers(&pool, &manual_layer)
+        .await
+        .unwrap();
+    assert_eq!(accepted.seen, 1);
+    assert!(!accepted.skipped);
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -549,7 +591,7 @@ async fn emodnet_with_layers_upserts_routes_segments_audit_and_soft_deletes(pool
     assert!(r1.6.unwrap() > 0.0);
     assert_eq!(r1.7, None);
     assert_eq!(r1.8, None);
-    assert_eq!(r1.9, Some(2023));
+    assert_eq!(r1.9, None, "public with_layers carries no parse metadata");
     assert_eq!(r1.11, "MEDIUM");
     assert!(r1.12);
     let r2 = route_rows
@@ -829,8 +871,22 @@ async fn emodnet_http_paginates_per_layer_page_keys_conditional_304_hash_skip_an
     .await
     .unwrap();
     assert_eq!(segment_count, 106);
-    let import: (String, Value) = sqlx::query_as(
-        "SELECT status, record_counts FROM network_import_runs WHERE source_key = 'EMODNET_HA'",
+    let rfs_year: Option<i16> = sqlx::query_scalar(
+        "SELECT rfs_year FROM network_routes
+         WHERE source_key = 'EMODNET_HA'
+           AND external_id = 'emodnet:bshcontiscables:bshcontiscables-0'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rfs_year,
+        Some(2020),
+        "per-parse year metadata populates rfs_year"
+    );
+    let import: (String, Value, String) = sqlx::query_as(
+        "SELECT status, record_counts, file_sha256 FROM network_import_runs
+         WHERE source_key = 'EMODNET_HA'",
     )
     .fetch_one(&pool)
     .await
@@ -838,6 +894,8 @@ async fn emodnet_http_paginates_per_layer_page_keys_conditional_304_hash_skip_an
     assert_eq!(import.0, "SUCCEEDED");
     assert_eq!(import.1["routes"], 106);
     assert_eq!(import.1["segments"], 106);
+    assert_eq!(import.2.len(), 64);
+    let full_sha = import.2;
     let used_today: i64 =
         sqlx::query_scalar("SELECT used_today FROM fetch_budget WHERE source_key = 'EMODNET_HA'")
             .fetch_one(&pool)
@@ -883,6 +941,17 @@ async fn emodnet_http_paginates_per_layer_page_keys_conditional_304_hash_skip_an
     .await
     .unwrap();
     assert_eq!(fetched_after_304, fetched_before);
+    let sha_304: String = sqlx::query_scalar(
+        "SELECT file_sha256 FROM network_import_runs
+         WHERE source_key = 'EMODNET_HA' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        sha_304, full_sha,
+        "all-304 digest must equal full 200 digest"
+    );
 
     // Identical 200 bodies (server ignores validators) also skip rewrite.
     state.lock().unwrap().always_200 = true;
@@ -909,6 +978,41 @@ async fn emodnet_http_paginates_per_layer_page_keys_conditional_304_hash_skip_an
         fetched_after_hash_skip, fetched_before,
         "hash skip never rewrites or prunes"
     );
+    let sha_hash_skip: String = sqlx::query_scalar(
+        "SELECT file_sha256 FROM network_import_runs
+         WHERE source_key = 'EMODNET_HA' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        sha_hash_skip, full_sha,
+        "200 hash-skip digest must equal full digest"
+    );
+
+    // Mixed cache state: one layer returns 200 hash-skip, the rest 304.
+    {
+        let mut locked = state.lock().unwrap();
+        locked.always_200 = false;
+        locked.always_200_layer = Some("cicacables");
+    }
+    open_budget_gate(&pool, "EMODNET_HA").await;
+    let mixed = emodnet_cables::run_emodnet_cables(&pool, &client, &mock.base_url)
+        .await
+        .unwrap();
+    assert_eq!(mixed.changed, 0);
+    assert_eq!(mock.requests().len(), 28);
+    let sha_mixed: String = sqlx::query_scalar(
+        "SELECT file_sha256 FROM network_import_runs
+         WHERE source_key = 'EMODNET_HA' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        sha_mixed, full_sha,
+        "mixed 304/200-hash-skip digest must equal full digest"
+    );
     let active_after: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM network_routes WHERE source_key = 'EMODNET_HA' AND active",
     )
@@ -920,9 +1024,7 @@ async fn emodnet_http_paginates_per_layer_page_keys_conditional_304_hash_skip_an
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn emodnet_partial_layer_failure_keeps_old_rows_and_records_error_without_prune(
-    pool: PgPool,
-) {
+async fn emodnet_partial_layer_failure_is_atomic_and_recovery_prunes_stale_rows(pool: PgPool) {
     seed_city(
         &pool,
         "test-gdansk",
@@ -932,14 +1034,15 @@ async fn emodnet_partial_layer_failure_keeps_old_rows_and_records_error_without_
         18.6466,
     )
     .await;
-    let state = Arc::new(Mutex::new(MockState::normal(1)));
+    let state = Arc::new(Mutex::new(MockState::normal(2)));
     let mock = MockHttp::start(handler(state.clone())).await;
     configure_source(&pool, &mock.base_url, 0, 10).await;
     let client = reqwest::Client::new();
     let first = emodnet_cables::run_emodnet_cables(&pool, &client, &mock.base_url)
         .await
         .unwrap();
-    assert_eq!(first.seen, 6);
+    assert_eq!(first.seen, 7);
+    assert_eq!(first.changed, 7);
     let fetched_before: DateTime<Utc> = sqlx::query_scalar(
         "SELECT max(fetched_at) FROM network_routes WHERE source_key = 'EMODNET_HA'",
     )
@@ -948,6 +1051,14 @@ async fn emodnet_partial_layer_failure_keeps_old_rows_and_records_error_without_
     .unwrap();
     let runs_before: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM network_import_runs WHERE source_key = 'EMODNET_HA'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let cache_before: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, content_sha256 FROM fetch_cache
+         WHERE source_key = 'EMODNET_HA'
+           AND request_key = 'emodnet_ha_cables:bshcontiscables:page:0'",
     )
     .fetch_one(&pool)
     .await
@@ -987,7 +1098,19 @@ async fn emodnet_partial_layer_failure_keeps_old_rows_and_records_error_without_
     .unwrap();
     assert_eq!(cached.0, "ERROR");
     assert!(cached.1.is_some_and(|next| next > Utc::now()));
-    let after: (i64, i64, DateTime<Utc>, i64) = sqlx::query_as(
+    let cache_after_failure: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, content_sha256 FROM fetch_cache
+         WHERE source_key = 'EMODNET_HA'
+           AND request_key = 'emodnet_ha_cables:bshcontiscables:page:0'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        cache_after_failure, cache_before,
+        "failed run must not commit deferred success/hash metadata"
+    );
+    let after_failure: (i64, i64, DateTime<Utc>, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM network_routes
                  WHERE source_key = 'EMODNET_HA' AND active),
                 (SELECT count(*) FROM network_route_segments
@@ -1001,15 +1124,199 @@ async fn emodnet_partial_layer_failure_keeps_old_rows_and_records_error_without_
     .await
     .unwrap();
     assert_eq!(
-        after.0, 6,
-        "healthy changed layer is not globally pruned on partial failure"
+        after_failure.0, 7,
+        "no domain rows written on partial failure"
     );
-    assert_eq!(after.1, 6);
-    assert_eq!(after.2, fetched_before);
+    assert_eq!(after_failure.1, 7);
+    assert_eq!(after_failure.2, fetched_before);
     assert_eq!(
-        after.3, runs_before,
-        "no SUCCEEDED audit on partial failure"
+        after_failure.3, runs_before,
+        "no SUCCEEDED audit on failure"
     );
+    let stale_still_active: bool = sqlx::query_scalar(
+        "SELECT active FROM network_routes
+         WHERE source_key = 'EMODNET_HA'
+           AND external_id = 'emodnet:bshcontiscables:bshcontiscables-1'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(stale_still_active);
+
+    // Recovery: the same changed layer now has one route; because the failed
+    // run never advanced cache success, recovery refetches, upserts, and prunes.
+    {
+        let mut locked = state.lock().unwrap();
+        locked.fail_layer = None;
+        locked.empty_layer = None;
+        locked.layer_counts.insert("bshcontiscables", 1);
+    }
+    open_budget_gate(&pool, "EMODNET_HA").await;
+    let recovered = emodnet_cables::run_emodnet_cables(&pool, &client, &mock.base_url)
+        .await
+        .unwrap();
+    assert_eq!(recovered.seen, 6);
+    assert_eq!(recovered.changed, 1);
+    let bsh_rows: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT external_id, active FROM network_routes
+         WHERE source_key = 'EMODNET_HA'
+           AND external_id LIKE 'emodnet:bshcontiscables:%'
+         ORDER BY external_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        bsh_rows,
+        vec![
+            (
+                "emodnet:bshcontiscables:bshcontiscables-0".to_string(),
+                true
+            ),
+            (
+                "emodnet:bshcontiscables:bshcontiscables-1".to_string(),
+                false
+            ),
+        ]
+    );
+    let stale_segment_active: bool = sqlx::query_scalar(
+        "SELECT active FROM network_route_segments
+         WHERE source_key = 'EMODNET_HA'
+           AND external_id = 'emodnet:bshcontiscables:bshcontiscables-1:0'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!stale_segment_active);
+    let after_recovery: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM network_routes
+                 WHERE source_key = 'EMODNET_HA' AND active),
+                (SELECT count(*) FROM network_route_segments
+                 WHERE source_key = 'EMODNET_HA' AND active),
+                (SELECT count(*) FROM network_import_runs
+                 WHERE source_key = 'EMODNET_HA')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(after_recovery, (6, 6, runs_before + 1));
+    let cache_recovered: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, content_sha256 FROM fetch_cache
+         WHERE source_key = 'EMODNET_HA'
+           AND request_key = 'emodnet_ha_cables:bshcontiscables:page:0'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache_recovered.0, "OK");
+    assert_ne!(cache_recovered.1, cache_before.1);
+    let latest_counts: Value = sqlx::query_scalar(
+        "SELECT record_counts FROM network_import_runs
+         WHERE source_key = 'EMODNET_HA' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(latest_counts["routes"], 6);
+    assert_eq!(latest_counts["segments"], 6);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn emodnet_page_failure_records_error_on_page_key_and_recovery_prunes(pool: PgPool) {
+    seed_city(
+        &pool,
+        "test-gdansk",
+        "Synthetic Gdansk",
+        "PL",
+        54.352,
+        18.6466,
+    )
+    .await;
+    let state = Arc::new(Mutex::new(MockState::normal(101)));
+    let mock = MockHttp::start(handler(state.clone())).await;
+    configure_source(&pool, &mock.base_url, 0, 10).await;
+    let client = reqwest::Client::new();
+    let first = emodnet_cables::run_emodnet_cables(&pool, &client, &mock.base_url)
+        .await
+        .unwrap();
+    assert_eq!(first.seen, 106);
+    let fetched_before: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT max(fetched_at) FROM network_routes WHERE source_key = 'EMODNET_HA'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let cache_before: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, content_sha256 FROM fetch_cache
+         WHERE source_key = 'EMODNET_HA'
+           AND request_key = 'emodnet_ha_cables:bshcontiscables:page:0'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    state.lock().unwrap().fail_page = Some(("bshcontiscables", 100));
+    open_budget_gate(&pool, "EMODNET_HA").await;
+    let error = emodnet_cables::run_emodnet_cables(&pool, &client, &mock.base_url)
+        .await
+        .expect_err("page 2 failure fails the run");
+    let message = error.to_string();
+    assert!(
+        message.contains("partial sync") && message.contains("bshcontiscables"),
+        "{message}"
+    );
+    let failed_page: (String, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT status, next_allowed_at FROM fetch_cache
+         WHERE source_key = 'EMODNET_HA'
+           AND request_key = 'emodnet_ha_cables:bshcontiscables:page:100'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(failed_page.0, "ERROR");
+    assert!(failed_page.1.is_some_and(|next| next > Utc::now()));
+    let cache_after: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, content_sha256 FROM fetch_cache
+         WHERE source_key = 'EMODNET_HA'
+           AND request_key = 'emodnet_ha_cables:bshcontiscables:page:0'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache_after, cache_before);
+    let after_failure: (i64, i64, DateTime<Utc>) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM network_routes
+                 WHERE source_key = 'EMODNET_HA' AND active),
+                (SELECT count(*) FROM network_route_segments
+                 WHERE source_key = 'EMODNET_HA' AND active),
+                (SELECT max(fetched_at) FROM network_routes
+                 WHERE source_key = 'EMODNET_HA' AND active)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(after_failure, (106, 106, fetched_before));
+
+    {
+        let mut locked = state.lock().unwrap();
+        locked.fail_page = None;
+        locked.layer_counts.insert("bshcontiscables", 1);
+    }
+    open_budget_gate(&pool, "EMODNET_HA").await;
+    let recovered = emodnet_cables::run_emodnet_cables(&pool, &client, &mock.base_url)
+        .await
+        .unwrap();
+    assert_eq!(recovered.seen, 6);
+    let active_bsh: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM network_routes
+         WHERE source_key = 'EMODNET_HA' AND active
+           AND external_id LIKE 'emodnet:bshcontiscables:%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(active_bsh, 1);
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -1032,7 +1339,15 @@ async fn emodnet_budget_cap_production_interval_and_worker_run(pool: PgPool) {
     let blocked = emodnet_cables::run_emodnet_cables(&pool, &client, &mock.base_url)
         .await
         .unwrap();
-    assert_eq!(blocked, worker_runtime::RunStats::default());
+    assert_eq!(blocked, skipped_stats());
+    let blocked_outcome: anyhow::Result<Option<worker_runtime::RunStats>> = Ok(Some(blocked));
+    assert_eq!(
+        WorkerSource::EmodnetCables
+            .wait_after(&blocked_outcome)
+            .as_secs(),
+        3_600,
+        "budget skip retries hourly"
+    );
     assert!(mock.requests().is_empty());
     let counts: (i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM network_routes WHERE source_key = 'EMODNET_HA'),
@@ -1111,7 +1426,7 @@ async fn emodnet_budget_cap_production_interval_and_worker_run(pool: PgPool) {
     let immediate = emodnet_cables::run_emodnet_cables(&pool, &client, &mock.base_url)
         .await
         .unwrap();
-    assert_eq!(immediate, worker_runtime::RunStats::default());
+    assert_eq!(immediate, skipped_stats());
     assert_eq!(mock.requests().len(), 6, "hourly budget gate blocks HTTP");
 
     open_budget_gate(&pool, "EMODNET_HA").await;

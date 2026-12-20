@@ -27,6 +27,13 @@ fn fixture_value() -> Value {
     .unwrap()
 }
 
+fn skipped_stats() -> worker_runtime::RunStats {
+    worker_runtime::RunStats {
+        skipped: true,
+        ..worker_runtime::RunStats::default()
+    }
+}
+
 #[derive(Clone)]
 struct MockReply {
     status: &'static str,
@@ -276,7 +283,7 @@ fn cache_key_and_query_match_contract_without_database() {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn osm_gate_disabled_or_pending_returns_default_without_http_or_writes(pool: PgPool) {
+async fn osm_gate_disabled_or_pending_returns_skipped_without_http_or_writes(pool: PgPool) {
     let body = serde_json::to_vec(&fixture_value()).unwrap();
     let mock = MockHttp::start(move |_| MockReply::ok(body.clone())).await;
     let endpoint = format!("{}/api/interpreter", mock.base_url);
@@ -295,7 +302,15 @@ async fn osm_gate_disabled_or_pending_returns_default_without_http_or_writes(poo
         let stats = osm_network_routes::run_osm_network_routes(&pool, &client, &endpoint)
             .await
             .unwrap();
-        assert_eq!(stats, worker_runtime::RunStats::default());
+        assert_eq!(stats, skipped_stats());
+        let outcome: anyhow::Result<Option<worker_runtime::RunStats>> = Ok(Some(stats));
+        assert_eq!(
+            WorkerSource::OsmNetworkRoutes
+                .wait_after(&outcome)
+                .as_secs(),
+            3_600,
+            "gate skip retries hourly"
+        );
         let seeded = osm_network_routes::run_osm_network_routes_with_data(
             &pool,
             &[OsmLanding {
@@ -309,7 +324,7 @@ async fn osm_gate_disabled_or_pending_returns_default_without_http_or_writes(poo
         )
         .await
         .unwrap();
-        assert_eq!(seeded, worker_runtime::RunStats::default());
+        assert_eq!(seeded, skipped_stats());
     }
     assert!(mock.requests().is_empty(), "gate blocks HTTP");
     let counts = table_counts(&pool).await;
@@ -425,7 +440,7 @@ async fn osm_with_data_upserts_matches_cities_cross_border_and_soft_deletes_only
         osm_network_routes::run_osm_network_routes_with_data(&pool, &landings, &routes, fetched_at)
             .await
             .unwrap();
-    assert_eq!(stats.seen, 5);
+    assert_eq!(stats.seen, 4);
 
     let landing_rows: Vec<(
         String,
@@ -449,7 +464,7 @@ async fn osm_with_data_upserts_matches_cities_cross_border_and_soft_deletes_only
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(landing_rows.len(), 3);
+    assert_eq!(landing_rows.len(), 2);
     let north = &landing_rows[0];
     assert_eq!(north.0, "osm:node/101");
     assert!(north.1.is_some());
@@ -465,13 +480,17 @@ async fn osm_with_data_upserts_matches_cities_cross_border_and_soft_deletes_only
     assert!((north.11 - 54.352).abs() < 1e-6);
     let south = &landing_rows[1];
     assert_eq!(south.3.as_deref(), Some("DE"));
-    let offshore = &landing_rows[2];
-    assert_eq!(offshore.0, "osm:node/103");
-    assert_eq!(offshore.1, None);
-    assert_eq!(offshore.3, None);
-    assert_eq!(offshore.4, "EXTERNAL");
-    assert_eq!(offshore.5.as_deref(), Some("XX"));
-    assert_eq!(offshore.6.as_deref(), Some("Unknown"));
+    let unmatched: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM network_landing_points
+         WHERE source_key = 'OSM' AND external_id = 'osm:node/103'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        unmatched, 0,
+        "unmatched landing is skipped, never fabricated"
+    );
 
     let route_rows: Vec<(String, String, bool, Vec<String>, Option<f64>, String, bool)> =
         sqlx::query_as(
@@ -615,7 +634,6 @@ async fn osm_with_data_upserts_matches_cities_cross_border_and_soft_deletes_only
         vec![
             ("osm:node/101".to_string(), true),
             ("osm:node/102".to_string(), false),
-            ("osm:node/103".to_string(), false),
         ]
     );
     let sentinel_active: (bool, bool, bool) = sqlx::query_as(
@@ -852,6 +870,82 @@ async fn osm_http_post_exception_cache_hash_skip_errors_and_no_soft_delete(pool:
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn osm_304_records_not_modified_without_rewrite_or_soft_delete(pool: PgPool) {
+    seed_city(
+        &pool,
+        "test-gdansk",
+        "Synthetic Gdansk",
+        "PL",
+        54.352,
+        18.6466,
+    )
+    .await;
+    let body = serde_json::to_vec(&fixture_value()).unwrap();
+    let mode = Arc::new(Mutex::new(false));
+    let mock = MockHttp::start({
+        let mode = mode.clone();
+        move |_| {
+            if *mode.lock().unwrap() {
+                MockReply::status("304 Not Modified")
+            } else {
+                MockReply::ok(body.clone())
+            }
+        }
+    })
+    .await;
+    let endpoint = format!("{}/api/interpreter", mock.base_url);
+    configure_source(&pool, "OSM", Some(&endpoint), 0, 10).await;
+    let client = reqwest::Client::new();
+    let first = osm_network_routes::run_osm_network_routes(&pool, &client, &endpoint)
+        .await
+        .unwrap();
+    assert!(first.seen > 0);
+    let fetched_before: DateTime<Utc> =
+        sqlx::query_scalar("SELECT max(fetched_at) FROM network_routes WHERE source_key = 'OSM'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let active_before: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM network_routes WHERE source_key = 'OSM' AND active",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    *mode.lock().unwrap() = true;
+    open_budget_gate(&pool, "OSM").await;
+    let second = osm_network_routes::run_osm_network_routes(&pool, &client, &endpoint)
+        .await
+        .unwrap();
+    assert_eq!(second, worker_runtime::RunStats::default());
+    assert_eq!(mock.requests().len(), 2);
+    let key = osm_network_routes::cache_request_key(&endpoint);
+    let cache: (String, Option<i32>) = sqlx::query_as(
+        "SELECT status, length(content_sha256)::int FROM fetch_cache
+         WHERE source_key = 'OSM' AND request_key = $1",
+    )
+    .bind(&key)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache, ("NOT_MODIFIED".to_string(), Some(64)));
+    let fetched_after: DateTime<Utc> =
+        sqlx::query_scalar("SELECT max(fetched_at) FROM network_routes WHERE source_key = 'OSM'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(fetched_after, fetched_before);
+    let active_after: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM network_routes WHERE source_key = 'OSM' AND active",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(active_after, active_before);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn osm_budget_exhaustion_request_cap_and_production_interval(pool: PgPool) {
     let body = serde_json::to_vec(&fixture_value()).unwrap();
     let mock = MockHttp::start(move |_| MockReply::ok(body.clone())).await;
@@ -862,7 +956,7 @@ async fn osm_budget_exhaustion_request_cap_and_production_interval(pool: PgPool)
     let blocked = osm_network_routes::run_osm_network_routes(&pool, &client, &endpoint)
         .await
         .unwrap();
-    assert_eq!(blocked, worker_runtime::RunStats::default());
+    assert_eq!(blocked, skipped_stats());
     assert!(mock.requests().is_empty());
     let routes: i64 =
         sqlx::query_scalar("SELECT count(*) FROM network_routes WHERE source_key = 'OSM'")
@@ -921,7 +1015,15 @@ async fn osm_budget_exhaustion_request_cap_and_production_interval(pool: PgPool)
     let second = osm_network_routes::run_osm_network_routes(&pool, &client, &endpoint)
         .await
         .unwrap();
-    assert_eq!(second, worker_runtime::RunStats::default());
+    assert_eq!(second, skipped_stats());
+    let skipped_outcome: anyhow::Result<Option<worker_runtime::RunStats>> = Ok(Some(second));
+    assert_eq!(
+        WorkerSource::OsmNetworkRoutes
+            .wait_after(&skipped_outcome)
+            .as_secs(),
+        3_600,
+        "budget skip retries hourly"
+    );
     assert_eq!(mock.requests().len(), 1, "budget gate blocks HTTP");
     let used_before: i64 =
         sqlx::query_scalar("SELECT used_today FROM fetch_budget WHERE source_key = 'OSM'")

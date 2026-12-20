@@ -14,12 +14,11 @@
 //! originator listed per layer.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
-use reqwest::header::{ACCEPT, HeaderMap, RETRY_AFTER, USER_AGENT};
+use reqwest::header::{ACCEPT, USER_AGENT};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::Postgres;
@@ -28,6 +27,10 @@ use sqlx::{PgPool, Transaction};
 use crate::heartbeat::RunStats;
 use crate::network_geo::{line_length_km, validate_coordinates};
 use crate::run::SourcePolicy;
+use crate::sources::cable_common::{
+    FetchFailure, RetryAction, RetryFailure, RetryOptions, nearest_city, normalize_owner_vec,
+    plan_retry, retry_after_duration, sanitize_owner_entries, skipped_stats, valid_lon_lat,
+};
 use crate::sources::http_cache;
 
 pub const SOURCE: &str = "EMODNET_HA";
@@ -51,6 +54,12 @@ const MAX_RETRY_AFTER_SLEEP: Duration = Duration::from_secs(5);
 const CITY_SNAP_METERS: f64 = 15_000.0;
 const CONFIDENCE: &str = "MEDIUM";
 const DATASET_NAME: &str = "emodnet-ha-cables";
+const RETRY_OPTIONS: RetryOptions = RetryOptions {
+    max_attempts: MAX_ATTEMPTS,
+    backoff_base: BACKOFF_BASE,
+    backoff_max: BACKOFF_MAX,
+    max_retry_after_sleep: MAX_RETRY_AFTER_SLEEP,
+};
 
 const PROPERTY_ALLOWLIST: [&str; 12] = [
     "id",
@@ -110,35 +119,12 @@ pub struct EmodnetCableRoute {
     pub segments: Vec<Vec<(f64, f64)>>,
 }
 
-/// Parser metadata that the public route shape intentionally does not expose.
-/// It is keyed by the deterministic external ID and consumed by the writer to
-/// populate `network_routes.rfs_year` when the upstream `year` is in range.
-fn route_year_metadata() -> &'static Mutex<HashMap<String, i16>> {
-    static METADATA: OnceLock<Mutex<HashMap<String, i16>>> = OnceLock::new();
-    METADATA.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn remember_route_year(external_id: &str, year: Option<i16>) {
-    let mut metadata = route_year_metadata()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    match year {
-        Some(year) => {
-            metadata.insert(external_id.to_string(), year);
-        }
-        None => {
-            metadata.remove(external_id);
-        }
-    }
-}
-
-fn route_year_for(external_id: &str) -> Option<i16> {
-    route_year_metadata()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(external_id)
-        .copied()
-        .filter(|year| (1950..=2100).contains(year))
+/// Internal parser output carrying `year` per route so the production run can
+/// populate `rfs_year` without any process-global state or public field change.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ParsedCableLayer {
+    pub routes: Vec<EmodnetCableRoute>,
+    pub years: HashMap<String, i16>,
 }
 
 pub fn cache_request_key(layer: &str, start_index: usize) -> String {
@@ -162,13 +148,6 @@ pub fn layer_url(endpoint: &str, layer: &str, start_index: usize) -> Result<Stri
         .append_pair("outputFormat", "application/json")
         .append_pair("startIndex", &start_index.to_string());
     Ok(url.into())
-}
-
-fn valid_lon_lat(lon: f64, lat: f64) -> bool {
-    lon.is_finite()
-        && lat.is_finite()
-        && (-180.0..=180.0).contains(&lon)
-        && (-90.0..=90.0).contains(&lat)
 }
 
 fn allowed_property<'a>(properties: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
@@ -220,63 +199,6 @@ fn parse_year(properties: &Map<String, Value>) -> Option<i16> {
         .flatten()
 }
 
-fn sanitize_owner_entries(raw: Option<String>) -> Vec<String> {
-    let mut owners = Vec::new();
-    let mut seen = HashSet::new();
-    let Some(raw) = raw else {
-        return owners;
-    };
-    for part in raw.split(';') {
-        let trimmed = part.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let char_count = trimmed.chars().count();
-        if !(1..=200).contains(&char_count)
-            || trimmed.contains('@')
-            || trimmed.starts_with('+')
-            || trimmed.chars().any(char::is_control)
-        {
-            continue;
-        }
-        if seen.insert(trimmed.to_string()) {
-            owners.push(trimmed.to_string());
-            if owners.len() == 20 {
-                break;
-            }
-        }
-    }
-    owners
-}
-
-fn normalize_owner_vec(values: &[String]) -> Vec<String> {
-    let mut owners = Vec::new();
-    let mut seen = HashSet::new();
-    for raw in values {
-        for part in raw.split(';') {
-            let trimmed = part.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let char_count = trimmed.chars().count();
-            if !(1..=200).contains(&char_count)
-                || trimmed.contains('@')
-                || trimmed.starts_with('+')
-                || trimmed.chars().any(char::is_control)
-            {
-                continue;
-            }
-            if seen.insert(trimmed.to_string()) {
-                owners.push(trimmed.to_string());
-                if owners.len() == 20 {
-                    return owners;
-                }
-            }
-        }
-    }
-    owners
-}
-
 fn parse_line(value: &Value) -> Option<Vec<(f64, f64)>> {
     let array = value.as_array()?;
     if array.len() < 2 {
@@ -316,7 +238,10 @@ fn parse_geometry(geometry: Option<&Value>) -> Option<Vec<Vec<(f64, f64)>>> {
     (!lines.is_empty()).then_some(lines)
 }
 
-pub fn parse_layer(layer: &str, body: &serde_json::Value) -> Result<Vec<EmodnetCableRoute>> {
+pub(crate) fn parse_layer_with_metadata(
+    layer: &str,
+    body: &serde_json::Value,
+) -> Result<ParsedCableLayer> {
     let object = body
         .as_object()
         .context("EMODnet WFS layer must be a JSON object")?;
@@ -331,14 +256,17 @@ pub fn parse_layer(layer: &str, body: &serde_json::Value) -> Result<Vec<EmodnetC
         .ok_or_else(|| anyhow::anyhow!("EMODnet WFS layer is missing a features array"))?;
 
     let mut routes = Vec::new();
+    let mut years = HashMap::new();
     let mut seen = HashSet::new();
+    let empty_properties = Map::new();
     for feature in features {
         let Some(feature_object) = feature.as_object() else {
             continue;
         };
-        let properties = feature_object.get("properties").and_then(Value::as_object);
-        let Some(properties) = properties else {
-            continue;
+        let properties = match feature_object.get("properties") {
+            Some(Value::Object(properties)) => properties,
+            None | Some(Value::Null) => &empty_properties,
+            Some(_) => continue,
         };
         let id = property_text(properties, "id")
             .or_else(|| property_text(properties, "inspireid"))
@@ -369,8 +297,9 @@ pub fn parse_layer(layer: &str, body: &serde_json::Value) -> Result<Vec<EmodnetC
             .iter()
             .map(|line| line_length_km(line))
             .sum::<f64>();
-        let year = parse_year(properties);
-        remember_route_year(&external_id, year);
+        if let Some(year) = parse_year(properties) {
+            years.insert(external_id.clone(), year);
+        }
         routes.push(EmodnetCableRoute {
             external_id,
             name,
@@ -380,7 +309,11 @@ pub fn parse_layer(layer: &str, body: &serde_json::Value) -> Result<Vec<EmodnetC
             segments,
         });
     }
-    Ok(routes)
+    Ok(ParsedCableLayer { routes, years })
+}
+
+pub fn parse_layer(layer: &str, body: &serde_json::Value) -> Result<Vec<EmodnetCableRoute>> {
+    Ok(parse_layer_with_metadata(layer, body)?.routes)
 }
 
 // ---------------------------------------------------------------------------
@@ -400,8 +333,10 @@ enum PendingWrite {
     },
 }
 
+#[derive(Clone)]
 struct DatasetPart {
-    body: Option<Vec<u8>>,
+    layer: String,
+    start_index: usize,
     sha256: String,
 }
 
@@ -413,21 +348,11 @@ struct LayerFetch {
     parts: Vec<DatasetPart>,
 }
 
-enum FetchFailure {
-    Retryable {
-        message: String,
-        retry_after: Option<Duration>,
-        rate_limited: bool,
-    },
-    Fatal(String),
-}
-
 enum RawPageOutcome {
     NotModified,
     Fetched {
         features: Vec<Value>,
         number_matched: u64,
-        body: Vec<u8>,
         sha256: String,
         etag: Option<String>,
         last_modified: Option<String>,
@@ -444,7 +369,6 @@ enum PageOutcome {
         request_key: String,
         features: Vec<Value>,
         number_matched: u64,
-        body: Vec<u8>,
         sha256: String,
         etag: Option<String>,
         last_modified: Option<String>,
@@ -459,34 +383,6 @@ struct PageContext<'a> {
     layer: &'a str,
     now: DateTime<Utc>,
     cap: &'a http_cache::RequestCap,
-}
-
-fn retry_after_duration(headers: &HeaderMap, now: DateTime<Utc>) -> Option<Duration> {
-    let raw = headers.get(RETRY_AFTER)?.to_str().ok()?;
-    let retry_at = fetch_runtime::policy::parse_retry_after(Some(raw), now)?;
-    (retry_at - now).to_std().ok()
-}
-
-fn is_loopback_endpoint(url: &str) -> bool {
-    let Some(rest) = url
-        .strip_prefix("http://")
-        .or_else(|| url.strip_prefix("https://"))
-    else {
-        return false;
-    };
-    rest.starts_with("127.0.0.1:") || rest.starts_with("localhost:") || rest.starts_with("[::1]:")
-}
-
-fn retry_delay(url: &str, attempt: u32) -> Duration {
-    if is_loopback_endpoint(url) {
-        return Duration::ZERO;
-    }
-    let delay = fetch_runtime::policy::backoff_delay(
-        attempt,
-        chrono::Duration::from_std(BACKOFF_BASE).unwrap_or_default(),
-        chrono::Duration::from_std(BACKOFF_MAX).unwrap_or_default(),
-    );
-    delay.to_std().unwrap_or(BACKOFF_MAX)
 }
 
 fn validate_crs(crs: &Value) -> Result<()> {
@@ -640,7 +536,6 @@ async fn send_page(
     Ok(RawPageOutcome::Fetched {
         features,
         number_matched,
-        body,
         sha256,
         etag,
         last_modified,
@@ -666,9 +561,6 @@ async fn fetch_page(
     };
     let previous_sha256 = http_cache::cached_content_sha256(ctx.pool, SOURCE, &request_key).await?;
 
-    let mut last_error = String::new();
-    let mut last_retry_after: Option<Duration> = None;
-    let mut last_rate_limited = false;
     for attempt in 0..MAX_ATTEMPTS {
         http_cache::acquire_request_slot(ctx.cap, ctx.pool, SOURCE, &request_key, ctx.now).await?;
         match send_page(ctx, start_index, &conditional, unconditional).await {
@@ -681,7 +573,6 @@ async fn fetch_page(
             Ok(RawPageOutcome::Fetched {
                 features,
                 number_matched,
-                body,
                 sha256,
                 etag,
                 last_modified,
@@ -691,7 +582,6 @@ async fn fetch_page(
                     request_key,
                     features,
                     number_matched,
-                    body,
                     sha256,
                     etag,
                     last_modified,
@@ -716,79 +606,47 @@ async fn fetch_page(
                 retry_after,
                 rate_limited,
             }) => {
-                last_error = message;
-                last_retry_after = retry_after;
-                last_rate_limited = rate_limited;
-                if attempt + 1 >= MAX_ATTEMPTS {
-                    break;
-                }
-                let delay = if let Some(retry_after) = retry_after {
-                    if retry_after > MAX_RETRY_AFTER_SLEEP {
-                        let next = ctx.now
-                            + chrono::Duration::from_std(retry_after)
-                                .unwrap_or_else(|_| chrono::Duration::seconds(60));
-                        let message = format!(
-                            "{last_error} (Retry-After {}s; the worker retries hourly)",
-                            retry_after.as_secs()
-                        );
+                let label = format!("EMODnet WFS page {start_index}");
+                let plan = plan_retry(
+                    ctx.endpoint,
+                    &label,
+                    attempt,
+                    &RETRY_OPTIONS,
+                    ctx.now,
+                    RetryFailure {
+                        message,
+                        retry_after,
+                        rate_limited,
+                    },
+                );
+                match plan.action {
+                    RetryAction::Sleep(delay) => {
+                        if !delay.is_zero() {
+                            tokio::time::sleep(delay).await;
+                        }
+                    }
+                    RetryAction::RecordAndFail => {
                         http_cache::log_record_error(
                             ctx.pool,
                             SOURCE,
                             &request_key,
                             ctx.now,
-                            if rate_limited {
+                            if plan.rate_limited {
                                 http_cache::ErrorStatus::RateLimited
                             } else {
                                 http_cache::ErrorStatus::Error
                             },
-                            &message,
-                            Some(next),
+                            &plan.message,
+                            Some(plan.next_allowed_at),
                         )
                         .await;
-                        bail!("{message}");
+                        bail!("{}", plan.message);
                     }
-                    if is_loopback_endpoint(ctx.endpoint) {
-                        Duration::ZERO
-                    } else {
-                        retry_after
-                    }
-                } else {
-                    retry_delay(ctx.endpoint, attempt)
-                };
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
                 }
             }
         }
     }
-    let message = format!(
-        "EMODnet WFS page {start_index} failed after {MAX_ATTEMPTS} attempts: {last_error}"
-    );
-    let next = ctx.now
-        + last_retry_after
-            .and_then(|delay| chrono::Duration::from_std(delay).ok())
-            .unwrap_or_else(|| {
-                if last_rate_limited {
-                    chrono::Duration::seconds(60)
-                } else {
-                    chrono::Duration::seconds(300)
-                }
-            });
-    http_cache::log_record_error(
-        ctx.pool,
-        SOURCE,
-        &request_key,
-        ctx.now,
-        if last_rate_limited {
-            http_cache::ErrorStatus::RateLimited
-        } else {
-            http_cache::ErrorStatus::Error
-        },
-        &message,
-        Some(next),
-    )
-    .await;
-    bail!("{message}")
+    bail!("EMODnet WFS page {start_index} failed after {MAX_ATTEMPTS} attempts")
 }
 
 async fn previous_page_starts(pool: &PgPool, layer: &str) -> Result<Vec<usize>> {
@@ -891,13 +749,13 @@ async fn probe_unchanged_layer(
                     .pending
                     .push(PendingWrite::NotModified { request_key });
                 fetch.parts.push(DatasetPart {
-                    body: None,
-                    sha256: previous_sha256.unwrap_or_default(),
+                    layer: ctx.layer.to_string(),
+                    start_index: start,
+                    sha256: previous_sha256.unwrap_or_else(|| http_cache::sha256_hex(b"")),
                 });
             }
             PageOutcome::Fetched {
                 request_key,
-                body,
                 sha256,
                 etag,
                 last_modified,
@@ -913,7 +771,8 @@ async fn probe_unchanged_layer(
                         sha256: sha256.clone(),
                     });
                     fetch.parts.push(DatasetPart {
-                        body: Some(body),
+                        layer: ctx.layer.to_string(),
+                        start_index: start,
                         sha256,
                     });
                 } else {
@@ -948,7 +807,6 @@ async fn fetch_layer_unconditional(ctx: &PageContext<'_>) -> Result<LayerFetch> 
                 request_key,
                 features,
                 number_matched: page_matched,
-                body,
                 sha256,
                 etag,
                 last_modified,
@@ -975,7 +833,8 @@ async fn fetch_layer_unconditional(ctx: &PageContext<'_>) -> Result<LayerFetch> 
                     sha256: sha256.clone(),
                 });
                 fetch.parts.push(DatasetPart {
-                    body: Some(body),
+                    layer: ctx.layer.to_string(),
+                    start_index,
                     sha256,
                 });
                 fetch.features.extend(features);
@@ -1029,15 +888,15 @@ async fn fetch_layer(ctx: &PageContext<'_>) -> Result<LayerFetch> {
                 request_keys: vec![request_key.clone()],
                 pending: vec![PendingWrite::NotModified { request_key }],
                 parts: vec![DatasetPart {
-                    body: None,
-                    sha256: previous_sha256.unwrap_or_default(),
+                    layer: ctx.layer.to_string(),
+                    start_index: 0,
+                    sha256: previous_sha256.unwrap_or_else(|| http_cache::sha256_hex(b"")),
                 }],
             },
             true,
         ),
         PageOutcome::Fetched {
             request_key,
-            body,
             sha256,
             etag,
             last_modified,
@@ -1055,7 +914,8 @@ async fn fetch_layer(ctx: &PageContext<'_>) -> Result<LayerFetch> {
                     sha256: sha256.clone(),
                 }],
                 parts: vec![DatasetPart {
-                    body: Some(body),
+                    layer: ctx.layer.to_string(),
+                    start_index: 0,
                     sha256,
                 }],
             },
@@ -1065,7 +925,6 @@ async fn fetch_layer(ctx: &PageContext<'_>) -> Result<LayerFetch> {
             request_key,
             features,
             number_matched,
-            body,
             sha256,
             etag,
             last_modified,
@@ -1082,7 +941,8 @@ async fn fetch_layer(ctx: &PageContext<'_>) -> Result<LayerFetch> {
                     sha256: sha256.clone(),
                 }],
                 parts: vec![DatasetPart {
-                    body: Some(body),
+                    layer: ctx.layer.to_string(),
+                    start_index: 0,
                     sha256,
                 }],
             };
@@ -1104,7 +964,6 @@ async fn fetch_layer(ctx: &PageContext<'_>) -> Result<LayerFetch> {
                         request_key,
                         features,
                         number_matched: page_matched,
-                        body,
                         sha256,
                         etag,
                         last_modified,
@@ -1127,7 +986,8 @@ async fn fetch_layer(ctx: &PageContext<'_>) -> Result<LayerFetch> {
                             sha256: sha256.clone(),
                         });
                         fetch.parts.push(DatasetPart {
-                            body: Some(body),
+                            layer: ctx.layer.to_string(),
+                            start_index,
                             sha256,
                         });
                         fetch.features.extend(features);
@@ -1167,21 +1027,23 @@ async fn fetch_layer(ctx: &PageContext<'_>) -> Result<LayerFetch> {
 }
 
 fn combined_dataset_hash(parts: &[DatasetPart]) -> String {
-    if !parts.is_empty() && parts.iter().all(|part| part.body.is_some()) {
-        let mut hasher = Sha256::new();
-        for part in parts {
-            if let Some(body) = &part.body {
-                hasher.update(body);
-            }
-        }
-        return hex::encode(hasher.finalize());
+    let mut sorted: Vec<&DatasetPart> = parts.iter().collect();
+    sorted.sort_by(|left, right| {
+        left.layer
+            .as_bytes()
+            .cmp(right.layer.as_bytes())
+            .then(left.start_index.cmp(&right.start_index))
+    });
+    let mut hasher = Sha256::new();
+    for part in sorted {
+        hasher.update(part.layer.as_bytes());
+        hasher.update([0]);
+        hasher.update(part.start_index.to_string().as_bytes());
+        hasher.update([0]);
+        hasher.update(part.sha256.as_bytes());
+        hasher.update(b"\n");
     }
-    let mut text = String::new();
-    for part in parts {
-        text.push_str(&part.sha256);
-        text.push('\n');
-    }
-    http_cache::sha256_hex(text.as_bytes())
+    hex::encode(hasher.finalize())
 }
 
 fn snapshot_sha256(layers: &[(CableLayer, Vec<EmodnetCableRoute>)]) -> String {
@@ -1212,34 +1074,6 @@ fn snapshot_sha256(layers: &[(CableLayer, Vec<EmodnetCableRoute>)]) -> String {
 // ---------------------------------------------------------------------------
 // Database writes
 // ---------------------------------------------------------------------------
-
-async fn nearest_city(
-    conn: &mut sqlx::PgConnection,
-    point: (f64, f64),
-) -> Result<Option<(i64, String)>> {
-    let (lon, lat) = point;
-    let row: Option<(i64, String)> = sqlx::query_as(
-        "SELECT c.id, c.country_code::text
-         FROM network_cities c
-         WHERE c.active
-           AND ST_DWithin(
-               c.location,
-               ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography,
-               $3
-           )
-         ORDER BY ST_Distance(
-             c.location,
-             ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography
-         )
-         LIMIT 1",
-    )
-    .bind(lon)
-    .bind(lat)
-    .bind(CITY_SNAP_METERS)
-    .fetch_optional(conn)
-    .await?;
-    Ok(row)
-}
 
 async fn nearest_landing(
     conn: &mut sqlx::PgConnection,
@@ -1287,6 +1121,7 @@ async fn upsert_layer_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     layer: &str,
     routes: &[EmodnetCableRoute],
+    years: &HashMap<String, i16>,
     fetched_at: DateTime<Utc>,
 ) -> Result<LayerWriteSummary> {
     let mut seen_routes = HashSet::new();
@@ -1328,8 +1163,10 @@ async fn upsert_layer_in_tx(
                 .map(|line| line_length_km(line))
                 .sum::<f64>()
         };
-        let rfs_year =
-            route_year_for(&route.external_id).filter(|year| (1950..=2100).contains(year));
+        let rfs_year = years
+            .get(&route.external_id)
+            .copied()
+            .filter(|year| (1950..=2100).contains(year));
         let route_id: i64 = sqlx::query_scalar(
             "INSERT INTO network_routes
                  (source_key, external_id, name, normalized_name, route_type, status,
@@ -1372,8 +1209,8 @@ async fn upsert_layer_in_tx(
             }
             let first = coordinates[0];
             let last = *coordinates.last().expect("validated line has an end");
-            let from_city = nearest_city(tx, first).await?;
-            let to_city = nearest_city(tx, last).await?;
+            let from_city = nearest_city(tx, first, CITY_SNAP_METERS).await?;
+            let to_city = nearest_city(tx, last, CITY_SNAP_METERS).await?;
             let from_landing = nearest_landing(tx, first).await?;
             let to_landing = nearest_landing(tx, last).await?;
             if from_city.is_none()
@@ -1584,19 +1421,6 @@ async fn finalize_in_tx(
     })
 }
 
-async fn finalize_snapshot(
-    pool: &PgPool,
-    now: DateTime<Utc>,
-    changed_layers: &[ChangedLayer],
-    dataset_sha256: &str,
-    changed_count: i64,
-) -> Result<RunStats> {
-    let mut tx = pool.begin().await?;
-    let stats = finalize_in_tx(&mut tx, now, changed_layers, dataset_sha256, changed_count).await?;
-    tx.commit().await?;
-    Ok(stats)
-}
-
 pub async fn run_emodnet_cables(
     pool: &PgPool,
     client: &reqwest::Client,
@@ -1604,7 +1428,7 @@ pub async fn run_emodnet_cables(
 ) -> Result<RunStats> {
     if !http_cache::source_gate_open(pool, SOURCE).await? {
         tracing::info!(source = SOURCE, "source gate blocked");
-        return Ok(RunStats::default());
+        return Ok(skipped_stats());
     }
     let now = Utc::now();
     if !http_cache::reserve_run_budget(pool, SOURCE, now).await? {
@@ -1612,14 +1436,12 @@ pub async fn run_emodnet_cables(
             source = SOURCE,
             "EMODNET_HA cable budget exhausted; skipping run"
         );
-        return Ok(RunStats::default());
+        return Ok(skipped_stats());
     }
     let previous_last_success = http_cache::last_success_at(pool, SOURCE).await?;
     let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
-    let mut changed_layers: Vec<ChangedLayer> = Vec::new();
-    let mut dataset_parts: Vec<DatasetPart> = Vec::new();
+    let mut fetched_layers: Vec<(CableLayer, LayerFetch, Option<ParsedCableLayer>)> = Vec::new();
     let mut failures: Vec<String> = Vec::new();
-    let mut changed_count = 0_i64;
 
     for layer in CABLE_LAYERS {
         let ctx = PageContext {
@@ -1646,88 +1468,28 @@ pub async fn run_emodnet_cables(
                 continue;
             }
         };
-        if fetch.unchanged {
-            if let Err(error) = commit_pending(pool, now, &fetch.pending).await {
-                tracing::error!(layer = layer.layer, %error, "EMODNET_HA cache update failed");
-                failures.push(format!("{}: {error:#}", layer.layer));
-                continue;
-            }
-            dataset_parts.extend(fetch.parts);
-            tracing::info!(layer = layer.layer, "EMODNET_HA cable layer unchanged");
-            continue;
-        }
-        let combined = json!({
-            "type": "FeatureCollection",
-            "features": fetch.features,
-        });
-        let routes = match parse_layer(layer.layer, &combined) {
-            Ok(routes) => routes,
-            Err(error) => {
-                let message = format!(
-                    "EMODNET_HA layer {} rejected: {}",
-                    layer.layer,
-                    http_cache::without_url_message(&error)
-                );
-                record_layer_error(pool, &fetch.request_keys, now, &message).await;
-                failures.push(format!("{}: {error:#}", layer.layer));
-                continue;
+        let parsed = if fetch.unchanged {
+            None
+        } else {
+            let combined = json!({
+                "type": "FeatureCollection",
+                "features": fetch.features.clone(),
+            });
+            match parse_layer_with_metadata(layer.layer, &combined) {
+                Ok(parsed) => Some(parsed),
+                Err(error) => {
+                    let message = format!(
+                        "EMODNET_HA layer {} rejected: {}",
+                        layer.layer,
+                        http_cache::without_url_message(&error)
+                    );
+                    record_layer_error(pool, &fetch.request_keys, now, &message).await;
+                    failures.push(format!("{}: {error:#}", layer.layer));
+                    continue;
+                }
             }
         };
-        let mut tx = match pool.begin().await {
-            Ok(tx) => tx,
-            Err(error) => {
-                let message = format!(
-                    "EMODNET_HA layer {} transaction failed: {}",
-                    layer.layer,
-                    http_cache::without_url_message(&anyhow::Error::new(error))
-                );
-                record_layer_error(pool, &fetch.request_keys, now, &message).await;
-                failures.push(format!("{}: {message}", layer.layer));
-                continue;
-            }
-        };
-        let summary = match upsert_layer_in_tx(&mut tx, layer.layer, &routes, now).await {
-            Ok(summary) => summary,
-            Err(error) => {
-                let _ = tx.rollback().await;
-                let message = format!(
-                    "EMODNET_HA layer {} sync failed: {}",
-                    layer.layer,
-                    http_cache::without_url_message(&error)
-                );
-                record_layer_error(pool, &fetch.request_keys, now, &message).await;
-                failures.push(format!("{}: {error:#}", layer.layer));
-                continue;
-            }
-        };
-        if let Err(error) = tx.commit().await {
-            let message = format!(
-                "EMODNET_HA layer {} commit failed: {}",
-                layer.layer,
-                http_cache::without_url_message(&anyhow::Error::new(error))
-            );
-            record_layer_error(pool, &fetch.request_keys, now, &message).await;
-            failures.push(format!("{}: {message}", layer.layer));
-            continue;
-        }
-        if let Err(error) = commit_pending(pool, now, &fetch.pending).await {
-            tracing::error!(layer = layer.layer, %error, "EMODNET_HA cache update failed");
-            failures.push(format!("{}: {error:#}", layer.layer));
-            continue;
-        }
-        dataset_parts.extend(fetch.parts);
-        changed_count += summary.route_count as i64;
-        tracing::info!(
-            layer = layer.layer,
-            routes = summary.route_count,
-            segments = summary.segment_count,
-            "EMODNET_HA cable layer synced"
-        );
-        changed_layers.push(ChangedLayer {
-            layer: layer.layer.to_string(),
-            route_ids: summary.route_ids,
-            segment_ids: summary.segment_ids,
-        });
+        fetched_layers.push((layer, fetch, parsed));
     }
 
     if !failures.is_empty() {
@@ -1738,8 +1500,76 @@ pub async fn run_emodnet_cables(
             failures.join("; ")
         );
     }
+
+    let mut dataset_parts: Vec<DatasetPart> = Vec::new();
+    let mut all_request_keys: Vec<String> = Vec::new();
+    for (_, fetch, _) in &fetched_layers {
+        dataset_parts.extend(fetch.parts.iter().cloned());
+        all_request_keys.extend(fetch.request_keys.iter().cloned());
+    }
     let dataset_sha256 = combined_dataset_hash(&dataset_parts);
-    finalize_snapshot(pool, now, &changed_layers, &dataset_sha256, changed_count).await
+    let db_result: Result<RunStats> = async {
+        let mut tx = pool.begin().await?;
+        let mut changed_layers: Vec<ChangedLayer> = Vec::new();
+        let mut changed_count = 0_i64;
+        for (layer, _, parsed) in &fetched_layers {
+            let Some(parsed) = parsed else {
+                continue;
+            };
+            let summary =
+                upsert_layer_in_tx(&mut tx, layer.layer, &parsed.routes, &parsed.years, now)
+                    .await?;
+            changed_count += summary.route_count as i64;
+            changed_layers.push(ChangedLayer {
+                layer: layer.layer.to_string(),
+                route_ids: summary.route_ids,
+                segment_ids: summary.segment_ids,
+            });
+        }
+        let stats = finalize_in_tx(
+            &mut tx,
+            now,
+            &changed_layers,
+            &dataset_sha256,
+            changed_count,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(stats)
+    }
+    .await;
+    let stats = match db_result {
+        Ok(stats) => stats,
+        Err(error) => {
+            let message = format!(
+                "EMODNET_HA snapshot sync failed: {}",
+                http_cache::without_url_message(&error)
+            );
+            record_layer_error(pool, &all_request_keys, now, &message).await;
+            return Err(error);
+        }
+    };
+
+    for (layer, fetch, parsed) in &fetched_layers {
+        if let Err(error) = commit_pending(pool, now, &fetch.pending).await {
+            let message = format!(
+                "EMODNET_HA cache update failed: {}",
+                http_cache::without_url_message(&error)
+            );
+            record_layer_error(pool, &fetch.request_keys, now, &message).await;
+            return Err(error);
+        }
+        if let Some(parsed) = parsed {
+            tracing::info!(
+                layer = layer.layer,
+                routes = parsed.routes.len(),
+                "EMODNET_HA cable layer synced"
+            );
+        } else {
+            tracing::info!(layer = layer.layer, "EMODNET_HA cable layer unchanged");
+        }
+    }
+    Ok(stats)
 }
 
 pub async fn run_emodnet_cables_with_layers(
@@ -1748,15 +1578,16 @@ pub async fn run_emodnet_cables_with_layers(
 ) -> Result<RunStats> {
     if !http_cache::source_gate_open(pool, SOURCE).await? {
         tracing::info!(source = SOURCE, "source gate blocked");
-        return Ok(RunStats::default());
+        return Ok(skipped_stats());
     }
     let now = Utc::now();
     let dataset_sha256 = snapshot_sha256(layers);
     let mut changed_layers = Vec::with_capacity(layers.len());
     let mut changed_count = 0_i64;
+    let empty_years = HashMap::new();
     let mut tx = pool.begin().await?;
     for (layer, routes) in layers {
-        let summary = upsert_layer_in_tx(&mut tx, layer.layer, routes, now).await?;
+        let summary = upsert_layer_in_tx(&mut tx, layer.layer, routes, &empty_years, now).await?;
         changed_count += summary.route_count as i64;
         changed_layers.push(ChangedLayer {
             layer: layer.layer.to_string(),
@@ -1933,6 +1764,56 @@ mod tests {
         assert_eq!(routes[1].segments.len(), 2);
         let debug = format!("{routes:?}");
         assert!(!debug.contains("secret@example.test") && !debug.contains("+48000"));
+    }
+
+    #[test]
+    fn missing_properties_fallback_and_year_metadata_are_parse_local() {
+        let root_only = serde_json::json!({
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "id": "root-only",
+                "geometry": {
+                    "type": "LineString",
+                    "coordinates": [[18.0, 54.0], [18.1, 54.1]]
+                }
+            }]
+        });
+        let parsed = parse_layer_with_metadata("shomcables", &root_only).unwrap();
+        assert_eq!(parsed.routes.len(), 1);
+        assert_eq!(parsed.routes[0].external_id, "emodnet:shomcables:root-only");
+        assert_eq!(parsed.routes[0].name, "EMODnet shomcables root-only");
+        assert_eq!(parsed.routes[0].status, "UNKNOWN");
+        assert!(parsed.routes[0].owners.is_empty());
+        assert!(parsed.years.is_empty());
+
+        let body = |year: i64| {
+            serde_json::json!({
+                "type": "FeatureCollection",
+                "features": [{
+                    "type": "Feature",
+                    "id": "same-id",
+                    "geometry": {
+                        "type": "LineString",
+                        "coordinates": [[18.0, 54.0], [18.1, 54.1]]
+                    },
+                    "properties": {"id": "same-id", "year": year}
+                }]
+            })
+        };
+        let first = parse_layer_with_metadata("cicacables", &body(2020)).unwrap();
+        let second = parse_layer_with_metadata("cicacables", &body(2024)).unwrap();
+        assert_eq!(first.years.get("emodnet:cicacables:same-id"), Some(&2020));
+        assert_eq!(second.years.get("emodnet:cicacables:same-id"), Some(&2024));
+        assert_eq!(
+            first.years.get("emodnet:cicacables:same-id"),
+            Some(&2020),
+            "each parse owns its own metadata"
+        );
+        let public_routes = parse_layer("cicacables", &body(2024)).unwrap();
+        assert_eq!(public_routes.len(), 1);
+        assert_eq!(first.years.len(), 1);
+        assert_eq!(second.years.len(), 1);
     }
 
     #[test]
