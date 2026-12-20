@@ -20,6 +20,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { FavoriteToggleButton } from '@/features/favorites/FavoriteToggleButton'
 import { useSectionSearch } from '@/features/open-data/useOpenDataSearch'
 import { useDebouncedUrlField } from '@/lib/useDebouncedUrlField'
 import type { NetworkLandingPointSummary } from '@/types/api'
@@ -179,6 +180,18 @@ export function LandingsList() {
       header: 'Źródło',
       mobile: 'meta',
       cell: (landing) => landing.source_key,
+    },
+    {
+      id: 'actions',
+      header: 'Akcje',
+      mobile: 'actions',
+      cell: (landing) => (
+        <FavoriteToggleButton
+          entityType="NETWORK_LANDING"
+          entityKey={String(landing.id)}
+          label={landing.name}
+        />
+      ),
     },
   ]
 

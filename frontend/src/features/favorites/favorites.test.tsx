@@ -6,11 +6,28 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { BtsDetailDrawer } from '@/features/bts/BtsDetailDrawer'
 import { LiveDetailPopover } from '@/features/live/LiveDetailPopover'
+import { AsnDetailPanel } from '@/features/network/AsnDetailPanel'
+import { CityDetailPanel } from '@/features/network/CityDetailPanel'
+import { FacilityDetailPanel } from '@/features/network/FacilityDetailPanel'
+import { IxpsList } from '@/features/network/IxpsList'
+import { LandingsList } from '@/features/network/LandingsList'
+import { RouteDetailPanel } from '@/features/network/RouteDetailPanel'
+import {
+  makeAsnDetail,
+  makeCityConnectivity,
+  makeCityDetail,
+  makeFacilityDetail,
+  makeIxp,
+  makeLanding,
+  makePage,
+  makeRouteDetail,
+} from '@/features/network/testFixtures'
 import { StationDetailPanel } from '@/features/stations/StationDetailPanel'
 import { renderWithProviders } from '@/test/render'
 import { server } from '@/test/msw'
 import type {
   BtsSiteDetail,
+  FavoriteEntityType,
   FavoriteItem,
   LiveRepeaterDetail,
   StationDetail,
@@ -267,6 +284,28 @@ describe('favoriteHref', () => {
       ),
     ).toBeNull()
   })
+
+  it('builds links for every network favorite entity type', () => {
+    const cases: Array<[FavoriteEntityType, string, string]> = [
+      ['NETWORK_CITY', '1', '/network?tab=cities&city=1'],
+      ['NETWORK_ROUTE', '31', '/network?tab=routes&route=31'],
+      ['NETWORK_IXP', '200', '/network?tab=ixps'],
+      ['NETWORK_ASN', '1', '/network?tab=routing&asn=1'],
+      ['NETWORK_LANDING', '41', '/network?tab=landings'],
+      ['NETWORK_FACILITY', '100', '/network?tab=facilities&facility=100'],
+    ]
+    for (const [entityType, entityKey, href] of cases) {
+      expect(
+        favoriteHref(
+          makeFavorite({
+            entity_type: entityType,
+            entity_key: entityKey,
+            label: 'Sieć',
+          }),
+        ),
+      ).toBe(href)
+    }
+  })
 })
 
 describe('favorite toggles in detail surfaces', () => {
@@ -441,6 +480,123 @@ describe('favorite toggles in detail surfaces', () => {
       )
     })
   })
+
+  it.each([
+    {
+      name: 'CityDetailPanel',
+      entityType: 'NETWORK_CITY' as const,
+      entityKey: '1',
+      route: '/network?city=1',
+      handlers: [
+        http.get('/api/infra/v1/network/cities/:id', () =>
+          HttpResponse.json(makeCityDetail()),
+        ),
+        http.get('/api/infra/v1/network/cities/:id/connectivity', () =>
+          HttpResponse.json(makeCityConnectivity()),
+        ),
+      ],
+      render: () => <CityDetailPanel cityId={1} />,
+    },
+    {
+      name: 'RouteDetailPanel',
+      entityType: 'NETWORK_ROUTE' as const,
+      entityKey: '31',
+      route: '/network?tab=routes&route=31',
+      handlers: [
+        http.get('/api/infra/v1/network/routes/:id', () =>
+          HttpResponse.json(makeRouteDetail()),
+        ),
+      ],
+      render: () => <RouteDetailPanel routeId={31} />,
+    },
+    {
+      name: 'FacilityDetailPanel',
+      entityType: 'NETWORK_FACILITY' as const,
+      entityKey: '100',
+      route: '/network?tab=facilities&facility=100',
+      handlers: [
+        http.get('/api/infra/v1/network/facilities/:id', () =>
+          HttpResponse.json(makeFacilityDetail()),
+        ),
+      ],
+      render: () => <FacilityDetailPanel facilityId={100} />,
+    },
+    {
+      name: 'AsnDetailPanel',
+      entityType: 'NETWORK_ASN' as const,
+      entityKey: '1',
+      route: '/network?tab=routing&asn=64500',
+      handlers: [
+        http.get('/api/infra/v1/network/asns/:asn', () =>
+          HttpResponse.json(makeAsnDetail()),
+        ),
+      ],
+      render: () => <AsnDetailPanel asn={64500} />,
+    },
+    {
+      name: 'IxpsList',
+      entityType: 'NETWORK_IXP' as const,
+      entityKey: '200',
+      route: '/network?tab=ixps',
+      handlers: [
+        http.get('/api/infra/v1/network/ixps', () =>
+          HttpResponse.json(makePage([makeIxp()])),
+        ),
+      ],
+      render: () => <IxpsList />,
+    },
+    {
+      name: 'LandingsList',
+      entityType: 'NETWORK_LANDING' as const,
+      entityKey: '41',
+      route: '/network?tab=landings',
+      handlers: [
+        http.get('/api/infra/v1/network/landings', () =>
+          HttpResponse.json(makePage([makeLanding()])),
+        ),
+      ],
+      render: () => <LandingsList />,
+    },
+  ])(
+    'integrates a network favorite toggle into $name',
+    async ({ entityType, entityKey, route, handlers, render }) => {
+      const user = userEvent.setup()
+      let putPath = ''
+      let items: FavoriteItem[] = []
+      server.use(
+        ...handlers,
+        favoritesHandler(() => items),
+        http.put(
+          '/api/v1/me/favorites/:entityType/:entityKey',
+          ({ request, params }) => {
+            putPath = `${new URL(request.url).pathname}|${String(params.entityType)}|${String(params.entityKey)}`
+            const created = makeFavorite({
+              entity_type: entityType,
+              entity_key: entityKey,
+              label: 'Test',
+            })
+            items = [created]
+            return HttpResponse.json(created, { status: 201 })
+          },
+        ),
+      )
+
+      renderWithProviders(render(), { route })
+
+      const toggle = await screen.findByRole('button', {
+        name: 'Dodaj do ulubionych',
+      })
+      await user.click(toggle)
+      expect(
+        await screen.findByRole('button', { name: 'Usuń z ulubionych' }),
+      ).toHaveAttribute('aria-pressed', 'true')
+      await waitFor(() => {
+        expect(putPath).toBe(
+          `/api/v1/me/favorites/${entityType}/${entityKey}|${entityType}|${entityKey}`,
+        )
+      })
+    },
+  )
 
   it('integrates into the repeater popover footer', async () => {
     const user = userEvent.setup()

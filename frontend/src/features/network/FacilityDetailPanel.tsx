@@ -13,6 +13,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { FavoriteToggleButton } from '@/features/favorites/FavoriteToggleButton'
 import { useSectionSearch } from '@/features/open-data/useOpenDataSearch'
 import { ApiError } from '@/lib/api'
 import { apiErrorMessage } from '@/lib/apiErrors'
@@ -318,6 +319,14 @@ export function FacilityDetailPanel({
           {detail && facility ? (
             <>
               <MetricList items={summaryItems} columns={2} />
+
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <FavoriteToggleButton
+                  entityType="NETWORK_FACILITY"
+                  entityKey={String(facility.id)}
+                  label={facility.name}
+                />
+              </div>
 
               {notices.length > 0 ? (
                 <div className="flex min-w-0 flex-col gap-2">

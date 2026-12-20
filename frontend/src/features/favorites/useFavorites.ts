@@ -177,6 +177,18 @@ export function favoriteHref(item: FavoriteItem): string | null {
       return `/bts?site=${encodeURIComponent(item.entity_key)}`
     case 'REPEATER':
       return mapHref({ live: { kind: 'repeater', id: item.entity_key } })
+    case 'NETWORK_CITY':
+      return `/network?tab=cities&city=${encodeURIComponent(item.entity_key)}`
+    case 'NETWORK_ROUTE':
+      return `/network?tab=routes&route=${encodeURIComponent(item.entity_key)}`
+    case 'NETWORK_IXP':
+      return '/network?tab=ixps'
+    case 'NETWORK_ASN':
+      return `/network?tab=routing&asn=${encodeURIComponent(item.entity_key)}`
+    case 'NETWORK_LANDING':
+      return '/network?tab=landings'
+    case 'NETWORK_FACILITY':
+      return `/network?tab=facilities&facility=${encodeURIComponent(item.entity_key)}`
   }
 }
 
@@ -188,10 +200,22 @@ export const FAVORITE_GROUP_ORDER: readonly FavoriteEntityType[] = [
   'STATION',
   'BTS_SITE',
   'REPEATER',
+  'NETWORK_CITY',
+  'NETWORK_ROUTE',
+  'NETWORK_IXP',
+  'NETWORK_ASN',
+  'NETWORK_LANDING',
+  'NETWORK_FACILITY',
 ]
 
 export const FAVORITE_GROUP_LABELS: Record<FavoriteEntityType, string> = {
   STATION: 'Stacje',
   BTS_SITE: 'BTS',
   REPEATER: 'Przemienniki',
+  NETWORK_CITY: 'Miasta',
+  NETWORK_ROUTE: 'Trasy',
+  NETWORK_IXP: 'IXP',
+  NETWORK_ASN: 'ASN',
+  NETWORK_LANDING: 'Punkty lądowania',
+  NETWORK_FACILITY: 'Obiekty sieci',
 }

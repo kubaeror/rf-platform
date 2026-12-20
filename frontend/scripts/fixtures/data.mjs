@@ -6815,3 +6815,316 @@ export const networkResilienceGated = {
   isolated_cities: [],
   logical_notice: resilienceLogicalNotice,
 }
+
+// ---------------------------------------------------------------------------
+// Wave 7 admin network data quality, imports, conflicts, rules and exports
+// Synthetic fixture-only payloads: no raw source data, contacts, secrets or PII.
+// ---------------------------------------------------------------------------
+
+export const networkAdminSources = [
+  {
+    key: 'GEONAMES',
+    name: 'GeoNames',
+    category: 'NETWORK_INFRA',
+    license: 'CC BY 4.0',
+    attribution: '© GeoNames (synthetic fixture)',
+    terms_url: 'https://www.geonames.org/',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'WEEKLY',
+    last_success_at: '2026-12-14T03:00:00Z',
+    stale_after_secs: 604800,
+    freshness_status: 'FRESH',
+    age_seconds: 32400,
+    record_count: 1200,
+    data_available: true,
+    notes: null,
+  },
+  {
+    key: 'OSM',
+    name: 'OpenStreetMap',
+    category: 'NETWORK_INFRA',
+    license: 'ODbL',
+    attribution: '© OpenStreetMap contributors (synthetic fixture)',
+    terms_url: 'https://www.openstreetmap.org/copyright',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'WEEKLY',
+    last_success_at: '2026-11-01T03:00:00Z',
+    stale_after_secs: 604800,
+    freshness_status: 'STALE',
+    age_seconds: 3718800,
+    record_count: 800,
+    data_available: true,
+    notes: null,
+  },
+  {
+    key: 'PEERINGDB',
+    name: 'PeeringDB',
+    category: 'NETWORK_INFRA',
+    license: 'PeeringDB Acceptable Use Policy',
+    attribution: 'PeeringDB (synthetic fixture)',
+    terms_url: 'https://www.peeringdb.com/aup',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'DAILY',
+    last_success_at: '2026-12-14T03:00:00Z',
+    stale_after_secs: 86400,
+    freshness_status: 'FRESH',
+    age_seconds: 32400,
+    record_count: 50,
+    data_available: true,
+    notes: 'Dane wyłącznie testowe.',
+  },
+  {
+    key: 'OPEN_FIBRE_DATA',
+    name: 'Open Fibre Data Standard',
+    category: 'NETWORK_INFRA',
+    license: null,
+    attribution: null,
+    terms_url: 'https://example.test/open-fibre-terms',
+    enabled: false,
+    license_status: 'pending',
+    consent_required: true,
+    data_freshness: 'UNKNOWN',
+    last_success_at: null,
+    stale_after_secs: null,
+    freshness_status: 'UNKNOWN',
+    age_seconds: null,
+    record_count: 0,
+    data_available: false,
+    notes: 'Wymagana pisemna zgoda — brak danych.',
+  },
+]
+
+export const networkAdminImportRuns = [
+  {
+    id: 101,
+    source_key: 'OSM',
+    import_kind: 'INGEST',
+    dataset_name: 'osm-routes',
+    dataset_version: '2026-12-14',
+    file_sha256: null,
+    record_counts: {},
+    status: 'RUNNING',
+    started_at: '2026-12-14T11:55:00Z',
+    finished_at: null,
+  },
+  {
+    id: 102,
+    source_key: 'PEERINGDB',
+    import_kind: 'INGEST',
+    dataset_name: 'peeringdb.dump',
+    dataset_version: '2026-12-14',
+    file_sha256: 'a'.repeat(64),
+    record_counts: { facilities: 1, ixps: 1 },
+    status: 'SUCCEEDED',
+    started_at: '2026-12-14T03:00:00Z',
+    finished_at: '2026-12-14T03:04:00Z',
+  },
+  {
+    id: 103,
+    source_key: 'OSM',
+    import_kind: 'INGEST',
+    dataset_name: 'osm-fiber',
+    dataset_version: '2026-12-13',
+    file_sha256: 'b'.repeat(64),
+    record_counts: { routes: 3, landings: 3 },
+    status: 'FAILED',
+    error: 'upstream timeout after 30s (sanitized token=***)',
+    started_at: '2026-12-13T03:00:00Z',
+    finished_at: '2026-12-13T03:02:00Z',
+  },
+  {
+    id: 104,
+    source_key: 'GEONAMES',
+    import_kind: 'INGEST',
+    dataset_name: 'geonames-cities',
+    dataset_version: null,
+    file_sha256: 'c'.repeat(64),
+    record_counts: { cities: 2 },
+    status: 'SUCCEEDED',
+    started_at: '2026-12-12T03:00:00Z',
+    finished_at: '2026-12-12T03:01:00Z',
+  },
+]
+
+export const networkAdminConflicts = [
+  {
+    conflict_key: 'aa11'.repeat(16),
+    entity_type: 'CITY',
+    reason: 'SAME_COUNTRY_NORMALIZED_NAME',
+    entities: [
+      {
+        entity_type: 'CITY',
+        id: 901,
+        name: 'Testowo',
+        country_code: 'PL',
+        city_name: null,
+        location_precision: null,
+        status: null,
+        source_key: 'GEONAMES',
+        facility_type: null,
+        route_type: null,
+        distance_m: 1200.5,
+      },
+      {
+        entity_type: 'CITY',
+        id: 902,
+        name: 'Testowo',
+        country_code: 'PL',
+        city_name: null,
+        location_precision: null,
+        status: null,
+        source_key: 'OSM',
+        facility_type: null,
+        route_type: null,
+        distance_m: 1200.5,
+      },
+    ],
+  },
+  {
+    conflict_key: 'bb22'.repeat(16),
+    entity_type: 'FACILITY',
+    reason: 'SAME_COUNTRY_NORMALIZED_NAME_AND_CITY',
+    entities: [
+      {
+        entity_type: 'FACILITY',
+        id: 910,
+        name: 'Test Data Center A',
+        country_code: 'PL',
+        city_name: 'Testowo',
+        location_precision: 'EXACT_PUBLIC',
+        status: 'ACTIVE',
+        source_key: 'PEERINGDB',
+        facility_type: 'DATACENTER',
+        route_type: null,
+        distance_m: null,
+      },
+      {
+        entity_type: 'FACILITY',
+        id: 911,
+        name: 'Test Data Center A',
+        country_code: 'PL',
+        city_name: 'Testowo',
+        location_precision: 'CITY',
+        status: 'ACTIVE',
+        source_key: 'OSM',
+        facility_type: 'DATACENTER',
+        route_type: null,
+        distance_m: 42.5,
+      },
+    ],
+  },
+  {
+    conflict_key: 'cc33'.repeat(16),
+    entity_type: 'ROUTE',
+    reason: 'SAME_NORMALIZED_NAME_AND_TYPE',
+    entities: [
+      {
+        entity_type: 'ROUTE',
+        id: 920,
+        name: 'TEST-CABLE-1',
+        country_code: null,
+        city_name: null,
+        location_precision: null,
+        status: 'ACTIVE',
+        source_key: 'OSM',
+        facility_type: null,
+        route_type: 'SUBMARINE_CABLE',
+        distance_m: null,
+      },
+      {
+        entity_type: 'ROUTE',
+        id: 921,
+        name: 'TEST-CABLE-1',
+        country_code: null,
+        city_name: null,
+        location_precision: null,
+        status: 'PLANNED',
+        source_key: 'EMODNET_HA',
+        facility_type: null,
+        route_type: 'SUBMARINE_CABLE',
+        distance_m: null,
+      },
+    ],
+  },
+]
+
+export const networkAdminRules = [
+  {
+    id: 1,
+    action: 'SUPPRESS',
+    entity_type: 'FACILITY',
+    entity_id: 950,
+    target_id: null,
+    conflict_key: null,
+    reason: 'Testowa dezaktywacja duplikatu (dane syntetyczne)',
+    actor_user_id: '00000000-0000-4000-8000-000000000001',
+    active: true,
+    created_at: '2026-12-10T10:00:00Z',
+    updated_at: '2026-12-10T10:00:00Z',
+  },
+]
+
+export const networkAdminOverview = {
+  generated_at: FIXTURE_NOW,
+  sources: networkAdminSources,
+  import_runs_recent: networkAdminImportRuns.slice(0, 3),
+  conflicts_count: networkAdminConflicts.length,
+  rules_count: networkAdminRules.filter((rule) => rule.active).length,
+}
+
+export const networkAdminExportMeta = {
+  license: 'CC-BY-4.0 (synthetic fixture)',
+  attribution: 'Synthetic network fixture data - test only',
+  sources: 'GEONAMES,OSM',
+  terms_url: 'https://example.test/network-export-terms',
+  notice: 'Dane wyłącznie testowe; bez surowych danych, kontaktów ani PII.',
+}
+
+export function networkAdminExportBody(dataset, format, country) {
+  if (format === 'geojson') {
+    const payload = {
+      type: 'FeatureCollection',
+      metadata: {
+        generated_at: FIXTURE_NOW,
+        dataset,
+        source_keys: ['GEONAMES', 'OSM'],
+        license: 'CC BY 4.0 (synthetic fixture)',
+        attribution: 'Synthetic network fixture data - test only',
+        terms_url: networkAdminExportMeta.terms_url,
+        notices: [networkAdminExportMeta.notice],
+        counts: {
+          rows: 1,
+          total: 1,
+          by_source: { GEONAMES: 1 },
+        },
+      },
+      features: [
+        {
+          type: 'Feature',
+          geometry:
+            dataset === 'routes' || dataset === 'operators'
+              ? null
+              : { type: 'Point', coordinates: [21.0122, 52.2297] },
+          properties: {
+            dataset,
+            source_key: 'GEONAMES',
+            country_code: country || 'PL',
+            name: `Synthetic ${dataset} row`,
+            location_precision: 'APPROXIMATE',
+          },
+        },
+      ],
+    }
+    return JSON.stringify(payload)
+  }
+  return (
+    'dataset,source_key,country_code,name\n' +
+    `${dataset},GEONAMES,${country || 'PL'},Synthetic ${dataset} row\n`
+  )
+}

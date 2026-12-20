@@ -12,6 +12,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { FavoriteToggleButton } from '@/features/favorites/FavoriteToggleButton'
 import { useSectionSearch } from '@/features/open-data/useOpenDataSearch'
 import { ApiError } from '@/lib/api'
 import { apiErrorMessage } from '@/lib/apiErrors'
@@ -181,6 +182,14 @@ export function AsnDetailPanel({ asn, onClose }: AsnDetailPanelProps) {
               </div>
 
               <MetricList items={summaryItems} columns={2} />
+
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <FavoriteToggleButton
+                  entityType="NETWORK_ASN"
+                  entityKey={String(summary.id)}
+                  label={summary.name}
+                />
+              </div>
 
               <section className="flex min-w-0 flex-col gap-2">
                 <SectionHeading>Prefiksy</SectionHeading>

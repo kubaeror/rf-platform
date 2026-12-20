@@ -93,7 +93,7 @@ export function FavoritesPage() {
     >
       <PageHeader
         title="Ulubione"
-        description="Stacje, stacje bazowe BTS i przemienniki zapisane do szybkiego dostępu."
+        description="Stacje, stacje bazowe BTS, przemienniki oraz miasta, trasy, IXP, ASN, punkty lądowania i obiekty sieci zapisane do szybkiego dostępu."
         actions={
           <Button asChild variant="outline">
             <Link to="/map">Otwórz mapę</Link>
@@ -112,7 +112,7 @@ export function FavoritesPage() {
         empty={
           <EmptyState
             title="Brak ulubionych"
-            description="Dodaj stację, BTS lub przemiennik do ulubionych, aby wrócić do niego jednym kliknięciem."
+            description="Dodaj stację, BTS lub przemiennik do ulubionych, a także miasto, trasę, IXP, ASN, punkt lądowania lub obiekt sieci, aby wrócić do niego jednym kliknięciem."
             action={
               <Button asChild>
                 <Link to="/map">

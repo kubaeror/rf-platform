@@ -233,6 +233,18 @@ test.describe('visual baselines', () => {
     issues.expectClean()
   })
 
+  test('admin network baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/admin/network')
+    await waitForRouteReady(page, { heading: 'Dane sieci' })
+    await expect(
+      page.getByTestId('network-source-health-GEONAMES'),
+    ).toBeVisible()
+    await capture(page, 'admin-network')
+    issues.expectClean()
+  })
+
   test('open-data external links baseline', async ({ page }, testInfo) => {
     test.skip(
       testInfo.project.name === 'app-mobile',

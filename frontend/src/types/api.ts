@@ -2790,7 +2790,16 @@ export interface UpdateSavedMapViewInput {
 }
 
 /** Entity kinds that support personal favorites. */
-export type FavoriteEntityType = 'STATION' | 'BTS_SITE' | 'REPEATER'
+export type FavoriteEntityType =
+  | 'STATION'
+  | 'BTS_SITE'
+  | 'REPEATER'
+  | 'NETWORK_CITY'
+  | 'NETWORK_ROUTE'
+  | 'NETWORK_IXP'
+  | 'NETWORK_ASN'
+  | 'NETWORK_LANDING'
+  | 'NETWORK_FACILITY'
 
 /**
  * One favorite owned by the current user. `label`, `subtitle`, and `available`
@@ -3917,4 +3926,137 @@ export interface NetworkResilienceResponse {
   affected_routes: NetworkResilienceRoute[]
   isolated_cities: NetworkIsolatedCity[]
   logical_notice: string
+}
+
+// ---------------------------------------------------------------------------
+// Wave 7 admin network data quality, curation, rules and exports
+// ---------------------------------------------------------------------------
+
+/** Deterministic source freshness computed from `stale_after_secs`. */
+export type NetworkFreshnessStatus = 'FRESH' | 'STALE' | 'UNKNOWN'
+
+/** One network source health row without consent evidence or secrets. */
+export interface NetworkSourceHealth {
+  key: string
+  name: string
+  category: string
+  license: string | null
+  attribution: string | null
+  terms_url: string | null
+  enabled: boolean
+  license_status: string
+  consent_required: boolean
+  data_freshness: string
+  last_success_at: string | null
+  stale_after_secs: number | null
+  freshness_status: NetworkFreshnessStatus
+  age_seconds: number | null
+  record_count: number
+  data_available: boolean
+  notes: string | null
+}
+
+/** One sanitized network import run summary. */
+export interface NetworkImportRunSummary {
+  id: number
+  source_key: string
+  import_kind: string
+  dataset_name: string
+  dataset_version: string | null
+  file_sha256: string | null
+  record_counts: Record<string, unknown>
+  status: string
+  error?: string
+  started_at: string
+  finished_at: string | null
+}
+
+/** One safe entity row taking part in a conflict candidate. */
+export interface NetworkConflictEntity {
+  entity_type: string
+  id: number
+  name: string
+  country_code: string | null
+  city_name: string | null
+  location_precision: string | null
+  status: string | null
+  source_key: string | null
+  facility_type: string | null
+  route_type: string | null
+  distance_m: number | null
+}
+
+/** One deterministic duplicate/conflict candidate for admin review. */
+export interface NetworkConflictCandidate {
+  conflict_key: string
+  entity_type: string
+  reason: string
+  entities: NetworkConflictEntity[]
+}
+
+/** Admin network overview envelope with sources, recent runs and counters. */
+export interface NetworkAdminOverview {
+  generated_at: string
+  sources: NetworkSourceHealth[]
+  import_runs_recent: NetworkImportRunSummary[]
+  conflicts_count: number
+  rules_count: number
+}
+
+export type NetworkCurationAction =
+  | 'SUPPRESS'
+  | 'MERGE'
+  | 'APPROXIMATE'
+  | 'DISMISS_CONFLICT'
+
+export type NetworkCurationEntityType =
+  | 'CITY'
+  | 'FACILITY'
+  | 'IXP'
+  | 'OPERATOR'
+  | 'ROUTE'
+  | 'LANDING'
+  | 'ASN'
+  | 'CONFLICT'
+
+/** One persisted admin curation rule. */
+export interface NetworkCurationRule {
+  id: number
+  action: NetworkCurationAction | string
+  entity_type: NetworkCurationEntityType | string
+  entity_id: number | null
+  target_id: number | null
+  conflict_key: string | null
+  reason: string
+  actor_user_id: string | null
+  active: boolean
+  created_at: string
+  updated_at: string
+}
+
+/** Body for `POST /api/admin/network/curation`. */
+export interface NetworkCurationCreateRequest {
+  action: NetworkCurationAction
+  entity_type: NetworkCurationEntityType
+  entity_id?: number
+  target_id?: number
+  conflict_key?: string
+  reason: string
+}
+
+export type NetworkExportDataset =
+  | 'routes'
+  | 'landings'
+  | 'facilities'
+  | 'ixps'
+  | 'operators'
+  | 'coverage'
+
+export type NetworkExportFormat = 'csv' | 'geojson'
+
+export interface NetworkExportInput {
+  dataset: NetworkExportDataset
+  format: NetworkExportFormat
+  source?: string
+  country?: string
 }

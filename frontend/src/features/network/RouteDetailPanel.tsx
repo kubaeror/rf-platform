@@ -15,6 +15,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { FavoriteToggleButton } from '@/features/favorites/FavoriteToggleButton'
 import { useSectionSearch } from '@/features/open-data/useOpenDataSearch'
 import { ApiError } from '@/lib/api'
 import { apiErrorMessage } from '@/lib/apiErrors'
@@ -332,6 +333,14 @@ export function RouteDetailPanel({
           {route && detail ? (
             <>
               <MetricList items={summaryItems} columns={2} />
+
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <FavoriteToggleButton
+                  entityType="NETWORK_ROUTE"
+                  entityKey={String(route.id)}
+                  label={route.name}
+                />
+              </div>
 
               <section className="flex min-w-0 flex-col gap-2">
                 <SectionHeading>Właściciele</SectionHeading>

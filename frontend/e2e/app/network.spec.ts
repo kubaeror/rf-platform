@@ -2543,3 +2543,50 @@ test.describe('network paths and resilience graph tab', () => {
     issues.expectClean()
   })
 })
+
+test.describe('network favorites', () => {
+  test('toggles a network city favorite, shows it on /favorites with a link, and removes it', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    const cityRow = page
+      .getByTestId('network-city-row')
+      .filter({ hasText: 'Testowo' })
+    await cityRow.getByRole('button', { name: 'Szczegóły' }).click()
+    const panel = page.getByTestId('city-detail-panel')
+    await expect(panel).toBeVisible()
+    await expect(
+      panel.getByRole('heading', { name: 'Testowo' }),
+    ).toBeVisible()
+
+    const toggle = panel.getByRole('button', { name: 'Dodaj do ulubionych' })
+    await toggle.click()
+    await expect(
+      panel.getByRole('button', { name: 'Usuń z ulubionych' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+
+    await gotoFixture(page, '/favorites')
+    await waitForRouteReady(page, { heading: 'Ulubione' })
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Miasta' }),
+    ).toBeVisible()
+    const row = page.getByTestId('favorite-row').filter({ hasText: 'Testowo' })
+    await expect(row).toBeVisible()
+    await expect(row.getByRole('link', { name: 'Testowo' })).toHaveAttribute(
+      'href',
+      '/network?tab=cities&city=1',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await row
+      .getByRole('button', { name: 'Usuń z ulubionych: Testowo' })
+      .click()
+    await expect(row).toHaveCount(0)
+    issues.expectClean()
+  })
+})

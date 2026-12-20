@@ -983,12 +983,115 @@ function resetNetworkWatchlistFixtureState() {
     ...networkWatchlistState.map((item) => Number(item.id) || 0),
   )
 }
+const networkAdminRuleInitial = () =>
+  fixtures.networkAdminRules.map((rule) => ({ ...rule }))
+let networkAdminRuleState = networkAdminRuleInitial()
+let networkAdminRuleSequence = Math.max(
+  0,
+  ...networkAdminRuleState.map((rule) => Number(rule.id) || 0),
+)
+
+function resetNetworkAdminFixtureState() {
+  networkAdminRuleState = networkAdminRuleInitial()
+  networkAdminRuleSequence = Math.max(
+    0,
+    ...networkAdminRuleState.map((rule) => Number(rule.id) || 0),
+  )
+}
+
+function networkAdminActiveRules() {
+  return networkAdminRuleState.filter((rule) => rule.active)
+}
+
+function networkAdminCurrentConflicts() {
+  const active = networkAdminActiveRules()
+  const dismissed = new Set(
+    active
+      .filter((rule) => rule.action === 'DISMISS_CONFLICT')
+      .map((rule) => rule.conflict_key),
+  )
+  const hidden = new Set(
+    active
+      .filter(
+        (rule) => rule.action === 'SUPPRESS' || rule.action === 'MERGE',
+      )
+      .map((rule) => `${rule.entity_type}:${rule.entity_id}`),
+  )
+  return fixtures.networkAdminConflicts
+    .filter((candidate) => !dismissed.has(candidate.conflict_key))
+    .map((candidate) => ({
+      ...candidate,
+      entities: candidate.entities.filter(
+        (entity) => !hidden.has(`${entity.entity_type}:${entity.id}`),
+      ),
+    }))
+    .filter((candidate) => candidate.entities.length > 1)
+}
+
+function networkAdminOverviewPayload() {
+  const conflicts = networkAdminCurrentConflicts()
+  const rules = networkAdminActiveRules()
+  return {
+    ...fixtures.networkAdminOverview,
+    sources: fixtures.networkAdminOverview.sources.map((source) => ({ ...source })),
+    import_runs_recent: fixtures.networkAdminImportRuns
+      .slice(0, 3)
+      .map((run) => ({ ...run })),
+    conflicts_count: conflicts.length,
+    rules_count: rules.length,
+  }
+}
 let feedTokenState = null
 let feedTokenSequence = 0
 const pushSubscriptionState = []
 const pushSubscriptionEndpoints = new Map()
 const pushSubscriptionSummaries = new Map()
-const FAVORITE_ENTITY_TYPES = ['STATION', 'BTS_SITE', 'REPEATER']
+const FAVORITE_ENTITY_TYPES = [
+  'STATION',
+  'BTS_SITE',
+  'REPEATER',
+  'NETWORK_CITY',
+  'NETWORK_ROUTE',
+  'NETWORK_IXP',
+  'NETWORK_ASN',
+  'NETWORK_LANDING',
+  'NETWORK_FACILITY',
+]
+const FAVORITE_ENTITY_TYPE_MESSAGE = `entity_type must be one of ${FAVORITE_ENTITY_TYPES.join(', ')}`
+const NETWORK_FAVORITE_TYPES = new Set([
+  'NETWORK_CITY',
+  'NETWORK_ROUTE',
+  'NETWORK_IXP',
+  'NETWORK_ASN',
+  'NETWORK_LANDING',
+  'NETWORK_FACILITY',
+])
+const NETWORK_ADMIN_RULE_ACTIONS = [
+  'SUPPRESS',
+  'MERGE',
+  'APPROXIMATE',
+  'DISMISS_CONFLICT',
+]
+const NETWORK_ADMIN_ENTITY_TYPES = [
+  'CITY',
+  'FACILITY',
+  'IXP',
+  'OPERATOR',
+  'ROUTE',
+  'LANDING',
+  'ASN',
+  'CONFLICT',
+]
+const NETWORK_ADMIN_IMPORT_STATUSES = ['RUNNING', 'SUCCEEDED', 'FAILED']
+const NETWORK_ADMIN_EXPORT_DATASETS = [
+  'routes',
+  'landings',
+  'facilities',
+  'ixps',
+  'operators',
+  'coverage',
+]
+const NETWORK_ADMIN_EXPORT_FORMATS = ['csv', 'geojson']
 const ALLOWED_VIEW_KEYS = new Set([
   'as_of',
   'panel',
@@ -1056,6 +1159,11 @@ function validateFavoriteKey(entityType, raw) {
       ? { value: raw }
       : { error: 'entity_key is invalid for this entity_type' }
   }
+  if (NETWORK_FAVORITE_TYPES.has(entityType)) {
+    return /^[1-9]\d*$/.test(raw)
+      ? { value: raw }
+      : { error: 'entity_key is invalid for this entity_type' }
+  }
   // Fixture entity ids are short stable strings rather than UUIDs; accept a
   // known fixture key as-is while still validating UUID shapes like the API.
   const known = resolveFavorite(entityType, raw)
@@ -1099,6 +1207,59 @@ function resolveFavorite(entityType, entityKey) {
       entity_key: entityKey,
       label: repeater.callsign ?? repeater.name ?? repeater.id,
       subtitle: repeater.location_name ?? null,
+      available: true,
+    }
+  }
+  if (NETWORK_FAVORITE_TYPES.has(entityType)) {
+    const id = Number(entityKey)
+    if (!Number.isSafeInteger(id) || id <= 0) return null
+    let label = null
+    let subtitle = null
+    if (entityType === 'NETWORK_CITY') {
+      const city = fixtures.networkCities.find((item) => item.id === id)
+      if (!city) return null
+      label = city.name
+      subtitle = city.country_code ?? null
+    } else if (entityType === 'NETWORK_ROUTE') {
+      const route = fixtures.networkRoutes.find((item) => item.id === id)
+      if (!route) return null
+      label = route.name
+      subtitle = route.route_type ?? null
+    } else if (entityType === 'NETWORK_IXP') {
+      const ixp = fixtures.networkIxps.find((item) => item.id === id)
+      if (!ixp) return null
+      label = ixp.name
+      subtitle = ixp.city_name ?? ixp.country_code ?? null
+    } else if (entityType === 'NETWORK_ASN') {
+      const asn = fixtures.networkAsns.find((item) => item.id === id)
+      if (!asn) return null
+      label = asn.name
+      subtitle = `AS${asn.asn}`
+    } else if (entityType === 'NETWORK_LANDING') {
+      const landing = fixtures.networkLandingPoints.find(
+        (item) => item.id === id,
+      )
+      if (!landing) return null
+      label = landing.name
+      subtitle =
+        landing.city_name ??
+        landing.country_code ??
+        landing.external_country_name ??
+        null
+    } else if (entityType === 'NETWORK_FACILITY') {
+      const facility = fixtures.networkFacilities.find(
+        (item) => item.id === id,
+      )
+      if (!facility) return null
+      label = facility.name
+      subtitle = facility.city_name ?? facility.country_code ?? null
+    }
+    if (!label) return null
+    return {
+      entity_type: entityType,
+      entity_key: entityKey,
+      label,
+      subtitle,
       available: true,
     }
   }
@@ -2435,6 +2596,73 @@ function hasValidFixtureCsrf(request) {
   )
 }
 
+function requireFixtureAdmin(request, response) {
+  const user = authUserFromRequest(request)
+  if (!user) {
+    sendError(response, 401, 'unauthorized', 'authentication required')
+    return null
+  }
+  if (user.role !== 'admin') {
+    sendError(response, 403, 'forbidden', 'admin role required')
+    return null
+  }
+  return user
+}
+
+function parseNetworkAdminSource(raw) {
+  if (raw === null || raw === undefined) {
+    return { value: null }
+  }
+  const trimmed = raw.trim()
+  if (trimmed === '') {
+    return { value: null }
+  }
+  const source = trimmed.toUpperCase()
+  if (source.length > 64 || !/^[A-Z0-9_-]+$/.test(source)) {
+    return {
+      error: 'source must be at most 64 letters, digits, underscore, or hyphen',
+    }
+  }
+  return { value: source }
+}
+
+function parseNetworkAdminCountry(raw) {
+  if (raw === null || raw === undefined) {
+    return { value: null }
+  }
+  const trimmed = raw.trim()
+  if (trimmed === '') {
+    return { value: null }
+  }
+  const country = trimmed.toUpperCase()
+  if (!/^[A-Z]{2}$/.test(country)) {
+    return { error: 'country must be a two-letter country code' }
+  }
+  return { value: country }
+}
+
+function asciiNetworkHeader(value) {
+  let out = ''
+  for (const byte of Buffer.from(String(value), 'utf8')) {
+    if (byte >= 0x20 && byte <= 0x7e && byte !== 0x22 && byte !== 0x5c) {
+      out += String.fromCharCode(byte)
+    } else {
+      out += `%${byte.toString(16).toUpperCase().padStart(2, '0')}`
+    }
+  }
+  return out
+}
+
+function isNetworkAdminPositiveInt(value) {
+  return (
+    typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+  )
+}
+
+function networkAdminAbsent(value) {
+  return value === undefined || value === null
+}
+
 function fixtureHistorySourceGated(sourceKey) {
   const source = fixtures.networkSources.find((item) => item.key === sourceKey)
   if (!source) {
@@ -3462,7 +3690,7 @@ async function handleApi(request, response, url) {
         response,
         422,
         'invalid_entity_type',
-        'entity_type must be one of STATION, BTS_SITE, REPEATER',
+        FAVORITE_ENTITY_TYPE_MESSAGE,
       )
       return
     }
@@ -3481,7 +3709,7 @@ async function handleApi(request, response, url) {
         response,
         422,
         'invalid_entity_type',
-        'entity_type must be one of STATION, BTS_SITE, REPEATER',
+        FAVORITE_ENTITY_TYPE_MESSAGE,
       )
       return
     }
@@ -6242,6 +6470,443 @@ async function handleApi(request, response, url) {
     return
   }
 
+  // --- Admin network (Wave 7 Task 24) ------------------------------------
+  const networkAdminRoute = /^\/api\/(?:v1\/)?admin\/network(\/.*)?$/.exec(path)
+  if (networkAdminRoute) {
+    const adminUser = requireFixtureAdmin(request, response)
+    if (!adminUser) {
+      return
+    }
+    const subpath = networkAdminRoute[1] ?? ''
+
+    if (subpath === '/overview' && method === 'GET') {
+      sendJson(response, networkAdminOverviewPayload())
+      return
+    }
+
+    if (subpath === '/import-runs' && method === 'GET') {
+      const source = parseNetworkAdminSource(normalizedParam(url, 'source'))
+      if (source.error) {
+        sendError(response, 400, 'bad_request', source.error)
+        return
+      }
+      const rawStatus = normalizedParam(url, 'status')
+      const status = rawStatus === null ? null : rawStatus.toUpperCase()
+      if (status !== null && !NETWORK_ADMIN_IMPORT_STATUSES.includes(status)) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          `status must be one of ${NETWORK_ADMIN_IMPORT_STATUSES.join(', ')}`,
+        )
+        return
+      }
+      const rawLimit = normalizedParam(url, 'limit')
+      let limit = 50
+      if (rawLimit !== null) {
+        if (!/^[+-]?\d+$/.test(rawLimit)) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'limit must be between 1 and 200',
+          )
+          return
+        }
+        limit = Number(rawLimit)
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'limit must be between 1 and 200',
+          )
+          return
+        }
+      }
+      const rawOffset = normalizedParam(url, 'offset')
+      let offset = 0
+      if (rawOffset !== null) {
+        if (!/^[+-]?\d+$/.test(rawOffset)) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'offset must be a non-negative integer',
+          )
+          return
+        }
+        offset = Number(rawOffset)
+        if (!Number.isSafeInteger(offset) || offset < 0) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'offset must be a non-negative integer',
+          )
+          return
+        }
+      }
+      const items = fixtures.networkAdminImportRuns
+        .filter(
+          (run) =>
+            (source.value === null || run.source_key === source.value) &&
+            (status === null || run.status === status),
+        )
+        .map((run) => ({ ...run }))
+      sendJson(response, {
+        items: items.slice(offset, offset + limit),
+        total: items.length,
+        limit,
+        offset,
+      })
+      return
+    }
+
+    if (subpath === '/conflicts' && method === 'GET') {
+      sendJson(response, networkAdminCurrentConflicts())
+      return
+    }
+
+    if (subpath === '/rules' && method === 'GET') {
+      const rules = networkAdminActiveRules()
+        .slice()
+        .sort(
+          (left, right) =>
+            right.created_at.localeCompare(left.created_at) ||
+            right.id - left.id,
+        )
+        .map((rule) => ({ ...rule }))
+      sendJson(response, rules)
+      return
+    }
+
+    if (subpath === '/curation' && method === 'POST') {
+      if (!hasValidFixtureCsrf(request)) {
+        sendError(response, 403, 'forbidden', 'CSRF token missing or invalid')
+        return
+      }
+      let body
+      try {
+        body = await readJsonBody(request)
+      } catch {
+        sendError(response, 400, 'bad_request', 'invalid JSON body')
+        return
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendError(response, 400, 'bad_request', 'invalid JSON body')
+        return
+      }
+      const action =
+        typeof body.action === 'string' ? body.action.trim().toUpperCase() : ''
+      if (!NETWORK_ADMIN_RULE_ACTIONS.includes(action)) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          `action must be one of ${NETWORK_ADMIN_RULE_ACTIONS.join(', ')}`,
+        )
+        return
+      }
+      const entityType =
+        typeof body.entity_type === 'string'
+          ? body.entity_type.trim().toUpperCase()
+          : ''
+      if (!NETWORK_ADMIN_ENTITY_TYPES.includes(entityType)) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          `entity_type must be one of ${NETWORK_ADMIN_ENTITY_TYPES.join(', ')}`,
+        )
+        return
+      }
+      const reason =
+        typeof body.reason === 'string' ? body.reason.trim() : ''
+      const reasonLength = Array.from(reason).length
+      if (reasonLength === 0 || reasonLength > 500) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          'reason must be 1 to 500 characters',
+        )
+        return
+      }
+      let entityId = null
+      let targetId = null
+      let conflictKey =
+        typeof body.conflict_key === 'string' ? body.conflict_key.trim() : null
+      if (conflictKey === '') {
+        sendError(response, 400, 'bad_request', 'conflict_key must not be blank')
+        return
+      }
+      if (conflictKey !== null && Array.from(conflictKey).length > 256) {
+        sendError(response, 400, 'bad_request', 'conflict_key is too long')
+        return
+      }
+      if (action === 'SUPPRESS' || action === 'APPROXIMATE') {
+        if (entityType === 'CONFLICT') {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'entity_type CONFLICT is only valid for DISMISS_CONFLICT',
+          )
+          return
+        }
+        if (!isNetworkAdminPositiveInt(body.entity_id)) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'entity_id must be a positive integer',
+          )
+          return
+        }
+        if (!networkAdminAbsent(body.target_id)) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'target_id is only valid for MERGE',
+          )
+          return
+        }
+        if (!networkAdminAbsent(body.conflict_key)) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'conflict_key is only valid for DISMISS_CONFLICT',
+          )
+          return
+        }
+        entityId = body.entity_id
+        conflictKey = null
+      } else if (action === 'MERGE') {
+        if (entityType === 'CONFLICT') {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'entity_type CONFLICT is only valid for DISMISS_CONFLICT',
+          )
+          return
+        }
+        if (!isNetworkAdminPositiveInt(body.entity_id)) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'entity_id must be a positive integer',
+          )
+          return
+        }
+        if (!isNetworkAdminPositiveInt(body.target_id)) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'target_id must be a positive integer for MERGE',
+          )
+          return
+        }
+        if (body.entity_id === body.target_id) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'MERGE entity_id and target_id must differ',
+          )
+          return
+        }
+        if (!networkAdminAbsent(body.conflict_key)) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'conflict_key is only valid for DISMISS_CONFLICT',
+          )
+          return
+        }
+        entityId = body.entity_id
+        targetId = body.target_id
+        conflictKey = null
+      } else if (action === 'DISMISS_CONFLICT') {
+        if (conflictKey === null) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'conflict_key is required for DISMISS_CONFLICT',
+          )
+          return
+        }
+        if (
+          !networkAdminAbsent(body.entity_id) ||
+          !networkAdminAbsent(body.target_id)
+        ) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'entity_id and target_id must be omitted for DISMISS_CONFLICT',
+          )
+          return
+        }
+      }
+
+      const duplicate = networkAdminActiveRules().some(
+        (rule) =>
+          rule.action === action &&
+          rule.entity_type === entityType &&
+          (rule.entity_id ?? null) === (entityId ?? null) &&
+          (rule.target_id ?? null) === (targetId ?? null) &&
+          (rule.conflict_key ?? null) === (conflictKey ?? null),
+      )
+      if (duplicate) {
+        sendError(
+          response,
+          409,
+          'conflict',
+          'an active curation rule already exists',
+        )
+        return
+      }
+      if (action === 'MERGE') {
+        const mergeConflict = networkAdminActiveRules().some(
+          (rule) =>
+            rule.action === 'MERGE' &&
+            rule.entity_type === entityType &&
+            (rule.entity_id === entityId ||
+              rule.entity_id === targetId ||
+              rule.target_id === entityId),
+        )
+        if (mergeConflict) {
+          sendError(
+            response,
+            409,
+            'conflict',
+            'an active curation rule already exists',
+          )
+          return
+        }
+      }
+      networkAdminRuleSequence += 1
+      const created = {
+        id: networkAdminRuleSequence,
+        action,
+        entity_type: entityType,
+        entity_id: entityId,
+        target_id: targetId,
+        conflict_key: conflictKey,
+        reason,
+        actor_user_id: adminUser.id,
+        active: true,
+        created_at: fixtures.FIXTURE_NOW,
+        updated_at: fixtures.FIXTURE_NOW,
+      }
+      networkAdminRuleState.unshift(created)
+      sendJson(response, { ...created }, 201)
+      return
+    }
+
+    const curationDeleteMatch = /^\/curation\/([^/]+)$/.exec(subpath)
+    if (curationDeleteMatch && method === 'DELETE') {
+      if (!hasValidFixtureCsrf(request)) {
+        sendError(response, 403, 'forbidden', 'CSRF token missing or invalid')
+        return
+      }
+      const rawId = decodeURIComponent(curationDeleteMatch[1])
+      if (!/^[1-9]\d*$/.test(rawId)) {
+        sendError(response, 400, 'bad_request', 'curation id must be positive')
+        return
+      }
+      const id = Number(rawId)
+      const rule = networkAdminRuleState.find(
+        (item) => item.id === id && item.active,
+      )
+      if (!rule) {
+        sendError(response, 404, 'not_found', 'curation rule not found')
+        return
+      }
+      rule.active = false
+      rule.updated_at = fixtures.FIXTURE_NOW
+      sendJson(response, { ...rule })
+      return
+    }
+
+    if (subpath === '/export' && method === 'GET') {
+      const rawDataset = (url.searchParams.get('dataset') ?? '').trim()
+      if (!NETWORK_ADMIN_EXPORT_DATASETS.includes(rawDataset)) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          `dataset must be one of ${NETWORK_ADMIN_EXPORT_DATASETS.join(', ')}`,
+        )
+        return
+      }
+      const rawFormat = (url.searchParams.get('format') ?? '').trim()
+      if (!NETWORK_ADMIN_EXPORT_FORMATS.includes(rawFormat)) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          `format must be one of ${NETWORK_ADMIN_EXPORT_FORMATS.join(', ')}`,
+        )
+        return
+      }
+      const source = parseNetworkAdminSource(normalizedParam(url, 'source'))
+      if (source.error) {
+        sendError(response, 400, 'bad_request', source.error)
+        return
+      }
+      const country = parseNetworkAdminCountry(
+        normalizedParam(url, 'country'),
+      )
+      if (country.error) {
+        sendError(response, 400, 'bad_request', country.error)
+        return
+      }
+      if (rawDataset === 'coverage' && rawFormat === 'csv') {
+        sendError(
+          response,
+          400,
+          'export_too_large',
+          'export exceeds 100000 rows',
+        )
+        return
+      }
+      const body = fixtures.networkAdminExportBody(
+        rawDataset,
+        rawFormat,
+        country.value,
+      )
+      const extension = rawFormat === 'csv' ? 'csv' : 'geojson'
+      const filenameDate = fixtures.FIXTURE_DATE.replaceAll('-', '')
+      const filename = `rf-network-${rawDataset}-${filenameDate}.${extension}`
+      const meta = fixtures.networkAdminExportMeta
+      response.writeHead(200, {
+        'Content-Type':
+          rawFormat === 'csv'
+            ? 'text/csv; charset=utf-8'
+            : 'application/geo+json',
+        'Content-Disposition': `attachment; filename="${filename}"`,
+        'Content-Length': Buffer.byteLength(body),
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'X-RF-Network-License': asciiNetworkHeader(meta.license),
+        'X-RF-Network-Attribution': asciiNetworkHeader(meta.attribution),
+        'X-RF-Network-Sources': asciiNetworkHeader(meta.sources),
+        'X-RF-Network-Terms-Url': asciiNetworkHeader(meta.terms_url),
+      })
+      response.end(body)
+      return
+    }
+  }
+
   // --- Admin --------------------------------------------------------------
   if (path === '/api/v1/admin/flags' && method === 'GET') {
     const flags = [...flagState].sort((left, right) =>
@@ -6889,6 +7554,15 @@ const server = createServer(async (request, response) => {
 
   if (pathname === '/__fixtures/watchdogs/reset' && request.method === 'POST') {
     resetWatchdogFixtureState()
+    sendNoContent(response)
+    return
+  }
+
+  if (
+    pathname === '/__fixtures/network-admin/reset' &&
+    request.method === 'POST'
+  ) {
+    resetNetworkAdminFixtureState()
     sendNoContent(response)
     return
   }
