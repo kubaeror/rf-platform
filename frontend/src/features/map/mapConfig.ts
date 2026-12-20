@@ -49,6 +49,9 @@ export function getMapStyleUrl(theme: Theme): string {
   )
 }
 
+/** Font family for MapLibre symbol labels (provided by OpenFreeMap glyphs). */
+export const MAP_TEXT_FONT = 'Noto Sans Regular'
+
 /**
  * Polish translations for MapLibre's built-in controls and popup chrome.
  * Passed through `MapOptions.locale` so native control titles/labels are

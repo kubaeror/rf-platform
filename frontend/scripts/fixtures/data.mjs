@@ -1373,7 +1373,9 @@ export const atlasSources = {
       terms_url: 'https://www.peeringdb.com/aup',
       enabled: false,
       license_status: 'pending',
-      consent_required: false,
+      // Pending permission requires consent; keep aligned with the pending
+      // PEERINGDB entry in `dataSources`.
+      consent_required: true,
       data_freshness: 'DAILY',
       last_success_at: null,
       last_attempt_at: null,
@@ -2044,9 +2046,14 @@ export const propagationDrapGrid = {
   features: [],
 }
 
+// Deterministic UUIDs: watchdog ids and watchlist `watchdog_id` are UUIDs in
+// the API contract.
+const WATCHDOG_WARSZAWA_ID = '11111111-1111-4111-8111-111111111111'
+const WATCHDOG_KRAKOW_ID = '22222222-2222-4222-8222-222222222222'
+
 export const watchdogs = [
   {
-    id: 'watchdog-1',
+    id: WATCHDOG_WARSZAWA_ID,
     name: 'Watchdog Warszawa',
     channel_type: 'DISCORD_WEBHOOK',
     target_endpoint:
@@ -2078,7 +2085,7 @@ export const watchdogs = [
     updated_at: '2026-10-01T10:00:00Z',
   },
   {
-    id: 'watchdog-2',
+    id: WATCHDOG_KRAKOW_ID,
     name: 'Watchdog Kraków',
     channel_type: 'TELEGRAM',
     target_endpoint: null,
@@ -2113,7 +2120,7 @@ export const watchdogs = [
 export const watchdogEvents = [
   {
     id: 'event-1',
-    watchdog_id: 'watchdog-1',
+    watchdog_id: WATCHDOG_WARSZAWA_ID,
     user_id: 'fixture-admin',
     event_type: 'STATION_NEW',
     entity_type: 'STATION',
@@ -2128,7 +2135,7 @@ export const watchdogEvents = [
   },
   {
     id: 'event-2',
-    watchdog_id: 'watchdog-1',
+    watchdog_id: WATCHDOG_WARSZAWA_ID,
     user_id: 'fixture-admin',
     event_type: 'CHANNEL_CHANGED',
     entity_type: 'CHANNEL',
@@ -2676,7 +2683,7 @@ export const adminSlo = {
 export const adminAlertEvents = [
   {
     id: 'alert-1',
-    watchdog_id: 'watchdog-1',
+    watchdog_id: WATCHDOG_WARSZAWA_ID,
     user_id: 'fixture-admin',
     event_type: 'STATION_NEW',
     entity_type: 'STATION',
@@ -2691,7 +2698,7 @@ export const adminAlertEvents = [
   },
   {
     id: 'alert-2',
-    watchdog_id: 'watchdog-1',
+    watchdog_id: WATCHDOG_WARSZAWA_ID,
     user_id: 'fixture-admin',
     event_type: 'REPEATER_STATUS',
     entity_type: 'REPEATER',
@@ -3621,7 +3628,7 @@ export const featureFlags = [
 export const notifications = [
   {
     id: 'notification-station-new',
-    watchdog_id: 'watchdog-1',
+    watchdog_id: WATCHDOG_WARSZAWA_ID,
     watchdog_name: 'Watchdog Warszawa',
     event_type: 'STATION_NEW',
     entity_type: 'STATION',
@@ -3635,7 +3642,7 @@ export const notifications = [
   },
   {
     id: 'notification-bts-new',
-    watchdog_id: 'watchdog-1',
+    watchdog_id: WATCHDOG_WARSZAWA_ID,
     watchdog_name: 'Watchdog Warszawa',
     event_type: 'BTS_NEW',
     entity_type: 'BTS_SITE',
@@ -3649,7 +3656,7 @@ export const notifications = [
   },
   {
     id: 'notification-station-changed',
-    watchdog_id: 'watchdog-2',
+    watchdog_id: WATCHDOG_KRAKOW_ID,
     watchdog_name: 'Watchdog Kraków',
     event_type: 'STATION_CHANGED',
     entity_type: 'STATION',
@@ -3663,7 +3670,7 @@ export const notifications = [
   },
   {
     id: 'notification-repeater-status',
-    watchdog_id: 'watchdog-2',
+    watchdog_id: WATCHDOG_KRAKOW_ID,
     watchdog_name: 'Watchdog Kraków',
     event_type: 'REPEATER_STATUS',
     entity_type: 'REPEATER',
@@ -3677,7 +3684,7 @@ export const notifications = [
   },
   {
     id: 'notification-satellite-pass',
-    watchdog_id: 'watchdog-1',
+    watchdog_id: WATCHDOG_WARSZAWA_ID,
     watchdog_name: 'Watchdog Warszawa',
     event_type: 'SATELLITE_PASS',
     entity_type: 'SATELLITE',
@@ -4690,6 +4697,9 @@ export const networkFacilityDetails = {
       FACILITY_WRI_POWER_PLANT_NOTICE,
     ],
   },
+  // Direct-deep-link-only fixture (`/network?tab=facilities&facility=101`):
+  // intentionally absent from `networkFacilities` (PL-only list) so tests can
+  // open an empty-energy DE facility detail without adding a list row.
   101: {
     facility: {
       id: 101,
@@ -6593,7 +6603,7 @@ export const networkTrends = [
 export const networkWatchlist = [
   {
     id: 1,
-    watchdog_id: 'watchdog-1',
+    watchdog_id: WATCHDOG_WARSZAWA_ID,
     entity_type: 'COUNTRY',
     entity_key: 'PL',
     change_filter: 'ANY',

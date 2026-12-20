@@ -18,6 +18,7 @@ import {
   RESILIENCE_LOGICAL_NOTICE,
 } from './network'
 import {
+  makeCityDetail,
   makeCitySummary,
   makeNetworkPath,
   makeNetworkPathSegment,
@@ -456,6 +457,47 @@ describe('GraphPanel', () => {
     })
   })
 
+  it('injects a deep-linked city option that is outside the first page', async () => {
+    server.use(
+      http.get('/api/infra/v1/network/cities', () =>
+        HttpResponse.json(
+          makePage(
+            [makeCitySummary({ id: 1, name: 'Testowo', country_code: 'PL' })],
+            120,
+            0,
+          ),
+        ),
+      ),
+      http.get('/api/infra/v1/network/cities/:id', () =>
+        HttpResponse.json(
+          makeCityDetail({
+            city: makeCitySummary({
+              id: 999,
+              name: 'Deep City',
+              country_code: 'DE',
+            }),
+          }),
+        ),
+      ),
+      http.get('/api/infra/v1/network/graph/paths', () =>
+        HttpResponse.json(defaultPathsResponse()),
+      ),
+    )
+
+    renderWithProviders(<GraphPanel />, {
+      route: '/network?tab=graph&graph_from=999&graph_to=1',
+    })
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole('combobox', { name: 'Miasto początkowe' }),
+      ).toHaveTextContent('Deep City (DE)'),
+    )
+    expect(
+      screen.getByRole('combobox', { name: 'Miasto końcowe' }),
+    ).toHaveTextContent('Testowo (PL)')
+  })
+
   it('shows gated, empty and retryable error states in Polish', async () => {
     let calls = 0
     server.use(
@@ -647,5 +689,11 @@ describe('GraphPanel', () => {
     expect(
       screen.getByTestId('network-resilience-removed'),
     ).toHaveTextContent('Polska')
+    expect(
+      screen.getByTestId('network-resilience-removed'),
+    ).toHaveTextContent('(Kod kraju: PL)')
+    expect(
+      screen.getByTestId('network-resilience-removed'),
+    ).not.toHaveTextContent('(ID: PL)')
   })
 })

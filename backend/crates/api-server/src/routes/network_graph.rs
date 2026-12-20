@@ -70,15 +70,20 @@ impl ParsedQuery {
         }
     }
 
-    fn tokens(&self, key: &str) -> Vec<String> {
-        self.values
-            .get(key)
-            .into_iter()
-            .flatten()
-            .flat_map(|value| value.split(','))
-            .map(|token| token.trim().to_string())
-            .filter(|token| !token.is_empty())
-            .collect()
+    fn tokens(&self, key: &str) -> Result<Vec<String>, ApiError> {
+        let mut tokens = Vec::new();
+        for value in self.values.get(key).into_iter().flatten() {
+            for raw in value.split(',') {
+                let token = raw.trim();
+                if token.is_empty() {
+                    return Err(ApiError::bad_request(format!(
+                        "{key} must not contain empty entries"
+                    )));
+                }
+                tokens.push(token.to_string());
+            }
+        }
+        Ok(tokens)
     }
 }
 
@@ -137,7 +142,7 @@ fn parse_offset(query: &ParsedQuery) -> Result<u32, ApiError> {
 }
 
 fn parse_avoid_countries(query: &ParsedQuery) -> Result<BTreeSet<String>, ApiError> {
-    let tokens = query.tokens("avoid_country");
+    let tokens = query.tokens("avoid_country")?;
     if tokens.len() > MAX_AVOID_ENTRIES {
         return Err(ApiError::bad_request(format!(
             "avoid_country must have at most {MAX_AVOID_ENTRIES} entries"
@@ -157,7 +162,7 @@ fn parse_avoid_countries(query: &ParsedQuery) -> Result<BTreeSet<String>, ApiErr
 }
 
 fn parse_avoid_ids(query: &ParsedQuery, field: &str) -> Result<BTreeSet<i64>, ApiError> {
-    let tokens = query.tokens(field);
+    let tokens = query.tokens(field)?;
     if tokens.len() > MAX_AVOID_ENTRIES {
         return Err(ApiError::bad_request(format!(
             "{field} must have at most {MAX_AVOID_ENTRIES} entries"
@@ -321,6 +326,12 @@ mod tests {
             "from_city_id=1&to_city_id=2&offset=-1",
             "from_city_id=1&to_city_id=2&from_city_id=3",
             "from_city_id=1&to_city_id=2&avoid_country=POL",
+            "from_city_id=1&to_city_id=2&avoid_country=",
+            "from_city_id=1&to_city_id=2&avoid_country=PL,",
+            "from_city_id=1&to_city_id=2&avoid_country=PL,,DE",
+            "from_city_id=1&to_city_id=2&avoid_route_id=",
+            "from_city_id=1&to_city_id=2&avoid_route_id=1,,2",
+            "from_city_id=1&to_city_id=2&avoid_landing_id=",
             "from_city_id=1&to_city_id=2&avoid_route_id=0",
             "from_city_id=1&to_city_id=2&avoid_landing_id=x",
         ] {

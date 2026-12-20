@@ -34,7 +34,9 @@ import {
   LANDING_PRECISION_LABELS,
   LANDING_PRECISION_NOTE,
   MEASURED_PERF_METRIC_NOTE,
+  NETWORK_ANALYTICS_PORT_COUNT_NOTE,
   NETWORK_ATTRIBUTION,
+  NETWORK_FILTER_SCOPE_NOTE,
   NETWORK_METRIC_LABELS,
   NETWORK_METRIC_UNIT_LABELS,
   NETWORK_NONCOMMERCIAL_NOTE,
@@ -120,6 +122,7 @@ import {
   landingPrecisionLabel,
   metricUnitLabel,
   networkMetricLabel,
+  networkSourceKeyLabel,
   networkSourceStatusLabel,
   operatorTypeLabel,
   prefixFamilyLabel,
@@ -271,8 +274,12 @@ describe('Wave 7 network route and bandwidth helpers', () => {
       'Deklarowana pojemność IXP: PeeringDB (AUP, self-reported) · Międzynarodowa przepustowość: ITU via World Bank Open Data (CC BY 4.0) · Zmierzona przepustowość: The M-Lab NDT Dataset (CC0 1.0), Speedtest by Ookla (CC BY-NC-SA 4.0)',
     )
     expect(DECLARED_IXP_METRIC_NOTE).toBe(
-      'Deklarowana pojemność portów IXP (PeeringDB, samodzielnie zgłaszana) — nie jest zmierzonym ruchem ani pojemnością tras backbone.',
+      'Deklarowana pojemność portów IXP (PeeringDB / PCH IXP Directory, samodzielnie zgłaszana) — nie jest zmierzonym ruchem ani pojemnością tras backbone.',
     )
+    expect(DECLARED_IXP_METRIC_NOTE).toContain('PCH IXP Directory')
+    expect(NETWORK_ANALYTICS_PORT_COUNT_NOTE).toContain('PeeringDB / PCH IXP Directory')
+    expect(NETWORK_FILTER_SCOPE_NOTE).toContain('operatora')
+    expect(NETWORK_FILTER_SCOPE_NOTE).toContain('IXP')
     expect(COUNTRY_BANDWIDTH_METRIC_NOTE).toBe(
       'Międzynarodowa przepustowość internetowa kraju (ITU/World Bank) — roczna, krajowa, deklarowana/używana pojemność łączy międzynarodowych; nie jest pomiarem last-mile ani pojedynczej trasy.',
     )
@@ -596,6 +603,8 @@ describe('Wave 7 facility energy and context helpers', () => {
     expect(facilitySourceLabel(null)).toBe('Brak danych')
     expect(facilityUnitLabel('ratio')).toBe('współczynnik')
     expect(facilityUnitLabel('score')).toBe('wynik')
+    expect(facilityUnitLabel('index')).toBe('indeks')
+    expect(facilityUnitLabel('level')).toBe('poziom')
     expect(facilityUnitLabel('kWh/kWp/day')).toBe('kWh/kWp/dzień')
     expect(facilityUnitLabel('W/m2')).toBe('W/m²')
     expect(facilityUnitLabel('BOGUS')).not.toBe('BOGUS')
@@ -609,6 +618,8 @@ describe('Wave 7 facility energy and context helpers', () => {
     expect(formatFacilityValue(1.2, 'km')).toBe('1,2 km')
     expect(formatFacilityValue(8.4, 'km')).toBe('8,4 km')
     expect(formatFacilityValue(2.1, 'score')).toBe('2,1')
+    expect(formatFacilityValue(4, 'index')).toBe('4')
+    expect(formatFacilityValue(2, 'level')).toBe('2')
     expect(formatFacilityValue(3.2, 'kWh/kWp/day')).toBe(
       '3,2 kWh/kWp/dzień',
     )
@@ -994,6 +1005,8 @@ describe('Wave 7 country coverage constants and helpers', () => {
     expect(watchlistEntityKeyHint('SOURCE')).toContain('Klucz źródła')
     expect(watchlistEntityKeyHint('BOGUS')).not.toContain('BOGUS')
   })
+})
+
 describe('network graph paths and resilience helpers', () => {
   it('exports exact logical notices, reason/kind labels and attributions', () => {
     expect(PATH_LOGICAL_NOTICE).toBe(
@@ -1036,6 +1049,11 @@ describe('network graph paths and resilience helpers', () => {
     expect(pathSourceLabel('GEONAMES')).toBe('GeoNames')
     expect(pathSourceLabel('BOGUS')).not.toContain('BOGUS')
     expect(pathSourceLabel(null)).toBe('Brak danych')
+    expect(networkSourceKeyLabel('GEONAMES')).toBe('GeoNames')
+    expect(networkSourceKeyLabel('EUROSTAT_GISCO')).toBe('Eurostat GISCO')
+    expect(networkSourceKeyLabel('BOGUS_KEY')).toBe('Nieznane źródło')
+    expect(networkSourceKeyLabel('BOGUS_KEY')).not.toContain('BOGUS_KEY')
+    expect(networkSourceKeyLabel(null)).toBe('Brak danych')
 
     expect(
       pathSegmentFromLabel({
@@ -1098,9 +1116,6 @@ describe('network graph paths and resilience helpers', () => {
     )
   })
 })
-
-})
-
 
 describe('Wave 7 bandwidth source keys', () => {
   it('labels the finalized PCH IXP Directory source key without unknown fallback', () => {

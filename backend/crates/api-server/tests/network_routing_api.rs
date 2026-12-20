@@ -304,7 +304,7 @@ async fn asns_list_filters_counts_and_detail(pool: PgPool) {
     assert_eq!(detail_prefixes[1]["af"], 6);
 
     let detail_edges = detail["edges"].as_array().expect("edges");
-    assert_eq!(detail_edges.len(), 3);
+    assert_eq!(detail_edges.len(), 4);
     assert_eq!(detail_edges[0]["from_asn"], 64500);
     assert_eq!(detail_edges[0]["from_name"], "Test ASN Alpha");
     assert_eq!(detail_edges[0]["to_asn"], 64501);
@@ -313,12 +313,17 @@ async fn asns_list_filters_counts_and_detail(pool: PgPool) {
     assert_eq!(detail_edges[0]["collectors_count"], 5);
     assert_eq!(detail_edges[0]["observed_at"], "2026-02-05");
     assert_eq!(detail_edges[0]["source_key"], "ROUTEVIEWS");
+    assert_eq!(detail_edges[1]["from_asn"], 64500);
+    assert_eq!(detail_edges[1]["to_asn"], 64501);
     assert_eq!(detail_edges[1]["relationship"], "PEER");
-    assert_eq!(detail_edges[1]["collectors_count"], 3);
-    assert_eq!(detail_edges[1]["observed_at"], "2026-02-04");
+    assert_eq!(detail_edges[1]["collectors_count"], 4);
+    assert_eq!(detail_edges[1]["observed_at"], "2026-02-03");
     assert_eq!(detail_edges[2]["relationship"], "PEER");
-    assert_eq!(detail_edges[2]["collectors_count"], 2);
-    assert_eq!(detail_edges[2]["observed_at"], "2026-02-06");
+    assert_eq!(detail_edges[2]["collectors_count"], 3);
+    assert_eq!(detail_edges[2]["observed_at"], "2026-02-04");
+    assert_eq!(detail_edges[3]["relationship"], "PEER");
+    assert_eq!(detail_edges[3]["collectors_count"], 2);
+    assert_eq!(detail_edges[3]["observed_at"], "2026-02-06");
 
     let detail_ixps = detail["ixps"].as_array().expect("ixps");
     assert_eq!(detail_ixps.len(), 1);
@@ -419,9 +424,9 @@ async fn peering_list_filters_sort_and_pagination(pool: PgPool) {
 
     let list = get_json(&app, PEERING, &jar, IP).await;
     assert_no_routing_forbidden(&list);
-    assert_eq!(list["total"], 3);
+    assert_eq!(list["total"], 4);
     let items = list["items"].as_array().expect("items");
-    assert_eq!(items.len(), 3);
+    assert_eq!(items.len(), 4);
     assert_eq!(items[0]["from_asn"], 64500);
     assert_eq!(items[0]["from_name"], "Test ASN Alpha");
     assert_eq!(items[0]["to_asn"], 64501);
@@ -433,17 +438,23 @@ async fn peering_list_filters_sort_and_pagination(pool: PgPool) {
     assert_eq!(items[1]["from_asn"], 64500);
     assert_eq!(items[1]["to_asn"], 64501);
     assert_eq!(items[1]["relationship"], "PEER");
-    assert_eq!(items[1]["collectors_count"], 3);
-    assert_eq!(items[1]["observed_at"], "2026-02-04");
-    assert_eq!(items[2]["from_asn"], 64501);
-    assert_eq!(items[2]["to_asn"], 64500);
+    assert_eq!(items[1]["collectors_count"], 4);
+    assert_eq!(items[1]["observed_at"], "2026-02-03");
+    assert_eq!(items[1]["source_key"], "ROUTEVIEWS");
+    assert_eq!(items[2]["from_asn"], 64500);
+    assert_eq!(items[2]["to_asn"], 64501);
     assert_eq!(items[2]["relationship"], "PEER");
-    assert_eq!(items[2]["collectors_count"], 2);
-    assert_eq!(items[2]["observed_at"], "2026-02-06");
+    assert_eq!(items[2]["collectors_count"], 3);
+    assert_eq!(items[2]["observed_at"], "2026-02-04");
+    assert_eq!(items[3]["from_asn"], 64501);
+    assert_eq!(items[3]["to_asn"], 64500);
+    assert_eq!(items[3]["relationship"], "PEER");
+    assert_eq!(items[3]["collectors_count"], 2);
+    assert_eq!(items[3]["observed_at"], "2026-02-06");
 
     for asn in [64500, 64501] {
         let filtered = get_json(&app, &format!("{PEERING}?asn={asn}"), &jar, IP).await;
-        assert_eq!(filtered["total"], 3, "asn filters either side");
+        assert_eq!(filtered["total"], 4, "asn filters either side");
     }
     let none = get_json(&app, &format!("{PEERING}?asn=64502"), &jar, IP).await;
     assert_eq!(none["total"], 0);
@@ -453,9 +464,10 @@ async fn peering_list_filters_sort_and_pagination(pool: PgPool) {
     assert_eq!(upstream["total"], 1);
     assert_eq!(upstream["items"][0]["relationship"], "UPSTREAM");
     let peer_edges = get_json(&app, &format!("{PEERING}?relationship=peer"), &jar, IP).await;
-    assert_eq!(peer_edges["total"], 2);
-    assert_eq!(peer_edges["items"][0]["collectors_count"], 3);
-    assert_eq!(peer_edges["items"][1]["collectors_count"], 2);
+    assert_eq!(peer_edges["total"], 3);
+    assert_eq!(peer_edges["items"][0]["collectors_count"], 4);
+    assert_eq!(peer_edges["items"][1]["collectors_count"], 3);
+    assert_eq!(peer_edges["items"][2]["collectors_count"], 2);
     let downstream = get_json(
         &app,
         &format!("{PEERING}?relationship=DOWNSTREAM"),
@@ -466,12 +478,12 @@ async fn peering_list_filters_sort_and_pagination(pool: PgPool) {
     assert_eq!(downstream["total"], 0, "pending RIPE_RIS edge hidden");
 
     let page = get_json(&app, &format!("{PEERING}?limit=1&offset=1"), &jar, IP).await;
-    assert_eq!(page["total"], 3);
+    assert_eq!(page["total"], 4);
     assert_eq!(page["limit"], 1);
     assert_eq!(page["offset"], 1);
     assert_eq!(page["items"].as_array().expect("items").len(), 1);
     assert_eq!(page["items"][0]["relationship"], "PEER");
-    assert_eq!(page["items"][0]["collectors_count"], 3);
+    assert_eq!(page["items"][0]["collectors_count"], 4);
     let clamped = get_json(&app, &format!("{PEERING}?limit=0"), &jar, IP).await;
     assert_eq!(clamped["limit"], 1);
     assert_eq!(clamped["items"].as_array().expect("items").len(), 1);
@@ -494,8 +506,8 @@ async fn routing_analytics_totals_breakdowns_and_country_filter(pool: PgPool) {
     assert_eq!(totals["prefixes_v6"], 1);
     assert_eq!(totals["edges"], 2, "distinct directed ASN pairs");
     assert_eq!(
-        totals["peering_edges"], 3,
-        "duplicate pair rows still counted"
+        totals["peering_edges"], 4,
+        "same-pair duplicate edge rows still counted"
     );
     assert_eq!(totals["observations"], 2);
     assert_eq!(totals["collectors"], 2);
@@ -554,7 +566,10 @@ async fn routing_analytics_totals_breakdowns_and_country_filter(pool: PgPool) {
     let routeviews = by_source(&body, "ROUTEVIEWS");
     assert_eq!(routeviews["asns"], 3);
     assert_eq!(routeviews["prefixes"], 4);
-    assert_eq!(routeviews["edges"], 3);
+    assert_eq!(
+        routeviews["edges"], 4,
+        "by_source edges counts duplicate edge rows including same relationship"
+    );
     assert_eq!(routeviews["observations"], 2);
     assert_eq!(routeviews["data_available"], true);
     let ripe = by_source(&body, "RIPE_RIS");
@@ -575,7 +590,7 @@ async fn routing_analytics_totals_breakdowns_and_country_filter(pool: PgPool) {
     assert_eq!(pl["totals"]["prefixes_v4"], 1);
     assert_eq!(pl["totals"]["prefixes_v6"], 1);
     assert_eq!(pl["totals"]["edges"], 2);
-    assert_eq!(pl["totals"]["peering_edges"], 3);
+    assert_eq!(pl["totals"]["peering_edges"], 4);
     assert_eq!(pl["totals"]["observations"], 1);
     assert_eq!(pl["totals"]["collectors"], 1);
     assert_eq!(pl["by_country"].as_array().expect("by_country").len(), 1);
@@ -589,7 +604,7 @@ async fn routing_analytics_totals_breakdowns_and_country_filter(pool: PgPool) {
     );
     assert_eq!(by_source(&pl, "ROUTEVIEWS")["asns"], 2);
     assert_eq!(by_source(&pl, "ROUTEVIEWS")["prefixes"], 2);
-    assert_eq!(by_source(&pl, "ROUTEVIEWS")["edges"], 3);
+    assert_eq!(by_source(&pl, "ROUTEVIEWS")["edges"], 4);
     assert_eq!(by_source(&pl, "ROUTEVIEWS")["observations"], 1);
 
     let de = get_json(&app, &format!("{ANALYTICS}?country=DE"), &jar, IP).await;
@@ -597,12 +612,12 @@ async fn routing_analytics_totals_breakdowns_and_country_filter(pool: PgPool) {
     assert_eq!(de["totals"]["prefixes_v4"], 2);
     assert_eq!(de["totals"]["prefixes_v6"], 0);
     assert_eq!(de["totals"]["edges"], 2);
-    assert_eq!(de["totals"]["peering_edges"], 3);
+    assert_eq!(de["totals"]["peering_edges"], 4);
     assert_eq!(de["totals"]["observations"], 1);
     assert_eq!(de["totals"]["collectors"], 1);
     assert_eq!(by_source(&de, "ROUTEVIEWS")["asns"], 1);
     assert_eq!(by_source(&de, "ROUTEVIEWS")["prefixes"], 2);
-    assert_eq!(by_source(&de, "ROUTEVIEWS")["edges"], 3);
+    assert_eq!(by_source(&de, "ROUTEVIEWS")["edges"], 4);
     assert_eq!(by_source(&de, "ROUTEVIEWS")["observations"], 1);
 
     let fr = get_json(&app, &format!("{ANALYTICS}?country=FR"), &jar, IP).await;

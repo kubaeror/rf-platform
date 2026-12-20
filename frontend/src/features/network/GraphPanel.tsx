@@ -63,11 +63,14 @@ import {
   MAX_AVOID_LANDINGS,
   MAX_AVOID_ROUTES,
   networkSearchCodec,
+  parseAvoidCountriesDraft,
+  parseAvoidIdsDraft,
   type NetworkSearch,
 } from './networkSearch'
 import {
   NETWORK_PAGE_SIZE,
   useNetworkCities,
+  useNetworkCity,
   useNetworkGraphPaths,
   useNetworkResilience,
   type NetworkGraphPathsParams,
@@ -101,59 +104,6 @@ const RESILIENCE_TARGET_LABELS: Record<ResilienceKind, string> = {
   LANDING: 'ID punktu lądowania',
   ROUTE: 'ID trasy',
   COUNTRY: 'Kod kraju (ISO2)',
-}
-
-function parseCountryListDraft(raw: string): string[] | null {
-  const trimmed = raw.trim()
-  if (trimmed === '') {
-    return []
-  }
-  const tokens = trimmed.split(',').map((token) => token.trim())
-  if (tokens.length === 0 || tokens.some((token) => token === '')) {
-    return null
-  }
-  const values: string[] = []
-  for (const token of tokens) {
-    const canonical = token.toUpperCase()
-    if (!/^[A-Z]{2}$/.test(canonical)) {
-      return null
-    }
-    if (!values.includes(canonical)) {
-      values.push(canonical)
-    }
-  }
-  if (values.length > MAX_AVOID_COUNTRIES) {
-    return null
-  }
-  return values
-}
-
-function parseIdListDraft(raw: string, max: number): number[] | null {
-  const trimmed = raw.trim()
-  if (trimmed === '') {
-    return []
-  }
-  const tokens = trimmed.split(',').map((token) => token.trim())
-  if (tokens.length === 0 || tokens.some((token) => token === '')) {
-    return null
-  }
-  const values: number[] = []
-  for (const token of tokens) {
-    if (!/^\d+$/.test(token)) {
-      return null
-    }
-    const parsed = Number(token)
-    if (!Number.isSafeInteger(parsed) || parsed < 1) {
-      return null
-    }
-    if (!values.includes(parsed)) {
-      values.push(parsed)
-    }
-  }
-  if (values.length > max) {
-    return null
-  }
-  return values
 }
 
 function targetFieldForKind(kind: ResilienceKind): keyof NetworkResilienceParams {
@@ -360,6 +310,20 @@ export function GraphPanel() {
   const citiesUnavailable =
     citiesQuery.isError ||
     (!citiesQuery.isPending && cities.length === 0)
+  const missingFromId =
+    !citiesQuery.isPending &&
+    value.graphFrom !== null &&
+    !cities.some((city) => city.id === value.graphFrom)
+      ? value.graphFrom
+      : null
+  const missingToId =
+    !citiesQuery.isPending &&
+    value.graphTo !== null &&
+    !cities.some((city) => city.id === value.graphTo)
+      ? value.graphTo
+      : null
+  const missingFromCity = useNetworkCity(missingFromId)
+  const missingToCity = useNetworkCity(missingToId)
 
   const [countryDraft, setCountryDraft] = useState(
     value.avoidCountries.join(', '),
@@ -482,9 +446,9 @@ export function GraphPanel() {
 
   function applyAvoidFilters(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const countries = parseCountryListDraft(countryDraft)
-    const routes = parseIdListDraft(routesDraft, MAX_AVOID_ROUTES)
-    const landings = parseIdListDraft(
+    const countries = parseAvoidCountriesDraft(countryDraft)
+    const routes = parseAvoidIdsDraft(routesDraft, MAX_AVOID_ROUTES)
+    const landings = parseAvoidIdsDraft(
       landingsDraft,
       MAX_AVOID_LANDINGS,
     )
@@ -567,6 +531,13 @@ export function GraphPanel() {
     const label = field === 'graphFrom' ? 'Miasto początkowe' : 'Miasto końcowe'
     const id = `network-graph-${field}`
     const current = value[field]
+    const missingCurrent =
+      field === 'graphFrom' ? missingFromId : missingToId
+    const missingDetail =
+      field === 'graphFrom' ? missingFromCity.data : missingToCity.data
+    const missingOptionLabel = missingDetail?.city
+      ? `${missingDetail.city.name} (${missingDetail.city.country_code})`
+      : `Miasto #${current}`
     return (
       <Field id={id} label={label} className="min-w-0 flex-1 basis-full sm:basis-56">
         {({ id: controlId, ...controlProps }) =>
@@ -610,6 +581,11 @@ export function GraphPanel() {
                     {`${city.name} (${city.country_code})`}
                   </SelectItem>
                 ))}
+                {missingCurrent !== null ? (
+                  <SelectItem value={String(missingCurrent)}>
+                    {missingOptionLabel}
+                  </SelectItem>
+                ) : null}
               </SelectContent>
             </Select>
           )
@@ -944,7 +920,7 @@ export function GraphPanel() {
                   data-testid="network-resilience-removed"
                   className="min-w-0 rounded-lg border border-border bg-muted/30 px-3 py-2 text-sm break-words [overflow-wrap:anywhere]"
                 >
-                  {`Usunięty cel: ${resilienceKindLabel(resilienceData.removed.kind)} — ${resilienceData.removed.name} (ID: ${resilienceData.removed.id_code})`}
+                  {`Usunięty cel: ${resilienceKindLabel(resilienceData.removed.kind)} — ${resilienceData.removed.name} (${resilienceData.removed.kind === 'COUNTRY' ? 'Kod kraju' : 'ID'}: ${resilienceData.removed.id_code})`}
                 </p>
 
                 <div className="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-4">

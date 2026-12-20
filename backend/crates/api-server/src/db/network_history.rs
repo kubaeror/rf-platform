@@ -6,6 +6,12 @@
 //! disabled, rejected or unevidenced consent sources therefore contribute zero
 //! rows, and trend source availability flips to gated.
 //!
+//! Trend series are keyed by `(metric, entity_type, entity_key, unit)`; the
+//! dedupe partition includes `unit` so points in different units stay separate
+//! series instead of being merged. History changes and trends operate on
+//! stored source snapshots and do not apply current curation visibility rules
+//! (SUPPRESS/MERGE/APPROXIMATE); only current endpoints do.
+//!
 //! Only allowlisted fields are selected. Stored `before`/`after` JSON objects
 //! and changed field names are defensively sanitized (forbidden PII/raw keys
 //! and email-like values are dropped) before serialization. Watchlist rows
@@ -26,18 +32,84 @@ use crate::models::{
     NetworkWatchlistItem, Page,
 };
 
-/// Accepted `entity_type` values for `GET /api/infra/v1/network/changes`.
-pub const CHANGE_ENTITY_TYPES: &str =
-    "ROUTE, LANDING, FACILITY, IXP, MEMBER, CITY, OPERATOR, COVERAGE_UNIT, ASN";
-/// Accepted `entity_type` values for `GET /api/v1/analytics/network/trends`.
-pub const TREND_ENTITY_TYPES: &str = "COUNTRY, CITY, IXP, ROUTE, SOURCE, COVERAGE";
-/// Accepted `metric` values for the trends endpoint.
-pub const TREND_METRICS: &str = "declared_ixp_speed_mbps, operational_ixp_speed_mbps, declared_ixp_port_count, routes_active, landings_active, landings_external, coverage_gigabit_pct, coverage_5g_pct, coverage_ftth_pct, country_bandwidth_mbps, country_bandwidth_bps_per_user, measured_median_download_mbps, measured_median_latency_ms";
-/// Accepted `entity_type` values for watchlist mutations.
-pub const WATCHLIST_ENTITY_TYPES: &str = "CITY, COUNTRY, IXP, ROUTE, SOURCE, ASN";
-/// Accepted `change_filter` values for watchlist mutations.
-pub const WATCHLIST_CHANGE_FILTERS: &str =
-    "ANY, ROUTE_CHANGED, CAPACITY_CHANGED, COVERAGE_CHANGED, OUTAGE, FRESHNESS_STALE";
+macro_rules! join_display_values {
+    ($first:literal $(, $rest:literal)*) => {
+        concat!($first $(, ", ", $rest)*)
+    };
+}
+
+macro_rules! string_allowlist {
+    ($const_name:ident, $values_name:ident, $first:literal $(, $rest:literal)* $(,)?) => {
+        pub const $values_name: &[&str] = &[$first $(, $rest)*];
+        pub const $const_name: &str = join_display_values!($first $(, $rest)*);
+    };
+}
+
+// Accepted `entity_type` values for `GET /api/infra/v1/network/changes`.
+string_allowlist!(
+    CHANGE_ENTITY_TYPES,
+    CHANGE_ENTITY_TYPE_LIST,
+    "ROUTE",
+    "LANDING",
+    "FACILITY",
+    "IXP",
+    "MEMBER",
+    "CITY",
+    "OPERATOR",
+    "COVERAGE_UNIT",
+    "ASN",
+);
+// Accepted `entity_type` values for `GET /api/v1/analytics/network/trends`.
+string_allowlist!(
+    TREND_ENTITY_TYPES,
+    TREND_ENTITY_TYPE_LIST,
+    "COUNTRY",
+    "CITY",
+    "IXP",
+    "ROUTE",
+    "SOURCE",
+    "COVERAGE",
+);
+// Accepted `metric` values for the trends endpoint.
+string_allowlist!(
+    TREND_METRICS,
+    TREND_METRIC_LIST,
+    "declared_ixp_speed_mbps",
+    "operational_ixp_speed_mbps",
+    "declared_ixp_port_count",
+    "routes_active",
+    "landings_active",
+    "landings_external",
+    "coverage_gigabit_pct",
+    "coverage_5g_pct",
+    "coverage_ftth_pct",
+    "country_bandwidth_mbps",
+    "country_bandwidth_bps_per_user",
+    "measured_median_download_mbps",
+    "measured_median_latency_ms",
+);
+// Accepted `entity_type` values for watchlist mutations.
+string_allowlist!(
+    WATCHLIST_ENTITY_TYPES,
+    WATCHLIST_ENTITY_TYPE_LIST,
+    "CITY",
+    "COUNTRY",
+    "IXP",
+    "ROUTE",
+    "SOURCE",
+    "ASN",
+);
+// Accepted `change_filter` values for watchlist mutations.
+string_allowlist!(
+    WATCHLIST_CHANGE_FILTERS,
+    WATCHLIST_CHANGE_FILTER_LIST,
+    "ANY",
+    "ROUTE_CHANGED",
+    "CAPACITY_CHANGED",
+    "COVERAGE_CHANGED",
+    "OUTAGE",
+    "FRESHNESS_STALE",
+);
 /// Maximum active watchlist entries per user.
 pub const MAX_WATCHLIST_ACTIVE_PER_USER: i64 = 50;
 /// Maximum number of trend series returned by one response.
@@ -85,66 +157,55 @@ pub enum WatchlistCreateOutcome {
     WatchdogNotFound,
 }
 
-const CHANGE_FROM_SQL: &str = r#"
+/// Shared source-catalog gate clause for an aliased `source_catalog` row.
+fn source_gate_clause(alias: &str) -> String {
+    format!(
+        "{alias}.enabled AND {alias}.license_status = 'approved' AND (NOT {alias}.consent_required OR ({alias}.consent_reference IS NOT NULL AND btrim({alias}.consent_reference) <> '' AND {alias}.consent_date IS NOT NULL))"
+    )
+}
+
+fn change_from_sql() -> String {
+    format!(
+        r#"
     FROM network_change_events e
-    JOIN source_catalog sc ON sc.key = e.source_key
-     AND sc.enabled
-     AND sc.license_status = 'approved'
-     AND (
-         NOT sc.consent_required
-         OR (
-             sc.consent_reference IS NOT NULL
-             AND btrim(sc.consent_reference) <> ''
-             AND sc.consent_date IS NOT NULL
-         )
-     )
+    JOIN source_catalog sc ON sc.key = e.source_key AND {gate}
     WHERE e.snapshot_date >= $1::date
       AND e.snapshot_date <= $2::date
       AND ($3::text IS NULL OR e.entity_type = $3::text)
       AND ($4::text IS NULL OR e.entity_key = $4::text)
-"#;
+"#,
+        gate = source_gate_clause("sc"),
+    )
+}
 
-const CHANGES_SELECT_SQL: &str = r#"
+fn changes_select_sql() -> String {
+    format!(
+        r#"
     SELECT e.id, e.entity_type, e.entity_id, e.entity_key, e.source_key,
            e.change_kind, e.changed_fields, e.before, e.after,
            e.snapshot_date, e.created_at
     FROM network_change_events e
-    JOIN source_catalog sc ON sc.key = e.source_key
-     AND sc.enabled
-     AND sc.license_status = 'approved'
-     AND (
-         NOT sc.consent_required
-         OR (
-             sc.consent_reference IS NOT NULL
-             AND btrim(sc.consent_reference) <> ''
-             AND sc.consent_date IS NOT NULL
-         )
-     )
+    JOIN source_catalog sc ON sc.key = e.source_key AND {gate}
     WHERE e.snapshot_date >= $1::date
       AND e.snapshot_date <= $2::date
       AND ($3::text IS NULL OR e.entity_type = $3::text)
       AND ($4::text IS NULL OR e.entity_key = $4::text)
     ORDER BY e.snapshot_date DESC, e.created_at DESC, e.id DESC
     LIMIT $5 OFFSET $6
-"#;
+"#,
+        gate = source_gate_clause("sc"),
+    )
+}
 
-const TREND_POINTS_SQL: &str = r#"
+fn trend_points_sql() -> String {
+    format!(
+        r#"
     WITH gated_points AS (
         SELECT tp.metric, tp.entity_type, tp.entity_key, tp.unit,
                tp.period_date, tp.value::float8 AS value,
                tp.fetched_at, tp.id
         FROM network_trend_points tp
-        JOIN source_catalog sc ON sc.key = tp.source_key
-         AND sc.enabled
-         AND sc.license_status = 'approved'
-         AND (
-             NOT sc.consent_required
-             OR (
-                 sc.consent_reference IS NOT NULL
-                 AND btrim(sc.consent_reference) <> ''
-                 AND sc.consent_date IS NOT NULL
-             )
-         )
+        JOIN source_catalog sc ON sc.key = tp.source_key AND {gate}
         WHERE tp.active
           AND tp.period_date >= $1::date
           AND tp.period_date <= $2::date
@@ -177,26 +238,24 @@ const TREND_POINTS_SQL: &str = r#"
       AND point_rank <= $7
     ORDER BY metric ASC, entity_type ASC, entity_key ASC, unit ASC,
              period_date ASC
-"#;
+"#,
+        gate = source_gate_clause("sc"),
+    )
+}
 
-const TREND_SOURCE_AVAILABLE_SQL: &str = r#"
+fn trend_source_available_sql() -> String {
+    format!(
+        r#"
     SELECT EXISTS (
         SELECT 1
         FROM network_trend_points tp
-        JOIN source_catalog sc ON sc.key = tp.source_key
-         AND sc.enabled
-         AND sc.license_status = 'approved'
-         AND (
-             NOT sc.consent_required
-             OR (
-                 sc.consent_reference IS NOT NULL
-                 AND btrim(sc.consent_reference) <> ''
-                 AND sc.consent_date IS NOT NULL
-             )
-         )
+        JOIN source_catalog sc ON sc.key = tp.source_key AND {gate}
         WHERE tp.active
     )
-"#;
+"#,
+        gate = source_gate_clause("sc"),
+    )
+}
 
 const WATCHLIST_ITEM_COLUMNS: &str =
     "id, watchdog_id, entity_type, entity_key, change_filter, active, created_at, updated_at";
@@ -308,6 +367,11 @@ fn forbidden_json_key(raw_key: &str) -> bool {
             | "ipaddr4"
             | "ipaddr6"
             | "uuid"
+            | "targetendpoint"
+            | "userid"
+            | "websiteurl"
+            | "latdeg"
+            | "locations"
     ) || key.contains("email")
         || key.contains("phone")
         || key.contains("contact")
@@ -373,12 +437,13 @@ pub(crate) fn sanitize_change_json(value: Value) -> Value {
 fn sanitize_changed_fields(fields: Vec<String>) -> Vec<String> {
     fields
         .into_iter()
-        .filter(|field| {
+        .filter_map(|field| {
             let trimmed = field.trim();
-            !trimmed.is_empty()
+            (!trimmed.is_empty()
                 && trimmed.chars().count() <= 128
                 && !trimmed.chars().any(char::is_control)
-                && !forbidden_json_key(trimmed)
+                && !forbidden_json_key(trimmed))
+            .then(|| trimmed.to_string())
         })
         .take(100)
         .collect()
@@ -421,7 +486,7 @@ pub async fn list_changes(
     pool: &PgPool,
     filters: &ChangeFilters,
 ) -> Result<Page<NetworkChangeEventSummary>, ApiError> {
-    let rows = sqlx::query_as::<_, ChangeEventRow>(CHANGES_SELECT_SQL)
+    let rows = sqlx::query_as::<_, ChangeEventRow>(sqlx::AssertSqlSafe(changes_select_sql()))
         .bind(filters.from)
         .bind(filters.to)
         .bind(filters.entity_type.as_deref())
@@ -433,7 +498,8 @@ pub async fn list_changes(
         .map_err(|error| history_error("network changes list", error))?;
 
     let total = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "SELECT count(*)::bigint {CHANGE_FROM_SQL}"
+        "SELECT count(*)::bigint {}",
+        change_from_sql()
     )))
     .bind(filters.from)
     .bind(filters.to)
@@ -472,7 +538,7 @@ pub async fn load_trends(
     filters: &TrendFilters,
 ) -> Result<NetworkTrendsResponse, ApiError> {
     let generated_at = Utc::now();
-    let rows = sqlx::query_as::<_, TrendPointRow>(TREND_POINTS_SQL)
+    let rows = sqlx::query_as::<_, TrendPointRow>(sqlx::AssertSqlSafe(trend_points_sql()))
         .bind(filters.from)
         .bind(filters.to)
         .bind(filters.metric.as_deref())
@@ -484,10 +550,11 @@ pub async fn load_trends(
         .await
         .map_err(|error| trends_error("network trends points", error))?;
 
-    let source_available: bool = sqlx::query_scalar(TREND_SOURCE_AVAILABLE_SQL)
-        .fetch_one(pool)
-        .await
-        .map_err(|error| trends_error("network trends availability", error))?;
+    let source_available: bool =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(trend_source_available_sql()))
+            .fetch_one(pool)
+            .await
+            .map_err(|error| trends_error("network trends availability", error))?;
 
     let mut series: Vec<NetworkTrendSeries> = Vec::new();
     let mut index: BTreeMap<(String, String, String, String), usize> = BTreeMap::new();
@@ -737,14 +804,28 @@ mod tests {
         assert_eq!(
             sanitize_changed_fields(vec![
                 "capacity_gbps".to_string(),
-                "email".to_string(),
-                "status".to_string(),
+                " email ".to_string(),
+                "  status  ".to_string(),
                 "bad\u{0007}".to_string(),
+                "target_endpoint".to_string(),
+                "user_id".to_string(),
+                "website_url".to_string(),
+                "lat_deg".to_string(),
+                "locations".to_string(),
             ]),
             vec!["capacity_gbps".to_string(), "status".to_string()]
         );
         assert!(forbidden_json_key("owner_email"));
         assert!(forbidden_json_key("raw"));
+        for key in [
+            "target_endpoint",
+            "user_id",
+            "website_url",
+            "lat_deg",
+            "locations",
+        ] {
+            assert!(forbidden_json_key(key), "{key}");
+        }
         assert!(!forbidden_json_key("location_precision"));
         assert!(!forbidden_json_key("has_location"));
         assert!(!forbidden_json_key("capacity_gbps"));

@@ -151,12 +151,16 @@ describe('MapLegends', () => {
     const { rerender } = renderLegends(filters, null)
     const legend = screen.getByTestId('network-routes-map-legend')
     expect(legend.tagName).toBe('DETAILS')
+    expect(legend).toHaveTextContent(
+      'Światłowody lądowe i punkty lądowania kabli',
+    )
+    expect(legend).not.toHaveTextContent('Światłowody i kable podmorskie')
     const fiber = screen.getByTestId('fiber-routes-legend')
     expect(fiber).toHaveTextContent('Światłowody lądowe')
     expect(fiber).toHaveTextContent('Linia ciągła')
     expect(fiber).toHaveTextContent('Linia przerywana')
     expect(fiber).toHaveTextContent('przybliżenie miasto–miasto')
-    expect(fiber).toHaveTextContent(ROUTE_APPROXIMATION_NOTE)
+    expect(fiber).not.toHaveTextContent(ROUTE_APPROXIMATION_NOTE)
 
     const landings = screen.getByTestId('submarine-landings-legend')
     expect(landings).toHaveTextContent('Punkty lądowania kabli')
@@ -170,10 +174,14 @@ describe('MapLegends', () => {
     expect(landings).not.toHaveTextContent('APPROXIMATE')
 
     expect(screen.queryByTestId('submarine-cables-legend')).not.toBeInTheDocument()
+    const legendText = legend.textContent ?? ''
     expect(legend).toHaveTextContent('OpenStreetMap')
     expect(legend).toHaveTextContent('EMODnet')
     expect(legend).toHaveTextContent('Wikidata')
     expect(legend).toHaveTextContent(OPEN_FIBRE_DATA_ATTRIBUTION_NOTE)
+    expect(legend).toHaveTextContent(ROUTE_APPROXIMATION_NOTE)
+    expect(legendText.split(OPEN_FIBRE_DATA_ATTRIBUTION_NOTE)).toHaveLength(2)
+    expect(legendText.split(ROUTE_APPROXIMATION_NOTE)).toHaveLength(2)
 
     rerender(
       <ThemeProvider>
@@ -192,10 +200,27 @@ describe('MapLegends', () => {
     }
     renderLegends(filters, null)
 
+    const legend = screen.getByTestId('network-routes-map-legend')
+    expect(legend).toHaveTextContent('Kable podmorskie')
+    expect(legend).toHaveTextContent(APPROXIMATE_ROUTE_WARNING)
     const cable = screen.getByTestId('submarine-cables-legend')
-    expect(cable).toHaveTextContent('Kable podmorskie')
     expect(cable).toHaveTextContent('Linia przerywana')
-    expect(cable).toHaveTextContent(APPROXIMATE_ROUTE_WARNING)
+    expect(cable).not.toHaveTextContent(APPROXIMATE_ROUTE_WARNING)
+  })
+
+  it('shows only landing-point legend copy and the landing title when only landings are active', () => {
+    const filters = {
+      ...createDefaultMapFilters(),
+      showSubmarineLandings: true,
+    }
+    renderLegends(filters, null)
+
+    const legend = screen.getByTestId('network-routes-map-legend')
+    expect(legend).toHaveTextContent('Punkty lądowania kabli')
+    expect(legend).not.toHaveTextContent('Światłowody lądowe')
+    expect(legend).not.toHaveTextContent('Kable podmorskie')
+    expect(legend).not.toHaveTextContent(ROUTE_APPROXIMATION_NOTE)
+    expect(screen.queryByTestId('fiber-routes-legend')).not.toBeInTheDocument()
   })
 })
 

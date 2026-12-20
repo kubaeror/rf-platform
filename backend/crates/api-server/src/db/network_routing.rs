@@ -650,6 +650,11 @@ const ROUTING_BY_RELATIONSHIP_SQL: &str = r#"
     ORDER BY e.relationship ASC
 "#;
 
+/// Per-source counters. `edge` intentionally counts every gated active
+/// `network_peering_edges` row (including duplicate same-pair/same-relationship
+/// observations), matching the peering list total; totals/`by_relationship`/
+/// `by_country` instead count distinct ordered `(from_asn_id, to_asn_id)`
+/// pairs.
 const ROUTING_SOURCE_COUNTS_SQL: &str = r#"
     SELECT 'asn'::text AS kind, a.source_key, count(*)::bigint AS count
     FROM gated_asns a

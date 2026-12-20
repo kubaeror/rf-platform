@@ -35,6 +35,7 @@ import {
 import {
   DECLARED_IXP_CAPACITY_NOTE,
   NETWORK_ATTRIBUTION,
+  NETWORK_FILTER_SCOPE_NOTE,
   facilityStatusLabel,
   facilityTypeLabel,
   formatDeclaredGbps,
@@ -230,6 +231,7 @@ export function FacilityList() {
       <div className="flex min-w-0 flex-col gap-2">
         <NetworkNote>{NETWORK_ATTRIBUTION}</NetworkNote>
         <NetworkNote>{DECLARED_IXP_CAPACITY_NOTE}</NetworkNote>
+        <NetworkNote>{NETWORK_FILTER_SCOPE_NOTE}</NetworkNote>
       </div>
 
       <FilterBar onClear={clearFilters} hasActiveFilters={hasActiveFilters}>

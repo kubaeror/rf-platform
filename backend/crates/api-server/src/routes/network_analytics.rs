@@ -3,7 +3,9 @@
 //! `GET /api/v1/analytics/network` is authenticated, current-only, and
 //! source-gated in the database layer. The handler rejects `as_of` with the
 //! shared current-data message and validates the optional ISO2 `country` and
-//! `traffic_class` filters before calling `db::network_analytics`. GET requests
+//! `traffic_class` filters before calling `db::network_analytics`.
+//! `country` narrows every aggregate while `traffic_class` is additive-only
+//! and narrows only the `traffic_classes` breakdown. GET requests
 //! never require CSRF and JSON responses stay `Cache-Control: no-store`.
 
 use axum::Json;
@@ -18,30 +20,10 @@ use crate::error::ApiError;
 use crate::models::{NetworkAnalyticsQuery, NetworkAnalyticsResponse};
 use crate::routes::normalize;
 
+use super::network_routes::{parse_country, reject_as_of};
+
 pub fn router() -> Router<AppState> {
     Router::new().route("/api/v1/analytics/network", get(get_network_analytics))
-}
-
-fn reject_as_of(as_of: Option<String>) -> Result<(), ApiError> {
-    if as_of.is_some() {
-        return Err(ApiError::bad_request(
-            "as_of is not supported for current data",
-        ));
-    }
-    Ok(())
-}
-
-fn parse_country(value: Option<String>) -> Result<Option<String>, ApiError> {
-    let Some(value) = normalize(value) else {
-        return Ok(None);
-    };
-    let country = value.to_ascii_uppercase();
-    if country.len() != 2 || !country.bytes().all(|byte| byte.is_ascii_alphabetic()) {
-        return Err(ApiError::bad_request(
-            "country must be a two-letter country code",
-        ));
-    }
-    Ok(Some(country))
 }
 
 fn parse_traffic_class(value: Option<String>) -> Result<Option<String>, ApiError> {

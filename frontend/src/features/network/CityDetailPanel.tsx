@@ -38,6 +38,7 @@ import {
   formatDeclaredGbps,
   networkLocationPrecisionLabel,
   networkScopeLabel,
+  networkSourceKeyLabel,
   networkStatusTone,
   operatorTypeLabel,
   routeStatusLabel,
@@ -86,7 +87,9 @@ function BoundaryList({ boundaries }: { boundaries: NetworkCityBoundarySummary[]
             </Badge>
             <Badge variant="outline">{boundary.country_code}</Badge>
             {boundary.source_key ? (
-              <Badge variant="outline">{boundary.source_key}</Badge>
+              <Badge variant="outline">
+                {networkSourceKeyLabel(boundary.source_key)}
+              </Badge>
             ) : null}
           </div>
           {boundary.admin_code ||
@@ -505,7 +508,7 @@ export function CityDetailPanel({
                   <div className="flex min-w-0 flex-wrap gap-1">
                     {data.sources.map((source) => (
                       <Badge key={source} variant="outline" className="break-all">
-                        {source}
+                        {networkSourceKeyLabel(source)}
                       </Badge>
                     ))}
                   </div>

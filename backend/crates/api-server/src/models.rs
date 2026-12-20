@@ -4640,6 +4640,10 @@ pub struct NetworkAnalyticsQuery {
 }
 
 /// Gated current-state aggregate for the Wave 6 Europe network layer.
+///
+/// `query.traffic_class` is additive only: it narrows `traffic_classes` to the
+/// requested PeeringDB class while `totals`, `by_country` and `top_cities`
+/// remain unfiltered by traffic class.
 #[derive(Debug, Clone, Serialize)]
 pub struct NetworkAnalyticsResponse {
     pub generated_at: DateTime<Utc>,

@@ -1949,6 +1949,40 @@ BEGIN
         failures := failures || 'PUBLIC must not have privileges on feature_flags'::text;
     END IF;
 
+    -- 0063 Wave 7 network tables: PUBLIC must have no privileges on any of
+    -- the 22 new tables (all are owner/CLI-written; rf_api/rf_backup keep
+    -- SELECT only, except API-owned network_watchlist/network_curation_rules).
+    FOREACH relation_name IN ARRAY ARRAY[
+        'network_landing_points', 'network_routes', 'network_route_segments',
+        'network_route_landings', 'network_country_bandwidth',
+        'network_performance_samples', 'network_asns', 'network_prefixes',
+        'network_peering_edges', 'network_routing_observations',
+        'network_outage_events', 'network_network_metrics',
+        'network_ixp_traffic_samples', 'network_coverage_units',
+        'network_coverage_stats', 'network_facility_energy',
+        'network_facility_context', 'network_entity_snapshots',
+        'network_change_events', 'network_trend_points',
+        'network_watchlist', 'network_curation_rules'
+    ] LOOP
+        IF to_regclass(format('public.%I', relation_name)) IS NULL THEN
+            failures := failures || format(
+                'missing Wave 7 network table %s', relation_name
+            );
+            CONTINUE;
+        END IF;
+        IF EXISTS (
+            SELECT 1
+            FROM pg_class c,
+                 aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) acl
+            WHERE c.oid = to_regclass(format('public.%I', relation_name))
+              AND acl.grantee = 0
+        ) THEN
+            failures := failures || format(
+                'PUBLIC must not have privileges on %s', relation_name
+            );
+        END IF;
+    END LOOP;
+
     -- 0061/0062/0063 network reference/audit bigserial sequences. Pin
     -- existence, PUBLIC denial, and the exact matrix: rf_backup has only
     -- USAGE/SELECT (generic sequence loop above asserts never UPDATE); rf_api

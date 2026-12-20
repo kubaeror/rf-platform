@@ -240,7 +240,10 @@ i każdą próbą retry, retry/backoff 429/5xx/transport/timeout, `record_*`
 na każdej ścieżce (discovery, download, parse/body, timeout, 4xx, S3/parse).
 Brak body i sekretów w `fetch_cache`. Źródła z `refresh_interval_secs IS NULL`
 inicjalizują `fetch_budget.min_interval_secs=0`, aby discovery + download w
-jednym runie nie spały 60 s; `next_allowed_at` z błędów nadal obowiązuje.
+jednym runie nie spały 60 s; dotyczy to wyłącznie braku istniejącego wiersza
+`fetch_budget` (`ON CONFLICT DO NOTHING` — istniejące wiersze, w tym z
+nie-NULL interwałem katalogowym, nie są modyfikowane), a `next_allowed_at` z
+błędów nadal obowiązuje.
 
 - Discovery dane.gov.pl (7 źródeł) → `dane:{dataset_id}:resources:page:{page}`.
 - UKE BIP → `bip:UKE_BIP:page:1`, współdzielony przez Airport i Registry
@@ -291,8 +294,8 @@ jednym runie nie spały 60 s; `next_allowed_at` z błędów nadal obowiązuje.
 
 Uruchom przed commitem:
 
-- `cargo test -p <crate>` oraz testy ignored z lokalną bazą
-  (`cargo test -p <crate> -- --ignored` z `DATABASE_URL`); testy mock HTTP/S3
+- `(cd backend && cargo test -p <crate>)` oraz testy ignored z lokalną bazą
+  (`(cd backend && cargo test -p <crate> -- --ignored)` z `DATABASE_URL`); testy mock HTTP/S3
   powinny sprawdzać: 200→304 i zapis ETag/Last-Modified, 304 bez ponownego
   downloadu/PUT/ingest_runs oraz bez prune, zmianę treści → download+PUT,
   transport/500/429/timeout → `record_request_error`/`record_error` +
@@ -305,12 +308,14 @@ Uruchom przed commitem:
   HTTP bez `fetch_runtime`/`fetch_cache` albo wspólnego helpera `http_cache`
   używającego `fetch_runtime`, i bez allowlisty, failuje). Skrypt rozpoznaje
   wspólny helper `worker-runtime/src/sources/http_cache.rs` tylko wtedy, gdy
-  sam używa kontraktu `fetch_runtime`/`fetch_cache`. Pełny skan Wave 7
-  raportuje `worker cache policy ok: 95 scanned, 27 allowlisted` (workery
+  sam używa kontraktu `fetch_runtime`/`fetch_cache`. `--self-test` obejmuje
+  m.in. obejścia przez aliasowane importy (`use ... as ...`), `extern crate
+  fetch_cache`/`fetch_runtime`, komentarze/stringi oraz niepełne helpery.
+  Pełny skan Wave 7 raportuje `worker cache policy ok: 95 scanned, 27 allowlisted` (workery
   HTTP Wave 7 są skanowane; offline CLI i DB-only `network-history-snapshot`
   są w allowliście jako `network-*-import`/`network-history-snapshot`).
 - `./scripts/check-docs.sh` (jeśli zmieniono dokumentację) i
-  `cargo fmt`/`cargo clippy` dla zmienionego crate'a.
+  `(cd backend && cargo fmt)`/`(cd backend && cargo clippy --workspace --all-targets -- -D warnings)` dla zmienionego crate'a.
 - Testy źródła: bramka `scripts/check-source-catalog.sh`,
   `scripts/tests/test-source-catalog-gate.sh`, a dla nowego źródła HTTP
   również opis w [`network-data.md`](network-data.md)/

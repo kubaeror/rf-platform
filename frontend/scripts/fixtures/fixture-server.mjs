@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
 
 import * as fixtures from './data.mjs'
+import { canonicalizeFixturePrefix } from './network-prefix.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(HERE, '..', '..')
@@ -504,15 +505,51 @@ function sendDatasetFile(response, url) {
   response.end(body)
 }
 
+class FixtureBadRequestError extends Error {}
+
+/**
+ * Pagination parity with the API `pagination()` helper: default 50, clamp
+ * `limit` to 1..200, and reject non-numeric/negative/overflowing values.
+ */
 function filterPage(items, url) {
-  const limit = Number(url.searchParams.get('limit') ?? 50)
-  const offset = Number(url.searchParams.get('offset') ?? 0)
+  const rawLimit = normalizedParam(url, 'limit')
+  let limit = 50
+  if (rawLimit !== null) {
+    if (!/^\d+$/.test(rawLimit)) {
+      throw new FixtureBadRequestError('limit must be a non-negative integer')
+    }
+    const parsedLimit = Number(rawLimit)
+    if (!Number.isSafeInteger(parsedLimit) || parsedLimit > 4_294_967_295) {
+      throw new FixtureBadRequestError('limit must be a non-negative integer')
+    }
+    limit = Math.min(200, Math.max(1, parsedLimit))
+  }
+  const rawOffset = normalizedParam(url, 'offset')
+  let offset = 0
+  if (rawOffset !== null) {
+    if (!/^\d+$/.test(rawOffset)) {
+      throw new FixtureBadRequestError(
+        'offset must be a non-negative integer',
+      )
+    }
+    const parsedOffset = Number(rawOffset)
+    if (!Number.isSafeInteger(parsedOffset) || parsedOffset > 4_294_967_295) {
+      throw new FixtureBadRequestError(
+        'offset must be a non-negative integer',
+      )
+    }
+    offset = parsedOffset
+  }
   return fixtures.page(
     items.slice(offset, offset + limit),
     items.length,
     limit,
     offset,
   )
+}
+
+function repeatedParamName(url, names) {
+  return names.find((name) => url.searchParams.getAll(name).length > 1) ?? null
 }
 
 function normalizedParam(url, name) {
@@ -970,7 +1007,12 @@ function resetWatchdogFixtureState() {
   )
 }
 const networkWatchlistInitial = () =>
-  fixtures.networkWatchlist.map((item) => ({ ...item }))
+  fixtures.networkWatchlist.map((item) => ({
+    ...item,
+    // The API scopes watchlist entries to the authenticated user; the seeded
+    // fixture entries belong to the default admin fixture user.
+    owner_id: fixtures.ADMIN_USER.id,
+  }))
 let networkWatchlistState = networkWatchlistInitial()
 let networkWatchlistSequence = Math.max(
   0,
@@ -1416,7 +1458,7 @@ function hasWatchdogTarget(watchdog) {
 function mergeWatchdogBody(existing, body, isCreate) {
   const next = isCreate
     ? {
-        id: `watchdog-${randomUUID()}`,
+        id: randomUUID(),
         name: '',
         channel_type: 'DISCORD_WEBHOOK',
         target_endpoint: null,
@@ -1917,188 +1959,6 @@ function parseFixtureAsnValue(raw) {
     parsed <= 4_294_967_295
     ? parsed
     : null
-}
-
-function parseFixtureIpv4Octets(address) {
-  const parts = address.split('.')
-  if (parts.length !== 4) {
-    return null
-  }
-  const octets = []
-  for (const part of parts) {
-    if (!/^\d{1,3}$/.test(part)) {
-      return null
-    }
-    if (part.length > 1 && part.startsWith('0')) {
-      return null
-    }
-    const value = Number(part)
-    if (!Number.isInteger(value) || value < 0 || value > 255) {
-      return null
-    }
-    octets.push(value)
-  }
-  return octets
-}
-
-function parseFixtureIpv6Groups(address) {
-  let normalized = address
-  if (normalized.includes('.')) {
-    const lastColon = normalized.lastIndexOf(':')
-    if (lastColon < 0) {
-      return null
-    }
-    const ipv4 = parseFixtureIpv4Octets(normalized.slice(lastColon + 1))
-    if (!ipv4) {
-      return null
-    }
-    const high = ((ipv4[0] << 8) | ipv4[1]).toString(16)
-    const low = ((ipv4[2] << 8) | ipv4[3]).toString(16)
-    normalized = `${normalized.slice(0, lastColon + 1)}${high}:${low}`
-  }
-  if (!/^[0-9a-fA-F:]+$/.test(normalized)) {
-    return null
-  }
-  const doubleColonParts = normalized.split('::')
-  if (doubleColonParts.length > 2) {
-    return null
-  }
-  const parseGroups = (part) => {
-    if (part === '') {
-      return []
-    }
-    const groups = []
-    for (const raw of part.split(':')) {
-      if (!/^[0-9a-fA-F]{1,4}$/.test(raw)) {
-        return null
-      }
-      groups.push(Number.parseInt(raw, 16))
-    }
-    return groups
-  }
-  if (doubleColonParts.length === 1) {
-    const groups = parseGroups(normalized)
-    return groups && groups.length === 8 ? groups : null
-  }
-  const head = parseGroups(doubleColonParts[0])
-  const tail = parseGroups(doubleColonParts[1])
-  if (!head || !tail) {
-    return null
-  }
-  const missing = 8 - head.length - tail.length
-  if (missing < 1) {
-    return null
-  }
-  return [...head, ...Array(missing).fill(0), ...tail]
-}
-
-function formatFixtureIpv6(groups) {
-  let bestStart = -1
-  let bestLength = 0
-  let runStart = -1
-  for (let index = 0; index < groups.length; index += 1) {
-    if (groups[index] === 0) {
-      if (runStart < 0) {
-        runStart = index
-      }
-      const runLength = index - runStart + 1
-      if (runLength > bestLength) {
-        bestStart = runStart
-        bestLength = runLength
-      }
-    } else {
-      runStart = -1
-    }
-  }
-  const hex = groups.map((group) => group.toString(16))
-  if (bestStart < 0 || bestLength < 2) {
-    return hex.join(':')
-  }
-  const left = hex.slice(0, bestStart).join(':')
-  const right = hex.slice(bestStart + bestLength).join(':')
-  return `${left}::${right}`
-}
-
-function maskFixtureBytes(bytes, prefixLength) {
-  return bytes.map((byte, index) => {
-    const startBit = index * 8
-    if (prefixLength >= startBit + 8) {
-      return byte
-    }
-    if (prefixLength <= startBit) {
-      return 0
-    }
-    const keep = prefixLength - startBit
-    return byte & ((0xff << (8 - keep)) & 0xff)
-  })
-}
-
-/**
- * Validate and canonicalize an IPv4/IPv6 CIDR prefix (or bare address as
- * `/32` or `/128`) to match the API `parse_prefix` parser: host bits are
- * masked and IPv6 is lowercased/RFC5952-compressed. Unsafe input is rejected.
- */
-function canonicalizeFixturePrefix(raw) {
-  if (typeof raw !== 'string') {
-    return null
-  }
-  const trimmed = raw.trim()
-  if (!trimmed || trimmed.length > 120) {
-    return null
-  }
-  const parts = trimmed.split('/')
-  if (parts.length > 2) {
-    return null
-  }
-  const address = parts[0]
-  if (!address || address.trim() !== address) {
-    return null
-  }
-  const lengthPart = parts.length === 2 ? parts[1] : null
-  if (!address.includes(':')) {
-    const octets = parseFixtureIpv4Octets(address)
-    if (!octets) {
-      return null
-    }
-    const maxLength = 32
-    let prefixLength = maxLength
-    if (lengthPart !== null) {
-      if (!/^\d{1,3}$/.test(lengthPart)) {
-        return null
-      }
-      prefixLength = Number(lengthPart)
-      if (prefixLength < 0 || prefixLength > maxLength) {
-        return null
-      }
-    }
-    const masked = maskFixtureBytes(octets, prefixLength)
-    return `${masked.join('.')}/${prefixLength}`
-  }
-  const groups = parseFixtureIpv6Groups(address)
-  if (!groups) {
-    return null
-  }
-  const maxLength = 128
-  let prefixLength = maxLength
-  if (lengthPart !== null) {
-    if (!/^\d{1,3}$/.test(lengthPart)) {
-      return null
-    }
-    prefixLength = Number(lengthPart)
-    if (prefixLength < 0 || prefixLength > maxLength) {
-      return null
-    }
-  }
-  const bytes = []
-  for (const group of groups) {
-    bytes.push((group >> 8) & 0xff, group & 0xff)
-  }
-  const masked = maskFixtureBytes(bytes, prefixLength)
-  const maskedGroups = []
-  for (let index = 0; index < masked.length; index += 2) {
-    maskedGroups.push(((masked[index] ?? 0) << 8) | (masked[index + 1] ?? 0))
-  }
-  return `${formatFixtureIpv6(maskedGroups)}/${prefixLength}`
 }
 
 const FIXTURE_ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
@@ -4706,46 +4566,97 @@ async function handleApi(request, response, url) {
       sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
       return
     }
-    const country = normalizedParam(url, 'country')?.toUpperCase()
+    const rawCountry = normalizedParam(url, 'country')
+    const country = rawCountry ? rawCountry.toUpperCase() : null
+    if (country && !/^[A-Z]{2}$/.test(country)) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'country must be a two-letter country code',
+      )
+      return
+    }
     if (!country) {
       sendJson(response, fixtures.networkAnalytics)
       return
     }
-    const countries = fixtures.networkAnalytics.by_country.filter(
-      (row) => row.country_code === country,
-    )
-    const topCities = fixtures.networkAnalytics.top_cities.filter(
+    const cities = fixtures.networkCities.filter(
       (city) => city.country_code === country,
     )
-    const totals = countries.reduce(
-      (sum, row) => ({
-        ...sum,
-        cities: sum.cities + row.cities,
-        boundaries: sum.boundaries + row.boundaries,
-        facilities: sum.facilities + row.facilities,
-        ixps: sum.ixps + row.ixps,
-        operators: sum.operators + row.operators,
-        declared_ixp_speed_mbps:
-          sum.declared_ixp_speed_mbps + row.declared_ixp_speed_mbps,
-      }),
-      {
-        cities: 0,
-        boundaries: 0,
-        facilities: 0,
-        ixps: 0,
-        operators: 0,
-        facility_operators: 0,
-        ixp_members: 0,
-        declared_ixp_speed_mbps: 0,
-        operational_ixp_speed_mbps:
-          country === 'PL'
-            ? fixtures.networkAnalytics.totals.operational_ixp_speed_mbps
-            : 0,
-        declared_ixp_port_count:
-          country === 'PL'
-            ? fixtures.networkAnalytics.totals.declared_ixp_port_count
-            : 0,
-      },
+    const boundaries = cities.reduce(
+      (sum, city) =>
+        sum + (fixtures.networkCityDetails[city.id]?.boundaries?.length ?? 0),
+      0,
+    )
+    const facilities = fixtures.networkFacilities.filter(
+      (facility) => facility.country_code === country,
+    )
+    const ixps = fixtures.networkIxps.filter(
+      (ixp) => ixp.country_code === country,
+    )
+    const operators = fixtures.networkOperators.filter(
+      (operator) => operator.country_code === country,
+    )
+    const facilityOperators = facilities.reduce(
+      (sum, facility) =>
+        sum + (String(facility.operator_name ?? '').trim() ? 1 : 0),
+      0,
+    )
+    const ixpMembers = ixps.reduce(
+      (sum, ixp) => sum + (Number(ixp.net_count) || 0),
+      0,
+    )
+    const declaredSpeed = ixps.reduce(
+      (sum, ixp) => sum + (Number(ixp.declared_speed_mbps) || 0),
+      0,
+    )
+    const operationalSpeed = ixps.reduce(
+      (sum, ixp) => sum + (Number(ixp.operational_speed_mbps) || 0),
+      0,
+    )
+    const declaredPortCount = ixps.reduce(
+      (sum, ixp) => sum + (Number(ixp.declared_port_count) || 0),
+      0,
+    )
+    const totals = {
+      cities: cities.length,
+      boundaries,
+      facilities: facilities.length,
+      ixps: ixps.length,
+      operators: operators.length,
+      facility_operators: facilityOperators,
+      ixp_members: ixpMembers,
+      declared_ixp_speed_mbps: declaredSpeed,
+      operational_ixp_speed_mbps: operationalSpeed,
+      declared_ixp_port_count: declaredPortCount,
+    }
+    const hasEntities =
+      cities.length +
+        boundaries +
+        facilities.length +
+        ixps.length +
+        operators.length >
+      0
+    const countries = hasEntities
+      ? [
+          {
+            country_code: country,
+            country_name_pl:
+              fixtures.networkAnalytics.by_country.find(
+                (row) => row.country_code === country,
+              )?.country_name_pl ?? country,
+            cities: cities.length,
+            boundaries,
+            facilities: facilities.length,
+            ixps: ixps.length,
+            operators: operators.length,
+            declared_ixp_speed_mbps: declaredSpeed,
+          },
+        ]
+      : []
+    const topCities = fixtures.networkAnalytics.top_cities.filter(
+      (city) => city.country_code === country,
     )
     sendJson(response, {
       ...fixtures.networkAnalytics,
@@ -4757,6 +4668,7 @@ async function handleApi(request, response, url) {
   }
 
   // --- Network routes, landing points, connectivity and bandwidth (Wave 7)
+  const routeLandingCountryCode = (landing) => landing.country_code ?? null
   const routeCountryCodes = (routeId) => {
     const detail = fixtures.networkRouteDetails[routeId]
     if (!detail) {
@@ -4768,12 +4680,10 @@ async function handleApi(request, response, url) {
       if (segment.to_country_code) codes.add(segment.to_country_code)
     }
     for (const landing of detail.landings) {
-      if (landing.scope === 'EUROPE' && landing.country_code) {
-        codes.add(landing.country_code)
-      }
-      if (landing.scope === 'EXTERNAL' && landing.external_country_code) {
-        codes.add(landing.external_country_code)
-      }
+      // Match the API route filter: external landings have NULL country_code
+      // and are matched only by `external_country` on the landings endpoint.
+      const landingCode = routeLandingCountryCode(landing)
+      if (landingCode) codes.add(landingCode)
     }
     return codes
   }
@@ -5056,19 +4966,23 @@ async function handleApi(request, response, url) {
       sendJson(response, base)
       return
     }
+    const filteredLandings = fixtures.networkLandingPoints.filter(
+      (landing) =>
+        landing.active !== false &&
+        (!country || landing.country_code === country),
+    )
     const matchedRoutes = fixtures.networkRoutes.filter((route) => {
       if (routeType && route.route_type !== routeType) return false
       if (status && route.status !== status) return false
       if (country && !routeCountryCodes(route.id).has(country)) return false
       return true
     })
-    const landingIds = new Set()
     let segmentCount = 0
     let approximateSegments = 0
     for (const route of matchedRoutes) {
       const detail = fixtures.networkRouteDetails[route.id]
-      for (const landing of detail?.landings ?? []) landingIds.add(landing.id)
       for (const segment of detail?.segments ?? []) {
+        if (segment.active === false) continue
         segmentCount += 1
         if (segment.is_approximate) approximateSegments += 1
       }
@@ -5092,10 +5006,71 @@ async function handleApi(request, response, url) {
         typeStats.hasLength = true
       }
       typeCounts.set(route.route_type, typeStats)
-      for (const owner of route.owners) {
+      for (const owner of new Set(route.owners ?? [])) {
         ownerCounts.set(owner, (ownerCounts.get(owner) ?? 0) + 1)
       }
     }
+    const routeCodesById = new Map(
+      matchedRoutes.map((route) => [route.id, routeCountryCodes(route.id)]),
+    )
+    const linkedCountries = new Set()
+    for (const codes of routeCodesById.values()) {
+      for (const code of codes) linkedCountries.add(code)
+    }
+    for (const landing of filteredLandings) {
+      if (landing.country_code) linkedCountries.add(landing.country_code)
+    }
+    const countryNames = new Map(
+      base.by_country.map((row) => [row.country_code, row.country_name_pl]),
+    )
+    const byCountry = [...linkedCountries]
+      .filter((code) => !country || code === country)
+      .map((code) => {
+        const countryRoutes = matchedRoutes.filter((route) =>
+          routeCodesById.get(route.id)?.has(code),
+        )
+        return {
+          country_code: code,
+          country_name_pl: countryNames.get(code) ?? code,
+          routes: countryRoutes.length,
+          submarine_cables: countryRoutes.filter(
+            (route) => route.route_type === 'SUBMARINE_CABLE',
+          ).length,
+          cross_border_routes: countryRoutes.filter(
+            (route) => route.cross_border,
+          ).length,
+          landings: filteredLandings.filter(
+            (landing) => landing.country_code === code,
+          ).length,
+        }
+      })
+      .sort(
+        (left, right) =>
+          right.routes - left.routes ||
+          right.landings - left.landings ||
+          compareFixtureText(left.country_code, right.country_code),
+      )
+      .slice(0, 50)
+    const routeSourceCounts = new Map()
+    for (const route of matchedRoutes) {
+      routeSourceCounts.set(
+        route.source_key,
+        (routeSourceCounts.get(route.source_key) ?? 0) + 1,
+      )
+    }
+    const landingSourceCounts = new Map()
+    for (const landing of filteredLandings) {
+      landingSourceCounts.set(
+        landing.source_key,
+        (landingSourceCounts.get(landing.source_key) ?? 0) + 1,
+      )
+    }
+    const bySource = base.by_source.map((row) => ({
+      source_key: row.source_key,
+      routes: routeSourceCounts.get(row.source_key) ?? 0,
+      landings: landingSourceCounts.get(row.source_key) ?? 0,
+      data_available: row.data_available,
+    }))
     sendJson(response, {
       generated_at: base.generated_at,
       gated: false,
@@ -5111,7 +5086,7 @@ async function handleApi(request, response, url) {
         terrestrial_fiber: matchedRoutes.filter(
           (route) => route.route_type === 'TERRESTRIAL_FIBER',
         ).length,
-        landing_points: landingIds.size,
+        landing_points: filteredLandings.length,
         segments: segmentCount,
         approximate_segments: approximateSegments,
       },
@@ -5119,24 +5094,30 @@ async function handleApi(request, response, url) {
         lengths.length > 0
           ? Number(lengths.reduce((sum, value) => sum + value, 0).toFixed(1))
           : null,
-      by_country: base.by_country.filter(
-        (row) => !country || row.country_code === country,
-      ),
-      by_status: [...statusCounts.entries()].map(([key, routes]) => ({
-        status: key,
-        routes,
-      })),
-      by_type: [...typeCounts.entries()].map(([route_type, stats]) => ({
-        route_type,
-        routes: stats.routes,
-        known_length_km: stats.hasLength
-          ? Number(stats.length.toFixed(1))
-          : null,
-      })),
+      by_country: byCountry,
+      by_status: [...statusCounts.entries()]
+        .map(([key, routes]) => ({ status: key, routes }))
+        .sort((left, right) => compareFixtureText(left.status, right.status)),
+      by_type: [...typeCounts.entries()]
+        .map(([route_type, stats]) => ({
+          route_type,
+          routes: stats.routes,
+          known_length_km: stats.hasLength
+            ? Number(stats.length.toFixed(1))
+            : null,
+        }))
+        .sort((left, right) =>
+          compareFixtureText(left.route_type, right.route_type),
+        ),
       top_owners: [...ownerCounts.entries()]
-        .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
+        .sort(
+          (left, right) =>
+            right[1] - left[1] ||
+            compareFixtureText(left[0], right[0]),
+        )
+        .slice(0, 20)
         .map(([owner, routes]) => ({ owner, routes })),
-      by_source: base.by_source,
+      by_source: bySource,
       freshness: base.freshness,
     })
     return
@@ -5980,6 +5961,22 @@ async function handleApi(request, response, url) {
       sendError(response, 400, 'bad_request', GRAPH_AS_OF_MESSAGE)
       return
     }
+    const repeatedPathParam = repeatedParamName(url, [
+      'from_city_id',
+      'to_city_id',
+      'max_hops',
+      'limit',
+      'offset',
+    ])
+    if (repeatedPathParam) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        `${repeatedPathParam} must not be repeated`,
+      )
+      return
+    }
     const rawFrom = normalizedParam(url, 'from_city_id')
     const rawTo = normalizedParam(url, 'to_city_id')
     const from = parseGraphPositiveId(rawFrom, 'from_city_id')
@@ -5999,12 +5996,6 @@ async function handleApi(request, response, url) {
         'bad_request',
         'from_city_id and to_city_id must be different',
       )
-      return
-    }
-    const fromCity = fixtures.networkCities.find((city) => city.id === from.value)
-    const toCity = fixtures.networkCities.find((city) => city.id === to.value)
-    if (!fromCity || !toCity) {
-      sendError(response, 400, 'bad_request', 'city not found')
       return
     }
     let maxHops = 4
@@ -6084,6 +6075,8 @@ async function handleApi(request, response, url) {
     }
     const base = fixtures.networkGraphPaths
     if (GRAPH_GATED) {
+      // Gating precedes city-existence validation: all gated path queries
+      // return an empty 200 after query parameter validation.
       sendJson(response, {
         generated_at: fixtures.FIXTURE_NOW,
         gated: true,
@@ -6093,6 +6086,12 @@ async function handleApi(request, response, url) {
         logical_notice: base.logical_notice,
         paths: [],
       })
+      return
+    }
+    const fromCity = fixtures.networkCities.find((city) => city.id === from.value)
+    const toCity = fixtures.networkCities.find((city) => city.id === to.value)
+    if (!fromCity || !toCity) {
+      sendError(response, 400, 'bad_request', 'city not found')
       return
     }
     const reverse = from.value === 2 && to.value === 1
@@ -6162,6 +6161,16 @@ async function handleApi(request, response, url) {
         400,
         'bad_request',
         'exactly one of fail_city_id, fail_landing_id, fail_route_id, fail_country is required',
+      )
+      return
+    }
+    const repeatedFailKey = repeatedParamName(url, failKeys)
+    if (repeatedFailKey) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        `${repeatedFailKey} must not be repeated`,
       )
       return
     }
@@ -6437,12 +6446,13 @@ async function handleApi(request, response, url) {
     path === '/api/infra/v1/network/watchlist' &&
     (method === 'GET' || method === 'POST')
   ) {
-    if (!requireFixtureAuth(request, response)) {
+    const watchlistUser = requireFixtureAuth(request, response)
+    if (!watchlistUser) {
       return
     }
     if (method === 'GET') {
       const items = networkWatchlistState
-        .filter((item) => item.active)
+        .filter((item) => item.active && item.owner_id === watchlistUser.id)
         .sort(
           (left, right) =>
             left.created_at.localeCompare(right.created_at) ||
@@ -6474,6 +6484,15 @@ async function handleApi(request, response, url) {
       sendError(response, 400, 'bad_request', 'watchdog_id is required')
       return
     }
+    if (
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        rawWatchdogId,
+      )
+    ) {
+      sendError(response, 400, 'bad_request', 'watchdog_id must be a valid UUID')
+      return
+    }
+    const watchdogId = rawWatchdogId.toLowerCase()
     const rawEntityType =
       typeof body.entity_type === 'string'
         ? body.entity_type.trim()
@@ -6526,17 +6545,18 @@ async function handleApi(request, response, url) {
       )
       return
     }
-    const watchdog = watchdogState.find(
-      (item) => item.id === rawWatchdogId,
-    )
+    const watchdog = watchdogState.find((item) => item.id === watchdogId)
     if (!watchdog) {
       sendError(response, 404, 'not_found', 'watchdog not found')
       return
     }
-    const activeItems = networkWatchlistState.filter((item) => item.active)
+    const userItems = networkWatchlistState.filter(
+      (item) => item.owner_id === watchlistUser.id,
+    )
+    const activeItems = userItems.filter((item) => item.active)
     const duplicate = activeItems.find(
       (item) =>
-        item.watchdog_id === rawWatchdogId &&
+        item.watchdog_id === watchdogId &&
         item.entity_type === entityType &&
         item.entity_key === entityKey &&
         item.change_filter === changeFilter,
@@ -6554,10 +6574,10 @@ async function handleApi(request, response, url) {
       )
       return
     }
-    const inactive = networkWatchlistState.find(
+    const inactive = userItems.find(
       (item) =>
         !item.active &&
-        item.watchdog_id === rawWatchdogId &&
+        item.watchdog_id === watchdogId &&
         item.entity_type === entityType &&
         item.entity_key === entityKey &&
         item.change_filter === changeFilter,
@@ -6571,7 +6591,8 @@ async function handleApi(request, response, url) {
       networkWatchlistSequence += 1
       saved = {
         id: networkWatchlistSequence,
-        watchdog_id: rawWatchdogId,
+        owner_id: watchlistUser.id,
+        watchdog_id: watchdogId,
         entity_type: entityType,
         entity_key: entityKey,
         change_filter: changeFilter,
@@ -6588,7 +6609,8 @@ async function handleApi(request, response, url) {
   const networkWatchlistDeleteMatch =
     /^\/api\/infra\/v1\/network\/watchlist\/([^/]+)$/.exec(path)
   if (networkWatchlistDeleteMatch && method === 'DELETE') {
-    if (!requireFixtureAuth(request, response)) {
+    const watchlistUser = requireFixtureAuth(request, response)
+    if (!watchlistUser) {
       return
     }
     if (!hasValidFixtureCsrf(request)) {
@@ -6606,7 +6628,10 @@ async function handleApi(request, response, url) {
       return
     }
     const item = networkWatchlistState.find(
-      (entry) => entry.id === id && entry.active,
+      (entry) =>
+        entry.id === id &&
+        entry.active &&
+        entry.owner_id === watchlistUser.id,
     )
     if (!item) {
       sendError(response, 404, 'not_found', 'watchlist entry not found')
@@ -7819,6 +7844,14 @@ const server = createServer(async (request, response) => {
 
   if (pathname.startsWith('/api/')) {
     void handleApi(request, response, url).catch((error) => {
+      if (error instanceof FixtureBadRequestError) {
+        if (!response.headersSent) {
+          sendError(response, 400, 'bad_request', error.message)
+        } else {
+          response.end()
+        }
+        return
+      }
       console.error('[fixture] API handler error', error)
       if (!response.headersSent) {
         sendError(response, 500, 'fixture_error', 'fixture server error')

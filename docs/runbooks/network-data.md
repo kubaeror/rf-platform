@@ -77,6 +77,14 @@ publicznie może być zwracane wyłącznie addytywne `consent_required`.
 | `WIKIDATA` | approved + enabled, `consent_required=false` | **CC0 1.0** — `Wikidata (https://www.wikidata.org/)` | Opcjonalne metadane miast; offline CLI `--kind cities --source WIKIDATA --format csv` (allowlista pól; bez osób fizycznych, kontaktów i notatek), nie źródło geometrii tras. |
 | `OPENCELLID` | approved + enabled (istniejący, `0039`) | **CC BY-SA 4.0** — istniejąca atrybucja OpenCelliD | Opcjonalny kontekst komórkowy z notą jakościową/share-alike; nie mieszać z UKE ani pokryciem; poza warstwą sieciową. |
 
+Uwaga o `WIKIDATA.privacy_review`: tekst pochodzi z wdrożonej migracji `0062`
+(`CC0; import wyłącznie allowlistowanych pól o obiektach/operatorach/kablach
+(bez osób fizycznych, kontaktów i notatek); opcjonalne wzbogacenie metadanych,
+nie źródło geometrii tras.`) i różni się od późniejszej roboczej redakcji T1.
+Migracja `0063` świadomie go nie przepisuje (wdrożone migracje są objęte sumą
+kontrolną sqlx), a `scripts/check-schema.sql` przypina pełną wartość znak po
+znaku; zmiana treści wymaga nowej migracji.
+
 **Źródła przywrócone (badawcze) są poza Wave 6.** Pełna macierz dostępu i
 outreachu jest w [`network-source-outreach.md`](network-source-outreach.md)
 (migracja `0063` Wave 7, schema 63). Seedy tych źródeł (m.in.
@@ -158,31 +166,31 @@ danych):
 ```bash
 # GHSL UCDB — granice/urban centres (GeoJSON)
 DATABASE_URL="$OWNER_DATABASE_URL" \
-  cargo run -p worker-runtime --bin network-ref-import -- \
+  cargo run --manifest-path backend/Cargo.toml -p worker-runtime --bin network-ref-import -- \
   --kind boundaries --source GHSL_UCDB --format geojson \
   --file <ghsl.geojson> --dataset-name ghsl-ucdb-r2024a --dataset-version R2024A
 
 # Eurostat/GISCO — zaakceptowane warunki niekomercyjne (GeoJSON)
 DATABASE_URL="$OWNER_DATABASE_URL" \
-  cargo run -p worker-runtime --bin network-ref-import -- \
+  cargo run --manifest-path backend/Cargo.toml -p worker-runtime --bin network-ref-import -- \
   --kind boundaries --source EUROSTAT_GISCO --format geojson \
   --file <gisco.geojson> --dataset-name gisco-nuts --dataset-version <ver>
 
 # OSM — granice lub obiekty z building=data_center / building=data_centre (GeoJSON)
 DATABASE_URL="$OWNER_DATABASE_URL" \
-  cargo run -p worker-runtime --bin network-ref-import -- \
+  cargo run --manifest-path backend/Cargo.toml -p worker-runtime --bin network-ref-import -- \
   --kind facilities --source OSM --format geojson \
   --file <osm-facilities.geojson> --dataset-name osm-datacenters-europe
 
 # Wikidata — opcjonalne metadane miast (CSV, allowlista pól)
 DATABASE_URL="$OWNER_DATABASE_URL" \
-  cargo run -p worker-runtime --bin network-ref-import -- \
+  cargo run --manifest-path backend/Cargo.toml -p worker-runtime --bin network-ref-import -- \
   --kind cities --source WIKIDATA --format csv \
   --file <wikidata-cities.csv> --dataset-name wikidata-city-metadata
 
 # Pending/disabled albo test bez zapisu: jawny dry-run
 DATABASE_URL="$OWNER_DATABASE_URL" \
-  cargo run -p worker-runtime --bin network-ref-import -- \
+  cargo run --manifest-path backend/Cargo.toml -p worker-runtime --bin network-ref-import -- \
   --kind boundaries --source GHSL_UCDB --format geojson \
   --file <ghsl.geojson> --dataset-name ghsl-ucdb-r2024a --dry-run
 ```
@@ -190,8 +198,8 @@ DATABASE_URL="$OWNER_DATABASE_URL" \
 Uwaga: ustaw `DATABASE_URL="$OWNER_DATABASE_URL"` dla każdego wywołania CLI.
 CLI **nie jest** częścią obrazu `worker-runtime` (`backend/Dockerfile.worker-runtime`
 kopiuje wyłącznie `/app/worker-runtime`): uruchom je z checkoutu na hoście
-operatorskim poleceniem `cargo run -p worker-runtime --bin network-ref-import -- …`
-albo zbuduj `cargo build --release -p worker-runtime --bin network-ref-import`
+operatorskim poleceniem `(cd backend && cargo run -p worker-runtime --bin network-ref-import -- …)`
+albo zbuduj `(cd backend && cargo build --release -p worker-runtime --bin network-ref-import)`
 i skopiuj binarkę `network-ref-import` do jednorazowego kontenera/zadania z
 owner `DATABASE_URL`.
 
@@ -327,6 +335,32 @@ legendy renderują wymaganą notę:
   `declared_speed_mbps`, `operational_speed_mbps`, `declared_port_count`,
   `operational_port_count`, `rs_peer_port_count`. Wartości nigdy nie są
   opisywane jako zmierzone.
+
+## Analityka sieci i katalog źródeł
+
+- **`GET /api/v1/analytics/network` (`traffic_class` additive-only):** filtr
+  `country` zawęża wszystkie agregaty, natomiast `traffic_class` zawęża
+  **wyłącznie** breakdown `traffic_classes`; `totals`, `by_country`,
+  `top_cities` oraz `by_source`/`freshness` go ignorują. Nieznana wartość
+  `traffic_class` zwraca 400.
+- **Bramka backbone (`/api/v1/analytics/network/backbone`):** `gated=true`
+  wtedy, gdy żadne źródło zbioru backbone nie jest approved+enabled (z
+  wymaganą zgodą). Zbiór źródeł jest wyliczany dynamicznie z wszystkich
+  `source_key` obecnych w `network_routes`, `network_landing_points`,
+  `network_route_segments` i `network_route_landings`, plus znane scaffoldowe
+  klucze bez danych (`OSM`, `EMODNET_HA`, `WIKIDATA`, `OPEN_FIBRE_DATA`), więc
+  nowe źródło w dowolnej z tych tabel nie omija bramki. Każde źródło w tym
+  zbiorze z `enabled=true` i `license_status='approved'` (plus zgoda gdy
+  wymagana), nawet z zerem danych, ustawia `gated=false`.
+- **`/network/sources` — `record_count` próbek IXP traffic:** licznik wierszy
+  `network_ixp_traffic_samples` używa wspólnego predykatu dopuszczalności
+  źródeł IXP traffic: `PCH_IXP_DIRECTORY` (approved+enabled; liczone są
+  wyłącznie aktywne próbki `PUBLIC_STATS`) oraz `IXP_TRAFFIC_OPTIONAL` tylko
+  przy `consent_required=true` i niepustym `consent_reference` +
+  `consent_date`; źródła tymczasowe również wymagają pisemnego dowodu zgody.
+  Generyczne źródła bez takiego dowodu (np. `OONI`) są wykluczone z
+  `record_count` próbek IXP. `data_available` źródła nadal wymaga
+  `record_count > 0`.
 
 ## RODO, minimalizacja i retencja
 

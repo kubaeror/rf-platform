@@ -131,6 +131,9 @@ const PCH_TRAFFIC_UNIT_NOTE =
 const IXP_TRAFFIC_PENDING_NOTE =
   'Statystyki IXP_OPTIONAL: wymagana umowa i pisemna zgoda.'
 
+const WATCHDOG_ID = '11111111-1111-4111-8111-111111111111'
+const MISSING_WATCHDOG_ID = '99999999-9999-4999-8999-999999999999'
+
 const COVERAGE_UNIT_KEYS = [
   'country_code',
   'geography_type',
@@ -2358,12 +2361,15 @@ describe('fixture server network history, trends and watchlist endpoints', () =>
     expect(initialItems).toHaveLength(1)
     expect(initialItems[0]).toMatchObject({
       id: 1,
-      watchdog_id: 'watchdog-1',
+      watchdog_id: WATCHDOG_ID,
       entity_type: 'COUNTRY',
       entity_key: 'PL',
       change_filter: 'ANY',
       active: true,
     })
+    expect(WATCHDOG_ID).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    )
     expect(Object.keys(initialItems[0]!).sort()).toEqual([
       'active',
       'change_filter',
@@ -2375,6 +2381,70 @@ describe('fixture server network history, trends and watchlist endpoints', () =>
       'watchdog_id',
     ])
 
+    // Watchlist entries are owner-scoped: the regular user starts empty and
+    // cannot delete/manage the admin's seeded entry.
+    const userInitial = await fixtureCall(
+      port,
+      '/api/infra/v1/network/watchlist',
+      { cookie: 'rf_fixture_auth=user' },
+    )
+    expect(userInitial.status).toBe(200)
+    expect(userInitial.body).toEqual([])
+    const userDeleteAdmin = await fixtureCall(
+      port,
+      '/api/infra/v1/network/watchlist/1',
+      {
+        method: 'DELETE',
+        cookie: 'rf_fixture_auth=user',
+        csrf: 'fixture-csrf',
+      },
+    )
+    expect(userDeleteAdmin.status).toBe(404)
+    const userCreated = await fixtureCall(
+      port,
+      '/api/infra/v1/network/watchlist',
+      {
+        method: 'POST',
+        cookie: 'rf_fixture_auth=user',
+        csrf: 'fixture-csrf',
+        body: {
+          watchdog_id: WATCHDOG_ID,
+          entity_type: 'COUNTRY',
+          entity_key: 'DE',
+          change_filter: 'ANY',
+        },
+      },
+    )
+    expect(userCreated.status).toBe(201)
+    const userCreatedItem = userCreated.body as Record<string, unknown>
+    const userList = await fixtureCall(
+      port,
+      '/api/infra/v1/network/watchlist',
+      { cookie: 'rf_fixture_auth=user' },
+    )
+    expect(userList.body as Array<Record<string, unknown>>).toHaveLength(1)
+    expect((userList.body as Array<Record<string, unknown>>)[0]).toMatchObject({
+      entity_key: 'DE',
+      watchdog_id: WATCHDOG_ID,
+    })
+    const adminStillInitial = await fixtureCall(
+      port,
+      '/api/infra/v1/network/watchlist',
+    )
+    expect(adminStillInitial.body as Array<Record<string, unknown>>).toHaveLength(
+      1,
+    )
+    const userDeleted = await fixtureCall(
+      port,
+      `/api/infra/v1/network/watchlist/${String(userCreatedItem.id)}`,
+      {
+        method: 'DELETE',
+        cookie: 'rf_fixture_auth=user',
+        csrf: 'fixture-csrf',
+      },
+    )
+    expect(userDeleted.status).toBe(204)
+
     const missingCsrf = await fixtureCall(
       port,
       '/api/infra/v1/network/watchlist',
@@ -2382,7 +2452,7 @@ describe('fixture server network history, trends and watchlist endpoints', () =>
         method: 'POST',
         csrf: null,
         body: {
-          watchdog_id: 'watchdog-1',
+          watchdog_id: WATCHDOG_ID,
           entity_type: 'ROUTE',
           entity_key: '32',
           change_filter: 'ROUTE_CHANGED',
@@ -2402,7 +2472,7 @@ describe('fixture server network history, trends and watchlist endpoints', () =>
         csrf: 'wrong-csrf',
         csrfCookie: 'fixture-csrf',
         body: {
-          watchdog_id: 'watchdog-1',
+          watchdog_id: WATCHDOG_ID,
           entity_type: 'ROUTE',
           entity_key: '32',
           change_filter: 'ROUTE_CHANGED',
@@ -2415,7 +2485,7 @@ describe('fixture server network history, trends and watchlist endpoints', () =>
       method: 'POST',
       csrf: 'fixture-csrf',
       body: {
-        watchdog_id: 'watchdog-1',
+        watchdog_id: WATCHDOG_ID,
         entity_type: ' route ',
         entity_key: ' 32 ',
         change_filter: 'route_changed',
@@ -2424,7 +2494,7 @@ describe('fixture server network history, trends and watchlist endpoints', () =>
     expect(created.status).toBe(201)
     const createdItem = created.body as Record<string, unknown>
     expect(createdItem).toMatchObject({
-      watchdog_id: 'watchdog-1',
+      watchdog_id: WATCHDOG_ID,
       entity_type: 'ROUTE',
       entity_key: '32',
       change_filter: 'ROUTE_CHANGED',
@@ -2439,7 +2509,7 @@ describe('fixture server network history, trends and watchlist endpoints', () =>
         method: 'POST',
         csrf: 'fixture-csrf',
         body: {
-          watchdog_id: 'watchdog-1',
+          watchdog_id: WATCHDOG_ID,
           entity_type: 'ROUTE',
           entity_key: '32',
           change_filter: 'ROUTE_CHANGED',
@@ -2458,7 +2528,7 @@ describe('fixture server network history, trends and watchlist endpoints', () =>
         method: 'POST',
         csrf: 'fixture-csrf',
         body: {
-          watchdog_id: 'watchdog-missing',
+          watchdog_id: MISSING_WATCHDOG_ID,
           entity_type: 'ROUTE',
           entity_key: '32',
           change_filter: 'ROUTE_CHANGED',
@@ -2473,18 +2543,24 @@ describe('fixture server network history, trends and watchlist endpoints', () =>
     for (const body of [
       {
         watchdog_id: 'watchdog-1',
+        entity_type: 'ROUTE',
+        entity_key: '32',
+        change_filter: 'ROUTE_CHANGED',
+      },
+      {
+        watchdog_id: WATCHDOG_ID,
         entity_type: 'BOGUS',
         entity_key: '32',
         change_filter: 'ROUTE_CHANGED',
       },
       {
-        watchdog_id: 'watchdog-1',
+        watchdog_id: WATCHDOG_ID,
         entity_type: 'ROUTE',
         entity_key: 'bad@key',
         change_filter: 'ROUTE_CHANGED',
       },
       {
-        watchdog_id: 'watchdog-1',
+        watchdog_id: WATCHDOG_ID,
         entity_type: 'ROUTE',
         entity_key: '32',
         change_filter: 'BOGUS',
@@ -2568,7 +2644,7 @@ describe('fixture server network history, trends and watchlist endpoints', () =>
           method: 'POST',
           csrf: 'fixture-csrf',
           body: {
-            watchdog_id: 'watchdog-1',
+            watchdog_id: WATCHDOG_ID,
             entity_type: 'ROUTE',
             entity_key: String(1000 + index),
             change_filter: 'ANY',
@@ -2584,7 +2660,7 @@ describe('fixture server network history, trends and watchlist endpoints', () =>
         method: 'POST',
         csrf: 'fixture-csrf',
         body: {
-          watchdog_id: 'watchdog-1',
+          watchdog_id: WATCHDOG_ID,
           entity_type: 'ROUTE',
           entity_key: '2000',
           change_filter: 'ANY',
@@ -2661,6 +2737,11 @@ describe('fixture server network graph paths and resilience endpoints', () => {
       'from_city_id=1&to_city_id=2&limit=0',
       'from_city_id=1&to_city_id=2&limit=11',
       'from_city_id=1&to_city_id=2&offset=-1',
+      'from_city_id=1&from_city_id=2&to_city_id=2',
+      'from_city_id=1&to_city_id=2&to_city_id=1',
+      'from_city_id=1&to_city_id=2&max_hops=4&max_hops=5',
+      'from_city_id=1&to_city_id=2&limit=1&limit=2',
+      'from_city_id=1&to_city_id=2&offset=0&offset=1',
       'from_city_id=1&to_city_id=2&avoid_country=POL',
       'from_city_id=1&to_city_id=2&avoid_route_id=0',
       'from_city_id=1&to_city_id=2&avoid_landing_id=abc',
@@ -2798,6 +2879,7 @@ describe('fixture server network graph paths and resilience endpoints', () => {
       '',
       'fail_city_id=1&fail_route_id=31',
       'fail_city_id=0',
+      'fail_city_id=1&fail_city_id=2',
       'fail_route_id=abc',
       'fail_country=POL',
       'fail_country=',
@@ -2906,6 +2988,18 @@ describe('fixture server network graph paths and resilience endpoints', () => {
       expect(paths.status).toBe(200)
       expect(paths.body).toMatchObject({ gated: true, paths: [] })
 
+      const unknownCity = await fixtureCall(
+        gatedPort,
+        '/api/infra/v1/network/graph/paths?from_city_id=999&to_city_id=2',
+      )
+      expect(unknownCity.status).toBe(200)
+      expect(unknownCity.body).toMatchObject({
+        gated: true,
+        from_city_id: 999,
+        to_city_id: 2,
+        paths: [],
+      })
+
       const resilience = await fixtureCall(
         gatedPort,
         '/api/infra/v1/network/graph/resilience?fail_country=PL',
@@ -2956,5 +3050,422 @@ describe('fixture server network graph paths and resilience endpoints', () => {
       affected_routes: [],
       isolated_cities: [],
     })
+  })
+})
+
+describe('fixture server network analytics, pages and backbone parity', () => {
+  let port = 0
+  let child: ChildProcess | null = null
+
+  beforeAll(async () => {
+    port = await getFreePort()
+    child = spawn(process.execPath, [FIXTURE_SERVER, '--port', String(port)], {
+      stdio: 'ignore',
+    })
+    await waitForHealth(port)
+  }, 15_000)
+
+  afterAll(async () => {
+    if (!child || child.exitCode !== null) {
+      return
+    }
+    const exited = new Promise<void>((resolveExit) => {
+      child?.once('exit', () => resolveExit())
+    })
+    child.kill('SIGTERM')
+    await exited
+  })
+
+  it('canonicalizes mapped IPv6 and zero-padded prefix lengths like the API parser', async () => {
+    const prefixModule = (await import(
+      pathToFileURL(
+        resolve(process.cwd(), 'scripts/fixtures/network-prefix.mjs'),
+      ).href
+    )) as {
+      canonicalizeFixturePrefix: (raw: unknown) => string | null
+      formatFixtureIpv6: (groups: number[]) => string
+    }
+    expect(
+      prefixModule.canonicalizeFixturePrefix('::ffff:c000:201/128'),
+    ).toBe('::ffff:192.0.2.1/128')
+    expect(
+      prefixModule.canonicalizeFixturePrefix('::ffff:192.0.2.1/128'),
+    ).toBe('::ffff:192.0.2.1/128')
+    expect(prefixModule.canonicalizeFixturePrefix('198.51.100.5/0024')).toBe(
+      '198.51.100.0/24',
+    )
+    expect(prefixModule.canonicalizeFixturePrefix('2001:db8::1/0032')).toBe(
+      '2001:db8::/32',
+    )
+    expect(prefixModule.canonicalizeFixturePrefix('2001:db8::/000129')).toBe(
+      null,
+    )
+    expect(prefixModule.canonicalizeFixturePrefix('::c000:201/128')).toBe(
+      '::c000:201/128',
+    )
+    expect(
+      prefixModule.formatFixtureIpv6([0, 0, 0, 0, 0, 0xffff, 0xc000, 0x201]),
+    ).toBe('::ffff:192.0.2.1')
+    expect(prefixModule.formatFixtureIpv6([0, 0, 0, 0, 0, 0, 0, 1])).toBe(
+      '::1',
+    )
+
+    const padded = await fixtureCall(
+      port,
+      `/api/infra/v1/network/prefixes?prefix=${encodeURIComponent('198.51.100.5/0024')}`,
+    )
+    expect(padded.status).toBe(200)
+    const paddedBody = padded.body as Record<string, unknown>
+    expect(paddedBody.total).toBe(1)
+    expect(
+      (paddedBody.items as Array<{ prefix: string }>)[0]?.prefix,
+    ).toBe('198.51.100.0/24')
+  })
+
+  it('derives country analytics totals from fixture entities and additive totals', async () => {
+    const unfiltered = await fixtureCall(port, '/api/v1/analytics/network')
+    expect(unfiltered.status).toBe(200)
+
+    const pl = await fixtureCall(
+      port,
+      '/api/v1/analytics/network?country=pl',
+    )
+    expect(pl.status).toBe(200)
+    const plBody = pl.body as Record<string, unknown>
+    expect(plBody.totals).toEqual({
+      cities: 1,
+      boundaries: 1,
+      facilities: 1,
+      ixps: 1,
+      operators: 1,
+      facility_operators: 1,
+      ixp_members: 120,
+      declared_ixp_speed_mbps: 140000,
+      operational_ixp_speed_mbps: 100000,
+      declared_ixp_port_count: 2,
+    })
+    expect(plBody.by_country).toEqual([
+      {
+        country_code: 'PL',
+        country_name_pl: 'Polska',
+        cities: 1,
+        boundaries: 1,
+        facilities: 1,
+        ixps: 1,
+        operators: 1,
+        declared_ixp_speed_mbps: 140000,
+      },
+    ])
+    expect(plBody.top_cities).toEqual([
+      expect.objectContaining({ id: 1, country_code: 'PL' }),
+    ])
+
+    const de = await fixtureCall(
+      port,
+      '/api/v1/analytics/network?country=DE',
+    )
+    expect(de.status).toBe(200)
+    expect((de.body as Record<string, unknown>).totals).toEqual({
+      cities: 1,
+      boundaries: 1,
+      facilities: 0,
+      ixps: 0,
+      operators: 0,
+      facility_operators: 0,
+      ixp_members: 0,
+      declared_ixp_speed_mbps: 0,
+      operational_ixp_speed_mbps: 0,
+      declared_ixp_port_count: 0,
+    })
+
+    const fr = await fixtureCall(
+      port,
+      '/api/v1/analytics/network?country=FR',
+    )
+    expect(fr.status).toBe(200)
+    const frBody = fr.body as Record<string, unknown>
+    expect(frBody.totals).toEqual({
+      cities: 0,
+      boundaries: 0,
+      facilities: 0,
+      ixps: 0,
+      operators: 0,
+      facility_operators: 0,
+      ixp_members: 0,
+      declared_ixp_speed_mbps: 0,
+      operational_ixp_speed_mbps: 0,
+      declared_ixp_port_count: 0,
+    })
+    expect(frBody.by_country).toEqual([])
+    expect(frBody.top_cities).toEqual([])
+
+    const invalidCountry = await fixtureCall(
+      port,
+      '/api/v1/analytics/network?country=pl!',
+    )
+    expect(invalidCountry.status).toBe(400)
+
+    const fixtureData = (await import(
+      pathToFileURL(resolve(process.cwd(), 'scripts/fixtures/data.mjs')).href
+    )) as {
+      networkCities: Array<{ country_code?: string | null }>
+      networkFacilities: Array<{ country_code?: string | null }>
+      networkIxps: Array<{ country_code?: string | null }>
+      networkOperators: Array<{ country_code?: string | null }>
+      networkAnalytics: { totals: Record<string, number> }
+    }
+    const countryCodes = [
+      ...new Set(
+        [
+          ...fixtureData.networkCities,
+          ...fixtureData.networkFacilities,
+          ...fixtureData.networkIxps,
+          ...fixtureData.networkOperators,
+        ]
+          .map((item) => item.country_code)
+          .filter(
+            (code): code is string =>
+              typeof code === 'string' && code.length === 2,
+          ),
+      ),
+    ].sort()
+    expect(countryCodes.length).toBeGreaterThan(0)
+    const additiveFields = [
+      'cities',
+      'boundaries',
+      'facilities',
+      'ixps',
+      'operators',
+      'facility_operators',
+      'ixp_members',
+      'declared_ixp_speed_mbps',
+      'operational_ixp_speed_mbps',
+      'declared_ixp_port_count',
+    ]
+    const summed: Record<string, number> = {}
+    for (const field of additiveFields) summed[field] = 0
+    for (const code of countryCodes) {
+      const response = await fixtureCall(
+        port,
+        `/api/v1/analytics/network?country=${code}`,
+      )
+      expect(response.status, code).toBe(200)
+      const totals = (response.body as { totals: Record<string, number> })
+        .totals
+      for (const field of additiveFields) {
+        summed[field] = (summed[field] ?? 0) + (totals[field] ?? 0)
+      }
+    }
+    for (const field of additiveFields) {
+      expect(summed[field], field).toBe(
+        fixtureData.networkAnalytics.totals[field],
+      )
+    }
+  })
+
+  it('filters backbone analytics with API semantics for countries, landings and by_source', async () => {
+    const us = await fixtureCall(
+      port,
+      '/api/v1/analytics/network/backbone?country=US',
+    )
+    expect(us.status).toBe(200)
+    const usBody = us.body as Record<string, unknown>
+    expect(usBody).toMatchObject({
+      totals: {
+        routes: 0,
+        active_routes: 0,
+        cross_border_routes: 0,
+        submarine_cables: 0,
+        terrestrial_fiber: 0,
+        landing_points: 0,
+        segments: 0,
+        approximate_segments: 0,
+      },
+      known_length_km: null,
+      by_country: [],
+      by_status: [],
+      by_type: [],
+      top_owners: [],
+    })
+    expect(
+      usBody.by_source as Array<{
+        source_key: string
+        routes: number
+        landings: number
+      }>,
+    ).toEqual([
+      { source_key: 'OSM', routes: 0, landings: 0, data_available: true },
+      { source_key: 'EMODNET_HA', routes: 0, landings: 0, data_available: true },
+      { source_key: 'WIKIDATA', routes: 0, landings: 0, data_available: true },
+      {
+        source_key: 'OPEN_FIBRE_DATA',
+        routes: 0,
+        landings: 0,
+        data_available: false,
+      },
+    ])
+
+    const pl = await fixtureCall(
+      port,
+      '/api/v1/analytics/network/backbone?country=pl',
+    )
+    expect(pl.status).toBe(200)
+    const backbonePlBody = pl.body as Record<string, unknown>
+    expect(backbonePlBody).toMatchObject({
+      totals: {
+        routes: 3,
+        active_routes: 1,
+        cross_border_routes: 2,
+        submarine_cables: 2,
+        terrestrial_fiber: 1,
+        landing_points: 1,
+        segments: 4,
+        approximate_segments: 1,
+      },
+      known_length_km: 580.1,
+      by_country: [
+        {
+          country_code: 'PL',
+          country_name_pl: 'Polska',
+          routes: 3,
+          submarine_cables: 2,
+          cross_border_routes: 2,
+          landings: 1,
+        },
+      ],
+    })
+    expect(backbonePlBody.by_source).toEqual([
+      { source_key: 'OSM', routes: 2, landings: 1, data_available: true },
+      { source_key: 'EMODNET_HA', routes: 1, landings: 0, data_available: true },
+      { source_key: 'WIKIDATA', routes: 0, landings: 0, data_available: true },
+      {
+        source_key: 'OPEN_FIBRE_DATA',
+        routes: 0,
+        landings: 0,
+        data_available: false,
+      },
+    ])
+
+    const submarine = await fixtureCall(
+      port,
+      '/api/v1/analytics/network/backbone?route_type=SUBMARINE_CABLE',
+    )
+    expect(submarine.status).toBe(200)
+    const submarineBody = submarine.body as Record<string, unknown>
+    expect(submarineBody).toMatchObject({
+      totals: {
+        routes: 2,
+        landing_points: 3,
+        segments: 3,
+        approximate_segments: 1,
+      },
+      by_country: [
+        {
+          country_code: 'DE',
+          country_name_pl: 'Niemcy',
+          routes: 2,
+          submarine_cables: 2,
+          cross_border_routes: 2,
+          landings: 1,
+        },
+        {
+          country_code: 'PL',
+          country_name_pl: 'Polska',
+          routes: 2,
+          submarine_cables: 2,
+          cross_border_routes: 2,
+          landings: 1,
+        },
+      ],
+    })
+    expect(submarineBody.by_source).toEqual([
+      { source_key: 'OSM', routes: 1, landings: 1, data_available: true },
+      { source_key: 'EMODNET_HA', routes: 1, landings: 1, data_available: true },
+      { source_key: 'WIKIDATA', routes: 0, landings: 1, data_available: true },
+      {
+        source_key: 'OPEN_FIBRE_DATA',
+        routes: 0,
+        landings: 0,
+        data_available: false,
+      },
+    ])
+  })
+
+  it('clamps and validates generic filterPage pagination to match the API', async () => {
+    const clampedLow = await fixtureCall(
+      port,
+      '/api/infra/v1/network/routes?limit=0',
+    )
+    expect(clampedLow.status).toBe(200)
+    const clampedLowBody = clampedLow.body as Record<string, unknown>
+    expect(clampedLowBody).toMatchObject({
+      total: 3,
+      limit: 1,
+      offset: 0,
+    })
+    expect(
+      clampedLowBody.items as Array<{ id: number }>,
+    ).toHaveLength(1)
+
+    const clampedHigh = await fixtureCall(
+      port,
+      '/api/infra/v1/network/routes?limit=999',
+    )
+    expect(clampedHigh.status).toBe(200)
+    const clampedHighBody = clampedHigh.body as Record<string, unknown>
+    expect(clampedHighBody).toMatchObject({ limit: 200, offset: 0 })
+    expect(
+      clampedHighBody.items as Array<{ id: number }>,
+    ).toHaveLength(3)
+
+    const paged = await fixtureCall(
+      port,
+      '/api/infra/v1/network/routes?limit=1&offset=1',
+    )
+    const pagedBody = paged.body as Record<string, unknown>
+    expect(
+      (pagedBody.items as Array<{ id: number; source_key: string }>).map(
+        (item) => item.id,
+      ),
+    ).toEqual([32])
+
+    for (const path of [
+      '/api/infra/v1/network/routes?limit=abc',
+      '/api/infra/v1/network/routes?limit=-1',
+      '/api/infra/v1/network/routes?offset=-1',
+      '/api/infra/v1/network/routes?offset=abc',
+      '/api/infra/v1/network/landings?limit=abc',
+      '/api/infra/v1/network/landings?offset=-1',
+    ]) {
+      const invalid = await fixtureCall(port, path)
+      expect(invalid.status, path).toBe(400)
+      expect(
+        (invalid.body as { error: { code: string } }).error.code,
+        path,
+      ).toBe('bad_request')
+    }
+  })
+
+  it('rejects as_of with the exact message on routes, landings, connectivity, backbone and bandwidth', async () => {
+    for (const path of [
+      '/api/infra/v1/network/routes?as_of=2026-01-01',
+      '/api/infra/v1/network/routes/31?as_of=2026-01-01',
+      '/api/infra/v1/network/landings?as_of=2026-01-01',
+      '/api/infra/v1/network/cities/1/connectivity?as_of=2026-01-01',
+      '/api/v1/analytics/network/backbone?as_of=2026-01-01',
+      '/api/v1/analytics/network/bandwidth?as_of=2026-01-01',
+      '/api/v1/analytics/network?as_of=2026-01-01',
+    ]) {
+      const response = await fixtureCall(port, path)
+      expect(response.status, path).toBe(400)
+      expect(response.headers['cache-control'], path).toBe('no-store')
+      expect(
+        (response.body as { error: { code: string; message: string } }).error,
+        path,
+      ).toEqual({
+        code: 'bad_request',
+        message: 'as_of is not supported for current data',
+      })
+    }
   })
 })

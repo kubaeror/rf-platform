@@ -31,20 +31,13 @@ import {
   routingSourceLabel,
   rpkiStatusLabel,
 } from './network'
+import { NetworkSubHeading } from './CountryFilterField'
 import { networkSearchCodec } from './networkSearch'
 import { useNetworkAsn } from './useNetwork'
 
 export interface AsnDetailPanelProps {
   asn?: number | null
   onClose?: () => void
-}
-
-function SectionHeading({ children }: { children: string }) {
-  return (
-    <h3 className="text-sm font-semibold tracking-tight text-foreground break-words">
-      {children}
-    </h3>
-  )
 }
 
 function IxpPresenceItem({ item }: { item: NetworkAsnIxpPresence }) {
@@ -192,7 +185,7 @@ export function AsnDetailPanel({ asn, onClose }: AsnDetailPanelProps) {
               </div>
 
               <section className="flex min-w-0 flex-col gap-2">
-                <SectionHeading>Prefiksy</SectionHeading>
+                <NetworkSubHeading>Prefiksy</NetworkSubHeading>
                 {detail.prefixes.length === 0 ? (
                   <p className="text-sm text-muted-foreground">
                     Brak prefiksów w wybranych źródłach.
@@ -240,7 +233,7 @@ export function AsnDetailPanel({ asn, onClose }: AsnDetailPanelProps) {
               </section>
 
               <section className="flex min-w-0 flex-col gap-2">
-                <SectionHeading>Połączenia peeringowe</SectionHeading>
+                <NetworkSubHeading>Połączenia peeringowe</NetworkSubHeading>
                 {detail.edges.length === 0 ? (
                   <p className="text-sm text-muted-foreground">
                     Brak krawędzi peeringowych w wybranych źródłach.
@@ -287,7 +280,7 @@ export function AsnDetailPanel({ asn, onClose }: AsnDetailPanelProps) {
               </section>
 
               <section className="flex min-w-0 flex-col gap-2">
-                <SectionHeading>Obecność IXP</SectionHeading>
+                <NetworkSubHeading>Obecność IXP</NetworkSubHeading>
                 {detail.ixps.length === 0 ? (
                   <p className="text-sm text-muted-foreground">
                     Brak obecności IXP w wybranych źródłach.
@@ -305,7 +298,7 @@ export function AsnDetailPanel({ asn, onClose }: AsnDetailPanelProps) {
               </section>
 
               <section className="flex min-w-0 flex-col gap-2">
-                <SectionHeading>Atrybucja</SectionHeading>
+                <NetworkSubHeading>Atrybucja</NetworkSubHeading>
                 <p className="min-w-0 text-xs break-words [overflow-wrap:anywhere] text-muted-foreground">
                   {ROUTING_ATTRIBUTION}
                 </p>

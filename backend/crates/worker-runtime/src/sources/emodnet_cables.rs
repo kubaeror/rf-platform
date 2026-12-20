@@ -1460,7 +1460,7 @@ pub async fn run_emodnet_cables(
             now,
             cap: &cap,
         };
-        let fetch = match fetch_layer(&ctx).await {
+        let mut fetch = match fetch_layer(&ctx).await {
             Ok(fetch) => fetch,
             Err(error) => {
                 tracing::error!(
@@ -1479,11 +1479,15 @@ pub async fn run_emodnet_cables(
         let parsed = if fetch.unchanged {
             None
         } else {
+            // Move parsed features out immediately: `fetched_layers` only needs
+            // cache metadata after parsing, so keeping features alive through
+            // the transaction/cache loop would multiply peak memory per layer.
+            let features = std::mem::take(&mut fetch.features);
             let combined = json!({
                 "type": "FeatureCollection",
-                "features": fetch.features.clone(),
+                "features": features,
             });
-            match parse_layer_with_metadata(layer.layer, &combined) {
+            let parsed = match parse_layer_with_metadata(layer.layer, &combined) {
                 Ok(parsed) => Some(parsed),
                 Err(error) => {
                     let message = format!(
@@ -1495,7 +1499,9 @@ pub async fn run_emodnet_cables(
                     failures.push(format!("{}: {error:#}", layer.layer));
                     continue;
                 }
-            }
+            };
+            drop(combined);
+            parsed
         };
         fetched_layers.push((layer, fetch, parsed));
     }

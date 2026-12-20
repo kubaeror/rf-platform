@@ -29,6 +29,7 @@ import type { SondePosition, StationDetail } from '@/types/api'
 import {
   BTS_SITES_LABEL_MIN_ZOOM,
   BTS_SITES_LAYER_MIN_ZOOM,
+  MAP_TEXT_FONT,
   SOURCE_IDS,
 } from './mapConfig'
 import {
@@ -1969,7 +1970,7 @@ function networkCityLabelLayer(palette: MapPalette): AddLayerObject {
     minzoom: NETWORK_CITY_LABELS_MIN_ZOOM,
     layout: {
       'text-field': ['get', 'name'],
-      'text-font': ['Noto Sans Regular'],
+      'text-font': [MAP_TEXT_FONT],
       'text-size': 11,
       'text-offset': [0, 1.2],
       'text-anchor': 'top',

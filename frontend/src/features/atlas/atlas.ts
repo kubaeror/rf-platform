@@ -19,8 +19,19 @@ export const ATLAS_NON_COMMERCIAL_NOTE =
   'RIPE Atlas — dane do badań i użytku niekomercyjnego. Wykorzystanie komercyjne wymaga uprzedniej zgody RIPE NCC.'
 export const ATLAS_APPROXIMATE_NOTE =
   'Lokalizacja przybliżona — RIPE Atlas obfuskuje współrzędne próbnika.'
-export const ATLAS_PEERINGDB_PENDING =
+/**
+ * PeeringDB data is already available on the `/network` page; this note is
+ * informational and does not indicate a pending/gated source.
+ */
+export const ATLAS_PEERINGDB_SECTION_NOTE =
   'PeeringDB — dane dostępne w sekcji Sieć i miasta (AUP, użycie badawcze/niekomercyjne; bez bulk pass-on)'
+
+/**
+ * @deprecated Legacy name kept for compatibility; use
+ * `ATLAS_PEERINGDB_SECTION_NOTE`. The note describes available PeeringDB data,
+ * not a pending source state.
+ */
+export const ATLAS_PEERINGDB_PENDING = ATLAS_PEERINGDB_SECTION_NOTE
 
 /** Probe statuses exposed by the JSON list and the MVT layer. */
 export const ATLAS_STATUS_COLORS = {

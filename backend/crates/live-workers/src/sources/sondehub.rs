@@ -39,7 +39,7 @@ use crate::redact::{redacted_url, short_error};
 use crate::sources::SourceKind;
 
 /// Presigned MQTT-over-WebSocket endpoint.
-pub const PRESIGNED_URL: &str = "https://api.v2.sondehub.org/sondes/websocket";
+pub const PRESIGNED_URL: &str = crate::config::DEFAULT_SONDEHUB_PRESIGNED_URL;
 
 /// Minimum spacing between presigned GETs in one process. The presigned GET is
 /// an explicit cache exception; it is rate-limited and backed off locally and
@@ -634,19 +634,22 @@ pub async fn fetch_stream_url(
     let response = match ctx.http.get(endpoint).send().await {
         Ok(response) => response,
         Err(error) => {
-            limiter.record_failure(now, None);
+            // Record the failure at completion time so a slow request cannot
+            // shorten the backoff window that starts when it finishes.
+            limiter.record_failure(Utc::now(), None);
             return Err(anyhow::Error::new(error.without_url())
                 .context(format!("fetching {redacted_endpoint}")));
         }
     };
     let status = response.status();
     if !status.is_success() {
+        let completed_at = Utc::now();
         let retry_after = response
             .headers()
             .get(RETRY_AFTER)
             .and_then(|value| value.to_str().ok());
-        let retry_at = fetch_runtime::policy::parse_retry_after(retry_after, now);
-        limiter.record_failure(now, retry_at);
+        let retry_at = fetch_runtime::policy::parse_retry_after(retry_after, completed_at);
+        limiter.record_failure(completed_at, retry_at);
         bail!(
             "SondeHub presigned endpoint returned HTTP {}",
             status.as_u16()
@@ -656,7 +659,7 @@ pub async fn fetch_stream_url(
     let body = match response.text().await {
         Ok(body) => body,
         Err(error) => {
-            limiter.record_failure(now, None);
+            limiter.record_failure(Utc::now(), None);
             return Err(anyhow::Error::new(error.without_url())
                 .context(format!("reading {redacted_endpoint}")));
         }
@@ -664,11 +667,11 @@ pub async fn fetch_stream_url(
 
     match validate_stream_url(&body) {
         Ok(url) => {
-            limiter.record_success(now);
+            limiter.record_success(Utc::now());
             Ok(url)
         }
         Err(error) => {
-            limiter.record_failure(now, None);
+            limiter.record_failure(Utc::now(), None);
             Err(error)
         }
     }
@@ -1253,13 +1256,13 @@ mod tests {
         );
         assert_eq!(
             redacted_url("not a url?token=super-secret"),
-            "<unparseable SondeHub URL>"
+            "<unparseable URL>"
         );
 
         let error = mqtt_options("not a url?token=super-secret").expect_err("invalid stream URL");
         let text = format!("{error:#}");
         assert!(!text.contains("super-secret"), "{text}");
-        assert!(text.contains("<unparseable SondeHub URL>"), "{text}");
+        assert!(text.contains("<unparseable URL>"), "{text}");
     }
 
     #[test]

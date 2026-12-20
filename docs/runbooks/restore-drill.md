@@ -237,6 +237,7 @@ UNION ALL SELECT 'infra_atlas_probe', count(*) FROM infra_atlas_probe
 UNION ALL SELECT 'cell_sites', count(*) FROM cell_sites
 UNION ALL SELECT 'geo_countries', count(*) FROM geo_countries
 UNION ALL SELECT 'network_cities', count(*) FROM network_cities
+UNION ALL SELECT 'network_city_external_refs', count(*) FROM network_city_external_refs
 UNION ALL SELECT 'network_city_boundaries', count(*) FROM network_city_boundaries
 UNION ALL SELECT 'network_operators', count(*) FROM network_operators
 UNION ALL SELECT 'network_facilities', count(*) FROM network_facilities
