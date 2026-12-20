@@ -714,6 +714,7 @@ for needle in \
 done
 
 require docs/runbooks/network-source-outreach.md "39 nowych seedów"
+require docs/runbooks/network-source-outreach.md "61 nowych"
 require docs/runbooks/network-source-outreach.md "approved+disabled"
 require docs/runbooks/network-source-outreach.md "pending+disabled"
 require docs/runbooks/network-source-outreach.md "consent_reference"

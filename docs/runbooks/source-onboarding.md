@@ -146,7 +146,12 @@ selekcjonować ani serializować `consent_reference`.
   `enabled=true` (nowa migracja `UPDATE source_catalog`, nie edycja wdrożonej
   `0063`) zweryfikuj licencję/ToS/rejestrację i zapisz dowód w PR; dla
   `consent_required=true` uzupełnij `consent_reference` (1–500 znaków) i
-  `consent_date` (YYYY-MM-DD); dodaj syntetyczne fixture (żadnych realnych
+  `consent_date` (YYYY-MM-DD). Przed włączeniem zweryfikuj w PR m.in.
+  warunki RIPE (RIS/RIPEstat/RPKI), CAIDA (ASRank/ITDK), **ENTSO-E** (wyłącznie
+  lista free re-use CC BY 4.0; reszta wymaga zgody Primary Owner), **EU EED**
+  (tylko agregaty UE/państwa), **bgp.tools** (ToS/UA/credit), **IX-F/IXPDB**
+  (AUP per IXP) oraz **Global Energy Monitor (GEM)** (mieszana licencja
+  CC BY 4.0 + rekordy `TZ ID` CC BY-NC 4.0 i formularze pobrań offline); dodaj syntetyczne fixture (żadnych realnych
   danych przywróconego źródła), test bramki (`source gate blocked` vs
   approved+enabled+consent), adapter/import w PR i wpis w macierzy/runbooku/
   About/README. Nie przełączaj statusów automatycznie i nie dodawaj

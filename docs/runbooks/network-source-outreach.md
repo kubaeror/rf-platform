@@ -33,11 +33,24 @@ W migracji `0063` dodano **39 nowych seedów** `NETWORK_INFRA`
   `LIGHTSOURCE`, `VETRO_FIBERMAP`, `CAIDA_AS_RANK`, `CAIDA_ITDK`,
   `CLOUD_CDN_POPS`, `ITU_SNS`, `FACILITY_ENERGY_PUBLIC`.
 
-Dodatkowo **7 istniejących/planowanych statusów** bez nowego seedu w 0063:
-`OPENCELLID` (istniejący `approved+enabled` z `0039`), `OPEN_FIBRE_DATA`,
-`RIPE_RIS`, `RIPESTAT`, `EU_EED_DC_REPORTING` (`pending+disabled`,
-`consent_required=false`) oraz `IODA` i `IXP_TRAFFIC_OPTIONAL`
-(`pending+disabled`, `consent_required=true`).
+Poza 39 przywróconymi seedami migracja `0063` dodaje **16 nowych
+`approved+enabled`** źródeł (`WORLD_BANK_BANDWIDTH`, `MLAB_NDT`, `OOKLA_OPEN`,
+`HELCOM_CABLES`, `PCH_IXP_DIRECTORY`, `OONI`, `RTR_BROADBAND_ATLAS`,
+`ANACOM_COVERAGE`, `WRI_POWER_PLANTS`, `CLOUDFLARE_RADAR`, `ROUTEVIEWS`,
+`ARCEP_COVERAGE`, `OFCOM_CONNECTED_NATIONS`, `WRI_AQUEDUCT`,
+`GLOBAL_SOLAR_ATLAS`, `GLOBAL_WIND_ATLAS`) i **6 nowych warunkowych
+`pending+disabled`**: `OPEN_FIBRE_DATA`, `RIPE_RIS`, `RIPESTAT`,
+`EU_EED_DC_REPORTING` (`consent_required=false`) oraz `IODA` i
+`IXP_TRAFFIC_OPTIONAL` (`consent_required=true`). Razem **61 nowych seedów w
+`0063`** = 39 przywróconych + 16 `approved+enabled` + 6 warunkowych
+`pending+disabled`.
+
+**7 istniejących/planowanych statusów**: tylko `OPENCELLID` jest istniejący
+(`approved+enabled` z `0039`, bez nowego seedu w `0063`); pozostałe 6
+(`OPEN_FIBRE_DATA`, `RIPE_RIS`, `RIPESTAT`, `EU_EED_DC_REPORTING` z
+`consent_required=false`; `IODA`, `IXP_TRAFFIC_OPTIONAL` z
+`consent_required=true`) są nowymi seedami `pending+disabled` w migracji
+`0063`.
 
 Poza seedami:
 
@@ -122,7 +135,7 @@ regulaminie.
 | `ITU_SNS` | ITU Space Network Systems filings/gatewaye (często płatne/ograniczone/TIES); bramy satelitarne Europy jako jawna luka | Brak potwierdzonej otwartej licencji; dostęp TIES/płatny/wniosek/umowa; `https://www.itu.int/`. | `pending+disabled` | `true` | Wniosek ITU/umowa → po zgodzie opcjonalny kontekst gateway z przeglądem wrażliwości/approximate; brak scrapingu/danych w repo. |
 | `FACILITY_ENERGY_PUBLIC` | Jawne ujawnienia energii/PUE/WUE per obiekt od operatorów; brak jednego źródła/otwartej licencji | Licencja per ujawnienie/operator; wymagana weryfikacja/consent i provenance; kontekst EED `https://energy.ec.europa.eu/topics/energy-efficiency/energy-efficiency-targets-directive-and-rules/energy-efficiency-directive/energy-performance-data-centres_en`. | `pending+disabled` | `true` | Tylko jawne publiczne ujawnienia per obiekt po licencji/consent, z `source_url`/provenance; brak szacowania/scrapingu/danych w repo; `EU_EED_DC_REPORTING` tylko agregaty UE/państwa; [`network-facility-energy.md`](network-facility-energy.md). |
 
-### Istniejące / planowane statusy (bez nowego seedu 0063 albo zachowane)
+### Istniejące / planowane statusy (7: `OPENCELLID` sprzed 0063, 6 nowych warunkowych `pending+disabled` w 0063)
 
 | Source key | Co daje / ograniczenie | Dostęp, URL, licencja, outreach | Seed/status | `consent_required` | Import / działanie |
 | --- | --- | --- | --- | --- | --- |

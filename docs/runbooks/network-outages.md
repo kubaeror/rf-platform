@@ -222,7 +222,8 @@ cd ..
 ./scripts/check-source-catalog.sh
 
 cargo test -p worker-runtime --test cloudflare_radar --test network_ooni_import --test network_ixp_traffic_import
-cargo test -p worker-runtime --bin cloudflare-radar --bin network-ooni-import --bin network-ixp-traffic-import
+cargo test -p worker-runtime --bin worker-runtime cloudflare_radar
+cargo test -p worker-runtime --bin network-ooni-import --bin network-ixp-traffic-import
 set -a; . ./.env; set +a
 cargo test -p worker-runtime --test cloudflare_radar --test network_ooni_import --test network_ixp_traffic_import -- --ignored --test-threads=1
 cargo test -p api-server --test network_outages_schema --test network_outages_api --test network_outages_gate -- --ignored

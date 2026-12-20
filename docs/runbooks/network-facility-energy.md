@@ -108,12 +108,15 @@ Walidacja i bramka:
 Przykłady (syntetyczne; owner `DATABASE_URL`):
 
 ```bash
-# energia (tylko jawne ujawnienia; w produkcji dopiero po włączeniu źródła)
-DATABASE_URL="$OWNER_DATABASE_URL" network-facility-context-import \
+# energia: FACILITY_ENERGY_PUBLIC jest pending+disabled — DB-backed dry-run
+# zwróci source gate blocked. Waliduj plik bez bazy (DB-free; bez DATABASE_URL,
+# np. env -u DATABASE_URL, bo CLI ładuje .env), a zapis/import uruchom dopiero
+# po przyszłym włączeniu źródła (approved+enabled+consent_reference/date).
+env -u DATABASE_URL network-facility-context-import \
   --kind energy --source FACILITY_ENERGY_PUBLIC --format csv \
   --file test-energy.csv --dataset-name facility-energy-test --dry-run
 
-# kontekst (Aqueduct/GSA/GWA/OSM/WRI GPPD — approved+enabled)
+# kontekst (Aqueduct/GSA/GWA/OSM/WRI GPPD — approved+enabled, owner DB)
 DATABASE_URL="$OWNER_DATABASE_URL" network-facility-context-import \
   --kind power-plant --source WRI_POWER_PLANTS --format csv \
   --file test-power-plant.csv --dataset-name wri-gppd-2021
