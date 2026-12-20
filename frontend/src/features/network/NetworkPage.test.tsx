@@ -34,6 +34,7 @@ import {
   makeCoveragePacks,
   makeCoverageUnit,
   makeFacility,
+  makeFacilityDetail,
   makeIxp,
   makeIxpTrafficResponse,
   makeLanding,
@@ -51,6 +52,7 @@ const requests = {
   cities: [] as URL[],
   cityDetails: [] as string[],
   facilities: [] as URL[],
+  facilityDetails: [] as string[],
   ixps: [] as URL[],
   analytics: [] as URL[],
   sources: [] as URL[],
@@ -122,6 +124,13 @@ function facilitiesHandler(items = [makeFacility()], total = items.length) {
     const url = new URL(request.url)
     requests.facilities.push(url)
     return HttpResponse.json(makePage(items, total, Number(url.searchParams.get('offset') ?? 0)))
+  })
+}
+
+function facilityDetailHandler(response = makeFacilityDetail()) {
+  return http.get('/api/infra/v1/network/facilities/:id', ({ params }) => {
+    requests.facilityDetails.push(String(params.id))
+    return HttpResponse.json(response)
   })
 }
 
@@ -285,6 +294,7 @@ beforeEach(() => {
   requests.cities.length = 0
   requests.cityDetails.length = 0
   requests.facilities.length = 0
+  requests.facilityDetails.length = 0
   requests.ixps.length = 0
   requests.analytics.length = 0
   requests.sources.length = 0
@@ -298,6 +308,7 @@ beforeEach(() => {
     citiesHandler(),
     cityDetailHandler(),
     facilitiesHandler(),
+    facilityDetailHandler(),
     ixpsHandler(),
     analyticsHandler(),
     sourcesHandler(),
@@ -563,6 +574,71 @@ describe('NetworkPage', () => {
     expect(within(screen.getByTestId('network-ixp-row')).getByText('100 Gb/s')).toBeInTheDocument()
     expect(screen.getByText(DECLARED_IXP_CAPACITY_NOTE)).toBeInTheDocument()
     expect(requests.ixps.at(-1)?.searchParams.get('limit')).toBe('50')
+  })
+
+  it('opens facility details from the facilities list action and closing keeps filters and page', async () => {
+    const user = userEvent.setup()
+    server.use(facilitiesHandler([makeFacility()], 120))
+    const { router } = renderApp({
+      route:
+        '/network?tab=facilities&country=PL&q=Test&operator=Test&type=DATACENTER&status=ACTIVE&page=2',
+    })
+    const row = await screen.findByTestId('network-facility-row')
+
+    await user.click(within(row).getByRole('button', { name: 'Szczegóły' }))
+    await waitFor(() => {
+      const params = new URLSearchParams(router.state.location.search)
+      expect(params.get('facility')).toBe('100')
+      expect(params.get('tab')).toBe('facilities')
+    })
+    expect(
+      await screen.findByRole('heading', { name: 'Test Data Center A' }),
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('facility-detail-panel')).toBeInTheDocument()
+    expect(requests.facilityDetails).toContain('100')
+
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Zamknij panel',
+      }),
+    )
+    await waitFor(() => {
+      const params = new URLSearchParams(router.state.location.search)
+      expect(params.get('facility')).toBeNull()
+      expect(params.get('tab')).toBe('facilities')
+      expect(params.get('country')).toBe('PL')
+      expect(params.get('q')).toBe('Test')
+      expect(params.get('operator')).toBe('Test')
+      expect(params.get('type')).toBe('DATACENTER')
+      expect(params.get('status')).toBe('ACTIVE')
+      expect(params.get('page')).toBe('2')
+    })
+  })
+
+  it('opens the facility detail panel from url and closing clears facility preserving tab and filters', async () => {
+    const user = userEvent.setup()
+    const { router } = renderApp({
+      route: '/network?tab=facilities&country=PL&facility=100',
+    })
+
+    expect(
+      await screen.findByRole('heading', { name: 'Test Data Center A' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(requests.facilityDetails).toContain('100')
+
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Zamknij panel',
+      }),
+    )
+    await waitFor(() => {
+      const params = new URLSearchParams(router.state.location.search)
+      expect(params.get('tab')).toBe('facilities')
+      expect(params.get('facility')).toBeNull()
+      expect(params.get('country')).toBe('PL')
+    })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
   it('renders analytics and sources tabs including the pending FUTURE_SOURCE note', async () => {

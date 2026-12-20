@@ -32,6 +32,7 @@ export const APP_ROUTES: readonly AppRouteCase[] = [
   { path: '/open-data/atlas', heading: 'Dane otwarte', sectionHeading: 'Infrastruktura sieci' },
   { path: '/open-data/external', heading: 'Dane otwarte', sectionHeading: 'Linki zewnętrzne' },
   { path: '/network', heading: 'Sieć i miasta' },
+  { path: '/network?tab=facilities', heading: 'Sieć i miasta' },
   { path: '/network?tab=routes', heading: 'Sieć i miasta' },
   { path: '/network?tab=landings', heading: 'Sieć i miasta' },
   { path: '/network?tab=connectivity', heading: 'Sieć i miasta' },

@@ -237,7 +237,7 @@ test.describe('network cities and infrastructure', () => {
       page.getByRole('heading', { level: 2, name: 'Źródła danych', exact: true }),
     ).toBeVisible()
     const sourceRows = page.getByTestId('network-source-row')
-    await expect(sourceRows).toHaveCount(34)
+    await expect(sourceRows).toHaveCount(39)
     const peeringRow = sourceRows.filter({ hasText: 'PEERINGDB' })
     await expect(peeringRow).toContainText('Aktywne')
     await expect(peeringRow).toContainText(
@@ -1290,7 +1290,7 @@ test.describe('network outages and traffic tab', () => {
         data_available: boolean
       }>
     }
-    expect(sourceBody.sources).toHaveLength(34)
+    expect(sourceBody.sources).toHaveLength(39)
     expect(
       sourceBody.sources.filter((source) =>
         ['ARCEP_COVERAGE', 'OFCOM_CONNECTED_NATIONS', 'RTR_BROADBAND_ATLAS', 'ANACOM_COVERAGE'].includes(source.key),
@@ -1552,7 +1552,7 @@ test.describe('network outages and traffic tab', () => {
       .poll(() => searchParam(page, 'tab'))
       .toBe('sources')
     const sourceRows = page.getByTestId('network-source-row')
-    await expect(sourceRows).toHaveCount(34)
+    await expect(sourceRows).toHaveCount(39)
     await expect(
       sourceRows.filter({ hasText: 'PCH_IXP_DIRECTORY' }),
     ).toContainText('Aktywne')
@@ -1830,7 +1830,7 @@ test.describe('network country coverage tab', () => {
     await page.getByRole('tab', { name: 'Źródła', exact: true }).click()
     await expect.poll(() => searchParam(page, 'tab')).toBe('sources')
     const sourceRows = page.getByTestId('network-source-row')
-    await expect(sourceRows).toHaveCount(34)
+    await expect(sourceRows).toHaveCount(39)
     const agcomRow = sourceRows.filter({ hasText: 'IT_AGCOM_COVERAGE' })
     await expect(agcomRow).toContainText('Wyłączone')
     await expect(agcomRow).toContainText('Brak danych')
@@ -1842,6 +1842,187 @@ test.describe('network country coverage tab', () => {
     ).toContainText('Dane dostępne')
     await expectNoHorizontalOverflow(page)
     await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+})
+
+test.describe('network facility detail and energy context', () => {
+  test('opens facility detail with energy/context provenance, notices, attributions and empty energy fixture', async ({
+    page,
+    request,
+  }) => {
+    const missing = await request.get(
+      '/api/infra/v1/network/facilities/999999',
+    )
+    expect(missing.status()).toBe(404)
+    const invalid = await request.get('/api/infra/v1/network/facilities/0')
+    expect(invalid.status()).toBe(400)
+    const asOf = await request.get(
+      '/api/infra/v1/network/facilities/100?as_of=2026-01-01',
+    )
+    expect(asOf.status()).toBe(400)
+    expect(
+      ((await asOf.json()) as { error?: { message?: string } }).error
+        ?.message,
+    ).toBe('as_of is not supported for current data')
+
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(
+      page,
+      '/network?tab=facilities&country=PL&q=Test&operator=Test&type=DATACENTER&status=ACTIVE',
+    )
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Obiekty', exact: true }),
+    ).toBeVisible()
+    const rows = page.getByTestId('network-facility-row')
+    await expect(rows).toHaveCount(1)
+    await rows.first().getByRole('button', { name: 'Szczegóły' }).click()
+    await expect.poll(() => searchParam(page, 'facility')).toBe('100')
+    for (const [key, value] of [
+      ['tab', 'facilities'],
+      ['country', 'PL'],
+      ['q', 'Test'],
+      ['operator', 'Test'],
+      ['type', 'DATACENTER'],
+      ['status', 'ACTIVE'],
+    ] as const) {
+      expect(searchParam(page, key), key).toBe(value)
+    }
+
+    const panel = page.getByTestId('facility-detail-panel')
+    await expect(panel).toBeVisible()
+    await expect(
+      panel.getByRole('heading', { name: 'Test Data Center A' }),
+    ).toBeVisible()
+    for (const heading of [
+      'Energia i woda',
+      'Kontekst energetyczny i wodny',
+      'Atrybucje',
+    ]) {
+      await expect(
+        panel.getByRole('heading', { level: 3, name: heading }),
+      ).toBeVisible()
+    }
+
+    await expect(panel).toContainText('Dane źródłowe')
+    await expect(panel).toContainText('Samodzielnie zgłoszone')
+    await expect(panel).toContainText('Ujawnienie operatora')
+    await expect(panel).toContainText('1,4')
+    await expect(panel).toContainText('500 kW')
+    await expect(panel).toContainText('1,8 L/kWh')
+    await expect(panel).toContainText('2024')
+    await expect(panel).toContainText('1,2 km')
+    await expect(panel).toContainText('8,4 km')
+    await expect(panel).toContainText('2021')
+    await expect(panel).toContainText('Wartość pochodna')
+    await expect(panel).toContainText('2,1')
+    await expect(panel).toContainText('3,2 kWh/kWp/dzień')
+    await expect(panel).toContainText('420 W/m²')
+
+    const sourceLink = panel.getByRole('link', {
+      name: /Zobacz źródło danych: PUE/,
+    })
+    await expect(sourceLink).toHaveAttribute(
+      'href',
+      'https://example.test/disclosures/test-facility-pue-2024',
+    )
+    await expect(sourceLink).toHaveAttribute('target', '_blank')
+    await expect(sourceLink).toHaveAttribute('rel', 'noopener noreferrer')
+
+    const gridNote =
+      'Odległość do sieci OSM jest przybliżeniem topologicznym, nie gwarancją przyłącza.'
+    const plantNote =
+      'Odległość do najbliższej elektrowni (WRI GPPD v1.3.0, 2021) to kontekst — nie gwarancja przyłącza ani dostępnej mocy.'
+    await expect(panel.getByText(gridNote, { exact: true })).toBeVisible()
+    await expect(panel.getByText(plantNote, { exact: true })).toBeVisible()
+
+    for (const [name, href] of [
+      ['Warunki użycia: OpenStreetMap', 'https://www.openstreetmap.org/copyright'],
+      [
+        'Warunki użycia: WRI Global Power Plant Database',
+        'https://datasets.wri.org/datasets/global-power-plant-database',
+      ],
+      [
+        'Warunki użycia: WRI Aqueduct',
+        'https://www.wri.org/aqueduct/faq',
+      ],
+      [
+        'Warunki użycia: Global Solar Atlas',
+        'https://globalsolaratlas.info/support/terms-of-use',
+      ],
+    ] as const) {
+      const link = panel.getByRole('link', { name, exact: true })
+      await expect(link).toHaveAttribute('href', href)
+      await expect(link).toHaveAttribute('target', '_blank')
+      await expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    }
+    await expect(panel).toContainText('© OpenStreetMap contributors')
+    await expect(panel).toContainText('WRI Aqueduct 4.0')
+    await expect(panel).toContainText(
+      'Global Power Plant Database v1.3.0',
+    )
+
+    for (const forbidden of [
+      'GRID_PROXIMITY',
+      'POWER_PLANT_PROXIMITY',
+      'WATER_RISK',
+      'SOLAR_PVOUT',
+      'WIND_POWER_DENSITY',
+      'SELF_REPORTED',
+      'OPERATOR_DISCLOSURE',
+      'DERIVED',
+      '52.23',
+      '21.01',
+    ]) {
+      await expect(panel).not.toContainText(forbidden)
+    }
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await panel.getByRole('button', { name: 'Zamknij panel' }).click()
+    await expect(panel).toHaveCount(0)
+    await expect.poll(() => searchParam(page, 'facility')).toBeNull()
+    for (const [key, value] of [
+      ['tab', 'facilities'],
+      ['country', 'PL'],
+      ['q', 'Test'],
+      ['operator', 'Test'],
+      ['type', 'DATACENTER'],
+      ['status', 'ACTIVE'],
+    ] as const) {
+      expect(searchParam(page, key), key).toBe(value)
+    }
+
+    await gotoFixture(page, '/network?tab=facilities&facility=101')
+    const emptyPanel = page.getByTestId('facility-detail-panel')
+    await expect(emptyPanel).toBeVisible()
+    await expect(
+      emptyPanel.getByRole('heading', { name: 'Test Data Center B' }),
+    ).toBeVisible()
+    await expect(emptyPanel).toContainText('Brak danych — nie szacujemy.')
+    await expect(
+      emptyPanel.getByText('Brak danych energii/PUE — nie szacujemy.', {
+        exact: true,
+      }),
+    ).toBeVisible()
+    await expect(emptyPanel).toContainText(
+      'Brak danych kontekstowych — nie szacujemy.',
+    )
+    await expect(
+      emptyPanel.locator('[data-testid="facility-energy-row"]'),
+    ).toHaveCount(0)
+    await expect(
+      emptyPanel.locator('[data-testid="facility-context-row"]'),
+    ).toHaveCount(0)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await page.keyboard.press('Escape')
+    await expect(emptyPanel).toHaveCount(0)
+    await expect.poll(() => searchParam(page, 'facility')).toBeNull()
+    await expect.poll(() => searchParam(page, 'tab')).toBe('facilities')
     issues.expectClean()
   })
 })

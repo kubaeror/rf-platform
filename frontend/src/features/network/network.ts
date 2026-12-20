@@ -842,3 +842,207 @@ export function formatCoverageDate(
   const formatted = formatDate(value)
   return formatted === EMPTY_VALUE ? 'Brak danych' : formatted
 }
+
+// ---------------------------------------------------------------------------
+// Wave 7: facility energy/water detail and energy/water context
+// ---------------------------------------------------------------------------
+
+export const PROVENANCE_LABELS = {
+  SOURCE: 'Dane źródłowe',
+  SELF_REPORTED: 'Samodzielnie zgłoszone',
+  OPERATOR_DISCLOSURE: 'Ujawnienie operatora',
+  DERIVED: 'Wartość pochodna',
+} as const
+
+export const FACILITY_METRIC_LABELS = {
+  IT_POWER_KW: 'Moc IT',
+  TOTAL_POWER_MW: 'Moc całkowita',
+  ENERGY_KWH_YEAR: 'Zużycie energii (rocznie)',
+  PUE: 'PUE — efektywność wykorzystania energii',
+  WUE_L_PER_KWH: 'WUE — zużycie wody',
+  ERF: 'ERF — efektywność ponownego wykorzystania energii',
+  REF: 'REF — wskaźnik ponownego wykorzystania energii',
+  WATER_M3_YEAR: 'Zużycie wody (rocznie)',
+  RACK_COUNT: 'Liczba szaf (racków)',
+  OCCUPANCY_PCT: 'Obłożenie',
+  TIER: 'Klasa niezawodności (Tier)',
+} as const
+
+export const FACILITY_CONTEXT_TYPE_LABELS = {
+  GRID_PROXIMITY: 'Odległość do sieci elektroenergetycznej (OSM)',
+  WATER_RISK: 'Ryzyko wodne (WRI Aqueduct)',
+  SOLAR_PVOUT: 'Potencjał fotowoltaiczny (PVOUT)',
+  WIND_POWER_DENSITY: 'Gęstość mocy wiatru',
+  POWER_PLANT_PROXIMITY:
+    'Odległość do najbliższej elektrowni (WRI GPPD)',
+} as const
+
+export const FACILITY_UNIT_LABELS = {
+  ratio: 'współczynnik',
+  percent: '%',
+  kW: 'kW',
+  MW: 'MW',
+  'kWh/year': 'kWh/rok',
+  'L/kWh': 'L/kWh',
+  m3: 'm³',
+  racks: 'szafy',
+  tier: 'poziom',
+  km: 'km',
+  score: 'wynik',
+  'kWh/kWp/day': 'kWh/kWp/dzień',
+  'kWh/kWp/yr': 'kWh/kWp/rok',
+  'kWh/m2/day': 'kWh/m²/dzień',
+  'kWh/m2/year': 'kWh/m²/rok',
+  'W/m2': 'W/m²',
+} as const
+
+const FACILITY_UNIT_SUFFIXES: Readonly<Record<string, string>> = {
+  percent: '%',
+  kW: 'kW',
+  MW: 'MW',
+  'kWh/year': 'kWh/rok',
+  'L/kWh': 'L/kWh',
+  m3: 'm³',
+  racks: 'szafy',
+  km: 'km',
+  'kWh/kWp/day': 'kWh/kWp/dzień',
+  'kWh/kWp/yr': 'kWh/kWp/rok',
+  'kWh/m2/day': 'kWh/m²/dzień',
+  'kWh/m2/year': 'kWh/m²/rok',
+  'W/m2': 'W/m²',
+}
+
+export const FACILITY_SOURCE_LABELS = {
+  OSM: 'OpenStreetMap',
+  PEERINGDB: 'PeeringDB',
+  TEST_ENERGY_DISCLOSURE: 'Syntetyczne ujawnienie energetyczne (test)',
+  WRI_AQUEDUCT: 'WRI Aqueduct',
+  GLOBAL_SOLAR_ATLAS: 'Global Solar Atlas',
+  GLOBAL_WIND_ATLAS: 'Global Wind Atlas',
+  WRI_POWER_PLANTS: 'WRI Global Power Plant Database',
+} as const
+
+export const FACILITY_ENERGY_EMPTY_NOTE = 'Brak danych — nie szacujemy.'
+
+export const FACILITY_NO_ENERGY_NOTICE =
+  'Brak danych energii/PUE — nie szacujemy.'
+
+export const FACILITY_OSM_GRID_NOTICE =
+  'Odległość do sieci OSM jest przybliżeniem topologicznym, nie gwarancją przyłącza.'
+
+export const FACILITY_WRI_POWER_PLANT_NOTICE =
+  'Odległość do najbliższej elektrowni (WRI GPPD v1.3.0, 2021) to kontekst — nie gwarancja przyłącza ani dostępnej mocy.'
+
+export const FACILITY_CONTEXT_EMPTY_NOTE =
+  'Brak danych kontekstowych — nie szacujemy.'
+
+function facilityLookupLabel(
+  map: Readonly<Record<string, string>>,
+  value: unknown,
+  unknownLabel: string,
+): string {
+  if (value === null || value === undefined) {
+    return 'Brak danych'
+  }
+  if (typeof value !== 'string') {
+    return unknownLabel
+  }
+  const trimmed = value.trim()
+  if (trimmed === '') {
+    return 'Brak danych'
+  }
+  return Object.prototype.hasOwnProperty.call(map, trimmed)
+    ? (map[trimmed] as string)
+    : unknownLabel
+}
+
+/** Polish label for an energy/context provenance value without raw enums. */
+export function provenanceLabel(value: unknown): string {
+  return facilityLookupLabel(
+    PROVENANCE_LABELS,
+    value,
+    'Nieznane pochodzenie',
+  )
+}
+
+/** Polish label for an energy/water metric key without raw enums. */
+export function facilityMetricLabel(value: unknown): string {
+  return facilityLookupLabel(
+    FACILITY_METRIC_LABELS,
+    value,
+    'Nieznana metryka',
+  )
+}
+
+/** Polish label for a facility context type without raw enums. */
+export function facilityContextTypeLabel(value: unknown): string {
+  return facilityLookupLabel(
+    FACILITY_CONTEXT_TYPE_LABELS,
+    value,
+    'Nieznany typ kontekstu',
+  )
+}
+
+/** Polish label for a facility metric/context source key. */
+export function facilitySourceLabel(value: unknown): string {
+  if (typeof value !== 'string') {
+    return value === null || value === undefined ? 'Brak danych' : 'Nieznane źródło'
+  }
+  const trimmed = value.trim()
+  if (trimmed === '') {
+    return 'Brak danych'
+  }
+  return Object.prototype.hasOwnProperty.call(FACILITY_SOURCE_LABELS, trimmed)
+    ? (FACILITY_SOURCE_LABELS[
+        trimmed as keyof typeof FACILITY_SOURCE_LABELS
+      ] as string)
+    : trimmed
+}
+
+/** Friendly Polish label for a stored metric/context unit without raw enums. */
+export function facilityUnitLabel(value: unknown): string {
+  if (typeof value !== 'string') {
+    return value === null || value === undefined ? 'Brak danych' : 'Nieznana jednostka'
+  }
+  const trimmed = value.trim()
+  if (trimmed === '') {
+    return 'Brak danych'
+  }
+  return Object.prototype.hasOwnProperty.call(FACILITY_UNIT_LABELS, trimmed)
+    ? (FACILITY_UNIT_LABELS[
+        trimmed as keyof typeof FACILITY_UNIT_LABELS
+      ] as string)
+    : 'Nieznana jednostka'
+}
+
+const FACILITY_VALUE_FORMAT = new Intl.NumberFormat('pl-PL', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 3,
+})
+
+/**
+ * Format a facility energy/context value with Polish decimal commas and a safe
+ * unit suffix. Missing values are never estimated or replaced with zero.
+ */
+export function formatFacilityValue(
+  value: number | null | undefined,
+  unit?: unknown,
+): string {
+  if (
+    value === null ||
+    value === undefined ||
+    !Number.isFinite(value) ||
+    value < 0
+  ) {
+    return 'Brak danych'
+  }
+  const formatted = FACILITY_VALUE_FORMAT.format(value)
+  const normalizedUnit = typeof unit === 'string' ? unit.trim() : ''
+  const suffix = Object.prototype.hasOwnProperty.call(
+    FACILITY_UNIT_SUFFIXES,
+    normalizedUnit,
+  )
+    ? (FACILITY_UNIT_SUFFIXES[normalizedUnit] as string)
+    : ''
+  return suffix ? `${formatted} ${suffix}` : formatted
+}

@@ -75,6 +75,11 @@ export interface NetworkSearch {
   year: number | null
   crossBorder: CrossBorderFilter | null
   route: number | null
+  /**
+   * Canonical URL `facility` (`?tab=facilities&facility=<id>`): opens the
+   * URL-owned FacilityDetailPanel sheet when non-null.
+   */
+  facility: number | null
   bwSource: BandwidthSourceFilter | null
   networkKind: NetworkKindFilter | null
   measuredCity: number | null
@@ -228,6 +233,7 @@ export const NETWORK_SEARCH_PARAM_KEYS = [
   'year',
   'cross_border',
   'route',
+  'facility',
   'source',
   'network_kind',
   'city_id',
@@ -665,6 +671,7 @@ export function emptyNetworkSearch(): NetworkSearch {
     year: null,
     crossBorder: null,
     route: null,
+    facility: null,
     bwSource: null,
     networkKind: null,
     measuredCity: null,
@@ -757,6 +764,7 @@ export function parseNetworkSearch(
     invalid,
   )
   const route = parsePositiveIntParam(params, 'route', invalid)
+  const facility = parsePositiveIntParam(params, 'facility', invalid)
   const bwSource = parseAllowedParam(
     params,
     'source',
@@ -895,6 +903,7 @@ export function parseNetworkSearch(
     year,
     crossBorder,
     route,
+    facility,
     bwSource,
     networkKind,
     measuredCity,
@@ -1048,6 +1057,14 @@ export function buildNetworkSearch(value: NetworkSearch): string {
     value.route >= 1
   ) {
     params.set('route', String(value.route))
+  }
+
+  if (
+    value.facility !== null &&
+    Number.isSafeInteger(value.facility) &&
+    value.facility >= 1
+  ) {
+    params.set('facility', String(value.facility))
   }
 
   if (value.bwSource !== null && isAllowed(BANDWIDTH_SOURCES, value.bwSource)) {

@@ -12,6 +12,7 @@ import type {
   NetworkCoverageAnalyticsResponse,
   NetworkCoveragePackSummary,
   NetworkCoverageUnitSummary,
+  NetworkFacilityDetail,
   NetworkFacilitySummary,
   NetworkIxpTrafficResponse,
   NetworkIxpSummary,
@@ -225,6 +226,19 @@ export function useNetworkFacilities(params: NetworkFacilitiesParams = {}) {
         { query: params, signal },
       ),
     placeholderData: keepPreviousData,
+  })
+}
+
+/** One gated facility detail with energy/context rows and attributions. */
+export function useNetworkFacility(id: number | null | undefined) {
+  return useQuery<NetworkFacilityDetail>({
+    queryKey: ['network', 'facility', id],
+    queryFn: ({ signal }) =>
+      apiFetch<NetworkFacilityDetail>(
+        `/api/infra/v1/network/facilities/${id}`,
+        { signal },
+      ),
+    enabled: typeof id === 'number' && Number.isInteger(id) && id > 0,
   })
 }
 

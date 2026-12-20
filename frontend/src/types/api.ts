@@ -3081,9 +3081,9 @@ export interface NetworkFacilitySummary {
   location_precision: string
   lat: number | null
   lon: number | null
-  net_count: number
-  ix_count: number
-  carrier_count: number
+  net_count: number | null
+  ix_count: number | null
+  carrier_count: number | null
   declared_ixp_speed_mbps: number
   operational_ixp_speed_mbps: number
   declared_ixp_port_count: number
@@ -3137,6 +3137,79 @@ export interface NetworkCityDetail {
   ixps: NetworkIxpSummary[]
   operators: NetworkOperatorSummary[]
   sources: string[]
+}
+
+/** One gated facility energy/water metric from `GET /api/infra/v1/network/facilities/{id}`. */
+export interface NetworkFacilityEnergy {
+  metric: string
+  value: number
+  unit: string
+  period_year: number
+  provenance: string
+  source_key: string
+  source_url: string | null
+}
+
+/** One gated facility energy/water context row. `period_year` is nullable. */
+export interface NetworkFacilityContext {
+  context_type: string
+  value: number
+  unit: string
+  period_year: number | null
+  provenance: string
+  source_key: string
+}
+
+/** Gated facility detail with summary, energy/context rows, attributions and notices. */
+export interface NetworkFacilityDetail {
+  facility: NetworkFacilitySummary
+  energy: NetworkFacilityEnergy[]
+  context: NetworkFacilityContext[]
+  attributions: RouteAttribution[]
+  notices: string[]
+}
+
+export interface NetworkFacilityMetricSourceBreakdown {
+  source_key: string
+  count: number
+}
+
+export interface NetworkFacilityMetricStats {
+  metric: string
+  unit: string
+  count: number
+  min: number
+  median: number
+  max: number
+  period_max: number | null
+  source_breakdown: NetworkFacilityMetricSourceBreakdown[]
+}
+
+export interface NetworkFacilityCountryStats {
+  country_code: string
+  country_name_pl: string
+  reported_facilities: number
+  energy_values: number
+  context_values: number
+}
+
+export interface NetworkFacilitySourceStats {
+  source_key: string
+  energy_values: number
+  context_values: number
+  data_available: boolean
+}
+
+export interface NetworkFacilityDepthAnalyticsResponse {
+  generated_at: string
+  gated: boolean
+  available: boolean
+  reported_facilities: number
+  energy_metrics: NetworkFacilityMetricStats[]
+  context_metrics: NetworkFacilityMetricStats[]
+  by_country: NetworkFacilityCountryStats[]
+  by_source: NetworkFacilitySourceStats[]
+  notices: string[]
 }
 
 export interface NetworkTotals {

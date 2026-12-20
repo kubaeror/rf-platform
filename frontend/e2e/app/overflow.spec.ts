@@ -705,6 +705,54 @@ test.describe('hard viewport overflow coverage', () => {
     issues.expectClean()
   })
 
+  test('network facility detail and empty energy panel fit at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?tab=facilities&facility=100')
+    const panel = page.getByTestId('facility-detail-panel')
+    await expect(panel).toBeVisible()
+    await expect(
+      panel.getByRole('heading', { name: 'Test Data Center A' }),
+    ).toBeVisible()
+    await expect(panel).toContainText('1,4')
+    await expect(panel).toContainText('1,2 km')
+    await expect(panel).toContainText('8,4 km')
+    await expect(panel).toContainText(
+      'Odległość do sieci OSM jest przybliżeniem topologicznym, nie gwarancją przyłącza.',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await panel.getByRole('button', { name: 'Zamknij panel' }).click()
+    await expect(panel).toHaveCount(0)
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('facility'))
+      .toBeNull()
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('tab'))
+      .toBe('facilities')
+
+    await gotoFixture(page, '/network?tab=facilities&facility=101')
+    const emptyPanel = page.getByTestId('facility-detail-panel')
+    await expect(emptyPanel).toBeVisible()
+    await expect(
+      emptyPanel.getByRole('heading', { name: 'Test Data Center B' }),
+    ).toBeVisible()
+    await expect(emptyPanel).toContainText('Brak danych — nie szacujemy.')
+    await expect(emptyPanel).toContainText(
+      'Brak danych energii/PUE — nie szacujemy.',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
   test('station comparison panel fits at 360x800', async ({
     page,
   }, testInfo) => {

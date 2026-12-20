@@ -34,6 +34,7 @@ describe('networkSearch', () => {
       year: null,
       crossBorder: null,
       route: null,
+      facility: null,
       bwSource: null,
       networkKind: null,
       measuredCity: null,
@@ -71,6 +72,7 @@ describe('networkSearch', () => {
       year: 2024,
       crossBorder: 'true',
       route: 31,
+      facility: 100,
       bwSource: 'OOKLA_OPEN',
       networkKind: 'FIXED',
       measuredCity: 1,
@@ -90,7 +92,7 @@ describe('networkSearch', () => {
     const built = buildNetworkSearch(value)
 
     expect(built).toBe(
-      'tab=facilities&country=PL&q=Warszawa&city=12&compare=2%2C5%2C9&operator=Orange&type=DATACENTER&status=ACTIVE&traffic_class=1-5Gbps&page=3&route_type=SUBMARINE_CABLE&route_status=UNDER_CONSTRUCTION&owner=Orange&year=2024&cross_border=true&route=31&source=OOKLA_OPEN&network_kind=FIXED&city_id=1&asn=64500&routing_country=PL&relationship=PEER&prefix=198.51.100.0%2F24&outages_from=2026-12-01&outages_to=2026-12-31&outages_country=PL&outages_asn=64500&coverage_tech=FTTH&coverage_metric=COVERAGE_PCT&coverage_level=LAU&coverage_period=2026-09-30',
+      'tab=facilities&country=PL&q=Warszawa&city=12&compare=2%2C5%2C9&operator=Orange&type=DATACENTER&status=ACTIVE&traffic_class=1-5Gbps&page=3&route_type=SUBMARINE_CABLE&route_status=UNDER_CONSTRUCTION&owner=Orange&year=2024&cross_border=true&route=31&facility=100&source=OOKLA_OPEN&network_kind=FIXED&city_id=1&asn=64500&routing_country=PL&relationship=PEER&prefix=198.51.100.0%2F24&outages_from=2026-12-01&outages_to=2026-12-31&outages_country=PL&outages_asn=64500&coverage_tech=FTTH&coverage_metric=COVERAGE_PCT&coverage_level=LAU&coverage_period=2026-09-30',
     )
     expect(parse(`?${built}`)).toEqual({ value, invalidKeys: [] })
     expect(Array.from(new URLSearchParams(built).keys())).toEqual([
@@ -443,6 +445,41 @@ describe('networkSearch', () => {
         coveragePeriod: 'not-a-date',
       }),
     ).toBe('tab=coverage')
+  })
+
+  it('accepts the facility detail param and validates positive integer ids', () => {
+    expect(parse('?tab=facilities&facility=100&country=PL')).toEqual({
+      value: {
+        ...emptyNetworkSearch(),
+        tab: 'facilities',
+        country: 'PL',
+        facility: 100,
+      },
+      invalidKeys: [],
+    })
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        tab: 'facilities',
+        country: 'PL',
+        facility: 100,
+      }),
+    ).toBe('tab=facilities&country=PL&facility=100')
+
+    for (const invalid of ['0', '-1', 'abc', '1.5', '']) {
+      const parsed = parse(
+        `?tab=facilities&facility=${encodeURIComponent(invalid)}`,
+      )
+      expect(parsed.value.facility, invalid).toBeNull()
+      expect(parsed.invalidKeys, invalid).toEqual(['facility'])
+    }
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        tab: 'facilities',
+        facility: 0,
+      }),
+    ).toBe('tab=facilities')
   })
 
   it('preserves coverage filters alongside existing search values', () => {

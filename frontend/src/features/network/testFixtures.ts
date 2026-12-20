@@ -15,6 +15,9 @@ import type {
   NetworkAsnSummary,
   NetworkCityDetail,
   NetworkCitySummary,
+  NetworkFacilityContext,
+  NetworkFacilityDetail,
+  NetworkFacilityEnergy,
   NetworkFacilitySummary,
   NetworkIxpTrafficResponse,
   NetworkIxpTrafficSummary,
@@ -252,6 +255,153 @@ export function makeFacility(
     declared_ixp_port_count: 2,
     source_key: 'PEERINGDB',
     fetched_at: '2026-12-01T03:00:00Z',
+    ...overrides,
+  }
+}
+
+export function makeFacilityEnergy(
+  overrides: Partial<NetworkFacilityEnergy> = {},
+): NetworkFacilityEnergy {
+  return {
+    metric: 'PUE',
+    value: 1.4,
+    unit: 'ratio',
+    period_year: 2024,
+    provenance: 'SOURCE',
+    source_key: 'TEST_ENERGY_DISCLOSURE',
+    source_url: 'https://example.test/disclosures/test-facility-pue-2024',
+    ...overrides,
+  }
+}
+
+export function makeFacilityContext(
+  overrides: Partial<NetworkFacilityContext> = {},
+): NetworkFacilityContext {
+  return {
+    context_type: 'GRID_PROXIMITY',
+    value: 1.2,
+    unit: 'km',
+    period_year: 2024,
+    provenance: 'DERIVED',
+    source_key: 'OSM',
+    ...overrides,
+  }
+}
+
+export function makeFacilityDetail(
+  overrides: Partial<NetworkFacilityDetail> = {},
+): NetworkFacilityDetail {
+  const facility = overrides.facility ?? makeFacility()
+  return {
+    facility,
+    energy: [
+      makeFacilityEnergy(),
+      makeFacilityEnergy({
+        metric: 'IT_POWER_KW',
+        value: 500,
+        unit: 'kW',
+        provenance: 'SELF_REPORTED',
+        source_url: null,
+      }),
+      makeFacilityEnergy({
+        metric: 'WUE_L_PER_KWH',
+        value: 1.8,
+        unit: 'L/kWh',
+        provenance: 'OPERATOR_DISCLOSURE',
+        source_url: null,
+      }),
+    ],
+    context: [
+      makeFacilityContext(),
+      makeFacilityContext({
+        context_type: 'POWER_PLANT_PROXIMITY',
+        value: 8.4,
+        unit: 'km',
+        period_year: 2021,
+        provenance: 'DERIVED',
+        source_key: 'WRI_POWER_PLANTS',
+      }),
+      makeFacilityContext({
+        context_type: 'WATER_RISK',
+        value: 2.1,
+        unit: 'score',
+        period_year: 2024,
+        provenance: 'SOURCE',
+        source_key: 'WRI_AQUEDUCT',
+      }),
+      makeFacilityContext({
+        context_type: 'SOLAR_PVOUT',
+        value: 3.2,
+        unit: 'kWh/kWp/day',
+        period_year: 2024,
+        provenance: 'SOURCE',
+        source_key: 'GLOBAL_SOLAR_ATLAS',
+      }),
+      makeFacilityContext({
+        context_type: 'WIND_POWER_DENSITY',
+        value: 420,
+        unit: 'W/m2',
+        period_year: 2024,
+        provenance: 'SOURCE',
+        source_key: 'GLOBAL_WIND_ATLAS',
+      }),
+    ],
+    attributions: [
+      {
+        source_key: 'GLOBAL_SOLAR_ATLAS',
+        license:
+          'CC BY 4.0 (World Bank/Solargis with mandatory World Bank terms and attribution)',
+        attribution:
+          'Data/information/map obtained from the Global Solar Atlas 2.0 (Solargis s.r.o. for World Bank Group/ESMAP, CC BY 4.0)',
+        terms_url: 'https://globalsolaratlas.info/support/terms-of-use',
+      },
+      {
+        source_key: 'GLOBAL_WIND_ATLAS',
+        license: 'CC BY 4.0 (DTU/World Bank)',
+        attribution:
+          'Data/information/map obtained from the Global Wind Atlas 4.0 (DTU Wind and Energy Systems/World Bank Group/ESMAP, CC BY 4.0)',
+        terms_url: 'https://globalwindatlas.info/en/about/TermsOfUse',
+      },
+      {
+        source_key: 'OSM',
+        license: 'ODbL',
+        attribution: '© OpenStreetMap contributors',
+        terms_url: 'https://www.openstreetmap.org/copyright',
+      },
+      {
+        source_key: 'PEERINGDB',
+        license:
+          'PeeringDB Acceptable Use Policy (Internet research and analysis, non-commercial)',
+        attribution: 'PeeringDB',
+        terms_url: 'https://www.peeringdb.com/aup',
+      },
+      {
+        source_key: 'TEST_ENERGY_DISCLOSURE',
+        license: 'CC BY 4.0 (synthetic fixture)',
+        attribution:
+          'Synthetic energy disclosure for fixture tests — dane wyłącznie testowe',
+        terms_url: 'https://example.test/energy/terms',
+      },
+      {
+        source_key: 'WRI_AQUEDUCT',
+        license: 'CC BY 4.0',
+        attribution:
+          'Source: WRI Aqueduct 4.0 (World Resources Institute, CC BY 4.0)',
+        terms_url: 'https://www.wri.org/aqueduct/faq',
+      },
+      {
+        source_key: 'WRI_POWER_PLANTS',
+        license: 'CC BY 4.0',
+        attribution:
+          'Global Energy Observatory, Google, KTH Royal Institute of Technology in Stockholm, Enipedia, World Resources Institute. 2021. Global Power Plant Database v1.3.0 (CC BY 4.0)',
+        terms_url:
+          'https://datasets.wri.org/datasets/global-power-plant-database',
+      },
+    ],
+    notices: [
+      'Odległość do sieci OSM jest przybliżeniem topologicznym, nie gwarancją przyłącza.',
+      'Odległość do najbliższej elektrowni (WRI GPPD v1.3.0, 2021) to kontekst — nie gwarancja przyłącza ani dostępnej mocy.',
+    ],
     ...overrides,
   }
 }

@@ -17,6 +17,15 @@ import {
   COVERAGE_UNIT_LABELS,
   DECLARED_IXP_CAPACITY_NOTE,
   DECLARED_IXP_METRIC_NOTE,
+  FACILITY_CONTEXT_EMPTY_NOTE,
+  FACILITY_CONTEXT_TYPE_LABELS,
+  FACILITY_ENERGY_EMPTY_NOTE,
+  FACILITY_METRIC_LABELS,
+  FACILITY_NO_ENERGY_NOTICE,
+  FACILITY_OSM_GRID_NOTICE,
+  FACILITY_SOURCE_LABELS,
+  FACILITY_UNIT_LABELS,
+  FACILITY_WRI_POWER_PLANT_NOTICE,
   GEOMETRY_KIND_LABELS,
   IXP_SAMPLE_KIND_LABELS,
   IXP_TRAFFIC_METRIC_LABELS,
@@ -39,6 +48,7 @@ import {
   OUTAGE_SCOPE_LABELS,
   OUTAGE_SOURCE_LABELS,
   PCH_TRAFFIC_UNIT_NOTE,
+  PROVENANCE_LABELS,
   RELATIONSHIP_LABELS,
   ROUTING_ATTRIBUTION,
   ROUTING_LOGICAL_NOTICE,
@@ -53,11 +63,16 @@ import {
   TRAFFIC_CLASS_LABELS,
   boundaryTypeLabel,
   cityMapHref,
+  facilityContextTypeLabel,
+  facilityMetricLabel,
+  facilitySourceLabel,
   facilityStatusLabel,
   facilityTypeLabel,
+  facilityUnitLabel,
   formatAsn,
   formatCapacityGbps,
   formatDeclaredGbps,
+  formatFacilityValue,
   formatObservedDate,
   formatIxpTrafficGbps,
   formatKnownLengthKm,
@@ -81,6 +96,7 @@ import {
   networkSourceStatusLabel,
   operatorTypeLabel,
   prefixFamilyLabel,
+  provenanceLabel,
   outageScopeLabel,
   outageSeverityLabel,
   outageSourceLabel,
@@ -451,6 +467,114 @@ describe('Wave 7 outages, quality and IXP traffic helpers', () => {
     expect(
       formatOutageWindow('2026-12-13T08:00:00Z', '2026-12-13T10:30:00Z'),
     ).toContain('–')
+  })
+})
+
+describe('Wave 7 facility energy and context helpers', () => {
+  it('exports the exact energy, water and proximity notes', () => {
+    expect(FACILITY_ENERGY_EMPTY_NOTE).toBe('Brak danych — nie szacujemy.')
+    expect(FACILITY_NO_ENERGY_NOTICE).toBe(
+      'Brak danych energii/PUE — nie szacujemy.',
+    )
+    expect(FACILITY_OSM_GRID_NOTICE).toBe(
+      'Odległość do sieci OSM jest przybliżeniem topologicznym, nie gwarancją przyłącza.',
+    )
+    expect(FACILITY_WRI_POWER_PLANT_NOTICE).toBe(
+      'Odległość do najbliższej elektrowni (WRI GPPD v1.3.0, 2021) to kontekst — nie gwarancja przyłącza ani dostępnej mocy.',
+    )
+    expect(FACILITY_CONTEXT_EMPTY_NOTE).toBe(
+      'Brak danych kontekstowych — nie szacujemy.',
+    )
+  })
+
+  it('maps provenance, energy metrics, context types, units and sources to Polish labels', () => {
+    expect(PROVENANCE_LABELS).toEqual({
+      SOURCE: 'Dane źródłowe',
+      SELF_REPORTED: 'Samodzielnie zgłoszone',
+      OPERATOR_DISCLOSURE: 'Ujawnienie operatora',
+      DERIVED: 'Wartość pochodna',
+    })
+    expect(Object.keys(FACILITY_METRIC_LABELS)).toEqual([
+      'IT_POWER_KW',
+      'TOTAL_POWER_MW',
+      'ENERGY_KWH_YEAR',
+      'PUE',
+      'WUE_L_PER_KWH',
+      'ERF',
+      'REF',
+      'WATER_M3_YEAR',
+      'RACK_COUNT',
+      'OCCUPANCY_PCT',
+      'TIER',
+    ])
+    expect(Object.keys(FACILITY_CONTEXT_TYPE_LABELS)).toEqual([
+      'GRID_PROXIMITY',
+      'WATER_RISK',
+      'SOLAR_PVOUT',
+      'WIND_POWER_DENSITY',
+      'POWER_PLANT_PROXIMITY',
+    ])
+    for (const value of [
+      ...Object.values(FACILITY_METRIC_LABELS),
+      ...Object.values(FACILITY_CONTEXT_TYPE_LABELS),
+      ...Object.values(FACILITY_UNIT_LABELS),
+      ...Object.values(PROVENANCE_LABELS),
+    ]) {
+      expect(value.length).toBeGreaterThan(0)
+    }
+    for (const metric of Object.keys(FACILITY_METRIC_LABELS)) {
+      expect(facilityMetricLabel(metric)).not.toBe(metric)
+    }
+    for (const contextType of Object.keys(FACILITY_CONTEXT_TYPE_LABELS)) {
+      expect(facilityContextTypeLabel(contextType)).not.toBe(contextType)
+    }
+    expect(provenanceLabel('SOURCE')).toBe('Dane źródłowe')
+    expect(provenanceLabel('SELF_REPORTED')).toBe('Samodzielnie zgłoszone')
+    expect(provenanceLabel('OPERATOR_DISCLOSURE')).toBe('Ujawnienie operatora')
+    expect(provenanceLabel('DERIVED')).toBe('Wartość pochodna')
+    expect(provenanceLabel('BOGUS')).not.toBe('BOGUS')
+    expect(provenanceLabel(null)).toBe('Brak danych')
+    expect(facilityMetricLabel('PUE')).toBe(FACILITY_METRIC_LABELS.PUE)
+    expect(facilityMetricLabel('BOGUS')).not.toBe('BOGUS')
+    expect(facilityMetricLabel(null)).toBe('Brak danych')
+    expect(facilityContextTypeLabel('GRID_PROXIMITY')).toBe(
+      FACILITY_CONTEXT_TYPE_LABELS.GRID_PROXIMITY,
+    )
+    expect(facilityContextTypeLabel('POWER_PLANT_PROXIMITY')).toBe(
+      FACILITY_CONTEXT_TYPE_LABELS.POWER_PLANT_PROXIMITY,
+    )
+    expect(facilityContextTypeLabel('BOGUS')).not.toBe('BOGUS')
+    expect(facilityContextTypeLabel(undefined)).toBe('Brak danych')
+    expect(FACILITY_SOURCE_LABELS.OSM).toBe('OpenStreetMap')
+    expect(FACILITY_SOURCE_LABELS.WRI_POWER_PLANTS).toBe(
+      'WRI Global Power Plant Database',
+    )
+    expect(facilitySourceLabel('OSM')).toBe('OpenStreetMap')
+    expect(facilitySourceLabel('BOGUS')).toBe('BOGUS')
+    expect(facilitySourceLabel(null)).toBe('Brak danych')
+    expect(facilityUnitLabel('ratio')).toBe('współczynnik')
+    expect(facilityUnitLabel('score')).toBe('wynik')
+    expect(facilityUnitLabel('kWh/kWp/day')).toBe('kWh/kWp/dzień')
+    expect(facilityUnitLabel('W/m2')).toBe('W/m²')
+    expect(facilityUnitLabel('BOGUS')).not.toBe('BOGUS')
+    expect(facilityUnitLabel(null)).toBe('Brak danych')
+  })
+
+  it('formats facility values with Polish decimals, units and safe missing fallbacks', () => {
+    expect(formatFacilityValue(1.4, 'ratio')).toBe('1,4')
+    expect(formatFacilityValue(500, 'kW')).toBe('500 kW')
+    expect(formatFacilityValue(1.8, 'L/kWh')).toBe('1,8 L/kWh')
+    expect(formatFacilityValue(1.2, 'km')).toBe('1,2 km')
+    expect(formatFacilityValue(8.4, 'km')).toBe('8,4 km')
+    expect(formatFacilityValue(2.1, 'score')).toBe('2,1')
+    expect(formatFacilityValue(3.2, 'kWh/kWp/day')).toBe(
+      '3,2 kWh/kWp/dzień',
+    )
+    expect(formatFacilityValue(420, 'W/m2')).toBe('420 W/m²')
+    expect(formatFacilityValue(Number.NaN, 'km')).toBe('Brak danych')
+    expect(formatFacilityValue(null, 'km')).toBe('Brak danych')
+    expect(formatFacilityValue(12.5, 'BOGUS')).toBe('12,5')
+    expect(formatFacilityValue(12.5, 'BOGUS')).not.toContain('BOGUS')
   })
 })
 

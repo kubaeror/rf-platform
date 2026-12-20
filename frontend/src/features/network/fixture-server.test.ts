@@ -241,7 +241,7 @@ describe('fixture server logical routing endpoints', () => {
     const response = await fixtureGet(port, '/api/infra/v1/network/sources')
     expect(response.status).toBe(200)
     const sources = response.body.sources as Array<Record<string, unknown>>
-    expect(sources).toHaveLength(34)
+    expect(sources).toHaveLength(39)
     for (const [key, recordCount] of [
       ['ARCEP_COVERAGE', 11],
       ['OFCOM_CONNECTED_NATIONS', 6],
@@ -340,6 +340,162 @@ describe('fixture server logical routing endpoints', () => {
         record_count: 0,
       }),
     )
+    for (const [key, recordCount] of [
+      ['WRI_AQUEDUCT', 1],
+      ['GLOBAL_SOLAR_ATLAS', 1],
+      ['GLOBAL_WIND_ATLAS', 1],
+      ['WRI_POWER_PLANTS', 1],
+      ['TEST_ENERGY_DISCLOSURE', 3],
+    ] as const) {
+      expect(sources.find((source) => source.key === key), key).toEqual(
+        expect.objectContaining({
+          enabled: true,
+          license_status: 'approved',
+          consent_required: false,
+          record_count: recordCount,
+          data_available: true,
+        }),
+      )
+    }
+  })
+
+  it('serves synthetic facility energy/context detail with 400/404/as_of errors and no forbidden keys', async () => {
+    const detail = await fixtureGet(
+      port,
+      '/api/infra/v1/network/facilities/100',
+    )
+    expect(detail.status).toBe(200)
+    expect(
+      (detail.body.facility as { id: number; name: string }).id,
+    ).toBe(100)
+    expect(
+      (detail.body.facility as { name: string }).name,
+    ).toBe('Test Data Center A')
+    const energy = detail.body.energy as Array<Record<string, unknown>>
+    expect(energy).toHaveLength(3)
+    expect(energy.find((row) => row.metric === 'PUE')).toEqual(
+      expect.objectContaining({
+        value: 1.4,
+        unit: 'ratio',
+        period_year: 2024,
+        provenance: 'SOURCE',
+        source_key: 'TEST_ENERGY_DISCLOSURE',
+        source_url: 'https://example.test/disclosures/test-facility-pue-2024',
+      }),
+    )
+    expect(energy.find((row) => row.metric === 'IT_POWER_KW')).toEqual(
+      expect.objectContaining({
+        value: 500,
+        unit: 'kW',
+        provenance: 'SELF_REPORTED',
+      }),
+    )
+    const context = detail.body.context as Array<Record<string, unknown>>
+    expect(context).toHaveLength(5)
+    expect(context.find((row) => row.context_type === 'GRID_PROXIMITY')).toEqual(
+      expect.objectContaining({
+        value: 1.2,
+        unit: 'km',
+        period_year: 2024,
+        provenance: 'DERIVED',
+        source_key: 'OSM',
+      }),
+    )
+    expect(
+      context.find((row) => row.context_type === 'POWER_PLANT_PROXIMITY'),
+    ).toEqual(
+      expect.objectContaining({
+        value: 8.4,
+        unit: 'km',
+        period_year: 2021,
+        provenance: 'DERIVED',
+        source_key: 'WRI_POWER_PLANTS',
+      }),
+    )
+    expect(context.find((row) => row.context_type === 'WATER_RISK')).toEqual(
+      expect.objectContaining({
+        value: 2.1,
+        unit: 'score',
+        provenance: 'SOURCE',
+        source_key: 'WRI_AQUEDUCT',
+      }),
+    )
+    expect(context.find((row) => row.context_type === 'SOLAR_PVOUT')).toEqual(
+      expect.objectContaining({ value: 3.2, source_key: 'GLOBAL_SOLAR_ATLAS' }),
+    )
+    expect(
+      context.find((row) => row.context_type === 'WIND_POWER_DENSITY'),
+    ).toEqual(
+      expect.objectContaining({ value: 420, source_key: 'GLOBAL_WIND_ATLAS' }),
+    )
+    expect(detail.body.notices).toEqual([
+      'Odległość do sieci OSM jest przybliżeniem topologicznym, nie gwarancją przyłącza.',
+      'Odległość do najbliższej elektrowni (WRI GPPD v1.3.0, 2021) to kontekst — nie gwarancja przyłącza ani dostępnej mocy.',
+    ])
+    const attributions = detail.body.attributions as Array<
+      Record<string, unknown>
+    >
+    expect(attributions.map((row) => row.source_key)).toEqual([
+      'GLOBAL_SOLAR_ATLAS',
+      'GLOBAL_WIND_ATLAS',
+      'OSM',
+      'PEERINGDB',
+      'TEST_ENERGY_DISCLOSURE',
+      'WRI_AQUEDUCT',
+      'WRI_POWER_PLANTS',
+    ])
+    expect(attributions.find((row) => row.source_key === 'OSM')).toEqual(
+      expect.objectContaining({
+        license: 'ODbL',
+        attribution: '© OpenStreetMap contributors',
+        terms_url: 'https://www.openstreetmap.org/copyright',
+      }),
+    )
+    expect(collectForbiddenKeys(detail.body)).toEqual([])
+
+    const empty = await fixtureGet(
+      port,
+      '/api/infra/v1/network/facilities/101',
+    )
+    expect(empty.status).toBe(200)
+    expect((empty.body.facility as { id: number }).id).toBe(101)
+    expect(empty.body.energy).toEqual([])
+    expect(empty.body.context).toEqual([])
+    expect(empty.body.notices).toEqual([
+      'Brak danych energii/PUE — nie szacujemy.',
+    ])
+    expect(collectForbiddenKeys(empty.body)).toEqual([])
+
+    const list = await fixtureGet(
+      port,
+      '/api/infra/v1/network/facilities',
+    )
+    expect(list.status).toBe(200)
+    expect(list.body.total).toBe(1)
+    expect(
+      (list.body.items as Array<{ id: number }>).map((item) => item.id),
+    ).toEqual([100])
+
+    const missing = await fixtureGet(
+      port,
+      '/api/infra/v1/network/facilities/999999',
+    )
+    expect(missing.status).toBe(404)
+    for (const path of [
+      '/api/infra/v1/network/facilities/0',
+      '/api/infra/v1/network/facilities/abc',
+    ]) {
+      expect((await fixtureGet(port, path)).status, path).toBe(400)
+    }
+    const asOf = await fixtureGet(
+      port,
+      '/api/infra/v1/network/facilities/100?as_of=2026-01-01',
+    )
+    expect(asOf.status).toBe(400)
+    expect(
+      (asOf.body.error as { message?: string }).message,
+    ).toBe('as_of is not supported for current data')
+    expect(asOf.headers['cache-control']).toBe('no-store')
   })
 
   it('serves ASNs with filters, pagination, notice and no forbidden keys', async () => {

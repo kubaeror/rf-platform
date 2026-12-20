@@ -14,6 +14,7 @@ import { CityDetailPanel } from './CityDetailPanel'
 import { CityList } from './CityList'
 import { ConnectivitySection } from './ConnectivitySection'
 import { CoverageSection } from './CoverageSection'
+import { FacilityDetailPanel } from './FacilityDetailPanel'
 import { FacilityList } from './FacilityList'
 import { IxpsList } from './IxpsList'
 import { LandingsList } from './LandingsList'
@@ -69,6 +70,7 @@ export function NetworkPage() {
             ...value,
             tab,
             type: tab === 'facilities' ? value.type : null,
+            facility: tab === 'facilities' ? value.facility : null,
             route: tab === 'routes' ? value.route : null,
             routingAsn: tab === 'routing' ? value.routingAsn : null,
             page: 1,
@@ -134,6 +136,10 @@ export function NetworkPage() {
           }
           isCompared={value.compare.includes(value.city)}
         />
+      ) : null}
+
+      {value.tab === 'facilities' && value.facility !== null ? (
+        <FacilityDetailPanel />
       ) : null}
 
       {value.tab === 'routes' && value.route !== null ? (

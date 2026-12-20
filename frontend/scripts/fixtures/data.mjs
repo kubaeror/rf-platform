@@ -4260,6 +4260,93 @@ export const networkSources = [
     record_count: 0,
     data_available: false,
   },
+  {
+    key: 'TEST_ENERGY_DISCLOSURE',
+    name: 'Synthetic facility energy disclosure (fixture)',
+    category: 'NETWORK_INFRA',
+    license: 'CC BY 4.0 (synthetic fixture)',
+    attribution:
+      'Synthetic energy disclosure for fixture tests — dane wyłącznie testowe',
+    terms_url: 'https://example.test/energy/terms',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'YEARLY',
+    last_success_at: FIXTURE_NOW,
+    stale: false,
+    record_count: 3,
+    data_available: true,
+  },
+  {
+    key: 'WRI_AQUEDUCT',
+    name: 'WRI Aqueduct 4.0 water risk',
+    category: 'NETWORK_INFRA',
+    license: 'CC BY 4.0',
+    attribution:
+      'Source: WRI Aqueduct 4.0 (World Resources Institute, CC BY 4.0)',
+    terms_url: 'https://www.wri.org/aqueduct/faq',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'YEARLY',
+    last_success_at: FIXTURE_NOW,
+    stale: false,
+    record_count: 1,
+    data_available: true,
+  },
+  {
+    key: 'GLOBAL_SOLAR_ATLAS',
+    name: 'Global Solar Atlas 2.0',
+    category: 'NETWORK_INFRA',
+    license:
+      'CC BY 4.0 (World Bank/Solargis with mandatory World Bank terms and attribution)',
+    attribution:
+      'Data/information/map obtained from the Global Solar Atlas 2.0 (Solargis s.r.o. for World Bank Group/ESMAP, CC BY 4.0)',
+    terms_url: 'https://globalsolaratlas.info/support/terms-of-use',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'YEARLY',
+    last_success_at: FIXTURE_NOW,
+    stale: false,
+    record_count: 1,
+    data_available: true,
+  },
+  {
+    key: 'GLOBAL_WIND_ATLAS',
+    name: 'Global Wind Atlas 4.0',
+    category: 'NETWORK_INFRA',
+    license: 'CC BY 4.0 (DTU/World Bank)',
+    attribution:
+      'Data/information/map obtained from the Global Wind Atlas 4.0 (DTU Wind and Energy Systems/World Bank Group/ESMAP, CC BY 4.0)',
+    terms_url: 'https://globalwindatlas.info/en/about/TermsOfUse',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'YEARLY',
+    last_success_at: FIXTURE_NOW,
+    stale: false,
+    record_count: 1,
+    data_available: true,
+  },
+  {
+    key: 'WRI_POWER_PLANTS',
+    name: 'Global Power Plant Database v1.3.0',
+    category: 'NETWORK_INFRA',
+    license: 'CC BY 4.0',
+    attribution:
+      'Global Energy Observatory, Google, KTH Royal Institute of Technology in Stockholm, Enipedia, World Resources Institute. 2021. Global Power Plant Database v1.3.0 (CC BY 4.0)',
+    terms_url:
+      'https://datasets.wri.org/datasets/global-power-plant-database',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'YEARLY',
+    last_success_at: FIXTURE_NOW,
+    stale: false,
+    record_count: 1,
+    data_available: true,
+  },
 ]
 
 export const networkCities = [
@@ -4485,6 +4572,143 @@ function networkSourceByKey(key) {
     throw new Error(`missing fixture network source: ${key}`)
   }
   return source
+}
+
+function networkAttributionByKey(key) {
+  const source = networkSourceByKey(key)
+  return {
+    source_key: source.key,
+    license: source.license,
+    attribution: source.attribution,
+    terms_url: source.terms_url,
+  }
+}
+
+const FACILITY_OSM_GRID_NOTICE =
+  'Odległość do sieci OSM jest przybliżeniem topologicznym, nie gwarancją przyłącza.'
+const FACILITY_WRI_POWER_PLANT_NOTICE =
+  'Odległość do najbliższej elektrowni (WRI GPPD v1.3.0, 2021) to kontekst — nie gwarancja przyłącza ani dostępnej mocy.'
+const FACILITY_NO_ENERGY_NOTICE =
+  'Brak danych energii/PUE — nie szacujemy.'
+
+// Synthetic facility detail fixtures (TEST-NET/documentation data only; no
+// real disclosures, contacts, raw payloads or coordinates beyond summary).
+export const networkFacilityDetails = {
+  100: {
+    facility: networkFacilities[0],
+    energy: [
+      {
+        metric: 'IT_POWER_KW',
+        value: 500,
+        unit: 'kW',
+        period_year: 2024,
+        provenance: 'SELF_REPORTED',
+        source_key: 'TEST_ENERGY_DISCLOSURE',
+        source_url: null,
+      },
+      {
+        metric: 'PUE',
+        value: 1.4,
+        unit: 'ratio',
+        period_year: 2024,
+        provenance: 'SOURCE',
+        source_key: 'TEST_ENERGY_DISCLOSURE',
+        source_url:
+          'https://example.test/disclosures/test-facility-pue-2024',
+      },
+      {
+        metric: 'WUE_L_PER_KWH',
+        value: 1.8,
+        unit: 'L/kWh',
+        period_year: 2024,
+        provenance: 'OPERATOR_DISCLOSURE',
+        source_key: 'TEST_ENERGY_DISCLOSURE',
+        source_url: null,
+      },
+    ],
+    context: [
+      {
+        context_type: 'GRID_PROXIMITY',
+        value: 1.2,
+        unit: 'km',
+        period_year: 2024,
+        provenance: 'DERIVED',
+        source_key: 'OSM',
+      },
+      {
+        context_type: 'POWER_PLANT_PROXIMITY',
+        value: 8.4,
+        unit: 'km',
+        period_year: 2021,
+        provenance: 'DERIVED',
+        source_key: 'WRI_POWER_PLANTS',
+      },
+      {
+        context_type: 'SOLAR_PVOUT',
+        value: 3.2,
+        unit: 'kWh/kWp/day',
+        period_year: 2024,
+        provenance: 'SOURCE',
+        source_key: 'GLOBAL_SOLAR_ATLAS',
+      },
+      {
+        context_type: 'WATER_RISK',
+        value: 2.1,
+        unit: 'score',
+        period_year: 2024,
+        provenance: 'SOURCE',
+        source_key: 'WRI_AQUEDUCT',
+      },
+      {
+        context_type: 'WIND_POWER_DENSITY',
+        value: 420,
+        unit: 'W/m2',
+        period_year: 2024,
+        provenance: 'SOURCE',
+        source_key: 'GLOBAL_WIND_ATLAS',
+      },
+    ],
+    attributions: [
+      networkAttributionByKey('GLOBAL_SOLAR_ATLAS'),
+      networkAttributionByKey('GLOBAL_WIND_ATLAS'),
+      networkAttributionByKey('OSM'),
+      networkAttributionByKey('PEERINGDB'),
+      networkAttributionByKey('TEST_ENERGY_DISCLOSURE'),
+      networkAttributionByKey('WRI_AQUEDUCT'),
+      networkAttributionByKey('WRI_POWER_PLANTS'),
+    ],
+    notices: [
+      FACILITY_OSM_GRID_NOTICE,
+      FACILITY_WRI_POWER_PLANT_NOTICE,
+    ],
+  },
+  101: {
+    facility: {
+      id: 101,
+      name: 'Test Data Center B',
+      operator_name: 'Test Operator B',
+      city_id: 2,
+      city_name: 'Testburg',
+      country_code: 'DE',
+      facility_type: 'COLOCATION',
+      status: 'ACTIVE',
+      location_precision: 'CITY',
+      lat: 52.52,
+      lon: 13.405,
+      net_count: null,
+      ix_count: null,
+      carrier_count: null,
+      declared_ixp_speed_mbps: 0,
+      operational_ixp_speed_mbps: 0,
+      declared_ixp_port_count: 0,
+      source_key: 'PEERINGDB',
+      fetched_at: FIXTURE_NOW,
+    },
+    energy: [],
+    context: [],
+    attributions: [networkAttributionByKey('PEERINGDB')],
+    notices: [FACILITY_NO_ENERGY_NOTICE],
+  },
 }
 
 export const networkLandingPoints = [

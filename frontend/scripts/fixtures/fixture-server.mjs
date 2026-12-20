@@ -3891,6 +3891,46 @@ async function handleApi(request, response, url) {
     return
   }
 
+  match = /^\/api\/infra\/v1\/network\/facilities\/([^/]+)$/.exec(path)
+  if (match && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'as_of is not supported for current data',
+      )
+      return
+    }
+    const rawId = decodeURIComponent(match[1])
+    if (!/^\d+$/.test(rawId)) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'facility id must be a positive integer',
+      )
+      return
+    }
+    const id = Number(rawId)
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'facility id must be a positive integer',
+      )
+      return
+    }
+    const detail = fixtures.networkFacilityDetails[id]
+    if (!detail) {
+      sendError(response, 404, 'not_found', 'facility not found')
+      return
+    }
+    sendJson(response, detail)
+    return
+  }
+
   if (path === '/api/infra/v1/network/ixps' && method === 'GET') {
     if (url.searchParams.has('as_of')) {
       sendError(response, 400, 'bad_request', 'as_of is not supported for current data')

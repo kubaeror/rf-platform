@@ -96,6 +96,19 @@ test.describe('visual baselines', () => {
     issues.expectClean()
   })
 
+  test('network facility detail baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/network?tab=facilities&facility=100')
+    await expect(
+      page
+        .getByTestId('facility-detail-panel')
+        .getByRole('heading', { name: 'Test Data Center A' }),
+    ).toBeVisible()
+    await capture(page, 'network-facility-detail')
+    issues.expectClean()
+  })
+
   test('network routing tab baseline', async ({ page }) => {
     await prepareFixturePage(page, { auth: true })
     const issues = watchPageIssues(page)

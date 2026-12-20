@@ -19,6 +19,7 @@ import {
   useNetworkCoverageAnalytics,
   useNetworkCoveragePacks,
   useNetworkFacilities,
+  useNetworkFacility,
   useNetworkIxpTraffic,
   useNetworkIxps,
   useNetworkLandings,
@@ -45,6 +46,7 @@ import {
   makeCoveragePacks,
   makeCoverageUnit,
   makeFacility,
+  makeFacilityDetail,
   makeIxp,
   makeIxpTrafficResponse,
   makeLanding,
@@ -263,6 +265,66 @@ describe('network query hooks', () => {
         queryKey: ['network', 'ixps', ixpParams],
       }),
     ).toBeDefined()
+  })
+
+  it('fetches one facility detail with the facility query key and guards invalid ids', async () => {
+    const client = createClient()
+    const requests: string[] = []
+    server.use(
+      http.get('/api/infra/v1/network/facilities/:id', ({ params }) => {
+        requests.push(String(params.id))
+        return HttpResponse.json(makeFacilityDetail())
+      }),
+    )
+
+    const { result } = renderHook(() => useNetworkFacility(100), {
+      wrapper: wrapperFor(client),
+    })
+
+    await waitFor(() => expect(result.current.data?.facility.id).toBe(100))
+    expect(requests).toEqual(['100'])
+    expect(
+      client.getQueryCache().find({
+        queryKey: ['network', 'facility', 100],
+      }),
+    ).toBeDefined()
+
+    const invalid = renderHook(() => useNetworkFacility(0), {
+      wrapper: wrapperFor(client),
+    })
+    const missing = renderHook(() => useNetworkFacility(null), {
+      wrapper: wrapperFor(client),
+    })
+    expect(invalid.result.current.fetchStatus).toBe('idle')
+    expect(missing.result.current.fetchStatus).toBe('idle')
+    expect(requests).toEqual(['100'])
+  })
+
+  it('propagates the request AbortSignal for facility detail when unmounted', async () => {
+    const client = createClient()
+    let observedSignal: AbortSignal | undefined
+    server.use(
+      http.get('/api/infra/v1/network/facilities/:id', async ({ request }) => {
+        observedSignal = request.signal
+        await new Promise<void>((resolve) => {
+          if (request.signal.aborted) {
+            resolve()
+            return
+          }
+          request.signal.addEventListener('abort', () => resolve(), {
+            once: true,
+          })
+        })
+        return HttpResponse.json(makeFacilityDetail())
+      }),
+    )
+
+    const { unmount } = renderHook(() => useNetworkFacility(100), {
+      wrapper: wrapperFor(client),
+    })
+    await waitFor(() => expect(observedSignal).toBeDefined())
+    unmount()
+    await waitFor(() => expect(observedSignal?.aborted).toBe(true))
   })
 
   it('fetches network analytics with the analytics query key and country filter', async () => {
