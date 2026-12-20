@@ -14,7 +14,7 @@ use axum::extract::{Path, Query, State};
 use axum::routing::get;
 
 use crate::AppState;
-use crate::db::network_facility_context::{self, FACILITY_METRICS};
+use crate::db::network_facility_context::{self, FACILITY_METRICS_LIST, facility_metrics_display};
 use crate::error::ApiError;
 use crate::models::{
     NetworkFacilityDepthAnalyticsQuery, NetworkFacilityDepthAnalyticsResponse,
@@ -23,25 +23,6 @@ use crate::models::{
 use crate::routes::normalize;
 
 use super::network_routes::{parse_country, reject_as_of};
-
-const FACILITY_METRIC_VALUES: [&str; 16] = [
-    "IT_POWER_KW",
-    "TOTAL_POWER_MW",
-    "ENERGY_KWH_YEAR",
-    "PUE",
-    "WUE_L_PER_KWH",
-    "ERF",
-    "REF",
-    "WATER_M3_YEAR",
-    "RACK_COUNT",
-    "OCCUPANCY_PCT",
-    "TIER",
-    "GRID_PROXIMITY",
-    "WATER_RISK",
-    "SOLAR_PVOUT",
-    "WIND_POWER_DENSITY",
-    "POWER_PLANT_PROXIMITY",
-];
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -60,11 +41,12 @@ fn parse_metric(value: Option<String>) -> Result<Option<String>, ApiError> {
         return Ok(None);
     };
     let canonical = value.to_ascii_uppercase();
-    if FACILITY_METRIC_VALUES.contains(&canonical.as_str()) {
+    if FACILITY_METRICS_LIST.contains(&canonical.as_str()) {
         Ok(Some(canonical))
     } else {
         Err(ApiError::bad_request(format!(
-            "metric must be one of {FACILITY_METRICS}"
+            "metric must be one of {}",
+            facility_metrics_display()
         )))
     }
 }

@@ -81,6 +81,18 @@ WORKER_SOURCE=cloudflare-radar DATABASE_URL="$OWNER_DATABASE_URL" \
   `LATENCY_MS`, `JITTER_MS`, `PACKET_LOSS_PCT`, `ANOMALY_INDEX`; timeseries
   `TRAFFIC_INDEX`, `OUTAGE_SIGNAL`; wartości skończone ≥0, `period_end >
   period_start`, jednostka z allowlisty. Tylko kraje `geo_countries.in_scope`;
+  aliasy odpowiedzi: `result` może być tablicą lub obiektem — dla outages
+  tablica jest pod `annotations`/`outages`/`events`, a dla metryk pod
+  `summary`/`rows`/`series`/`metrics`/`data`; parser akceptuje też aliasy pól
+  (`id`/`external_id`/`outage_id`, `country_code`/`countryCode`/`country` lub
+  pojedyncze `locations`, `entity_code`/`country_code`/`country`/`entity`,
+  `asn`/`entity`, `period_start`/`periodStart`/`start`,
+  `period_end`/`periodEnd`/`end`, `started_at`/`startDate`/`start_time`,
+  `ended_at`/`endDate`/`end_time`,
+  `detected_at`/`detectedDate`/`detected_time`/`created_at`/`createdAt`,
+  `city_code`/`cityCode`/`city`, `ixp_code`/`ixpCode`/`ixp`,
+  `source_url`/`url`/`link`, `title`/`description`/`name`). Do zapisu trafiają
+  wyłącznie kanoniczne kolumny allowlisty, bez raw i pól spoza reguł; tylko kraje `geo_countries.in_scope`;
   `city_id`/`ixp_id` wyłącznie po dokładnym rozpoznaniu kodu (inaczej NULL,
   bez geokodowania); ASN kraju rozwiązywany ze źródła lub aktywnego gated
   `network_asns`/`network_operators`.
@@ -141,9 +153,12 @@ network-ixp-traffic-import \
 Tryb katalogowy (`directory-csv`/`directory-json`) jest dozwolony wyłącznie
 dla `PCH_IXP_DIRECTORY`; pojedyncze źródło katalogu z oficjalnego eksportu
 `https://pch.net/api/ixp/directory/Active?format=csv` (bez scrapingu HTML).
-Bezpieczne kolumny: `id,ctry,cit,name,stat,date,prts,lat,lon,updt`
-(wymagane `id`,`name`,`ctry`); kolumny `URL`/`rank`/kontakty/`raw` i inne
-nieznane są ignorowane i nigdy nie zapisywane/echo-wane. Publiczne
+Bezpieczne kolumny wejściowe: `id,ctry,cit,name,stat,date,prts,lat,lon,updt`
+(wymagane `id`,`name`,`ctry`); `date` i `updt` są wyłącznie akceptowane jako
+bezpieczne kolumny nagłówka/allowlisty i nie są walidowane ani zapisywane
+(parsed-only/ignored), a `stat`,`prts`,`lat`,`lon` mapują się na status,
+licznik portów i opcjonalną lokalizację. Kolumny `URL`/`rank`/kontakty/`raw`
+i inne nieznane są ignorowane i nigdy nie zapisywane/echo-wane. Publiczne
 współrzędne trafiają do `location` tylko gdy obie są poprawne; w przeciwnym
 razie `location=NULL` z `CITY`/`UNKNOWN` (bez fabrykowania). Kraje spoza
 `geo_countries.in_scope` są pomijane; miasto rozwiązywane po nazwie+kraju
@@ -215,19 +230,17 @@ probe/URL. Atrybucja:
 ## Testy i weryfikacja
 
 ```bash
-cd backend
-sqlx migrate run
-cd ..
+(cd backend && sqlx migrate run)
 ./scripts/bootstrap-db-roles.sh && ./scripts/check-db-roles.sh
 ./scripts/check-source-catalog.sh
 
-cargo test -p worker-runtime --test cloudflare_radar --test network_ooni_import --test network_ixp_traffic_import
-cargo test -p worker-runtime --bin worker-runtime cloudflare_radar
-cargo test -p worker-runtime --bin network-ooni-import --bin network-ixp-traffic-import
+(cd backend && cargo test -p worker-runtime --test cloudflare_radar --test network_ooni_import --test network_ixp_traffic_import)
+(cd backend && cargo test -p worker-runtime --bin worker-runtime cloudflare_radar)
+(cd backend && cargo test -p worker-runtime --bin network-ooni-import --bin network-ixp-traffic-import)
 set -a; . ./.env; set +a
-cargo test -p worker-runtime --test cloudflare_radar --test network_ooni_import --test network_ixp_traffic_import -- --ignored --test-threads=1
-cargo test -p api-server --test network_outages_schema --test network_outages_api --test network_outages_gate -- --ignored
-cargo test -p api-server --test network_enrichment_tiles -- --ignored
+(cd backend && cargo test -p worker-runtime --test cloudflare_radar --test network_ooni_import --test network_ixp_traffic_import -- --ignored --test-threads=1)
+(cd backend && cargo test -p api-server --test network_outages_schema --test network_outages_api --test network_outages_gate -- --ignored)
+(cd backend && cargo test -p api-server --test network_enrichment_tiles -- --ignored)
 ./scripts/tests/check-worker-cache-policy.sh
 ```
 

@@ -801,13 +801,18 @@ fn optional_csv_field<'a>(
     columns.get(name).and_then(|index| record.get(*index))
 }
 
-pub fn parse_energy_csv(bytes: &[u8]) -> Result<(Vec<FacilityEnergyRow>, Vec<ImportIssue>)> {
-    let spec = CsvHeaderSpec {
-        allowed: &ENERGY_CSV_COLUMNS,
-        required: &ENERGY_CSV_COLUMNS,
-        label: "energy",
-    };
-    let (columns, header_len, records) = read_csv_records(bytes, &spec)?;
+type IndexedRows<T> = (Vec<(usize, T)>, Vec<ImportIssue>);
+
+fn strip_row_numbers<T>(rows: Vec<(usize, T)>) -> Vec<T> {
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
+fn parse_csv_rows<T>(
+    bytes: &[u8],
+    spec: &CsvHeaderSpec<'_>,
+    parse_record: impl Fn(&csv::StringRecord, &HashMap<String, usize>) -> RowResult<T>,
+) -> Result<IndexedRows<T>> {
+    let (columns, header_len, records) = read_csv_records(bytes, spec)?;
     let mut rows = Vec::new();
     let mut issues = Vec::new();
     for (index, record) in records.into_iter().enumerate() {
@@ -815,11 +820,8 @@ pub fn parse_energy_csv(bytes: &[u8]) -> Result<(Vec<FacilityEnergyRow>, Vec<Imp
         let record = match record {
             Ok(record) => record,
             Err(()) => {
-                issues.push(issue(
-                    Some(row_number),
-                    "invalid_csv_row",
-                    "malformed energy CSV row",
-                ));
+                let message = format!("malformed {} CSV row", spec.label);
+                issues.push(issue(Some(row_number), "invalid_csv_row", &message));
                 continue;
             }
         };
@@ -831,20 +833,54 @@ pub fn parse_energy_csv(bytes: &[u8]) -> Result<(Vec<FacilityEnergyRow>, Vec<Imp
             ));
             continue;
         }
-        match build_energy_row(
-            csv_field(&record, &columns, "facility_ref"),
-            csv_field(&record, &columns, "metric"),
-            csv_field(&record, &columns, "value"),
-            csv_field(&record, &columns, "unit"),
-            csv_field(&record, &columns, "period_year"),
-            csv_field(&record, &columns, "provenance"),
-            Some(csv_field(&record, &columns, "source_url")),
-        ) {
-            Ok(row) => rows.push(row),
+        match parse_record(&record, &columns) {
+            Ok(row) => rows.push((row_number, row)),
             Err((code, message)) => issues.push(issue(Some(row_number), code, message)),
         }
     }
     Ok((rows, issues))
+}
+
+fn parse_json_rows<T>(
+    bytes: &[u8],
+    label: &str,
+    parse_row: impl Fn(&Value) -> Result<RowResult<T>>,
+) -> Result<IndexedRows<T>> {
+    let values = json_rows(bytes, label)?;
+    let mut rows = Vec::new();
+    let mut issues = Vec::new();
+    for (index, value) in values.iter().enumerate() {
+        let row_number = index + 1;
+        match parse_row(value)? {
+            Ok(row) => rows.push((row_number, row)),
+            Err((code, message)) => issues.push(issue(Some(row_number), code, message)),
+        }
+    }
+    Ok((rows, issues))
+}
+
+fn parse_energy_csv_indexed(bytes: &[u8]) -> Result<IndexedRows<FacilityEnergyRow>> {
+    let spec = CsvHeaderSpec {
+        allowed: &ENERGY_CSV_COLUMNS,
+        required: &ENERGY_CSV_COLUMNS,
+        label: "energy",
+    };
+    parse_csv_rows(bytes, &spec, |record, columns| {
+        build_energy_row(
+            csv_field(record, columns, "facility_ref"),
+            csv_field(record, columns, "metric"),
+            csv_field(record, columns, "value"),
+            csv_field(record, columns, "unit"),
+            csv_field(record, columns, "period_year"),
+            csv_field(record, columns, "provenance"),
+            Some(csv_field(record, columns, "source_url")),
+        )
+    })
+}
+
+pub fn parse_energy_csv(bytes: &[u8]) -> Result<(Vec<FacilityEnergyRow>, Vec<ImportIssue>)> {
+    let (rows, issues) = parse_energy_csv_indexed(bytes)?;
+    Ok((strip_row_numbers(rows), issues))
 }
 
 fn json_scalar_to_string(value: &Value) -> Option<String> {
@@ -951,63 +987,36 @@ fn parse_energy_json_row(value: &Value) -> Result<RowResult<FacilityEnergyRow>> 
     Ok(parsed)
 }
 
-pub fn parse_energy_json(bytes: &[u8]) -> Result<(Vec<FacilityEnergyRow>, Vec<ImportIssue>)> {
-    let rows = json_rows(bytes, "energy")?;
-    let mut parsed_rows = Vec::new();
-    let mut issues = Vec::new();
-    for (index, value) in rows.iter().enumerate() {
-        let row_number = index + 1;
-        match parse_energy_json_row(value)? {
-            Ok(row) => parsed_rows.push(row),
-            Err((code, message)) => issues.push(issue(Some(row_number), code, message)),
-        }
-    }
-    Ok((parsed_rows, issues))
+fn parse_energy_json_indexed(bytes: &[u8]) -> Result<IndexedRows<FacilityEnergyRow>> {
+    parse_json_rows(bytes, "energy", parse_energy_json_row)
 }
 
-pub fn parse_context_csv(bytes: &[u8]) -> Result<(Vec<FacilityContextRow>, Vec<ImportIssue>)> {
+pub fn parse_energy_json(bytes: &[u8]) -> Result<(Vec<FacilityEnergyRow>, Vec<ImportIssue>)> {
+    let (rows, issues) = parse_energy_json_indexed(bytes)?;
+    Ok((strip_row_numbers(rows), issues))
+}
+
+fn parse_context_csv_indexed(bytes: &[u8]) -> Result<IndexedRows<FacilityContextRow>> {
     let spec = CsvHeaderSpec {
         allowed: &CONTEXT_CSV_COLUMNS,
         required: &CONTEXT_CSV_COLUMNS,
         label: "context",
     };
-    let (columns, header_len, records) = read_csv_records(bytes, &spec)?;
-    let mut rows = Vec::new();
-    let mut issues = Vec::new();
-    for (index, record) in records.into_iter().enumerate() {
-        let row_number = index + 2;
-        let record = match record {
-            Ok(record) => record,
-            Err(()) => {
-                issues.push(issue(
-                    Some(row_number),
-                    "invalid_csv_row",
-                    "malformed context CSV row",
-                ));
-                continue;
-            }
-        };
-        if record.len() != header_len {
-            issues.push(issue(
-                Some(row_number),
-                "invalid_csv_row",
-                "CSV row must contain exactly the contract columns",
-            ));
-            continue;
-        }
-        match build_context_row(
-            csv_field(&record, &columns, "facility_ref"),
-            csv_field(&record, &columns, "context_type"),
-            csv_field(&record, &columns, "value"),
-            csv_field(&record, &columns, "unit"),
-            Some(csv_field(&record, &columns, "period_year")),
-            csv_field(&record, &columns, "provenance"),
-        ) {
-            Ok(row) => rows.push(row),
-            Err((code, message)) => issues.push(issue(Some(row_number), code, message)),
-        }
-    }
-    Ok((rows, issues))
+    parse_csv_rows(bytes, &spec, |record, columns| {
+        build_context_row(
+            csv_field(record, columns, "facility_ref"),
+            csv_field(record, columns, "context_type"),
+            csv_field(record, columns, "value"),
+            csv_field(record, columns, "unit"),
+            Some(csv_field(record, columns, "period_year")),
+            csv_field(record, columns, "provenance"),
+        )
+    })
+}
+
+pub fn parse_context_csv(bytes: &[u8]) -> Result<(Vec<FacilityContextRow>, Vec<ImportIssue>)> {
+    let (rows, issues) = parse_context_csv_indexed(bytes)?;
+    Ok((strip_row_numbers(rows), issues))
 }
 
 fn parse_context_json_row(value: &Value) -> Result<RowResult<FacilityContextRow>> {
@@ -1039,61 +1048,34 @@ fn parse_context_json_row(value: &Value) -> Result<RowResult<FacilityContextRow>
     Ok(parsed)
 }
 
-pub fn parse_context_json(bytes: &[u8]) -> Result<(Vec<FacilityContextRow>, Vec<ImportIssue>)> {
-    let rows = json_rows(bytes, "context")?;
-    let mut parsed_rows = Vec::new();
-    let mut issues = Vec::new();
-    for (index, value) in rows.iter().enumerate() {
-        let row_number = index + 1;
-        match parse_context_json_row(value)? {
-            Ok(row) => parsed_rows.push(row),
-            Err((code, message)) => issues.push(issue(Some(row_number), code, message)),
-        }
-    }
-    Ok((parsed_rows, issues))
+fn parse_context_json_indexed(bytes: &[u8]) -> Result<IndexedRows<FacilityContextRow>> {
+    parse_json_rows(bytes, "context", parse_context_json_row)
 }
 
-pub fn parse_grid_csv(bytes: &[u8]) -> Result<(Vec<FacilityContextRow>, Vec<ImportIssue>)> {
+pub fn parse_context_json(bytes: &[u8]) -> Result<(Vec<FacilityContextRow>, Vec<ImportIssue>)> {
+    let (rows, issues) = parse_context_json_indexed(bytes)?;
+    Ok((strip_row_numbers(rows), issues))
+}
+
+fn parse_grid_csv_indexed(bytes: &[u8]) -> Result<IndexedRows<FacilityContextRow>> {
     let spec = CsvHeaderSpec {
         allowed: &GRID_CSV_COLUMNS,
         required: &GRID_REQUIRED_COLUMNS,
         label: "grid",
     };
-    let (columns, header_len, records) = read_csv_records(bytes, &spec)?;
-    let mut rows = Vec::new();
-    let mut issues = Vec::new();
-    for (index, record) in records.into_iter().enumerate() {
-        let row_number = index + 2;
-        let record = match record {
-            Ok(record) => record,
-            Err(()) => {
-                issues.push(issue(
-                    Some(row_number),
-                    "invalid_csv_row",
-                    "malformed grid CSV row",
-                ));
-                continue;
-            }
-        };
-        if record.len() != header_len {
-            issues.push(issue(
-                Some(row_number),
-                "invalid_csv_row",
-                "CSV row must contain exactly the contract columns",
-            ));
-            continue;
-        }
-        match build_grid_row(
-            csv_field(&record, &columns, "facility_ref"),
-            csv_field(&record, &columns, "distance_km"),
-            optional_csv_field(&record, &columns, "max_voltage_kv"),
-            optional_csv_field(&record, &columns, "period_year"),
-        ) {
-            Ok(row) => rows.push(row),
-            Err((code, message)) => issues.push(issue(Some(row_number), code, message)),
-        }
-    }
-    Ok((rows, issues))
+    parse_csv_rows(bytes, &spec, |record, columns| {
+        build_grid_row(
+            csv_field(record, columns, "facility_ref"),
+            csv_field(record, columns, "distance_km"),
+            optional_csv_field(record, columns, "max_voltage_kv"),
+            optional_csv_field(record, columns, "period_year"),
+        )
+    })
+}
+
+pub fn parse_grid_csv(bytes: &[u8]) -> Result<(Vec<FacilityContextRow>, Vec<ImportIssue>)> {
+    let (rows, issues) = parse_grid_csv_indexed(bytes)?;
+    Ok((strip_row_numbers(rows), issues))
 }
 
 fn parse_grid_json_row(value: &Value) -> Result<RowResult<FacilityContextRow>> {
@@ -1127,60 +1109,33 @@ fn parse_grid_json_row(value: &Value) -> Result<RowResult<FacilityContextRow>> {
     Ok(parsed)
 }
 
-pub fn parse_grid_json(bytes: &[u8]) -> Result<(Vec<FacilityContextRow>, Vec<ImportIssue>)> {
-    let rows = json_rows(bytes, "grid")?;
-    let mut parsed_rows = Vec::new();
-    let mut issues = Vec::new();
-    for (index, value) in rows.iter().enumerate() {
-        let row_number = index + 1;
-        match parse_grid_json_row(value)? {
-            Ok(row) => parsed_rows.push(row),
-            Err((code, message)) => issues.push(issue(Some(row_number), code, message)),
-        }
-    }
-    Ok((parsed_rows, issues))
+fn parse_grid_json_indexed(bytes: &[u8]) -> Result<IndexedRows<FacilityContextRow>> {
+    parse_json_rows(bytes, "grid", parse_grid_json_row)
 }
 
-pub fn parse_power_plant_csv(bytes: &[u8]) -> Result<(Vec<FacilityContextRow>, Vec<ImportIssue>)> {
+pub fn parse_grid_json(bytes: &[u8]) -> Result<(Vec<FacilityContextRow>, Vec<ImportIssue>)> {
+    let (rows, issues) = parse_grid_json_indexed(bytes)?;
+    Ok((strip_row_numbers(rows), issues))
+}
+
+fn parse_power_plant_csv_indexed(bytes: &[u8]) -> Result<IndexedRows<FacilityContextRow>> {
     let spec = CsvHeaderSpec {
         allowed: &POWER_PLANT_CSV_COLUMNS,
         required: &POWER_PLANT_REQUIRED_COLUMNS,
         label: "power-plant",
     };
-    let (columns, header_len, records) = read_csv_records(bytes, &spec)?;
-    let mut rows = Vec::new();
-    let mut issues = Vec::new();
-    for (index, record) in records.into_iter().enumerate() {
-        let row_number = index + 2;
-        let record = match record {
-            Ok(record) => record,
-            Err(()) => {
-                issues.push(issue(
-                    Some(row_number),
-                    "invalid_csv_row",
-                    "malformed power-plant CSV row",
-                ));
-                continue;
-            }
-        };
-        if record.len() != header_len {
-            issues.push(issue(
-                Some(row_number),
-                "invalid_csv_row",
-                "CSV row must contain exactly the contract columns",
-            ));
-            continue;
-        }
-        match build_power_plant_row(
-            csv_field(&record, &columns, "facility_ref"),
-            csv_field(&record, &columns, "distance_km"),
-            optional_csv_field(&record, &columns, "period_year"),
-        ) {
-            Ok(row) => rows.push(row),
-            Err((code, message)) => issues.push(issue(Some(row_number), code, message)),
-        }
-    }
-    Ok((rows, issues))
+    parse_csv_rows(bytes, &spec, |record, columns| {
+        build_power_plant_row(
+            csv_field(record, columns, "facility_ref"),
+            csv_field(record, columns, "distance_km"),
+            optional_csv_field(record, columns, "period_year"),
+        )
+    })
+}
+
+pub fn parse_power_plant_csv(bytes: &[u8]) -> Result<(Vec<FacilityContextRow>, Vec<ImportIssue>)> {
+    let (rows, issues) = parse_power_plant_csv_indexed(bytes)?;
+    Ok((strip_row_numbers(rows), issues))
 }
 
 fn parse_power_plant_json_row(value: &Value) -> Result<RowResult<FacilityContextRow>> {
@@ -1205,18 +1160,13 @@ fn parse_power_plant_json_row(value: &Value) -> Result<RowResult<FacilityContext
     Ok(parsed)
 }
 
+fn parse_power_plant_json_indexed(bytes: &[u8]) -> Result<IndexedRows<FacilityContextRow>> {
+    parse_json_rows(bytes, "power-plant", parse_power_plant_json_row)
+}
+
 pub fn parse_power_plant_json(bytes: &[u8]) -> Result<(Vec<FacilityContextRow>, Vec<ImportIssue>)> {
-    let rows = json_rows(bytes, "power-plant")?;
-    let mut parsed_rows = Vec::new();
-    let mut issues = Vec::new();
-    for (index, value) in rows.iter().enumerate() {
-        let row_number = index + 1;
-        match parse_power_plant_json_row(value)? {
-            Ok(row) => parsed_rows.push(row),
-            Err((code, message)) => issues.push(issue(Some(row_number), code, message)),
-        }
-    }
-    Ok((parsed_rows, issues))
+    let (rows, issues) = parse_power_plant_json_indexed(bytes)?;
+    Ok((strip_row_numbers(rows), issues))
 }
 
 fn csv_header_has_column(bytes: &[u8], column: &str) -> bool {
@@ -1255,36 +1205,36 @@ fn context_uses_dedicated_fields(format: FacilityContextFormat, bytes: &[u8]) ->
     }
 }
 
-fn parse_energy_input(
+fn parse_energy_input_indexed(
     format: FacilityContextFormat,
     bytes: &[u8],
-) -> Result<(Vec<FacilityEnergyRow>, Vec<ImportIssue>)> {
+) -> Result<IndexedRows<FacilityEnergyRow>> {
     match format {
-        FacilityContextFormat::Csv => parse_energy_csv(bytes),
-        FacilityContextFormat::Json => parse_energy_json(bytes),
+        FacilityContextFormat::Csv => parse_energy_csv_indexed(bytes),
+        FacilityContextFormat::Json => parse_energy_json_indexed(bytes),
     }
 }
 
-fn parse_context_input(
+fn parse_context_input_indexed(
     kind: FacilityContextKind,
     format: FacilityContextFormat,
     bytes: &[u8],
-) -> Result<(Vec<FacilityContextRow>, Vec<ImportIssue>)> {
+) -> Result<IndexedRows<FacilityContextRow>> {
     match kind {
         FacilityContextKind::Energy => bail!("kind energy must use the energy parser"),
         FacilityContextKind::Grid if context_uses_dedicated_fields(format, bytes) => match format {
-            FacilityContextFormat::Csv => parse_grid_csv(bytes),
-            FacilityContextFormat::Json => parse_grid_json(bytes),
+            FacilityContextFormat::Csv => parse_grid_csv_indexed(bytes),
+            FacilityContextFormat::Json => parse_grid_json_indexed(bytes),
         },
         FacilityContextKind::PowerPlant if context_uses_dedicated_fields(format, bytes) => {
             match format {
-                FacilityContextFormat::Csv => parse_power_plant_csv(bytes),
-                FacilityContextFormat::Json => parse_power_plant_json(bytes),
+                FacilityContextFormat::Csv => parse_power_plant_csv_indexed(bytes),
+                FacilityContextFormat::Json => parse_power_plant_json_indexed(bytes),
             }
         }
         _ => match format {
-            FacilityContextFormat::Csv => parse_context_csv(bytes),
-            FacilityContextFormat::Json => parse_context_json(bytes),
+            FacilityContextFormat::Csv => parse_context_csv_indexed(bytes),
+            FacilityContextFormat::Json => parse_context_json_indexed(bytes),
         },
     }
 }
@@ -1295,11 +1245,23 @@ pub fn parse_facility_context_input(
     bytes: &[u8],
 ) -> Result<ParsedFacilityContextRows> {
     if kind == FacilityContextKind::Energy {
-        let (rows, issues) = parse_energy_input(format, bytes)?;
-        Ok(ParsedFacilityContextRows::Energy(rows, issues))
+        let (rows, issues) = parse_energy_input_indexed(format, bytes)?;
+        Ok(ParsedFacilityContextRows::Energy(
+            strip_row_numbers(rows),
+            issues,
+        ))
     } else {
-        let (rows, issues) = parse_context_input(kind, format, bytes)?;
-        Ok(ParsedFacilityContextRows::Context(rows, issues))
+        let (rows, mut issues) = parse_context_input_indexed(kind, format, bytes)?;
+        let mut accepted = Vec::new();
+        for (row_number, row) in rows {
+            match apply_kind_to_context_row(kind, &row) {
+                Ok(normalized) => accepted.push(normalized),
+                Err((code, message)) => {
+                    issues.push(issue(Some(row_number), code, message));
+                }
+            }
+        }
+        Ok(ParsedFacilityContextRows::Context(accepted, issues))
     }
 }
 
@@ -1427,6 +1389,14 @@ async fn audit_import_run(
     Ok(())
 }
 
+/// Imports one facility-energy snapshot for `options.source_key`.
+///
+/// The input is treated as a snapshot: when every row is accepted, rows for
+/// this source omitted from the file are soft-deleted (`deactivated`). A mixed
+/// snapshot containing any rejected rows is treated as partial: accepted rows
+/// are upserted, rejected rows are reported with their original input row
+/// numbers, and existing rows are NOT soft-deleted to avoid destructive data
+/// loss from an invalid file.
 pub async fn import_energy(
     pool: &PgPool,
     options: FacilityContextImportOptions<'_>,
@@ -1439,14 +1409,13 @@ pub async fn import_energy(
         bail!("dataset_name must not be empty");
     }
     check_facility_context_import_source(pool, options.kind, options.source_key).await?;
-    let (rows, mut issues) = parse_energy_input(options.format, bytes)?;
+    let (rows, mut issues) = parse_energy_input_indexed(options.format, bytes)?;
 
     let mut tx = pool.begin().await?;
     let mut accepted_rows: Vec<(i64, FacilityEnergyRow)> = Vec::new();
     let mut seen: HashSet<(String, i64, String, i16)> = HashSet::new();
     let mut skipped = 0_usize;
-    for (index, row) in rows.iter().enumerate() {
-        let row_number = index + 1;
+    for &(row_number, ref row) in &rows {
         let normalized = match validate_energy_row(row) {
             Ok(row) => row,
             Err((code, message)) => {
@@ -1549,16 +1518,20 @@ pub async fn import_energy(
         .await?;
     }
 
-    let deactivated = sqlx::query(
-        "UPDATE network_facility_energy
-         SET active = false, updated_at = now()
-         WHERE source_key = $1 AND active AND fetched_at < $2",
-    )
-    .bind(options.source_key)
-    .bind(run_started_at)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected() as usize;
+    let deactivated = if rejected == 0 {
+        sqlx::query(
+            "UPDATE network_facility_energy
+             SET active = false, updated_at = now()
+             WHERE source_key = $1 AND active AND fetched_at < $2",
+        )
+        .bind(options.source_key)
+        .bind(run_started_at)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected() as usize
+    } else {
+        0
+    };
     summary.deactivated = deactivated;
 
     let record_counts = json!({
@@ -1580,6 +1553,12 @@ pub async fn import_energy(
     Ok(summary)
 }
 
+/// Imports one facility contextual-layer snapshot for `options.source_key` and
+/// `options.kind`. Soft-delete semantics match `import_energy`: omitted rows
+/// are deactivated only for a clean snapshot with no rejected rows; a mixed
+/// snapshot upserts accepted rows and preserves existing rows to avoid
+/// destructive partial deletion. Rejected rows keep their original CSV/JSON
+/// row numbers in the returned issues.
 pub async fn import_context(
     pool: &PgPool,
     options: FacilityContextImportOptions<'_>,
@@ -1596,14 +1575,13 @@ pub async fn import_context(
         .kind
         .context_type()
         .ok_or_else(|| anyhow!("context kind is required"))?;
-    let (rows, mut issues) = parse_context_input(options.kind, options.format, bytes)?;
+    let (rows, mut issues) = parse_context_input_indexed(options.kind, options.format, bytes)?;
 
     let mut tx = pool.begin().await?;
     let mut accepted_rows: Vec<(i64, FacilityContextRow)> = Vec::new();
     let mut seen: HashSet<(String, i64, String, Option<i16>)> = HashSet::new();
     let mut skipped = 0_usize;
-    for (index, row) in rows.iter().enumerate() {
-        let row_number = index + 1;
+    for &(row_number, ref row) in &rows {
         let normalized = match apply_kind_to_context_row(options.kind, row) {
             Ok(row) => row,
             Err((code, message)) => {
@@ -1705,18 +1683,22 @@ pub async fn import_context(
         .await?;
     }
 
-    let deactivated = sqlx::query(
-        "UPDATE network_facility_context
-         SET active = false, updated_at = now()
-         WHERE source_key = $1 AND context_type = $2
-           AND active AND fetched_at < $3",
-    )
-    .bind(options.source_key)
-    .bind(context_type)
-    .bind(run_started_at)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected() as usize;
+    let deactivated = if rejected == 0 {
+        sqlx::query(
+            "UPDATE network_facility_context
+             SET active = false, updated_at = now()
+             WHERE source_key = $1 AND context_type = $2
+               AND active AND fetched_at < $3",
+        )
+        .bind(options.source_key)
+        .bind(context_type)
+        .bind(run_started_at)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected() as usize
+    } else {
+        0
+    };
     summary.deactivated = deactivated;
 
     let record_counts = json!({

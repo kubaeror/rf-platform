@@ -144,6 +144,16 @@ export interface MapAttributionEntry {
   links?: readonly MapAttributionLink[]
 }
 
+function joinLayerParts(parts: readonly string[]): string {
+  if (parts.length <= 1) {
+    return parts[0] ?? ''
+  }
+  if (parts.length === 2) {
+    return `${parts[0]} i ${parts[1]}`
+  }
+  return `${parts.slice(0, -1).join(', ')} i ${parts[parts.length - 1]}`
+}
+
 /**
  * Build the compact attribution/legal-link entries for the layers currently
  * visible on the map. Detailed legends and colour keys stay in LayerManager.
@@ -542,16 +552,27 @@ export function activeMapAttributions(
     })
   }
 
+  const fiberRoutesActive = filters.showFiberRoutes
+  const submarineCablesActive = filters.showSubmarineCables
+  const submarineLandingsActive = filters.showSubmarineLandings
   const routeLayersActive =
-    filters.showFiberRoutes ||
-    filters.showSubmarineCables ||
-    filters.showSubmarineLandings
+    fiberRoutesActive || submarineCablesActive || submarineLandingsActive
 
   if (current && routeLayersActive) {
+    const osmLayerParts: string[] = []
+    if (fiberRoutesActive) {
+      osmLayerParts.push('trasy światłowodowe')
+    }
+    if (submarineCablesActive) {
+      osmLayerParts.push('kable podmorskie')
+    }
+    if (submarineLandingsActive) {
+      osmLayerParts.push('punkty lądowania')
+    }
     push({
       id: 'network-routes-osm',
       title: 'OpenStreetMap',
-      text: `${ROUTE_OSM_ATTRIBUTION} — trasy światłowodowe i punkty lądowania.`,
+      text: `${ROUTE_OSM_ATTRIBUTION} — ${joinLayerParts(osmLayerParts)}.`,
       license: 'ODbL',
       links: [
         {
@@ -560,6 +581,10 @@ export function activeMapAttributions(
         },
       ],
     })
+  }
+
+  // EMODnet Human Activities imports submarine cable routes only.
+  if (current && submarineCablesActive) {
     push({
       id: 'network-routes-emodnet',
       title: 'EMODnet Human Activities',
@@ -572,6 +597,10 @@ export function activeMapAttributions(
         },
       ],
     })
+  }
+
+  // Wikidata supplies optional metadata for both route kinds and landings.
+  if (current && routeLayersActive) {
     push({
       id: 'network-routes-wikidata',
       title: 'Wikidata',
@@ -584,11 +613,19 @@ export function activeMapAttributions(
         },
       ],
     })
+  }
+
+  // OPEN_FIBRE_DATA is a pending fibre-route source; show its note for that layer.
+  if (current && fiberRoutesActive) {
     push({
       id: 'network-routes-open-fibre-data',
-      title: 'OPEN_FIBRE_DATA',
+      title: 'Open Fibre Data Standard',
       text: OPEN_FIBRE_DATA_ATTRIBUTION_NOTE,
     })
+  }
+
+  // HELCOM HOLAS 3 contributes Baltic submarine cables only.
+  if (current && submarineCablesActive) {
     push({
       id: 'network-routes-helcom',
       title: 'HELCOM HOLAS 3',

@@ -1717,7 +1717,7 @@ fn current_network_city_boundaries_sql() -> String {
     let city_approx = approximate_clause("CITY", "city.id");
     tile_sql!(format!(
         "features AS ( \
-        SELECT b.id AS boundary_id, b.city_id, b.name, \
+        SELECT b.id AS boundary_id, b.city_id AS city_id, b.name, \
                b.country_code::text AS country_code, b.boundary_type, b.source_key, \
                ST_AsMVTGeom( \
                    ST_Transform( \
@@ -1852,6 +1852,7 @@ fn current_network_cities_sql() -> String {
     let ixp_visible = visible_clause("IXP", "ix.id");
     let f_city_resolved = resolved_target_sql("CITY", "f.city_id");
     let ix_city_resolved = resolved_target_sql("CITY", "ix.city_id");
+    let member_ixp_resolved = resolved_target_sql("IXP", "m.ixp_id");
     tile_sql!(format!(
         "features AS ( \
                 SELECT c.id AS city_id, c.name, \
@@ -1871,7 +1872,7 @@ fn current_network_cities_sql() -> String {
                         FROM network_ixps ix \
                         JOIN source_catalog isc ON isc.key = ix.source_key \
                          AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL)) \
-                        JOIN network_ixp_members m ON m.ixp_id = ix.id AND m.active \
+                        JOIN network_ixp_members m ON {member_ixp_resolved} = ix.id AND m.active \
                         JOIN source_catalog msc ON msc.key = m.source_key \
                          AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL)) \
                         WHERE {ix_city_resolved} = c.id AND ix.active AND {ixp_visible}) AS declared_ixp_speed_mbps, \
@@ -1900,7 +1901,8 @@ fn current_network_cities_sql() -> String {
         facility_visible = facility_visible,
         ixp_visible = ixp_visible,
         f_city_resolved = f_city_resolved,
-        ix_city_resolved = ix_city_resolved
+        ix_city_resolved = ix_city_resolved,
+        member_ixp_resolved = member_ixp_resolved,
     ))
 }
 
@@ -1912,6 +1914,7 @@ fn current_network_facilities_sql() -> String {
     let operator_resolved = resolved_target_sql("OPERATOR", "f.operator_id");
     let operator_visible = visible_clause("OPERATOR", "op.id");
     let ixp_visible = visible_clause("IXP", "ix.id");
+    let member_ixp_resolved = resolved_target_sql("IXP", "m.ixp_id");
     tile_sql!(format!(
         "features AS ( \
                 SELECT f.id AS facility_id, f.name, \
@@ -1963,7 +1966,7 @@ fn current_network_facilities_sql() -> String {
                      AND {ixp_visible} \
                     JOIN source_catalog isc ON isc.key = ix.source_key \
                      AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL)) \
-                    JOIN network_ixp_members m ON m.ixp_id = ix.id AND m.active \
+                    JOIN network_ixp_members m ON {member_ixp_resolved} = ix.id AND m.active \
                     JOIN source_catalog msc ON msc.key = m.source_key \
                      AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL)) \
                     WHERE ixf.facility_id = f.id AND ixf.active \
@@ -1983,7 +1986,8 @@ fn current_network_facilities_sql() -> String {
         city_visible = city_visible,
         operator_resolved = operator_resolved,
         operator_visible = operator_visible,
-        ixp_visible = ixp_visible
+        ixp_visible = ixp_visible,
+        member_ixp_resolved = member_ixp_resolved,
     ))
 }
 
@@ -1995,6 +1999,7 @@ fn current_network_ixps_sql() -> String {
     let city_approx = approximate_clause("CITY", "c.id");
     let operator_resolved = resolved_target_sql("OPERATOR", "i.operator_id");
     let operator_visible = visible_clause("OPERATOR", "op.id");
+    let member_ixp_resolved = resolved_target_sql("IXP", "m.ixp_id");
     let derived_location = format!(
         "CASE WHEN i.location IS NULL AND {city_approx} THEN NULL \
          ELSE COALESCE(i.location, c.location) END"
@@ -2050,7 +2055,7 @@ fn current_network_ixps_sql() -> String {
                     FROM network_ixp_members m \
                     JOIN source_catalog msc ON msc.key = m.source_key \
                      AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL)) \
-                    WHERE m.ixp_id = i.id AND m.active \
+                    WHERE {member_ixp_resolved} = i.id AND m.active \
                 ) agg ON true \
                 CROSS JOIN bounds \
                 WHERE i.active \
@@ -2070,6 +2075,7 @@ fn current_network_ixps_sql() -> String {
         city_approx = city_approx,
         operator_resolved = operator_resolved,
         operator_visible = operator_visible,
+        member_ixp_resolved = member_ixp_resolved,
         derived_location = derived_location
     ))
 }

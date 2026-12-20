@@ -713,6 +713,46 @@ describe('NetworkPage', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
+  it('clears the open facility detail when switching tabs', async () => {
+    const { router } = renderApp({
+      route: '/network?tab=facilities&country=PL&facility=100',
+    })
+
+    expect(
+      await screen.findByRole('heading', { name: 'Test Data Center A' }),
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('facility-detail-panel')).toBeInTheDocument()
+
+    const citiesTab = screen.getByRole('tab', {
+      name: 'Miasta',
+      hidden: true,
+    })
+    fireEvent.mouseDown(citiesTab, { button: 0 })
+    fireEvent.click(citiesTab)
+    await waitFor(() => {
+      const params = new URLSearchParams(router.state.location.search)
+      expect(params.get('facility')).toBeNull()
+      expect(params.get('tab')).toBeNull()
+      expect(params.get('country')).toBe('PL')
+    })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(
+      await screen.findAllByTestId('network-city-row'),
+    ).toHaveLength(2)
+  })
+
+  it('shows friendly city source labels and documents filter scope', async () => {
+    renderApp({ route: '/network' })
+    const row = (await screen.findAllByTestId('network-city-row'))[0]!
+    expect(within(row).getByText('GeoNames')).toBeInTheDocument()
+    expect(within(row).getByText('OpenStreetMap')).toBeInTheDocument()
+    expect(within(row).getByText('PeeringDB')).toBeInTheDocument()
+    expect(within(row).queryByText('GEONAMES')).not.toBeInTheDocument()
+    expect(
+      screen.getByTestId('network-filter-scope-note'),
+    ).toHaveTextContent(/operatora/i)
+  })
+
   it('renders analytics and sources tabs including the pending FUTURE_SOURCE note', async () => {
     const user = userEvent.setup()
     renderApp({ route: '/network' })

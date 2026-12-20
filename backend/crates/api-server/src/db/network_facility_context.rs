@@ -23,13 +23,34 @@ use crate::models::{
     NetworkFacilityMetricStats, NetworkFacilitySourceStats, RouteAttribution,
 };
 
-/// Accepted energy metric values for the detail/analytics contract.
-pub const FACILITY_ENERGY_METRICS: &str = "IT_POWER_KW, TOTAL_POWER_MW, ENERGY_KWH_YEAR, PUE, WUE_L_PER_KWH, ERF, REF, WATER_M3_YEAR, RACK_COUNT, OCCUPANCY_PCT, TIER";
-/// Accepted context type values for the detail/analytics contract.
-pub const FACILITY_CONTEXT_TYPES: &str =
-    "GRID_PROXIMITY, WATER_RISK, SOLAR_PVOUT, WIND_POWER_DENSITY, POWER_PLANT_PROXIMITY";
-/// Union allowlist accepted by the facility-depth analytics `metric` filter.
-pub const FACILITY_METRICS: &str = "IT_POWER_KW, TOTAL_POWER_MW, ENERGY_KWH_YEAR, PUE, WUE_L_PER_KWH, ERF, REF, WATER_M3_YEAR, RACK_COUNT, OCCUPANCY_PCT, TIER, GRID_PROXIMITY, WATER_RISK, SOLAR_PVOUT, WIND_POWER_DENSITY, POWER_PLANT_PROXIMITY";
+/// Canonical union allowlist accepted by the facility-depth analytics
+/// `metric` filter: energy metrics first (first 11 entries), then context
+/// types (remaining 5 entries). Validation and error text both derive from
+/// this single list.
+pub const FACILITY_METRICS_LIST: [&str; 16] = [
+    "IT_POWER_KW",
+    "TOTAL_POWER_MW",
+    "ENERGY_KWH_YEAR",
+    "PUE",
+    "WUE_L_PER_KWH",
+    "ERF",
+    "REF",
+    "WATER_M3_YEAR",
+    "RACK_COUNT",
+    "OCCUPANCY_PCT",
+    "TIER",
+    "GRID_PROXIMITY",
+    "WATER_RISK",
+    "SOLAR_PVOUT",
+    "WIND_POWER_DENSITY",
+    "POWER_PLANT_PROXIMITY",
+];
+
+/// Comma-separated display text for the facility metric allowlist, derived
+/// from [`FACILITY_METRICS_LIST`].
+pub fn facility_metrics_display() -> String {
+    FACILITY_METRICS_LIST.join(", ")
+}
 
 pub const ENERGY_EMPTY_NOTICE: &str = "Brak danych energii/PUE — nie szacujemy.";
 pub const OSM_GRID_NOTICE: &str =
@@ -39,162 +60,99 @@ pub const WRI_POWER_PLANT_NOTICE: &str = "Odległość do najbliższej elektrown
 const MAX_ENERGY_ROWS: i64 = 100;
 const MAX_CONTEXT_ROWS: i64 = 50;
 
-const CONSENT_GATE_FACILITY: &str = r#"
-    AND (
-        NOT fsc.consent_required
-        OR (
-            fsc.consent_reference IS NOT NULL
-            AND btrim(fsc.consent_reference) <> ''
-            AND fsc.consent_date IS NOT NULL
-        )
+/// Shared source-catalog gate clause for an aliased `source_catalog` row:
+/// enabled + approved + written consent evidence when required.
+fn source_gate_clause(alias: &str) -> String {
+    format!(
+        "{alias}.enabled AND {alias}.license_status = 'approved' AND (NOT {alias}.consent_required OR ({alias}.consent_reference IS NOT NULL AND btrim({alias}.consent_reference) <> '' AND {alias}.consent_date IS NOT NULL))"
     )
-"#;
+}
 
-const ENERGY_SELECT_SQL: &str = r#"
+fn energy_select_sql() -> String {
+    format!(
+        r#"
     SELECT e.metric, e.value::float8 AS value, e.unit, e.period_year,
            e.provenance, e.source_key, e.source_url
     FROM network_facility_energy e
-    JOIN source_catalog sc ON sc.key = e.source_key
-     AND sc.enabled
-     AND sc.license_status = 'approved'
-     AND (
-         NOT sc.consent_required
-         OR (
-             sc.consent_reference IS NOT NULL
-             AND btrim(sc.consent_reference) <> ''
-             AND sc.consent_date IS NOT NULL
-         )
-     )
+    JOIN source_catalog sc ON sc.key = e.source_key AND {source_gate}
     WHERE e.facility_id = $1 AND e.active
     ORDER BY e.metric ASC, e.period_year DESC, e.source_key ASC, e.id ASC
     LIMIT $2
-"#;
+"#,
+        source_gate = source_gate_clause("sc"),
+    )
+}
 
-const CONTEXT_SELECT_SQL: &str = r#"
+fn context_select_sql() -> String {
+    format!(
+        r#"
     SELECT c.context_type, c.value::float8 AS value, c.unit, c.period_year,
            c.provenance, c.source_key
     FROM network_facility_context c
-    JOIN source_catalog sc ON sc.key = c.source_key
-     AND sc.enabled
-     AND sc.license_status = 'approved'
-     AND (
-         NOT sc.consent_required
-         OR (
-             sc.consent_reference IS NOT NULL
-             AND btrim(sc.consent_reference) <> ''
-             AND sc.consent_date IS NOT NULL
-         )
-     )
+    JOIN source_catalog sc ON sc.key = c.source_key AND {source_gate}
     WHERE c.facility_id = $1 AND c.active
     ORDER BY c.context_type ASC, c.period_year DESC NULLS LAST,
              c.source_key ASC, c.id ASC
     LIMIT $2
-"#;
-
-const ATTRIBUTION_SQL: &str = r#"
-    SELECT sc.key AS source_key, sc.license, sc.attribution, sc.terms_url
-    FROM source_catalog sc
-    WHERE sc.key = ANY($1::text[])
-      AND sc.enabled
-      AND sc.license_status = 'approved'
-      AND (
-          NOT sc.consent_required
-          OR (
-              sc.consent_reference IS NOT NULL
-              AND btrim(sc.consent_reference) <> ''
-              AND sc.consent_date IS NOT NULL
-          )
-      )
-    ORDER BY sc.key ASC
-"#;
-
-fn energy_cte_body() -> String {
-    r#"
-filtered_energy AS (
-    SELECT e.facility_id, f.country_code::text AS country_code,
-           e.metric, e.unit, e.value::float8 AS value,
-           e.period_year, e.source_key
-    FROM network_facility_energy e
-    JOIN network_facilities f ON f.id = e.facility_id AND f.active
-    JOIN source_catalog fsc ON fsc.key = f.source_key
-     AND fsc.enabled
-     AND fsc.license_status = 'approved'
-"#
-    .to_string()
-    .replace(
-        "JOIN network_facilities f ON f.id = e.facility_id AND f.active",
-        &format!(
-            "JOIN network_facilities f ON f.id = e.facility_id AND f.active AND {}",
-            visible_clause("FACILITY", "f.id")
-        ),
+"#,
+        source_gate = source_gate_clause("sc"),
     )
 }
 
-fn context_cte_body() -> String {
-    r#"
-filtered_context AS (
-    SELECT c.facility_id, f.country_code::text AS country_code,
-           c.context_type AS metric, c.unit, c.value::float8 AS value,
-           c.period_year, c.source_key
-    FROM network_facility_context c
-    JOIN network_facilities f ON f.id = c.facility_id AND f.active
-    JOIN source_catalog fsc ON fsc.key = f.source_key
-     AND fsc.enabled
-     AND fsc.license_status = 'approved'
-"#
-    .to_string()
-    .replace(
-        "JOIN network_facilities f ON f.id = c.facility_id AND f.active",
-        &format!(
-            "JOIN network_facilities f ON f.id = c.facility_id AND f.active AND {}",
-            visible_clause("FACILITY", "f.id")
-        ),
+fn attribution_sql() -> String {
+    format!(
+        r#"
+    SELECT sc.key AS source_key, sc.license, sc.attribution, sc.terms_url
+    FROM source_catalog sc
+    WHERE sc.key = ANY($1::text[])
+      AND {source_gate}
+    ORDER BY sc.key ASC
+"#,
+        source_gate = source_gate_clause("sc"),
     )
 }
 
 fn energy_cte() -> String {
     format!(
-        "{body}
-     {CONSENT_GATE_FACILITY}
-    JOIN source_catalog esc ON esc.key = e.source_key
-     AND esc.enabled
-     AND esc.license_status = 'approved'
-     AND (
-         NOT esc.consent_required
-         OR (
-             esc.consent_reference IS NOT NULL
-             AND btrim(esc.consent_reference) <> ''
-             AND esc.consent_date IS NOT NULL
-         )
-     )
+        r#"
+filtered_energy AS (
+    SELECT e.facility_id, f.country_code::text AS country_code,
+           e.metric, e.unit, e.value::float8 AS value,
+           e.period_year, e.source_key
+    FROM network_facility_energy e
+    JOIN network_facilities f ON f.id = e.facility_id AND f.active AND {facility_visible}
+    JOIN source_catalog fsc ON fsc.key = f.source_key AND {fsc_gate}
+    JOIN source_catalog esc ON esc.key = e.source_key AND {esc_gate}
     WHERE e.active
       AND ($1::text IS NULL OR f.country_code::text = $1::text)
       AND ($2::text IS NULL OR e.metric = $2::text)
-)",
-        body = energy_cte_body()
+)
+"#,
+        facility_visible = visible_clause("FACILITY", "f.id"),
+        fsc_gate = source_gate_clause("fsc"),
+        esc_gate = source_gate_clause("esc"),
     )
 }
 
 fn context_cte() -> String {
     format!(
-        "{body}
-     {CONSENT_GATE_FACILITY}
-    JOIN source_catalog csc ON csc.key = c.source_key
-     AND csc.enabled
-     AND csc.license_status = 'approved'
-     AND (
-         NOT csc.consent_required
-         OR (
-             csc.consent_reference IS NOT NULL
-             AND btrim(csc.consent_reference) <> ''
-             AND csc.consent_date IS NOT NULL
-         )
-     )
+        r#"
+filtered_context AS (
+    SELECT c.facility_id, f.country_code::text AS country_code,
+           c.context_type AS metric, c.unit, c.value::float8 AS value,
+           c.period_year, c.source_key
+    FROM network_facility_context c
+    JOIN network_facilities f ON f.id = c.facility_id AND f.active AND {facility_visible}
+    JOIN source_catalog fsc ON fsc.key = f.source_key AND {fsc_gate}
+    JOIN source_catalog csc ON csc.key = c.source_key AND {csc_gate}
     WHERE c.active
       AND ($1::text IS NULL OR f.country_code::text = $1::text)
       AND ($2::text IS NULL OR c.context_type = $2::text)
-)",
-        body = context_cte_body()
+)
+"#,
+        facility_visible = visible_clause("FACILITY", "f.id"),
+        fsc_gate = source_gate_clause("fsc"),
+        csc_gate = source_gate_clause("csc"),
     )
 }
 
@@ -210,61 +168,24 @@ fn facility_depth_available_sql() -> String {
             SELECT 1
             FROM network_facility_energy e
             JOIN network_facilities f ON f.id = e.facility_id AND f.active AND {facility_visible}
-            JOIN source_catalog fsc ON fsc.key = f.source_key
-             AND fsc.enabled
-             AND fsc.license_status = 'approved'
-             AND (
-                 NOT fsc.consent_required
-                 OR (
-                     fsc.consent_reference IS NOT NULL
-                     AND btrim(fsc.consent_reference) <> ''
-                     AND fsc.consent_date IS NOT NULL
-                 )
-             )
-            JOIN source_catalog esc ON esc.key = e.source_key
-             AND esc.enabled
-             AND esc.license_status = 'approved'
-             AND (
-                 NOT esc.consent_required
-                 OR (
-                     esc.consent_reference IS NOT NULL
-                     AND btrim(esc.consent_reference) <> ''
-                     AND esc.consent_date IS NOT NULL
-                 )
-             )
+            JOIN source_catalog fsc ON fsc.key = f.source_key AND {fsc_gate}
+            JOIN source_catalog esc ON esc.key = e.source_key AND {esc_gate}
             WHERE e.active
         )
         OR EXISTS (
             SELECT 1
             FROM network_facility_context c
             JOIN network_facilities f ON f.id = c.facility_id AND f.active AND {facility_visible}
-            JOIN source_catalog fsc ON fsc.key = f.source_key
-             AND fsc.enabled
-             AND fsc.license_status = 'approved'
-             AND (
-                 NOT fsc.consent_required
-                 OR (
-                     fsc.consent_reference IS NOT NULL
-                     AND btrim(fsc.consent_reference) <> ''
-                     AND fsc.consent_date IS NOT NULL
-                 )
-             )
-            JOIN source_catalog csc ON csc.key = c.source_key
-             AND csc.enabled
-             AND csc.license_status = 'approved'
-             AND (
-                 NOT csc.consent_required
-                 OR (
-                     csc.consent_reference IS NOT NULL
-                     AND btrim(csc.consent_reference) <> ''
-                     AND csc.consent_date IS NOT NULL
-                 )
-             )
+            JOIN source_catalog fsc ON fsc.key = f.source_key AND {fsc_gate}
+            JOIN source_catalog csc ON csc.key = c.source_key AND {csc_gate}
             WHERE c.active
         )
     )
 "#,
         facility_visible = visible_clause("FACILITY", "f.id"),
+        fsc_gate = source_gate_clause("fsc"),
+        esc_gate = source_gate_clause("esc"),
+        csc_gate = source_gate_clause("csc"),
     )
 }
 
@@ -521,7 +442,7 @@ async fn load_energy(
     pool: &PgPool,
     facility_id: i64,
 ) -> Result<Vec<NetworkFacilityEnergy>, ApiError> {
-    let rows = sqlx::query_as::<_, EnergyRow>(ENERGY_SELECT_SQL)
+    let rows = sqlx::query_as::<_, EnergyRow>(AssertSqlSafe(energy_select_sql()))
         .bind(facility_id)
         .bind(MAX_ENERGY_ROWS)
         .fetch_all(pool)
@@ -534,7 +455,7 @@ async fn load_context(
     pool: &PgPool,
     facility_id: i64,
 ) -> Result<Vec<NetworkFacilityContext>, ApiError> {
-    sqlx::query_as::<_, NetworkFacilityContext>(CONTEXT_SELECT_SQL)
+    sqlx::query_as::<_, NetworkFacilityContext>(AssertSqlSafe(context_select_sql()))
         .bind(facility_id)
         .bind(MAX_CONTEXT_ROWS)
         .fetch_all(pool)
@@ -546,8 +467,8 @@ async fn load_attributions(
     pool: &PgPool,
     keys: Vec<String>,
 ) -> Result<Vec<RouteAttribution>, ApiError> {
-    let rows = sqlx::query_as::<_, AttributionRow>(ATTRIBUTION_SQL)
-        .bind(keys.clone())
+    let rows = sqlx::query_as::<_, AttributionRow>(AssertSqlSafe(attribution_sql()))
+        .bind(keys.as_slice())
         .fetch_all(pool)
         .await
         .map_err(|error| facility_context_error("network facility attributions", error))?;
@@ -740,13 +661,17 @@ pub async fn load_facility_depth_analytics(
     .fetch_all(pool)
     .await
     .map_err(|error| facility_context_error("network facility depth sources", error))?;
+    // `BY_SOURCE_SQL` groups rows from the already-gated active energy/context
+    // CTEs, so every emitted row necessarily has at least one value and
+    // `data_available` is true by construction. Keep the explicit field for
+    // the response contract.
     let by_source = source_rows
         .into_iter()
         .map(|row| NetworkFacilitySourceStats {
             source_key: row.source_key,
             energy_values: row.energy_values,
             context_values: row.context_values,
-            data_available: row.energy_values + row.context_values > 0,
+            data_available: true,
         })
         .collect();
 

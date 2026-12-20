@@ -27,6 +27,19 @@
 //! ASN/city/IXP ids to active gated canonical rows. Coverage medians select one
 //! `geography_type` per LAU unit (`PREMISES` > `OUTDOOR` > `INDOOR`) before
 //! taking the unweighted median.
+//!
+//! Safety caps (hard bounds; rows beyond a cap are silently truncated/limited
+//! and the run still succeeds):
+//!   * `MAX_SNAPSHOTS_PER_TYPE` = 50,000 prior snapshot rows loaded per entity
+//!     type for diffing,
+//!   * `MAX_COVERAGE_STATS_PER_SNAPSHOT` = 100,000 coverage stats scanned per
+//!     snapshot,
+//!   * `MAX_TREND_ROWS_PER_QUERY` = 5,000 rows per trend source query,
+//!   * `MAX_TREND_POINTS_PER_RUN` = 20,000 trend points emitted per run,
+//!   * `MAX_WATCHLIST_ROWS` = 100,000 active watchlist rows loaded,
+//!   * `MAX_OUTAGE_ROWS` = 50,000 recent outage events scanned,
+//!   * `MAX_STALE_SOURCES` = 5,000 stale-gated sources scanned,
+//!   * `MAX_ALERTS_PER_RUN` = 50,000 alerts inserted per run.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -43,13 +56,22 @@ pub const WORKER: &str = "network-history-snapshot";
 pub const HISTORY_RETENTION_ENV: &str = "HISTORY_RETENTION_DAYS";
 pub const DEFAULT_HISTORY_RETENTION_DAYS: i64 = 730;
 const MAX_RETENTION_DAYS: i64 = 365_000;
+/// Hard cap: prior snapshot rows loaded per entity type for diffing; excess
+/// rows beyond the cap are not loaded and do not fail the run.
 const MAX_SNAPSHOTS_PER_TYPE: i64 = 50_000;
+/// Hard cap: coverage stat rows scanned per snapshot; excess rows are truncated.
 const MAX_COVERAGE_STATS_PER_SNAPSHOT: i64 = 100_000;
+/// Hard cap: rows scanned per trend source query; excess rows are truncated.
 const MAX_TREND_ROWS_PER_QUERY: i64 = 5_000;
+/// Hard cap: trend points emitted per run; excess points are truncated.
 const MAX_TREND_POINTS_PER_RUN: usize = 20_000;
+/// Hard cap: active watchlist rows loaded per run; excess rows are ignored.
 const MAX_WATCHLIST_ROWS: i64 = 100_000;
+/// Hard cap: recent outage events scanned per run; excess rows are ignored.
 const MAX_OUTAGE_ROWS: i64 = 50_000;
+/// Hard cap: stale-gated sources scanned per run; excess sources are ignored.
 const MAX_STALE_SOURCES: i64 = 5_000;
+/// Hard cap: alerts inserted per run; insertion stops at this limit.
 const MAX_ALERTS_PER_RUN: usize = 50_000;
 const NETWORK_CHANGE_EVENT: &str = "NETWORK_CHANGE";
 const NETWORK_ENTITY: &str = "NETWORK";

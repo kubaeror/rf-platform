@@ -3008,6 +3008,13 @@ BEGIN
   EXCEPTION WHEN check_violation THEN
     NULL;
   END;
+
+  BEGIN
+    UPDATE source_catalog SET attribution = '   ' WHERE key = 'PEERINGDB';
+    RAISE EXCEPTION 'NETWORK_INFRA source with blank attribution accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
 END $$;
 
 -- 0061 Europe-wide cities and boundaries: closed seed, valid city/boundary

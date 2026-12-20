@@ -36,6 +36,7 @@ import type {
 import {
   NetworkNote,
   NetworkSectionHeading,
+  NetworkSubHeading,
 } from './CountryFilterField'
 import {
   NETWORK_GATED_NOTE,
@@ -92,14 +93,6 @@ function KpiCard({
         </p>
       </CardContent>
     </Card>
-  )
-}
-
-function SectionHeading({ children }: { children: string }) {
-  return (
-    <h3 className="text-base font-semibold tracking-tight break-words">
-      {children}
-    </h3>
   )
 }
 
@@ -803,7 +796,7 @@ export function RoutingSection() {
             </div>
 
             <section className="flex min-w-0 flex-col gap-2">
-              <SectionHeading>Lista ASN</SectionHeading>
+              <NetworkSubHeading size="md">Lista ASN</NetworkSubHeading>
               <QueryState
                 isPending={asnsQuery.isPending}
                 isError={false}
@@ -844,7 +837,7 @@ export function RoutingSection() {
             </section>
 
             <section className="flex min-w-0 flex-col gap-2">
-              <SectionHeading>Połączenia peeringowe</SectionHeading>
+              <NetworkSubHeading size="md">Połączenia peeringowe</NetworkSubHeading>
               <QueryState
                 isPending={peeringQuery.isPending}
                 isError={false}
@@ -873,7 +866,7 @@ export function RoutingSection() {
             </section>
 
             <section className="flex min-w-0 flex-col gap-2">
-              <SectionHeading>Prefiksy</SectionHeading>
+              <NetworkSubHeading size="md">Prefiksy</NetworkSubHeading>
               <NetworkNote testId="network-routing-rpki-note">
                 {RPKI_STATUS_NOTE}
               </NetworkNote>
@@ -905,7 +898,7 @@ export function RoutingSection() {
             </section>
 
             <section className="flex min-w-0 flex-col gap-2">
-              <SectionHeading>Źródła routingu</SectionHeading>
+              <NetworkSubHeading size="md">Źródła routingu</NetworkSubHeading>
               <div data-testid="network-routing-sources" className="min-w-0">
                 <DataTable
                   rows={sourceRows}

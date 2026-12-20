@@ -1,11 +1,11 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { HttpResponse, http } from 'msw'
 import { useLocation } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { server } from '@/test/msw'
-import { renderWithProviders } from '@/test/render'
+import { renderApp, renderWithProviders } from '@/test/render'
 
 import { HistorySection } from './HistorySection'
 import {
@@ -824,6 +824,44 @@ describe('HistorySection', () => {
     expect(
       screen.getByTestId('network-history-effective-range'),
     ).toHaveTextContent('Zakres własny: 10.12.2025 – 10.03.2026')
+  })
+
+  it('re-syncs the date error when invalidKeys change through history navigation', async () => {
+    server.use(
+      ...baseHandlers(),
+      http.get('/api/v1/analytics/network/trends', () =>
+        HttpResponse.json(defaultTrends()),
+      ),
+      http.get('/api/infra/v1/network/changes', () =>
+        HttpResponse.json(defaultChanges()),
+      ),
+    )
+
+    const { router } = renderApp({
+      route: '/network?tab=history&history_range=7d',
+    })
+
+    await screen.findAllByTestId('network-history-change-row')
+    expect(
+      screen.queryByTestId('network-history-date-error'),
+    ).not.toBeInTheDocument()
+
+    await act(async () => {
+      await router.navigate('/network?tab=history&history_from=2020-01-01')
+    })
+    expect(
+      await screen.findByTestId('network-history-date-error'),
+    ).toHaveTextContent('730 dni')
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId('network-history-date-error'),
+      ).not.toBeInTheDocument(),
+    )
+    expect(screen.getByLabelText('Data od')).toHaveValue('')
   })
 
   it('shows inline validation for an invalid single-bound deep link without querying it', async () => {

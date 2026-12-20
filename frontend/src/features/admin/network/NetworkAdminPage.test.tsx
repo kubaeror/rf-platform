@@ -525,7 +525,7 @@ describe('NetworkAdminPage sources and freshness', () => {
     ).toHaveAttribute('aria-valuenow', '0')
 
     const unknown = screen.getByTestId('network-source-health-OPEN_FIBRE_DATA')
-    expect(within(unknown).getByText('Nieznane')).toBeInTheDocument()
+    expect(within(unknown).getByText('Nieznana')).toBeInTheDocument()
     expect(within(unknown).getByText('Wyłączone')).toBeInTheDocument()
     expect(within(unknown).getByText('Wymagana zgoda')).toBeInTheDocument()
     expect(within(unknown).getByText('Brak danych')).toBeInTheDocument()
@@ -557,7 +557,7 @@ describe('NetworkAdminPage sources and freshness', () => {
       'network-source-health-MYSTERY_SOURCE',
     )
     expect(row).toHaveTextContent('Nieznana wartość')
-    expect(within(row).getByText('Nieznany')).toBeInTheDocument()
+    expect(within(row).getByText('Nieznana')).toBeInTheDocument()
     expect(row).toHaveTextContent('Licencja: Nieznana')
     expect(row).toHaveTextContent(/odświeżanie: Nieznana wartość/)
     expect(row).not.toHaveTextContent('MYSTERY_CATEGORY')

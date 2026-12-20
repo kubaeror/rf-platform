@@ -138,15 +138,14 @@ export CARGO_TARGET_DIR=/home/ubuntu/.cache/phase-d-target
 export DATABASE_URL=postgres://rf:rf_dev_password@127.0.0.1:5432/rf_platform
 export REDIS_URL=redis://127.0.0.1:6379
 
-cd backend
-cargo fmt --all --check
-cargo clippy -p api-server --all-targets -- -D warnings
-cargo test -p api-server
-cargo test -p api-server --test analytics -- --ignored
-cargo test -p api-server --test nearby -- --ignored
-cargo test -p api-server --test stations_api -- --ignored
+(cd backend && cargo fmt --all --check)
+(cd backend && cargo clippy -p api-server --all-targets -- -D warnings)
+(cd backend && cargo test -p api-server)
+(cd backend && cargo test -p api-server --test analytics -- --ignored)
+(cd backend && cargo test -p api-server --test nearby -- --ignored)
+(cd backend && cargo test -p api-server --test stations_api -- --ignored)
 
-cd ../frontend
+cd frontend
 npm test -- --run
 npm run typecheck
 npm run lint

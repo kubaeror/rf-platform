@@ -38,12 +38,61 @@ export const ROUTE_WIKIDATA_LICENSE_URL =
   'https://www.wikidata.org/wiki/Wikidata:Licensing'
 
 export const OPEN_FIBRE_DATA_ATTRIBUTION_NOTE =
-  'OPEN_FIBRE_DATA — dane tylko po weryfikacji licencji konkretnego zbioru; brak danych w trybie pending.'
+  'Open Fibre Data Standard (OFDS) — dane tylko po weryfikacji licencji konkretnego zbioru; brak danych w trybie pending.'
 
 export type RouteLegendKey =
   | 'fiberRoutes'
   | 'submarineCables'
   | 'submarineLandings'
+
+/** Notes shared by all route/landing legends; rendered once by MapLegends. */
+export const ROUTE_SHARED_LEGEND_NOTES = [
+  NETWORK_ROUTES_ATTRIBUTION,
+  OPEN_FIBRE_DATA_ATTRIBUTION_NOTE,
+] as const
+
+/** Approximation notes shared by the two line layers; rendered once. */
+export const ROUTE_LINE_LEGEND_NOTES = [
+  ROUTE_APPROXIMATION_NOTE,
+  APPROXIMATE_ROUTE_WARNING,
+] as const
+
+const ROUTE_LEGEND_TITLE_ORDER: readonly RouteLegendKey[] = [
+  'fiberRoutes',
+  'submarineCables',
+  'submarineLandings',
+]
+
+const ROUTE_LEGEND_TITLE_PARTS: Record<RouteLegendKey, string> = {
+  fiberRoutes: 'światłowody lądowe',
+  submarineCables: 'kable podmorskie',
+  submarineLandings: 'punkty lądowania kabli',
+}
+
+function capitalizeFirst(value: string): string {
+  return `${value.charAt(0).toUpperCase()}${value.slice(1)}`
+}
+
+/** Combined legend title derived from the active route/landing filters. */
+export function routeLegendTitle(
+  active: Partial<Record<RouteLegendKey, boolean>>,
+): string {
+  const parts = ROUTE_LEGEND_TITLE_ORDER.filter((key) => active[key]).map(
+    (key) => ROUTE_LEGEND_TITLE_PARTS[key],
+  )
+  if (parts.length === 0) {
+    return ''
+  }
+  if (parts.length === 1) {
+    return capitalizeFirst(parts[0]!)
+  }
+  const first = capitalizeFirst(parts[0]!)
+  const last = parts[parts.length - 1]!
+  const middle = parts.slice(1, -1)
+  return middle.length === 0
+    ? `${first} i ${last}`
+    : `${first}, ${middle.join(', ')} i ${last}`
+}
 
 export interface RouteLegendItem {
   key: string
@@ -75,13 +124,6 @@ const LANDING_PRECISION_LEGEND = [
 export function routeLayerLegend(
   palette: MapPalette = getMapPalette('light'),
 ): RouteLegendSection[] {
-  const routeNotes = [
-    ROUTE_APPROXIMATION_NOTE,
-    APPROXIMATE_ROUTE_WARNING,
-    NETWORK_ROUTES_ATTRIBUTION,
-    OPEN_FIBRE_DATA_ATTRIBUTION_NOTE,
-  ]
-
   return [
     {
       key: 'fiberRoutes',
@@ -101,7 +143,7 @@ export function routeLayerLegend(
           shape: 'dashed',
         },
       ],
-      notes: routeNotes,
+      notes: [],
     },
     {
       key: 'submarineCables',
@@ -121,7 +163,7 @@ export function routeLayerLegend(
           shape: 'dashed',
         },
       ],
-      notes: routeNotes,
+      notes: [],
     },
     {
       key: 'submarineLandings',
@@ -145,8 +187,6 @@ export function routeLayerLegend(
         `Precyzja lokalizacji: ${LANDING_PRECISION_LEGEND}. Dokładna publiczna ma grubszy obrys.`,
         LANDING_PRECISION_NOTE,
         'Punkt zewnętrzny — poza Europą.',
-        NETWORK_ROUTES_ATTRIBUTION,
-        OPEN_FIBRE_DATA_ATTRIBUTION_NOTE,
       ],
     },
   ]

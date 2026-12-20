@@ -214,7 +214,10 @@ pub(crate) async fn fetch_json_conditional(
         request = request.header(IF_MODIFIED_SINCE, last_modified);
     }
 
-    let response = request.send().await?;
+    let response = request
+        .send()
+        .await
+        .map_err(|error| anyhow::Error::new(error.without_url()))?;
     let status = response.status();
     if status == reqwest::StatusCode::NOT_MODIFIED {
         return Ok(FetchOutcome::NotModified);
@@ -241,7 +244,10 @@ pub(crate) async fn fetch_json_conditional(
         .get(LAST_MODIFIED)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
-    let body = response.text().await?;
+    let body = response
+        .text()
+        .await
+        .map_err(|error| anyhow::Error::new(error.without_url()))?;
 
     Ok(FetchOutcome::Body(FetchedJson {
         body,
@@ -458,6 +464,23 @@ mod tests {
             FetchOutcome::HttpError { status, .. } => assert_eq!(status.as_u16(), 503),
             _ => panic!("expected an HTTP error"),
         }
+    }
+
+    #[tokio::test]
+    async fn fetch_json_conditional_transport_error_drops_the_raw_url() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind unused port");
+        let port = listener.local_addr().expect("unused port").port();
+        drop(listener);
+        let url = format!("http://127.0.0.1:{port}/device?token=super-secret");
+        let client = reqwest::Client::new();
+
+        let error = match fetch_json_conditional(&client, &url, None, None).await {
+            Ok(_) => panic!("connection refused must be a transport error"),
+            Err(error) => error,
+        };
+        let message = format!("{error:#}");
+        assert!(!message.contains("super-secret"), "{message}");
+        assert!(!message.contains("token="), "{message}");
     }
 
     #[test]

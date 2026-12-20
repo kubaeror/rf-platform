@@ -363,7 +363,10 @@ export function RouteDetailPanel({
               </section>
 
               <div className="flex min-w-0 flex-col gap-2">
-                <p className="min-w-0 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs break-words text-muted-foreground">
+                <p
+                  role="note"
+                  className="min-w-0 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs break-words text-muted-foreground"
+                >
                   {ROUTE_CAPACITY_NOTE}
                 </p>
                 {hasApproximateSegment ? (

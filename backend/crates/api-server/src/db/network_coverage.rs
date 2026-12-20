@@ -28,18 +28,72 @@ use crate::models::{
     NetworkCoverageSourceStats, NetworkCoverageTechStats, NetworkCoverageUnitSummary, Page,
 };
 
-/// Accepted `technology` values for coverage endpoints.
-pub const COVERAGE_TECHNOLOGIES: &str =
-    "FIXED, FTTH, FTTC, DSL, HFC, FWA, 4G, 5G, 5G_SA, VHCN, GIGABIT";
-/// Accepted `metric` values for coverage endpoints.
-pub const COVERAGE_METRICS: &str = "COVERAGE_PCT, PREMISES_COVERED, PREMISES_TOTAL, TAKEUP_PCT, MAX_DOWNLOAD_MBPS, MEDIAN_DOWNLOAD_MBPS";
-/// Accepted `level` values for coverage endpoints.
-pub const COVERAGE_LEVELS: &str = "COUNTRY, NUTS, LAU, MUNICIPALITY";
-/// Accepted `geography_type` values for coverage rows and filtering.
-pub const COVERAGE_GEOGRAPHY_TYPES: &str = "PREMISES, OUTDOOR, INDOOR";
-/// Accepted `source` values for the coverage endpoints.
-pub const COVERAGE_SOURCES: &str =
-    "ARCEP_COVERAGE, OFCOM_CONNECTED_NATIONS, RTR_BROADBAND_ATLAS, ANACOM_COVERAGE";
+macro_rules! join_display_values {
+    ($first:literal $(, $rest:literal)*) => {
+        concat!($first $(, ", ", $rest)*)
+    };
+}
+
+macro_rules! coverage_allowlist {
+    ($const_name:ident, $values_name:ident, $first:literal $(, $rest:literal)* $(,)?) => {
+        pub const $values_name: &[&str] = &[$first $(, $rest)*];
+        pub const $const_name: &str = join_display_values!($first $(, $rest)*);
+    };
+}
+
+// Accepted `technology` values for coverage endpoints.
+coverage_allowlist!(
+    COVERAGE_TECHNOLOGIES,
+    COVERAGE_TECHNOLOGY_VALUES,
+    "FIXED",
+    "FTTH",
+    "FTTC",
+    "DSL",
+    "HFC",
+    "FWA",
+    "4G",
+    "5G",
+    "5G_SA",
+    "VHCN",
+    "GIGABIT",
+);
+// Accepted `metric` values for coverage endpoints.
+coverage_allowlist!(
+    COVERAGE_METRICS,
+    COVERAGE_METRIC_VALUES,
+    "COVERAGE_PCT",
+    "PREMISES_COVERED",
+    "PREMISES_TOTAL",
+    "TAKEUP_PCT",
+    "MAX_DOWNLOAD_MBPS",
+    "MEDIAN_DOWNLOAD_MBPS",
+);
+// Accepted `level` values for coverage endpoints.
+coverage_allowlist!(
+    COVERAGE_LEVELS,
+    COVERAGE_LEVEL_VALUES,
+    "COUNTRY",
+    "NUTS",
+    "LAU",
+    "MUNICIPALITY",
+);
+// Accepted `geography_type` values for coverage rows and filtering.
+coverage_allowlist!(
+    COVERAGE_GEOGRAPHY_TYPES,
+    COVERAGE_GEOGRAPHY_TYPE_VALUES,
+    "PREMISES",
+    "OUTDOOR",
+    "INDOOR",
+);
+// Accepted `source` values for the coverage endpoints.
+coverage_allowlist!(
+    COVERAGE_SOURCES,
+    COVERAGE_SOURCE_VALUES,
+    "ARCEP_COVERAGE",
+    "OFCOM_CONNECTED_NATIONS",
+    "RTR_BROADBAND_ATLAS",
+    "ANACOM_COVERAGE",
+);
 
 /// Canonical output order for pack/analytics source summaries (`source_key`).
 pub const COVERAGE_SOURCE_KEYS: [&str; 4] = [
@@ -83,7 +137,28 @@ const CONSENT_GATE_STAT: &str = r#"
      )
 "#;
 
-const PACKS_SQL: &str = r#"
+const CONSENT_GATE_SOURCE_SC: &str = r#"
+         AND (
+             NOT sc.consent_required
+             OR (
+                 sc.consent_reference IS NOT NULL
+                 AND btrim(sc.consent_reference) <> ''
+                 AND sc.consent_date IS NOT NULL
+             )
+         )
+"#;
+
+fn coverage_sources_in_sql() -> String {
+    COVERAGE_SOURCE_KEYS
+        .iter()
+        .map(|key| format!("'{key}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn packs_sql() -> String {
+    format!(
+        r#"
     WITH packs(source_key, country_code) AS (
         VALUES
             ('ANACOM_COVERAGE', 'PT'),
@@ -100,22 +175,10 @@ const PACKS_SQL: &str = r#"
         JOIN source_catalog sc ON sc.key = s.source_key
          AND sc.enabled
          AND sc.license_status = 'approved'
-         AND (
-             NOT sc.consent_required
-             OR (
-                 sc.consent_reference IS NOT NULL
-                 AND btrim(sc.consent_reference) <> ''
-                 AND sc.consent_date IS NOT NULL
-             )
-         )
+         {consent_gate}
         WHERE s.active
           AND u.active
-          AND s.source_key IN (
-              'ARCEP_COVERAGE',
-              'OFCOM_CONNECTED_NATIONS',
-              'RTR_BROADBAND_ATLAS',
-              'ANACOM_COVERAGE'
-          )
+          AND s.source_key IN ({sources})
         GROUP BY s.source_key
     )
     SELECT p.source_key,
@@ -131,14 +194,7 @@ const PACKS_SQL: &str = r#"
     JOIN source_catalog sc ON sc.key = p.source_key
      AND sc.enabled
      AND sc.license_status = 'approved'
-     AND (
-         NOT sc.consent_required
-         OR (
-             sc.consent_reference IS NOT NULL
-             AND btrim(sc.consent_reference) <> ''
-             AND sc.consent_date IS NOT NULL
-         )
-     )
+     {consent_gate}
     LEFT JOIN stats st ON st.source_key = p.source_key
     LEFT JOIN LATERAL (
         SELECT r.dataset_version
@@ -152,7 +208,11 @@ const PACKS_SQL: &str = r#"
         LIMIT 1
     ) ir ON true
     ORDER BY p.source_key ASC
-"#;
+"#,
+        consent_gate = CONSENT_GATE_SOURCE_SC,
+        sources = coverage_sources_in_sql(),
+    )
+}
 
 const COVERAGE_FILTERED_CTE: &str = r#"
     WITH filtered AS (
@@ -162,7 +222,7 @@ const COVERAGE_FILTERED_CTE: &str = r#"
                s.period_date, s.geography_type, s.source_key,
                (u.geom IS NOT NULL) AS has_geometry
         FROM network_coverage_stats s
-        JOIN network_coverage_units u ON u.id = s.unit_id
+        JOIN network_coverage_units u ON u.id = s.unit_id AND u.source_key = s.source_key
         JOIN source_catalog usc ON usc.key = u.source_key
          AND usc.enabled
          AND usc.license_status = 'approved'
@@ -174,23 +234,23 @@ const COVERAGE_FILTERED_STAT_GATE: &str = r#"
          AND ssc.license_status = 'approved'
 "#;
 
-const COVERAGE_FILTERED_WHERE: &str = r#"
+fn coverage_filtered_where() -> String {
+    format!(
+        r#"
         WHERE u.active
           AND s.active
-          AND u.source_key IN (
-              'ARCEP_COVERAGE',
-              'OFCOM_CONNECTED_NATIONS',
-              'RTR_BROADBAND_ATLAS',
-              'ANACOM_COVERAGE'
-          )
-          AND s.source_key IN (
-              'ARCEP_COVERAGE',
-              'OFCOM_CONNECTED_NATIONS',
-              'RTR_BROADBAND_ATLAS',
-              'ANACOM_COVERAGE'
-          )
-"#;
+          AND u.source_key IN ({sources})
+          AND s.source_key IN ({sources})
+"#,
+        sources = coverage_sources_in_sql(),
+    )
+}
 
+/// Newest period per `(unit_id, technology, metric)` wins; on ties a
+/// PREMISES row is preferred over OUTDOOR/INDOOR and the higher row id breaks
+/// remaining ties. Secondary geography rows for the same unit/technology/
+/// metric/period are therefore hidden by default unless `geography_type`
+/// filter (or explicit `period_date` path) selects them.
 const COVERAGE_RANKED_CTE: &str = r#",
     ranked AS (
         SELECT f.*,
@@ -220,49 +280,27 @@ const COVERAGE_ORDER_SQL: &str = r#"
              source_key ASC
 "#;
 
-const COVERAGE_ANALYTICS_CTE: &str = r#"
+fn coverage_analytics_cte() -> String {
+    format!(
+        r#"
     WITH filtered AS (
         SELECT s.id, s.unit_id, s.source_key, s.technology, s.metric, s.unit,
                s.value::float8 AS value, s.period_date, s.geography_type,
-               u.country_code::text AS country_code, u.level
+               u.country_code::text AS country_code
         FROM network_coverage_stats s
-        JOIN network_coverage_units u ON u.id = s.unit_id
+        JOIN network_coverage_units u ON u.id = s.unit_id AND u.source_key = s.source_key
         JOIN source_catalog usc ON usc.key = u.source_key
          AND usc.enabled
          AND usc.license_status = 'approved'
-         AND (
-             NOT usc.consent_required
-             OR (
-                 usc.consent_reference IS NOT NULL
-                 AND btrim(usc.consent_reference) <> ''
-                 AND usc.consent_date IS NOT NULL
-             )
-         )
+         {consent_gate_unit}
         JOIN source_catalog ssc ON ssc.key = s.source_key
          AND ssc.enabled
          AND ssc.license_status = 'approved'
-         AND (
-             NOT ssc.consent_required
-             OR (
-                 ssc.consent_reference IS NOT NULL
-                 AND btrim(ssc.consent_reference) <> ''
-                 AND ssc.consent_date IS NOT NULL
-             )
-         )
+         {consent_gate_stat}
         WHERE u.active
           AND s.active
-          AND u.source_key IN (
-              'ARCEP_COVERAGE',
-              'OFCOM_CONNECTED_NATIONS',
-              'RTR_BROADBAND_ATLAS',
-              'ANACOM_COVERAGE'
-          )
-          AND s.source_key IN (
-              'ARCEP_COVERAGE',
-              'OFCOM_CONNECTED_NATIONS',
-              'RTR_BROADBAND_ATLAS',
-              'ANACOM_COVERAGE'
-          )
+          AND u.source_key IN ({sources})
+          AND s.source_key IN ({sources})
           AND ($1::text IS NULL OR u.country_code::text = $1::text)
           AND ($2::text IS NULL OR s.technology = $2::text)
     ),
@@ -283,7 +321,12 @@ const COVERAGE_ANALYTICS_CTE: &str = r#"
     latest AS (
         SELECT * FROM ranked WHERE rn = 1
     )
-"#;
+"#,
+        consent_gate_unit = CONSENT_GATE_UNIT,
+        consent_gate_stat = CONSENT_GATE_STAT,
+        sources = coverage_sources_in_sql(),
+    )
+}
 
 const ANALYTICS_BY_COUNTRY_SQL: &str = r#"
     SELECT l.country_code,
@@ -430,7 +473,7 @@ fn push_filtered_cte(query: &mut QueryBuilder<Postgres>, filters: &CoverageFilte
     query.push(CONSENT_GATE_UNIT);
     query.push(COVERAGE_FILTERED_STAT_GATE);
     query.push(CONSENT_GATE_STAT);
-    query.push(COVERAGE_FILTERED_WHERE);
+    query.push(coverage_filtered_where());
     push_coverage_filters(query, filters);
     query.push(" )");
 }
@@ -473,7 +516,7 @@ fn build_list_count_query(filters: &CoverageFilters) -> QueryBuilder<Postgres> {
 pub async fn load_coverage_packs(
     pool: &PgPool,
 ) -> Result<Vec<NetworkCoveragePackSummary>, ApiError> {
-    sqlx::query_as::<_, NetworkCoveragePackSummary>(PACKS_SQL)
+    sqlx::query_as::<_, NetworkCoveragePackSummary>(AssertSqlSafe(packs_sql()))
         .fetch_all(pool)
         .await
         .map_err(|error| coverage_error("network coverage packs", error))
@@ -507,19 +550,24 @@ pub async fn list_coverage(
 }
 
 /// Loads gated country coverage analytics with SQL median (`percentile_cont`)
-/// and deterministic ordering. No unweighted average is returned.
+/// and deterministic ordering. No unweighted average is returned. Medians are
+/// computed per `(metric, unit, source_key)` group inside a country/technology
+/// breakdown; `units` counts distinct latest unit rows across levels, so
+/// callers must not read the aggregate unit count as a single-level total or
+/// compare medians across different unit metrics without noting the unit.
 pub async fn load_coverage_analytics(
     pool: &PgPool,
     country: Option<&str>,
     technology: Option<&str>,
 ) -> Result<NetworkCoverageAnalyticsResponse, ApiError> {
     let generated_at = Utc::now();
+    let analytics_cte = coverage_analytics_cte();
     let packs = load_coverage_packs(pool).await?;
     let available = !packs.is_empty();
     let gated = !available;
 
     let country_rows = sqlx::query_as::<_, CountryRow>(AssertSqlSafe(format!(
-        "{COVERAGE_ANALYTICS_CTE} {ANALYTICS_BY_COUNTRY_SQL}"
+        "{analytics_cte} {ANALYTICS_BY_COUNTRY_SQL}"
     )))
     .bind(country)
     .bind(technology)
@@ -528,7 +576,7 @@ pub async fn load_coverage_analytics(
     .map_err(|error| coverage_error("network coverage analytics countries", error))?;
 
     let country_tech_rows = sqlx::query_as::<_, CountryTechRow>(AssertSqlSafe(format!(
-        "{COVERAGE_ANALYTICS_CTE} {ANALYTICS_COUNTRY_TECH_SQL}"
+        "{analytics_cte} {ANALYTICS_COUNTRY_TECH_SQL}"
     )))
     .bind(country)
     .bind(technology)
@@ -558,7 +606,7 @@ pub async fn load_coverage_analytics(
         .collect();
 
     let by_technology = sqlx::query_as::<_, NetworkCoverageTechStats>(AssertSqlSafe(format!(
-        "{COVERAGE_ANALYTICS_CTE} {ANALYTICS_BY_TECHNOLOGY_SQL}"
+        "{analytics_cte} {ANALYTICS_BY_TECHNOLOGY_SQL}"
     )))
     .bind(country)
     .bind(technology)
@@ -567,7 +615,7 @@ pub async fn load_coverage_analytics(
     .map_err(|error| coverage_error("network coverage analytics technology", error))?;
 
     let source_rows = sqlx::query_as::<_, SourceAggRow>(AssertSqlSafe(format!(
-        "{COVERAGE_ANALYTICS_CTE} {ANALYTICS_BY_SOURCE_SQL}"
+        "{analytics_cte} {ANALYTICS_BY_SOURCE_SQL}"
     )))
     .bind(country)
     .bind(technology)

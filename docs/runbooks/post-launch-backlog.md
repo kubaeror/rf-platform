@@ -247,7 +247,7 @@ tracked under [Staging auto-deploy](#staging-auto-deploy).
   SBOM/provenance attestations are attached to the images by Buildx but are
   not collected into release-ticket links or independently verified.
 - **Why post-launch:** digest pinning, Trivy scanning, BuildKit provenance/SBOM
-  attestations, `cargo audit`, and `npm audit --omit=dev` cover the actionable
+  attestations, `(cd backend && cargo audit)`, and `npm audit --omit=dev` cover the actionable
   dependency and image risks today. Signing needs a registry/identity/key
   management and verification policy, and a triage owner for scan findings.
 - **Priority:** P2.

@@ -10468,7 +10468,17 @@ BEGIN
     ) OR NOT EXISTS (
         SELECT 1 FROM information_schema.columns
         WHERE table_schema = 'public' AND table_name = 'network_cities'
-          AND column_name IN ('fetched_at', 'created_at', 'updated_at')
+          AND column_name = 'fetched_at'
+          AND column_default LIKE 'now()%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_cities'
+          AND column_name = 'created_at'
+          AND column_default LIKE 'now()%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_cities'
+          AND column_name = 'updated_at'
           AND column_default LIKE 'now()%'
     ) THEN
         RAISE EXCEPTION 'network_cities must default id/sequence and timestamps';
@@ -10499,7 +10509,17 @@ BEGIN
     ) OR NOT EXISTS (
         SELECT 1 FROM information_schema.columns
         WHERE table_schema = 'public' AND table_name = 'network_city_boundaries'
-          AND column_name IN ('fetched_at', 'created_at', 'updated_at')
+          AND column_name = 'fetched_at'
+          AND column_default LIKE 'now()%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_city_boundaries'
+          AND column_name = 'created_at'
+          AND column_default LIKE 'now()%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_city_boundaries'
+          AND column_name = 'updated_at'
           AND column_default LIKE 'now()%'
     ) OR NOT EXISTS (
         SELECT 1 FROM information_schema.columns
@@ -10518,16 +10538,24 @@ BEGIN
         WHERE f_table_schema = 'public' AND f_table_name = 'network_cities'
           AND f_geography_column = 'location'
           AND srid = 4326 AND type = 'Point'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_cities'
+          AND column_name = 'location' AND is_nullable = 'NO'
     ) THEN
-        RAISE EXCEPTION 'missing geography(Point,4326) column public.network_cities.location';
+        RAISE EXCEPTION 'missing NOT NULL geography(Point,4326) column public.network_cities.location';
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM geometry_columns
         WHERE f_table_schema = 'public' AND f_table_name = 'network_city_boundaries'
           AND f_geometry_column = 'geom'
           AND srid = 4326 AND upper(type) = 'MULTIPOLYGON'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_city_boundaries'
+          AND column_name = 'geom' AND is_nullable = 'NO'
     ) THEN
-        RAISE EXCEPTION 'missing geometry(MultiPolygon,4326) column public.network_city_boundaries.geom';
+        RAISE EXCEPTION 'missing NOT NULL geometry(MultiPolygon,4326) column public.network_city_boundaries.geom';
     END IF;
 END
 $$;
@@ -10822,24 +10850,73 @@ BEGIN
     IF country_count <> 50 THEN
         RAISE EXCEPTION 'geo_countries must seed exactly 50 rows, got %', country_count;
     END IF;
-    IF NOT EXISTS (
-        SELECT 1 FROM geo_countries
-        WHERE code = 'PL' AND iso3 = 'POL' AND name_pl = 'Polska'
-          AND name_en = 'Poland' AND region = 'EU' AND eu_member AND in_scope
-    ) OR NOT EXISTS (
-        SELECT 1 FROM geo_countries
-        WHERE code = 'DE' AND iso3 = 'DEU' AND name_pl = 'Niemcy'
-          AND name_en = 'Germany' AND region = 'EU' AND eu_member AND in_scope
-    ) OR NOT EXISTS (
-        SELECT 1 FROM geo_countries
-        WHERE code = 'GB' AND iso3 = 'GBR' AND name_pl = 'Wielka Brytania'
-          AND name_en = 'United Kingdom' AND region = 'OTHER_EUROPE'
-          AND NOT eu_member AND in_scope
+    IF EXISTS (
+        WITH expected(code, iso3, name_pl, name_en, region, eu_member) AS (
+            VALUES
+                ('AD','AND','Andora','Andorra','OTHER_EUROPE',false),
+                ('AL','ALB','Albania','Albania','OTHER_EUROPE',false),
+                ('AT','AUT','Austria','Austria','EU',true),
+                ('AX','ALA','Wyspy Alandzkie','Åland Islands','EU',true),
+                ('BA','BIH','Bośnia i Hercegowina','Bosnia and Herzegovina','OTHER_EUROPE',false),
+                ('BE','BEL','Belgia','Belgium','EU',true),
+                ('BG','BGR','Bułgaria','Bulgaria','EU',true),
+                ('BY','BLR','Białoruś','Belarus','OTHER_EUROPE',false),
+                ('CH','CHE','Szwajcaria','Switzerland','EEA',false),
+                ('CY','CYP','Cypr','Cyprus','EU',true),
+                ('CZ','CZE','Czechy','Czechia','EU',true),
+                ('DE','DEU','Niemcy','Germany','EU',true),
+                ('DK','DNK','Dania','Denmark','EU',true),
+                ('EE','EST','Estonia','Estonia','EU',true),
+                ('ES','ESP','Hiszpania','Spain','EU',true),
+                ('FI','FIN','Finlandia','Finland','EU',true),
+                ('FO','FRO','Wyspy Owcze','Faroe Islands','OTHER_EUROPE',false),
+                ('FR','FRA','Francja','France','EU',true),
+                ('GB','GBR','Wielka Brytania','United Kingdom','OTHER_EUROPE',false),
+                ('GG','GGY','Guernsey','Guernsey','OTHER_EUROPE',false),
+                ('GI','GIB','Gibraltar','Gibraltar','OTHER_EUROPE',false),
+                ('GR','GRC','Grecja','Greece','EU',true),
+                ('HR','HRV','Chorwacja','Croatia','EU',true),
+                ('HU','HUN','Węgry','Hungary','EU',true),
+                ('IE','IRL','Irlandia','Ireland','EU',true),
+                ('IM','IMN','Wyspa Man','Isle of Man','OTHER_EUROPE',false),
+                ('IS','ISL','Islandia','Iceland','EEA',false),
+                ('IT','ITA','Włochy','Italy','EU',true),
+                ('JE','JEY','Jersey','Jersey','OTHER_EUROPE',false),
+                ('LI','LIE','Liechtenstein','Liechtenstein','EEA',false),
+                ('LT','LTU','Litwa','Lithuania','EU',true),
+                ('LU','LUX','Luksemburg','Luxembourg','EU',true),
+                ('LV','LVA','Łotwa','Latvia','EU',true),
+                ('MC','MCO','Monako','Monaco','OTHER_EUROPE',false),
+                ('MD','MDA','Mołdawia','Moldova','OTHER_EUROPE',false),
+                ('ME','MNE','Czarnogóra','Montenegro','OTHER_EUROPE',false),
+                ('MK','MKD','Macedonia Północna','North Macedonia','OTHER_EUROPE',false),
+                ('MT','MLT','Malta','Malta','EU',true),
+                ('NL','NLD','Holandia','Netherlands','EU',true),
+                ('NO','NOR','Norwegia','Norway','EEA',false),
+                ('PL','POL','Polska','Poland','EU',true),
+                ('PT','PRT','Portugalia','Portugal','EU',true),
+                ('RO','ROU','Rumunia','Romania','EU',true),
+                ('RS','SRB','Serbia','Serbia','OTHER_EUROPE',false),
+                ('SE','SWE','Szwecja','Sweden','EU',true),
+                ('SI','SVN','Słowenia','Slovenia','EU',true),
+                ('SK','SVK','Słowacja','Slovakia','EU',true),
+                ('SM','SMR','San Marino','San Marino','OTHER_EUROPE',false),
+                ('UA','UKR','Ukraina','Ukraine','OTHER_EUROPE',false),
+                ('VA','VAT','Watykan','Holy See','OTHER_EUROPE',false)
+        )
+        SELECT 1
+        FROM expected e
+        FULL JOIN geo_countries g ON g.code::text = e.code
+        WHERE e.code IS NULL
+           OR g.code IS NULL
+           OR g.iso3::text IS DISTINCT FROM e.iso3
+           OR g.name_pl IS DISTINCT FROM e.name_pl
+           OR g.name_en IS DISTINCT FROM e.name_en
+           OR g.region IS DISTINCT FROM e.region
+           OR g.eu_member IS DISTINCT FROM e.eu_member
+           OR NOT g.in_scope
     ) THEN
-        RAISE EXCEPTION 'geo_countries PL/DE/GB seeds do not match migration 0061';
-    END IF;
-    IF EXISTS (SELECT 1 FROM geo_countries WHERE NOT in_scope) THEN
-        RAISE EXCEPTION 'all migration 0061 geo_countries seeds must be in_scope';
+        RAISE EXCEPTION 'geo_countries must exactly seed all 50 migration 0061 rows in_scope';
     END IF;
 END
 $$;
@@ -11039,10 +11116,26 @@ BEGIN
         SELECT 1
         FROM information_schema.columns
         WHERE table_schema = 'public'
-          AND table_name IN ('network_facilities', 'network_ixps', 'network_ixp_members')
-          AND column_name IN ('email', 'phone', 'raw', 'ipaddr4', 'ipaddr6')
+          AND table_name IN (
+              'network_operators', 'network_facilities', 'network_ixps',
+              'network_facility_operators', 'network_ixp_members',
+              'network_ixp_facilities', 'network_import_runs'
+          )
+          AND (
+              column_name IN (
+                  'raw', 'email', 'phone', 'contact', 'contact_email',
+                  'contact_phone', 'peer_ip', 'peer_address', 'next_hop',
+                  'ip', 'ipaddr4', 'ipaddr6', 'address', 'address1',
+                  'postcode', 'latitude', 'longitude', 'operator_customer',
+                  'info_ratio', 'uuid', 'user_id', 'notes', 'website_url',
+                  'as_path', 'geom', 'geometry'
+              )
+              OR column_name LIKE 'contact_%'
+              OR column_name LIKE 'address%'
+              OR column_name LIKE 'postcode%'
+          )
     ) THEN
-        RAISE EXCEPTION 'network facility/IXP/member tables must not have email/phone/raw/ipaddr columns';
+        RAISE EXCEPTION 'Wave 6 network tables must not have contact/raw/address/PII columns';
     END IF;
 END
 $$;
@@ -11061,6 +11154,20 @@ BEGIN
           AND srid = 4326 AND type = 'Point'
     ) THEN
         RAISE EXCEPTION 'missing geography(Point,4326) location columns on network_facilities/network_ixps';
+    END IF;
+    -- Facility/IXP locations are optional by schema design; pin that they stay
+    -- nullable geography columns (never NOT NULL) while cities/boundaries stay
+    -- NOT NULL in the 0061 block above.
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_facilities'
+          AND column_name = 'location' AND is_nullable = 'YES'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'network_ixps'
+          AND column_name = 'location' AND is_nullable = 'YES'
+    ) THEN
+        RAISE EXCEPTION 'network_facilities/network_ixps.location must stay nullable geography';
     END IF;
 END
 $$;
@@ -11201,8 +11308,19 @@ BEGIN
           AND c.conrelid = to_regclass('public.network_operators')
           AND c.contype = 'c'
           AND pg_get_constraintdef(c.oid) ILIKE '%cardinality(info_types)%'
-          AND pg_get_constraintdef(c.oid) ILIKE '%Route Collector%'
-          AND pg_get_constraintdef(c.oid) ILIKE '%Government%'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(
+                  pg_get_constraintdef(c.oid), '''([^'']+)''', 'g'
+              ) AS m
+          ) = (
+              SELECT array_agg(label ORDER BY label)
+              FROM unnest(ARRAY[
+                  'NSP', 'Content', 'Cable/DSL/ISP', 'Enterprise',
+                  'Educational/Research', 'Non-Profit', 'Route Server',
+                  'Network Services', 'Route Collector', 'Government'
+              ]) AS label
+          )
     ) OR NOT EXISTS (
         SELECT 1 FROM pg_constraint c
         WHERE c.conname = 'network_operators_info_prefixes4_chk'
@@ -11499,20 +11617,27 @@ BEGIN
         END IF;
     END LOOP;
 
+    -- Pin the full migration 0060/0062 privacy_review text exactly (not by
+    -- substring/ILIKE). WIKIDATA intentionally keeps the pre-existing 0062
+    -- wording: both migrations are already deployed and sqlx checksums forbid
+    -- rewriting them; the disposition is documented in
+    -- docs/runbooks/network-data.md. Any wording change requires a new migration.
     IF NOT EXISTS (
         SELECT 1 FROM source_catalog
         WHERE key = 'EUROSTAT_GISCO'
-          AND privacy_review ILIKE '%niekomercyjny%'
-          AND privacy_review ILIKE '%EuroGeographics%'
+          AND privacy_review = 'Brak danych osobowych; zaakceptowane 2026-12-18 warunki niekomercyjne GISCO: projekt wyłącznie niekomercyjny/badawczy, wymagana widoczna atrybucja „© EuroGeographics for the administrative boundaries”; użycie komercyjne wykluczone (wymagałoby licencji EuroGeographics).'
     ) OR NOT EXISTS (
         SELECT 1 FROM source_catalog
-        WHERE key = 'WIKIDATA' AND privacy_review ILIKE '%CC0%'
+        WHERE key = 'WIKIDATA'
+          AND privacy_review = 'CC0; import wyłącznie allowlistowanych pól o obiektach/operatorach/kablach (bez osób fizycznych, kontaktów i notatek); opcjonalne wzbogacenie metadanych, nie źródło geometrii tras.'
     ) OR NOT EXISTS (
         SELECT 1 FROM source_catalog
-        WHERE key = 'GEONAMES' AND privacy_review ILIKE '%bez nazw użytkowników%'
+        WHERE key = 'GEONAMES'
+          AND privacy_review = 'Brak danych osobowych; publiczne nazwy miejscowości, współrzędne, populacja i strefa czasowa; bez nazw użytkowników.'
     ) OR NOT EXISTS (
         SELECT 1 FROM source_catalog
-        WHERE key = 'GHSL_UCDB' AND privacy_review ILIKE '%zagregowane%'
+        WHERE key = 'GHSL_UCDB'
+          AND privacy_review = 'Brak danych osobowych; zagregowane dane urban centres i populacja.'
     ) THEN
         RAISE EXCEPTION 'network source privacy reviews do not match migration 0062';
     END IF;
@@ -12098,6 +12223,10 @@ DECLARE
         'network_change_events:network_change_events_entity_type_check:ASN,CITY,COVERAGE_UNIT,FACILITY,IXP,LANDING,MEMBER,OPERATOR,ROUTE',
         'network_change_events:network_change_events_change_kind_check:CREATED,DEACTIVATED,REACTIVATED,UPDATED',
         'network_trend_points:network_trend_points_entity_type_check:CITY,COUNTRY,COVERAGE,IXP,ROUTE,SOURCE',
+        -- Placeholder is a sentinel only: the 13 metric labels are maintained
+        -- in the explicit ARRAY override below (the specs array uses
+        -- comma-delimited labels), so the override is required to replace this
+        -- marker before comparing against the database constraint definition.
         'network_trend_points:network_trend_points_metric_check:placeholder',
         'network_watchlist:network_watchlist_entity_type_check:ASN,CITY,COUNTRY,IXP,ROUTE,SOURCE',
         'network_watchlist:network_watchlist_change_filter_check:ANY,CAPACITY_CHANGED,COVERAGE_CHANGED,FRESHNESS_STALE,OUTAGE,ROUTE_CHANGED',
@@ -12122,7 +12251,21 @@ BEGIN
         tbl := split_part(spec, ':', 1);
         con := split_part(spec, ':', 2);
         expected_labels := string_to_array(substr(spec, length(tbl) + length(con) + 3), ',');
+        -- Why the override is required: specs[] cannot carry the long metric
+        -- allowlist without duplicating it across the parser, and the sentinel
+        -- must never be treated as a real metric. This branch replaces the
+        -- marker with the full allowlist and fails if the marker leaked into
+        -- the actual constraint definition.
         IF con = 'network_trend_points_metric_check' THEN
+            IF EXISTS (
+                SELECT 1
+                FROM pg_constraint c
+                WHERE c.conname = con
+                  AND c.conrelid = to_regclass(format('public.%I', tbl))
+                  AND pg_get_constraintdef(c.oid) LIKE '%''placeholder''%'
+            ) THEN
+                RAISE EXCEPTION 'network_trend_points_metric_check must not contain placeholder; override required';
+            END IF;
             expected_labels := ARRAY[
                 'declared_ixp_speed_mbps','operational_ixp_speed_mbps',
                 'declared_ixp_port_count','routes_active','landings_active',

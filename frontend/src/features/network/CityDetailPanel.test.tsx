@@ -17,6 +17,13 @@ import {
   makeCitySummary,
 } from './testFixtures'
 
+function makeCitySummaryBoundary(
+  overrides: Partial<ReturnType<typeof makeCityDetail>['boundaries'][number]> = {},
+) {
+  const base = makeCityDetail().boundaries[0]!
+  return { ...base, ...overrides }
+}
+
 const RAW_DETAIL = {
   ...makeCityDetail(),
   raw: { contact_email: 'secret@example.test' },
@@ -76,7 +83,9 @@ describe('CityDetailPanel', () => {
     expect(screen.getByText('140 Gb/s')).toBeInTheDocument()
     expect(screen.getByText(DECLARED_IXP_CAPACITY_NOTE)).toBeInTheDocument()
     expect(screen.getByText(NETWORK_ATTRIBUTION)).toBeInTheDocument()
-    expect(screen.getByText('GEONAMES')).toBeInTheDocument()
+    expect(screen.getByText('GeoNames')).toBeInTheDocument()
+    expect(screen.getByText('OpenStreetMap')).toBeInTheDocument()
+    expect(screen.getByText('PeeringDB')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Pokaż na mapie' })).toHaveAttribute(
       'href',
       '/map?lat=52.2297&lon=21.0122&z=10&layers=network-cities,network-facilities',
@@ -292,6 +301,33 @@ describe('CityDetailPanel', () => {
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('Nie udało się pobrać połączeń miasta.')
     expect(alert).not.toHaveTextContent('secret connectivity')
+  })
+
+  it('maps unknown city and boundary source keys to a safe Polish fallback', async () => {
+    const base = makeCityDetail()
+    server.use(
+      detailHandler(
+        makeCityDetail({
+          boundaries: [
+            makeCitySummaryBoundary({
+              source_key: 'MYSTERY_BOUNDARY_SOURCE',
+            }),
+          ],
+          sources: ['MYSTERY_CITY_SOURCE'],
+        }),
+      ),
+    )
+
+    renderWithProviders(
+      <CityDetailPanel cityId={1} onClose={vi.fn()} />,
+      { route: '/network?city=1' },
+    )
+
+    expect(await screen.findByRole('heading', { name: 'Warszawa' })).toBeInTheDocument()
+    expect(screen.getAllByText('Nieznane źródło').length).toBeGreaterThanOrEqual(2)
+    expect(screen.queryByText('MYSTERY_CITY_SOURCE')).not.toBeInTheDocument()
+    expect(screen.queryByText('MYSTERY_BOUNDARY_SOURCE')).not.toBeInTheDocument()
+    expect(base.sources.length).toBeGreaterThan(0)
   })
 
   it('renders mobile-friendly content without raw null strings', async () => {

@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { getMapStyleUrl, POLISH_MAP_LOCALE } from './mapConfig'
+import {
+  getMapStyleUrl,
+  MAP_TEXT_FONT,
+  POLISH_MAP_LOCALE,
+} from './mapConfig'
 
 afterEach(() => {
   vi.unstubAllEnvs()
@@ -77,6 +81,10 @@ describe('getMapStyleUrl', () => {
 
     expect(getMapStyleUrl('light')).toBe('https://styles.example.test/light')
     expect(getMapStyleUrl('dark')).toBe('https://styles.example.test/dark')
+  })
+
+  it('centralizes the OpenFreeMap-compatible label font', () => {
+    expect(MAP_TEXT_FONT).toBe('Noto Sans Regular')
   })
 
   it('provides Polish MapLibre control and popup locale strings', () => {

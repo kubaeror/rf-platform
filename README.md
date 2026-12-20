@@ -227,7 +227,7 @@ runner labels are required. The jobs are:
 | `migrations` | Migrations, schema and constraint checks, least-privilege role bootstrap and smokes, `scripts/check-source-catalog.sh` source catalog gates with `scripts/tests/test-source-catalog.sh` and `scripts/tests/test-source-catalog-gate.sh`, and the ignored DB suites. |
 | `docker` | Builds the API, frontend, ingestor, live workers, and watchdog images; asserts the API runs as uid 10001 and validates the frontend nginx configuration. |
 | `e2e` | PostGIS and Redis services, migrations, Playwright Chromium, and `make frontend-e2e`. |
-| `audit` | `cargo audit` with the documented `rustls-webpki` and optional-SQLite ignores, plus `npm audit --omit=dev`. |
+| `audit` | `(cd backend && cargo audit)` with the documented `rustls-webpki` and optional-SQLite ignores, plus `npm audit --omit=dev`. |
 | `dependency-review` | Reviews dependency changes on pull requests and fails on high-severity additions; advisory until promoted to the required set. |
 
 The `migrations` job runs `./scripts/check-source-catalog.sh` in the
@@ -877,7 +877,7 @@ Git and must never be committed.
   **Przepustowość**, **Analityka**, **ASN i routing**, **Awarie i ruch**,
   **Pokrycie**, **Źródła**, **Historia i trendy**, and **Ścieżki i odporność**
   (see the Wave 7 section below) with filters (country,
-  search, operator, facility type/status, traffic class/scope), 50-row
+  search, operator, facility type/status, traffic class), 50-row
   pagination, city detail sheet (`?city=`), comparison of up to three cities
   (`?compare=`), and map links to `/map?lat=…&lon=…&z=10&layers=network-cities,network-facilities`.
   Every list/detail/compare/legend/popup shows the source attribution and the
@@ -1957,10 +1957,9 @@ For a live discovery/parse check that never writes to PostgreSQL or S3, run a
 single source at a published date:
 
 ```bash
-cd backend
-cargo run -p uke-ingestor -- run --source rrl --snapshot 2026-09-30 --dry-run
-cargo run -p uke-ingestor -- run --source radiolink --snapshot 2026-09-30 --dry-run
-cargo run -p uke-ingestor -- run --source gsm --snapshot 2026-09-30 --dry-run
+(cd backend && cargo run -p uke-ingestor -- run --source rrl --snapshot 2026-09-30 --dry-run)
+(cd backend && cargo run -p uke-ingestor -- run --source radiolink --snapshot 2026-09-30 --dry-run)
+(cd backend && cargo run -p uke-ingestor -- run --source gsm --snapshot 2026-09-30 --dry-run)
 ```
 
 The live dry-run reports row counts, not channel counts; channel counts are
@@ -2108,13 +2107,12 @@ Run one source once, or run the service form and repeat on the source interval:
 ```bash
 # One pass; no scheduler. S3_* is required because the image always builds the
 # manual-import store, even when the selected source does not read it.
-cd backend
 DATABASE_URL=... S3_ENDPOINT=... S3_REGION=... \
   S3_ACCESS_KEY=... S3_SECRET_KEY=... S3_BUCKET=... \
-  WORKER_SOURCE=uke-hotspots cargo run -p worker-runtime -- run --once
+  WORKER_SOURCE=uke-hotspots cargo run --manifest-path backend/Cargo.toml -p worker-runtime -- run --once
 
 # Service form: repeat on the source interval until stopped.
-WORKER_SOURCE=uke-numbering cargo run -p worker-runtime -- run
+WORKER_SOURCE=uke-numbering cargo run --manifest-path backend/Cargo.toml -p worker-runtime -- run
 ```
 
 In Coolify, deploy one Docker-image application per `WORKER_SOURCE` with the
@@ -2170,8 +2168,8 @@ PeeringDB can also be imported offline with `PEERINGDB_SNAPSHOT_DIR` after a
 `peeringdb-py` export. Offline reference imports use the one-off
 `network-ref-import` CLI (`DATABASE_URL=<owner>`; no secrets in repo/CI); the
 binary is not baked into the `worker-runtime` image, so run it from a checkout
-with `cargo run -p worker-runtime --bin network-ref-import -- …` or copy a
-`cargo build --release -p worker-runtime --bin network-ref-import` binary to a
+with `(cd backend && cargo run -p worker-runtime --bin network-ref-import -- …)` or copy a
+`(cd backend && cargo build --release -p worker-runtime --bin network-ref-import)` binary to a
 one-off owner-connected job.
 After the first Atlas run, confirm 831 `infra_atlas_probe` rows (285
 connected, 45 disconnected, 398 abandoned, 80 written off, 23 never connected,
@@ -2306,14 +2304,14 @@ network-ref-import --kind {cities,boundaries,facilities} \
   [--dataset-version <ver>] [--dry-run]
 ```
 
-Przykład: `cargo run -p worker-runtime --bin network-ref-import -- --kind
+Przykład: `(cd backend && cargo run -p worker-runtime --bin network-ref-import -- --kind
 boundaries --source GHSL_UCDB --format geojson --file ghsl.geojson
---dataset-name ghsl-ucdb-r2024a --dataset-version R2024A` (lub
+--dataset-name ghsl-ucdb-r2024a --dataset-version R2024A)` (lub
 `network-ref-import …` z ręcznie zbudowanej binarki). CLI **nie jest** zawarte
 w obrazie `worker-runtime` (`backend/Dockerfile.worker-runtime` kopiuje tylko
 `/app/worker-runtime`): uruchom je z checkoutu na hoście operatorskim przez
-`cargo run -p worker-runtime --bin network-ref-import -- …` albo zbuduj
-`cargo build --release -p worker-runtime --bin network-ref-import` i skopiuj
+`(cd backend && cargo run -p worker-runtime --bin network-ref-import -- …)` albo zbuduj
+`(cd backend && cargo build --release -p worker-runtime --bin network-ref-import)` i skopiuj
 binarkę do jednorazowego zadania z owner `DATABASE_URL`. GeoPackage konwertuj
 do GeoJSON przez `ogr2ogr` poza zależnościami
 projektu. OSM obiekty: tagi `building=data_center`/`building=data_centre`,
@@ -2339,7 +2337,7 @@ Jawne wyjątki: offline CLI, DB-only `bts-matcher`/`network-history-snapshot`,
 `repeaterbook` (manual blob), APRS TCP, SondeHub MQTT/WSS + presigned (bez
 cache, redakcja, limiter), `watchdog-bot`; OSM Overpass POST bez nagłówków
 warunkowych z hashem/kluczem/budżetem; UKE broadcast z capem 2/run. Testy i
-CI: `cargo test -p worker-runtime -- --ignored` (w tym nowe testy
+CI: `(cd backend && cargo test -p worker-runtime -- --ignored)` (w tym nowe testy
 GeoNames/PeeringDB/CLI), `scripts/tests/test-source-catalog-gate.sh`,
 `scripts/tests/check-worker-cache-policy.sh`, testy API/MVT/bramek, Vitest
 About/RODO i Playwright `/network` (axe/overflow). Lighthouse `/network` jest
@@ -2415,13 +2413,13 @@ supported for history data; use from and to` i wymagają jawnego `from`/`to`
 | `GET` | `/api/infra/v1/network/routes/{id}` | Szczegół trasy: max 100 segmentów (GeoJSON) i max 100 landingów, atrybucja źródła, metryki źródłowe (`capacity_gbps`/`fiber_pairs`/`length_km`/`rfs_year` lub null), geometria przybliżona vs źródłowa. |
 | `GET` | `/api/infra/v1/network/landings` | Punkty lądowania; `scope=EUROPE` (domyślnie)/`EXTERNAL`/`ALL`; `external_country` tylko EXTERNAL/ALL, `city_id` tylko EUROPE; filtry `country`, `status`, `source`, `bbox`, `q`; `scope`, `external_country_code/name`, `location_precision`, `lat/lon` wyłącznie z `location` (null gdy brak). |
 | `GET` | `/api/infra/v1/network/cities/{id}/connectivity` | Bezpośrednie aktywne gated segmenty miasta/landingów (limit 200, `is_approximate`, sort `route_name,route_id,segment_id`); `404` dla miasta brakującego/nieaktywnego/zgated. |
-| `GET` | `/api/v1/analytics/network/backbone` | Analityka backbone (`country`, `route_type`, `status`): `totals`, `known_length_km` (null gdy brak), `by_country` (top 50), `by_status`, `by_type`, `top_owners` (top 20), `by_source`, `freshness`; `gated=true` gdy wszystkie 4 źródła backbone wyłączone; brak pól capacity/latency i bez sumowania niepełnej pojemności. |
+| `GET` | `/api/v1/analytics/network/backbone` | Analityka backbone (`country`, `route_type`, `status`): `totals`, `known_length_km` (null gdy brak), `by_country` (top 50), `by_status`, `by_type`, `top_owners` (top 20), `by_source`, `freshness`; `gated=true` gdy żadne źródło backbone nie jest approved+enabled (zbiór z `source_key` tras/landingów/segmentów/relacji + scaffoldowe `OSM`/`EMODNET_HA`/`WIKIDATA`/`OPEN_FIBRE_DATA`); brak pól capacity/latency i bez sumowania niepełnej pojemności. |
 | `GET` | `/api/v1/analytics/network/bandwidth` | Trzy niezależne sekcje (`country`, `city_id`, `source`, `network_kind`, `year`, `limit` 1–200): deklarowana pojemność IXP (PeeringDB), krajowa przepustowość ITU/World Bank (`IT.NET.BNDW` Mbps, `IT.NET.BNDW.PC` bps/user, najnowszy rok), zmierzona wydajność M-Lab/Ookla (`sample_count >= 100`). Flagi `*_available`, `by_source`, `freshness`; brak mieszania/sumowania/uzupełniania; `source` zawęża tylko swoją sekcję. |
 | `GET` | `/api/infra/v1/network/asns` | Logiczne ASN (`country`, `q`, `has_ixp`, `has_prefix`, `relationship`, `limit`, `offset`): `id,asn,name,country_code,operator_id,operator_name,ixp_count,city_count,prefix_count_v4/v6,prefix_count_invalid_rpki,sources,observed_at` + `logical_notice`. |
 | `GET` | `/api/infra/v1/network/asns/{asn}` | Szczegół ASN: max 100 prefiksów, max 100 krawędzi (bez `as_path`), max 50 obecności IXP (`ix_name,city_name,country_code,location_precision`), `logical_notice`; 400 zły ASN, 404 brak/pending/inactive. |
 | `GET` | `/api/infra/v1/network/prefixes` | Prefiksy (`prefix` CIDR/adres kanoniczowany, `origin_asn`, `country`, `rpki_status`, `limit`, `offset`): `prefix,af,origin_asn,origin_name,country_code,rpki_status,observed_at,source_key`; `rpki_status` domyślnie `UNKNOWN` (brak aktywnego RPKI). |
 | `GET` | `/api/infra/v1/network/peering` | Krawędzie peeringu (`asn`, `relationship`, `limit`, `offset`): `from_asn,from_name,to_asn,to_name,relationship,collectors_count,observed_at,source_key`; bez `as_path`/IP/next-hop. |
-| `GET` | `/api/v1/analytics/network/routing` | `country`: `totals{asns,prefixes_v4,prefixes_v6,edges,peering_edges,observations,collectors}`, `by_country` (top 30), `by_relationship`, `by_source`/`freshness` (8 źródeł routingu), `logical_notice`; `edges` = distinct pary, `peering_edges` = wiersze. |
+| `GET` | `/api/v1/analytics/network/routing` | `country`: `totals{asns,prefixes_v4,prefixes_v6,edges,peering_edges,observations,collectors}`, `by_country` (top 30), `by_relationship`, `by_source`/`freshness` (8 źródeł routingu), `logical_notice`; `edges`/`by_country.edges`/`by_relationship.edges` = distinct uporządkowane pary, `peering_edges` = wiersze, `by_source.edges` = wszystkie gated aktywne wiersze krawędzi źródła (w tym duplikaty pary/relacji/obserwacji). |
 | `GET` | `/api/infra/v1/network/outages` | `country`, `asn`, `scope` (`COUNTRY|ASN`), `from`/`to` (domyślnie 30 dni, max 366 dni), `limit` 1–200 (domyślnie 50), `offset`; tylko gated `CLOUDFLARE_RADAR`/`IODA` (IODA z pisemną zgodą); sort `detected_at DESC, id DESC`. |
 | `GET` | `/api/v1/analytics/network/outages` | `country`, `from`, `to`: flagi dostępności, `notices` (Cloudflare sample, OONI anomaly, PCH unit, warunkowo IXP pending), `totals`, `by_country`, `by_metric`, `outages` (max 50), `ixp_samples` (max 50), `by_source`/`freshness` (6 źródeł: `CLOUDFLARE_RADAR,OONI,PCH_IXP_DIRECTORY,IODA,IXP_TRAFFIC_OPTIONAL,ISOC_PULSE`). |
 | `GET` | `/api/v1/analytics/network/ixp-traffic` | `ixp_id`, `from`, `to`, `limit` 1–200: próbki `source_key,ixp_id,ixp_external_id,ixp_name,metric,period_start,period_end,value,unit:'Gbps',sample_kind`; tylko PCH `PUBLIC_STATS`/`Gbps` lub źródła z pełną zgodą; `available`/`gated`/`notice`. |
@@ -2661,10 +2659,9 @@ audytuje fixture `/login`, `/map`, `/bts`, `/network` i `/admin/network`
 API/frontendzie; brak aplikacji dla `OPEN_FIBRE_DATA`, M-Lab/Ookla, źródeł
 `pending`/`approved+disabled` i przywróconych; offline CLI jednorazowo z
 owner `DATABASE_URL`. Szczegóły: [`deploy/coolify.md`](deploy/coolify.md).
-Bramki: `cargo test --workspace` + ignored DB (`api-server`, `worker-runtime`,
+Bramki: `(cd backend && cargo test --workspace)` + ignored DB (`api-server`, `worker-runtime`,
 `live-workers`, `uke-ingestor`), `./scripts/tests/check-worker-cache-policy.sh`
-(`95 scanned, 27 allowlisted`), `cargo test -p worker-runtime --test
-network_history` i testy schema/API/MVT W7, Vitest/Playwright/axe/overflow/
+(`95 scanned, 27 allowlisted`), `(cd backend && cargo test -p worker-runtime --test network_history)` i testy schema/API/MVT W7, Vitest/Playwright/axe/overflow/
 visual, `./scripts/check-docs.sh` (w tym nowe runbooki i wymagane stringi),
 `./scripts/check-source-catalog.sh`, `check-schema.sql`,
 `check-constraints.sql`, `check-db-roles.sh`, `check-image-pins.sh`.
@@ -3679,13 +3676,13 @@ including `consent_required` (never `consent_reference`/`consent_date`).
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/api/infra/v1/network/sources` | All `NETWORK_INFRA` sources plus `OSM`: name, category, licence, attribution, terms URL, enabled/approval status, `consent_required`, freshness, stale flag, record count, `data_available`. |
+| `GET` | `/api/infra/v1/network/sources` | All `NETWORK_INFRA` sources plus `OSM`: name, category, licence, attribution, terms URL, enabled/approval status, `consent_required`, freshness, stale flag, record count, `data_available`; `record_count` IXP traffic samples uses shared admissibility (`PCH_IXP_DIRECTORY` `PUBLIC_STATS` only, `IXP_TRAFFIC_OPTIONAL` requires `consent_required=true` + written consent, non-consented generic sources excluded). |
 | `GET` | `/api/infra/v1/network/cities` | Active gated cities with population, coordinates, facility/IXP/operator counts, declared IXP capacity and sources. Query: `country`, `q`, `bbox`, `has_facilities`, `has_ixps`, `operator`, `min_population`, `traffic_class`, `limit`, `offset`. |
 | `GET` | `/api/infra/v1/network/cities/{id}` | City detail: summary, up to 20 boundaries, 50 facilities/IXPs/operators, sources, declared capacity aggregates; `404` for missing, inactive, or source-gated city. |
 | `GET` | `/api/infra/v1/network/facilities` | Current facilities with nullable coordinates, operator, city, declared IXP capacity. Query: `country`, `city_id`, `operator`, `type`, `status`, `source`, `bbox`, `q`, `limit`, `offset`. |
 | `GET` | `/api/infra/v1/network/ixps` | Current IXPs with `COALESCE(ix.location, gated city location)` and `location_precision` (`CITY` only when city location was used), member/port aggregates. Query: `country`, `city_id`, `operator`, `status`, `source`, `bbox`, `q`, `limit`, `offset`. |
 | `GET` | `/api/infra/v1/network/operators` | Current operators with type, ASN, `info_traffic`/`info_scope`/`info_types`/`info_prefixes4`/`info_prefixes6`, facility/IXP counts. Query: `country`, `city_id`, `operator_type`, `traffic_class`, `scope`, `q`, `limit`, `offset`. |
-| `GET` | `/api/v1/analytics/network` | Network aggregates: totals, traffic classes, `by_country` (top 30), top cities (top 20), `by_source`, and freshness. Query: `country`, `traffic_class`. Returns `gated=true` plus zeros/empty aggregates when no network source is active. |
+| `GET` | `/api/v1/analytics/network` | Network aggregates: totals, traffic classes, `by_country` (top 30), top cities (top 20), `by_source`, and freshness. Query: `country`, `traffic_class`; `country` narrows all aggregates while `traffic_class` is additive-only and narrows only `traffic_classes`. Returns `gated=true` plus zeros/empty aggregates when no network source is active. |
 
 JSON responses carry `Cache-Control: no-store`. MVT layers are
 `network_cities`, `network_city_boundaries`, `network_facilities`, and

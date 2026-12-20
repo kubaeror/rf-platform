@@ -481,3 +481,89 @@ async fn bandwidth_filters_and_source_narrowing(pool: PgPool) {
         assert!(row["attribution"].is_string(), "{key}");
     }
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bandwidth_multi_ixp_tie_ordering_and_measured_limit_clamp(pool: PgPool) {
+    let (_state, app, jar) = logged_in(&pool, IP, ADMIN_USERNAME, ADMIN_PASSWORD).await;
+    let fixtures = seed(&pool).await;
+    let operator_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM network_operators
+         WHERE source_key = 'PEERINGDB' AND active
+         ORDER BY id ASC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("operator id");
+    let tied_ixp_id: i64 = sqlx::query_scalar(
+        "INSERT INTO network_ixps (
+             source_key, external_id, name, operator_id, city_id, city_name,
+             country_code, location_precision, status, active
+         ) VALUES (
+             'PEERINGDB', 'ix:tie:2', 'PeeringDB IXP Tie', $1, $2, 'Warszawa',
+             'PL', 'CITY', 'ACTIVE', true
+         ) RETURNING id",
+    )
+    .bind(operator_id)
+    .bind(fixtures.pl_city)
+    .fetch_one(&pool)
+    .await
+    .expect("insert tied IXP");
+    sqlx::query(
+        "INSERT INTO network_ixp_members (
+             ixp_id, operator_id, source_key, port_count, operational_port_count,
+             rs_peer_port_count, declared_speed_mbps, operational_speed_mbps, active
+         ) VALUES ($1, $2, 'PEERINGDB', 2, 1, 0, 140000, 100000, true)",
+    )
+    .bind(tied_ixp_id)
+    .bind(operator_id)
+    .execute(&pool)
+    .await
+    .expect("insert tied member");
+
+    let body = get_json(&app, &format!("{BANDWIDTH}?country=PL"), &jar, IP).await;
+    assert_no_forbidden_keys(&body);
+    let declared = &body["declared_ixp"];
+    assert_eq!(declared["total_declared_speed_mbps"], 280_000);
+    assert_eq!(declared["total_operational_speed_mbps"], 200_000);
+    assert_eq!(declared["total_declared_port_count"], 4);
+    assert_eq!(declared["total_operational_port_count"], 2);
+    assert_eq!(declared["ixp_count"], 2);
+    let top_ixps = declared["top_ixps"].as_array().expect("top_ixps");
+    assert_eq!(top_ixps.len(), 2);
+    assert_eq!(top_ixps[0]["name"], "PeeringDB IXP Beta");
+    assert_eq!(top_ixps[1]["name"], "PeeringDB IXP Tie");
+    assert_eq!(top_ixps[0]["declared_speed_mbps"], 140_000);
+    assert_eq!(top_ixps[1]["declared_speed_mbps"], 140_000);
+    assert!(
+        top_ixps[0]["ixp_id"].as_i64().expect("first id")
+            < top_ixps[1]["ixp_id"].as_i64().expect("second id"),
+        "declared_speed ties break by ixp_id ASC"
+    );
+
+    // Seed 205 newer measured samples so limit > 200 must clamp to 200,
+    // limit 0 must clamp to 1, and ordering remains deterministic.
+    sqlx::query(
+        "INSERT INTO network_performance_samples (
+             source_key, country_code, city_id, operator_key, network_kind,
+             period_start, period_end, sample_count, median_download_mbps,
+             median_upload_mbps, median_latency_ms, active
+         )
+         SELECT 'OOKLA_OPEN', 'PL', $1, 'name:bulk-' || g, 'FIXED',
+                '2026-05-01'::date, '2026-05-31'::date, 100, 10.0, 5.0, 20.0, true
+         FROM generate_series(1, 205) AS g",
+    )
+    .bind(fixtures.pl_city)
+    .execute(&pool)
+    .await
+    .expect("insert 205 bulk measured samples");
+
+    let clamped_high = get_json(&app, &format!("{BANDWIDTH}?limit=999"), &jar, IP).await;
+    let measured_high = clamped_high["measured"].as_array().expect("measured");
+    assert_eq!(measured_high.len(), 200);
+    let clamped_low = get_json(&app, &format!("{BANDWIDTH}?limit=0"), &jar, IP).await;
+    assert_eq!(
+        clamped_low["measured"].as_array().expect("measured").len(),
+        1
+    );
+}

@@ -95,6 +95,20 @@ network-routing-import --source ROUTEVIEWS|RIPE_RIS|RIPESTAT \
   fetched_at) + 1 µs`); nie rusza innych źródeł ani tabel. Nazwa ASN fallback
   `AS<asn>` nie nadpisuje istniejącej nazwy kuratorowanej; `network_operators`
   z pasującym `asn` jest linkowany, nigdy nie wymyśla marek.
+- **API biblioteczne i hash źródła:**
+  `worker_runtime::network_routing::import_routing(pool, options, batch)`
+  zachowuje oryginalny podpis dla `dry_run` (walidacja/parse-batch bez zapisu;
+  nie wymaga bajtów źródłowych).
+  Dla zapisu (`dry_run=false`) odmawia błędem `source bytes required: use
+  import_routing_with_source_bytes` — zapis biblioteczny wymaga jawnych
+  bajtów źródłowych przez `import_routing_with_source_bytes(pool, options,
+  batch, primary_bytes, edges_bytes)` lub `import_routing_with_bytes` dla
+  pojedynczego pliku, dzięki czemu `network_import_runs.file_sha256` zawsze
+  jest hashem dokładnych bajtów wejściowych. Nie ma globalnej kolejki
+  pending-hash ani fallbacku hasha serializowanego batcha. CLI
+  `network-routing-import` czyta dokładne bajty `--file`/`--edges-file` i
+  przekazuje je do zapisu (także do audytu `FAILED` przy błędzie
+  walidacji/parsowania).
 
 **CSV obserwacji** (`--file`):
 
@@ -171,8 +185,8 @@ DATABASE_URL="$OWNER_DATABASE_URL" \
 ```
 
 Binarka `network-routing-import` nie jest w obrazie `worker-runtime`; uruchom
-ją z checkoutu (`cargo run -p worker-runtime --bin network-routing-import --
-…`) lub zbuduj i skopiuj do jednorazowego zadania z owner `DATABASE_URL`.
+ją z checkoutu (`(cd backend && cargo run -p worker-runtime --bin network-routing-import --
+…)`) lub zbuduj i skopiuj do jednorazowego zadania z owner `DATABASE_URL`.
 Importy dla `RIPE_RIS`/`RIPESTAT` działają tym samym CLI wyłącznie po
 przyszłym włączeniu źródła i zgodnie z T&C (lokalne/offline badania, brak
 publicznej redystrybucji).
@@ -191,6 +205,16 @@ Wszystkie ścieżki poniżej są w chronionym routerze (sesja wymagana,
 | `GET` | `/api/infra/v1/network/prefixes` | Strona prefiksów (`prefix,af,origin_asn,origin_name,country_code,rpki_status,observed_at,source_key`). Filtry: `prefix` (CIDR lub adres kanoniczowany; iniekcja/niepoprawny → 400), `origin_asn`, `country` (ISO2 z gated ASN), `rpki_status`, `limit`, `offset`. Sort `prefix ASC, origin_asn ASC NULLS LAST` + tie-break. |
 | `GET` | `/api/infra/v1/network/peering` | Strona krawędzi (`from_asn,from_name,to_asn,to_name,relationship,collectors_count,observed_at,source_key`). Filtry: `asn` (dowolna strona), `relationship`, `limit`, `offset`. Sort `collectors_count DESC, from_asn, to_asn`. Bez `as_path`/IP/next-hop. |
 | `GET` | `/api/v1/analytics/network/routing` | `NetworkRoutingAnalyticsResponse {generated_at,gated,logical_notice,totals,by_country,by_relationship,by_source,freshness}`; filtr `country`. `totals`: `asns,prefixes_v4,prefixes_v6,edges,peering_edges,observations,collectors` (`edges` = distinct directed pary, `peering_edges` = wiersze krawędzi, `collectors` = distinct kolektory). `by_country` top 30 i `by_relationship` liczą distinct pary; `by_source`/`freshness` mają 8 źródeł routingu: `ROUTEVIEWS,RIPE_RIS,RIPESTAT,RPKI_RIPE,CAIDA_AS_RANK,CAIDA_ITDK,BGP_TOOLS,TOPOLOGY_ZOO`. |
+
+Liczniki routingu: `by_source.edges` zlicza **każdy gated aktywny wiersz
+krawędzi** danego źródła — w tym duplikaty tej samej pary/relacji/obserwacji —
+więc może być większy niż liczba unikalnych par i niż `totals.edges`.
+`totals.edges`, `by_relationship.edges` i `by_country.edges` liczą distinct
+uporządkowane pary ASN (`from_asn_id,to_asn_id`); `totals.peering_edges` to
+liczba gated aktywnych wierszy krawędzi. Suma `by_relationship.edges` może
+przekroczyć `totals.edges`, gdy jedna para ma wiele relacji (np. `UPSTREAM` i
+`PEER`). Filtr `country` zawęża liczniki, ale `freshness` pozostaje pełną
+listą 8 źródeł.
 
 `logical_notice` (lista/szczegół/analityka) brzmi:
 `Logiczna topologia BGP — nie oznacza fizycznego przebiegu trasy ani
@@ -220,17 +244,15 @@ regułom kuracyjnym (`SUPPRESS`/`MERGE`/`APPROXIMATE`) — patrz
 ## Testy i weryfikacja
 
 ```bash
-cd backend
-sqlx migrate run
-cd ..
+(cd backend && sqlx migrate run)
 ./scripts/bootstrap-db-roles.sh && ./scripts/check-db-roles.sh
 ./scripts/check-source-catalog.sh
 
-cargo test -p worker-runtime --bin network-routing-import --test network_routing_import
+(cd backend && cargo test -p worker-runtime --bin network-routing-import --test network_routing_import)
 set -a; . ./.env; set +a
-cargo test -p worker-runtime --test network_routing_import -- --ignored --test-threads=1
-cargo test -p api-server --test network_routing_schema --test network_routing_api --test network_routing_gate -- --ignored
-cargo test -p api-server --test network_enrichment_tiles -- --ignored
+(cd backend && cargo test -p worker-runtime --test network_routing_import -- --ignored --test-threads=1)
+(cd backend && cargo test -p api-server --test network_routing_schema --test network_routing_api --test network_routing_gate -- --ignored)
+(cd backend && cargo test -p api-server --test network_enrichment_tiles -- --ignored)
 ./scripts/tests/check-worker-cache-policy.sh
 ```
 

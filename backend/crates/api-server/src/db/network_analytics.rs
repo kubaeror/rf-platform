@@ -12,7 +12,7 @@ use chrono::Utc;
 use sqlx::PgPool;
 
 use super::network::{get_city, list_sources};
-use super::network_curation::visible_clause;
+use super::network_curation::{resolved_target_sql, visible_clause};
 use super::query_error;
 use crate::error::ApiError;
 use crate::models::{
@@ -46,6 +46,7 @@ fn totals_sql() -> String {
     let facility = visible_clause("FACILITY", "f.id");
     let ixp = visible_clause("IXP", "ix.id");
     let operator = visible_clause("OPERATOR", "op.id");
+    let member_ixp = resolved_target_sql("IXP", "m.ixp_id");
     format!(
         r#"
     SELECT
@@ -92,7 +93,7 @@ fn totals_sql() -> String {
          FROM network_ixp_members m
          JOIN source_catalog sc ON sc.key = m.source_key
           AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
-         JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
+         JOIN network_ixps ix ON ix.id = {member_ixp} AND ix.active
          JOIN source_catalog isc ON isc.key = ix.source_key
           AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
          WHERE m.active AND {ixp}
@@ -101,7 +102,7 @@ fn totals_sql() -> String {
          FROM network_ixp_members m
          JOIN source_catalog sc ON sc.key = m.source_key
           AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
-         JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
+         JOIN network_ixps ix ON ix.id = {member_ixp} AND ix.active
          JOIN source_catalog isc ON isc.key = ix.source_key
           AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
          WHERE m.active AND {ixp}
@@ -110,7 +111,7 @@ fn totals_sql() -> String {
          FROM network_ixp_members m
          JOIN source_catalog sc ON sc.key = m.source_key
           AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
-         JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
+         JOIN network_ixps ix ON ix.id = {member_ixp} AND ix.active
          JOIN source_catalog isc ON isc.key = ix.source_key
           AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
          WHERE m.active AND {ixp}
@@ -119,7 +120,7 @@ fn totals_sql() -> String {
          FROM network_ixp_members m
          JOIN source_catalog sc ON sc.key = m.source_key
           AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
-         JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
+         JOIN network_ixps ix ON ix.id = {member_ixp} AND ix.active
          JOIN source_catalog isc ON isc.key = ix.source_key
           AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
          WHERE m.active AND {ixp}
@@ -129,6 +130,7 @@ fn totals_sql() -> String {
         facility = facility,
         ixp = ixp,
         operator = operator,
+        member_ixp = member_ixp,
     )
 }
 
@@ -159,6 +161,7 @@ fn by_country_sql() -> String {
     let facility = visible_clause("FACILITY", "f.id");
     let ixp = visible_clause("IXP", "ix.id");
     let operator = visible_clause("OPERATOR", "op.id");
+    let member_ixp = resolved_target_sql("IXP", "m.ixp_id");
     format!(
         r#"
     WITH country_codes AS (
@@ -198,7 +201,7 @@ fn by_country_sql() -> String {
           AND ($1::text IS NULL OR op.country_code::text = $1)
     )
     SELECT cc.country_code,
-           gc.name_pl AS country_name_pl,
+           COALESCE(gc.name_pl, cc.country_code) AS country_name_pl,
            (SELECT count(*)
             FROM network_cities c
             JOIN source_catalog sc ON sc.key = c.source_key
@@ -228,12 +231,12 @@ fn by_country_sql() -> String {
             FROM network_ixp_members m
             JOIN source_catalog sc ON sc.key = m.source_key
              AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
-            JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
+            JOIN network_ixps ix ON ix.id = {member_ixp} AND ix.active
             JOIN source_catalog isc ON isc.key = ix.source_key
              AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
             WHERE m.active AND ix.country_code::text = cc.country_code AND {ixp}) AS declared_ixp_speed_mbps
     FROM country_codes cc
-    JOIN geo_countries gc ON gc.code::text = cc.country_code
+    LEFT JOIN geo_countries gc ON gc.code::text = cc.country_code
     ORDER BY facilities DESC, ixps DESC, cities DESC, cc.country_code ASC
     LIMIT 30
 "#,
@@ -241,6 +244,7 @@ fn by_country_sql() -> String {
         facility = facility,
         ixp = ixp,
         operator = operator,
+        member_ixp = member_ixp,
     )
 }
 

@@ -205,6 +205,16 @@ fn ixp_traffic_validates_metrics_dates_values_units_and_forbidden_fields() {
     let error = parse_ixp_traffic_csv(extra).expect_err("unexpected column rejected");
     assert!(error.to_string().contains("unexpected_column"), "{error}");
     assert!(!error.to_string().contains("SECRET-NOTE"));
+    let extra_json = json!({"rows":[{
+        "ixp_external_id":"ix:pl-waw","metric":"TRAFFIC_GBPS_AVG",
+        "period_start":"2026-12-01","period_end":"2026-12-02","value":12.5,
+        "sample_kind":"PUBLIC_STATS","unit":"Gbps",
+        "notes":"SECRET-JSON-NOTE"
+    }]});
+    let error = parse_ixp_traffic_json(&serde_json::to_vec(&extra_json).unwrap())
+        .expect_err("unexpected JSON row key rejected like CSV");
+    assert!(error.to_string().contains("unexpected_field"), "{error}");
+    assert!(!error.to_string().contains("SECRET-JSON-NOTE"));
     assert!(parse_ixp_traffic_csv(b"").is_err());
     let error = parse_ixp_traffic_json(b"not json SECRET_JSON").expect_err("malformed json");
     assert!(!error.to_string().contains("SECRET_JSON"));

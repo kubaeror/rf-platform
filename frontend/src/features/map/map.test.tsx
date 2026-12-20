@@ -109,6 +109,7 @@ import { MapView, type MapHandle, type MapViewProps } from './MapView'
 import {
   BTS_SITES_LAYER_MIN_ZOOM,
   getMapStyleUrl,
+  MAP_TEXT_FONT,
   POLAND_BOUNDS,
   POLISH_MAP_LOCALE,
 } from './mapConfig'
@@ -7629,7 +7630,7 @@ describe('Europe network layers', () => {
       minzoom: NETWORK_CITY_LABELS_MIN_ZOOM,
     })
     expect(labels?.layout?.['text-field']).toEqual(['get', 'name'])
-    expect(labels?.layout?.['text-font']).toEqual(expect.any(Array))
+    expect(labels?.layout?.['text-font']).toEqual([MAP_TEXT_FONT])
     expect(labels?.paint?.['text-color']).toBe(palette.labelText)
 
     const boundaryFill = byId(LAYER_IDS.networkCityBoundaryFill)
@@ -8437,26 +8438,23 @@ describe('Europe fiber, submarine cable and landing layers', () => {
     expect(mocks.popup.setHTML).not.toHaveBeenCalled()
   })
 
-  it('exposes route and landing attribution entries only in current mode', () => {
+  it('gates route and landing attribution entries by active filter and current mode', () => {
     const filters = {
       ...createDefaultMapFilters(),
       showFiberRoutes: true,
     }
     const active = activeMapAttributions(filters, null)
+    const ids = active.map((entry) => entry.id)
     const asText = active.map((entry) => entry.text).join(' ')
-    expect(active.some((entry) => entry.id === 'network-routes-osm')).toBe(true)
-    expect(active.some((entry) => entry.id === 'network-routes-emodnet')).toBe(
-      true,
-    )
-    expect(
-      active.some((entry) => entry.id === 'network-routes-wikidata'),
-    ).toBe(true)
-    expect(
-      active.some((entry) => entry.id === 'network-routes-open-fibre-data'),
-    ).toBe(true)
+    expect(ids).toContain('network-routes-osm')
+    expect(ids).not.toContain('network-routes-emodnet')
+    expect(ids).toContain('network-routes-wikidata')
+    expect(ids).toContain('network-routes-open-fibre-data')
+    expect(ids).not.toContain('network-routes-helcom')
     expect(asText).toContain(ROUTE_OSM_ATTRIBUTION)
-    expect(asText).toContain('EMODnet')
-    expect(asText).toContain('CC BY 4.0')
+    expect(asText).toContain('trasy światłowodowe')
+    expect(asText).not.toContain('kable podmorskie')
+    expect(asText).not.toContain('EMODnet')
     expect(asText).toContain(ROUTE_WIKIDATA_ATTRIBUTION)
     expect(asText).toContain('CC0')
     expect(asText).toContain(OPEN_FIBRE_DATA_ATTRIBUTION_NOTE)
@@ -8470,6 +8468,30 @@ describe('Europe fiber, submarine cable and landing layers', () => {
     ]) {
       expect(serialized).not.toContain(forbidden)
     }
+
+    const cableActive = activeMapAttributions(
+      { ...createDefaultMapFilters(), showSubmarineCables: true },
+      null,
+    )
+    const cableIds = cableActive.map((entry) => entry.id)
+    expect(cableIds).toContain('network-routes-osm')
+    expect(cableIds).toContain('network-routes-emodnet')
+    expect(cableIds).toContain('network-routes-wikidata')
+    expect(cableIds).toContain('network-routes-helcom')
+    expect(cableIds).not.toContain('network-routes-open-fibre-data')
+    expect(
+      cableActive.find((entry) => entry.id === 'network-routes-osm')?.text,
+    ).toContain('kable podmorskie')
+
+    const landingIds = activeMapAttributions(
+      { ...createDefaultMapFilters(), showSubmarineLandings: true },
+      null,
+    ).map((entry) => entry.id)
+    expect(landingIds).toContain('network-routes-osm')
+    expect(landingIds).toContain('network-routes-wikidata')
+    expect(landingIds).not.toContain('network-routes-emodnet')
+    expect(landingIds).not.toContain('network-routes-open-fibre-data')
+    expect(landingIds).not.toContain('network-routes-helcom')
 
     expect(
       activeMapAttributions(

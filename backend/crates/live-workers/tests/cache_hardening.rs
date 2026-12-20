@@ -1097,7 +1097,7 @@ async fn meshtastic_cache_hash_304_change_and_error(pool: PgPool) {
     let body2 = large_meshtastic_body(true);
     let (base, server) = serve(vec![
         json_ok("\"mesh-v1\"", &body1),
-        json_ok("\"mesh-v1\"", &body1),
+        json_ok("\"mesh-v1b\"", &body1),
         json_ok("\"mesh-v2\"", &body2),
         not_modified("\"mesh-v2\""),
         http_500(),
@@ -1137,8 +1137,8 @@ async fn meshtastic_cache_hash_304_change_and_error(pool: PgPool) {
     assert_eq!(state_etag.as_deref(), Some("\"mesh-v1\""));
     assert_eq!(state_hash.as_deref(), Some(hash1.as_str()));
 
-    // 200 with an identical body hash skips parsing/writes and records the
-    // cache as NOT_MODIFIED.
+    // 200 with an identical body hash skips parsing/writes while still rotating
+    // the fetched validator into fetch_cache and mesh_source_state.
     let stats = mesh::run_meshtastic(&ctx)
         .await
         .expect("unchanged hash poll");
@@ -1146,9 +1146,15 @@ async fn meshtastic_cache_hash_304_change_and_error(pool: PgPool) {
     let (status, etag, _, hash, _) = fetch_cache_row(&pool, "MESHTASTIC", "meshtastic:nodes")
         .await
         .expect("cache row after unchanged hash");
-    assert_eq!(status, "NOT_MODIFIED");
-    assert_eq!(etag.as_deref(), Some("\"mesh-v1\""));
+    assert_eq!(status, "OK");
+    assert_eq!(etag.as_deref(), Some("\"mesh-v1b\""));
     assert_eq!(hash.as_deref(), Some(hash1.as_str()));
+    let state_etag: Option<String> =
+        sqlx::query_scalar("SELECT etag FROM mesh_source_state WHERE source = 'MESHTASTIC'")
+            .fetch_one(&pool)
+            .await
+            .expect("mesh source state etag after rotation");
+    assert_eq!(state_etag.as_deref(), Some("\"mesh-v1b\""));
 
     // A changed body is parsed/upserted and replaces validators + hash.
     let stats = mesh::run_meshtastic(&ctx).await.expect("changed poll");
@@ -1210,6 +1216,13 @@ async fn meshtastic_cache_hash_304_change_and_error(pool: PgPool) {
         requests[1]
     );
     assert!(
+        requests[2]
+            .to_ascii_lowercase()
+            .contains("if-none-match: \"mesh-v1b\""),
+        "unchanged-hash 200 must rotate the cached ETag: {}",
+        requests[2]
+    );
+    assert!(
         requests[3]
             .to_ascii_lowercase()
             .contains("if-none-match: \"mesh-v2\""),
@@ -1243,6 +1256,29 @@ async fn meshtastic_exhausted_budget_makes_no_request(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn meshcore_exhausted_budget_makes_no_request(pool: PgPool) {
+    configure_source(&pool, "MESHCORE", 0, 0).await;
+    let ctx = context(
+        pool.clone(),
+        config(&[
+            ("LIVE_MESHCORE_ENABLED", "true"),
+            ("LIVE_MESHCORE_URL", "http://127.0.0.1:9/nodes.json"),
+        ]),
+    );
+
+    let stats = mesh::run_meshcore(&ctx).await.expect("budget skip");
+    assert_eq!(stats, RunStats::default());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM fetch_cache")
+            .fetch_one(&pool)
+            .await
+            .expect("fetch_cache count"),
+        0
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn meshcore_conditional_304_hash_skip_and_error(pool: PgPool) {
     configure_source(&pool, "MESHCORE", 0, 10).await;
     let unchanged_body = "same-hash-body";
@@ -1264,7 +1300,8 @@ async fn meshcore_conditional_304_hash_skip_and_error(pool: PgPool) {
         not_modified("\"mc-v1\""),
         MockResponse::new("200 OK", unchanged_body)
             .header("Content-Type", "application/json")
-            .header("ETag", "\"mc-v1\""),
+            .header("ETag", "\"mc-v1b\"")
+            .header("Last-Modified", "lm-2"),
         MockResponse::new("200 OK", "changed-not-json")
             .header("Content-Type", "application/json")
             .header("ETag", "\"mc-v2\""),
@@ -1292,11 +1329,13 @@ async fn meshcore_conditional_304_hash_skip_and_error(pool: PgPool) {
 
     let stats = mesh::run_meshcore(&ctx).await.expect("hash unchanged poll");
     assert_eq!(stats, RunStats::default());
-    let (status, etag, _, hash, _) = fetch_cache_row(&pool, "MESHCORE", "meshcore:nodes")
-        .await
-        .expect("cache row after unchanged hash");
-    assert_eq!(status, "NOT_MODIFIED");
-    assert_eq!(etag.as_deref(), Some("\"mc-v1\""));
+    let (status, etag, last_modified, hash, _) =
+        fetch_cache_row(&pool, "MESHCORE", "meshcore:nodes")
+            .await
+            .expect("cache row after unchanged hash");
+    assert_eq!(status, "OK");
+    assert_eq!(etag.as_deref(), Some("\"mc-v1b\""));
+    assert_eq!(last_modified.as_deref(), Some("lm-2"));
     assert_eq!(hash.as_deref(), Some(unchanged_hash.as_str()));
 
     let error = mesh::run_meshcore(&ctx)
@@ -1314,7 +1353,7 @@ async fn meshcore_conditional_304_hash_skip_and_error(pool: PgPool) {
 
     let requests = finish_requests(server).await;
     assert_eq!(requests.len(), 3);
-    for request in &requests[..3] {
+    for request in &requests[..2] {
         let lower = request.to_ascii_lowercase();
         assert!(
             lower.contains("if-none-match: \"mc-v1\""),
@@ -1325,6 +1364,17 @@ async fn meshcore_conditional_304_hash_skip_and_error(pool: PgPool) {
             "MeshCore request must send If-Modified-Since: {request}"
         );
     }
+    let rotated = requests[2].to_ascii_lowercase();
+    assert!(
+        rotated.contains("if-none-match: \"mc-v1b\""),
+        "unchanged-hash 200 must rotate the cached ETag: {}",
+        requests[2]
+    );
+    assert!(
+        rotated.contains("if-modified-since: lm-2"),
+        "unchanged-hash 200 must rotate the cached Last-Modified: {}",
+        requests[2]
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -1353,7 +1403,7 @@ async fn sondehub_presigned_get_is_not_cached_and_tokens_stay_out_of_errors(pool
         .expect_err("malformed stream URL");
     let message = format!("{error:#}");
     assert!(!message.contains("super-secret"), "{message}");
-    assert!(message.contains("<unparseable SondeHub URL>"), "{message}");
+    assert!(message.contains("<unparseable URL>"), "{message}");
 
     let error = sondehub::fetch_stream_url(&ctx, &mut limiter)
         .await
@@ -1381,4 +1431,125 @@ async fn sondehub_presigned_get_is_not_cached_and_tokens_stay_out_of_errors(pool
     .expect("source freshness");
     assert_eq!(freshness_errors, 0);
     finish_requests(server).await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn sondehub_presigned_transport_error_is_redacted_and_backs_off(pool: PgPool) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind unused loopback port");
+    let port = listener.local_addr().expect("unused port").port();
+    drop(listener);
+    let endpoint = format!("http://127.0.0.1:{port}/presigned?token=super-secret");
+    let ctx = context(
+        pool.clone(),
+        config(&[("SONDEHUB_PRESIGNED_URL", endpoint.as_str())]),
+    );
+    let mut limiter = PresignedLimiter::new(Duration::from_secs(5), Duration::from_secs(60));
+
+    let error = sondehub::fetch_stream_url(&ctx, &mut limiter)
+        .await
+        .expect_err("connection refused is a transport error");
+    let message = format!("{error:#}");
+    assert!(!message.contains("super-secret"), "{message}");
+    assert!(!message.contains("token="), "{message}");
+    assert!(limiter.next_allowed_at().is_some());
+    assert!(
+        limiter
+            .next_allowed_at()
+            .is_some_and(|next| next > Utc::now()),
+        "transport failure must set a future backoff gate"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM fetch_cache")
+            .fetch_one(&pool)
+            .await
+            .expect("fetch_cache count"),
+        0
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn sondehub_stream_session_redacts_heartbeat_error(pool: PgPool) {
+    let (base, server) = serve(vec![MockResponse::new(
+        "200 OK",
+        "not-a-url?token=super-secret",
+    )])
+    .await;
+    let endpoint = format!("{base}/presigned?token=super-secret");
+    let mut ctx = context(
+        pool.clone(),
+        config(&[("SONDEHUB_PRESIGNED_URL", endpoint.as_str())]),
+    );
+    ctx.once = true;
+
+    let error = sondehub::run_once(&ctx)
+        .await
+        .expect_err("malformed presigned URL fails the session");
+    let message = format!("{error:#}");
+    assert!(!message.contains("super-secret"), "{message}");
+
+    let (status, last_error): (String, Option<String>) = sqlx::query_as(
+        "SELECT status, last_error FROM worker_heartbeats WHERE worker = 'sondehub'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("sondehub heartbeat");
+    assert_eq!(status, "DEGRADED");
+    let last_error = last_error.expect("heartbeat stores the redacted error");
+    assert!(!last_error.contains("super-secret"), "{last_error}");
+    assert!(!last_error.contains("token="), "{last_error}");
+    assert!(last_error.contains("<unparseable URL>"), "{last_error}");
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM fetch_cache")
+            .fetch_one(&pool)
+            .await
+            .expect("fetch_cache count"),
+        0
+    );
+    finish_requests(server).await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn repeater_transport_error_records_redacted_error_and_backoff(pool: PgPool) {
+    configure_source(&pool, "BRANDMEISTER", 0, 10).await;
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind unused loopback port");
+    let port = listener.local_addr().expect("unused port").port();
+    drop(listener);
+    let endpoint = format!("http://127.0.0.1:{port}/device?token=super-secret");
+    let ctx = context(
+        pool.clone(),
+        config(&[
+            ("LIVE_BRANDMEISTER_URL", endpoint.as_str()),
+            ("LIVE_HTTP_TIMEOUT_SECS", "2"),
+        ]),
+    );
+
+    let error = brandmeister::run_once(&ctx)
+        .await
+        .expect_err("connection refused is a transport error");
+    let message = format!("{error:#}");
+    assert!(!message.contains("super-secret"), "{message}");
+    let (status, _, _, _, next_allowed) =
+        fetch_cache_row(&pool, "BRANDMEISTER", brandmeister::REQUEST_KEY)
+            .await
+            .expect("cache row after transport error");
+    assert_eq!(status, "ERROR");
+    assert!(next_allowed.is_some_and(|next| next > Utc::now()));
+    let freshness_error: Option<String> = sqlx::query_scalar(
+        "SELECT last_error FROM source_freshness WHERE source_key = 'BRANDMEISTER'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("source freshness error");
+    let freshness_error = freshness_error.expect("transport error recorded in freshness");
+    assert!(
+        !freshness_error.contains("super-secret") && !freshness_error.contains("token="),
+        "transport error leaked URL token: {freshness_error}"
+    );
 }

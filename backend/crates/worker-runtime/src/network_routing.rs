@@ -6,9 +6,8 @@
 //! allowlisted fields are parsed: collector identifiers and peer ASNs, never
 //! peer IP addresses, next hops, raw MRT/records, or contacts.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Result, anyhow, bail};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -98,12 +97,6 @@ type RowResult<T> = std::result::Result<T, (&'static str, &'static str)>;
 type CsvRecordResult = std::result::Result<csv::StringRecord, ()>;
 type CsvColumns = HashMap<String, usize>;
 
-const MAX_PENDING_SOURCE_HASHES: usize = 256;
-
-type PendingSourceHash = (String, String);
-
-static PENDING_SOURCE_HASHES: OnceLock<Mutex<VecDeque<PendingSourceHash>>> = OnceLock::new();
-
 fn issue(row: Option<usize>, code: &str, message: &str) -> ImportIssue {
     ImportIssue {
         row,
@@ -112,6 +105,7 @@ fn issue(row: Option<usize>, code: &str, message: &str) -> ImportIssue {
     }
 }
 
+#[cfg(test)]
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
@@ -126,49 +120,6 @@ pub fn routing_source_sha256(primary: &[u8], edges: Option<&[u8]>) -> String {
         hasher.update(edges);
     }
     hex::encode(hasher.finalize())
-}
-
-fn batch_fingerprint(batch: &RoutingImportBatch) -> Result<String> {
-    let bytes = serde_json::to_vec(batch)
-        .map_err(|_| anyhow!("cannot serialize routing batch for source fingerprint"))?;
-    Ok(sha256_hex(&bytes))
-}
-
-fn remember_source_hash(batch: &RoutingImportBatch, source_hash: String) -> Result<()> {
-    let key = batch_fingerprint(batch)?;
-    let mut pending = PENDING_SOURCE_HASHES
-        .get_or_init(|| Mutex::new(VecDeque::new()))
-        .lock()
-        .map_err(|_| anyhow!("pending routing source hash lock is poisoned"))?;
-    if pending.len() >= MAX_PENDING_SOURCE_HASHES {
-        pending.pop_front();
-    }
-    pending.push_back((key, source_hash));
-    Ok(())
-}
-
-fn take_remembered_source_hash(batch: &RoutingImportBatch) -> Result<Option<String>> {
-    let key = batch_fingerprint(batch)?;
-    let mut pending = PENDING_SOURCE_HASHES
-        .get_or_init(|| Mutex::new(VecDeque::new()))
-        .lock()
-        .map_err(|_| anyhow!("pending routing source hash lock is poisoned"))?;
-    let matching: Vec<usize> = pending
-        .iter()
-        .enumerate()
-        .filter_map(|(index, (fingerprint, _))| (fingerprint == &key).then_some(index))
-        .collect();
-    let Some(first_index) = matching.first().copied() else {
-        return Ok(None);
-    };
-    let hash = pending[first_index].1.clone();
-    if matching.iter().any(|index| pending[*index].1 != hash) {
-        bail!(
-            "ambiguous_source_hash: multiple parsed inputs share this batch; use import_routing_with_bytes"
-        );
-    }
-    pending.remove(first_index);
-    Ok(Some(hash))
 }
 
 fn valid_asn(value: i64) -> bool {
@@ -467,7 +418,6 @@ pub fn parse_routing_csv(
         observations,
         edges,
     };
-    remember_source_hash(&batch, routing_source_sha256(obs_csv, edges_csv))?;
     Ok((batch, issues))
 }
 
@@ -788,7 +738,6 @@ pub fn parse_routing_json(bytes: &[u8]) -> Result<(RoutingImportBatch, Vec<Impor
         observations,
         edges,
     };
-    remember_source_hash(&batch, routing_source_sha256(bytes, None))?;
     Ok((batch, issues))
 }
 
@@ -923,6 +872,10 @@ async fn prepare_routing_import(
     }
 }
 
+/// Dry-run validation entry point preserving the original public signature.
+/// Writes require explicit source bytes via `import_routing_with_source_bytes`
+/// so `network_import_runs.file_sha256` is always the hash of the exact primary
+/// CSV/JSON input (never a synthetic serialized-batch or remembered hash).
 pub async fn import_routing(
     pool: &PgPool,
     options: RoutingImportOptions<'_>,
@@ -931,15 +884,7 @@ pub async fn import_routing(
     if let Some(summary) = prepare_routing_import(pool, options, batch).await? {
         return Ok(summary);
     }
-    let sha256 = match take_remembered_source_hash(batch)? {
-        Some(hash) => hash,
-        None => {
-            let bytes = serde_json::to_vec(batch)
-                .map_err(|_| anyhow!("cannot serialize routing batch for audit hash"))?;
-            sha256_hex(&bytes)
-        }
-    };
-    import_routing_internal(pool, options, batch, &sha256).await
+    bail!("source bytes required: use import_routing_with_source_bytes")
 }
 
 pub async fn import_routing_with_source_bytes(
@@ -1331,33 +1276,5 @@ mod tests {
         let combined = routing_source_sha256(primary, Some(edges));
         assert_ne!(combined, sha256_hex(primary));
         assert_eq!(combined.len(), 64);
-    }
-
-    #[test]
-    fn remembered_source_hashes_are_consumed_and_ambiguous_inputs_fail() {
-        let batch = RoutingImportBatch::default();
-        let first = "a".repeat(64);
-        remember_source_hash(&batch, first.clone()).expect("remember hash");
-        assert_eq!(
-            take_remembered_source_hash(&batch).expect("take hash"),
-            Some(first)
-        );
-        assert_eq!(
-            take_remembered_source_hash(&batch).expect("consumed hash"),
-            None
-        );
-
-        remember_source_hash(&batch, "b".repeat(64)).expect("remember first");
-        remember_source_hash(&batch, "c".repeat(64)).expect("remember second");
-        let error = take_remembered_source_hash(&batch).expect_err("ambiguous inputs");
-        assert!(
-            error.to_string().contains("ambiguous_source_hash"),
-            "{error}"
-        );
-        PENDING_SOURCE_HASHES
-            .get_or_init(|| Mutex::new(VecDeque::new()))
-            .lock()
-            .expect("lock pending hashes")
-            .clear();
     }
 }

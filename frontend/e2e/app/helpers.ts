@@ -112,6 +112,19 @@ export async function gotoFixture(
   })
 }
 
+export async function selectOption(
+  page: Page,
+  comboboxName: string,
+  optionName: string,
+): Promise<void> {
+  await page
+    .getByRole('combobox', { name: comboboxName, exact: true })
+    .click()
+  await page
+    .getByRole('option', { name: optionName, exact: true })
+    .click()
+}
+
 export async function waitForRouteReady(
   page: Page,
   route: { heading?: string; region?: string; sectionHeading?: string },

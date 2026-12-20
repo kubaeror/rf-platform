@@ -130,7 +130,15 @@ DATABASE_URL="$OWNER_DATABASE_URL" network-facility-context-import \
 | Metoda | Ścieżka | Zakres |
 | --- | --- | --- |
 | `GET` | `/api/infra/v1/network/facilities/{id}` | `NetworkFacilityDetail` dla aktywnego gated obiektu (`404` gdy brak/nieaktywny/zgated; `400` dla id ≤0 lub `as_of`). Zawiera `facility` (bezpieczne pola), `energy` (max 100; `metric,value,unit,period_year,provenance,source_key,source_url`), `context` (max 50; `context_type,value,unit,period_year,provenance,source_key`), `attributions` (deduplikowane metadane licencji/atrybucji/terms; nullable), `notices`. `source_url` defensywnie walidowany do bezpiecznego http(s), inaczej `null`. Sort: energy `metric ASC, period_year DESC, source_key ASC, id`; context `context_type ASC, period_year DESC NULLS LAST, source_key ASC, id`. |
-| `GET` | `/api/v1/analytics/network/facility-depth?country=&metric=` | `NetworkFacilityDepthAnalyticsResponse {generated_at,gated,available,reported_facilities,energy_metrics,context_metrics,by_country,by_source,notices}`. `metric` przyjmuje 16-wartościową sumę metryk energii + typów kontekstu (normalizacja case/trim, 400 dla innych). Statystyki per `metric,unit`: `count,min,median` (`percentile_cont(0.5)`),`max,period_max` (nullable dla kontekstu),`source_breakdown` — **bez średniej**. `available` jest oparte na wierszach (approved+enabled źródła z zerem danych → `available:false,gated:true`). `by_source` dynamiczne po filtrach, `data_available` z gatingu. |
+| `GET` | `/api/v1/analytics/network/facility-depth?country=&metric=` | `NetworkFacilityDepthAnalyticsResponse {generated_at,gated,available,reported_facilities,energy_metrics,context_metrics,by_country,by_source,notices}`. `metric` przyjmuje 16-wartościową sumę metryk energii + typów kontekstu (normalizacja case/trim, 400 dla innych). Statystyki per `metric,unit`: `count,min,median` (`percentile_cont(0.5)`),`max,period_max` (nullable dla kontekstu),`source_breakdown` — **bez średniej**. `available` jest oparte na wierszach (approved+enabled źródła z zerem danych → `available:false,gated:true`). `by_source` dynamiczne po filtrach; każdy emitowany wiersz pochodzi tylko z aktywnych gated wierszy energii/kontekstu, więc `data_available` jest `true` z konstrukcji (pole kontraktu; brak wiersza = brak wpisu). |
+
+Kanoniczna allowlista `metric` facility-depth to jedna wspólna lista 16
+wartości (walidacja normalizuje trim/case, inna wartość → 400): energia (11)
+`IT_POWER_KW`, `TOTAL_POWER_MW`, `ENERGY_KWH_YEAR`, `PUE`, `WUE_L_PER_KWH`,
+`ERF`, `REF`, `WATER_M3_YEAR`, `RACK_COUNT`, `OCCUPANCY_PCT`, `TIER`;
+kontekst (5) `GRID_PROXIMITY`, `WATER_RISK`, `SOLAR_PVOUT`,
+`WIND_POWER_DENSITY`, `POWER_PLANT_PROXIMITY`. Walidacja i komunikat błędu
+używają tej samej listy.
 
 Dokładna kolejność `notices` (backend i UI):
 1. `Brak danych energii/PUE — nie szacujemy.` — gdy `energy` puste;
@@ -159,17 +167,15 @@ sources: `WRI_AQUEDUCT`, `GLOBAL_SOLAR_ATLAS`, `GLOBAL_WIND_ATLAS`,
 ## Testy i weryfikacja
 
 ```bash
-cd backend
-sqlx migrate run
-cd ..
+(cd backend && sqlx migrate run)
 ./scripts/bootstrap-db-roles.sh && ./scripts/check-db-roles.sh
 ./scripts/check-source-catalog.sh
 
-cargo test -p worker-runtime --test network_facility_context_import
-cargo test -p worker-runtime --bin network-facility-context-import
+(cd backend && cargo test -p worker-runtime --test network_facility_context_import)
+(cd backend && cargo test -p worker-runtime --bin network-facility-context-import)
 set -a; . ./.env; set +a
-cargo test -p worker-runtime --test network_facility_context_import -- --ignored --test-threads=1
-cargo test -p api-server --test network_facility_context_schema --test network_facility_context_api --test network_facility_context_gate -- --ignored
+(cd backend && cargo test -p worker-runtime --test network_facility_context_import -- --ignored --test-threads=1)
+(cd backend && cargo test -p api-server --test network_facility_context_schema --test network_facility_context_api --test network_facility_context_gate -- --ignored)
 ./scripts/tests/check-worker-cache-policy.sh
 ```
 

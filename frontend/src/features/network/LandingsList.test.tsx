@@ -245,6 +245,47 @@ describe('LandingsList', () => {
     })
   })
 
+  it('owns the landing scope in the URL and restores it from a deep link', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(
+      <>
+        <LandingsList />
+        <LocationProbe />
+      </>,
+      { route: '/network?tab=landings&scope=EXTERNAL' },
+    )
+
+    expect(
+      await screen.findByText('Test External Landing'),
+    ).toBeInTheDocument()
+    expect(landingRequests.at(-1)?.searchParams.get('scope')).toBe('EXTERNAL')
+    expect(
+      screen.getByTestId('landings-location').textContent,
+    ).toContain('scope=EXTERNAL')
+
+    await selectOption(
+      user,
+      'Filtr zakresu punktów lądowania',
+      'Wszystkie',
+    )
+    await waitFor(() => {
+      const params = new URLSearchParams(
+        screen.getByTestId('landings-location').textContent ?? '',
+      )
+      expect(params.get('scope')).toBe('ALL')
+      expect(landingRequests.at(-1)?.searchParams.get('scope')).toBe('ALL')
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Wyczyść filtry' }))
+    await waitFor(() => {
+      const params = new URLSearchParams(
+        screen.getByTestId('landings-location').textContent ?? '',
+      )
+      expect(params.get('scope')).toBeNull()
+      expect(landingRequests.at(-1)?.searchParams.get('scope')).toBe('EUROPE')
+    })
+  })
+
   it('shows empty, loading and safe error states', async () => {
     const user = userEvent.setup()
     server.use(

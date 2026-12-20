@@ -100,6 +100,48 @@ const AVAILABILITY_SQL: &str = r#"
         ) AS measured_available
 "#;
 
+/// Shared gated declared-capacity base for the totals and top-IXP queries.
+/// Both only run when the declared section is available for an optional
+/// `PEERINGDB`/unfiltered source, so no redundant source parameter is bound.
+fn declared_from_sql(include_city: bool) -> String {
+    let city_lateral = if include_city {
+        format!(
+            r#"
+    LEFT JOIN LATERAL (
+        SELECT c.name
+        FROM network_cities c
+        JOIN source_catalog csc ON csc.key = c.source_key
+         AND csc.enabled AND csc.license_status = 'approved' AND (NOT csc.consent_required OR (csc.consent_reference IS NOT NULL AND btrim(csc.consent_reference) <> '' AND csc.consent_date IS NOT NULL))
+        WHERE c.id = {city_resolved} AND c.active
+          AND {city_visible}
+        LIMIT 1
+    ) c ON true"#,
+            city_resolved = resolved_target_sql("CITY", "ix.city_id"),
+            city_visible = visible_clause("CITY", "c.id"),
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        r#"
+    FROM network_ixp_members m
+    JOIN source_catalog msc ON msc.key = m.source_key
+     AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
+    JOIN network_ixps ix ON ix.id = {member_ixp_resolved} AND ix.active
+    JOIN source_catalog isc ON isc.key = ix.source_key
+     AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
+    {city_lateral}
+    WHERE m.active
+      AND {ixp_visible}
+      AND m.source_key = 'PEERINGDB'
+      AND ix.source_key = 'PEERINGDB'
+      AND ($1::text IS NULL OR ix.country_code::text = $1)"#,
+        city_lateral = city_lateral,
+        ixp_visible = visible_clause("IXP", "ix.id"),
+        member_ixp_resolved = resolved_target_sql("IXP", "m.ixp_id"),
+    )
+}
+
 fn declared_totals_sql() -> String {
     format!(
         r#"
@@ -109,20 +151,8 @@ fn declared_totals_sql() -> String {
         COALESCE(SUM(m.port_count), 0)::bigint AS total_declared_port_count,
         COALESCE(SUM(m.operational_port_count), 0)::bigint AS total_operational_port_count,
         COUNT(DISTINCT ix.id)::bigint AS ixp_count
-    FROM network_ixp_members m
-    JOIN source_catalog msc ON msc.key = m.source_key
-     AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
-    JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
-    JOIN source_catalog isc ON isc.key = ix.source_key
-     AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
-    WHERE m.active
-      AND {ixp_visible}
-      AND m.source_key = 'PEERINGDB'
-      AND ix.source_key = 'PEERINGDB'
-      AND ($1::text IS NULL OR ix.country_code::text = $1)
-      AND ($2::text IS NULL OR $2::text = 'PEERINGDB')
-"#,
-        ixp_visible = visible_clause("IXP", "ix.id")
+    {from}"#,
+        from = declared_from_sql(false),
     )
 }
 
@@ -137,34 +167,11 @@ fn declared_top_ixps_sql() -> String {
            SUM(m.port_count)::bigint AS declared_port_count,
            SUM(m.operational_port_count)::bigint AS operational_port_count,
            ix.source_key
-    FROM network_ixp_members m
-    JOIN source_catalog msc ON msc.key = m.source_key
-     AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
-    JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
-    JOIN source_catalog isc ON isc.key = ix.source_key
-     AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
-    LEFT JOIN LATERAL (
-        SELECT c.name
-        FROM network_cities c
-        JOIN source_catalog csc ON csc.key = c.source_key
-         AND csc.enabled AND csc.license_status = 'approved' AND (NOT csc.consent_required OR (csc.consent_reference IS NOT NULL AND btrim(csc.consent_reference) <> '' AND csc.consent_date IS NOT NULL))
-        WHERE c.id = {city_resolved} AND c.active
-          AND {city_visible}
-        LIMIT 1
-    ) c ON true
-    WHERE m.active
-      AND {ixp_visible}
-      AND m.source_key = 'PEERINGDB'
-      AND ix.source_key = 'PEERINGDB'
-      AND ($1::text IS NULL OR ix.country_code::text = $1)
-      AND ($2::text IS NULL OR $2::text = 'PEERINGDB')
+    {from}
     GROUP BY ix.id, ix.name, ix.city_id, ix.city_name, ix.country_code, ix.source_key, c.name
     ORDER BY declared_speed_mbps DESC, ixp_id ASC
-    LIMIT 20
-"#,
-        city_resolved = resolved_target_sql("CITY", "ix.city_id"),
-        city_visible = visible_clause("CITY", "c.id"),
-        ixp_visible = visible_clause("IXP", "ix.id")
+    LIMIT 20"#,
+        from = declared_from_sql(true),
     )
 }
 
@@ -240,10 +247,9 @@ fn measured_sql() -> String {
       AND ($2::bigint IS NULL OR c.id = $2)
       AND ($3::text IS NULL OR p.source_key = $3)
       AND ($4::text IS NULL OR p.network_kind = $4)
-      AND ($5::text IS NULL OR $5::text IN ('MLAB_NDT', 'OOKLA_OPEN'))
     ORDER BY p.period_end DESC, p.source_key ASC, p.country_code ASC,
              p.city_id ASC NULLS LAST, p.operator_key ASC, p.id ASC
-    LIMIT $6
+    LIMIT $5
 "#,
         city_resolved = resolved_target_sql("CITY", "p.city_id"),
         city_visible = visible_clause("CITY", "c.id"),
@@ -261,7 +267,7 @@ fn source_record_counts_sql() -> String {
             FROM network_ixp_members m
             JOIN source_catalog msc ON msc.key = m.source_key
              AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
-            JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
+            JOIN network_ixps ix ON ix.id = {member_ixp_resolved} AND ix.active
             JOIN source_catalog isc ON isc.key = ix.source_key
              AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
             WHERE m.active
@@ -291,7 +297,8 @@ fn source_record_counts_sql() -> String {
             WHERE p.active AND p.source_key = 'OOKLA_OPEN'
         ) AS ookla_records
 "#,
-        ixp_visible = visible_clause("IXP", "ix.id")
+        ixp_visible = visible_clause("IXP", "ix.id"),
+        member_ixp_resolved = resolved_target_sql("IXP", "m.ixp_id"),
     )
 }
 
@@ -353,7 +360,6 @@ pub async fn load_bandwidth_analytics(
     let totals = if availability.declared_ixp_available {
         sqlx::query_as::<_, DeclaredTotalsRow>(sqlx::AssertSqlSafe(declared_totals_sql()))
             .bind(country)
-            .bind(source)
             .fetch_one(pool)
             .await
             .map_err(|error| bandwidth_error("network bandwidth declared totals", error))?
@@ -363,7 +369,6 @@ pub async fn load_bandwidth_analytics(
     let top_ixps = if availability.declared_ixp_available {
         sqlx::query_as::<_, DeclaredIxpCapacityRow>(sqlx::AssertSqlSafe(declared_top_ixps_sql()))
             .bind(country)
-            .bind(source)
             .fetch_all(pool)
             .await
             .map_err(|error| bandwidth_error("network bandwidth top ixps", error))?
@@ -390,7 +395,6 @@ pub async fn load_bandwidth_analytics(
             .bind(city_id)
             .bind(source)
             .bind(network_kind)
-            .bind(source)
             .bind(measured_limit)
             .fetch_all(pool)
             .await
@@ -429,11 +433,9 @@ pub async fn load_bandwidth_analytics(
         let Some(source_row) = freshness_by_key.get(*key).cloned() else {
             continue;
         };
-        let count = if source.is_none_or(|selected| selected == *key) {
-            records.get(key).copied().unwrap_or(0)
-        } else {
-            0
-        };
+        // `selected_sources` already contains only keys matching the optional
+        // source filter, so every emitted source reports its own record count.
+        let count = records.get(key).copied().unwrap_or(0);
         by_source.push(NetworkBandwidthSourceStats {
             source_key: (*key).to_string(),
             records: count,

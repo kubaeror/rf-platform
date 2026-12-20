@@ -6,6 +6,8 @@ import { Input } from '@/components/ui/input'
 import { useDebouncedValue } from '@/lib/useDebouncedValue'
 import { cn } from '@/lib/utils'
 
+const COUNTRY_FIELD_ERROR = 'Podaj dwuliterowy kod kraju ISO2 (np. PL).'
+
 export interface CountryFilterFieldProps {
   /** Canonical ISO2 uppercase code from the URL, or null when unset. */
   value: string | null
@@ -63,21 +65,48 @@ export function CountryFilterField({
     }
   }, [debounced, draft, onChange, value])
 
+  const normalizedDraft = draft.trim().toUpperCase()
+  const invalidDraft =
+    debounced === draft &&
+    normalizedDraft !== '' &&
+    !ISO2.test(normalizedDraft)
+  const showClear = draft !== '' || value !== null
+
   return (
     <Field
       id={inputId}
       label="Kraj (ISO2)"
+      error={invalidDraft ? COUNTRY_FIELD_ERROR : undefined}
       className={cn('min-w-0 flex-1 basis-full sm:basis-40', className)}
     >
       {({ id: controlId, ...controlProps }) => (
-        <Input
-          id={controlId}
-          {...controlProps}
-          value={draft}
-          placeholder="np. PL, DE"
-          autoComplete="off"
-          onChange={(event) => setDraft(event.target.value)}
-        />
+        <div className="flex min-w-0 items-center gap-1">
+          <Input
+            id={controlId}
+            {...controlProps}
+            value={draft}
+            placeholder="np. PL, DE"
+            autoComplete="off"
+            onChange={(event) => setDraft(event.target.value)}
+            className="min-w-0 flex-1"
+          />
+          {showClear ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-label="Wyczyść filtr kraju"
+              onClick={() => {
+                setDraft('')
+                if (value !== null) {
+                  onChange(null)
+                }
+              }}
+            >
+              Wyczyść
+            </Button>
+          ) : null}
+        </div>
       )}
     </Field>
   )
@@ -97,6 +126,25 @@ export function NetworkSectionHeading({
     >
       {children}
     </h2>
+  )
+}
+
+export function NetworkSubHeading({
+  children,
+  size = 'sm',
+}: {
+  children: ReactNode
+  size?: 'sm' | 'md'
+}) {
+  return (
+    <h3
+      className={cn(
+        'font-semibold tracking-tight break-words',
+        size === 'md' ? 'text-base' : 'text-sm text-foreground',
+      )}
+    >
+      {children}
+    </h3>
   )
 }
 

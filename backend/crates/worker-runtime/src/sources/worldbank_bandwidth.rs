@@ -2,10 +2,12 @@
 //! CSV/JSON export fallback.
 //!
 //! The worker fetches two indicator bodies from the World Bank v2 API with
-//! conditional HTTP caching and a budget reservation before every request
-//! attempt. A refresh/import writes only `network_country_bandwidth` and the
-//! `network_import_runs` audit row in one transaction, filtered to in-scope
-//! `geo_countries`. No raw responses, API URLs, or secrets are stored.
+//! conditional HTTP caching, one run-level budget reservation, and an explicit
+//! per-run request cap (every HTTP attempt consumes one cap slot; retries do
+//! not reserve additional budget). A refresh/import writes only
+//! `network_country_bandwidth` and the `network_import_runs` audit row in one
+//! transaction, filtered to in-scope `geo_countries`. No raw responses, API
+//! URLs, or secrets are stored.
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;

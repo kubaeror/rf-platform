@@ -244,9 +244,21 @@ impl DbWriter {
     ///
     /// Every ingest attempt is included (not only `SUCCEEDED`), so a failed or
     /// pending newer snapshot is retried after a 304 discovery response instead
-    /// of being masked by an older successful snapshot. When `snapshot_date` is
-    /// provided, history for that exact date is searched so `--snapshot` and
-    /// `--force --snapshot` backfills still work after 304.
+    /// of being masked by an older successful snapshot. The newest
+    /// `snapshot_date` wins before `started_at`/`id`, so a later failed
+    /// backfill of an older `--snapshot` date cannot mask the newer snapshot in
+    /// a subsequent normal run. When `snapshot_date` is provided, history for
+    /// that exact date is searched so `--snapshot` and `--force --snapshot`
+    /// backfills still work after 304.
+    ///
+    /// `ingest_runs` does not store the discovery metadata (`title`, original
+    /// `filename`), so reconstructed snapshots synthesize those fields:
+    /// `filename` is inferred from the resource URL path (falling back to
+    /// `{dataset_id}.{source.format()}`), `format` comes from the inferred
+    /// extension or source default, `title` is `dataset_id`, and `license` is
+    /// the deterministic source licence. `source`, `dataset_id`, `snapshot_date`
+    /// and `resource_url` are preserved exactly; only download/archive labels
+    /// may differ from a fresh discovery.
     pub async fn latest_snapshot_candidates(
         &self,
         source_type: &str,
@@ -269,7 +281,7 @@ impl DbWriter {
                AND dataset_id IS NOT NULL \
                AND snapshot_date IS NOT NULL \
                AND resource_url IS NOT NULL \
-             ORDER BY dataset_id, started_at DESC, id DESC",
+             ORDER BY dataset_id, snapshot_date DESC, started_at DESC, id DESC",
         )
         .bind(source_type)
         .bind(snapshot_date)

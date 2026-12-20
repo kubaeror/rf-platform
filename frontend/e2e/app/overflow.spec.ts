@@ -14,22 +14,10 @@ import {
   gotoFixture,
   openComparePanel,
   prepareFixturePage,
+  selectOption,
   waitForRouteReady,
   watchPageIssues,
 } from './helpers'
-
-async function selectOption(
-  page: import('@playwright/test').Page,
-  comboboxName: string,
-  optionName: string,
-) {
-  await page
-    .getByRole('combobox', { name: comboboxName, exact: true })
-    .click()
-  await page
-    .getByRole('option', { name: optionName, exact: true })
-    .click()
-}
 
 async function openSatelliteDrawer(
   page: import('@playwright/test').Page,
