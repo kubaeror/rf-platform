@@ -190,6 +190,7 @@ export function LandingsList() {
           entityType="NETWORK_LANDING"
           entityKey={String(landing.id)}
           label={landing.name}
+          ariaLabelSuffix={landing.name}
         />
       ),
     },

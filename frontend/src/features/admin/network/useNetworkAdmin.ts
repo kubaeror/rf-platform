@@ -29,7 +29,7 @@ export const CURATION_ACTION_LABELS: Record<string, string> = {
 }
 
 export function curationActionLabel(action: string): string {
-  return CURATION_ACTION_LABELS[action] ?? action
+  return CURATION_ACTION_LABELS[action] ?? 'Nieznana akcja'
 }
 
 export function useNetworkAdminOverview() {

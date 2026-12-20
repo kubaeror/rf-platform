@@ -7086,53 +7086,72 @@ export const networkAdminOverview = {
   rules_count: networkAdminRules.filter((rule) => rule.active).length,
 }
 
+export const networkAdminExportSourceKeys = ['GEONAMES', 'OSM', 'PEERINGDB']
+
 export const networkAdminExportMeta = {
   license: 'CC-BY-4.0 (synthetic fixture)',
   attribution: 'Synthetic network fixture data - test only',
-  sources: 'GEONAMES,OSM',
+  sources: networkAdminExportSourceKeys.join(','),
   terms_url: 'https://example.test/network-export-terms',
   notice: 'Dane wyłącznie testowe; bez surowych danych, kontaktów ani PII.',
 }
 
-export function networkAdminExportBody(dataset, format, country) {
+export function networkAdminExportBody(dataset, format, country, source) {
+  const normalizedSource =
+    typeof source === 'string' ? source.trim().toUpperCase() : ''
+  const sourceKeys = normalizedSource
+    ? networkAdminExportSourceKeys.filter((key) => key === normalizedSource)
+    : [...networkAdminExportSourceKeys]
+  const rows = sourceKeys.map((sourceKey) => ({
+    source_key: sourceKey,
+    country_code: country || 'PL',
+    name:
+      sourceKey === 'GEONAMES'
+        ? `Synthetic ${dataset} row`
+        : `Synthetic ${dataset} ${sourceKey} row`,
+  }))
   if (format === 'geojson') {
     const payload = {
       type: 'FeatureCollection',
       metadata: {
         generated_at: FIXTURE_NOW,
         dataset,
-        source_keys: ['GEONAMES', 'OSM'],
+        source_keys: sourceKeys,
         license: 'CC BY 4.0 (synthetic fixture)',
         attribution: 'Synthetic network fixture data - test only',
         terms_url: networkAdminExportMeta.terms_url,
         notices: [networkAdminExportMeta.notice],
         counts: {
-          rows: 1,
-          total: 1,
-          by_source: { GEONAMES: 1 },
+          rows: rows.length,
+          total: rows.length,
+          by_source: Object.fromEntries(sourceKeys.map((key) => [key, 1])),
         },
       },
-      features: [
-        {
-          type: 'Feature',
-          geometry:
-            dataset === 'routes' || dataset === 'operators'
-              ? null
-              : { type: 'Point', coordinates: [21.0122, 52.2297] },
-          properties: {
-            dataset,
-            source_key: 'GEONAMES',
-            country_code: country || 'PL',
-            name: `Synthetic ${dataset} row`,
-            location_precision: 'APPROXIMATE',
-          },
+      features: rows.map((row) => ({
+        type: 'Feature',
+        geometry:
+          dataset === 'routes' || dataset === 'operators'
+            ? null
+            : { type: 'Point', coordinates: [21.0122, 52.2297] },
+        properties: {
+          dataset,
+          source_key: row.source_key,
+          country_code: row.country_code,
+          name: row.name,
+          location_precision: 'APPROXIMATE',
         },
-      ],
+      })),
     }
     return JSON.stringify(payload)
   }
   return (
     'dataset,source_key,country_code,name\n' +
-    `${dataset},GEONAMES,${country || 'PL'},Synthetic ${dataset} row\n`
+    rows
+      .map(
+        (row) =>
+          `${dataset},${row.source_key},${row.country_code},${row.name}`,
+      )
+      .join('\n') +
+    '\n'
   )
 }

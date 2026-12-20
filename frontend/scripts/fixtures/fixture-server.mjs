@@ -7030,6 +7030,7 @@ async function handleApi(request, response, url) {
         rawDataset,
         rawFormat,
         country.value,
+        source.value,
       )
       const extension = rawFormat === 'csv' ? 'csv' : 'geojson'
       const filenameDate = fixtures.FIXTURE_DATE.replaceAll('-', '')
@@ -7046,7 +7047,9 @@ async function handleApi(request, response, url) {
         'X-Content-Type-Options': 'nosniff',
         'X-RF-Network-License': asciiNetworkHeader(meta.license),
         'X-RF-Network-Attribution': asciiNetworkHeader(meta.attribution),
-        'X-RF-Network-Sources': asciiNetworkHeader(meta.sources),
+        'X-RF-Network-Sources': asciiNetworkHeader(
+          source.value ?? meta.sources,
+        ),
         'X-RF-Network-Terms-Url': asciiNetworkHeader(meta.terms_url),
       })
       response.end(body)

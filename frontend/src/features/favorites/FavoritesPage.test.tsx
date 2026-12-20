@@ -183,7 +183,7 @@ describe('FavoritesPage', () => {
       ['Testowo', '/network?tab=cities&city=1'],
       ['TEST-CABLE-1', '/network?tab=routes&route=31'],
       ['TEST-IX-A', '/network?tab=ixps'],
-      ['Test AS', '/network?tab=routing&asn=1'],
+      ['Test AS', '/network?tab=routing&asn=64500'],
       ['Test Landing A', '/network?tab=landings'],
       ['Test Data Center A', '/network?tab=facilities&facility=100'],
     ]

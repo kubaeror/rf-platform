@@ -129,6 +129,7 @@ const ixpColumns: DataTableColumn<NetworkIxpSummary>[] = [
         entityType="NETWORK_IXP"
         entityKey={String(ixp.id)}
         label={ixp.name}
+        ariaLabelSuffix={ixp.name}
       />
     ),
   },

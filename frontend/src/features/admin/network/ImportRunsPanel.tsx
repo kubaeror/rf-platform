@@ -24,6 +24,10 @@ import {
 import { EMPTY_VALUE, formatDateTime } from '@/lib/format'
 import type { NetworkImportRunSummary } from '@/types/api'
 
+import {
+  importKindLabel,
+  summarizeRecordCounts,
+} from './networkAdminLabels'
 import { useNetworkAdminImportRuns } from './useNetworkAdmin'
 
 export const IMPORT_RUNS_PAGE_SIZE = 50
@@ -43,7 +47,7 @@ const IMPORT_STATUS_LABELS: Record<string, string> = {
 }
 
 function statusLabel(status: string): string {
-  return IMPORT_STATUS_LABELS[status] ?? status
+  return IMPORT_STATUS_LABELS[status] ?? 'Nieznany status'
 }
 
 function statusTone(status: string): StatusTone {
@@ -57,16 +61,6 @@ function statusTone(status: string): StatusTone {
     default:
       return 'neutral'
   }
-}
-
-function summarizeRecordCounts(counts: Record<string, unknown>): string {
-  const entries = Object.entries(counts)
-  if (entries.length === 0) {
-    return EMPTY_VALUE
-  }
-  return entries
-    .map(([key, value]) => `${key}: ${String(value)}`)
-    .join(' · ')
 }
 
 function truncateText(value: string, maxLength: number): string {
@@ -87,7 +81,7 @@ const columns: DataTableColumn<NetworkImportRunSummary>[] = [
           {run.source_key}
         </code>
         <span className="text-xs break-words text-muted-foreground">
-          {run.import_kind}
+          {importKindLabel(run.import_kind)}
         </span>
       </div>
     ),

@@ -286,24 +286,53 @@ describe('favoriteHref', () => {
   })
 
   it('builds links for every network favorite entity type', () => {
-    const cases: Array<[FavoriteEntityType, string, string]> = [
-      ['NETWORK_CITY', '1', '/network?tab=cities&city=1'],
-      ['NETWORK_ROUTE', '31', '/network?tab=routes&route=31'],
-      ['NETWORK_IXP', '200', '/network?tab=ixps'],
-      ['NETWORK_ASN', '1', '/network?tab=routing&asn=1'],
-      ['NETWORK_LANDING', '41', '/network?tab=landings'],
-      ['NETWORK_FACILITY', '100', '/network?tab=facilities&facility=100'],
+    const cases: Array<[FavoriteEntityType, string, string, string]> = [
+      ['NETWORK_CITY', '1', 'PL', '/network?tab=cities&city=1'],
+      ['NETWORK_ROUTE', '31', 'SUBMARINE_CABLE', '/network?tab=routes&route=31'],
+      ['NETWORK_IXP', '200', 'Testowo', '/network?tab=ixps'],
+      ['NETWORK_ASN', '1', 'AS64500', '/network?tab=routing&asn=64500'],
+      ['NETWORK_LANDING', '41', 'Testowo', '/network?tab=landings'],
+      [
+        'NETWORK_FACILITY',
+        '100',
+        'Testowo',
+        '/network?tab=facilities&facility=100',
+      ],
     ]
-    for (const [entityType, entityKey, href] of cases) {
+    for (const [entityType, entityKey, subtitle, href] of cases) {
       expect(
         favoriteHref(
           makeFavorite({
             entity_type: entityType,
             entity_key: entityKey,
             label: 'Sieć',
+            subtitle,
           }),
         ),
       ).toBe(href)
+    }
+  })
+
+  it('opens NETWORK_ASN favorites at the ASN number, falling back to the routing tab without one', () => {
+    expect(
+      favoriteHref(
+        makeFavorite({
+          entity_type: 'NETWORK_ASN',
+          entity_key: '1',
+          subtitle: 'as64501',
+        }),
+      ),
+    ).toBe('/network?tab=routing&asn=64501')
+    for (const subtitle of [null, '', 'Warszawa', 'AS', 'AS0', 'AS99999999999']) {
+      expect(
+        favoriteHref(
+          makeFavorite({
+            entity_type: 'NETWORK_ASN',
+            entity_key: '1',
+            subtitle,
+          }),
+        ),
+      ).toBe('/network?tab=routing')
     }
   })
 })
@@ -538,6 +567,7 @@ describe('favorite toggles in detail surfaces', () => {
       entityType: 'NETWORK_IXP' as const,
       entityKey: '200',
       route: '/network?tab=ixps',
+      toggleSuffix: 'TEST-IX-A',
       handlers: [
         http.get('/api/infra/v1/network/ixps', () =>
           HttpResponse.json(makePage([makeIxp()])),
@@ -550,6 +580,7 @@ describe('favorite toggles in detail surfaces', () => {
       entityType: 'NETWORK_LANDING' as const,
       entityKey: '41',
       route: '/network?tab=landings',
+      toggleSuffix: 'Test Landing A',
       handlers: [
         http.get('/api/infra/v1/network/landings', () =>
           HttpResponse.json(makePage([makeLanding()])),
@@ -559,7 +590,7 @@ describe('favorite toggles in detail surfaces', () => {
     },
   ])(
     'integrates a network favorite toggle into $name',
-    async ({ entityType, entityKey, route, handlers, render }) => {
+    async ({ entityType, entityKey, route, toggleSuffix, handlers, render }) => {
       const user = userEvent.setup()
       let putPath = ''
       let items: FavoriteItem[] = []
@@ -583,13 +614,24 @@ describe('favorite toggles in detail surfaces', () => {
 
       renderWithProviders(render(), { route })
 
+      const addName = toggleSuffix
+        ? `Dodaj do ulubionych: ${toggleSuffix}`
+        : 'Dodaj do ulubionych'
+      const removeName = toggleSuffix
+        ? `Usuń z ulubionych: ${toggleSuffix}`
+        : 'Usuń z ulubionych'
       const toggle = await screen.findByRole('button', {
-        name: 'Dodaj do ulubionych',
+        name: addName,
       })
       await user.click(toggle)
       expect(
-        await screen.findByRole('button', { name: 'Usuń z ulubionych' }),
+        await screen.findByRole('button', { name: removeName }),
       ).toHaveAttribute('aria-pressed', 'true')
+      if (toggleSuffix) {
+        expect(
+          screen.queryByRole('button', { name: 'Dodaj do ulubionych' }),
+        ).not.toBeInTheDocument()
+      }
       await waitFor(() => {
         expect(putPath).toBe(
           `/api/v1/me/favorites/${entityType}/${entityKey}|${entityType}|${entityKey}`,

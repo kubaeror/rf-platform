@@ -61,6 +61,10 @@ test.describe('admin network console', () => {
     const fresh = page.getByTestId('network-source-health-GEONAMES')
     await expect(fresh).toContainText('Świeże')
     await expect(fresh).toContainText('Włączone')
+    await expect(fresh).toContainText('Infrastruktura sieciowa')
+    await expect(fresh).toContainText('odświeżanie: Tygodniowa')
+    await expect(fresh).not.toContainText('NETWORK_INFRA')
+    await expect(fresh).not.toContainText('WEEKLY')
     await expect(fresh).toContainText('CC BY 4.0')
     await expect(
       fresh.getByRole('link', { name: 'Warunki użycia: GeoNames' }),
@@ -90,6 +94,8 @@ test.describe('admin network console', () => {
     const rows = page.locator('[data-testid^="network-import-run-"]')
     await expect(rows).toHaveCount(4)
     await expect(rows.first()).toContainText('W trakcie')
+    await expect(rows.first()).toContainText('Import danych')
+    await expect(rows.first()).not.toContainText('INGEST')
     await expect(
       page.locator('[data-testid="network-import-run-103"]'),
     ).toContainText('upstream timeout')
@@ -128,12 +134,22 @@ test.describe('admin network console', () => {
     await expect(candidates).toHaveCount(3)
 
     const cityCandidate = candidates.filter({
-      has: page.getByRole('heading', { level: 3, name: 'CITY', exact: true }),
+      has: page.getByRole('heading', { level: 3, name: 'Miasto', exact: true }),
     })
+    await expect(cityCandidate).toContainText(
+      'Ta sama nazwa po normalizacji w kraju',
+    )
+    await expect(cityCandidate).not.toContainText('CITY')
+    await expect(cityCandidate).not.toContainText(
+      'SAME_COUNTRY_NORMALIZED_NAME',
+    )
     await cityCandidate.getByRole('button', { name: 'Ukryj' }).click()
 
     const dialog = page.getByRole('dialog', { name: 'Ukryj encję' })
     await expect(dialog).toBeVisible()
+    await expect(dialog).toContainText('Miasto')
+    await expect(dialog).not.toContainText('CITY')
+    await expect(dialog).not.toContainText('SAME_COUNTRY_NORMALIZED_NAME')
     await expect(
       dialog.getByTestId('curation-sensitivity-warning'),
     ).toContainText('krytycznej')
@@ -173,7 +189,9 @@ test.describe('admin network console', () => {
       hasText: 'Duplikat miasta w dwóch źródłach (e2e)',
     })
     await expect(createdRule).toContainText('Ukryj')
-    await expect(createdRule).toContainText('SUPPRESS')
+    await expect(createdRule).toContainText('Miasto')
+    await expect(createdRule).not.toContainText('SUPPRESS')
+    await expect(createdRule).not.toContainText('CITY')
 
     await createdRule.getByRole('button', { name: 'Dezaktywuj' }).click()
     const confirm = page.getByRole('alertdialog', {

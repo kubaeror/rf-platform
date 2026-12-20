@@ -26,6 +26,10 @@ import { EMPTY_VALUE, formatDateTime } from '@/lib/format'
 import type { NetworkCurationRule } from '@/types/api'
 
 import {
+  curationEntityTypeLabel,
+  formatCurationActor,
+} from './networkAdminLabels'
+import {
   curationActionLabel,
   useDeleteNetworkCuration,
   useNetworkAdminRules,
@@ -52,14 +56,9 @@ export function CurationRulesPanel() {
       header: 'Akcja',
       mobile: 'title',
       cell: (rule) => (
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <span className="font-medium break-words">
-            {curationActionLabel(rule.action)}
-          </span>
-          <code className="text-xs break-all text-muted-foreground">
-            {rule.action}
-          </code>
-        </div>
+        <span className="font-medium break-words">
+          {curationActionLabel(rule.action)}
+        </span>
       ),
     },
     {
@@ -76,7 +75,9 @@ export function CurationRulesPanel() {
       mobile: 'meta',
       cell: (rule) => (
         <div className="flex min-w-0 flex-col gap-0.5 text-xs">
-          <span className="font-medium break-words">{rule.entity_type}</span>
+          <span className="font-medium break-words">
+            {curationEntityTypeLabel(rule.entity_type)}
+          </span>
           <span className="flex flex-wrap items-center gap-1 text-muted-foreground">
             <span>Encja ID:</span>
             <span>{rule.entity_id ?? EMPTY_VALUE}</span>
@@ -113,9 +114,9 @@ export function CurationRulesPanel() {
       header: 'Aktor',
       mobile: 'meta',
       cell: (rule) => (
-        <code className="text-xs break-all text-muted-foreground">
-          {rule.actor_user_id ?? EMPTY_VALUE}
-        </code>
+        <span className="text-xs break-words text-muted-foreground">
+          {formatCurationActor(rule.actor_user_id)}
+        </span>
       ),
     },
     {
@@ -244,7 +245,7 @@ export function CurationRulesPanel() {
             <AlertDialogTitle>Dezaktywować regułę?</AlertDialogTitle>
             <AlertDialogDescription>
               {confirmRule
-                ? `Reguła „${curationActionLabel(confirmRule.action)}” dla ${confirmRule.entity_type} zostanie oznaczona jako nieaktywna. Publiczne dane wrócą do stanu sprzed tej korekty.`
+                ? `Reguła „${curationActionLabel(confirmRule.action)}” dla ${curationEntityTypeLabel(confirmRule.entity_type)} zostanie oznaczona jako nieaktywna. Publiczne dane wrócą do stanu sprzed tej korekty.`
                 : ''}
             </AlertDialogDescription>
           </AlertDialogHeader>

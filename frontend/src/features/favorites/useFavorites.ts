@@ -164,6 +164,30 @@ export function useRemoveFavorite() {
   })
 }
 
+/**
+ * The backend stores network ASN favorites by `network_asns.id`, while the
+ * routing URL `asn` parameter expects the ASN number. The favorite projection
+ * exposes the number as `subtitle: "AS<number>"`; fall back to the routing tab
+ * when it is absent so we never open a wrong/404 ASN.
+ */
+function networkAsnNumberFromSubtitle(
+  subtitle: string | null | undefined,
+): string | null {
+  const match = /^AS(\d{1,10})$/i.exec(subtitle?.trim() ?? '')
+  if (!match) {
+    return null
+  }
+  const numeric = Number(match[1])
+  if (
+    !Number.isSafeInteger(numeric) ||
+    numeric < 1 ||
+    numeric > 4_294_967_295
+  ) {
+    return null
+  }
+  return String(numeric)
+}
+
 /** Link target for an available favorite; `null` when it cannot be opened. */
 export function favoriteHref(item: FavoriteItem): string | null {
   if (!item.available) {
@@ -183,8 +207,12 @@ export function favoriteHref(item: FavoriteItem): string | null {
       return `/network?tab=routes&route=${encodeURIComponent(item.entity_key)}`
     case 'NETWORK_IXP':
       return '/network?tab=ixps'
-    case 'NETWORK_ASN':
-      return `/network?tab=routing&asn=${encodeURIComponent(item.entity_key)}`
+    case 'NETWORK_ASN': {
+      const asnNumber = networkAsnNumberFromSubtitle(item.subtitle)
+      return asnNumber
+        ? `/network?tab=routing&asn=${encodeURIComponent(asnNumber)}`
+        : '/network?tab=routing'
+    }
     case 'NETWORK_LANDING':
       return '/network?tab=landings'
     case 'NETWORK_FACILITY':

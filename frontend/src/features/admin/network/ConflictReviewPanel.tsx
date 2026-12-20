@@ -24,6 +24,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import {
+  facilityStatusLabel,
+  facilityTypeLabel,
+  networkLocationPrecisionLabel,
+} from '@/features/network/network'
 import { apiErrorMessage } from '@/lib/apiErrors'
 import { EMPTY_VALUE, formatDistanceMeters } from '@/lib/format'
 import type {
@@ -34,6 +39,11 @@ import type {
   NetworkCurationEntityType,
 } from '@/types/api'
 
+import {
+  adminRouteTypeLabel,
+  conflictReasonLabel,
+  curationEntityTypeLabel,
+} from './networkAdminLabels'
 import {
   useCreateNetworkCuration,
   useNetworkAdminConflicts,
@@ -84,12 +94,18 @@ function entityDetails(entity: NetworkConflictEntity): string {
     entity.country_code ? `Kraj: ${entity.country_code}` : null,
     entity.city_name ? `Miasto: ${entity.city_name}` : null,
     entity.location_precision
-      ? `Precyzja: ${entity.location_precision}`
+      ? `Precyzja: ${networkLocationPrecisionLabel(entity.location_precision)}`
       : null,
-    entity.status ? `Status: ${entity.status}` : null,
+    entity.status
+      ? `Status: ${facilityStatusLabel(entity.status)}`
+      : null,
     entity.source_key ? `Źródło: ${entity.source_key}` : null,
-    entity.facility_type ? `Typ: ${entity.facility_type}` : null,
-    entity.route_type ? `Typ: ${entity.route_type}` : null,
+    entity.facility_type
+      ? `Typ: ${facilityTypeLabel(entity.facility_type)}`
+      : null,
+    entity.route_type
+      ? `Typ: ${adminRouteTypeLabel(entity.route_type)}`
+      : null,
     entity.distance_m !== null
       ? `Odległość: ${formatDistanceMeters(entity.distance_m)}`
       : null,
@@ -125,8 +141,10 @@ function CurationDialog({
   const needsConfirmation =
     action === 'SUPPRESS' || action === 'APPROXIMATE'
   const trimmedReason = reason.trim()
+  const reasonLength = [...reason].length
+  const trimmedReasonLength = [...trimmedReason].length
   const reasonInvalid =
-    trimmedReason.length === 0 || trimmedReason.length > 500
+    trimmedReasonLength === 0 || trimmedReasonLength > 500
   const missingEntity =
     needsEntity && (sourceId === null || (isMerge && targetId === null))
   const invalidMergeTarget =
@@ -200,9 +218,9 @@ function CurationDialog({
         <div className="flex min-w-0 flex-col gap-3">
           <div className="min-w-0 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs break-words text-muted-foreground">
             <span className="font-medium text-foreground">
-              {candidate.entity_type}
+              {curationEntityTypeLabel(candidate.entity_type)}
             </span>
-            {` · ${candidate.reason} · klucz: `}
+            {` · ${conflictReasonLabel(candidate.reason)} · klucz: `}
             <code title={candidate.conflict_key}>
               {truncateKey(candidate.conflict_key)}
             </code>
@@ -316,7 +334,7 @@ function CurationDialog({
             id="curation-reason"
             label="Powód"
             required
-            hint={`${reason.length}/500 znaków`}
+            hint={`${reasonLength}/500 znaków`}
             error={
               reasonTouched && reasonInvalid
                 ? 'Powód musi mieć od 1 do 500 znaków.'
@@ -447,10 +465,10 @@ export function ConflictReviewPanel() {
                     <div className="flex min-w-0 flex-1 basis-56 flex-col gap-1">
                       <div className="flex min-w-0 flex-wrap items-center gap-2">
                         <h3 className="text-sm font-semibold break-words">
-                          {candidate.entity_type}
+                          {curationEntityTypeLabel(candidate.entity_type)}
                         </h3>
-                        <StatusBadge tone="warning" className="break-all">
-                          {candidate.reason}
+                        <StatusBadge tone="warning" className="break-words">
+                          {conflictReasonLabel(candidate.reason)}
                         </StatusBadge>
                       </div>
                       <code

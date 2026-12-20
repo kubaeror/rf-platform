@@ -21,9 +21,11 @@ import {
   formatDateTime,
   safeExternalUrl,
 } from '@/lib/format'
+import { labelOf } from '@/lib/labels'
 import type { NetworkSourceHealth } from '@/types/api'
 
 import { formatElapsedSeconds } from '../data-status/useDataStatus'
+import { sourceFreshnessLabel } from '../sources/useSources'
 import { useNetworkAdminOverview } from './useNetworkAdmin'
 
 const FRESHNESS_LABELS: Record<string, string> = {
@@ -74,7 +76,7 @@ function licenseStatusLabel(status: string): string {
     case 'rejected':
       return 'Odrzucona'
     default:
-      return status
+      return 'Nieznana'
   }
 }
 
@@ -130,8 +132,8 @@ const columns: DataTableColumn<NetworkSourceHealth>[] = [
         <code className="text-xs break-all text-muted-foreground">
           {source.key}
         </code>
-        <Badge variant="outline" className="w-fit break-all">
-          {source.category}
+        <Badge variant="outline" className="w-fit break-words">
+          {labelOf('sourceCategory', source.category)}
         </Badge>
       </div>
     ),
@@ -200,7 +202,7 @@ const columns: DataTableColumn<NetworkSourceHealth>[] = [
           {formatDateTime(source.last_success_at)}
         </span>
         <span>
-          {`Wiek: ${formatElapsedSeconds(source.age_seconds)} · odświeżanie: ${source.data_freshness}`}
+          {`Wiek: ${formatElapsedSeconds(source.age_seconds)} · odświeżanie: ${sourceFreshnessLabel(source.data_freshness)}`}
         </span>
       </div>
     ),

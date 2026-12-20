@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { toast } from 'sonner'
@@ -505,8 +505,12 @@ describe('NetworkAdminPage sources and freshness', () => {
     const fresh = screen.getByTestId('network-source-health-GEONAMES')
     expect(within(fresh).getByText('Świeże')).toBeInTheDocument()
     expect(within(fresh).getByText('Włączone')).toBeInTheDocument()
+    expect(within(fresh).getByText('Infrastruktura sieciowa')).toBeInTheDocument()
+    expect(within(fresh).getByText(/odświeżanie: Tygodniowa/)).toBeInTheDocument()
     expect(within(fresh).getByText(/CC BY 4\.0/)).toBeInTheDocument()
     expect(within(fresh).getByText(/© GeoNames/)).toBeInTheDocument()
+    expect(fresh).not.toHaveTextContent('NETWORK_INFRA')
+    expect(fresh).not.toHaveTextContent('WEEKLY')
     expect(
       within(fresh).getByRole('link', { name: 'Warunki użycia: GeoNames' }),
     ).toHaveAttribute('href', 'https://www.geonames.org/')
@@ -529,6 +533,33 @@ describe('NetworkAdminPage sources and freshness', () => {
 
     expect(screen.getByTestId('network-admin-conflicts-count')).toHaveTextContent('3')
     expect(screen.getByTestId('network-admin-rules-count')).toHaveTextContent('1')
+  })
+
+  it('localizes unknown source categories, freshness and license status safely', async () => {
+    installHandlers({
+      overview: makeOverview({
+        sources: [
+          makeSource({
+            key: 'MYSTERY_SOURCE',
+            name: 'Mystery source',
+            category: 'MYSTERY_CATEGORY',
+            data_freshness: 'MYSTERY_FRESHNESS',
+            license_status: 'mystery-license',
+          }),
+        ],
+      }),
+    })
+    renderPage()
+
+    const row = await screen.findByTestId(
+      'network-source-health-MYSTERY_SOURCE',
+    )
+    expect(row).toHaveTextContent('Nieznana wartość')
+    expect(row).toHaveTextContent('Licencja: Nieznana')
+    expect(row).toHaveTextContent(/odświeżanie: Nieznana wartość/)
+    expect(row).not.toHaveTextContent('MYSTERY_CATEGORY')
+    expect(row).not.toHaveTextContent('MYSTERY_FRESHNESS')
+    expect(row).not.toHaveTextContent('mystery-license')
   })
 
   it('shows a Polish error and retries the overview request', async () => {
@@ -615,6 +646,13 @@ describe('NetworkAdminPage imports', () => {
     expect(screen.getByTestId('network-import-run-200')).toHaveTextContent(
       'aaaaaaaaaaaa…',
     )
+    const firstRun = screen.getByTestId('network-import-run-200')
+    expect(firstRun).toHaveTextContent('Import danych')
+    expect(firstRun).toHaveTextContent('Trasy: 3')
+    expect(firstRun).toHaveTextContent('Punkty lądowania: 3')
+    expect(firstRun).not.toHaveTextContent('INGEST')
+    expect(firstRun).not.toHaveTextContent('routes:')
+    expect(firstRun).not.toHaveTextContent('landings:')
 
     const user = userEvent.setup()
     await user.type(screen.getByLabelText('Źródło'), ' peeringdb ')
@@ -647,6 +685,33 @@ describe('NetworkAdminPage imports', () => {
     })
   })
 
+  it('maps unknown import kind, status and record count keys to Polish fallbacks', async () => {
+    installHandlers({
+      runs: [
+        makeRun({
+          id: 900,
+          import_kind: 'MYSTERY_KIND',
+          status: 'MYSTERY_STATUS',
+          record_counts: {
+            mystery_key: { secret: 'raw-json-value' },
+            accepted: 42,
+          },
+        }),
+      ],
+    })
+    renderPage('/admin/network?tab=imports')
+
+    const row = await screen.findByTestId('network-import-run-900')
+    expect(row).toHaveTextContent('Nieznany import')
+    expect(row).toHaveTextContent('Nieznany status')
+    expect(row).toHaveTextContent('Nieznany wskaźnik')
+    expect(row).toHaveTextContent('Zaakceptowane: 42')
+    expect(row).not.toHaveTextContent('MYSTERY_KIND')
+    expect(row).not.toHaveTextContent('MYSTERY_STATUS')
+    expect(row).not.toHaveTextContent('mystery_key')
+    expect(row).not.toHaveTextContent('raw-json-value')
+  })
+
   it('shows an empty state when no import runs match', async () => {
     installHandlers({ runs: [] })
     renderPage('/admin/network?tab=imports')
@@ -672,13 +737,46 @@ describe('NetworkAdminPage conflicts and curation actions', () => {
     expect(candidates).toHaveLength(3)
     const city = candidates.find((node) => node.dataset.conflictKey === CITY_KEY)
     expect(city).toBeDefined()
-    expect(within(city!).getByText('CITY')).toBeInTheDocument()
-    expect(within(city!).getByText('SAME_COUNTRY_NORMALIZED_NAME')).toBeInTheDocument()
+    expect(within(city!).getByText('Miasto')).toBeInTheDocument()
+    expect(
+      within(city!).getByText('Ta sama nazwa po normalizacji w kraju'),
+    ).toBeInTheDocument()
     expect(within(city!).getAllByText('Testowo').length).toBeGreaterThan(0)
+    expect(city).not.toHaveTextContent('CITY')
+    expect(city).not.toHaveTextContent('SAME_COUNTRY_NORMALIZED_NAME')
+
+    const facility = candidates.find(
+      (node) => node.dataset.conflictKey === FACILITY_KEY,
+    )
+    expect(facility).toBeDefined()
+    expect(facility).toHaveTextContent('Obiekt')
+    expect(facility).toHaveTextContent('Precyzja: Dokładna publiczna')
+    expect(facility).toHaveTextContent('Status: Aktywne')
+    expect(facility).toHaveTextContent('Typ: Centrum danych')
+    expect(facility).not.toHaveTextContent('FACILITY')
+    expect(facility).not.toHaveTextContent('EXACT_PUBLIC')
+    expect(facility).not.toHaveTextContent('ACTIVE')
+    expect(facility).not.toHaveTextContent('DATACENTER')
+    expect(facility).not.toHaveTextContent('SAME_COUNTRY_NORMALIZED_NAME_AND_CITY')
+
+    const route = candidates.find(
+      (node) => node.dataset.conflictKey === ROUTE_KEY,
+    )
+    expect(route).toBeDefined()
+    expect(route).toHaveTextContent('Trasa')
+    expect(route).toHaveTextContent('Kabel podmorski')
+    expect(route).not.toHaveTextContent('ROUTE')
+    expect(route).not.toHaveTextContent('SUBMARINE_CABLE')
+    expect(route).not.toHaveTextContent('SAME_NORMALIZED_NAME_AND_TYPE')
 
     const user = userEvent.setup()
     await user.click(within(city!).getByRole('button', { name: 'Odrzuć' }))
     const dialog = await screen.findByRole('dialog', { name: 'Odrzuć konflikt' })
+    expect(dialog).toHaveTextContent('Miasto')
+    expect(dialog).toHaveTextContent(
+      'Ta sama nazwa po normalizacji w kraju',
+    )
+    expect(dialog).not.toHaveTextContent('SAME_COUNTRY_NORMALIZED_NAME')
     const submit = within(dialog).getByRole('button', { name: 'Zapisz regułę' })
     expect(submit).toBeDisabled()
     const reason = within(dialog).getByLabelText('Powód')
@@ -710,6 +808,31 @@ describe('NetworkAdminPage conflicts and curation actions', () => {
         remaining.some((node) => node.dataset.conflictKey === CITY_KEY),
       ).toBe(false)
     })
+  })
+
+  it('counts reason length in Unicode code points for astral characters', async () => {
+    installHandlers()
+    renderPage('/admin/network?tab=conflicts')
+    const user = userEvent.setup()
+    const city = (await screen.findAllByTestId('conflict-candidate')).find(
+      (node) => node.dataset.conflictKey === CITY_KEY,
+    )
+    await user.click(within(city!).getByRole('button', { name: 'Odrzuć' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Odrzuć konflikt' })
+    const submit = within(dialog).getByRole('button', { name: 'Zapisz regułę' })
+    const reason = within(dialog).getByLabelText('Powód')
+
+    fireEvent.change(reason, { target: { value: '😀'.repeat(300) } })
+    expect(
+      await within(dialog).findByText('300/500 znaków'),
+    ).toBeInTheDocument()
+    expect(submit).toBeEnabled()
+
+    fireEvent.change(reason, { target: { value: '😀'.repeat(501) } })
+    expect(
+      await within(dialog).findByText('501/500 znaków'),
+    ).toBeInTheDocument()
+    expect(submit).toBeDisabled()
   })
 
   it('posts MERGE with selected source and target and no confirmation checkbox', async () => {
@@ -872,10 +995,15 @@ describe('NetworkAdminPage curation rules', () => {
     ).toBeInTheDocument()
     const row = await screen.findByTestId('network-rule-1')
     expect(within(row).getByText('Ukryj')).toBeInTheDocument()
-    expect(within(row).getByText('FACILITY')).toBeInTheDocument()
+    expect(within(row).getByText('Obiekt')).toBeInTheDocument()
     expect(within(row).getByText('910')).toBeInTheDocument()
     expect(within(row).getByText('Duplikat obiektu (dane syntetyczne)')).toBeInTheDocument()
-    expect(within(row).getByText(/00000000-0000-4000-8000-000000000001/)).toBeInTheDocument()
+    expect(
+      within(row).getByText('Administrator (00000000…)'),
+    ).toBeInTheDocument()
+    expect(row).not.toHaveTextContent('SUPPRESS')
+    expect(row).not.toHaveTextContent('FACILITY')
+    expect(row).not.toHaveTextContent('0000-0000-4000-8000-000000000001')
 
     let release!: () => void
     const pending = new Promise<void>((resolve) => {

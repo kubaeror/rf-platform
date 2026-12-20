@@ -2589,4 +2589,55 @@ test.describe('network favorites', () => {
     await expect(row).toHaveCount(0)
     issues.expectClean()
   })
+
+  test('toggles an ASN favorite, opens its ASN number from /favorites, and removes it', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?tab=routing&asn=64500')
+    const panel = page.getByTestId('asn-detail-panel')
+    await expect(
+      panel.getByRole('heading', { name: 'AS64500 — Test AS' }),
+    ).toBeVisible()
+
+    await panel.getByRole('button', { name: 'Dodaj do ulubionych' }).click()
+    await expect(
+      panel.getByRole('button', { name: 'Usuń z ulubionych' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+
+    await gotoFixture(page, '/favorites')
+    await waitForRouteReady(page, { heading: 'Ulubione' })
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'ASN' }),
+    ).toBeVisible()
+    const row = page.getByTestId('favorite-row').filter({ hasText: 'Test AS' })
+    const link = row.getByRole('link', { name: 'Test AS' })
+    await expect(link).toHaveAttribute(
+      'href',
+      '/network?tab=routing&asn=64500',
+    )
+    await link.click()
+    await expect.poll(() => searchParam(page, 'asn')).toBe('64500')
+    await expect(
+      page
+        .getByTestId('asn-detail-panel')
+        .getByRole('heading', { name: 'AS64500 — Test AS' }),
+    ).toBeVisible()
+
+    await gotoFixture(page, '/favorites')
+    await waitForRouteReady(page, { heading: 'Ulubione' })
+    const rowAgain = page
+      .getByTestId('favorite-row')
+      .filter({ hasText: 'Test AS' })
+    await expect(rowAgain).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await rowAgain
+      .getByRole('button', { name: 'Usuń z ulubionych: Test AS' })
+      .click()
+    await expect(rowAgain).toHaveCount(0)
+    issues.expectClean()
+  })
 })

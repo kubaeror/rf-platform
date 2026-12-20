@@ -466,12 +466,14 @@ describe('fixture server admin network console endpoints', () => {
     expect(header(csv, 'cache-control')).toBe('no-store')
     expect(header(csv, 'x-rf-network-license')).toBeTruthy()
     expect(header(csv, 'x-rf-network-attribution')).toBeTruthy()
-    expect(header(csv, 'x-rf-network-sources')).toContain('GEONAMES')
+    expect(header(csv, 'x-rf-network-sources')).toBe('OSM')
     expect(header(csv, 'x-rf-network-terms-url')).toBe(
       'https://example.test/network-export-terms',
     )
     expect(csv.rawBody).toContain('dataset,source_key,country_code,name')
-    expect(csv.rawBody).toContain('routes,GEONAMES,PL')
+    expect(csv.rawBody).toContain('routes,OSM,PL')
+    expect(csv.rawBody).not.toContain('GEONAMES')
+    expect(csv.rawBody).not.toContain('PEERINGDB')
 
     const geojson = await fixtureRequest(
       port,
@@ -491,10 +493,35 @@ describe('fixture server admin network console endpoints', () => {
     expect(payload.type).toBe('FeatureCollection')
     expect(payload.metadata).toMatchObject({
       dataset: 'facilities',
+      source_keys: ['GEONAMES', 'OSM', 'PEERINGDB'],
       terms_url: 'https://example.test/network-export-terms',
-      counts: { rows: 1, total: 1 },
+      counts: {
+        rows: 3,
+        total: 3,
+        by_source: { GEONAMES: 1, OSM: 1, PEERINGDB: 1 },
+      },
     })
+    expect(payload.features).toHaveLength(3)
     expect(collectForbiddenKeys(payload)).toEqual([])
+
+    const filteredGeo = await fixtureRequest(
+      port,
+      '/api/admin/network/export?dataset=facilities&format=geojson&source=peeringdb&country=PL',
+      { cookie: ADMIN_COOKIE },
+    )
+    expect(filteredGeo.status).toBe(200)
+    expect(header(filteredGeo, 'x-rf-network-sources')).toBe('PEERINGDB')
+    const filteredPayload = JSON.parse(filteredGeo.rawBody) as {
+      metadata: { source_keys: string[]; counts: { rows: number } }
+      features: Array<{ properties: { source_key: string; country_code: string } }>
+    }
+    expect(filteredPayload.metadata.source_keys).toEqual(['PEERINGDB'])
+    expect(filteredPayload.metadata.counts.rows).toBe(1)
+    expect(filteredPayload.features).toHaveLength(1)
+    expect(filteredPayload.features[0]?.properties).toMatchObject({
+      source_key: 'PEERINGDB',
+      country_code: 'PL',
+    })
 
     for (const query of [
       'format=csv',
