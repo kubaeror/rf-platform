@@ -7,7 +7,7 @@
 //! writing; non-dry runs require an approved+enabled source (plus recorded
 //! consent when the source requires it).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
@@ -128,7 +128,8 @@ fn route_import_hash(format: RouteImportFormat, path: &Path, file_bytes: &[u8]) 
 }
 
 fn sanitize_error(raw: &str) -> String {
-    raw.chars()
+    let cleaned: String = raw
+        .chars()
         .map(|character| {
             if character.is_control() {
                 ' '
@@ -136,8 +137,23 @@ fn sanitize_error(raw: &str) -> String {
                 character
             }
         })
-        .take(500)
-        .collect()
+        .collect();
+    let redacted = cleaned
+        .split_whitespace()
+        .map(|token| {
+            let lower = token.to_ascii_lowercase();
+            let sensitive = token.contains('@')
+                || lower.contains("://")
+                || lower.contains("password=")
+                || lower.contains("passwd=")
+                || lower.contains("secret=")
+                || lower.contains("token=")
+                || lower.contains("apikey=");
+            if sensitive { "[redacted]" } else { token }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    redacted.chars().take(500).collect()
 }
 
 pub async fn import_routes(
@@ -149,11 +165,11 @@ pub async fn import_routes(
         bail!("dataset_name must not be empty");
     }
     let gate = check_route_source_gate(pool, options.source_key).await?;
-    if gate == SourceGateState::Missing {
-        bail!("source not found: {}", options.source_key);
-    }
     if !options.dry_run && gate != SourceGateState::Approved {
         bail!("source gate blocked: {}", options.source_key);
+    }
+    if gate == SourceGateState::Missing {
+        bail!("source not found: {}", options.source_key);
     }
 
     let manifest = match options.format {
@@ -162,48 +178,38 @@ pub async fn import_routes(
         RouteImportFormat::CsvDir => parse_csv_dir(options.path)?,
     };
 
-    let all_issues = validate_manifest(&manifest);
-    let defer_unknown_landings = if options.dry_run
-        && all_issues
-            .iter()
-            .any(|issue| issue.code == "unknown_landing")
-    {
-        unknown_landing_refs_exist(pool, options.source_key, &manifest).await?
-    } else {
-        !options.dry_run
-    };
-    let issues: Vec<ImportIssue> = all_issues
+    let mut issues: Vec<ImportIssue> = validate_manifest(&manifest)
         .into_iter()
         .filter(|issue| {
-            // Landing references may target active landing points already in
-            // the DB for the same source. The transaction resolves those; keep
-            // only internal-consistency issues that cannot be DB-verified.
-            !(defer_unknown_landings
-                && issue.code == "unknown_landing"
-                && issue.message.contains("not found in manifest"))
+            // Manifest-absent landing references are validated against active
+            // DB landing points for the same source below (dry run) or inside
+            // the import transaction (non-dry run).
+            issue.code != "unknown_landing"
         })
         .collect();
-    if !issues.is_empty() {
-        if options.dry_run {
+    if options.dry_run {
+        let mut connection = pool.acquire().await?;
+        issues
+            .extend(dry_run_endpoint_issues(&mut connection, options.source_key, &manifest).await?);
+        if issues.is_empty() {
             return Ok(ImportSummary {
-                rejected: issues.len(),
-                errors: issues,
+                accepted: manifest.routes.len(),
                 ..Default::default()
             });
         }
+        return Ok(ImportSummary {
+            rejected: issues.len(),
+            errors: issues,
+            ..Default::default()
+        });
+    }
+    if !issues.is_empty() {
         let details = issues
             .iter()
             .map(|issue| format!("{}: {}", issue.code, issue.message))
             .collect::<Vec<_>>()
             .join("; ");
         bail!("route manifest validation failed: {details}");
-    }
-
-    if options.dry_run {
-        return Ok(ImportSummary {
-            accepted: manifest.routes.len(),
-            ..Default::default()
-        });
     }
 
     let file_sha256 = route_import_hash(options.format, options.path, file_bytes)?;
@@ -269,53 +275,141 @@ pub async fn record_failed_route_run(
     Ok(())
 }
 
-async fn unknown_landing_refs_exist(
-    pool: &PgPool,
+fn push_dry_issue(issues: &mut Vec<ImportIssue>, row: usize, code: &str, message: String) {
+    issues.push(ImportIssue {
+        row: Some(row),
+        code: code.to_string(),
+        message,
+    });
+}
+
+async fn dry_run_endpoint_issues(
+    conn: &mut PgConnection,
     source_key: &str,
     manifest: &RouteImportManifest,
-) -> Result<bool> {
-    let known: HashSet<&str> = manifest
+) -> Result<Vec<ImportIssue>> {
+    let manifest_landings: HashMap<&str, &ParsedLandingPoint> = manifest
         .landing_points
         .iter()
-        .map(|landing| landing.external_id.as_str())
+        .map(|landing| (landing.external_id.as_str(), landing))
         .collect();
-    let mut references: Vec<&str> = Vec::new();
-    for route in &manifest.routes {
-        for landing in &route.landings {
-            if !known.contains(landing.as_str()) {
-                references.push(landing.as_str());
+    let mut issues = Vec::new();
+    for (route_index, route) in manifest.routes.iter().enumerate() {
+        let route_number = route_index + 1;
+        for landing_ref in &route.landings {
+            if manifest_landings.contains_key(landing_ref.as_str()) {
+                continue;
+            }
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(
+                     SELECT 1 FROM network_landing_points
+                     WHERE source_key = $1 AND external_id = $2 AND active
+                 )",
+            )
+            .bind(source_key)
+            .bind(landing_ref)
+            .fetch_one(&mut *conn)
+            .await?;
+            if !exists {
+                push_dry_issue(
+                    &mut issues,
+                    route_number,
+                    "unknown_landing",
+                    format!("route {route_number}: unknown_landing"),
+                );
             }
         }
-        for segment in &route.segments {
-            for endpoint in [&segment.from, &segment.to] {
-                if endpoint.kind == EndpointKind::Landing
-                    && !known.contains(endpoint.reference.as_str())
-                {
-                    references.push(endpoint.reference.as_str());
-                }
+        for (segment_index, segment) in route.segments.iter().enumerate() {
+            let segment_number = segment_index + 1;
+            let base = format!("route {route_number} segment {segment_number}");
+            let from = dry_run_endpoint(
+                conn,
+                source_key,
+                &manifest_landings,
+                &segment.from,
+                &format!("{base} from"),
+                route_number,
+                &mut issues,
+            )
+            .await?;
+            let to = dry_run_endpoint(
+                conn,
+                source_key,
+                &manifest_landings,
+                &segment.to,
+                &format!("{base} to"),
+                route_number,
+                &mut issues,
+            )
+            .await?;
+            if let (Some(from), Some(to)) = (from, to)
+                && let Err(error) = segment_geometry(segment, &from, &to, &base)
+            {
+                let message = error.to_string();
+                let code = message
+                    .split(':')
+                    .next()
+                    .unwrap_or("invalid_geometry")
+                    .trim()
+                    .to_string();
+                push_dry_issue(&mut issues, route_number, &code, message);
             }
         }
     }
-    let mut checked: HashSet<&str> = HashSet::new();
-    for reference in references {
-        if !checked.insert(reference) {
-            continue;
+    Ok(issues)
+}
+
+async fn dry_run_endpoint(
+    conn: &mut PgConnection,
+    source_key: &str,
+    manifest_landings: &HashMap<&str, &ParsedLandingPoint>,
+    reference: &EndpointRef,
+    context: &str,
+    row: usize,
+    issues: &mut Vec<ImportIssue>,
+) -> Result<Option<EndpointData>> {
+    match reference.kind {
+        EndpointKind::City => {
+            let Some(endpoint) =
+                lookup_city_endpoint(&mut *conn, source_key, &reference.reference).await?
+            else {
+                push_dry_issue(
+                    issues,
+                    row,
+                    "unknown_city",
+                    format!("unknown_city: {context}"),
+                );
+                return Ok(None);
+            };
+            Ok(Some(endpoint))
         }
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(
-                 SELECT 1 FROM network_landing_points
-                 WHERE source_key = $1 AND external_id = $2 AND active
-             )",
-        )
-        .bind(source_key)
-        .bind(reference)
-        .fetch_one(pool)
-        .await?;
-        if !exists {
-            return Ok(false);
+        EndpointKind::Landing => {
+            if let Some(landing) = manifest_landings.get(reference.reference.as_str()) {
+                return Ok(Some(EndpointData {
+                    is_city: false,
+                    id: 0,
+                    country_code: if landing.scope == "EUROPE" {
+                        landing.country_code.clone()
+                    } else {
+                        None
+                    },
+                    location: landing.longitude.zip(landing.latitude),
+                }));
+            }
+            let Some(endpoint) =
+                lookup_landing_endpoint(&mut *conn, source_key, &reference.reference).await?
+            else {
+                push_dry_issue(
+                    issues,
+                    row,
+                    "unknown_landing",
+                    format!("unknown_landing: {context}"),
+                );
+                return Ok(None);
+            };
+            Ok(Some(endpoint))
         }
     }
-    Ok(true)
 }
 
 async fn import_manifest_in_tx(
@@ -470,16 +564,6 @@ async fn import_manifest_in_tx(
         }
     }
 
-    let landing_deactivated = sqlx::query(
-        "UPDATE network_landing_points
-         SET active = false, updated_at = now()
-         WHERE source_key = $1 AND active AND fetched_at < $2",
-    )
-    .bind(source_key)
-    .bind(fetched_at)
-    .execute(&mut *conn)
-    .await?
-    .rows_affected();
     let route_deactivated = sqlx::query(
         "UPDATE network_routes
          SET active = false, updated_at = now()
@@ -493,17 +577,59 @@ async fn import_manifest_in_tx(
     let segment_deactivated = sqlx::query(
         "UPDATE network_route_segments
          SET active = false, updated_at = now()
-         WHERE source_key = $1 AND active
-           AND route_id IN (SELECT id FROM network_routes WHERE source_key = $1 AND NOT active)",
+         WHERE source_key = $1 AND active AND fetched_at < $2",
     )
     .bind(source_key)
+    .bind(fetched_at)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    let route_landings_deactivated = sqlx::query(
+        "UPDATE network_route_landings rl
+         SET active = false
+         WHERE rl.source_key = $1 AND rl.active
+           AND EXISTS (
+               SELECT 1 FROM network_routes r
+               WHERE r.id = rl.route_id AND r.source_key = $1 AND NOT r.active
+           )",
+    )
+    .bind(source_key)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    let landing_deactivated = sqlx::query(
+        "UPDATE network_landing_points lp
+         SET active = false, updated_at = now()
+         WHERE lp.source_key = $1 AND lp.active AND lp.fetched_at < $2
+           AND NOT EXISTS (
+               SELECT 1
+               FROM network_route_landings rl
+               JOIN network_routes r ON r.id = rl.route_id
+               WHERE rl.source_key = $1 AND rl.active
+                 AND r.active AND r.source_key = $1
+                 AND rl.landing_id = lp.id
+           )
+           AND NOT EXISTS (
+               SELECT 1
+               FROM network_route_segments s
+               JOIN network_routes r ON r.id = s.route_id
+               WHERE s.source_key = $1 AND s.active
+                 AND r.active AND r.source_key = $1
+                 AND (s.from_landing_id = lp.id OR s.to_landing_id = lp.id)
+           )",
+    )
+    .bind(source_key)
+    .bind(fetched_at)
     .execute(&mut *conn)
     .await?
     .rows_affected();
 
     let summary = ImportSummary {
         accepted: manifest.routes.len(),
-        deactivated: (landing_deactivated + route_deactivated + segment_deactivated) as usize,
+        deactivated: (landing_deactivated
+            + route_deactivated
+            + segment_deactivated
+            + route_landings_deactivated) as usize,
         ..Default::default()
     };
 
@@ -771,6 +897,57 @@ struct EndpointData {
     location: Option<(f64, f64)>,
 }
 
+async fn lookup_city_endpoint(
+    conn: &mut PgConnection,
+    source_key: &str,
+    reference: &str,
+) -> Result<Option<EndpointData>> {
+    let Some(city_id) = find_city_by_ref(&mut *conn, source_key, reference).await? else {
+        return Ok(None);
+    };
+    let row: (String, f64, f64) = sqlx::query_as(
+        "SELECT country_code::text, ST_X(location::geometry), ST_Y(location::geometry)
+         FROM network_cities
+         WHERE id = $1",
+    )
+    .bind(city_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(Some(EndpointData {
+        is_city: true,
+        id: city_id,
+        country_code: Some(row.0),
+        location: Some((row.1, row.2)),
+    }))
+}
+
+async fn lookup_landing_endpoint(
+    conn: &mut PgConnection,
+    source_key: &str,
+    reference: &str,
+) -> Result<Option<EndpointData>> {
+    let row: Option<LandingEndpointRow> = sqlx::query_as(
+        "SELECT id, country_code::text,
+                ST_X(location::geometry), ST_Y(location::geometry)
+         FROM network_landing_points
+         WHERE source_key = $1 AND external_id = $2 AND active
+         LIMIT 1",
+    )
+    .bind(source_key)
+    .bind(reference)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((id, country_code, longitude, latitude)) = row else {
+        return Ok(None);
+    };
+    Ok(Some(EndpointData {
+        is_city: false,
+        id,
+        country_code,
+        location: longitude.zip(latitude),
+    }))
+}
+
 async fn resolve_endpoint(
     conn: &mut PgConnection,
     source_key: &str,
@@ -778,48 +955,13 @@ async fn resolve_endpoint(
     context: &str,
 ) -> Result<EndpointData> {
     match reference.kind {
-        EndpointKind::City => {
-            let Some(city_id) =
-                find_city_by_ref(&mut *conn, source_key, &reference.reference).await?
-            else {
-                bail!("unknown_city: {context}");
-            };
-            let row: (String, f64, f64) = sqlx::query_as(
-                "SELECT country_code::text, ST_X(location::geometry), ST_Y(location::geometry)
-                 FROM network_cities
-                 WHERE id = $1",
-            )
-            .bind(city_id)
-            .fetch_one(&mut *conn)
-            .await?;
-            Ok(EndpointData {
-                is_city: true,
-                id: city_id,
-                country_code: Some(row.0),
-                location: Some((row.1, row.2)),
-            })
-        }
+        EndpointKind::City => lookup_city_endpoint(&mut *conn, source_key, &reference.reference)
+            .await?
+            .ok_or_else(|| anyhow!("unknown_city: {context}")),
         EndpointKind::Landing => {
-            let row: Option<LandingEndpointRow> = sqlx::query_as(
-                "SELECT id, country_code::text,
-                        ST_X(location::geometry), ST_Y(location::geometry)
-                 FROM network_landing_points
-                 WHERE source_key = $1 AND external_id = $2 AND active
-                 LIMIT 1",
-            )
-            .bind(source_key)
-            .bind(&reference.reference)
-            .fetch_optional(&mut *conn)
-            .await?;
-            let Some((id, country_code, longitude, latitude)) = row else {
-                bail!("unknown_landing: {context}");
-            };
-            Ok(EndpointData {
-                is_city: false,
-                id,
-                country_code,
-                location: longitude.zip(latitude),
-            })
+            lookup_landing_endpoint(&mut *conn, source_key, &reference.reference)
+                .await?
+                .ok_or_else(|| anyhow!("unknown_landing: {context}"))
         }
     }
 }

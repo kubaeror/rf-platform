@@ -1258,6 +1258,25 @@ async fn dry_run_gate_pending_disabled_approved_consent_and_ofds_arcep(pool: PgP
             .unwrap(),
         SourceGateState::Missing
     );
+    let missing_error = import_routes(
+        &pool,
+        options(
+            "NO_SUCH_ROUTE_SOURCE",
+            RouteImportFormat::Json,
+            &path,
+            "missing-blocked",
+            None,
+            false,
+        ),
+        &bytes,
+    )
+    .await
+    .expect_err("missing source non-dry import is blocked by the source gate");
+    assert_eq!(
+        missing_error.to_string(),
+        "source gate blocked: NO_SUCH_ROUTE_SOURCE"
+    );
+    assert_eq!(route_table_counts(&pool).await, [0, 0, 0, 0, 0]);
 
     let dry_open = import_routes(
         &pool,
@@ -1629,6 +1648,17 @@ async fn second_import_soft_deletes_only_own_source_missing_rows(pool: PgPool) {
         ]
     );
 
+    let inactive_route_active_links: i64 = sqlx::query_scalar(
+        "SELECT count(*)
+         FROM network_route_landings rl
+         JOIN network_routes r ON r.id = rl.route_id
+         WHERE r.source_key = 'OSM' AND r.external_id = 'ROUTE-SYN-1' AND rl.active",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(inactive_route_active_links, 0);
+
     let helcom_routes: Vec<(String, bool)> = sqlx::query_as(
         "SELECT external_id, active FROM network_routes
          WHERE source_key = 'HELCOM_CABLES' ORDER BY external_id",
@@ -1912,7 +1942,11 @@ async fn failed_import_run_can_be_recorded_without_sensitive_values(pool: PgPool
         .expect_err("unknown city fails");
     assert_eq!(route_table_counts(&pool).await, [0, 0, 0, 0, 0]);
 
-    record_failed_route_run(&pool, import_options, &bytes, &error.to_string())
+    let sensitive_error = format!(
+        "{} https://user:pass@example.test/db?token=secret secret@example.test postgres://rf:rf_dev_password@localhost/db",
+        error
+    );
+    record_failed_route_run(&pool, import_options, &bytes, &sensitive_error)
         .await
         .expect("record failed run");
     let runs = route_table_counts(&pool).await;
@@ -1941,8 +1975,17 @@ async fn failed_import_run_can_be_recorded_without_sensitive_values(pool: PgPool
     assert_eq!(run.5, json!({}));
     let error_text = run.6.expect("failed error recorded");
     assert!(error_text.contains("unknown_city"));
-    for forbidden in ["secret@example.test", "geonames:missing", "+48"] {
-        assert!(!error_text.contains(forbidden));
+    assert!(error_text.contains("[redacted]"));
+    for forbidden in [
+        "secret@example.test",
+        "https://",
+        "user:pass",
+        "token=secret",
+        "rf_dev_password",
+        "geonames:missing",
+        "+48",
+    ] {
+        assert!(!error_text.contains(forbidden), "{error_text}");
     }
     assert_no_leaked_values(&pool, &["secret@example.test"]).await;
 }
@@ -2047,12 +2090,20 @@ async fn db_only_landing_references_resolve_while_missing_ones_are_reported(pool
          JOIN network_routes r ON r.id = rl.route_id
          JOIN network_landing_points lp ON lp.id = rl.landing_id
          WHERE r.source_key = 'OSM' AND r.external_id = 'R-DB-LANDING'
-           AND lp.external_id = 'LP-DB' AND rl.active",
+           AND lp.external_id = 'LP-DB' AND rl.active AND lp.active",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
     assert_eq!(linked, 1);
+    let db_landing_active: bool = sqlx::query_scalar(
+        "SELECT active FROM network_landing_points
+         WHERE source_key = 'OSM' AND external_id = 'LP-DB'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(db_landing_active);
 
     let missing = json!({
         "landing_points": [],
@@ -2089,6 +2140,429 @@ async fn db_only_landing_references_resolve_while_missing_ones_are_reported(pool
             .iter()
             .any(|issue| issue.code == "unknown_landing")
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn dry_run_validates_city_landing_and_endpoint_geometry_without_writes(pool: PgPool) {
+    let _cities = seed_cities(&pool).await;
+    let untouched_before = untouched_counts(&pool).await;
+    let path = Path::new("dry-endpoints.json");
+
+    let invalid_city = json!({
+        "landing_points": [],
+        "routes": [{
+            "external_id": "R-DRY-CITY",
+            "name": "Dry Invalid City",
+            "route_type": "TERRESTRIAL_FIBER",
+            "status": "ACTIVE",
+            "owners": [],
+            "confidence": "MEDIUM",
+            "landings": [],
+            "segments": [{
+                "external_id": "S-DRY-CITY",
+                "from": {"kind": "city", "ref": "geonames:does-not-exist"},
+                "to": {"kind": "city", "ref": "geonames:756135"},
+                "geometry": {
+                    "type": "LineString",
+                    "coordinates": [[21.0, 52.0], [21.1, 52.1]]
+                },
+                "geometry_kind": "SOURCE_GEOMETRY",
+                "is_approximate": false,
+                "confidence": "MEDIUM"
+            }]
+        }]
+    });
+    let bytes = serde_json::to_vec(&invalid_city).unwrap();
+    let summary = import_routes(
+        &pool,
+        options("OSM", RouteImportFormat::Json, path, "dry-city", None, true),
+        &bytes,
+    )
+    .await
+    .expect("dry run returns summary for unknown city");
+    assert_eq!(summary.accepted, 0);
+    assert!(summary.rejected >= 1);
+    assert!(
+        summary
+            .errors
+            .iter()
+            .any(|issue| issue.code == "unknown_city"),
+        "{:?}",
+        summary.errors
+    );
+
+    let invalid_landing = json!({
+        "landing_points": [],
+        "routes": [{
+            "external_id": "R-DRY-LANDING",
+            "name": "Dry Invalid Landing",
+            "route_type": "TERRESTRIAL_FIBER",
+            "status": "ACTIVE",
+            "owners": [],
+            "confidence": "MEDIUM",
+            "landings": [],
+            "segments": [{
+                "external_id": "S-DRY-LANDING",
+                "from": {"kind": "city", "ref": "geonames:756135"},
+                "to": {"kind": "landing", "ref": "LP-DOES-NOT-EXIST"},
+                "geometry": {
+                    "type": "LineString",
+                    "coordinates": [[21.0, 52.0], [21.1, 52.1]]
+                },
+                "geometry_kind": "SOURCE_GEOMETRY",
+                "is_approximate": false,
+                "confidence": "MEDIUM"
+            }]
+        }]
+    });
+    let bytes = serde_json::to_vec(&invalid_landing).unwrap();
+    let summary = import_routes(
+        &pool,
+        options(
+            "OSM",
+            RouteImportFormat::Json,
+            path,
+            "dry-landing",
+            None,
+            true,
+        ),
+        &bytes,
+    )
+    .await
+    .expect("dry run returns summary for unknown landing");
+    assert_eq!(summary.accepted, 0);
+    assert!(summary.rejected >= 1);
+    assert!(
+        summary
+            .errors
+            .iter()
+            .any(|issue| issue.code == "unknown_landing"),
+        "{:?}",
+        summary.errors
+    );
+
+    let missing_geometry = json!({
+        "landing_points": [{
+            "external_id": "LP-DRY-NOLOC",
+            "name": "Dry No Location Landing",
+            "scope": "EUROPE",
+            "country_code": "PL",
+            "precision": "UNKNOWN",
+            "status": "ACTIVE"
+        }],
+        "routes": [{
+            "external_id": "R-DRY-GEOM",
+            "name": "Dry Missing Endpoint Geometry",
+            "route_type": "TERRESTRIAL_FIBER",
+            "status": "ACTIVE",
+            "owners": [],
+            "confidence": "MEDIUM",
+            "landings": ["LP-DRY-NOLOC"],
+            "segments": [{
+                "external_id": "S-DRY-GEOM",
+                "from": {"kind": "city", "ref": "geonames:756135"},
+                "to": {"kind": "landing", "ref": "LP-DRY-NOLOC"},
+                "geometry_kind": "STRAIGHT_APPROX",
+                "is_approximate": true,
+                "confidence": "MEDIUM"
+            }]
+        }]
+    });
+    let bytes = serde_json::to_vec(&missing_geometry).unwrap();
+    let summary = import_routes(
+        &pool,
+        options(
+            "OSM",
+            RouteImportFormat::Json,
+            path,
+            "dry-geometry",
+            None,
+            true,
+        ),
+        &bytes,
+    )
+    .await
+    .expect("dry run returns summary for missing endpoint geometry");
+    assert_eq!(summary.accepted, 0);
+    assert!(summary.rejected >= 1);
+    assert!(
+        summary
+            .errors
+            .iter()
+            .any(|issue| issue.code == "missing_endpoint_geometry"),
+        "{:?}",
+        summary.errors
+    );
+
+    assert_eq!(route_table_counts(&pool).await, [0, 0, 0, 0, 0]);
+    assert_eq!(untouched_counts(&pool).await, untouched_before);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn reimport_active_route_reconciles_stale_segments_and_route_landings(pool: PgPool) {
+    let _cities = seed_cities(&pool).await;
+    let path = Path::new("reconcile.json");
+
+    let first = json!({
+        "landing_points": [
+            {
+                "external_id": "LP-A",
+                "name": "Landing A",
+                "scope": "EUROPE",
+                "country_code": "PL",
+                "lat": 52.2297,
+                "lon": 21.0122,
+                "precision": "EXACT_PUBLIC",
+                "city_ref": "geonames:756135",
+                "status": "ACTIVE"
+            },
+            {
+                "external_id": "LP-B",
+                "name": "Landing B",
+                "scope": "EUROPE",
+                "country_code": "DE",
+                "lat": 52.52,
+                "lon": 13.405,
+                "precision": "EXACT_PUBLIC",
+                "status": "ACTIVE"
+            }
+        ],
+        "routes": [{
+            "external_id": "R-RECONCILE",
+            "name": "Reconcile Route",
+            "route_type": "TERRESTRIAL_FIBER",
+            "status": "ACTIVE",
+            "owners": ["Owner"],
+            "confidence": "MEDIUM",
+            "landings": ["LP-A", "LP-B"],
+            "segments": [
+                {
+                    "external_id": "S-OLD-1",
+                    "from": {"kind": "city", "ref": "geonames:756135"},
+                    "to": {"kind": "landing", "ref": "LP-A"},
+                    "geometry": {
+                        "type": "LineString",
+                        "coordinates": [[21.0122, 52.2297], [21.1, 52.3]]
+                    },
+                    "geometry_kind": "SOURCE_GEOMETRY",
+                    "is_approximate": false,
+                    "confidence": "MEDIUM"
+                },
+                {
+                    "external_id": "S-OLD-2",
+                    "from": {"kind": "landing", "ref": "LP-A"},
+                    "to": {"kind": "landing", "ref": "LP-B"},
+                    "geometry": {
+                        "type": "LineString",
+                        "coordinates": [[21.0122, 52.2297], [13.405, 52.52]]
+                    },
+                    "geometry_kind": "SOURCE_GEOMETRY",
+                    "is_approximate": false,
+                    "confidence": "MEDIUM"
+                }
+            ]
+        }]
+    });
+    let first_bytes = serde_json::to_vec(&first).unwrap();
+    let first_summary = import_routes(
+        &pool,
+        options(
+            "OSM",
+            RouteImportFormat::Json,
+            path,
+            "reconcile-v1",
+            None,
+            false,
+        ),
+        &first_bytes,
+    )
+    .await
+    .expect("first reconcile import");
+    assert_eq!(first_summary.accepted, 1);
+
+    let second = json!({
+        "landing_points": [{
+            "external_id": "LP-A",
+            "name": "Landing A",
+            "scope": "EUROPE",
+            "country_code": "PL",
+            "lat": 52.2297,
+            "lon": 21.0122,
+            "precision": "EXACT_PUBLIC",
+            "city_ref": "geonames:756135",
+            "status": "ACTIVE"
+        }],
+        "routes": [{
+            "external_id": "R-RECONCILE",
+            "name": "Reconcile Route",
+            "route_type": "TERRESTRIAL_FIBER",
+            "status": "ACTIVE",
+            "owners": ["Owner"],
+            "confidence": "MEDIUM",
+            "landings": ["LP-A"],
+            "segments": [{
+                "external_id": "S-NEW-1",
+                "from": {"kind": "city", "ref": "geonames:756135"},
+                "to": {"kind": "landing", "ref": "LP-A"},
+                "geometry": {
+                    "type": "LineString",
+                    "coordinates": [[21.0122, 52.2297], [21.1, 52.3]]
+                },
+                "geometry_kind": "SOURCE_GEOMETRY",
+                "is_approximate": false,
+                "confidence": "MEDIUM"
+            }]
+        }]
+    });
+    let second_bytes = serde_json::to_vec(&second).unwrap();
+    let second_summary = import_routes(
+        &pool,
+        options(
+            "OSM",
+            RouteImportFormat::Json,
+            path,
+            "reconcile-v2",
+            None,
+            false,
+        ),
+        &second_bytes,
+    )
+    .await
+    .expect("second reconcile import");
+    assert_eq!(second_summary.accepted, 1);
+
+    let segments_active: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT external_id, active FROM network_route_segments
+         WHERE source_key = 'OSM' ORDER BY external_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        segments_active,
+        vec![
+            ("S-NEW-1".to_string(), true),
+            ("S-OLD-1".to_string(), false),
+            ("S-OLD-2".to_string(), false),
+        ]
+    );
+    let landings_active: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT external_id, active FROM network_landing_points
+         WHERE source_key = 'OSM' ORDER BY external_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        landings_active,
+        vec![("LP-A".to_string(), true), ("LP-B".to_string(), false),]
+    );
+    let route_landings: Vec<(String, i16, bool)> = sqlx::query_as(
+        "SELECT lp.external_id, rl.sequence, rl.active
+         FROM network_route_landings rl
+         JOIN network_routes r ON r.id = rl.route_id
+         JOIN network_landing_points lp ON lp.id = rl.landing_id
+         WHERE r.source_key = 'OSM' AND r.external_id = 'R-RECONCILE'
+         ORDER BY rl.sequence",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(route_landings, vec![("LP-A".to_string(), 0, true)]);
+
+    let third = json!({
+        "landing_points": [{
+            "external_id": "LP-A",
+            "name": "Landing A",
+            "scope": "EUROPE",
+            "country_code": "PL",
+            "lat": 52.2297,
+            "lon": 21.0122,
+            "precision": "EXACT_PUBLIC",
+            "city_ref": "geonames:756135",
+            "status": "ACTIVE"
+        }],
+        "routes": [{
+            "external_id": "R-REPLACEMENT",
+            "name": "Replacement Route",
+            "route_type": "TERRESTRIAL_FIBER",
+            "status": "ACTIVE",
+            "owners": ["Owner"],
+            "confidence": "MEDIUM",
+            "landings": ["LP-A"],
+            "segments": [{
+                "external_id": "S-REPLACEMENT",
+                "from": {"kind": "city", "ref": "geonames:756135"},
+                "to": {"kind": "landing", "ref": "LP-A"},
+                "geometry": {
+                    "type": "LineString",
+                    "coordinates": [[21.0122, 52.2297], [21.1, 52.3]]
+                },
+                "geometry_kind": "SOURCE_GEOMETRY",
+                "is_approximate": false,
+                "confidence": "MEDIUM"
+            }]
+        }]
+    });
+    let third_bytes = serde_json::to_vec(&third).unwrap();
+    let third_summary = import_routes(
+        &pool,
+        options(
+            "OSM",
+            RouteImportFormat::Json,
+            path,
+            "reconcile-v3",
+            None,
+            false,
+        ),
+        &third_bytes,
+    )
+    .await
+    .expect("third reconcile import");
+    assert_eq!(third_summary.accepted, 1);
+
+    let routes_active: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT external_id, active FROM network_routes
+         WHERE source_key = 'OSM' ORDER BY external_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        routes_active,
+        vec![
+            ("R-RECONCILE".to_string(), false),
+            ("R-REPLACEMENT".to_string(), true),
+        ]
+    );
+    let active_segments: Vec<String> = sqlx::query_scalar(
+        "SELECT external_id FROM network_route_segments
+         WHERE source_key = 'OSM' AND active ORDER BY external_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(active_segments, vec!["S-REPLACEMENT".to_string()]);
+    let old_route_active_links: i64 = sqlx::query_scalar(
+        "SELECT count(*)
+         FROM network_route_landings rl
+         JOIN network_routes r ON r.id = rl.route_id
+         WHERE r.source_key = 'OSM' AND r.external_id = 'R-RECONCILE' AND rl.active",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(old_route_active_links, 0);
+    let active_lp_a: bool = sqlx::query_scalar(
+        "SELECT active FROM network_landing_points
+         WHERE source_key = 'OSM' AND external_id = 'LP-A'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(active_lp_a);
 }
 
 #[test]
