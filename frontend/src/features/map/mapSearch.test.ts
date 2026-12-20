@@ -581,11 +581,21 @@ describe('Wave 7 map query params', () => {
   it('preserves new durable keys in saved views and strips them on logout', () => {
     expect(
       savedViewQueryFromSearch(
-        '?layers=network-coverage,path-highlight&coverageMetric=thth&coverageMetric=ftth&pathFrom=1&pathTo=2&pathMinHops=4&pathIndex=0&site=uke%3A1',
+        '?layers=network-coverage,path-highlight&coverageMetric=ftth&coverageMetric=fwa&pathFrom=1&pathTo=2&pathMinHops=4&pathIndex=0&site=uke%3A1',
       ),
     ).toBe(
-      'layers=network-coverage%2Cpath-highlight&coverageMetric=thth&pathFrom=1&pathTo=2&pathMinHops=4&pathIndex=0',
+      'layers=network-coverage%2Cpath-highlight&coverageMetric=ftth&pathFrom=1&pathTo=2&pathMinHops=4&pathIndex=0',
     )
+    expect(
+      savedViewQueryFromSearch(
+        '?layers=network-coverage&coverageMetric=bogus&pathFrom=1&pathTo=2',
+      ),
+    ).toBe('layers=network-coverage&pathFrom=1&pathTo=2')
+    expect(
+      savedViewQueryFromSearch(
+        '?coverageMetric=bogus&coverageMetric=5g&layers=network-coverage',
+      ),
+    ).toBe('coverageMetric=5g&layers=network-coverage')
     const stripped = new URLSearchParams(
       stripMapSessionParams(
         '?as_of=2026-09-30&coverageMetric=ftth&pathFrom=1&pathTo=2&pathMaxHops=4&pathIndex=0&layers=network-coverage,path-highlight&keep=1',

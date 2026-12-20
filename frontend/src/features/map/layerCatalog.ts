@@ -211,7 +211,7 @@ export const LAYER_CATALOG: readonly LayerDefinition[] = [
     key: 'network-performance',
     filter: 'showNetworkPerformance',
     label: NETWORK_ENRICHED_LAYER_LABELS.performance,
-    title: `${NETWORK_ENRICHED_LAYER_LABELS.performance} — skale rozdzielone: deklarowana pojemność IXP (PeeringDB, Gb/s) i zmierzona przepustowość (M-Lab NDT CC0 / Speedtest by Ookla CC BY-NC-SA 4.0, Mbps). ${DECLARED_IXP_METRIC_NOTE} ${MEASURED_PERF_METRIC_NOTE} ${NETWORK_DATA_ABSENCE_NOTE}. ${NETWORK_DATA_INCOMPLETE_NOTE}.`,
+    title: `${NETWORK_ENRICHED_LAYER_LABELS.performance} — skale rozdzielone: deklarowana pojemność IXP (PeeringDB / PCH IXP Directory, Gb/s) i zmierzona przepustowość (M-Lab NDT CC0 / Speedtest by Ookla CC BY-NC-SA 4.0, Mbps). ${DECLARED_IXP_METRIC_NOTE} ${MEASURED_PERF_METRIC_NOTE} ${NETWORK_DATA_ABSENCE_NOTE}. ${NETWORK_DATA_INCOMPLETE_NOTE}.`,
     category: 'infrastructure',
     styleLayers: [
       LAYER_IDS.networkPerformanceDeclared,
@@ -222,7 +222,7 @@ export const LAYER_CATALOG: readonly LayerDefinition[] = [
     key: 'network-coverage',
     filter: 'showNetworkCoverage',
     label: NETWORK_ENRICHED_LAYER_LABELS.coverage,
-    title: `${NETWORK_ENRICHED_LAYER_LABELS.coverage} — ${COVERAGE_ATTRIBUTION}. ${COVERAGE_AGGREGATE_NOTE} ${NETWORK_DATA_ABSENCE_NOTE}. Metryka pokrycia pochodzi z parametru coverageMetric (domyślnie gigabit).`,
+    title: `${NETWORK_ENRICHED_LAYER_LABELS.coverage} — ${COVERAGE_ATTRIBUTION}. ${COVERAGE_AGGREGATE_NOTE} ${NETWORK_DATA_ABSENCE_NOTE}. Domyślna metryka pokrycia: gigabit; wybrany wskaźnik zmienia kolor i legendę.`,
     category: 'infrastructure',
     styleLayers: [LAYER_IDS.networkCoverageFill],
   },

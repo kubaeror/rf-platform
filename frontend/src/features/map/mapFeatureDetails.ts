@@ -46,6 +46,7 @@ import {
   PATH_APPROXIMATE_WARNING,
   PATH_COMPLETE_CAPACITY_NOTE,
   PATH_INCOMPLETE_CAPACITY_NOTE,
+  PATH_SOURCE_LABELS,
   ROUTE_CAPACITY_NOTE,
   bandwidthSourceLabel,
   boundaryTypeLabel,
@@ -525,8 +526,12 @@ function declaredCapacityLabel(
  * Normalize an MVT boolean flag for approximate geometry. Vector tiles may
  * encode booleans as `true`, `1` or `"true"`.
  */
-export function isApproximateFlag(value: unknown): boolean {
+function readBooleanFlag(value: unknown): boolean {
   return value === true || value === 1 || value === 'true'
+}
+
+export function isApproximateFlag(value: unknown): boolean {
+  return readBooleanFlag(value)
 }
 
 function routeOwnersValue(value: unknown): string {
@@ -694,7 +699,16 @@ export function performanceDetailRows(
   const declaredValue =
     declaredParts.length > 0 ? declaredParts.join(' · ') : 'Brak danych'
   const sourceLabels = [
-    ...new Set(normalizedList(properties.source_keys).map((key) => bandwidthSourceLabel(key))),
+    ...new Set(
+      normalizedList(properties.source_keys)
+        .map((key) => bandwidthSourceLabel(key))
+        .filter(
+          (label) =>
+            label !== EMPTY_VALUE &&
+            label !== 'Brak danych' &&
+            label !== UNKNOWN_LABEL,
+        ),
+    ),
   ]
   return [
     { label: 'Miasto', value: dataValue(properties.name) },
@@ -801,6 +815,31 @@ export function outageEventDetailRows(
   ]
 }
 
+const PATH_SOURCE_LABEL_BY_LOWER = new Map(
+  Object.values(PATH_SOURCE_LABELS).map((label) => [label.toLowerCase(), label]),
+)
+
+/**
+ * Normalize path sources whether they come as raw allowlisted API keys or as
+ * already-humanized labels from `pathHighlightFeatureCollection`. Unknown raw
+ * keys are dropped and never leak into popup text.
+ */
+function pathSourceDisplayLabels(value: unknown): string[] {
+  const labels: string[] = []
+  for (const entry of normalizedList(value)) {
+    const mapped = pathSourceLabel(entry)
+    if (mapped !== 'Brak danych' && mapped !== 'Nieznane źródło') {
+      labels.push(mapped)
+      continue
+    }
+    const byLabel = PATH_SOURCE_LABEL_BY_LOWER.get(entry.toLowerCase())
+    if (byLabel) {
+      labels.push(byLabel)
+    }
+  }
+  return [...new Set(labels)]
+}
+
 function isPathApproximate(properties: Record<string, unknown>): boolean {
   return (
     isApproximateFlag(properties.is_approximate) ||
@@ -836,14 +875,8 @@ export function pathHighlightDetailRows(
     })
   }
   const hops = numericValue(properties.hops)
-  const complete = isApproximateFlag(properties.complete_capacity)
-  const sources = [
-    ...new Set(
-      normalizedList(properties.source_keys)
-        .map((key) => pathSourceLabel(key))
-        .filter((label) => label !== 'Brak danych' && label !== 'Nieznane źródło'),
-    ),
-  ]
+  const complete = readBooleanFlag(properties.complete_capacity)
+  const sources = pathSourceDisplayLabels(properties.source_keys)
   rows.push({ label: 'Uwaga', value: PATH_HIGHLIGHT_NOTICE })
   rows.push({
     label: 'Przeskoki',

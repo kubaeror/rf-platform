@@ -279,6 +279,9 @@ describe('enriched network layer catalog entries', () => {
       for (const word of item.titleWords) {
         expect(definition.title, `${item.key}:${word}`).toContain(word)
       }
+      expect(definition.title, item.key).not.toMatch(
+        /coverageMetric|pathFrom|pathTo|pathMinHops|pathMaxHops|_pct/,
+      )
       expect(infrastructure).toContain(definition)
       expect(visibleLayerCatalog(false)).toContain(definition)
       expect(defaults[item.filter]).toBe(false)

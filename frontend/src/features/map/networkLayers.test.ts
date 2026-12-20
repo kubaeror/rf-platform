@@ -307,6 +307,10 @@ describe('Wave 7 enriched network layers metadata', () => {
       expect(coverageText).toContain('FTTH')
       expect(coverageText).toContain('%')
       expect(coverageText).toContain(COVERAGE_AGGREGATE_NOTE)
+      expect(coverageText).not.toMatch(/ftth_pct|gigabit_pct|coverageMetric/)
+      expect(coverage.items.map((item) => item.label).join(' ')).not.toMatch(
+        /_pct|coverageMetric/,
+      )
       expect(coverage.items.map((item) => item.swatch)).toContain(
         palette.networkCoverage.tech.ftth,
       )

@@ -293,6 +293,7 @@ export const NETWORK_KIND_LABELS = {
 
 export const BANDWIDTH_SOURCE_LABELS = {
   PEERINGDB: 'PeeringDB',
+  PCH_IXP_DIRECTORY: 'PCH IXP Directory',
   WORLD_BANK_BANDWIDTH: 'World Bank (ITU)',
   MLAB_NDT: 'M-Lab NDT',
   OOKLA_OPEN: 'Speedtest by Ookla',

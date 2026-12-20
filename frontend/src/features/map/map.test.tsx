@@ -8683,6 +8683,10 @@ describe('Wave 7 enriched map layers', () => {
       'gigabit_pct',
     )
     expect(
+      createExpression(coverage?.paint?.['fill-color'], 'fill-color', { type: 'color' } as never)
+        .result,
+    ).toBe('success')
+    expect(
       JSON.stringify(
         layers.find((layer) => layer.id === LAYER_IDS.networkAsnPresenceCircles),
       ),
@@ -8863,6 +8867,27 @@ describe('Wave 7 enriched map layers', () => {
       />,
     )
     expect(screen.queryByTestId('map-path-highlight-status')).not.toBeInTheDocument()
+  })
+
+  it('renders path guidance without raw URL parameter names', async () => {
+    render(
+      <MapView
+        {...makeProps()}
+        pathHighlight={{
+          status: 'invalid',
+          selectedPath: null,
+          pathIndex: 0,
+          pathsCount: 0,
+          maxHops: 4,
+          fromCityId: null,
+          toCityId: null,
+        }}
+      />,
+    )
+    await waitForMap()
+    const status = await screen.findByTestId('map-path-highlight-status')
+    expect(status).toHaveTextContent(/miast/)
+    expect(status).not.toHaveTextContent(/pathFrom|pathTo|coverageMetric/)
   })
 
   it('shows the enriched layer toggles in the layer manager, off by default, with attribution titles', async () => {

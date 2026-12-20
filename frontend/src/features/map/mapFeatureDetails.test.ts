@@ -36,7 +36,9 @@ import {
   EXTERNAL_LANDING_LABEL,
   NETWORK_CITY_LOCATION_WARNING,
   PATH_HIGHLIGHT_NOTICE,
+  pathHighlightFeatureCollection,
 } from './networkLayers'
+import type { NetworkPath } from '@/types/api'
 
 function detailMap(
   layerId: string,
@@ -1312,6 +1314,7 @@ describe('Wave 7 enriched network feature details', () => {
     expect(declared['Nota pomiarowa']).toBe(MEASURED_PERF_METRIC_NOTE)
     expect(declared['Źródła']).toContain('M-Lab NDT')
     expect(declared['Źródła']).toContain('Speedtest by Ookla')
+    expect(declared['Źródła']).not.toContain('Nieznana')
     expect(JSON.stringify(declared)).not.toContain('PRIVATE_RAW')
     expect(JSON.stringify(declared)).not.toContain('secret@example.test')
 
@@ -1554,5 +1557,119 @@ describe('Wave 7 enriched network feature details', () => {
     })
     expect(external['Punkt zewnętrzny']).toBe(EXTERNAL_LANDING_LABEL)
     expect(external['Kraj']).toBe('US')
+  })
+})
+
+
+describe('Wave 7 Task 25 review regressions', () => {
+  it('translates the finalized PCH_IXP_DIRECTORY performance source key and drops unknown labels', () => {
+    const rows = detailMap(LAYER_IDS.networkPerformanceDeclared, {
+      city_id: 1,
+      name: 'Gdańsk',
+      country_code: 'PL',
+      declared_ixp_speed_mbps: 40_000,
+      declared_ixp_port_count: 1,
+      source_keys: 'PCH_IXP_DIRECTORY,PEERINGDB,UNKNOWN_SECRET_KEY',
+    })
+    expect(rows['Źródła']).toContain('PCH IXP Directory')
+    expect(rows['Źródła']).toContain('PeeringDB')
+    expect(rows['Źródła']).not.toContain('UNKNOWN_SECRET_KEY')
+    expect(rows['Źródła']).not.toContain('Nieznana')
+    expect(rows['Źródła']).not.toContain('Brak danych')
+    expect(JSON.stringify(rows)).not.toContain('PCH_IXP_DIRECTORY')
+  })
+
+  it('renders path sources from real path-highlight GeoJSON properties without double translation', () => {
+    const path: NetworkPath = {
+      hops: 2,
+      total_length_km: null,
+      bottleneck_capacity_gbps: null,
+      has_approximate_segment: true,
+      complete_capacity: false,
+      source_keys: ['EMODNET_HA', 'GEONAMES', 'OSM'],
+      segments: [
+        {
+          segment_id: 503,
+          route_id: 32,
+          route_name: 'TEST-EMODNET-1',
+          route_type: 'SUBMARINE_CABLE',
+          from_city_id: 1,
+          from_landing_id: null,
+          from_name: 'Testowo',
+          to_city_id: null,
+          to_landing_id: 42,
+          to_name: 'Test Landing B',
+          from_country_code: 'PL',
+          to_country_code: 'DE',
+          length_km: null,
+          capacity_gbps: null,
+          fiber_pairs: null,
+          is_approximate: true,
+          geometry_kind: 'STRAIGHT_APPROX',
+          geometry: {
+            type: 'LineString',
+            coordinates: [
+              [21.0122, 52.2297],
+              [10.0, 54.0],
+            ],
+          },
+        },
+      ],
+    }
+    const collection = pathHighlightFeatureCollection(path)
+    const lineFeature = collection.features.find(
+      (feature) => feature.geometry.type === 'LineString',
+    )
+    expect(lineFeature).toBeDefined()
+    const properties = lineFeature!.properties as Record<string, unknown>
+    const rows = detailMap(LAYER_IDS.pathHighlightApproxLines, properties)
+    expect(rows['Źródła']).toContain('EMODnet Human Activities')
+    expect(rows['Źródła']).toContain('OpenStreetMap')
+    expect(rows['Źródła']).not.toBe('Brak danych')
+    expect(JSON.stringify(rows)).not.toContain('EMODNET_HA')
+
+    const html = buildFeaturePopupHtml(
+      LAYER_IDS.pathHighlightApproxLines,
+      properties,
+    )
+    expect(html).toContain('EMODnet Human Activities')
+    expect(html).toContain('OpenStreetMap')
+    expect(html).toContain(PATH_APPROXIMATE_WARNING)
+    expect(html).not.toContain('EMODNET_HA')
+    expect(html).not.toContain('UNKNOWN_SECRET_KEY')
+
+    const endpoint = collection.features.find(
+      (feature) => feature.geometry.type === 'Point',
+    )
+    expect(endpoint).toBeDefined()
+    const endpointRows = detailMap(
+      LAYER_IDS.pathHighlightEndpoints,
+      endpoint!.properties as Record<string, unknown>,
+    )
+    expect(endpointRows['Źródła']).toContain('OpenStreetMap')
+  })
+
+  it('renders Brak danych for a path popup with no sources and never leaks unknown raw keys', () => {
+    const rows = detailMap(LAYER_IDS.pathHighlightLines, {
+      kind: 'segment',
+      route_name: 'TEST-CABLE-1',
+      route_type: 'SUBMARINE_CABLE',
+      hops: 1,
+      complete_capacity: true,
+      source_keys: 'UNKNOWN_SECRET_KEY,RAW_OTHER',
+    })
+    expect(rows['Źródła']).toBe('Brak danych')
+    expect(JSON.stringify(rows)).not.toContain('UNKNOWN_SECRET_KEY')
+    expect(JSON.stringify(rows)).not.toContain('RAW_OTHER')
+    const html = buildFeaturePopupHtml(LAYER_IDS.pathHighlightLines, {
+      kind: 'segment',
+      route_name: 'TEST-CABLE-1',
+      route_type: 'SUBMARINE_CABLE',
+      hops: 1,
+      complete_capacity: true,
+      source_keys: '',
+    })
+    expect(html).toContain('Źródła')
+    expect(html).toContain('Brak danych')
   })
 })

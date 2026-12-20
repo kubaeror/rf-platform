@@ -732,6 +732,12 @@ export function savedViewQueryFromSearch(search: string): string {
     if (!MAP_SEARCH_PARAM_KEY_SET.has(key) || seen.has(key)) {
       continue
     }
+    if (key === COVERAGE_METRIC_PARAM) {
+      const metric = value.trim()
+      if (metric !== '' && !isCoverageMetric(metric)) {
+        continue
+      }
+    }
     seen.add(key)
     filtered.append(key, value)
   }

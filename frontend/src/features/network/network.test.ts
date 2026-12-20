@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   APPROXIMATE_ROUTE_WARNING,
   BANDWIDTH_ATTRIBUTION,
+  BANDWIDTH_SOURCE_LABELS,
   CLOUDFLARE_RADAR_SAMPLE_NOTE,
   COUNTRY_BANDWIDTH_METRIC_NOTE,
   COVERAGE_AGGREGATE_NOTE,
@@ -137,6 +138,7 @@ import {
   routeMapHref,
   routeStatusLabel,
   routeTypeLabel,
+  bandwidthSourceLabel,
   routingSourceLabel,
   rpkiStatusLabel,
   summarizeChangeState,
@@ -1097,4 +1099,14 @@ describe('network graph paths and resilience helpers', () => {
   })
 })
 
+})
+
+
+describe('Wave 7 bandwidth source keys', () => {
+  it('labels the finalized PCH IXP Directory source key without unknown fallback', () => {
+    expect(BANDWIDTH_SOURCE_LABELS.PCH_IXP_DIRECTORY).toBe('PCH IXP Directory')
+    expect(bandwidthSourceLabel('PCH_IXP_DIRECTORY')).toBe('PCH IXP Directory')
+    expect(bandwidthSourceLabel('PEERINGDB')).toBe('PeeringDB')
+    expect(bandwidthSourceLabel('PCH_IXP_DIRECTORY')).not.toContain('Nieznana')
+  })
 })

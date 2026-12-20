@@ -28,7 +28,8 @@ import {
 } from '@/test/render'
 import { ConfigTestProvider } from '@/test/config'
 
-import { MapAttributionsButton } from './MapAttributions'
+import { activeMapAttributions, MapAttributionsButton } from './MapAttributions'
+import { createDefaultMapFilters } from './mapUiState'
 import {
   OPEN_FIBRE_DATA_ATTRIBUTION_NOTE,
   ROUTE_EMODNET_ATTRIBUTION,
@@ -684,5 +685,57 @@ describe('Wave 7 enriched network layer attributions', () => {
     })
     expect(panel).not.toHaveTextContent('ARCEP')
     expect(panel).not.toHaveTextContent('RouteViews')
+  })
+})
+
+
+describe('Wave 7 Task 25 review attribution regressions', () => {
+  it('includes PCH IXP Directory in performance-only attribution text and links', async () => {
+    const user = userEvent.setup()
+    const entries = activeMapAttributions(
+      { ...createDefaultMapFilters(), showNetworkPerformance: true },
+      null,
+    )
+    const performance = entries.find((entry) => entry.id === 'network-performance')
+    expect(performance).toBeDefined()
+    expect(performance?.text).toContain('PCH IXP Directory')
+    expect(performance?.links?.map((link) => link.href)).toContain(
+      'https://www.pch.net/ixp/data',
+    )
+
+    renderWithProviders(<MapAttributionsButton />, {
+      mapUi: { asOf: null, filters: { showNetworkPerformance: true } },
+    })
+    await user.click(screen.getByRole('button', { name: 'Atrybucje' }))
+    const panel = screen.getByTestId('map-attributions-panel')
+    await waitFor(() => {
+      expect(panel).toHaveTextContent('PCH IXP Directory')
+    })
+    expect(
+      within(panel).getByRole('link', { name: 'PCH IXP Directory' }),
+    ).toHaveAttribute('href', 'https://www.pch.net/ixp/data')
+    expect(panel.textContent ?? '').not.toContain('ITU')
+  })
+
+  it('does not duplicate coverage attribution source text', () => {
+    const entries = activeMapAttributions(
+      { ...createDefaultMapFilters(), showNetworkCoverage: true },
+      null,
+    )
+    const coverage = entries.find((entry) => entry.id === 'network-coverage')
+    expect(coverage).toBeDefined()
+    const text = coverage!.text
+    expect(text).toContain('ARCEP')
+    expect(text).toContain('Ofcom')
+    expect(text).toContain('RTR Breitbandatlas')
+    expect(text).toContain('ANACOM')
+    expect(text).toContain('Licence Ouverte')
+    expect(text).toContain('OGL v3')
+    expect(text).toContain('CC BY 3.0 AT')
+    expect(text).toContain('CC BY 4.0')
+    expect(text.match(/ARCEP/g)).toHaveLength(1)
+    expect(text.match(/Ofcom/g)).toHaveLength(1)
+    expect(text.match(/RTR Breitbandatlas/g)).toHaveLength(1)
+    expect(text.match(/ANACOM — GEO\.ANACOM/g)).toHaveLength(1)
   })
 })

@@ -74,8 +74,6 @@ import {
 import { HOTSPOT_LICENSE } from './mapFeatureDetails'
 import type { MapFilters } from './mapUiState'
 import {
-  ANACOM_ATTRIBUTION,
-  ARCEP_ATTRIBUTION,
   CLOUDFLARE_RADAR_ATTRIBUTION,
   GLOBAL_SOLAR_WIND_ATLAS_ATTRIBUTION,
   HELCOM_ATTRIBUTION,
@@ -91,12 +89,10 @@ import {
   NETWORK_PEERINGDB_AUP_URL,
   NETWORK_OPERATOR_SOURCE_LINKS,
   NETWORK_WIKIDATA_ATTRIBUTION,
-  OFCOM_ATTRIBUTION,
   OONI_ATTRIBUTION,
   PATH_HIGHLIGHT_NOTICE,
   PCH_IXP_DIRECTORY_ATTRIBUTION,
   ROUTEVIEWS_ATTRIBUTION,
-  RTR_BREITBANDATLAS_ATTRIBUTION,
   WRI_AQUEDUCT_ATTRIBUTION,
   WRI_POWER_PLANT_ATTRIBUTION,
 } from './networkLayers'
@@ -114,7 +110,6 @@ import {
 import {
   CLOUDFLARE_RADAR_SAMPLE_NOTE,
   COVERAGE_AGGREGATE_NOTE,
-  COVERAGE_ATTRIBUTION,
   DECLARED_IXP_METRIC_NOTE,
   MEASURED_PERF_METRIC_NOTE,
   OONI_ANOMALY_NOTE,
@@ -608,14 +603,18 @@ export function activeMapAttributions(
       id: 'network-performance',
       title: 'Wydajność i pojemność IXP',
       text:
-        `PeeringDB (AUP, użycie badawcze/niekomercyjne) — dane deklarowane; ` +
+        `PeeringDB (AUP, użycie badawcze/niekomercyjne) i PCH IXP Directory (CC BY-NC-SA 3.0) — dane deklarowane; ` +
         `M-Lab NDT (CC0 1.0) i Speedtest by Ookla (CC BY-NC-SA 4.0) — dane zmierzone. ` +
         `${DECLARED_IXP_METRIC_NOTE} ${MEASURED_PERF_METRIC_NOTE}`,
-      license: 'CC0 1.0 / CC BY-NC-SA 4.0 / PeeringDB AUP',
+      license: 'CC0 1.0 / CC BY-NC-SA 4.0 / CC BY-NC-SA 3.0 / PeeringDB AUP',
       links: [
         {
           label: 'PeeringDB — AUP',
           href: NETWORK_ENRICHMENT_SOURCE_LINKS.peeringdb,
+        },
+        {
+          label: 'PCH IXP Directory',
+          href: NETWORK_ENRICHMENT_SOURCE_LINKS.pch,
         },
         {
           label: 'M-Lab NDT',
@@ -634,8 +633,8 @@ export function activeMapAttributions(
       id: 'network-coverage',
       title: 'Pokrycie krajowe',
       text:
-        `${COVERAGE_ATTRIBUTION}. ${ARCEP_ATTRIBUTION}; ${OFCOM_ATTRIBUTION}; ` +
-        `${RTR_BREITBANDATLAS_ATTRIBUTION}; ${ANACOM_ATTRIBUTION}. ` +
+        `ARCEP (Licence Ouverte) · Ofcom — Connected Nations (OGL v3.0) · ` +
+        `RTR Breitbandatlas (CC BY 3.0 AT) · ANACOM — GEO.ANACOM (CC BY 4.0). ` +
         `${COVERAGE_AGGREGATE_NOTE}`,
       license: 'Licence Ouverte / OGL v3.0 / CC BY 3.0 AT / CC BY 4.0',
       links: [

@@ -2295,7 +2295,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
           {pathHighlight.status === 'invalid' ? (
             <p>
               Podaj poprawne, różne identyfikatory miast początkowego i
-              końcowego (pathFrom / pathTo).
+              końcowego.
             </p>
           ) : null}
           {pathHighlight.status === 'loading' ? <p>Ładowanie ścieżki…</p> : null}

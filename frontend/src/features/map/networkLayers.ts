@@ -306,7 +306,6 @@ export function networkEnrichmentLegend(
   const metricLabel =
     COVERAGE_METRIC_LABELS[coverageMetric] ??
     COVERAGE_METRIC_LABELS[DEFAULT_COVERAGE_METRIC]
-  const metricProperty = coverageMetricProperty(coverageMetric)
   return [
     {
       key: 'performance',
@@ -340,7 +339,7 @@ export function networkEnrichmentLegend(
       items: [
         {
           key: 'metric',
-          label: `${metricLabel} — jednostka % (${metricProperty})`,
+          label: `${metricLabel} — jednostka %`,
           swatch: palette.networkCoverage.tech[coverageMetric],
           shape: 'bar',
         },
@@ -370,7 +369,7 @@ export function networkEnrichmentLegend(
         },
       ],
       notes: [
-        `Metryka z URL coverageMetric: ${metricLabel} · jednostka: %.`,
+        `Wybrana metryka pokrycia: ${metricLabel} · jednostka: %.`,
         COVERAGE_AGGREGATE_NOTE,
         NETWORK_DATA_ABSENCE_NOTE,
       ],

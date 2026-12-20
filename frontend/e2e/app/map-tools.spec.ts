@@ -309,7 +309,7 @@ test.describe('map 2.0 tools', () => {
     }
     await page.getByRole('button', { name: 'Atrybucje' }).click()
 
-    // Changing coverageMetric updates the legend without a tile refetch query.
+    // Changing coverageMetric updates the legend; the tile URL template stays static (unit-tested).
     await gotoFixture(
       page,
       '/map?layers=network-coverage&coverageMetric=5g',
