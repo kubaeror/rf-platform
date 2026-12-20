@@ -3402,6 +3402,553 @@ async function handleApi(request, response, url) {
     return
   }
 
+  // --- Network routes, landing points, connectivity and bandwidth (Wave 7)
+  const routeCountryCodes = (routeId) => {
+    const detail = fixtures.networkRouteDetails[routeId]
+    if (!detail) {
+      return new Set()
+    }
+    const codes = new Set()
+    for (const segment of detail.segments) {
+      if (segment.from_country_code) codes.add(segment.from_country_code)
+      if (segment.to_country_code) codes.add(segment.to_country_code)
+    }
+    for (const landing of detail.landings) {
+      if (landing.scope === 'EUROPE' && landing.country_code) {
+        codes.add(landing.country_code)
+      }
+      if (landing.scope === 'EXTERNAL' && landing.external_country_code) {
+        codes.add(landing.external_country_code)
+      }
+    }
+    return codes
+  }
+
+  if (path === '/api/infra/v1/network/routes' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawCountry = normalizedParam(url, 'country')
+    const country = rawCountry ? rawCountry.toUpperCase() : null
+    if (country && !/^[A-Z]{2}$/.test(country)) {
+      sendError(response, 400, 'bad_request', 'country must be a two-letter country code')
+      return
+    }
+    const routeType = normalizedParam(url, 'route_type')?.toUpperCase() ?? null
+    if (
+      routeType &&
+      !['TERRESTRIAL_FIBER', 'SUBMARINE_CABLE'].includes(routeType)
+    ) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'route_type must be one of TERRESTRIAL_FIBER, SUBMARINE_CABLE',
+      )
+      return
+    }
+    const status = normalizedParam(url, 'status')?.toUpperCase() ?? null
+    if (
+      status &&
+      ![
+        'ACTIVE',
+        'PLANNED',
+        'UNDER_CONSTRUCTION',
+        'DECOMMISSIONED',
+        'UNKNOWN',
+      ].includes(status)
+    ) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'status must be one of ACTIVE, PLANNED, UNDER_CONSTRUCTION, DECOMMISSIONED, UNKNOWN',
+      )
+      return
+    }
+    const owner = normalizedParam(url, 'owner')?.toLowerCase() ?? null
+    const crossBorderRaw = normalizedParam(url, 'cross_border')
+    let crossBorder = null
+    if (crossBorderRaw !== null) {
+      const normalized = crossBorderRaw.toLowerCase()
+      if (normalized !== 'true' && normalized !== 'false') {
+        sendError(response, 400, 'bad_request', 'cross_border must be one of true, false')
+        return
+      }
+      crossBorder = normalized === 'true'
+    }
+    const yearRaw = normalizedParam(url, 'year')
+    let year = null
+    if (yearRaw !== null) {
+      if (!/^\d+$/.test(yearRaw)) {
+        sendError(response, 400, 'bad_request', 'year must be between 1950 and 2100')
+        return
+      }
+      year = Number(yearRaw)
+      if (year < 1950 || year > 2100) {
+        sendError(response, 400, 'bad_request', 'year must be between 1950 and 2100')
+        return
+      }
+    }
+    const source = normalizedParam(url, 'source')?.toUpperCase() ?? null
+    const q = normalizedParam(url, 'q')?.toLowerCase() ?? null
+    const items = fixtures.networkRoutes.filter((route) => {
+      if (country && !routeCountryCodes(route.id).has(country)) return false
+      if (routeType && route.route_type !== routeType) return false
+      if (status && route.status !== status) return false
+      if (
+        owner &&
+        !route.owners.some((item) => item.toLowerCase().includes(owner))
+      ) {
+        return false
+      }
+      if (crossBorder !== null && route.cross_border !== crossBorder) {
+        return false
+      }
+      if (year !== null && route.rfs_year !== year) return false
+      if (source && route.source_key !== source) return false
+      if (
+        q &&
+        !`${route.name} ${route.external_id} ${route.route_type} ${route.owners.join(' ')}`
+          .toLowerCase()
+          .includes(q)
+      ) {
+        return false
+      }
+      return true
+    })
+    sendJson(response, filterPage(items, url))
+    return
+  }
+
+  match = /^\/api\/infra\/v1\/network\/routes\/([^/]+)$/.exec(path)
+  if (match && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawId = decodeURIComponent(match[1])
+    const detail = /^\d+$/.test(rawId)
+      ? fixtures.networkRouteDetails[Number(rawId)]
+      : undefined
+    if (!detail) {
+      sendError(response, 404, 'not_found', 'route not found')
+      return
+    }
+    sendJson(response, detail)
+    return
+  }
+
+  if (path === '/api/infra/v1/network/landings' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const scope = (normalizedParam(url, 'scope') ?? 'EUROPE').toUpperCase()
+    if (!['EUROPE', 'EXTERNAL', 'ALL'].includes(scope)) {
+      sendError(response, 400, 'bad_request', 'scope must be one of EUROPE, EXTERNAL, ALL')
+      return
+    }
+    const rawCountry = normalizedParam(url, 'country')
+    const country = rawCountry ? rawCountry.toUpperCase() : null
+    const rawExternalCountry = normalizedParam(url, 'external_country')
+    const externalCountry = rawExternalCountry
+      ? rawExternalCountry.toUpperCase()
+      : null
+    if (country && !/^[A-Z]{2}$/.test(country)) {
+      sendError(response, 400, 'bad_request', 'country must be a two-letter country code')
+      return
+    }
+    if (externalCountry && !/^[A-Z]{2}$/.test(externalCountry)) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'external_country must be a two-letter country code',
+      )
+      return
+    }
+    if (externalCountry && scope === 'EUROPE') {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'external_country is only supported for scope EXTERNAL or ALL',
+      )
+      return
+    }
+    const cityIdRaw = normalizedParam(url, 'city_id')
+    if (cityIdRaw && scope !== 'EUROPE') {
+      sendError(response, 400, 'bad_request', 'city_id is only supported for scope EUROPE')
+      return
+    }
+    if (cityIdRaw && (!/^\d+$/.test(cityIdRaw) || Number(cityIdRaw) <= 0)) {
+      sendError(response, 400, 'bad_request', 'city_id must be positive')
+      return
+    }
+    const status = normalizedParam(url, 'status')?.toUpperCase() ?? null
+    if (
+      status &&
+      ![
+        'ACTIVE',
+        'PLANNED',
+        'UNDER_CONSTRUCTION',
+        'DECOMMISSIONED',
+        'UNKNOWN',
+      ].includes(status)
+    ) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'status must be one of ACTIVE, PLANNED, UNDER_CONSTRUCTION, DECOMMISSIONED, UNKNOWN',
+      )
+      return
+    }
+    const source = normalizedParam(url, 'source')?.toUpperCase() ?? null
+    const q = normalizedParam(url, 'q')?.toLowerCase() ?? null
+    const items = fixtures.networkLandingPoints.filter((landing) => {
+      if (scope !== 'ALL' && landing.scope !== scope) return false
+      if (country && landing.country_code !== country) return false
+      if (
+        externalCountry &&
+        landing.external_country_code !== externalCountry
+      ) {
+        return false
+      }
+      if (cityIdRaw && String(landing.city_id ?? '') !== cityIdRaw) {
+        return false
+      }
+      if (status && landing.status !== status) return false
+      if (source && landing.source_key !== source) return false
+      if (
+        q &&
+        !`${landing.name} ${landing.city_name ?? ''} ${landing.country_code ?? ''} ${landing.external_country_code ?? ''} ${landing.external_country_name ?? ''}`
+          .toLowerCase()
+          .includes(q)
+      ) {
+        return false
+      }
+      return true
+    })
+    sendJson(response, filterPage(items, url))
+    return
+  }
+
+  match = /^\/api\/infra\/v1\/network\/cities\/([^/]+)\/connectivity$/.exec(path)
+  if (match && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawId = decodeURIComponent(match[1])
+    const connectivity = /^\d+$/.test(rawId)
+      ? fixtures.cityConnectivity[Number(rawId)]
+      : undefined
+    if (!connectivity) {
+      sendError(response, 404, 'not_found', 'city not found')
+      return
+    }
+    sendJson(response, connectivity)
+    return
+  }
+
+  if (path === '/api/v1/analytics/network/backbone' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawCountry = normalizedParam(url, 'country')
+    const country = rawCountry ? rawCountry.toUpperCase() : null
+    if (country && !/^[A-Z]{2}$/.test(country)) {
+      sendError(response, 400, 'bad_request', 'country must be a two-letter country code')
+      return
+    }
+    const routeType = normalizedParam(url, 'route_type')?.toUpperCase() ?? null
+    if (
+      routeType &&
+      !['TERRESTRIAL_FIBER', 'SUBMARINE_CABLE'].includes(routeType)
+    ) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'route_type must be one of TERRESTRIAL_FIBER, SUBMARINE_CABLE',
+      )
+      return
+    }
+    const status = normalizedParam(url, 'status')?.toUpperCase() ?? null
+    if (
+      status &&
+      ![
+        'ACTIVE',
+        'PLANNED',
+        'UNDER_CONSTRUCTION',
+        'DECOMMISSIONED',
+        'UNKNOWN',
+      ].includes(status)
+    ) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'status must be one of ACTIVE, PLANNED, UNDER_CONSTRUCTION, DECOMMISSIONED, UNKNOWN',
+      )
+      return
+    }
+    const base = fixtures.networkBackboneAnalytics
+    if (!country && !routeType && !status) {
+      sendJson(response, base)
+      return
+    }
+    const matchedRoutes = fixtures.networkRoutes.filter((route) => {
+      if (routeType && route.route_type !== routeType) return false
+      if (status && route.status !== status) return false
+      if (country && !routeCountryCodes(route.id).has(country)) return false
+      return true
+    })
+    const landingIds = new Set()
+    let segmentCount = 0
+    let approximateSegments = 0
+    for (const route of matchedRoutes) {
+      const detail = fixtures.networkRouteDetails[route.id]
+      for (const landing of detail?.landings ?? []) landingIds.add(landing.id)
+      for (const segment of detail?.segments ?? []) {
+        segmentCount += 1
+        if (segment.is_approximate) approximateSegments += 1
+      }
+    }
+    const lengths = matchedRoutes
+      .map((route) => route.length_km)
+      .filter((value) => value !== null)
+    const statusCounts = new Map()
+    const typeCounts = new Map()
+    const ownerCounts = new Map()
+    for (const route of matchedRoutes) {
+      statusCounts.set(route.status, (statusCounts.get(route.status) ?? 0) + 1)
+      const typeStats = typeCounts.get(route.route_type) ?? {
+        routes: 0,
+        length: 0,
+        hasLength: false,
+      }
+      typeStats.routes += 1
+      if (route.length_km !== null) {
+        typeStats.length += route.length_km
+        typeStats.hasLength = true
+      }
+      typeCounts.set(route.route_type, typeStats)
+      for (const owner of route.owners) {
+        ownerCounts.set(owner, (ownerCounts.get(owner) ?? 0) + 1)
+      }
+    }
+    sendJson(response, {
+      generated_at: base.generated_at,
+      gated: false,
+      totals: {
+        routes: matchedRoutes.length,
+        active_routes: matchedRoutes.filter((route) => route.status === 'ACTIVE')
+          .length,
+        cross_border_routes: matchedRoutes.filter((route) => route.cross_border)
+          .length,
+        submarine_cables: matchedRoutes.filter(
+          (route) => route.route_type === 'SUBMARINE_CABLE',
+        ).length,
+        terrestrial_fiber: matchedRoutes.filter(
+          (route) => route.route_type === 'TERRESTRIAL_FIBER',
+        ).length,
+        landing_points: landingIds.size,
+        segments: segmentCount,
+        approximate_segments: approximateSegments,
+      },
+      known_length_km:
+        lengths.length > 0
+          ? Number(lengths.reduce((sum, value) => sum + value, 0).toFixed(1))
+          : null,
+      by_country: base.by_country.filter(
+        (row) => !country || row.country_code === country,
+      ),
+      by_status: [...statusCounts.entries()].map(([key, routes]) => ({
+        status: key,
+        routes,
+      })),
+      by_type: [...typeCounts.entries()].map(([route_type, stats]) => ({
+        route_type,
+        routes: stats.routes,
+        known_length_km: stats.hasLength
+          ? Number(stats.length.toFixed(1))
+          : null,
+      })),
+      top_owners: [...ownerCounts.entries()]
+        .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
+        .map(([owner, routes]) => ({ owner, routes })),
+      by_source: base.by_source,
+      freshness: base.freshness,
+    })
+    return
+  }
+
+  if (path === '/api/v1/analytics/network/bandwidth' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawCountry = normalizedParam(url, 'country')
+    const country = rawCountry ? rawCountry.toUpperCase() : null
+    if (country && !/^[A-Z]{2}$/.test(country)) {
+      sendError(response, 400, 'bad_request', 'country must be a two-letter country code')
+      return
+    }
+    const cityIdRaw = normalizedParam(url, 'city_id')
+    let cityId = null
+    if (cityIdRaw !== null) {
+      if (!/^\d+$/.test(cityIdRaw) || Number(cityIdRaw) <= 0) {
+        sendError(response, 400, 'bad_request', 'city_id must be positive')
+        return
+      }
+      cityId = Number(cityIdRaw)
+    }
+    const source = normalizedParam(url, 'source')?.toUpperCase() ?? null
+    const bandwidthSources = [
+      'PEERINGDB',
+      'WORLD_BANK_BANDWIDTH',
+      'MLAB_NDT',
+      'OOKLA_OPEN',
+    ]
+    if (source && !bandwidthSources.includes(source)) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'source must be one of PEERINGDB, WORLD_BANK_BANDWIDTH, MLAB_NDT, OOKLA_OPEN',
+      )
+      return
+    }
+    const networkKind =
+      normalizedParam(url, 'network_kind')?.toUpperCase() ?? null
+    if (networkKind && !['FIXED', 'MOBILE', 'ALL'].includes(networkKind)) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'network_kind must be one of FIXED, MOBILE, ALL',
+      )
+      return
+    }
+    const yearRaw = normalizedParam(url, 'year')
+    let year = null
+    if (yearRaw !== null) {
+      if (!/^\d+$/.test(yearRaw)) {
+        sendError(response, 400, 'bad_request', 'year must be between 2000 and 2100')
+        return
+      }
+      year = Number(yearRaw)
+      if (year < 2000 || year > 2100) {
+        sendError(response, 400, 'bad_request', 'year must be between 2000 and 2100')
+        return
+      }
+    }
+    const limitRaw = normalizedParam(url, 'limit')
+    let limit = 50
+    if (limitRaw !== null) {
+      if (!/^\d+$/.test(limitRaw)) {
+        sendError(response, 400, 'bad_request', 'limit must be a positive integer')
+        return
+      }
+      limit = Math.min(200, Math.max(1, Number(limitRaw)))
+    }
+
+    const base = fixtures.networkBandwidthAnalytics
+    const declaredAvailable = Boolean(
+      base.declared_ixp_available &&
+        (source === null || source === 'PEERINGDB'),
+    )
+    const countryAvailable = Boolean(
+      base.country_bandwidth_available &&
+        (source === null || source === 'WORLD_BANK_BANDWIDTH'),
+    )
+    const measuredAvailable = Boolean(
+      base.measured_available &&
+        (source === null ||
+          source === 'MLAB_NDT' ||
+          source === 'OOKLA_OPEN'),
+    )
+
+    const sourceIxpRows = declaredAvailable
+      ? base.declared_ixp.top_ixps.filter(
+          (row) => !country || row.country_code === country,
+        )
+      : []
+    const declaredIxp = declaredAvailable
+      ? {
+          total_declared_speed_mbps: sourceIxpRows.reduce(
+            (sum, row) => sum + row.declared_speed_mbps,
+            0,
+          ),
+          total_operational_speed_mbps: sourceIxpRows.reduce(
+            (sum, row) => sum + row.operational_speed_mbps,
+            0,
+          ),
+          total_declared_port_count: sourceIxpRows.reduce(
+            (sum, row) => sum + row.declared_port_count,
+            0,
+          ),
+          total_operational_port_count: sourceIxpRows.reduce(
+            (sum, row) => sum + row.operational_port_count,
+            0,
+          ),
+          ixp_count: sourceIxpRows.length,
+          top_ixps: sourceIxpRows,
+        }
+      : {
+          total_declared_speed_mbps: 0,
+          total_operational_speed_mbps: 0,
+          total_declared_port_count: 0,
+          total_operational_port_count: 0,
+          ixp_count: 0,
+          top_ixps: [],
+        }
+
+    const countryBandwidth = countryAvailable
+      ? base.country_bandwidth.filter(
+          (row) =>
+            (!country || row.country_code === country) &&
+            (year === null || row.year === year) &&
+            (!source || row.source_key === source),
+        )
+      : []
+    const measured = measuredAvailable
+      ? base.measured
+          .filter(
+            (row) =>
+              (!country || row.country_code === country) &&
+              (cityId === null || row.city_id === cityId) &&
+              (!networkKind || row.network_kind === networkKind) &&
+              (!source || row.source_key === source),
+          )
+          .slice(0, limit)
+      : []
+    const bySource = base.by_source.filter(
+      (row) => !source || row.source_key === source,
+    )
+    const freshness = base.freshness.filter(
+      (row) => !source || row.key === source,
+    )
+
+    sendJson(response, {
+      ...base,
+      declared_ixp_available: declaredAvailable,
+      country_bandwidth_available: countryAvailable,
+      measured_available: measuredAvailable,
+      declared_ixp: declaredIxp,
+      country_bandwidth: countryBandwidth,
+      measured,
+      by_source: bySource,
+      freshness,
+    })
+    return
+  }
+
   // --- Admin --------------------------------------------------------------
   if (path === '/api/v1/admin/flags' && method === 'GET') {
     const flags = [...flagState].sort((left, right) =>

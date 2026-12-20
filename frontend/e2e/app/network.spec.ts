@@ -14,6 +14,19 @@ function searchParam(page: import('@playwright/test').Page, key: string) {
   return new URL(page.url()).searchParams.get(key)
 }
 
+async function selectOption(
+  page: import('@playwright/test').Page,
+  comboboxName: string,
+  optionName: string,
+) {
+  await page
+    .getByRole('combobox', { name: comboboxName, exact: true })
+    .click()
+  await page
+    .getByRole('option', { name: optionName, exact: true })
+    .click()
+}
+
 test.describe('network cities and infrastructure', () => {
   test('lists cities, filters by country and query, and opens and closes the city detail panel', async ({
     page,
@@ -224,7 +237,7 @@ test.describe('network cities and infrastructure', () => {
       page.getByRole('heading', { level: 2, name: 'Źródła danych', exact: true }),
     ).toBeVisible()
     const sourceRows = page.getByTestId('network-source-row')
-    await expect(sourceRows).toHaveCount(7)
+    await expect(sourceRows).toHaveCount(12)
     const peeringRow = sourceRows.filter({ hasText: 'PEERINGDB' })
     await expect(peeringRow).toContainText('Aktywne')
     await expect(peeringRow).toContainText(
@@ -240,7 +253,11 @@ test.describe('network cities and infrastructure', () => {
       'GEONAMES',
       'GHSL_UCDB',
       'OSM',
+      'EMODNET_HA',
       'WIKIDATA',
+      'WORLD_BANK_BANDWIDTH',
+      'MLAB_NDT',
+      'OOKLA_OPEN',
     ]) {
       await expect(sourceRows.filter({ hasText: activeKey })).toContainText(
         'Aktywne',
@@ -249,6 +266,23 @@ test.describe('network cities and infrastructure', () => {
     const futureRow = sourceRows.filter({ hasText: 'FUTURE_SOURCE' })
     await expect(futureRow).toContainText('Oczekuje na zgodę')
     await expect(futureRow).toContainText('Brak danych')
+    const openFibreRow = sourceRows.filter({ hasText: 'OPEN_FIBRE_DATA' })
+    await expect(openFibreRow).toContainText('Oczekuje na zgodę')
+    await expect(openFibreRow).toContainText('Brak danych')
+    await expect(openFibreRow).toContainText('Rekordy: 0')
+    await expect(
+      page.getByText(
+        'Źródło oczekuje na weryfikację licencji — dane nie są wyświetlane.',
+      ),
+    ).toBeVisible()
+    for (const forbidden of [
+      'TeleGeography',
+      'Infrapedia',
+      'Submarine Networks',
+      'IX-F',
+    ]) {
+      await expect(page.locator('body')).not.toContainText(forbidden)
+    }
     await expectNoHorizontalOverflow(page)
     await expectNoSeriousAxeViolations(page)
 
@@ -311,6 +345,628 @@ test.describe('network cities and infrastructure', () => {
       dialog.getByRole('checkbox', { name: 'Punkty wymiany (IXP)', exact: true }),
     ).not.toBeChecked()
 
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    issues.expectClean()
+  })
+
+  test('lists routes, applies every filter, keeps pending source empty and opens exact and approximate details', async ({
+    page,
+    request,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    const pendingRoutes = await request.get(
+      '/api/infra/v1/network/routes?source=OPEN_FIBRE_DATA',
+    )
+    expect(pendingRoutes.status()).toBe(200)
+    const pendingRoutesBody = await pendingRoutes.json()
+    expect(pendingRoutesBody.items).toEqual([])
+    expect(pendingRoutesBody.total).toBe(0)
+
+    const allRoutes = await request.get('/api/infra/v1/network/routes')
+    expect(allRoutes.status()).toBe(200)
+    const allRoutesBody = await allRoutes.json()
+    expect(allRoutesBody.total).toBe(3)
+    expect(
+      allRoutesBody.items.every((item: { source_key: string }) =>
+        ['OSM', 'EMODNET_HA'].includes(item.source_key),
+      ),
+    ).toBe(true)
+
+    const asOf = await request.get(
+      '/api/infra/v1/network/routes?as_of=2026-01-01',
+    )
+    expect(asOf.status()).toBe(400)
+
+    await gotoFixture(page, '/network?tab=routes')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Trasy' }),
+    ).toBeVisible()
+
+    const rows = page.getByTestId('network-route-row')
+    await expect(rows).toHaveCount(3)
+    const cableRow = rows.filter({ hasText: 'TEST-CABLE-1' })
+    const emodnetRow = rows.filter({ hasText: 'TEST-EMODNET-1' })
+    const fiberRow = rows.filter({ hasText: 'Test Fiber A–B' })
+    await expect(cableRow).toContainText('Kabel podmorski')
+    await expect(cableRow).toContainText('Aktywny')
+    await expect(cableRow).toContainText('Test Operator A, TEST-AS64500')
+    await expect(emodnetRow).toContainText('W budowie')
+    await expect(emodnetRow).toContainText('Przybliżona')
+    await expect(emodnetRow).toContainText('Brak danych')
+    await expect(fiberRow).toContainText('Światłowód lądowy')
+    await expect(fiberRow).toContainText('Planowany')
+    await expect(page.getByText(/OpenStreetMap \(ODbL\)/)).toBeVisible()
+
+    await selectOption(page, 'Filtr typu trasy', 'Kabel podmorski')
+    await expect
+      .poll(() => searchParam(page, 'route_type'))
+      .toBe('SUBMARINE_CABLE')
+    await expect(rows).toHaveCount(2)
+    await expect(fiberRow).toHaveCount(0)
+    await page.getByRole('button', { name: 'Wyczyść filtry' }).click()
+    await expect
+      .poll(() => searchParam(page, 'route_type'))
+      .toBeNull()
+    await expect(rows).toHaveCount(3)
+
+    await selectOption(page, 'Filtr statusu trasy', 'W budowie')
+    await expect
+      .poll(() => searchParam(page, 'route_status'))
+      .toBe('UNDER_CONSTRUCTION')
+    await expect(rows).toHaveCount(1)
+    await expect(rows.first()).toContainText('TEST-EMODNET-1')
+    await page.getByRole('button', { name: 'Wyczyść filtry' }).click()
+    await expect
+      .poll(() => searchParam(page, 'route_status'))
+      .toBeNull()
+    await expect(rows).toHaveCount(3)
+
+    const country = page.getByLabel('Kraj (ISO2)')
+    await country.fill('de')
+    await expect.poll(() => searchParam(page, 'country')).toBe('DE')
+    await expect(rows).toHaveCount(2)
+    await expect(fiberRow).toHaveCount(0)
+    await country.fill('')
+    await expect.poll(() => searchParam(page, 'country')).toBeNull()
+    await expect(rows).toHaveCount(3)
+
+    const owner = page.getByLabel('Właściciel')
+    await owner.fill('TEST-AS64500')
+    await expect.poll(() => searchParam(page, 'owner')).toBe('TEST-AS64500')
+    await expect(rows).toHaveCount(1)
+    await expect(rows.first()).toContainText('TEST-CABLE-1')
+    await page.getByRole('button', { name: 'Wyczyść filtry' }).click()
+    await expect.poll(() => searchParam(page, 'owner')).toBeNull()
+    await expect(rows).toHaveCount(3)
+
+    const year = page.getByLabel('Rok')
+    await year.fill('2024')
+    await expect.poll(() => searchParam(page, 'year')).toBe('2024')
+    await expect(rows).toHaveCount(1)
+    await expect(rows.first()).toContainText('TEST-EMODNET-1')
+    await page.getByRole('button', { name: 'Wyczyść filtry' }).click()
+    await expect.poll(() => searchParam(page, 'year')).toBeNull()
+    await expect(rows).toHaveCount(3)
+
+    await selectOption(page, 'Filtr połączeń transgranicznych', 'Nie')
+    await expect
+      .poll(() => searchParam(page, 'cross_border'))
+      .toBe('false')
+    await expect(rows).toHaveCount(1)
+    await expect(rows.first()).toContainText('Test Fiber A–B')
+    await page.getByRole('button', { name: 'Wyczyść filtry' }).click()
+    await expect
+      .poll(() => searchParam(page, 'cross_border'))
+      .toBeNull()
+    await expect(rows).toHaveCount(3)
+
+    await cableRow.getByRole('button', { name: 'Szczegóły' }).click()
+    await expect.poll(() => searchParam(page, 'route')).toBe('31')
+    const cablePanel = page.getByTestId('route-detail-panel')
+    await expect(cablePanel).toBeVisible()
+    await expect(
+      cablePanel.getByRole('heading', { name: 'TEST-CABLE-1' }),
+    ).toBeVisible()
+    await expect(cablePanel).toContainText('123,4 km')
+    await expect(cablePanel).toContainText('1,2 Gb/s')
+    await expect(cablePanel).toContainText('48')
+    await expect(cablePanel).toContainText('Dokładna publiczna')
+    await expect(cablePanel).toContainText('Miasto')
+    await expect(cablePanel).toContainText('TEST-AS64500')
+    await expect(
+      cablePanel.getByRole('link', { name: 'Warunki użycia źródła' }),
+    ).toHaveAttribute('href', 'https://www.openstreetmap.org/copyright')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await cablePanel.getByRole('button', { name: 'Zamknij panel' }).click()
+    await expect(cablePanel).toHaveCount(0)
+    await expect.poll(() => searchParam(page, 'route')).toBeNull()
+    await expect.poll(() => searchParam(page, 'tab')).toBe('routes')
+
+    await emodnetRow.getByRole('button', { name: 'Szczegóły' }).click()
+    await expect.poll(() => searchParam(page, 'route')).toBe('32')
+    const approxPanel = page.getByTestId('route-detail-panel')
+    await expect(approxPanel).toBeVisible()
+    await expect(
+      approxPanel.getByRole('heading', { name: 'TEST-EMODNET-1' }),
+    ).toBeVisible()
+    await expect(
+      approxPanel
+        .getByRole('note')
+        .filter({ hasText: 'Trasa przybliżona' }),
+    ).toContainText(
+      'Trasa przybliżona — połączenie miasto–miasto, nie dokładny przebieg kabla.',
+    )
+    expect(
+      await approxPanel.getByText('Brak danych', { exact: true }).count(),
+    ).toBeGreaterThanOrEqual(3)
+    await expect(approxPanel).toContainText(
+      'Przybliżenie proste (miasto–miasto)',
+    )
+    await expect(approxPanel).toContainText('Test Landing B')
+    await expect(approxPanel).toContainText('Punkt zewnętrzny — poza Europą')
+    await expect(approxPanel).toContainText('United States')
+    await expect(approxPanel).toContainText('EMODNET_HA')
+    await expect(approxPanel).toContainText('CC BY 4.0')
+    await expect(
+      approxPanel.getByRole('link', { name: 'Warunki użycia źródła' }),
+    ).toHaveAttribute(
+      'href',
+      'https://emodnet.ec.europa.eu/en/terms-use-emodnet-online-services-data-and-data-products',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await approxPanel.getByRole('button', { name: 'Zamknij panel' }).click()
+    await expect(approxPanel).toHaveCount(0)
+    await expect.poll(() => searchParam(page, 'route')).toBeNull()
+    await expect.poll(() => searchParam(page, 'tab')).toBe('routes')
+    for (const forbidden of ['TeleGeography', 'Infrapedia', 'IX-F']) {
+      await expect(page.locator('body')).not.toContainText(forbidden)
+    }
+    issues.expectClean()
+  })
+
+  test('landings default to Europe and reveal the external landing in external and all scopes', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?tab=landings')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Punkty lądowania' }),
+    ).toBeVisible()
+
+    const rows = page.getByTestId('network-landing-row')
+    await expect(rows).toHaveCount(2)
+    const landingA = rows.filter({ hasText: 'Test Landing A' })
+    const landingB = rows.filter({ hasText: 'Test Landing B' })
+    await expect(landingA).toContainText('Dokładna publiczna')
+    await expect(landingA).toContainText('Testowo')
+    await expect(landingA).toContainText('PL')
+    await expect(landingA).toContainText('Aktywny')
+    await expect(landingA).toContainText('OSM')
+    await expect(landingB).toContainText('Miasto')
+    await expect(landingB).toContainText('Testburg')
+    await expect(landingB).toContainText('DE')
+    await expect(landingB).toContainText('EMODNET_HA')
+    await expect(page.locator('body')).not.toContainText('Test External Landing')
+    await expect(
+      page.getByText(/Lokalizacja punktu lądowania pochodzi ze źródła/),
+    ).toBeVisible()
+    await expect(
+      page.getByText(/Kable transkontynentalne mogą mieć punkty lądowania poza Europą/),
+    ).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await selectOption(
+      page,
+      'Filtr zakresu punktów lądowania',
+      'Poza Europą',
+    )
+    await expect(rows).toHaveCount(1)
+    const externalRow = rows.filter({ hasText: 'Test External Landing' })
+    await expect(externalRow).toContainText('United States')
+    await expect(externalRow).toContainText('Punkt zewnętrzny — poza Europą')
+    await expect(externalRow).toContainText('Przybliżona')
+    await expect(externalRow).toContainText('Planowany')
+    await expect(externalRow).toContainText('WIKIDATA')
+    await expect(landingA).toHaveCount(0)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await selectOption(
+      page,
+      'Filtr zakresu punktów lądowania',
+      'Wszystkie',
+    )
+    await expect(rows).toHaveCount(3)
+    await expect(landingA).toBeVisible()
+    await expect(landingB).toBeVisible()
+    await expect(externalRow).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
+  test('connectivity tab shows KPIs, tables and active plus pending sources with attribution', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?tab=connectivity')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Łączność' }),
+    ).toBeVisible()
+
+    await expect(page.getByTestId('network-backbone-kpi-routes')).toContainText(
+      '3',
+    )
+    await expect(
+      page.getByTestId('network-backbone-kpi-active-routes'),
+    ).toContainText('1')
+    await expect(
+      page.getByTestId('network-backbone-kpi-cross-border'),
+    ).toContainText('2')
+    await expect(
+      page.getByTestId('network-backbone-kpi-submarine'),
+    ).toContainText('2')
+    await expect(
+      page.getByTestId('network-backbone-kpi-terrestrial'),
+    ).toContainText('1')
+    await expect(
+      page.getByTestId('network-backbone-kpi-landings'),
+    ).toContainText('3')
+    await expect(
+      page.getByTestId('network-backbone-kpi-segments'),
+    ).toContainText('4')
+    await expect(
+      page.getByTestId('network-backbone-kpi-approximate'),
+    ).toContainText('1')
+    await expect(
+      page.getByText(/Znana długość: 580,1 km/),
+    ).toBeVisible()
+
+    await expect(
+      page.getByRole('link', { name: 'Zobacz listę tras' }),
+    ).toHaveAttribute('href', '/network?tab=routes')
+    await expect(
+      page.getByRole('link', { name: 'Pokaż na mapie' }),
+    ).toHaveAttribute(
+      'href',
+      '/map?layers=fiber-routes,submarine-cables,submarine-landings',
+    )
+    await expect(
+      page.getByText(/Warstwa łączności działa w zakresie niekomercyjnym\/badawczym/),
+    ).toBeVisible()
+    await expect(
+      page.getByText(/Dane: OpenStreetMap \(ODbL\), EMODnet Human Activities/),
+    ).toBeVisible()
+    await expect(
+      page.getByText(/Źródło oczekuje na weryfikację licencji/),
+    ).toBeVisible()
+
+    await expect(page.getByTestId('network-backbone-country-row')).toHaveCount(2)
+    await expect(page.getByTestId('network-backbone-status-row')).toHaveCount(3)
+    await expect(page.getByTestId('network-backbone-type-row')).toHaveCount(2)
+    await expect(page.getByTestId('network-backbone-owner-row')).toHaveCount(4)
+
+    const sourceRows = page.getByTestId('network-backbone-source-row')
+    await expect(sourceRows).toHaveCount(4)
+    for (const activeName of [
+      'OpenStreetMap',
+      'EMODnet Human Activities',
+      'Wikidata',
+    ]) {
+      const row = sourceRows.filter({ hasText: activeName })
+      await expect(row).toContainText('Aktywne')
+      await expect(row).toContainText('Dane dostępne')
+    }
+    const pendingRow = sourceRows.filter({
+      hasText: 'Open Fibre Data Standard',
+    })
+    await expect(pendingRow).toContainText('Oczekuje na zgodę')
+    await expect(pendingRow).toContainText('Brak danych')
+
+    const statusRows = page.getByTestId('network-backbone-status-row')
+    await expect(statusRows.filter({ hasText: 'Aktywny' })).toBeVisible()
+    await expect(statusRows.filter({ hasText: 'W budowie' })).toBeVisible()
+    await expect(statusRows.filter({ hasText: 'Planowany' })).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
+  test('city detail shows direct connections and two-city comparison shows connection counts', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?city=1')
+    const panel = page.getByTestId('city-detail-panel')
+    await expect(panel).toBeVisible()
+    await expect(panel.getByRole('heading', { name: 'Testowo' })).toBeVisible()
+    await expect(
+      panel.getByRole('heading', { level: 3, name: 'Połączenia' }),
+    ).toBeVisible()
+    const cableLink = panel.getByRole('link', { name: 'TEST-CABLE-1' })
+    await expect(cableLink).toBeVisible()
+    await expect(cableLink).toHaveAttribute(
+      'href',
+      '/network?tab=routes&route=31',
+    )
+    await expect(panel).toContainText('Kabel podmorski')
+    await expect(panel).toContainText('Testburg')
+    await expect(panel.getByText('TEST-EMODNET-1')).toBeVisible()
+    await expect(panel).toContainText('Punkt lądowania:')
+    await expect(panel).toContainText('Test Landing B')
+    await expect(panel).toContainText('Przybliżona')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await panel.getByRole('button', { name: 'Zamknij panel' }).click()
+    await expect(panel).toHaveCount(0)
+    await expect.poll(() => searchParam(page, 'city')).toBeNull()
+
+    await gotoFixture(page, '/network?compare=1,2')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    const compare = page.getByTestId('city-compare')
+    await expect(compare).toBeVisible()
+    await expect(
+      compare.getByRole('heading', { level: 2, name: 'Porównanie miast' }),
+    ).toBeVisible()
+    await expect(compare).toContainText('Połączenia')
+    await expect(compare.getByTestId('city-compare-connections-1')).toHaveText(
+      '2',
+    )
+    await expect(compare.getByTestId('city-compare-connections-2')).toHaveText(
+      '1',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
+  test('bandwidth tab renders three separate metric blocks, narrows by source and kind, and restores all sections', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?tab=bandwidth')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Przepustowość' }),
+    ).toBeVisible()
+    for (const heading of [
+      'Deklarowana pojemność portów IXP (PeeringDB)',
+      'Międzynarodowa przepustowość krajowa (ITU/World Bank)',
+      'Zmierzona przepustowość i opóźnienie (M-Lab/Ookla)',
+    ]) {
+      await expect(
+        page.getByRole('heading', { level: 3, name: heading }),
+      ).toBeVisible()
+    }
+
+    await expect(
+      page.getByTestId('network-bandwidth-declared-total'),
+    ).toContainText('140 Gb/s')
+    await expect(
+      page.getByTestId('network-bandwidth-operational-total'),
+    ).toContainText('100 Gb/s')
+    await expect(
+      page.getByTestId('network-bandwidth-declared-ports'),
+    ).toContainText('2')
+    await expect(
+      page.getByTestId('network-bandwidth-operational-ports'),
+    ).toContainText('1')
+    await expect(
+      page.getByTestId('network-bandwidth-ixp-count'),
+    ).toContainText('1')
+
+    const ixpRow = page.getByTestId('network-bandwidth-ixp-row')
+    await expect(ixpRow).toHaveCount(1)
+    await expect(ixpRow).toContainText('TEST-IX-A')
+    await expect(ixpRow).toContainText('Testowo')
+    await expect(ixpRow).toContainText('PL')
+    await expect(ixpRow).toContainText('140 Gb/s')
+    await expect(ixpRow).toContainText('100 Gb/s')
+    await expect(ixpRow).toContainText('2 (operacyjne: 1)')
+
+    const countryRows = page.getByTestId('network-bandwidth-country-row')
+    await expect(countryRows).toHaveCount(2)
+    await expect(countryRows.nth(0)).toContainText('Polska')
+    await expect(countryRows.nth(0)).toContainText('2024')
+    await expect(countryRows.nth(0)).toContainText(
+      'Międzynarodowa przepustowość internetowa',
+    )
+    await expect(countryRows.nth(0)).toContainText('1234,5')
+    await expect(countryRows.nth(0)).toContainText('Mbps')
+    await expect(countryRows.nth(1)).toContainText(
+      'Przepustowość na użytkownika',
+    )
+    await expect(countryRows.nth(1)).toContainText('0,42')
+    await expect(countryRows.nth(1)).toContainText('bit/s/użytkownika')
+
+    const measuredRows = page.getByTestId('network-bandwidth-measured-row')
+    await expect(measuredRows).toHaveCount(2)
+    const mlabRow = measuredRows.filter({ hasText: 'M-Lab NDT' })
+    await expect(mlabRow).toContainText('Testowo')
+    await expect(mlabRow).toContainText('250')
+    await expect(mlabRow).toContainText('350,5 Mb/s')
+    await expect(mlabRow).toContainText('18,4 ms')
+    const ooklaRow = measuredRows.filter({ hasText: 'Speedtest by Ookla' })
+    await expect(ooklaRow).toContainText('Testburg')
+    await expect(ooklaRow).toContainText('Stacjonarna')
+    await expect(ooklaRow).toContainText('250')
+    await expect(ooklaRow).toContainText('850 Mb/s')
+    await expect(ooklaRow).toContainText('12 ms')
+
+    const declaredNote =
+      'Deklarowana pojemność portów IXP (PeeringDB, samodzielnie zgłaszana) — nie jest zmierzonym ruchem ani pojemnością tras backbone.'
+    const countryNote =
+      'Międzynarodowa przepustowość internetowa kraju (ITU/World Bank) — roczna, krajowa, deklarowana/używana pojemność łączy międzynarodowych; nie jest pomiarem last-mile ani pojedynczej trasy.'
+    const measuredNote =
+      'Zmierzona przepustowość i opóźnienie (M-Lab/Ookla) — pomiar last-mile/ISP w okresie, nie pojemność tras backbone; metodologie i okresy różnią się między źródłami.'
+    const attributionNote =
+      'Deklarowana pojemność IXP: PeeringDB (AUP, self-reported) · Międzynarodowa przepustowość: ITU via World Bank Open Data (CC BY 4.0) · Zmierzona przepustowość: The M-Lab NDT Dataset (CC0 1.0), Speedtest by Ookla (CC BY-NC-SA 4.0)'
+    await expect(page.getByText(declaredNote, { exact: true })).toBeVisible()
+    await expect(page.getByText(countryNote, { exact: true })).toBeVisible()
+    await expect(page.getByText(measuredNote, { exact: true })).toBeVisible()
+    await expect(page.getByText(attributionNote, { exact: true })).toBeVisible()
+    await expect(
+      page.getByRole('link', { name: 'Warunki użycia: PeeringDB' }),
+    ).toHaveAttribute('href', 'https://www.peeringdb.com/aup')
+    await expect(
+      page.getByRole('link', {
+        name: 'Warunki użycia: World Bank Open Data (ITU)',
+      }),
+    ).toHaveAttribute(
+      'href',
+      'https://www.worldbank.org/en/about/legal/terms-of-use-for-datasets',
+    )
+    await expect(
+      page.getByRole('link', { name: 'Warunki użycia: M-Lab NDT' }),
+    ).toHaveAttribute('href', 'https://www.measurementlab.net/data/ndt/')
+    await expect(
+      page.getByRole('link', { name: 'Warunki użycia: Speedtest by Ookla' }),
+    ).toHaveAttribute('href', 'https://github.com/teamookla/ookla-open-data')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await selectOption(
+      page,
+      'Filtr źródła przepustowości',
+      'Speedtest by Ookla',
+    )
+    await expect.poll(() => searchParam(page, 'source')).toBe('OOKLA_OPEN')
+    await selectOption(page, 'Filtr typu sieci', 'Stacjonarna')
+    await expect
+      .poll(() => searchParam(page, 'network_kind'))
+      .toBe('FIXED')
+
+    await expect(page.getByTestId('network-bandwidth-ixp-row')).toHaveCount(0)
+    await expect(
+      page.getByTestId('network-bandwidth-country-row'),
+    ).toHaveCount(0)
+    const narrowedMeasured = page.getByTestId(
+      'network-bandwidth-measured-row',
+    )
+    await expect(narrowedMeasured).toHaveCount(1)
+    await expect(narrowedMeasured.first()).toContainText('Speedtest by Ookla')
+    await expect(narrowedMeasured.first()).toContainText('Stacjonarna')
+    await expect(narrowedMeasured.first()).toContainText('Testburg')
+    await expect(
+      page.getByText('Brak danych dla wybranych filtrów lub źródła'),
+    ).toHaveCount(2)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByRole('button', { name: 'Wyczyść filtry' }).click()
+    await expect.poll(() => searchParam(page, 'source')).toBeNull()
+    await expect
+      .poll(() => searchParam(page, 'network_kind'))
+      .toBeNull()
+    await expect(page.getByTestId('network-bandwidth-ixp-row')).toHaveCount(1)
+    await expect(
+      page.getByTestId('network-bandwidth-country-row'),
+    ).toHaveCount(2)
+    await expect(
+      page.getByTestId('network-bandwidth-measured-row'),
+    ).toHaveCount(2)
+    await expect(
+      page.getByText('Brak danych dla wybranych filtrów lub źródła'),
+    ).toHaveCount(0)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByRole('tab', { name: 'Źródła', exact: true }).click()
+    await expect
+      .poll(() => searchParam(page, 'tab'))
+      .toBe('sources')
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Źródła danych' }),
+    ).toBeVisible()
+    await expect(
+      page
+        .getByTestId('network-source-row')
+        .filter({ hasText: 'OPEN_FIBRE_DATA' }),
+    ).toContainText('Oczekuje na zgodę')
+    await expect(
+      page.getByText(
+        'Źródło oczekuje na weryfikację licencji — dane nie są wyświetlane.',
+      ),
+    ).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
+  test('deep link enables fiber route, submarine cable and landing layers without console errors', async ({
+    page,
+    request,
+  }) => {
+    const routesTile = await request.get(
+      '/api/v1/map/tiles/network_routes/5/17/10.mvt',
+    )
+    expect(routesTile.status()).toBe(200)
+    expect(routesTile.headers()['content-type']).toContain(
+      'application/vnd.mapbox-vector-tile',
+    )
+    expect((await routesTile.body()).length).toBe(0)
+    const landingsTile = await request.get(
+      '/api/v1/map/tiles/network_landing_points/5/17/10.mvt',
+    )
+    expect(landingsTile.status()).toBe(200)
+    expect(landingsTile.headers()['content-type']).toContain(
+      'application/vnd.mapbox-vector-tile',
+    )
+    expect((await landingsTile.body()).length).toBe(0)
+
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(
+      page,
+      '/map?layers=fiber-routes,submarine-cables,submarine-landings',
+    )
+    await waitForRouteReady(page, { region: 'Mapa stacji' })
+    await expect(
+      page.getByTestId('map-canvas').locator('canvas'),
+    ).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: /Warstwy \(aktywne: 3\)/ }),
+    ).toBeVisible()
+
+    await page.getByRole('button', { name: /Warstwy \(aktywne:/ }).click()
+    const dialog = page.getByRole('dialog', { name: 'Menedżer warstw' })
+    await expect(dialog).toBeVisible()
+    for (const [label, legendId] of [
+      ['Światłowody lądowe', 'fiber-routes-legend'],
+      ['Kable podmorskie', 'submarine-cables-legend'],
+      ['Punkty lądowania kabli', 'submarine-landings-legend'],
+    ] as const) {
+      await expect(
+        dialog.getByRole('checkbox', { name: label, exact: true }),
+      ).toBeChecked()
+      await expect(dialog.getByTestId(legendId)).toBeVisible()
+    }
+    await expect(
+      dialog.getByTestId('network-routes-map-legend'),
+    ).toContainText('Linia przerywana')
+    await expect(
+      dialog.getByTestId('network-routes-map-legend'),
+    ).toContainText('OPEN_FIBRE_DATA')
     await expectNoHorizontalOverflow(page)
     await expectNoSeriousAxeViolations(page)
     await page.keyboard.press('Escape')

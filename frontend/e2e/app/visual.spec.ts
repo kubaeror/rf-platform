@@ -73,6 +73,52 @@ test.describe('visual baselines', () => {
     issues.expectClean()
   })
 
+  test('network routes tab baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/network?tab=routes')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(page.getByTestId('network-route-row')).toHaveCount(3)
+    await capture(page, 'network-routes')
+    issues.expectClean()
+  })
+
+  test('network route detail baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/network?tab=routes&route=32')
+    await expect(
+      page
+        .getByTestId('route-detail-panel')
+        .getByRole('heading', { name: 'TEST-EMODNET-1' }),
+    ).toBeVisible()
+    await capture(page, 'network-route-detail')
+    issues.expectClean()
+  })
+
+  test('map route layers baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(
+      page,
+      '/map?layers=fiber-routes,submarine-cables,submarine-landings',
+    )
+    await waitForRouteReady(page, { region: 'Mapa stacji' })
+    await expect(
+      page.getByTestId('map-canvas').locator('canvas'),
+    ).toBeVisible()
+    await page.getByRole('button', { name: /Warstwy \(aktywne:/ }).click()
+    const dialog = page.getByRole('dialog', { name: 'Menedżer warstw' })
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByTestId('fiber-routes-legend')).toBeVisible()
+    await expect(dialog.getByTestId('submarine-cables-legend')).toBeVisible()
+    await expect(
+      dialog.getByTestId('submarine-landings-legend'),
+    ).toBeVisible()
+    await capture(page, 'map-route-layers')
+    issues.expectClean()
+  })
+
   test('open-data operators baseline', async ({ page }) => {
     await prepareFixturePage(page, { auth: true })
     const issues = watchPageIssues(page)

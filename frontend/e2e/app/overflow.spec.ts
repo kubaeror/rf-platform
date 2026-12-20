@@ -18,6 +18,19 @@ import {
   watchPageIssues,
 } from './helpers'
 
+async function selectOption(
+  page: import('@playwright/test').Page,
+  comboboxName: string,
+  optionName: string,
+) {
+  await page
+    .getByRole('combobox', { name: comboboxName, exact: true })
+    .click()
+  await page
+    .getByRole('option', { name: optionName, exact: true })
+    .click()
+}
+
 async function openSatelliteDrawer(
   page: import('@playwright/test').Page,
 ) {
@@ -450,6 +463,84 @@ test.describe('hard viewport overflow coverage', () => {
     await compare.getByRole('link', { name: 'Wyczyść porównanie' }).click()
     await expect(compare).toHaveCount(0)
     await expect.poll(() => new URL(page.url()).searchParams.get('compare')).toBeNull()
+    issues.expectClean()
+  })
+
+  test('network route detail, city comparison and bandwidth filter fit at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?tab=routes&route=32')
+    const panel = page.getByTestId('route-detail-panel')
+    await expect(panel).toBeVisible()
+    await expect(
+      panel.getByRole('heading', { name: 'TEST-EMODNET-1' }),
+    ).toBeVisible()
+    await expect(
+      panel.getByRole('note').filter({ hasText: 'Trasa przybliżona' }),
+    ).toBeVisible()
+    await expect(panel).toContainText('Brak danych')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await panel.getByRole('button', { name: 'Zamknij panel' }).click()
+    await expect(panel).toHaveCount(0)
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('route'))
+      .toBeNull()
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('tab'))
+      .toBe('routes')
+
+    await gotoFixture(page, '/network?compare=1,2')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    const compare = page.getByTestId('city-compare')
+    await expect(compare).toBeVisible()
+    await expect(compare).toContainText('Połączenia')
+    await expect(compare.getByTestId('city-compare-connections-1')).toHaveText(
+      '2',
+    )
+    await expect(compare.getByTestId('city-compare-connections-2')).toHaveText(
+      '1',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await compare.getByRole('link', { name: 'Wyczyść porównanie' }).click()
+    await expect(compare).toHaveCount(0)
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('compare'))
+      .toBeNull()
+
+    await gotoFixture(page, '/network?tab=bandwidth')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Przepustowość' }),
+    ).toBeVisible()
+    await selectOption(
+      page,
+      'Filtr źródła przepustowości',
+      'Speedtest by Ookla',
+    )
+    await selectOption(page, 'Filtr typu sieci', 'Stacjonarna')
+    await expect
+      .poll(() => {
+        const params = new URL(page.url()).searchParams
+        return `${params.get('source')}|${params.get('network_kind')}`
+      })
+      .toBe('OOKLA_OPEN|FIXED')
+    await expect(
+      page.getByTestId('network-bandwidth-measured-row'),
+    ).toHaveCount(1)
+    await expect(
+      page.getByText('Brak danych dla wybranych filtrów lub źródła'),
+    ).toHaveCount(2)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
     issues.expectClean()
   })
 
