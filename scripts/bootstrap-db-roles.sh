@@ -301,6 +301,135 @@ REVOKE ALL ON TABLE
     network_ixp_facilities,
     network_import_runs
 FROM rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0063 consolidated network backbone tables: all 22 tables are owner/CLI
+-- written read-only reference/audit tables with rf_api + rf_backup SELECT,
+-- except the API-owned network_watchlist and network_curation_rules which
+-- keep rf_api DML for the user watchlist and admin curation routes. PUBLIC and
+-- every other service role are explicitly denied.
+REVOKE ALL ON TABLE
+    network_landing_points,
+    network_routes,
+    network_route_segments,
+    network_route_landings,
+    network_country_bandwidth,
+    network_performance_samples,
+    network_asns,
+    network_prefixes,
+    network_peering_edges,
+    network_routing_observations,
+    network_outage_events,
+    network_network_metrics,
+    network_ixp_traffic_samples,
+    network_coverage_units,
+    network_coverage_stats,
+    network_facility_energy,
+    network_facility_context,
+    network_entity_snapshots,
+    network_change_events,
+    network_trend_points,
+    network_watchlist,
+    network_curation_rules
+FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE
+    network_landing_points,
+    network_routes,
+    network_route_segments,
+    network_route_landings,
+    network_country_bandwidth,
+    network_performance_samples,
+    network_asns,
+    network_prefixes,
+    network_peering_edges,
+    network_routing_observations,
+    network_outage_events,
+    network_network_metrics,
+    network_ixp_traffic_samples,
+    network_coverage_units,
+    network_coverage_stats,
+    network_facility_energy,
+    network_facility_context,
+    network_entity_snapshots,
+    network_change_events,
+    network_trend_points,
+    network_watchlist,
+    network_curation_rules
+FROM rf_api;
+GRANT SELECT ON TABLE
+    network_landing_points,
+    network_routes,
+    network_route_segments,
+    network_route_landings,
+    network_country_bandwidth,
+    network_performance_samples,
+    network_asns,
+    network_prefixes,
+    network_peering_edges,
+    network_routing_observations,
+    network_outage_events,
+    network_network_metrics,
+    network_ixp_traffic_samples,
+    network_coverage_units,
+    network_coverage_stats,
+    network_facility_energy,
+    network_facility_context,
+    network_entity_snapshots,
+    network_change_events,
+    network_trend_points,
+    network_watchlist,
+    network_curation_rules
+TO rf_api;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+    network_watchlist,
+    network_curation_rules
+TO rf_api;
+GRANT SELECT ON TABLE
+    network_landing_points,
+    network_routes,
+    network_route_segments,
+    network_route_landings,
+    network_country_bandwidth,
+    network_performance_samples,
+    network_asns,
+    network_prefixes,
+    network_peering_edges,
+    network_routing_observations,
+    network_outage_events,
+    network_network_metrics,
+    network_ixp_traffic_samples,
+    network_coverage_units,
+    network_coverage_stats,
+    network_facility_energy,
+    network_facility_context,
+    network_entity_snapshots,
+    network_change_events,
+    network_trend_points,
+    network_watchlist,
+    network_curation_rules
+TO rf_backup;
+REVOKE ALL ON TABLE
+    network_landing_points,
+    network_routes,
+    network_route_segments,
+    network_route_landings,
+    network_country_bandwidth,
+    network_performance_samples,
+    network_asns,
+    network_prefixes,
+    network_peering_edges,
+    network_routing_observations,
+    network_outage_events,
+    network_network_metrics,
+    network_ixp_traffic_samples,
+    network_coverage_units,
+    network_coverage_stats,
+    network_facility_energy,
+    network_facility_context,
+    network_entity_snapshots,
+    network_change_events,
+    network_trend_points,
+    network_watchlist,
+    network_curation_rules
+FROM rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
 -- D12 admin MNC aliases are the opposite: the API owns the admin CRUD. The
 -- generic loop above already grants rf_api SELECT/INSERT/UPDATE/DELETE; the
 -- matcher only reads the table (see its grant list below). The D01 admin
@@ -592,6 +721,86 @@ GRANT USAGE, SELECT ON SEQUENCE
     network_facilities_id_seq,
     network_ixps_id_seq,
     network_import_runs_id_seq
+TO rf_backup;
+-- 0063 network bigserial sequences are reserved for owner/CLI writes plus the
+-- backup dump grant, except network_watchlist_id_seq and
+-- network_curation_rules_id_seq which additionally grant USAGE to rf_api for
+-- API inserts. Revoke the generic sequence grant and any other privileges
+-- from PUBLIC and every runtime role; rf_backup keeps USAGE/SELECT only.
+REVOKE ALL ON SEQUENCE
+    network_landing_points_id_seq,
+    network_routes_id_seq,
+    network_route_segments_id_seq,
+    network_country_bandwidth_id_seq,
+    network_performance_samples_id_seq,
+    network_asns_id_seq,
+    network_prefixes_id_seq,
+    network_peering_edges_id_seq,
+    network_routing_observations_id_seq,
+    network_outage_events_id_seq,
+    network_network_metrics_id_seq,
+    network_ixp_traffic_samples_id_seq,
+    network_coverage_units_id_seq,
+    network_coverage_stats_id_seq,
+    network_facility_energy_id_seq,
+    network_facility_context_id_seq,
+    network_entity_snapshots_id_seq,
+    network_change_events_id_seq,
+    network_trend_points_id_seq,
+    network_watchlist_id_seq,
+    network_curation_rules_id_seq
+FROM PUBLIC;
+REVOKE ALL ON SEQUENCE
+    network_landing_points_id_seq,
+    network_routes_id_seq,
+    network_route_segments_id_seq,
+    network_country_bandwidth_id_seq,
+    network_performance_samples_id_seq,
+    network_asns_id_seq,
+    network_prefixes_id_seq,
+    network_peering_edges_id_seq,
+    network_routing_observations_id_seq,
+    network_outage_events_id_seq,
+    network_network_metrics_id_seq,
+    network_ixp_traffic_samples_id_seq,
+    network_coverage_units_id_seq,
+    network_coverage_stats_id_seq,
+    network_facility_energy_id_seq,
+    network_facility_context_id_seq,
+    network_entity_snapshots_id_seq,
+    network_change_events_id_seq,
+    network_trend_points_id_seq,
+    network_watchlist_id_seq,
+    network_curation_rules_id_seq
+FROM
+    rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint,
+    rf_bts_matcher;
+GRANT USAGE ON SEQUENCE
+    network_watchlist_id_seq,
+    network_curation_rules_id_seq
+TO rf_api;
+GRANT USAGE, SELECT ON SEQUENCE
+    network_landing_points_id_seq,
+    network_routes_id_seq,
+    network_route_segments_id_seq,
+    network_country_bandwidth_id_seq,
+    network_performance_samples_id_seq,
+    network_asns_id_seq,
+    network_prefixes_id_seq,
+    network_peering_edges_id_seq,
+    network_routing_observations_id_seq,
+    network_outage_events_id_seq,
+    network_network_metrics_id_seq,
+    network_ixp_traffic_samples_id_seq,
+    network_coverage_units_id_seq,
+    network_coverage_stats_id_seq,
+    network_facility_energy_id_seq,
+    network_facility_context_id_seq,
+    network_entity_snapshots_id_seq,
+    network_change_events_id_seq,
+    network_trend_points_id_seq,
+    network_watchlist_id_seq,
+    network_curation_rules_id_seq
 TO rf_backup;
 
 -- The history trigger functions stay exactly as migrations 0007 and 0011

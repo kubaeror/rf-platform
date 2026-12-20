@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Map as MapLibreMap } from 'maplibre-gl'
 
 import {
+  mapExportFilename,
   captureMapSnapshot,
   formatSnapshotTimestamp,
   mapSnapshotFilename,
@@ -95,6 +96,15 @@ afterEach(() => {
 })
 
 describe('snapshot filename and timestamp', () => {
+  it('formats the concise export filename rf-map-YYYYMMDD.png', () => {
+    expect(mapExportFilename(new Date(2026, 11, 14, 12, 5))).toBe(
+      'rf-map-20261214.png',
+    )
+    expect(mapExportFilename(new Date(2026, 0, 2, 3, 4))).toBe(
+      'rf-map-20260102.png',
+    )
+  })
+
   it('formats a local filename rf-map-YYYYMMDD-HHMM.png', () => {
     expect(mapSnapshotFilename(new Date(2026, 11, 14, 12, 5, 9))).toBe(
       'rf-map-20261214-1205.png',

@@ -345,17 +345,16 @@ function main() {
     fail("nginx.conf.template CSP must not allow 'unsafe-inline' scripts")
   }
 
-  const assets = inspectManifestAssets(manifest, { entryKey })
-
   if (!existsSync(ASSETS_DIR)) {
     fail(`missing ${ASSETS_DIR}; run "npm run build" first.`)
   }
 
-  assets.fontFiles = new Set(
+  const fontFiles = new Set(
     readdirSync(ASSETS_DIR)
       .filter(isFont)
       .map((file) => `assets/${file}`),
   )
+  const assets = inspectManifestAssets(manifest, { entryKey, fontFiles })
 
   for (const error of validateManifestAssets(assets)) {
     fail(error)

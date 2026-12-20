@@ -14,6 +14,7 @@ import {
   gotoFixture,
   openComparePanel,
   prepareFixturePage,
+  selectOption,
   waitForRouteReady,
   watchPageIssues,
 } from './helpers'
@@ -453,6 +454,325 @@ test.describe('hard viewport overflow coverage', () => {
     issues.expectClean()
   })
 
+  test('network route detail, city comparison and bandwidth filter fit at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?tab=routes&route=32')
+    const panel = page.getByTestId('route-detail-panel')
+    await expect(panel).toBeVisible()
+    await expect(
+      panel.getByRole('heading', { name: 'TEST-EMODNET-1' }),
+    ).toBeVisible()
+    await expect(
+      panel.getByRole('note').filter({ hasText: 'Trasa przybliżona' }),
+    ).toBeVisible()
+    await expect(panel).toContainText('Brak danych')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await panel.getByRole('button', { name: 'Zamknij panel' }).click()
+    await expect(panel).toHaveCount(0)
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('route'))
+      .toBeNull()
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('tab'))
+      .toBe('routes')
+
+    await gotoFixture(page, '/network?compare=1,2')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    const compare = page.getByTestId('city-compare')
+    await expect(compare).toBeVisible()
+    await expect(compare).toContainText('Połączenia')
+    await expect(compare.getByTestId('city-compare-connections-1')).toHaveText(
+      '2',
+    )
+    await expect(compare.getByTestId('city-compare-connections-2')).toHaveText(
+      '1',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await compare.getByRole('link', { name: 'Wyczyść porównanie' }).click()
+    await expect(compare).toHaveCount(0)
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('compare'))
+      .toBeNull()
+
+    await gotoFixture(page, '/network?tab=bandwidth')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Przepustowość' }),
+    ).toBeVisible()
+    await selectOption(
+      page,
+      'Filtr źródła przepustowości',
+      'Speedtest by Ookla',
+    )
+    await selectOption(page, 'Filtr typu sieci', 'Stacjonarna')
+    await expect
+      .poll(() => {
+        const params = new URL(page.url()).searchParams
+        return `${params.get('source')}|${params.get('network_kind')}`
+      })
+      .toBe('OOKLA_OPEN|FIXED')
+    await expect(
+      page.getByTestId('network-bandwidth-measured-row'),
+    ).toHaveCount(1)
+    await expect(
+      page.getByText('Brak danych dla wybranych filtrów lub źródła'),
+    ).toHaveCount(2)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
+  test('network routing list, filters and ASN detail fit at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?tab=routing&asn=64500')
+    const panel = page.getByTestId('asn-detail-panel')
+    await expect(panel).toBeVisible()
+    await expect(
+      panel.getByRole('heading', { name: 'AS64500 — Test AS' }),
+    ).toBeVisible()
+    await expect(panel).toContainText('198.51.100.0/24')
+    await expect(panel).toContainText('2001:db8::/32')
+    await expect(panel).toContainText('TEST-IX-A')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await panel.getByRole('button', { name: 'Zamknij panel' }).click()
+    await expect(panel).toHaveCount(0)
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('asn'))
+      .toBeNull()
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('tab'))
+      .toBe('routing')
+
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'ASN i routing' }),
+    ).toBeVisible()
+    await expect(page.getByTestId('network-asn-row')).toHaveCount(2)
+    await selectOption(page, 'Filtr relacji', 'Peer')
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('relationship'))
+      .toBe('PEER')
+    await expect(
+      page.getByTestId('network-routing-peering-row'),
+    ).toHaveCount(1)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByRole('button', { name: 'Wyczyść filtry' }).click()
+    await page.getByLabel('Prefiks', { exact: true }).fill('198.51.100.0/24')
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('prefix'))
+      .toBe('198.51.100.0/24')
+    await expect(
+      page.getByTestId('network-routing-prefix-row'),
+    ).toHaveCount(1)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
+  test('network outages list, filters, metrics and IXP fit at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?tab=outages')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Awarie i ruch' }),
+    ).toBeVisible()
+    await expect(page.getByTestId('network-outage-row')).toHaveCount(3)
+    await expect(page.getByTestId('network-metric-row')).toHaveCount(6)
+    await expect(page.getByTestId('network-ixp-traffic-row')).toHaveCount(2)
+    await expect(
+      page.getByRole('img', { name: /^Najnowsza wartość:/ }).first(),
+    ).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByLabel('Kraj (ISO2)').fill('de')
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('outages_country'))
+      .toBe('DE')
+    await expect(page.getByTestId('network-outage-row')).toHaveCount(1)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByRole('button', { name: 'Wyczyść filtry' }).click()
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('outages_country'))
+      .toBeNull()
+    const asn = page.getByLabel('ASN', { exact: true })
+    await asn.fill('64500')
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('outages_asn'))
+      .toBe('64500')
+    await expect(page.getByTestId('network-outage-row')).toHaveCount(1)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByLabel('Data od').fill('2026-12-01')
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('outages_from'))
+      .toBe('2026-12-01')
+    await page.getByLabel('Data do').fill('2026-12-31')
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('outages_to'))
+      .toBe('2026-12-31')
+    await expect(page.getByTestId('network-outage-row')).toHaveCount(1)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
+  test('network coverage packs, filters and tables fit at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?tab=coverage')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Pokrycie' }),
+    ).toBeVisible()
+    await expect(page.getByTestId('network-coverage-pack-card')).toHaveCount(4)
+    await expect(page.getByTestId('network-coverage-unit-row')).toHaveCount(14)
+    await expect(page.getByTestId('network-coverage-country-row')).toHaveCount(4)
+    await expect(
+      page.getByTestId('network-coverage-technology-row'),
+    ).toHaveCount(8)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await selectOption(page, 'Filtr technologii pokrycia', 'Stacjonarna')
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('coverage_tech'))
+      .toBe('FIXED')
+    await selectOption(
+      page,
+      'Filtr metryki pokrycia',
+      'Maksymalna przepustowość pobierania',
+    )
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('coverage_metric'))
+      .toBe('MAX_DOWNLOAD_MBPS')
+    await expect(page.getByTestId('network-coverage-unit-row')).toHaveCount(1)
+    await expect(page.getByTestId('network-coverage-unit-row').first()).toContainText(
+      '940,5 Mbps',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
+  test('network facility detail and empty energy panel fit at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?tab=facilities&facility=100')
+    const panel = page.getByTestId('facility-detail-panel')
+    await expect(panel).toBeVisible()
+    await expect(
+      panel.getByRole('heading', { name: 'Test Data Center A' }),
+    ).toBeVisible()
+    await expect(panel).toContainText('1,4')
+    await expect(panel).toContainText('1,2 km')
+    await expect(panel).toContainText('8,4 km')
+    await expect(panel).toContainText(
+      'Odległość do sieci OSM jest przybliżeniem topologicznym, nie gwarancją przyłącza.',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await panel.getByRole('button', { name: 'Zamknij panel' }).click()
+    await expect(panel).toHaveCount(0)
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('facility'))
+      .toBeNull()
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('tab'))
+      .toBe('facilities')
+
+    await gotoFixture(page, '/network?tab=facilities&facility=101')
+    const emptyPanel = page.getByTestId('facility-detail-panel')
+    await expect(emptyPanel).toBeVisible()
+    await expect(
+      emptyPanel.getByRole('heading', { name: 'Test Data Center B' }),
+    ).toBeVisible()
+    await expect(emptyPanel).toContainText('Brak danych — nie szacujemy.')
+    await expect(emptyPanel).toContainText(
+      'Brak danych energii/PUE — nie szacujemy.',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
+  test('network history charts, changes and watchlist fit at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?tab=history')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Historia i trendy' }),
+    ).toBeVisible()
+    await expect(page.locator('figure[data-testid="trend-chart"]')).toHaveCount(5)
+    await expect(page.getByTestId('network-history-change-row')).toHaveCount(7)
+    await expect(page.getByTestId('network-watchlist-row')).toHaveCount(1)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByRole('radio', { name: '30 dni', exact: true }).click()
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('history_range'))
+      .toBe('30d')
+    await expect(page.getByLabel('Klucz encji trendu')).toBeVisible()
+    await expect(page.getByLabel('Klucz encji watchlisty')).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
   test('station comparison panel fits at 360x800', async ({
     page,
   }, testInfo) => {
@@ -550,4 +870,72 @@ test.describe('hard viewport overflow coverage', () => {
     await expect(drawer).toHaveCount(0)
     issues.expectClean()
   })
+  test('network graph paths and resilience panel fit at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?tab=graph&graph_from=1&graph_to=2')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Ścieżki i odporność' }),
+    ).toBeVisible()
+    await expect(page.getByTestId('network-graph-path-card')).toHaveCount(2)
+    await expect(page.getByTestId('network-graph-logical-notice')).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByLabel('ID miasta').fill('1')
+    await page.getByRole('button', { name: 'Symuluj uszkodzenie' }).click()
+    await expect(page.getByTestId('network-resilience-result')).toBeVisible()
+    await expect(
+      page.getByTestId('network-resilience-affected-route-row'),
+    ).toHaveCount(2)
+    await expect(
+      page.getByTestId('network-resilience-isolated-city-row'),
+    ).toHaveCount(1)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
+  test('enriched map layers and path highlight fit at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(
+      page,
+      '/map?layers=network-performance,network-coverage,network-asn-presence,network-outage-events,path-highlight&coverageMetric=ftth&pathFrom=1&pathTo=2&pathMaxHops=4&pathIndex=1',
+    )
+    await waitForRouteReady(page, { region: 'Mapa stacji' })
+    await expect(
+      page.getByTestId('map-path-highlight-status'),
+    ).toContainText('Ścieżka analityczna — nie plan trasy')
+    await expect(page.getByTestId('map-export-notice')).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByRole('button', { name: /Warstwy \(aktywne:/ }).click()
+    const dialog = page.getByRole('dialog', { name: 'Menedżer warstw' })
+    await expect(dialog).toBeVisible()
+    await expect(
+      dialog.getByTestId('network-performance-legend'),
+    ).toBeVisible()
+    await expect(dialog.getByTestId('path-highlight-legend')).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
 })

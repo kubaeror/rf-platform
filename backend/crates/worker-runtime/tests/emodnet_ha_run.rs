@@ -488,7 +488,7 @@ async fn source_and_worker_are_seeded_enabled_and_approved(pool: PgPool) {
         source.3, 3_600,
         "the shared fetch-budget min interval allows an hourly retry"
     );
-    assert_eq!(source.4, 20, "daily fetch budget");
+    assert_eq!(source.4, 50, "daily fetch budget");
     assert_eq!(source.5, 5_184_000, "60-day stale window");
     assert_eq!(source.6, "MARITIME");
     assert_eq!(source.7, "CC BY 4.0");

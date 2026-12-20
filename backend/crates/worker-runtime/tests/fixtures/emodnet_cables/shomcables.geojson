@@ -1,0 +1,26 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "MultiLineString",
+        "coordinates": [
+          [
+            [-4.49, 48.39],
+            [-4.4, 48.45]
+          ]
+        ]
+      },
+      "properties": {
+        "pipe_dtino": "FR-SHOM-77",
+        "pipe_name": "Synthetic SHOM Planned Cable",
+        "operator": "Synthetic Oceanique",
+        "status": "planned",
+        "fluid": "FIBRE",
+        "year": 2032,
+        "contact_email": "secret@example.test"
+      }
+    }
+  ]
+}

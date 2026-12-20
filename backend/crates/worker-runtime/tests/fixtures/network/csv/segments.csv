@@ -1,0 +1,3 @@
+route_external_id,external_id,from_kind,from_ref,to_kind,to_ref,geometry_kind,geometry_json,is_approximate,confidence
+ROUTE-CSV-1,SEG-CSV-1,city,geonames:756135,landing,LP-WAW,SOURCE_GEOMETRY,"{""type"":""LineString"",""coordinates"":[[21.0122,52.2297],[17.0,52.4],[15.0,52.5]]}",false,HIGH
+ROUTE-CSV-1,SEG-CSV-2,landing,LP-WAW,landing,LP-BER,SIMPLIFIED_GEOMETRY,"{""type"":""LineString"",""coordinates"":[[21.0122,52.2297],[13.405,52.52]]}",false,MEDIUM

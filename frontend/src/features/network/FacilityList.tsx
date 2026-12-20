@@ -12,6 +12,7 @@ import { Pagination } from '@/components/data/pagination'
 import { QueryState } from '@/components/data/query-state'
 import { SearchField } from '@/components/data/search-field'
 import { StatusBadge } from '@/components/data/status-badge'
+import { Button } from '@/components/ui/button'
 import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import {
@@ -34,6 +35,7 @@ import {
 import {
   DECLARED_IXP_CAPACITY_NOTE,
   NETWORK_ATTRIBUTION,
+  NETWORK_FILTER_SCOPE_NOTE,
   facilityStatusLabel,
   facilityTypeLabel,
   formatDeclaredGbps,
@@ -176,6 +178,27 @@ export function FacilityList() {
 
   const facilities = data?.items ?? []
   const total = data?.total ?? 0
+  const columns: DataTableColumn<NetworkFacilitySummary>[] = [
+    ...facilityColumns,
+    {
+      id: 'actions',
+      header: 'Akcje',
+      mobile: 'actions',
+      align: 'right',
+      cell: (facility) => (
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => writeSearch({ ...value, facility: facility.id })}
+          >
+            Szczegóły
+          </Button>
+        </div>
+      ),
+    },
+  ]
   const hasActiveFilters =
     value.country !== null ||
     value.type !== null ||
@@ -208,6 +231,7 @@ export function FacilityList() {
       <div className="flex min-w-0 flex-col gap-2">
         <NetworkNote>{NETWORK_ATTRIBUTION}</NetworkNote>
         <NetworkNote>{DECLARED_IXP_CAPACITY_NOTE}</NetworkNote>
+        <NetworkNote>{NETWORK_FILTER_SCOPE_NOTE}</NetworkNote>
       </div>
 
       <FilterBar onClear={clearFilters} hasActiveFilters={hasActiveFilters}>
@@ -346,7 +370,7 @@ export function FacilityList() {
             <div data-testid="network-facilities-table" className="min-w-0">
               <DataTable
                 rows={facilities}
-                columns={facilityColumns}
+                columns={columns}
                 rowKey={(facility) => facility.id}
                 rowTestId={() => 'network-facility-row'}
                 ariaLabel="Obiekty infrastruktury sieciowej"

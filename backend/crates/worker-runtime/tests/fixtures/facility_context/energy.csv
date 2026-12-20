@@ -1,0 +1,4 @@
+facility_ref,metric,value,unit,period_year,provenance,source_url
+fac:alpha,IT_POWER_KW,500,kW,2024,SOURCE,https://example.test/disclosures/alpha-power-2024
+fac:alpha,PUE,1.4,ratio,2024,OPERATOR_DISCLOSURE,https://example.test/disclosures/alpha-pue-2024
+fac:beta,WATER_M3_YEAR,12000,m3,2024,SELF_REPORTED,

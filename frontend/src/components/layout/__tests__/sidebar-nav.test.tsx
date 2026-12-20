@@ -89,6 +89,7 @@ describe('SidebarNav', () => {
       ['Log zapytań', '/admin/request-log'],
       ['SLO i zdrowie', '/admin/slo'],
       ['Flagi systemu', '/admin/flags'],
+      ['Dane sieci', '/admin/network'],
       ['Przegląd BTS', '/admin/bts'],
       ['Jakość BTS', '/admin/bts/quality'],
       ['Aliasy BTS', '/admin/bts/operator-aliases'],
@@ -117,6 +118,7 @@ describe('SidebarNav', () => {
     ['/admin/bts', 'Przegląd BTS'],
     ['/admin/bts/quality', 'Jakość BTS'],
     ['/admin/bts/review-queue', 'Kolejka BTS'],
+    ['/admin/network', 'Dane sieci'],
   ])('marks the most specific item active on %s', async (route, label) => {
     renderWithProviders(<SidebarNav />, { route })
 

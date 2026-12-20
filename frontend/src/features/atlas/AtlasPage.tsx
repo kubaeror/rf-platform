@@ -51,7 +51,7 @@ import {
   ATLAS_APPROXIMATE_NOTE,
   ATLAS_ATTRIBUTION,
   ATLAS_NON_COMMERCIAL_NOTE,
-  ATLAS_PEERINGDB_PENDING,
+  ATLAS_PEERINGDB_SECTION_NOTE,
   ATLAS_TERMS_URL,
   atlasStatusLabel,
   atlasStatusTone,
@@ -237,7 +237,7 @@ function AtlasSourceSummary() {
       ) : null}
 
       <OpenDataNote testId="atlas-pending-sources">
-        <p>{ATLAS_PEERINGDB_PENDING}</p>
+        <p>{ATLAS_PEERINGDB_SECTION_NOTE}</p>
         <p>
           <Link
             to="/network"

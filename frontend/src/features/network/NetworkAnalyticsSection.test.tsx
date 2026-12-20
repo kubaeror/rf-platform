@@ -10,6 +10,7 @@ import { useLocation } from 'react-router-dom'
 import { NetworkAnalyticsSection } from './NetworkAnalyticsSection'
 import {
   DECLARED_IXP_CAPACITY_NOTE,
+  NETWORK_ANALYTICS_PORT_COUNT_NOTE,
   TRAFFIC_CLASS_LABELS,
 } from './network'
 import { makeAnalytics } from './testFixtures'
@@ -67,6 +68,15 @@ describe('NetworkAnalyticsSection', () => {
       '2',
     )
     expect(screen.getByText(DECLARED_IXP_CAPACITY_NOTE)).toBeInTheDocument()
+    expect(
+      screen.getByTestId('network-analytics-port-count-note'),
+    ).toHaveTextContent(NETWORK_ANALYTICS_PORT_COUNT_NOTE)
+    expect(
+      screen.getByTestId('network-kpi-declared-ixp'),
+    ).toHaveTextContent('Deklarowana pojemność portów IXP')
+    expect(
+      screen.getByTestId('network-kpi-operational-ixp'),
+    ).toHaveTextContent('Operacyjna pojemność portów IXP')
     expect(screen.getAllByText(TRAFFIC_CLASS_LABELS['1-5Gbps']).length).toBeGreaterThan(0)
     expect(screen.getByText('Polska')).toBeInTheDocument()
     expect(screen.getByText('Warszawa')).toBeInTheDocument()

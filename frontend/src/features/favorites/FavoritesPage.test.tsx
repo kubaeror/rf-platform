@@ -123,6 +123,81 @@ describe('FavoritesPage', () => {
     expect(screen.queryByText('REPEATER')).not.toBeInTheDocument()
   })
 
+  it('groups network favorites with links to the network tabs and detail panels', async () => {
+    const items = [
+      makeFavorite({
+        entity_type: 'NETWORK_CITY',
+        entity_key: '1',
+        label: 'Testowo',
+        subtitle: 'PL',
+      }),
+      makeFavorite({
+        entity_type: 'NETWORK_ROUTE',
+        entity_key: '31',
+        label: 'TEST-CABLE-1',
+        subtitle: 'SUBMARINE_CABLE',
+      }),
+      makeFavorite({
+        entity_type: 'NETWORK_IXP',
+        entity_key: '200',
+        label: 'TEST-IX-A',
+        subtitle: 'Testowo',
+      }),
+      makeFavorite({
+        entity_type: 'NETWORK_ASN',
+        entity_key: '1',
+        label: 'Test AS',
+        subtitle: 'AS64500',
+      }),
+      makeFavorite({
+        entity_type: 'NETWORK_LANDING',
+        entity_key: '41',
+        label: 'Test Landing A',
+        subtitle: 'Testowo',
+      }),
+      makeFavorite({
+        entity_type: 'NETWORK_FACILITY',
+        entity_key: '100',
+        label: 'Test Data Center A',
+        subtitle: 'Testowo',
+      }),
+    ]
+    server.use(favoritesHandler(() => items))
+
+    renderWithProviders(<FavoritesPage />, { route: '/favorites' })
+
+    for (const heading of [
+      'Miasta',
+      'Trasy',
+      'IXP',
+      'ASN',
+      'Punkty lądowania',
+      'Obiekty sieci',
+    ]) {
+      expect(
+        await screen.findByRole('heading', { level: 2, name: heading }),
+      ).toBeInTheDocument()
+    }
+
+    const links: Array<[string, string]> = [
+      ['Testowo', '/network?tab=cities&city=1'],
+      ['TEST-CABLE-1', '/network?tab=routes&route=31'],
+      ['TEST-IX-A', '/network?tab=ixps'],
+      ['Test AS', '/network?tab=routing&asn=64500'],
+      ['Test Landing A', '/network?tab=landings'],
+      ['Test Data Center A', '/network?tab=facilities&facility=100'],
+    ]
+    for (const [label, href] of links) {
+      expect(screen.getByRole('link', { name: label })).toHaveAttribute(
+        'href',
+        href,
+      )
+    }
+    expect(screen.queryByText('NETWORK_CITY')).not.toBeInTheDocument()
+    expect(screen.getByText('Kabel podmorski')).toBeInTheDocument()
+    expect(screen.queryByText('SUBMARINE_CABLE')).not.toBeInTheDocument()
+  })
+
   it('removes a favorite with an optimistic update and refreshes the list', async () => {
     const user = userEvent.setup()
     let items = [

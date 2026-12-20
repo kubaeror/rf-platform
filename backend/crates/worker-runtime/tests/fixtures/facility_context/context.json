@@ -1,0 +1,28 @@
+{
+  "rows": [
+    {
+      "facility_ref": "fac:alpha",
+      "context_type": "WATER_RISK",
+      "value": 2.1,
+      "unit": "score",
+      "period_year": 2024,
+      "provenance": "SOURCE"
+    },
+    {
+      "facility_ref": "fac:alpha",
+      "context_type": "WATER_RISK",
+      "value": 2.4,
+      "unit": "score",
+      "period_year": null,
+      "provenance": "SOURCE"
+    },
+    {
+      "facility_ref": "fac:alpha",
+      "context_type": "WATER_RISK",
+      "value": 1.8,
+      "unit": "score",
+      "period_year": 2023,
+      "provenance": "DERIVED"
+    }
+  ]
+}

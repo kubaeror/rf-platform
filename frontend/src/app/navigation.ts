@@ -152,6 +152,12 @@ export const NAV_GROUPS: NavGroup[] = [
             icon: Flag,
             adminOnly: true,
           },
+          {
+            to: '/admin/network',
+            label: 'Dane sieci',
+            icon: Network,
+            adminOnly: true,
+          },
         ],
       },
       {

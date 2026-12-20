@@ -1,0 +1,3 @@
+facility_ref,distance_km,max_voltage_kv,period_year
+fac:alpha,1.2,400,2024
+fac:beta,2.5,,2023

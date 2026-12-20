@@ -73,6 +73,132 @@ test.describe('visual baselines', () => {
     issues.expectClean()
   })
 
+  test('network routes tab baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/network?tab=routes')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(page.getByTestId('network-route-row')).toHaveCount(3)
+    await capture(page, 'network-routes')
+    issues.expectClean()
+  })
+
+  test('network route detail baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/network?tab=routes&route=32')
+    await expect(
+      page
+        .getByTestId('route-detail-panel')
+        .getByRole('heading', { name: 'TEST-EMODNET-1' }),
+    ).toBeVisible()
+    await capture(page, 'network-route-detail')
+    issues.expectClean()
+  })
+
+  test('network facility detail baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/network?tab=facilities&facility=100')
+    await expect(
+      page
+        .getByTestId('facility-detail-panel')
+        .getByRole('heading', { name: 'Test Data Center A' }),
+    ).toBeVisible()
+    await capture(page, 'network-facility-detail')
+    issues.expectClean()
+  })
+
+  test('network routing tab baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/network?tab=routing')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(page.getByTestId('network-asn-row')).toHaveCount(2)
+    await capture(page, 'network-routing')
+    issues.expectClean()
+  })
+
+  test('network outages tab baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/network?tab=outages')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(page.getByTestId('network-outage-row')).toHaveCount(3)
+    await expect(page.getByTestId('network-metric-row')).toHaveCount(6)
+    await capture(page, 'network-outages')
+    issues.expectClean()
+  })
+
+  test('network coverage tab baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/network?tab=coverage')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(page.getByTestId('network-coverage-pack-card')).toHaveCount(4)
+    await expect(page.getByTestId('network-coverage-unit-row')).toHaveCount(14)
+    await capture(page, 'network-coverage')
+    issues.expectClean()
+  })
+
+  test('network history tab baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/network?tab=history')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(page.locator('figure[data-testid="trend-chart"]')).toHaveCount(5)
+    await expect(page.getByTestId('network-history-change-row')).toHaveCount(7)
+    await expect(page.getByTestId('network-watchlist-row')).toHaveCount(1)
+    await capture(page, 'network-history')
+    issues.expectClean()
+  })
+
+  test('map route layers baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(
+      page,
+      '/map?layers=fiber-routes,submarine-cables,submarine-landings',
+    )
+    await waitForRouteReady(page, { region: 'Mapa stacji' })
+    await expect(
+      page.getByTestId('map-canvas').locator('canvas'),
+    ).toBeVisible()
+    await page.getByRole('button', { name: /Warstwy \(aktywne:/ }).click()
+    const dialog = page.getByRole('dialog', { name: 'Menedżer warstw' })
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByTestId('fiber-routes-legend')).toBeVisible()
+    await expect(dialog.getByTestId('submarine-cables-legend')).toBeVisible()
+    await expect(
+      dialog.getByTestId('submarine-landings-legend'),
+    ).toBeVisible()
+    await capture(page, 'map-route-layers')
+    issues.expectClean()
+  })
+
+  test('map enriched network layers baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(
+      page,
+      '/map?layers=network-performance,network-coverage,network-asn-presence,network-outage-events,path-highlight&coverageMetric=ftth&pathFrom=1&pathTo=2&pathMaxHops=4&pathIndex=1',
+    )
+    await waitForRouteReady(page, { region: 'Mapa stacji' })
+    await expect(
+      page.getByTestId('map-canvas').locator('canvas'),
+    ).toBeVisible()
+    await expect(page.getByTestId('map-path-highlight-status')).toContainText(
+      'Ścieżka analityczna — nie plan trasy',
+    )
+    await page.getByRole('button', { name: /Warstwy \(aktywne:/ }).click()
+    const dialog = page.getByRole('dialog', { name: 'Menedżer warstw' })
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByTestId('network-performance-legend')).toBeVisible()
+    await expect(dialog.getByTestId('path-highlight-legend')).toBeVisible()
+    await capture(page, 'map-enriched-layers')
+    issues.expectClean()
+  })
+
   test('open-data operators baseline', async ({ page }) => {
     await prepareFixturePage(page, { auth: true })
     const issues = watchPageIssues(page)
@@ -127,6 +253,18 @@ test.describe('visual baselines', () => {
     await gotoFixture(page, '/admin/data-status')
     await waitForRouteReady(page, { heading: 'Status danych' })
     await capture(page, 'admin-data-status')
+    issues.expectClean()
+  })
+
+  test('admin network baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/admin/network')
+    await waitForRouteReady(page, { heading: 'Dane sieci' })
+    await expect(
+      page.getByTestId('network-source-health-GEONAMES'),
+    ).toBeVisible()
+    await capture(page, 'admin-network')
     issues.expectClean()
   })
 
@@ -197,4 +335,14 @@ test.describe('visual baselines', () => {
     await capture(page, 'mobile-more-sheet')
     issues.expectClean()
   })
+  test('network graph tab baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/network?tab=graph&graph_from=1&graph_to=2')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(page.getByTestId('network-graph-path-card')).toHaveCount(2)
+    await capture(page, 'network-graph')
+    issues.expectClean()
+  })
+
 })

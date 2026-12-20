@@ -835,7 +835,7 @@ pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
     let mut checks = JoinSet::new();
     let mut in_flight: HashMap<Id, db::WebSdrTarget> = HashMap::new();
     for _ in 0..MAX_CONCURRENT_CHECKS {
-        let Some(prepared) = next_prepared(&ctx.pool, &mut targets, now).await? else {
+        let Some(prepared) = next_prepared(&ctx.pool, &mut targets, Utc::now()).await? else {
             break;
         };
         spawn_check(
@@ -855,7 +855,7 @@ pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
         match joined {
             Ok((id, checked)) => {
                 if let Some(target) = in_flight.remove(&id) {
-                    record_cache_outcome(&ctx.pool, &target, &checked, now).await;
+                    record_cache_outcome(&ctx.pool, &target, &checked, Utc::now()).await;
                     record_check(&ctx.pool, &target, &checked.check, &mut seen, &mut changed).await;
                 } else {
                     tracing::warn!("a WebSDR check completed without receiver metadata");
@@ -872,7 +872,7 @@ pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
                         format!("check task failed: {error}"),
                     );
                     let checked = CheckedReceiver::error(check);
-                    record_cache_outcome(&ctx.pool, &target, &checked, now).await;
+                    record_cache_outcome(&ctx.pool, &target, &checked, Utc::now()).await;
                     record_check(&ctx.pool, &target, &checked.check, &mut seen, &mut changed).await;
                 } else {
                     tracing::warn!(%error, "a WebSDR check task failed without receiver metadata");
@@ -880,7 +880,7 @@ pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
             }
         }
 
-        if let Some(prepared) = next_prepared(&ctx.pool, &mut targets, now).await? {
+        if let Some(prepared) = next_prepared(&ctx.pool, &mut targets, Utc::now()).await? {
             spawn_check(
                 &mut checks,
                 &mut in_flight,
@@ -968,7 +968,10 @@ async fn record_cache_outcome(
                 .unwrap_or("WebSDR check failed");
             let message = crate::redact::short_error(&anyhow::anyhow!("{message}"));
             let next = next_allowed_at(now, None, DEFAULT_ERROR_BACKOFF_SECS);
-            let result = fetch_runtime::record_error(
+            // Per-receiver `Error` outcomes must not move the source-wide
+            // fetch_budget gate; `record_request_error` writes cache/freshness
+            // only, so a single receiver's backoff cannot pause healthy ones.
+            fetch_runtime::record_request_error(
                 pool,
                 SOURCE_KEY,
                 &key,
@@ -977,32 +980,7 @@ async fn record_cache_outcome(
                 &message,
                 Some(next),
             )
-            .await;
-            if result.is_ok() {
-                // `record_error` also advances the shared fetch_budget
-                // next_allowed_at; restore the normal reservation window so a
-                // single receiver's backoff does not pause healthy receivers.
-                if let Err(error) = sqlx::query(
-                    "UPDATE fetch_budget
-                     SET next_allowed_at = CASE
-                         WHEN last_request_at IS NULL THEN NULL
-                         ELSE last_request_at
-                              + make_interval(secs => min_interval_secs)
-                     END
-                     WHERE source_key = $1",
-                )
-                .bind(SOURCE_KEY)
-                .execute(pool)
-                .await
-                {
-                    tracing::warn!(
-                        receiver = %target.name,
-                        %error,
-                        "could not restore the WebSDR source budget window"
-                    );
-                }
-            }
-            result
+            .await
         }
     };
     if let Err(error) = result {

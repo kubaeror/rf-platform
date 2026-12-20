@@ -7,21 +7,42 @@ import {
 } from '@/components/ui/tabs'
 import { useSectionSearch } from '@/features/open-data/useOpenDataSearch'
 
+import { AsnDetailPanel } from './AsnDetailPanel'
+import { BandwidthSection } from './BandwidthSection'
 import { CityCompare } from './CityCompare'
 import { CityDetailPanel } from './CityDetailPanel'
 import { CityList } from './CityList'
+import { ConnectivitySection } from './ConnectivitySection'
+import { CoverageSection } from './CoverageSection'
+import { FacilityDetailPanel } from './FacilityDetailPanel'
 import { FacilityList } from './FacilityList'
+import { GraphPanel } from './GraphPanel'
+import { HistorySection } from './HistorySection'
 import { IxpsList } from './IxpsList'
+import { LandingsList } from './LandingsList'
 import { NetworkAnalyticsSection } from './NetworkAnalyticsSection'
 import { NetworkSourcesPanel } from './NetworkSourcesPanel'
+import { OutagesSection } from './OutagesSection'
+import { RouteDetailPanel } from './RouteDetailPanel'
+import { RoutesList } from './RoutesList'
+import { RoutingSection } from './RoutingSection'
 import { NETWORK_TABS, networkSearchCodec, type NetworkTab } from './networkSearch'
 
 const TAB_LABELS: Record<NetworkTab, string> = {
   cities: 'Miasta',
   facilities: 'Obiekty',
   ixps: 'IXP',
+  routes: 'Trasy',
+  landings: 'Punkty lądowania',
+  connectivity: 'Łączność',
+  bandwidth: 'Przepustowość',
   analytics: 'Analityka',
+  routing: 'ASN i routing',
+  outages: 'Awarie i ruch',
+  coverage: 'Pokrycie',
   sources: 'Źródła',
+  history: 'Historia i trendy',
+  graph: 'Ścieżki i odporność',
 }
 
 export function NetworkPage() {
@@ -42,7 +63,7 @@ export function NetworkPage() {
     >
       <PageHeader
         title="Sieć i miasta"
-        description="Miasta, obiekty infrastruktury, punkty wymiany ruchu (IXP), deklarowana pojemność portów i źródła danych sieciowych."
+        description="Miasta, obiekty infrastruktury, punkty wymiany ruchu (IXP), trasy światłowodowe i kable podmorskie, punkty lądowania, łączność, przepustowość i źródła danych sieciowych."
       />
 
       <Tabs
@@ -53,6 +74,9 @@ export function NetworkPage() {
             ...value,
             tab,
             type: tab === 'facilities' ? value.type : null,
+            facility: tab === 'facilities' ? value.facility : null,
+            route: tab === 'routes' ? value.route : null,
+            routingAsn: tab === 'routing' ? value.routingAsn : null,
             page: 1,
           })
         }}
@@ -60,10 +84,10 @@ export function NetworkPage() {
       >
         <TabsList
           aria-label="Sekcje Sieci i miast"
-          className="min-w-0 max-w-full"
+          className="flex w-full min-w-0 max-w-full justify-start sm:w-fit sm:justify-center"
         >
           {NETWORK_TABS.map((tab) => (
-            <TabsTrigger key={tab} value={tab}>
+            <TabsTrigger key={tab} value={tab} className="flex-none">
               {TAB_LABELS[tab]}
             </TabsTrigger>
           ))}
@@ -78,11 +102,38 @@ export function NetworkPage() {
         <TabsContent value="ixps" className="min-w-0">
           <IxpsList />
         </TabsContent>
+        <TabsContent value="routes" className="min-w-0">
+          <RoutesList />
+        </TabsContent>
+        <TabsContent value="landings" className="min-w-0">
+          <LandingsList />
+        </TabsContent>
+        <TabsContent value="connectivity" className="min-w-0">
+          <ConnectivitySection />
+        </TabsContent>
+        <TabsContent value="bandwidth" className="min-w-0">
+          <BandwidthSection />
+        </TabsContent>
         <TabsContent value="analytics" className="min-w-0">
           <NetworkAnalyticsSection />
         </TabsContent>
+        <TabsContent value="routing" className="min-w-0">
+          <RoutingSection />
+        </TabsContent>
+        <TabsContent value="outages" className="min-w-0">
+          <OutagesSection />
+        </TabsContent>
+        <TabsContent value="coverage" className="min-w-0">
+          <CoverageSection />
+        </TabsContent>
         <TabsContent value="sources" className="min-w-0">
           <NetworkSourcesPanel />
+        </TabsContent>
+        <TabsContent value="history" className="min-w-0">
+          <HistorySection />
+        </TabsContent>
+        <TabsContent value="graph" className="min-w-0">
+          <GraphPanel />
         </TabsContent>
       </Tabs>
 
@@ -95,6 +146,18 @@ export function NetworkPage() {
           }
           isCompared={value.compare.includes(value.city)}
         />
+      ) : null}
+
+      {value.tab === 'facilities' && value.facility !== null ? (
+        <FacilityDetailPanel />
+      ) : null}
+
+      {value.tab === 'routes' && value.route !== null ? (
+        <RouteDetailPanel />
+      ) : null}
+
+      {value.tab === 'routing' && value.routingAsn !== null ? (
+        <AsnDetailPanel asn={value.routingAsn} />
       ) : null}
 
       <CityCompare

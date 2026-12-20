@@ -28,6 +28,7 @@ import {
 } from './CountryFilterField'
 import {
   DECLARED_IXP_CAPACITY_NOTE,
+  NETWORK_ANALYTICS_PORT_COUNT_NOTE,
   NETWORK_ATTRIBUTION,
   NETWORK_GATED_NOTE,
   NETWORK_NONCOMMERCIAL_NOTE,
@@ -115,7 +116,7 @@ const countryColumns: DataTableColumn<NetworkCountryStats>[] = [
   },
   {
     id: 'declaredIxp',
-    header: 'Deklarowana pojemność IXP',
+    header: 'Deklarowana pojemność portów IXP',
     mobile: 'body',
     cell: (row) => `Deklarowana: ${formatDeclaredGbps(row.declared_ixp_speed_mbps)}`,
   },
@@ -154,7 +155,7 @@ const cityColumns: DataTableColumn<NetworkCitySummary>[] = [
   },
   {
     id: 'declaredIxp',
-    header: 'Deklarowana pojemność IXP',
+    header: 'Deklarowana pojemność portów IXP',
     mobile: 'body',
     cell: (row) =>
       `${formatDeclaredGbps(row.declared_ixp_speed_mbps)} · porty: ${formatCount(row.declared_ixp_port_count)}`,
@@ -328,6 +329,9 @@ export function NetworkAnalyticsSection() {
             <div className="flex min-w-0 flex-col gap-2">
               <NetworkNote>{NETWORK_NONCOMMERCIAL_NOTE}</NetworkNote>
               <NetworkNote>{DECLARED_IXP_CAPACITY_NOTE}</NetworkNote>
+              <NetworkNote testId="network-analytics-port-count-note">
+                {NETWORK_ANALYTICS_PORT_COUNT_NOTE}
+              </NetworkNote>
               {hasPendingSource ? (
                 <NetworkNote tone="warning">
                   {NETWORK_PENDING_NOTE}
@@ -363,18 +367,19 @@ export function NetworkAnalyticsSection() {
                 testId="network-kpi-operators"
               />
               <KpiCard
-                label="Deklarowana pojemność IXP"
+                label="Deklarowana pojemność portów IXP"
                 value={formatDeclaredGbps(totals.declared_ixp_speed_mbps)}
                 testId="network-kpi-declared-ixp"
               />
               <KpiCard
-                label="Operacyjna pojemność IXP"
+                label="Operacyjna pojemność portów IXP"
                 value={formatDeclaredGbps(totals.operational_ixp_speed_mbps)}
                 testId="network-kpi-operational-ixp"
               />
               <KpiCard
                 label="Deklarowane porty IXP"
                 value={formatCount(totals.declared_ixp_port_count)}
+                hint="Liczba portów zadeklarowana przez operatorów IXP"
                 testId="network-kpi-declared-ports"
               />
             </div>

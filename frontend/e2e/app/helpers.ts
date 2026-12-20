@@ -73,6 +73,11 @@ export async function prepareFixturePage(
         value: role,
         url: FIXTURE_ORIGIN,
       },
+      {
+        name: 'rf_csrf',
+        value: 'fixture-csrf',
+        url: FIXTURE_ORIGIN,
+      },
     ])
   }
 }
@@ -105,6 +110,19 @@ export async function gotoFixture(
   await page.goto(path, {
     waitUntil: options.waitUntil ?? 'networkidle',
   })
+}
+
+export async function selectOption(
+  page: Page,
+  comboboxName: string,
+  optionName: string,
+): Promise<void> {
+  await page
+    .getByRole('combobox', { name: comboboxName, exact: true })
+    .click()
+  await page
+    .getByRole('option', { name: optionName, exact: true })
+    .click()
 }
 
 export async function waitForRouteReady(
