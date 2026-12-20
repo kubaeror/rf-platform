@@ -24,6 +24,7 @@ use sqlx::postgres::Postgres;
 use sqlx::{AssertSqlSafe, QueryBuilder};
 
 use super::network::list_sources;
+use super::network_curation::{resolved_target_sql, visible_clause};
 use super::query_error;
 use crate::db::stations::Pagination;
 use crate::error::ApiError;
@@ -166,7 +167,19 @@ const OUTAGE_SELECT_SQL: &str = r#"
            o.severity, o.started_at, o.ended_at, o.detected_at, o.source_url
 "#;
 
-const OUTAGE_FROM_SQL: &str = r#"
+fn outage_relations_sql() -> (String, String, String, String) {
+    (
+        resolved_target_sql("CITY", "o.city_id"),
+        visible_clause("CITY", "c.id"),
+        resolved_target_sql("IXP", "o.ixp_id"),
+        visible_clause("IXP", "ix.id"),
+    )
+}
+
+fn outage_from_sql() -> String {
+    let (city_resolved, city_visible, ixp_resolved, ixp_visible) = outage_relations_sql();
+    format!(
+        r#"
     FROM network_outage_events o
     JOIN source_catalog sc ON sc.key = o.source_key
      AND sc.enabled
@@ -202,7 +215,8 @@ const OUTAGE_FROM_SQL: &str = r#"
                  AND csc.consent_date IS NOT NULL
              )
          )
-        WHERE c.id = o.city_id AND c.active
+        WHERE c.id = {city_resolved} AND c.active
+          AND {city_visible}
         LIMIT 1
     ) c ON true
     LEFT JOIN LATERAL (
@@ -219,13 +233,19 @@ const OUTAGE_FROM_SQL: &str = r#"
                  AND ixsc.consent_date IS NOT NULL
              )
          )
-        WHERE ix.id = o.ixp_id AND ix.active
+        WHERE ix.id = {ixp_resolved} AND ix.active
+          AND {ixp_visible}
         LIMIT 1
     ) ix ON true
     WHERE o.active
-"#;
+"#
+    )
+}
 
-const OUTAGE_ANALYTICS_CTE: &str = r#"
+fn outage_analytics_cte() -> String {
+    let (city_resolved, city_visible, ixp_resolved, ixp_visible) = outage_relations_sql();
+    format!(
+        r#"
     WITH filtered_outages AS (
         SELECT o.id, o.source_key, o.external_id, o.title, o.scope,
                o.country_code::text AS country_code, o.asn,
@@ -267,7 +287,8 @@ const OUTAGE_ANALYTICS_CTE: &str = r#"
                      AND csc.consent_date IS NOT NULL
                  )
              )
-            WHERE c.id = o.city_id AND c.active
+            WHERE c.id = {city_resolved} AND c.active
+              AND {city_visible}
             LIMIT 1
         ) c ON true
         LEFT JOIN LATERAL (
@@ -284,7 +305,8 @@ const OUTAGE_ANALYTICS_CTE: &str = r#"
                      AND ixsc.consent_date IS NOT NULL
                  )
              )
-            WHERE ix.id = o.ixp_id AND ix.active
+            WHERE ix.id = {ixp_resolved} AND ix.active
+              AND {ixp_visible}
             LIMIT 1
         ) ix ON true
         WHERE o.active
@@ -314,7 +336,8 @@ const OUTAGE_ANALYTICS_CTE: &str = r#"
          AND sc.key IN ('CLOUDFLARE_RADAR', 'OONI')
         LEFT JOIN LATERAL (
             SELECT a.country_code::text AS country_code
-            FROM network_asns a
+            FROM network_asns src
+            JOIN network_asns a ON a.id = {asn_resolved}
             JOIN source_catalog msc ON msc.key = a.source_key
              AND msc.enabled
              AND msc.license_status = 'approved'
@@ -327,9 +350,11 @@ const OUTAGE_ANALYTICS_CTE: &str = r#"
                  )
              )
             WHERE m.scope = 'ASN'
+              AND src.active
               AND a.active
-              AND a.asn = CASE
-                  WHEN m.entity_code ~ '^[1-9][0-9]{0,9}$'
+              AND {asn_visible}
+              AND src.asn = CASE
+                  WHEN m.entity_code ~ '^[1-9][0-9]{{0,9}}$'
                   THEN m.entity_code::bigint
               END
             LIMIT 1
@@ -343,7 +368,15 @@ const OUTAGE_ANALYTICS_CTE: &str = r#"
               OR (m.scope = 'ASN' AND ma.country_code = $1::text)
           )
     )
-"#;
+"#,
+        city_resolved = city_resolved,
+        city_visible = city_visible,
+        ixp_resolved = ixp_resolved,
+        ixp_visible = ixp_visible,
+        asn_resolved = resolved_target_sql("ASN", "src.id"),
+        asn_visible = visible_clause("ASN", "a.id"),
+    )
+}
 
 const ANALYTICS_TOTALS_SQL: &str = r#"
     SELECT
@@ -442,12 +475,15 @@ fn ixp_traffic_from_sql() -> String {
                  AND ixsc.consent_date IS NOT NULL
              )
          )
-        WHERE ix.id = s.ixp_id AND ix.active
+        WHERE ix.id = {ixp_resolved} AND ix.active
+          AND {ixp_visible}
         LIMIT 1
     ) ix ON true
     WHERE s.active
       AND s.sample_kind IN ('PUBLIC_STATS', 'CUSTOMER_SCOPED')
-"#
+"#,
+        ixp_resolved = resolved_target_sql("IXP", "s.ixp_id"),
+        ixp_visible = visible_clause("IXP", "ix.id"),
     )
 }
 
@@ -544,9 +580,10 @@ pub async fn list_outages(
     filters: &OutageFilters,
     page: Pagination,
 ) -> Result<Page<NetworkOutageEventSummary>, ApiError> {
+    let from_sql = outage_from_sql();
     let mut query = QueryBuilder::<Postgres>::new(OUTAGE_SELECT_SQL);
     query.push(" ");
-    query.push(OUTAGE_FROM_SQL);
+    query.push(from_sql.as_str());
     push_outage_filters(&mut query, filters);
     query.push(" ORDER BY o.detected_at DESC, o.id DESC LIMIT ");
     query.push_bind(page.limit);
@@ -560,7 +597,7 @@ pub async fn list_outages(
         .map_err(|error| outage_error("network outage list", error))?;
 
     let mut count = QueryBuilder::<Postgres>::new("SELECT count(*) ");
-    count.push(OUTAGE_FROM_SQL);
+    count.push(from_sql.as_str());
     push_outage_filters(&mut count, filters);
     let total = count
         .build_query_scalar::<i64>()
@@ -668,6 +705,7 @@ pub async fn load_outage_analytics(
     to: DateTime<Utc>,
 ) -> Result<NetworkOutagesAnalyticsResponse, ApiError> {
     let generated_at = Utc::now();
+    let analytics_cte = outage_analytics_cte();
     let availability = load_availability(pool).await?;
     let outages_available = availability.outages_available;
     let metrics_available = availability.metrics_available;
@@ -676,7 +714,7 @@ pub async fn load_outage_analytics(
     let gated = !outages_available && !metrics_available && !ixp_traffic_available;
 
     let totals = sqlx::query_as::<_, NetworkOutagesTotals>(AssertSqlSafe(format!(
-        "{OUTAGE_ANALYTICS_CTE} {ANALYTICS_TOTALS_SQL}"
+        "{analytics_cte} {ANALYTICS_TOTALS_SQL}"
     )))
     .bind(country)
     .bind(from)
@@ -686,7 +724,7 @@ pub async fn load_outage_analytics(
     .map_err(|error| outage_error("network outage analytics totals", error))?;
 
     let by_country = sqlx::query_as::<_, NetworkOutageCountryStats>(AssertSqlSafe(format!(
-        "{OUTAGE_ANALYTICS_CTE} {ANALYTICS_BY_COUNTRY_SQL}"
+        "{analytics_cte} {ANALYTICS_BY_COUNTRY_SQL}"
     )))
     .bind(country)
     .bind(from)
@@ -696,7 +734,7 @@ pub async fn load_outage_analytics(
     .map_err(|error| outage_error("network outage analytics countries", error))?;
 
     let by_metric = sqlx::query_as::<_, NetworkMetricSummary>(AssertSqlSafe(format!(
-        "{OUTAGE_ANALYTICS_CTE} {ANALYTICS_BY_METRIC_SQL}"
+        "{analytics_cte} {ANALYTICS_BY_METRIC_SQL}"
     )))
     .bind(country)
     .bind(from)
@@ -706,7 +744,7 @@ pub async fn load_outage_analytics(
     .map_err(|error| outage_error("network outage analytics metrics", error))?;
 
     let outages = sqlx::query_as::<_, NetworkOutageEventSummary>(AssertSqlSafe(format!(
-        "{OUTAGE_ANALYTICS_CTE} {ANALYTICS_OUTAGES_SQL}"
+        "{analytics_cte} {ANALYTICS_OUTAGES_SQL}"
     )))
     .bind(country)
     .bind(from)
@@ -716,7 +754,7 @@ pub async fn load_outage_analytics(
     .map_err(|error| outage_error("network outage analytics outages", error))?;
 
     let source_kind_counts = sqlx::query_as::<_, SourceKindCountRow>(AssertSqlSafe(format!(
-        "{OUTAGE_ANALYTICS_CTE} {ANALYTICS_SOURCE_COUNTS_SQL}"
+        "{analytics_cte} {ANALYTICS_SOURCE_COUNTS_SQL}"
     )))
     .bind(country)
     .bind(from)

@@ -17,6 +17,7 @@ use chrono::Utc;
 use sqlx::PgPool;
 
 use super::network::list_sources;
+use super::network_curation::{resolved_target_sql, visible_clause};
 use super::query_error;
 use crate::error::ApiError;
 use crate::models::{
@@ -67,7 +68,9 @@ const AVAILABILITY_SQL: &str = r#"
         ) AS measured_available
 "#;
 
-const DECLARED_TOTALS_SQL: &str = r#"
+fn declared_totals_sql() -> String {
+    format!(
+        r#"
     SELECT
         COALESCE(SUM(m.declared_speed_mbps), 0)::bigint AS total_declared_speed_mbps,
         COALESCE(SUM(m.operational_speed_mbps), 0)::bigint AS total_operational_speed_mbps,
@@ -81,15 +84,21 @@ const DECLARED_TOTALS_SQL: &str = r#"
     JOIN source_catalog isc ON isc.key = ix.source_key
      AND isc.enabled AND isc.license_status = 'approved'
     WHERE m.active
+      AND {ixp_visible}
       AND m.source_key = 'PEERINGDB'
       AND ix.source_key = 'PEERINGDB'
       AND ($1::text IS NULL OR ix.country_code::text = $1)
       AND ($2::text IS NULL OR $2::text = 'PEERINGDB')
-"#;
+"#,
+        ixp_visible = visible_clause("IXP", "ix.id")
+    )
+}
 
-const DECLARED_TOP_IXPS_SQL: &str = r#"
+fn declared_top_ixps_sql() -> String {
+    format!(
+        r#"
     SELECT ix.id AS ixp_id, ix.name,
-           COALESCE(c.name, ix.city_name) AS city_name,
+           COALESCE(c.name, CASE WHEN ix.city_id IS NULL THEN ix.city_name ELSE NULL END) AS city_name,
            ix.country_code::text AS country_code,
            SUM(m.declared_speed_mbps)::bigint AS declared_speed_mbps,
            SUM(m.operational_speed_mbps)::bigint AS operational_speed_mbps,
@@ -107,18 +116,25 @@ const DECLARED_TOP_IXPS_SQL: &str = r#"
         FROM network_cities c
         JOIN source_catalog csc ON csc.key = c.source_key
          AND csc.enabled AND csc.license_status = 'approved'
-        WHERE c.id = ix.city_id AND c.active
+        WHERE c.id = {city_resolved} AND c.active
+          AND {city_visible}
         LIMIT 1
     ) c ON true
     WHERE m.active
+      AND {ixp_visible}
       AND m.source_key = 'PEERINGDB'
       AND ix.source_key = 'PEERINGDB'
       AND ($1::text IS NULL OR ix.country_code::text = $1)
       AND ($2::text IS NULL OR $2::text = 'PEERINGDB')
-    GROUP BY ix.id, ix.name, ix.city_name, ix.country_code, ix.source_key, c.name
+    GROUP BY ix.id, ix.name, ix.city_id, ix.city_name, ix.country_code, ix.source_key, c.name
     ORDER BY declared_speed_mbps DESC, ixp_id ASC
     LIMIT 20
-"#;
+"#,
+        city_resolved = resolved_target_sql("CITY", "ix.city_id"),
+        city_visible = visible_clause("CITY", "c.id"),
+        ixp_visible = visible_clause("IXP", "ix.id")
+    )
+}
 
 const COUNTRY_BANDWIDTH_SQL: &str = r#"
     WITH filtered AS (
@@ -152,11 +168,14 @@ const COUNTRY_BANDWIDTH_SQL: &str = r#"
     LIMIT 100
 "#;
 
-const MEASURED_SQL: &str = r#"
-    SELECT p.source_key, p.country_code::text AS country_code, p.city_id,
-           COALESCE(c.name, p.city_name) AS city_name,
-           p.operator_id,
-           COALESCE(p.operator_name, op.name) AS operator_name,
+fn measured_sql() -> String {
+    format!(
+        r#"
+    SELECT p.source_key, p.country_code::text AS country_code,
+           c.id AS city_id,
+           CASE WHEN p.city_id IS NULL THEN p.city_name ELSE c.name END AS city_name,
+           op.id AS operator_id,
+           CASE WHEN p.operator_id IS NULL THEN p.operator_name ELSE op.name END AS operator_name,
            p.network_kind, p.period_start, p.period_end, p.sample_count,
            p.median_download_mbps::float8 AS median_download_mbps,
            p.median_upload_mbps::float8 AS median_upload_mbps,
@@ -165,19 +184,21 @@ const MEASURED_SQL: &str = r#"
     JOIN source_catalog sc ON sc.key = p.source_key
      AND sc.enabled AND sc.license_status = 'approved'
     LEFT JOIN LATERAL (
-        SELECT c.name
+        SELECT c.id, c.name
         FROM network_cities c
         JOIN source_catalog csc ON csc.key = c.source_key
          AND csc.enabled AND csc.license_status = 'approved'
-        WHERE c.id = p.city_id AND c.active
+        WHERE c.id = {city_resolved} AND c.active
+          AND {city_visible}
         LIMIT 1
     ) c ON true
     LEFT JOIN LATERAL (
-        SELECT op.name
+        SELECT op.id, op.name
         FROM network_operators op
         JOIN source_catalog osc ON osc.key = op.source_key
          AND osc.enabled AND osc.license_status = 'approved'
-        WHERE op.id = p.operator_id AND op.active
+        WHERE op.id = {operator_resolved} AND op.active
+          AND {operator_visible}
         LIMIT 1
     ) op ON true
     WHERE p.active
@@ -191,9 +212,17 @@ const MEASURED_SQL: &str = r#"
     ORDER BY p.period_end DESC, p.source_key ASC, p.country_code ASC,
              p.city_id ASC NULLS LAST, p.operator_key ASC, p.id ASC
     LIMIT $6
-"#;
+"#,
+        city_resolved = resolved_target_sql("CITY", "p.city_id"),
+        city_visible = visible_clause("CITY", "c.id"),
+        operator_resolved = resolved_target_sql("OPERATOR", "p.operator_id"),
+        operator_visible = visible_clause("OPERATOR", "op.id")
+    )
+}
 
-const SOURCE_RECORD_COUNTS_SQL: &str = r#"
+fn source_record_counts_sql() -> String {
+    format!(
+        r#"
     SELECT
         (
             SELECT count(*)::bigint
@@ -204,6 +233,7 @@ const SOURCE_RECORD_COUNTS_SQL: &str = r#"
             JOIN source_catalog isc ON isc.key = ix.source_key
              AND isc.enabled AND isc.license_status = 'approved'
             WHERE m.active
+              AND {ixp_visible}
               AND m.source_key = 'PEERINGDB'
               AND ix.source_key = 'PEERINGDB'
         ) AS peeringdb_records,
@@ -228,7 +258,10 @@ const SOURCE_RECORD_COUNTS_SQL: &str = r#"
              AND sc.enabled AND sc.license_status = 'approved'
             WHERE p.active AND p.source_key = 'OOKLA_OPEN'
         ) AS ookla_records
-"#;
+"#,
+        ixp_visible = visible_clause("IXP", "ix.id")
+    )
+}
 
 #[derive(Debug, sqlx::FromRow)]
 struct AvailabilityRow {
@@ -286,7 +319,7 @@ pub async fn load_bandwidth_analytics(
         && !availability.measured_available;
 
     let totals = if availability.declared_ixp_available {
-        sqlx::query_as::<_, DeclaredTotalsRow>(DECLARED_TOTALS_SQL)
+        sqlx::query_as::<_, DeclaredTotalsRow>(sqlx::AssertSqlSafe(declared_totals_sql()))
             .bind(country)
             .bind(source)
             .fetch_one(pool)
@@ -296,7 +329,7 @@ pub async fn load_bandwidth_analytics(
         DeclaredTotalsRow::default()
     };
     let top_ixps = if availability.declared_ixp_available {
-        sqlx::query_as::<_, DeclaredIxpCapacityRow>(DECLARED_TOP_IXPS_SQL)
+        sqlx::query_as::<_, DeclaredIxpCapacityRow>(sqlx::AssertSqlSafe(declared_top_ixps_sql()))
             .bind(country)
             .bind(source)
             .fetch_all(pool)
@@ -320,7 +353,7 @@ pub async fn load_bandwidth_analytics(
 
     let measured_limit = limit;
     let measured = if availability.measured_available {
-        sqlx::query_as::<_, MeasuredPerformanceSample>(MEASURED_SQL)
+        sqlx::query_as::<_, MeasuredPerformanceSample>(sqlx::AssertSqlSafe(measured_sql()))
             .bind(country)
             .bind(city_id)
             .bind(source)
@@ -334,10 +367,11 @@ pub async fn load_bandwidth_analytics(
         Vec::new()
     };
 
-    let record_counts = sqlx::query_as::<_, SourceRecordCountsRow>(SOURCE_RECORD_COUNTS_SQL)
-        .fetch_one(pool)
-        .await
-        .map_err(|error| bandwidth_error("network bandwidth source counts", error))?;
+    let record_counts =
+        sqlx::query_as::<_, SourceRecordCountsRow>(sqlx::AssertSqlSafe(source_record_counts_sql()))
+            .fetch_one(pool)
+            .await
+            .map_err(|error| bandwidth_error("network bandwidth source counts", error))?;
     let records: HashMap<&'static str, i64> = HashMap::from([
         ("PEERINGDB", record_counts.peeringdb_records),
         ("WORLD_BANK_BANDWIDTH", record_counts.world_bank_records),

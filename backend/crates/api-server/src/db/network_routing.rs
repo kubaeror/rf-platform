@@ -18,7 +18,7 @@ use chrono::Utc;
 use sqlx::PgPool;
 
 use super::network::list_sources;
-use super::network_curation::{resolve_public_id, visible_clause};
+use super::network_curation::{resolve_public_id, resolved_target_sql, visible_clause};
 use super::query_error;
 use crate::db::stations::Pagination;
 use crate::error::ApiError;
@@ -260,7 +260,9 @@ const ASN_FILTERS: &str = r#"
       )
 "#;
 
-const PREFIX_FROM: &str = r#"
+fn prefix_from_sql() -> String {
+    format!(
+        r#"
     FROM network_prefixes p
     JOIN source_catalog sc ON sc.key = p.source_key
      AND sc.enabled AND sc.license_status = 'approved'
@@ -270,14 +272,36 @@ const PREFIX_FROM: &str = r#"
         JOIN source_catalog asrc ON asrc.key = a.source_key
          AND asrc.enabled AND asrc.license_status = 'approved'
         WHERE a.active
+          AND {asn_visible}
           AND (
-              a.id = p.origin_asn_id
-              OR (p.origin_asn_id IS NULL AND a.asn = p.origin_asn)
+              (p.origin_asn_id IS NOT NULL AND a.id = {origin_id_resolved})
+              OR (
+                  p.origin_asn_id IS NULL
+                  AND (
+                      a.asn = p.origin_asn
+                      OR a.id = (
+                          SELECT m.target_id
+                          FROM network_curation_rules m
+                          JOIN network_asns src ON src.id = m.entity_id
+                          WHERE m.active AND m.action = 'MERGE'
+                            AND m.entity_type = 'ASN'
+                            AND src.asn = p.origin_asn AND src.active
+                          ORDER BY m.id LIMIT 1
+                      )
+                  )
+              )
           )
-        ORDER BY (a.id = p.origin_asn_id) DESC, a.id ASC
+        ORDER BY
+            (p.origin_asn_id IS NOT NULL AND a.id = {origin_id_resolved}) DESC,
+            (a.asn = p.origin_asn) DESC,
+            a.id ASC
         LIMIT 1
     ) oa ON true
-"#;
+"#,
+        asn_visible = visible_clause("ASN", "a.id"),
+        origin_id_resolved = resolved_target_sql("ASN", "p.origin_asn_id"),
+    )
+}
 
 const PREFIX_FILTERS: &str = r#"
     WHERE p.active
@@ -293,7 +317,7 @@ const PREFIX_FILTERS: &str = r#"
 const PREFIX_SELECT: &str = r#"
     SELECT p.prefix::text AS prefix,
            p.af,
-           COALESCE(p.origin_asn, oa.asn) AS origin_asn,
+           COALESCE(oa.asn, p.origin_asn) AS origin_asn,
            oa.name AS origin_name,
            oa.country_code::text AS country_code,
            p.rpki_status,
@@ -301,7 +325,9 @@ const PREFIX_SELECT: &str = r#"
            p.source_key
 "#;
 
-const PEERING_FROM: &str = r#"
+fn peering_from_sql() -> String {
+    format!(
+        r#"
     FROM network_peering_edges e
     JOIN source_catalog esc ON esc.key = e.source_key
      AND esc.enabled AND esc.license_status = 'approved'
@@ -311,10 +337,16 @@ const PEERING_FROM: &str = r#"
     JOIN network_asns ta ON ta.id = e.to_asn_id AND ta.active
     JOIN source_catalog tasc ON tasc.key = ta.source_key
      AND tasc.enabled AND tasc.license_status = 'approved'
-"#;
+    WHERE {fa_visible}
+      AND {ta_visible}
+"#,
+        fa_visible = visible_clause("ASN", "fa.id"),
+        ta_visible = visible_clause("ASN", "ta.id"),
+    )
+}
 
 const PEERING_FILTERS: &str = r#"
-    WHERE e.active
+    AND e.active
       AND ($1::bigint IS NULL OR fa.asn = $1::bigint OR ta.asn = $1::bigint)
       AND ($2::text IS NULL OR e.relationship = $2::text)
 "#;
@@ -330,7 +362,9 @@ const PEERING_SELECT: &str = r#"
            e.source_key
 "#;
 
-const ASN_IXP_PRESENCE_SQL: &str = r#"
+fn asn_ixp_presence_sql() -> String {
+    format!(
+        r#"
     SELECT d.ix_name, d.city_name, d.country_code, d.location_precision
     FROM (
         SELECT DISTINCT
@@ -362,23 +396,37 @@ const ASN_IXP_PRESENCE_SQL: &str = r#"
             FROM network_cities c
             JOIN source_catalog csc ON csc.key = c.source_key
              AND csc.enabled AND csc.license_status = 'approved'
-            WHERE c.id = ix.city_id AND c.active
+            WHERE c.id = {city_resolved} AND c.active
+              AND {city_visible}
             LIMIT 1
         ) c ON true
         WHERE a.id = $1 AND a.active
+          AND {asn_visible}
+          AND {operator_visible}
+          AND {ixp_visible}
     ) d
     ORDER BY d.ix_name ASC, d.country_code ASC NULLS LAST,
              d.city_name ASC NULLS LAST, d.ixp_id ASC
     LIMIT 50
-"#;
+"#,
+        city_resolved = resolved_target_sql("CITY", "ix.city_id"),
+        city_visible = visible_clause("CITY", "c.id"),
+        asn_visible = visible_clause("ASN", "a.id"),
+        operator_visible = visible_clause("OPERATOR", "op.id"),
+        ixp_visible = visible_clause("IXP", "ix.id"),
+    )
+}
 
-const ROUTING_CTE: &str = r#"
+fn routing_cte() -> String {
+    format!(
+        r#"
     WITH gated_asns AS (
         SELECT a.id, a.asn, a.country_code::text AS country_code, a.source_key
         FROM network_asns a
         JOIN source_catalog sc ON sc.key = a.source_key
          AND sc.enabled AND sc.license_status = 'approved'
         WHERE a.active
+          AND {asn_visible}
     ),
     gated_edges AS (
         SELECT e.id, e.source_key, e.relationship, e.collectors_count,
@@ -422,7 +470,10 @@ const ROUTING_CTE: &str = r#"
         ) oa ON true
         WHERE o.active
     )
-"#;
+"#,
+        asn_visible = visible_clause("ASN", "a.id"),
+    )
+}
 
 const ROUTING_TOTALS_SQL: &str = r#"
     SELECT
@@ -637,9 +688,10 @@ async fn list_prefixes_query(
     filters: &PrefixFilters,
     page: Pagination,
 ) -> Result<Page<NetworkPrefixSummary>, ApiError> {
+    let prefix_from = prefix_from_sql();
     let rows = sqlx::query_as::<_, NetworkPrefixSummary>(sqlx::AssertSqlSafe(format!(
-        "{PREFIX_SELECT} {PREFIX_FROM} {PREFIX_FILTERS}
-         ORDER BY p.prefix ASC, COALESCE(p.origin_asn, oa.asn) ASC NULLS LAST,
+        "{PREFIX_SELECT} {prefix_from} {PREFIX_FILTERS}
+         ORDER BY p.prefix ASC, COALESCE(oa.asn, p.origin_asn) ASC NULLS LAST,
                   p.observed_at DESC, p.id ASC
          LIMIT $5 OFFSET $6"
     )))
@@ -654,7 +706,7 @@ async fn list_prefixes_query(
     .map_err(|error| routing_error("network prefix list", error))?;
 
     let total = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "SELECT count(*) {PREFIX_FROM} {PREFIX_FILTERS}"
+        "SELECT count(*) {prefix_from} {PREFIX_FILTERS}"
     )))
     .bind(filters.prefix.as_deref())
     .bind(filters.origin_asn)
@@ -686,8 +738,9 @@ async fn list_peering_query(
     filters: &PeeringFilters,
     page: Pagination,
 ) -> Result<Page<NetworkPeeringEdgeSummary>, ApiError> {
+    let peering_from = peering_from_sql();
     let rows = sqlx::query_as::<_, NetworkPeeringEdgeSummary>(sqlx::AssertSqlSafe(format!(
-        "{PEERING_SELECT} {PEERING_FROM} {PEERING_FILTERS}
+        "{PEERING_SELECT} {peering_from} {PEERING_FILTERS}
          ORDER BY e.collectors_count DESC, fa.asn ASC, ta.asn ASC,
                   e.observed_at DESC, e.id ASC
          LIMIT $3 OFFSET $4"
@@ -701,7 +754,7 @@ async fn list_peering_query(
     .map_err(|error| routing_error("network peering list", error))?;
 
     let total = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "SELECT count(*) {PEERING_FROM} {PEERING_FILTERS}"
+        "SELECT count(*) {peering_from} {PEERING_FILTERS}"
     )))
     .bind(filters.asn)
     .bind(filters.relationship.as_deref())
@@ -787,11 +840,12 @@ pub async fn get_asn_detail(pool: &PgPool, asn: i64) -> Result<Option<NetworkAsn
     )
     .await?
     .items;
-    let ixps = sqlx::query_as::<_, NetworkAsnIxpPresence>(ASN_IXP_PRESENCE_SQL)
-        .bind(summary.id)
-        .fetch_all(pool)
-        .await
-        .map_err(|error| routing_error("network ASN IXP presence", error))?;
+    let ixps =
+        sqlx::query_as::<_, NetworkAsnIxpPresence>(sqlx::AssertSqlSafe(asn_ixp_presence_sql()))
+            .bind(summary.id)
+            .fetch_all(pool)
+            .await
+            .map_err(|error| routing_error("network ASN IXP presence", error))?;
 
     Ok(Some(NetworkAsnDetail {
         asn: summary,
@@ -809,13 +863,14 @@ pub async fn load_routing_analytics(
     country: Option<&str>,
 ) -> Result<NetworkRoutingAnalyticsResponse, ApiError> {
     let generated_at = Utc::now();
+    let routing_cte = routing_cte();
     let gated = sqlx::query_scalar::<_, bool>(ROUTING_GATED_SQL)
         .fetch_one(pool)
         .await
         .map_err(|error| routing_error("network routing gate", error))?;
 
     let totals = sqlx::query_as::<_, NetworkRoutingTotals>(sqlx::AssertSqlSafe(format!(
-        "{ROUTING_CTE} {ROUTING_TOTALS_SQL}"
+        "{routing_cte} {ROUTING_TOTALS_SQL}"
     )))
     .bind(country)
     .fetch_one(pool)
@@ -823,7 +878,7 @@ pub async fn load_routing_analytics(
     .map_err(|error| routing_error("network routing totals", error))?;
 
     let by_country = sqlx::query_as::<_, NetworkRoutingCountryStats>(sqlx::AssertSqlSafe(format!(
-        "{ROUTING_CTE} {ROUTING_BY_COUNTRY_SQL}"
+        "{routing_cte} {ROUTING_BY_COUNTRY_SQL}"
     )))
     .bind(country)
     .fetch_all(pool)
@@ -831,7 +886,7 @@ pub async fn load_routing_analytics(
     .map_err(|error| routing_error("network routing countries", error))?;
 
     let by_relationship = sqlx::query_as::<_, NetworkRoutingRelationshipStats>(
-        sqlx::AssertSqlSafe(format!("{ROUTING_CTE} {ROUTING_BY_RELATIONSHIP_SQL}")),
+        sqlx::AssertSqlSafe(format!("{routing_cte} {ROUTING_BY_RELATIONSHIP_SQL}")),
     )
     .bind(country)
     .fetch_all(pool)
@@ -839,7 +894,7 @@ pub async fn load_routing_analytics(
     .map_err(|error| routing_error("network routing relationships", error))?;
 
     let source_counts = sqlx::query_as::<_, SourceCountRow>(sqlx::AssertSqlSafe(format!(
-        "{ROUTING_CTE} {ROUTING_SOURCE_COUNTS_SQL}"
+        "{routing_cte} {ROUTING_SOURCE_COUNTS_SQL}"
     )))
     .bind(country)
     .fetch_all(pool)

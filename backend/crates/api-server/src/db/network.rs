@@ -427,6 +427,12 @@ const CITY_FROM: &str = "\
 
 fn city_select_columns() -> String {
     let approx = approximate_clause("CITY", "c.id");
+    let facility_visible = visible_clause("FACILITY", "f.id");
+    let ixp_visible = visible_clause("IXP", "ix.id");
+    let operator_visible = visible_clause("OPERATOR", "op.id");
+    let facility_source_visible = visible_clause("FACILITY", "f.id");
+    let ixp_source_visible = visible_clause("IXP", "ix.id");
+    let operator_source_visible = visible_clause("OPERATOR", "op.id");
     format!(
         "SELECT c.id, c.city_key, c.name, c.country_code::text AS country_code,
                 CASE WHEN {approx} THEN NULL::float8
@@ -437,11 +443,11 @@ fn city_select_columns() -> String {
                 (SELECT count(*) FROM network_facilities f
                  JOIN source_catalog fsc ON fsc.key = f.source_key
                   AND fsc.enabled AND fsc.license_status = 'approved'
-                 WHERE f.city_id = c.id AND f.active) AS facility_count,
+                 WHERE f.city_id = c.id AND f.active AND {facility_visible}) AS facility_count,
                 (SELECT count(*) FROM network_ixps ix
                  JOIN source_catalog isc ON isc.key = ix.source_key
                   AND isc.enabled AND isc.license_status = 'approved'
-                 WHERE ix.city_id = c.id AND ix.active) AS ixp_count,
+                 WHERE ix.city_id = c.id AND ix.active AND {ixp_visible}) AS ixp_count,
                 (SELECT count(*) FROM network_city_boundaries b
                  JOIN source_catalog bsc ON bsc.key = b.source_key
                   AND bsc.enabled AND bsc.license_status = 'approved'
@@ -449,7 +455,7 @@ fn city_select_columns() -> String {
                 (SELECT count(DISTINCT op.id) FROM network_operators op
                  JOIN source_catalog osc ON osc.key = op.source_key
                   AND osc.enabled AND osc.license_status = 'approved'
-                 WHERE op.active AND {CITY_OPERATOR_LINKED}) AS operator_count,
+                 WHERE op.active AND {operator_visible} AND {CITY_OPERATOR_LINKED}) AS operator_count,
                 (SELECT COALESCE(SUM(m.declared_speed_mbps), 0)::bigint
                  FROM network_ixps ix
                  JOIN source_catalog isc ON isc.key = ix.source_key
@@ -457,7 +463,7 @@ fn city_select_columns() -> String {
                  JOIN network_ixp_members m ON m.ixp_id = ix.id AND m.active
                  JOIN source_catalog msc ON msc.key = m.source_key
                   AND msc.enabled AND msc.license_status = 'approved'
-                 WHERE ix.city_id = c.id AND ix.active) AS declared_ixp_speed_mbps,
+                 WHERE ix.city_id = c.id AND ix.active AND {ixp_visible}) AS declared_ixp_speed_mbps,
                 (SELECT COALESCE(SUM(m.port_count), 0)::bigint
                  FROM network_ixps ix
                  JOIN source_catalog isc ON isc.key = ix.source_key
@@ -465,7 +471,7 @@ fn city_select_columns() -> String {
                  JOIN network_ixp_members m ON m.ixp_id = ix.id AND m.active
                  JOIN source_catalog msc ON msc.key = m.source_key
                   AND msc.enabled AND msc.license_status = 'approved'
-                 WHERE ix.city_id = c.id AND ix.active) AS declared_ixp_port_count,
+                 WHERE ix.city_id = c.id AND ix.active AND {ixp_visible}) AS declared_ixp_port_count,
                 ARRAY(
                     SELECT sk FROM (
                         SELECT c.source_key AS sk
@@ -478,20 +484,26 @@ fn city_select_columns() -> String {
                         SELECT f.source_key FROM network_facilities f
                         JOIN source_catalog fsc ON fsc.key = f.source_key
                          AND fsc.enabled AND fsc.license_status = 'approved'
-                        WHERE f.city_id = c.id AND f.active
+                        WHERE f.city_id = c.id AND f.active AND {facility_source_visible}
                         UNION
                         SELECT ix.source_key FROM network_ixps ix
                         JOIN source_catalog isc ON isc.key = ix.source_key
                          AND isc.enabled AND isc.license_status = 'approved'
-                        WHERE ix.city_id = c.id AND ix.active
+                        WHERE ix.city_id = c.id AND ix.active AND {ixp_source_visible}
                         UNION
                         SELECT op.source_key FROM network_operators op
                         JOIN source_catalog osc ON osc.key = op.source_key
                          AND osc.enabled AND osc.license_status = 'approved'
-                        WHERE op.active AND {CITY_OPERATOR_LINKED}
+                        WHERE op.active AND {operator_source_visible} AND {CITY_OPERATOR_LINKED}
                     ) source_union
                     ORDER BY sk
-                ) AS sources"
+                ) AS sources",
+        facility_visible = facility_visible,
+        ixp_visible = ixp_visible,
+        operator_visible = operator_visible,
+        facility_source_visible = facility_source_visible,
+        ixp_source_visible = ixp_source_visible,
+        operator_source_visible = operator_source_visible,
     )
 }
 
@@ -556,6 +568,8 @@ fn push_city_filters(query: &mut QueryBuilder<Postgres>, filters: &CityFilters) 
     }
 
     if let Some(bbox) = filters.bbox {
+        query.push(" AND NOT ");
+        query.push(approximate_clause("CITY", "c.id"));
         query.push(" AND ST_Intersects(c.location::geometry, ST_MakeEnvelope(");
         query.push_bind(bbox.min_lon);
         query.push(", ");

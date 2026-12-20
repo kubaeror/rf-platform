@@ -19,8 +19,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use chrono::Utc;
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 
+use super::network_curation::{approximate_clause, resolve_public_id, visible_clause};
 use super::query_error;
 use crate::error::ApiError;
 use crate::models::{
@@ -46,7 +47,9 @@ pub const MAX_ISOLATED_CITIES: usize = 50;
 
 const MAX_GRAPH_ROWS: i64 = 50_000;
 
-const CITIES_SQL: &str = r#"
+fn cities_sql() -> String {
+    format!(
+        r#"
     SELECT c.id, c.name, c.country_code::text AS country_code, c.source_key
     FROM network_cities c
     JOIN source_catalog sc ON sc.key = c.source_key
@@ -61,11 +64,17 @@ const CITIES_SQL: &str = r#"
          )
      )
     WHERE c.active
+      AND {}
     ORDER BY c.id ASC
     LIMIT $1
-"#;
+"#,
+        visible_clause("CITY", "c.id")
+    )
+}
 
-const LANDINGS_SQL: &str = r#"
+fn landings_sql() -> String {
+    format!(
+        r#"
     SELECT lp.id, lp.name,
            lp.country_code::text AS country_code,
            lp.external_country_code::text AS external_country_code,
@@ -83,11 +92,17 @@ const LANDINGS_SQL: &str = r#"
          )
      )
     WHERE lp.active
+      AND {}
     ORDER BY lp.id ASC
     LIMIT $1
-"#;
+"#,
+        visible_clause("LANDING", "lp.id")
+    )
+}
 
-const ROUTES_SQL: &str = r#"
+fn routes_sql() -> String {
+    format!(
+        r#"
     SELECT r.id, r.name
     FROM network_routes r
     JOIN source_catalog sc ON sc.key = r.source_key
@@ -102,11 +117,17 @@ const ROUTES_SQL: &str = r#"
          )
      )
     WHERE r.active
+      AND {}
     ORDER BY r.id ASC
     LIMIT $1
-"#;
+"#,
+        visible_clause("ROUTE", "r.id")
+    )
+}
 
-const ROUTE_LANDINGS_SQL: &str = r#"
+fn route_landings_sql() -> String {
+    format!(
+        r#"
     SELECT rl.route_id, rl.landing_id
     FROM network_route_landings rl
     JOIN network_routes r ON r.id = rl.route_id AND r.active
@@ -145,11 +166,19 @@ const ROUTE_LANDINGS_SQL: &str = r#"
          )
      )
     WHERE rl.active
+      AND {}
+      AND {}
     ORDER BY rl.route_id ASC, rl.landing_id ASC
     LIMIT $1
-"#;
+"#,
+        visible_clause("ROUTE", "r.id"),
+        visible_clause("LANDING", "lp.id")
+    )
+}
 
-const EDGES_SQL: &str = r#"
+fn edges_sql() -> String {
+    format!(
+        r#"
     SELECT s.id AS segment_id, s.route_id,
            r.name AS route_name, r.route_type,
            s.source_key AS segment_source_key,
@@ -162,7 +191,9 @@ const EDGES_SQL: &str = r#"
            s.from_country_code::text AS from_country_code,
            s.to_country_code::text AS to_country_code,
            s.geometry_kind, s.is_approximate,
-           ST_AsGeoJSON(ST_SimplifyPreserveTopology(s.geom, 0.005::float8))::json AS geometry
+           CASE WHEN {} THEN 'null'::json
+                ELSE ST_AsGeoJSON(ST_SimplifyPreserveTopology(s.geom, 0.005::float8))::json
+           END AS geometry
     FROM network_route_segments s
     JOIN network_routes r ON r.id = s.route_id AND r.active
     JOIN source_catalog rsc ON rsc.key = r.source_key
@@ -188,9 +219,14 @@ const EDGES_SQL: &str = r#"
          )
      )
     WHERE s.active
+      AND {}
     ORDER BY s.id ASC
     LIMIT $1
-"#;
+"#,
+        approximate_clause("ROUTE", "r.id"),
+        visible_clause("ROUTE", "r.id")
+    )
+}
 
 /// Validated path-search request parameters from the route layer.
 #[derive(Debug, Clone)]
@@ -389,27 +425,28 @@ fn resolve_endpoint(
 }
 
 async fn load_graph(pool: &PgPool) -> Result<Graph, ApiError> {
-    let city_rows = sqlx::query_as::<_, CityRow>(CITIES_SQL)
+    let city_rows = sqlx::query_as::<_, CityRow>(AssertSqlSafe(cities_sql()))
         .bind(MAX_GRAPH_ROWS)
         .fetch_all(pool)
         .await
         .map_err(|error| graph_error("network graph cities", error))?;
-    let landing_rows = sqlx::query_as::<_, LandingRow>(LANDINGS_SQL)
+    let landing_rows = sqlx::query_as::<_, LandingRow>(AssertSqlSafe(landings_sql()))
         .bind(MAX_GRAPH_ROWS)
         .fetch_all(pool)
         .await
         .map_err(|error| graph_error("network graph landings", error))?;
-    let route_rows = sqlx::query_as::<_, RouteRow>(ROUTES_SQL)
+    let route_rows = sqlx::query_as::<_, RouteRow>(AssertSqlSafe(routes_sql()))
         .bind(MAX_GRAPH_ROWS)
         .fetch_all(pool)
         .await
         .map_err(|error| graph_error("network graph routes", error))?;
-    let route_landing_rows = sqlx::query_as::<_, RouteLandingRow>(ROUTE_LANDINGS_SQL)
-        .bind(MAX_GRAPH_ROWS)
-        .fetch_all(pool)
-        .await
-        .map_err(|error| graph_error("network graph route landings", error))?;
-    let edge_rows = sqlx::query_as::<_, EdgeRow>(EDGES_SQL)
+    let route_landing_rows =
+        sqlx::query_as::<_, RouteLandingRow>(AssertSqlSafe(route_landings_sql()))
+            .bind(MAX_GRAPH_ROWS)
+            .fetch_all(pool)
+            .await
+            .map_err(|error| graph_error("network graph route landings", error))?;
+    let edge_rows = sqlx::query_as::<_, EdgeRow>(AssertSqlSafe(edges_sql()))
         .bind(MAX_GRAPH_ROWS)
         .fetch_all(pool)
         .await
@@ -800,32 +837,43 @@ pub async fn search_paths(
     request: &PathSearchRequest,
 ) -> Result<NetworkPathSearchResponse, ApiError> {
     let generated_at = Utc::now();
+    let from_city_id = resolve_public_id(pool, "CITY", request.from_city_id)
+        .await?
+        .unwrap_or(request.from_city_id);
+    let to_city_id = resolve_public_id(pool, "CITY", request.to_city_id)
+        .await?
+        .unwrap_or(request.to_city_id);
+    if from_city_id == to_city_id {
+        return Err(ApiError::bad_request(
+            "from_city_id and to_city_id must be different",
+        ));
+    }
     let graph = load_graph(pool).await?;
     if graph.gated() {
         return Ok(NetworkPathSearchResponse {
             generated_at,
             gated: true,
-            from_city_id: request.from_city_id,
-            to_city_id: request.to_city_id,
+            from_city_id,
+            to_city_id,
             max_hops: request.max_hops,
             logical_notice: PATH_LOGICAL_NOTICE.to_string(),
             paths: Vec::new(),
         });
     }
-    if !graph.cities.contains_key(&request.from_city_id) {
+    if !graph.cities.contains_key(&from_city_id) {
         return Err(ApiError::bad_request(
             "from_city_id must reference an active gated city",
         ));
     }
-    if !graph.cities.contains_key(&request.to_city_id) {
+    if !graph.cities.contains_key(&to_city_id) {
         return Err(ApiError::bad_request(
             "to_city_id must reference an active gated city",
         ));
     }
 
     let adjacency = build_adjacency(&graph, request);
-    let from = NodeKey::City(request.from_city_id);
-    let target = NodeKey::City(request.to_city_id);
+    let from = NodeKey::City(from_city_id);
+    let target = NodeKey::City(to_city_id);
     let mut state = SearchState {
         visited: HashSet::new(),
         stack: Vec::new(),
@@ -856,8 +904,8 @@ pub async fn search_paths(
     Ok(NetworkPathSearchResponse {
         generated_at,
         gated: false,
-        from_city_id: request.from_city_id,
-        to_city_id: request.to_city_id,
+        from_city_id,
+        to_city_id,
         max_hops: request.max_hops,
         logical_notice: PATH_LOGICAL_NOTICE.to_string(),
         paths,
@@ -1199,8 +1247,22 @@ pub async fn simulate_resilience(
     failure: &ResilienceFailure,
 ) -> Result<NetworkResilienceResponse, ApiError> {
     let generated_at = Utc::now();
+    let failure = match failure {
+        ResilienceFailure::City(id) => {
+            ResilienceFailure::City(resolve_public_id(pool, "CITY", *id).await?.unwrap_or(*id))
+        }
+        ResilienceFailure::Landing(id) => ResilienceFailure::Landing(
+            resolve_public_id(pool, "LANDING", *id)
+                .await?
+                .unwrap_or(*id),
+        ),
+        ResilienceFailure::Route(id) => {
+            ResilienceFailure::Route(resolve_public_id(pool, "ROUTE", *id).await?.unwrap_or(*id))
+        }
+        ResilienceFailure::Country(code) => ResilienceFailure::Country(code.clone()),
+    };
     let graph = load_graph(pool).await?;
-    let removed = resolve_removed(pool, &graph, failure).await?;
+    let removed = resolve_removed(pool, &graph, &failure).await?;
     if graph.gated() {
         return Ok(NetworkResilienceResponse {
             generated_at,
@@ -1213,7 +1275,7 @@ pub async fn simulate_resilience(
             logical_notice: RESILIENCE_LOGICAL_NOTICE.to_string(),
         });
     }
-    let outcome = simulate_graph(&graph, failure);
+    let outcome = simulate_graph(&graph, &failure);
     Ok(NetworkResilienceResponse {
         generated_at,
         gated: false,

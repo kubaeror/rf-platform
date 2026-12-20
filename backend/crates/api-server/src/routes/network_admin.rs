@@ -283,13 +283,28 @@ fn header_ascii(value: &str) -> String {
     out
 }
 
-fn csv_value(value: &Value) -> String {
+/// Neutralizes spreadsheet formula prefixes in untrusted text fields while
+/// leaving genuine JSON numbers/booleans untouched.
+fn neutralize_formula(value: &str) -> String {
+    let first = value.chars().next();
+    let first_non_ws = value.trim_start().chars().next();
+    let dangerous = first
+        .is_some_and(|character| matches!(character, '=' | '+' | '-' | '@' | '\t' | '\r'))
+        || first_non_ws.is_some_and(|character| matches!(character, '=' | '+' | '-' | '@'));
+    if dangerous {
+        format!("'{value}")
+    } else {
+        value.to_string()
+    }
+}
+
+fn csv_cell(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
-        Value::String(value) => value.clone(),
+        Value::String(value) => export::csv_field(&neutralize_formula(value)),
         Value::Bool(value) => value.to_string(),
         Value::Number(value) => value.to_string(),
-        other => other.to_string(),
+        other => export::csv_field(&neutralize_formula(&other.to_string())),
     }
 }
 
@@ -309,13 +324,11 @@ fn render_csv(payload: &ExportPayload) -> String {
             .columns
             .iter()
             .map(|column| {
-                let value = row
-                    .properties
+                row.properties
                     .iter()
                     .find(|(name, _)| name == column)
-                    .map(|(_, value)| csv_value(value))
-                    .unwrap_or_default();
-                export::csv_field(&value)
+                    .map(|(_, value)| csv_cell(value))
+                    .unwrap_or_default()
             })
             .collect::<Vec<_>>()
             .join(",");
@@ -412,21 +425,15 @@ async fn export_network(
         HeaderName::from_static("x-content-type-options"),
         HeaderValue::from_static("nosniff"),
     );
-    let sources = payload.source_keys.join(",");
+    let sources = neutralize_formula(&payload.source_keys.join(","));
+    let license = neutralize_formula(payload.license.as_deref().unwrap_or(""));
+    let attribution = neutralize_formula(payload.attribution.as_deref().unwrap_or(""));
+    let terms_url = neutralize_formula(payload.terms_url.as_deref().unwrap_or(""));
     for (name, value) in [
-        (
-            "x-rf-network-license",
-            payload.license.as_deref().unwrap_or(""),
-        ),
-        (
-            "x-rf-network-attribution",
-            payload.attribution.as_deref().unwrap_or(""),
-        ),
+        ("x-rf-network-license", license.as_str()),
+        ("x-rf-network-attribution", attribution.as_str()),
         ("x-rf-network-sources", sources.as_str()),
-        (
-            "x-rf-network-terms-url",
-            payload.terms_url.as_deref().unwrap_or(""),
-        ),
+        ("x-rf-network-terms-url", terms_url.as_str()),
     ] {
         let (header_name, header_value) = header_value(name, value)?;
         headers.insert(header_name, header_value);

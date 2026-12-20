@@ -1402,3 +1402,984 @@ async fn favorites_support_network_entity_types_with_isolation_and_validation(po
         .expect("count favorites");
     assert_eq!(count, (network_types.len() - 1) as i64);
 }
+
+async fn deactivate_rule(pool: &PgPool, id: i64) {
+    sqlx::query("UPDATE network_curation_rules SET active = false WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await
+        .expect("deactivate rule");
+}
+
+fn favorite_item<'a>(body: &'a Value, entity_type: &str, entity_key: &str) -> Option<&'a Value> {
+    body["items"]
+        .as_array()?
+        .iter()
+        .find(|item| item["entity_type"] == entity_type && item["entity_key"] == entity_key)
+}
+
+fn response_contains_id(body: &Value, id: i64) -> bool {
+    body["items"]
+        .as_array()
+        .map(|items| items.iter().any(|item| item["id"].as_i64() == Some(id)))
+        .unwrap_or(false)
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn city_bbox_filter_hides_approximate_city_and_restores(pool: PgPool) {
+    let fixture = seed(&pool).await;
+    let (state, app, jar) = logged_in(
+        &pool,
+        ADMIN_IP,
+        "network-bbox-curation",
+        "admin password 123",
+    )
+    .await;
+    let bbox_uri = "/api/infra/v1/network/cities?bbox=21.008,52.225,21.016,52.234";
+    let baseline = get_json(&app, bbox_uri, &jar, ADMIN_IP).await;
+    assert!(
+        response_contains_id(&baseline, fixture.pl_city),
+        "baseline bbox should include Warszawa: {baseline}"
+    );
+
+    let rule_id = insert_rule(
+        &state.db,
+        "APPROXIMATE",
+        "CITY",
+        Some(fixture.pl_city),
+        None,
+        None,
+        "SECRET_APPROX_REASON",
+    )
+    .await;
+    let hidden = get_json(&app, bbox_uri, &jar, ADMIN_IP).await;
+    assert!(
+        !response_contains_id(&hidden, fixture.pl_city),
+        "approximate city must not be locatable via bbox: {hidden}"
+    );
+    assert!(!hidden.to_string().contains("SECRET_APPROX_REASON"));
+
+    deactivate_rule(&state.db, rule_id).await;
+    let restored = get_json(&app, bbox_uri, &jar, ADMIN_IP).await;
+    assert!(response_contains_id(&restored, fixture.pl_city));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn graph_api_applies_route_city_and_landing_curation_and_restores(pool: PgPool) {
+    let fixture = seed(&pool).await;
+    let (state, app, jar) = logged_in(
+        &pool,
+        ADMIN_IP,
+        "network-graph-curation",
+        "admin password 123",
+    )
+    .await;
+    let paths_uri = format!(
+        "/api/infra/v1/network/graph/paths?from_city_id={}&to_city_id={}",
+        fixture.pl_city, fixture.de_city
+    );
+    let route_failure_uri =
+        |id: i64| format!("/api/infra/v1/network/graph/resilience?fail_route_id={id}");
+    let city_failure_uri =
+        |id: i64| format!("/api/infra/v1/network/graph/resilience?fail_city_id={id}");
+    let landing_failure_uri =
+        |id: i64| format!("/api/infra/v1/network/graph/resilience?fail_landing_id={id}");
+
+    let baseline = get_json(&app, &paths_uri, &jar, ADMIN_IP).await;
+    let baseline_paths = baseline["paths"].as_array().expect("paths");
+    assert!(!baseline_paths.is_empty(), "{baseline}");
+    assert!(baseline_paths.iter().any(|path| {
+        path["segments"]
+            .as_array()
+            .expect("segments")
+            .iter()
+            .any(|segment| {
+                segment["route_id"] == fixture.route_a && segment["geometry"].is_object()
+            })
+    }));
+
+    // APPROXIMATE route hides exact geometry in path segments.
+    let approx_route = insert_rule(
+        &state.db,
+        "APPROXIMATE",
+        "ROUTE",
+        Some(fixture.route_target),
+        None,
+        None,
+        "route approx",
+    )
+    .await;
+    let approx_paths = get_json(&app, &paths_uri, &jar, ADMIN_IP).await;
+    let approx_segments: Vec<&Value> = approx_paths["paths"]
+        .as_array()
+        .expect("paths")
+        .iter()
+        .flat_map(|path| path["segments"].as_array().expect("segments"))
+        .filter(|segment| segment["route_id"] == fixture.route_target)
+        .collect();
+    assert!(!approx_segments.is_empty(), "{approx_paths}");
+    assert!(
+        approx_segments
+            .iter()
+            .all(|segment| segment["geometry"] == Value::Null),
+        "approximate route must return null geometry: {approx_paths}"
+    );
+    deactivate_rule(&state.db, approx_route).await;
+
+    // SUPPRESS route removes it from paths and resilience lookup.
+    let suppress_route = insert_rule(
+        &state.db,
+        "SUPPRESS",
+        "ROUTE",
+        Some(fixture.route_b),
+        None,
+        None,
+        "route suppress",
+    )
+    .await;
+    let suppressed_paths = get_json(&app, &paths_uri, &jar, ADMIN_IP).await;
+    let raw = suppressed_paths.to_string();
+    assert!(!raw.contains("North Fiber A"), "{raw}");
+    assert!(
+        suppressed_paths["paths"]
+            .as_array()
+            .expect("paths")
+            .iter()
+            .flat_map(|path| path["segments"].as_array().expect("segments"))
+            .all(|segment| segment["route_id"] != fixture.route_b)
+    );
+    let (status, _) = get_error(&app, &route_failure_uri(fixture.route_b), &jar, ADMIN_IP).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    deactivate_rule(&state.db, suppress_route).await;
+
+    // MERGE route redirects source id/name to target values.
+    let merge_route = insert_rule(
+        &state.db,
+        "MERGE",
+        "ROUTE",
+        Some(fixture.route_a),
+        Some(fixture.route_target),
+        None,
+        "route merge",
+    )
+    .await;
+    let merged_paths = get_json(&app, &paths_uri, &jar, ADMIN_IP).await;
+    let merged_segments: Vec<&Value> = merged_paths["paths"]
+        .as_array()
+        .expect("paths")
+        .iter()
+        .flat_map(|path| path["segments"].as_array().expect("segments"))
+        .collect();
+    assert!(
+        merged_segments
+            .iter()
+            .all(|segment| segment["route_id"] != fixture.route_a
+                && segment["route_name"] != "North Fiber, \"A\""),
+        "{merged_paths}"
+    );
+    assert!(
+        merged_segments
+            .iter()
+            .any(|segment| segment["route_name"] == "Target Fiber"),
+        "{merged_paths}"
+    );
+    let merged_failure = get_json(&app, &route_failure_uri(fixture.route_a), &jar, ADMIN_IP).await;
+    assert_eq!(
+        merged_failure["removed"]["id_code"],
+        fixture.route_target.to_string()
+    );
+    assert_eq!(merged_failure["removed"]["name"], "Target Fiber");
+    deactivate_rule(&state.db, merge_route).await;
+
+    // SUPPRESS city excludes it from graph endpoints.
+    let suppress_city = insert_rule(
+        &state.db,
+        "SUPPRESS",
+        "CITY",
+        Some(fixture.de_city),
+        None,
+        None,
+        "city suppress",
+    )
+    .await;
+    let (status, _) = get_error(&app, &paths_uri, &jar, ADMIN_IP).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = get_error(&app, &city_failure_uri(fixture.de_city), &jar, ADMIN_IP).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    deactivate_rule(&state.db, suppress_city).await;
+
+    // MERGE city resolves resilience target values.
+    let merge_city = insert_rule(
+        &state.db,
+        "MERGE",
+        "CITY",
+        Some(fixture.pl_city),
+        Some(fixture.de_city),
+        None,
+        "city merge",
+    )
+    .await;
+    let merged_city_failure =
+        get_json(&app, &city_failure_uri(fixture.pl_city), &jar, ADMIN_IP).await;
+    assert_eq!(
+        merged_city_failure["removed"]["id_code"],
+        fixture.de_city.to_string()
+    );
+    assert_eq!(merged_city_failure["removed"]["name"], "Berlin");
+    deactivate_rule(&state.db, merge_city).await;
+
+    // SUPPRESS / MERGE landing and APPROXIMATE city behave consistently.
+    let suppress_landing = insert_rule(
+        &state.db,
+        "SUPPRESS",
+        "LANDING",
+        Some(fixture.landing_a),
+        None,
+        None,
+        "landing suppress",
+    )
+    .await;
+    let (status, _) = get_error(
+        &app,
+        &landing_failure_uri(fixture.landing_a),
+        &jar,
+        ADMIN_IP,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    deactivate_rule(&state.db, suppress_landing).await;
+
+    let merge_landing = insert_rule(
+        &state.db,
+        "MERGE",
+        "LANDING",
+        Some(fixture.landing_a),
+        Some(fixture.landing_target),
+        None,
+        "landing merge",
+    )
+    .await;
+    let merged_landing_failure = get_json(
+        &app,
+        &landing_failure_uri(fixture.landing_a),
+        &jar,
+        ADMIN_IP,
+    )
+    .await;
+    assert_eq!(
+        merged_landing_failure["removed"]["id_code"],
+        fixture.landing_target.to_string()
+    );
+    assert_eq!(merged_landing_failure["removed"]["name"], "Landing Target");
+    deactivate_rule(&state.db, merge_landing).await;
+
+    let approx_city = insert_rule(
+        &state.db,
+        "APPROXIMATE",
+        "CITY",
+        Some(fixture.pl_city),
+        None,
+        None,
+        "city approx",
+    )
+    .await;
+    let approx_city_paths = get_json(&app, &paths_uri, &jar, ADMIN_IP).await;
+    assert!(
+        !approx_city_paths["paths"]
+            .as_array()
+            .expect("paths")
+            .is_empty(),
+        "approximate city still participates in logical paths"
+    );
+    deactivate_rule(&state.db, approx_city).await;
+
+    // Restored baseline after deactivating all rules.
+    let restored = get_json(&app, &paths_uri, &jar, ADMIN_IP).await;
+    assert!(
+        restored["paths"]
+            .as_array()
+            .expect("paths")
+            .iter()
+            .any(|path| {
+                path["segments"]
+                    .as_array()
+                    .expect("segments")
+                    .iter()
+                    .any(|segment| {
+                        segment["route_id"] == fixture.route_a && segment["geometry"].is_object()
+                    })
+            })
+    );
+    let restored_failure =
+        get_json(&app, &route_failure_uri(fixture.route_a), &jar, ADMIN_IP).await;
+    assert_eq!(
+        restored_failure["removed"]["id_code"],
+        fixture.route_a.to_string()
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn outages_and_bandwidth_apply_city_and_ixp_curation(pool: PgPool) {
+    let fixture = seed(&pool).await;
+    let (state, app, jar) = logged_in(
+        &pool,
+        ADMIN_IP,
+        "network-outage-curation",
+        "admin password 123",
+    )
+    .await;
+
+    sqlx::query(
+        "UPDATE source_catalog
+         SET enabled = true, license_status = 'approved', consent_required = false
+         WHERE key IN ('CLOUDFLARE_RADAR', 'PCH_IXP_DIRECTORY', 'MLAB_NDT', 'PEERINGDB')",
+    )
+    .execute(&state.db)
+    .await
+    .expect("enable outage/bandwidth sources");
+
+    let outage_id: i64 = sqlx::query_scalar(
+        "INSERT INTO network_outage_events (
+             source_key, external_id, title, scope, country_code, city_id, ixp_id,
+             severity, detected_at, active
+         ) VALUES (
+             'CLOUDFLARE_RADAR', 'test:curation:outage', 'Curation outage',
+             'COUNTRY', 'PL', $1, $2, 'HIGH', now() - interval '1 hour', true
+         ) RETURNING id",
+    )
+    .bind(fixture.pl_city)
+    .bind(fixture.ixp_a)
+    .fetch_one(&state.db)
+    .await
+    .expect("insert curation outage");
+
+    sqlx::query(
+        "INSERT INTO network_ixp_traffic_samples (
+             source_key, ixp_id, ixp_external_id, metric, period_start, period_end,
+             value, sample_kind, active
+         ) VALUES (
+             'PCH_IXP_DIRECTORY', $1, 'test:ixp:a', 'TRAFFIC_GBPS_AVG',
+             current_date - 1, current_date, 123.456, 'PUBLIC_STATS', true
+         )",
+    )
+    .bind(fixture.ixp_a)
+    .execute(&state.db)
+    .await
+    .expect("insert curation ixp sample");
+
+    sqlx::query(
+        "INSERT INTO network_performance_samples (
+             source_key, country_code, city_id, city_name, operator_id,
+             operator_key, operator_name, network_kind, period_start,
+             period_end, sample_count, median_download_mbps, active
+         ) VALUES (
+             'MLAB_NDT', 'PL', $1, 'Warszawa', $2, 'asn:64500',
+             'Operator Alpha', 'ALL', current_date - 30, current_date,
+             200, 100.0, true
+         )",
+    )
+    .bind(fixture.pl_city)
+    .bind(fixture.operator_a)
+    .execute(&state.db)
+    .await
+    .expect("insert curation performance sample");
+
+    let outage_uri = "/api/infra/v1/network/outages";
+    let analytics_uri = "/api/v1/analytics/network/outages";
+    let ixp_traffic_uri = "/api/v1/analytics/network/ixp-traffic";
+    let bandwidth_uri = "/api/v1/analytics/network/bandwidth?country=PL";
+
+    let find_outage = |body: &Value| -> Value {
+        body["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .find(|item| item["id"] == outage_id)
+            .unwrap_or_else(|| panic!("missing outage {outage_id}: {body}"))
+            .clone()
+    };
+    let find_analytics_outage = |body: &Value| -> Value {
+        body["outages"]
+            .as_array()
+            .expect("outages")
+            .iter()
+            .find(|item| item["id"] == outage_id)
+            .unwrap_or_else(|| panic!("missing analytic outage {outage_id}: {body}"))
+            .clone()
+    };
+    let find_sample = |body: &Value, key: &str| -> Value {
+        body[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("missing samples array {key}: {body}"))
+            .iter()
+            .find(|sample| sample["ixp_external_id"] == "test:ixp:a")
+            .unwrap_or_else(|| panic!("missing sample: {body}"))
+            .clone()
+    };
+
+    // Baseline relations are visible.
+    let baseline_outage = find_outage(&get_json(&app, outage_uri, &jar, ADMIN_IP).await);
+    assert_eq!(baseline_outage["city_id"], fixture.pl_city);
+    assert_eq!(baseline_outage["city_name"], "Warszawa");
+    assert_eq!(baseline_outage["ixp_id"], fixture.ixp_a);
+    let baseline_analytics = get_json(&app, analytics_uri, &jar, ADMIN_IP).await;
+    let analytic_outage = find_analytics_outage(&baseline_analytics);
+    assert_eq!(analytic_outage["city_name"], "Warszawa");
+    assert_eq!(analytic_outage["ixp_id"], fixture.ixp_a);
+    let baseline_analytics_sample = find_sample(&baseline_analytics, "ixp_samples");
+    assert_eq!(baseline_analytics_sample["ixp_id"], fixture.ixp_a);
+    assert_eq!(baseline_analytics_sample["ixp_name"], "IXP Alpha");
+    let baseline_traffic_sample = find_sample(
+        &get_json(&app, ixp_traffic_uri, &jar, ADMIN_IP).await,
+        "samples",
+    );
+    assert_eq!(baseline_traffic_sample["ixp_name"], "IXP Alpha");
+
+    // SUPPRESS city and IXP hides names/relations.
+    let suppress_city = insert_rule(
+        &state.db,
+        "SUPPRESS",
+        "CITY",
+        Some(fixture.pl_city),
+        None,
+        None,
+        "outage city suppress",
+    )
+    .await;
+    let suppress_ixp = insert_rule(
+        &state.db,
+        "SUPPRESS",
+        "IXP",
+        Some(fixture.ixp_a),
+        None,
+        None,
+        "outage ixp suppress",
+    )
+    .await;
+    let suppressed_outage = find_outage(&get_json(&app, outage_uri, &jar, ADMIN_IP).await);
+    assert_eq!(suppressed_outage["city_id"], Value::Null);
+    assert_eq!(suppressed_outage["city_name"], Value::Null);
+    assert_eq!(suppressed_outage["ixp_id"], Value::Null);
+    let suppressed_analytics = get_json(&app, analytics_uri, &jar, ADMIN_IP).await;
+    let suppressed_analytic_outage = find_analytics_outage(&suppressed_analytics);
+    assert_eq!(suppressed_analytic_outage["city_name"], Value::Null);
+    assert_eq!(suppressed_analytic_outage["ixp_id"], Value::Null);
+    let suppressed_analytic_sample = find_sample(&suppressed_analytics, "ixp_samples");
+    assert_eq!(suppressed_analytic_sample["ixp_id"], Value::Null);
+    assert_eq!(suppressed_analytic_sample["ixp_name"], Value::Null);
+    let suppressed_traffic = get_json(&app, ixp_traffic_uri, &jar, ADMIN_IP).await;
+    let suppressed_traffic_sample = find_sample(&suppressed_traffic, "samples");
+    assert_eq!(suppressed_traffic_sample["ixp_name"], Value::Null);
+    assert_eq!(suppressed_traffic_sample["ixp_id"], Value::Null);
+    assert!(!suppressed_analytics.to_string().contains("Warszawa"));
+    assert!(!suppressed_analytics.to_string().contains("IXP Alpha"));
+    deactivate_rule(&state.db, suppress_city).await;
+    deactivate_rule(&state.db, suppress_ixp).await;
+
+    // Bandwidth: IXP/city/operator suppression and merge resolution.
+    let bandwidth = get_json(&app, bandwidth_uri, &jar, ADMIN_IP).await;
+    assert_eq!(bandwidth["declared_ixp"]["ixp_count"], 1);
+    assert_eq!(
+        bandwidth["declared_ixp"]["top_ixps"][0]["name"],
+        "IXP Alpha"
+    );
+    assert_eq!(
+        bandwidth["declared_ixp"]["top_ixps"][0]["city_name"],
+        "Warszawa"
+    );
+    assert_eq!(bandwidth["measured"][0]["city_name"], "Warszawa");
+    assert_eq!(bandwidth["measured"][0]["operator_name"], "Operator Alpha");
+
+    let suppress_band_city = insert_rule(
+        &state.db,
+        "SUPPRESS",
+        "CITY",
+        Some(fixture.pl_city),
+        None,
+        None,
+        "bandwidth city suppress",
+    )
+    .await;
+    let suppress_band_operator = insert_rule(
+        &state.db,
+        "SUPPRESS",
+        "OPERATOR",
+        Some(fixture.operator_a),
+        None,
+        None,
+        "bandwidth operator suppress",
+    )
+    .await;
+    let suppressed_bandwidth = get_json(&app, bandwidth_uri, &jar, ADMIN_IP).await;
+    assert_eq!(
+        suppressed_bandwidth["declared_ixp"]["top_ixps"][0]["city_name"],
+        Value::Null
+    );
+    assert_eq!(suppressed_bandwidth["measured"][0]["city_id"], Value::Null);
+    assert_eq!(
+        suppressed_bandwidth["measured"][0]["city_name"],
+        Value::Null
+    );
+    assert_eq!(
+        suppressed_bandwidth["measured"][0]["operator_id"],
+        Value::Null
+    );
+    assert_eq!(
+        suppressed_bandwidth["measured"][0]["operator_name"],
+        Value::Null
+    );
+    let suppress_band_ixp = insert_rule(
+        &state.db,
+        "SUPPRESS",
+        "IXP",
+        Some(fixture.ixp_a),
+        None,
+        None,
+        "bandwidth ixp suppress",
+    )
+    .await;
+    let suppressed_ixp_bandwidth = get_json(&app, bandwidth_uri, &jar, ADMIN_IP).await;
+    assert_eq!(suppressed_ixp_bandwidth["declared_ixp"]["ixp_count"], 0);
+    assert_eq!(
+        suppressed_ixp_bandwidth["declared_ixp"]["top_ixps"],
+        json!([])
+    );
+    deactivate_rule(&state.db, suppress_band_city).await;
+    deactivate_rule(&state.db, suppress_band_operator).await;
+    deactivate_rule(&state.db, suppress_band_ixp).await;
+
+    let merge_band_city = insert_rule(
+        &state.db,
+        "MERGE",
+        "CITY",
+        Some(fixture.pl_city),
+        Some(fixture.de_city),
+        None,
+        "bandwidth city merge",
+    )
+    .await;
+    let merge_band_operator = insert_rule(
+        &state.db,
+        "MERGE",
+        "OPERATOR",
+        Some(fixture.operator_a),
+        Some(fixture.operator_target),
+        None,
+        "bandwidth operator merge",
+    )
+    .await;
+    let merged_bandwidth = get_json(&app, bandwidth_uri, &jar, ADMIN_IP).await;
+    assert_eq!(
+        merged_bandwidth["declared_ixp"]["top_ixps"][0]["city_name"],
+        "Berlin"
+    );
+    assert_eq!(merged_bandwidth["measured"][0]["city_id"], fixture.de_city);
+    assert_eq!(merged_bandwidth["measured"][0]["city_name"], "Berlin");
+    assert_eq!(
+        merged_bandwidth["measured"][0]["operator_id"],
+        fixture.operator_target
+    );
+    assert_eq!(
+        merged_bandwidth["measured"][0]["operator_name"],
+        "Operator Target"
+    );
+    deactivate_rule(&state.db, merge_band_city).await;
+    deactivate_rule(&state.db, merge_band_operator).await;
+
+    // Outage merge resolves target city/IXP relations.
+    let merge_outage_city = insert_rule(
+        &state.db,
+        "MERGE",
+        "CITY",
+        Some(fixture.pl_city),
+        Some(fixture.de_city),
+        None,
+        "outage city merge",
+    )
+    .await;
+    let merge_outage_ixp = insert_rule(
+        &state.db,
+        "MERGE",
+        "IXP",
+        Some(fixture.ixp_a),
+        Some(fixture.ixp_target),
+        None,
+        "outage ixp merge",
+    )
+    .await;
+    let merged_outage = find_outage(&get_json(&app, outage_uri, &jar, ADMIN_IP).await);
+    assert_eq!(merged_outage["city_id"], fixture.de_city);
+    assert_eq!(merged_outage["city_name"], "Berlin");
+    assert_eq!(merged_outage["ixp_id"], fixture.ixp_target);
+    let merged_analytics = get_json(&app, analytics_uri, &jar, ADMIN_IP).await;
+    let merged_sample = find_sample(&merged_analytics, "ixp_samples");
+    assert_eq!(merged_sample["ixp_id"], fixture.ixp_target);
+    assert_eq!(merged_sample["ixp_name"], "IXP Target");
+    deactivate_rule(&state.db, merge_outage_city).await;
+    deactivate_rule(&state.db, merge_outage_ixp).await;
+
+    let restored_outage = find_outage(&get_json(&app, outage_uri, &jar, ADMIN_IP).await);
+    assert_eq!(restored_outage["city_name"], "Warszawa");
+    assert_eq!(restored_outage["ixp_id"], fixture.ixp_a);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn routing_prefix_peering_and_analytics_apply_asn_curation(pool: PgPool) {
+    let fixture = seed(&pool).await;
+    let (state, app, jar) = logged_in(
+        &pool,
+        ADMIN_IP,
+        "network-routing-curation",
+        "admin password 123",
+    )
+    .await;
+
+    sqlx::query(
+        "INSERT INTO network_prefixes (
+             prefix, af, origin_asn, origin_asn_id, rpki_status, source_key,
+             observed_at, active
+         ) VALUES
+             ('198.51.101.0/24', 4, 64500, $1, 'UNKNOWN', 'ROUTEVIEWS', '2026-01-01', true),
+             ('198.51.102.0/24', 4, 64501, $2, 'UNKNOWN', 'ROUTEVIEWS', '2026-01-02', true)",
+    )
+    .bind(fixture.asn_a)
+    .bind(fixture.asn_target)
+    .execute(&state.db)
+    .await
+    .expect("insert prefixes");
+
+    sqlx::query(
+        "INSERT INTO network_peering_edges (
+             from_asn_id, to_asn_id, relationship, source_key, observed_at,
+             collectors_count, active
+         ) VALUES ($1, $2, 'UPSTREAM', 'ROUTEVIEWS', '2026-01-03', 2, true)",
+    )
+    .bind(fixture.asn_a)
+    .bind(fixture.asn_target)
+    .execute(&state.db)
+    .await
+    .expect("insert peering edge");
+
+    let prefixes_uri = "/api/infra/v1/network/prefixes";
+    let peering_uri = "/api/infra/v1/network/peering";
+    let analytics_uri = "/api/v1/analytics/network/routing";
+
+    let prefix_item = |body: &Value, prefix: &str| -> Value {
+        body["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .find(|item| item["prefix"] == prefix)
+            .unwrap_or_else(|| panic!("missing prefix {prefix}: {body}"))
+            .clone()
+    };
+    let baseline_prefix = prefix_item(
+        &get_json(&app, prefixes_uri, &jar, ADMIN_IP).await,
+        "198.51.101.0/24",
+    );
+    assert_eq!(baseline_prefix["origin_name"], "Operator Alpha ASN");
+    let baseline_peering = get_json(&app, peering_uri, &jar, ADMIN_IP).await;
+    assert_eq!(baseline_peering["total"], 1);
+    assert_eq!(
+        baseline_peering["items"][0]["from_name"],
+        "Operator Alpha ASN"
+    );
+    let baseline_analytics = get_json(&app, analytics_uri, &jar, ADMIN_IP).await;
+    assert_eq!(baseline_analytics["totals"]["asns"], 2);
+    assert_eq!(baseline_analytics["totals"]["edges"], 1);
+
+    let suppress_asn = insert_rule(
+        &state.db,
+        "SUPPRESS",
+        "ASN",
+        Some(fixture.asn_a),
+        None,
+        None,
+        "asn suppress",
+    )
+    .await;
+    let suppressed_prefix = prefix_item(
+        &get_json(&app, prefixes_uri, &jar, ADMIN_IP).await,
+        "198.51.101.0/24",
+    );
+    assert_eq!(suppressed_prefix["origin_name"], Value::Null);
+    let suppressed_peering = get_json(&app, peering_uri, &jar, ADMIN_IP).await;
+    assert_eq!(suppressed_peering["total"], 0);
+    assert!(
+        !suppressed_peering
+            .to_string()
+            .contains("Operator Alpha ASN")
+    );
+    let suppressed_analytics = get_json(&app, analytics_uri, &jar, ADMIN_IP).await;
+    assert_eq!(suppressed_analytics["totals"]["asns"], 1);
+    assert_eq!(suppressed_analytics["totals"]["edges"], 0);
+    assert_eq!(suppressed_analytics["totals"]["peering_edges"], 0);
+    deactivate_rule(&state.db, suppress_asn).await;
+
+    let merge_asn = insert_rule(
+        &state.db,
+        "MERGE",
+        "ASN",
+        Some(fixture.asn_a),
+        Some(fixture.asn_target),
+        None,
+        "asn merge",
+    )
+    .await;
+    let merged_prefix = prefix_item(
+        &get_json(&app, prefixes_uri, &jar, ADMIN_IP).await,
+        "198.51.101.0/24",
+    );
+    assert_eq!(merged_prefix["origin_name"], "Operator Target ASN");
+    assert_eq!(merged_prefix["origin_asn"], 64501);
+    let merged_asns = get_json(&app, "/api/infra/v1/network/asns", &jar, ADMIN_IP).await;
+    let asns: Vec<i64> = merged_asns["items"]
+        .as_array()
+        .expect("asns")
+        .iter()
+        .map(|item| item["asn"].as_i64().expect("asn"))
+        .collect();
+    assert_eq!(asns, vec![64501]);
+    let merged_analytics = get_json(&app, analytics_uri, &jar, ADMIN_IP).await;
+    assert_eq!(merged_analytics["totals"]["asns"], 1);
+    deactivate_rule(&state.db, merge_asn).await;
+
+    let restored_prefix = prefix_item(
+        &get_json(&app, prefixes_uri, &jar, ADMIN_IP).await,
+        "198.51.101.0/24",
+    );
+    assert_eq!(restored_prefix["origin_name"], "Operator Alpha ASN");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn analytics_totals_exclude_suppressed_and_merged_entities(pool: PgPool) {
+    let fixture = seed(&pool).await;
+    let (state, app, jar) = logged_in(
+        &pool,
+        ADMIN_IP,
+        "network-analytics-curation",
+        "admin password 123",
+    )
+    .await;
+
+    let baseline = get_json(&app, "/api/v1/analytics/network", &jar, ADMIN_IP).await;
+    assert_eq!(baseline["totals"]["cities"], 3);
+    assert_eq!(baseline["totals"]["facilities"], 3);
+    assert_eq!(baseline["totals"]["ixps"], 2);
+    assert_eq!(baseline["totals"]["operators"], 2);
+    assert_eq!(baseline["totals"]["ixp_members"], 1);
+    assert_eq!(baseline["totals"]["declared_ixp_speed_mbps"], 100000);
+    let baseline_backbone =
+        get_json(&app, "/api/v1/analytics/network/backbone", &jar, ADMIN_IP).await;
+    assert_eq!(baseline_backbone["totals"]["routes"], 3);
+    assert_eq!(baseline_backbone["totals"]["landing_points"], 2);
+    assert_eq!(baseline_backbone["totals"]["segments"], 3);
+
+    let mut rule_ids = Vec::new();
+    for (entity_type, id) in [
+        ("CITY", fixture.dup_city),
+        ("FACILITY", fixture.facility_a),
+        ("IXP", fixture.ixp_a),
+        ("OPERATOR", fixture.operator_a),
+        ("ROUTE", fixture.route_a),
+        ("LANDING", fixture.landing_a),
+    ] {
+        rule_ids.push(
+            insert_rule(
+                &state.db,
+                "SUPPRESS",
+                entity_type,
+                Some(id),
+                None,
+                None,
+                "analytics suppress",
+            )
+            .await,
+        );
+    }
+
+    let suppressed = get_json(&app, "/api/v1/analytics/network", &jar, ADMIN_IP).await;
+    assert_eq!(suppressed["totals"]["cities"], 2);
+    assert_eq!(suppressed["totals"]["facilities"], 2);
+    assert_eq!(suppressed["totals"]["ixps"], 1);
+    assert_eq!(suppressed["totals"]["operators"], 1);
+    assert_eq!(suppressed["totals"]["ixp_members"], 0);
+    assert_eq!(suppressed["totals"]["declared_ixp_speed_mbps"], 0);
+    assert!(
+        !suppressed["top_cities"]
+            .as_array()
+            .expect("top cities")
+            .iter()
+            .any(|city| city["id"] == fixture.dup_city)
+    );
+    let pl_country = suppressed["by_country"]
+        .as_array()
+        .expect("by_country")
+        .iter()
+        .find(|row| row["country_code"] == "PL")
+        .expect("PL row");
+    assert_eq!(pl_country["cities"], 1);
+    assert_eq!(pl_country["facilities"], 2);
+    assert_eq!(pl_country["ixps"], 1);
+    assert_eq!(pl_country["operators"], 1);
+
+    let suppressed_backbone =
+        get_json(&app, "/api/v1/analytics/network/backbone", &jar, ADMIN_IP).await;
+    assert_eq!(suppressed_backbone["totals"]["routes"], 2);
+    assert_eq!(suppressed_backbone["totals"]["landing_points"], 1);
+    assert_eq!(suppressed_backbone["totals"]["segments"], 2);
+
+    for id in rule_ids {
+        deactivate_rule(&state.db, id).await;
+    }
+    let restored = get_json(&app, "/api/v1/analytics/network", &jar, ADMIN_IP).await;
+    assert_eq!(restored["totals"]["cities"], 3);
+    assert_eq!(restored["totals"]["facilities"], 3);
+    assert_eq!(restored["totals"]["ixps"], 2);
+    assert_eq!(restored["totals"]["operators"], 2);
+    let restored_backbone =
+        get_json(&app, "/api/v1/analytics/network/backbone", &jar, ADMIN_IP).await;
+    assert_eq!(restored_backbone["totals"]["routes"], 3);
+    assert_eq!(restored_backbone["totals"]["landing_points"], 2);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn favorites_apply_curation_and_source_gating_to_add_and_projection(pool: PgPool) {
+    let fixture = seed(&pool).await;
+    let (state, app, jar, _) = logged_in_user(
+        &pool,
+        USER_IP,
+        "network-fav-gate-user",
+        "favorite gate password",
+    )
+    .await;
+
+    let facility_uri = format!(
+        "/api/v1/me/favorites/NETWORK_FACILITY/{}",
+        fixture.facility_a
+    );
+    let route_uri = format!("/api/v1/me/favorites/NETWORK_ROUTE/{}", fixture.route_a);
+    let route_b_uri = format!("/api/v1/me/favorites/NETWORK_ROUTE/{}", fixture.route_b);
+    let response = send_json(&app, Method::PUT, &facility_uri, &jar, USER_IP, true, None).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let response = send_json(&app, Method::PUT, &route_uri, &jar, USER_IP, true, None).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+
+    let suppress_id = insert_rule(
+        &state.db,
+        "SUPPRESS",
+        "FACILITY",
+        Some(fixture.facility_a),
+        None,
+        None,
+        "fav suppress",
+    )
+    .await;
+    let blocked = send_json(&app, Method::PUT, &facility_uri, &jar, USER_IP, true, None).await;
+    assert_eq!(blocked.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        body_json(blocked).await["error"]["code"],
+        "favorite_entity_not_found"
+    );
+    let list = get_json(
+        &app,
+        "/api/v1/me/favorites?entity_type=NETWORK_FACILITY",
+        &jar,
+        USER_IP,
+    )
+    .await;
+    let item = favorite_item(&list, "NETWORK_FACILITY", &fixture.facility_a.to_string())
+        .expect("stale favorite row remains");
+    assert_eq!(item["available"], false);
+    assert_eq!(item["label"], Value::Null);
+    assert_eq!(item["subtitle"], Value::Null);
+    deactivate_rule(&state.db, suppress_id).await;
+    let restored = get_json(
+        &app,
+        "/api/v1/me/favorites?entity_type=NETWORK_FACILITY",
+        &jar,
+        USER_IP,
+    )
+    .await;
+    let item = favorite_item(
+        &restored,
+        "NETWORK_FACILITY",
+        &fixture.facility_a.to_string(),
+    )
+    .expect("favorite restored");
+    assert_eq!(item["available"], true);
+    assert_eq!(item["label"], "Data Center One");
+
+    // Source gate hides existing network favorite and blocks guessed IDs.
+    sqlx::query("UPDATE source_catalog SET enabled = false WHERE key = 'OSM'")
+        .execute(&state.db)
+        .await
+        .expect("disable OSM");
+    let list = get_json(
+        &app,
+        "/api/v1/me/favorites?entity_type=NETWORK_ROUTE",
+        &jar,
+        USER_IP,
+    )
+    .await;
+    let item = favorite_item(&list, "NETWORK_ROUTE", &fixture.route_a.to_string())
+        .expect("gated favorite row remains");
+    assert_eq!(item["available"], false);
+    assert_eq!(item["label"], Value::Null);
+    let blocked = send_json(&app, Method::PUT, &route_b_uri, &jar, USER_IP, true, None).await;
+    assert_eq!(blocked.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        body_json(blocked).await["error"]["code"],
+        "favorite_entity_not_found"
+    );
+    sqlx::query("UPDATE source_catalog SET enabled = true WHERE key = 'OSM'")
+        .execute(&state.db)
+        .await
+        .expect("re-enable OSM");
+    let restored_route = send_json(&app, Method::PUT, &route_uri, &jar, USER_IP, true, None).await;
+    assert_eq!(restored_route.status(), StatusCode::OK);
+    let item = body_json(restored_route).await;
+    assert_eq!(item["available"], true);
+    assert_eq!(item["label"], "North Fiber, \"A\"");
+
+    // MERGE source is hidden from favorite add/projection; target stays usable.
+    let merge_id = insert_rule(
+        &state.db,
+        "MERGE",
+        "ROUTE",
+        Some(fixture.route_a),
+        Some(fixture.route_target),
+        None,
+        "fav merge",
+    )
+    .await;
+    let list = get_json(
+        &app,
+        "/api/v1/me/favorites?entity_type=NETWORK_ROUTE",
+        &jar,
+        USER_IP,
+    )
+    .await;
+    let item = favorite_item(&list, "NETWORK_ROUTE", &fixture.route_a.to_string())
+        .expect("merged favorite row remains");
+    assert_eq!(item["available"], false);
+    assert_eq!(item["label"], Value::Null);
+    let blocked = send_json(&app, Method::PUT, &route_uri, &jar, USER_IP, true, None).await;
+    assert_eq!(blocked.status(), StatusCode::NOT_FOUND);
+    let target_uri = format!(
+        "/api/v1/me/favorites/NETWORK_ROUTE/{}",
+        fixture.route_target
+    );
+    let target = send_json(&app, Method::PUT, &target_uri, &jar, USER_IP, true, None).await;
+    assert_eq!(target.status(), StatusCode::CREATED);
+    deactivate_rule(&state.db, merge_id).await;
+    let restored = send_json(&app, Method::PUT, &route_uri, &jar, USER_IP, true, None).await;
+    assert_eq!(restored.status(), StatusCode::OK);
+    assert_eq!(body_json(restored).await["label"], "North Fiber, \"A\"");
+}

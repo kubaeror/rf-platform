@@ -15,7 +15,7 @@ use sqlx::{AssertSqlSafe, PgPool};
 
 use crate::error::ApiError;
 
-use super::network_curation::{approximate_clause, visible_clause};
+use super::network_curation::{approximate_clause, resolved_target_sql, visible_clause};
 use super::satellite_positions;
 
 /// The `cell_sites` layer is intentionally hidden below this zoom so a
@@ -2262,10 +2262,12 @@ fn current_network_cities_sql() -> String {
 fn current_network_facilities_sql() -> String {
     let approx = approximate_clause("FACILITY", "f.id");
     let visible = visible_clause("FACILITY", "f.id");
+    let city_resolved = resolved_target_sql("CITY", "f.city_id");
+    let city_visible = visible_clause("CITY", "c.id");
     tile_sql!(format!(
         "features AS ( \
                 SELECT f.id AS facility_id, f.name, f.city_id, \
-                       COALESCE(c.name, f.city_name) AS city_name, \
+                       COALESCE(c.name, CASE WHEN f.city_id IS NULL THEN f.city_name ELSE NULL END) AS city_name, \
                        f.country_code::text AS country_code, \
                        op.name AS operator_name, \
                        f.facility_type, f.status, \
@@ -2295,7 +2297,8 @@ fn current_network_facilities_sql() -> String {
                     FROM network_cities c \
                     JOIN source_catalog csc ON csc.key = c.source_key \
                      AND csc.enabled AND csc.license_status = 'approved' \
-                    WHERE c.id = f.city_id AND c.active \
+                    WHERE c.id = {city_resolved} AND c.active \
+                      AND {city_visible} \
                     LIMIT 1 \
                 ) c ON true \
                 LEFT JOIN LATERAL ( \
@@ -2324,17 +2327,21 @@ fn current_network_facilities_sql() -> String {
             ) \
             SELECT ST_AsMVT(features.*, 'network_facilities', 4096, 'geom') FROM features",
         approx = approx,
-        visible = visible
+        visible = visible,
+        city_resolved = city_resolved,
+        city_visible = city_visible
     ))
 }
 
 fn current_network_ixps_sql() -> String {
     let approx = approximate_clause("IXP", "i.id");
     let visible = visible_clause("IXP", "i.id");
+    let city_resolved = resolved_target_sql("CITY", "i.city_id");
+    let city_visible = visible_clause("CITY", "c.id");
     tile_sql!(format!(
         "features AS ( \
                 SELECT i.id AS ixp_id, i.name, i.city_id, \
-                       COALESCE(c.name, i.city_name) AS city_name, \
+                       COALESCE(c.name, CASE WHEN i.city_id IS NULL THEN i.city_name ELSE NULL END) AS city_name, \
                        i.country_code::text AS country_code, \
                        op.name AS operator_name, i.status, \
                        CASE WHEN {approx} THEN \
@@ -2356,7 +2363,8 @@ fn current_network_ixps_sql() -> String {
                 FROM network_ixps i \
                 JOIN source_catalog sc ON sc.key = i.source_key \
                  AND sc.enabled AND sc.license_status = 'approved' \
-                LEFT JOIN network_cities c ON c.id = i.city_id AND c.active \
+                LEFT JOIN network_cities c ON c.id = {city_resolved} AND c.active \
+                 AND {city_visible} \
                  AND EXISTS ( \
                      SELECT 1 FROM source_catalog cs \
                      WHERE cs.key = c.source_key \
@@ -2393,7 +2401,9 @@ fn current_network_ixps_sql() -> String {
             ) \
             SELECT ST_AsMVT(features.*, 'network_ixps', 4096, 'geom') FROM features",
         approx = approx,
-        visible = visible
+        visible = visible,
+        city_resolved = city_resolved,
+        city_visible = city_visible
     ))
 }
 
@@ -2476,6 +2486,7 @@ fn current_network_landing_points_sql() -> String {
 fn current_network_performance_sql() -> String {
     let approx = approximate_clause("CITY", "c.id");
     let visible = visible_clause("CITY", "c.id");
+    let ixp_visible = visible_clause("IXP", "ix.id");
     tile_sql!(format!(
         r#"declared_rows AS (
         SELECT ix.city_id,
@@ -2489,6 +2500,7 @@ fn current_network_performance_sql() -> String {
         JOIN source_catalog msc ON msc.key = m.source_key
          AND msc.enabled AND msc.license_status = 'approved'
         WHERE ix.active AND ix.city_id IS NOT NULL
+          AND {ixp_visible}
     ),
     declared_totals AS (
         SELECT city_id,
@@ -2587,7 +2599,8 @@ fn current_network_performance_sql() -> String {
     )
     SELECT ST_AsMVT(features.*, 'network_performance', 4096, 'geom') FROM features"#,
         approx = approx,
-        visible = visible
+        visible = visible,
+        ixp_visible = ixp_visible
     ))
 }
 
@@ -2596,6 +2609,7 @@ fn current_network_asn_presence_sql() -> String {
     let op_visible = visible_clause("OPERATOR", "op.id");
     let city_visible = visible_clause("CITY", "c.id");
     let city_approx = approximate_clause("CITY", "c.id");
+    let ixp_visible = visible_clause("IXP", "ix.id");
     tile_sql!(format!(
         r#"asn_base AS (
         SELECT a.id AS asn_id, a.asn, a.name,
@@ -2638,6 +2652,7 @@ fn current_network_asn_presence_sql() -> String {
          AND csc.enabled AND csc.license_status = 'approved'
         WHERE b.operator_id IS NOT NULL
           AND {city_visible}
+          AND {ixp_visible}
         GROUP BY b.asn_id, b.asn, b.name, c.id, c.name
     ),
     prefix_counts AS (
@@ -2687,7 +2702,8 @@ fn current_network_asn_presence_sql() -> String {
         op_visible = op_visible,
         asn_visible = asn_visible,
         city_visible = city_visible,
-        city_approx = city_approx
+        city_approx = city_approx,
+        ixp_visible = ixp_visible
     ))
 }
 

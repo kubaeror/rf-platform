@@ -15,6 +15,7 @@ use chrono::Utc;
 use sqlx::PgPool;
 
 use super::network::list_sources;
+use super::network_curation::visible_clause;
 use super::query_error;
 use crate::error::ApiError;
 use crate::models::{
@@ -33,7 +34,9 @@ const BACKBONE_GATED_SQL: &str = r#"
     )
 "#;
 
-const BACKBONE_CTE_PREFIX: &str = r#"
+fn backbone_cte_prefix() -> String {
+    format!(
+        r#"
     WITH filtered_routes AS (
         SELECT r.id, r.source_key, r.route_type, r.status, r.cross_border,
                r.length_km, r.owners
@@ -41,6 +44,7 @@ const BACKBONE_CTE_PREFIX: &str = r#"
         JOIN source_catalog sc ON sc.key = r.source_key
          AND sc.enabled AND sc.license_status = 'approved'
         WHERE r.active
+          AND {route_visible}
           AND (
               $1::text IS NULL
               OR EXISTS (
@@ -58,6 +62,7 @@ const BACKBONE_CTE_PREFIX: &str = r#"
                   JOIN source_catalog clpsc ON clpsc.key = clp.source_key
                    AND clpsc.enabled AND clpsc.license_status = 'approved'
                   WHERE crl.route_id = r.id AND crl.active
+                    AND {landing_visible_clp}
                     AND clp.country_code::text = $1
               )
           )
@@ -70,8 +75,14 @@ const BACKBONE_CTE_PREFIX: &str = r#"
         JOIN source_catalog lsc ON lsc.key = lp.source_key
          AND lsc.enabled AND lsc.license_status = 'approved'
         WHERE lp.active
+          AND {landing_visible}
           AND ($1::text IS NULL OR lp.country_code::text = $1)
-    )"#;
+    )"#,
+        route_visible = visible_clause("ROUTE", "r.id"),
+        landing_visible_clp = visible_clause("LANDING", "clp.id"),
+        landing_visible = visible_clause("LANDING", "lp.id"),
+    )
+}
 
 const TOTALS_SQL: &str = r#"
     SELECT
@@ -125,7 +136,9 @@ const TOP_OWNERS_SQL: &str = r#"
     LIMIT 20
 "#;
 
-const BY_COUNTRY_TAIL: &str = r#"
+fn by_country_tail() -> String {
+    format!(
+        r#"
     , route_country_links AS (
         SELECT DISTINCT fr.id AS route_id, fs.from_country_code::text AS country_code
         FROM filtered_routes fr
@@ -150,6 +163,7 @@ const BY_COUNTRY_TAIL: &str = r#"
         JOIN source_catalog flpsc ON flpsc.key = flp.source_key
          AND flpsc.enabled AND flpsc.license_status = 'approved'
         WHERE flp.country_code IS NOT NULL
+          AND {landing_visible_flp}
     ),
     all_countries AS (
         SELECT DISTINCT country_code FROM route_country_links
@@ -179,7 +193,10 @@ const BY_COUNTRY_TAIL: &str = r#"
     JOIN geo_countries gc ON gc.code::text = ac.country_code
     ORDER BY routes DESC, landings DESC, ac.country_code ASC
     LIMIT 50
-"#;
+"#,
+        landing_visible_flp = visible_clause("LANDING", "flp.id"),
+    )
+}
 
 const ROUTE_SOURCE_COUNTS_SQL: &str = r#"
     SELECT source_key, count(*)::bigint AS count
@@ -249,24 +266,25 @@ pub async fn load_backbone_analytics(
     status: Option<&str>,
 ) -> Result<NetworkBackboneAnalyticsResponse, ApiError> {
     let generated_at = Utc::now();
+    let cte_prefix = backbone_cte_prefix();
+    let by_country_tail = by_country_tail();
     let gated = sqlx::query_scalar::<_, bool>(BACKBONE_GATED_SQL)
         .fetch_one(pool)
         .await
         .map_err(|error| backbone_error("network backbone gate", error))?;
 
-    let totals_row = sqlx::query_as::<_, TotalsRow>(sqlx::AssertSqlSafe(format!(
-        "{BACKBONE_CTE_PREFIX} {TOTALS_SQL}"
-    )))
-    .bind(country)
-    .bind(route_type)
-    .bind(status)
-    .fetch_one(pool)
-    .await
-    .map_err(|error| backbone_error("network backbone totals", error))?;
+    let totals_row =
+        sqlx::query_as::<_, TotalsRow>(sqlx::AssertSqlSafe(format!("{cte_prefix} {TOTALS_SQL}")))
+            .bind(country)
+            .bind(route_type)
+            .bind(status)
+            .fetch_one(pool)
+            .await
+            .map_err(|error| backbone_error("network backbone totals", error))?;
     let (totals, known_length_km) = totals_row.into();
 
     let by_country = sqlx::query_as::<_, BackboneCountryStats>(sqlx::AssertSqlSafe(format!(
-        "{BACKBONE_CTE_PREFIX} {BY_COUNTRY_TAIL}"
+        "{cte_prefix} {by_country_tail}"
     )))
     .bind(country)
     .bind(route_type)
@@ -276,7 +294,7 @@ pub async fn load_backbone_analytics(
     .map_err(|error| backbone_error("network backbone countries", error))?;
 
     let by_status = sqlx::query_as::<_, BackboneStatusStats>(sqlx::AssertSqlSafe(format!(
-        "{BACKBONE_CTE_PREFIX} {BY_STATUS_SQL}"
+        "{cte_prefix} {BY_STATUS_SQL}"
     )))
     .bind(country)
     .bind(route_type)
@@ -286,7 +304,7 @@ pub async fn load_backbone_analytics(
     .map_err(|error| backbone_error("network backbone statuses", error))?;
 
     let by_type = sqlx::query_as::<_, BackboneTypeStats>(sqlx::AssertSqlSafe(format!(
-        "{BACKBONE_CTE_PREFIX} {BY_TYPE_SQL}"
+        "{cte_prefix} {BY_TYPE_SQL}"
     )))
     .bind(country)
     .bind(route_type)
@@ -296,7 +314,7 @@ pub async fn load_backbone_analytics(
     .map_err(|error| backbone_error("network backbone types", error))?;
 
     let top_owners = sqlx::query_as::<_, BackboneOwnerStats>(sqlx::AssertSqlSafe(format!(
-        "{BACKBONE_CTE_PREFIX} {TOP_OWNERS_SQL}"
+        "{cte_prefix} {TOP_OWNERS_SQL}"
     )))
     .bind(country)
     .bind(route_type)
@@ -306,7 +324,7 @@ pub async fn load_backbone_analytics(
     .map_err(|error| backbone_error("network backbone owners", error))?;
 
     let route_counts = sqlx::query_as::<_, SourceCountRow>(sqlx::AssertSqlSafe(format!(
-        "{BACKBONE_CTE_PREFIX} {ROUTE_SOURCE_COUNTS_SQL}"
+        "{cte_prefix} {ROUTE_SOURCE_COUNTS_SQL}"
     )))
     .bind(country)
     .bind(route_type)
@@ -315,7 +333,7 @@ pub async fn load_backbone_analytics(
     .await
     .map_err(|error| backbone_error("network backbone route sources", error))?;
     let landing_counts = sqlx::query_as::<_, SourceCountRow>(sqlx::AssertSqlSafe(format!(
-        "{BACKBONE_CTE_PREFIX} {LANDING_SOURCE_COUNTS_SQL}"
+        "{cte_prefix} {LANDING_SOURCE_COUNTS_SQL}"
     )))
     .bind(country)
     .bind(route_type)

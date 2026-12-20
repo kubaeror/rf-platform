@@ -5,9 +5,10 @@
 //! be bypassed by concurrent creates. Favorites resolve labels and
 //! availability at read time; no raw source payload is ever selected.
 
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 use uuid::Uuid;
 
+use super::network_curation::{source_gate_condition, visible_clause};
 use super::query_error;
 use crate::error::ApiError;
 use crate::models::{FavoriteItem, SavedMapView};
@@ -233,45 +234,78 @@ fn map_view_write_error(error: sqlx::Error) -> ApiError {
     )
 }
 
-/// Shared favorite projection. `entity_key` was normalized by the API before
-/// storage; joins are deliberately text-based so an unavailable entity never
-/// causes a cast failure and the stale favorite remains visible.
-macro_rules! favorite_projection {
-    () => {
+/// Shared favorite projection. Network favorites require an active entity
+/// whose source passes the source gate and whose id is not hidden by an active
+/// SUPPRESS/MERGE curation rule. Hidden/gated entities stay listed as stale
+/// unavailable rows without exposing labels/subtitles.
+fn favorite_projection() -> String {
+    let city_source = source_gate_condition("ncs");
+    let route_source = source_gate_condition("nrs");
+    let ixp_source = source_gate_condition("nis");
+    let asn_source = source_gate_condition("nas");
+    let landing_source = source_gate_condition("nls");
+    let facility_source = source_gate_condition("nfs");
+
+    let city_ok = format!(
+        "nc.id IS NOT NULL AND nc.active AND ncs.key IS NOT NULL AND {}",
+        visible_clause("CITY", "nc.id")
+    );
+    let route_ok = format!(
+        "nr.id IS NOT NULL AND nr.active AND nrs.key IS NOT NULL AND {}",
+        visible_clause("ROUTE", "nr.id")
+    );
+    let ixp_ok = format!(
+        "ni.id IS NOT NULL AND ni.active AND nis.key IS NOT NULL AND {}",
+        visible_clause("IXP", "ni.id")
+    );
+    let asn_ok = format!(
+        "na.id IS NOT NULL AND na.active AND nas.key IS NOT NULL AND {}",
+        visible_clause("ASN", "na.id")
+    );
+    let landing_ok = format!(
+        "nl.id IS NOT NULL AND nl.active AND nls.key IS NOT NULL AND {}",
+        visible_clause("LANDING", "nl.id")
+    );
+    let facility_ok = format!(
+        "nf.id IS NOT NULL AND nf.active AND nfs.key IS NOT NULL AND {}",
+        visible_clause("FACILITY", "nf.id")
+    );
+
+    format!(
         "SELECT f.entity_type, \
                 f.entity_key, \
                 CASE f.entity_type \
                     WHEN 'STATION' THEN COALESCE(s.station_name, s.callsign, s.id::text) \
                     WHEN 'BTS_SITE' THEN b.site_key \
                     WHEN 'REPEATER' THEN COALESCE(r.callsign, r.name, r.id::text) \
-                    WHEN 'NETWORK_CITY' THEN nc.name \
-                    WHEN 'NETWORK_ROUTE' THEN nr.name \
-                    WHEN 'NETWORK_IXP' THEN ni.name \
-                    WHEN 'NETWORK_ASN' THEN na.name \
-                    WHEN 'NETWORK_LANDING' THEN nl.name \
-                    WHEN 'NETWORK_FACILITY' THEN nf.name \
+                    WHEN 'NETWORK_CITY' THEN CASE WHEN {city_ok} THEN nc.name END \
+                    WHEN 'NETWORK_ROUTE' THEN CASE WHEN {route_ok} THEN nr.name END \
+                    WHEN 'NETWORK_IXP' THEN CASE WHEN {ixp_ok} THEN ni.name END \
+                    WHEN 'NETWORK_ASN' THEN CASE WHEN {asn_ok} THEN na.name END \
+                    WHEN 'NETWORK_LANDING' THEN CASE WHEN {landing_ok} THEN nl.name END \
+                    WHEN 'NETWORK_FACILITY' THEN CASE WHEN {facility_ok} THEN nf.name END \
                 END AS label, \
                 CASE f.entity_type \
                     WHEN 'STATION' THEN s.location_name \
                     WHEN 'BTS_SITE' THEN b.operator_key \
                     WHEN 'REPEATER' THEN r.location_name \
-                    WHEN 'NETWORK_CITY' THEN nc.country_code::text \
-                    WHEN 'NETWORK_ROUTE' THEN nr.route_type \
-                    WHEN 'NETWORK_IXP' THEN COALESCE(ni.city_name, ni.country_code::text) \
-                    WHEN 'NETWORK_ASN' THEN 'AS' || na.asn::text \
-                    WHEN 'NETWORK_LANDING' THEN COALESCE(nl.city_name, nl.country_code::text, nl.external_country_name) \
-                    WHEN 'NETWORK_FACILITY' THEN COALESCE(nf.city_name, nf.country_code::text) \
+                    WHEN 'NETWORK_CITY' THEN CASE WHEN {city_ok} THEN nc.country_code::text END \
+                    WHEN 'NETWORK_ROUTE' THEN CASE WHEN {route_ok} THEN nr.route_type END \
+                    WHEN 'NETWORK_IXP' THEN CASE WHEN {ixp_ok} THEN COALESCE(ni.city_name, ni.country_code::text) END \
+                    WHEN 'NETWORK_ASN' THEN CASE WHEN {asn_ok} THEN 'AS' || na.asn::text END \
+                    WHEN 'NETWORK_LANDING' THEN CASE WHEN {landing_ok} THEN COALESCE(nl.city_name, nl.country_code::text, nl.external_country_name) END \
+                    WHEN 'NETWORK_FACILITY' THEN CASE WHEN {facility_ok} THEN COALESCE(nf.city_name, nf.country_code::text) END \
                 END AS subtitle, \
                 CASE f.entity_type \
                     WHEN 'STATION' THEN (s.id IS NOT NULL) \
                     WHEN 'BTS_SITE' THEN (b.site_key IS NOT NULL) \
                     WHEN 'REPEATER' THEN (r.id IS NOT NULL) \
-                    WHEN 'NETWORK_CITY' THEN (nc.id IS NOT NULL AND nc.active) \
-                    WHEN 'NETWORK_ROUTE' THEN (nr.id IS NOT NULL AND nr.active) \
-                    WHEN 'NETWORK_IXP' THEN (ni.id IS NOT NULL AND ni.active) \
-                    WHEN 'NETWORK_ASN' THEN (na.id IS NOT NULL AND na.active) \
-                    WHEN 'NETWORK_LANDING' THEN (nl.id IS NOT NULL AND nl.active) \
-                    WHEN 'NETWORK_FACILITY' THEN (nf.id IS NOT NULL AND nf.active) \
+                    WHEN 'NETWORK_CITY' THEN COALESCE({city_ok}, false) \
+                    WHEN 'NETWORK_ROUTE' THEN COALESCE({route_ok}, false) \
+                    WHEN 'NETWORK_IXP' THEN COALESCE({ixp_ok}, false) \
+                    WHEN 'NETWORK_ASN' THEN COALESCE({asn_ok}, false) \
+                    WHEN 'NETWORK_LANDING' THEN COALESCE({landing_ok}, false) \
+                    WHEN 'NETWORK_FACILITY' THEN COALESCE({facility_ok}, false) \
                     ELSE false \
                 END AS available, \
                 f.created_at \
@@ -284,35 +318,40 @@ macro_rules! favorite_projection {
                 ON f.entity_type = 'REPEATER' AND r.id::text = f.entity_key \
          LEFT JOIN network_cities nc \
                 ON f.entity_type = 'NETWORK_CITY' AND nc.id::text = f.entity_key \
+         LEFT JOIN source_catalog ncs \
+                ON ncs.key = nc.source_key AND {city_source} \
          LEFT JOIN network_routes nr \
                 ON f.entity_type = 'NETWORK_ROUTE' AND nr.id::text = f.entity_key \
+         LEFT JOIN source_catalog nrs \
+                ON nrs.key = nr.source_key AND {route_source} \
          LEFT JOIN network_ixps ni \
                 ON f.entity_type = 'NETWORK_IXP' AND ni.id::text = f.entity_key \
+         LEFT JOIN source_catalog nis \
+                ON nis.key = ni.source_key AND {ixp_source} \
          LEFT JOIN network_asns na \
                 ON f.entity_type = 'NETWORK_ASN' AND na.id::text = f.entity_key \
+         LEFT JOIN source_catalog nas \
+                ON nas.key = na.source_key AND {asn_source} \
          LEFT JOIN network_landing_points nl \
                 ON f.entity_type = 'NETWORK_LANDING' AND nl.id::text = f.entity_key \
+         LEFT JOIN source_catalog nls \
+                ON nls.key = nl.source_key AND {landing_source} \
          LEFT JOIN network_facilities nf \
-                ON f.entity_type = 'NETWORK_FACILITY' AND nf.id::text = f.entity_key"
-    };
+                ON f.entity_type = 'NETWORK_FACILITY' AND nf.id::text = f.entity_key \
+         LEFT JOIN source_catalog nfs \
+                ON nfs.key = nf.source_key AND {facility_source}"
+    )
 }
 
-const LIST_FAVORITES_SQL: &str = concat!(
-    favorite_projection!(),
-    " WHERE f.user_id = $1 \
-      ORDER BY f.created_at DESC, f.entity_type, f.entity_key"
-);
-
-const LIST_FAVORITES_BY_TYPE_SQL: &str = concat!(
-    favorite_projection!(),
-    " WHERE f.user_id = $1 AND f.entity_type = $2 \
-      ORDER BY f.created_at DESC, f.entity_type, f.entity_key"
-);
-
-const FETCH_FAVORITE_SQL: &str = concat!(
-    favorite_projection!(),
-    " WHERE f.user_id = $1 AND f.entity_type = $2 AND f.entity_key = $3"
-);
+fn network_favorite_exists_sql(entity_type: &str, table: &str) -> String {
+    format!(
+        "SELECT EXISTS (SELECT 1 FROM {table} e \
+         JOIN source_catalog sc ON sc.key = e.source_key AND {} \
+         WHERE e.id::text = $1 AND e.active AND {})",
+        source_gate_condition("sc"),
+        visible_clause(entity_type, "e.id")
+    )
+}
 
 /// Lists the current user's favorites, optionally narrowed to one entity type.
 pub async fn list_favorites(
@@ -320,16 +359,25 @@ pub async fn list_favorites(
     user_id: Uuid,
     entity_type: Option<FavoriteEntityType>,
 ) -> Result<Vec<FavoriteItem>, ApiError> {
+    let projection = favorite_projection();
     let rows = match entity_type {
         Some(entity_type) => {
-            sqlx::query_as::<_, FavoriteItem>(LIST_FAVORITES_BY_TYPE_SQL)
+            let sql = format!(
+                "{projection} WHERE f.user_id = $1 AND f.entity_type = $2 \
+                 ORDER BY f.created_at DESC, f.entity_type, f.entity_key"
+            );
+            sqlx::query_as::<_, FavoriteItem>(AssertSqlSafe(sql))
                 .bind(user_id)
                 .bind(entity_type.as_str())
                 .fetch_all(pool)
                 .await
         }
         None => {
-            sqlx::query_as::<_, FavoriteItem>(LIST_FAVORITES_SQL)
+            let sql = format!(
+                "{projection} WHERE f.user_id = $1 \
+                 ORDER BY f.created_at DESC, f.entity_type, f.entity_key"
+            );
+            sqlx::query_as::<_, FavoriteItem>(AssertSqlSafe(sql))
                 .bind(user_id)
                 .fetch_all(pool)
                 .await
@@ -382,34 +430,28 @@ pub async fn add_favorite(
         })?;
 
     let exists_query = match entity_type {
-        FavoriteEntityType::Station => "SELECT EXISTS (SELECT 1 FROM stations WHERE id::text = $1)",
+        FavoriteEntityType::Station => {
+            "SELECT EXISTS (SELECT 1 FROM stations WHERE id::text = $1)".to_string()
+        }
         FavoriteEntityType::BtsSite => {
-            "SELECT EXISTS (SELECT 1 FROM bts_sites WHERE site_key = $1)"
+            "SELECT EXISTS (SELECT 1 FROM bts_sites WHERE site_key = $1)".to_string()
         }
         FavoriteEntityType::Repeater => {
-            "SELECT EXISTS (SELECT 1 FROM live_repeaters WHERE id::text = $1)"
+            "SELECT EXISTS (SELECT 1 FROM live_repeaters WHERE id::text = $1)".to_string()
         }
-        FavoriteEntityType::NetworkCity => {
-            "SELECT EXISTS (SELECT 1 FROM network_cities WHERE id::text = $1 AND active)"
-        }
-        FavoriteEntityType::NetworkRoute => {
-            "SELECT EXISTS (SELECT 1 FROM network_routes WHERE id::text = $1 AND active)"
-        }
-        FavoriteEntityType::NetworkIxp => {
-            "SELECT EXISTS (SELECT 1 FROM network_ixps WHERE id::text = $1 AND active)"
-        }
-        FavoriteEntityType::NetworkAsn => {
-            "SELECT EXISTS (SELECT 1 FROM network_asns WHERE id::text = $1 AND active)"
-        }
+        FavoriteEntityType::NetworkCity => network_favorite_exists_sql("CITY", "network_cities"),
+        FavoriteEntityType::NetworkRoute => network_favorite_exists_sql("ROUTE", "network_routes"),
+        FavoriteEntityType::NetworkIxp => network_favorite_exists_sql("IXP", "network_ixps"),
+        FavoriteEntityType::NetworkAsn => network_favorite_exists_sql("ASN", "network_asns"),
         FavoriteEntityType::NetworkLanding => {
-            "SELECT EXISTS (SELECT 1 FROM network_landing_points WHERE id::text = $1 AND active)"
+            network_favorite_exists_sql("LANDING", "network_landing_points")
         }
         FavoriteEntityType::NetworkFacility => {
-            "SELECT EXISTS (SELECT 1 FROM network_facilities WHERE id::text = $1 AND active)"
+            network_favorite_exists_sql("FACILITY", "network_facilities")
         }
     };
 
-    let exists: bool = sqlx::query_scalar(exists_query)
+    let exists: bool = sqlx::query_scalar(AssertSqlSafe(exists_query))
         .bind(entity_key)
         .fetch_one(&mut *transaction)
         .await
@@ -512,7 +554,11 @@ pub async fn add_favorite(
 
     // Project the favorite inside the same transaction so a concurrent DELETE
     // cannot remove it between commit and response construction.
-    let item = sqlx::query_as::<_, FavoriteItem>(FETCH_FAVORITE_SQL)
+    let fetch_sql = format!(
+        "{} WHERE f.user_id = $1 AND f.entity_type = $2 AND f.entity_key = $3",
+        favorite_projection()
+    );
+    let item = sqlx::query_as::<_, FavoriteItem>(AssertSqlSafe(fetch_sql))
         .bind(user_id)
         .bind(entity_type.as_str())
         .bind(entity_key)

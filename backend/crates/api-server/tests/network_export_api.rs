@@ -558,3 +558,128 @@ async fn export_rejects_more_than_100000_rows(pool: PgPool) {
     assert_eq!(body["error"]["code"], "export_too_large");
     assert_eq!(body["error"]["message"], "export exceeds 100000 rows");
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn export_csv_neutralizes_formula_prefixes_without_prefixed_numeric_columns(pool: PgPool) {
+    let _fixture = seed(&pool).await;
+    let (state, app, jar) = logged_in(
+        &pool,
+        ADMIN_IP,
+        "network-export-formula",
+        "admin password 123",
+    )
+    .await;
+
+    sqlx::query(
+        "INSERT INTO network_routes (
+             source_key, external_id, name, normalized_name, route_type, status,
+             cross_border, owners, length_km, capacity_gbps, fiber_pairs,
+             rfs_year, confidence, active
+         ) VALUES (
+             'OSM', 'test:formula:route', '=cmd|calc', 'formula route',
+             'TERRESTRIAL_FIBER', 'ACTIVE', false,
+             ARRAY['+SUM(A1)', '-2+3'], 10.5, 100.0, 4,
+             2020, 'HIGH', true
+         )",
+    )
+    .execute(&state.db)
+    .await
+    .expect("insert formula route");
+
+    sqlx::query(
+        "INSERT INTO network_facilities (
+             source_key, external_id, name, city_id, city_name, country_code,
+             facility_type, location, location_precision, status, active
+         ) VALUES (
+             'OSM', 'test:formula:fac', '=FORMULA', NULL, '@City', 'PL',
+             'DATACENTER',
+             ST_SetSRID(ST_MakePoint(-5.0, 48.0), 4326)::geography,
+             'EXACT_PUBLIC', 'ACTIVE', true
+         )",
+    )
+    .execute(&state.db)
+    .await
+    .expect("insert formula facility");
+
+    sqlx::query("UPDATE source_catalog SET attribution = '=ATTRIB' WHERE key = 'OSM'")
+        .execute(&state.db)
+        .await
+        .expect("set formula attribution");
+
+    let response = export(&app, &jar, ADMIN_IP, "dataset=routes&format=csv&source=OSM").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let attribution = header_str(&response, "x-rf-network-attribution").expect("attribution");
+    assert!(
+        !attribution.starts_with(['=', '+', '-', '@']),
+        "{attribution}"
+    );
+    assert!(attribution.contains("=ATTRIB"), "{attribution}");
+    let body = body_text(response).await;
+    let rows = decode_csv(&body);
+    let headers = &rows[0];
+    let name_idx = headers.iter().position(|h| h == "name").expect("name");
+    let owners_idx = headers.iter().position(|h| h == "owners").expect("owners");
+    let formula_row = rows[1..]
+        .iter()
+        .find(|row| row[name_idx].contains("cmd|calc"))
+        .expect("formula route row");
+    assert_eq!(formula_row[name_idx], "'=cmd|calc");
+    assert!(
+        formula_row[owners_idx].starts_with('\'') && formula_row[owners_idx].contains("+SUM(A1)"),
+        "owners formula cell neutralized: {}",
+        formula_row[owners_idx]
+    );
+    for cell in formula_row {
+        // Only neutralized string fields may retain formula characters; no
+        // parsed cell may begin with a raw formula lead character here.
+        assert!(
+            !cell.starts_with(['=', '+', '@']),
+            "unneutralized formula cell: {cell}"
+        );
+    }
+
+    let response = export(
+        &app,
+        &jar,
+        ADMIN_IP,
+        "dataset=facilities&format=csv&source=OSM",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_text(response).await;
+    let rows = decode_csv(&body);
+    let headers = &rows[0];
+    let col = |name: &str| headers.iter().position(|h| h == name).expect(name);
+    let formula_row = rows[1..]
+        .iter()
+        .find(|row| row[col("name")].contains("FORMULA"))
+        .expect("formula facility row");
+    assert_eq!(formula_row[col("name")], "'=FORMULA");
+    assert_eq!(formula_row[col("city_name")], "'@City");
+    let lon: f64 = formula_row[col("lon")].parse().expect("numeric lon");
+    assert!(
+        (lon + 5.0).abs() < 1e-9,
+        "negative numeric must stay numeric"
+    );
+    let lat: f64 = formula_row[col("lat")].parse().expect("numeric lat");
+    assert!((lat - 48.0).abs() < 1e-9);
+    assert_eq!(formula_row[col("facility_type")], "DATACENTER");
+
+    // GeoJSON properties keep the original JSON strings (no CSV quoting).
+    let response = export(
+        &app,
+        &jar,
+        ADMIN_IP,
+        "dataset=routes&format=geojson&source=OSM",
+    )
+    .await;
+    let geo = body_json(response).await;
+    assert!(
+        geo["features"]
+            .as_array()
+            .expect("features")
+            .iter()
+            .any(|feature| { feature["properties"]["name"] == "=cmd|calc" })
+    );
+}

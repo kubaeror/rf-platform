@@ -288,6 +288,10 @@ async fn network_curation_rules_columns_constraints_and_triggers_match_contract(
     .fetch_one(&pool)
     .await
     .expect("read updated_at");
+    sqlx::query("SELECT pg_sleep(0.01)")
+        .execute(&pool)
+        .await
+        .expect("sleep before trigger update");
     sqlx::query(
         "UPDATE network_curation_rules SET active = false
          WHERE action = 'SUPPRESS' AND entity_type = 'ROUTE' AND entity_id = 10",
@@ -303,7 +307,7 @@ async fn network_curation_rules_columns_constraints_and_triggers_match_contract(
     .fetch_one(&pool)
     .await
     .expect("read updated updated_at");
-    assert!(new_updated_at >= old_updated_at);
+    assert!(new_updated_at > old_updated_at);
 
     sqlx::query(
         "INSERT INTO network_curation_rules (action, entity_type, entity_id, reason)
