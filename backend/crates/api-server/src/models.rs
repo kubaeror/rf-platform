@@ -5693,3 +5693,100 @@ pub struct NetworkExportQuery {
     pub source: Option<String>,
     pub country: Option<String>,
 }
+
+/// Query for `GET /api/infra/v1/network/changes`.
+#[derive(Debug, Deserialize)]
+pub struct NetworkChangesQuery {
+    pub entity_type: Option<String>,
+    pub entity_key: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub limit: Option<String>,
+    pub offset: Option<String>,
+    pub as_of: Option<String>,
+}
+
+/// Query for `GET /api/v1/analytics/network/trends`.
+#[derive(Debug, Deserialize)]
+pub struct NetworkTrendsQuery {
+    pub metric: Option<String>,
+    pub entity_type: Option<String>,
+    pub entity_key: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub as_of: Option<String>,
+}
+
+/// One source-gated network change event with sanitized safe JSON snapshots.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkChangeEventSummary {
+    pub id: i64,
+    pub entity_type: String,
+    pub entity_id: i64,
+    pub entity_key: Option<String>,
+    pub source_key: String,
+    pub change_kind: String,
+    pub changed_fields: Vec<String>,
+    pub before: Value,
+    pub after: Value,
+    pub snapshot_date: NaiveDate,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Source-gated network trend analytics response.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkTrendsResponse {
+    pub generated_at: DateTime<Utc>,
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    pub metrics: Vec<NetworkTrendSeries>,
+    pub available: bool,
+    pub gated: bool,
+    pub notices: Vec<String>,
+}
+
+/// One trend series with its explicit unit and period-ascending points.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkTrendSeries {
+    pub metric: String,
+    pub entity_type: String,
+    pub entity_key: String,
+    pub unit: String,
+    pub points: Vec<NetworkTrendPoint>,
+}
+
+/// One dated trend point.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkTrendPoint {
+    pub period_date: NaiveDate,
+    pub value: f64,
+}
+
+/// Body for `POST /api/infra/v1/network/watchlist`.
+///
+/// Fields are optional strings so semantic validation consistently returns
+/// `400 bad_request` envelopes instead of extractor-specific errors.
+#[derive(Debug, Deserialize)]
+pub struct NetworkWatchlistCreateRequest {
+    #[serde(default)]
+    pub watchdog_id: Option<String>,
+    #[serde(default)]
+    pub entity_type: Option<String>,
+    #[serde(default)]
+    pub entity_key: Option<String>,
+    #[serde(default)]
+    pub change_filter: Option<String>,
+}
+
+/// One active user watchlist entry (never includes user or channel secrets).
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkWatchlistItem {
+    pub id: i64,
+    pub watchdog_id: Uuid,
+    pub entity_type: String,
+    pub entity_key: String,
+    pub change_filter: String,
+    pub active: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}

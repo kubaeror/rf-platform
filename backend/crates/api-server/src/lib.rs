@@ -192,6 +192,7 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::network_facility_context::router())
         .merge(routes::network_graph::router())
         .merge(routes::network_outages::router())
+        .merge(routes::network_history::router())
         .merge(routes::network_routes::router())
         .merge(routes::network_routing::router())
         .merge(routes::search::router())
