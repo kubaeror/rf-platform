@@ -1,0 +1,2 @@
+external_id,name,route_type,status,cross_border,owners,length_km,capacity_gbps,fiber_pairs,rfs_year,confidence,landings
+ROUTE-CSV-1,Synthetic CSV Fiber,TERRESTRIAL_FIBER,ACTIVE,true,Synthetic Owner A;Synthetic Owner B,120.5,400.0,96,2024,HIGH,LP-WAW;LP-BER
