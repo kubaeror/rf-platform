@@ -5466,3 +5466,111 @@ pub struct NetworkFacilitySourceStats {
     pub context_values: i64,
     pub data_available: bool,
 }
+
+/// Response for `GET /api/infra/v1/network/graph/paths`: gated source-derived
+/// multi-hop paths between two cities with the mandatory logical-path notice.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkPathSearchResponse {
+    pub generated_at: DateTime<Utc>,
+    pub gated: bool,
+    pub from_city_id: i64,
+    pub to_city_id: i64,
+    pub max_hops: i64,
+    pub logical_notice: String,
+    pub paths: Vec<NetworkPath>,
+}
+
+/// One simple path (max 6 hops) built from source-gated active segments.
+/// `total_length_km` is present only when every segment has a known route
+/// length; `bottleneck_capacity_gbps` is present only when every segment has a
+/// known route capacity (minimum capacity). No partial sums are fabricated.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkPath {
+    pub hops: i64,
+    pub segments: Vec<NetworkPathSegment>,
+    pub total_length_km: Option<f64>,
+    pub bottleneck_capacity_gbps: Option<f64>,
+    pub has_approximate_segment: bool,
+    pub complete_capacity: bool,
+    pub source_keys: Vec<String>,
+}
+
+/// One active gated segment on a path. Route-level length/capacity/fiber pairs
+/// are attached to each segment; geometry is the simplified GeoJSON LineString.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkPathSegment {
+    pub segment_id: i64,
+    pub route_id: i64,
+    pub route_name: String,
+    pub route_type: String,
+    pub from_city_id: Option<i64>,
+    pub from_landing_id: Option<i64>,
+    pub from_name: String,
+    pub to_city_id: Option<i64>,
+    pub to_landing_id: Option<i64>,
+    pub to_name: String,
+    pub from_country_code: Option<String>,
+    pub to_country_code: Option<String>,
+    pub length_km: Option<f64>,
+    pub capacity_gbps: Option<f64>,
+    pub fiber_pairs: Option<i16>,
+    pub is_approximate: bool,
+    pub geometry_kind: String,
+    pub geometry: Value,
+}
+
+/// Response for `GET /api/infra/v1/network/graph/resilience`: a logical
+/// failure simulation over the source-gated graph (not a real outage forecast).
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkResilienceResponse {
+    pub generated_at: DateTime<Utc>,
+    pub gated: bool,
+    pub removed: NetworkResilienceRemoved,
+    pub before: NetworkResilienceBefore,
+    pub after: NetworkResilienceAfter,
+    pub affected_routes: Vec<NetworkResilienceRoute>,
+    pub isolated_cities: Vec<NetworkIsolatedCity>,
+    pub logical_notice: String,
+}
+
+/// The simulated failure target. `kind` is one of `CITY`, `LANDING`, `ROUTE`
+/// or `COUNTRY`; `id_code` is the numeric id as text or the ISO2 country code.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkResilienceRemoved {
+    pub kind: String,
+    pub id_code: String,
+    pub name: String,
+}
+
+/// Graph counts before the simulated failure plus the number of unordered
+/// city pairs connected through the gated segment graph.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct NetworkResilienceBefore {
+    pub routes: i64,
+    pub landings: i64,
+    pub connected_pairs: i64,
+}
+
+/// Counts after the simulated failure: unaffected routes/landings and the
+/// number of affected routes/landings.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct NetworkResilienceAfter {
+    pub routes: i64,
+    pub landings: i64,
+    pub affected_routes: i64,
+    pub affected_landings: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkResilienceRoute {
+    pub route_id: i64,
+    pub name: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkIsolatedCity {
+    pub city_id: i64,
+    pub city_name: String,
+    pub country_code: String,
+}
