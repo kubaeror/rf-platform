@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0062_network_facilities.sql.
+-- 0063_network_backbone.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -1515,9 +1515,9 @@ BEGIN
           AND (
               SELECT array_agg(m[1] ORDER BY m[1])
               FROM regexp_matches(pg_get_constraintdef(c.oid), '''([A-Z_]+)''', 'g') AS m
-          ) = ARRAY['BTS_SITE', 'CHANNEL', 'REPEATER', 'SATELLITE', 'STATION', 'TEST']
+          ) = ARRAY['BTS_SITE', 'CHANNEL', 'NETWORK', 'REPEATER', 'SATELLITE', 'STATION', 'TEST']
     ) THEN
-        RAISE EXCEPTION 'alert_events_entity_chk must allow STATION, CHANNEL, REPEATER, TEST, BTS_SITE, and SATELLITE only';
+        RAISE EXCEPTION 'alert_events_entity_chk must allow STATION, CHANNEL, REPEATER, TEST, BTS_SITE, SATELLITE, and NETWORK only';
     END IF;
 
     IF NOT EXISTS (
@@ -6594,7 +6594,7 @@ BEGIN
                 'This data was downloaded from the EMODnet Portal (https://emodnet.ec.europa.eu/en/). Data originator per layer. CC BY 4.0.',
                 true, 'FREE_NO_KEY', true,
                 'https://emodnet.ec.europa.eu/en/terms-use-emodnet-online-services-data-and-data-products',
-                'approved', 'WEEKLY', 3600, 20, 5184000, 'MEDIUM'
+                'approved', 'WEEKLY', 3600, 50, 5184000, 'MEDIUM'
             ),
             (
                 'EFIS', 'ECO Frequency Information System (Poland)',
@@ -8758,13 +8758,13 @@ BEGIN
         RAISE EXCEPTION 'the BTS_MATCH source_freshness seed is missing';
     END IF;
 
-    IF (SELECT count(*) FROM source_catalog) <> 54 THEN
-        RAISE EXCEPTION 'expected 54 source_catalog rows, found %',
+    IF (SELECT count(*) FROM source_catalog) <> 115 THEN
+        RAISE EXCEPTION 'expected 115 source_catalog rows (54 plus 61 W7 seeds), found %',
             (SELECT count(*) FROM source_catalog);
     END IF;
 
-    IF (SELECT count(*) FROM worker_catalog) <> 40 THEN
-        RAISE EXCEPTION 'expected 40 worker_catalog rows, found %',
+    IF (SELECT count(*) FROM worker_catalog) <> 45 THEN
+        RAISE EXCEPTION 'expected 45 worker_catalog rows (40 plus 5 W7 workers), found %',
             (SELECT count(*) FROM worker_catalog);
     END IF;
 END
@@ -11151,7 +11151,7 @@ DECLARE
         'network_ixps:network_ixps_location_precision_chk:EXACT_PUBLIC,CITY,UNKNOWN',
         'network_ixps:network_ixps_status_chk:ACTIVE,PLANNED,DECOMMISSIONED,UNKNOWN',
         'network_facility_operators:network_facility_operators_role_chk:NETWORK,CARRIER,IXP',
-        'network_import_runs:network_import_runs_import_kind_chk:CITIES,BOUNDARIES,FACILITIES,ROUTES,LANDINGS,PERFORMANCE',
+        'network_import_runs:network_import_runs_import_kind_chk:CITIES,BOUNDARIES,FACILITIES,ROUTES,LANDINGS,PERFORMANCE,ROUTING,METRICS,COVERAGE,ENERGY,HISTORY,CURATION',
         'network_import_runs:network_import_runs_status_chk:RUNNING,SUCCEEDED,FAILED'
     ];
     tbl text;
@@ -11517,8 +11517,12 @@ BEGIN
         RAISE EXCEPTION 'network source privacy reviews do not match migration 0062';
     END IF;
 
-    IF (SELECT count(*) FROM source_catalog WHERE category = 'NETWORK_INFRA') <> 5 THEN
-        RAISE EXCEPTION 'Wave 6 must seed exactly five NETWORK_INFRA sources (no restored research seeds)';
+    IF (
+        SELECT count(*) FROM source_catalog
+        WHERE category = 'NETWORK_INFRA'
+          AND key IN ('GEONAMES','GHSL_UCDB','EUROSTAT_GISCO','WIKIDATA','PEERINGDB')
+    ) <> 5 THEN
+        RAISE EXCEPTION 'Wave 6 must keep its five NETWORK_INFRA source seeds';
     END IF;
 
     IF NOT EXISTS (
@@ -11568,6 +11572,1175 @@ DECLARE
         'network_facilities_id_seq:network_facilities:id',
         'network_ixps_id_seq:network_ixps:id',
         'network_import_runs_id_seq:network_import_runs:id'
+    ];
+    seq text;
+    tbl text;
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        seq := split_part(spec, ':', 1);
+        tbl := split_part(spec, ':', 2);
+        col := split_part(spec, ':', 3);
+        IF to_regclass(format('public.%I', seq)) IS NULL THEN
+            RAISE EXCEPTION 'missing sequence %', seq;
+        END IF;
+        IF pg_get_serial_sequence(format('public.%I', tbl), col)
+            IS DISTINCT FROM format('public.%I', seq) THEN
+            RAISE EXCEPTION 'sequence % must own the serial default for public.%.%',
+                seq, tbl, col;
+        END IF;
+    END LOOP;
+END
+$$;
+
+-- 0063 consolidated network backbone schema: tables, columns, geometry,
+-- constraints, indexes, triggers, source/worker seeds, enum extensions, and
+-- sequence ownership are pinned here.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM _sqlx_migrations WHERE version = 63 AND success
+    ) THEN
+        RAISE EXCEPTION 'migration 0063 must be applied successfully';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    tbl text;
+    expected text[] := ARRAY[
+        'network_landing_points', 'network_routes', 'network_route_segments',
+        'network_route_landings', 'network_country_bandwidth',
+        'network_performance_samples', 'network_asns', 'network_prefixes',
+        'network_peering_edges', 'network_routing_observations',
+        'network_outage_events', 'network_network_metrics',
+        'network_ixp_traffic_samples', 'network_coverage_units',
+        'network_coverage_stats', 'network_facility_energy',
+        'network_facility_context', 'network_entity_snapshots',
+        'network_change_events', 'network_trend_points', 'network_watchlist',
+        'network_curation_rules'
+    ];
+BEGIN
+    FOREACH tbl IN ARRAY expected LOOP
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'network_landing_points:id:bigint:NO',
+        'network_landing_points:source_key:text:NO',
+        'network_landing_points:external_id:text:NO',
+        'network_landing_points:name:text:NO',
+        'network_landing_points:city_id:bigint:YES',
+        'network_landing_points:city_name:text:YES',
+        'network_landing_points:country_code:character:YES',
+        'network_landing_points:scope:text:NO',
+        'network_landing_points:external_country_code:character:YES',
+        'network_landing_points:external_country_name:text:YES',
+        'network_landing_points:location:USER-DEFINED:YES',
+        'network_landing_points:location_precision:text:NO',
+        'network_landing_points:status:text:NO',
+        'network_landing_points:fetched_at:timestamp with time zone:NO',
+        'network_landing_points:active:boolean:NO',
+        'network_landing_points:created_at:timestamp with time zone:NO',
+        'network_landing_points:updated_at:timestamp with time zone:NO',
+        'network_routes:id:bigint:NO',
+        'network_routes:source_key:text:NO',
+        'network_routes:external_id:text:NO',
+        'network_routes:name:text:NO',
+        'network_routes:normalized_name:text:NO',
+        'network_routes:route_type:text:NO',
+        'network_routes:status:text:NO',
+        'network_routes:cross_border:boolean:NO',
+        'network_routes:owners:ARRAY:NO',
+        'network_routes:length_km:numeric:YES',
+        'network_routes:capacity_gbps:numeric:YES',
+        'network_routes:fiber_pairs:smallint:YES',
+        'network_routes:rfs_year:smallint:YES',
+        'network_routes:confidence:text:NO',
+        'network_routes:fetched_at:timestamp with time zone:NO',
+        'network_routes:active:boolean:NO',
+        'network_routes:created_at:timestamp with time zone:NO',
+        'network_routes:updated_at:timestamp with time zone:NO',
+        'network_route_segments:id:bigint:NO',
+        'network_route_segments:route_id:bigint:NO',
+        'network_route_segments:source_key:text:NO',
+        'network_route_segments:external_id:text:YES',
+        'network_route_segments:from_city_id:bigint:YES',
+        'network_route_segments:to_city_id:bigint:YES',
+        'network_route_segments:from_landing_id:bigint:YES',
+        'network_route_segments:to_landing_id:bigint:YES',
+        'network_route_segments:from_country_code:character:YES',
+        'network_route_segments:to_country_code:character:YES',
+        'network_route_segments:geometry_kind:text:NO',
+        'network_route_segments:is_approximate:boolean:NO',
+        'network_route_segments:geom:USER-DEFINED:NO',
+        'network_route_segments:confidence:text:NO',
+        'network_route_segments:fetched_at:timestamp with time zone:NO',
+        'network_route_segments:active:boolean:NO',
+        'network_route_segments:created_at:timestamp with time zone:NO',
+        'network_route_segments:updated_at:timestamp with time zone:NO',
+        'network_route_landings:route_id:bigint:NO',
+        'network_route_landings:landing_id:bigint:NO',
+        'network_route_landings:source_key:text:NO',
+        'network_route_landings:sequence:smallint:NO',
+        'network_route_landings:active:boolean:NO',
+        'network_route_landings:fetched_at:timestamp with time zone:NO',
+        'network_country_bandwidth:id:bigint:NO',
+        'network_country_bandwidth:country_code:character:NO',
+        'network_country_bandwidth:year:smallint:NO',
+        'network_country_bandwidth:indicator:text:NO',
+        'network_country_bandwidth:value:numeric:NO',
+        'network_country_bandwidth:unit:text:NO',
+        'network_country_bandwidth:source_key:text:NO',
+        'network_country_bandwidth:fetched_at:timestamp with time zone:NO',
+        'network_country_bandwidth:active:boolean:NO',
+        'network_country_bandwidth:created_at:timestamp with time zone:NO',
+        'network_country_bandwidth:updated_at:timestamp with time zone:NO',
+        'network_performance_samples:id:bigint:NO',
+        'network_performance_samples:source_key:text:NO',
+        'network_performance_samples:country_code:character:NO',
+        'network_performance_samples:city_id:bigint:YES',
+        'network_performance_samples:city_name:text:YES',
+        'network_performance_samples:operator_id:bigint:YES',
+        'network_performance_samples:operator_key:text:NO',
+        'network_performance_samples:operator_name:text:YES',
+        'network_performance_samples:network_kind:text:NO',
+        'network_performance_samples:period_start:date:NO',
+        'network_performance_samples:period_end:date:NO',
+        'network_performance_samples:sample_count:bigint:NO',
+        'network_performance_samples:median_download_mbps:numeric:YES',
+        'network_performance_samples:median_upload_mbps:numeric:YES',
+        'network_performance_samples:median_latency_ms:numeric:YES',
+        'network_performance_samples:fetched_at:timestamp with time zone:NO',
+        'network_performance_samples:active:boolean:NO',
+        'network_performance_samples:created_at:timestamp with time zone:NO',
+        'network_performance_samples:updated_at:timestamp with time zone:NO',
+        'network_asns:id:bigint:NO',
+        'network_asns:asn:bigint:NO',
+        'network_asns:name:text:NO',
+        'network_asns:normalized_name:text:NO',
+        'network_asns:country_code:character:YES',
+        'network_asns:operator_id:bigint:YES',
+        'network_asns:source_key:text:NO',
+        'network_asns:fetched_at:timestamp with time zone:NO',
+        'network_asns:active:boolean:NO',
+        'network_asns:created_at:timestamp with time zone:NO',
+        'network_asns:updated_at:timestamp with time zone:NO',
+        'network_prefixes:id:bigint:NO',
+        'network_prefixes:prefix:cidr:NO',
+        'network_prefixes:af:smallint:NO',
+        'network_prefixes:origin_asn:bigint:YES',
+        'network_prefixes:origin_asn_id:bigint:YES',
+        'network_prefixes:rpki_status:text:NO',
+        'network_prefixes:source_key:text:NO',
+        'network_prefixes:observed_at:date:NO',
+        'network_prefixes:fetched_at:timestamp with time zone:NO',
+        'network_prefixes:active:boolean:NO',
+        'network_prefixes:created_at:timestamp with time zone:NO',
+        'network_prefixes:updated_at:timestamp with time zone:NO',
+        'network_peering_edges:id:bigint:NO',
+        'network_peering_edges:from_asn_id:bigint:NO',
+        'network_peering_edges:to_asn_id:bigint:NO',
+        'network_peering_edges:relationship:text:NO',
+        'network_peering_edges:source_key:text:NO',
+        'network_peering_edges:observed_at:date:NO',
+        'network_peering_edges:collectors_count:integer:NO',
+        'network_peering_edges:fetched_at:timestamp with time zone:NO',
+        'network_peering_edges:active:boolean:NO',
+        'network_peering_edges:created_at:timestamp with time zone:NO',
+        'network_peering_edges:updated_at:timestamp with time zone:NO',
+        'network_routing_observations:id:bigint:NO',
+        'network_routing_observations:source_key:text:NO',
+        'network_routing_observations:collector:text:NO',
+        'network_routing_observations:peer_asn:bigint:NO',
+        'network_routing_observations:prefix:cidr:NO',
+        'network_routing_observations:as_path:ARRAY:NO',
+        'network_routing_observations:origin_asn:bigint:YES',
+        'network_routing_observations:observed_at:timestamp with time zone:NO',
+        'network_routing_observations:fetched_at:timestamp with time zone:NO',
+        'network_routing_observations:active:boolean:NO',
+        'network_outage_events:id:bigint:NO',
+        'network_outage_events:source_key:text:NO',
+        'network_outage_events:external_id:text:NO',
+        'network_outage_events:title:text:NO',
+        'network_outage_events:scope:text:NO',
+        'network_outage_events:country_code:character:YES',
+        'network_outage_events:asn:bigint:YES',
+        'network_outage_events:city_id:bigint:YES',
+        'network_outage_events:ixp_id:bigint:YES',
+        'network_outage_events:severity:text:YES',
+        'network_outage_events:started_at:timestamp with time zone:YES',
+        'network_outage_events:ended_at:timestamp with time zone:YES',
+        'network_outage_events:detected_at:timestamp with time zone:NO',
+        'network_outage_events:source_url:text:YES',
+        'network_outage_events:fetched_at:timestamp with time zone:NO',
+        'network_outage_events:active:boolean:NO',
+        'network_outage_events:created_at:timestamp with time zone:NO',
+        'network_outage_events:updated_at:timestamp with time zone:NO',
+        'network_network_metrics:id:bigint:NO',
+        'network_network_metrics:source_key:text:NO',
+        'network_network_metrics:scope:text:NO',
+        'network_network_metrics:entity_code:text:NO',
+        'network_network_metrics:metric:text:NO',
+        'network_network_metrics:period_start:timestamp with time zone:NO',
+        'network_network_metrics:period_end:timestamp with time zone:NO',
+        'network_network_metrics:value:numeric:NO',
+        'network_network_metrics:unit:text:NO',
+        'network_network_metrics:fetched_at:timestamp with time zone:NO',
+        'network_network_metrics:active:boolean:NO',
+        'network_network_metrics:created_at:timestamp with time zone:NO',
+        'network_network_metrics:updated_at:timestamp with time zone:NO',
+        'network_ixp_traffic_samples:id:bigint:NO',
+        'network_ixp_traffic_samples:source_key:text:NO',
+        'network_ixp_traffic_samples:ixp_id:bigint:YES',
+        'network_ixp_traffic_samples:ixp_external_id:text:NO',
+        'network_ixp_traffic_samples:metric:text:NO',
+        'network_ixp_traffic_samples:period_start:date:NO',
+        'network_ixp_traffic_samples:period_end:date:NO',
+        'network_ixp_traffic_samples:value:numeric:NO',
+        'network_ixp_traffic_samples:sample_kind:text:NO',
+        'network_ixp_traffic_samples:fetched_at:timestamp with time zone:NO',
+        'network_ixp_traffic_samples:active:boolean:NO',
+        'network_ixp_traffic_samples:created_at:timestamp with time zone:NO',
+        'network_ixp_traffic_samples:updated_at:timestamp with time zone:NO',
+        'network_coverage_units:id:bigint:NO',
+        'network_coverage_units:source_key:text:NO',
+        'network_coverage_units:country_code:character:NO',
+        'network_coverage_units:unit_code:text:NO',
+        'network_coverage_units:unit_name:text:NO',
+        'network_coverage_units:level:text:NO',
+        'network_coverage_units:geom:USER-DEFINED:YES',
+        'network_coverage_units:fetched_at:timestamp with time zone:NO',
+        'network_coverage_units:active:boolean:NO',
+        'network_coverage_units:created_at:timestamp with time zone:NO',
+        'network_coverage_units:updated_at:timestamp with time zone:NO',
+        'network_coverage_stats:id:bigint:NO',
+        'network_coverage_stats:unit_id:bigint:NO',
+        'network_coverage_stats:source_key:text:NO',
+        'network_coverage_stats:technology:text:NO',
+        'network_coverage_stats:metric:text:NO',
+        'network_coverage_stats:value:numeric:NO',
+        'network_coverage_stats:unit:text:NO',
+        'network_coverage_stats:period_date:date:NO',
+        'network_coverage_stats:geography_type:text:NO',
+        'network_coverage_stats:fetched_at:timestamp with time zone:NO',
+        'network_coverage_stats:active:boolean:NO',
+        'network_coverage_stats:created_at:timestamp with time zone:NO',
+        'network_coverage_stats:updated_at:timestamp with time zone:NO',
+        'network_facility_energy:id:bigint:NO',
+        'network_facility_energy:facility_id:bigint:NO',
+        'network_facility_energy:source_key:text:NO',
+        'network_facility_energy:metric:text:NO',
+        'network_facility_energy:value:numeric:NO',
+        'network_facility_energy:unit:text:NO',
+        'network_facility_energy:period_year:smallint:NO',
+        'network_facility_energy:provenance:text:NO',
+        'network_facility_energy:source_url:text:YES',
+        'network_facility_energy:fetched_at:timestamp with time zone:NO',
+        'network_facility_energy:active:boolean:NO',
+        'network_facility_energy:created_at:timestamp with time zone:NO',
+        'network_facility_energy:updated_at:timestamp with time zone:NO',
+        'network_facility_context:id:bigint:NO',
+        'network_facility_context:facility_id:bigint:NO',
+        'network_facility_context:source_key:text:NO',
+        'network_facility_context:context_type:text:NO',
+        'network_facility_context:value:numeric:NO',
+        'network_facility_context:unit:text:NO',
+        'network_facility_context:period_year:smallint:YES',
+        'network_facility_context:provenance:text:NO',
+        'network_facility_context:fetched_at:timestamp with time zone:NO',
+        'network_facility_context:active:boolean:NO',
+        'network_facility_context:created_at:timestamp with time zone:NO',
+        'network_facility_context:updated_at:timestamp with time zone:NO',
+        'network_entity_snapshots:id:bigint:NO',
+        'network_entity_snapshots:entity_type:text:NO',
+        'network_entity_snapshots:entity_id:bigint:NO',
+        'network_entity_snapshots:source_key:text:NO',
+        'network_entity_snapshots:snapshot_date:date:NO',
+        'network_entity_snapshots:safe_state:jsonb:NO',
+        'network_entity_snapshots:fetched_at:timestamp with time zone:NO',
+        'network_entity_snapshots:active:boolean:NO',
+        'network_entity_snapshots:created_at:timestamp with time zone:NO',
+        'network_entity_snapshots:updated_at:timestamp with time zone:NO',
+        'network_change_events:id:bigint:NO',
+        'network_change_events:entity_type:text:NO',
+        'network_change_events:entity_id:bigint:NO',
+        'network_change_events:entity_key:text:YES',
+        'network_change_events:source_key:text:NO',
+        'network_change_events:change_kind:text:NO',
+        'network_change_events:changed_fields:ARRAY:NO',
+        'network_change_events:before:jsonb:NO',
+        'network_change_events:after:jsonb:NO',
+        'network_change_events:snapshot_date:date:NO',
+        'network_change_events:created_at:timestamp with time zone:NO',
+        'network_trend_points:id:bigint:NO',
+        'network_trend_points:entity_type:text:NO',
+        'network_trend_points:entity_key:text:NO',
+        'network_trend_points:metric:text:NO',
+        'network_trend_points:period_date:date:NO',
+        'network_trend_points:value:numeric:NO',
+        'network_trend_points:unit:text:NO',
+        'network_trend_points:source_key:text:NO',
+        'network_trend_points:fetched_at:timestamp with time zone:NO',
+        'network_trend_points:active:boolean:NO',
+        'network_trend_points:created_at:timestamp with time zone:NO',
+        'network_trend_points:updated_at:timestamp with time zone:NO',
+        'network_watchlist:id:bigint:NO',
+        'network_watchlist:user_id:uuid:NO',
+        'network_watchlist:watchdog_id:uuid:NO',
+        'network_watchlist:entity_type:text:NO',
+        'network_watchlist:entity_key:text:NO',
+        'network_watchlist:change_filter:text:NO',
+        'network_watchlist:active:boolean:NO',
+        'network_watchlist:created_at:timestamp with time zone:NO',
+        'network_watchlist:updated_at:timestamp with time zone:NO',
+        'network_curation_rules:id:bigint:NO',
+        'network_curation_rules:action:text:NO',
+        'network_curation_rules:entity_type:text:NO',
+        'network_curation_rules:entity_id:bigint:YES',
+        'network_curation_rules:target_id:bigint:YES',
+        'network_curation_rules:conflict_key:text:YES',
+        'network_curation_rules:reason:text:NO',
+        'network_curation_rules:actor_user_id:uuid:YES',
+        'network_curation_rules:active:boolean:NO',
+        'network_curation_rules:created_at:timestamp with time zone:NO',
+        'network_curation_rules:updated_at:timestamp with time zone:NO'
+    ];
+    tbl text;
+    col text;
+    expected_type text;
+    expected_nullable text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        col := split_part(spec, ':', 2);
+        expected_type := split_part(spec, ':', 3);
+        expected_nullable := split_part(spec, ':', 4);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public'
+              AND c.table_name = tbl
+              AND c.column_name = col
+              AND c.data_type = expected_type
+              AND c.is_nullable = expected_nullable
+        ) THEN
+            RAISE EXCEPTION '%.% must be % nullable=%',
+                tbl, col, expected_type, expected_nullable;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM geography_columns
+        WHERE f_table_schema = 'public' AND f_table_name = 'network_landing_points'
+          AND f_geography_column = 'location'
+          AND srid = 4326 AND type = 'Point'
+    ) THEN
+        RAISE EXCEPTION 'missing geography(Point,4326) column public.network_landing_points.location';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM geometry_columns
+        WHERE f_table_schema = 'public' AND f_table_name = 'network_route_segments'
+          AND f_geometry_column = 'geom'
+          AND srid = 4326 AND upper(type) = 'LINESTRING'
+    ) THEN
+        RAISE EXCEPTION 'missing geometry(LineString,4326) column public.network_route_segments.geom';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM geometry_columns
+        WHERE f_table_schema = 'public' AND f_table_name = 'network_coverage_units'
+          AND f_geometry_column = 'geom'
+          AND srid = 4326 AND upper(type) = 'MULTIPOLYGON'
+    ) THEN
+        RAISE EXCEPTION 'missing geometry(MultiPolygon,4326) column public.network_coverage_units.geom';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'network_landing_points:network_landing_points_pkey',
+        'network_landing_points:network_landing_points_source_external_uq',
+        'network_landing_points:network_landing_points_name_chk',
+        'network_landing_points:network_landing_points_precision_geom_chk',
+        'network_landing_points:network_landing_points_scope_chk',
+        'network_routes:network_routes_pkey',
+        'network_routes:network_routes_source_external_uq',
+        'network_routes:network_routes_name_chk',
+        'network_routes:network_routes_owners_chk',
+        'network_routes:network_routes_length_chk',
+        'network_routes:network_routes_capacity_chk',
+        'network_routes:network_routes_fiber_pairs_chk',
+        'network_routes:network_routes_rfs_chk',
+        'network_route_segments:network_route_segments_pkey',
+        'network_route_segments:network_route_segments_source_uq',
+        'network_route_segments:network_route_segments_approx_chk',
+        'network_route_segments:network_route_segments_endpoint_chk',
+        'network_route_landings:network_route_landings_pkey',
+        'network_country_bandwidth:network_country_bandwidth_pkey',
+        'network_country_bandwidth:network_country_bandwidth_source_uq',
+        'network_country_bandwidth:network_country_bandwidth_year_chk',
+        'network_country_bandwidth:network_country_bandwidth_unit_chk',
+        'network_performance_samples:network_performance_samples_pkey',
+        'network_performance_samples:network_performance_samples_source_uq',
+        'network_performance_samples:network_performance_samples_period_chk',
+        'network_performance_samples:network_performance_samples_metric_chk',
+        'network_performance_samples:network_performance_samples_operator_key_chk',
+        'network_performance_samples:network_performance_samples_operator_name_chk',
+        'network_asns:network_asns_pkey',
+        'network_asns:network_asns_asn_key',
+        'network_asns:network_asns_asn_chk',
+        'network_asns:network_asns_name_chk',
+        'network_prefixes:network_prefixes_pkey',
+        'network_prefixes:network_prefixes_uq',
+        'network_prefixes:network_prefixes_family_chk',
+        'network_peering_edges:network_peering_edges_pkey',
+        'network_peering_edges:network_peering_edges_uq',
+        'network_peering_edges:network_peering_edges_self_chk',
+        'network_routing_observations:network_routing_observations_pkey',
+        'network_routing_observations:network_routing_observations_uq',
+        'network_outage_events:network_outage_events_pkey',
+        'network_outage_events:network_outage_events_uq',
+        'network_outage_events:network_outage_events_entity_chk',
+        'network_outage_events:network_outage_events_title_chk',
+        'network_outage_events:network_outage_events_ended_chk',
+        'network_network_metrics:network_network_metrics_pkey',
+        'network_network_metrics:network_network_metrics_uq',
+        'network_network_metrics:network_network_metrics_period_chk',
+        'network_ixp_traffic_samples:network_ixp_traffic_samples_pkey',
+        'network_ixp_traffic_samples:network_ixp_traffic_samples_uq',
+        'network_ixp_traffic_samples:network_ixp_traffic_samples_period_chk',
+        'network_coverage_units:network_coverage_units_pkey',
+        'network_coverage_units:network_coverage_units_uq',
+        'network_coverage_units:network_coverage_units_name_chk',
+        'network_coverage_stats:network_coverage_stats_pkey',
+        'network_coverage_stats:network_coverage_stats_uq',
+        'network_facility_energy:network_facility_energy_pkey',
+        'network_facility_energy:network_facility_energy_source_uq',
+        'network_facility_energy:network_facility_energy_pue_chk',
+        'network_facility_energy:network_facility_energy_source_url_chk',
+        'network_facility_context:network_facility_context_pkey',
+        'network_facility_context:network_facility_context_uq',
+        'network_entity_snapshots:network_entity_snapshots_pkey',
+        'network_entity_snapshots:network_entity_snapshots_uq',
+        'network_change_events:network_change_events_pkey',
+        'network_change_events:network_change_events_uq',
+        'network_trend_points:network_trend_points_pkey',
+        'network_trend_points:network_trend_points_uq',
+        'network_watchlist:network_watchlist_pkey',
+        'network_watchlist:network_watchlist_uq',
+        'network_curation_rules:network_curation_rules_pkey',
+        'network_curation_rules:network_curation_target_chk'
+    ];
+    tbl text;
+    con text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+        ) THEN
+            RAISE EXCEPTION 'missing constraint %.%', tbl, con;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'network_landing_points:network_landing_points_scope_check:EUROPE,EXTERNAL',
+        'network_landing_points:network_landing_points_location_precision_check:APPROXIMATE,CITY,EXACT_PUBLIC,UNKNOWN',
+        'network_landing_points:network_landing_points_status_check:ACTIVE,UNDER_CONSTRUCTION,DECOMMISSIONED,PLANNED,UNKNOWN',
+        'network_routes:network_routes_route_type_check:SUBMARINE_CABLE,TERRESTRIAL_FIBER',
+        'network_routes:network_routes_status_check:ACTIVE,UNDER_CONSTRUCTION,DECOMMISSIONED,PLANNED,UNKNOWN',
+        'network_routes:network_routes_confidence_check:HIGH,LOW,MEDIUM,UNKNOWN',
+        'network_route_segments:network_route_segments_geometry_kind_check:CURVED_APPROX,SIMPLIFIED_GEOMETRY,SOURCE_GEOMETRY,STRAIGHT_APPROX',
+        'network_route_segments:network_route_segments_confidence_check:HIGH,LOW,MEDIUM,UNKNOWN',
+        'network_country_bandwidth:network_country_bandwidth_indicator_check:IT.NET.BNDW,IT.NET.BNDW.PC',
+        'network_country_bandwidth:network_country_bandwidth_unit_check:Mbps,bps_per_user',
+        'network_performance_samples:network_performance_samples_network_kind_check:ALL,FIXED,MOBILE',
+        'network_prefixes:network_prefixes_rpki_status_check:INVALID,UNKNOWN,VALID',
+        'network_peering_edges:network_peering_edges_relationship_check:DOWNSTREAM,PEER,UNKNOWN,UPSTREAM',
+        'network_outage_events:network_outage_events_scope_check:ASN,COUNTRY',
+        'network_network_metrics:network_network_metrics_scope_check:ASN,COUNTRY',
+        'network_network_metrics:network_network_metrics_metric_check:ANOMALY_INDEX,JITTER_MS,LATENCY_MS,OUTAGE_SIGNAL,PACKET_LOSS_PCT,QUALITY_INDEX,TRAFFIC_INDEX',
+        'network_ixp_traffic_samples:network_ixp_traffic_samples_metric_check:TRAFFIC_GBPS_95TH,TRAFFIC_GBPS_AVG,TRAFFIC_GBPS_PEAK',
+        'network_ixp_traffic_samples:network_ixp_traffic_samples_sample_kind_check:CUSTOMER_SCOPED,PUBLIC_STATS',
+        'network_coverage_units:network_coverage_units_level_check:COUNTRY,LAU,MUNICIPALITY,NUTS',
+        'network_coverage_stats:network_coverage_stats_technology_check:4G,5G,5G_SA,DSL,FIXED,FTTC,FTTH,FWA,GIGABIT,HFC,VHCN',
+        'network_coverage_stats:network_coverage_stats_metric_check:COVERAGE_PCT,MAX_DOWNLOAD_MBPS,MEDIAN_DOWNLOAD_MBPS,PREMISES_COVERED,PREMISES_TOTAL,TAKEUP_PCT',
+        'network_coverage_stats:network_coverage_stats_unit_check:Mbps,percent,premises',
+        'network_coverage_stats:network_coverage_stats_geography_type_check:INDOOR,OUTDOOR,PREMISES',
+        'network_facility_energy:network_facility_energy_metric_check:ENERGY_KWH_YEAR,ERF,IT_POWER_KW,OCCUPANCY_PCT,PUE,RACK_COUNT,REF,TIER,TOTAL_POWER_MW,WATER_M3_YEAR,WUE_L_PER_KWH',
+        'network_facility_energy:network_facility_energy_provenance_check:OPERATOR_DISCLOSURE,SELF_REPORTED,SOURCE',
+        'network_facility_context:network_facility_context_context_type_check:GRID_PROXIMITY,POWER_PLANT_PROXIMITY,SOLAR_PVOUT,WATER_RISK,WIND_POWER_DENSITY',
+        'network_facility_context:network_facility_context_provenance_check:DERIVED,SOURCE',
+        'network_entity_snapshots:network_entity_snapshots_entity_type_check:ASN,CITY,COVERAGE_UNIT,FACILITY,IXP,LANDING,MEMBER,OPERATOR,ROUTE',
+        'network_change_events:network_change_events_entity_type_check:ASN,CITY,COVERAGE_UNIT,FACILITY,IXP,LANDING,MEMBER,OPERATOR,ROUTE',
+        'network_change_events:network_change_events_change_kind_check:CREATED,DEACTIVATED,REACTIVATED,UPDATED',
+        'network_trend_points:network_trend_points_entity_type_check:CITY,COUNTRY,COVERAGE,IXP,ROUTE,SOURCE',
+        'network_trend_points:network_trend_points_metric_check:placeholder',
+        'network_watchlist:network_watchlist_entity_type_check:ASN,CITY,COUNTRY,IXP,ROUTE,SOURCE',
+        'network_watchlist:network_watchlist_change_filter_check:ANY,CAPACITY_CHANGED,COVERAGE_CHANGED,FRESHNESS_STALE,OUTAGE,ROUTE_CHANGED',
+        'network_curation_rules:network_curation_rules_action_check:APPROXIMATE,DISMISS_CONFLICT,MERGE,SUPPRESS',
+        'network_curation_rules:network_curation_rules_entity_type_check:ASN,CITY,CONFLICT,FACILITY,IXP,LANDING,OPERATOR,ROUTE'
+    ];
+    tbl text;
+    con text;
+    expected_labels text[];
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'network_prefixes_af_check'
+          AND c.conrelid = to_regclass('public.network_prefixes')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) LIKE '%af = ANY (ARRAY[4, 6])%'
+    ) THEN
+        RAISE EXCEPTION 'network_prefixes_af_check must allow only 4 and 6';
+    END IF;
+
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        expected_labels := string_to_array(substr(spec, length(tbl) + length(con) + 3), ',');
+        IF con = 'network_trend_points_metric_check' THEN
+            expected_labels := ARRAY[
+                'declared_ixp_speed_mbps','operational_ixp_speed_mbps',
+                'declared_ixp_port_count','routes_active','landings_active',
+                'landings_external','coverage_gigabit_pct','coverage_5g_pct',
+                'coverage_ftth_pct','country_bandwidth_mbps',
+                'country_bandwidth_bps_per_user','measured_median_download_mbps',
+                'measured_median_latency_ms'
+            ];
+        END IF;
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint c
+            WHERE c.conname = con
+              AND c.conrelid = to_regclass(format('public.%I', tbl))
+              AND c.contype = 'c'
+              AND (
+                  SELECT array_agg(m[1] ORDER BY m[1])
+                  FROM regexp_matches(pg_get_constraintdef(c.oid), '''([^'']+)''', 'g') AS m
+              ) = (
+                  SELECT array_agg(label ORDER BY label)
+                  FROM unnest(expected_labels) AS label
+              )
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must allow exactly %', tbl, con, expected_labels;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'network_landing_points:network_landing_points_source_key_fkey:source_catalog:a',
+        'network_landing_points:network_landing_points_city_id_fkey:network_cities:n',
+        'network_landing_points:network_landing_points_country_code_fkey:geo_countries:a',
+        'network_routes:network_routes_source_key_fkey:source_catalog:a',
+        'network_route_segments:network_route_segments_route_id_fkey:network_routes:c',
+        'network_route_segments:network_route_segments_source_key_fkey:source_catalog:a',
+        'network_route_segments:network_route_segments_from_city_id_fkey:network_cities:n',
+        'network_route_segments:network_route_segments_to_city_id_fkey:network_cities:n',
+        'network_route_segments:network_route_segments_from_landing_id_fkey:network_landing_points:n',
+        'network_route_segments:network_route_segments_to_landing_id_fkey:network_landing_points:n',
+        'network_route_segments:network_route_segments_from_country_code_fkey:geo_countries:a',
+        'network_route_segments:network_route_segments_to_country_code_fkey:geo_countries:a',
+        'network_route_landings:network_route_landings_route_id_fkey:network_routes:c',
+        'network_route_landings:network_route_landings_landing_id_fkey:network_landing_points:c',
+        'network_route_landings:network_route_landings_source_key_fkey:source_catalog:a',
+        'network_country_bandwidth:network_country_bandwidth_country_code_fkey:geo_countries:a',
+        'network_country_bandwidth:network_country_bandwidth_source_key_fkey:source_catalog:a',
+        'network_performance_samples:network_performance_samples_source_key_fkey:source_catalog:a',
+        'network_performance_samples:network_performance_samples_country_code_fkey:geo_countries:a',
+        'network_performance_samples:network_performance_samples_city_id_fkey:network_cities:n',
+        'network_performance_samples:network_performance_samples_operator_id_fkey:network_operators:n',
+        'network_asns:network_asns_country_code_fkey:geo_countries:a',
+        'network_asns:network_asns_operator_id_fkey:network_operators:n',
+        'network_asns:network_asns_source_key_fkey:source_catalog:a',
+        'network_prefixes:network_prefixes_origin_asn_id_fkey:network_asns:n',
+        'network_prefixes:network_prefixes_source_key_fkey:source_catalog:a',
+        'network_peering_edges:network_peering_edges_from_asn_id_fkey:network_asns:c',
+        'network_peering_edges:network_peering_edges_to_asn_id_fkey:network_asns:c',
+        'network_peering_edges:network_peering_edges_source_key_fkey:source_catalog:a',
+        'network_routing_observations:network_routing_observations_source_key_fkey:source_catalog:a',
+        'network_outage_events:network_outage_events_source_key_fkey:source_catalog:a',
+        'network_outage_events:network_outage_events_country_code_fkey:geo_countries:a',
+        'network_outage_events:network_outage_events_city_id_fkey:network_cities:n',
+        'network_outage_events:network_outage_events_ixp_id_fkey:network_ixps:n',
+        'network_network_metrics:network_network_metrics_source_key_fkey:source_catalog:a',
+        'network_ixp_traffic_samples:network_ixp_traffic_samples_source_key_fkey:source_catalog:a',
+        'network_ixp_traffic_samples:network_ixp_traffic_samples_ixp_id_fkey:network_ixps:n',
+        'network_coverage_units:network_coverage_units_source_key_fkey:source_catalog:a',
+        'network_coverage_units:network_coverage_units_country_code_fkey:geo_countries:a',
+        'network_coverage_stats:network_coverage_stats_unit_id_fkey:network_coverage_units:c',
+        'network_coverage_stats:network_coverage_stats_source_key_fkey:source_catalog:a',
+        'network_facility_energy:network_facility_energy_facility_id_fkey:network_facilities:c',
+        'network_facility_energy:network_facility_energy_source_key_fkey:source_catalog:a',
+        'network_facility_context:network_facility_context_facility_id_fkey:network_facilities:c',
+        'network_facility_context:network_facility_context_source_key_fkey:source_catalog:a',
+        'network_entity_snapshots:network_entity_snapshots_source_key_fkey:source_catalog:a',
+        'network_change_events:network_change_events_source_key_fkey:source_catalog:a',
+        'network_trend_points:network_trend_points_source_key_fkey:source_catalog:a',
+        'network_watchlist:network_watchlist_user_id_fkey:users:c',
+        'network_watchlist:network_watchlist_watchdog_id_fkey:watchdogs:c',
+        'network_curation_rules:network_curation_rules_actor_user_id_fkey:users:n'
+    ];
+    tbl text;
+    con text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND contype = 'f'
+              AND confrelid = to_regclass(format('public.%I', split_part(spec, ':', 3)))
+              AND confdeltype = split_part(spec, ':', 4)
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must reference % with delete action %',
+                tbl, con, split_part(spec, ':', 3), split_part(spec, ':', 4);
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'network_landing_points_location_gist:network_landing_points:gist:location',
+        'network_landing_points_country_idx:network_landing_points:btree:country_code',
+        'network_landing_points_scope_idx:network_landing_points:btree:scope',
+        'network_landing_points_city_idx:network_landing_points:btree:city_id',
+        'network_landing_points_source_idx:network_landing_points:btree:source_key',
+        'network_routes_type_idx:network_routes:btree:route_type',
+        'network_routes_status_idx:network_routes:btree:status',
+        'network_routes_normalized_idx:network_routes:btree:normalized_name',
+        'network_routes_owners_gin:network_routes:gin:owners',
+        'network_routes_source_idx:network_routes:btree:source_key',
+        'network_route_segments_geom_gist:network_route_segments:gist:geom',
+        'network_route_segments_route_idx:network_route_segments:btree:route_id',
+        'network_route_segments_from_city_idx:network_route_segments:btree:from_city_id',
+        'network_route_segments_to_city_idx:network_route_segments:btree:to_city_id',
+        'network_route_segments_from_landing_idx:network_route_segments:btree:from_landing_id',
+        'network_route_segments_to_landing_idx:network_route_segments:btree:to_landing_id',
+        'network_route_segments_countries_idx:network_route_segments:btree:from_country_code',
+        'network_route_landings_landing_idx:network_route_landings:btree:landing_id',
+        'network_country_bandwidth_country_idx:network_country_bandwidth:btree:country_code',
+        'network_country_bandwidth_source_idx:network_country_bandwidth:btree:source_key',
+        'network_performance_samples_country_idx:network_performance_samples:btree:country_code',
+        'network_performance_samples_city_idx:network_performance_samples:btree:city_id',
+        'network_performance_samples_operator_idx:network_performance_samples:btree:operator_id',
+        'network_asns_normalized_idx:network_asns:btree:normalized_name',
+        'network_asns_operator_idx:network_asns:btree:operator_id',
+        'network_asns_country_idx:network_asns:btree:country_code',
+        'network_prefixes_prefix_idx:network_prefixes:btree:prefix',
+        'network_prefixes_origin_asn_idx:network_prefixes:btree:origin_asn_id',
+        'network_prefixes_source_idx:network_prefixes:btree:source_key',
+        'network_peering_edges_pair_idx:network_peering_edges:btree:from_asn_id',
+        'network_routing_observations_observed_idx:network_routing_observations:btree:observed_at',
+        'network_routing_observations_prefix_idx:network_routing_observations:btree:prefix',
+        'network_outage_events_country_idx:network_outage_events:btree:country_code',
+        'network_outage_events_asn_idx:network_outage_events:btree:asn',
+        'network_outage_events_active_idx:network_outage_events:btree:active',
+        'network_network_metrics_entity_idx:network_network_metrics:btree:scope',
+        'network_ixp_traffic_samples_ixp_idx:network_ixp_traffic_samples:btree:ixp_id',
+        'network_coverage_units_geom_gist:network_coverage_units:gist:geom',
+        'network_coverage_units_country_idx:network_coverage_units:btree:country_code',
+        'network_coverage_stats_unit_idx:network_coverage_stats:btree:unit_id',
+        'network_coverage_stats_source_idx:network_coverage_stats:btree:source_key',
+        'network_facility_energy_facility_idx:network_facility_energy:btree:facility_id',
+        'network_facility_context_facility_idx:network_facility_context:btree:facility_id',
+        'network_entity_snapshots_date_idx:network_entity_snapshots:btree:entity_type',
+        'network_change_events_snapshot_idx:network_change_events:btree:snapshot_date',
+        'network_trend_points_metric_idx:network_trend_points:btree:metric',
+        'network_watchlist_user_idx:network_watchlist:btree:user_id',
+        'network_curation_active_uq:network_curation_rules:btree:action',
+        'network_curation_entity_idx:network_curation_rules:btree:entity_type'
+    ];
+    idx text;
+    tbl text;
+    method text;
+    first_col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        idx := split_part(spec, ':', 1);
+        tbl := split_part(spec, ':', 2);
+        method := split_part(spec, ':', 3);
+        first_col := split_part(spec, ':', 4);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = method
+              AND i.indisvalid
+              AND pg_get_indexdef(i.indexrelid, 1, true) = first_col
+        ) THEN
+            RAISE EXCEPTION 'missing % index % on public.% (%)',
+                method, idx, tbl, first_col;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'network_landing_points:network_landing_points_set_updated_at',
+        'network_routes:network_routes_set_updated_at',
+        'network_route_segments:network_route_segments_set_updated_at',
+        'network_country_bandwidth:network_country_bandwidth_set_updated_at',
+        'network_performance_samples:network_performance_samples_set_updated_at',
+        'network_asns:network_asns_set_updated_at',
+        'network_prefixes:network_prefixes_set_updated_at',
+        'network_peering_edges:network_peering_edges_set_updated_at',
+        'network_outage_events:network_outage_events_set_updated_at',
+        'network_network_metrics:network_network_metrics_set_updated_at',
+        'network_ixp_traffic_samples:network_ixp_traffic_samples_set_updated_at',
+        'network_coverage_units:network_coverage_units_set_updated_at',
+        'network_coverage_stats:network_coverage_stats_set_updated_at',
+        'network_facility_energy:network_facility_energy_set_updated_at',
+        'network_facility_context:network_facility_context_set_updated_at',
+        'network_entity_snapshots:network_entity_snapshots_set_updated_at',
+        'network_trend_points:network_trend_points_set_updated_at',
+        'network_watchlist:network_watchlist_set_updated_at',
+        'network_curation_rules:network_curation_rules_set_updated_at'
+    ];
+    tbl text;
+    trg text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        trg := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_trigger t
+            WHERE t.tgname = trg
+              AND t.tgrelid = to_regclass(format('public.%I', tbl))
+              AND NOT t.tgisinternal
+              AND t.tgfoid = 'public.set_updated_at()'::regprocedure
+              AND (t.tgtype & 1) = 1
+              AND (t.tgtype & 2) = 2
+              AND (t.tgtype & 16) = 16
+        ) THEN
+            RAISE EXCEPTION 'missing BEFORE UPDATE trigger % on public.%', trg, tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = ANY(ARRAY[
+              'network_landing_points', 'network_routes', 'network_route_segments',
+              'network_route_landings', 'network_country_bandwidth',
+              'network_performance_samples', 'network_asns', 'network_prefixes',
+              'network_peering_edges', 'network_routing_observations',
+              'network_outage_events', 'network_network_metrics',
+              'network_ixp_traffic_samples', 'network_coverage_units',
+              'network_coverage_stats', 'network_facility_energy',
+              'network_facility_context', 'network_entity_snapshots',
+              'network_change_events', 'network_trend_points',
+              'network_watchlist', 'network_curation_rules'
+          ])
+          AND (
+              column_name IN (
+                  'raw', 'email', 'phone', 'contact', 'contact_email',
+                  'contact_phone', 'peer_ip', 'peer_address', 'next_hop',
+                  'ip', 'ipaddr4', 'ipaddr6', 'address', 'address1',
+                  'postcode', 'latitude', 'longitude', 'operator_customer'
+              )
+              OR column_name LIKE 'contact_%'
+              OR column_name LIKE 'address%'
+              OR column_name LIKE 'postcode%'
+          )
+    ) THEN
+        RAISE EXCEPTION '0063 network tables must not have contact/raw/address columns';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'alert_events:alert_events_entity_chk:BTS_SITE,CHANNEL,NETWORK,REPEATER,SATELLITE,STATION,TEST',
+        'user_favorites:user_favorites_type_chk:BTS_SITE,NETWORK_ASN,NETWORK_CITY,NETWORK_FACILITY,NETWORK_IXP,NETWORK_LANDING,NETWORK_ROUTE,REPEATER,STATION',
+        'network_import_runs:network_import_runs_import_kind_chk:BOUNDARIES,CITIES,COVERAGE,CURATION,ENERGY,FACILITIES,HISTORY,LANDINGS,METRICS,PERFORMANCE,ROUTES,ROUTING'
+    ];
+    tbl text;
+    con text;
+    expected_labels text[];
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        expected_labels := string_to_array(substr(spec, length(tbl) + length(con) + 3), ',');
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint c
+            WHERE c.conname = con
+              AND c.conrelid = to_regclass(format('public.%I', tbl))
+              AND c.contype = 'c'
+              AND (
+                  SELECT array_agg(m[1] ORDER BY m[1])
+                  FROM regexp_matches(pg_get_constraintdef(c.oid), '''([^'']+)''', 'g') AS m
+              ) = (
+                  SELECT array_agg(label ORDER BY label)
+                  FROM unnest(expected_labels) AS label
+              )
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must allow exactly %', tbl, con, expected_labels;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    seed_key text;
+BEGIN
+    -- Open/approved/enabled sources from migration 0063.
+    FOREACH seed_key IN ARRAY ARRAY[
+        'WORLD_BANK_BANDWIDTH', 'MLAB_NDT', 'OOKLA_OPEN', 'HELCOM_CABLES',
+        'PCH_IXP_DIRECTORY', 'OONI', 'RTR_BROADBAND_ATLAS', 'ANACOM_COVERAGE',
+        'WRI_POWER_PLANTS', 'CLOUDFLARE_RADAR', 'ROUTEVIEWS', 'ARCEP_COVERAGE',
+        'OFCOM_CONNECTED_NATIONS', 'WRI_AQUEDUCT', 'GLOBAL_SOLAR_ATLAS',
+        'GLOBAL_WIND_ATLAS'
+    ]::text[] LOOP
+        IF NOT EXISTS (
+            SELECT 1 FROM source_catalog
+            WHERE key = seed_key AND category = 'NETWORK_INFRA'
+              AND license_status = 'approved' AND enabled = true
+              AND consent_required = false
+              AND COALESCE(btrim(license), '') <> ''
+              AND COALESCE(btrim(attribution), '') <> ''
+              AND COALESCE(btrim(terms_url), '') <> ''
+              AND COALESCE(btrim(privacy_review), '') <> ''
+        ) THEN
+            RAISE EXCEPTION 'approved/enabled W7 source seed % is incomplete', seed_key;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM source_catalog
+        WHERE key = 'OSM' AND category = 'GEOSPATIAL' AND enabled
+          AND license_status = 'approved'
+          AND refresh_interval_secs = 3600 AND daily_budget = 50
+          AND privacy_review ILIKE '%Selektywne tagi OSM%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM source_catalog
+        WHERE key = 'EMODNET_HA' AND category = 'MARITIME' AND enabled
+          AND license_status = 'approved'
+          AND refresh_interval_secs = 3600 AND daily_budget = 50
+          AND privacy_review ILIKE '%Wybiórcze pola WFS warstw kablowych%'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM source_catalog
+        WHERE key = 'WIKIDATA' AND category = 'NETWORK_INFRA' AND enabled
+          AND license_status = 'approved'
+    ) THEN
+        RAISE EXCEPTION 'OSM/EMODNET_HA/WIKIDATA source seeds do not match migration 0063';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM source_catalog
+        WHERE key = 'OPEN_FIBRE_DATA' AND category = 'NETWORK_INFRA'
+          AND license_status = 'pending' AND enabled = false AND consent_required = false
+    ) OR NOT EXISTS (
+        SELECT 1 FROM source_catalog
+        WHERE key = 'RIPE_RIS' AND category = 'NETWORK_INFRA'
+          AND license_status = 'pending' AND enabled = false AND consent_required = false
+    ) OR NOT EXISTS (
+        SELECT 1 FROM source_catalog
+        WHERE key = 'RIPESTAT' AND category = 'NETWORK_INFRA'
+          AND license_status = 'pending' AND enabled = false AND consent_required = false
+    ) OR NOT EXISTS (
+        SELECT 1 FROM source_catalog
+        WHERE key = 'EU_EED_DC_REPORTING' AND category = 'NETWORK_INFRA'
+          AND license_status = 'pending' AND enabled = false AND consent_required = false
+    ) OR NOT EXISTS (
+        SELECT 1 FROM source_catalog
+        WHERE key = 'IODA' AND category = 'NETWORK_INFRA'
+          AND license_status = 'pending' AND enabled = false AND consent_required = true
+    ) OR NOT EXISTS (
+        SELECT 1 FROM source_catalog
+        WHERE key = 'IXP_TRAFFIC_OPTIONAL' AND category = 'NETWORK_INFRA'
+          AND license_status = 'pending' AND enabled = false AND consent_required = true
+    ) THEN
+        RAISE EXCEPTION 'pending W7 source seeds do not match migration 0063';
+    END IF;
+
+    IF (
+        SELECT count(*) FROM source_catalog
+        WHERE key = ANY(ARRAY[
+            'IT_AGCOM_COVERAGE','OSPAR_ODIMS','ICES_DATA','UNEP_MAP',
+            'GLOBAL_ENERGY_MONITOR','FCC_FSS','FCC_SUBMARINE_LANDING_LICENSES',
+            'GREENCALCULUS_PUE_WUE','EDF_DC_BENCHMARKS','ENTSOE_TRANSPARENCY',
+            'MARINE_REGIONS','NATURAL_EARTH'
+        ])
+          AND category = 'NETWORK_INFRA' AND license_status = 'approved'
+          AND enabled = false AND consent_required = false
+    ) <> 12 THEN
+        RAISE EXCEPTION 'restored approved+disabled source seeds must total 12';
+    END IF;
+
+    IF (
+        SELECT count(*) FROM source_catalog
+        WHERE key = ANY(ARRAY[
+            'RPKI_RIPE','NLR_ESIF_BENCHMARKS','BGP_TOOLS','ISOC_PULSE',
+            'BEACONDB','CEF_TEN_T','EU_BROADBAND_COVERAGE',
+            'EU_DESI_DIGITAL_DECADE','EU_NATIONAL_COVERAGE','TOPOLOGY_ZOO'
+        ])
+          AND category = 'NETWORK_INFRA' AND license_status = 'pending'
+          AND enabled = false AND consent_required = false
+    ) <> 10 THEN
+        RAISE EXCEPTION 'restored pending+disabled source seeds must total 10';
+    END IF;
+
+    IF (
+        SELECT count(*) FROM source_catalog
+        WHERE key = ANY(ARRAY[
+            'TELEGEOGRAPHY','INFRAPEDIA','DATACENTER_MAP','SUBMARINE_NETWORKS',
+            'ITU_BBMAPS','IX_F_IXPDB','BAXTEL','CLOUDSCENE','DATACENTERS_COM',
+            'FIBERLOCATOR','LIGHTSOURCE','VETRO_FIBERMAP','CAIDA_AS_RANK',
+            'CAIDA_ITDK','CLOUD_CDN_POPS','ITU_SNS','FACILITY_ENERGY_PUBLIC'
+        ])
+          AND category = 'NETWORK_INFRA' AND license_status = 'pending'
+          AND enabled = false AND consent_required = true
+    ) <> 17 THEN
+        RAISE EXCEPTION 'restored consent-required pending source seeds must total 17';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM source_catalog s
+        WHERE s.key = ANY(ARRAY[
+            'IT_AGCOM_COVERAGE','OSPAR_ODIMS','ICES_DATA','UNEP_MAP',
+            'GLOBAL_ENERGY_MONITOR','FCC_FSS','FCC_SUBMARINE_LANDING_LICENSES',
+            'GREENCALCULUS_PUE_WUE','EDF_DC_BENCHMARKS','ENTSOE_TRANSPARENCY',
+            'MARINE_REGIONS','NATURAL_EARTH','RPKI_RIPE','NLR_ESIF_BENCHMARKS',
+            'BGP_TOOLS','ISOC_PULSE','BEACONDB','CEF_TEN_T',
+            'EU_BROADBAND_COVERAGE','EU_DESI_DIGITAL_DECADE',
+            'EU_NATIONAL_COVERAGE','TOPOLOGY_ZOO','TELEGEOGRAPHY','INFRAPEDIA',
+            'DATACENTER_MAP','SUBMARINE_NETWORKS','ITU_BBMAPS','IX_F_IXPDB',
+            'BAXTEL','CLOUDSCENE','DATACENTERS_COM','FIBERLOCATOR',
+            'LIGHTSOURCE','VETRO_FIBERMAP','CAIDA_AS_RANK','CAIDA_ITDK',
+            'CLOUD_CDN_POPS','ITU_SNS','FACILITY_ENERGY_PUBLIC'
+        ])
+          AND (COALESCE(btrim(s.license), '') = ''
+               OR COALESCE(btrim(s.attribution), '') = ''
+               OR COALESCE(btrim(s.terms_url), '') = ''
+               OR COALESCE(btrim(s.privacy_review), '') = '')
+    ) THEN
+        RAISE EXCEPTION 'restored source seeds must carry full licence/attribution/terms/privacy metadata';
+    END IF;
+
+    IF (SELECT count(*) FROM source_catalog WHERE category = 'NETWORK_INFRA') <> 66 THEN
+        RAISE EXCEPTION 'migration 0063 NETWORK_INFRA source catalog must contain 66 rows';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM source_catalog
+        WHERE license_status = 'approved' AND consent_required
+    ) THEN
+        RAISE EXCEPTION 'approved consent-required sources are forbidden';
+    END IF;
+
+    IF (SELECT count(*) FROM source_catalog WHERE key = 'OPENCELLID') <> 1
+       OR NOT EXISTS (
+           SELECT 1 FROM source_catalog
+           WHERE key = 'OPENCELLID' AND enabled AND license_status = 'approved'
+       ) THEN
+        RAISE EXCEPTION 'OPENCELLID must remain a single approved+enabled seed from 0039';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM worker_catalog
+        WHERE source_key = ANY(ARRAY[
+            'IT_AGCOM_COVERAGE','OSPAR_ODIMS','ICES_DATA','UNEP_MAP',
+            'GLOBAL_ENERGY_MONITOR','FCC_FSS','FCC_SUBMARINE_LANDING_LICENSES',
+            'GREENCALCULUS_PUE_WUE','EDF_DC_BENCHMARKS','ENTSOE_TRANSPARENCY',
+            'MARINE_REGIONS','NATURAL_EARTH','RPKI_RIPE','NLR_ESIF_BENCHMARKS',
+            'BGP_TOOLS','ISOC_PULSE','BEACONDB','CEF_TEN_T',
+            'EU_BROADBAND_COVERAGE','EU_DESI_DIGITAL_DECADE',
+            'EU_NATIONAL_COVERAGE','TOPOLOGY_ZOO','TELEGEOGRAPHY','INFRAPEDIA',
+            'DATACENTER_MAP','SUBMARINE_NETWORKS','ITU_BBMAPS','IX_F_IXPDB',
+            'BAXTEL','CLOUDSCENE','DATACENTERS_COM','FIBERLOCATOR',
+            'LIGHTSOURCE','VETRO_FIBERMAP','CAIDA_AS_RANK','CAIDA_ITDK',
+            'CLOUD_CDN_POPS','ITU_SNS','FACILITY_ENERGY_PUBLIC',
+            'OPEN_FIBRE_DATA','RIPE_RIS','RIPESTAT','IODA',
+            'IXP_TRAFFIC_OPTIONAL','EU_EED_DC_REPORTING','MLAB_NDT','OOKLA_OPEN'
+        ])
+    ) THEN
+        RAISE EXCEPTION 'gated/offline sources must not have worker seeds';
+    END IF;
+
+    IF (SELECT count(*) FROM worker_catalog WHERE category = 'NETWORK_INFRA') <> 7 THEN
+        RAISE EXCEPTION 'NETWORK_INFRA worker catalog must contain exactly 7 workers';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM worker_catalog
+        WHERE worker = 'osm-network-routes' AND source_key = 'OSM'
+          AND category = 'NETWORK_INFRA' AND data_category = 'NETWORK_ROUTES'
+          AND worker_kind = 'FETCH_SYNC' AND fetch_mode = 'HTTP_POST'
+          AND deployment_kind = 'service' AND health_mode = 'interval'
+          AND endpoint = 'https://overpass-api.de/api/interpreter'
+          AND schedule = '604800s' AND priority = 70 AND enabled
+          AND needs_network AND NOT needs_secrets
+          AND secret_env_prefix IS NULL AND retention_days = 3650
+    ) OR NOT EXISTS (
+        SELECT 1 FROM worker_catalog
+        WHERE worker = 'emodnet-ha-cables' AND source_key = 'EMODNET_HA'
+          AND category = 'NETWORK_INFRA' AND data_category = 'SUBMARINE_CABLES'
+          AND worker_kind = 'FETCH_SYNC' AND fetch_mode = 'HTTP_JSON'
+          AND deployment_kind = 'service' AND health_mode = 'interval'
+          AND endpoint = 'https://ows.emodnet-humanactivities.eu/wfs'
+          AND schedule = '604800s' AND priority = 71 AND enabled
+          AND needs_network AND NOT needs_secrets
+          AND secret_env_prefix IS NULL AND retention_days = 3650
+    ) OR NOT EXISTS (
+        SELECT 1 FROM worker_catalog
+        WHERE worker = 'worldbank-bandwidth' AND source_key = 'WORLD_BANK_BANDWIDTH'
+          AND category = 'NETWORK_INFRA' AND data_category = 'ANALYTICS'
+          AND worker_kind = 'FETCH_SYNC' AND fetch_mode = 'HTTP_JSON'
+          AND deployment_kind = 'service' AND health_mode = 'interval'
+          AND endpoint = 'https://api.worldbank.org/v2'
+          AND schedule = '604800s' AND priority = 75 AND enabled
+          AND needs_network AND NOT needs_secrets
+          AND secret_env_prefix IS NULL AND retention_days = 3650
+    ) OR NOT EXISTS (
+        SELECT 1 FROM worker_catalog
+        WHERE worker = 'cloudflare-radar' AND source_key = 'CLOUDFLARE_RADAR'
+          AND category = 'NETWORK_INFRA' AND data_category = 'ANALYTICS'
+          AND worker_kind = 'FETCH_SYNC' AND fetch_mode = 'HTTP_JSON'
+          AND deployment_kind = 'service' AND health_mode = 'interval'
+          AND endpoint = 'https://api.cloudflare.com/client/v4/radar'
+          AND schedule = '86400s' AND priority = 72 AND enabled
+          AND needs_network AND needs_secrets
+          AND secret_env_prefix = 'CLOUDFLARE_RADAR' AND retention_days = 730
+    ) OR NOT EXISTS (
+        SELECT 1 FROM worker_catalog
+        WHERE worker = 'network-history-snapshot' AND source_key IS NULL
+          AND category = 'NETWORK_INFRA' AND data_category = 'ANALYTICS'
+          AND worker_kind = 'FETCH_SYNC' AND fetch_mode = 'DATABASE'
+          AND deployment_kind = 'service' AND health_mode = 'interval'
+          AND endpoint IS NULL AND schedule = '86400s' AND priority = 73
+          AND enabled AND NOT needs_network AND NOT needs_secrets
+          AND secret_env_prefix IS NULL AND retention_days = 3650
+    ) THEN
+        RAISE EXCEPTION 'Wave 7 worker catalog seeds do not match migration 0063';
+    END IF;
+
+    IF (
+        SELECT count(*) FROM source_freshness f
+        JOIN source_catalog s ON s.key = f.source_key
+        WHERE s.key = ANY(ARRAY[
+            'WIKIDATA','OPEN_FIBRE_DATA','WORLD_BANK_BANDWIDTH','MLAB_NDT',
+            'OOKLA_OPEN','HELCOM_CABLES','PCH_IXP_DIRECTORY','OONI',
+            'RTR_BROADBAND_ATLAS','ANACOM_COVERAGE','WRI_POWER_PLANTS',
+            'CLOUDFLARE_RADAR','ROUTEVIEWS','RIPE_RIS','RIPESTAT','IODA',
+            'IXP_TRAFFIC_OPTIONAL','ARCEP_COVERAGE','OFCOM_CONNECTED_NATIONS',
+            'WRI_AQUEDUCT','GLOBAL_SOLAR_ATLAS','GLOBAL_WIND_ATLAS',
+            'EU_EED_DC_REPORTING','IT_AGCOM_COVERAGE','OSPAR_ODIMS','ICES_DATA',
+            'UNEP_MAP','GLOBAL_ENERGY_MONITOR','FCC_FSS',
+            'FCC_SUBMARINE_LANDING_LICENSES','GREENCALCULUS_PUE_WUE',
+            'EDF_DC_BENCHMARKS','ENTSOE_TRANSPARENCY','MARINE_REGIONS',
+            'NATURAL_EARTH','RPKI_RIPE','NLR_ESIF_BENCHMARKS','BGP_TOOLS',
+            'ISOC_PULSE','BEACONDB','CEF_TEN_T','EU_BROADBAND_COVERAGE',
+            'EU_DESI_DIGITAL_DECADE','EU_NATIONAL_COVERAGE','TOPOLOGY_ZOO',
+            'TELEGEOGRAPHY','INFRAPEDIA','DATACENTER_MAP','SUBMARINE_NETWORKS',
+            'ITU_BBMAPS','IX_F_IXPDB','BAXTEL','CLOUDSCENE','DATACENTERS_COM',
+            'FIBERLOCATOR','LIGHTSOURCE','VETRO_FIBERMAP','CAIDA_AS_RANK',
+            'CAIDA_ITDK','CLOUD_CDN_POPS','ITU_SNS','FACILITY_ENERGY_PUBLIC'
+        ])
+    ) <> 62 THEN
+        RAISE EXCEPTION 'W7 source_freshness seeds are incomplete';
+    END IF;
+
+    IF (SELECT count(*) FROM source_freshness WHERE source_key = ANY(ARRAY[
+        'IT_AGCOM_COVERAGE','FCC_FSS'
+    ]) AND data_freshness <> 'UNKNOWN') <> 2
+       OR (SELECT data_freshness FROM source_freshness WHERE source_key = 'IT_AGCOM_COVERAGE') <> 'QUARTERLY'
+       OR (SELECT data_freshness FROM source_freshness WHERE source_key = 'FCC_FSS') <> 'MONTHLY'
+       OR (SELECT count(*) FROM source_freshness WHERE source_key = ANY(ARRAY[
+           'GLOBAL_ENERGY_MONITOR','GREENCALCULUS_PUE_WUE','EDF_DC_BENCHMARKS',
+           'ENTSOE_TRANSPARENCY'
+       ]) AND data_freshness = 'YEARLY') <> 4
+       OR (SELECT count(*) FROM source_freshness WHERE source_key = ANY(ARRAY[
+           'RPKI_RIPE','NLR_ESIF_BENCHMARKS','BGP_TOOLS','ISOC_PULSE',
+           'BEACONDB','CEF_TEN_T','EU_BROADBAND_COVERAGE',
+           'EU_DESI_DIGITAL_DECADE','EU_NATIONAL_COVERAGE','TOPOLOGY_ZOO',
+           'TELEGEOGRAPHY','INFRAPEDIA','DATACENTER_MAP','SUBMARINE_NETWORKS',
+           'ITU_BBMAPS','IX_F_IXPDB','BAXTEL','CLOUDSCENE','DATACENTERS_COM',
+           'FIBERLOCATOR','LIGHTSOURCE','VETRO_FIBERMAP','CAIDA_AS_RANK',
+           'CAIDA_ITDK','CLOUD_CDN_POPS','ITU_SNS','FACILITY_ENERGY_PUBLIC',
+           'OSPAR_ODIMS','ICES_DATA','UNEP_MAP',
+           'FCC_SUBMARINE_LANDING_LICENSES','MARINE_REGIONS','NATURAL_EARTH'
+       ]) AND data_freshness = 'UNKNOWN') <> 33 THEN
+        RAISE EXCEPTION 'restored source_freshness values do not match migration 0063';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'network_landing_points_id_seq:network_landing_points:id',
+        'network_routes_id_seq:network_routes:id',
+        'network_route_segments_id_seq:network_route_segments:id',
+        'network_country_bandwidth_id_seq:network_country_bandwidth:id',
+        'network_performance_samples_id_seq:network_performance_samples:id',
+        'network_asns_id_seq:network_asns:id',
+        'network_prefixes_id_seq:network_prefixes:id',
+        'network_peering_edges_id_seq:network_peering_edges:id',
+        'network_routing_observations_id_seq:network_routing_observations:id',
+        'network_outage_events_id_seq:network_outage_events:id',
+        'network_network_metrics_id_seq:network_network_metrics:id',
+        'network_ixp_traffic_samples_id_seq:network_ixp_traffic_samples:id',
+        'network_coverage_units_id_seq:network_coverage_units:id',
+        'network_coverage_stats_id_seq:network_coverage_stats:id',
+        'network_facility_energy_id_seq:network_facility_energy:id',
+        'network_facility_context_id_seq:network_facility_context:id',
+        'network_entity_snapshots_id_seq:network_entity_snapshots:id',
+        'network_change_events_id_seq:network_change_events:id',
+        'network_trend_points_id_seq:network_trend_points:id',
+        'network_watchlist_id_seq:network_watchlist:id',
+        'network_curation_rules_id_seq:network_curation_rules:id'
     ];
     seq text;
     tbl text;

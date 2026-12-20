@@ -3346,4 +3346,721 @@ BEGIN
   END IF;
 END $$;
 
+-- 0063 consolidated network backbone: base route/landing/segment/bandwidth/
+-- performance constraints, routing/outage/coverage/facility/history/curation
+-- constraints, source seed statuses, enum extensions, and import_kind values.
+DO $$
+DECLARE
+  v_route_id bigint;
+  v_landing_city bigint;
+  v_landing_external bigint;
+  v_user uuid;
+  v_watchdog uuid;
+  v_rule_id bigint;
+BEGIN
+  IF EXISTS (
+      SELECT 1 FROM source_catalog
+      WHERE key = 'IT_AGCOM_COVERAGE'
+        AND license_status = 'approved' AND NOT enabled AND NOT consent_required
+  ) IS NOT TRUE THEN
+    RAISE EXCEPTION 'IT_AGCOM_COVERAGE approved+disabled seed missing';
+  END IF;
+  IF EXISTS (
+      SELECT 1 FROM source_catalog
+      WHERE key = 'TELEGEOGRAPHY'
+        AND license_status = 'pending' AND NOT enabled AND consent_required
+  ) IS NOT TRUE THEN
+    RAISE EXCEPTION 'TELEGEOGRAPHY pending+disabled consent seed missing';
+  END IF;
+  IF EXISTS (
+      SELECT 1 FROM source_catalog
+      WHERE key = 'OPEN_FIBRE_DATA'
+        AND license_status = 'pending' AND NOT enabled AND NOT consent_required
+  ) IS NOT TRUE THEN
+    RAISE EXCEPTION 'OPEN_FIBRE_DATA pending+disabled seed missing';
+  END IF;
+  IF (SELECT count(*) FROM source_catalog WHERE key = 'OPENCELLID') <> 1
+     OR NOT EXISTS (
+       SELECT 1 FROM source_catalog
+       WHERE key = 'OPENCELLID' AND enabled AND license_status = 'approved'
+     ) THEN
+    RAISE EXCEPTION 'OPENCELLID must remain approved+enabled without duplicate seed';
+  END IF;
+  IF (SELECT count(*) FROM source_catalog
+      WHERE category = 'NETWORK_INFRA' AND key NOT LIKE 'TEST_%') <> 66 THEN
+    RAISE EXCEPTION '0063 NETWORK_INFRA source seed count is not 66';
+  END IF;
+  IF EXISTS (
+      SELECT 1 FROM source_catalog
+      WHERE license_status = 'approved' AND consent_required
+        AND key NOT LIKE 'TEST_%'
+  ) THEN
+    RAISE EXCEPTION 'approved consent-required source accepted';
+  END IF;
+  IF (SELECT count(*) FROM source_catalog
+      WHERE key IN (
+        'IT_AGCOM_COVERAGE','OSPAR_ODIMS','ICES_DATA','UNEP_MAP',
+        'GLOBAL_ENERGY_MONITOR','FCC_FSS','FCC_SUBMARINE_LANDING_LICENSES',
+        'GREENCALCULUS_PUE_WUE','EDF_DC_BENCHMARKS','ENTSOE_TRANSPARENCY',
+        'MARINE_REGIONS','NATURAL_EARTH'
+      ) AND license_status = 'approved' AND NOT enabled) <> 12
+     OR (SELECT count(*) FROM source_catalog
+         WHERE key IN (
+           'RPKI_RIPE','NLR_ESIF_BENCHMARKS','BGP_TOOLS','ISOC_PULSE',
+           'BEACONDB','CEF_TEN_T','EU_BROADBAND_COVERAGE',
+           'EU_DESI_DIGITAL_DECADE','EU_NATIONAL_COVERAGE','TOPOLOGY_ZOO'
+         ) AND license_status = 'pending' AND NOT enabled
+           AND NOT consent_required) <> 10
+     OR (SELECT count(*) FROM source_catalog
+         WHERE key IN (
+           'TELEGEOGRAPHY','INFRAPEDIA','DATACENTER_MAP','SUBMARINE_NETWORKS',
+           'ITU_BBMAPS','IX_F_IXPDB','BAXTEL','CLOUDSCENE','DATACENTERS_COM',
+           'FIBERLOCATOR','LIGHTSOURCE','VETRO_FIBERMAP','CAIDA_AS_RANK',
+           'CAIDA_ITDK','CLOUD_CDN_POPS','ITU_SNS','FACILITY_ENERGY_PUBLIC'
+         ) AND license_status = 'pending' AND NOT enabled
+           AND consent_required) <> 17 THEN
+    RAISE EXCEPTION 'restored source seed matrix (12/10/17) mismatch';
+  END IF;
+
+  INSERT INTO network_routes (
+      source_key, external_id, name, normalized_name, route_type, status,
+      cross_border, owners, length_km, capacity_gbps, fiber_pairs, rfs_year,
+      confidence
+  ) VALUES (
+      'OSM', 'check63-route', 'Check 63 Route', 'check 63 route',
+      'TERRESTRIAL_FIBER', 'ACTIVE', true, ARRAY['Check Operator'],
+      100.50, 400.00, 24, 2024, 'HIGH'
+  ) RETURNING id INTO v_route_id;
+
+  BEGIN
+    INSERT INTO network_routes (
+        source_key, external_id, name, normalized_name, route_type, status,
+        owners, confidence
+    ) VALUES (
+        'OSM', 'check63-route-email', 'Bad Owners', 'bad owners',
+        'TERRESTRIAL_FIBER', 'ACTIVE', ARRAY['a@b.pl'], 'LOW'
+    );
+    RAISE EXCEPTION 'route owners with email accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_routes (
+        source_key, external_id, name, normalized_name, route_type, status,
+        owners, confidence
+    ) VALUES (
+        'OSM', 'check63-route-many', 'Too Many Owners', 'too many owners',
+        'TERRESTRIAL_FIBER', 'ACTIVE',
+        ARRAY['o1','o2','o3','o4','o5','o6','o7','o8','o9','o10','o11',
+              'o12','o13','o14','o15','o16','o17','o18','o19','o20','o21'],
+        'LOW'
+    );
+    RAISE EXCEPTION 'route with 21 owners accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_landing_points (
+      source_key, external_id, name, country_code, scope, location_precision,
+      status
+  ) VALUES (
+      'HELCOM_CABLES', 'check63-landing-city', 'Check City Landing', 'PL',
+      'EUROPE', 'CITY', 'ACTIVE'
+  ) RETURNING id INTO v_landing_city;
+
+  INSERT INTO network_landing_points (
+      source_key, external_id, name, country_code, scope, external_country_code,
+      external_country_name, location_precision, status
+  ) VALUES (
+      'HELCOM_CABLES', 'check63-landing-us', 'Check US Landing', NULL,
+      'EXTERNAL', 'US', 'United States', 'UNKNOWN', 'ACTIVE'
+  ) RETURNING id INTO v_landing_external;
+
+  BEGIN
+    INSERT INTO network_landing_points (
+        source_key, external_id, name, country_code, scope, location_precision,
+        status
+    ) VALUES (
+        'HELCOM_CABLES', 'check63-landing-exact-null', 'Exact Null', 'PL',
+        'EUROPE', 'EXACT_PUBLIC', 'ACTIVE'
+    );
+    RAISE EXCEPTION 'EXACT_PUBLIC landing without location accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_landing_points (
+        source_key, external_id, name, scope, location_precision, status
+    ) VALUES (
+        'HELCOM_CABLES', 'check63-landing-europe-none', 'Europe None',
+        'EUROPE', 'UNKNOWN', 'ACTIVE'
+    );
+    RAISE EXCEPTION 'EUROPE landing without country accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_landing_points (
+        source_key, external_id, name, country_code, scope,
+        external_country_code, external_country_name, location_precision, status
+    ) VALUES (
+        'HELCOM_CABLES', 'check63-landing-external-pl', 'External PL', 'PL',
+        'EXTERNAL', 'US', 'United States', 'UNKNOWN', 'ACTIVE'
+    );
+    RAISE EXCEPTION 'EXTERNAL landing with country_code accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_route_landings (route_id, landing_id, source_key, sequence)
+  VALUES (v_route_id, v_landing_city, 'HELCOM_CABLES', 1);
+
+  INSERT INTO network_route_segments (
+      route_id, source_key, external_id, from_landing_id, to_landing_id,
+      geometry_kind, is_approximate, geom, confidence
+  ) VALUES (
+      v_route_id, 'OSM', 'check63-segment', v_landing_city, v_landing_external,
+      'SOURCE_GEOMETRY', false, ST_GeomFromText('LINESTRING(21 52, 22 53)', 4326),
+      'HIGH'
+  );
+
+  BEGIN
+    INSERT INTO network_route_segments (
+        route_id, source_key, external_id, from_landing_id, geometry_kind,
+        is_approximate, geom, confidence
+    ) VALUES (
+        v_route_id, 'OSM', 'check63-segment-bad-approx', v_landing_city,
+        'SOURCE_GEOMETRY', true, ST_GeomFromText('LINESTRING(21 52, 22 53)', 4326),
+        'LOW'
+    );
+    RAISE EXCEPTION 'approximate mismatch segment accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_route_segments (
+      route_id, source_key, external_id, from_landing_id, geometry_kind,
+      is_approximate, geom, confidence
+  ) VALUES (
+      v_route_id, 'OSM', NULL, v_landing_city, 'STRAIGHT_APPROX', true,
+      ST_GeomFromText('LINESTRING(21 52, 22 53)', 4326), 'LOW'
+  );
+  BEGIN
+    INSERT INTO network_route_segments (
+        route_id, source_key, external_id, from_landing_id, geometry_kind,
+        is_approximate, geom, confidence
+    ) VALUES (
+        v_route_id, 'OSM', NULL, v_landing_city, 'STRAIGHT_APPROX', true,
+        ST_GeomFromText('LINESTRING(21 52, 22 53)', 4326), 'LOW'
+    );
+    RAISE EXCEPTION 'duplicate NULL external_id segment accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_route_segments (
+        route_id, source_key, external_id, geometry_kind, is_approximate,
+        geom, confidence
+    ) VALUES (
+        v_route_id, 'OSM', 'check63-segment-no-endpoint', 'STRAIGHT_APPROX',
+        true, ST_GeomFromText('LINESTRING(21 52, 22 53)', 4326), 'LOW'
+    );
+    RAISE EXCEPTION 'segment without endpoint accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_country_bandwidth (
+      country_code, year, indicator, value, unit, source_key
+  ) VALUES ('PL', 2024, 'IT.NET.BNDW', 123.45, 'Mbps', 'WORLD_BANK_BANDWIDTH');
+
+  BEGIN
+    INSERT INTO network_country_bandwidth (
+        country_code, year, indicator, value, unit, source_key
+    ) VALUES ('PL', 2023, 'IT.NET.BNDW.PC', 50, 'Mbps', 'WORLD_BANK_BANDWIDTH');
+    RAISE EXCEPTION 'bandwidth wrong unit accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_country_bandwidth (
+        country_code, year, indicator, value, unit, source_key
+    ) VALUES ('PL', 1999, 'IT.NET.BNDW', 50, 'Mbps', 'WORLD_BANK_BANDWIDTH');
+    RAISE EXCEPTION 'bandwidth year 1999 accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_performance_samples (
+      source_key, country_code, network_kind, period_start, period_end,
+      sample_count, median_download_mbps, operator_key
+  ) VALUES (
+      'MLAB_NDT', 'PL', 'FIXED', '2026-01-01', '2026-01-31', 100, 120.5, ''
+  );
+
+  BEGIN
+    INSERT INTO network_performance_samples (
+        source_key, country_code, network_kind, period_start, period_end,
+        sample_count, median_download_mbps, operator_key
+    ) VALUES (
+        'MLAB_NDT', 'PL', 'FIXED', '2026-02-01', '2026-02-28', 99, 120.5, ''
+    );
+    RAISE EXCEPTION 'performance sample_count 99 accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_performance_samples (
+        source_key, country_code, network_kind, period_start, period_end,
+        sample_count, median_download_mbps, operator_key
+    ) VALUES (
+        'MLAB_NDT', 'PL', 'FIXED', '2026-03-10', '2026-03-01', 100, 120.5, ''
+    );
+    RAISE EXCEPTION 'inverted performance period accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_performance_samples (
+        source_key, country_code, network_kind, period_start, period_end,
+        sample_count, operator_key
+    ) VALUES ('MLAB_NDT', 'PL', 'FIXED', '2026-04-01', '2026-04-30', 100, '');
+    RAISE EXCEPTION 'performance sample without any metric accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_performance_samples (
+        source_key, country_code, network_kind, period_start, period_end,
+        sample_count, median_download_mbps, operator_key, operator_name
+    ) VALUES (
+        'MLAB_NDT', 'PL', 'FIXED', '2026-05-01', '2026-05-31', 100, 120.5,
+        'op', 'a@b'
+    );
+    RAISE EXCEPTION 'performance operator email accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_asns (asn, name, normalized_name, source_key)
+  VALUES (64500, 'Check ASN', 'check asn', 'ROUTEVIEWS')
+  RETURNING id INTO v_route_id;
+  INSERT INTO network_asns (asn, name, normalized_name, source_key)
+  VALUES (64501, 'Check ASN 2', 'check asn 2', 'ROUTEVIEWS');
+
+  BEGIN
+    INSERT INTO network_asns (asn, name, normalized_name, source_key)
+    VALUES (0, 'Bad ASN', 'bad asn', 'ROUTEVIEWS');
+    RAISE EXCEPTION 'ASN 0 accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_prefixes (
+      prefix, af, origin_asn, origin_asn_id, source_key, observed_at
+  ) VALUES ('198.51.100.0/24', 4, 64500, v_route_id, 'ROUTEVIEWS', '2026-12-18');
+
+  BEGIN
+    INSERT INTO network_prefixes (
+        prefix, af, origin_asn, source_key, observed_at
+    ) VALUES ('198.51.101.0/24', 6, 64500, 'ROUTEVIEWS', '2026-12-18');
+    RAISE EXCEPTION 'prefix family mismatch accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_peering_edges (
+        from_asn_id, to_asn_id, relationship, source_key, observed_at
+    ) VALUES (v_route_id, v_route_id, 'PEER', 'ROUTEVIEWS', '2026-12-18');
+    RAISE EXCEPTION 'self peering edge accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_routing_observations (
+        source_key, collector, peer_asn, prefix, as_path, observed_at
+    ) VALUES (
+        'ROUTEVIEWS', 'rrc00', 64500, '198.51.100.0/24',
+        ARRAY(SELECT 64500 FROM generate_series(1, 65)), '2026-12-18T12:00:00Z'
+    );
+    RAISE EXCEPTION 'as_path with 65 entries accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_routing_observations (
+      source_key, collector, peer_asn, prefix, as_path, origin_asn, observed_at
+  ) VALUES (
+      'ROUTEVIEWS', 'rrc00', 64500, '198.51.100.0/24',
+      ARRAY[64500, 64501]::bigint[], 64501, '2026-12-18T12:00:00Z'
+  );
+
+  INSERT INTO network_outage_events (
+      source_key, external_id, title, scope, country_code, detected_at
+  ) VALUES (
+      'CLOUDFLARE_RADAR', 'check63-outage', 'Check outage', 'COUNTRY', 'PL',
+      '2026-12-18T10:00:00Z'
+  );
+
+  BEGIN
+    INSERT INTO network_outage_events (
+        source_key, external_id, title, scope, country_code, asn, detected_at
+    ) VALUES (
+        'CLOUDFLARE_RADAR', 'check63-outage-bad', 'Bad outage', 'COUNTRY',
+        'PL', 64500, '2026-12-18T10:00:00Z'
+    );
+    RAISE EXCEPTION 'outage COUNTRY with ASN accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_outage_events (
+        source_key, external_id, title, scope, asn, started_at, ended_at,
+        detected_at
+    ) VALUES (
+        'CLOUDFLARE_RADAR', 'check63-outage-dates', 'Bad dates', 'ASN', 64500,
+        '2026-12-18T12:00:00Z', '2026-12-18T11:00:00Z',
+        '2026-12-18T10:00:00Z'
+    );
+    RAISE EXCEPTION 'outage ended before started accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_network_metrics (
+      source_key, scope, entity_code, metric, period_start, period_end,
+      value, unit
+  ) VALUES (
+      'OONI', 'COUNTRY', 'PL', 'ANOMALY_INDEX',
+      '2026-12-01T00:00:00Z', '2026-12-02T00:00:00Z', 1.5, 'percent'
+  );
+
+  BEGIN
+    INSERT INTO network_network_metrics (
+        source_key, scope, entity_code, metric, period_start, period_end,
+        value, unit
+    ) VALUES (
+        'OONI', 'COUNTRY', 'PL', 'ANOMALY_INDEX',
+        '2026-12-03T00:00:00Z', '2026-12-02T00:00:00Z', 1.5, 'percent'
+    );
+    RAISE EXCEPTION 'network metric inverted period accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_ixp_traffic_samples (
+      source_key, ixp_external_id, metric, period_start, period_end, value,
+      sample_kind
+  ) VALUES (
+      'PCH_IXP_DIRECTORY', 'check63-ixp', 'TRAFFIC_GBPS_AVG',
+      '2026-12-01', '2026-12-02', 123.456, 'PUBLIC_STATS'
+  );
+
+  BEGIN
+    INSERT INTO network_ixp_traffic_samples (
+        source_key, ixp_external_id, metric, period_start, period_end, value,
+        sample_kind
+    ) VALUES (
+        'PCH_IXP_DIRECTORY', 'check63-ixp', 'TRAFFIC_GBPS_AVG',
+        '2026-12-03', '2026-12-02', 1, 'PUBLIC_STATS'
+    );
+    RAISE EXCEPTION 'IXP traffic inverted period accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_coverage_units (
+      source_key, country_code, unit_code, unit_name, level, geom
+  ) VALUES (
+      'ARCEP_COVERAGE', 'FR', 'check63-unit', 'Check Unit', 'LAU',
+      ST_Multi(ST_GeomFromText(
+          'POLYGON((2.2 48.8, 2.5 48.8, 2.5 49.0, 2.2 49.0, 2.2 48.8))', 4326
+      ))
+  ) RETURNING id INTO v_route_id;
+
+  BEGIN
+    INSERT INTO network_coverage_units (
+        source_key, country_code, unit_code, unit_name, level
+    ) VALUES ('ARCEP_COVERAGE', 'FR', 'check63-unit-bad', 'Bad', 'X');
+    RAISE EXCEPTION 'coverage unit level X accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_coverage_stats (
+      unit_id, source_key, technology, metric, value, unit, period_date,
+      geography_type
+  ) VALUES (
+      v_route_id, 'ARCEP_COVERAGE', 'FTTH', 'COVERAGE_PCT', 75.5, 'percent',
+      '2026-09-30', 'PREMISES'
+  );
+
+  BEGIN
+    INSERT INTO network_coverage_stats (
+        unit_id, source_key, technology, metric, value, unit, period_date
+    ) VALUES (
+        v_route_id, 'ARCEP_COVERAGE', 'FTTH', 'COVERAGE_PCT', -1, 'percent',
+        '2026-09-30'
+    );
+    RAISE EXCEPTION 'coverage stat negative value accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_coverage_stats (
+        unit_id, source_key, technology, metric, value, unit, period_date
+    ) VALUES (
+        v_route_id, 'ARCEP_COVERAGE', 'X', 'COVERAGE_PCT', 1, 'percent',
+        '2026-09-30'
+    );
+    RAISE EXCEPTION 'coverage stat technology X accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_facilities (
+      source_key, external_id, name, facility_type, country_code,
+      location_precision, status
+  ) VALUES (
+      'PEERINGDB', 'check63-facility', 'Check 63 Facility', 'DATACENTER',
+      'PL', 'UNKNOWN', 'ACTIVE'
+  ) RETURNING id INTO v_route_id;
+
+  INSERT INTO network_facility_energy (
+      facility_id, source_key, metric, value, unit, period_year, provenance,
+      source_url
+  ) VALUES (
+      v_route_id, 'WRI_POWER_PLANTS', 'PUE', 1.25, 'ratio', 2024, 'SOURCE',
+      'https://example.test/disclosure'
+  );
+
+  BEGIN
+    INSERT INTO network_facility_energy (
+        facility_id, source_key, metric, value, unit, period_year, provenance
+    ) VALUES (
+        v_route_id, 'WRI_POWER_PLANTS', 'PUE', 0.9, 'ratio', 2023, 'SOURCE'
+    );
+    RAISE EXCEPTION 'facility PUE below 1 accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_facility_energy (
+        facility_id, source_key, metric, value, unit, period_year, provenance,
+        source_url
+    ) VALUES (
+        v_route_id, 'WRI_POWER_PLANTS', 'IT_POWER_KW', 10, 'kW', 2022,
+        'SOURCE', 'https://example.test/@bad'
+    );
+    RAISE EXCEPTION 'facility source_url with @ accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_facility_context (
+      facility_id, source_key, context_type, value, unit, period_year,
+      provenance
+  ) VALUES (
+      v_route_id, 'WRI_POWER_PLANTS', 'POWER_PLANT_PROXIMITY', 12.5, 'km',
+      2021, 'DERIVED'
+  );
+
+  BEGIN
+    INSERT INTO network_facility_context (
+        facility_id, source_key, context_type, value, unit, period_year,
+        provenance
+    ) VALUES (
+        v_route_id, 'WRI_POWER_PLANTS', 'POWER_PLANT_PROXIMITY', 1, 'km',
+        2101, 'DERIVED'
+    );
+    RAISE EXCEPTION 'facility context year 2101 accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_entity_snapshots (
+      entity_type, entity_id, source_key, snapshot_date, safe_state
+  ) VALUES ('ROUTE', v_route_id, 'OSM', '2026-12-18', '{"name":"Check"}'::jsonb);
+
+  BEGIN
+    INSERT INTO network_entity_snapshots (
+        entity_type, entity_id, source_key, snapshot_date, safe_state
+    ) VALUES ('ROUTE', v_route_id, 'OSM', '2026-12-19', '[]'::jsonb);
+    RAISE EXCEPTION 'snapshot non-object safe_state accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_change_events (
+      entity_type, entity_id, entity_key, source_key, change_kind,
+      changed_fields, before, after, snapshot_date
+  ) VALUES (
+      'ROUTE', v_route_id, 'route:check63', 'OSM', 'UPDATED',
+      ARRAY['name'], '{"name":"Old"}'::jsonb, '{"name":"New"}'::jsonb,
+      '2026-12-18'
+  );
+
+  BEGIN
+    INSERT INTO network_change_events (
+        entity_type, entity_id, source_key, change_kind, snapshot_date
+    ) VALUES ('ROUTE', v_route_id, 'OSM', 'X', '2026-12-19');
+    RAISE EXCEPTION 'unknown change_kind accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_trend_points (
+      entity_type, entity_key, metric, period_date, value, unit, source_key
+  ) VALUES (
+      'COUNTRY', 'PL', 'routes_active', '2026-12-18', 10, 'count', 'OSM'
+  );
+
+  BEGIN
+    INSERT INTO network_trend_points (
+        entity_type, entity_key, metric, period_date, value, unit, source_key
+    ) VALUES (
+        'COUNTRY', 'PL', 'not_a_metric', '2026-12-19', 10, 'count', 'OSM'
+    );
+    RAISE EXCEPTION 'unknown trend metric accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO users (username, password_hash, role)
+  VALUES ('check63-network-user', 'not-a-real-hash', 'user')
+  RETURNING id INTO v_user;
+  INSERT INTO watchdogs (
+      user_id, name, channel_type, target_endpoint, teryt_code, event_types
+  ) VALUES (
+      v_user, 'Check 63 watchdog', 'DISCORD_WEBHOOK',
+      'https://discord.com/api/webhooks/1/token', '1465', ARRAY['NETWORK_CHANGE']
+  ) RETURNING id INTO v_watchdog;
+
+  INSERT INTO network_watchlist (
+      user_id, watchdog_id, entity_type, entity_key, change_filter
+  ) VALUES (v_user, v_watchdog, 'ROUTE', 'route:check63', 'ROUTE_CHANGED');
+
+  BEGIN
+    INSERT INTO network_watchlist (
+        user_id, watchdog_id, entity_type, entity_key, change_filter
+    ) VALUES (v_user, v_watchdog, 'ROUTE', 'route:check63', 'ROUTE_CHANGED');
+    RAISE EXCEPTION 'duplicate network_watchlist row accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO alert_events (
+      watchdog_id, user_id, event_type, entity_type, entity_id, title, body,
+      dedupe_key
+  ) VALUES (
+      v_watchdog, v_user, 'NETWORK_CHANGE', 'NETWORK', 'route:check63',
+      'Network change', 'Safe network change alert', repeat('6', 64)
+  );
+
+  BEGIN
+    INSERT INTO alert_events (
+        watchdog_id, user_id, event_type, entity_type, entity_id, title, body,
+        dedupe_key
+    ) VALUES (
+        v_watchdog, v_user, 'NETWORK_CHANGE', 'BOGUS', 'route:check63',
+        'Bad entity', 'Bad entity alert', repeat('7', 64)
+    );
+    RAISE EXCEPTION 'unknown alert entity type accepted after 0063';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO user_favorites (user_id, entity_type, entity_key)
+  VALUES
+      (v_user, 'STATION', 'station-1'),
+      (v_user, 'NETWORK_CITY', 'city-1'),
+      (v_user, 'NETWORK_ROUTE', 'route-1'),
+      (v_user, 'NETWORK_IXP', 'ixp-1'),
+      (v_user, 'NETWORK_ASN', '64500'),
+      (v_user, 'NETWORK_LANDING', 'landing-1'),
+      (v_user, 'NETWORK_FACILITY', 'facility-1');
+
+  BEGIN
+    INSERT INTO user_favorites (user_id, entity_type, entity_key)
+    VALUES (v_user, 'BOGUS', 'bogus-1');
+    RAISE EXCEPTION 'unknown user favorite type accepted after 0063';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_curation_rules (
+      action, entity_type, entity_id, reason, actor_user_id
+  ) VALUES ('SUPPRESS', 'ROUTE', 1, 'Check 63 suppression', v_user)
+  RETURNING id INTO v_rule_id;
+
+  BEGIN
+    INSERT INTO network_curation_rules (
+        action, entity_type, entity_id, target_id, reason
+    ) VALUES ('SUPPRESS', 'ROUTE', 1, 2, 'Bad target');
+    RAISE EXCEPTION 'SUPPRESS with target_id accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO network_curation_rules (
+        action, entity_type, entity_id, target_id, reason
+    ) VALUES ('MERGE', 'ROUTE', 1, 1, 'Self merge');
+    RAISE EXCEPTION 'MERGE self target accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_curation_rules (
+      action, entity_type, entity_id, target_id, reason
+  ) VALUES ('MERGE', 'ROUTE', 2, 3, 'Check 63 merge');
+
+  BEGIN
+    INSERT INTO network_curation_rules (
+        action, entity_type, entity_id, target_id, reason
+    ) VALUES ('MERGE', 'ROUTE', 2, 3, 'Duplicate active merge');
+    RAISE EXCEPTION 'duplicate active curation rule accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO network_curation_rules (
+      action, entity_type, conflict_key, reason
+  ) VALUES ('DISMISS_CONFLICT', 'CONFLICT', 'sha256:check63', 'Check 63 dismiss');
+
+END $$;
+
+DO $$
+DECLARE
+  v_kind text;
+BEGIN
+  FOREACH v_kind IN ARRAY ARRAY[
+      'ROUTING','METRICS','COVERAGE','ENERGY','HISTORY','CURATION'
+  ] LOOP
+    INSERT INTO network_import_runs (source_key, import_kind, dataset_name, status)
+    VALUES ('ROUTEVIEWS', v_kind, 'check63-' || v_kind, 'RUNNING');
+  END LOOP;
+
+  BEGIN
+    INSERT INTO network_import_runs (source_key, import_kind, dataset_name, status)
+    VALUES ('ROUTEVIEWS', 'X', 'check63-bad-kind', 'RUNNING');
+    RAISE EXCEPTION 'network_import_runs.import_kind X accepted after 0063';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END $$;
+
 ROLLBACK;
