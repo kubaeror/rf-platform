@@ -15,6 +15,7 @@ pub mod infra;
 pub mod maritime;
 pub mod mvt;
 pub mod network;
+pub mod network_bandwidth;
 pub mod network_routes;
 
 use std::collections::BTreeMap;

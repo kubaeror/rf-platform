@@ -4901,3 +4901,86 @@ pub struct BackboneSourceStats {
     pub landings: i64,
     pub data_available: bool,
 }
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkBandwidthQuery {
+    pub country: Option<String>,
+    pub city_id: Option<i64>,
+    pub source: Option<String>,
+    pub network_kind: Option<String>,
+    pub year: Option<i16>,
+    pub limit: Option<u32>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkBandwidthAnalyticsResponse {
+    pub generated_at: DateTime<Utc>,
+    pub gated: bool,
+    pub declared_ixp_available: bool,
+    pub country_bandwidth_available: bool,
+    pub measured_available: bool,
+    pub declared_ixp: DeclaredIxpCapacity,
+    pub country_bandwidth: Vec<CountryBandwidthPoint>,
+    pub measured: Vec<MeasuredPerformanceSample>,
+    pub by_source: Vec<NetworkBandwidthSourceStats>,
+    pub freshness: Vec<NetworkSource>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct DeclaredIxpCapacity {
+    pub total_declared_speed_mbps: i64,
+    pub total_operational_speed_mbps: i64,
+    pub total_declared_port_count: i64,
+    pub total_operational_port_count: i64,
+    pub ixp_count: i64,
+    pub top_ixps: Vec<DeclaredIxpCapacityRow>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct DeclaredIxpCapacityRow {
+    pub ixp_id: i64,
+    pub name: String,
+    pub city_name: Option<String>,
+    pub country_code: Option<String>,
+    pub declared_speed_mbps: i64,
+    pub operational_speed_mbps: i64,
+    pub declared_port_count: i64,
+    pub operational_port_count: i64,
+    pub source_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct CountryBandwidthPoint {
+    pub country_code: String,
+    pub country_name_pl: String,
+    pub year: i16,
+    pub indicator: String,
+    pub value: f64,
+    pub unit: String,
+    pub source_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct MeasuredPerformanceSample {
+    pub source_key: String,
+    pub country_code: String,
+    pub city_id: Option<i64>,
+    pub city_name: Option<String>,
+    pub operator_id: Option<i64>,
+    pub operator_name: Option<String>,
+    pub network_kind: String,
+    pub period_start: NaiveDate,
+    pub period_end: NaiveDate,
+    pub sample_count: i64,
+    pub median_download_mbps: Option<f64>,
+    pub median_upload_mbps: Option<f64>,
+    pub median_latency_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkBandwidthSourceStats {
+    pub source_key: String,
+    pub records: i64,
+    pub data_available: bool,
+}

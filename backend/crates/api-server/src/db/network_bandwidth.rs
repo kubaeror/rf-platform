@@ -1,0 +1,398 @@
+//! Wave 7 gated network bandwidth analytics query layer.
+//!
+//! The response keeps three independent sections: declared IXP port capacity
+//! (`PEERINGDB` member rows, self-reported), country bandwidth indicators
+//! (`WORLD_BANK_BANDWIDTH`, ITU/World Bank IT.NET.BNDW and IT.NET.BNDW.PC) and
+//! measured last-mile performance aggregates (`MLAB_NDT`/`OOKLA_OPEN`, only
+//! >=100-sample rows). Sections are never mixed, summed or gap-filled.
+//!
+//! Every section joins `source_catalog` with `enabled AND license_status =
+//! 'approved'` for both parents and relations; disabled/pending/rejected rows
+//! are hidden and section availability flags flip false. No raw payloads,
+//! IP addresses, UUIDs, tile geometry or contact data are selected.
+
+use std::collections::HashMap;
+
+use chrono::Utc;
+use sqlx::PgPool;
+
+use super::network::list_sources;
+use super::query_error;
+use crate::error::ApiError;
+use crate::models::{
+    CountryBandwidthPoint, DeclaredIxpCapacity, DeclaredIxpCapacityRow, MeasuredPerformanceSample,
+    NetworkBandwidthAnalyticsResponse, NetworkBandwidthSourceStats, NetworkSource,
+};
+
+/// Canonical order for `by_source` and `freshness` in this endpoint.
+const BANDWIDTH_SOURCES: [&str; 4] = [
+    "PEERINGDB",
+    "WORLD_BANK_BANDWIDTH",
+    "MLAB_NDT",
+    "OOKLA_OPEN",
+];
+
+const AVAILABILITY_SQL: &str = r#"
+    SELECT
+        (
+            ($1::text IS NULL OR $1::text = 'PEERINGDB')
+            AND EXISTS (
+                SELECT 1 FROM source_catalog
+                WHERE key = 'PEERINGDB'
+                  AND enabled AND license_status = 'approved'
+            )
+        ) AS declared_ixp_available,
+        (
+            ($1::text IS NULL OR $1::text = 'WORLD_BANK_BANDWIDTH')
+            AND EXISTS (
+                SELECT 1 FROM source_catalog
+                WHERE key = 'WORLD_BANK_BANDWIDTH'
+                  AND enabled AND license_status = 'approved'
+            )
+        ) AS country_bandwidth_available,
+        (
+            CASE
+                WHEN $1::text IS NULL THEN EXISTS (
+                    SELECT 1 FROM source_catalog
+                    WHERE key IN ('MLAB_NDT', 'OOKLA_OPEN')
+                      AND enabled AND license_status = 'approved'
+                )
+                WHEN $1::text IN ('MLAB_NDT', 'OOKLA_OPEN') THEN EXISTS (
+                    SELECT 1 FROM source_catalog
+                    WHERE key = $1::text
+                      AND enabled AND license_status = 'approved'
+                )
+                ELSE false
+            END
+        ) AS measured_available
+"#;
+
+const DECLARED_TOTALS_SQL: &str = r#"
+    SELECT
+        COALESCE(SUM(m.declared_speed_mbps), 0)::bigint AS total_declared_speed_mbps,
+        COALESCE(SUM(m.operational_speed_mbps), 0)::bigint AS total_operational_speed_mbps,
+        COALESCE(SUM(m.port_count), 0)::bigint AS total_declared_port_count,
+        COALESCE(SUM(m.operational_port_count), 0)::bigint AS total_operational_port_count,
+        COUNT(DISTINCT ix.id)::bigint AS ixp_count
+    FROM network_ixp_members m
+    JOIN source_catalog msc ON msc.key = m.source_key
+     AND msc.enabled AND msc.license_status = 'approved'
+    JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
+    JOIN source_catalog isc ON isc.key = ix.source_key
+     AND isc.enabled AND isc.license_status = 'approved'
+    WHERE m.active
+      AND m.source_key = 'PEERINGDB'
+      AND ix.source_key = 'PEERINGDB'
+      AND ($1::text IS NULL OR ix.country_code::text = $1)
+      AND ($2::text IS NULL OR $2::text = 'PEERINGDB')
+"#;
+
+const DECLARED_TOP_IXPS_SQL: &str = r#"
+    SELECT ix.id AS ixp_id, ix.name,
+           COALESCE(c.name, ix.city_name) AS city_name,
+           ix.country_code::text AS country_code,
+           SUM(m.declared_speed_mbps)::bigint AS declared_speed_mbps,
+           SUM(m.operational_speed_mbps)::bigint AS operational_speed_mbps,
+           SUM(m.port_count)::bigint AS declared_port_count,
+           SUM(m.operational_port_count)::bigint AS operational_port_count,
+           ix.source_key
+    FROM network_ixp_members m
+    JOIN source_catalog msc ON msc.key = m.source_key
+     AND msc.enabled AND msc.license_status = 'approved'
+    JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
+    JOIN source_catalog isc ON isc.key = ix.source_key
+     AND isc.enabled AND isc.license_status = 'approved'
+    LEFT JOIN LATERAL (
+        SELECT c.name
+        FROM network_cities c
+        JOIN source_catalog csc ON csc.key = c.source_key
+         AND csc.enabled AND csc.license_status = 'approved'
+        WHERE c.id = ix.city_id AND c.active
+        LIMIT 1
+    ) c ON true
+    WHERE m.active
+      AND m.source_key = 'PEERINGDB'
+      AND ix.source_key = 'PEERINGDB'
+      AND ($1::text IS NULL OR ix.country_code::text = $1)
+      AND ($2::text IS NULL OR $2::text = 'PEERINGDB')
+    GROUP BY ix.id, ix.name, ix.city_name, ix.country_code, ix.source_key, c.name
+    ORDER BY declared_speed_mbps DESC, ixp_id ASC
+    LIMIT 20
+"#;
+
+const COUNTRY_BANDWIDTH_SQL: &str = r#"
+    WITH filtered AS (
+        SELECT cb.country_code::text AS country_code, cb.year, cb.indicator,
+               cb.value::float8 AS value, cb.unit, cb.source_key
+        FROM network_country_bandwidth cb
+        JOIN source_catalog sc ON sc.key = cb.source_key
+         AND sc.enabled AND sc.license_status = 'approved'
+        WHERE cb.active
+          AND cb.source_key = 'WORLD_BANK_BANDWIDTH'
+          AND ($1::text IS NULL OR cb.country_code::text = $1)
+          AND ($2::smallint IS NULL OR cb.year = $2::smallint)
+          AND ($3::text IS NULL OR $3::text = 'WORLD_BANK_BANDWIDTH')
+    ),
+    ranked AS (
+        SELECT f.*,
+               CASE WHEN $2::smallint IS NULL THEN
+                   row_number() OVER (
+                       PARTITION BY f.country_code, f.indicator
+                       ORDER BY f.year DESC
+                   )
+               ELSE 1 END AS row_rank
+        FROM filtered f
+    )
+    SELECT r.country_code, gc.name_pl AS country_name_pl, r.year,
+           r.indicator, r.value, r.unit, r.source_key
+    FROM ranked r
+    JOIN geo_countries gc ON gc.code::text = r.country_code
+    WHERE r.row_rank = 1
+    ORDER BY r.country_code ASC, r.indicator ASC
+    LIMIT 100
+"#;
+
+const MEASURED_SQL: &str = r#"
+    SELECT p.source_key, p.country_code::text AS country_code, p.city_id,
+           COALESCE(c.name, p.city_name) AS city_name,
+           p.operator_id,
+           COALESCE(p.operator_name, op.name) AS operator_name,
+           p.network_kind, p.period_start, p.period_end, p.sample_count,
+           p.median_download_mbps::float8 AS median_download_mbps,
+           p.median_upload_mbps::float8 AS median_upload_mbps,
+           p.median_latency_ms::float8 AS median_latency_ms
+    FROM network_performance_samples p
+    JOIN source_catalog sc ON sc.key = p.source_key
+     AND sc.enabled AND sc.license_status = 'approved'
+    LEFT JOIN LATERAL (
+        SELECT c.name
+        FROM network_cities c
+        JOIN source_catalog csc ON csc.key = c.source_key
+         AND csc.enabled AND csc.license_status = 'approved'
+        WHERE c.id = p.city_id AND c.active
+        LIMIT 1
+    ) c ON true
+    LEFT JOIN LATERAL (
+        SELECT op.name
+        FROM network_operators op
+        JOIN source_catalog osc ON osc.key = op.source_key
+         AND osc.enabled AND osc.license_status = 'approved'
+        WHERE op.id = p.operator_id AND op.active
+        LIMIT 1
+    ) op ON true
+    WHERE p.active
+      AND p.sample_count >= 100
+      AND p.source_key IN ('MLAB_NDT', 'OOKLA_OPEN')
+      AND ($1::text IS NULL OR p.country_code::text = $1)
+      AND ($2::bigint IS NULL OR p.city_id = $2)
+      AND ($3::text IS NULL OR p.source_key = $3)
+      AND ($4::text IS NULL OR p.network_kind = $4)
+      AND ($5::text IS NULL OR $5::text IN ('MLAB_NDT', 'OOKLA_OPEN'))
+    ORDER BY p.period_end DESC, p.source_key ASC, p.country_code ASC,
+             p.city_id ASC NULLS LAST, p.operator_key ASC, p.id ASC
+    LIMIT $6
+"#;
+
+const SOURCE_RECORD_COUNTS_SQL: &str = r#"
+    SELECT
+        (
+            SELECT count(*)::bigint
+            FROM network_ixp_members m
+            JOIN source_catalog msc ON msc.key = m.source_key
+             AND msc.enabled AND msc.license_status = 'approved'
+            JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
+            JOIN source_catalog isc ON isc.key = ix.source_key
+             AND isc.enabled AND isc.license_status = 'approved'
+            WHERE m.active
+              AND m.source_key = 'PEERINGDB'
+              AND ix.source_key = 'PEERINGDB'
+        ) AS peeringdb_records,
+        (
+            SELECT count(*)::bigint
+            FROM network_country_bandwidth cb
+            JOIN source_catalog sc ON sc.key = cb.source_key
+             AND sc.enabled AND sc.license_status = 'approved'
+            WHERE cb.active AND cb.source_key = 'WORLD_BANK_BANDWIDTH'
+        ) AS world_bank_records,
+        (
+            SELECT count(*)::bigint
+            FROM network_performance_samples p
+            JOIN source_catalog sc ON sc.key = p.source_key
+             AND sc.enabled AND sc.license_status = 'approved'
+            WHERE p.active AND p.source_key = 'MLAB_NDT'
+        ) AS mlab_records,
+        (
+            SELECT count(*)::bigint
+            FROM network_performance_samples p
+            JOIN source_catalog sc ON sc.key = p.source_key
+             AND sc.enabled AND sc.license_status = 'approved'
+            WHERE p.active AND p.source_key = 'OOKLA_OPEN'
+        ) AS ookla_records
+"#;
+
+#[derive(Debug, sqlx::FromRow)]
+struct AvailabilityRow {
+    declared_ixp_available: bool,
+    country_bandwidth_available: bool,
+    measured_available: bool,
+}
+
+#[derive(Debug, Default, sqlx::FromRow)]
+struct DeclaredTotalsRow {
+    total_declared_speed_mbps: i64,
+    total_operational_speed_mbps: i64,
+    total_declared_port_count: i64,
+    total_operational_port_count: i64,
+    ixp_count: i64,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct SourceRecordCountsRow {
+    peeringdb_records: i64,
+    world_bank_records: i64,
+    mlab_records: i64,
+    ookla_records: i64,
+}
+
+fn bandwidth_error(context: &'static str, error: sqlx::Error) -> ApiError {
+    query_error(
+        context,
+        "network bandwidth analytics query failed",
+        "network bandwidth analytics unavailable",
+        error,
+    )
+}
+
+/// Loads the three separately gated bandwidth sections. All filter values are
+/// validated by the route layer and only bound as SQL parameters.
+pub async fn load_bandwidth_analytics(
+    pool: &PgPool,
+    country: Option<&str>,
+    city_id: Option<i64>,
+    source: Option<&str>,
+    network_kind: Option<&str>,
+    year: Option<i16>,
+    limit: i64,
+) -> Result<NetworkBandwidthAnalyticsResponse, ApiError> {
+    let generated_at = Utc::now();
+
+    let availability = sqlx::query_as::<_, AvailabilityRow>(AVAILABILITY_SQL)
+        .bind(source)
+        .fetch_one(pool)
+        .await
+        .map_err(|error| bandwidth_error("network bandwidth availability", error))?;
+    let gated = !availability.declared_ixp_available
+        && !availability.country_bandwidth_available
+        && !availability.measured_available;
+
+    let totals = if availability.declared_ixp_available {
+        sqlx::query_as::<_, DeclaredTotalsRow>(DECLARED_TOTALS_SQL)
+            .bind(country)
+            .bind(source)
+            .fetch_one(pool)
+            .await
+            .map_err(|error| bandwidth_error("network bandwidth declared totals", error))?
+    } else {
+        DeclaredTotalsRow::default()
+    };
+    let top_ixps = if availability.declared_ixp_available {
+        sqlx::query_as::<_, DeclaredIxpCapacityRow>(DECLARED_TOP_IXPS_SQL)
+            .bind(country)
+            .bind(source)
+            .fetch_all(pool)
+            .await
+            .map_err(|error| bandwidth_error("network bandwidth top ixps", error))?
+    } else {
+        Vec::new()
+    };
+
+    let country_bandwidth = if availability.country_bandwidth_available {
+        sqlx::query_as::<_, CountryBandwidthPoint>(COUNTRY_BANDWIDTH_SQL)
+            .bind(country)
+            .bind(year)
+            .bind(source)
+            .fetch_all(pool)
+            .await
+            .map_err(|error| bandwidth_error("network bandwidth country data", error))?
+    } else {
+        Vec::new()
+    };
+
+    let measured_limit = limit;
+    let measured = if availability.measured_available {
+        sqlx::query_as::<_, MeasuredPerformanceSample>(MEASURED_SQL)
+            .bind(country)
+            .bind(city_id)
+            .bind(source)
+            .bind(network_kind)
+            .bind(source)
+            .bind(measured_limit)
+            .fetch_all(pool)
+            .await
+            .map_err(|error| bandwidth_error("network bandwidth measured", error))?
+    } else {
+        Vec::new()
+    };
+
+    let record_counts = sqlx::query_as::<_, SourceRecordCountsRow>(SOURCE_RECORD_COUNTS_SQL)
+        .fetch_one(pool)
+        .await
+        .map_err(|error| bandwidth_error("network bandwidth source counts", error))?;
+    let records: HashMap<&'static str, i64> = HashMap::from([
+        ("PEERINGDB", record_counts.peeringdb_records),
+        ("WORLD_BANK_BANDWIDTH", record_counts.world_bank_records),
+        ("MLAB_NDT", record_counts.mlab_records),
+        ("OOKLA_OPEN", record_counts.ookla_records),
+    ]);
+
+    let freshness_response = list_sources(pool).await?;
+    let freshness_by_key: HashMap<String, NetworkSource> = freshness_response
+        .sources
+        .into_iter()
+        .map(|source| (source.key.clone(), source))
+        .collect();
+
+    let selected_sources: Vec<&'static str> = BANDWIDTH_SOURCES
+        .into_iter()
+        .filter(|key| source.is_none_or(|selected| selected == *key))
+        .collect();
+
+    let mut freshness = Vec::with_capacity(selected_sources.len());
+    let mut by_source = Vec::with_capacity(selected_sources.len());
+    for key in &selected_sources {
+        let Some(source_row) = freshness_by_key.get(*key).cloned() else {
+            continue;
+        };
+        let count = if source.is_none_or(|selected| selected == *key) {
+            records.get(key).copied().unwrap_or(0)
+        } else {
+            0
+        };
+        by_source.push(NetworkBandwidthSourceStats {
+            source_key: (*key).to_string(),
+            records: count,
+            data_available: source_row.data_available,
+        });
+        freshness.push(source_row);
+    }
+
+    Ok(NetworkBandwidthAnalyticsResponse {
+        generated_at,
+        gated,
+        declared_ixp_available: availability.declared_ixp_available,
+        country_bandwidth_available: availability.country_bandwidth_available,
+        measured_available: availability.measured_available,
+        declared_ixp: DeclaredIxpCapacity {
+            total_declared_speed_mbps: totals.total_declared_speed_mbps,
+            total_operational_speed_mbps: totals.total_operational_speed_mbps,
+            total_declared_port_count: totals.total_declared_port_count,
+            total_operational_port_count: totals.total_operational_port_count,
+            ixp_count: totals.ixp_count,
+            top_ixps,
+        },
+        country_bandwidth,
+        measured,
+        by_source,
+        freshness,
+    })
+}
