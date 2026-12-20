@@ -5145,3 +5145,126 @@ pub struct NetworkRoutingSourceStats {
     pub observations: i64,
     pub data_available: bool,
 }
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkOutagesQuery {
+    pub country: Option<String>,
+    pub asn: Option<String>,
+    pub scope: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub limit: Option<String>,
+    pub offset: Option<String>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkOutagesAnalyticsQuery {
+    pub country: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkIxpTrafficQuery {
+    pub ixp_id: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub limit: Option<String>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkOutageEventSummary {
+    pub id: i64,
+    pub source_key: String,
+    pub external_id: String,
+    pub title: String,
+    pub scope: String,
+    pub country_code: Option<String>,
+    pub asn: Option<i64>,
+    pub city_id: Option<i64>,
+    pub city_name: Option<String>,
+    pub ixp_id: Option<i64>,
+    pub severity: Option<String>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub detected_at: DateTime<Utc>,
+    pub source_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkOutagesAnalyticsResponse {
+    pub generated_at: DateTime<Utc>,
+    pub gated: bool,
+    pub outages_available: bool,
+    pub metrics_available: bool,
+    pub ixp_traffic_available: bool,
+    pub notices: Vec<String>,
+    pub totals: NetworkOutagesTotals,
+    pub by_country: Vec<NetworkOutageCountryStats>,
+    pub by_metric: Vec<NetworkMetricSummary>,
+    pub outages: Vec<NetworkOutageEventSummary>,
+    pub ixp_samples: Vec<NetworkIxpTrafficSummary>,
+    pub by_source: Vec<NetworkOutageSourceStats>,
+    pub freshness: Vec<NetworkSource>,
+}
+
+#[derive(Debug, Clone, Serialize, Default, sqlx::FromRow)]
+pub struct NetworkOutagesTotals {
+    pub outages: i64,
+    pub countries: i64,
+    pub asns: i64,
+    pub metric_points: i64,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkOutageCountryStats {
+    pub country_code: String,
+    pub country_name_pl: String,
+    pub outages: i64,
+    pub asns: i64,
+    pub metric_points: i64,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkMetricSummary {
+    pub metric: String,
+    pub unit: String,
+    pub points: i64,
+    pub latest_value: f64,
+    pub latest_period_end: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkIxpTrafficSummary {
+    pub source_key: String,
+    pub ixp_id: Option<i64>,
+    pub ixp_external_id: String,
+    pub ixp_name: Option<String>,
+    pub metric: String,
+    pub period_start: NaiveDate,
+    pub period_end: NaiveDate,
+    pub value: f64,
+    pub unit: String,
+    pub sample_kind: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkOutageSourceStats {
+    pub source_key: String,
+    pub outages: i64,
+    pub metrics: i64,
+    pub ixp_samples: i64,
+    pub data_available: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkIxpTrafficResponse {
+    pub generated_at: DateTime<Utc>,
+    pub available: bool,
+    pub gated: bool,
+    pub notice: String,
+    pub samples: Vec<NetworkIxpTrafficSummary>,
+}

@@ -280,6 +280,32 @@ const SOURCE_LIST_SQL: &str = "\
                   secs => COALESCE(s.stale_after_secs, 86400)::double precision
                 ) AS stale,
            (
+               (
+                   NOT s.consent_required
+                   OR (
+                       s.consent_reference IS NOT NULL
+                       AND btrim(s.consent_reference) <> ''
+                       AND s.consent_date IS NOT NULL
+                   )
+               )
+               AND (
+                   s.key <> 'IODA'
+                   OR (
+                       s.consent_reference IS NOT NULL
+                       AND btrim(s.consent_reference) <> ''
+                       AND s.consent_date IS NOT NULL
+                   )
+               )
+               AND (
+                   s.key <> 'IXP_TRAFFIC_OPTIONAL'
+                   OR (
+                       s.consent_reference IS NOT NULL
+                       AND btrim(s.consent_reference) <> ''
+                       AND s.consent_date IS NOT NULL
+                   )
+               )
+           ) AS consent_ok,
+           (
                (SELECT count(*) FROM network_cities t
                 WHERE t.source_key = s.key AND t.active)
              + (SELECT count(*) FROM network_city_boundaries t
@@ -306,6 +332,12 @@ const SOURCE_LIST_SQL: &str = "\
                 WHERE t.source_key = s.key AND t.active)
              + (SELECT count(*) FROM network_routing_observations t
                 WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_outage_events t
+                WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_network_metrics t
+                WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_ixp_traffic_samples t
+                WHERE t.source_key = s.key AND t.active)
              + CASE WHEN s.key = 'OSM' THEN
                    (SELECT count(*) FROM external_sites t WHERE t.source = 'OSM')
                ELSE 0 END
@@ -329,13 +361,16 @@ struct SourceRow {
     data_freshness: String,
     last_success_at: Option<DateTime<Utc>>,
     stale: bool,
+    consent_ok: bool,
     record_count: i64,
 }
 
 impl From<SourceRow> for NetworkSource {
     fn from(row: SourceRow) -> Self {
-        let data_available =
-            row.enabled && row.license_status == "approved" && row.record_count > 0;
+        let data_available = row.enabled
+            && row.license_status == "approved"
+            && row.consent_ok
+            && row.record_count > 0;
         Self {
             key: row.key,
             name: row.name,
