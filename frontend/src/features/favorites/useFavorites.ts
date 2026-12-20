@@ -6,6 +6,7 @@ import {
 import { toast } from 'sonner'
 
 import { mapHref } from '@/features/map/mapLinks'
+import { routeTypeLabel } from '@/features/network/network'
 import { apiFetch, type ApiError } from '@/lib/api'
 import { apiErrorMessage } from '@/lib/apiErrors'
 import type {
@@ -222,6 +223,19 @@ export function favoriteHref(item: FavoriteItem): string | null {
 
 export function favoriteDisplayLabel(item: FavoriteItem): string {
   return item.label?.trim() || item.entity_key
+}
+
+/**
+ * User-facing favorite subtitle. Network route favorites expose the raw
+ * `route_type` enum as `subtitle`, so localize it instead of leaking the enum;
+ * unknown values fall back to a safe label.
+ */
+export function favoriteSubtitle(item: FavoriteItem): string | null {
+  if (item.entity_type === 'NETWORK_ROUTE') {
+    const subtitle = item.subtitle?.trim()
+    return subtitle ? routeTypeLabel(subtitle) : null
+  }
+  return item.subtitle
 }
 
 export const FAVORITE_GROUP_ORDER: readonly FavoriteEntityType[] = [

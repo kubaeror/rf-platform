@@ -526,6 +526,15 @@ describe('AboutPage', () => {
       screen.getByText(/Nie przechowujemy ani nie zwracamy.*adresów IP.*peer_ip\/next_hop.*UUID.*surowych pomiarów.*postcode.*komórek rastra.*raw/i),
     ).toBeInTheDocument()
     expect(
+      screen.getByText(/allowlistowane publiczne linki źródłowe, warunków i atrybucji.*source_url.*safeExternalUrl.*bez linków zawierających poświadczenia ani wewnętrznych URL-i/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/opublikowane publiczne współrzędne z flagami location_precision\/przybliżenia.*APPROXIMATE.*SUPPRESSED/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText(/Nie przechowujemy ani nie zwracamy.*współrzędnych/i),
+    ).not.toBeInTheDocument()
+    expect(
       screen.getByText(/przywrócone źródła badawcze pozostają jako seedy disabled\/pending.*bez danych, workerów i importów.*nie scrapingujemy/i),
     ).toBeInTheDocument()
     expect(

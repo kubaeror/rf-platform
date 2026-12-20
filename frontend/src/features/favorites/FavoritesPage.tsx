@@ -14,6 +14,7 @@ import {
   FAVORITE_GROUP_ORDER,
   favoriteDisplayLabel,
   favoriteHref,
+  favoriteSubtitle,
   useFavorites,
   useRemoveFavorite,
 } from './useFavorites'
@@ -22,6 +23,7 @@ function FavoriteRow({ item }: { item: FavoriteItem }) {
   const removeFavorite = useRemoveFavorite()
   const label = favoriteDisplayLabel(item)
   const href = favoriteHref(item)
+  const subtitle = favoriteSubtitle(item)
   const pending =
     removeFavorite.isPending &&
     removeFavorite.variables?.entityType === item.entity_type &&
@@ -43,9 +45,9 @@ function FavoriteRow({ item }: { item: FavoriteItem }) {
         ) : (
           <span className="text-sm font-medium break-words">{label}</span>
         )}
-        {item.subtitle ? (
+        {subtitle ? (
           <span className="text-xs break-words text-muted-foreground">
-            {item.subtitle}
+            {subtitle}
           </span>
         ) : null}
         {!item.available ? (

@@ -62,6 +62,23 @@ describe('aboutSections', () => {
     expect(rodo).toContain('Dane łączności, routingu, pokrycia i energii (Wave 7)')
     expect(rodo).toContain('peer_ip/next_hop')
     expect(rodo).toContain('postcode')
+    expect(rodo).toContain('source_url')
+    expect(rodo).toContain('safeExternalUrl')
+    expect(rodo).toContain('location_precision')
+    expect(rodo).toContain('APPROXIMATE')
+    expect(rodo).toContain('SUPPRESSED')
+    expect(rodo).toMatch(
+      /allowlistowane publiczne linki źródłowe, warunków i atrybucji/i,
+    )
+    expect(rodo).toMatch(
+      /opublikowane publiczne współrzędne z flagami location_precision\/przybliżenia/i,
+    )
+    expect(rodo).not.toMatch(
+      /Nie przechowujemy ani nie zwracamy[^.]*współrzędnych/i,
+    )
+    expect(rodo).not.toMatch(
+      /Nie przechowujemy ani nie zwracamy[^.]*adresów URL/i,
+    )
     expect(rodo).toContain('bez danych, workerów i importów')
     expect(rodo).toContain('OPENCELLID')
     expect(rodo).toContain('nie regulator/5G')

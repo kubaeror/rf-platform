@@ -36,6 +36,7 @@ import type {
 import { FavoriteToggleButton } from './FavoriteToggleButton'
 import {
   favoriteHref,
+  favoriteSubtitle,
   useFavorites,
   useRemoveFavorite,
 } from './useFavorites'
@@ -311,6 +312,59 @@ describe('favoriteHref', () => {
         ),
       ).toBe(href)
     }
+  })
+
+  it('localizes network route subtitles without leaking raw route_type enums', () => {
+    expect(
+      favoriteSubtitle(
+        makeFavorite({
+          entity_type: 'NETWORK_ROUTE',
+          subtitle: 'SUBMARINE_CABLE',
+        }),
+      ),
+    ).toBe('Kabel podmorski')
+    expect(
+      favoriteSubtitle(
+        makeFavorite({
+          entity_type: 'NETWORK_ROUTE',
+          subtitle: 'TERRESTRIAL_FIBER',
+        }),
+      ),
+    ).toBe('Światłowód lądowy')
+
+    for (const subtitle of ['BOGUS', 'Submarine_Cable ', '  ']) {
+      const rendered = favoriteSubtitle(
+        makeFavorite({ entity_type: 'NETWORK_ROUTE', subtitle }),
+      )
+      expect(rendered).not.toBe('BOGUS')
+      expect(rendered).not.toBe(subtitle)
+    }
+    expect(
+      favoriteSubtitle(
+        makeFavorite({ entity_type: 'NETWORK_ROUTE', subtitle: 'BOGUS' }),
+      ),
+    ).toBe('Nieznana wartość')
+    expect(
+      favoriteSubtitle(
+        makeFavorite({ entity_type: 'NETWORK_ROUTE', subtitle: null }),
+      ),
+    ).toBeNull()
+
+    expect(
+      favoriteSubtitle(
+        makeFavorite({ entity_type: 'NETWORK_CITY', subtitle: 'PL' }),
+      ),
+    ).toBe('PL')
+    expect(
+      favoriteSubtitle(
+        makeFavorite({ entity_type: 'STATION', subtitle: 'Warszawa' }),
+      ),
+    ).toBe('Warszawa')
+    expect(
+      favoriteSubtitle(
+        makeFavorite({ entity_type: 'STATION', subtitle: null }),
+      ),
+    ).toBeNull()
   })
 
   it('opens NETWORK_ASN favorites at the ASN number, falling back to the routing tab without one', () => {

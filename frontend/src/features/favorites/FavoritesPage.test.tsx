@@ -194,6 +194,8 @@ describe('FavoritesPage', () => {
       )
     }
     expect(screen.queryByText('NETWORK_CITY')).not.toBeInTheDocument()
+    expect(screen.getByText('Kabel podmorski')).toBeInTheDocument()
+    expect(screen.queryByText('SUBMARINE_CABLE')).not.toBeInTheDocument()
   })
 
   it('removes a favorite with an optimistic update and refreshes the list', async () => {
