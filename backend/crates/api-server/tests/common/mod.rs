@@ -17,6 +17,7 @@ pub mod mvt;
 pub mod network;
 pub mod network_bandwidth;
 pub mod network_routes;
+pub mod network_routing;
 
 use std::collections::BTreeMap;
 

@@ -4984,3 +4984,164 @@ pub struct NetworkBandwidthSourceStats {
     pub records: i64,
     pub data_available: bool,
 }
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkAsnsQuery {
+    pub country: Option<String>,
+    pub q: Option<String>,
+    pub has_ixp: Option<String>,
+    pub has_prefix: Option<String>,
+    pub relationship: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkAsnDetailQuery {
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkPrefixesQuery {
+    pub prefix: Option<String>,
+    pub origin_asn: Option<i64>,
+    pub country: Option<String>,
+    pub rpki_status: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkPeeringQuery {
+    pub asn: Option<i64>,
+    pub relationship: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkRoutingAnalyticsQuery {
+    pub country: Option<String>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkAsnSummary {
+    pub id: i64,
+    pub asn: i64,
+    pub name: String,
+    pub country_code: Option<String>,
+    pub operator_id: Option<i64>,
+    pub operator_name: Option<String>,
+    pub ixp_count: i64,
+    pub city_count: i64,
+    pub prefix_count_v4: i64,
+    pub prefix_count_v6: i64,
+    pub prefix_count_invalid_rpki: i64,
+    pub sources: Vec<String>,
+    pub observed_at: Option<NaiveDate>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkAsnDetail {
+    pub asn: NetworkAsnSummary,
+    pub prefixes: Vec<NetworkPrefixSummary>,
+    pub edges: Vec<NetworkPeeringEdgeSummary>,
+    pub ixps: Vec<NetworkAsnIxpPresence>,
+    pub logical_notice: String,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkAsnIxpPresence {
+    pub ix_name: String,
+    pub city_name: Option<String>,
+    pub country_code: Option<String>,
+    pub location_precision: String,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkPrefixSummary {
+    pub prefix: String,
+    pub af: i16,
+    pub origin_asn: Option<i64>,
+    pub origin_name: Option<String>,
+    pub country_code: Option<String>,
+    pub rpki_status: String,
+    pub observed_at: NaiveDate,
+    pub source_key: String,
+}
+
+/// A paginated routing list response with the mandatory logical-topology
+/// notice. Serializes the same `items/total/limit/offset` fields as `Page<T>`
+/// plus `logical_notice`.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkRoutingPage<T> {
+    #[serde(flatten)]
+    pub page: Page<T>,
+    pub logical_notice: String,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkPeeringEdgeSummary {
+    pub from_asn: i64,
+    pub from_name: String,
+    pub to_asn: i64,
+    pub to_name: String,
+    pub relationship: String,
+    pub collectors_count: i32,
+    pub observed_at: NaiveDate,
+    pub source_key: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkRoutingAnalyticsResponse {
+    pub generated_at: DateTime<Utc>,
+    pub gated: bool,
+    pub logical_notice: String,
+    pub totals: NetworkRoutingTotals,
+    pub by_country: Vec<NetworkRoutingCountryStats>,
+    pub by_relationship: Vec<NetworkRoutingRelationshipStats>,
+    pub by_source: Vec<NetworkRoutingSourceStats>,
+    pub freshness: Vec<NetworkSource>,
+}
+
+#[derive(Debug, Clone, Serialize, Default, sqlx::FromRow)]
+pub struct NetworkRoutingTotals {
+    pub asns: i64,
+    pub prefixes_v4: i64,
+    pub prefixes_v6: i64,
+    pub edges: i64,
+    pub peering_edges: i64,
+    pub observations: i64,
+    pub collectors: i64,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkRoutingCountryStats {
+    pub country_code: String,
+    pub country_name_pl: String,
+    pub asns: i64,
+    pub prefixes_v4: i64,
+    pub prefixes_v6: i64,
+    pub edges: i64,
+    pub observations: i64,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkRoutingRelationshipStats {
+    pub relationship: String,
+    pub edges: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkRoutingSourceStats {
+    pub source_key: String,
+    pub asns: i64,
+    pub prefixes: i64,
+    pub edges: i64,
+    pub observations: i64,
+    pub data_available: bool,
+}

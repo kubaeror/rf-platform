@@ -1,0 +1,872 @@
+//! Wave 7 logical routing read/analytics query layer.
+//!
+//! All parent and related routing tables (`network_asns`, `network_prefixes`,
+//! `network_peering_edges`, `network_routing_observations`) join
+//! `source_catalog` with `enabled AND license_status = 'approved'`; edges also
+//! require both endpoint ASNs to be active and gated, and prefixes expose the
+//! origin ASN only when it is active and gated. Disabled/pending/rejected rows
+//! are therefore hidden from lists, details, counters and analytics.
+//!
+//! The layer is a logical BGP topology only. No raw MRT data, peer IPs,
+//! next-hop addresses, AS paths, e-mail/contact fields or consent references
+//! are selected or serialized. `rpki_status` is passed through from storage
+//! (rows default to `UNKNOWN`; no RPKI source is enabled).
+
+use std::collections::HashMap;
+
+use chrono::Utc;
+use sqlx::PgPool;
+
+use super::network::list_sources;
+use super::query_error;
+use crate::db::stations::Pagination;
+use crate::error::ApiError;
+use crate::models::{
+    NetworkAsnDetail, NetworkAsnIxpPresence, NetworkAsnSummary, NetworkPeeringEdgeSummary,
+    NetworkPrefixSummary, NetworkRoutingAnalyticsResponse, NetworkRoutingCountryStats,
+    NetworkRoutingRelationshipStats, NetworkRoutingSourceStats, NetworkRoutingTotals,
+    NetworkSource, Page,
+};
+
+/// Logical topology notice attached to detail and analytics responses.
+pub const LOGICAL_NOTICE: &str =
+    "Logiczna topologia BGP — nie oznacza fizycznego przebiegu trasy ani pojemności łącza.";
+/// Accepted peering relationship values.
+pub const RELATIONSHIP_VALUES: &str = "UPSTREAM, DOWNSTREAM, PEER, UNKNOWN";
+/// Accepted stored RPKI status values.
+pub const RPKI_STATUS_VALUES: &str = "VALID, INVALID, UNKNOWN";
+
+/// Routing data sources: one approved+enabled source (`ROUTEVIEWS`) plus the
+/// conditional/restored pending seeds. `PEERINGDB` is only used for IXP
+/// presence and is not part of the routing analytics gate/source list.
+pub const ROUTING_SOURCE_KEYS: [&str; 8] = [
+    "ROUTEVIEWS",
+    "RIPE_RIS",
+    "RIPESTAT",
+    "RPKI_RIPE",
+    "CAIDA_AS_RANK",
+    "CAIDA_ITDK",
+    "BGP_TOOLS",
+    "TOPOLOGY_ZOO",
+];
+
+const ROUTING_GATED_SQL: &str = r#"
+    SELECT NOT EXISTS (
+        SELECT 1
+        FROM source_catalog
+        WHERE key IN (
+            'ROUTEVIEWS', 'RIPE_RIS', 'RIPESTAT', 'RPKI_RIPE',
+            'CAIDA_AS_RANK', 'CAIDA_ITDK', 'BGP_TOOLS', 'TOPOLOGY_ZOO'
+        )
+          AND enabled
+          AND license_status = 'approved'
+    )
+"#;
+
+const ASN_SUMMARY_CTE: &str = r#"
+    WITH asn_summary AS (
+        SELECT
+            a.id,
+            a.asn,
+            a.name,
+            a.country_code::text AS country_code,
+            op.id AS operator_id,
+            op.name AS operator_name,
+            (
+                SELECT count(DISTINCT ix.id)::bigint
+                FROM network_ixp_members m
+                JOIN source_catalog msc ON msc.key = m.source_key
+                 AND msc.enabled AND msc.license_status = 'approved'
+                JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
+                JOIN source_catalog isc ON isc.key = ix.source_key
+                 AND isc.enabled AND isc.license_status = 'approved'
+                WHERE m.active AND op.id IS NOT NULL AND m.operator_id = op.id
+            ) AS ixp_count,
+            (
+                SELECT count(DISTINCT ix.city_id)::bigint
+                FROM network_ixp_members m
+                JOIN source_catalog msc ON msc.key = m.source_key
+                 AND msc.enabled AND msc.license_status = 'approved'
+                JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
+                JOIN source_catalog isc ON isc.key = ix.source_key
+                 AND isc.enabled AND isc.license_status = 'approved'
+                WHERE m.active AND op.id IS NOT NULL AND m.operator_id = op.id
+                  AND ix.city_id IS NOT NULL
+            ) AS city_count,
+            (
+                SELECT count(*)::bigint
+                FROM network_prefixes p
+                JOIN source_catalog psc ON psc.key = p.source_key
+                 AND psc.enabled AND psc.license_status = 'approved'
+                WHERE p.active AND p.af = 4
+                  AND (
+                      p.origin_asn_id = a.id
+                      OR (p.origin_asn_id IS NULL AND p.origin_asn = a.asn)
+                  )
+            ) AS prefix_count_v4,
+            (
+                SELECT count(*)::bigint
+                FROM network_prefixes p
+                JOIN source_catalog psc ON psc.key = p.source_key
+                 AND psc.enabled AND psc.license_status = 'approved'
+                WHERE p.active AND p.af = 6
+                  AND (
+                      p.origin_asn_id = a.id
+                      OR (p.origin_asn_id IS NULL AND p.origin_asn = a.asn)
+                  )
+            ) AS prefix_count_v6,
+            (
+                SELECT count(*)::bigint
+                FROM network_prefixes p
+                JOIN source_catalog psc ON psc.key = p.source_key
+                 AND psc.enabled AND psc.license_status = 'approved'
+                WHERE p.active AND p.rpki_status = 'INVALID'
+                  AND (
+                      p.origin_asn_id = a.id
+                      OR (p.origin_asn_id IS NULL AND p.origin_asn = a.asn)
+                  )
+            ) AS prefix_count_invalid_rpki,
+            (
+                SELECT COALESCE(array_agg(DISTINCT src_key ORDER BY src_key), ARRAY[]::text[])
+                FROM (
+                    SELECT a.source_key AS src_key
+                    UNION
+                    SELECT p.source_key
+                    FROM network_prefixes p
+                    JOIN source_catalog psc ON psc.key = p.source_key
+                     AND psc.enabled AND psc.license_status = 'approved'
+                    WHERE p.active
+                      AND (
+                          p.origin_asn_id = a.id
+                          OR (p.origin_asn_id IS NULL AND p.origin_asn = a.asn)
+                      )
+                    UNION
+                    SELECT e.source_key
+                    FROM network_peering_edges e
+                    JOIN source_catalog esc ON esc.key = e.source_key
+                     AND esc.enabled AND esc.license_status = 'approved'
+                    JOIN network_asns other
+                      ON other.id = CASE
+                          WHEN e.from_asn_id = a.id THEN e.to_asn_id
+                          ELSE e.from_asn_id
+                         END
+                     AND other.active
+                    JOIN source_catalog osc ON osc.key = other.source_key
+                     AND osc.enabled AND osc.license_status = 'approved'
+                    WHERE e.active AND (e.from_asn_id = a.id OR e.to_asn_id = a.id)
+                    UNION
+                    SELECT o.source_key
+                    FROM network_routing_observations o
+                    JOIN source_catalog osc ON osc.key = o.source_key
+                     AND osc.enabled AND osc.license_status = 'approved'
+                    WHERE o.active AND (o.origin_asn = a.asn OR o.peer_asn = a.asn)
+                ) source_union
+            ) AS sources,
+            (
+                SELECT max(observed_days.observed_day)
+                FROM (
+                    SELECT p.observed_at AS observed_day
+                    FROM network_prefixes p
+                    JOIN source_catalog psc ON psc.key = p.source_key
+                     AND psc.enabled AND psc.license_status = 'approved'
+                    WHERE p.active
+                      AND (
+                          p.origin_asn_id = a.id
+                          OR (p.origin_asn_id IS NULL AND p.origin_asn = a.asn)
+                      )
+                    UNION ALL
+                    SELECT e.observed_at
+                    FROM network_peering_edges e
+                    JOIN source_catalog esc ON esc.key = e.source_key
+                     AND esc.enabled AND esc.license_status = 'approved'
+                    JOIN network_asns other
+                      ON other.id = CASE
+                          WHEN e.from_asn_id = a.id THEN e.to_asn_id
+                          ELSE e.from_asn_id
+                         END
+                     AND other.active
+                    JOIN source_catalog osc ON osc.key = other.source_key
+                     AND osc.enabled AND osc.license_status = 'approved'
+                    WHERE e.active AND (e.from_asn_id = a.id OR e.to_asn_id = a.id)
+                    UNION ALL
+                    SELECT (o.observed_at AT TIME ZONE 'UTC')::date
+                    FROM network_routing_observations o
+                    JOIN source_catalog osc ON osc.key = o.source_key
+                     AND osc.enabled AND osc.license_status = 'approved'
+                    WHERE o.active AND (o.origin_asn = a.asn OR o.peer_asn = a.asn)
+                ) observed_days
+            ) AS observed_at
+        FROM network_asns a
+        JOIN source_catalog sc ON sc.key = a.source_key
+         AND sc.enabled AND sc.license_status = 'approved'
+        LEFT JOIN LATERAL (
+            SELECT op.id, op.name
+            FROM network_operators op
+            JOIN source_catalog osc ON osc.key = op.source_key
+             AND osc.enabled AND osc.license_status = 'approved'
+            WHERE op.active
+              AND (
+                  op.id = a.operator_id
+                  OR (a.operator_id IS NULL AND op.asn = a.asn)
+              )
+            ORDER BY (op.id = a.operator_id) DESC, op.id ASC
+            LIMIT 1
+        ) op ON true
+        WHERE a.active
+    )
+"#;
+
+const ASN_FILTERS: &str = r#"
+    WHERE ($1::text IS NULL OR s.country_code = $1::text)
+      AND (
+          $2::text IS NULL
+          OR s.name ILIKE $2::text ESCAPE '\'
+          OR ('AS' || s.asn::text) ILIKE $2::text ESCAPE '\'
+      )
+      AND (
+          $3::boolean IS NULL
+          OR ($3::boolean AND s.ixp_count > 0)
+          OR (NOT $3::boolean AND s.ixp_count = 0)
+      )
+      AND (
+          $4::boolean IS NULL
+          OR ($4::boolean AND (s.prefix_count_v4 + s.prefix_count_v6) > 0)
+          OR (NOT $4::boolean AND (s.prefix_count_v4 + s.prefix_count_v6) = 0)
+      )
+      AND (
+          $5::text IS NULL
+          OR EXISTS (
+              SELECT 1
+              FROM network_peering_edges re
+              JOIN source_catalog resc ON resc.key = re.source_key
+               AND resc.enabled AND resc.license_status = 'approved'
+              JOIN network_asns fa ON fa.id = re.from_asn_id AND fa.active
+              JOIN source_catalog fasc ON fasc.key = fa.source_key
+               AND fasc.enabled AND fasc.license_status = 'approved'
+              JOIN network_asns ta ON ta.id = re.to_asn_id AND ta.active
+              JOIN source_catalog tasc ON tasc.key = ta.source_key
+               AND tasc.enabled AND tasc.license_status = 'approved'
+              WHERE re.active AND re.relationship = $5::text
+                AND (re.from_asn_id = s.id OR re.to_asn_id = s.id)
+          )
+      )
+"#;
+
+const PREFIX_FROM: &str = r#"
+    FROM network_prefixes p
+    JOIN source_catalog sc ON sc.key = p.source_key
+     AND sc.enabled AND sc.license_status = 'approved'
+    LEFT JOIN LATERAL (
+        SELECT a.id, a.asn, a.name, a.country_code
+        FROM network_asns a
+        JOIN source_catalog asrc ON asrc.key = a.source_key
+         AND asrc.enabled AND asrc.license_status = 'approved'
+        WHERE a.active
+          AND (
+              a.id = p.origin_asn_id
+              OR (p.origin_asn_id IS NULL AND a.asn = p.origin_asn)
+          )
+        ORDER BY (a.id = p.origin_asn_id) DESC, a.id ASC
+        LIMIT 1
+    ) oa ON true
+"#;
+
+const PREFIX_FILTERS: &str = r#"
+    WHERE p.active
+      AND ($1::text IS NULL OR p.prefix = $1::text::cidr)
+      AND (
+          $2::bigint IS NULL
+          OR COALESCE(p.origin_asn, oa.asn) = $2::bigint
+      )
+      AND ($3::text IS NULL OR oa.country_code::text = $3::text)
+      AND ($4::text IS NULL OR p.rpki_status = $4::text)
+"#;
+
+const PREFIX_SELECT: &str = r#"
+    SELECT p.prefix::text AS prefix,
+           p.af,
+           COALESCE(p.origin_asn, oa.asn) AS origin_asn,
+           oa.name AS origin_name,
+           oa.country_code::text AS country_code,
+           p.rpki_status,
+           p.observed_at,
+           p.source_key
+"#;
+
+const PEERING_FROM: &str = r#"
+    FROM network_peering_edges e
+    JOIN source_catalog esc ON esc.key = e.source_key
+     AND esc.enabled AND esc.license_status = 'approved'
+    JOIN network_asns fa ON fa.id = e.from_asn_id AND fa.active
+    JOIN source_catalog fasc ON fasc.key = fa.source_key
+     AND fasc.enabled AND fasc.license_status = 'approved'
+    JOIN network_asns ta ON ta.id = e.to_asn_id AND ta.active
+    JOIN source_catalog tasc ON tasc.key = ta.source_key
+     AND tasc.enabled AND tasc.license_status = 'approved'
+"#;
+
+const PEERING_FILTERS: &str = r#"
+    WHERE e.active
+      AND ($1::bigint IS NULL OR fa.asn = $1::bigint OR ta.asn = $1::bigint)
+      AND ($2::text IS NULL OR e.relationship = $2::text)
+"#;
+
+const PEERING_SELECT: &str = r#"
+    SELECT fa.asn AS from_asn,
+           fa.name AS from_name,
+           ta.asn AS to_asn,
+           ta.name AS to_name,
+           e.relationship,
+           e.collectors_count,
+           e.observed_at,
+           e.source_key
+"#;
+
+const ASN_IXP_PRESENCE_SQL: &str = r#"
+    SELECT DISTINCT ix.name AS ix_name,
+           COALESCE(c.name, ix.city_name) AS city_name,
+           ix.country_code::text AS country_code,
+           CASE WHEN ix.location_precision = 'CITY'
+                THEN 'CITY' ELSE 'UNKNOWN' END AS location_precision
+    FROM network_asns a
+    JOIN source_catalog asrc ON asrc.key = a.source_key
+     AND asrc.enabled AND asrc.license_status = 'approved'
+    JOIN network_operators op
+      ON op.active
+     AND (
+         op.id = a.operator_id
+         OR (a.operator_id IS NULL AND op.asn = a.asn)
+     )
+    JOIN source_catalog osc ON osc.key = op.source_key
+     AND osc.enabled AND osc.license_status = 'approved'
+    JOIN network_ixp_members m ON m.operator_id = op.id AND m.active
+    JOIN source_catalog msc ON msc.key = m.source_key
+     AND msc.enabled AND msc.license_status = 'approved'
+    JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
+    JOIN source_catalog isc ON isc.key = ix.source_key
+     AND isc.enabled AND isc.license_status = 'approved'
+    LEFT JOIN LATERAL (
+        SELECT c.name
+        FROM network_cities c
+        JOIN source_catalog csc ON csc.key = c.source_key
+         AND csc.enabled AND csc.license_status = 'approved'
+        WHERE c.id = ix.city_id AND c.active
+        LIMIT 1
+    ) c ON true
+    WHERE a.id = $1 AND a.active
+    ORDER BY ix_name ASC, country_code ASC NULLS LAST, city_name ASC NULLS LAST
+    LIMIT 50
+"#;
+
+const ROUTING_CTE: &str = r#"
+    WITH gated_asns AS (
+        SELECT a.id, a.asn, a.country_code::text AS country_code, a.source_key
+        FROM network_asns a
+        JOIN source_catalog sc ON sc.key = a.source_key
+         AND sc.enabled AND sc.license_status = 'approved'
+        WHERE a.active
+    ),
+    gated_edges AS (
+        SELECT e.id, e.source_key, e.relationship, e.collectors_count,
+               e.observed_at, e.from_asn_id, e.to_asn_id,
+               fa.asn AS from_asn, ta.asn AS to_asn,
+               fa.country_code AS from_country, ta.country_code AS to_country
+        FROM network_peering_edges e
+        JOIN source_catalog esc ON esc.key = e.source_key
+         AND esc.enabled AND esc.license_status = 'approved'
+        JOIN gated_asns fa ON fa.id = e.from_asn_id
+        JOIN gated_asns ta ON ta.id = e.to_asn_id
+        WHERE e.active
+    ),
+    gated_prefixes AS (
+        SELECT p.prefix, p.af, p.origin_asn, p.rpki_status, p.source_key,
+               p.observed_at, oa.country_code
+        FROM network_prefixes p
+        JOIN source_catalog psc ON psc.key = p.source_key
+         AND psc.enabled AND psc.license_status = 'approved'
+        LEFT JOIN LATERAL (
+            SELECT a.asn, a.country_code
+            FROM gated_asns a
+            WHERE a.id = p.origin_asn_id
+               OR (p.origin_asn_id IS NULL AND a.asn = p.origin_asn)
+            ORDER BY (a.id = p.origin_asn_id) DESC, a.id ASC
+            LIMIT 1
+        ) oa ON true
+        WHERE p.active
+    ),
+    gated_observations AS (
+        SELECT o.id, o.source_key, o.collector, o.origin_asn, o.peer_asn,
+               o.observed_at, oa.country_code AS origin_country
+        FROM network_routing_observations o
+        JOIN source_catalog osc ON osc.key = o.source_key
+         AND osc.enabled AND osc.license_status = 'approved'
+        LEFT JOIN LATERAL (
+            SELECT a.country_code
+            FROM gated_asns a
+            WHERE a.asn = o.origin_asn
+            LIMIT 1
+        ) oa ON true
+        WHERE o.active
+    )
+"#;
+
+const ROUTING_TOTALS_SQL: &str = r#"
+    SELECT
+        (
+            SELECT count(*)::bigint
+            FROM gated_asns a
+            WHERE $1::text IS NULL OR a.country_code = $1::text
+        ) AS asns,
+        (
+            SELECT count(*)::bigint
+            FROM gated_prefixes p
+            WHERE p.af = 4
+              AND ($1::text IS NULL OR p.country_code = $1::text)
+        ) AS prefixes_v4,
+        (
+            SELECT count(*)::bigint
+            FROM gated_prefixes p
+            WHERE p.af = 6
+              AND ($1::text IS NULL OR p.country_code = $1::text)
+        ) AS prefixes_v6,
+        (
+            SELECT count(DISTINCT (e.from_asn_id, e.to_asn_id))::bigint
+            FROM gated_edges e
+            WHERE $1::text IS NULL
+               OR e.from_country = $1::text
+               OR e.to_country = $1::text
+        ) AS edges,
+        (
+            SELECT count(*)::bigint
+            FROM gated_edges e
+            WHERE $1::text IS NULL
+               OR e.from_country = $1::text
+               OR e.to_country = $1::text
+        ) AS peering_edges,
+        (
+            SELECT count(*)::bigint
+            FROM gated_observations o
+            WHERE $1::text IS NULL OR o.origin_country = $1::text
+        ) AS observations,
+        (
+            SELECT count(DISTINCT o.collector)::bigint
+            FROM gated_observations o
+            WHERE $1::text IS NULL OR o.origin_country = $1::text
+        ) AS collectors
+"#;
+
+const ROUTING_BY_COUNTRY_SQL: &str = r#"
+    SELECT c.country_code,
+           gc.name_pl AS country_name_pl,
+           (
+               SELECT count(*)::bigint
+               FROM gated_asns a
+               WHERE a.country_code = c.country_code
+           ) AS asns,
+           (
+               SELECT count(*)::bigint
+               FROM gated_prefixes p
+               WHERE p.country_code = c.country_code AND p.af = 4
+           ) AS prefixes_v4,
+           (
+               SELECT count(*)::bigint
+               FROM gated_prefixes p
+               WHERE p.country_code = c.country_code AND p.af = 6
+           ) AS prefixes_v6,
+           (
+               SELECT count(*)::bigint
+               FROM gated_edges e
+               WHERE e.from_country = c.country_code
+                  OR e.to_country = c.country_code
+           ) AS edges,
+           (
+               SELECT count(*)::bigint
+               FROM gated_observations o
+               WHERE o.origin_country = c.country_code
+           ) AS observations
+    FROM (
+        SELECT DISTINCT country_code
+        FROM gated_asns
+        WHERE country_code IS NOT NULL
+    ) c
+    JOIN geo_countries gc ON gc.code::text = c.country_code
+    WHERE $1::text IS NULL OR c.country_code = $1::text
+    ORDER BY asns DESC, prefixes_v4 DESC, prefixes_v6 DESC,
+             edges DESC, c.country_code ASC
+    LIMIT 30
+"#;
+
+const ROUTING_BY_RELATIONSHIP_SQL: &str = r#"
+    SELECT e.relationship, count(*)::bigint AS edges
+    FROM gated_edges e
+    WHERE $1::text IS NULL
+       OR e.from_country = $1::text
+       OR e.to_country = $1::text
+    GROUP BY e.relationship
+    ORDER BY e.relationship ASC
+"#;
+
+const ROUTING_SOURCE_COUNTS_SQL: &str = r#"
+    SELECT 'asn'::text AS kind, a.source_key, count(*)::bigint AS count
+    FROM gated_asns a
+    WHERE $1::text IS NULL OR a.country_code = $1::text
+    GROUP BY a.source_key
+    UNION ALL
+    SELECT 'prefix'::text, p.source_key, count(*)::bigint
+    FROM gated_prefixes p
+    WHERE $1::text IS NULL OR p.country_code = $1::text
+    GROUP BY p.source_key
+    UNION ALL
+    SELECT 'edge'::text, e.source_key, count(*)::bigint
+    FROM gated_edges e
+    WHERE $1::text IS NULL
+       OR e.from_country = $1::text
+       OR e.to_country = $1::text
+    GROUP BY e.source_key
+    UNION ALL
+    SELECT 'observation'::text, o.source_key, count(*)::bigint
+    FROM gated_observations o
+    WHERE $1::text IS NULL OR o.origin_country = $1::text
+    GROUP BY o.source_key
+"#;
+
+/// Filters accepted by `GET /api/infra/v1/network/asns`.
+#[derive(Debug, Clone, Default)]
+pub struct AsnFilters {
+    pub country: Option<String>,
+    pub q: Option<String>,
+    pub has_ixp: Option<bool>,
+    pub has_prefix: Option<bool>,
+    pub relationship: Option<String>,
+}
+
+/// Filters accepted by `GET /api/infra/v1/network/prefixes`.
+#[derive(Debug, Clone, Default)]
+pub struct PrefixFilters {
+    pub prefix: Option<String>,
+    pub origin_asn: Option<i64>,
+    pub country: Option<String>,
+    pub rpki_status: Option<String>,
+}
+
+/// Filters accepted by `GET /api/infra/v1/network/peering`.
+#[derive(Debug, Clone, Default)]
+pub struct PeeringFilters {
+    pub asn: Option<i64>,
+    pub relationship: Option<String>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct SourceCountRow {
+    kind: String,
+    source_key: String,
+    count: i64,
+}
+
+fn routing_error(context: &'static str, error: sqlx::Error) -> ApiError {
+    query_error(
+        context,
+        "network routing query failed",
+        "network routing unavailable",
+        error,
+    )
+}
+
+fn asn_query_error(context: &'static str, error: sqlx::Error) -> ApiError {
+    routing_error(context, error)
+}
+
+/// Lists gated active ASNs ordered by `asn ASC` with gated presence/prefix
+/// counters, source list and latest observation date.
+pub async fn list_asns(
+    pool: &PgPool,
+    filters: &AsnFilters,
+    page: Pagination,
+) -> Result<Page<NetworkAsnSummary>, ApiError> {
+    let pattern = filters.q.as_deref().map(super::like_pattern);
+    let rows = sqlx::query_as::<_, NetworkAsnSummary>(sqlx::AssertSqlSafe(format!(
+        "{ASN_SUMMARY_CTE} SELECT s.* FROM asn_summary s {ASN_FILTERS}
+         ORDER BY s.asn ASC LIMIT $6 OFFSET $7"
+    )))
+    .bind(filters.country.as_deref())
+    .bind(pattern.as_deref())
+    .bind(filters.has_ixp)
+    .bind(filters.has_prefix)
+    .bind(filters.relationship.as_deref())
+    .bind(page.limit)
+    .bind(page.offset)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| asn_query_error("network ASN list", error))?;
+
+    let total = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "{ASN_SUMMARY_CTE} SELECT count(*) FROM asn_summary s {ASN_FILTERS}"
+    )))
+    .bind(filters.country.as_deref())
+    .bind(pattern.as_deref())
+    .bind(filters.has_ixp)
+    .bind(filters.has_prefix)
+    .bind(filters.relationship.as_deref())
+    .fetch_one(pool)
+    .await
+    .map_err(|error| asn_query_error("network ASN count", error))?;
+
+    Ok(Page {
+        items: rows,
+        total,
+        limit: page.limit,
+        offset: page.offset,
+    })
+}
+
+async fn list_prefixes_query(
+    pool: &PgPool,
+    filters: &PrefixFilters,
+    page: Pagination,
+) -> Result<Page<NetworkPrefixSummary>, ApiError> {
+    let rows = sqlx::query_as::<_, NetworkPrefixSummary>(sqlx::AssertSqlSafe(format!(
+        "{PREFIX_SELECT} {PREFIX_FROM} {PREFIX_FILTERS}
+         ORDER BY p.prefix ASC, COALESCE(p.origin_asn, oa.asn) ASC NULLS LAST,
+                  p.observed_at DESC, p.id ASC
+         LIMIT $5 OFFSET $6"
+    )))
+    .bind(filters.prefix.as_deref())
+    .bind(filters.origin_asn)
+    .bind(filters.country.as_deref())
+    .bind(filters.rpki_status.as_deref())
+    .bind(page.limit)
+    .bind(page.offset)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| routing_error("network prefix list", error))?;
+
+    let total = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) {PREFIX_FROM} {PREFIX_FILTERS}"
+    )))
+    .bind(filters.prefix.as_deref())
+    .bind(filters.origin_asn)
+    .bind(filters.country.as_deref())
+    .bind(filters.rpki_status.as_deref())
+    .fetch_one(pool)
+    .await
+    .map_err(|error| routing_error("network prefix count", error))?;
+
+    Ok(Page {
+        items: rows,
+        total,
+        limit: page.limit,
+        offset: page.offset,
+    })
+}
+
+/// Lists gated active prefixes ordered by `prefix, origin_asn NULLS LAST`.
+pub async fn list_prefixes(
+    pool: &PgPool,
+    filters: &PrefixFilters,
+    page: Pagination,
+) -> Result<Page<NetworkPrefixSummary>, ApiError> {
+    list_prefixes_query(pool, filters, page).await
+}
+
+async fn list_peering_query(
+    pool: &PgPool,
+    filters: &PeeringFilters,
+    page: Pagination,
+) -> Result<Page<NetworkPeeringEdgeSummary>, ApiError> {
+    let rows = sqlx::query_as::<_, NetworkPeeringEdgeSummary>(sqlx::AssertSqlSafe(format!(
+        "{PEERING_SELECT} {PEERING_FROM} {PEERING_FILTERS}
+         ORDER BY e.collectors_count DESC, fa.asn ASC, ta.asn ASC,
+                  e.observed_at DESC, e.id ASC
+         LIMIT $3 OFFSET $4"
+    )))
+    .bind(filters.asn)
+    .bind(filters.relationship.as_deref())
+    .bind(page.limit)
+    .bind(page.offset)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| routing_error("network peering list", error))?;
+
+    let total = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) {PEERING_FROM} {PEERING_FILTERS}"
+    )))
+    .bind(filters.asn)
+    .bind(filters.relationship.as_deref())
+    .fetch_one(pool)
+    .await
+    .map_err(|error| routing_error("network peering count", error))?;
+
+    Ok(Page {
+        items: rows,
+        total,
+        limit: page.limit,
+        offset: page.offset,
+    })
+}
+
+/// Lists gated active peering edges ordered by `collectors_count DESC,
+/// from_asn, to_asn`.
+pub async fn list_peering(
+    pool: &PgPool,
+    filters: &PeeringFilters,
+    page: Pagination,
+) -> Result<Page<NetworkPeeringEdgeSummary>, ApiError> {
+    list_peering_query(pool, filters, page).await
+}
+
+/// Loads one gated active ASN detail, or `None` for missing/pending/inactive
+/// ASNs.
+pub async fn get_asn_detail(pool: &PgPool, asn: i64) -> Result<Option<NetworkAsnDetail>, ApiError> {
+    let summary = sqlx::query_as::<_, NetworkAsnSummary>(sqlx::AssertSqlSafe(format!(
+        "{ASN_SUMMARY_CTE} SELECT s.* FROM asn_summary s WHERE s.asn = $1"
+    )))
+    .bind(asn)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| asn_query_error("network ASN detail", error))?;
+    let Some(summary) = summary else {
+        return Ok(None);
+    };
+
+    let prefixes = list_prefixes_query(
+        pool,
+        &PrefixFilters {
+            origin_asn: Some(asn),
+            ..PrefixFilters::default()
+        },
+        Pagination {
+            limit: 100,
+            offset: 0,
+        },
+    )
+    .await?
+    .items;
+    let edges = list_peering_query(
+        pool,
+        &PeeringFilters {
+            asn: Some(asn),
+            relationship: None,
+        },
+        Pagination {
+            limit: 100,
+            offset: 0,
+        },
+    )
+    .await?
+    .items;
+    let ixps = sqlx::query_as::<_, NetworkAsnIxpPresence>(ASN_IXP_PRESENCE_SQL)
+        .bind(summary.id)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| routing_error("network ASN IXP presence", error))?;
+
+    Ok(Some(NetworkAsnDetail {
+        asn: summary,
+        prefixes,
+        edges,
+        ixps,
+        logical_notice: LOGICAL_NOTICE.to_string(),
+    }))
+}
+
+/// Loads gated current logical routing analytics, optionally narrowed to one
+/// ISO2 country across all aggregates and breakdowns.
+pub async fn load_routing_analytics(
+    pool: &PgPool,
+    country: Option<&str>,
+) -> Result<NetworkRoutingAnalyticsResponse, ApiError> {
+    let generated_at = Utc::now();
+    let gated = sqlx::query_scalar::<_, bool>(ROUTING_GATED_SQL)
+        .fetch_one(pool)
+        .await
+        .map_err(|error| routing_error("network routing gate", error))?;
+
+    let totals = sqlx::query_as::<_, NetworkRoutingTotals>(sqlx::AssertSqlSafe(format!(
+        "{ROUTING_CTE} {ROUTING_TOTALS_SQL}"
+    )))
+    .bind(country)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| routing_error("network routing totals", error))?;
+
+    let by_country = sqlx::query_as::<_, NetworkRoutingCountryStats>(sqlx::AssertSqlSafe(format!(
+        "{ROUTING_CTE} {ROUTING_BY_COUNTRY_SQL}"
+    )))
+    .bind(country)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| routing_error("network routing countries", error))?;
+
+    let by_relationship = sqlx::query_as::<_, NetworkRoutingRelationshipStats>(
+        sqlx::AssertSqlSafe(format!("{ROUTING_CTE} {ROUTING_BY_RELATIONSHIP_SQL}")),
+    )
+    .bind(country)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| routing_error("network routing relationships", error))?;
+
+    let source_counts = sqlx::query_as::<_, SourceCountRow>(sqlx::AssertSqlSafe(format!(
+        "{ROUTING_CTE} {ROUTING_SOURCE_COUNTS_SQL}"
+    )))
+    .bind(country)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| routing_error("network routing source counts", error))?;
+    let mut counts: HashMap<(String, String), i64> = HashMap::new();
+    for row in source_counts {
+        counts.insert((row.kind, row.source_key), row.count);
+    }
+
+    let freshness_response = list_sources(pool).await?;
+    let selected: Vec<NetworkSource> = freshness_response
+        .sources
+        .into_iter()
+        .filter(|source| ROUTING_SOURCE_KEYS.contains(&source.key.as_str()))
+        .collect();
+    let by_source: Vec<NetworkRoutingSourceStats> = selected
+        .iter()
+        .map(|source| {
+            let get = |kind: &str| {
+                counts
+                    .get(&(kind.to_string(), source.key.clone()))
+                    .copied()
+                    .unwrap_or(0)
+            };
+            NetworkRoutingSourceStats {
+                source_key: source.key.clone(),
+                asns: get("asn"),
+                prefixes: get("prefix"),
+                edges: get("edge"),
+                observations: get("observation"),
+                data_available: source.data_available,
+            }
+        })
+        .collect();
+
+    Ok(NetworkRoutingAnalyticsResponse {
+        generated_at,
+        gated,
+        logical_notice: LOGICAL_NOTICE.to_string(),
+        totals,
+        by_country,
+        by_relationship,
+        by_source,
+        freshness: selected,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LOGICAL_NOTICE, ROUTING_SOURCE_KEYS};
+
+    #[test]
+    fn routing_contract_constants_are_stable() {
+        assert_eq!(
+            LOGICAL_NOTICE,
+            "Logiczna topologia BGP — nie oznacza fizycznego przebiegu trasy ani pojemności łącza."
+        );
+        assert_eq!(ROUTING_SOURCE_KEYS.len(), 8);
+        assert!(ROUTING_SOURCE_KEYS.contains(&"ROUTEVIEWS"));
+        assert!(!ROUTING_SOURCE_KEYS.contains(&"PEERINGDB"));
+    }
+}
