@@ -16,17 +16,44 @@ pub fn line_length_km(points: &[(f64, f64)]) -> f64 {
         .sum()
 }
 
+pub const MAX_DENSIFY_SEGMENTS: usize = 100_000;
+pub const MAX_DENSIFIED_VERTICES: usize = 100_000;
+
+pub fn valid_longitude(lon: f64) -> bool {
+    lon.is_finite() && (-180.0..=180.0).contains(&lon)
+}
+
+pub fn valid_latitude(lat: f64) -> bool {
+    lat.is_finite() && (-90.0..=90.0).contains(&lat)
+}
+
+pub fn validate_longitude(lon: f64) -> Result<(), String> {
+    if valid_longitude(lon) {
+        Ok(())
+    } else {
+        Err("longitude must be finite and within [-180, 180]".to_string())
+    }
+}
+
+pub fn validate_latitude(lat: f64) -> Result<(), String> {
+    if valid_latitude(lat) {
+        Ok(())
+    } else {
+        Err("latitude must be finite and within [-90, 90]".to_string())
+    }
+}
+
+pub fn validate_coordinate_pair(lon: f64, lat: f64) -> Result<(), String> {
+    validate_longitude(lon)?;
+    validate_latitude(lat)
+}
+
 pub fn validate_coordinates(points: &[(f64, f64)]) -> Result<(), String> {
     if points.len() < 2 {
         return Err("line must contain at least 2 points".to_string());
     }
     for &(lon, lat) in points {
-        if !lon.is_finite() || !(-180.0..=180.0).contains(&lon) {
-            return Err("longitude must be finite and within [-180, 180]".to_string());
-        }
-        if !lat.is_finite() || !(-90.0..=90.0).contains(&lat) {
-            return Err("latitude must be finite and within [-90, 90]".to_string());
-        }
+        validate_coordinate_pair(lon, lat)?;
     }
     Ok(())
 }
@@ -122,9 +149,17 @@ pub fn curved_approximation(from: (f64, f64), to: (f64, f64)) -> Vec<(f64, f64)>
     points
 }
 
-pub fn densify_line(points: &[(f64, f64)], max_segment_deg: f64) -> Vec<(f64, f64)> {
+/// Densifies a line so every segment is at most `max_segment_deg` degrees.
+/// Fails with an explicit error when a segment would exceed
+/// `MAX_DENSIFY_SEGMENTS` or the result would exceed
+/// `MAX_DENSIFIED_VERTICES`, so hostile/oversized input cannot trigger
+/// unbounded allocation from `ceil` rounding.
+pub fn densify_line(
+    points: &[(f64, f64)],
+    max_segment_deg: f64,
+) -> Result<Vec<(f64, f64)>, String> {
     if points.len() < 2 {
-        return points.to_vec();
+        return Ok(points.to_vec());
     }
     let max_segment = if max_segment_deg.is_finite() && max_segment_deg > 0.0 {
         max_segment_deg
@@ -133,13 +168,30 @@ pub fn densify_line(points: &[(f64, f64)], max_segment_deg: f64) -> Vec<(f64, f6
     };
     let mut result = Vec::with_capacity(points.len());
     result.push(points[0]);
-    for pair in points.windows(2) {
+    for (index, pair) in points.windows(2).enumerate() {
         let (ax, ay) = pair[0];
         let (bx, by) = pair[1];
         let dx = bx - ax;
         let dy = by - ay;
         let length = (dx * dx + dy * dy).sqrt();
-        let steps = ((length / max_segment).ceil() as usize).max(1);
+        if !length.is_finite() {
+            return Err(format!(
+                "segment {index} has a non-finite length and cannot be densified"
+            ));
+        }
+        let step_count = (length / max_segment).ceil();
+        if !step_count.is_finite() || step_count > MAX_DENSIFY_SEGMENTS as f64 {
+            return Err(format!(
+                "segment {index} requires {step_count} segments, exceeding the maximum of \
+                 {MAX_DENSIFY_SEGMENTS}"
+            ));
+        }
+        let steps = (step_count as usize).max(1);
+        if result.len().saturating_add(steps) > MAX_DENSIFIED_VERTICES {
+            return Err(format!(
+                "densify_line would exceed the maximum of {MAX_DENSIFIED_VERTICES} vertices"
+            ));
+        }
         for step in 1..=steps {
             if step == steps {
                 result.push((bx, by));
@@ -149,7 +201,7 @@ pub fn densify_line(points: &[(f64, f64)], max_segment_deg: f64) -> Vec<(f64, f6
             }
         }
     }
-    result
+    Ok(result)
 }
 
 pub fn simplify_for_import(points: &[(f64, f64)]) -> (Vec<(f64, f64)>, String) {
@@ -303,7 +355,7 @@ mod tests {
 
     #[test]
     fn densify_line_splits_long_segments() {
-        let densified = densify_line(&[(0.0, 0.0), (3.0, 0.0)], 1.0);
+        let densified = densify_line(&[(0.0, 0.0), (3.0, 0.0)], 1.0).unwrap();
         assert_eq!(densified.len(), 4);
         assert_eq!(densified.first(), Some(&(0.0, 0.0)));
         assert_eq!(densified.last(), Some(&(3.0, 0.0)));
@@ -315,7 +367,7 @@ mod tests {
         assert!(approx(densified[2].0, 2.0, 1e-9));
 
         let existing = vec![(0.0, 0.0), (0.5, 0.0), (2.0, 0.0)];
-        let densified = densify_line(&existing, 1.0);
+        let densified = densify_line(&existing, 1.0).unwrap();
         assert!(densified.contains(&(0.5, 0.0)));
         assert!(densified.contains(&(2.0, 0.0)));
         assert_eq!(densified.first(), Some(&(0.0, 0.0)));
@@ -326,8 +378,33 @@ mod tests {
         }
 
         let short = vec![(0.0, 0.0), (0.5, 0.5)];
-        assert_eq!(densify_line(&short, 1.0), short);
-        assert!(densify_line(&[], 1.0).is_empty());
+        assert_eq!(densify_line(&short, 1.0).unwrap(), short);
+        assert!(densify_line(&[], 1.0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn densify_line_rejects_excessive_segments_and_vertices() {
+        let too_many_segments = densify_line(&[(0.0, 0.0), (1_000_000.0, 0.0)], 1.0)
+            .expect_err("huge segment count must error");
+        assert!(
+            too_many_segments.contains("exceeding the maximum of"),
+            "{too_many_segments}"
+        );
+        assert!(too_many_segments.contains(&MAX_DENSIFY_SEGMENTS.to_string()));
+
+        let segments: Vec<(f64, f64)> = (0..=MAX_DENSIFY_SEGMENTS / 2)
+            .map(|index| (index as f64, 0.0))
+            .collect();
+        let too_many_vertices =
+            densify_line(&segments, 0.5).expect_err("too many result vertices must error");
+        assert!(
+            too_many_vertices.contains("maximum of"),
+            "{too_many_vertices}"
+        );
+
+        let non_finite = densify_line(&[(f64::NAN, 0.0), (1.0, 1.0)], 1.0)
+            .expect_err("non-finite segment must error");
+        assert!(non_finite.contains("non-finite"), "{non_finite}");
     }
 
     #[test]

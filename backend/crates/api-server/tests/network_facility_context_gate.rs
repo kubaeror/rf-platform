@@ -529,6 +529,60 @@ async fn disabling_all_energy_and_context_sources_gates_analytics_and_restores(p
     );
 }
 
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn facility_source_consent_required_hides_detail_and_analytics(pool: PgPool) {
+    let (state, app, jar) = logged_in(
+        &pool,
+        IP,
+        "network-facility-context-facility-consent-admin",
+        ADMIN_PASSWORD,
+    )
+    .await;
+    let fixtures = seed(&pool).await;
+    common::network_consent::drop_consent_constraint(&pool).await;
+    let missing_reference = None;
+    let blank_reference = Some("   ");
+    for (reference, date) in [
+        (missing_reference, Some("2026-12-18")),
+        (blank_reference, Some("2026-12-18")),
+        (Some("TEST-FACILITY-CONSENT"), None),
+    ] {
+        sqlx::query(
+            "UPDATE source_catalog
+             SET enabled = true, license_status = 'approved', consent_required = true,
+                 consent_reference = $1, consent_date = $2::date
+             WHERE key = 'PEERINGDB'",
+        )
+        .bind(reference)
+        .bind(date)
+        .execute(&state.db)
+        .await
+        .expect("set incomplete facility-source consent");
+        for id in [fixtures.facility_pl, fixtures.facility_de] {
+            let (status, error) = get_error(&app, &detail_uri(id), &jar, IP).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "id={id}");
+            assert_eq!(error["error"]["code"], "not_found", "id={id}");
+        }
+        let analytics = get_json(&app, ANALYTICS, &jar, IP).await;
+        assert_no_facility_context_forbidden(&analytics);
+        assert_eq!(analytics["available"], false);
+        assert_eq!(analytics["gated"], true);
+        assert_eq!(analytics["reported_facilities"], 0);
+    }
+
+    common::network_consent::set_complete_consent(&state.db, "PEERINGDB").await;
+    let detail = get_json(&app, &detail_uri(fixtures.facility_pl), &jar, IP).await;
+    assert_eq!(
+        detail["energy"].as_array().expect("energy").len(),
+        7,
+        "complete facility-source consent restores detail"
+    );
+    let analytics = get_json(&app, ANALYTICS, &jar, IP).await;
+    assert_eq!(analytics["available"], true);
+    assert_eq!(analytics["reported_facilities"], 2);
+}
+
 fn assert_keys_for_gated_detail(detail: &Value) {
     let mut keys: Vec<&str> = detail
         .as_object()

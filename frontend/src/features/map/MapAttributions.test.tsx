@@ -572,6 +572,78 @@ describe('route and landing layer attributions', () => {
     }
   })
 
+  it('gates route source attributions by active layer and lists submarine cables in OSM copy', () => {
+    const fiberOnly = activeMapAttributions(
+      { ...createDefaultMapFilters(), showFiberRoutes: true },
+      null,
+    )
+    const fiberIds = fiberOnly.map((entry) => entry.id)
+    expect(fiberIds).toContain('network-routes-osm')
+    expect(fiberIds).toContain('network-routes-wikidata')
+    expect(fiberIds).toContain('network-routes-open-fibre-data')
+    expect(fiberIds).not.toContain('network-routes-emodnet')
+    expect(fiberIds).not.toContain('network-routes-helcom')
+    expect(
+      fiberOnly.find((entry) => entry.id === 'network-routes-open-fibre-data')
+        ?.title,
+    ).toBe('Open Fibre Data Standard')
+    const fiberOsm =
+      fiberOnly.find((entry) => entry.id === 'network-routes-osm')?.text ?? ''
+    expect(fiberOsm).toContain(ROUTE_OSM_ATTRIBUTION)
+    expect(fiberOsm).toContain('trasy światłowodowe')
+    expect(fiberOsm).not.toContain('kable podmorskie')
+    expect(fiberOsm).not.toContain('punkty lądowania')
+
+    const cablesOnly = activeMapAttributions(
+      { ...createDefaultMapFilters(), showSubmarineCables: true },
+      null,
+    )
+    const cableIds = cablesOnly.map((entry) => entry.id)
+    expect(cableIds).toContain('network-routes-osm')
+    expect(cableIds).toContain('network-routes-emodnet')
+    expect(cableIds).toContain('network-routes-wikidata')
+    expect(cableIds).toContain('network-routes-helcom')
+    expect(cableIds).not.toContain('network-routes-open-fibre-data')
+    const cableOsm =
+      cablesOnly.find((entry) => entry.id === 'network-routes-osm')?.text ?? ''
+    expect(cableOsm).toContain('kable podmorskie')
+    expect(cableOsm).not.toContain('trasy światłowodowe')
+    expect(cableOsm).not.toContain('punkty lądowania')
+    expect(
+      cablesOnly.find((entry) => entry.id === 'network-routes-helcom')?.text,
+    ).toContain('kable podmorskie')
+
+    const landingsOnly = activeMapAttributions(
+      { ...createDefaultMapFilters(), showSubmarineLandings: true },
+      null,
+    )
+    const landingIds = landingsOnly.map((entry) => entry.id)
+    expect(landingIds).toContain('network-routes-osm')
+    expect(landingIds).toContain('network-routes-wikidata')
+    expect(landingIds).not.toContain('network-routes-emodnet')
+    expect(landingIds).not.toContain('network-routes-open-fibre-data')
+    expect(landingIds).not.toContain('network-routes-helcom')
+    const landingOsm =
+      landingsOnly.find((entry) => entry.id === 'network-routes-osm')?.text ??
+      ''
+    expect(landingOsm).toContain('punkty lądowania')
+    expect(landingOsm).not.toContain('kable podmorskie')
+    expect(landingOsm).not.toContain('trasy światłowodowe')
+
+    const allActive = activeMapAttributions(
+      {
+        ...createDefaultMapFilters(),
+        showFiberRoutes: true,
+        showSubmarineCables: true,
+        showSubmarineLandings: true,
+      },
+      null,
+    )
+    expect(
+      allActive.find((entry) => entry.id === 'network-routes-osm')?.text,
+    ).toContain('trasy światłowodowe, kable podmorskie i punkty lądowania')
+  })
+
   it('hides route attributions in historical mode and when route layers are off', async () => {
     const user = userEvent.setup()
     renderWithProviders(<MapAttributionsButton />)

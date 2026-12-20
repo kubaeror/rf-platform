@@ -17,7 +17,7 @@ import type { AtlasProbe, InfraSource } from '@/types/api'
 import {
   ATLAS_APPROXIMATE_NOTE,
   ATLAS_ATTRIBUTION,
-  ATLAS_PEERINGDB_PENDING,
+  ATLAS_PEERINGDB_SECTION_NOTE,
 } from './atlas'
 import { AtlasPage } from './AtlasPage'
 
@@ -194,7 +194,7 @@ describe('AtlasPage', () => {
       'Lokalizacja przybliżona',
     )
     expect(screen.getByTestId('atlas-pending-sources')).toHaveTextContent(
-      ATLAS_PEERINGDB_PENDING,
+      ATLAS_PEERINGDB_SECTION_NOTE,
     )
     expect(
       screen.getByTestId('atlas-pending-sources'),

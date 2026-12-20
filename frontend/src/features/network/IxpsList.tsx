@@ -34,6 +34,7 @@ import {
 import {
   DECLARED_IXP_CAPACITY_NOTE,
   NETWORK_ATTRIBUTION,
+  NETWORK_FILTER_SCOPE_NOTE,
   facilityStatusLabel,
   formatDeclaredGbps,
   networkLocationPrecisionLabel,
@@ -115,7 +116,7 @@ const ixpColumns: DataTableColumn<NetworkIxpSummary>[] = [
           <span>{formatDeclaredGbps(ixp.operational_speed_mbps)}</span>
         </span>
         <span className="text-xs text-muted-foreground">
-          {`RS peer: ${formatCount(ixp.rs_peer_port_count)}`}
+          {`Peery RS: ${formatCount(ixp.rs_peer_port_count)}`}
         </span>
       </div>
     ),
@@ -193,6 +194,7 @@ export function IxpsList() {
       <div className="flex min-w-0 flex-col gap-2">
         <NetworkNote>{NETWORK_ATTRIBUTION}</NetworkNote>
         <NetworkNote>{DECLARED_IXP_CAPACITY_NOTE}</NetworkNote>
+        <NetworkNote>{NETWORK_FILTER_SCOPE_NOTE}</NetworkNote>
       </div>
 
       <FilterBar onClear={clearFilters} hasActiveFilters={hasActiveFilters}>

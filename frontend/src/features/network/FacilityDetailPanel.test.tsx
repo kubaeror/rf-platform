@@ -365,6 +365,41 @@ describe('FacilityDetailPanel', () => {
     expect(within(dialog).getAllByText('Brak danych').length).toBeGreaterThan(0)
   })
 
+  it('synthesizes the no-energy notice when empty energy is not listed in notices', async () => {
+    server.use(
+      detailHandler(
+        makeFacilityDetail({
+          facility: makeFacility({
+            id: 101,
+            name: 'Test Data Center B',
+          }),
+          energy: [],
+          context: [],
+          attributions: [],
+          notices: [],
+        }),
+      ),
+    )
+
+    renderWithProviders(<FacilityDetailPanel facilityId={101} />, {
+      route: '/network?tab=facilities&facility=101',
+    })
+
+    const dialog = await screen.findByRole('dialog')
+    await within(dialog).findByRole('heading', { name: 'Test Data Center B' })
+    expect(
+      within(dialog).getByText(FACILITY_ENERGY_EMPTY_NOTE),
+    ).toBeInTheDocument()
+    expect(
+      within(dialog).getByText(FACILITY_NO_ENERGY_NOTICE),
+    ).toBeInTheDocument()
+    expect(
+      within(dialog).getAllByTestId('facility-detail-notice').map(
+        (node) => node.textContent,
+      ),
+    ).toContain(FACILITY_NO_ENERGY_NOTICE)
+  })
+
   it('closes with the close button, Escape and clears only facility while preserving filters', async () => {
     const user = userEvent.setup()
     const onClose = vi.fn()

@@ -301,7 +301,7 @@ describe('AboutPage', () => {
       screen.getAllByText(/Wikidata.*CC0 1\.0/i).length,
     ).toBeGreaterThanOrEqual(1)
     expect(
-      screen.getByText(/Deklarowana pojemność portów IXP \(PeeringDB, samodzielnie zgłaszana\).*nie jest zmierzonym ruchem/i),
+      screen.getByText(/Deklarowana pojemność portów IXP \(PeeringDB \/ PCH IXP Directory, samodzielnie zgłaszana\).*nie jest zmierzonym ruchem/i),
     ).toBeInTheDocument()
     expect(
       screen.getByRole('heading', {

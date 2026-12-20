@@ -19,6 +19,7 @@ use uke_ingestor::bip::UkeBipClient;
 use uke_ingestor::config::Config;
 use uke_ingestor::dane::{DaneClient, Snapshot};
 use uke_ingestor::db::DbWriter;
+use uke_ingestor::http::CachedBytes;
 use uke_ingestor::pipeline::{IngestContext, RunOptions, run_selected, run_snapshots};
 use uke_ingestor::s3::RawStore;
 use uke_ingestor::sources::Source;
@@ -49,7 +50,11 @@ fn config(base: &str, timeout_secs: u64, max_retries: u32) -> Config {
     .expect("test configuration")
 }
 
-fn default_config(base: &str) -> Config {
+/// Cache/state tests use a single attempt so each scripted mock response maps
+/// to exactly one request. Retry behavior is covered by the dedicated retry
+/// tests in this file and `tests/http.rs` (including the production default
+/// `INGEST_MAX_RETRIES=3` path there).
+fn single_attempt_config(base: &str) -> Config {
     config(base, 5, 0)
 }
 
@@ -333,7 +338,7 @@ async fn dane_discovery_200_then_304_skips_snapshot_download(pool: PgPool) {
 
     let first = context(
         &pool,
-        default_config(&base),
+        single_attempt_config(&base),
         RunOptions::default(),
         Some(memory_store()),
     );
@@ -388,7 +393,7 @@ async fn dane_discovery_200_then_304_skips_snapshot_download(pool: PgPool) {
     // snapshot download after a 304 discovery response.
     let second = context(
         &pool,
-        default_config(&base),
+        single_attempt_config(&base),
         RunOptions::default(),
         Some(memory_store()),
     );
@@ -466,7 +471,7 @@ async fn changed_snapshot_downloads_and_stores_new_content(pool: PgPool) {
 
     let first = context(
         &pool,
-        default_config(&base),
+        single_attempt_config(&base),
         RunOptions::default(),
         Some(memory_store()),
     );
@@ -475,7 +480,7 @@ async fn changed_snapshot_downloads_and_stores_new_content(pool: PgPool) {
 
     let second = context(
         &pool,
-        default_config(&base),
+        single_attempt_config(&base),
         RunOptions::default(),
         Some(memory_store()),
     );
@@ -531,7 +536,7 @@ async fn download_304_skips_put_and_ingest_run_and_force_redownloads(pool: PgPoo
     let first_snapshot = snapshot(Source::Rrl, "1070", date(2026, 9, 30), &url);
     let first_ctx = context(
         &pool,
-        default_config(&base),
+        single_attempt_config(&base),
         RunOptions::default(),
         Some(memory_store()),
     );
@@ -546,7 +551,7 @@ async fn download_304_skips_put_and_ingest_run_and_force_redownloads(pool: PgPoo
     let unchanged_snapshot = snapshot(Source::Rrl, "1070", date(2026, 10, 1), &url);
     let second_ctx = context(
         &pool,
-        default_config(&base),
+        single_attempt_config(&base),
         RunOptions::default(),
         Some(memory_store()),
     );
@@ -573,7 +578,7 @@ async fn download_304_skips_put_and_ingest_run_and_force_redownloads(pool: PgPoo
     // then re-fetches the body and repeats the ingest run.
     let force_ctx = context(
         &pool,
-        default_config(&base),
+        single_attempt_config(&base),
         RunOptions {
             force: true,
             ..RunOptions::default()
@@ -631,7 +636,7 @@ async fn http_500_429_transport_and_timeout_record_errors_without_data(pool: PgP
         let url = format!("{}/files/error?token=supersecret", server.base);
         let ctx = context(
             &pool,
-            default_config(&server.base),
+            single_attempt_config(&server.base),
             RunOptions::default(),
             Some(memory_store()),
         );
@@ -686,7 +691,7 @@ async fn http_500_429_transport_and_timeout_record_errors_without_data(pool: PgP
     let refused_url = format!("http://127.0.0.1:{port}/files/refused");
     let ctx = context(
         &pool,
-        default_config("http://127.0.0.1:1"),
+        single_attempt_config("http://127.0.0.1:1"),
         RunOptions::default(),
         Some(memory_store()),
     );
@@ -769,7 +774,7 @@ async fn exhausted_budget_makes_zero_requests_and_writes(pool: PgPool) {
     let url = format!("{}/files/rrl.zip", server.base);
     let ctx = context(
         &pool,
-        default_config(&server.base),
+        single_attempt_config(&server.base),
         RunOptions::default(),
         Some(memory_store()),
     );
@@ -822,7 +827,7 @@ async fn parse_or_storage_error_records_error_and_failed_run(pool: PgPool) {
     let url = format!("{}/files/bad.zip", server.base);
     let ctx = context(
         &pool,
-        default_config(&server.base),
+        single_attempt_config(&server.base),
         RunOptions::default(),
         Some(memory_store()),
     );
@@ -870,7 +875,7 @@ async fn parse_or_storage_error_records_error_and_failed_run(pool: PgPool) {
     let ok_url = format!("{}/files/ok.zip", ok_server.base);
     let no_store_ctx = context(
         &pool,
-        default_config(&ok_server.base),
+        single_attempt_config(&ok_server.base),
         RunOptions::default(),
         None,
     );
@@ -939,7 +944,7 @@ async fn bip_page_cache_is_shared_between_airport_and_registry(pool: PgPool) {
     let base = server.base.clone();
     let ctx = context(
         &pool,
-        default_config(&base),
+        single_attempt_config(&base),
         RunOptions::default(),
         Some(memory_store()),
     );
@@ -977,7 +982,7 @@ async fn bip_page_cache_is_shared_between_airport_and_registry(pool: PgPool) {
     // A separate BIP client with a fresh in-memory cache still shares the
     // persistent cache row: it gets 304 and maps that to NotModified without a
     // second 200 download.
-    let http = HttpClient::new(&default_config(&base))
+    let http = HttpClient::new(&single_attempt_config(&base))
         .unwrap()
         .with_pool(pool.clone());
     let client = UkeBipClient::with_page_url(format!("{base}/bip"));
@@ -1006,7 +1011,7 @@ async fn discovery_error_records_error_without_false_success(pool: PgPool) {
     let base = server.base.clone();
     let ctx = context(
         &pool,
-        default_config(&base),
+        single_attempt_config(&base),
         RunOptions::default(),
         Some(memory_store()),
     );
@@ -1040,7 +1045,7 @@ async fn discovery_error_records_error_without_false_success(pool: PgPool) {
         Reply::status(404)
     })
     .await;
-    let http = HttpClient::new(&default_config(&bad_json.base))
+    let http = HttpClient::new(&single_attempt_config(&bad_json.base))
         .unwrap()
         .with_pool(pool.clone());
     let client = DaneClient::with_api_base(http, format!("{}/api", bad_json.base));
@@ -1085,7 +1090,7 @@ async fn plk_index_and_year_page_use_separate_cache_keys(pool: PgPool) {
     })
     .await;
     let base = server.base.clone();
-    let http = HttpClient::new(&default_config(&base))
+    let http = HttpClient::new(&single_attempt_config(&base))
         .unwrap()
         .with_pool(pool.clone());
     let client = uke_ingestor::bip::PlkClient::with_page_url(format!("{base}/plk"));
@@ -1109,7 +1114,7 @@ async fn plk_index_and_year_page_use_separate_cache_keys(pool: PgPool) {
 
     // A fresh client gets 304 for the index and does not fetch the year page
     // again; the pipeline reconstructs snapshots from ingest_runs in that case.
-    let http2 = HttpClient::new(&default_config(&base))
+    let http2 = HttpClient::new(&single_attempt_config(&base))
         .unwrap()
         .with_pool(pool.clone());
     let outcome = client.discover_cached(&http2).await.expect("PLK recheck");
@@ -1175,7 +1180,7 @@ async fn failed_snapshot_retries_after_discovery_304(pool: PgPool) {
     // Baseline successful snapshot (older date).
     let ctx = context(
         &pool,
-        default_config(&base),
+        single_attempt_config(&base),
         RunOptions::default(),
         Some(memory_store()),
     );
@@ -1190,7 +1195,7 @@ async fn failed_snapshot_retries_after_discovery_304(pool: PgPool) {
         .unwrap();
     let ctx = context(
         &pool,
-        default_config(&base),
+        single_attempt_config(&base),
         RunOptions::default(),
         Some(memory_store()),
     );
@@ -1212,7 +1217,7 @@ async fn failed_snapshot_retries_after_discovery_304(pool: PgPool) {
         .unwrap();
     let ctx = context(
         &pool,
-        default_config(&base),
+        single_attempt_config(&base),
         RunOptions::default(),
         Some(memory_store()),
     );
@@ -1287,7 +1292,12 @@ async fn snapshot_and_force_snapshot_reconstruct_old_dates_after_304(pool: PgPoo
     let base = server.base.clone();
 
     for options in [RunOptions::default(), RunOptions::default()] {
-        let ctx = context(&pool, default_config(&base), options, Some(memory_store()));
+        let ctx = context(
+            &pool,
+            single_attempt_config(&base),
+            options,
+            Some(memory_store()),
+        );
         let reports = run_selected(&ctx, &[Source::Rrl]).await;
         assert!(reports[0].error.is_none(), "{reports:?}");
     }
@@ -1297,7 +1307,7 @@ async fn snapshot_and_force_snapshot_reconstruct_old_dates_after_304(pool: PgPoo
     // the older date is still reconstructed and skipped as already ingested.
     let ctx = context(
         &pool,
-        default_config(&base),
+        single_attempt_config(&base),
         RunOptions {
             snapshot: Some(date(2026, 8, 1)),
             ..RunOptions::default()
@@ -1320,7 +1330,7 @@ async fn snapshot_and_force_snapshot_reconstruct_old_dates_after_304(pool: PgPoo
     // though discovery is 304.
     let ctx = context(
         &pool,
-        default_config(&base),
+        single_attempt_config(&base),
         RunOptions {
             snapshot: Some(date(2026, 8, 1)),
             force: true,
@@ -1359,7 +1369,7 @@ async fn errors_and_ingest_runs_do_not_leak_query_tokens(pool: PgPool) {
     let url = format!("{}/files/truncated?token={secret}", server.base);
     let ctx = context(
         &pool,
-        default_config(&server.base),
+        single_attempt_config(&server.base),
         RunOptions::default(),
         Some(memory_store()),
     );
@@ -1405,7 +1415,7 @@ async fn errors_and_ingest_runs_do_not_leak_query_tokens(pool: PgPool) {
     let refused_url = format!("http://127.0.0.1:{port}/files/refused?token={secret}");
     let ctx = context(
         &pool,
-        default_config("http://127.0.0.1:1"),
+        single_attempt_config("http://127.0.0.1:1"),
         RunOptions::default(),
         Some(memory_store()),
     );
@@ -1583,7 +1593,7 @@ async fn unchanged_200_download_skips_run_and_store_and_changed_200_imports(pool
     // First successful ingest.
     let ctx = context(
         &pool,
-        default_config(&base),
+        single_attempt_config(&base),
         RunOptions::default(),
         Some(memory_store()),
     );
@@ -1606,7 +1616,7 @@ async fn unchanged_200_download_skips_run_and_store_and_changed_200_imports(pool
     // the cached content hash: no ingest_runs row and no new domain writes.
     let ctx = context(
         &pool,
-        default_config(&base),
+        single_attempt_config(&base),
         RunOptions::default(),
         Some(memory_store()),
     );
@@ -1639,7 +1649,7 @@ async fn unchanged_200_download_skips_run_and_store_and_changed_200_imports(pool
     changed.store(true, Ordering::SeqCst);
     let ctx = context(
         &pool,
-        default_config(&base),
+        single_attempt_config(&base),
         RunOptions::default(),
         Some(memory_store()),
     );
@@ -1678,7 +1688,7 @@ async fn unchanged_200_download_skips_run_and_store_and_changed_200_imports(pool
     // --force explicitly re-ingests even when the 200 hash is unchanged.
     let ctx = context(
         &pool,
-        default_config(&base),
+        single_attempt_config(&base),
         RunOptions {
             force: true,
             ..RunOptions::default()
@@ -1731,7 +1741,7 @@ async fn unchanged_200_discovery_does_not_download_snapshot_again(pool: PgPool) 
 
     let first = context(
         &pool,
-        default_config(&base),
+        single_attempt_config(&base),
         RunOptions::default(),
         Some(memory_store()),
     );
@@ -1743,7 +1753,7 @@ async fn unchanged_200_discovery_does_not_download_snapshot_again(pool: PgPool) 
 
     let second = context(
         &pool,
-        default_config(&base),
+        single_attempt_config(&base),
         RunOptions::default(),
         Some(memory_store()),
     );
@@ -1767,4 +1777,199 @@ async fn unchanged_200_discovery_does_not_download_snapshot_again(pool: PgPool) 
             .await
             .unwrap();
     assert_eq!(succeeded, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn null_catalog_interval_uses_explicit_per_request_budget(pool: PgPool) {
+    let server = MockServer::start(|_request, _base| Reply::ok(RRL_ZIP.to_vec())).await;
+    let url = format!("{}/files/test.zip", server.base);
+    sqlx::query("DELETE FROM fetch_budget WHERE source_key = 'RRL'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE source_catalog SET refresh_interval_secs = NULL, daily_budget = 5 WHERE key = 'RRL'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let http = HttpClient::new(&single_attempt_config(&server.base))
+        .unwrap()
+        .with_pool(pool.clone());
+    for key in ["test:per-request:a", "test:per-request:b"] {
+        let outcome = http
+            .get_cached_bytes("RRL", key, &url, false)
+            .await
+            .expect("per-request budget allows sequential requests");
+        assert!(matches!(outcome, CachedBytes::Modified { .. }));
+    }
+    let (min_interval, used): (i32, i64) = sqlx::query_as(
+        "SELECT min_interval_secs, used_today FROM fetch_budget WHERE source_key = 'RRL'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        min_interval, 0,
+        "NULL catalog interval intentionally initializes per-request budget"
+    );
+    assert_eq!(used, 2, "each request reserves one budget unit");
+
+    // Non-NULL catalog intervals are left to fetch_runtime's catalog/default
+    // initialization instead of being overridden to zero.
+    sqlx::query("DELETE FROM fetch_budget WHERE source_key = 'RRL'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE source_catalog SET refresh_interval_secs = 60, daily_budget = 5 WHERE key = 'RRL'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let outcome = http
+        .get_cached_bytes("RRL", "test:catalog:interval", &url, false)
+        .await
+        .expect("first catalog-interval request is allowed");
+    assert!(matches!(outcome, CachedBytes::Modified { .. }));
+    let min_interval: i32 =
+        sqlx::query_scalar("SELECT min_interval_secs FROM fetch_budget WHERE source_key = 'RRL'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(min_interval, 60);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn unexpected_304_on_unconditional_discovery_records_error(pool: PgPool) {
+    fast_budget(&pool).await;
+    let server = MockServer::start(|request, _base| {
+        if request.target == "/bip" {
+            assert!(
+                request.header("if-none-match").is_none(),
+                "unconditional discovery must not send validators"
+            );
+            return Reply::status(304);
+        }
+        Reply::status(404)
+    })
+    .await;
+    let base = server.base.clone();
+    let http = HttpClient::new(&single_attempt_config(&base))
+        .unwrap()
+        .with_pool(pool.clone());
+    let client = UkeBipClient::with_page_url(format!("{base}/bip"));
+    let error = client
+        .discover_fresh(&http)
+        .await
+        .expect_err("unconditional 304 must fail");
+    let message = error.to_string();
+    assert!(message.contains("304"), "unexpected error: {message}");
+    let (status, _, _, _, next_allowed) = cache_row(&pool, "AIRPORT", "bip:UKE_BIP:page:1")
+        .await
+        .expect("unconditional discovery cache row");
+    assert_eq!(status, "ERROR");
+    assert!(next_allowed.is_some(), "unexpected 304 must gate retries");
+    let last_error: Option<String> =
+        sqlx::query_scalar("SELECT last_error FROM source_freshness WHERE source_key = 'AIRPORT'")
+            .fetch_one(&pool)
+            .await
+            .expect("source freshness error");
+    assert_eq!(
+        last_error.as_deref(),
+        Some("unexpected HTTP 304 to unconditional request")
+    );
+    assert_eq!(server.count_for("/bip"), 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn failed_old_snapshot_backfill_does_not_mask_newest_after_304(pool: PgPool) {
+    fast_budget(&pool).await;
+    let server = MockServer::start(|request, base| {
+        if request.target.starts_with("/api/datasets/1070/resources") {
+            if request.header("if-none-match") == Some("\"list-1\"") {
+                return Reply::status(304).header("ETag", "\"list-1\"");
+            }
+            return Reply::status(500);
+        }
+        if request.target == "/files/new.zip" {
+            return Reply::ok(RRL_ZIP.to_vec()).header("ETag", "\"new-file\"");
+        }
+        if request.target == "/files/old.zip" {
+            // Reconstructing the stale old date would hit this path.
+            return Reply::ok(RRL_ZIP.to_vec()).header("ETag", "\"old-file\"");
+        }
+        let _ = base;
+        Reply::status(404)
+    })
+    .await;
+    let base = server.base.clone();
+
+    let writer = DbWriter::new(pool.clone());
+    let new_snapshot = snapshot(
+        Source::Rrl,
+        "1070",
+        date(2026, 9, 30),
+        &format!("{base}/files/new.zip"),
+    );
+    let old_snapshot = snapshot(
+        Source::Rrl,
+        "1070",
+        date(2026, 8, 1),
+        &format!("{base}/files/old.zip"),
+    );
+    let new_id = writer.start_run(&new_snapshot).await.expect("new run");
+    writer.fail_run(new_id, "download failed").await.unwrap();
+    let old_id = writer.start_run(&old_snapshot).await.expect("old run");
+    writer.fail_run(old_id, "backfill failed").await.unwrap();
+    sqlx::query("UPDATE ingest_runs SET started_at = now() + interval '1 minute' WHERE id = $1")
+        .bind(old_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Seed a discovery cache row with validators so the next run gets a 304
+    // and reconstructs candidates from ingest_runs.
+    fetch_runtime::record_success(
+        &pool,
+        "RRL",
+        "dane:1070:resources:page:1",
+        Utc::now(),
+        Some("\"list-1\""),
+        None,
+        &sha256_hex(b"list"),
+    )
+    .await
+    .expect("seed discovery cache");
+
+    let ctx = context(
+        &pool,
+        single_attempt_config(&base),
+        RunOptions::default(),
+        Some(memory_store()),
+    );
+    let reports = run_selected(&ctx, &[Source::Rrl]).await;
+    assert!(reports[0].error.is_none(), "{reports:?}");
+    assert!(
+        reports[0].rows_read > 0,
+        "the newest failed snapshot must be retried: {reports:?}"
+    );
+    assert_eq!(server.count_for("/files/new.zip"), 1);
+    assert_eq!(
+        server.count_for("/files/old.zip"),
+        0,
+        "a later failed old-date backfill must not mask the newer snapshot"
+    );
+    let succeeded_new: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ingest_runs \
+         WHERE snapshot_date = DATE '2026-09-30' AND status = 'SUCCEEDED'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(succeeded_new, 1);
 }

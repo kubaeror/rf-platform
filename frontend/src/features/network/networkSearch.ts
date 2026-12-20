@@ -39,6 +39,7 @@ export type HistoryEntityType =
   | 'SOURCE'
   | 'COVERAGE'
 
+export type LandingScopeFilter = 'EUROPE' | 'EXTERNAL' | 'ALL'
 export type RouteTypeFilter = 'TERRESTRIAL_FIBER' | 'SUBMARINE_CABLE'
 export type RouteStatusFilter =
   | 'ACTIVE'
@@ -92,6 +93,8 @@ export interface NetworkSearch {
   operator: string | null
   type: string | null
   status: string | null
+  /** Canonical URL `scope` for landing points; defaults to `EUROPE`. */
+  scope: LandingScopeFilter
   traffic_class?: string | null
   page: number
   routeType: RouteTypeFilter | null
@@ -239,12 +242,24 @@ export const NETWORK_TYPES = [
   'OTHER',
 ] as const
 
+/** Facility/IXP status allowlist (route-only statuses excluded). */
 export const NETWORK_STATUSES = [
   'ACTIVE',
   'PLANNED',
   'DECOMMISSIONED',
   'UNKNOWN',
 ] as const
+
+/** Statuses accepted only by routes and landing points. */
+export const ROUTE_ONLY_STATUSES = ['UNDER_CONSTRUCTION'] as const
+
+export const LANDING_SCOPES = [
+  'EUROPE',
+  'EXTERNAL',
+  'ALL',
+] as const satisfies readonly LandingScopeFilter[]
+
+export const DEFAULT_LANDING_SCOPE: LandingScopeFilter = 'EUROPE'
 
 export const ROUTE_TYPES = [
   'TERRESTRIAL_FIBER',
@@ -259,13 +274,8 @@ export const ROUTE_STATUSES = [
   'UNKNOWN',
 ] as const satisfies readonly RouteStatusFilter[]
 
-export const ALL_NETWORK_STATUSES = [
-  'ACTIVE',
-  'PLANNED',
-  'UNDER_CONSTRUCTION',
-  'DECOMMISSIONED',
-  'UNKNOWN',
-] as const
+/** Landing points share the full route status allowlist. */
+export const LANDING_STATUSES = ROUTE_STATUSES
 
 export const CROSS_BORDER_VALUES = ['true', 'false'] as const
 
@@ -332,6 +342,7 @@ export const NETWORK_SEARCH_PARAM_KEYS = [
   'operator',
   'type',
   'status',
+  'scope',
   'traffic_class',
   'page',
   'route_type',
@@ -374,8 +385,8 @@ const COUNTRY_CODE_PATTERN = /^[A-Z]{2}$/
 const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/
 const MAX_TEXT_LENGTH = 120
 const MAX_COMPARE = 3
-const MIN_YEAR = 1950
-const MAX_YEAR = 2100
+export const MIN_YEAR = 2000
+export const MAX_YEAR = 2100
 const MAX_ASN = 4_294_967_295
 export const MAX_OUTAGE_RANGE_DAYS = 366
 const DAY_MS = 86_400_000
@@ -526,11 +537,17 @@ export function canonicalizeRoutingPrefix(raw: string): string | null {
     const maxLength = 32
     let prefixLength = maxLength
     if (lengthPart !== null) {
-      if (!/^\d{1,3}$/.test(lengthPart)) {
+      // Parity with the API/worker u16 parser: leading zeros are accepted and
+      // canonicalized (`/0024` -> `/24`).
+      if (!/^\d+$/.test(lengthPart)) {
         return null
       }
       prefixLength = Number(lengthPart)
-      if (prefixLength < 0 || prefixLength > maxLength) {
+      if (
+        !Number.isSafeInteger(prefixLength) ||
+        prefixLength < 0 ||
+        prefixLength > maxLength
+      ) {
         return null
       }
     }
@@ -544,11 +561,15 @@ export function canonicalizeRoutingPrefix(raw: string): string | null {
   const maxLength = 128
   let prefixLength = maxLength
   if (lengthPart !== null) {
-    if (!/^\d{1,3}$/.test(lengthPart)) {
+    if (!/^\d+$/.test(lengthPart)) {
       return null
     }
     prefixLength = Number(lengthPart)
-    if (prefixLength < 0 || prefixLength > maxLength) {
+    if (
+      !Number.isSafeInteger(prefixLength) ||
+      prefixLength < 0 ||
+      prefixLength > maxLength
+    ) {
       return null
     }
   }
@@ -859,6 +880,13 @@ function parseAllowedParam<T extends string>(
   return raw as T
 }
 
+/** Status allowlist depends on the tab: landings accept route-only statuses. */
+export function networkStatusesForTab(
+  tab: NetworkTab,
+): readonly string[] {
+  return tab === 'landings' ? LANDING_STATUSES : NETWORK_STATUSES
+}
+
 
 function parseCountryListParam(
   params: URLSearchParams,
@@ -929,6 +957,67 @@ function parseIdListParam(
   return parsed
 }
 
+/**
+ * Parse a free-text avoid-countries draft (comma-separated ISO2 codes, unique,
+ * max 20). Empty input yields `[]`; invalid input yields `null`.
+ */
+export function parseAvoidCountriesDraft(raw: string): string[] | null {
+  const trimmed = raw.trim()
+  if (trimmed === '') {
+    return []
+  }
+  const tokens = trimmed.split(',').map((token) => token.trim())
+  if (tokens.length === 0 || tokens.some((token) => token === '')) {
+    return null
+  }
+  const values: string[] = []
+  for (const token of tokens) {
+    const canonical = token.toUpperCase()
+    if (!COUNTRY_CODE_PATTERN.test(canonical)) {
+      return null
+    }
+    if (!values.includes(canonical)) {
+      values.push(canonical)
+    }
+  }
+  if (values.length > MAX_AVOID_COUNTRIES) {
+    return null
+  }
+  return values
+}
+
+/**
+ * Parse a free-text avoid-id draft (comma-separated positive safe integers,
+ * unique, max `max`). Empty input yields `[]`; invalid input yields `null`.
+ */
+export function parseAvoidIdsDraft(raw: string, max: number): number[] | null {
+  const trimmed = raw.trim()
+  if (trimmed === '') {
+    return []
+  }
+  const tokens = trimmed.split(',').map((token) => token.trim())
+  if (tokens.length === 0 || tokens.some((token) => token === '')) {
+    return null
+  }
+  const values: number[] = []
+  for (const token of tokens) {
+    if (!/^\d+$/.test(token)) {
+      return null
+    }
+    const parsed = Number(token)
+    if (!Number.isSafeInteger(parsed) || parsed < 1) {
+      return null
+    }
+    if (!values.includes(parsed)) {
+      values.push(parsed)
+    }
+  }
+  if (values.length > max) {
+    return null
+  }
+  return values
+}
+
 function buildCountryList(values: string[]): string | null {
   const unique: string[] = []
   for (const value of values) {
@@ -973,6 +1062,7 @@ export function emptyNetworkSearch(): NetworkSearch {
     operator: null,
     type: null,
     status: null,
+    scope: DEFAULT_LANDING_SCOPE,
     page: 1,
     routeType: null,
     routeStatus: null,
@@ -1055,7 +1145,13 @@ export function parseNetworkSearch(
   const status = parseAllowedParam(
     params,
     'status',
-    ALL_NETWORK_STATUSES,
+    networkStatusesForTab(tab),
+    invalid,
+  )
+  const scope = parseAllowedParam(
+    params,
+    'scope',
+    LANDING_SCOPES,
     invalid,
   )
   const trafficClass = parseAllowedParam(
@@ -1305,6 +1401,7 @@ export function parseNetworkSearch(
     operator,
     type,
     status,
+    scope: scope ?? DEFAULT_LANDING_SCOPE,
     page,
     routeType,
     routeStatus,
@@ -1426,8 +1523,18 @@ export function buildNetworkSearch(
     params.set('type', value.type)
   }
 
-  if (value.status !== null && isAllowed(ALL_NETWORK_STATUSES, value.status)) {
+  if (
+    value.status !== null &&
+    isAllowed(networkStatusesForTab(value.tab), value.status)
+  ) {
     params.set('status', value.status)
+  }
+
+  if (
+    value.scope !== DEFAULT_LANDING_SCOPE &&
+    isAllowed(LANDING_SCOPES, value.scope)
+  ) {
+    params.set('scope', value.scope)
   }
 
   if (

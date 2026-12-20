@@ -199,19 +199,31 @@ poza adminem. Axe/overflow 360–1440 i testy fixture/e2e admina są częścią 
   `rf-map-YYYYMMDD.png`) używa `preserveDrawingBuffer: true`, dołącza
   aktywne atrybucje w stopce i wyświetla notę/disclaimer przed pobraniem.
 
+## Znane ograniczenia (zaakceptowane)
+
+- Wykrywanie kandydatów konfliktów używa self-joinów O(n²) po aktywnych gated
+  wierszach; `overview.conflicts_count` nie jest obcinany do limitu 100 pozycji
+  listy `/conflicts` (lista zwraca maksymalnie 100 kandydatów).
+- Stały kontrakt `NetworkCitySummary` nie zawiera osobnego pola precyzji
+  lokalizacji, więc odpowiedź listy/szczegółu miasta nie niesie znacznika
+  przybliżenia; reguła `APPROXIMATE` nadal zeruje dokładne współrzędne/geometrię
+  i wyklucza taką encję z bbox.
+- `SOURCE_HEALTH_SQL` pozostaje świadomie powtórzony między modułem admina a
+  warstwą DB, a duży moduł DB nie został scalony (ograniczenie ryzyka regresji).
+- Historia i trendy (`/changes`, `/trends`) nie stosują reguł kuracyjnych —
+  szczegóły w [`network-history.md`](network-history.md).
+
 ## Testy i weryfikacja
 
 ```bash
-cd backend
-sqlx migrate run
-cd ..
+(cd backend && sqlx migrate run)
 ./scripts/bootstrap-db-roles.sh && ./scripts/check-db-roles.sh
 ./scripts/check-source-catalog.sh
 
 set -a; . ./.env; set +a
-cargo test -p api-server --test network_curation_schema --test network_curation_api --test network_export_api -- --ignored
-cargo test -p api-server --test admin_audit --test me -- --ignored
-cargo test -p api-server --test network_routing_api --test network_bandwidth_api --test network_outages_api --test network_enrichment_tiles -- --ignored
+(cd backend && cargo test -p api-server --test network_curation_schema --test network_curation_api --test network_export_api -- --ignored)
+(cd backend && cargo test -p api-server --test admin_audit --test me -- --ignored)
+(cd backend && cargo test -p api-server --test network_routing_api --test network_bandwidth_api --test network_outages_api --test network_enrichment_tiles -- --ignored)
 ./scripts/tests/check-worker-cache-policy.sh
 ```
 

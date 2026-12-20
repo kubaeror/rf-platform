@@ -912,7 +912,11 @@ catalog and audit schema:
   `consent_required = false`, exact licence/attribution/terms/privacy-review
   metadata, and their freshness/refresh/budget/staleness/confidence values
   (GISCO records its accepted 2026-12-18 non-commercial terms and
-  EuroGeographics attribution). `worker_catalog` gains
+  EuroGeographics attribution; `WIKIDATA` intentionally keeps its 0062
+  `privacy_review` text unchanged in 0063 because both migrations are deployed
+  and sqlx checksums forbid edits — the full value is pinned verbatim by
+  `scripts/check-schema.sql` and the disposition is documented in
+  `docs/runbooks/network-data.md`). `worker_catalog` gains
   `geonames-cities-europe` (`GEONAMES`, `NETWORK_INFRA`/`NETWORK_CITIES`,
   `FETCH_SYNC`/`HTTP_ZIP`, service/interval, the GeoNames `cities15000.zip`
   endpoint, schedule `604800s`, priority 60, retention 3650 days, no secrets),

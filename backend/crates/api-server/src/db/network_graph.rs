@@ -47,28 +47,26 @@ pub const MAX_ISOLATED_CITIES: usize = 50;
 
 const MAX_GRAPH_ROWS: i64 = 50_000;
 
+/// Shared source-catalog gate clause for an aliased catalog row.
+fn source_gate(alias: &str) -> String {
+    format!(
+        "{alias}.enabled AND {alias}.license_status = 'approved' AND (NOT {alias}.consent_required OR ({alias}.consent_reference IS NOT NULL AND btrim({alias}.consent_reference) <> '' AND {alias}.consent_date IS NOT NULL))"
+    )
+}
+
 fn cities_sql() -> String {
     format!(
         r#"
     SELECT c.id, c.name, c.country_code::text AS country_code, c.source_key
     FROM network_cities c
-    JOIN source_catalog sc ON sc.key = c.source_key
-     AND sc.enabled
-     AND sc.license_status = 'approved'
-     AND (
-         NOT sc.consent_required
-         OR (
-             sc.consent_reference IS NOT NULL
-             AND btrim(sc.consent_reference) <> ''
-             AND sc.consent_date IS NOT NULL
-         )
-     )
+    JOIN source_catalog sc ON sc.key = c.source_key AND {gate}
     WHERE c.active
-      AND {}
+      AND {visible}
     ORDER BY c.id ASC
     LIMIT $1
 "#,
-        visible_clause("CITY", "c.id")
+        gate = source_gate("sc"),
+        visible = visible_clause("CITY", "c.id"),
     )
 }
 
@@ -80,23 +78,14 @@ fn landings_sql() -> String {
            lp.external_country_code::text AS external_country_code,
            lp.source_key
     FROM network_landing_points lp
-    JOIN source_catalog sc ON sc.key = lp.source_key
-     AND sc.enabled
-     AND sc.license_status = 'approved'
-     AND (
-         NOT sc.consent_required
-         OR (
-             sc.consent_reference IS NOT NULL
-             AND btrim(sc.consent_reference) <> ''
-             AND sc.consent_date IS NOT NULL
-         )
-     )
+    JOIN source_catalog sc ON sc.key = lp.source_key AND {gate}
     WHERE lp.active
-      AND {}
+      AND {visible}
     ORDER BY lp.id ASC
     LIMIT $1
 "#,
-        visible_clause("LANDING", "lp.id")
+        gate = source_gate("sc"),
+        visible = visible_clause("LANDING", "lp.id"),
     )
 }
 
@@ -105,23 +94,14 @@ fn routes_sql() -> String {
         r#"
     SELECT r.id, r.name
     FROM network_routes r
-    JOIN source_catalog sc ON sc.key = r.source_key
-     AND sc.enabled
-     AND sc.license_status = 'approved'
-     AND (
-         NOT sc.consent_required
-         OR (
-             sc.consent_reference IS NOT NULL
-             AND btrim(sc.consent_reference) <> ''
-             AND sc.consent_date IS NOT NULL
-         )
-     )
+    JOIN source_catalog sc ON sc.key = r.source_key AND {gate}
     WHERE r.active
-      AND {}
+      AND {visible}
     ORDER BY r.id ASC
     LIMIT $1
 "#,
-        visible_clause("ROUTE", "r.id")
+        gate = source_gate("sc"),
+        visible = visible_clause("ROUTE", "r.id"),
     )
 }
 
@@ -131,48 +111,21 @@ fn route_landings_sql() -> String {
     SELECT rl.route_id, rl.landing_id
     FROM network_route_landings rl
     JOIN network_routes r ON r.id = rl.route_id AND r.active
-    JOIN source_catalog rsc ON rsc.key = r.source_key
-     AND rsc.enabled
-     AND rsc.license_status = 'approved'
-     AND (
-         NOT rsc.consent_required
-         OR (
-             rsc.consent_reference IS NOT NULL
-             AND btrim(rsc.consent_reference) <> ''
-             AND rsc.consent_date IS NOT NULL
-         )
-     )
-    JOIN source_catalog rlsc ON rlsc.key = rl.source_key
-     AND rlsc.enabled
-     AND rlsc.license_status = 'approved'
-     AND (
-         NOT rlsc.consent_required
-         OR (
-             rlsc.consent_reference IS NOT NULL
-             AND btrim(rlsc.consent_reference) <> ''
-             AND rlsc.consent_date IS NOT NULL
-         )
-     )
+    JOIN source_catalog rsc ON rsc.key = r.source_key AND {route_gate}
+    JOIN source_catalog rlsc ON rlsc.key = rl.source_key AND {route_landing_gate}
     JOIN network_landing_points lp ON lp.id = rl.landing_id AND lp.active
-    JOIN source_catalog lsc ON lsc.key = lp.source_key
-     AND lsc.enabled
-     AND lsc.license_status = 'approved'
-     AND (
-         NOT lsc.consent_required
-         OR (
-             lsc.consent_reference IS NOT NULL
-             AND btrim(lsc.consent_reference) <> ''
-             AND lsc.consent_date IS NOT NULL
-         )
-     )
+    JOIN source_catalog lsc ON lsc.key = lp.source_key AND {landing_gate}
     WHERE rl.active
-      AND {}
-      AND {}
+      AND {route_visible}
+      AND {landing_visible}
     ORDER BY rl.route_id ASC, rl.landing_id ASC
     LIMIT $1
 "#,
-        visible_clause("ROUTE", "r.id"),
-        visible_clause("LANDING", "lp.id")
+        route_gate = source_gate("rsc"),
+        route_landing_gate = source_gate("rlsc"),
+        landing_gate = source_gate("lsc"),
+        route_visible = visible_clause("ROUTE", "r.id"),
+        landing_visible = visible_clause("LANDING", "lp.id"),
     )
 }
 
@@ -191,40 +144,22 @@ fn edges_sql() -> String {
            s.from_country_code::text AS from_country_code,
            s.to_country_code::text AS to_country_code,
            s.geometry_kind, s.is_approximate,
-           CASE WHEN {} THEN 'null'::json
+           CASE WHEN {approximate} THEN 'null'::json
                 ELSE ST_AsGeoJSON(ST_SimplifyPreserveTopology(s.geom, 0.005::float8))::json
            END AS geometry
     FROM network_route_segments s
     JOIN network_routes r ON r.id = s.route_id AND r.active
-    JOIN source_catalog rsc ON rsc.key = r.source_key
-     AND rsc.enabled
-     AND rsc.license_status = 'approved'
-     AND (
-         NOT rsc.consent_required
-         OR (
-             rsc.consent_reference IS NOT NULL
-             AND btrim(rsc.consent_reference) <> ''
-             AND rsc.consent_date IS NOT NULL
-         )
-     )
-    JOIN source_catalog ssc ON ssc.key = s.source_key
-     AND ssc.enabled
-     AND ssc.license_status = 'approved'
-     AND (
-         NOT ssc.consent_required
-         OR (
-             ssc.consent_reference IS NOT NULL
-             AND btrim(ssc.consent_reference) <> ''
-             AND ssc.consent_date IS NOT NULL
-         )
-     )
+    JOIN source_catalog rsc ON rsc.key = r.source_key AND {route_gate}
+    JOIN source_catalog ssc ON ssc.key = s.source_key AND {segment_gate}
     WHERE s.active
-      AND {}
+      AND {visible}
     ORDER BY s.id ASC
     LIMIT $1
 "#,
-        approximate_clause("ROUTE", "r.id"),
-        visible_clause("ROUTE", "r.id")
+        approximate = approximate_clause("ROUTE", "r.id"),
+        route_gate = source_gate("rsc"),
+        segment_gate = source_gate("ssc"),
+        visible = visible_clause("ROUTE", "r.id"),
     )
 }
 
@@ -397,14 +332,19 @@ fn graph_error(context: &'static str, error: sqlx::Error) -> ApiError {
     )
 }
 
+/// Resolves a segment endpoint preferring a gated active city when `city_id`
+/// is present. If the city row is missing or gated, it falls back to the gated
+/// active landing when one is referenced; an endpoint with neither resolvable
+/// reference returns `None` so the segment is omitted.
 fn resolve_endpoint(
     city_id: Option<i64>,
     landing_id: Option<i64>,
     cities: &BTreeMap<i64, CityNode>,
     landings: &BTreeMap<i64, LandingNode>,
 ) -> Option<EdgeNode> {
-    if let Some(id) = city_id {
-        let city = cities.get(&id)?;
+    if let Some(id) = city_id
+        && let Some(city) = cities.get(&id)
+    {
         return Some(EdgeNode {
             key: NodeKey::City(id),
             name: city.name.clone(),
@@ -412,8 +352,9 @@ fn resolve_endpoint(
             source_key: city.source_key.clone(),
         });
     }
-    if let Some(id) = landing_id {
-        let landing = landings.get(&id)?;
+    if let Some(id) = landing_id
+        && let Some(landing) = landings.get(&id)
+    {
         return Some(EdgeNode {
             key: NodeKey::Landing(id),
             name: landing.name.clone(),
@@ -425,32 +366,47 @@ fn resolve_endpoint(
 }
 
 async fn load_graph(pool: &PgPool) -> Result<Graph, ApiError> {
+    // Read the whole graph from one REPEATABLE READ snapshot so cities,
+    // landings, routes, relations and segments cannot observe half-applied
+    // concurrent writes between the five queries.
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| graph_error("network graph transaction", error))?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| graph_error("network graph snapshot", error))?;
+
     let city_rows = sqlx::query_as::<_, CityRow>(AssertSqlSafe(cities_sql()))
         .bind(MAX_GRAPH_ROWS)
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|error| graph_error("network graph cities", error))?;
     let landing_rows = sqlx::query_as::<_, LandingRow>(AssertSqlSafe(landings_sql()))
         .bind(MAX_GRAPH_ROWS)
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|error| graph_error("network graph landings", error))?;
     let route_rows = sqlx::query_as::<_, RouteRow>(AssertSqlSafe(routes_sql()))
         .bind(MAX_GRAPH_ROWS)
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|error| graph_error("network graph routes", error))?;
     let route_landing_rows =
         sqlx::query_as::<_, RouteLandingRow>(AssertSqlSafe(route_landings_sql()))
             .bind(MAX_GRAPH_ROWS)
-            .fetch_all(pool)
+            .fetch_all(&mut *tx)
             .await
             .map_err(|error| graph_error("network graph route landings", error))?;
     let edge_rows = sqlx::query_as::<_, EdgeRow>(AssertSqlSafe(edges_sql()))
         .bind(MAX_GRAPH_ROWS)
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|error| graph_error("network graph edges", error))?;
+    tx.commit()
+        .await
+        .map_err(|error| graph_error("network graph commit", error))?;
 
     let cities: BTreeMap<i64, CityNode> = city_rows
         .into_iter()
@@ -756,29 +712,26 @@ fn compare_candidates(left: &PathCandidate, right: &PathCandidate, graph: &Graph
             )
         })
         .then_with(|| {
-            let left_ids: Vec<i64> = left
-                .edge_indices
+            left.edge_indices
                 .iter()
                 .map(|&index| graph.edges[index].segment_id)
-                .collect();
-            let right_ids: Vec<i64> = right
-                .edge_indices
-                .iter()
-                .map(|&index| graph.edges[index].segment_id)
-                .collect();
-            left_ids.cmp(&right_ids).then_with(|| {
-                let left_routes: Vec<i64> = left
-                    .edge_indices
-                    .iter()
-                    .map(|&index| graph.edges[index].route_id)
-                    .collect();
-                let right_routes: Vec<i64> = right
-                    .edge_indices
-                    .iter()
-                    .map(|&index| graph.edges[index].route_id)
-                    .collect();
-                left_routes.cmp(&right_routes)
-            })
+                .cmp(
+                    right
+                        .edge_indices
+                        .iter()
+                        .map(|&index| graph.edges[index].segment_id),
+                )
+                .then_with(|| {
+                    left.edge_indices
+                        .iter()
+                        .map(|&index| graph.edges[index].route_id)
+                        .cmp(
+                            right
+                                .edge_indices
+                                .iter()
+                                .map(|&index| graph.edges[index].route_id),
+                        )
+                })
         })
 }
 
@@ -1168,6 +1121,32 @@ fn simulate_graph(graph: &Graph, failure: &ResilienceFailure) -> SimulationOutco
             affected_landings.extend(landing_ids.iter().copied());
         }
     }
+    // For a route-only failure, `route_landings` marks which routes touch a
+    // landing but does not mean the landing itself is disconnected: another
+    // active route may still connect it. Narrow `affected_landings` to
+    // landings that lost all incident edges (endpoint or relation-touched
+    // routes), so a landing connected elsewhere stays counted as active.
+    if matches!(failure, ResilienceFailure::Route(_)) {
+        let mut before_incident = BTreeSet::new();
+        let mut after_incident = BTreeSet::new();
+        for edge in &graph.edges {
+            for node in [edge.from.key, edge.to.key] {
+                if let NodeKey::Landing(id) = node {
+                    before_incident.insert(id);
+                    if kept_edges
+                        .iter()
+                        .any(|kept| kept.segment_id == edge.segment_id)
+                    {
+                        after_incident.insert(id);
+                    }
+                }
+            }
+        }
+        affected_landings = before_incident
+            .difference(&after_incident)
+            .copied()
+            .collect();
+    }
 
     let before_components = compute_components(graph, graph.edges.iter(), &BTreeSet::new());
     let after_components = compute_components(graph, kept_edges.iter().copied(), &removed_nodes);
@@ -1514,5 +1493,40 @@ mod tests {
         assert_eq!(outcome.affected_routes.len(), MAX_AFFECTED_ROUTES);
         assert_eq!(outcome.isolated_cities.len(), MAX_ISOLATED_CITIES);
         assert_eq!(outcome.isolated_cities[0].city_name, "City 02");
+    }
+
+    #[test]
+    fn resolve_endpoint_prefers_city_and_falls_back_to_landing_when_city_missing() {
+        let mut cities = BTreeMap::new();
+        cities.insert(
+            1,
+            super::CityNode {
+                name: "Warszawa".to_string(),
+                country_code: "PL".to_string(),
+                source_key: "GEONAMES".to_string(),
+            },
+        );
+        let mut landings = BTreeMap::new();
+        landings.insert(
+            2,
+            super::LandingNode {
+                name: "Landing L".to_string(),
+                country_code: Some("PL".to_string()),
+                external_country_code: None,
+                source_key: "EMODNET_HA".to_string(),
+            },
+        );
+        let city =
+            super::resolve_endpoint(Some(1), Some(2), &cities, &landings).expect("city preferred");
+        assert_eq!(city.key, NodeKey::City(1));
+        assert_eq!(city.name, "Warszawa");
+        let fallback = super::resolve_endpoint(Some(999), Some(2), &cities, &landings)
+            .expect("landing fallback when city id is missing/gated");
+        assert_eq!(fallback.key, NodeKey::Landing(2));
+        assert_eq!(fallback.name, "Landing L");
+        assert!(
+            super::resolve_endpoint(Some(999), None, &cities, &landings).is_none(),
+            "unresolvable endpoint omits the segment"
+        );
     }
 }

@@ -10,7 +10,6 @@ import {
   PATH_APPROXIMATE_WARNING,
   PATH_COMPLETE_CAPACITY_NOTE,
   PATH_INCOMPLETE_CAPACITY_NOTE,
-  PEERINGDB_ATTRIBUTION_NOTE,
   boundaryTypeLabel,
   pathSourceLabel,
 } from '@/features/network/network'
@@ -72,8 +71,6 @@ export const NETWORK_ENRICHED_LAYER_LABELS = {
   pathHighlight: 'Podświetlenie ścieżki',
 } as const
 
-export const PATH_HIGHLIGHT_LAYER_LABEL =
-  NETWORK_ENRICHED_LAYER_LABELS.pathHighlight
 export const NETWORK_DATA_ABSENCE_NOTE = 'Brak danych ≠ brak zjawiska'
 
 export const ASN_PRESENCE_LOGICAL_NOTE =
@@ -100,12 +97,6 @@ export const OONI_ATTRIBUTION =
   'OONI (CC BY-NC-SA 4.0, agregaty kraj/ASN, tylko niekomercyjnie)'
 export const PCH_IXP_DIRECTORY_ATTRIBUTION =
   'PCH IXP Directory (CC BY-NC-SA 3.0)'
-export const ARCEP_ATTRIBUTION = 'ARCEP — Licence Ouverte'
-export const OFCOM_ATTRIBUTION =
-  '© Ofcom — Connected Nations (OGL v3.0)'
-export const RTR_BREITBANDATLAS_ATTRIBUTION =
-  'Breitbandatlas — © RTR-GmbH/Breitbandbüro (CC BY 3.0 AT)'
-export const ANACOM_ATTRIBUTION = 'ANACOM — GEO.ANACOM (CC BY 4.0)'
 export const HELCOM_ATTRIBUTION = 'HELCOM HOLAS 3 (CC-BY)'
 export const WRI_AQUEDUCT_ATTRIBUTION = 'WRI Aqueduct 4.0 (CC BY 4.0)'
 export const WRI_POWER_PLANT_ATTRIBUTION =
@@ -168,9 +159,6 @@ export const NETWORK_OPERATOR_SOURCE_LINKS = {
   osm: NETWORK_GEOGRAPHIC_SOURCE_LINKS.osm,
   wikidata: 'https://www.wikidata.org/',
 } as const
-
-/** Full PeeringDB legal note combining the attribution name and AUP terms. */
-export const NETWORK_PEERINGDB_FULL_NOTE = `${PEERINGDB_ATTRIBUTION_NOTE}. ${NETWORK_PEERINGDB_AUP_NOTE}.`
 
 export type NetworkLegendKey =
   | 'cities'

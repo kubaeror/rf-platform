@@ -1,6 +1,6 @@
 import type { StatusTone } from '@/components/data/status-badge'
 import { EMPTY_VALUE, formatDate, formatDateTime } from '@/lib/format'
-import { labelOf } from '@/lib/labels'
+import { LABEL_GROUPS, labelOf } from '@/lib/labels'
 import type {
   NetworkPathSegment,
   NetworkRouteSummary,
@@ -70,14 +70,8 @@ export const NETWORK_SCOPE_LABELS = {
   'Not Disclosed': 'Nie podano',
 } as const
 
-export const NETWORK_TYPE_LABELS = {
-  NETWORK: 'Sieć',
-  ISP: 'Dostawca internetu',
-  IXP: 'IXP',
-  FACILITY_OPERATOR: 'Operator obiektu',
-  CARRIER: 'Operator transmisji',
-  OTHER: 'Inny',
-} as const
+/** Single source of truth: alias of the shared operator-type label map. */
+export const NETWORK_TYPE_LABELS = LABEL_GROUPS.networkOperatorType
 
 function lookupLabel(
   map: Readonly<Record<string, string>>,
@@ -320,7 +314,19 @@ export const BANDWIDTH_ATTRIBUTION =
   'Deklarowana pojemność IXP: PeeringDB (AUP, self-reported) · Międzynarodowa przepustowość: ITU via World Bank Open Data (CC BY 4.0) · Zmierzona przepustowość: The M-Lab NDT Dataset (CC0 1.0), Speedtest by Ookla (CC BY-NC-SA 4.0)'
 
 export const DECLARED_IXP_METRIC_NOTE =
-  'Deklarowana pojemność portów IXP (PeeringDB, samodzielnie zgłaszana) — nie jest zmierzonym ruchem ani pojemnością tras backbone.'
+  'Deklarowana pojemność portów IXP (PeeringDB / PCH IXP Directory, samodzielnie zgłaszana) — nie jest zmierzonym ruchem ani pojemnością tras backbone.'
+
+/** Clarifies that the analytics port KPI is a self-reported declared count. */
+export const NETWORK_ANALYTICS_PORT_COUNT_NOTE =
+  'Deklarowane porty IXP (PeeringDB / PCH IXP Directory, samodzielnie zgłaszana liczba portów) — nie jest zmierzonym ruchem ani liczbą aktywnych połączeń.'
+
+/**
+ * Scope note for `/network` filters: the API exposes traffic-class and
+ * operator filters on city/facility/IXP queries, but there is no separate
+ * operators table/section in this UI.
+ */
+export const NETWORK_FILTER_SCOPE_NOTE =
+  'Filtry klasy ruchu i operatora dotyczą list miast, obiektów i IXP — ten widok nie zawiera osobnej sekcji/lista operatorów.'
 
 export const COUNTRY_BANDWIDTH_METRIC_NOTE =
   'Międzynarodowa przepustowość internetowa kraju (ITU/World Bank) — roczna, krajowa, deklarowana/używana pojemność łączy międzynarodowych; nie jest pomiarem last-mile ani pojedynczej trasy.'
@@ -912,6 +918,8 @@ export const FACILITY_UNIT_LABELS = {
   tier: 'poziom',
   km: 'km',
   score: 'wynik',
+  index: 'indeks',
+  level: 'poziom',
   'kWh/kWp/day': 'kWh/kWp/dzień',
   'kWh/kWp/yr': 'kWh/kWp/rok',
   'kWh/m2/day': 'kWh/m²/dzień',
@@ -919,21 +927,21 @@ export const FACILITY_UNIT_LABELS = {
   'W/m2': 'W/m²',
 } as const
 
-const FACILITY_UNIT_SUFFIXES: Readonly<Record<string, string>> = {
-  percent: '%',
-  kW: 'kW',
-  MW: 'MW',
-  'kWh/year': 'kWh/rok',
-  'L/kWh': 'L/kWh',
-  m3: 'm³',
-  racks: 'szafy',
-  km: 'km',
-  'kWh/kWp/day': 'kWh/kWp/dzień',
-  'kWh/kWp/yr': 'kWh/kWp/rok',
-  'kWh/m2/day': 'kWh/m²/dzień',
-  'kWh/m2/year': 'kWh/m²/rok',
-  'W/m2': 'W/m²',
-}
+/** Units whose label is descriptive and must not be appended as a suffix. */
+const FACILITY_UNIT_SUFFIXLESS = new Set<string>([
+  'ratio',
+  'score',
+  'tier',
+  'index',
+  'level',
+])
+
+const FACILITY_UNIT_SUFFIXES: Readonly<Record<string, string>> =
+  Object.fromEntries(
+    Object.entries(FACILITY_UNIT_LABELS).filter(
+      ([unit]) => !FACILITY_UNIT_SUFFIXLESS.has(unit),
+    ),
+  )
 
 export const FACILITY_SOURCE_LABELS = {
   OSM: 'OpenStreetMap',
@@ -1592,6 +1600,14 @@ export function pathSourceLabel(value: unknown): string {
         trimmed as keyof typeof PATH_SOURCE_LABELS
       ] as string)
     : 'Nieznane źródło'
+}
+
+/**
+ * Friendly label for network source keys used in list/detail badges; never
+ * echoes unknown raw keys.
+ */
+export function networkSourceKeyLabel(value: unknown): string {
+  return pathSourceLabel(value)
 }
 
 /** Polish label for an affected-route reason code. */

@@ -44,7 +44,7 @@ pub const SECRET_RAW: &str = "RAW_PAYLOAD_SHOULD_NOT_LEAK";
 pub const SECRET_LAT: &str = "51.987654";
 pub const SECRET_LON: &str = "21.123456";
 
-pub const FORBIDDEN_KEYS: [&str; 36] = [
+pub const FORBIDDEN_KEYS: [&str; 39] = [
     "raw",
     "raw_payload",
     "payload",
@@ -81,6 +81,9 @@ pub const FORBIDDEN_KEYS: [&str; 36] = [
     "target_endpoint",
     "user_id",
     "uuid",
+    "website_url",
+    "lat_deg",
+    "locations",
 ];
 
 fn assert_no_forbidden_keys_recursive(value: &Value) {

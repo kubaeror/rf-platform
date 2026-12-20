@@ -1374,6 +1374,163 @@ async fn worker_error_endpoint_records_redacted_error_and_preserves_prior_rows(p
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn worker_transport_failure_records_redacted_error_and_writes_nothing(pool: PgPool) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let base_url = format!("http://{address}");
+    configure_source(&pool, Some(&base_url), 3600, 12).await;
+    let client = reqwest::Client::new();
+    let token = "synthetic-radar-token-not-real";
+    let error = run_cloudflare_radar(&pool, &client, &base_url, token)
+        .await
+        .expect_err("closed loopback port exhausts transport retries");
+    let message = error.to_string();
+    assert!(
+        message.contains("after 3 attempts"),
+        "transport retries are bounded: {message}"
+    );
+    assert!(
+        !message.contains("127.0.0.1")
+            && !message.contains("http://")
+            && !message.contains(&address.to_string())
+            && !message.contains(token),
+        "transport error must be redacted: {message}"
+    );
+    let cache: (String, Option<DateTime<Utc>>, String) = sqlx::query_as(
+        "SELECT status, next_allowed_at, coalesce(content_sha256, '') FROM fetch_cache
+         WHERE source_key = 'CLOUDFLARE_RADAR' AND request_key = $1",
+    )
+    .bind(CACHE_KEY_OUTAGES)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache.0, "ERROR");
+    assert!(cache.1.is_some());
+    assert!(cache.2.is_empty());
+    assert_eq!(count(&pool, "network_outage_events").await, 0);
+    assert_eq!(count(&pool, "network_network_metrics").await, 0);
+    assert_eq!(count(&pool, "network_import_runs").await, 0);
+    let fresh: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT last_success_at FROM source_freshness WHERE source_key = 'CLOUDFLARE_RADAR'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(fresh, None);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn worker_oversized_body_over_4mib_is_rejected_without_writes(pool: PgPool) {
+    let oversized = vec![b' '; MAX_BODY_BYTES as usize + 1];
+    let mock = MockHttp::start(move |_| MockReply::ok(oversized.clone())).await;
+    configure_source(&pool, Some(&mock.base_url), 3600, 12).await;
+    let client = reqwest::Client::new();
+    let token = "synthetic-radar-token-not-real";
+    let error = run_cloudflare_radar(&pool, &client, &mock.base_url, token)
+        .await
+        .expect_err("body over MAX_BODY_BYTES must fail closed");
+    let message = error.to_string();
+    assert!(
+        message.contains(&MAX_BODY_BYTES.to_string()) && message.contains("byte limit"),
+        "error names the byte limit: {message}"
+    );
+    assert!(
+        !message.contains("127.0.0.1") && !message.contains("http://") && !message.contains(token),
+        "oversized error must be redacted: {message}"
+    );
+    assert_eq!(
+        mock.requests().len(),
+        1,
+        "first endpoint abort stops the run"
+    );
+    let cache: (String, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT status, next_allowed_at FROM fetch_cache
+         WHERE source_key = 'CLOUDFLARE_RADAR' AND request_key = $1",
+    )
+    .bind(CACHE_KEY_OUTAGES)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache.0, "ERROR");
+    assert!(cache.1.is_some());
+    assert_eq!(count(&pool, "network_outage_events").await, 0);
+    assert_eq!(count(&pool, "network_network_metrics").await, 0);
+    assert_eq!(count(&pool, "network_import_runs").await, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn worker_asn_outage_country_falls_back_to_asn_and_operator_rows(pool: PgPool) {
+    seed_reference_rows(&pool).await;
+    sqlx::query(
+        "INSERT INTO network_operators
+             (source_key, external_id, name, normalized_name, asn, country_code, operator_type)
+         VALUES ('ROUTEVIEWS', 'op-syn-64501', 'Synthetic Operator AS64501',
+                 rf_unaccent(lower('Synthetic Operator AS64501')), 64501, 'PL', 'NETWORK')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut payload: Value = serde_json::from_slice(&fixture("outages.json")).unwrap();
+    let annotations = payload["result"]["annotations"]
+        .as_array_mut()
+        .expect("annotations");
+    annotations[1]
+        .as_object_mut()
+        .expect("ASN outage object")
+        .remove("country_code");
+    annotations.push(json!({
+        "id": "cf:outage:asn-op",
+        "description": "Synthetic operator-fallback ASN outage",
+        "scope": "ASN",
+        "asn": 64501,
+        "detected_at": "2026-12-17T10:00:00Z"
+    }));
+    annotations.push(json!({
+        "id": "cf:outage:asn-unknown",
+        "description": "Synthetic unresolved ASN outage",
+        "scope": "ASN",
+        "asn": 64502,
+        "detected_at": "2026-12-17T11:00:00Z"
+    }));
+    let outages_body = serde_json::to_vec(&payload).unwrap();
+    let mock = MockHttp::start(move |request| {
+        let endpoint = endpoint_of(request);
+        let body = match endpoint {
+            RadarEndpoint::Outages => outages_body.clone(),
+            RadarEndpoint::QualityIqi | RadarEndpoint::HttpTimeseries => body_for(endpoint),
+        };
+        MockReply::ok(body).with_header("ETag", &format!("\"{endpoint:?}-v1\""))
+    })
+    .await;
+    configure_source(&pool, Some(&mock.base_url), 3600, 12).await;
+    let client = reqwest::Client::new();
+    let token = "synthetic-radar-token-not-real";
+    run_cloudflare_radar(&pool, &client, &mock.base_url, token)
+        .await
+        .expect("radar run with ASN country fallback");
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT external_id, country_code::text FROM network_outage_events
+         WHERE source_key = 'CLOUDFLARE_RADAR' ORDER BY external_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            ("cf:outage:asn".to_string(), Some("DE".to_string())),
+            ("cf:outage:asn-op".to_string(), Some("PL".to_string())),
+            ("cf:outage:asn-unknown".to_string(), None),
+            ("cf:outage:pl".to_string(), Some("PL".to_string())),
+        ]
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn worker_parse_error_records_error_endpoint_and_writes_nothing(pool: PgPool) {
     let mock = MockHttp::start(|request| {
         let endpoint = endpoint_of(request);
@@ -1642,20 +1799,26 @@ async fn worker_run_once_with_token_records_heartbeat_and_worker_run(pool: PgPoo
     let _guard = ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    // SAFETY: this ignored test is run serially with --test-threads=1 and
-    // restores the variable before releasing the lock.
+    let previous_token = std::env::var(API_TOKEN_ENV).ok();
+    let restore_token = |previous: &Option<String>| {
+        // SAFETY: this ignored test is run serially with --test-threads=1 while
+        // holding ENV_LOCK, and restores the process value before releasing it.
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var(API_TOKEN_ENV, value),
+                None => std::env::remove_var(API_TOKEN_ENV),
+            }
+        }
+    };
+    // SAFETY: see above.
     unsafe {
         std::env::set_var(API_TOKEN_ENV, "synthetic-env-radar-token");
     }
     let store = ManualImportStore::in_memory();
-    let first = run_once(&pool, &store, WorkerSource::CloudflareRadar)
-        .await
-        .unwrap()
-        .unwrap();
-    // SAFETY: see above; remove the test-only secret immediately.
-    unsafe {
-        std::env::remove_var(API_TOKEN_ENV);
-    }
+    let first_result = run_once(&pool, &store, WorkerSource::CloudflareRadar).await;
+    restore_token(&previous_token);
+    assert_eq!(std::env::var(API_TOKEN_ENV).ok(), previous_token);
+    let first = first_result.unwrap().unwrap();
     assert_eq!(first.changed, 8);
     let (status, seen, changed, runs): (String, i64, i64, i64) = sqlx::query_as(
         "SELECT h.status, h.items_seen, h.items_changed,
@@ -1687,13 +1850,18 @@ async fn worker_run_once_with_token_records_heartbeat_and_worker_run(pool: PgPoo
     .unwrap();
     assert!(source_fresh.is_some());
 
-    // Missing worker token (env removed) returns default without HTTP/writes.
+    // Missing worker token (env removed for this call) returns default without
+    // HTTP/writes; the original environment value is restored afterwards.
     relax_budget(&pool).await;
     let requests_before = mock.requests().len();
-    let second = run_once(&pool, &store, WorkerSource::CloudflareRadar)
-        .await
-        .unwrap()
-        .unwrap();
+    // SAFETY: see above.
+    unsafe {
+        std::env::remove_var(API_TOKEN_ENV);
+    }
+    let second_result = run_once(&pool, &store, WorkerSource::CloudflareRadar).await;
+    restore_token(&previous_token);
+    assert_eq!(std::env::var(API_TOKEN_ENV).ok(), previous_token);
+    let second = second_result.unwrap().unwrap();
     assert_eq!(second, RunStats::default());
     assert_eq!(mock.requests().len(), requests_before);
     let runs_after: i64 =

@@ -68,7 +68,7 @@ pub const OUTAGE_ANALYTICS_SOURCE_KEYS: [&str; 6] = [
 ///   consent evidence (non-empty `consent_reference` and non-null
 ///   `consent_date`); generic approved sources without that evidence (e.g.
 ///   OONI) are never admissible.
-const IXP_TRAFFIC_ADMISSIBLE_SOURCE_SQL: &str = r#"
+pub(crate) const IXP_TRAFFIC_ADMISSIBLE_SOURCE_SQL: &str = r#"
     sc.enabled
     AND sc.license_status = 'approved'
     AND (

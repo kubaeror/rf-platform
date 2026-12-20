@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 
 import {
   DataTable,
@@ -38,16 +38,16 @@ import {
   routeStatusLabel,
 } from './network'
 import {
-  ALL_NETWORK_STATUSES,
+  DEFAULT_LANDING_SCOPE,
+  LANDING_STATUSES,
   networkSearchCodec,
+  type LandingScopeFilter,
 } from './networkSearch'
 import { NETWORK_PAGE_SIZE, useNetworkLandings } from './useNetwork'
 
 const ALL = 'all'
 
-type LandingScope = 'EUROPE' | 'EXTERNAL' | 'ALL'
-
-const SCOPE_OPTIONS: readonly { value: LandingScope; label: string }[] = [
+const SCOPE_OPTIONS: readonly { value: LandingScopeFilter; label: string }[] = [
   { value: 'EUROPE', label: 'Europa' },
   { value: 'EXTERNAL', label: 'Poza Europą' },
   { value: 'ALL', label: 'Wszystkie' },
@@ -77,7 +77,7 @@ function countryCell(landing: NetworkLandingPointSummary) {
 
 export function LandingsList() {
   const { value, writeSearch } = useSectionSearch(networkSearchCodec)
-  const [scope, setScope] = useState<LandingScope>('EUROPE')
+  const scope = value.scope
   const searchField = useDebouncedUrlField({
     urlValue: value.q ?? '',
     onCommit: (next) =>
@@ -117,7 +117,7 @@ export function LandingsList() {
   const landings = data?.items ?? []
   const total = data?.total ?? 0
   const hasActiveFilters =
-    scope !== 'EUROPE' ||
+    scope !== DEFAULT_LANDING_SCOPE ||
     value.country !== null ||
     value.status !== null ||
     searchField.value.trim() !== ''
@@ -127,9 +127,9 @@ export function LandingsList() {
 
   function clearFilters() {
     searchField.reset('')
-    setScope('EUROPE')
     writeSearch({
       ...value,
+      scope: DEFAULT_LANDING_SCOPE,
       country: null,
       q: null,
       status: null,
@@ -216,10 +216,11 @@ export function LandingsList() {
             <Select
               value={scope}
               onValueChange={(next) => {
-                setScope(next as LandingScope)
-                if (value.page > 1) {
-                  writeSearch({ ...value, page: 1 })
-                }
+                writeSearch({
+                  ...value,
+                  scope: next as LandingScopeFilter,
+                  page: 1,
+                })
               }}
             >
               <SelectTrigger
@@ -278,7 +279,7 @@ export function LandingsList() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value={ALL}>Wszystkie statusy</SelectItem>
-                {ALL_NETWORK_STATUSES.map((status) => (
+                {LANDING_STATUSES.map((status) => (
                   <SelectItem key={status} value={status}>
                     {routeStatusLabel(status)}
                   </SelectItem>

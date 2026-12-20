@@ -406,9 +406,10 @@ async fn aprs_stream_backoff_resets_after_a_stable_session(pool: sqlx::PgPool) {
             drop(stream);
         }
 
-        // A stable session resets the streak.
+        // A stable session resets the streak. Keep a clear margin above the
+        // 1 s stability threshold so scheduler jitter cannot flake the test.
         let (_reader, _writer) = accept_and_login(&listener).await;
-        sleep(Duration::from_millis(1_200)).await;
+        sleep(Duration::from_millis(1_400)).await;
         let closed_at = Instant::now();
         drop(_writer);
         drop(_reader);
@@ -438,7 +439,7 @@ async fn aprs_stream_backoff_resets_after_a_stable_session(pool: sqlx::PgPool) {
             port,
             &[
                 ("APRS_READ_TIMEOUT_SECS", "5"),
-                ("APRS_RECONNECT_BASE_MS", "200"),
+                ("APRS_RECONNECT_BASE_MS", "400"),
                 ("APRS_MAX_RECONNECT_SECS", "2000"),
                 ("APRS_STABLE_SECS", "1"),
                 ("APRS_HEARTBEAT_SECS", "60"),
@@ -449,7 +450,7 @@ async fn aprs_stream_backoff_resets_after_a_stable_session(pool: sqlx::PgPool) {
     let run_ctx = ctx.clone();
     let run = tokio::spawn(async move { run_once(&run_ctx).await });
 
-    let elapsed = tokio::time::timeout(Duration::from_secs(6), elapsed_rx.recv())
+    let elapsed = tokio::time::timeout(Duration::from_secs(8), elapsed_rx.recv())
         .await
         .expect("fourth connection")
         .expect("elapsed measurement");
@@ -459,9 +460,11 @@ async fn aprs_stream_backoff_resets_after_a_stable_session(pool: sqlx::PgPool) {
     let _ = run.await;
     let _ = server.await;
 
+    // 400 ms with reset vs 1 600 ms without reset (third failure): a 900 ms
+    // threshold keeps >500 ms slack on both sides under load.
     assert!(
-        elapsed < Duration::from_millis(500),
-        "stable session must reset backoff to the 200 ms base, got {elapsed:?}"
+        elapsed < Duration::from_millis(900),
+        "stable session must reset backoff to the 400 ms base, got {elapsed:?}"
     );
 }
 

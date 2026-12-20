@@ -2277,7 +2277,7 @@ async fn analytics_totals_exclude_suppressed_and_merged_entities(pool: PgPool) {
     assert_eq!(merged["totals"]["facilities"], 2);
     assert_eq!(merged["totals"]["ixps"], 1);
     assert_eq!(merged["totals"]["operators"], 1);
-    assert_eq!(merged["totals"]["ixp_members"], 0);
+    assert_eq!(merged["totals"]["ixp_members"], 1);
     assert!(
         !merged["top_cities"]
             .as_array()
@@ -4392,6 +4392,175 @@ async fn mvt_dynamic_layers_resolve_merge_and_operator_prefix_curation(pool: PgP
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn ixp_member_merge_keeps_performance_city_api_and_mvt_declared_capacity_consistent(
+    pool: PgPool,
+) {
+    let fixture = seed(&pool).await;
+    let (state, app, jar) = logged_in(
+        &pool,
+        ADMIN_IP,
+        "network-mvt-ixp-member-merge",
+        "admin password 123",
+    )
+    .await;
+    let _ = insert_rule(
+        &state.db,
+        "MERGE",
+        "IXP",
+        Some(fixture.ixp_a),
+        Some(fixture.ixp_target),
+        None,
+        "merge IXP with members",
+    )
+    .await;
+
+    let performance_tile =
+        tile_layers(&app, "network_performance", 5, 21.0122, 52.2297, &jar).await;
+    let perf_props = feature_by_id(
+        mvt_layer(&performance_tile, "network_performance"),
+        "city_id",
+        fixture.pl_city,
+    )
+    .expect("performance feature for merged member city");
+    assert_eq!(
+        mvt_prop(&perf_props, "declared_ixp_speed_mbps").and_then(MvtValue::as_i64),
+        Some(100_000)
+    );
+
+    let city_tile = tile_layers(&app, "network_cities", 5, 21.0122, 52.2297, &jar).await;
+    let city_props = feature_by_id(
+        mvt_layer(&city_tile, "network_cities"),
+        "city_id",
+        fixture.pl_city,
+    )
+    .expect("city feature for merged member city");
+    assert_eq!(
+        mvt_prop(&city_props, "declared_ixp_speed_mbps").and_then(MvtValue::as_i64),
+        Some(100_000)
+    );
+
+    let detail = get_json(
+        &app,
+        &format!("/api/infra/v1/network/cities/{}", fixture.pl_city),
+        &jar,
+        ADMIN_IP,
+    )
+    .await;
+    assert_eq!(detail["city"]["declared_ixp_speed_mbps"], 100_000);
+    let detail_ixp_ids: Vec<i64> = detail["ixps"]
+        .as_array()
+        .expect("ixps")
+        .iter()
+        .map(|row| row["id"].as_i64().expect("ixp id"))
+        .collect();
+    assert_eq!(detail_ixp_ids, vec![fixture.ixp_target]);
+    assert_eq!(detail["ixps"][0]["declared_speed_mbps"], 100_000);
+
+    let list = get_json(&app, "/api/infra/v1/network/ixps", &jar, ADMIN_IP).await;
+    let items = list["items"].as_array().expect("items");
+    assert!(
+        items
+            .iter()
+            .all(|item| item["id"].as_i64() != Some(fixture.ixp_a)),
+        "merged source IXP stays hidden"
+    );
+    let target = items
+        .iter()
+        .find(|item| item["id"].as_i64() == Some(fixture.ixp_target))
+        .expect("target IXP");
+    assert_eq!(target["declared_speed_mbps"], 100_000);
+
+    let ixp_tile = tile_layers(&app, "network_ixps", 5, 21.03, 52.23, &jar).await;
+    let ixp_props = feature_by_id(
+        mvt_layer(&ixp_tile, "network_ixps"),
+        "ixp_id",
+        fixture.ixp_target,
+    )
+    .expect("target IXP tile feature");
+    assert_eq!(
+        mvt_prop(&ixp_props, "declared_speed_mbps").and_then(MvtValue::as_i64),
+        Some(100_000)
+    );
+    assert!(
+        feature_by_id(
+            mvt_layer(&ixp_tile, "network_ixps"),
+            "ixp_id",
+            fixture.ixp_a
+        )
+        .is_none()
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn merged_city_source_boundaries_are_hidden_from_detail_sources_and_boundary_mvt(
+    pool: PgPool,
+) {
+    let fixture = seed(&pool).await;
+    let (state, app, jar) = logged_in(
+        &pool,
+        ADMIN_IP,
+        "network-mvt-boundary-merge",
+        "admin password 123",
+    )
+    .await;
+    let boundary_id: i64 = sqlx::query_scalar(
+        "INSERT INTO network_city_boundaries (
+             city_id, source_key, external_id, boundary_type, name, country_code,
+             geom, active
+         ) VALUES (
+             $1, 'OSM', 'test:boundary:merged', 'ADMIN', 'Merged Boundary', 'PL',
+             ST_GeomFromText(
+                 'MULTIPOLYGON(((21.0 52.2, 21.1 52.2, 21.1 52.3, 21.0 52.3, 21.0 52.2)))',
+                 4326
+             ),
+             true
+         ) RETURNING id",
+    )
+    .bind(fixture.pl_city)
+    .fetch_one(&state.db)
+    .await
+    .expect("insert boundary for merged source city");
+    let _ = insert_rule(
+        &state.db,
+        "MERGE",
+        "CITY",
+        Some(fixture.pl_city),
+        Some(fixture.de_city),
+        None,
+        "merge city with boundary",
+    )
+    .await;
+
+    // The source city's polygon must not be re-labelled as the merge target:
+    // detail counts/sources/boundaries and MVT all hide it consistently.
+    let detail = get_json(
+        &app,
+        &format!("/api/infra/v1/network/cities/{}", fixture.de_city),
+        &jar,
+        ADMIN_IP,
+    )
+    .await;
+    assert_eq!(detail["city"]["boundary_count"], 0);
+    assert!(
+        detail["boundaries"]
+            .as_array()
+            .expect("boundaries")
+            .iter()
+            .all(|row| row["id"].as_i64() != Some(boundary_id)),
+        "merged source boundary must not appear in target detail"
+    );
+
+    let tile = tile_layers(&app, "network_city_boundaries", 5, 21.02, 52.23, &jar).await;
+    assert!(
+        tile.iter()
+            .all(|layer| feature_by_id(layer, "boundary_id", boundary_id).is_none()),
+        "merged source boundary must not render in target tile"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn admin_network_rules_lists_only_active_ordered_rules_safely(pool: PgPool) {
     let fixture = seed(&pool).await;
     let (state, app, jar) =
@@ -4406,7 +4575,7 @@ async fn admin_network_rules_lists_only_active_ordered_rules_safely(pool: PgPool
         "INSERT INTO network_curation_rules (
              action, entity_type, entity_id, reason, active, created_at, updated_at
          ) VALUES ('APPROXIMATE', 'FACILITY', $1, 'old rule', true,
-                   '2026-12-18T10:00:00Z', '2026-12-18T10:00:00Z')
+                   now() - interval '2 hours', now() - interval '2 hours')
          RETURNING id",
     )
     .bind(fixture.facility_a)
@@ -4418,7 +4587,7 @@ async fn admin_network_rules_lists_only_active_ordered_rules_safely(pool: PgPool
              action, entity_type, entity_id, target_id, reason, active,
              created_at, updated_at
          ) VALUES ('MERGE', 'ROUTE', $1, $2, 'new rule', true,
-                   '2026-12-19T10:00:00Z', '2026-12-19T10:00:00Z')
+                   now() - interval '1 hour', now() - interval '1 hour')
          RETURNING id",
     )
     .bind(fixture.route_a)
@@ -4426,11 +4595,28 @@ async fn admin_network_rules_lists_only_active_ordered_rules_safely(pool: PgPool
     .fetch_one(&state.db)
     .await
     .expect("insert new rule");
+    // Same created_at as new_id but higher id: must sort before new_id.
+    let tie_id: i64 = sqlx::query_scalar(
+        "INSERT INTO network_curation_rules (
+             action, entity_type, entity_id, target_id, reason, active,
+             created_at, updated_at
+         ) SELECT 'MERGE', 'ROUTE', $1, $2, 'tie rule', true,
+                  created_at, updated_at
+         FROM network_curation_rules WHERE id = $3
+         RETURNING id",
+    )
+    .bind(fixture.route_b)
+    .bind(fixture.route_target)
+    .bind(new_id)
+    .fetch_one(&state.db)
+    .await
+    .expect("insert same-created_at tie rule");
+    assert!(tie_id > new_id);
     let _inactive_id: i64 = sqlx::query_scalar(
         "INSERT INTO network_curation_rules (
              action, entity_type, entity_id, reason, active, created_at, updated_at
          ) VALUES ('SUPPRESS', 'CITY', $1, 'inactive rule', false,
-                   '2026-12-20T10:00:00Z', '2026-12-20T10:00:00Z')
+                   now() + interval '1 hour', now() + interval '1 hour')
          RETURNING id",
     )
     .bind(fixture.pl_city)
@@ -4469,7 +4655,11 @@ async fn admin_network_rules_lists_only_active_ordered_rules_safely(pool: PgPool
         .iter()
         .map(|rule| rule["id"].as_i64().expect("rule id"))
         .collect();
-    assert_eq!(ids, vec![created_id, new_id, old_id]);
+    assert_eq!(ids, vec![created_id, tie_id, new_id, old_id]);
+    assert_eq!(
+        rules[1]["created_at"], rules[2]["created_at"],
+        "tie rule shares created_at with new_id"
+    );
     for rule in rules {
         assert_eq!(rule["active"], true);
         let mut keys: Vec<&str> = rule
@@ -4507,9 +4697,15 @@ async fn admin_network_rules_lists_only_active_ordered_rules_safely(pool: PgPool
     assert_eq!(rules[0]["updated_at"], created["updated_at"]);
     assert_eq!(rules[1]["action"], "MERGE");
     assert_eq!(rules[1]["entity_type"], "ROUTE");
-    assert_eq!(rules[1]["entity_id"], fixture.route_a);
+    assert_eq!(rules[1]["entity_id"], fixture.route_b);
     assert_eq!(rules[1]["target_id"], fixture.route_target);
-    assert_eq!(rules[1]["conflict_key"], Value::Null);
+    assert_eq!(rules[1]["reason"], "tie rule");
+    assert_eq!(rules[2]["action"], "MERGE");
+    assert_eq!(rules[2]["entity_type"], "ROUTE");
+    assert_eq!(rules[2]["entity_id"], fixture.route_a);
+    assert_eq!(rules[2]["target_id"], fixture.route_target);
+    assert_eq!(rules[2]["conflict_key"], Value::Null);
+    assert_eq!(rules[2]["reason"], "new rule");
 
     // The /api/v1 alias returns the same list.
     let alias = get_json(&app, "/api/v1/admin/network/rules", &jar, ADMIN_IP).await;
@@ -4535,5 +4731,5 @@ async fn admin_network_rules_lists_only_active_ordered_rules_safely(pool: PgPool
         .iter()
         .map(|rule| rule["id"].as_i64().expect("rule id"))
         .collect();
-    assert_eq!(after_ids, vec![new_id, old_id]);
+    assert_eq!(after_ids, vec![tie_id, new_id, old_id]);
 }

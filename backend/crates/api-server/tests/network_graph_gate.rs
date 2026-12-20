@@ -12,7 +12,7 @@ use sqlx::PgPool;
 use common::network_graph::{
     PATHS, PATHS_NOTICE, RESILIENCE, RESILIENCE_NOTICE, assert_no_graph_forbidden,
     complete_source_consent, ensure_graph_source, get_error, get_json, insert_route,
-    insert_segment, logged_in, seed, set_source_gate,
+    insert_route_landing, insert_segment, logged_in, seed, set_source_gate,
 };
 
 const IP: &str = "198.51.100.231";
@@ -507,4 +507,65 @@ async fn consent_required_source_requires_reference_and_date_for_graph_data(pool
     .await;
     assert_no_graph_forbidden(&hidden_again);
     assert_eq!(paths(&hidden_again).len(), 3);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn pending_route_landing_relation_is_gated_in_resilience_and_restores_when_enabled(
+    pool: PgPool,
+) {
+    let (state, app, jar) = logged_in(
+        &pool,
+        IP,
+        "network-graph-gate-relation-admin",
+        ADMIN_PASSWORD,
+    )
+    .await;
+    let fixtures = seed(&pool).await;
+    insert_route_landing(
+        &pool,
+        fixtures.route_ab,
+        fixtures.landing,
+        "OPEN_FIBRE_DATA",
+        4,
+        true,
+    )
+    .await;
+
+    let affected_landing_routes = |body: &Value| -> Vec<i64> {
+        body["affected_routes"]
+            .as_array()
+            .expect("affected")
+            .iter()
+            .map(|row| row["route_id"].as_i64().expect("route_id"))
+            .collect()
+    };
+
+    let hidden = get_json(
+        &app,
+        &resilience_uri(&format!("fail_landing_id={}", fixtures.landing)),
+        &jar,
+        IP,
+    )
+    .await;
+    assert_no_graph_forbidden(&hidden);
+    let hidden_routes = affected_landing_routes(&hidden);
+    assert!(
+        !hidden_routes.contains(&fixtures.route_ab),
+        "pending route_landings relation must not couple route_ab to the landing: {hidden}"
+    );
+
+    set_source_gate(&state.db, "OPEN_FIBRE_DATA", true, "approved").await;
+    let visible = get_json(
+        &app,
+        &resilience_uri(&format!("fail_landing_id={}", fixtures.landing)),
+        &jar,
+        IP,
+    )
+    .await;
+    assert_no_graph_forbidden(&visible);
+    assert!(
+        affected_landing_routes(&visible).contains(&fixtures.route_ab),
+        "approved route_landings relation couples route_ab to the landing: {visible}"
+    );
 }

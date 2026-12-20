@@ -26,6 +26,7 @@ use crate::models::{
 use crate::routes::{normalize, pagination};
 
 use super::live::parse_bbox;
+use super::network_routes::{parse_country, reject_as_of};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -35,28 +36,6 @@ pub fn router() -> Router<AppState> {
         .route("/api/infra/v1/network/facilities", get(list_facilities))
         .route("/api/infra/v1/network/ixps", get(list_ixps))
         .route("/api/infra/v1/network/operators", get(list_operators))
-}
-
-fn reject_as_of(as_of: Option<String>) -> Result<(), ApiError> {
-    if as_of.is_some() {
-        return Err(ApiError::bad_request(
-            "as_of is not supported for current data",
-        ));
-    }
-    Ok(())
-}
-
-fn parse_country(value: Option<String>) -> Result<Option<String>, ApiError> {
-    let Some(value) = normalize(value) else {
-        return Ok(None);
-    };
-    let country = value.to_ascii_uppercase();
-    if country.len() != 2 || !country.bytes().all(|byte| byte.is_ascii_alphabetic()) {
-        return Err(ApiError::bad_request(
-            "country must be a two-letter country code",
-        ));
-    }
-    Ok(Some(country))
 }
 
 fn parse_facility_type(value: Option<String>) -> Result<Option<String>, ApiError> {

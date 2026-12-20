@@ -16,6 +16,7 @@ use sqlx::PgPool;
 
 use common::mvt::{MvtLayer, MvtValue, mvt_layers};
 use common::network::{get, get_error, logged_in};
+use common::network_routes::set_source_gate;
 use common::{CookieJar, body_bytes};
 
 const MVT_CONTENT_TYPE: &str = "application/vnd.mapbox-vector-tile";
@@ -183,20 +184,6 @@ fn feature_by_id<'a>(layer: &'a MvtLayer, key: &str, expected: i64) -> Option<Fe
         (value(&properties, key).and_then(MvtValue::as_i64) == Some(expected))
             .then_some((tags.as_slice(), properties))
     })
-}
-
-async fn set_source_gate(pool: &PgPool, key: &str, enabled: bool, license_status: &str) {
-    sqlx::query(
-        "UPDATE source_catalog
-         SET enabled = $2, license_status = $3
-         WHERE key = $1",
-    )
-    .bind(key)
-    .bind(enabled)
-    .bind(license_status)
-    .execute(pool)
-    .await
-    .expect("set source gate");
 }
 
 fn assert_layer_keys_safe(layer: &MvtLayer) {
@@ -1108,11 +1095,25 @@ async fn network_tiles_apply_geometry_filters_active_and_source_gates(pool: PgPo
     assert_empty_tile(&app, ROUTES_LAYER, 21.7, 52.8, 8, &jar, ip).await;
     assert_empty_tile(&app, LANDING_POINTS_LAYER, 29.9, 31.2, 5, &jar, ip).await;
 
-    // Source-key invariants for ids used by the assertions above.
-    assert!(fixtures.osm_segment_id > 0);
-    assert!(fixtures.pending_route_id > 0 && fixtures.pending_segment_id > 0);
-    assert!(fixtures.inactive_route_id > 0 && fixtures.inactive_segment_route_id > 0);
-    assert!(fixtures.pending_segment_route_id > 0);
+    // The baseline Warsaw tile rendered the approved OSM route/segment while
+    // excluding pending, inactive and pending-segment fixtures.
+    assert!(feature_by_id(warsaw_routes, "route_id", fixtures.osm_route_id).is_some());
+    assert!(feature_by_id(warsaw_routes, "segment_id", fixtures.osm_segment_id).is_some());
+    for hidden_route in [
+        fixtures.pending_route_id,
+        fixtures.inactive_route_id,
+        fixtures.inactive_segment_route_id,
+        fixtures.pending_segment_route_id,
+    ] {
+        assert!(
+            feature_by_id(warsaw_routes, "route_id", hidden_route).is_none(),
+            "hidden route {hidden_route} must not render"
+        );
+    }
+    assert!(
+        feature_by_id(warsaw_routes, "segment_id", fixtures.pending_segment_id).is_none(),
+        "pending-source segment must not render"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]

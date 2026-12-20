@@ -17,6 +17,7 @@ use sqlx::PgPool;
 use common::network::{
     approx, assert_no_forbidden_keys, get, get_error, get_json, logged_in, seed,
 };
+use common::network_routes::set_source_gate;
 use common::{CookieJar, body_json};
 
 const ANALYTICS: &str = "/api/v1/analytics/network";
@@ -55,18 +56,15 @@ fn freshness<'a>(body: &'a Value, key: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("missing freshness {key}: {body}"))
 }
 
-async fn set_source_gate(pool: &PgPool, key: &str, enabled: bool, license_status: &str) {
-    sqlx::query(
-        "UPDATE source_catalog
-         SET enabled = $2, license_status = $3
-         WHERE key = $1",
+async fn expected_source_keys(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT key FROM source_catalog
+         WHERE category = 'NETWORK_INFRA' OR key IN ('OSM', 'EMODNET_HA')
+         ORDER BY key ASC",
     )
-    .bind(key)
-    .bind(enabled)
-    .bind(license_status)
-    .execute(pool)
+    .fetch_all(pool)
     .await
-    .expect("set source gate");
+    .expect("expected source keys")
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -200,7 +198,12 @@ async fn network_analytics_returns_contract_totals_countries_cities_sources_and_
         .collect();
     let unique_sources: std::collections::BTreeSet<&str> = by_source_keys.iter().copied().collect();
     assert_eq!(unique_sources.len(), by_source_keys.len());
-    assert!(by_source_keys.len() >= 68);
+    let expected_keys = expected_source_keys(&pool).await;
+    assert_eq!(
+        by_source_keys,
+        expected_keys.iter().map(String::as_str).collect::<Vec<_>>(),
+        "by_source must list every seeded network catalog source in key order"
+    );
     for key in [
         "EMODNET_HA",
         "EUROSTAT_GISCO",
@@ -320,6 +323,39 @@ async fn network_analytics_filters_by_country_and_validates_country(pool: PgPool
     assert_eq!(fr["top_cities"], serde_json::json!([]));
     assert_eq!(fr["traffic_classes"], serde_json::json!([]));
 
+    // `traffic_class` is additive: it narrows only traffic_classes, leaving
+    // totals, by_country and top_cities unchanged.
+    let filtered = get_json(
+        &app,
+        &format!("{ANALYTICS}?traffic_class=1-5Gbps"),
+        &jar,
+        IP_FILTERS,
+    )
+    .await;
+    assert_eq!(
+        filtered["traffic_classes"],
+        serde_json::json!([{"info_traffic": "1-5Gbps", "networks": 1}])
+    );
+    assert_eq!(filtered["totals"]["cities"], 2);
+    assert_eq!(filtered["totals"]["facilities"], 3);
+    assert_eq!(
+        filtered["by_country"].as_array().expect("by_country").len(),
+        2
+    );
+    assert_eq!(
+        filtered["top_cities"].as_array().expect("top_cities").len(),
+        2
+    );
+    let filtered_empty = get_json(
+        &app,
+        &format!("{ANALYTICS}?traffic_class=10-20Gbps"),
+        &jar,
+        IP_FILTERS,
+    )
+    .await;
+    assert_eq!(filtered_empty["traffic_classes"], serde_json::json!([]));
+    assert_eq!(filtered_empty["totals"]["cities"], 2);
+
     for uri in [
         format!("{ANALYTICS}?country=POL"),
         format!("{ANALYTICS}?country=P1"),
@@ -366,9 +402,16 @@ async fn network_analytics_gated_true_only_when_all_sources_unavailable(pool: Pg
     assert_eq!(gated["by_country"], serde_json::json!([]));
     assert_eq!(gated["top_cities"], serde_json::json!([]));
     // Source metadata and freshness remain visible with the gate state.
-    assert!(
-        gated["freshness"].as_array().expect("freshness").len() >= 68,
-        "all NETWORK_INFRA + OSM/EMODNET_HA sources stay listed"
+    let freshness_keys: Vec<String> = gated["freshness"]
+        .as_array()
+        .expect("freshness")
+        .iter()
+        .map(|row| row["key"].as_str().expect("key").to_string())
+        .collect();
+    assert_eq!(
+        freshness_keys,
+        expected_source_keys(&pool).await,
+        "all NETWORK_INFRA + OSM/EMODNET_HA sources stay listed in key order"
     );
     assert_eq!(freshness(&gated, "PEERINGDB")["enabled"], false);
     assert_eq!(freshness(&gated, "PEERINGDB")["data_available"], false);
@@ -561,4 +604,156 @@ async fn network_analytics_requires_written_consent_evidence(pool: PgPool) {
             assert_eq!(freshness(&body, key)["data_available"], false, "{key}");
         }
     }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn network_analytics_traffic_classes_and_top_cities_cover_full_allowlist_and_limit(
+    pool: PgPool,
+) {
+    let (_state, app, jar) = logged_in(
+        &pool,
+        IP_TRAFFIC,
+        "network-analytics-overflow-admin",
+        ADMIN_PASSWORD,
+    )
+    .await;
+    let _fixtures = seed(&pool).await;
+
+    // Seed one NETWORK operator for every valid PeeringDB traffic class. The
+    // schema allowlist caps distinct classes at 18 (< the query LIMIT 20), so
+    // this exercises full-allowlist coverage and ordering over >20 seeded
+    // operators/classes instead of triggering a synthetic overflow class.
+    let traffic_classes = [
+        "0-20Mbps",
+        "20-100Mbps",
+        "100-1000Mbps",
+        "1-5Gbps",
+        "5-10Gbps",
+        "10-20Gbps",
+        "20-50Gbps",
+        "50-100Gbps",
+        "100-200Gbps",
+        "200-300Gbps",
+        "300-500Gbps",
+        "500-1000Gbps",
+        "1-5Tbps",
+        "5-10Tbps",
+        "10-20Tbps",
+        "20-50Tbps",
+        "50-100Tbps",
+        "100+Tbps",
+    ];
+    for (index, traffic) in traffic_classes.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO network_operators (
+                 source_key, external_id, name, normalized_name, operator_type,
+                 country_code, info_traffic, info_types, active
+             ) VALUES (
+                 'GEONAMES', $1, $2, lower($2), 'NETWORK', 'PL', $3, '{}', true
+             )",
+        )
+        .bind(format!("analytics:class:{index}"))
+        .bind(format!("Analytics Class Network {index}"))
+        .bind(*traffic)
+        .execute(&pool)
+        .await
+        .expect("insert traffic class operator");
+    }
+
+    // Seed 25 extra cities whose facility counts are strictly unique and high
+    // enough that the deterministic top-20 limit excludes the base cities.
+    let mut extra_city_ids = Vec::new();
+    for g in 1..=25 {
+        let city_id: i64 = sqlx::query_scalar(
+            "INSERT INTO network_cities (
+                 country_code, city_key, name, normalized_name, location,
+                 population, population_year, timezone, source_key, external_id, active
+             ) VALUES (
+                 'PL', $1, $2, lower($2),
+                 ST_SetSRID(ST_MakePoint(20.0 + $3, 51.0), 4326)::geography,
+                 100000, 2021, 'Europe/Warsaw', 'GEONAMES', $4, true
+             ) RETURNING id",
+        )
+        .bind(format!("overflow:city:{g}"))
+        .bind(format!("Overflow City {g}"))
+        .bind(f64::from(g) * 0.001)
+        .bind(format!("overflow-city-{g}"))
+        .fetch_one(&pool)
+        .await
+        .expect("insert overflow city");
+        sqlx::query(
+            "INSERT INTO network_facilities (
+                 source_key, external_id, name, city_id, city_name, country_code,
+                 facility_type, location_precision, status, active
+             )
+             SELECT 'OSM', 'overflow:fac:' || $1 || ':' || f,
+                    'Overflow Facility ' || $1 || '-' || f, $1, 'Overflow', 'PL',
+                    'DATACENTER', 'UNKNOWN', 'ACTIVE', true
+             FROM generate_series(1, $2) AS f",
+        )
+        .bind(city_id)
+        .bind(g + 5)
+        .execute(&pool)
+        .await
+        .expect("insert overflow city facilities");
+        extra_city_ids.push(city_id);
+    }
+
+    let body = get_json(&app, ANALYTICS, &jar, IP_TRAFFIC).await;
+    assert_no_forbidden_keys(&body);
+    let traffic = body["traffic_classes"].as_array().expect("traffic_classes");
+    assert_eq!(traffic.len(), 18, "all valid classes fit within LIMIT 20");
+    assert_eq!(traffic[0]["info_traffic"], "1-5Gbps");
+    assert_eq!(traffic[0]["networks"], 2);
+    let returned_classes: Vec<&str> = traffic
+        .iter()
+        .map(|row| row["info_traffic"].as_str().expect("class"))
+        .collect();
+    let mut returned_set = returned_classes.clone();
+    returned_set.sort_unstable();
+    let mut expected_set = traffic_classes.to_vec();
+    expected_set.sort_unstable();
+    assert_eq!(
+        returned_set, expected_set,
+        "every valid traffic class returned"
+    );
+    assert!(
+        traffic[1..].iter().all(|row| row["networks"] == 1),
+        "tied classes have one network each"
+    );
+    // Ordering under the DB collation matches the analytics query ordering.
+    let expected_order: Vec<String> = sqlx::query_scalar(
+        "SELECT info_traffic
+         FROM network_operators
+         WHERE source_key IN ('GEONAMES', 'PEERINGDB') AND active
+           AND operator_type = 'NETWORK'
+           AND info_traffic IS NOT NULL AND btrim(info_traffic) <> ''
+         GROUP BY info_traffic
+         ORDER BY count(*) DESC, info_traffic ASC
+         LIMIT 20",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("expected traffic class order");
+    assert_eq!(
+        returned_classes,
+        expected_order
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+    );
+
+    let top_cities = body["top_cities"].as_array().expect("top_cities");
+    assert_eq!(top_cities.len(), 20, "top_cities LIMIT 20");
+    let expected_ids: Vec<i64> = (1..=25)
+        .rev()
+        .take(20)
+        .map(|g| extra_city_ids[g - 1])
+        .collect();
+    let returned_ids: Vec<i64> = top_cities
+        .iter()
+        .map(|city| city["id"].as_i64().expect("city id"))
+        .collect();
+    assert_eq!(returned_ids, expected_ids);
 }

@@ -167,17 +167,33 @@ export function HistorySection() {
     from: string
     to: string
   } | null>(null)
-  const [dateError, setDateError] = useState<string | null>(() =>
-    invalidKeys.some(
-      (key) => key === 'history_from' || key === 'history_to',
-    )
-      ? HISTORY_DATE_RANGE_ERROR
-      : null,
+  const hasInvalidHistoryDates = invalidKeys.some(
+    (key) => key === 'history_from' || key === 'history_to',
   )
+  const [dateError, setDateError] = useState<string | null>(() =>
+    hasInvalidHistoryDates ? HISTORY_DATE_RANGE_ERROR : null,
+  )
+  const [previousInvalidDates, setPreviousInvalidDates] = useState(
+    hasInvalidHistoryDates,
+  )
+  const [seenInvalidKeys, setSeenInvalidKeys] = useState(invalidKeys)
   const previousDatesRef = useRef({
     from: value.historyFrom,
     to: value.historyTo,
   })
+
+  // Re-sync URL date validation whenever the parsed search changes (initial
+  // mount, history/back navigation). The one transition invalid -> valid is
+  // the canonical URL rewrite; keep the error visible for that rewrite.
+  if (seenInvalidKeys !== invalidKeys) {
+    setSeenInvalidKeys(invalidKeys)
+    setPreviousInvalidDates(hasInvalidHistoryDates)
+    if (hasInvalidHistoryDates) {
+      setDateError(HISTORY_DATE_RANGE_ERROR)
+    } else if (!previousInvalidDates) {
+      setDateError(null)
+    }
+  }
 
   useEffect(() => {
     const previous = previousDatesRef.current

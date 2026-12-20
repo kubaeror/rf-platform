@@ -43,6 +43,7 @@ import {
   NETWORK_ROUTING_NONCOMMERCIAL_NOTE,
   formatKnownLengthKm,
   isNetworkSourcePending,
+  networkSourceKeyLabel,
   networkSourceStatusLabel,
   networkSourceStatusTone,
   routeStatusLabel,
@@ -283,7 +284,7 @@ export function ConnectivitySection() {
         source_key: key,
         source,
         stats: stat,
-        name: source?.name ?? key,
+        name: source?.name?.trim() || networkSourceKeyLabel(key),
       }
     })
   }, [data])
