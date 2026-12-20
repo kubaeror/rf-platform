@@ -6,14 +6,14 @@
 //! No HTTP is performed. Files containing forbidden PII/postcode/address/contact
 //! or raw columns are rejected with `forbidden_pii_field` without echoing values.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use serde::Serialize;
-use serde_json::{Map, Value, json};
+use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_json::{Map, Number, Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
 
@@ -53,13 +53,8 @@ const METRICS: [&str; 6] = [
 ];
 const GEOGRAPHY_TYPES: [&str; 3] = ["PREMISES", "OUTDOOR", "INDOOR"];
 
-const MAX_PENDING_SOURCE_HASHES: usize = 256;
-
 type RowResult<T> = std::result::Result<T, (&'static str, &'static str)>;
 type CsvRecordResult = std::result::Result<csv::StringRecord, ()>;
-type PendingSourceHash = (String, String);
-
-static PENDING_SOURCE_HASHES: OnceLock<Mutex<VecDeque<PendingSourceHash>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum CoverageFormat {
@@ -110,11 +105,7 @@ fn normalized_field(name: &str) -> String {
 
 fn is_forbidden_pii_field(name: &str) -> bool {
     let lower = normalized_field(name);
-    if lower == "unit_name" {
-        return false;
-    }
-    lower == "name"
-        || lower == "postcode"
+    lower == "postcode"
         || lower.starts_with("postcode")
         || lower == "address"
         || lower.starts_with("address")
@@ -330,61 +321,6 @@ fn validate_typed_row(row: &CoverageStatRow) -> RowResult<CoverageStatRow> {
     })
 }
 
-fn rows_fingerprint(rows: &[CoverageStatRow]) -> Result<String> {
-    let bytes = serde_json::to_vec(rows)
-        .map_err(|_| anyhow!("cannot serialize coverage rows for source fingerprint"))?;
-    Ok(sha256_hex(&bytes))
-}
-
-fn remember_source_hash(rows: &[CoverageStatRow], source_hash: String) -> Result<()> {
-    let key = rows_fingerprint(rows)?;
-    let mut pending = PENDING_SOURCE_HASHES
-        .get_or_init(|| Mutex::new(VecDeque::new()))
-        .lock()
-        .map_err(|_| anyhow!("pending coverage source hash lock is poisoned"))?;
-    if pending.len() >= MAX_PENDING_SOURCE_HASHES {
-        pending.pop_front();
-    }
-    pending.push_back((key, source_hash));
-    Ok(())
-}
-
-fn take_remembered_source_hash(rows: &[CoverageStatRow]) -> Result<Option<String>> {
-    let key = rows_fingerprint(rows)?;
-    let mut pending = PENDING_SOURCE_HASHES
-        .get_or_init(|| Mutex::new(VecDeque::new()))
-        .lock()
-        .map_err(|_| anyhow!("pending coverage source hash lock is poisoned"))?;
-    let matching: Vec<usize> = pending
-        .iter()
-        .enumerate()
-        .filter_map(|(index, (fingerprint, _))| (fingerprint == &key).then_some(index))
-        .collect();
-    let Some(first_index) = matching.first().copied() else {
-        return Ok(None);
-    };
-    let hash = pending[first_index].1.clone();
-    if matching.iter().any(|index| pending[*index].1 != hash) {
-        return Ok(None);
-    }
-    pending.remove(first_index);
-    Ok(Some(hash))
-}
-
-fn fallback_source_hash(
-    rows: &[CoverageStatRow],
-    areas: &[(String, String, String, String)],
-) -> Result<String> {
-    let mut payload = serde_json::to_vec(rows)
-        .map_err(|_| anyhow!("cannot serialize coverage rows for audit hash"))?;
-    payload.push(0);
-    payload.extend(
-        serde_json::to_vec(areas)
-            .map_err(|_| anyhow!("cannot serialize coverage areas for audit hash"))?,
-    );
-    Ok(sha256_hex(&payload))
-}
-
 fn csv_columns(header: &csv::StringRecord) -> Result<HashMap<String, usize>> {
     let mut columns = HashMap::new();
     for (index, field) in header.iter().enumerate() {
@@ -474,7 +410,6 @@ pub fn parse_coverage_csv(bytes: &[u8]) -> Result<(Vec<CoverageStatRow>, Vec<Imp
             Err((code, message)) => issues.push(issue(Some(row_number), code, message)),
         }
     }
-    remember_source_hash(&rows, sha256_hex(bytes))?;
     Ok((rows, issues))
 }
 
@@ -484,6 +419,105 @@ fn json_scalar_to_string(value: &Value) -> Option<String> {
         Value::Number(number) => Some(number.to_string()),
         _ => None,
     }
+}
+
+struct UniqueJson(Value);
+
+impl<'de> Deserialize<'de> for UniqueJson {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_any(UniqueJsonVisitor)
+    }
+}
+
+struct UniqueJsonVisitor;
+
+impl<'de> Visitor<'de> for UniqueJsonVisitor {
+    type Value = UniqueJson;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_bool<E>(self, value: bool) -> std::result::Result<Self::Value, E> {
+        Ok(UniqueJson(Value::Bool(value)))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> std::result::Result<Self::Value, E> {
+        Ok(UniqueJson(Value::Number(Number::from(value))))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> std::result::Result<Self::Value, E> {
+        Ok(UniqueJson(Value::Number(Number::from(value))))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> std::result::Result<Self::Value, E>
+    where
+        E: de::Error,
+    {
+        Number::from_f64(value)
+            .map(|number| UniqueJson(Value::Number(number)))
+            .ok_or_else(|| E::custom("invalid JSON number"))
+    }
+
+    fn visit_str<E>(self, value: &str) -> std::result::Result<Self::Value, E> {
+        Ok(UniqueJson(Value::String(value.to_string())))
+    }
+
+    fn visit_string<E>(self, value: String) -> std::result::Result<Self::Value, E> {
+        Ok(UniqueJson(Value::String(value)))
+    }
+
+    fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+        Ok(UniqueJson(Value::Null))
+    }
+
+    fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+        Ok(UniqueJson(Value::Null))
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        let mut values = Vec::new();
+        while let Some(value) = seq.next_element::<UniqueJson>()? {
+            values.push(value.0);
+        }
+        Ok(UniqueJson(Value::Array(values)))
+    }
+
+    fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut object = Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if object.contains_key(&key) {
+                return Err(de::Error::custom("duplicate_field"));
+            }
+            let value = map.next_value::<UniqueJson>()?;
+            object.insert(key, value.0);
+        }
+        Ok(UniqueJson(Value::Object(object)))
+    }
+}
+
+fn parse_unique_json(bytes: &[u8], invalid_code: &'static str) -> Result<Value> {
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    let parsed = UniqueJson::deserialize(&mut deserializer).map_err(|error| {
+        if error.to_string().starts_with("duplicate_field") {
+            anyhow!("duplicate_field: JSON input contains duplicate fields")
+        } else {
+            anyhow!("{invalid_code}: input is not valid JSON")
+        }
+    })?;
+    deserializer
+        .end()
+        .map_err(|_| anyhow!("{invalid_code}: input is not valid JSON"))?;
+    Ok(parsed.0)
 }
 
 fn normalized_object_map(object: &Map<String, Value>) -> Result<HashMap<String, &Value>> {
@@ -565,8 +599,7 @@ fn parse_json_row(value: &Value) -> RowResult<CoverageStatRow> {
 }
 
 pub fn parse_coverage_json(bytes: &[u8]) -> Result<(Vec<CoverageStatRow>, Vec<ImportIssue>)> {
-    let value: Value = serde_json::from_slice(bytes)
-        .map_err(|_| anyhow!("invalid_coverage_json: input is not valid JSON"))?;
+    let value = parse_unique_json(bytes, "invalid_coverage_json")?;
     let root = value
         .as_object()
         .ok_or_else(|| anyhow!("invalid_coverage_json: root must be an object"))?;
@@ -598,7 +631,6 @@ pub fn parse_coverage_json(bytes: &[u8]) -> Result<(Vec<CoverageStatRow>, Vec<Im
             }
         }
     }
-    remember_source_hash(&rows, sha256_hex(bytes))?;
     Ok((rows, issues))
 }
 
@@ -698,8 +730,7 @@ fn area_properties_map(properties: &Map<String, Value>) -> Result<HashMap<String
 }
 
 pub fn parse_coverage_areas_geojson(bytes: &[u8]) -> Result<Vec<(String, String, String, String)>> {
-    let value: Value = serde_json::from_slice(bytes)
-        .map_err(|_| anyhow!("invalid_geojson: areas input is not valid JSON"))?;
+    let value = parse_unique_json(bytes, "invalid_geojson")?;
     let root = value
         .as_object()
         .ok_or_else(|| anyhow!("invalid_geojson: areas root must be an object"))?;
@@ -794,6 +825,12 @@ async fn validate_area_geometries(
     areas: &[(String, String, String, String)],
 ) -> Result<()> {
     for (_, _, _, geojson) in areas {
+        let value: Value = serde_json::from_str(geojson)
+            .map_err(|_| anyhow!("invalid_geometry: area geometry is not valid JSON"))?;
+        let normalized = normalize_polygon_geometry(&value)
+            .map_err(|message| anyhow!("invalid_geometry: {message}"))?;
+        let normalized_geojson = serde_json::to_string(&normalized)
+            .map_err(|_| anyhow!("invalid_geometry: cannot serialize geometry"))?;
         let valid: Option<bool> = sqlx::query_scalar(
             "SELECT COALESCE(
                  ST_IsValid(g)
@@ -803,10 +840,10 @@ async fn validate_area_geometries(
              )
              FROM (SELECT ST_GeomFromGeoJSON($1::text) AS g) AS parsed",
         )
-        .bind(geojson)
+        .bind(&normalized_geojson)
         .fetch_one(&mut *conn)
         .await
-        .map_err(|_| anyhow!("invalid_geometry: area geometry is not valid GeoJSON"))?;
+        .context("validate coverage area geometry")?;
         if valid != Some(true) {
             bail!("invalid_geometry: area geometry must be a valid Polygon or MultiPolygon");
         }
@@ -828,11 +865,39 @@ fn area_map(areas: &[(String, String, String, String)]) -> HashMap<(String, Stri
     map
 }
 
+/// Dry-run validation entry point preserving the original public signature.
+/// Writes require explicit source bytes via `import_coverage_with_source_bytes`
+/// so `network_import_runs.file_sha256` is always `sha256(bytes)` of the primary
+/// CSV/JSON source file (never a synthetic or remembered side-channel hash).
 pub async fn import_coverage(
     pool: &PgPool,
     options: CoverageImportOptions<'_>,
     rows: &[CoverageStatRow],
     areas: &[(String, String, String, String)],
+) -> Result<ImportSummary> {
+    import_coverage_internal(pool, options, rows, areas, None).await
+}
+
+/// Imports coverage rows and records `file_sha256 = sha256(bytes)` of the exact
+/// primary CSV/JSON source file bytes passed by the caller. Optional `areas`
+/// GeoJSON bytes are never included in this audit hash.
+pub async fn import_coverage_with_source_bytes(
+    pool: &PgPool,
+    options: CoverageImportOptions<'_>,
+    rows: &[CoverageStatRow],
+    areas: &[(String, String, String, String)],
+    bytes: &[u8],
+) -> Result<ImportSummary> {
+    let file_sha256 = sha256_hex(bytes);
+    import_coverage_internal(pool, options, rows, areas, Some(&file_sha256)).await
+}
+
+async fn import_coverage_internal(
+    pool: &PgPool,
+    options: CoverageImportOptions<'_>,
+    rows: &[CoverageStatRow],
+    areas: &[(String, String, String, String)],
+    file_sha256: Option<&str>,
 ) -> Result<ImportSummary> {
     if options.dataset_name.trim().is_empty() {
         bail!("dataset_name must not be empty");
@@ -851,24 +916,6 @@ pub async fn import_coverage(
             Ok(row) => normalized_rows.push(row),
             Err((code, message)) => validation_issues.push(issue(Some(index + 1), code, message)),
         }
-    }
-    if !validation_issues.is_empty() {
-        if options.dry_run {
-            return Ok(ImportSummary {
-                rejected: validation_issues.len(),
-                errors: validation_issues,
-                ..Default::default()
-            });
-        }
-        let details = validation_issues
-            .iter()
-            .map(|issue| format!("{}: {}", issue.code, issue.message))
-            .collect::<Vec<_>>()
-            .join("; ");
-        bail!("coverage validation failed: {details}");
-    }
-    if normalized_rows.is_empty() {
-        bail!("coverage import has no rows");
     }
 
     type StatKey = (String, String, String, String, NaiveDate, String);
@@ -891,6 +938,27 @@ pub async fn import_coverage(
         accepted.push(row);
     }
 
+    if !validation_issues.is_empty() {
+        if options.dry_run {
+            return Ok(ImportSummary {
+                accepted: accepted.len(),
+                rejected: validation_issues.len(),
+                skipped,
+                errors: validation_issues,
+                ..Default::default()
+            });
+        }
+        let details = validation_issues
+            .iter()
+            .map(|issue| format!("{}: {}", issue.code, issue.message))
+            .collect::<Vec<_>>()
+            .join("; ");
+        bail!("coverage validation failed: {details}");
+    }
+    if accepted.is_empty() {
+        bail!("coverage import has no rows");
+    }
+
     let mut conn = pool.acquire().await?;
     validate_area_geometries(&mut conn, areas).await?;
     drop(conn);
@@ -905,10 +973,8 @@ pub async fn import_coverage(
     }
 
     let country_code = country_code.expect("write branch resolves country code");
-    let file_sha256 = match take_remembered_source_hash(rows)? {
-        Some(hash) => hash,
-        None => fallback_source_hash(rows, areas)?,
-    };
+    let file_sha256 = file_sha256
+        .ok_or_else(|| anyhow!("source bytes required: use import_coverage_with_source_bytes"))?;
 
     let mut tx = pool.begin().await?;
     let run_started_at: DateTime<Utc> = sqlx::query_scalar(
@@ -1056,7 +1122,7 @@ pub async fn import_coverage(
     .bind(options.source_key)
     .bind(options.dataset_name)
     .bind(options.dataset_version)
-    .bind(&file_sha256)
+    .bind(file_sha256)
     .bind(&record_counts)
     .bind(run_started_at)
     .execute(&mut *tx)

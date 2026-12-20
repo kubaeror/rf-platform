@@ -4,6 +4,7 @@
 //! boundary GeoJSON, validates the source gate, and imports aggregate coverage
 //! rows through `worker_runtime::network_coverage`. No HTTP is performed.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -12,10 +13,27 @@ use clap::Parser;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use worker_runtime::network_coverage::{
-    CoverageFormat, CoverageImportOptions, check_coverage_import_source, import_coverage,
-    parse_coverage_areas_geojson, parse_coverage_csv, parse_coverage_json,
+    CoverageFormat, CoverageImportOptions, CoverageStatRow, check_coverage_import_source,
+    import_coverage_with_source_bytes, parse_coverage_areas_geojson, parse_coverage_csv,
+    parse_coverage_json,
 };
 use worker_runtime::network_refs::{ImportIssue, ImportSummary};
+
+const PACK_SOURCES: [&str; 4] = [
+    "ARCEP_COVERAGE",
+    "OFCOM_CONNECTED_NATIONS",
+    "RTR_BROADBAND_ATLAS",
+    "ANACOM_COVERAGE",
+];
+
+fn parse_pack_source(raw: &str) -> std::result::Result<String, String> {
+    let normalized = raw.trim().to_ascii_uppercase();
+    if PACK_SOURCES.contains(&normalized.as_str()) {
+        Ok(normalized)
+    } else {
+        Err(format!("source must be one of {}", PACK_SOURCES.join(", ")))
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -24,7 +42,7 @@ use worker_runtime::network_refs::{ImportIssue, ImportSummary};
     about = "Offline import for country coverage packs (CSV/JSON + optional LAU GeoJSON)"
 )]
 struct Cli {
-    #[arg(long)]
+    #[arg(long, value_parser = parse_pack_source)]
     source: String,
     #[arg(long, value_enum)]
     format: CoverageFormat,
@@ -96,6 +114,34 @@ fn validation_error(issues: &[ImportIssue]) -> anyhow::Error {
     anyhow::anyhow!("coverage validation failed: {details}")
 }
 
+fn dry_run_summary(rows: &[CoverageStatRow], issues: Vec<ImportIssue>) -> ImportSummary {
+    let mut seen = HashSet::new();
+    let mut accepted = 0_usize;
+    let mut skipped = 0_usize;
+    for row in rows {
+        let key = (
+            row.unit_code.as_str(),
+            row.level.as_str(),
+            row.technology.as_str(),
+            row.metric.as_str(),
+            row.period_date,
+            row.geography_type.as_str(),
+        );
+        if seen.insert(key) {
+            accepted += 1;
+        } else {
+            skipped += 1;
+        }
+    }
+    ImportSummary {
+        accepted,
+        rejected: issues.len(),
+        skipped,
+        errors: issues,
+        ..Default::default()
+    }
+}
+
 async fn run(cli: Cli) -> Result<ImportSummary> {
     if cli.dataset_name.trim().is_empty() {
         bail!("dataset_name must not be empty");
@@ -130,11 +176,7 @@ async fn run(cli: Cli) -> Result<ImportSummary> {
 
     if !issues.is_empty() {
         if cli.dry_run {
-            return Ok(ImportSummary {
-                rejected: issues.len(),
-                errors: issues,
-                ..Default::default()
-            });
+            return Ok(dry_run_summary(&rows, issues));
         }
         return Err(validation_error(&issues));
     }
@@ -149,15 +191,14 @@ async fn run(cli: Cli) -> Result<ImportSummary> {
     };
 
     match pool {
-        Some(pool) => import_coverage(&pool, options, &rows, &areas).await,
+        Some(pool) => {
+            import_coverage_with_source_bytes(&pool, options, &rows, &areas, &bytes).await
+        }
         None => {
             if rows.is_empty() {
                 bail!("coverage import has no rows");
             }
-            Ok(ImportSummary {
-                accepted: rows.len(),
-                ..Default::default()
-            })
+            Ok(dry_run_summary(&rows, Vec::new()))
         }
     }
 }
@@ -221,6 +262,48 @@ mod tests {
         assert_eq!(cli.areas, Some(PathBuf::from("/tmp/areas.geojson")));
         assert_eq!(cli.dataset_version.as_deref(), Some("2026-Q3"));
         assert!(cli.dry_run);
+    }
+
+    #[test]
+    fn cli_normalizes_source_and_rejects_unsupported_sources() {
+        let cli = Cli::try_parse_from([
+            "network-coverage-import",
+            "--source",
+            " arcep_coverage ",
+            "--format",
+            "csv",
+            "--file",
+            "/tmp/fr_stats.csv",
+            "--dataset-name",
+            "arcep-synthetic",
+        ])
+        .expect("trimmed lowercase source normalizes");
+        assert_eq!(cli.source, "ARCEP_COVERAGE");
+
+        for bad in [
+            "NO_SUCH_COVERAGE",
+            "EU_BROADBAND_COVERAGE",
+            "IT_AGCOM_COVERAGE",
+            "",
+        ] {
+            let result = Cli::try_parse_from([
+                "network-coverage-import",
+                "--source",
+                bad,
+                "--format",
+                "csv",
+                "--file",
+                "/tmp/fr_stats.csv",
+                "--dataset-name",
+                "arcep-synthetic",
+            ]);
+            let error = result.expect_err("unsupported source must be rejected at parse");
+            let message = error.to_string();
+            assert!(
+                message.contains("source must be one of"),
+                "{bad}: {message}"
+            );
+        }
     }
 
     #[test]

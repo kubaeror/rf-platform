@@ -12,7 +12,8 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use worker_runtime::network_coverage::{
     CoverageFormat, CoverageImportOptions, CoverageStatRow, import_coverage,
-    parse_coverage_areas_geojson, parse_coverage_csv, parse_coverage_json,
+    import_coverage_with_source_bytes, parse_coverage_areas_geojson, parse_coverage_csv,
+    parse_coverage_json,
 };
 use worker_runtime::network_refs::ImportIssue;
 
@@ -398,7 +399,6 @@ fn csv_rejects_forbidden_pii_columns_without_echoing_values() {
         "raw_payload",
         "contact",
         "contact_email",
-        "name",
     ];
     for forbidden in forbidden_columns {
         let header = format!("{header_columns},{forbidden}\n");
@@ -415,6 +415,14 @@ fn csv_rejects_forbidden_pii_columns_without_echoing_values() {
         assert_no_secret_text(&message, &[&format!("SECRET-{forbidden}-VALUE")]);
         assert!(!message.contains(&format!("SECRET-{forbidden}-VALUE")));
     }
+
+    let generic_name = format!(
+        "{header_columns},name\nFR-SYN-0001,Testbourg,LAU,FTTH,COVERAGE_PCT,50,percent,2026-09-30,PREMISES,SECRET_NAME_VALUE\n"
+    );
+    let error = parse_coverage_csv(generic_name.as_bytes())
+        .expect_err("generic name column is outside the contract");
+    assert!(error.to_string().contains("unexpected_column"), "{error}");
+    assert_no_secret_text(&error.to_string(), &["SECRET_NAME_VALUE"]);
 
     let unit_name_ok =
         csv(&["FR-SYN-0001,Testbourg,LAU,FTTH,COVERAGE_PCT,50,percent,2026-09-30,PREMISES"]);
@@ -717,6 +725,48 @@ fn parses_areas_geojson_and_surfaces_invalid_geometry_safely() {
 }
 
 #[test]
+fn json_duplicate_keys_are_rejected_and_generic_area_name_is_ignored() {
+    let duplicate_row = br#"{"rows":[{"unit_code":"FR-SYN-0001","unit_code":"FR-SYN-0002","unit_name":"Testbourg","level":"LAU","technology":"FTTH","metric":"COVERAGE_PCT","value":50,"unit":"percent","period_date":"2026-09-30"}]}"#;
+    let error = parse_coverage_json(duplicate_row).expect_err("duplicate row key");
+    assert!(error.to_string().contains("duplicate_field"), "{error}");
+    assert_no_secret_text(&error.to_string(), &["FR-SYN-0002"]);
+
+    let duplicate_root = br#"{"rows":[],"rows":[]}"#;
+    let error = parse_coverage_json(duplicate_root).expect_err("duplicate root key");
+    assert!(error.to_string().contains("duplicate_field"), "{error}");
+
+    let duplicate_area = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"unit_code":"FR-SYN-0001","unit_code":"FR-SYN-0002","unit_name":"Testbourg","level":"LAU"},"geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,1],[0,0]]]}}]}"#;
+    let error = parse_coverage_areas_geojson(duplicate_area).expect_err("duplicate area key");
+    assert!(error.to_string().contains("duplicate_field"), "{error}");
+    assert_no_secret_text(&error.to_string(), &["FR-SYN-0002"]);
+
+    let named_area = json!({
+        "type": "FeatureCollection",
+        "features": [{
+            "type": "Feature",
+            "properties": {
+                "unit_code": "FR-SYN-0001",
+                "unit_name": "Testbourg",
+                "level": "LAU",
+                "name": "SECRET_BOUNDARY_NAME"
+            },
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]
+            }
+        }]
+    });
+    let areas = parse_coverage_areas_geojson(&serde_json::to_vec(&named_area).unwrap())
+        .expect("generic feature name property is ignored, not stored");
+    assert_eq!(areas.len(), 1);
+    assert_eq!(areas[0].0, "FR-SYN-0001");
+    assert_no_secret_text(
+        &serde_json::to_string(&areas).unwrap(),
+        &["SECRET_BOUNDARY_NAME"],
+    );
+}
+
+#[test]
 fn cli_help_and_db_free_dry_run_validate_without_database() {
     let binary = env!("CARGO_BIN_EXE_network-coverage-import");
     let version = std::process::Command::new(binary)
@@ -881,6 +931,124 @@ fn cli_help_and_db_free_dry_run_validate_without_database() {
         String::from_utf8_lossy(&empty_dataset.stderr).contains("dataset_name must not be empty")
     );
 
+    let trimmed_source = std::process::Command::new(binary)
+        .args([
+            "--source",
+            " arcep_coverage ",
+            "--format",
+            "csv",
+            "--file",
+            fixture_path("fr_stats.csv").to_str().unwrap(),
+            "--dataset-name",
+            "trimmed-source",
+            "--dry-run",
+        ])
+        .env_remove("DATABASE_URL")
+        .output()
+        .unwrap();
+    assert!(
+        trimmed_source.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&trimmed_source.stderr)
+    );
+    let trimmed_summary: Value = serde_json::from_slice(&trimmed_source.stdout).unwrap();
+    assert_eq!(trimmed_summary["accepted"], 4);
+
+    for bad_source in [
+        "NO_SUCH_COVERAGE",
+        "EU_BROADBAND_COVERAGE",
+        "IT_AGCOM_COVERAGE",
+        "",
+    ] {
+        let unsupported = std::process::Command::new(binary)
+            .args([
+                "--source",
+                bad_source,
+                "--format",
+                "csv",
+                "--file",
+                fixture_path("fr_stats.csv").to_str().unwrap(),
+                "--dataset-name",
+                "unsupported-source",
+                "--dry-run",
+            ])
+            .env_remove("DATABASE_URL")
+            .output()
+            .unwrap();
+        assert_eq!(unsupported.status.code(), Some(1), "{bad_source}");
+        assert!(unsupported.stdout.is_empty(), "{bad_source}");
+        let stderr = String::from_utf8_lossy(&unsupported.stderr);
+        assert!(stderr.contains("source must be one of"), "{stderr}");
+    }
+
+    let duplicate_path = dir.path().join("duplicate.csv");
+    std::fs::write(
+        &duplicate_path,
+        "unit_code,unit_name,level,technology,metric,value,unit,period_date,geography_type\n\
+FR-SYN-0001,Testbourg,LAU,FTTH,COVERAGE_PCT,50,percent,2026-09-30,PREMISES\n\
+FR-SYN-0002,Testbourg Nord,LAU,FTTH,MAX_DOWNLOAD_MBPS,300,Mbps,2026-09-30,PREMISES\n\
+FR-SYN-0001,Testbourg,LAU,FTTH,COVERAGE_PCT,50,percent,2026-09-30,PREMISES\n",
+    )
+    .unwrap();
+    let duplicate_dry = std::process::Command::new(binary)
+        .args([
+            "--source",
+            "ARCEP_COVERAGE",
+            "--format",
+            "csv",
+            "--file",
+            duplicate_path.to_str().unwrap(),
+            "--dataset-name",
+            "duplicate-dry",
+            "--dry-run",
+        ])
+        .env_remove("DATABASE_URL")
+        .output()
+        .unwrap();
+    assert!(
+        duplicate_dry.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&duplicate_dry.stderr)
+    );
+    let duplicate_summary: Value = serde_json::from_slice(&duplicate_dry.stdout).unwrap();
+    assert_eq!(duplicate_summary["accepted"], 2);
+    assert_eq!(duplicate_summary["skipped"], 1);
+    assert_eq!(duplicate_summary["rejected"], 0);
+
+    let mixed_path = dir.path().join("mixed.csv");
+    std::fs::write(
+        &mixed_path,
+        "unit_code,unit_name,level,technology,metric,value,unit,period_date,geography_type\n\
+FR-SYN-0001,Testbourg,LAU,FTTH,COVERAGE_PCT,50,percent,2026-09-30,PREMISES\n\
+FR-SYN-0002,Testbourg Nord,REGION,FTTH,COVERAGE_PCT,50,percent,2026-09-30,PREMISES\n",
+    )
+    .unwrap();
+    let mixed_dry = std::process::Command::new(binary)
+        .args([
+            "--source",
+            "ARCEP_COVERAGE",
+            "--format",
+            "csv",
+            "--file",
+            mixed_path.to_str().unwrap(),
+            "--dataset-name",
+            "mixed-dry",
+            "--dry-run",
+        ])
+        .env_remove("DATABASE_URL")
+        .output()
+        .unwrap();
+    assert!(
+        mixed_dry.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&mixed_dry.stderr)
+    );
+    let mixed_summary: Value = serde_json::from_slice(&mixed_dry.stdout).unwrap();
+    assert_eq!(mixed_summary["accepted"], 1);
+    assert_eq!(mixed_summary["rejected"], 1);
+    assert_eq!(mixed_summary["skipped"], 0);
+    assert_eq!(mixed_summary["errors"][0]["code"], "invalid_level");
+
     for args in [
         vec![
             "--source",
@@ -974,7 +1142,7 @@ async fn imports_all_four_reference_packs_with_geometry_audit_and_no_other_table
             Some("2026-Q3-synthetic"),
             false,
         );
-        let summary = import_coverage(&pool, options, &rows, &areas)
+        let summary = import_coverage_with_source_bytes(&pool, options, &rows, &areas, &bytes)
             .await
             .unwrap_or_else(|error| panic!("{source_key} import failed: {error}"));
         assert_eq!(summary.accepted, row_count, "{source_key}");
@@ -1122,7 +1290,7 @@ async fn upsert_soft_delete_idempotence_and_duplicates_scoped_to_own_source(pool
     let fr_bytes = fixture("fr_stats.csv");
     let (fr_rows, issues) = parse_coverage_csv(&fr_bytes).unwrap();
     assert!(issues.is_empty());
-    let summary = import_coverage(
+    let summary = import_coverage_with_source_bytes(
         &pool,
         coverage_options(
             "ARCEP_COVERAGE",
@@ -1134,6 +1302,7 @@ async fn upsert_soft_delete_idempotence_and_duplicates_scoped_to_own_source(pool
         ),
         &fr_rows,
         &[],
+        &fr_bytes,
     )
     .await
     .expect("first ARCEP import");
@@ -1143,7 +1312,7 @@ async fn upsert_soft_delete_idempotence_and_duplicates_scoped_to_own_source(pool
     let uk_bytes = fixture("uk_stats.csv");
     let (uk_rows, issues) = parse_coverage_csv(&uk_bytes).unwrap();
     assert!(issues.is_empty());
-    let uk_summary = import_coverage(
+    let uk_summary = import_coverage_with_source_bytes(
         &pool,
         coverage_options(
             "OFCOM_CONNECTED_NATIONS",
@@ -1155,6 +1324,7 @@ async fn upsert_soft_delete_idempotence_and_duplicates_scoped_to_own_source(pool
         ),
         &uk_rows,
         &[],
+        &uk_bytes,
     )
     .await
     .expect("OFCOM import");
@@ -1208,7 +1378,8 @@ async fn upsert_soft_delete_idempotence_and_duplicates_scoped_to_own_source(pool
             "PREMISES",
         ),
     ];
-    let second_summary = import_coverage(
+    let second_bytes = serde_json::to_vec(&second_rows).unwrap();
+    let second_summary = import_coverage_with_source_bytes(
         &pool,
         coverage_options(
             "ARCEP_COVERAGE",
@@ -1220,6 +1391,7 @@ async fn upsert_soft_delete_idempotence_and_duplicates_scoped_to_own_source(pool
         ),
         &second_rows,
         &[],
+        &second_bytes,
     )
     .await
     .expect("second ARCEP import");
@@ -1289,7 +1461,7 @@ async fn upsert_soft_delete_idempotence_and_duplicates_scoped_to_own_source(pool
     .unwrap();
     assert_eq!(uk_fetched_after, uk_fetched_at);
 
-    let third_summary = import_coverage(
+    let third_summary = import_coverage_with_source_bytes(
         &pool,
         coverage_options(
             "ARCEP_COVERAGE",
@@ -1301,6 +1473,7 @@ async fn upsert_soft_delete_idempotence_and_duplicates_scoped_to_own_source(pool
         ),
         &second_rows,
         &[],
+        &second_bytes,
     )
     .await
     .expect("idempotent ARCEP re-import");
@@ -1316,7 +1489,7 @@ FR-SYN-0003,Testbourg Sud,LAU,FTTH,PREMISES_TOTAL,2600,premises,2026-09-30,PREMI
     let (dup_rows, issues) = parse_coverage_csv(duplicate_csv).expect("duplicate csv");
     assert!(issues.is_empty());
     assert_eq!(dup_rows.len(), 3);
-    let dup_summary = import_coverage(
+    let dup_summary = import_coverage_with_source_bytes(
         &pool,
         coverage_options(
             "ARCEP_COVERAGE",
@@ -1328,6 +1501,7 @@ FR-SYN-0003,Testbourg Sud,LAU,FTTH,PREMISES_TOTAL,2600,premises,2026-09-30,PREMI
         ),
         &dup_rows,
         &[],
+        duplicate_csv,
     )
     .await
     .expect("duplicate rows import");
@@ -1442,7 +1616,28 @@ async fn source_gate_blocks_writes_but_allows_dry_run_without_any_writes(pool: P
         "{missing_dry}"
     );
 
-    let empty_name = import_coverage(
+    let missing_bytes = import_coverage(
+        &pool,
+        coverage_options(
+            "ARCEP_COVERAGE",
+            CoverageFormat::Csv,
+            None,
+            "missing-bytes",
+            None,
+            false,
+        ),
+        &rows,
+        &areas,
+    )
+    .await
+    .expect_err("plain library write must require explicit source bytes");
+    assert!(
+        missing_bytes.to_string().contains("source bytes required"),
+        "{missing_bytes}"
+    );
+    assert_eq!(coverage_counts(&pool).await, [0, 0, 0]);
+
+    let empty_name = import_coverage_with_source_bytes(
         &pool,
         coverage_options(
             "ARCEP_COVERAGE",
@@ -1454,6 +1649,7 @@ async fn source_gate_blocks_writes_but_allows_dry_run_without_any_writes(pool: P
         ),
         &rows,
         &areas,
+        &fr_bytes,
     )
     .await
     .expect_err("empty dataset name");
@@ -1464,7 +1660,7 @@ async fn source_gate_blocks_writes_but_allows_dry_run_without_any_writes(pool: P
         "{empty_name}"
     );
 
-    let empty_rows = import_coverage(
+    let empty_rows = import_coverage_with_source_bytes(
         &pool,
         coverage_options(
             "ARCEP_COVERAGE",
@@ -1476,6 +1672,7 @@ async fn source_gate_blocks_writes_but_allows_dry_run_without_any_writes(pool: P
         ),
         &[],
         &[],
+        &fr_bytes,
     )
     .await
     .expect_err("empty rows");
@@ -1509,8 +1706,31 @@ async fn source_gate_blocks_writes_but_allows_dry_run_without_any_writes(pool: P
     .expect("dry-run returns rejected issues");
     assert_eq!(invalid_dry.accepted, 0);
     assert_eq!(invalid_dry.rejected, 1);
+    assert_eq!(invalid_dry.skipped, 0);
     assert_eq!(codes(&invalid_dry.errors), vec!["invalid_level"]);
-    let invalid_write = import_coverage(
+
+    let mixed_dry = import_coverage(
+        &pool,
+        coverage_options(
+            "ARCEP_COVERAGE",
+            CoverageFormat::Json,
+            None,
+            "mixed-dry",
+            None,
+            true,
+        ),
+        &[rows[0].clone(), invalid_row.clone(), rows[0].clone()],
+        &[],
+    )
+    .await
+    .expect("mixed dry-run returns accepted and rejected counts");
+    assert_eq!(mixed_dry.accepted, 1);
+    assert_eq!(mixed_dry.rejected, 1);
+    assert_eq!(mixed_dry.skipped, 1);
+    assert_eq!(codes(&mixed_dry.errors), vec!["invalid_level"]);
+    assert_eq!(coverage_counts(&pool).await, [0, 0, 0]);
+
+    let invalid_write = import_coverage_with_source_bytes(
         &pool,
         coverage_options(
             "ARCEP_COVERAGE",
@@ -1522,6 +1742,7 @@ async fn source_gate_blocks_writes_but_allows_dry_run_without_any_writes(pool: P
         ),
         &[invalid_row],
         &[],
+        &fr_bytes,
     )
     .await
     .expect_err("invalid row write rejected");
@@ -1532,11 +1753,12 @@ async fn source_gate_blocks_writes_but_allows_dry_run_without_any_writes(pool: P
     assert_eq!(coverage_counts(&pool).await, [0, 0, 0]);
 
     for key in ["EU_BROADBAND_COVERAGE", "IT_AGCOM_COVERAGE"] {
-        let error = import_coverage(
+        let error = import_coverage_with_source_bytes(
             &pool,
             coverage_options(key, CoverageFormat::Csv, None, "blocked", None, false),
             &rows,
             &areas,
+            &fr_bytes,
         )
         .await
         .expect_err("seeded pending/disabled source blocked");
@@ -1558,7 +1780,7 @@ async fn source_gate_blocks_writes_but_allows_dry_run_without_any_writes(pool: P
     .execute(&pool)
     .await
     .unwrap();
-    let pending_synthetic = import_coverage(
+    let pending_synthetic = import_coverage_with_source_bytes(
         &pool,
         coverage_options(
             "SYNTHETIC_PENDING_COVERAGE",
@@ -1570,6 +1792,7 @@ async fn source_gate_blocks_writes_but_allows_dry_run_without_any_writes(pool: P
         ),
         &rows,
         &areas,
+        &fr_bytes,
     )
     .await
     .expect_err("synthetic pending source blocked");
@@ -1583,7 +1806,7 @@ async fn source_gate_blocks_writes_but_allows_dry_run_without_any_writes(pool: P
         .execute(&pool)
         .await
         .unwrap();
-    let disabled = import_coverage(
+    let disabled = import_coverage_with_source_bytes(
         &pool,
         coverage_options(
             "ARCEP_COVERAGE",
@@ -1595,6 +1818,7 @@ async fn source_gate_blocks_writes_but_allows_dry_run_without_any_writes(pool: P
         ),
         &rows,
         &areas,
+        &fr_bytes,
     )
     .await
     .expect_err("disabled ARCEP blocked");
@@ -1620,7 +1844,7 @@ async fn source_gate_blocks_writes_but_allows_dry_run_without_any_writes(pool: P
     .execute(&pool)
     .await
     .unwrap();
-    let consent_pending = import_coverage(
+    let consent_pending = import_coverage_with_source_bytes(
         &pool,
         coverage_options(
             "SYNTHETIC_CONSENT_COVERAGE",
@@ -1632,6 +1856,7 @@ async fn source_gate_blocks_writes_but_allows_dry_run_without_any_writes(pool: P
         ),
         &rows,
         &areas,
+        &fr_bytes,
     )
     .await
     .expect_err("consent-required pending source blocked");
@@ -1650,7 +1875,7 @@ async fn source_gate_blocks_writes_but_allows_dry_run_without_any_writes(pool: P
     .execute(&pool)
     .await
     .unwrap();
-    let consent_ok = import_coverage(
+    let consent_ok = import_coverage_with_source_bytes(
         &pool,
         coverage_options(
             "ARCEP_COVERAGE",
@@ -1662,6 +1887,7 @@ async fn source_gate_blocks_writes_but_allows_dry_run_without_any_writes(pool: P
         ),
         &rows,
         &areas,
+        &fr_bytes,
     )
     .await
     .expect("recorded consent allows write");
@@ -1675,7 +1901,8 @@ async fn source_gate_blocks_writes_but_allows_dry_run_without_any_writes(pool: P
 #[ignore]
 async fn invalid_geometry_returns_invalid_geometry_and_rolls_back_without_writes(pool: PgPool) {
     let unrelated_before = unrelated_counts(&pool).await;
-    let (rows, issues) = parse_coverage_csv(&fixture("fr_stats.csv")).unwrap();
+    let fr_bytes = fixture("fr_stats.csv");
+    let (rows, issues) = parse_coverage_csv(&fr_bytes).unwrap();
     assert!(issues.is_empty());
     let areas = parse_coverage_areas_geojson(&fixture("areas.geojson")).unwrap();
 
@@ -1687,7 +1914,7 @@ async fn invalid_geometry_returns_invalid_geometry_and_rolls_back_without_writes
     ] {
         let mut bad_areas = areas.clone();
         bad_areas[0].3 = bad_geometry.to_string();
-        let error = import_coverage(
+        let error = import_coverage_with_source_bytes(
             &pool,
             coverage_options(
                 "ARCEP_COVERAGE",
@@ -1699,6 +1926,7 @@ async fn invalid_geometry_returns_invalid_geometry_and_rolls_back_without_writes
             ),
             &rows,
             &bad_areas,
+            &fr_bytes,
         )
         .await
         .expect_err("invalid geometry must fail");
@@ -1735,6 +1963,129 @@ async fn invalid_geometry_returns_invalid_geometry_and_rolls_back_without_writes
         "{dry_error}"
     );
     assert_eq!(coverage_counts(&pool).await, [0, 0, 0]);
+    assert_eq!(unrelated_counts(&pool).await, unrelated_before);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn explicit_source_bytes_hash_exact_for_identical_rows_and_transformations(pool: PgPool) {
+    let unrelated_before = unrelated_counts(&pool).await;
+    let csv_lf =
+        b"unit_code,unit_name,level,technology,metric,value,unit,period_date,geography_type\n\
+FR-SYN-0001,Testbourg,LAU,FTTH,COVERAGE_PCT,50,percent,2026-09-30,PREMISES\n\
+FR-SYN-0002,Testbourg Nord,LAU,FTTH,MAX_DOWNLOAD_MBPS,300,Mbps,2026-09-30,PREMISES\n";
+    let csv_crlf =
+        b"unit_code,unit_name,level,technology,metric,value,unit,period_date,geography_type\r\n\
+FR-SYN-0001,Testbourg,LAU,FTTH,COVERAGE_PCT,50,percent,2026-09-30,PREMISES\r\n\
+FR-SYN-0002,Testbourg Nord,LAU,FTTH,MAX_DOWNLOAD_MBPS,300,Mbps,2026-09-30,PREMISES\r\n";
+    let lf_hash = sha256_hex(csv_lf);
+    let crlf_hash = sha256_hex(csv_crlf);
+    assert_ne!(lf_hash, crlf_hash);
+
+    let (rows_lf, issues_lf) = parse_coverage_csv(csv_lf).unwrap();
+    let (rows_crlf, issues_crlf) = parse_coverage_csv(csv_crlf).unwrap();
+    assert!(issues_lf.is_empty() && issues_crlf.is_empty());
+    assert_eq!(rows_lf, rows_crlf, "distinct bytes parse to identical rows");
+
+    let dry = import_coverage(
+        &pool,
+        coverage_options(
+            "ARCEP_COVERAGE",
+            CoverageFormat::Csv,
+            None,
+            "dry-state",
+            None,
+            true,
+        ),
+        &rows_lf,
+        &[],
+    )
+    .await
+    .expect("dry-run does not consume or leak hash state");
+    assert_eq!(dry.accepted, 2);
+    assert_eq!(coverage_counts(&pool).await, [0, 0, 0]);
+
+    let first = import_coverage_with_source_bytes(
+        &pool,
+        coverage_options(
+            "ARCEP_COVERAGE",
+            CoverageFormat::Csv,
+            None,
+            "bytes-lf",
+            None,
+            false,
+        ),
+        &rows_lf,
+        &[],
+        csv_lf,
+    )
+    .await
+    .expect("import LF bytes");
+    assert_eq!(first.accepted, 2);
+
+    let second = import_coverage_with_source_bytes(
+        &pool,
+        coverage_options(
+            "ARCEP_COVERAGE",
+            CoverageFormat::Csv,
+            None,
+            "bytes-crlf-identical-rows",
+            None,
+            false,
+        ),
+        &rows_crlf,
+        &[],
+        csv_crlf,
+    )
+    .await
+    .expect("import CRLF bytes with identical parsed rows");
+    assert_eq!(second.accepted, 2);
+
+    let mut transformed = rows_lf.clone();
+    transformed.reverse();
+    transformed[0].unit_name = "Transformed Synthetic Name".to_string();
+    let third = import_coverage_with_source_bytes(
+        &pool,
+        coverage_options(
+            "ARCEP_COVERAGE",
+            CoverageFormat::Csv,
+            None,
+            "bytes-transformed-rows",
+            None,
+            false,
+        ),
+        &transformed,
+        &[],
+        csv_lf,
+    )
+    .await
+    .expect("import transformed rows with explicit source bytes");
+    assert_eq!(third.accepted, 2);
+
+    for (dataset_name, expected_hash) in [
+        ("bytes-lf", lf_hash.as_str()),
+        ("bytes-crlf-identical-rows", crlf_hash.as_str()),
+        ("bytes-transformed-rows", lf_hash.as_str()),
+    ] {
+        let hash: String = sqlx::query_scalar(
+            "SELECT file_sha256::text FROM network_import_runs
+             WHERE source_key = 'ARCEP_COVERAGE' AND dataset_name = $1",
+        )
+        .bind(dataset_name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(hash, expected_hash, "{dataset_name} file_sha256");
+    }
+    let distinct_hashes: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT file_sha256::text FROM network_import_runs
+         WHERE source_key = 'ARCEP_COVERAGE' ORDER BY file_sha256::text",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(distinct_hashes.len(), 2);
+    assert_eq!(coverage_counts(&pool).await, [2, 2, 3]);
     assert_eq!(unrelated_counts(&pool).await, unrelated_before);
 }
 
@@ -1810,13 +2161,13 @@ async fn cli_with_database_imports_gates_and_surfaces_safe_errors(pool: PgPool) 
     let dry = std::process::Command::new(binary)
         .args([
             "--source",
-            "EU_BROADBAND_COVERAGE",
+            "ARCEP_COVERAGE",
             "--format",
             "csv",
             "--file",
             fr_path.to_str().unwrap(),
             "--dataset-name",
-            "cli-dry-pending",
+            "cli-dry-approved",
             "--dry-run",
         ])
         .env("DATABASE_URL", &database_url)
@@ -1831,14 +2182,18 @@ async fn cli_with_database_imports_gates_and_surfaces_safe_errors(pool: PgPool) 
     assert_eq!(dry_summary["accepted"], 4);
     assert_eq!(coverage_counts(&pool).await, [2, 4, 1]);
 
+    sqlx::query("UPDATE source_catalog SET enabled = false WHERE key = 'RTR_BROADBAND_ATLAS'")
+        .execute(&pool)
+        .await
+        .unwrap();
     let disabled = std::process::Command::new(binary)
         .args([
             "--source",
-            "IT_AGCOM_COVERAGE",
+            "RTR_BROADBAND_ATLAS",
             "--format",
             "csv",
             "--file",
-            fr_path.to_str().unwrap(),
+            fixture_path("at_stats.csv").to_str().unwrap(),
             "--dataset-name",
             "cli-disabled",
         ])
@@ -1849,10 +2204,14 @@ async fn cli_with_database_imports_gates_and_surfaces_safe_errors(pool: PgPool) 
     assert!(disabled.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&disabled.stderr);
     assert!(
-        stderr.contains("source gate blocked: IT_AGCOM_COVERAGE"),
+        stderr.contains("source gate blocked: RTR_BROADBAND_ATLAS"),
         "{stderr}"
     );
     assert_eq!(coverage_counts(&pool).await, [2, 4, 1]);
+    sqlx::query("UPDATE source_catalog SET enabled = true WHERE key = 'RTR_BROADBAND_ATLAS'")
+        .execute(&pool)
+        .await
+        .unwrap();
 
     let missing_dry = std::process::Command::new(binary)
         .args([
@@ -1870,13 +2229,46 @@ async fn cli_with_database_imports_gates_and_surfaces_safe_errors(pool: PgPool) 
         .output()
         .unwrap();
     assert_eq!(missing_dry.status.code(), Some(1));
+    assert!(missing_dry.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&missing_dry.stderr);
-    assert!(
-        stderr.contains("source not found: NO_SUCH_COVERAGE"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("source must be one of"), "{stderr}");
 
     let dir = tempfile::tempdir().unwrap();
+    let duplicate_path = dir.path().join("duplicate.csv");
+    std::fs::write(
+        &duplicate_path,
+        "unit_code,unit_name,level,technology,metric,value,unit,period_date,geography_type\n\
+FR-SYN-0001,Testbourg,LAU,FTTH,COVERAGE_PCT,50,percent,2026-09-30,PREMISES\n\
+FR-SYN-0002,Testbourg Nord,LAU,FTTH,MAX_DOWNLOAD_MBPS,300,Mbps,2026-09-30,PREMISES\n\
+FR-SYN-0001,Testbourg,LAU,FTTH,COVERAGE_PCT,50,percent,2026-09-30,PREMISES\n",
+    )
+    .unwrap();
+    let duplicate_dry = std::process::Command::new(binary)
+        .args([
+            "--source",
+            "ARCEP_COVERAGE",
+            "--format",
+            "csv",
+            "--file",
+            duplicate_path.to_str().unwrap(),
+            "--dataset-name",
+            "cli-duplicate-dry",
+            "--dry-run",
+        ])
+        .env("DATABASE_URL", &database_url)
+        .output()
+        .unwrap();
+    assert!(
+        duplicate_dry.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&duplicate_dry.stderr)
+    );
+    let duplicate_summary: Value = serde_json::from_slice(&duplicate_dry.stdout).unwrap();
+    assert_eq!(duplicate_summary["accepted"], 2);
+    assert_eq!(duplicate_summary["skipped"], 1);
+    assert_eq!(duplicate_summary["rejected"], 0);
+    assert_eq!(coverage_counts(&pool).await, [2, 4, 1]);
+
     let forbidden_path = dir.path().join("forbidden.csv");
     std::fs::write(
         &forbidden_path,

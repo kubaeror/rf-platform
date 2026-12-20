@@ -67,6 +67,35 @@ const RESTORED_PENDING_CONSENT: &[&str] = &[
     "FACILITY_ENERGY_PUBLIC",
 ];
 
+type FullColumnRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<i32>,
+    Option<i32>,
+    Option<i32>,
+);
+
+fn expected_column(
+    name: &'static str,
+    data_type: &'static str,
+    udt_name: &'static str,
+    is_nullable: &'static str,
+    numeric: (Option<i32>, Option<i32>),
+    max_length: Option<i32>,
+) -> FullColumnRow {
+    (
+        name.to_string(),
+        data_type.to_string(),
+        udt_name.to_string(),
+        is_nullable.to_string(),
+        numeric.0,
+        numeric.1,
+        max_length,
+    )
+}
+
 fn constraint_of(error: &sqlx::Error) -> Option<&str> {
     error.as_database_error().and_then(|db| db.constraint())
 }
@@ -206,50 +235,119 @@ async fn coverage_tables_have_exact_columns_indexes_triggers_and_no_pii_or_raste
         );
     }
 
-    type ColumnTypeRow = (String, String, String, Option<i32>, Option<i32>);
-    let stat_columns: Vec<ColumnTypeRow> = sqlx::query_as(
-        "SELECT column_name, data_type, udt_name, numeric_precision, numeric_scale
-         FROM information_schema.columns
-         WHERE table_schema = 'public' AND table_name = 'network_coverage_stats'
-           AND column_name IN ('value', 'period_date', 'unit', 'geography_type')
-         ORDER BY column_name",
-    )
-    .fetch_all(&pool)
-    .await
-    .expect("inspect stat column types");
-    assert_eq!(
-        stat_columns,
-        vec![
-            (
-                "geography_type".to_string(),
-                "text".to_string(),
-                "text".to_string(),
-                None,
-                None
-            ),
-            (
-                "period_date".to_string(),
-                "date".to_string(),
-                "date".to_string(),
-                None,
-                None
-            ),
-            (
-                "unit".to_string(),
-                "text".to_string(),
-                "text".to_string(),
-                None,
-                None
-            ),
-            (
-                "value".to_string(),
-                "numeric".to_string(),
-                "numeric".to_string(),
-                Some(18),
-                Some(4)
-            ),
-        ]
-    );
+    let expected_full_columns = [
+        (
+            "network_coverage_units",
+            vec![
+                expected_column("id", "bigint", "int8", "NO", (Some(64), Some(0)), None),
+                expected_column("source_key", "text", "text", "NO", (None, None), None),
+                expected_column(
+                    "country_code",
+                    "character",
+                    "bpchar",
+                    "NO",
+                    (None, None),
+                    Some(2),
+                ),
+                expected_column("unit_code", "text", "text", "NO", (None, None), None),
+                expected_column("unit_name", "text", "text", "NO", (None, None), None),
+                expected_column("level", "text", "text", "NO", (None, None), None),
+                expected_column(
+                    "geom",
+                    "USER-DEFINED",
+                    "geometry",
+                    "YES",
+                    (None, None),
+                    None,
+                ),
+                expected_column(
+                    "fetched_at",
+                    "timestamp with time zone",
+                    "timestamptz",
+                    "NO",
+                    (None, None),
+                    None,
+                ),
+                expected_column("active", "boolean", "bool", "NO", (None, None), None),
+                expected_column(
+                    "created_at",
+                    "timestamp with time zone",
+                    "timestamptz",
+                    "NO",
+                    (None, None),
+                    None,
+                ),
+                expected_column(
+                    "updated_at",
+                    "timestamp with time zone",
+                    "timestamptz",
+                    "NO",
+                    (None, None),
+                    None,
+                ),
+            ],
+        ),
+        (
+            "network_coverage_stats",
+            vec![
+                expected_column("id", "bigint", "int8", "NO", (Some(64), Some(0)), None),
+                expected_column("unit_id", "bigint", "int8", "NO", (Some(64), Some(0)), None),
+                expected_column("source_key", "text", "text", "NO", (None, None), None),
+                expected_column("technology", "text", "text", "NO", (None, None), None),
+                expected_column("metric", "text", "text", "NO", (None, None), None),
+                expected_column(
+                    "value",
+                    "numeric",
+                    "numeric",
+                    "NO",
+                    (Some(18), Some(4)),
+                    None,
+                ),
+                expected_column("unit", "text", "text", "NO", (None, None), None),
+                expected_column("period_date", "date", "date", "NO", (None, None), None),
+                expected_column("geography_type", "text", "text", "NO", (None, None), None),
+                expected_column(
+                    "fetched_at",
+                    "timestamp with time zone",
+                    "timestamptz",
+                    "NO",
+                    (None, None),
+                    None,
+                ),
+                expected_column("active", "boolean", "bool", "NO", (None, None), None),
+                expected_column(
+                    "created_at",
+                    "timestamp with time zone",
+                    "timestamptz",
+                    "NO",
+                    (None, None),
+                    None,
+                ),
+                expected_column(
+                    "updated_at",
+                    "timestamp with time zone",
+                    "timestamptz",
+                    "NO",
+                    (None, None),
+                    None,
+                ),
+            ],
+        ),
+    ];
+    for (table, expected) in expected_full_columns {
+        let actual: Vec<FullColumnRow> = sqlx::query_as(
+            "SELECT column_name, data_type, udt_name, is_nullable,
+                    numeric_precision, numeric_scale, character_maximum_length
+             FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = $1
+             ORDER BY ordinal_position",
+        )
+        .bind(table)
+        .fetch_all(&pool)
+        .await
+        .unwrap_or_else(|error| panic!("inspect full column types for {table}: {error}"));
+        assert_eq!(actual, expected, "{table} full column types/nullability");
+    }
 
     let geojson_columns: Vec<(String, String, String, String, i32)> = sqlx::query_as(
         "SELECT f_table_name, f_geometry_column, type, srid::text,
