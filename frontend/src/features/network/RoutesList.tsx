@@ -79,7 +79,7 @@ export function RoutesList() {
       const parsed = Number(trimmed)
       if (
         Number.isSafeInteger(parsed) &&
-        parsed >= 1950 &&
+        parsed >= 2000 &&
         parsed <= 2100
       ) {
         writeSearch({ ...value, year: parsed, page: 1 })

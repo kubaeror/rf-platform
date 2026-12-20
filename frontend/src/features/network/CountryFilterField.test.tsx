@@ -58,4 +58,32 @@ describe('CountryFilterField', () => {
     expect(output).toHaveTextContent('DE')
     expect(input).toHaveValue('DE')
   })
+
+  it('shows inline validation for invalid partial input without committing it', async () => {
+    render(<CountryHarness initial={null} />)
+    const input = screen.getByLabelText('Kraj (ISO2)')
+    const output = screen.getByTestId('country-value')
+
+    fireEvent.change(input, { target: { value: 'P1' } })
+    await waitPastDebounce()
+
+    expect(
+      await screen.findByText('Podaj dwuliterowy kod kraju ISO2 (np. PL).'),
+    ).toBeInTheDocument()
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect(output).toHaveTextContent('')
+  })
+
+  it('clears the country value and draft with the clear affordance', async () => {
+    const user = userEvent.setup()
+    render(<CountryHarness initial="FR" />)
+    const input = screen.getByLabelText('Kraj (ISO2)')
+    const output = screen.getByTestId('country-value')
+
+    await user.click(
+      screen.getByRole('button', { name: 'Wyczyść filtr kraju' }),
+    )
+    await waitFor(() => expect(input).toHaveValue(''))
+    expect(output).toHaveTextContent('')
+  })
 })

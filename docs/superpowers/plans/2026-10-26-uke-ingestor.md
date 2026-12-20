@@ -469,8 +469,16 @@ git commit -m "feat: scaffold uke ingestor crate"
 - Test: `backend/crates/uke-ingestor/tests/s3.rs`
 - Fixture: `backend/crates/uke-ingestor/tests/fixtures/dane/resources.json`
 
+> **Closure note (updated):** public uncached `HttpClient::get_bytes(&str)` and
+> `HttpClient::get_text(&str)` were removed in closure. All HTTP now uses the
+> cache-aware `get_cached_bytes`/`get_cached_bytes_force` flow with `with_pool`,
+> `commit_cached_success`, `record_processing_error`, and `record_cache_error`;
+> see [`worker-http-cache.md`](../../runbooks/worker-http-cache.md). The Task 3
+> implementation bullets below are historical and must not reintroduce those
+> public uncached helpers.
+
 **Interfaces:**
-- `HttpClient::new(&Config)`, `get_bytes(&str) -> Result<Bytes>`, `get_text(&str) -> Result<String>`.
+- `HttpClient::new(&Config)`; public uncached `get_bytes`/`get_text` were removed in closure (see closure note above).
 - `DaneClient::discover(source: Source, cutoff: NaiveDate, snapshot: Option<NaiveDate>) -> Result<Vec<Snapshot>>`; `Source::dane_dataset_id()` returns `1070`, `1066`, `940`, `723`, `994`, `1051`, or `1075`.
 - `RawStore::from_config(&Config)`, `put_raw(&Snapshot, Bytes) -> Result<String>`, `get_raw(&str) -> Result<Bytes>`, `put_manifest(...)`.
 - `RawArchive { snapshot, bytes, sha256, files: Vec<RawFile> }`, `RawFile { name, bytes }`, `RawArchive::from_bytes(&Snapshot, Bytes)`; `extract_zip` and `single_file`.
@@ -500,7 +508,7 @@ Expected: compile errors.
 
 - [ ] **Step 3: Implement**
 
-- `HttpClient`: `reqwest::Client::builder().user_agent(...).timeout(...).build()`; `get_bytes` retries `max_retries` with 1s/2s/4s backoff; non-success status → `IngestError::Http` with status/url; `get_text` decodes UTF-8 (dane.gov.pl/PLK HTML) and falls back to `encoding_rs` if needed.
+- `HttpClient` (historical; public uncached `get_bytes`/`get_text` were removed in closure — see closure note above): `reqwest::Client::builder().user_agent(...).timeout(...).build()`; request helper retries `max_retries` with 1s/2s/4s backoff; non-success status → `IngestError::Http` with status/url; text decoding (dane.gov.pl/PLK HTML) uses UTF-8 and falls back to `encoding_rs` if needed.
 - `DaneClient`: GET the resources endpoint with `per_page=100`; deserialize JSON:API; filter `data_date >= cutoff`; if `snapshot` is set, require exact date; choose the resource with max `(data_date, id_numeric)`; choose the first file with a `download_url`; because the dane.gov.pl download URL ends in `/file`, derive `filename = format!("{dataset_id}-{resource_id}.{format}")` (default `zip`); return one `Snapshot` with `license = "CC BY 4.0"`.
 - `RawStore`: `AmazonS3Builder::new().with_bucket_name(...).with_region(...).with_access_key_id(...).with_secret_access_key(...).with_endpoint(...).with_allow_http(endpoint.starts_with("http://")).build()`; wrap in `Arc<dyn ObjectStore>`. Key uses `Source::as_str`, dataset id, date, sha, sanitized filename. Manifest is a JSON object.
 - `RawArchive`: compute SHA-256; if ZIP, `zip::ZipArchive` and collect entries in name order; if not ZIP, one `RawFile` with the snapshot filename. Reject empty archives.

@@ -96,7 +96,7 @@ export const NETWORK_ATTRIBUTION_ANNEX = {
     'Eurostat/GISCO · © EuroGeographics for the administrative boundaries — Eurostat/GISCO, użycie niekomercyjne/badawcze (zaakceptowane 2026-12-18); dane granic administracyjnych.',
     'PeeringDB · Acceptable Use Policy: użycie badawcze/niekomercyjne, bez bulk pass-on — atrybucja PeeringDB (https://www.peeringdb.com/aup).',
     'Wikidata · CC0 1.0 — opcjonalne metadane miast (bez osób fizycznych, kontaktów i notatek).',
-    'Deklarowana pojemność portów IXP (PeeringDB, samodzielnie zgłaszana) — nie jest zmierzonym ruchem ani pojemnością tras backbone.',
+    'Deklarowana pojemność portów IXP (PeeringDB / PCH IXP Directory, samodzielnie zgłaszana) — nie jest zmierzonym ruchem ani pojemnością tras backbone.',
     'OpenCelliD · CC BY-SA 4.0 — istniejący opcjonalny kontekst komórkowy poza warstwą sieciową (bez mieszania z UKE/pokryciem).',
   ],
 } as const
@@ -122,7 +122,7 @@ export const WAVE7_ATTRIBUTION_ANNEX = {
     'EMODnet Human Activities · CC BY 4.0 — This data was downloaded from the EMODnet Portal (https://emodnet.ec.europa.eu/en/), originator per layer; kable i istniejące warstwy morskie.',
     'OpenStreetMap · ODbL 1.0 — © OpenStreetMap contributors; trasy/kable/landingi tylko z allowlisty tagów, bez contact:* i osób.',
     'Wikidata · CC0 1.0 — opcjonalne metadane tras/landingów, bez osób i kontaktów.',
-    'PeeringDB · AUP — użycie badawcze/niekomercyjne, bez bulk pass-on; deklarowana pojemność portów IXP jest self-reported, nie zmierzonym ruchem/backbone.',
+    'PeeringDB · AUP — użycie badawcze/niekomercyjne, bez bulk pass-on; deklarowana pojemność portów IXP (PeeringDB / PCH IXP Directory) jest self-reported, nie zmierzonym ruchem/backbone.',
     'OPENCELLID · CC BY-SA 4.0 — istniejący approved+enabled opcjonalny kontekst komórkowy z notą jakościową/share-alike (crowdsourced/estymowane lokalizacje); nie regulator/5G, nie mieszać z UKE/pokryciem.',
     'Przywrócone źródła badawcze (m.in. IT AGCOM CC BY 4.0, OSPAR ODIMS CC0/OAP CC BY 4.0, ICES CC BY 4.0, UNEP-MAP Decision IG.25/10, Global Energy Monitor CC BY 4.0 + rekordy TZ CC BY-NC 4.0, FCC public domain USA, GreenCalculus CC BY 4.0, EDF DC benchmarks Licence Ouverte 2.0, ENTSO-E free-list CC BY 4.0, Marine Regions CC BY 4.0, Natural Earth public domain) — wszystkie jako seedy disabled/pending, bez danych, workerów i importów.',
   ],
@@ -176,7 +176,7 @@ export const ABOUT_METHODOLOGY: readonly {
   {
     id: 'network-bandwidth',
     title: 'Cztery rozdzielone pojęcia przepustowości',
-    body: 'Deklarowana pojemność portów IXP (PeeringDB, self-reported), krajowa przepustowość ITU/World Bank (roczna), zmierzona wydajność last-mile (M-Lab CC0, Ookla CC BY-NC-SA 4.0, ≥100 próbek) i deklarowana przepustowość tras (capacity_gbps/fiber_pairs tylko z pól źródłowych) to osobne metryki — nie mieszamy ich, nie sumujemy ani nie uzupełniamy brakujących. Brak danych pokazujemy jako „Brak danych”, nigdy nie fabrykujemy długości, pojemności, opóźnień ani lokalizacji.',
+    body: 'Deklarowana pojemność portów IXP (PeeringDB / PCH IXP Directory, self-reported), krajowa przepustowość ITU/World Bank (roczna), zmierzona wydajność last-mile (M-Lab CC0, Ookla CC BY-NC-SA 4.0, ≥100 próbek) i deklarowana przepustowość tras (capacity_gbps/fiber_pairs tylko z pól źródłowych) to osobne metryki — nie mieszamy ich, nie sumujemy ani nie uzupełniamy brakujących. Brak danych pokazujemy jako „Brak danych”, nigdy nie fabrykujemy długości, pojemności, opóźnień ani lokalizacji.',
   },
   {
     id: 'network-geometry',
@@ -265,7 +265,7 @@ export const ABOUT_RODO = {
     {
       id: 'network-data',
       title: 'Dane sieciowe (Warstwa sieciowa Europy — Wave 6)',
-      body: 'Dane sieciowe (miasta, granice, obiekty, IXP, operatorzy) pochodzą wyłącznie z publicznych danych biznesowych i obiektowych: nazw, typów, lokalizacji, statusów, populacji i deklarowanych parametrów. Nie przechowujemy ani nie udostępniamy e-maili, telefonów, osób kontaktowych (POC), notatek, adresów, adresów IP ani surowych payloadów (raw). Źródła objęte są bramką katalogu: źródła wyłączone lub oczekujące na zgodę nigdy nie są wyświetlane, a zakres jest niekomercyjny/badawczy (PeeringDB AUP: badania/niekomercyjne, bez bulk pass-on). Deklarowana pojemność portów IXP (PeeringDB) jest samodzielnie zgłaszana — nie jest zmierzonym ruchem ani pojemnością tras backbone. Atrybucje: GeoNames (CC BY 4.0), GHSL UCDB (CC BY 4.0), OpenStreetMap (ODbL), © EuroGeographics for the administrative boundaries (Eurostat/GISCO, użycie niekomercyjne), PeeringDB (AUP, użycie badawcze/niekomercyjne), Wikidata (CC0).',
+      body: 'Dane sieciowe (miasta, granice, obiekty, IXP, operatorzy) pochodzą wyłącznie z publicznych danych biznesowych i obiektowych: nazw, typów, lokalizacji, statusów, populacji i deklarowanych parametrów. Nie przechowujemy ani nie udostępniamy e-maili, telefonów, osób kontaktowych (POC), notatek, adresów, adresów IP ani surowych payloadów (raw). Źródła objęte są bramką katalogu: źródła wyłączone lub oczekujące na zgodę nigdy nie są wyświetlane, a zakres jest niekomercyjny/badawczy (PeeringDB AUP: badania/niekomercyjne, bez bulk pass-on). Deklarowana pojemność portów IXP (PeeringDB / PCH IXP Directory) jest samodzielnie zgłaszana — nie jest zmierzonym ruchem ani pojemnością tras backbone. Atrybucje: GeoNames (CC BY 4.0), GHSL UCDB (CC BY 4.0), OpenStreetMap (ODbL), © EuroGeographics for the administrative boundaries (Eurostat/GISCO, użycie niekomercyjne), PeeringDB (AUP, użycie badawcze/niekomercyjne), Wikidata (CC0).',
     },
     {
       id: 'network-data-wave7',

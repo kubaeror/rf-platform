@@ -18,6 +18,7 @@ use sqlx::PgPool;
 
 use common::mvt::{MvtLayer, MvtValue, mvt_layers};
 use common::network::{get, get_error, logged_in};
+use common::network_routes::set_source_gate;
 use common::{CookieJar, body_bytes};
 
 const MVT_CONTENT_TYPE: &str = "application/vnd.mapbox-vector-tile";
@@ -271,20 +272,6 @@ fn assert_geometry_within_tile_buffer(layer: &MvtLayer) {
             );
         }
     }
-}
-
-async fn set_source_gate(pool: &PgPool, key: &str, enabled: bool, license_status: &str) {
-    sqlx::query(
-        "UPDATE source_catalog
-         SET enabled = $2, license_status = $3
-         WHERE key = $1",
-    )
-    .bind(key)
-    .bind(enabled)
-    .bind(license_status)
-    .execute(pool)
-    .await
-    .expect("set source gate");
 }
 
 #[allow(clippy::too_many_arguments)]

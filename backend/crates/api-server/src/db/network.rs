@@ -26,18 +26,25 @@ use crate::models::{
     NetworkIxpSummary, NetworkOperatorSummary, NetworkSource, NetworkSourcesResponse, Page,
 };
 
-/// Accepted `type` values for `GET /api/infra/v1/network/facilities`.
-pub const FACILITY_TYPE_VALUES: &str = "DATACENTER, COLOCATION, IXP_FACILITY, OTHER";
-/// Accepted `status` values for facility and IXP lists.
-pub const NETWORK_STATUS_VALUES: &str = "ACTIVE, PLANNED, DECOMMISSIONED, UNKNOWN";
-/// Accepted `operator_type` values for the operator list.
-pub const OPERATOR_TYPE_VALUES: &str = "NETWORK, ISP, IXP, FACILITY_OPERATOR, CARRIER, OTHER";
-/// Accepted PeeringDB `info_traffic` values (used by `traffic_class`).
-pub const TRAFFIC_CLASS_VALUES: &str = "0-20Mbps, 20-100Mbps, 100-1000Mbps, 1-5Gbps, 5-10Gbps, 10-20Gbps, 20-50Gbps, 50-100Gbps, 100-200Gbps, 200-300Gbps, 300-500Gbps, 500-1000Gbps, 1-5Tbps, 5-10Tbps, 10-20Tbps, 20-50Tbps, 50-100Tbps, 100+Tbps";
-/// Accepted PeeringDB `info_scope` values (used by `scope`).
-pub const NETWORK_SCOPE_VALUES: &str = "Global, Regional, Europe, Africa, Asia Pacific, Australia, Middle East, North America, South America, Not Disclosed";
+macro_rules! join_display_values {
+    ($first:literal $(, $rest:literal)*) => {
+        concat!($first $(, ", ", $rest)*)
+    };
+}
 
-const TRAFFIC_CLASSES: [&str; 18] = [
+/// Defines one canonical allowlist slice and its display string from a single
+/// literal list so matcher, validation and error text cannot drift apart.
+macro_rules! string_values {
+    ($const_name:ident, $values_name:ident, $first:literal $(, $rest:literal)* $(,)?) => {
+        pub const $values_name: &[&str] = &[$first $(, $rest)*];
+        pub const $const_name: &str = join_display_values!($first $(, $rest)*);
+    };
+}
+
+// Accepted PeeringDB `info_traffic` values (used by `traffic_class`).
+string_values!(
+    TRAFFIC_CLASS_VALUES,
+    TRAFFIC_CLASSES,
     "0-20Mbps",
     "20-100Mbps",
     "100-1000Mbps",
@@ -56,9 +63,11 @@ const TRAFFIC_CLASSES: [&str; 18] = [
     "20-50Tbps",
     "50-100Tbps",
     "100+Tbps",
-];
-
-const NETWORK_SCOPES: [&str; 10] = [
+);
+// Accepted PeeringDB `info_scope` values (used by `scope`).
+string_values!(
+    NETWORK_SCOPE_VALUES,
+    NETWORK_SCOPES,
     "Global",
     "Regional",
     "Europe",
@@ -69,107 +78,69 @@ const NETWORK_SCOPES: [&str; 10] = [
     "North America",
     "South America",
     "Not Disclosed",
-];
+);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FacilityType {
-    Datacenter,
-    Colocation,
-    IxpFacility,
-    Other,
+macro_rules! define_string_enum {
+    (
+        $(#[$meta:meta])*
+        pub enum $name:ident {
+            $($variant:ident => $value:literal),+ $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum $name {
+            $($variant),+
+        }
+
+        impl $name {
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+            pub const VALUES: &'static str = join_display_values!($($value),+);
+
+            #[allow(clippy::should_implement_trait)]
+            pub fn from_str(value: &str) -> Option<Self> {
+                let trimmed = value.trim();
+                Self::ALL
+                    .iter()
+                    .copied()
+                    .find(|candidate| candidate.as_str().eq_ignore_ascii_case(trimmed))
+            }
+
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $value),+
+                }
+            }
+        }
+    };
 }
 
-impl FacilityType {
-    pub const VALUES: &'static str = FACILITY_TYPE_VALUES;
-
-    #[allow(clippy::should_implement_trait)]
-    pub fn from_str(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_uppercase().as_str() {
-            "DATACENTER" => Some(Self::Datacenter),
-            "COLOCATION" => Some(Self::Colocation),
-            "IXP_FACILITY" => Some(Self::IxpFacility),
-            "OTHER" => Some(Self::Other),
-            _ => None,
-        }
-    }
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Datacenter => "DATACENTER",
-            Self::Colocation => "COLOCATION",
-            Self::IxpFacility => "IXP_FACILITY",
-            Self::Other => "OTHER",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NetworkStatus {
-    Active,
-    Planned,
-    Decommissioned,
-    Unknown,
-}
-
-impl NetworkStatus {
-    pub const VALUES: &'static str = NETWORK_STATUS_VALUES;
-
-    #[allow(clippy::should_implement_trait)]
-    pub fn from_str(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_uppercase().as_str() {
-            "ACTIVE" => Some(Self::Active),
-            "PLANNED" => Some(Self::Planned),
-            "DECOMMISSIONED" => Some(Self::Decommissioned),
-            "UNKNOWN" => Some(Self::Unknown),
-            _ => None,
-        }
-    }
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Active => "ACTIVE",
-            Self::Planned => "PLANNED",
-            Self::Decommissioned => "DECOMMISSIONED",
-            Self::Unknown => "UNKNOWN",
-        }
+define_string_enum! {
+    pub enum FacilityType {
+        Datacenter => "DATACENTER",
+        Colocation => "COLOCATION",
+        IxpFacility => "IXP_FACILITY",
+        Other => "OTHER",
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OperatorType {
-    Network,
-    Isp,
-    Ixp,
-    FacilityOperator,
-    Carrier,
-    Other,
+define_string_enum! {
+    pub enum NetworkStatus {
+        Active => "ACTIVE",
+        Planned => "PLANNED",
+        Decommissioned => "DECOMMISSIONED",
+        Unknown => "UNKNOWN",
+    }
 }
 
-impl OperatorType {
-    pub const VALUES: &'static str = OPERATOR_TYPE_VALUES;
-
-    #[allow(clippy::should_implement_trait)]
-    pub fn from_str(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_uppercase().as_str() {
-            "NETWORK" => Some(Self::Network),
-            "ISP" => Some(Self::Isp),
-            "IXP" => Some(Self::Ixp),
-            "FACILITY_OPERATOR" => Some(Self::FacilityOperator),
-            "CARRIER" => Some(Self::Carrier),
-            "OTHER" => Some(Self::Other),
-            _ => None,
-        }
-    }
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Network => "NETWORK",
-            Self::Isp => "ISP",
-            Self::Ixp => "IXP",
-            Self::FacilityOperator => "FACILITY_OPERATOR",
-            Self::Carrier => "CARRIER",
-            Self::Other => "OTHER",
-        }
+define_string_enum! {
+    pub enum OperatorType {
+        Network => "NETWORK",
+        Isp => "ISP",
+        Ixp => "IXP",
+        FacilityOperator => "FACILITY_OPERATOR",
+        Carrier => "CARRIER",
+        Other => "OTHER",
     }
 }
 
@@ -289,7 +260,9 @@ fn city_operator_linked_sql() -> String {
     )
 }
 
-const SOURCE_LIST_SQL: &str = "\
+fn source_list_sql() -> String {
+    format!(
+        r#"
     SELECT s.key, s.name, s.category, s.license, s.attribution, s.terms_url,
            s.enabled, s.license_status, s.consent_required, s.data_freshness,
            f.last_success_at,
@@ -318,7 +291,8 @@ const SOURCE_LIST_SQL: &str = "\
                AND (
                    s.key <> 'IXP_TRAFFIC_OPTIONAL'
                    OR (
-                       s.consent_reference IS NOT NULL
+                       s.consent_required
+                       AND s.consent_reference IS NOT NULL
                        AND btrim(s.consent_reference) <> ''
                        AND s.consent_date IS NOT NULL
                    )
@@ -355,8 +329,13 @@ const SOURCE_LIST_SQL: &str = "\
                 WHERE t.source_key = s.key AND t.active)
              + (SELECT count(*) FROM network_network_metrics t
                 WHERE t.source_key = s.key AND t.active)
-             + (SELECT count(*) FROM network_ixp_traffic_samples t
-                WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*)
+                FROM network_ixp_traffic_samples t
+                JOIN source_catalog sc ON sc.key = t.source_key
+                 AND {ixp_admissible}
+                 AND (sc.key <> 'PCH_IXP_DIRECTORY' OR t.sample_kind = 'PUBLIC_STATS')
+                WHERE t.source_key = s.key AND t.active
+                  AND t.sample_kind IN ('PUBLIC_STATS', 'CUSTOMER_SCOPED'))
              + (SELECT count(*) FROM network_coverage_units t
                 WHERE t.source_key = s.key AND t.active)
              + (SELECT count(*) FROM network_coverage_stats t
@@ -372,7 +351,10 @@ const SOURCE_LIST_SQL: &str = "\
     FROM source_catalog s
     LEFT JOIN source_freshness f ON f.source_key = s.key
     WHERE s.category = 'NETWORK_INFRA' OR s.key IN ('OSM', 'EMODNET_HA')
-    ORDER BY s.key";
+    ORDER BY s.key"#,
+        ixp_admissible = super::network_outages::IXP_TRAFFIC_ADMISSIBLE_SOURCE_SQL,
+    )
+}
 
 #[derive(Debug, sqlx::FromRow)]
 struct SourceRow {
@@ -420,7 +402,7 @@ impl From<SourceRow> for NetworkSource {
 /// Lists `NETWORK_INFRA` sources plus `OSM`, sorted by key, with gated data
 /// freshness and current row counts.
 pub async fn list_sources(pool: &PgPool) -> Result<NetworkSourcesResponse, ApiError> {
-    let rows = sqlx::query_as::<_, SourceRow>(SOURCE_LIST_SQL)
+    let rows = sqlx::query_as::<_, SourceRow>(sqlx::AssertSqlSafe(source_list_sql()))
         .fetch_all(pool)
         .await
         .map_err(|error| {
@@ -451,6 +433,7 @@ fn city_select_columns() -> String {
     let facility_source_visible = visible_clause("FACILITY", "f.id");
     let ixp_source_visible = visible_clause("IXP", "ix.id");
     let operator_source_visible = visible_clause("OPERATOR", "op.id");
+    let member_ixp_resolved = resolved_target_sql("IXP", "m.ixp_id");
     let city_operator_linked = city_operator_linked_sql();
     format!(
         "SELECT c.id, c.city_key, c.name, c.country_code::text AS country_code,
@@ -479,7 +462,7 @@ fn city_select_columns() -> String {
                  FROM network_ixps ix
                  JOIN source_catalog isc ON isc.key = ix.source_key
                   AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
-                 JOIN network_ixp_members m ON m.ixp_id = ix.id AND m.active
+                 JOIN network_ixp_members m ON {member_ixp_resolved} = ix.id AND m.active
                  JOIN source_catalog msc ON msc.key = m.source_key
                   AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
                  WHERE {ix_city_resolved} = c.id AND ix.active AND {ixp_visible}) AS declared_ixp_speed_mbps,
@@ -487,7 +470,7 @@ fn city_select_columns() -> String {
                  FROM network_ixps ix
                  JOIN source_catalog isc ON isc.key = ix.source_key
                   AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
-                 JOIN network_ixp_members m ON m.ixp_id = ix.id AND m.active
+                 JOIN network_ixp_members m ON {member_ixp_resolved} = ix.id AND m.active
                  JOIN source_catalog msc ON msc.key = m.source_key
                   AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
                  WHERE {ix_city_resolved} = c.id AND ix.active AND {ixp_visible}) AS declared_ixp_port_count,
@@ -526,6 +509,7 @@ fn city_select_columns() -> String {
         facility_source_visible = facility_source_visible,
         ixp_source_visible = ixp_source_visible,
         operator_source_visible = operator_source_visible,
+        member_ixp_resolved = member_ixp_resolved,
         city_operator_linked = city_operator_linked,
     )
 }
@@ -809,17 +793,18 @@ async fn city_boundaries(
     pool: &PgPool,
     city_id: i64,
 ) -> Result<Vec<NetworkCityBoundarySummary>, ApiError> {
-    let rows = sqlx::query_as::<_, BoundaryRow>(
+    let city_resolved = resolved_target_sql("CITY", "b.city_id");
+    let rows = sqlx::query_as::<_, BoundaryRow>(sqlx::AssertSqlSafe(format!(
         "SELECT b.id, b.name, b.boundary_type, b.country_code::text AS country_code,
                 b.admin_code, b.nuts_code, b.lau_code, b.teryt_code,
                 b.population, b.area_km2::float8 AS area_km2, b.source_key
          FROM network_city_boundaries b
          JOIN source_catalog bsc ON bsc.key = b.source_key
           AND bsc.enabled AND bsc.license_status = 'approved' AND (NOT bsc.consent_required OR (bsc.consent_reference IS NOT NULL AND btrim(bsc.consent_reference) <> '' AND bsc.consent_date IS NOT NULL))
-         WHERE b.city_id = $1 AND b.active
+         WHERE {city_resolved} = $1 AND b.active
          ORDER BY b.name ASC, b.id ASC
-         LIMIT 20",
-    )
+         LIMIT 20"
+    )))
     .bind(city_id)
     .fetch_all(pool)
     .await
@@ -844,6 +829,7 @@ fn facility_from_sql() -> String {
     let city_resolved = resolved_target_sql("CITY", "f.city_id");
     let city_visible = visible_clause("CITY", "c.id");
     let ixp_visible = visible_clause("IXP", "ix.id");
+    let member_ixp_resolved = resolved_target_sql("IXP", "m.ixp_id");
     format!(
         "\
     FROM network_facilities f
@@ -881,7 +867,7 @@ fn facility_from_sql() -> String {
          AND {ixp_visible}
         JOIN source_catalog isc ON isc.key = ix.source_key
          AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
-        JOIN network_ixp_members m ON m.ixp_id = ix.id AND m.active
+        JOIN network_ixp_members m ON {member_ixp_resolved} = ix.id AND m.active
         JOIN source_catalog msc ON msc.key = m.source_key
          AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
         WHERE ixf.facility_id = f.id AND ixf.active
@@ -891,6 +877,7 @@ fn facility_from_sql() -> String {
         city_resolved = city_resolved,
         city_visible = city_visible,
         ixp_visible = ixp_visible,
+        member_ixp_resolved = member_ixp_resolved,
     )
 }
 
@@ -1054,10 +1041,25 @@ fn push_facility_filters(query: &mut QueryBuilder<Postgres>, filters: &FacilityF
 
 /// Lists gated active facilities with gated operator/city metadata and gated
 /// declared IXP capacity sums through `network_ixp_facilities`.
+///
+/// `operator_name` in each row is the facility's direct owner through the
+/// gated operator lateral. The `operator` filter is deliberately broader: it
+/// matches that direct owner OR any gated active relation operator attached
+/// through `network_facility_operators`, so filtering by a relation operator
+/// returns the facility while the displayed direct owner remains unchanged.
 pub async fn list_facilities(
     pool: &PgPool,
     filters: &FacilityFilters,
     page: Pagination,
+) -> Result<Page<NetworkFacilitySummary>, ApiError> {
+    list_facilities_page(pool, filters, page, true).await
+}
+
+async fn list_facilities_page(
+    pool: &PgPool,
+    filters: &FacilityFilters,
+    page: Pagination,
+    include_count: bool,
 ) -> Result<Page<NetworkFacilitySummary>, ApiError> {
     let mut query = QueryBuilder::<Postgres>::new(facility_select_columns());
     query.push(" ");
@@ -1081,21 +1083,25 @@ pub async fn list_facilities(
             )
         })?;
 
-    let mut count = QueryBuilder::<Postgres>::new("SELECT count(*) ");
-    count.push(facility_from_sql());
-    push_facility_filters(&mut count, filters);
-    let total = count
-        .build_query_scalar::<i64>()
-        .fetch_one(pool)
-        .await
-        .map_err(|error| {
-            query_error(
-                "network facility count",
-                "network facility count failed",
-                "network facilities unavailable",
-                error,
-            )
-        })?;
+    let total = if include_count {
+        let mut count = QueryBuilder::<Postgres>::new("SELECT count(*) ");
+        count.push(facility_from_sql());
+        push_facility_filters(&mut count, filters);
+        count
+            .build_query_scalar::<i64>()
+            .fetch_one(pool)
+            .await
+            .map_err(|error| {
+                query_error(
+                    "network facility count",
+                    "network facility count failed",
+                    "network facilities unavailable",
+                    error,
+                )
+            })?
+    } else {
+        0
+    };
 
     Ok(Page {
         items: rows.into_iter().map(NetworkFacilitySummary::from).collect(),
@@ -1179,6 +1185,7 @@ fn ixp_from_sql() -> String {
     let op_visible = visible_clause("OPERATOR", "op.id");
     let city_resolved = resolved_target_sql("CITY", "ix.city_id");
     let city_visible = visible_clause("CITY", "c.id");
+    let member_ixp_resolved = resolved_target_sql("IXP", "m.ixp_id");
     format!(
         "\
     FROM network_ixps ix
@@ -1211,12 +1218,13 @@ fn ixp_from_sql() -> String {
         FROM network_ixp_members m
         JOIN source_catalog msc ON msc.key = m.source_key
          AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
-        WHERE m.ixp_id = ix.id AND m.active
+        WHERE {member_ixp_resolved} = ix.id AND m.active
     ) agg ON true",
         op_resolved = op_resolved,
         op_visible = op_visible,
         city_resolved = city_resolved,
         city_visible = city_visible,
+        member_ixp_resolved = member_ixp_resolved,
     )
 }
 
@@ -1355,10 +1363,25 @@ fn push_ixp_filters(query: &mut QueryBuilder<Postgres>, filters: &IxpFilters) {
 
 /// Lists gated active IXPs with city-derived locations only while the city is
 /// active and its source is gated, plus gated active member aggregates.
+///
+/// `operator_name` in each row is the IXP's direct owner through the gated
+/// operator lateral. The `operator` filter matches that direct owner OR any
+/// gated active member operator through `network_ixp_members`, so filtering
+/// by a member operator can return an IXP whose displayed direct owner is
+/// different or absent.
 pub async fn list_ixps(
     pool: &PgPool,
     filters: &IxpFilters,
     page: Pagination,
+) -> Result<Page<NetworkIxpSummary>, ApiError> {
+    list_ixps_page(pool, filters, page, true).await
+}
+
+async fn list_ixps_page(
+    pool: &PgPool,
+    filters: &IxpFilters,
+    page: Pagination,
+    include_count: bool,
 ) -> Result<Page<NetworkIxpSummary>, ApiError> {
     let mut query = QueryBuilder::<Postgres>::new(ixp_select_columns());
     query.push(" ");
@@ -1382,21 +1405,25 @@ pub async fn list_ixps(
             )
         })?;
 
-    let mut count = QueryBuilder::<Postgres>::new("SELECT count(*) ");
-    count.push(ixp_from_sql());
-    push_ixp_filters(&mut count, filters);
-    let total = count
-        .build_query_scalar::<i64>()
-        .fetch_one(pool)
-        .await
-        .map_err(|error| {
-            query_error(
-                "network IXP count",
-                "network IXP count failed",
-                "network IXPs unavailable",
-                error,
-            )
-        })?;
+    let total = if include_count {
+        let mut count = QueryBuilder::<Postgres>::new("SELECT count(*) ");
+        count.push(ixp_from_sql());
+        push_ixp_filters(&mut count, filters);
+        count
+            .build_query_scalar::<i64>()
+            .fetch_one(pool)
+            .await
+            .map_err(|error| {
+                query_error(
+                    "network IXP count",
+                    "network IXP count failed",
+                    "network IXPs unavailable",
+                    error,
+                )
+            })?
+    } else {
+        0
+    };
 
     Ok(Page {
         items: rows.into_iter().map(NetworkIxpSummary::from).collect(),
@@ -1418,6 +1445,7 @@ fn operator_select_sql() -> String {
     let fo_operator_resolved = resolved_target_sql("OPERATOR", "fo.operator_id");
     let ix_operator_resolved = resolved_target_sql("OPERATOR", "ix.operator_id");
     let m_operator_resolved = resolved_target_sql("OPERATOR", "m.operator_id");
+    let member_ixp_resolved = resolved_target_sql("IXP", "m.ixp_id");
     format!(
         "\
     SELECT op.id, op.name, op.asn, op.operator_type,
@@ -1448,7 +1476,7 @@ fn operator_select_sql() -> String {
                     SELECT 1 FROM network_ixp_members m
                     JOIN source_catalog msc ON msc.key = m.source_key
                      AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
-                    WHERE m.ixp_id = ix.id
+                    WHERE {member_ixp_resolved} = ix.id
                       AND {m_operator_resolved} = op.id AND m.active
                 )
             )) AS ixp_count,
@@ -1456,7 +1484,7 @@ fn operator_select_sql() -> String {
             FROM network_ixp_members m
             JOIN source_catalog msc ON msc.key = m.source_key
              AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
-            JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
+            JOIN network_ixps ix ON ix.id = {member_ixp_resolved} AND ix.active
              AND {ixp_visible}
             JOIN source_catalog isc ON isc.key = ix.source_key
              AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
@@ -1470,6 +1498,7 @@ fn operator_select_sql() -> String {
         fo_operator_resolved = fo_operator_resolved,
         ix_operator_resolved = ix_operator_resolved,
         m_operator_resolved = m_operator_resolved,
+        member_ixp_resolved = member_ixp_resolved,
     )
 }
 
@@ -1565,6 +1594,15 @@ pub async fn list_operators(
     filters: &OperatorFilters,
     page: Pagination,
 ) -> Result<Page<NetworkOperatorSummary>, ApiError> {
+    list_operators_page(pool, filters, page, true).await
+}
+
+async fn list_operators_page(
+    pool: &PgPool,
+    filters: &OperatorFilters,
+    page: Pagination,
+    include_count: bool,
+) -> Result<Page<NetworkOperatorSummary>, ApiError> {
     let mut query = QueryBuilder::<Postgres>::new(operator_select_sql());
     push_operator_filters(&mut query, filters);
     query.push(" ORDER BY op.name ASC, op.id ASC LIMIT ");
@@ -1585,21 +1623,25 @@ pub async fn list_operators(
             )
         })?;
 
-    let mut count = QueryBuilder::<Postgres>::new("SELECT count(*) ");
-    count.push(OPERATOR_FROM);
-    push_operator_filters(&mut count, filters);
-    let total = count
-        .build_query_scalar::<i64>()
-        .fetch_one(pool)
-        .await
-        .map_err(|error| {
-            query_error(
-                "network operator count",
-                "network operator count failed",
-                "network operators unavailable",
-                error,
-            )
-        })?;
+    let total = if include_count {
+        let mut count = QueryBuilder::<Postgres>::new("SELECT count(*) ");
+        count.push(OPERATOR_FROM);
+        push_operator_filters(&mut count, filters);
+        count
+            .build_query_scalar::<i64>()
+            .fetch_one(pool)
+            .await
+            .map_err(|error| {
+                query_error(
+                    "network operator count",
+                    "network operator count failed",
+                    "network operators unavailable",
+                    error,
+                )
+            })?
+    } else {
+        0
+    };
 
     Ok(Page {
         items: rows.into_iter().map(NetworkOperatorSummary::from).collect(),
@@ -1627,13 +1669,14 @@ pub async fn get_city_detail(
         city_id: Some(id),
         ..FacilityFilters::default()
     };
-    let facilities = list_facilities(
+    let facilities = list_facilities_page(
         pool,
         &facility_filters,
         Pagination {
             limit: 50,
             offset: 0,
         },
+        false,
     )
     .await?
     .items;
@@ -1641,13 +1684,14 @@ pub async fn get_city_detail(
         city_id: Some(id),
         ..IxpFilters::default()
     };
-    let ixps = list_ixps(
+    let ixps = list_ixps_page(
         pool,
         &ixp_filters,
         Pagination {
             limit: 50,
             offset: 0,
         },
+        false,
     )
     .await?
     .items;
@@ -1655,13 +1699,14 @@ pub async fn get_city_detail(
         city_id: Some(id),
         ..OperatorFilters::default()
     };
-    let operators = list_operators(
+    let operators = list_operators_page(
         pool,
         &operator_filters,
         Pagination {
             limit: 50,
             offset: 0,
         },
+        false,
     )
     .await?
     .items;

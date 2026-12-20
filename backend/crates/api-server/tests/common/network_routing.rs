@@ -372,6 +372,19 @@ pub async fn seed(pool: &PgPool) -> Fixture {
         true,
     )
     .await;
+    // Same-relationship duplicate for the same ordered ASN pair: regression
+    // fixture for distinct-pair totals versus raw by_source edge row counts.
+    insert_edge(
+        pool,
+        "ROUTEVIEWS",
+        asn_alpha_id,
+        asn_beta_id,
+        "PEER",
+        4,
+        "2026-02-03",
+        true,
+    )
+    .await;
     insert_edge(
         pool,
         "RIPE_RIS",

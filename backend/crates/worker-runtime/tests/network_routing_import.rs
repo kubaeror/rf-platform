@@ -12,7 +12,8 @@ use sqlx::PgPool;
 use worker_runtime::network_refs::ImportIssue;
 use worker_runtime::network_routing::{
     MIN_EDGE_COLLECTORS, RoutingAsnRow, RoutingImportBatch, RoutingImportFormat,
-    RoutingImportOptions, import_routing, parse_routing_csv, parse_routing_json,
+    RoutingImportOptions, import_routing, import_routing_with_bytes,
+    import_routing_with_source_bytes, parse_routing_csv, parse_routing_json,
     record_failed_routing_run,
 };
 
@@ -613,7 +614,7 @@ async fn routeviews_json_import_writes_tables_audit_and_soft_deletes_only_own_ro
     let (batch, issues) = parse_routing_json(&bytes).expect("parse fixture");
     assert!(issues.is_empty());
 
-    let summary = import_routing(
+    let error = import_routing(
         &pool,
         json_options(
             "ROUTEVIEWS",
@@ -622,6 +623,29 @@ async fn routeviews_json_import_writes_tables_audit_and_soft_deletes_only_own_ro
             false,
         ),
         &batch,
+    )
+    .await
+    .expect_err("write without explicit source bytes must fail closed");
+    assert!(
+        error.to_string().contains("source bytes required"),
+        "{error}"
+    );
+    assert_eq!(
+        routing_counts(&pool).await,
+        [0, 0, 0, 0, 0],
+        "fail-closed write path must not create rows or audit records"
+    );
+
+    let summary = import_routing_with_bytes(
+        &pool,
+        json_options(
+            "ROUTEVIEWS",
+            "routeviews-synthetic",
+            Some("2026-12-18"),
+            false,
+        ),
+        &batch,
+        &bytes,
     )
     .await
     .expect("ROUTEVIEWS import");
@@ -825,7 +849,7 @@ async fn routeviews_json_import_writes_tables_audit_and_soft_deletes_only_own_ro
     let second_bytes = serde_json::to_vec(&second).unwrap();
     let (second_batch, issues) = parse_routing_json(&second_bytes).expect("parse second");
     assert!(issues.is_empty());
-    let summary2 = import_routing(
+    let summary2 = import_routing_with_bytes(
         &pool,
         json_options(
             "ROUTEVIEWS",
@@ -834,6 +858,7 @@ async fn routeviews_json_import_writes_tables_audit_and_soft_deletes_only_own_ro
             false,
         ),
         &second_batch,
+        &second_bytes,
     )
     .await
     .expect("second ROUTEVIEWS import");
@@ -922,7 +947,7 @@ async fn routeviews_csv_import_with_edges_records_sha_and_counts(pool: PgPool) {
     let edges = fixture("routeviews_edges.csv");
     let (batch, issues) = parse_routing_csv(&obs, Some(&edges)).expect("parse csv");
     assert!(issues.is_empty());
-    let summary = import_routing(
+    let summary = import_routing_with_source_bytes(
         &pool,
         RoutingImportOptions {
             source_key: "ROUTEVIEWS",
@@ -932,6 +957,8 @@ async fn routeviews_csv_import_with_edges_records_sha_and_counts(pool: PgPool) {
             dry_run: false,
         },
         &batch,
+        &obs,
+        Some(&edges),
     )
     .await
     .expect("csv import");
@@ -1002,7 +1029,7 @@ async fn fallback_asn_name_preserves_curated_name(pool: PgPool) {
     let obs = fixture("routeviews_observations.csv");
     let (batch, issues) = parse_routing_csv(&obs, None).expect("parse csv");
     assert!(issues.is_empty());
-    let summary = import_routing(
+    let summary = import_routing_with_bytes(
         &pool,
         RoutingImportOptions {
             source_key: "ROUTEVIEWS",
@@ -1012,6 +1039,7 @@ async fn fallback_asn_name_preserves_curated_name(pool: PgPool) {
             dry_run: false,
         },
         &batch,
+        &obs,
     )
     .await
     .expect("csv import");
@@ -1162,10 +1190,11 @@ async fn routing_gate_blocks_pending_disabled_and_missing_consent_but_allows_dry
     .execute(&pool)
     .await
     .unwrap();
-    let ok = import_routing(
+    let ok = import_routing_with_bytes(
         &pool,
         json_options("TEST_CONSENT_ROUTING", "consent-recorded", None, false),
         &batch,
+        &bytes,
     )
     .await
     .expect("consent recorded allows import");
@@ -1194,10 +1223,11 @@ async fn routing_import_rolls_back_and_records_failed_audit_on_write_error(pool:
         observations: Vec::new(),
         edges: Vec::new(),
     };
-    let error = import_routing(
+    let error = import_routing_with_bytes(
         &pool,
         json_options("ROUTEVIEWS", "rollback-test", None, false),
         &batch,
+        b"synthetic-rollback-source",
     )
     .await
     .expect_err("unsupported country FK must fail import");
@@ -1265,10 +1295,11 @@ async fn routing_import_ignores_unknown_fields_and_never_stores_peer_ip_raw_or_c
     let bytes = serde_json::to_vec(&payload).unwrap();
     let (batch, issues) = parse_routing_json(&bytes).expect("parse with unknown fields");
     assert!(issues.is_empty(), "{issues:?}");
-    let summary = import_routing(
+    let summary = import_routing_with_bytes(
         &pool,
         json_options("ROUTEVIEWS", "redaction-test", None, false),
         &batch,
+        &bytes,
     )
     .await
     .expect("import succeeds while ignoring unknown fields");

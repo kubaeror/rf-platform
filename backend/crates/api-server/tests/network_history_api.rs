@@ -1190,6 +1190,9 @@ async fn network_watchlist_crud_validation_limits_and_ownership(pool: PgPool) {
     )
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let envelope = common::body_json(response).await;
+    assert_eq!(envelope["error"]["code"], "bad_request");
+    assert_eq!(envelope["error"]["message"], "path parameter is invalid");
     let other_still_active: bool =
         sqlx::query_scalar("SELECT active FROM network_watchlist WHERE id = $1")
             .bind(other_row)

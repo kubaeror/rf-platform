@@ -17,6 +17,7 @@ import type {
   NetworkBandwidthAnalyticsResponse,
   NetworkChangeEventPage,
   NetworkCityDetail,
+  NetworkCitySummary,
   NetworkCoverageAnalyticsResponse,
   NetworkCoveragePackSummary,
   NetworkCoverageUnitSummary,
@@ -211,6 +212,22 @@ export interface NetworkTrendsParams {
 
 export const NETWORK_WATCHLIST_QUERY_KEY = ['network', 'watchlist'] as const
 
+/** Shared query scaffold for gated list/analytics endpoints. */
+function networkQueryOptions<T>(
+  queryKey: readonly unknown[],
+  path: string,
+  query?: object,
+  options: { keepPrevious?: boolean; enabled?: boolean } = {},
+) {
+  return {
+    queryKey,
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      apiFetch<T>(path, { query, signal }),
+    ...(options.enabled !== undefined ? { enabled: options.enabled } : {}),
+    ...(options.keepPrevious ? { placeholderData: keepPreviousData } : {}),
+  }
+}
+
 /** Network data sources and licence status from `/api/infra/v1/network/sources`. */
 export function useNetworkSources() {
   return useQuery<NetworkSourcesResponse>({
@@ -224,15 +241,14 @@ export function useNetworkSources() {
 
 /** Paginated gated city list. */
 export function useNetworkCities(params: NetworkCitiesParams = {}) {
-  return useQuery<Page<import('@/types/api').NetworkCitySummary>>({
-    queryKey: ['network', 'cities', params],
-    queryFn: ({ signal }) =>
-      apiFetch<Page<import('@/types/api').NetworkCitySummary>>(
-        '/api/infra/v1/network/cities',
-        { query: params, signal },
-      ),
-    placeholderData: keepPreviousData,
-  })
+  return useQuery<Page<NetworkCitySummary>>(
+    networkQueryOptions<Page<NetworkCitySummary>>(
+      ['network', 'cities', params],
+      '/api/infra/v1/network/cities',
+      params,
+      { keepPrevious: true },
+    ),
+  )
 }
 
 /** One city detail with boundaries, facilities, IXPs and operators. */
@@ -249,15 +265,14 @@ export function useNetworkCity(id: number | null | undefined) {
 
 /** Paginated gated facility list. */
 export function useNetworkFacilities(params: NetworkFacilitiesParams = {}) {
-  return useQuery<Page<NetworkFacilitySummary>>({
-    queryKey: ['network', 'facilities', params],
-    queryFn: ({ signal }) =>
-      apiFetch<Page<NetworkFacilitySummary>>(
-        '/api/infra/v1/network/facilities',
-        { query: params, signal },
-      ),
-    placeholderData: keepPreviousData,
-  })
+  return useQuery<Page<NetworkFacilitySummary>>(
+    networkQueryOptions<Page<NetworkFacilitySummary>>(
+      ['network', 'facilities', params],
+      '/api/infra/v1/network/facilities',
+      params,
+      { keepPrevious: true },
+    ),
+  )
 }
 
 /** One gated facility detail with energy/context rows and attributions. */
@@ -275,15 +290,14 @@ export function useNetworkFacility(id: number | null | undefined) {
 
 /** Paginated gated IXP list. */
 export function useNetworkIxps(params: NetworkIxpsParams = {}) {
-  return useQuery<Page<NetworkIxpSummary>>({
-    queryKey: ['network', 'ixps', params],
-    queryFn: ({ signal }) =>
-      apiFetch<Page<NetworkIxpSummary>>('/api/infra/v1/network/ixps', {
-        query: params,
-        signal,
-      }),
-    placeholderData: keepPreviousData,
-  })
+  return useQuery<Page<NetworkIxpSummary>>(
+    networkQueryOptions<Page<NetworkIxpSummary>>(
+      ['network', 'ixps', params],
+      '/api/infra/v1/network/ixps',
+      params,
+      { keepPrevious: true },
+    ),
+  )
 }
 
 /** Network analytics KPI/country/city/traffic/source aggregates. */
@@ -300,15 +314,14 @@ export function useNetworkAnalytics(params: NetworkAnalyticsParams = {}) {
 
 /** Paginated gated route list. */
 export function useNetworkRoutes(params: NetworkRoutesParams = {}) {
-  return useQuery<Page<NetworkRouteSummary>>({
-    queryKey: ['network', 'routes', params],
-    queryFn: ({ signal }) =>
-      apiFetch<Page<NetworkRouteSummary>>('/api/infra/v1/network/routes', {
-        query: params,
-        signal,
-      }),
-    placeholderData: keepPreviousData,
-  })
+  return useQuery<Page<NetworkRouteSummary>>(
+    networkQueryOptions<Page<NetworkRouteSummary>>(
+      ['network', 'routes', params],
+      '/api/infra/v1/network/routes',
+      params,
+      { keepPrevious: true },
+    ),
+  )
 }
 
 /** One route detail with segments, landing points and attribution. */
@@ -325,15 +338,14 @@ export function useNetworkRoute(id: number | null | undefined) {
 
 /** Paginated gated landing point list. */
 export function useNetworkLandings(params: NetworkLandingsParams = {}) {
-  return useQuery<Page<NetworkLandingPointSummary>>({
-    queryKey: ['network', 'landings', params],
-    queryFn: ({ signal }) =>
-      apiFetch<Page<NetworkLandingPointSummary>>(
-        '/api/infra/v1/network/landings',
-        { query: params, signal },
-      ),
-    placeholderData: keepPreviousData,
-  })
+  return useQuery<Page<NetworkLandingPointSummary>>(
+    networkQueryOptions<Page<NetworkLandingPointSummary>>(
+      ['network', 'landings', params],
+      '/api/infra/v1/network/landings',
+      params,
+      { keepPrevious: true },
+    ),
+  )
 }
 
 /** Direct route connections for one city. */
@@ -366,28 +378,26 @@ export function useNetworkBackboneAnalytics(
 
 /** Declared IXP capacity, country bandwidth and measured performance. */
 export function useNetworkBandwidth(params: NetworkBandwidthParams = {}) {
-  return useQuery<NetworkBandwidthAnalyticsResponse>({
-    queryKey: ['analytics', 'network', 'bandwidth', params],
-    queryFn: ({ signal }) =>
-      apiFetch<NetworkBandwidthAnalyticsResponse>(
-        '/api/v1/analytics/network/bandwidth',
-        { query: params, signal },
-      ),
-    placeholderData: keepPreviousData,
-  })
+  return useQuery<NetworkBandwidthAnalyticsResponse>(
+    networkQueryOptions<NetworkBandwidthAnalyticsResponse>(
+      ['analytics', 'network', 'bandwidth', params],
+      '/api/v1/analytics/network/bandwidth',
+      params,
+      { keepPrevious: true },
+    ),
+  )
 }
 
 /** Paginated gated logical ASN list. */
 export function useNetworkAsns(params: NetworkAsnsParams = {}) {
-  return useQuery<NetworkRoutingPage<NetworkAsnSummary>>({
-    queryKey: ['network', 'asns', params],
-    queryFn: ({ signal }) =>
-      apiFetch<NetworkRoutingPage<NetworkAsnSummary>>(
-        '/api/infra/v1/network/asns',
-        { query: params, signal },
-      ),
-    placeholderData: keepPreviousData,
-  })
+  return useQuery<NetworkRoutingPage<NetworkAsnSummary>>(
+    networkQueryOptions<NetworkRoutingPage<NetworkAsnSummary>>(
+      ['network', 'asns', params],
+      '/api/infra/v1/network/asns',
+      params,
+      { keepPrevious: true },
+    ),
+  )
 }
 
 /** One gated ASN detail with prefixes, peering edges and IXP presence. */
@@ -404,28 +414,26 @@ export function useNetworkAsn(asn: number | null | undefined) {
 
 /** Paginated gated logical prefix list. */
 export function useNetworkPrefixes(params: NetworkPrefixesParams = {}) {
-  return useQuery<NetworkRoutingPage<NetworkPrefixSummary>>({
-    queryKey: ['network', 'prefixes', params],
-    queryFn: ({ signal }) =>
-      apiFetch<NetworkRoutingPage<NetworkPrefixSummary>>(
-        '/api/infra/v1/network/prefixes',
-        { query: params, signal },
-      ),
-    placeholderData: keepPreviousData,
-  })
+  return useQuery<NetworkRoutingPage<NetworkPrefixSummary>>(
+    networkQueryOptions<NetworkRoutingPage<NetworkPrefixSummary>>(
+      ['network', 'prefixes', params],
+      '/api/infra/v1/network/prefixes',
+      params,
+      { keepPrevious: true },
+    ),
+  )
 }
 
 /** Paginated gated logical peering edge list. */
 export function useNetworkPeering(params: NetworkPeeringParams = {}) {
-  return useQuery<NetworkRoutingPage<NetworkPeeringEdgeSummary>>({
-    queryKey: ['network', 'peering', params],
-    queryFn: ({ signal }) =>
-      apiFetch<NetworkRoutingPage<NetworkPeeringEdgeSummary>>(
-        '/api/infra/v1/network/peering',
-        { query: params, signal },
-      ),
-    placeholderData: keepPreviousData,
-  })
+  return useQuery<NetworkRoutingPage<NetworkPeeringEdgeSummary>>(
+    networkQueryOptions<NetworkRoutingPage<NetworkPeeringEdgeSummary>>(
+      ['network', 'peering', params],
+      '/api/infra/v1/network/peering',
+      params,
+      { keepPrevious: true },
+    ),
+  )
 }
 
 /** Logical routing KPIs, countries, relationships, sources and freshness. */
@@ -444,56 +452,52 @@ export function useNetworkRoutingAnalytics(
 
 /** Paginated gated outage event list. */
 export function useNetworkOutages(params: NetworkOutagesParams = {}) {
-  return useQuery<Page<NetworkOutageEventSummary>>({
-    queryKey: ['network', 'outages', params],
-    queryFn: ({ signal }) =>
-      apiFetch<Page<NetworkOutageEventSummary>>(
-        '/api/infra/v1/network/outages',
-        { query: params, signal },
-      ),
-    placeholderData: keepPreviousData,
-  })
+  return useQuery<Page<NetworkOutageEventSummary>>(
+    networkQueryOptions<Page<NetworkOutageEventSummary>>(
+      ['network', 'outages', params],
+      '/api/infra/v1/network/outages',
+      params,
+      { keepPrevious: true },
+    ),
+  )
 }
 
 /** Outage, network quality/metric and IXP traffic aggregates. */
 export function useNetworkOutageAnalytics(
   params: NetworkOutageAnalyticsParams = {},
 ) {
-  return useQuery<NetworkOutagesAnalyticsResponse>({
-    queryKey: ['analytics', 'network', 'outages', params],
-    queryFn: ({ signal }) =>
-      apiFetch<NetworkOutagesAnalyticsResponse>(
-        '/api/v1/analytics/network/outages',
-        { query: params, signal },
-      ),
-    placeholderData: keepPreviousData,
-  })
+  return useQuery<NetworkOutagesAnalyticsResponse>(
+    networkQueryOptions<NetworkOutagesAnalyticsResponse>(
+      ['analytics', 'network', 'outages', params],
+      '/api/v1/analytics/network/outages',
+      params,
+      { keepPrevious: true },
+    ),
+  )
 }
 
 /** Gated IXP traffic samples with availability and combined unit notice. */
 export function useNetworkIxpTraffic(params: NetworkIxpTrafficParams = {}) {
-  return useQuery<NetworkIxpTrafficResponse>({
-    queryKey: ['analytics', 'network', 'ixp-traffic', params],
-    queryFn: ({ signal }) =>
-      apiFetch<NetworkIxpTrafficResponse>(
-        '/api/v1/analytics/network/ixp-traffic',
-        { query: params, signal },
-      ),
-    placeholderData: keepPreviousData,
-  })
+  return useQuery<NetworkIxpTrafficResponse>(
+    networkQueryOptions<NetworkIxpTrafficResponse>(
+      ['analytics', 'network', 'ixp-traffic', params],
+      '/api/v1/analytics/network/ixp-traffic',
+      params,
+      { keepPrevious: true },
+    ),
+  )
 }
 
 /** Paginated gated country coverage unit statistics. */
 export function useNetworkCoverage(params: NetworkCoverageParams = {}) {
-  return useQuery<Page<NetworkCoverageUnitSummary>>({
-    queryKey: ['network', 'coverage', params],
-    queryFn: ({ signal }) =>
-      apiFetch<Page<NetworkCoverageUnitSummary>>(
-        '/api/infra/v1/network/coverage',
-        { query: params, signal },
-      ),
-    placeholderData: keepPreviousData,
-  })
+  return useQuery<Page<NetworkCoverageUnitSummary>>(
+    networkQueryOptions<Page<NetworkCoverageUnitSummary>>(
+      ['network', 'coverage', params],
+      '/api/infra/v1/network/coverage',
+      params,
+      { keepPrevious: true },
+    ),
+  )
 }
 
 /** Approved and enabled country coverage pack metadata. */
@@ -512,15 +516,14 @@ export function useNetworkCoveragePacks() {
 export function useNetworkCoverageAnalytics(
   params: NetworkCoverageAnalyticsParams = {},
 ) {
-  return useQuery<NetworkCoverageAnalyticsResponse>({
-    queryKey: ['analytics', 'network', 'coverage', params],
-    queryFn: ({ signal }) =>
-      apiFetch<NetworkCoverageAnalyticsResponse>(
-        '/api/v1/analytics/network/coverage',
-        { query: params, signal },
-      ),
-    placeholderData: keepPreviousData,
-  })
+  return useQuery<NetworkCoverageAnalyticsResponse>(
+    networkQueryOptions<NetworkCoverageAnalyticsResponse>(
+      ['analytics', 'network', 'coverage', params],
+      '/api/v1/analytics/network/coverage',
+      params,
+      { keepPrevious: true },
+    ),
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -529,28 +532,26 @@ export function useNetworkCoverageAnalytics(
 
 /** Paginated source-gated network change events for an explicit date range. */
 export function useNetworkChanges(params: NetworkChangesParams = {}) {
-  return useQuery<NetworkChangeEventPage>({
-    queryKey: ['network', 'changes', params],
-    queryFn: ({ signal }) =>
-      apiFetch<NetworkChangeEventPage>('/api/infra/v1/network/changes', {
-        query: params,
-        signal,
-      }),
-    placeholderData: keepPreviousData,
-  })
+  return useQuery<NetworkChangeEventPage>(
+    networkQueryOptions<NetworkChangeEventPage>(
+      ['network', 'changes', params],
+      '/api/infra/v1/network/changes',
+      params,
+      { keepPrevious: true },
+    ),
+  )
 }
 
 /** Source-gated network trend series for an explicit date range. */
 export function useNetworkTrends(params: NetworkTrendsParams = {}) {
-  return useQuery<NetworkTrendsResponse>({
-    queryKey: ['analytics', 'network', 'trends', params],
-    queryFn: ({ signal }) =>
-      apiFetch<NetworkTrendsResponse>(
-        '/api/v1/analytics/network/trends',
-        { query: params, signal },
-      ),
-    placeholderData: keepPreviousData,
-  })
+  return useQuery<NetworkTrendsResponse>(
+    networkQueryOptions<NetworkTrendsResponse>(
+      ['analytics', 'network', 'trends', params],
+      '/api/v1/analytics/network/trends',
+      params,
+      { keepPrevious: true },
+    ),
+  )
 }
 
 /** Active network watchlist entries owned by the current user. */

@@ -364,9 +364,9 @@ network-ref-import --kind boundaries --source GHSL_UCDB --format geojson \
 The `network-ref-import` binary is **not** included in the `worker-runtime`
 Docker image (`backend/Dockerfile.worker-runtime` copies only `/app/worker-runtime`).
 Run it on an operator host from the repository checkout with the owner
-`DATABASE_URL` (`cargo run -p worker-runtime --bin network-ref-import -- …`),
+`DATABASE_URL` (`(cd backend && cargo run -p worker-runtime --bin network-ref-import -- …)`),
 or build the binary explicitly with
-`cargo build --release -p worker-runtime --bin network-ref-import` and copy
+`(cd backend && cargo build --release -p worker-runtime --bin network-ref-import)` and copy
 `backend/target/release/network-ref-import` into a one-off owner-connected
 container/job. No S3 or API secret is needed. GeoPackage
 files must be converted to GeoJSON with `ogr2ogr` outside project dependencies.
@@ -460,8 +460,8 @@ CLI only.
 
 **One-off offline CLI Wave 7** (no HTTP/cache, no secrets in repo/CI, owner
 `DATABASE_URL="$OWNER_DATABASE_URL"`; binaries not baked into
-`worker-runtime` image — run from checkout with `cargo run -p worker-runtime
---bin <name> -- …` or copy a release build to a one-off owner job):
+`worker-runtime` image — run from checkout with `(cd backend && cargo run -p worker-runtime
+--bin <name> -- …)` or copy a release build to a one-off owner job):
 
 ```bash
 network-route-import --source OSM --format json --file test-routes.json --dataset-name test --dry-run

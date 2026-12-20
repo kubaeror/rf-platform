@@ -73,7 +73,7 @@ test.describe('admin network console', () => {
       'Nieaktualne',
     )
     const unknown = page.getByTestId('network-source-health-OPEN_FIBRE_DATA')
-    await expect(unknown).toContainText('Nieznane')
+    await expect(unknown).toContainText('Nieznana')
     await expect(unknown).toContainText('Wymagana zgoda')
     await expect(unknown).toContainText('Wyłączone')
     await expect(page.getByTestId('network-admin-conflicts-count')).toHaveText(

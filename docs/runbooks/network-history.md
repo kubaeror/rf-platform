@@ -81,10 +81,27 @@ WORKER_SOURCE=network-history-snapshot DATABASE_URL="$OWNER_DATABASE_URL" \
   `PREMISES > OUTDOOR > INDOOR` (bez podwójnego liczenia), a dopiero potem
   nieważona mediana LAU (`COVERAGE_PCT`, `percent_median_units`); brak LAU =
   brak punktu. Bez danych nie powstaje punkt (nie fabrykujemy 0).
-- **Limity (twarde capy, ciche obcięcie):** snapshoty per typ 50 000; stats
-  pokrycia per snapshot 100 000; wiersze trendów per query 5 000 i łącznie
-  20 000 na run; watchlisty 100 000; wiersze outage 50 000; stale sources
-  5 000; wpisy alertów 50 000. Kolejność deterministyczna
+- **Limity (twarde capy, ciche obcięcie):** stałe `MAX_*` na górze
+  `worker-runtime/src/network_history.rs` są twardymi górnymi granicami:
+  nadmiarowe wiersze są po cichu obcinane/ignorowane (z deterministyczną
+  kolejnością), a run kończy się sukcesem — przy przekroczeniu capa snapshoty,
+  trendy lub alerty mogą być niekompletne bez błędu:
+  - `MAX_SNAPSHOTS_PER_TYPE = 50 000` — wiersze encji danego typu ładowane do
+    snapshotu,
+  - `MAX_COVERAGE_STATS_PER_SNAPSHOT = 100 000` — wiersze statystyk pokrycia
+    skanowane per snapshot,
+  - `MAX_TREND_ROWS_PER_QUERY = 5 000` — wiersze per zapytanie źródła trendów,
+  - `MAX_TREND_POINTS_PER_RUN = 20 000` — punkty trendów emitowane per run
+    (`truncate` po deterministycznym sortowaniu),
+  - `MAX_WATCHLIST_ROWS = 100 000` — aktywne wiersze watchlisty ładowane per
+    run; nadmiarowe watchlisty są ignorowane,
+  - `MAX_OUTAGE_ROWS = 50 000` — zdarzenia outage skanowane per run,
+  - `MAX_STALE_SOURCES = 5 000` — źródła stale skanowane per run,
+  - `MAX_ALERTS_PER_RUN = 50 000` — alerty wstawiane **per faza alertów**
+    (zmiany, outage, freshness mają osobne liczniki); po osiągnięciu capa
+    dalsze dopasowania w danej fazie są pomijane bez błędu, a dedupe
+    `dedupe_key` nadal obowiązuje.
+  Kolejność trendów jest deterministyczna
   `(entity_type,metric,entity_key,period_date,source_key)`.
 
 ### Watchlista i alerty `NETWORK_CHANGE`
@@ -147,10 +164,23 @@ historii zwraca 400 z komunikatem** `as_of is not supported for history data; us
 | Metoda | Ścieżka | Zakres |
 | --- | --- | --- |
 | `GET` | `/api/infra/v1/network/changes` | `Page<NetworkChangeEventSummary>` (`items,total,limit,offset`). Filtry: `entity_type` (9 typów, uppercase), `entity_key` (opcjonalny, trim 1..128, bez `@`/control), `from`/`to` (ISO data lub RFC3339; domyślnie `to=now`, `from=to-90d`; `from<=to`; zakres **max 730 dni** — dokładne 730 dni dozwolone, 731 odrzucone; filtrowanie włączające po `snapshot_date`), `limit` 1–200 (domyślnie 50), `offset` ≥0. Sort `snapshot_date DESC, created_at DESC, id DESC`. `before`/`after` defensywnie sanityzowane (usuwane klucze PII/raw/współrzędnych/kontaktów/adresów/postcode/URL/sekretów; wartości z `@`/control/>512 znaków usuwane; głębokość ≤4, ≤100 elementów). |
-| `GET` | `/api/v1/analytics/network/trends` | Filtry: `metric` (13 metryk, lowercase), `entity_type` ∈ `COUNTRY,CITY,IXP,ROUTE,SOURCE,COVERAGE`, `entity_key`, `from`/`to` (jak wyżej, max 730 dni). Odpowiedź: `generated_at,from,to,metrics,available,gated,notices`; seria: `metric,entity_type,entity_key,unit,points[{period_date,value}]`; dedupe po `(metric,entity_type,entity_key,unit,period_date)` z najnowszym `fetched_at DESC,id DESC`; deterministyczny sort; **max 20 serii** i **max 730 punktów** (najnowsze, rosnąco). `available = !metrics.is_empty()`; `gated` = brak jakiegokolwiek aktywnego gated trendu. `notices` zawsze zawiera `Historia to snapshoty zagregowanych danych źródłowych — brak danych nie oznacza braku zmian; bieżące widoki pozostają current-only.`; dla serii pokrycia dodatkowo notę o nieważonej medianie LAU (`COVERAGE_PCT`, `percent_median_units`). |
+| `GET` | `/api/v1/analytics/network/trends` | Filtry: `metric` (13 metryk, lowercase), `entity_type` ∈ `COUNTRY,CITY,IXP,ROUTE,SOURCE,COVERAGE`, `entity_key`, `from`/`to` (jak wyżej, max 730 dni). Odpowiedź: `generated_at,from,to,metrics,available,gated,notices`; seria: `metric,entity_type,entity_key,unit,points[{period_date,value}]` (seria jest kluczowana przez `(metric,entity_type,entity_key,unit)`; punkty w różnych jednostkach pozostają osobnymi seriami); dedupe po `(metric,entity_type,entity_key,unit,period_date)` z najnowszym `fetched_at DESC,id DESC` (partycja dedupe obejmuje `unit`); deterministyczny sort; **max 20 serii** i **max 730 punktów** (najnowsze, rosnąco). `available = !metrics.is_empty()`; `gated` = brak jakiegokolwiek aktywnego gated trendu. `notices` zawsze zawiera `Historia to snapshoty zagregowanych danych źródłowych — brak danych nie oznacza braku zmian; bieżące widoki pozostają current-only.`; dla serii pokrycia dodatkowo notę o nieważonej medianie LAU (`COVERAGE_PCT`, `percent_median_units`). |
 | `GET` | `/api/infra/v1/network/watchlist` | Bezpośrednia tablica JSON (bez koperty `Page`) aktywnych wpisów bieżącego użytkownika, sort `created_at ASC, id ASC`, max 50 aktywnych. Item: `id,watchdog_id,entity_type,entity_key,change_filter,active,created_at,updated_at` (bez `user_id`/PII). |
 | `POST` | `/api/infra/v1/network/watchlist` | CSRF. Body `{watchdog_id(uuid),entity_type,entity_key,change_filter}`. Walidacja 400; watchdog musi istnieć i należeć do tego samego użytkownika (inny/brak → **404**, brak obejścia admina); aktywny duplikat → **409** `conflict`; limit 50 aktywnych → **409** `conflict`; nieaktywny pasujący tuple jest reaktywowany; sukces → **201** item. Transakcja z blokadą wiersza użytkownika. |
 | `DELETE` | `/api/infra/v1/network/watchlist/{id}` | CSRF. Soft-deaktywacja (`active=false`), **204 No Content**; brak/cudzy/nieaktywny → jednolicie **404 not_found**; id ≤0 → 400. Nie zapisuje innych tabel. |
+
+**Granice czasu:** `from`/`to` przyjmują datę ISO `YYYY-MM-DD` lub RFC3339;
+wartość date-only jest interpretowana jako 00:00 UTC, a mieszane granice
+date-only/RFC3339 są porównywane jako instanty UTC. Zakres jest włączający i
+może obejmować dokładnie 730 dni; 731 dni jest odrzucane (`from > to` również
+zwraca 400).
+
+**Kuracya a historia:** historia i trendy są oparte na snapshotach zapisanych
+przez workera i nie stosują bieżących reguł kuracyjnych
+(`SUPPRESS`/`MERGE`/`APPROXIMATE`); czytają source-gated snapshoty/trendy, a
+kuracya dotyczy bieżących API/MVT/eksportu. `before`/`after` w `/changes` są
+sanityzowane pod kątem PII/raw/współrzędnych/kontaktów, ale nie są
+przepisywane przez reguły kuracyjne.
 
 ## UI `/network?tab=history` — „Historia i trendy”
 
@@ -189,17 +219,15 @@ historii zwraca 400 z komunikatem** `as_of is not supported for history data; us
 ## Testy i weryfikacja
 
 ```bash
-cd backend
-sqlx migrate run
-cd ..
+(cd backend && sqlx migrate run)
 ./scripts/bootstrap-db-roles.sh && ./scripts/check-db-roles.sh
 
-cargo test -p worker-runtime --test network_history
-cargo test -p worker-runtime --bin worker-runtime network_history
+(cd backend && cargo test -p worker-runtime --test network_history)
+(cd backend && cargo test -p worker-runtime --bin worker-runtime network_history)
 set -a; . ./.env; set +a
-cargo test -p worker-runtime --test network_history -- --ignored --test-threads=1
-cargo test -p api-server --test network_history_schema --test network_history_api --test network_history_gate -- --ignored
-cargo test -p api-server --lib network_history
+(cd backend && cargo test -p worker-runtime --test network_history -- --ignored --test-threads=1)
+(cd backend && cargo test -p api-server --test network_history_schema --test network_history_api --test network_history_gate -- --ignored)
+(cd backend && cargo test -p api-server --lib network_history)
 ./scripts/tests/check-worker-cache-policy.sh
 ```
 

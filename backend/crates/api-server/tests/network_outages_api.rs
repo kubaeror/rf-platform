@@ -12,8 +12,8 @@ use sqlx::PgPool;
 use common::network_outages::{
     ANALYTICS, CLOUDFLARE_RADAR_SAMPLE_NOTICE, IXP_TRAFFIC, IXP_TRAFFIC_PENDING_NOTICE,
     OONI_ANOMALY_NOTICE, OUTAGES, PCH_TRAFFIC_UNIT_NOTICE, RANGE, SOURCES,
-    assert_no_outage_forbidden, get, get_error, get_json, insert_recent_cloudflare_outage,
-    insert_temp_consent_traffic_source, logged_in, seed,
+    assert_no_outage_forbidden, get, get_error, get_json, insert_extra_ixp_sample,
+    insert_recent_cloudflare_outage, insert_temp_consent_traffic_source, logged_in, seed,
 };
 
 const IP: &str = "198.51.100.260";
@@ -520,7 +520,11 @@ async fn outage_analytics_returns_contract_totals_breakdowns_notices_and_sources
     assert_eq!(freshness(&body, "OONI")["record_count"], 2);
     assert_eq!(freshness(&body, "PCH_IXP_DIRECTORY")["record_count"], 6);
     assert_eq!(freshness(&body, "IODA")["record_count"], 1);
-    assert_eq!(freshness(&body, "IXP_TRAFFIC_OPTIONAL")["record_count"], 1);
+    assert_eq!(
+        freshness(&body, "IXP_TRAFFIC_OPTIONAL")["record_count"],
+        0,
+        "non-admissible/unconsented traffic samples are excluded from the source count"
+    );
     assert_eq!(freshness(&body, "ISOC_PULSE")["record_count"], 1);
     assert_eq!(freshness(&body, "IODA")["license_status"], "pending");
     assert_eq!(freshness(&body, "IODA")["data_available"], false);
@@ -804,7 +808,33 @@ async fn sources_route_reports_new_analytics_record_counts_and_restored_sources_
 ) {
     let (_state, app, jar) =
         logged_in(&pool, IP, "network-outages-sources-admin", ADMIN_PASSWORD).await;
-    let _fixtures = seed(&pool).await;
+    let fixtures = seed(&pool).await;
+
+    // Non-admissible traffic samples (OONI is generic-approved without written
+    // consent evidence; CUSTOMER_SCOPED under PCH is not PUBLIC_STATS) must not
+    // inflate `/network/sources` record_count.
+    insert_extra_ixp_sample(
+        &pool,
+        &fixtures,
+        "OONI",
+        "TRAFFIC_GBPS_AVG",
+        "2026-12-05",
+        "2026-12-06",
+        1.0,
+        "PUBLIC_STATS",
+    )
+    .await;
+    insert_extra_ixp_sample(
+        &pool,
+        &fixtures,
+        "PCH_IXP_DIRECTORY",
+        "TRAFFIC_GBPS_AVG",
+        "2026-12-05",
+        "2026-12-06",
+        2.0,
+        "CUSTOMER_SCOPED",
+    )
+    .await;
 
     let body = get_json(&app, SOURCES, &jar, IP).await;
     assert_no_outage_forbidden(&body);
@@ -816,14 +846,20 @@ async fn sources_route_reports_new_analytics_record_counts_and_restored_sources_
     assert_eq!(ooni["record_count"], 2);
     assert_eq!(ooni["data_available"], true);
     let pch = source(&body, "PCH_IXP_DIRECTORY");
-    assert_eq!(pch["record_count"], 6);
+    assert_eq!(
+        pch["record_count"], 6,
+        "2 IXPs + 4 admissible PUBLIC_STATS samples; CUSTOMER_SCOPED is excluded"
+    );
     assert_eq!(pch["data_available"], true);
     let ioda = source(&body, "IODA");
     assert_eq!(ioda["record_count"], 1);
     assert_eq!(ioda["data_available"], false);
     assert_eq!(ioda["consent_required"], true);
     let ixp_optional = source(&body, "IXP_TRAFFIC_OPTIONAL");
-    assert_eq!(ixp_optional["record_count"], 1);
+    assert_eq!(
+        ixp_optional["record_count"], 0,
+        "IXP_TRAFFIC_OPTIONAL requires consent_required=true plus written consent"
+    );
     assert_eq!(ixp_optional["data_available"], false);
     assert_eq!(ixp_optional["consent_required"], true);
     let isoc = source(&body, "ISOC_PULSE");
@@ -835,4 +871,36 @@ async fn sources_route_reports_new_analytics_record_counts_and_restored_sources_
     assert_eq!(restored["data_available"], false);
     assert_eq!(restored["enabled"], false);
     assert_eq!(restored["license_status"], "approved");
+
+    // IXP_TRAFFIC_OPTIONAL must keep consent_required=true even when consent
+    // reference/date are present; flipping it off cannot activate the source.
+    common::network_consent::drop_consent_constraint(&pool).await;
+    sqlx::query(
+        "UPDATE source_catalog
+         SET enabled = true, license_status = 'approved', consent_required = false,
+             consent_reference = 'TEST-IXP-OPTIONAL', consent_date = '2026-12-01'
+         WHERE key = 'IXP_TRAFFIC_OPTIONAL'",
+    )
+    .execute(&pool)
+    .await
+    .expect("activate IXP_TRAFFIC_OPTIONAL with consent_required=false");
+    let without_required = get_json(&app, SOURCES, &jar, IP).await;
+    let ixp_optional = source(&without_required, "IXP_TRAFFIC_OPTIONAL");
+    assert_eq!(
+        ixp_optional["record_count"], 0,
+        "consent_required=false must not admit IXP_TRAFFIC_OPTIONAL traffic samples"
+    );
+    assert_eq!(ixp_optional["data_available"], false);
+
+    sqlx::query(
+        "UPDATE source_catalog SET consent_required = true
+         WHERE key = 'IXP_TRAFFIC_OPTIONAL'",
+    )
+    .execute(&pool)
+    .await
+    .expect("restore consent_required=true");
+    let with_required = get_json(&app, SOURCES, &jar, IP).await;
+    let ixp_optional = source(&with_required, "IXP_TRAFFIC_OPTIONAL");
+    assert_eq!(ixp_optional["record_count"], 1);
+    assert_eq!(ixp_optional["data_available"], true);
 }

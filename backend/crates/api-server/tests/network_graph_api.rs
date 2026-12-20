@@ -1356,3 +1356,132 @@ async fn resilience_simulates_city_landing_route_and_country_failures(pool: PgPo
         .collect();
     assert_eq!(isolated_pl, vec![fixtures.city_b]);
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn paths_support_multi_segment_route_and_route_failure_keeps_landing_connected_elsewhere(
+    pool: PgPool,
+) {
+    let (_state, app, jar) = logged_in(
+        &pool,
+        IP,
+        "network-graph-api-multiseg-admin",
+        ADMIN_PASSWORD,
+    )
+    .await;
+    let fixtures = seed(&pool).await;
+
+    let multi_route = insert_route(
+        &pool,
+        "OSM",
+        "graph:multi:route",
+        "Multi Segment Route",
+        "multi segment route",
+        "TERRESTRIAL_FIBER",
+        "ACTIVE",
+        true,
+        &["Multi Owner"],
+        Some(40.0),
+        Some(300.0),
+        Some(8),
+        Some(2024),
+        "HIGH",
+        true,
+    )
+    .await;
+    let seg_one = insert_segment(
+        &pool,
+        multi_route,
+        "OSM",
+        Some("graph:multi:seg:1"),
+        Some(fixtures.city_a),
+        Some(fixtures.city_b),
+        None,
+        None,
+        "PL",
+        "DE",
+        "SOURCE_GEOMETRY",
+        false,
+        "LINESTRING(10 50, 11 51)",
+        "HIGH",
+        true,
+    )
+    .await;
+    let seg_two = insert_segment(
+        &pool,
+        multi_route,
+        "OSM",
+        Some("graph:multi:seg:2"),
+        Some(fixtures.city_b),
+        Some(fixtures.city_d),
+        None,
+        None,
+        "DE",
+        "NL",
+        "SOURCE_GEOMETRY",
+        false,
+        "LINESTRING(11 51, 13 51.5)",
+        "HIGH",
+        true,
+    )
+    .await;
+
+    let body = get_json(
+        &app,
+        &paths_uri(fixtures.city_a, fixtures.city_d, "max_hops=2"),
+        &jar,
+        IP,
+    )
+    .await;
+    assert_no_graph_forbidden(&body);
+    let multi_path = paths_array(&body)
+        .iter()
+        .find(|path| {
+            let ids = path_segment_ids(path);
+            ids.contains(&seg_one) && ids.contains(&seg_two)
+        })
+        .unwrap_or_else(|| panic!("multi-segment path missing: {body}"));
+    assert_eq!(multi_path["hops"], 2);
+    assert_eq!(path_route_ids(multi_path), vec![multi_route, multi_route]);
+    assert_eq!(multi_path["complete_capacity"], true);
+    assert!(multi_path["total_length_km"].as_f64().is_some());
+    assert!(
+        multi_path["source_keys"]
+            .as_array()
+            .expect("source_keys")
+            .iter()
+            .any(|key| key == "OSM")
+    );
+
+    let avoided = get_json(
+        &app,
+        &paths_uri(
+            fixtures.city_a,
+            fixtures.city_d,
+            &format!("max_hops=2&avoid_route_id={multi_route}"),
+        ),
+        &jar,
+        IP,
+    )
+    .await;
+    assert_no_graph_forbidden(&avoided);
+    for path in paths_array(&avoided) {
+        let ids = path_segment_ids(path);
+        assert!(!ids.contains(&seg_one) && !ids.contains(&seg_two));
+    }
+
+    // Removing route A->landing leaves the landing connected through the
+    // separate landing->C route, so it is not counted as an affected landing.
+    let fail_route = get_json(
+        &app,
+        &resilience_uri(&format!("fail_route_id={}", fixtures.route_a_landing)),
+        &jar,
+        IP,
+    )
+    .await;
+    assert_no_graph_forbidden(&fail_route);
+    assert_eq!(fail_route["removed"]["kind"], "ROUTE");
+    assert_eq!(fail_route["after"]["affected_routes"], 1);
+    assert_eq!(fail_route["after"]["affected_landings"], 0);
+    assert_eq!(fail_route["after"]["landings"], 1);
+}

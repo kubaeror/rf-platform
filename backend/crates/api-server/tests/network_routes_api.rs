@@ -493,6 +493,8 @@ async fn network_landings_scope_filters_validation_and_external_fields(pool: PgP
         format!("{LANDINGS}?limit=-1"),
         format!("{LANDINGS}?offset=-1"),
         format!("{LANDINGS}?scope=EXTERNAL&city_id=1"),
+        format!("{LANDINGS}?city_id=0"),
+        format!("{LANDINGS}?city_id=-1"),
         format!("{LANDINGS}?scope=EUROPE&external_country=US"),
     ];
     for uri in invalid {
@@ -631,5 +633,70 @@ async fn city_connectivity_direct_routes_exact_approx_limit_and_gating(pool: PgP
     assert_eq!(
         limited_routes[199]["route_name"], "Delta Metadata Route",
         "sorted by route_name, route_id, segment_id with limit 200"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn network_route_detail_caps_segments_and_landings_at_100(pool: PgPool) {
+    let (_state, app, jar) = logged_in(&pool, IP, ADMIN_USERNAME, ADMIN_PASSWORD).await;
+    let fixtures = seed(&pool).await;
+
+    sqlx::query(
+        "INSERT INTO network_route_segments (
+             route_id, source_key, external_id, from_city_id, to_city_id,
+             from_country_code, to_country_code, geometry_kind, is_approximate,
+             geom, confidence, active
+         )
+         SELECT $1, 'OSM', 'cap-seg:' || g, $2, $3, 'PL', 'DE', 'SOURCE_GEOMETRY',
+                false,
+                ST_SetSRID(
+                    ST_MakeLine(ST_MakePoint(21.0, 52.0), ST_MakePoint(21.1, 52.1)),
+                    4326
+                ),
+                'HIGH', true
+         FROM generate_series(1, 105) AS g",
+    )
+    .bind(fixtures.route_a)
+    .bind(fixtures.pl_city)
+    .bind(fixtures.de_city)
+    .execute(&pool)
+    .await
+    .expect("insert 105 extra segments");
+
+    sqlx::query(
+        "WITH inserted AS (
+             INSERT INTO network_landing_points (
+                 source_key, external_id, name, country_code, scope, location,
+                 location_precision, status, active
+             )
+             SELECT 'OSM', 'cap-landing:' || g, 'Cap Landing ' || g, 'PL', 'EUROPE',
+                    ST_SetSRID(ST_MakePoint(21.0, 52.0), 4326)::geography,
+                    'APPROXIMATE', 'ACTIVE', true
+             FROM generate_series(1, 105) AS g
+             RETURNING id
+         )
+         INSERT INTO network_route_landings (
+             route_id, landing_id, source_key, sequence, active
+         )
+         SELECT $1, id, 'OSM', (100 + row_number() OVER (ORDER BY id))::smallint, true
+         FROM inserted",
+    )
+    .bind(fixtures.route_a)
+    .execute(&pool)
+    .await
+    .expect("insert 105 extra route landings");
+
+    let detail = get_json(&app, &format!("{ROUTES}/{}", fixtures.route_a), &jar, IP).await;
+    assert_no_forbidden_keys(&detail);
+    assert_eq!(
+        detail["segments"].as_array().expect("segments").len(),
+        100,
+        "route detail segments cap"
+    );
+    assert_eq!(
+        detail["landings"].as_array().expect("landings").len(),
+        100,
+        "route detail landings cap"
     );
 }

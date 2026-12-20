@@ -6,25 +6,13 @@ import {
   gotoFixture,
   isMobileViewport,
   prepareFixturePage,
+  selectOption,
   waitForRouteReady,
   watchPageIssues,
 } from './helpers'
 
 function searchParam(page: import('@playwright/test').Page, key: string) {
   return new URL(page.url()).searchParams.get(key)
-}
-
-async function selectOption(
-  page: import('@playwright/test').Page,
-  comboboxName: string,
-  optionName: string,
-) {
-  await page
-    .getByRole('combobox', { name: comboboxName, exact: true })
-    .click()
-  await page
-    .getByRole('option', { name: optionName, exact: true })
-    .click()
 }
 
 test.describe('network cities and infrastructure', () => {
@@ -113,6 +101,31 @@ test.describe('network cities and infrastructure', () => {
       .poll(() => searchParam(page, 'q'))
       .toBe('burg')
     await expectNoHorizontalOverflow(page)
+    issues.expectClean()
+  })
+
+  test('opens the city detail panel directly from a city=2 deep link', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?city=2')
+    expect(searchParam(page, 'city')).toBe('2')
+    const panel = page.getByTestId('city-detail-panel')
+    await expect(panel).toBeVisible()
+    await expect(
+      panel.getByRole('heading', { name: 'Testburg', exact: true }),
+    ).toBeVisible()
+    await expect(panel).toContainText('DE')
+    const cableLink = panel.getByRole('link', { name: 'TEST-CABLE-1' })
+    await expect(cableLink).toHaveAttribute(
+      'href',
+      '/network?tab=routes&route=31',
+    )
+    await expect(panel).toContainText('Testowo')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
     issues.expectClean()
   })
 
@@ -222,7 +235,7 @@ test.describe('network cities and infrastructure', () => {
     await expect(ixpRow).toContainText('140 Gb/s')
     await expect(ixpRow).toContainText('Porty: 2 (operacyjne: 1)')
     await expect(ixpRow).toContainText('100 Gb/s')
-    await expect(ixpRow).toContainText('RS peer: 1')
+    await expect(ixpRow).toContainText('Peery RS: 1')
     await expect(
       page.getByText(/samodzielnie zgłaszana/).first(),
     ).toBeVisible()
@@ -422,6 +435,10 @@ test.describe('network cities and infrastructure', () => {
       '/api/infra/v1/network/routes?as_of=2026-01-01',
     )
     expect(asOf.status()).toBe(400)
+    expect(
+      ((await asOf.json()) as { error?: { message?: string } }).error
+        ?.message,
+    ).toBe('as_of is not supported for current data')
 
     await gotoFixture(page, '/network?tab=routes')
     await waitForRouteReady(page, { heading: 'Sieć i miasta' })
@@ -728,6 +745,28 @@ test.describe('network cities and infrastructure', () => {
     issues.expectClean()
   })
 
+  test('rejects as_of with the exact message on routes, landings, connectivity, backbone and bandwidth', async ({
+    request,
+  }) => {
+    for (const path of [
+      '/api/infra/v1/network/routes?as_of=2026-01-01',
+      '/api/infra/v1/network/routes/31?as_of=2026-01-01',
+      '/api/infra/v1/network/landings?as_of=2026-01-01',
+      '/api/infra/v1/network/cities/1/connectivity?as_of=2026-01-01',
+      '/api/v1/analytics/network/backbone?as_of=2026-01-01',
+      '/api/v1/analytics/network/bandwidth?as_of=2026-01-01',
+      '/api/v1/analytics/network?as_of=2026-01-01',
+    ]) {
+      const response = await request.get(path)
+      expect(response.status(), path).toBe(400)
+      expect(
+        ((await response.json()) as { error?: { message?: string } }).error
+          ?.message,
+        path,
+      ).toBe('as_of is not supported for current data')
+    }
+  })
+
   test('city detail shows direct connections and two-city comparison shows connection counts', async ({
     page,
   }) => {
@@ -854,7 +893,7 @@ test.describe('network cities and infrastructure', () => {
     await expect(ooklaRow).toContainText('12 ms')
 
     const declaredNote =
-      'Deklarowana pojemność portów IXP (PeeringDB, samodzielnie zgłaszana) — nie jest zmierzonym ruchem ani pojemnością tras backbone.'
+      'Deklarowana pojemność portów IXP (PeeringDB / PCH IXP Directory, samodzielnie zgłaszana) — nie jest zmierzonym ruchem ani pojemnością tras backbone.'
     const countryNote =
       'Międzynarodowa przepustowość internetowa kraju (ITU/World Bank) — roczna, krajowa, deklarowana/używana pojemność łączy międzynarodowych; nie jest pomiarem last-mile ani pojedynczej trasy.'
     const measuredNote =

@@ -107,6 +107,9 @@ fn valid_country_shape(value: &str) -> bool {
             .all(|character| character.is_ascii_alphabetic())
 }
 
+/// Reads an optional string field. Missing or null values yield `None`; string
+/// values are trimmed, and a whitespace-only string is normalized to `None`
+/// rather than rejected. Non-string JSON values are rejected.
 fn optional_string(
     object: &Map<String, Value>,
     key: &str,
@@ -218,10 +221,10 @@ fn optional_rfs_year(object: &Map<String, Value>, key: &str, context: &str) -> R
 }
 
 fn validate_coordinate_pair(lon: f64, lat: f64, column: &str, context: &str) -> Result<()> {
-    if !lon.is_finite() || !(-180.0..=180.0).contains(&lon) {
+    if crate::network_geo::validate_longitude(lon).is_err() {
         bail!("{context}: invalid {column} longitude");
     }
-    if !lat.is_finite() || !(-90.0..=90.0).contains(&lat) {
+    if crate::network_geo::validate_latitude(lat).is_err() {
         bail!("{context}: invalid {column} latitude");
     }
     Ok(())
@@ -453,13 +456,15 @@ fn parse_manifest_landing(value: &Value, context: &str) -> Result<ParsedLandingP
         ),
         Some(_) => bail!("{context}: lon must be a number"),
     };
-    if let Some(lon) = longitude {
-        validate_coordinate_pair(lon, latitude.unwrap_or(0.0), "landing", context)?;
-    }
     if let Some(lat) = latitude
-        && (!lat.is_finite() || !(-90.0..=90.0).contains(&lat))
+        && crate::network_geo::validate_latitude(lat).is_err()
     {
         bail!("{context}: invalid landing latitude");
+    }
+    if let Some(lon) = longitude
+        && crate::network_geo::validate_longitude(lon).is_err()
+    {
+        bail!("{context}: invalid landing longitude");
     }
     match precision.as_str() {
         "EXACT_PUBLIC" | "APPROXIMATE" => {
@@ -670,6 +675,9 @@ fn parse_route_feature(feature: &Value, feature_number: usize) -> Result<ParsedR
     let feature_object = feature
         .as_object()
         .ok_or_else(|| anyhow!("{context}: feature must be an object"))?;
+    if feature_object.get("type").and_then(Value::as_str) != Some("Feature") {
+        bail!("{context}: feature type must be \"Feature\"");
+    }
     let empty = Map::new();
     let properties = match feature_object.get("properties") {
         Some(Value::Object(object)) => object,
@@ -713,8 +721,8 @@ fn parse_route_feature(feature: &Value, feature_number: usize) -> Result<ParsedR
         None => "UNKNOWN".to_string(),
     };
     let landings = parse_geojson_landings(properties, &context)?;
-    let from_reference = optional_string(properties, "from_city", &context)?.unwrap_or_default();
-    let to_reference = optional_string(properties, "to_city", &context)?.unwrap_or_default();
+    let from_reference = required_string(properties, "from_city", &context)?;
+    let to_reference = required_string(properties, "to_city", &context)?;
     let geometry_kind = match optional_string(properties, "geometry_kind", &context)? {
         Some(raw) => {
             let value = raw.to_ascii_uppercase();
@@ -922,12 +930,12 @@ fn parse_csv_landing_row(row: usize, fields: &[String]) -> Result<ParsedLandingP
     let longitude = parse_csv_optional_float(&fields[4])
         .map_err(|_| csv_error(file, row, "longitude", "invalid_coordinates"))?;
     if let Some(lat) = latitude
-        && !(-90.0..=90.0).contains(&lat)
+        && !crate::network_geo::valid_latitude(lat)
     {
         return Err(csv_error(file, row, "latitude", "invalid_coordinates"));
     }
     if let Some(lon) = longitude
-        && !(-180.0..=180.0).contains(&lon)
+        && !crate::network_geo::valid_longitude(lon)
     {
         return Err(csv_error(file, row, "longitude", "invalid_coordinates"));
     }
@@ -1290,10 +1298,7 @@ fn push_issue(issues: &mut Vec<ImportIssue>, row: Option<usize>, code: &str, mes
 fn coordinates_valid(points: &[(f64, f64)]) -> bool {
     points.len() >= 2
         && points.iter().all(|(lon, lat)| {
-            lon.is_finite()
-                && lat.is_finite()
-                && (-180.0..=180.0).contains(lon)
-                && (-90.0..=90.0).contains(lat)
+            crate::network_geo::valid_longitude(*lon) && crate::network_geo::valid_latitude(*lat)
         })
 }
 
@@ -1422,7 +1427,7 @@ pub fn validate_manifest(manifest: &RouteImportManifest) -> Vec<ImportIssue> {
             ),
         }
         if let Some(lon) = landing.longitude
-            && (!lon.is_finite() || !(-180.0..=180.0).contains(&lon))
+            && !crate::network_geo::valid_longitude(lon)
         {
             push_issue(
                 &mut issues,
@@ -1432,7 +1437,7 @@ pub fn validate_manifest(manifest: &RouteImportManifest) -> Vec<ImportIssue> {
             );
         }
         if let Some(lat) = landing.latitude
-            && (!lat.is_finite() || !(-90.0..=90.0).contains(&lat))
+            && !crate::network_geo::valid_latitude(lat)
         {
             push_issue(
                 &mut issues,
@@ -2066,6 +2071,21 @@ mod tests {
         bad_lat["landing_points"][0]["lat"] = json!(91.0);
         assert!(parse_value(&bad_lat).is_err());
 
+        let mut bad_lon = base_manifest();
+        bad_lon["landing_points"][0]["lon"] = json!(181.0);
+        assert!(parse_value(&bad_lon).is_err());
+
+        let mut bad_lon_without_lat = base_manifest();
+        bad_lon_without_lat["landing_points"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("lat");
+        bad_lon_without_lat["landing_points"][0]["lon"] = json!(-181.0);
+        assert!(
+            parse_value(&bad_lon_without_lat).is_err(),
+            "landing longitude is validated explicitly even without latitude"
+        );
+
         let mut bad_precision = base_manifest();
         bad_precision["landing_points"][0]["precision"] = json!("ROOFTOP");
         assert!(parse_value(&bad_precision).is_err());
@@ -2258,6 +2278,38 @@ mod tests {
         let mut bad_owner = base_feature();
         bad_owner["features"][0]["properties"]["owners"] = json!(["bad@example.test"]);
         assert!(parse_feature(&bad_owner).is_err());
+    }
+
+    #[test]
+    fn geojson_requires_feature_type_nonempty_endpoints_and_normalizes_optional_strings() {
+        let mut wrong_type = base_feature();
+        wrong_type["features"][0]["type"] = json!("Geometry");
+        let error = parse_feature(&wrong_type).unwrap_err();
+        assert!(error.to_string().contains("Feature"), "{error}");
+
+        let mut missing_from = base_feature();
+        missing_from["features"][0]["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("from_city");
+        assert!(parse_feature(&missing_from).is_err());
+
+        let mut blank_to = base_feature();
+        blank_to["features"][0]["properties"]["to_city"] = json!(" \t ");
+        assert!(parse_feature(&blank_to).is_err());
+
+        let mut whitespace = base_feature();
+        whitespace["features"][0]["properties"]["status"] = json!("  \t ");
+        whitespace["features"][0]["properties"]["from_city"] = json!("  city:a  ");
+        let parsed = parse_feature(&whitespace).unwrap();
+        assert_eq!(
+            parsed.routes[0].status, "UNKNOWN",
+            "whitespace-only optional status normalizes to None/default"
+        );
+        assert_eq!(
+            parsed.routes[0].segments[0].from.reference, "city:a",
+            "optional strings are trimmed"
+        );
     }
 
     #[test]

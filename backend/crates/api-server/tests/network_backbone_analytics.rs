@@ -19,6 +19,17 @@ const IP: &str = "198.51.100.230";
 const ADMIN_USERNAME: &str = "network-backbone-admin";
 const ADMIN_PASSWORD: &str = "network backbone password";
 
+async fn expected_source_keys(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT key FROM source_catalog
+         WHERE category = 'NETWORK_INFRA' OR key IN ('OSM', 'EMODNET_HA')
+         ORDER BY key ASC",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("expected source keys")
+}
+
 fn by_source<'a>(body: &'a Value, key: &str) -> &'a Value {
     body["by_source"]
         .as_array()
@@ -192,7 +203,15 @@ async fn backbone_analytics_totals_ordering_sources_and_freshness(pool: PgPool) 
         .map(|row| row["key"].as_str().expect("key"))
         .collect();
     assert_eq!(by_source_keys, freshness_keys);
-    assert!(by_source_keys.len() >= 68);
+    assert_eq!(
+        by_source_keys,
+        expected_source_keys(&pool)
+            .await
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        "by_source must list every seeded network catalog source in key order"
+    );
 
     let osm = by_source(&body, "OSM");
     assert_eq!(osm["routes"], 1);
@@ -492,7 +511,15 @@ async fn backbone_analytics_gated_true_when_all_backbone_sources_unavailable(poo
         assert_eq!(row["data_available"], false, "{key}");
     }
     let freshness_rows = gated["freshness"].as_array().expect("freshness");
-    assert!(freshness_rows.len() >= 68);
+    let freshness_keys: Vec<String> = freshness_rows
+        .iter()
+        .map(|row| row["key"].as_str().expect("key").to_string())
+        .collect();
+    assert_eq!(
+        freshness_keys,
+        expected_source_keys(&pool).await,
+        "all NETWORK_INFRA + OSM/EMODNET_HA sources stay listed in key order"
+    );
     assert_eq!(freshness(&gated, "OSM")["enabled"], false);
     assert_eq!(freshness(&gated, "OSM")["data_available"], false);
     assert_eq!(freshness(&gated, "OSM")["record_count"], 2);
@@ -648,4 +675,179 @@ async fn backbone_analytics_requires_written_consent_evidence(pool: PgPool) {
             );
         }
     }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn backbone_analytics_known_length_second_route_and_top_owner_country_limits(pool: PgPool) {
+    let (_state, app, jar) = logged_in(&pool, IP, ADMIN_USERNAME, ADMIN_PASSWORD).await;
+    let _fixtures = seed(&pool).await;
+
+    sqlx::query(
+        "INSERT INTO network_routes (
+             source_key, external_id, name, normalized_name, route_type, status,
+             cross_border, owners, length_km, confidence, active
+         ) VALUES (
+             'OSM', 'osm:route:second', 'Second Known Route', 'second known route',
+             'TERRESTRIAL_FIBER', 'ACTIVE', false, ARRAY[]::text[], 10.0, 'HIGH', true
+         )",
+    )
+    .execute(&pool)
+    .await
+    .expect("insert second known-length route");
+
+    sqlx::query(
+        "INSERT INTO network_routes (
+             source_key, external_id, name, normalized_name, route_type, status,
+             cross_border, owners, confidence, active
+         )
+         SELECT 'OSM', 'owner:route:' || g, 'Owner Route ' || g,
+                lower('owner route ' || g), 'TERRESTRIAL_FIBER', 'ACTIVE', false,
+                ARRAY['Owner ' || lpad(g::text, 2, '0')], 'HIGH', true
+         FROM generate_series(1, 25) AS g",
+    )
+    .execute(&pool)
+    .await
+    .expect("insert 25 owner routes");
+
+    sqlx::query(
+        "INSERT INTO network_landing_points (
+             source_key, external_id, name, country_code, scope, location_precision,
+             status, active
+         )
+         SELECT 'OSM', 'country-landing:' || code, 'Country Landing ' || code, code,
+                'EUROPE', 'UNKNOWN', 'ACTIVE', true
+         FROM geo_countries
+         WHERE code NOT IN ('PL', 'DE')",
+    )
+    .execute(&pool)
+    .await
+    .expect("insert landings for all 50 countries");
+
+    let body = get_json(&app, BACKBONE, &jar, IP).await;
+    assert_no_forbidden_keys(&body);
+    assert!(approx(&body["known_length_km"], 130.5));
+    let by_type = body["by_type"].as_array().expect("by_type");
+    let terrestrial = by_type
+        .iter()
+        .find(|row| row["route_type"] == "TERRESTRIAL_FIBER")
+        .expect("terrestrial type");
+    assert!(approx(&terrestrial["known_length_km"], 130.5));
+
+    let top_owners = body["top_owners"].as_array().expect("top_owners");
+    assert_eq!(top_owners.len(), 20, "top_owners LIMIT 20");
+    assert_eq!(top_owners[0]["owner"], "Operator B");
+    assert_eq!(top_owners[0]["routes"], 2);
+    assert_eq!(top_owners[1]["owner"], "Operator A");
+    assert_eq!(top_owners[1]["routes"], 1);
+    for index in 0..18 {
+        assert_eq!(
+            top_owners[index + 2]["owner"],
+            format!("Owner {:02}", index + 1)
+        );
+        assert_eq!(top_owners[index + 2]["routes"], 1);
+    }
+
+    let all_codes: Vec<String> =
+        sqlx::query_scalar::<_, String>("SELECT code FROM geo_countries ORDER BY code ASC")
+            .fetch_all(&pool)
+            .await
+            .expect("geo country codes");
+    assert_eq!(all_codes.len(), 50);
+    let mut expected_codes = vec!["PL".to_string(), "DE".to_string()];
+    expected_codes.extend(
+        all_codes
+            .into_iter()
+            .filter(|code| code != "PL" && code != "DE"),
+    );
+    let by_country = body["by_country"].as_array().expect("by_country");
+    assert_eq!(by_country.len(), 50, "all 50 seeded countries returned");
+    let returned_codes: Vec<String> = by_country
+        .iter()
+        .map(|row| row["country_code"].as_str().expect("code").to_string())
+        .collect();
+    assert_eq!(returned_codes, expected_codes);
+    assert_eq!(by_country[0]["routes"], 3);
+    assert_eq!(by_country[0]["landings"], 2);
+    assert_eq!(by_country[1]["routes"], 2);
+    assert_eq!(by_country[1]["landings"], 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn backbone_gate_derives_from_all_route_and_landing_sources(pool: PgPool) {
+    let (state, app, jar) = logged_in(&pool, IP, ADMIN_USERNAME, ADMIN_PASSWORD).await;
+    let _fixtures = seed(&pool).await;
+    for key in ["OSM", "EMODNET_HA", "WIKIDATA", "OPEN_FIBRE_DATA"] {
+        set_source_gate(&state.db, key, false, "pending").await;
+    }
+    let gated = get_json(&app, BACKBONE, &jar, IP).await;
+    assert_eq!(gated["gated"], true);
+
+    for key in ["TEST_BACKBONE_ROUTE_SRC", "TEST_BACKBONE_LANDING_SRC"] {
+        sqlx::query(
+            "INSERT INTO source_catalog (
+                 key, name, category, license, attribution, terms_url, privacy_review,
+                 enabled, auth_mode, key_free, license_status, consent_required,
+                 data_freshness, refresh_interval_secs, daily_budget, stale_after_secs,
+                 confidence
+             ) VALUES (
+                 $1, $2, 'NETWORK_INFRA', 'Test licence', 'Test attribution',
+                 'https://example.test/terms', 'Brak danych osobowych; test', true,
+                 'FREE_NO_KEY', true, 'approved', false, 'YEARLY', 31536000, 1,
+                 31536000, 'LOW'
+             )",
+        )
+        .bind(key)
+        .bind(format!("Synthetic backbone source {key}"))
+        .execute(&pool)
+        .await
+        .expect("insert synthetic backbone source");
+    }
+    sqlx::query(
+        "INSERT INTO network_routes (
+             source_key, external_id, name, normalized_name, route_type, status,
+             cross_border, owners, confidence, active
+         ) VALUES (
+             'TEST_BACKBONE_ROUTE_SRC', 'extra:route:1', 'Extra Route', 'extra route',
+             'TERRESTRIAL_FIBER', 'ACTIVE', false, ARRAY[]::text[], 'LOW', true
+         )",
+    )
+    .execute(&pool)
+    .await
+    .expect("insert extra route source row");
+
+    let with_route_source = get_json(&app, BACKBONE, &jar, IP).await;
+    assert_eq!(with_route_source["gated"], false);
+    assert_eq!(with_route_source["totals"]["routes"], 1);
+    assert_eq!(
+        by_source(&with_route_source, "TEST_BACKBONE_ROUTE_SRC")["routes"],
+        1
+    );
+
+    set_source_gate(&state.db, "TEST_BACKBONE_ROUTE_SRC", false, "pending").await;
+    sqlx::query(
+        "INSERT INTO network_landing_points (
+             source_key, external_id, name, country_code, scope, location_precision,
+             status, active
+         ) VALUES (
+             'TEST_BACKBONE_LANDING_SRC', 'extra:landing:1', 'Extra Landing', 'PL',
+             'EUROPE', 'UNKNOWN', 'ACTIVE', true
+         )",
+    )
+    .execute(&pool)
+    .await
+    .expect("insert extra landing source row");
+    let with_landing_source = get_json(&app, BACKBONE, &jar, IP).await;
+    assert_eq!(with_landing_source["gated"], false);
+    assert_eq!(with_landing_source["totals"]["routes"], 0);
+    assert_eq!(with_landing_source["totals"]["landing_points"], 1);
+    assert_eq!(
+        by_source(&with_landing_source, "TEST_BACKBONE_LANDING_SRC")["landings"],
+        1
+    );
+
+    set_source_gate(&state.db, "TEST_BACKBONE_LANDING_SRC", false, "pending").await;
+    let gated_again = get_json(&app, BACKBONE, &jar, IP).await;
+    assert_eq!(gated_again["gated"], true);
 }

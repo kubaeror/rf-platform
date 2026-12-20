@@ -1711,6 +1711,8 @@ async fn freshness_alerts_follow_platform_staleness_and_source_gating(pool: PgPo
     let now = day(2026, 12, 20);
     let old = now - chrono::Duration::hours(2);
     let fresh = now - chrono::Duration::minutes(5);
+    let default_timer_stale = now - chrono::Duration::hours(25);
+    let default_timer_fresh = now - chrono::Duration::hours(23);
 
     // OLD_LAST_SUCCESS: sf.stale=false, sf.stale_after_secs NULL, source_catalog
     // stale_after_secs=3600, last_success_at 2h old -> stale via COALESCE.
@@ -1733,7 +1735,7 @@ async fn freshness_alerts_follow_platform_staleness_and_source_gating(pool: PgPo
     .unwrap();
 
     // NULL_LAST_SUCCESS: never succeeded, all stale flags/timers null -> stale
-    // through last_success_at IS NULL + default 86400 fallback.
+    // through the isolated last_success_at IS NULL branch.
     sqlx::query("UPDATE source_catalog SET stale_after_secs = NULL WHERE key = 'ROUTEVIEWS'")
         .execute(&pool)
         .await
@@ -1820,6 +1822,52 @@ async fn freshness_alerts_follow_platform_staleness_and_source_gating(pool: PgPo
     .await
     .unwrap();
 
+    // DEFAULT_86400_STALE/FRESH: non-null last_success_at with both freshness
+    // and catalog timers NULL, isolating COALESCE(..., 86400) fallback:
+    // 25h old -> stale alert; 23h old -> fresh and no alert.
+    for (key, name) in [
+        (
+            "TEST_HISTORY_DEFAULT_STALE",
+            "Synthetic default stale source",
+        ),
+        (
+            "TEST_HISTORY_DEFAULT_FRESH",
+            "Synthetic default fresh source",
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO source_catalog (
+                 key, name, category, license, attribution, enabled, auth_mode,
+                 key_free, terms_url, license_status, privacy_review,
+                 data_freshness, refresh_interval_secs, daily_budget,
+                 stale_after_secs, confidence, consent_required
+             ) VALUES (
+                 $1, $2, 'NETWORK_INFRA', 'Synthetic license',
+                 'Synthetic attribution', true, 'FREE_NO_KEY', true,
+                 'https://example.test/terms', 'approved',
+                 'Synthetic privacy review; no personal data.',
+                 'DAILY', 3600, 1, NULL, 'MEDIUM', false
+             )",
+        )
+        .bind(key)
+        .bind(name)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO source_freshness (
+             source_key, last_success_at, data_freshness, stale_after_secs, stale
+         ) VALUES
+             ('TEST_HISTORY_DEFAULT_STALE', $1, 'DAILY', NULL, false),
+             ('TEST_HISTORY_DEFAULT_FRESH', $2, 'DAILY', NULL, false)",
+    )
+    .bind(default_timer_stale)
+    .bind(default_timer_fresh)
+    .execute(&pool)
+    .await
+    .unwrap();
+
     // Disabled/pending/consent-pending sources must stay hidden even with old
     // or null freshness state. (The source_catalog_consent_chk constraint makes
     // approved+consent_required=true without evidence impossible; BAXTEL covers
@@ -1854,6 +1902,8 @@ async fn freshness_alerts_follow_platform_staleness_and_source_gating(pool: PgPo
         "WIKIDATA",
         "WRI_AQUEDUCT",
         "TEST_HISTORY_CONSENT_OK",
+        "TEST_HISTORY_DEFAULT_STALE",
+        "TEST_HISTORY_DEFAULT_FRESH",
         "IT_AGCOM_COVERAGE",
         "OPEN_FIBRE_DATA",
         "BAXTEL",
@@ -1885,9 +1935,10 @@ async fn freshness_alerts_follow_platform_staleness_and_source_gating(pool: PgPo
         vec![
             "source:OONI",
             "source:ROUTEVIEWS",
-            "source:TEST_HISTORY_CONSENT_OK"
+            "source:TEST_HISTORY_CONSENT_OK",
+            "source:TEST_HISTORY_DEFAULT_STALE"
         ],
-        "old/null last_success alerts; fresh, disabled, pending and consent-pending skipped"
+        "old/null/25h-default-stale alerts; fresh/default-fresh/disabled/pending and consent-pending skipped"
     );
     for (id, payload) in &alerts {
         assert_eq!(payload["trigger"], "FRESHNESS_STALE");
@@ -1897,6 +1948,7 @@ async fn freshness_alerts_follow_platform_staleness_and_source_gating(pool: PgPo
     for hidden in [
         "source:WIKIDATA",
         "source:WRI_AQUEDUCT",
+        "source:TEST_HISTORY_DEFAULT_FRESH",
         "source:IT_AGCOM_COVERAGE",
         "source:OPEN_FIBRE_DATA",
         "source:BAXTEL",

@@ -140,6 +140,20 @@ importera/fixture w PR (bez danych teraz).
 | `GET` | `/api/infra/v1/network/coverage/packs` | Tablica `NetworkCoveragePackSummary` tylko dla approved+enabled paczek, posortowana `source_key ASC`: `source_key,country_code,license,attribution,terms_url,dataset_version,latest_period,unit_count,data_available`. Pola metadanych/`dataset_version`/`latest_period` są **nullable** (null → UI „Brak danych”/„—”). `dataset_version` pochodzi z najnowszego `SUCCEEDED` `network_import_runs(import_kind='COVERAGE')`; nigdy nie jest fabrykowany. UK = ISO2 `GB`. |
 | `GET` | `/api/v1/analytics/network/coverage` | Filtry `country` (ISO2), `technology`. Odpowiedź: `generated_at,gated,available,country_code,packs,by_country,by_technology,by_source`. `by_country`: `country_code,country_name_pl,units,latest_period,technology_breakdown`; `by_technology`/breakdown: `technology,metric,unit,units,min_value,median_value,max_value,period_max,source_key`; `by_source`: `source_key,units,stats,latest_period,data_available`. Statystyki to **min / mediana (`percentile_cont(0.5)`) / max** z jawną jednostką — **bez nieważonej średniej**. `packs` pozostaje pełnym katalogiem zatwierdzonych paczek także przy filtrach; `available = !packs.is_empty()`, `gated = !available`. |
 
+Doprecyzowania: `GET /network/coverage` zwraca **400** dla niepoprawnego lub
+poza zakresem `limit` (`1–200`, bez clampowania) oraz waliduje `period_date`
+jako ścisłe `YYYY-MM-DD`. Bez jawnego `period_date` ranking wybiera jeden
+wiersz per `(unit_id, technology, metric)`: najnowszy okres, przy remisie
+geografia `PREMISES`, potem `OUTDOOR`/`INDOOR` (`ELSE`), dalej wyższy `id`
+(`id DESC`) — drugorzędne wiersze `geography_type` są więc ukryte, chyba że
+podasz jawny filtr `geography_type` (ogranicza zbiór przed rankingiem); jawny
+`period_date` wyłącza ranking i zwraca wszystkie pasujące wiersze. Mediana w
+analytics jest liczona per grupa `(metric, unit, source_key)` (w breakdownie
+kraju dodatkowo z `country_code` i `technology`, a globalnie z `technology`),
+bez `level`; `units` to `count(DISTINCT unit_id)` i obejmuje poziomy jednostek
+obecne w danych, więc min/mediana/max mieszają te poziomy bez ważenia. Do
+analiz per poziom użyj listy z filtrem `level`.
+
 Wszystkie trzy endpointy: sesja wymagana (401), GET bez CSRF, `as_of` → 400
 `as_of is not supported for current data`, `Cache-Control: no-store`, błędy
 `{error:{code,message}}`. Wszystkie złącza (units/stats/packs) sprawdzają
@@ -183,18 +197,16 @@ Widoczne noty:
 ## Testy i weryfikacja
 
 ```bash
-cd backend
-sqlx migrate run
-cd ..
+(cd backend && sqlx migrate run)
 ./scripts/bootstrap-db-roles.sh && ./scripts/check-db-roles.sh
 ./scripts/check-source-catalog.sh
 
-cargo test -p worker-runtime --test network_coverage_import
-cargo test -p worker-runtime --bin network-coverage-import
+(cd backend && cargo test -p worker-runtime --test network_coverage_import)
+(cd backend && cargo test -p worker-runtime --bin network-coverage-import)
 set -a; . ./.env; set +a
-cargo test -p worker-runtime --test network_coverage_import -- --ignored --test-threads=1
-cargo test -p api-server --test network_coverage_schema --test network_coverage_api --test network_coverage_gate -- --ignored
-cargo test -p api-server --test network_enrichment_tiles -- --ignored
+(cd backend && cargo test -p worker-runtime --test network_coverage_import -- --ignored --test-threads=1)
+(cd backend && cargo test -p api-server --test network_coverage_schema --test network_coverage_api --test network_coverage_gate -- --ignored)
+(cd backend && cargo test -p api-server --test network_enrichment_tiles -- --ignored)
 ./scripts/tests/check-worker-cache-policy.sh
 ```
 

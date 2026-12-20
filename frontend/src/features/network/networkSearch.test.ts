@@ -5,6 +5,8 @@ import {
   emptyNetworkSearch,
   isValidHistoryDateRange,
   NETWORK_SEARCH_PARAM_KEYS,
+  parseAvoidCountriesDraft,
+  parseAvoidIdsDraft,
   parseNetworkSearch,
   resolveHistoryDateRange,
   type NetworkSearch,
@@ -33,6 +35,7 @@ describe('networkSearch', () => {
       operator: null,
       type: null,
       status: null,
+      scope: 'EUROPE',
       page: 1,
       routeType: null,
       routeStatus: null,
@@ -82,6 +85,7 @@ describe('networkSearch', () => {
       operator: 'Orange',
       type: 'DATACENTER',
       status: 'ACTIVE',
+      scope: 'EXTERNAL',
       traffic_class: '1-5Gbps',
       page: 3,
       routeType: 'SUBMARINE_CABLE',
@@ -122,7 +126,7 @@ describe('networkSearch', () => {
     const built = buildNetworkSearch(value)
 
     expect(built).toBe(
-      'tab=facilities&country=PL&q=Warszawa&city=12&compare=2%2C5%2C9&operator=Orange&type=DATACENTER&status=ACTIVE&traffic_class=1-5Gbps&page=3&route_type=SUBMARINE_CABLE&route_status=UNDER_CONSTRUCTION&owner=Orange&year=2024&cross_border=true&route=31&facility=100&source=OOKLA_OPEN&network_kind=FIXED&city_id=1&asn=64500&routing_country=PL&relationship=PEER&prefix=198.51.100.0%2F24&outages_from=2026-12-01&outages_to=2026-12-31&outages_country=PL&outages_asn=64500&coverage_tech=FTTH&coverage_metric=COVERAGE_PCT&coverage_level=LAU&coverage_period=2026-09-30&history_range=1y&history_metric=routes_active&history_entity_type=SOURCE&history_entity_key=ROUTEVIEWS&history_from=2026-01-01&history_to=2026-12-01&graph_from=1&graph_to=2&graph_max_hops=2&avoid_countries=DE%2CFR&avoid_routes=31%2C33&avoid_landings=41',
+      'tab=facilities&country=PL&q=Warszawa&city=12&compare=2%2C5%2C9&operator=Orange&type=DATACENTER&status=ACTIVE&scope=EXTERNAL&traffic_class=1-5Gbps&page=3&route_type=SUBMARINE_CABLE&route_status=UNDER_CONSTRUCTION&owner=Orange&year=2024&cross_border=true&route=31&facility=100&source=OOKLA_OPEN&network_kind=FIXED&city_id=1&asn=64500&routing_country=PL&relationship=PEER&prefix=198.51.100.0%2F24&outages_from=2026-12-01&outages_to=2026-12-31&outages_country=PL&outages_asn=64500&coverage_tech=FTTH&coverage_metric=COVERAGE_PCT&coverage_level=LAU&coverage_period=2026-09-30&history_range=1y&history_metric=routes_active&history_entity_type=SOURCE&history_entity_key=ROUTEVIEWS&history_from=2026-01-01&history_to=2026-12-01&graph_from=1&graph_to=2&graph_max_hops=2&avoid_countries=DE%2CFR&avoid_routes=31%2C33&avoid_landings=41',
     )
     expect(parse(`?${built}`)).toEqual({ value, invalidKeys: [] })
     expect(Array.from(new URLSearchParams(built).keys())).toEqual([
@@ -184,7 +188,9 @@ describe('networkSearch', () => {
       'city_id',
     ])
     expect(parse('?year=2101').invalidKeys).toEqual(['year'])
-    expect(parse('?year=1950').value.year).toBe(1950)
+    expect(parse('?year=1950').invalidKeys).toEqual(['year'])
+    expect(parse('?year=1999').invalidKeys).toEqual(['year'])
+    expect(parse('?year=2000').value.year).toBe(2000)
     expect(parse('?year=2100').value.year).toBe(2100)
     expect(parse('?city_id=0').invalidKeys).toEqual(['city_id'])
     expect(parse('?cross_border=True').invalidKeys).toEqual(['cross_border'])
@@ -215,6 +221,43 @@ describe('networkSearch', () => {
       q: 'Warszawa',
       operator: 'Orange',
     })
+  })
+
+  it('parses landing scopes from the URL and shares avoid draft helpers', () => {
+    expect(parse('?tab=landings&scope=EXTERNAL').value.scope).toBe('EXTERNAL')
+    expect(parse('?tab=landings&scope=ALL').value.scope).toBe('ALL')
+    expect(parse('?tab=landings&scope=EUROPE').value.scope).toBe('EUROPE')
+    expect(parse('?tab=landings&scope=NOPE').invalidKeys).toEqual(['scope'])
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        scope: 'EUROPE',
+      }),
+    ).toBe('')
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        tab: 'landings',
+        scope: 'EXTERNAL',
+      }),
+    ).toBe('tab=landings&scope=EXTERNAL')
+
+    expect(parseAvoidCountriesDraft('')).toEqual([])
+    expect(parseAvoidCountriesDraft(' de, fr,DE ')).toEqual(['DE', 'FR'])
+    expect(parseAvoidCountriesDraft('de,' )).toBeNull()
+    expect(parseAvoidCountriesDraft('POL')).toBeNull()
+    expect(
+      parseAvoidCountriesDraft(
+        Array.from({ length: 21 }, (_, index) =>
+          `${String.fromCharCode(65 + index)}A`,
+        ).join(','),
+      ),
+    ).toBeNull()
+    expect(parseAvoidIdsDraft('', 20)).toEqual([])
+    expect(parseAvoidIdsDraft(' 31, 33,31 ', 20)).toEqual([31, 33])
+    expect(parseAvoidIdsDraft('0', 20)).toBeNull()
+    expect(parseAvoidIdsDraft('31,', 20)).toBeNull()
+    expect(parseAvoidIdsDraft('1,2', 1)).toBeNull()
   })
 
   it('marks invalid values and falls back to defaults', () => {
@@ -249,6 +292,32 @@ describe('networkSearch', () => {
     expect(parse('?tab=facilities&status=DECOMMISSIONED').value.status).toBe(
       'DECOMMISSIONED',
     )
+  })
+
+  it('splits route-only statuses from the facility/IXP allowlist shared with landing points', () => {
+    expect(parse('?tab=facilities&status=UNDER_CONSTRUCTION').invalidKeys).toEqual([
+      'status',
+    ])
+    expect(parse('?tab=ixps&status=UNDER_CONSTRUCTION').invalidKeys).toEqual([
+      'status',
+    ])
+    expect(parse('?tab=landings&status=UNDER_CONSTRUCTION').value.status).toBe(
+      'UNDER_CONSTRUCTION',
+    )
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        tab: 'facilities',
+        status: 'UNDER_CONSTRUCTION',
+      }),
+    ).toBe('tab=facilities')
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        tab: 'landings',
+        status: 'UNDER_CONSTRUCTION',
+      }),
+    ).toBe('tab=landings&status=UNDER_CONSTRUCTION')
   })
 
   it('validates compare ids as unique positive integers capped at three', () => {
@@ -337,6 +406,19 @@ describe('networkSearch', () => {
     expect(
       parse('?prefix=2001%3A0DB8%3A%3A%2F32').value.routingPrefix,
     ).toBe('2001:db8::/32')
+    // Parities with the API/worker u16 prefix parser: leading zeros canonicalize.
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        routingPrefix: '198.51.100.5/0024',
+      }),
+    ).toBe('prefix=198.51.100.0%2F24')
+    expect(
+      parse('?prefix=2001%3Adb8%3A%3A%2F032').value.routingPrefix,
+    ).toBe('2001:db8::/32')
+    expect(
+      parse('?prefix=198.51.100.0%2F000').value.routingPrefix,
+    ).toBe('0.0.0.0/0')
 
     for (const unsafe of [
       'not-a-prefix',

@@ -225,6 +225,31 @@ describe('ConnectivitySection', () => {
     ).not.toBeInTheDocument()
   })
 
+  it('never echoes an unknown raw source key when freshness has no entry', async () => {
+    server.use(
+      backboneHandler(
+        makeBackboneAnalytics({
+          by_source: [
+            {
+              source_key: 'MYSTERY_SOURCE',
+              routes: 1,
+              landings: 0,
+              data_available: true,
+            },
+          ],
+          freshness: [],
+        }),
+      ),
+    )
+    renderWithProviders(<ConnectivitySection />, {
+      route: '/network?tab=connectivity',
+    })
+
+    const row = await screen.findByTestId('network-backbone-source-row')
+    expect(row).toHaveTextContent('Nieznane źródło')
+    expect(row).not.toHaveTextContent('MYSTERY_SOURCE')
+  })
+
   it('shows a safe error and retries', async () => {
     const user = userEvent.setup()
     let calls = 0

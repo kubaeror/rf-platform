@@ -289,15 +289,16 @@ fn parse_population_year_i64(value: i64) -> RowResult<Option<i16>> {
     Ok(Some(value as i16))
 }
 
-fn valid_coord(value: f64, limit: f64) -> bool {
-    value.is_finite() && value.abs() <= limit
-}
-
-fn parse_required_coord_str(raw: &str, limit: f64) -> RowResult<f64> {
+fn parse_required_coord_str(raw: &str, latitude: bool) -> RowResult<f64> {
     let value: f64 = raw
         .parse()
         .map_err(|_| ("invalid_coordinates", "invalid or missing coordinates"))?;
-    if !valid_coord(value, limit) {
+    let valid = if latitude {
+        crate::network_geo::valid_latitude(value)
+    } else {
+        crate::network_geo::valid_longitude(value)
+    };
+    if !valid {
         return Err(("invalid_coordinates", "coordinates out of range"));
     }
     Ok(value)
@@ -345,7 +346,9 @@ fn normalize_point_geometry(value: Option<&Value>) -> RowResult<Option<(f64, f64
     let latitude = coordinates[1]
         .as_f64()
         .ok_or(("invalid_coordinates", "latitude must be a number"))?;
-    if !valid_coord(longitude, 180.0) || !valid_coord(latitude, 90.0) {
+    if !crate::network_geo::valid_longitude(longitude)
+        || !crate::network_geo::valid_latitude(latitude)
+    {
         return Err(("invalid_coordinates", "coordinates out of range"));
     }
     Ok(Some((longitude, latitude)))
@@ -385,7 +388,9 @@ fn normalize_polygon_rings(coordinates: &Value) -> RowResult<Value> {
             let latitude = pair[1]
                 .as_f64()
                 .ok_or(("invalid_geometry", "latitude must be a number"))?;
-            if !valid_coord(longitude, 180.0) || !valid_coord(latitude, 90.0) {
+            if !crate::network_geo::valid_longitude(longitude)
+                || !crate::network_geo::valid_latitude(latitude)
+            {
                 return Err(("invalid_geometry", "geometry coordinates out of range"));
             }
             first.get_or_insert((longitude, latitude));
@@ -628,7 +633,9 @@ fn parse_city_feature(feature: &Value) -> RowResult<ParsedCity> {
     )?
     .ok_or(("invalid_geometry", "city geometry is required"))?;
     let (longitude, latitude) = point;
-    if !valid_coord(longitude, 180.0) || !valid_coord(latitude, 90.0) {
+    if !crate::network_geo::valid_longitude(longitude)
+        || !crate::network_geo::valid_latitude(latitude)
+    {
         return Err(("invalid_coordinates", "coordinates out of range"));
     }
     Ok(ParsedCity {
@@ -682,8 +689,8 @@ fn parse_city_csv_record(
         return Err(("missing_name", "missing required name"));
     }
     let country_code = parse_country_code(Some(csv_field(columns, record, "country_code")))?;
-    let latitude = parse_required_coord_str(csv_field(columns, record, "latitude"), 90.0)?;
-    let longitude = parse_required_coord_str(csv_field(columns, record, "longitude"), 180.0)?;
+    let latitude = parse_required_coord_str(csv_field(columns, record, "latitude"), true)?;
+    let longitude = parse_required_coord_str(csv_field(columns, record, "longitude"), false)?;
     let population = parse_population_str(csv_field(columns, record, "population"))?;
     let population_year = parse_population_year_str(csv_field(columns, record, "population_year"))?;
     let timezone_raw = csv_field(columns, record, "timezone");

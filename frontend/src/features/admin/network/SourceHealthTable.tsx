@@ -31,7 +31,7 @@ import { useNetworkAdminOverview } from './useNetworkAdmin'
 const FRESHNESS_LABELS: Record<string, string> = {
   FRESH: 'Świeże',
   STALE: 'Nieaktualne',
-  UNKNOWN: 'Nieznane',
+  UNKNOWN: 'Nieznana',
 }
 
 const FRESHNESS_TONES: Record<string, StatusTone> = {
@@ -41,7 +41,8 @@ const FRESHNESS_TONES: Record<string, StatusTone> = {
 }
 
 function freshnessLabel(status: string): string {
-  return FRESHNESS_LABELS[status] ?? 'Nieznany'
+  // Polish "świeżość" is feminine; keep UNKNOWN and the fallback identical.
+  return FRESHNESS_LABELS[status] ?? 'Nieznana'
 }
 
 function freshnessTone(status: string): StatusTone {

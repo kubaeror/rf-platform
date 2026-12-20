@@ -37,8 +37,10 @@ import {
 import {
   DECLARED_IXP_CAPACITY_NOTE,
   NETWORK_ATTRIBUTION,
+  NETWORK_FILTER_SCOPE_NOTE,
   cityMapHref,
   formatDeclaredGbps,
+  networkSourceKeyLabel,
   trafficClassLabel,
 } from './network'
 import {
@@ -58,7 +60,7 @@ function sourceBadges(sources: string[]) {
     <div className="flex min-w-0 flex-wrap gap-1">
       {sources.map((source) => (
         <Badge key={source} variant="outline" className="break-all">
-          {source}
+          {networkSourceKeyLabel(source)}
         </Badge>
       ))}
     </div>
@@ -242,6 +244,9 @@ export function CityList() {
         <NetworkNote testId="network-attribution">{NETWORK_ATTRIBUTION}</NetworkNote>
         <NetworkNote testId="network-capacity-note">
           {DECLARED_IXP_CAPACITY_NOTE}
+        </NetworkNote>
+        <NetworkNote testId="network-filter-scope-note">
+          {NETWORK_FILTER_SCOPE_NOTE}
         </NetworkNote>
       </div>
 

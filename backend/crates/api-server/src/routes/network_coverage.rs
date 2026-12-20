@@ -15,8 +15,9 @@ use chrono::NaiveDate;
 
 use crate::AppState;
 use crate::db::network_coverage::{
-    self, COVERAGE_GEOGRAPHY_TYPES, COVERAGE_LEVELS, COVERAGE_METRICS, COVERAGE_SOURCES,
-    COVERAGE_TECHNOLOGIES, CoverageFilters,
+    self, COVERAGE_GEOGRAPHY_TYPE_VALUES, COVERAGE_GEOGRAPHY_TYPES, COVERAGE_LEVEL_VALUES,
+    COVERAGE_LEVELS, COVERAGE_METRIC_VALUES, COVERAGE_METRICS, COVERAGE_SOURCE_VALUES,
+    COVERAGE_SOURCES, COVERAGE_TECHNOLOGIES, COVERAGE_TECHNOLOGY_VALUES, CoverageFilters,
 };
 use crate::db::stations::Pagination;
 use crate::error::ApiError;
@@ -31,26 +32,6 @@ use super::network_routes::{parse_country, reject_as_of};
 const MIN_LIMIT: i64 = 1;
 const MAX_LIMIT: i64 = 200;
 const DEFAULT_LIMIT: i64 = 50;
-
-const TECHNOLOGY_VALUES: [&str; 11] = [
-    "FIXED", "FTTH", "FTTC", "DSL", "HFC", "FWA", "4G", "5G", "5G_SA", "VHCN", "GIGABIT",
-];
-const METRIC_VALUES: [&str; 6] = [
-    "COVERAGE_PCT",
-    "PREMISES_COVERED",
-    "PREMISES_TOTAL",
-    "TAKEUP_PCT",
-    "MAX_DOWNLOAD_MBPS",
-    "MEDIAN_DOWNLOAD_MBPS",
-];
-const LEVEL_VALUES: [&str; 4] = ["COUNTRY", "NUTS", "LAU", "MUNICIPALITY"];
-const GEOGRAPHY_TYPE_VALUES: [&str; 3] = ["PREMISES", "OUTDOOR", "INDOOR"];
-const SOURCE_VALUES: [&str; 4] = [
-    "ARCEP_COVERAGE",
-    "OFCOM_CONNECTED_NATIONS",
-    "RTR_BROADBAND_ATLAS",
-    "ANACOM_COVERAGE",
-];
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -88,30 +69,30 @@ fn parse_technology(value: Option<String>) -> Result<Option<String>, ApiError> {
     parse_enum_filter(
         value,
         "technology",
-        &TECHNOLOGY_VALUES,
+        COVERAGE_TECHNOLOGY_VALUES,
         COVERAGE_TECHNOLOGIES,
     )
 }
 
 fn parse_metric(value: Option<String>) -> Result<Option<String>, ApiError> {
-    parse_enum_filter(value, "metric", &METRIC_VALUES, COVERAGE_METRICS)
+    parse_enum_filter(value, "metric", COVERAGE_METRIC_VALUES, COVERAGE_METRICS)
 }
 
 fn parse_level(value: Option<String>) -> Result<Option<String>, ApiError> {
-    parse_enum_filter(value, "level", &LEVEL_VALUES, COVERAGE_LEVELS)
+    parse_enum_filter(value, "level", COVERAGE_LEVEL_VALUES, COVERAGE_LEVELS)
 }
 
 fn parse_geography_type(value: Option<String>) -> Result<Option<String>, ApiError> {
     parse_enum_filter(
         value,
         "geography_type",
-        &GEOGRAPHY_TYPE_VALUES,
+        COVERAGE_GEOGRAPHY_TYPE_VALUES,
         COVERAGE_GEOGRAPHY_TYPES,
     )
 }
 
 fn parse_source(value: Option<String>) -> Result<Option<String>, ApiError> {
-    parse_enum_filter(value, "source", &SOURCE_VALUES, COVERAGE_SOURCES)
+    parse_enum_filter(value, "source", COVERAGE_SOURCE_VALUES, COVERAGE_SOURCES)
 }
 
 fn parse_period_date(value: Option<String>) -> Result<Option<NaiveDate>, ApiError> {
@@ -133,6 +114,9 @@ fn parse_period_date(value: Option<String>) -> Result<Option<NaiveDate>, ApiErro
     ))
 }
 
+/// Coverage keeps strict `1..=200` validation and returns `400` for invalid
+/// or out-of-range limits instead of clamping, matching its existing API
+/// contract; other network list endpoints may clamp via shared pagination.
 fn parse_limit(value: Option<String>) -> Result<i64, ApiError> {
     let Some(raw) = normalize(value) else {
         return Ok(DEFAULT_LIMIT);

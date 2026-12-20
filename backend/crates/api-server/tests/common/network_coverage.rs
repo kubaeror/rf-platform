@@ -49,6 +49,8 @@ pub fn assert_no_coverage_forbidden(body: &Value) {
         "ipaddr4",
         "ipaddr6",
         "operator_customer",
+        "geom",
+        "geometry",
         "notes",
         "consent_reference",
         "consent_date",

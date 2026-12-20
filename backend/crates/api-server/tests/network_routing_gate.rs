@@ -80,7 +80,7 @@ async fn pending_ripe_ris_and_inactive_rows_are_hidden(pool: PgPool) {
 
     let peering = get_json(&app, PEERING, &jar, IP).await;
     assert_no_forbidden_keys(&peering);
-    assert_eq!(peering["total"], 3);
+    assert_eq!(peering["total"], 4);
     assert!(
         peering["items"]
             .as_array()
@@ -103,7 +103,7 @@ async fn pending_ripe_ris_and_inactive_rows_are_hidden(pool: PgPool) {
     assert_eq!(analytics["totals"]["prefixes_v4"], 3);
     assert_eq!(analytics["totals"]["prefixes_v6"], 1);
     assert_eq!(analytics["totals"]["edges"], 2);
-    assert_eq!(analytics["totals"]["peering_edges"], 3);
+    assert_eq!(analytics["totals"]["peering_edges"], 4);
     assert_eq!(analytics["totals"]["observations"], 2);
     assert_eq!(analytics["totals"]["collectors"], 2);
 
@@ -125,7 +125,7 @@ async fn pending_ripe_ris_and_inactive_rows_are_hidden(pool: PgPool) {
     assert_eq!(detail["asn"]["id"], fixtures.asn_alpha_id);
     assert_eq!(detail["asn"]["prefix_count_invalid_rpki"], 0);
     assert_eq!(detail["prefixes"].as_array().expect("prefixes").len(), 2);
-    assert_eq!(detail["edges"].as_array().expect("edges").len(), 3);
+    assert_eq!(detail["edges"].as_array().expect("edges").len(), 4);
     assert_eq!(detail["ixps"].as_array().expect("ixps").len(), 1);
 }
 
@@ -141,7 +141,7 @@ async fn enabling_ripe_ris_exposes_its_rows_and_pending_gate_flips_back(pool: Pg
     let prefixes = get_json(&app, PREFIXES, &jar, IP).await;
     assert_eq!(prefixes["total"], 5);
     let peering = get_json(&app, PEERING, &jar, IP).await;
-    assert_eq!(peering["total"], 4);
+    assert_eq!(peering["total"], 5);
     assert!(
         peering["items"]
             .as_array()
@@ -154,7 +154,7 @@ async fn enabling_ripe_ris_exposes_its_rows_and_pending_gate_flips_back(pool: Pg
     assert_eq!(analytics["totals"]["prefixes_v4"], 4);
     assert_eq!(analytics["totals"]["prefixes_v6"], 1);
     assert_eq!(analytics["totals"]["edges"], 2);
-    assert_eq!(analytics["totals"]["peering_edges"], 4);
+    assert_eq!(analytics["totals"]["peering_edges"], 5);
     assert_eq!(analytics["totals"]["observations"], 3);
     assert_eq!(analytics["totals"]["collectors"], 3);
     assert_eq!(by_source(&analytics, "RIPE_RIS")["asns"], 1);
@@ -171,7 +171,7 @@ async fn enabling_ripe_ris_exposes_its_rows_and_pending_gate_flips_back(pool: Pg
     let restored_prefixes = get_json(&app, PREFIXES, &jar, IP).await;
     assert_eq!(restored_prefixes["total"], 4);
     let restored_peering = get_json(&app, PEERING, &jar, IP).await;
-    assert_eq!(restored_peering["total"], 3);
+    assert_eq!(restored_peering["total"], 4);
     let restored = get_json(&app, ANALYTICS, &jar, IP).await;
     assert_eq!(restored["totals"]["prefixes_v4"], 3);
     assert_eq!(by_source(&restored, "RIPE_RIS")["asns"], 0);
@@ -264,7 +264,7 @@ async fn disabling_peeringdb_hides_ixp_presence_only(pool: PgPool) {
     assert_eq!(detail["asn"]["city_count"], 0);
     assert_eq!(detail["ixps"], json!([]));
     assert_eq!(detail["prefixes"].as_array().expect("prefixes").len(), 2);
-    assert_eq!(detail["edges"].as_array().expect("edges").len(), 3);
+    assert_eq!(detail["edges"].as_array().expect("edges").len(), 4);
 
     let list = get_json(&app, ASNS, &jar, IP).await;
     let alpha = list["items"]
@@ -309,10 +309,10 @@ async fn routing_queries_require_written_consent_evidence(pool: PgPool) {
     let prefixes = get_json(&app, PREFIXES, &jar, ip).await;
     assert_eq!(prefixes["total"], 4);
     let peering = get_json(&app, PEERING, &jar, ip).await;
-    assert_eq!(peering["total"], 3);
+    assert_eq!(peering["total"], 4);
     let detail = get_json(&app, &format!("{ASNS}/64500"), &jar, ip).await;
     assert_eq!(detail["prefixes"].as_array().expect("prefixes").len(), 2);
-    assert_eq!(detail["edges"].as_array().expect("edges").len(), 3);
+    assert_eq!(detail["edges"].as_array().expect("edges").len(), 4);
     assert_eq!(detail["ixps"].as_array().expect("ixps").len(), 1);
     let analytics = get_json(&app, ANALYTICS, &jar, ip).await;
     assert_eq!(analytics["gated"], false);
@@ -320,7 +320,7 @@ async fn routing_queries_require_written_consent_evidence(pool: PgPool) {
     assert_eq!(analytics["totals"]["prefixes_v4"], 3);
     assert_eq!(analytics["totals"]["prefixes_v6"], 1);
     assert_eq!(analytics["totals"]["edges"], 2);
-    assert_eq!(analytics["totals"]["peering_edges"], 3);
+    assert_eq!(analytics["totals"]["peering_edges"], 4);
     assert_eq!(analytics["totals"]["observations"], 2);
     assert_eq!(analytics["totals"]["collectors"], 2);
     assert_eq!(by_source(&analytics, "ROUTEVIEWS")["asns"], 3);
@@ -371,7 +371,7 @@ async fn routing_queries_require_written_consent_evidence(pool: PgPool) {
     assert_eq!(detail["asn"]["city_count"], 0);
     assert_eq!(detail["ixps"], json!([]));
     assert_eq!(detail["prefixes"].as_array().expect("prefixes").len(), 2);
-    assert_eq!(detail["edges"].as_array().expect("edges").len(), 3);
+    assert_eq!(detail["edges"].as_array().expect("edges").len(), 4);
     let list = get_json(&app, ASNS, &jar, ip).await;
     let alpha = list["items"]
         .as_array()

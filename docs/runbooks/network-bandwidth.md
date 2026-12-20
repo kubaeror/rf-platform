@@ -268,17 +268,15 @@ mapa PNG: [`network-admin.md`](network-admin.md).
 ## Testy i troubleshooting
 
 ```bash
-cd backend
-sqlx migrate run
-cd ..
+(cd backend && sqlx migrate run)
 ./scripts/bootstrap-db-roles.sh && ./scripts/check-db-roles.sh
 ./scripts/check-source-catalog.sh
 
-cargo test -p worker-runtime --test worldbank_bandwidth --test network_performance_import
-cargo test -p worker-runtime --bin network-bandwidth-import --bin network-performance-import
+(cd backend && cargo test -p worker-runtime --test worldbank_bandwidth --test network_performance_import)
+(cd backend && cargo test -p worker-runtime --bin network-bandwidth-import --bin network-performance-import)
 set -a; . ./.env; set +a
-cargo test -p worker-runtime --test worldbank_bandwidth --test network_performance_import -- --ignored --test-threads=1
-cargo test -p api-server --test network_bandwidth_api --test network_bandwidth_gate --test network_enrichment_tiles -- --ignored
+(cd backend && cargo test -p worker-runtime --test worldbank_bandwidth --test network_performance_import -- --ignored --test-threads=1)
+(cd backend && cargo test -p api-server --test network_bandwidth_api --test network_bandwidth_gate --test network_enrichment_tiles -- --ignored)
 ./scripts/tests/check-worker-cache-policy.sh
 ```
 

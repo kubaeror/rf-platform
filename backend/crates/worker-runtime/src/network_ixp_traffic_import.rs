@@ -424,8 +424,12 @@ pub fn parse_ixp_traffic_json(bytes: &[u8]) -> Result<(Vec<IxpTrafficRow>, Vec<I
             continue;
         };
         for key in object.keys() {
-            if is_forbidden_traffic_field(key) {
-                bail!("forbidden_field: {}", normalized_field(key));
+            let name = normalized_field(key);
+            if is_forbidden_traffic_field(&name) {
+                bail!("forbidden_field: {name}");
+            }
+            if !TRAFFIC_COLUMNS.contains(&name.as_str()) {
+                bail!("unexpected_field: {name}");
             }
         }
         let get = |name: &str| object.get(name).and_then(json_scalar_to_string);

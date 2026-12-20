@@ -15,7 +15,7 @@ use chrono::Utc;
 use sqlx::PgPool;
 
 use super::network::list_sources;
-use super::network_curation::visible_clause;
+use super::network_curation::{source_gate_condition, visible_clause};
 use super::query_error;
 use crate::error::ApiError;
 use crate::models::{
@@ -24,23 +24,30 @@ use crate::models::{
 };
 
 /// `true` iff every route/landing backbone source is disabled or not approved.
-const BACKBONE_GATED_SQL: &str = r#"
+/// The source set is derived from all route/landing/segment/relation source
+/// keys present in storage plus the known empty-data scaffold keys, so a new
+/// backbone source cannot silently bypass the gate.
+fn backbone_gated_sql() -> String {
+    format!(
+        r#"
     SELECT NOT EXISTS (
         SELECT 1
-        FROM source_catalog
-        WHERE key IN ('OSM', 'EMODNET_HA', 'WIKIDATA', 'OPEN_FIBRE_DATA')
-          AND enabled
-          AND license_status = 'approved'
-          AND (
-              NOT consent_required
-              OR (
-                  consent_reference IS NOT NULL
-                  AND btrim(consent_reference) <> ''
-                  AND consent_date IS NOT NULL
-              )
-          )
+        FROM source_catalog sc
+        WHERE sc.key IN (
+            SELECT source_key FROM network_routes
+            UNION SELECT source_key FROM network_landing_points
+            UNION SELECT source_key FROM network_route_segments
+            UNION SELECT source_key FROM network_route_landings
+            UNION SELECT unnest(
+                ARRAY['OSM', 'EMODNET_HA', 'WIKIDATA', 'OPEN_FIBRE_DATA']::text[]
+            )
+        )
+          AND {gate}
     )
-"#;
+"#,
+        gate = source_gate_condition("sc"),
+    )
+}
 
 fn backbone_cte_prefix() -> String {
     format!(
@@ -181,7 +188,7 @@ fn by_country_tail() -> String {
         WHERE country_code IS NOT NULL
           AND ($1::text IS NULL OR country_code = $1)
     )
-    SELECT ac.country_code, gc.name_pl AS country_name_pl,
+    SELECT ac.country_code, COALESCE(gc.name_pl, ac.country_code) AS country_name_pl,
            (SELECT count(DISTINCT rcl.route_id)
             FROM route_country_links rcl
             WHERE rcl.country_code = ac.country_code)::bigint AS routes,
@@ -198,7 +205,7 @@ fn by_country_tail() -> String {
            (SELECT count(*) FROM filtered_landings fl
             WHERE fl.country_code = ac.country_code)::bigint AS landings
     FROM all_countries ac
-    JOIN geo_countries gc ON gc.code::text = ac.country_code
+    LEFT JOIN geo_countries gc ON gc.code::text = ac.country_code
     ORDER BY routes DESC, landings DESC, ac.country_code ASC
     LIMIT 50
 "#,
@@ -276,7 +283,7 @@ pub async fn load_backbone_analytics(
     let generated_at = Utc::now();
     let cte_prefix = backbone_cte_prefix();
     let by_country_tail = by_country_tail();
-    let gated = sqlx::query_scalar::<_, bool>(BACKBONE_GATED_SQL)
+    let gated = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(backbone_gated_sql()))
         .fetch_one(pool)
         .await
         .map_err(|error| backbone_error("network backbone gate", error))?;

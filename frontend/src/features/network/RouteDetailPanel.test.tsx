@@ -179,7 +179,9 @@ describe('RouteDetailPanel', () => {
     expect(screen.getByText('1,2 Gb/s')).toBeInTheDocument()
     expect(screen.getByText('48')).toBeInTheDocument()
     expect(screen.getByText('2022')).toBeInTheDocument()
-    expect(screen.getByText(ROUTE_CAPACITY_NOTE)).toBeInTheDocument()
+    const capacityNote = screen.getByText(ROUTE_CAPACITY_NOTE)
+    expect(capacityNote).toBeInTheDocument()
+    expect(capacityNote).toHaveAttribute('role', 'note')
     const warning = screen.getByText(APPROXIMATE_ROUTE_WARNING)
     expect(warning.closest('[role="note"]')).not.toBeNull()
 

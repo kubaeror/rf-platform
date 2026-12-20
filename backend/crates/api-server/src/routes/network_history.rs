@@ -6,16 +6,22 @@
 //! the database layer, never require CSRF for GET, and keep JSON responses
 //! `Cache-Control: no-store` through the global middleware.
 //!
+//! History and trend responses are snapshot-based and deliberately do not
+//! apply current curation visibility rules (SUPPRESS/MERGE/APPROXIMATE);
+//! watchlist rows themselves are not curated entities.
+//!
 //! `GET/POST /api/infra/v1/network/watchlist` and
 //! `DELETE /api/infra/v1/network/watchlist/{id}` require authentication and
 //! mutations additionally require the CSRF header from the shared protected
 //! middleware. Watchlist rows are scoped to the authenticated user.
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{FromRequestParts, Path, Query, State};
 use axum::http::StatusCode;
+use axum::http::request::Parts;
 use axum::routing::{delete, get};
 use axum::{Extension, Json, Router};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
+use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -23,6 +29,12 @@ use crate::db::network_history::{
     self, CHANGE_ENTITY_TYPES, ChangeFilters, MAX_WATCHLIST_ACTIVE_PER_USER, TREND_ENTITY_TYPES,
     TREND_METRICS, TrendFilters, WATCHLIST_CHANGE_FILTERS, WATCHLIST_ENTITY_TYPES,
     WatchlistCreateOutcome, WatchlistValues,
+};
+use crate::db::network_history::{
+    CHANGE_ENTITY_TYPE_LIST as CHANGE_ENTITY_TYPE_VALUES,
+    TREND_ENTITY_TYPE_LIST as TREND_ENTITY_TYPE_VALUES, TREND_METRIC_LIST as TREND_METRIC_VALUES,
+    WATCHLIST_CHANGE_FILTER_LIST as WATCHLIST_CHANGE_FILTER_VALUES,
+    WATCHLIST_ENTITY_TYPE_LIST as WATCHLIST_ENTITY_TYPE_VALUES,
 };
 use crate::error::ApiError;
 use crate::models::{
@@ -41,44 +53,41 @@ const MAX_ENTITY_KEY_CHARS: usize = 128;
 /// Exact `400` message for unsupported `as_of` on history endpoints.
 pub const AS_OF_HISTORY_MESSAGE: &str = "as_of is not supported for history data; use from and to";
 
-const CHANGE_ENTITY_TYPE_VALUES: [&str; 9] = [
-    "ROUTE",
-    "LANDING",
-    "FACILITY",
-    "IXP",
-    "MEMBER",
-    "CITY",
-    "OPERATOR",
-    "COVERAGE_UNIT",
-    "ASN",
-];
-const TREND_ENTITY_TYPE_VALUES: [&str; 6] =
-    ["COUNTRY", "CITY", "IXP", "ROUTE", "SOURCE", "COVERAGE"];
-const TREND_METRIC_VALUES: [&str; 13] = [
-    "declared_ixp_speed_mbps",
-    "operational_ixp_speed_mbps",
-    "declared_ixp_port_count",
-    "routes_active",
-    "landings_active",
-    "landings_external",
-    "coverage_gigabit_pct",
-    "coverage_5g_pct",
-    "coverage_ftth_pct",
-    "country_bandwidth_mbps",
-    "country_bandwidth_bps_per_user",
-    "measured_median_download_mbps",
-    "measured_median_latency_ms",
-];
-const WATCHLIST_ENTITY_TYPE_VALUES: [&str; 6] =
-    ["CITY", "COUNTRY", "IXP", "ROUTE", "SOURCE", "ASN"];
-const WATCHLIST_CHANGE_FILTER_VALUES: [&str; 6] = [
-    "ANY",
-    "ROUTE_CHANGED",
-    "CAPACITY_CHANGED",
-    "COVERAGE_CHANGED",
-    "OUTAGE",
-    "FRESHNESS_STALE",
-];
+/// JSON error envelope wrapper for axum `Path` extractor rejections.
+pub struct ApiHistoryPath<T>(T);
+
+impl<T, S> FromRequestParts<S> for ApiHistoryPath<T>
+where
+    T: DeserializeOwned + Send,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        Path::<T>::from_request_parts(parts, state)
+            .await
+            .map(|Path(value)| Self(value))
+            .map_err(|_| ApiError::bad_request("path parameter is invalid"))
+    }
+}
+
+/// JSON error envelope wrapper for axum `Query` extractor rejections.
+pub struct ApiHistoryQuery<T>(T);
+
+impl<T, S> FromRequestParts<S> for ApiHistoryQuery<T>
+where
+    T: DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        Query::<T>::from_request_parts(parts, state)
+            .await
+            .map(|Query(value)| Self(value))
+            .map_err(|_| ApiError::bad_request("query parameters are invalid"))
+    }
+}
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -264,7 +273,7 @@ fn validate_watchlist_create(
     let entity_type = parse_required_watchlist_enum(
         payload.entity_type,
         "entity_type",
-        &WATCHLIST_ENTITY_TYPE_VALUES,
+        WATCHLIST_ENTITY_TYPE_VALUES,
         WATCHLIST_ENTITY_TYPES,
     )?;
     let raw_entity_key = payload
@@ -274,7 +283,7 @@ fn validate_watchlist_create(
     let change_filter = parse_required_watchlist_enum(
         payload.change_filter,
         "change_filter",
-        &WATCHLIST_CHANGE_FILTER_VALUES,
+        WATCHLIST_CHANGE_FILTER_VALUES,
         WATCHLIST_CHANGE_FILTERS,
     )?;
 
@@ -288,13 +297,13 @@ fn validate_watchlist_create(
 
 pub async fn list_changes(
     State(state): State<AppState>,
-    Query(query): Query<NetworkChangesQuery>,
+    ApiHistoryQuery(query): ApiHistoryQuery<NetworkChangesQuery>,
 ) -> Result<Json<Page<NetworkChangeEventSummary>>, ApiError> {
     reject_as_of(query.as_of)?;
     let entity_type = parse_enum_filter(
         query.entity_type,
         "entity_type",
-        &CHANGE_ENTITY_TYPE_VALUES,
+        CHANGE_ENTITY_TYPE_VALUES,
         CHANGE_ENTITY_TYPES,
     )?;
     let entity_key = parse_entity_key_filter(query.entity_key)?;
@@ -317,14 +326,14 @@ pub async fn list_changes(
 
 pub async fn get_trends(
     State(state): State<AppState>,
-    Query(query): Query<NetworkTrendsQuery>,
+    ApiHistoryQuery(query): ApiHistoryQuery<NetworkTrendsQuery>,
 ) -> Result<Json<NetworkTrendsResponse>, ApiError> {
     reject_as_of(query.as_of)?;
     let metric = parse_trend_metric(query.metric)?;
     let entity_type = parse_enum_filter(
         query.entity_type,
         "entity_type",
-        &TREND_ENTITY_TYPE_VALUES,
+        TREND_ENTITY_TYPE_VALUES,
         TREND_ENTITY_TYPES,
     )?;
     let entity_key = parse_entity_key_filter(query.entity_key)?;
@@ -372,7 +381,7 @@ pub async fn create_watchlist(
 pub async fn delete_watchlist(
     State(state): State<AppState>,
     Extension(user): Extension<CurrentUser>,
-    Path(id): Path<i64>,
+    ApiHistoryPath(id): ApiHistoryPath<i64>,
 ) -> Result<StatusCode, ApiError> {
     if id <= 0 {
         return Err(ApiError::bad_request("watchlist id must be positive"));
@@ -397,7 +406,7 @@ mod tests {
             parse_enum_filter(
                 Some(" route ".to_string()),
                 "entity_type",
-                &CHANGE_ENTITY_TYPE_VALUES,
+                CHANGE_ENTITY_TYPE_VALUES,
                 CHANGE_ENTITY_TYPES,
             )
             .expect("route"),
@@ -407,7 +416,7 @@ mod tests {
             parse_enum_filter(
                 Some(" ".to_string()),
                 "entity_type",
-                &TREND_ENTITY_TYPE_VALUES,
+                TREND_ENTITY_TYPE_VALUES,
                 TREND_ENTITY_TYPES,
             )
             .expect("blank"),
@@ -417,7 +426,7 @@ mod tests {
             parse_enum_filter(
                 Some("BOGUS".to_string()),
                 "entity_type",
-                &CHANGE_ENTITY_TYPE_VALUES,
+                CHANGE_ENTITY_TYPE_VALUES,
                 CHANGE_ENTITY_TYPES,
             )
             .is_err()
@@ -426,7 +435,7 @@ mod tests {
             parse_enum_filter(
                 Some("ASN".to_string()),
                 "entity_type",
-                &TREND_ENTITY_TYPE_VALUES,
+                TREND_ENTITY_TYPE_VALUES,
                 TREND_ENTITY_TYPES,
             )
             .is_err()
@@ -480,6 +489,32 @@ mod tests {
         .expect("rfc3339");
         assert_eq!(from.to_rfc3339(), "2026-12-01T00:00:00+00:00");
         assert_eq!(to.to_rfc3339(), "2026-12-02T11:30:00+00:00");
+
+        // Mixed date-only and RFC3339 bounds are compared as UTC instants:
+        // a date-only value is midnight UTC, so an inclusive 730-day span is
+        // accepted and one extra second is rejected exactly as for date-only.
+        let boundary_from = "2024-12-20";
+        let boundary_to = "2026-12-20T00:00:00Z";
+        let (from, to) = parse_range(
+            Some(boundary_from.to_string()),
+            Some(boundary_to.to_string()),
+        )
+        .expect("mixed boundary 730d");
+        assert_eq!((to - from).num_days(), 730);
+        assert!(
+            parse_range(
+                Some("2024-12-19T23:59:59Z".to_string()),
+                Some(boundary_to.to_string()),
+            )
+            .is_err()
+        );
+        assert!(
+            parse_range(
+                Some(boundary_from.to_string()),
+                Some("2026-12-20T00:00:01Z".to_string()),
+            )
+            .is_err()
+        );
     }
 
     #[test]

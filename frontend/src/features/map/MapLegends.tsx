@@ -72,7 +72,10 @@ import {
   type NetworkLegendKey,
 } from './networkLayers'
 import {
+  ROUTE_LINE_LEGEND_NOTES,
+  ROUTE_SHARED_LEGEND_NOTES,
   routeLayerLegend,
+  routeLegendTitle,
   type RouteLegendKey,
 } from './routeLayers'
 import { NETWORK_ATTRIBUTION } from '@/features/network/network'
@@ -389,6 +392,9 @@ export function MapLegends({
         (section) => routeFilters[section.key],
       )
     : []
+  const routeLegendHeader = routeLegendTitle(routeFilters)
+  const routeLineActive =
+    filters.showFiberRoutes || filters.showSubmarineCables
 
   const enrichmentFilters: Record<NetworkEnrichmentLegendKey, boolean> = {
     performance: filters.showNetworkPerformance,
@@ -597,7 +603,7 @@ export function MapLegends({
       {routeActive ? (
         <Legend
           testId="network-routes-map-legend"
-          title="Światłowody i kable podmorskie"
+          title={routeLegendHeader}
         >
           {routeLegendSections.map((section) => (
             <div
@@ -613,6 +619,14 @@ export function MapLegends({
                 <p key={note}>{note}</p>
               ))}
             </div>
+          ))}
+          {routeLineActive
+            ? ROUTE_LINE_LEGEND_NOTES.map((note) => (
+                <p key={note}>{note}</p>
+              ))
+            : null}
+          {ROUTE_SHARED_LEGEND_NOTES.map((note) => (
+            <p key={note}>{note}</p>
           ))}
         </Legend>
       ) : null}

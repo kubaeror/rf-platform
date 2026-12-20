@@ -177,7 +177,7 @@ dotyczy `HELCOM_CABLES` (już włączony) — bez realnych danych w repo.
 | `GET` | `/api/infra/v1/network/routes/{id}` | `NetworkRouteDetail`: max 100 segmentów (uporządkowane `id`, GeoJSON bez nadmiernego upraszczania) i max 100 landingów, atrybucja źródła (`source_key,license,attribution,terms_url`), metryki źródłowe; `404` brak/nieaktywna/zgated. `route_type`, `status`, `geometry_kind`, `confidence`, `is_approximate`, `owners`, `capacity_gbps`/`fiber_pairs`/`length_km`/`rfs_year` wyłącznie z danych. |
 | `GET` | `/api/infra/v1/network/landings` | `Page<NetworkLandingPointSummary>`; `scope` `EUROPE` (domyślnie)/`EXTERNAL`/`ALL`; `external_country` tylko EXTERNAL/ALL, `city_id` tylko EUROPE; filtry `country`, `status`, `source`, `bbox`, `q`, `limit`, `offset`; sort `name ASC, id ASC`; `lat/lon` wyłącznie z `location`, null gdy brak; `scope`, `external_country_code`, `external_country_name`, `location_precision`. |
 | `GET` | `/api/infra/v1/network/cities/{id}/connectivity` | `CityConnectivityResponse`: aktywne gated miasto; bezpośrednie aktywne gated segmenty przez miasto lub jego gated landingi, `is_approximate`, sort `route_name,route_id,segment_id`, limit 200; `404` brak/nieaktywne/zgated. |
-| `GET` | `/api/v1/analytics/network/backbone?country=&route_type=&status=` | `NetworkBackboneAnalyticsResponse {generated_at,gated,totals,known_length_km,by_country,by_status,by_type,top_owners,by_source,freshness}`. `gated=true` gdy wszystkie 4 źródła (`OSM,EMODNET_HA,WIKIDATA,OPEN_FIBRE_DATA`) są wyłączone/niezatwierdzone (200 z zerami, `known_length_km:null`). `totals`: `routes,active_routes,cross_border,submarine,terrestrial,landing_points,segments,approximate_segments`; `known_length_km` = suma tylko znanych długości; `by_country` top 50, `top_owners` top 20, `by_status`/`by_type`. **Brak pól capacity/latency i bez sumowania niepełnej pojemności.** |
+| `GET` | `/api/v1/analytics/network/backbone?country=&route_type=&status=` | `NetworkBackboneAnalyticsResponse {generated_at,gated,totals,known_length_km,by_country,by_status,by_type,top_owners,by_source,freshness}`. `gated=true` gdy żadne źródło backbone nie jest approved+enabled (zbiór wyliczany z wszystkich `source_key` w `network_routes`/`network_landing_points`/`network_route_segments`/`network_route_landings` plus scaffoldowe `OSM`/`EMODNET_HA`/`WIKIDATA`/`OPEN_FIBRE_DATA`; 200 z zerami, `known_length_km:null`). `totals`: `routes,active_routes,cross_border,submarine,terrestrial,landing_points,segments,approximate_segments`; `known_length_km` = suma tylko znanych długości; `by_country` top 50, `top_owners` top 20, `by_status`/`by_type`. **Brak pól capacity/latency i bez sumowania niepełnej pojemności.** |
 
 Wszystkie endpointy: sesja wymagana (401), **current-only** (`as_of` → 400
 `as_of is not supported for current data`), source-gated dla każdej tabeli
@@ -234,10 +234,10 @@ opisane w [`network-admin.md`](network-admin.md).
   historii użyj [`network-history.md`](network-history.md).
 - **`--dry-run` nic nie zapisuje** — to zamierzone; sprawdź JSON summary i
   uruchom bez `--dry-run` na źródle approved+enabled.
-- **Testy/CLI:** `cargo test -p worker-runtime --test osm_network_routes
-  --test emodnet_cables --test network_routes_import`; ignored DB z
-  `DATABASE_URL` (`--test-threads=1`); `cargo test -p api-server --test
+- **Testy/CLI:** `(cd backend && cargo test -p worker-runtime --test osm_network_routes
+  --test emodnet_cables --test network_routes_import)`; ignored DB z
+  `DATABASE_URL` (`--test-threads=1`); `(cd backend && cargo test -p api-server --test
   network_routes_schema --test network_routes_api --test network_routes_gate
-  --test network_routes_tiles --test network_backbone_analytics -- --ignored`;
+  --test network_routes_tiles --test network_backbone_analytics -- --ignored)`;
   `./scripts/tests/check-worker-cache-policy.sh`. Wszystkie fixture
   syntetyczne; brak prawdziwych danych/sekretów.

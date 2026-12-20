@@ -794,6 +794,92 @@ async fn wfs_pagination_uses_per_page_keys_conditional_get_and_budget(pool: PgPo
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn wfs_304_without_prior_content_hash_fails_closed_on_first_and_probe_pages(pool: PgPool) {
+    let mock = MockHttp::start(|_| MockReply::not_modified()).await;
+    configure_source(&pool, "SIPAM", &format!("{}/ows", mock.base_url), 0, 20).await;
+    let client = wfs::client("rf-platform-test/0.1").unwrap();
+    let url = wfs::layer_url(&format!("{}/ows", mock.base_url), "SIPAM:a_view_port", 0).unwrap();
+    let cap = http_cache::RequestCap::new(10);
+    let cache = wfs::WfsCache {
+        pool: &pool,
+        source_key: "SIPAM",
+        key_prefix: "sipam:a_view_port:4326",
+        now: Utc::now(),
+        cap: &cap,
+    };
+    let error = wfs::fetch_features(&client, &url, "rf-platform-test/0.1", Some(&cache))
+        .await
+        .expect_err("304 without any cached content hash must fail closed");
+    let message = format!("{error:#}");
+    assert!(message.contains("no cached content hash"), "{message}");
+    assert!(message.contains("startIndex 0"), "{message}");
+    let cached: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM fetch_cache WHERE source_key = 'SIPAM'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        cached, 0,
+        "failed 304 must not persist a NOT_MODIFIED cache row"
+    );
+    assert_eq!(mock.requests().len(), 1);
+
+    // Page 0 has a valid prior hash so it returns unchanged, but a known page
+    // probe (page 1) lacks a cached hash and also returns 304: the probe must
+    // fail closed instead of trusting an unverified page.
+    sqlx::query(
+        "INSERT INTO fetch_cache
+             (source_key, request_key, etag, content_sha256, fetched_at, status)
+         VALUES
+             ('SIPAM', 'sipam:a_view_port:4326:page:0', '\"p0\"', $1, now(), 'OK'),
+             ('SIPAM', 'sipam:a_view_port:4326:page:1', '\"p1\"', NULL, now(), 'OK')",
+    )
+    .bind("a".repeat(64))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let cap = http_cache::RequestCap::new(10);
+    let cache = wfs::WfsCache {
+        pool: &pool,
+        source_key: "SIPAM",
+        key_prefix: "sipam:a_view_port:4326",
+        now: Utc::now(),
+        cap: &cap,
+    };
+    let error = wfs::fetch_features(&client, &url, "rf-platform-test/0.1", Some(&cache))
+        .await
+        .expect_err("304 on unverified probe page must fail closed");
+    let message = format!("{error:#}");
+    assert!(message.contains("no cached content hash"), "{message}");
+    assert!(message.contains("startIndex 1"), "{message}");
+    assert_eq!(mock.requests().len(), 3, "page 0 plus one probe request");
+    let statuses: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT request_key, status, content_sha256 FROM fetch_cache
+         WHERE source_key = 'SIPAM' ORDER BY request_key",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        statuses,
+        vec![
+            (
+                "sipam:a_view_port:4326:page:0".to_string(),
+                "OK".to_string(),
+                Some("a".repeat(64))
+            ),
+            (
+                "sipam:a_view_port:4326:page:1".to_string(),
+                "OK".to_string(),
+                None
+            ),
+        ],
+        "failed probe must not commit deferred NOT_MODIFIED writes"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn wfs_page_error_records_error_on_that_page_key_and_budget_exhaustion_stops_http(
     pool: PgPool,
 ) {

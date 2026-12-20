@@ -1411,6 +1411,84 @@ fn cli_parse_help_and_db_free_dry_run_validate_without_database() {
     let summary: Value = serde_json::from_slice(&wind.stdout).unwrap();
     assert_eq!(summary["accepted"], 1);
 
+    // DB-free dry-run applies the same kind-specific context mapping as the
+    // DB import path: mismatched context_type and invalid provenance reject,
+    // generic power-plant rows default period_year without changing counts.
+    let wrong_kind_path = dir.path().join("wrong_kind.csv");
+    std::fs::write(
+        &wrong_kind_path,
+        context_csv(&["fac:alpha,SOLAR_PVOUT,3.2,kWh/kWp/day,2024,SOURCE"]),
+    )
+    .unwrap();
+    let wrong_kind = dry_run(&[
+        "--kind",
+        "water-risk",
+        "--source",
+        "WRI_AQUEDUCT",
+        "--format",
+        "csv",
+        "--file",
+        wrong_kind_path.to_str().unwrap(),
+        "--dataset-name",
+        "wrong-kind",
+        "--dry-run",
+    ]);
+    assert_eq!(wrong_kind.status.code(), Some(1));
+    assert!(wrong_kind.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&wrong_kind.stderr);
+    assert!(stderr.contains("no accepted rows"), "{stderr}");
+    assert!(stderr.contains("context_type_mismatch"), "{stderr}");
+
+    let grid_source_path = dir.path().join("grid_source.csv");
+    std::fs::write(
+        &grid_source_path,
+        context_csv(&["fac:alpha,GRID_PROXIMITY,1.2,km,2024,SOURCE"]),
+    )
+    .unwrap();
+    let grid_source = dry_run(&[
+        "--kind",
+        "grid",
+        "--source",
+        "OSM",
+        "--format",
+        "csv",
+        "--file",
+        grid_source_path.to_str().unwrap(),
+        "--dataset-name",
+        "grid-source",
+        "--dry-run",
+    ]);
+    assert_eq!(grid_source.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&grid_source.stderr).contains("invalid_provenance"));
+
+    let generic_power_path = dir.path().join("generic_power.csv");
+    std::fs::write(
+        &generic_power_path,
+        context_csv(&["fac:alpha,POWER_PLANT_PROXIMITY,8.4,km,,DERIVED"]),
+    )
+    .unwrap();
+    let generic_power = dry_run(&[
+        "--kind",
+        "power-plant",
+        "--source",
+        "WRI_POWER_PLANTS",
+        "--format",
+        "csv",
+        "--file",
+        generic_power_path.to_str().unwrap(),
+        "--dataset-name",
+        "generic-power",
+        "--dry-run",
+    ]);
+    assert!(
+        generic_power.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&generic_power.stderr)
+    );
+    let summary: Value = serde_json::from_slice(&generic_power.stdout).unwrap();
+    assert_eq!(summary["accepted"], 1);
+    assert_eq!(summary["rejected"], 0);
+
     let forbidden_path = dir.path().join("forbidden.csv");
     std::fs::write(
         &forbidden_path,
@@ -2359,14 +2437,14 @@ async fn dry_run_and_source_gates_block_writes_and_preserve_existing_rows(pool: 
          ) VALUES (
              'TEST_ENERGY_CONSENT', 'Synthetic consent source', 'NETWORK_INFRA',
              'Synthetic consent license', 'Synthetic consent attribution', true,
-             'FREE_NO_KEY', true, 'https://example.test/terms', 'approved',
+             'FREE_NO_KEY', true, 'https://example.test/terms', 'pending',
              'Synthetic consent fixture; no PII/raw.', 'YEARLY', 31536000, 1,
-             31536000, 'MEDIUM', true, 'synthetic-consent', '2026-12-01'
+             31536000, 'MEDIUM', true, NULL, NULL
          )",
     )
     .execute(&pool)
     .await
-    .expect("insert approved consent-required source");
+    .expect("insert pending consent-required source");
     let unrelated_before = unrelated_counts(&pool).await;
     let energy_bytes = fixture("energy.csv");
     let context_bytes = fixture("context.json");
@@ -2560,6 +2638,60 @@ fac:alpha,IT_POWER_KW,999,kW,2024,SOURCE,\n"
             .expect("restore context source");
     }
 
+    // An approved consent-required facility source needs recorded consent
+    // evidence: without it the gate must reject both dry runs and writes.
+    let missing_consent_error = import_energy(
+        &pool,
+        options(
+            "TEST_ENERGY_CONSENT",
+            FacilityContextKind::Energy,
+            FacilityContextFormat::Csv,
+            "consent-missing-dry",
+            None,
+            true,
+        ),
+        &energy_bytes,
+    )
+    .await
+    .expect_err("missing consent must block dry run");
+    assert_eq!(
+        missing_consent_error.to_string(),
+        "source gate blocked: TEST_ENERGY_CONSENT"
+    );
+    let missing_consent_write = import_energy(
+        &pool,
+        options(
+            "TEST_ENERGY_CONSENT",
+            FacilityContextKind::Energy,
+            FacilityContextFormat::Csv,
+            "consent-missing-write",
+            None,
+            false,
+        ),
+        &energy_bytes,
+    )
+    .await
+    .expect_err("missing consent must block write");
+    assert_eq!(
+        missing_consent_write.to_string(),
+        "source gate blocked: TEST_ENERGY_CONSENT"
+    );
+    assert_eq!(
+        scalar_list_count(&pool, "network_facility_energy", "TEST_ENERGY_CONSENT").await,
+        0
+    );
+    assert_eq!(audit_rows_count(&pool, "TEST_ENERGY_CONSENT").await, 0);
+
+    sqlx::query(
+        "UPDATE source_catalog
+         SET license_status = 'approved', consent_reference = 'synthetic-consent',
+             consent_date = '2026-12-01'
+         WHERE key = 'TEST_ENERGY_CONSENT'",
+    )
+    .execute(&pool)
+    .await
+    .expect("approve consent-required source with evidence");
+
     let consent_import = import_energy(
         &pool,
         options(
@@ -2747,7 +2879,19 @@ fac:inactive,TOTAL_POWER_MW,3,MW,2024,SOURCE,\n\
     );
     let issue_json = serde_json::to_string(&summary.errors).unwrap();
     assert_no_secret_text(&issue_json, &["SECRET_MISSING_REF"]);
-    assert!(summary.errors.iter().all(|issue| issue.row.is_some()));
+    assert!(
+        summary.errors.iter().all(|issue| issue.row.is_some()),
+        "all issues preserve row numbers"
+    );
+    assert_eq!(
+        summary
+            .errors
+            .iter()
+            .map(|issue| issue.row.expect("row number"))
+            .collect::<Vec<_>>(),
+        vec![4, 5, 6, 7, 9],
+        "import-level issues must keep original mixed-file row numbers"
+    );
 
     let stored: Vec<(i64, String, f64)> = sqlx::query_as(
         "SELECT facility_id, metric, value::float8
@@ -2814,6 +2958,15 @@ fac:ambig,WATER_RISK,1,score,2024,SOURCE\n"
     let context_codes = codes(&context_summary.errors);
     assert!(context_codes.contains(&"unresolved_facility"));
     assert!(context_codes.contains(&"ambiguous_facility"));
+    assert_eq!(
+        context_summary
+            .errors
+            .iter()
+            .map(|issue| issue.row.expect("row number"))
+            .collect::<Vec<_>>(),
+        vec![5, 6],
+        "context import-level issues keep original mixed-file row numbers"
+    );
     assert_no_secret_text(
         &serde_json::to_string(&context_summary.errors).unwrap(),
         &["SECRET_CTX_MISSING"],
@@ -3163,7 +3316,6 @@ fac:alpha,IT_POWER_KW,1,kW,2024,SOURCE,,SECRET_DB_EMAIL\n";
 
     let mixed = energy_csv(&[
         "fac:alpha,IT_POWER_KW,500,kW,2024,SOURCE,https://example.test/disclosures/alpha-power-2024",
-        "fac:alpha,PUE,1.4,ratio,2024,OPERATOR_DISCLOSURE,https://example.test/disclosures/alpha-pue-2024",
         "fac:beta,WATER_M3_YEAR,12000,m3,2024,SELF_REPORTED,",
         "fac:alpha,RACK_COUNT,42,racks,2025,SELF_REPORTED,",
         "fac:alpha,PUE,0.9,ratio,2025,SOURCE,",
@@ -3182,10 +3334,18 @@ fac:alpha,IT_POWER_KW,1,kW,2024,SOURCE,,SECRET_DB_EMAIL\n";
     )
     .await
     .expect("mixed valid/invalid energy import");
-    assert_eq!(mixed_summary.accepted, 4);
+    assert_eq!(mixed_summary.accepted, 3);
     assert_eq!(mixed_summary.rejected, 1);
-    assert_eq!(mixed_summary.deactivated, 0);
+    assert_eq!(
+        mixed_summary.deactivated, 0,
+        "mixed snapshot with rejected rows must not soft-delete omitted rows"
+    );
     assert_eq!(mixed_summary.errors[0].code, "invalid_value");
+    assert_eq!(
+        mixed_summary.errors[0].row,
+        Some(5),
+        "parser issue keeps original CSV line number"
+    );
     assert_no_secret_text(
         &serde_json::to_string(&mixed_summary.errors).unwrap(),
         &["0.9"],
@@ -3206,7 +3366,10 @@ fac:alpha,IT_POWER_KW,1,kW,2024,SOURCE,,SECRET_DB_EMAIL\n";
     .fetch_one(&pool)
     .await
     .expect("count invalid PUE");
-    assert_eq!(old_pue_count, 1);
+    assert_eq!(
+        old_pue_count, 1,
+        "existing PUE omitted from a mixed snapshot stays active"
+    );
     assert_eq!(invalid_pue_count, 0);
     let rack_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM network_facility_energy
@@ -3240,7 +3403,7 @@ async fn test_database_url(pool: &PgPool) -> String {
 #[ignore]
 #[allow(clippy::too_many_lines)]
 async fn cli_with_database_imports_gates_and_surfaces_safe_errors(pool: PgPool) {
-    let seeded = seed_fixture(&pool).await;
+    seed_fixture(&pool).await;
     let database_url = test_database_url(&pool).await;
     let binary = env!("CARGO_BIN_EXE_network-facility-context-import");
     let unrelated_before = unrelated_counts(&pool).await;
@@ -3578,6 +3741,9 @@ fac:alpha,IT_POWER_KW,1,kW,2024,SOURCE,,SECRET_CLI_DB_EMAIL\n",
         .expect("read energy after CLI failures"),
         energy_before
     );
-    let _ = seeded;
-    let _ = unrelated_before;
+    assert_eq!(
+        unrelated_counts(&pool).await,
+        unrelated_before,
+        "CLI imports and failures must not touch unrelated tables"
+    );
 }
