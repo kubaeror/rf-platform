@@ -4526,8 +4526,8 @@ pub struct NetworkCitySummary {
     pub city_key: String,
     pub name: String,
     pub country_code: String,
-    pub lat: f64,
-    pub lon: f64,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
     pub population: Option<i32>,
     pub population_year: Option<i16>,
     pub timezone: Option<String>,
@@ -5573,4 +5573,123 @@ pub struct NetworkIsolatedCity {
     pub city_id: i64,
     pub city_name: String,
     pub country_code: String,
+}
+
+/// Admin network data-quality overview.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkAdminOverview {
+    pub generated_at: DateTime<Utc>,
+    pub sources: Vec<NetworkSourceHealth>,
+    pub import_runs_recent: Vec<NetworkImportRunSummary>,
+    pub conflicts_count: i64,
+    pub rules_count: i64,
+}
+
+/// One network source health row with deterministic freshness metadata.
+/// Internal consent evidence and secret env values are never selected.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkSourceHealth {
+    pub key: String,
+    pub name: String,
+    pub category: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub terms_url: Option<String>,
+    pub enabled: bool,
+    pub license_status: String,
+    pub consent_required: bool,
+    pub data_freshness: String,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub stale_after_secs: Option<i64>,
+    pub freshness_status: String,
+    pub age_seconds: Option<i64>,
+    pub record_count: i64,
+    pub data_available: bool,
+    pub notes: Option<String>,
+}
+
+/// One network import run summary with sanitized error text.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkImportRunSummary {
+    pub id: i64,
+    pub source_key: String,
+    pub import_kind: String,
+    pub dataset_name: String,
+    pub dataset_version: Option<String>,
+    pub file_sha256: Option<String>,
+    pub record_counts: Value,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkImportRunsQuery {
+    pub source: Option<String>,
+    pub status: Option<String>,
+    pub limit: Option<String>,
+    pub offset: Option<String>,
+}
+
+/// One deterministic duplicate/conflict candidate for admin review.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkConflictCandidate {
+    pub conflict_key: String,
+    pub entity_type: String,
+    pub reason: String,
+    pub entities: Vec<NetworkConflictEntity>,
+}
+
+/// Safe public fields of one entity taking part in a conflict candidate.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkConflictEntity {
+    pub entity_type: String,
+    pub id: i64,
+    pub name: String,
+    pub country_code: Option<String>,
+    pub city_name: Option<String>,
+    pub location_precision: Option<String>,
+    pub status: Option<String>,
+    pub source_key: Option<String>,
+    pub facility_type: Option<String>,
+    pub route_type: Option<String>,
+    pub distance_m: Option<f64>,
+}
+
+/// One persisted admin curation rule.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkCurationRule {
+    pub id: i64,
+    pub action: String,
+    pub entity_type: String,
+    pub entity_id: Option<i64>,
+    pub target_id: Option<i64>,
+    pub conflict_key: Option<String>,
+    pub reason: String,
+    pub actor_user_id: Option<Uuid>,
+    pub active: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Body for `POST /api/admin/network/curation`.
+#[derive(Debug, Deserialize)]
+pub struct NetworkCurationCreateRequest {
+    pub action: String,
+    pub entity_type: String,
+    pub entity_id: Option<i64>,
+    pub target_id: Option<i64>,
+    pub conflict_key: Option<String>,
+    pub reason: String,
+}
+
+/// Query for `GET /api/admin/network/export`.
+#[derive(Debug, Deserialize)]
+pub struct NetworkExportQuery {
+    pub dataset: Option<String>,
+    pub format: Option<String>,
+    pub source: Option<String>,
+    pub country: Option<String>,
 }

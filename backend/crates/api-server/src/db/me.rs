@@ -24,6 +24,12 @@ pub enum FavoriteEntityType {
     Station,
     BtsSite,
     Repeater,
+    NetworkCity,
+    NetworkRoute,
+    NetworkIxp,
+    NetworkAsn,
+    NetworkLanding,
+    NetworkFacility,
 }
 
 impl FavoriteEntityType {
@@ -33,6 +39,12 @@ impl FavoriteEntityType {
             "STATION" => Some(Self::Station),
             "BTS_SITE" => Some(Self::BtsSite),
             "REPEATER" => Some(Self::Repeater),
+            "NETWORK_CITY" => Some(Self::NetworkCity),
+            "NETWORK_ROUTE" => Some(Self::NetworkRoute),
+            "NETWORK_IXP" => Some(Self::NetworkIxp),
+            "NETWORK_ASN" => Some(Self::NetworkAsn),
+            "NETWORK_LANDING" => Some(Self::NetworkLanding),
+            "NETWORK_FACILITY" => Some(Self::NetworkFacility),
             _ => None,
         }
     }
@@ -43,6 +55,12 @@ impl FavoriteEntityType {
             Self::Station => "STATION",
             Self::BtsSite => "BTS_SITE",
             Self::Repeater => "REPEATER",
+            Self::NetworkCity => "NETWORK_CITY",
+            Self::NetworkRoute => "NETWORK_ROUTE",
+            Self::NetworkIxp => "NETWORK_IXP",
+            Self::NetworkAsn => "NETWORK_ASN",
+            Self::NetworkLanding => "NETWORK_LANDING",
+            Self::NetworkFacility => "NETWORK_FACILITY",
         }
     }
 }
@@ -226,16 +244,34 @@ macro_rules! favorite_projection {
                     WHEN 'STATION' THEN COALESCE(s.station_name, s.callsign, s.id::text) \
                     WHEN 'BTS_SITE' THEN b.site_key \
                     WHEN 'REPEATER' THEN COALESCE(r.callsign, r.name, r.id::text) \
+                    WHEN 'NETWORK_CITY' THEN nc.name \
+                    WHEN 'NETWORK_ROUTE' THEN nr.name \
+                    WHEN 'NETWORK_IXP' THEN ni.name \
+                    WHEN 'NETWORK_ASN' THEN na.name \
+                    WHEN 'NETWORK_LANDING' THEN nl.name \
+                    WHEN 'NETWORK_FACILITY' THEN nf.name \
                 END AS label, \
                 CASE f.entity_type \
                     WHEN 'STATION' THEN s.location_name \
                     WHEN 'BTS_SITE' THEN b.operator_key \
                     WHEN 'REPEATER' THEN r.location_name \
+                    WHEN 'NETWORK_CITY' THEN nc.country_code::text \
+                    WHEN 'NETWORK_ROUTE' THEN nr.route_type \
+                    WHEN 'NETWORK_IXP' THEN COALESCE(ni.city_name, ni.country_code::text) \
+                    WHEN 'NETWORK_ASN' THEN 'AS' || na.asn::text \
+                    WHEN 'NETWORK_LANDING' THEN COALESCE(nl.city_name, nl.country_code::text, nl.external_country_name) \
+                    WHEN 'NETWORK_FACILITY' THEN COALESCE(nf.city_name, nf.country_code::text) \
                 END AS subtitle, \
                 CASE f.entity_type \
                     WHEN 'STATION' THEN (s.id IS NOT NULL) \
                     WHEN 'BTS_SITE' THEN (b.site_key IS NOT NULL) \
                     WHEN 'REPEATER' THEN (r.id IS NOT NULL) \
+                    WHEN 'NETWORK_CITY' THEN (nc.id IS NOT NULL AND nc.active) \
+                    WHEN 'NETWORK_ROUTE' THEN (nr.id IS NOT NULL AND nr.active) \
+                    WHEN 'NETWORK_IXP' THEN (ni.id IS NOT NULL AND ni.active) \
+                    WHEN 'NETWORK_ASN' THEN (na.id IS NOT NULL AND na.active) \
+                    WHEN 'NETWORK_LANDING' THEN (nl.id IS NOT NULL AND nl.active) \
+                    WHEN 'NETWORK_FACILITY' THEN (nf.id IS NOT NULL AND nf.active) \
                     ELSE false \
                 END AS available, \
                 f.created_at \
@@ -245,7 +281,19 @@ macro_rules! favorite_projection {
          LEFT JOIN bts_sites b \
                 ON f.entity_type = 'BTS_SITE' AND b.site_key = f.entity_key \
          LEFT JOIN live_repeaters r \
-                ON f.entity_type = 'REPEATER' AND r.id::text = f.entity_key"
+                ON f.entity_type = 'REPEATER' AND r.id::text = f.entity_key \
+         LEFT JOIN network_cities nc \
+                ON f.entity_type = 'NETWORK_CITY' AND nc.id::text = f.entity_key \
+         LEFT JOIN network_routes nr \
+                ON f.entity_type = 'NETWORK_ROUTE' AND nr.id::text = f.entity_key \
+         LEFT JOIN network_ixps ni \
+                ON f.entity_type = 'NETWORK_IXP' AND ni.id::text = f.entity_key \
+         LEFT JOIN network_asns na \
+                ON f.entity_type = 'NETWORK_ASN' AND na.id::text = f.entity_key \
+         LEFT JOIN network_landing_points nl \
+                ON f.entity_type = 'NETWORK_LANDING' AND nl.id::text = f.entity_key \
+         LEFT JOIN network_facilities nf \
+                ON f.entity_type = 'NETWORK_FACILITY' AND nf.id::text = f.entity_key"
     };
 }
 
@@ -340,6 +388,24 @@ pub async fn add_favorite(
         }
         FavoriteEntityType::Repeater => {
             "SELECT EXISTS (SELECT 1 FROM live_repeaters WHERE id::text = $1)"
+        }
+        FavoriteEntityType::NetworkCity => {
+            "SELECT EXISTS (SELECT 1 FROM network_cities WHERE id::text = $1 AND active)"
+        }
+        FavoriteEntityType::NetworkRoute => {
+            "SELECT EXISTS (SELECT 1 FROM network_routes WHERE id::text = $1 AND active)"
+        }
+        FavoriteEntityType::NetworkIxp => {
+            "SELECT EXISTS (SELECT 1 FROM network_ixps WHERE id::text = $1 AND active)"
+        }
+        FavoriteEntityType::NetworkAsn => {
+            "SELECT EXISTS (SELECT 1 FROM network_asns WHERE id::text = $1 AND active)"
+        }
+        FavoriteEntityType::NetworkLanding => {
+            "SELECT EXISTS (SELECT 1 FROM network_landing_points WHERE id::text = $1 AND active)"
+        }
+        FavoriteEntityType::NetworkFacility => {
+            "SELECT EXISTS (SELECT 1 FROM network_facilities WHERE id::text = $1 AND active)"
         }
     };
 

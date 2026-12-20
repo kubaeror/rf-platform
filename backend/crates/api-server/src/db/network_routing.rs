@@ -18,6 +18,7 @@ use chrono::Utc;
 use sqlx::PgPool;
 
 use super::network::list_sources;
+use super::network_curation::{resolve_public_id, visible_clause};
 use super::query_error;
 use crate::db::stations::Pagination;
 use crate::error::ApiError;
@@ -215,6 +216,13 @@ const ASN_SUMMARY_CTE: &str = r#"
         WHERE a.active
     )
 "#;
+
+fn asn_summary_cte() -> String {
+    ASN_SUMMARY_CTE.replace(
+        "WHERE a.active",
+        &format!("WHERE a.active AND {}", visible_clause("ASN", "a.id")),
+    )
+}
 
 const ASN_FILTERS: &str = r#"
     WHERE ($1::text IS NULL OR s.country_code = $1::text)
@@ -588,8 +596,9 @@ pub async fn list_asns(
 ) -> Result<Page<NetworkAsnSummary>, ApiError> {
     let pattern = filters.q.as_deref().map(super::like_pattern);
     let rows = sqlx::query_as::<_, NetworkAsnSummary>(sqlx::AssertSqlSafe(format!(
-        "{ASN_SUMMARY_CTE} SELECT s.* FROM asn_summary s {ASN_FILTERS}
-         ORDER BY s.asn ASC LIMIT $6 OFFSET $7"
+        "{} SELECT s.* FROM asn_summary s {ASN_FILTERS}
+         ORDER BY s.asn ASC LIMIT $6 OFFSET $7",
+        asn_summary_cte()
     )))
     .bind(filters.country.as_deref())
     .bind(pattern.as_deref())
@@ -603,7 +612,8 @@ pub async fn list_asns(
     .map_err(|error| routing_error("network ASN list", error))?;
 
     let total = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "{ASN_SUMMARY_CTE} SELECT count(*) FROM asn_summary s {ASN_FILTERS}"
+        "{} SELECT count(*) FROM asn_summary s {ASN_FILTERS}",
+        asn_summary_cte()
     )))
     .bind(filters.country.as_deref())
     .bind(pattern.as_deref())
@@ -720,8 +730,28 @@ pub async fn list_peering(
 /// Loads one gated active ASN detail, or `None` for missing/pending/inactive
 /// ASNs.
 pub async fn get_asn_detail(pool: &PgPool, asn: i64) -> Result<Option<NetworkAsnDetail>, ApiError> {
+    let requested_id: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM network_asns WHERE asn = $1")
+            .bind(asn)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| routing_error("network ASN resolution", error))?;
+    let asn = match requested_id {
+        Some(id) => match resolve_public_id(pool, "ASN", id).await? {
+            Some(target_id) => {
+                sqlx::query_scalar::<_, i64>("SELECT asn FROM network_asns WHERE id = $1")
+                    .bind(target_id)
+                    .fetch_one(pool)
+                    .await
+                    .map_err(|error| routing_error("network ASN target", error))?
+            }
+            None => return Ok(None),
+        },
+        None => return Ok(None),
+    };
     let summary = sqlx::query_as::<_, NetworkAsnSummary>(sqlx::AssertSqlSafe(format!(
-        "{ASN_SUMMARY_CTE} SELECT s.* FROM asn_summary s WHERE s.asn = $1"
+        "{} SELECT s.* FROM asn_summary s WHERE s.asn = $1",
+        asn_summary_cte()
     )))
     .bind(asn)
     .fetch_optional(pool)

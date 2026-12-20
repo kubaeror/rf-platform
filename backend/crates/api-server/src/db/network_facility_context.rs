@@ -14,6 +14,7 @@ use chrono::Utc;
 use sqlx::{AssertSqlSafe, PgPool};
 
 use super::network::get_facility_summary;
+use super::network_curation::resolve_public_id;
 use super::query_error;
 use crate::error::ApiError;
 use crate::models::{
@@ -549,6 +550,9 @@ pub async fn load_facility_detail(
     pool: &PgPool,
     id: i64,
 ) -> Result<Option<NetworkFacilityDetail>, ApiError> {
+    let Some(id) = resolve_public_id(pool, "FACILITY", id).await? else {
+        return Ok(None);
+    };
     let Some(facility) = get_facility_summary(pool, id).await? else {
         return Ok(None);
     };

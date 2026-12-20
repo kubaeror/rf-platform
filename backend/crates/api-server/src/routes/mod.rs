@@ -32,6 +32,7 @@ pub mod me;
 pub mod mesh;
 pub mod nearby;
 pub mod network;
+pub mod network_admin;
 pub mod network_analytics;
 pub mod network_backbone_analytics;
 pub mod network_bandwidth;

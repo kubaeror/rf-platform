@@ -15,6 +15,7 @@ use chrono::{DateTime, Utc};
 use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
 
+use super::network_curation::{approximate_clause, resolve_public_id, visible_clause};
 use super::{like_pattern, query_error};
 use crate::db::stations::{Bbox, Pagination};
 use crate::error::ApiError;
@@ -425,10 +426,13 @@ const CITY_FROM: &str = "\
      AND sc.enabled AND sc.license_status = 'approved'";
 
 fn city_select_columns() -> String {
+    let approx = approximate_clause("CITY", "c.id");
     format!(
         "SELECT c.id, c.city_key, c.name, c.country_code::text AS country_code,
-                ST_Y(c.location::geometry)::float8 AS lat,
-                ST_X(c.location::geometry)::float8 AS lon,
+                CASE WHEN {approx} THEN NULL::float8
+                     ELSE ST_Y(c.location::geometry)::float8 END AS lat,
+                CASE WHEN {approx} THEN NULL::float8
+                     ELSE ST_X(c.location::geometry)::float8 END AS lon,
                 c.population, c.population_year, c.timezone, c.active,
                 (SELECT count(*) FROM network_facilities f
                  JOIN source_catalog fsc ON fsc.key = f.source_key
@@ -497,8 +501,8 @@ struct CityRow {
     city_key: String,
     name: String,
     country_code: String,
-    lat: f64,
-    lon: f64,
+    lat: Option<f64>,
+    lon: Option<f64>,
     population: Option<i32>,
     population_year: Option<i16>,
     timezone: Option<String>,
@@ -537,7 +541,8 @@ impl From<CityRow> for NetworkCitySummary {
 }
 
 fn push_city_filters(query: &mut QueryBuilder<Postgres>, filters: &CityFilters) {
-    query.push(" WHERE c.active");
+    query.push(" WHERE c.active AND ");
+    query.push(visible_clause("CITY", "c.id"));
 
     if let Some(country) = filters.country.as_deref() {
         query.push(" AND c.country_code::text = ");
@@ -691,10 +696,15 @@ pub async fn list_cities(
 
 /// One gated active city summary, or `None` for missing/inactive/gated cities.
 pub async fn get_city(pool: &PgPool, id: i64) -> Result<Option<NetworkCitySummary>, ApiError> {
+    let Some(id) = resolve_public_id(pool, "CITY", id).await? else {
+        return Ok(None);
+    };
     let mut query = QueryBuilder::<Postgres>::new(city_select_columns());
     query.push(" ");
     query.push(CITY_FROM);
-    query.push(" WHERE c.active AND c.id = ");
+    query.push(" WHERE c.active AND ");
+    query.push(visible_clause("CITY", "c.id"));
+    query.push(" AND c.id = ");
     query.push_bind(id);
 
     let row = query
@@ -818,17 +828,28 @@ const FACILITY_FROM: &str = "\
         WHERE ixf.facility_id = f.id AND ixf.active
     ) agg ON true";
 
-const FACILITY_SELECT_COLUMNS: &str = "\
-    SELECT f.id, f.name, op.name AS operator_name, f.city_id,
-           COALESCE(c.name, f.city_name) AS city_name,
-           f.country_code::text AS country_code,
-           f.facility_type, f.status, f.location_precision,
-           ST_Y(f.location::geometry)::float8 AS lat,
-           ST_X(f.location::geometry)::float8 AS lon,
-           f.net_count, f.ix_count, f.carrier_count,
-           agg.declared_ixp_speed_mbps, agg.operational_ixp_speed_mbps,
-           agg.declared_ixp_port_count,
-           f.source_key, f.fetched_at";
+fn facility_select_columns() -> String {
+    let approx = approximate_clause("FACILITY", "f.id");
+    format!(
+        "SELECT f.id, f.name, op.name AS operator_name, f.city_id,
+                COALESCE(c.name, f.city_name) AS city_name,
+                f.country_code::text AS country_code,
+                f.facility_type, f.status,
+                CASE WHEN {approx} THEN
+                    CASE WHEN f.city_id IS NOT NULL
+                              OR (f.city_name IS NOT NULL AND btrim(f.city_name) <> '')
+                         THEN 'CITY' ELSE 'UNKNOWN' END
+                    ELSE f.location_precision END AS location_precision,
+                CASE WHEN {approx} THEN NULL::float8
+                     ELSE ST_Y(f.location::geometry)::float8 END AS lat,
+                CASE WHEN {approx} THEN NULL::float8
+                     ELSE ST_X(f.location::geometry)::float8 END AS lon,
+                f.net_count, f.ix_count, f.carrier_count,
+                agg.declared_ixp_speed_mbps, agg.operational_ixp_speed_mbps,
+                agg.declared_ixp_port_count,
+                f.source_key, f.fetched_at"
+    )
+}
 
 #[derive(Debug, sqlx::FromRow)]
 struct FacilityRow {
@@ -880,7 +901,8 @@ impl From<FacilityRow> for NetworkFacilitySummary {
 }
 
 fn push_facility_filters(query: &mut QueryBuilder<Postgres>, filters: &FacilityFilters) {
-    query.push(" WHERE f.active");
+    query.push(" WHERE f.active AND ");
+    query.push(visible_clause("FACILITY", "f.id"));
 
     if let Some(country) = filters.country.as_deref() {
         query.push(" AND f.country_code::text = ");
@@ -933,6 +955,8 @@ fn push_facility_filters(query: &mut QueryBuilder<Postgres>, filters: &FacilityF
     }
 
     if let Some(bbox) = filters.bbox {
+        query.push(" AND NOT ");
+        query.push(approximate_clause("FACILITY", "f.id"));
         query.push(
             " AND f.location IS NOT NULL AND ST_Intersects(f.location::geometry, ST_MakeEnvelope(",
         );
@@ -962,7 +986,7 @@ pub async fn list_facilities(
     filters: &FacilityFilters,
     page: Pagination,
 ) -> Result<Page<NetworkFacilitySummary>, ApiError> {
-    let mut query = QueryBuilder::<Postgres>::new(FACILITY_SELECT_COLUMNS);
+    let mut query = QueryBuilder::<Postgres>::new(facility_select_columns());
     query.push(" ");
     query.push(FACILITY_FROM);
     push_facility_filters(&mut query, filters);
@@ -1014,11 +1038,16 @@ pub(crate) async fn get_facility_summary(
     pool: &PgPool,
     id: i64,
 ) -> Result<Option<NetworkFacilitySummary>, ApiError> {
-    let mut query = QueryBuilder::<Postgres>::new(FACILITY_SELECT_COLUMNS);
+    let Some(id) = resolve_public_id(pool, "FACILITY", id).await? else {
+        return Ok(None);
+    };
+    let mut query = QueryBuilder::<Postgres>::new(facility_select_columns());
     query.push(" ");
     query.push(FACILITY_FROM);
     query.push(" WHERE f.id = ");
     query.push_bind(id);
+    query.push(" AND ");
+    query.push(visible_clause("FACILITY", "f.id"));
     query.push(
         " AND f.active
           AND (
@@ -1046,19 +1075,29 @@ pub(crate) async fn get_facility_summary(
     Ok(row.map(NetworkFacilitySummary::from))
 }
 
-const IXP_SELECT_COLUMNS: &str = "\
-    SELECT ix.id, ix.name, op.name AS operator_name, ix.city_id,
-           COALESCE(c.name, ix.city_name) AS city_name,
-           ix.country_code::text AS country_code, ix.status,
-           CASE WHEN ix.location IS NULL AND c.location IS NOT NULL
-                THEN 'CITY' ELSE ix.location_precision END AS location_precision,
-           ST_Y(COALESCE(ix.location, c.location)::geometry)::float8 AS lat,
-           ST_X(COALESCE(ix.location, c.location)::geometry)::float8 AS lon,
-           ix.net_count, ix.fac_count,
-           agg.declared_speed_mbps, agg.operational_speed_mbps,
-           agg.declared_port_count, agg.operational_port_count,
-           agg.rs_peer_port_count,
-           ix.source_key, ix.fetched_at";
+fn ixp_select_columns() -> String {
+    let approx = approximate_clause("IXP", "ix.id");
+    format!(
+        "SELECT ix.id, ix.name, op.name AS operator_name, ix.city_id,
+                COALESCE(c.name, ix.city_name) AS city_name,
+                ix.country_code::text AS country_code, ix.status,
+                CASE WHEN {approx} THEN
+                    CASE WHEN ix.city_id IS NOT NULL
+                              OR (ix.city_name IS NOT NULL AND btrim(ix.city_name) <> '')
+                         THEN 'CITY' ELSE 'UNKNOWN' END
+                    WHEN ix.location IS NULL AND c.location IS NOT NULL THEN 'CITY'
+                    ELSE ix.location_precision END AS location_precision,
+                CASE WHEN {approx} THEN NULL::float8
+                     ELSE ST_Y(COALESCE(ix.location, c.location)::geometry)::float8 END AS lat,
+                CASE WHEN {approx} THEN NULL::float8
+                     ELSE ST_X(COALESCE(ix.location, c.location)::geometry)::float8 END AS lon,
+                ix.net_count, ix.fac_count,
+                agg.declared_speed_mbps, agg.operational_speed_mbps,
+                agg.declared_port_count, agg.operational_port_count,
+                agg.rs_peer_port_count,
+                ix.source_key, ix.fetched_at"
+    )
+}
 
 const IXP_FROM: &str = "\
     FROM network_ixps ix
@@ -1142,7 +1181,8 @@ impl From<IxpRow> for NetworkIxpSummary {
 }
 
 fn push_ixp_filters(query: &mut QueryBuilder<Postgres>, filters: &IxpFilters) {
-    query.push(" WHERE ix.active");
+    query.push(" WHERE ix.active AND ");
+    query.push(visible_clause("IXP", "ix.id"));
 
     if let Some(country) = filters.country.as_deref() {
         query.push(" AND ix.country_code::text = ");
@@ -1190,6 +1230,8 @@ fn push_ixp_filters(query: &mut QueryBuilder<Postgres>, filters: &IxpFilters) {
     }
 
     if let Some(bbox) = filters.bbox {
+        query.push(" AND NOT ");
+        query.push(approximate_clause("IXP", "ix.id"));
         query.push(
             " AND COALESCE(ix.location, c.location) IS NOT NULL
               AND ST_Intersects(COALESCE(ix.location, c.location)::geometry, ST_MakeEnvelope(",
@@ -1220,7 +1262,7 @@ pub async fn list_ixps(
     filters: &IxpFilters,
     page: Pagination,
 ) -> Result<Page<NetworkIxpSummary>, ApiError> {
-    let mut query = QueryBuilder::<Postgres>::new(IXP_SELECT_COLUMNS);
+    let mut query = QueryBuilder::<Postgres>::new(ixp_select_columns());
     query.push(" ");
     query.push(IXP_FROM);
     push_ixp_filters(&mut query, filters);
@@ -1356,7 +1398,8 @@ impl From<OperatorRow> for NetworkOperatorSummary {
 }
 
 fn push_operator_filters(query: &mut QueryBuilder<Postgres>, filters: &OperatorFilters) {
-    query.push(" WHERE op.active");
+    query.push(" WHERE op.active AND ");
+    query.push(visible_clause("OPERATOR", "op.id"));
 
     if let Some(country) = filters.country.as_deref() {
         query.push(" AND op.country_code::text = ");
@@ -1455,6 +1498,9 @@ pub async fn get_city_detail(
     pool: &PgPool,
     id: i64,
 ) -> Result<Option<NetworkCityDetail>, ApiError> {
+    let Some(id) = resolve_public_id(pool, "CITY", id).await? else {
+        return Ok(None);
+    };
     let Some(city) = get_city(pool, id).await? else {
         return Ok(None);
     };

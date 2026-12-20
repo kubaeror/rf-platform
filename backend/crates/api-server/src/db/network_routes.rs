@@ -11,6 +11,7 @@
 use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
 
+use super::network_curation::{approximate_clause, resolve_public_id, visible_clause};
 use super::{like_pattern, query_error};
 use crate::db::stations::{Bbox, Pagination};
 use crate::error::ApiError;
@@ -177,7 +178,8 @@ const ROUTE_FROM: &str = "\
      AND sc.enabled AND sc.license_status = 'approved'";
 
 fn push_route_filters(query: &mut QueryBuilder<Postgres>, filters: &RouteFilters) {
-    query.push(" WHERE r.active");
+    query.push(" WHERE r.active AND ");
+    query.push(visible_clause("ROUTE", "r.id"));
 
     if let Some(country) = filters.country.as_deref() {
         query.push(
@@ -369,7 +371,9 @@ async fn get_route_summary(
     let mut query = QueryBuilder::<Postgres>::new(ROUTE_SELECT);
     query.push(" ");
     query.push(ROUTE_FROM);
-    query.push(" WHERE r.active AND r.id = ");
+    query.push(" WHERE r.active AND ");
+    query.push(visible_clause("ROUTE", "r.id"));
+    query.push(" AND r.id = ");
     query.push_bind(id);
 
     let row = query
@@ -380,54 +384,65 @@ async fn get_route_summary(
     Ok(row.map(NetworkRouteSummary::from))
 }
 
-const ROUTE_SEGMENTS_SQL: &str = "\
-    SELECT s.id, s.external_id,
-           s.from_city_id,
-           fc.name AS from_city_name,
-           s.to_city_id,
-           tc.name AS to_city_name,
-           s.from_landing_id,
-           flp.name AS from_landing_name,
-           s.to_landing_id,
-           tlp.name AS to_landing_name,
-           s.from_country_code::text AS from_country_code,
-           s.to_country_code::text AS to_country_code,
-           s.geometry_kind, s.is_approximate, s.confidence,
-           ST_AsGeoJSON(s.geom, 5)::json AS geometry
-    FROM network_route_segments s
-    JOIN source_catalog ssc ON ssc.key = s.source_key
-     AND ssc.enabled AND ssc.license_status = 'approved'
-    LEFT JOIN LATERAL (
-        SELECT c.name FROM network_cities c
-        JOIN source_catalog csc ON csc.key = c.source_key
-         AND csc.enabled AND csc.license_status = 'approved'
-        WHERE c.id = s.from_city_id AND c.active
-        LIMIT 1
-    ) fc ON true
-    LEFT JOIN LATERAL (
-        SELECT c.name FROM network_cities c
-        JOIN source_catalog csc ON csc.key = c.source_key
-         AND csc.enabled AND csc.license_status = 'approved'
-        WHERE c.id = s.to_city_id AND c.active
-        LIMIT 1
-    ) tc ON true
-    LEFT JOIN LATERAL (
-        SELECT lp.name FROM network_landing_points lp
-        JOIN source_catalog lpsc ON lpsc.key = lp.source_key
-         AND lpsc.enabled AND lpsc.license_status = 'approved'
-        WHERE lp.id = s.from_landing_id AND lp.active
-        LIMIT 1
-    ) flp ON true
-    LEFT JOIN LATERAL (
-        SELECT lp.name FROM network_landing_points lp
-        JOIN source_catalog lpsc ON lpsc.key = lp.source_key
-         AND lpsc.enabled AND lpsc.license_status = 'approved'
-        WHERE lp.id = s.to_landing_id AND lp.active
-        LIMIT 1
-    ) tlp ON true
-    WHERE s.route_id = $1 AND s.active
-    ORDER BY s.id ASC
-    LIMIT 100";
+fn route_segments_sql() -> String {
+    let approx = approximate_clause("ROUTE", "s.route_id");
+    format!(
+        "SELECT s.id, s.external_id,
+                s.from_city_id,
+                fc.name AS from_city_name,
+                s.to_city_id,
+                tc.name AS to_city_name,
+                s.from_landing_id,
+                flp.name AS from_landing_name,
+                s.to_landing_id,
+                tlp.name AS to_landing_name,
+                s.from_country_code::text AS from_country_code,
+                s.to_country_code::text AS to_country_code,
+                s.geometry_kind, s.is_approximate, s.confidence,
+                CASE WHEN {approx} THEN 'null'::json
+                     ELSE ST_AsGeoJSON(s.geom, 5)::json END AS geometry
+         FROM network_route_segments s
+         JOIN source_catalog ssc ON ssc.key = s.source_key
+          AND ssc.enabled AND ssc.license_status = 'approved'
+         LEFT JOIN LATERAL (
+             SELECT c.name FROM network_cities c
+             JOIN source_catalog csc ON csc.key = c.source_key
+              AND csc.enabled AND csc.license_status = 'approved'
+             WHERE c.id = s.from_city_id AND c.active
+               AND {city_vis}
+             LIMIT 1
+         ) fc ON true
+         LEFT JOIN LATERAL (
+             SELECT c.name FROM network_cities c
+             JOIN source_catalog csc ON csc.key = c.source_key
+              AND csc.enabled AND csc.license_status = 'approved'
+             WHERE c.id = s.to_city_id AND c.active
+               AND {city_vis}
+             LIMIT 1
+         ) tc ON true
+         LEFT JOIN LATERAL (
+             SELECT lp.name FROM network_landing_points lp
+             JOIN source_catalog lpsc ON lpsc.key = lp.source_key
+              AND lpsc.enabled AND lpsc.license_status = 'approved'
+             WHERE lp.id = s.from_landing_id AND lp.active
+               AND {landing_vis}
+             LIMIT 1
+         ) flp ON true
+         LEFT JOIN LATERAL (
+             SELECT lp.name FROM network_landing_points lp
+             JOIN source_catalog lpsc ON lpsc.key = lp.source_key
+              AND lpsc.enabled AND lpsc.license_status = 'approved'
+             WHERE lp.id = s.to_landing_id AND lp.active
+               AND {landing_vis}
+             LIMIT 1
+         ) tlp ON true
+         WHERE s.route_id = $1 AND s.active
+         ORDER BY s.id ASC
+         LIMIT 100",
+        city_vis = visible_clause("CITY", "c.id"),
+        landing_vis = visible_clause("LANDING", "lp.id"),
+    )
+}
 
 #[derive(Debug, sqlx::FromRow)]
 struct SegmentRow {
@@ -476,7 +491,7 @@ async fn route_segments(
     pool: &PgPool,
     route_id: i64,
 ) -> Result<Vec<NetworkRouteSegmentSummary>, ApiError> {
-    let rows = sqlx::query_as::<_, SegmentRow>(ROUTE_SEGMENTS_SQL)
+    let rows = sqlx::query_as::<_, SegmentRow>(sqlx::AssertSqlSafe(route_segments_sql()))
         .bind(route_id)
         .fetch_all(pool)
         .await
@@ -487,26 +502,40 @@ async fn route_segments(
         .collect())
 }
 
-const LANDING_SELECT: &str = "\
-    SELECT lp.id, lp.name, lp.scope,
-           lp.city_id,
-           COALESCE(c.name, lp.city_name) AS city_name,
-           lp.country_code::text AS country_code,
-           lp.external_country_code::text AS external_country_code,
-           lp.external_country_name, lp.location_precision, lp.status,
-           ST_Y(lp.location::geometry)::float8 AS lat,
-           ST_X(lp.location::geometry)::float8 AS lon,
-           lp.source_key
-    FROM network_landing_points lp
-    JOIN source_catalog sc ON sc.key = lp.source_key
-     AND sc.enabled AND sc.license_status = 'approved'
-    LEFT JOIN LATERAL (
-        SELECT c.name FROM network_cities c
-        JOIN source_catalog csc ON csc.key = c.source_key
-         AND csc.enabled AND csc.license_status = 'approved'
-        WHERE c.id = lp.city_id AND c.active
-        LIMIT 1
-    ) c ON true";
+fn landing_select_sql() -> String {
+    let approx = approximate_clause("LANDING", "lp.id");
+    format!(
+        "SELECT lp.id, lp.name, lp.scope,
+                lp.city_id,
+                COALESCE(c.name, lp.city_name) AS city_name,
+                lp.country_code::text AS country_code,
+                lp.external_country_code::text AS external_country_code,
+                lp.external_country_name,
+                CASE WHEN {approx} THEN
+                    CASE WHEN lp.city_id IS NOT NULL
+                              OR (lp.city_name IS NOT NULL AND btrim(lp.city_name) <> '')
+                         THEN 'CITY' ELSE 'UNKNOWN' END
+                    ELSE lp.location_precision END AS location_precision,
+                lp.status,
+                CASE WHEN {approx} THEN NULL::float8
+                     ELSE ST_Y(lp.location::geometry)::float8 END AS lat,
+                CASE WHEN {approx} THEN NULL::float8
+                     ELSE ST_X(lp.location::geometry)::float8 END AS lon,
+                lp.source_key
+         FROM network_landing_points lp
+         JOIN source_catalog sc ON sc.key = lp.source_key
+          AND sc.enabled AND sc.license_status = 'approved'
+         LEFT JOIN LATERAL (
+             SELECT c.name FROM network_cities c
+             JOIN source_catalog csc ON csc.key = c.source_key
+              AND csc.enabled AND csc.license_status = 'approved'
+             WHERE c.id = lp.city_id AND c.active
+               AND {city_vis}
+             LIMIT 1
+         ) c ON true",
+        city_vis = visible_clause("CITY", "c.id"),
+    )
+}
 
 #[derive(Debug, sqlx::FromRow)]
 struct LandingRow {
@@ -555,7 +584,8 @@ fn landing_error(context: &'static str, error: sqlx::Error) -> ApiError {
 }
 
 fn push_landing_filters(query: &mut QueryBuilder<Postgres>, filters: &LandingFilters) {
-    query.push(" WHERE lp.active");
+    query.push(" WHERE lp.active AND ");
+    query.push(visible_clause("LANDING", "lp.id"));
 
     match filters.scope {
         LandingScope::Europe => {
@@ -593,6 +623,8 @@ fn push_landing_filters(query: &mut QueryBuilder<Postgres>, filters: &LandingFil
     }
 
     if let Some(bbox) = filters.bbox {
+        query.push(" AND NOT ");
+        query.push(approximate_clause("LANDING", "lp.id"));
         query.push(
             " AND lp.location IS NOT NULL AND ST_Intersects(lp.location::geometry, ST_MakeEnvelope(",
         );
@@ -623,7 +655,7 @@ pub async fn list_landings(
     filters: &LandingFilters,
     page: Pagination,
 ) -> Result<Page<NetworkLandingPointSummary>, ApiError> {
-    let mut query = QueryBuilder::<Postgres>::new(LANDING_SELECT);
+    let mut query = QueryBuilder::<Postgres>::new(landing_select_sql());
     push_landing_filters(&mut query, filters);
     query.push(" ORDER BY lp.name ASC, lp.id ASC LIMIT ");
     query.push_bind(page.limit);
@@ -657,38 +689,54 @@ pub async fn list_landings(
     })
 }
 
-const ROUTE_LANDINGS_SQL: &str = "\
-    SELECT lp.id, lp.name, lp.scope,
-           lp.city_id,
-           COALESCE(c.name, lp.city_name) AS city_name,
-           lp.country_code::text AS country_code,
-           lp.external_country_code::text AS external_country_code,
-           lp.external_country_name, lp.location_precision, lp.status,
-           ST_Y(lp.location::geometry)::float8 AS lat,
-           ST_X(lp.location::geometry)::float8 AS lon,
-           lp.source_key
-    FROM network_route_landings rl
-    JOIN source_catalog rlsc ON rlsc.key = rl.source_key
-     AND rlsc.enabled AND rlsc.license_status = 'approved'
-    JOIN network_landing_points lp ON lp.id = rl.landing_id AND lp.active
-    JOIN source_catalog sc ON sc.key = lp.source_key
-     AND sc.enabled AND sc.license_status = 'approved'
-    LEFT JOIN LATERAL (
-        SELECT c.name FROM network_cities c
-        JOIN source_catalog csc ON csc.key = c.source_key
-         AND csc.enabled AND csc.license_status = 'approved'
-        WHERE c.id = lp.city_id AND c.active
-        LIMIT 1
-    ) c ON true
-    WHERE rl.route_id = $1 AND rl.active
-    ORDER BY lp.name ASC, lp.id ASC
-    LIMIT 100";
+fn route_landings_sql() -> String {
+    let approx = approximate_clause("LANDING", "lp.id");
+    format!(
+        "SELECT lp.id, lp.name, lp.scope,
+                lp.city_id,
+                COALESCE(c.name, lp.city_name) AS city_name,
+                lp.country_code::text AS country_code,
+                lp.external_country_code::text AS external_country_code,
+                lp.external_country_name,
+                CASE WHEN {approx} THEN
+                    CASE WHEN lp.city_id IS NOT NULL
+                              OR (lp.city_name IS NOT NULL AND btrim(lp.city_name) <> '')
+                         THEN 'CITY' ELSE 'UNKNOWN' END
+                    ELSE lp.location_precision END AS location_precision,
+                lp.status,
+                CASE WHEN {approx} THEN NULL::float8
+                     ELSE ST_Y(lp.location::geometry)::float8 END AS lat,
+                CASE WHEN {approx} THEN NULL::float8
+                     ELSE ST_X(lp.location::geometry)::float8 END AS lon,
+                lp.source_key
+         FROM network_route_landings rl
+         JOIN source_catalog rlsc ON rlsc.key = rl.source_key
+          AND rlsc.enabled AND rlsc.license_status = 'approved'
+         JOIN network_landing_points lp ON lp.id = rl.landing_id AND lp.active
+         JOIN source_catalog sc ON sc.key = lp.source_key
+          AND sc.enabled AND sc.license_status = 'approved'
+         LEFT JOIN LATERAL (
+             SELECT c.name FROM network_cities c
+             JOIN source_catalog csc ON csc.key = c.source_key
+              AND csc.enabled AND csc.license_status = 'approved'
+             WHERE c.id = lp.city_id AND c.active
+               AND {city_vis}
+             LIMIT 1
+         ) c ON true
+         WHERE rl.route_id = $1 AND rl.active
+           AND {landing_vis}
+         ORDER BY lp.name ASC, lp.id ASC
+         LIMIT 100",
+        city_vis = visible_clause("CITY", "c.id"),
+        landing_vis = visible_clause("LANDING", "lp.id"),
+    )
+}
 
 async fn route_landings(
     pool: &PgPool,
     route_id: i64,
 ) -> Result<Vec<NetworkLandingPointSummary>, ApiError> {
-    let rows = sqlx::query_as::<_, LandingRow>(ROUTE_LANDINGS_SQL)
+    let rows = sqlx::query_as::<_, LandingRow>(sqlx::AssertSqlSafe(route_landings_sql()))
         .bind(route_id)
         .fetch_all(pool)
         .await
@@ -745,6 +793,9 @@ pub async fn get_route_detail(
     pool: &PgPool,
     id: i64,
 ) -> Result<Option<NetworkRouteDetail>, ApiError> {
+    let Some(id) = resolve_public_id(pool, "ROUTE", id).await? else {
+        return Ok(None);
+    };
     let Some(route) = get_route_summary(pool, id).await? else {
         return Ok(None);
     };
@@ -759,7 +810,9 @@ pub async fn get_route_detail(
     }))
 }
 
-const CITY_CONNECTIVITY_SQL: &str = "\
+fn city_connectivity_sql() -> String {
+    format!(
+        "\
     SELECT s.id AS segment_id, r.id AS route_id, r.name AS route_name,
            r.route_type, r.status, r.cross_border,
            s.is_approximate, s.geometry_kind, s.confidence,
@@ -826,6 +879,7 @@ const CITY_CONNECTIVITY_SQL: &str = "\
         LIMIT 1
     ) tlp ON true
     WHERE s.active
+      AND {route_vis}
       AND (
           s.from_city_id = $1
           OR s.to_city_id = $1
@@ -845,7 +899,10 @@ const CITY_CONNECTIVITY_SQL: &str = "\
           )
       )
     ORDER BY r.name ASC, r.id ASC, s.id ASC
-    LIMIT 200";
+    LIMIT 200",
+        route_vis = visible_clause("ROUTE", "r.id"),
+    )
+}
 
 #[derive(Debug, sqlx::FromRow)]
 struct ConnectivityRow {
@@ -926,29 +983,34 @@ pub async fn city_connectivity(
     pool: &PgPool,
     city_id: i64,
 ) -> Result<Option<CityConnectivityResponse>, ApiError> {
-    let city = sqlx::query_scalar::<_, i64>(
+    let Some(city_id) = resolve_public_id(pool, "CITY", city_id).await? else {
+        return Ok(None);
+    };
+    let city_sql = format!(
         "SELECT c.id FROM network_cities c
          JOIN source_catalog sc ON sc.key = c.source_key
           AND sc.enabled AND sc.license_status = 'approved'
-         WHERE c.id = $1 AND c.active
+         WHERE c.id = $1 AND c.active AND {}
          LIMIT 1",
-    )
-    .bind(city_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| {
-        query_error(
-            "network city connectivity city",
-            "network city connectivity query failed",
-            "network connectivity unavailable",
-            error,
-        )
-    })?;
+        visible_clause("CITY", "c.id")
+    );
+    let city = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(city_sql))
+        .bind(city_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| {
+            query_error(
+                "network city connectivity city",
+                "network city connectivity query failed",
+                "network connectivity unavailable",
+                error,
+            )
+        })?;
     if city.is_none() {
         return Ok(None);
     }
 
-    let rows = sqlx::query_as::<_, ConnectivityRow>(CITY_CONNECTIVITY_SQL)
+    let rows = sqlx::query_as::<_, ConnectivityRow>(sqlx::AssertSqlSafe(city_connectivity_sql()))
         .bind(city_id)
         .fetch_all(pool)
         .await

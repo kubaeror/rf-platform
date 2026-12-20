@@ -32,6 +32,7 @@ pub mod network_analytics;
 pub mod network_backbone_analytics;
 pub mod network_bandwidth;
 pub mod network_coverage;
+pub mod network_curation;
 pub mod network_facility_context;
 pub mod network_graph;
 pub mod network_outages;
