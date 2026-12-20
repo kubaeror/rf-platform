@@ -108,6 +108,7 @@ fn parse_source(raw: &str) -> Result<WorkerSource> {
         "c13-peeringdb" => Ok(WorkerSource::PeeringDb),
         "cloudflare-radar" => Ok(WorkerSource::CloudflareRadar),
         "worldbank-bandwidth" => Ok(WorkerSource::WorldBankBandwidth),
+        "network-history-snapshot" => Ok(WorkerSource::NetworkHistorySnapshot),
         other => anyhow::bail!("unsupported WORKER_SOURCE {other:?}"),
     }
 }
@@ -302,6 +303,17 @@ mod tests {
         assert_eq!(source.worker_name(), "worldbank-bandwidth");
         assert_eq!(source.source_key(), "WORLD_BANK_BANDWIDTH");
         assert_eq!(source.interval().as_secs(), 604_800);
+        assert_eq!(source.retry_interval().as_secs(), 3_600);
+    }
+
+    #[test]
+    fn network_history_cli_name_maps_to_the_db_only_worker() {
+        let source = parse_source(" NETWORK-HISTORY-SNAPSHOT ")
+            .expect("network-history-snapshot is a known source");
+        assert_eq!(source, WorkerSource::NetworkHistorySnapshot);
+        assert_eq!(source.worker_name(), "network-history-snapshot");
+        assert_eq!(source.source_key(), "");
+        assert_eq!(source.interval().as_secs(), 86_400);
         assert_eq!(source.retry_interval().as_secs(), 3_600);
     }
 
