@@ -21,6 +21,70 @@ fn fixture_path(name: &str) -> PathBuf {
         .join(name)
 }
 
+type OsmLandingRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<i64>,
+    String,
+    bool,
+    bool,
+    Option<f64>,
+    Option<f64>,
+    String,
+    String,
+);
+type RouteDetailsRow = (
+    Vec<String>,
+    Option<f64>,
+    Option<f64>,
+    Option<i16>,
+    Option<i16>,
+    String,
+);
+type OsmSegmentRow = (
+    String,
+    String,
+    bool,
+    String,
+    i32,
+    i32,
+    String,
+    Option<String>,
+    Option<String>,
+    bool,
+);
+type SegmentEndpointRow = (String, Option<i64>, Option<i64>, Option<i64>, Option<i64>);
+type PrecisionLandingRow = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    bool,
+    String,
+);
+type ApproxSegmentRow = (
+    String,
+    String,
+    bool,
+    i32,
+    Option<i64>,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+);
+type CsvRouteRow = (
+    bool,
+    Vec<String>,
+    Option<f64>,
+    Option<f64>,
+    Option<i16>,
+    Option<i16>,
+);
+
 fn fixture(name: &str) -> Vec<u8> {
     let path = fixture_path(name);
     std::fs::read(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
@@ -275,20 +339,7 @@ async fn osm_json_manifest_imports_routes_segments_landings_and_succeeded_run(po
     assert_eq!(summary.skipped, 0);
     assert!(summary.errors.is_empty());
 
-    let landings: Vec<(
-        String,
-        String,
-        String,
-        String,
-        Option<i64>,
-        String,
-        bool,
-        bool,
-        Option<f64>,
-        Option<f64>,
-        String,
-        String,
-    )> = sqlx::query_as(
+    let landings: Vec<OsmLandingRow> = sqlx::query_as(
         "SELECT external_id, name, scope, country_code::text, city_id,
                 location_precision, active, location IS NOT NULL,
                 ST_X(location::geometry)::float8, ST_Y(location::geometry)::float8,
@@ -361,14 +412,7 @@ async fn osm_json_manifest_imports_routes_segments_landings_and_succeeded_run(po
     assert_eq!(route.5, "HIGH");
     assert!(route.6);
     assert_eq!(route.7, "OSM");
-    let route_details: (
-        Vec<String>,
-        Option<f64>,
-        Option<f64>,
-        Option<i16>,
-        Option<i16>,
-        String,
-    ) = sqlx::query_as(
+    let route_details: RouteDetailsRow = sqlx::query_as(
         "SELECT owners, length_km::float8, capacity_gbps::float8,
                 fiber_pairs, rfs_year, status
          FROM network_routes WHERE id = $1",
@@ -390,18 +434,7 @@ async fn osm_json_manifest_imports_routes_segments_landings_and_succeeded_run(po
     assert_eq!(route_details.4, Some(2024));
     assert_eq!(route_details.5, "ACTIVE");
 
-    let segments: Vec<(
-        String,
-        String,
-        bool,
-        String,
-        i32,
-        i32,
-        String,
-        Option<String>,
-        Option<String>,
-        bool,
-    )> = sqlx::query_as(
+    let segments: Vec<OsmSegmentRow> = sqlx::query_as(
         "SELECT external_id, geometry_kind, is_approximate,
                 ST_GeometryType(geom)::text, ST_SRID(geom), ST_NPoints(geom),
                 confidence, from_country_code::text, to_country_code::text, active
@@ -437,17 +470,16 @@ async fn osm_json_manifest_imports_routes_segments_landings_and_succeeded_run(po
     assert_eq!(seg2.8.as_deref(), Some("DE"));
     assert!(seg2.9);
 
-    let segment_endpoints: Vec<(String, Option<i64>, Option<i64>, Option<i64>, Option<i64>)> =
-        sqlx::query_as(
-            "SELECT external_id, from_city_id, to_city_id, from_landing_id, to_landing_id
+    let segment_endpoints: Vec<SegmentEndpointRow> = sqlx::query_as(
+        "SELECT external_id, from_city_id, to_city_id, from_landing_id, to_landing_id
          FROM network_route_segments
          WHERE route_id = $1 AND source_key = 'OSM'
          ORDER BY external_id",
-        )
-        .bind(route_id)
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+    )
+    .bind(route_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
     assert_eq!(
         segment_endpoints,
         vec![
@@ -860,16 +892,7 @@ async fn approximations_landing_precision_and_external_landing_are_honest(pool: 
     assert_eq!(summary.rejected, 0);
     assert!(summary.errors.is_empty());
 
-    let landings: Vec<(
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<i64>,
-        bool,
-        String,
-    )> = sqlx::query_as(
+    let landings: Vec<PrecisionLandingRow> = sqlx::query_as(
         "SELECT external_id, scope, country_code::text, external_country_code::text,
                 external_country_name, city_id, location IS NOT NULL, location_precision
          FROM network_landing_points
@@ -928,16 +951,7 @@ async fn approximations_landing_precision_and_external_landing_are_honest(pool: 
             .1
     };
 
-    let segments: Vec<(
-        String,
-        String,
-        bool,
-        i32,
-        Option<i64>,
-        Option<i64>,
-        Option<String>,
-        Option<String>,
-    )> = sqlx::query_as(
+    let segments: Vec<ApproxSegmentRow> = sqlx::query_as(
         "SELECT s.external_id, s.geometry_kind, s.is_approximate, ST_NPoints(s.geom),
                     s.from_city_id, s.to_city_id, s.from_country_code::text, s.to_country_code::text
              FROM network_route_segments s
@@ -1686,14 +1700,7 @@ async fn csv_dir_import_hashes_sorted_files_and_writes(pool: PgPool) {
             ("LP-WAW".to_string(), Some(warsaw)),
         ]
     );
-    let route: (
-        bool,
-        Vec<String>,
-        Option<f64>,
-        Option<f64>,
-        Option<i16>,
-        Option<i16>,
-    ) = sqlx::query_as(
+    let route: CsvRouteRow = sqlx::query_as(
         "SELECT cross_border, owners, length_km::float8, capacity_gbps::float8,
                     fiber_pairs, rfs_year
              FROM network_routes WHERE source_key = 'OSM' AND external_id = 'ROUTE-CSV-1'",
