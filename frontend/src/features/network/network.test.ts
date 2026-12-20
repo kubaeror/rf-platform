@@ -420,7 +420,10 @@ describe('Wave 7 outages, quality and IXP traffic helpers', () => {
     expect(formatNetworkMetricValue(12.5, 'ms')).toBe('12,5 ms')
     expect(formatNetworkMetricValue(4.1, 'index')).toBe('4,1')
     expect(formatNetworkMetricValue(Number.NaN, 'ms')).toBe('Brak danych')
-    expect(formatNetworkMetricValue(12.5, 'unknown')).toBe('12,5 unknown')
+    expect(formatNetworkMetricValue(12.5, 'unknown')).toBe(
+      '12,5 (jednostka nieznana)',
+    )
+    expect(formatNetworkMetricValue(12.5, 'unknown')).not.toContain('unknown')
     expect(formatIxpTrafficGbps(120.5)).toBe('120,5 Gb/s')
     expect(formatIxpTrafficGbps(0)).toBe('0 Gb/s')
     expect(formatIxpTrafficGbps(-1)).toBe('Brak danych')

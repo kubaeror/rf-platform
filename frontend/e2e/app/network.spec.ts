@@ -1231,7 +1231,7 @@ test.describe('network logical ASN routing tab', () => {
 })
 
 test.describe('network outages and traffic tab', () => {
-  test('shows outage notices, synthetic events, metric sparklines, IXP notes and filters', async ({
+  test('shows outage notices, synthetic events, metric latest markers, IXP notes and filters', async ({
     page,
     request,
   }) => {
@@ -1396,12 +1396,19 @@ test.describe('network outages and traffic tab', () => {
       hasText: 'Wskaźnik anomalii OONI',
     })
     await expect(anomalyRow).toContainText('12,5%')
+    const latestMarker = anomalyRow.getByRole('img', {
+      name: 'Najnowsza wartość: Wskaźnik anomalii OONI',
+    })
+    await expect(latestMarker).toBeVisible()
     await expect(
-      anomalyRow.getByRole('img', { name: /Wykres trendu/ }),
-    ).toBeVisible()
+      latestMarker.locator('line, polyline, path'),
+    ).toHaveCount(0)
+    await expect(latestMarker.locator('circle')).toHaveCount(1)
+    await expect(anomalyRow).toContainText('Brak serii historycznej')
     await expect(
-      page.getByRole('img', { name: /Wykres trendu/ }),
+      page.getByRole('img', { name: /^Najnowsza wartość:/ }),
     ).toHaveCount(6)
+    await expect(page.locator('body')).not.toContainText('Wykres trendu')
     await expect(page.getByTestId('network-outage-country-row')).toHaveCount(2)
 
     const ixpRows = page.getByTestId('network-ixp-traffic-row')

@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import {
   DataTable,
@@ -46,7 +46,11 @@ import {
   outageSeverityLabel,
   outageSourceLabel,
 } from './network'
-import { isValidIsoDate, networkSearchCodec } from './networkSearch'
+import {
+  isValidIsoDate,
+  isValidOutageDateRange,
+  networkSearchCodec,
+} from './networkSearch'
 import {
   NETWORK_PAGE_SIZE,
   useNetworkIxpTraffic,
@@ -87,61 +91,58 @@ function SectionHeading({ children }: { children: string }) {
   )
 }
 
-function MetricSparkline({
+const OUTAGE_DATE_RANGE_ERROR =
+  'Zakres dat jest nieprawidłowy — data „Od” nie może być późniejsza niż „Do”, a zakres nie może przekraczać 366 dni.'
+
+function MetricLatestMarker({
   label,
   value,
   unit,
   points,
 }: {
   label: string
-  value: number
+  value: number | null | undefined
   unit: string
   points: number
 }) {
   const width = 96
   const height = 28
-  const pad = 4
-  const finite = Number.isFinite(value)
+  const finite =
+    typeof value === 'number' && Number.isFinite(value)
+  const valueLabel = finite
+    ? formatNetworkMetricValue(value, unit)
+    : 'Brak danych'
+  const pointsLabel = `${formatCount(points)} ${points === 1 ? 'punkt' : 'punkty'}`
   const title = finite
-    ? `Wykres trendu: ${label} — ${formatNetworkMetricValue(value, unit)} (${formatCount(points)} ${points === 1 ? 'punkt' : 'punkty'})`
-    : `Wykres trendu: ${label} — brak danych`
-  const x = finite ? width - pad : width / 2
-  const y = finite ? height / 2 : height / 2
+    ? `Najnowsza wartość: ${label} — ${valueLabel} (${pointsLabel}); brak serii historycznej`
+    : `Najnowsza wartość: ${label} — brak danych; brak serii historycznej`
 
   return (
-    <svg
-      role="img"
-      aria-label={`Wykres trendu: ${label}`}
-      viewBox={`0 0 ${width} ${height}`}
-      data-testid="network-metric-sparkline"
-      className="h-7 w-24 max-w-full text-primary"
-    >
-      <title>{title}</title>
-      <line
-        x1={pad}
-        y1={height / 2}
-        x2={width - pad}
-        y2={height / 2}
-        stroke="currentColor"
-        strokeOpacity="0.25"
-        strokeWidth="1"
-        strokeDasharray="2 2"
-      />
-      {finite ? (
-        <>
-          <line
-            x1={pad}
-            y1={y}
-            x2={x}
-            y2={y}
+    <div className="flex min-w-0 flex-col items-start gap-1">
+      <svg
+        role="img"
+        aria-label={`Najnowsza wartość: ${label}`}
+        viewBox={`0 0 ${width} ${height}`}
+        data-testid="network-metric-latest-marker"
+        className="h-7 w-24 max-w-full text-primary"
+      >
+        <title>{title}</title>
+        {finite ? (
+          <circle
+            cx={width / 2}
+            cy={height / 2}
+            r="4"
+            fill="currentColor"
             stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
+            strokeOpacity="0.25"
+            strokeWidth="4"
           />
-          <circle cx={x} cy={y} r="2.5" fill="currentColor" />
-        </>
-      ) : null}
-    </svg>
+        ) : null}
+      </svg>
+      <span className="text-xs text-muted-foreground">
+        Brak serii historycznej
+      </span>
+    </div>
   )
 }
 
@@ -150,7 +151,42 @@ function availabilityText(available: boolean, availableLabel: string): string {
 }
 
 export function OutagesSection() {
-  const { value, writeSearch } = useSectionSearch(networkSearchCodec)
+  const { value, invalidKeys, writeSearch } = useSectionSearch(
+    networkSearchCodec,
+  )
+  const [dateDraft, setDateDraft] = useState<{
+    from: string
+    to: string
+  } | null>(null)
+  const [dateError, setDateError] = useState<string | null>(() =>
+    invalidKeys.some(
+      (key) => key === 'outages_from' || key === 'outages_to',
+    )
+      ? OUTAGE_DATE_RANGE_ERROR
+      : null,
+  )
+  const previousDatesRef = useRef({
+    from: value.outagesFrom,
+    to: value.outagesTo,
+  })
+
+  useEffect(() => {
+    const previous = previousDatesRef.current
+    if (
+      previous.from !== value.outagesFrom ||
+      previous.to !== value.outagesTo
+    ) {
+      previousDatesRef.current = {
+        from: value.outagesFrom,
+        to: value.outagesTo,
+      }
+      setDateDraft(null)
+      setDateError(null)
+    }
+  }, [value.outagesFrom, value.outagesTo])
+
+  const displayedFrom = dateDraft ? dateDraft.from : (value.outagesFrom ?? '')
+  const displayedTo = dateDraft ? dateDraft.to : (value.outagesTo ?? '')
 
   const countryField = useDebouncedUrlField({
     urlValue: value.outagesCountry ?? '',
@@ -215,9 +251,26 @@ export function OutagesSection() {
     if (trimmed !== '' && !isValidIsoDate(trimmed)) {
       return
     }
+    const baseFrom = dateDraft ? dateDraft.from : (value.outagesFrom ?? '')
+    const baseTo = dateDraft ? dateDraft.to : (value.outagesTo ?? '')
+    const nextFrom = field === 'outagesFrom' ? trimmed : baseFrom
+    const nextTo = field === 'outagesTo' ? trimmed : baseTo
+    if (
+      !isValidOutageDateRange(
+        nextFrom === '' ? null : nextFrom,
+        nextTo === '' ? null : nextTo,
+      )
+    ) {
+      setDateDraft({ from: nextFrom, to: nextTo })
+      setDateError(OUTAGE_DATE_RANGE_ERROR)
+      return
+    }
+    setDateDraft(null)
+    setDateError(null)
     writeSearch({
       ...value,
-      [field]: trimmed === '' ? null : trimmed,
+      outagesFrom: nextFrom === '' ? null : nextFrom,
+      outagesTo: nextTo === '' ? null : nextTo,
       page: 1,
     })
   }
@@ -307,6 +360,8 @@ export function OutagesSection() {
   function clearFilters() {
     countryField.reset('')
     asnField.reset('')
+    setDateDraft(null)
+    setDateError(null)
     writeSearch({
       ...value,
       outagesCountry: null,
@@ -452,11 +507,11 @@ export function OutagesSection() {
       cell: (row) => formatDate(row.latest_period_end),
     },
     {
-      id: 'trend',
-      header: 'Trend',
+      id: 'latestMarker',
+      header: 'Najnowszy pomiar',
       mobile: 'body',
       cell: (row) => (
-        <MetricSparkline
+        <MetricLatestMarker
           label={networkMetricLabel(row.metric)}
           value={row.latest_value}
           unit={row.unit}
@@ -635,8 +690,12 @@ export function OutagesSection() {
               id={id}
               {...controlProps}
               type="date"
-              value={value.outagesFrom ?? ''}
+              value={displayedFrom}
               autoComplete="off"
+              aria-invalid={dateError ? true : undefined}
+              aria-describedby={
+                dateError ? 'network-outages-date-error' : undefined
+              }
               onChange={(event) =>
                 updateDate('outagesFrom', event.target.value)
               }
@@ -653,13 +712,29 @@ export function OutagesSection() {
               id={id}
               {...controlProps}
               type="date"
-              value={value.outagesTo ?? ''}
+              value={displayedTo}
               autoComplete="off"
+              aria-invalid={dateError ? true : undefined}
+              aria-describedby={
+                dateError ? 'network-outages-date-error' : undefined
+              }
               onChange={(event) => updateDate('outagesTo', event.target.value)}
             />
           )}
         </Field>
       </FilterBar>
+
+      {dateError ? (
+        <div id="network-outages-date-error">
+          <NetworkNote
+            tone="danger"
+            testId="network-outages-date-error"
+            role="alert"
+          >
+            {dateError}
+          </NetworkNote>
+        </div>
+      ) : null}
 
       <QueryState
         isPending={analyticsQuery.isPending}

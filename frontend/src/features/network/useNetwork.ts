@@ -401,6 +401,7 @@ export function useNetworkOutageAnalytics(
         '/api/v1/analytics/network/outages',
         { query: params, signal },
       ),
+    placeholderData: keepPreviousData,
   })
 }
 

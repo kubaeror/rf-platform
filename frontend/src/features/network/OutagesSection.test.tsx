@@ -157,7 +157,7 @@ afterEach(() => {
 })
 
 describe('OutagesSection', () => {
-  it('renders notices, KPIs, outage rows, metric sparklines and IXP samples without raw fields', async () => {
+  it('renders notices, KPIs, outage rows, metric latest markers and IXP samples without raw fields', async () => {
     const rawOutages = outageFixtures().map((row) => ({
       ...row,
       raw: 'secret-raw-outage-payload',
@@ -282,17 +282,26 @@ describe('OutagesSection', () => {
     expect(anomalyRow).toHaveTextContent('12,5%')
     expect(anomalyRow).toHaveTextContent('%')
     expect(anomalyRow).toHaveTextContent('2')
-    const sparkline = within(anomalyRow!).getByRole('img', {
-      name: /Wykres trendu: Wskaźnik anomalii OONI/,
+    const marker = within(anomalyRow!).getByRole('img', {
+      name: 'Najnowsza wartość: Wskaźnik anomalii OONI',
     })
-    expect(sparkline.tagName.toLowerCase()).toBe('svg')
-    expect(sparkline.querySelector('title')?.textContent).toContain(
-      'Wykres trendu',
+    expect(marker.tagName.toLowerCase()).toBe('svg')
+    expect(marker.querySelector('title')?.textContent).toContain(
+      'Najnowsza wartość',
     )
-    expect(sparkline.querySelector('title')?.textContent).toContain('12,5%')
-    expect(screen.getAllByRole('img', { name: /Wykres trendu/ })).toHaveLength(
-      6,
+    expect(marker.querySelector('title')?.textContent).toContain('12,5%')
+    expect(marker.querySelector('title')?.textContent).toContain(
+      'brak serii historycznej',
     )
+    // Only a single latest marker — no line/polyline/path implying a series.
+    expect(marker.querySelectorAll('line, polyline, path')).toHaveLength(0)
+    expect(marker.querySelectorAll('circle')).toHaveLength(1)
+    expect(anomalyRow).toHaveTextContent('Brak serii historycznej')
+    expect(screen.queryByText(/Wykres trendu/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('columnheader', { name: 'Trend' })).not.toBeInTheDocument()
+    expect(
+      screen.getAllByRole('img', { name: /^Najnowsza wartość:/ }),
+    ).toHaveLength(6)
 
     const countryRows = screen.getAllByTestId('network-outage-country-row')
     expect(countryRows).toHaveLength(2)
@@ -495,6 +504,160 @@ describe('OutagesSection', () => {
     expect(
       screen.getByText('Brak dostępnego źródła ruchu IXP.'),
     ).toBeInTheDocument()
+    expect(
+      await screen.findByTestId('network-outages-date-error'),
+    ).toHaveTextContent(/Zakres dat jest nieprawidłowy/)
+  })
+
+  it('prevents silently dropping an invalid date range and shows a Polish hint', async () => {
+    renderWithProviders(
+      <>
+        <OutagesSection />
+        <LocationProbe />
+      </>,
+      {
+        route:
+          '/network?tab=outages&outages_from=2026-12-01&outages_to=2026-12-31',
+      },
+    )
+    await screen.findAllByTestId('network-outage-row')
+
+    const fromInput = screen.getByLabelText('Data od')
+    const toInput = screen.getByLabelText('Data do')
+    fireEvent.change(fromInput, { target: { value: '2027-01-15' } })
+    expect(
+      await screen.findByTestId('network-outages-date-error'),
+    ).toHaveTextContent('Zakres dat jest nieprawidłowy')
+    expect(fromInput).toHaveValue('2027-01-15')
+    expect(toInput).toHaveValue('2026-12-31')
+    let params = new URLSearchParams(
+      screen.getByTestId('outages-location').textContent ?? '',
+    )
+    expect(params.get('outages_from')).toBe('2026-12-01')
+    expect(params.get('outages_to')).toBe('2026-12-31')
+    expect(requests.analytics.at(-1)?.searchParams.get('from')).toBe(
+      '2026-12-01',
+    )
+
+    fireEvent.change(toInput, { target: { value: '2027-02-01' } })
+    await waitFor(() => {
+      params = new URLSearchParams(
+        screen.getByTestId('outages-location').textContent ?? '',
+      )
+      expect(params.get('outages_from')).toBe('2027-01-15')
+      expect(params.get('outages_to')).toBe('2027-02-01')
+      expect(requests.analytics.at(-1)?.searchParams.get('from')).toBe(
+        '2027-01-15',
+      )
+      expect(requests.analytics.at(-1)?.searchParams.get('to')).toBe(
+        '2027-02-01',
+      )
+    })
+    expect(
+      screen.queryByTestId('network-outages-date-error'),
+    ).not.toBeInTheDocument()
+
+    fireEvent.change(toInput, { target: { value: '2028-02-01' } })
+    expect(
+      await screen.findByTestId('network-outages-date-error'),
+    ).toHaveTextContent('366')
+    params = new URLSearchParams(
+      screen.getByTestId('outages-location').textContent ?? '',
+    )
+    expect(params.get('outages_from')).toBe('2027-01-15')
+    expect(params.get('outages_to')).toBe('2027-02-01')
+  })
+
+  it('keeps previous analytics rendered while a country filter refetch is pending', async () => {
+    const user = userEvent.setup()
+    let release: (() => void) | undefined
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.use(
+      http.get('/api/v1/analytics/network/outages', async ({ request }) => {
+        const url = new URL(request.url)
+        requests.analytics.push(url)
+        if (url.searchParams.get('country') === 'DE') {
+          await pending
+          return HttpResponse.json(
+            makeOutageAnalytics({
+              totals: { outages: 1, countries: 1, asns: 0, metric_points: 0 },
+              by_country: [
+                {
+                  country_code: 'DE',
+                  country_name_pl: 'Niemcy',
+                  outages: 1,
+                  asns: 0,
+                  metric_points: 0,
+                },
+              ],
+              by_metric: [],
+              outages: [],
+              ixp_samples: [],
+            }),
+          )
+        }
+        return HttpResponse.json(makeOutageAnalytics())
+      }),
+    )
+    renderWithProviders(<OutagesSection />, {
+      route: '/network?tab=outages',
+    })
+    expect(
+      await screen.findByTestId('network-outages-kpi-outages'),
+    ).toHaveTextContent('3')
+
+    await user.type(screen.getByLabelText('Kraj (ISO2)'), 'de')
+    await waitFor(() => {
+      expect(requests.analytics.at(-1)?.searchParams.get('country')).toBe('DE')
+    })
+    expect(screen.getByTestId('network-outages-kpi-outages')).toHaveTextContent(
+      '3',
+    )
+    expect(document.querySelector('[data-slot="loading-state"]')).toBeNull()
+    release?.()
+    await waitFor(() =>
+      expect(
+        screen.getByTestId('network-outages-kpi-outages'),
+      ).toHaveTextContent('1'),
+    )
+  })
+
+  it('shows no marker or fabricated series for missing metric values', async () => {
+    server.use(
+      http.get('/api/v1/analytics/network/outages', () =>
+        HttpResponse.json(
+          makeOutageAnalytics({
+            by_metric: [
+              {
+                metric: 'QUALITY_INDEX',
+                unit: 'index',
+                points: 0,
+                latest_value: Number.NaN,
+                latest_period_end: '2026-12-13T00:00:00Z',
+              },
+            ],
+          }),
+        ),
+      ),
+    )
+    renderWithProviders(<OutagesSection />, {
+      route: '/network?tab=outages',
+    })
+    const row = await screen.findByTestId('network-metric-row')
+    expect(row).toHaveTextContent('Brak danych')
+    expect(row).toHaveTextContent('Brak serii historycznej')
+    const marker = within(row).getByRole('img', {
+      name: 'Najnowsza wartość: Wskaźnik jakości',
+    })
+    expect(
+      marker.querySelectorAll('circle, line, polyline, path'),
+    ).toHaveLength(0)
+    expect(marker.querySelector('title')?.textContent).toContain(
+      'brak serii historycznej',
+    )
+    expect(marker.querySelector('title')?.textContent).toContain('brak danych')
   })
 
   it('shows loading, gated empty and error/retry states in Polish', async () => {

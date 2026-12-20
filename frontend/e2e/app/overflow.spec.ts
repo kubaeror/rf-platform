@@ -620,7 +620,7 @@ test.describe('hard viewport overflow coverage', () => {
     await expect(page.getByTestId('network-metric-row')).toHaveCount(6)
     await expect(page.getByTestId('network-ixp-traffic-row')).toHaveCount(2)
     await expect(
-      page.getByRole('img', { name: /Wykres trendu/ }).first(),
+      page.getByRole('img', { name: /^Najnowsza wartość:/ }).first(),
     ).toBeVisible()
     await expectNoHorizontalOverflow(page)
     await expectNoSeriousAxeViolations(page)

@@ -770,6 +770,7 @@ describe('fixture server outages, quality and IXP traffic endpoints', () => {
       'from=2026-12-31&to=2026-12-01',
       'from=2024-12-31&to=2026-01-01',
       'from=2024-01-01',
+      'from=2026-12-31',
       'limit=0',
       'limit=201',
       'limit=abc',

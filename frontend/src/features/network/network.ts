@@ -662,7 +662,7 @@ export function formatNetworkMetricValue(
       return formatted
     default: {
       const unitLabel = (unit ?? '').trim()
-      return unitLabel ? `${formatted} ${unitLabel}` : formatted
+      return unitLabel ? `${formatted} (jednostka nieznana)` : formatted
     }
   }
 }

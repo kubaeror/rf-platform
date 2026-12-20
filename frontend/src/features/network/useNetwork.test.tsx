@@ -1055,6 +1055,67 @@ describe('network query hooks', () => {
     )
   })
 
+  it('keeps previous outage analytics data while filters change', async () => {
+    const client = createClient()
+    const requests: URL[] = []
+    let releaseSecond: (() => void) | undefined
+    const second = new Promise<void>((resolve) => {
+      releaseSecond = resolve
+    })
+    server.use(
+      http.get('/api/v1/analytics/network/outages', async ({ request }) => {
+        const url = new URL(request.url)
+        requests.push(url)
+        if (url.searchParams.get('country') === 'DE') {
+          await second
+        }
+        return HttpResponse.json(
+          makeOutageAnalytics(
+            url.searchParams.get('country') === 'DE'
+              ? {
+                  totals: {
+                    outages: 1,
+                    countries: 1,
+                    asns: 0,
+                    metric_points: 0,
+                  },
+                  by_country: [],
+                  by_metric: [],
+                  outages: [],
+                  ixp_samples: [],
+                }
+              : {},
+          ),
+        )
+      }),
+    )
+    const analyticsHook = renderHook(
+      ({ value }) => useNetworkOutageAnalytics(value),
+      {
+        initialProps: { value: { country: 'PL' } },
+        wrapper: wrapperFor(client),
+      },
+    )
+    await waitFor(() =>
+      expect(analyticsHook.result.current.data?.totals.outages).toBe(3),
+    )
+    expect(requests[0]?.searchParams.get('country')).toBe('PL')
+
+    analyticsHook.rerender({ value: { country: 'DE' } })
+    await waitFor(() =>
+      expect(analyticsHook.result.current.isPlaceholderData).toBe(true),
+    )
+    expect(analyticsHook.result.current.isPending).toBe(false)
+    expect(analyticsHook.result.current.data?.totals.outages).toBe(3)
+    expect(requests.at(-1)?.searchParams.get('country')).toBe('DE')
+
+    releaseSecond?.()
+    await waitFor(() =>
+      expect(analyticsHook.result.current.data?.totals.outages).toBe(1),
+    )
+    expect(analyticsHook.result.current.isPlaceholderData).toBe(false)
+  })
+
   it('propagates AbortSignal for outage analytics and traffic queries', async () => {
     const client = createClient()
     const signals: AbortSignal[] = []

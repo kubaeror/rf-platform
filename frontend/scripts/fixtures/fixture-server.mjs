@@ -1869,38 +1869,32 @@ function parseFixtureTimestamp(raw, endOfDay = false) {
 function parseFixtureDateRange(url) {
   const rawFrom = normalizedParam(url, 'from')
   const rawTo = normalizedParam(url, 'to')
-  let from = null
-  let to = null
+  // Deterministic fixture clock: mirrors the API's `to=now` / `from=to-30d`
+  // defaults without depending on the wall clock.
+  const defaultTo = Date.parse(fixtures.FIXTURE_NOW)
+  let to = defaultTo
+  if (rawTo !== null) {
+    const parsedTo = parseFixtureTimestamp(rawTo, true)
+    if (parsedTo === null) {
+      return { error: 'to must be an ISO-8601 date or RFC3339 timestamp' }
+    }
+    to = parsedTo
+  }
+  let from = to - 30 * FIXTURE_DAY_MS
   if (rawFrom !== null) {
-    from = parseFixtureTimestamp(rawFrom, false)
-    if (from === null) {
+    const parsedFrom = parseFixtureTimestamp(rawFrom, false)
+    if (parsedFrom === null) {
       return {
         error: 'from must be an ISO-8601 date or RFC3339 timestamp',
       }
     }
+    from = parsedFrom
   }
-  if (rawTo !== null) {
-    to = parseFixtureTimestamp(rawTo, true)
-    if (to === null) {
-      return { error: 'to must be an ISO-8601 date or RFC3339 timestamp' }
-    }
+  if (from > to) {
+    return { error: 'from must be on or before to' }
   }
-  if (from !== null && to !== null) {
-    if (from > to) {
-      return { error: 'from must be on or before to' }
-    }
-    if (to - from > 366 * FIXTURE_DAY_MS) {
-      return { error: 'date range must not exceed 366 days' }
-    }
-  } else if (from !== null && to === null) {
-    // Backend defaults a missing `to` to now before validating the range.
-    const now = Date.now()
-    if (from > now) {
-      return { error: 'from must be on or before to' }
-    }
-    if (now - from > 366 * FIXTURE_DAY_MS) {
-      return { error: 'date range must not exceed 366 days' }
-    }
+  if (to - from > 366 * FIXTURE_DAY_MS) {
+    return { error: 'date range must not exceed 366 days' }
   }
   return { from, to }
 }
