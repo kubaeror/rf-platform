@@ -1112,11 +1112,12 @@ pub async fn create_curation_rule(
                     error,
                 )
             })?;
+        // Fan-in (several sources -> one canonical target) is allowed; only
+        // source reuse, target chains and cycles are rejected.
         let involved: Option<i64> = sqlx::query_scalar(
             "SELECT id FROM network_curation_rules
              WHERE active AND action = 'MERGE' AND entity_type = $1
-               AND (entity_id = $2 OR entity_id = $3
-                    OR target_id = $2 OR target_id = $3)
+               AND (entity_id = $2 OR entity_id = $3 OR target_id = $2)
              ORDER BY id LIMIT 1",
         )
         .bind(&validated.entity_type)
@@ -1339,16 +1340,20 @@ async fn export_routes(
                    SELECT 1 FROM network_route_landings frl
                    JOIN source_catalog frlsc ON frlsc.key = frl.source_key
                     AND frlsc.enabled AND frlsc.license_status = 'approved'
-                   JOIN network_landing_points flp ON flp.id = frl.landing_id AND flp.active
+                   JOIN network_landing_points flp
+                     ON flp.id = {landing_resolved} AND flp.active
                    JOIN source_catalog flpsc ON flpsc.key = flp.source_key
                     AND flpsc.enabled AND flpsc.license_status = 'approved'
                    WHERE frl.route_id = r.id AND frl.active
+                     AND {landing_visible}
                      AND (flp.country_code::text = $2 OR flp.external_country_code::text = $2)
                )
            )
          ORDER BY r.id ASC
          LIMIT {budget}",
         visible_clause("ROUTE", "r.id"),
+        landing_resolved = resolved_target_sql("LANDING", "frl.landing_id"),
+        landing_visible = visible_clause("LANDING", "flp.id"),
     );
     let rows = sqlx::query(AssertSqlSafe(sql))
         .bind(source)
@@ -1787,6 +1792,7 @@ async fn export_ixps(
     let approx = approximate_clause("IXP", "ix.id");
     let city_resolved = resolved_target_sql("CITY", "ix.city_id");
     let city_visible = visible_clause("CITY", "c.id");
+    let city_approx = approximate_clause("CITY", "c.id");
     let operator_resolved = resolved_target_sql("OPERATOR", "ix.operator_id");
     let operator_visible = visible_clause("OPERATOR", "op.id");
     let sql = format!(
@@ -1798,11 +1804,11 @@ async fn export_ixps(
                     CASE WHEN ix.city_id IS NOT NULL
                               OR (ix.city_name IS NOT NULL AND btrim(ix.city_name) <> '')
                          THEN 'CITY' ELSE 'UNKNOWN' END
-                    WHEN ix.location IS NULL AND c.location IS NOT NULL THEN 'CITY'
+                    WHEN ix.location IS NULL AND c.location IS NOT NULL AND NOT {city_approx} THEN 'CITY'
                     ELSE ix.location_precision END AS location_precision,
-                CASE WHEN {approx} THEN NULL::float8
+                CASE WHEN {approx} OR (ix.location IS NULL AND {city_approx}) THEN NULL::float8
                      ELSE ST_Y(COALESCE(ix.location, c.location)::geometry)::float8 END AS lat,
-                CASE WHEN {approx} THEN NULL::float8
+                CASE WHEN {approx} OR (ix.location IS NULL AND {city_approx}) THEN NULL::float8
                      ELSE ST_X(COALESCE(ix.location, c.location)::geometry)::float8 END AS lon,
                 ix.net_count, ix.fac_count,
                 agg.declared_speed_mbps, agg.operational_speed_mbps,
@@ -1847,6 +1853,7 @@ async fn export_ixps(
         visible_clause("IXP", "ix.id"),
         city_resolved = city_resolved,
         city_visible = city_visible,
+        city_approx = city_approx,
         operator_resolved = operator_resolved,
         operator_visible = operator_visible,
     );
@@ -1990,13 +1997,13 @@ async fn export_operators(
                  JOIN source_catalog fsc ON fsc.key = f.source_key
                   AND fsc.enabled AND fsc.license_status = 'approved'
                  WHERE f.active AND {facility_visible} AND (
-                     f.operator_id = op.id
+                     {f_operator_resolved} = op.id
                      OR EXISTS (
                          SELECT 1 FROM network_facility_operators fo
                          JOIN source_catalog fosc ON fosc.key = fo.source_key
                           AND fosc.enabled AND fosc.license_status = 'approved'
                          WHERE fo.facility_id = f.id
-                           AND fo.operator_id = op.id AND fo.active
+                           AND {fo_operator_resolved} = op.id AND fo.active
                      )
                  )) AS facility_count,
                 (SELECT count(DISTINCT ix.id)
@@ -2004,13 +2011,13 @@ async fn export_operators(
                  JOIN source_catalog isc ON isc.key = ix.source_key
                   AND isc.enabled AND isc.license_status = 'approved'
                  WHERE ix.active AND {ixp_visible} AND (
-                     ix.operator_id = op.id
+                     {ix_operator_resolved} = op.id
                      OR EXISTS (
                          SELECT 1 FROM network_ixp_members m
                          JOIN source_catalog msc ON msc.key = m.source_key
                           AND msc.enabled AND msc.license_status = 'approved'
                          WHERE m.ixp_id = ix.id
-                           AND m.operator_id = op.id AND m.active
+                           AND {m_operator_resolved} = op.id AND m.active
                      )
                  )) AS ixp_count,
                 (SELECT COALESCE(SUM(m.declared_speed_mbps), 0)::bigint
@@ -2021,7 +2028,7 @@ async fn export_operators(
                   AND {ixp_visible}
                  JOIN source_catalog isc ON isc.key = ix.source_key
                   AND isc.enabled AND isc.license_status = 'approved'
-                 WHERE m.operator_id = op.id AND m.active) AS declared_ixp_speed_mbps
+                 WHERE {m_operator_resolved} = op.id AND m.active) AS declared_ixp_speed_mbps
          FROM network_operators op
          JOIN source_catalog sc ON sc.key = op.source_key
           AND sc.enabled AND sc.license_status = 'approved' {CONSENT_GATE}
@@ -2034,6 +2041,10 @@ async fn export_operators(
         visible_clause("OPERATOR", "op.id"),
         facility_visible = visible_clause("FACILITY", "f.id"),
         ixp_visible = visible_clause("IXP", "ix.id"),
+        f_operator_resolved = resolved_target_sql("OPERATOR", "f.operator_id"),
+        fo_operator_resolved = resolved_target_sql("OPERATOR", "fo.operator_id"),
+        ix_operator_resolved = resolved_target_sql("OPERATOR", "ix.operator_id"),
+        m_operator_resolved = resolved_target_sql("OPERATOR", "m.operator_id"),
     );
     let rows = sqlx::query(AssertSqlSafe(sql))
         .bind(source)

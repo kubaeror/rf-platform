@@ -238,14 +238,17 @@ pub struct OperatorFilters {
 
 /// Matching between a gated active operator `op` and a gated active city `c`:
 /// direct ownership of a facility/IXP, a facility presence relation, or an
-/// active IXP membership. Every relation and endpoint is source-gated.
-const CITY_OPERATOR_LINKED: &str = "\
-(
+/// active IXP membership. Every relation and endpoint is source-gated, uses
+/// curated visibility and resolves merged city/operator source ids to targets.
+fn city_operator_linked_sql() -> String {
+    format!(
+        "(
     EXISTS (
         SELECT 1 FROM network_facilities cf
         JOIN source_catalog cfsc ON cfsc.key = cf.source_key
             AND cfsc.enabled AND cfsc.license_status = 'approved'
-        WHERE cf.city_id = c.id AND cf.active AND cf.operator_id = op.id
+        WHERE {cf_city_resolved} = c.id AND cf.active AND {cf_visible}
+          AND {cf_operator_resolved} = op.id
     )
     OR EXISTS (
         SELECT 1 FROM network_facility_operators cfo
@@ -254,13 +257,15 @@ const CITY_OPERATOR_LINKED: &str = "\
         JOIN network_facilities cf ON cf.id = cfo.facility_id AND cf.active
         JOIN source_catalog cfsc ON cfsc.key = cf.source_key
             AND cfsc.enabled AND cfsc.license_status = 'approved'
-        WHERE cfo.operator_id = op.id AND cfo.active AND cf.city_id = c.id
+        WHERE {cfo_operator_resolved} = op.id AND cfo.active
+          AND {cf_city_resolved} = c.id AND {cf_visible}
     )
     OR EXISTS (
         SELECT 1 FROM network_ixps cix
         JOIN source_catalog cixsc ON cixsc.key = cix.source_key
             AND cixsc.enabled AND cixsc.license_status = 'approved'
-        WHERE cix.city_id = c.id AND cix.active AND cix.operator_id = op.id
+        WHERE {cix_city_resolved} = c.id AND cix.active AND {cix_visible}
+          AND {cix_operator_resolved} = op.id
     )
     OR EXISTS (
         SELECT 1 FROM network_ixp_members cim
@@ -269,9 +274,20 @@ const CITY_OPERATOR_LINKED: &str = "\
         JOIN network_ixps cix ON cix.id = cim.ixp_id AND cix.active
         JOIN source_catalog cixsc ON cixsc.key = cix.source_key
             AND cixsc.enabled AND cixsc.license_status = 'approved'
-        WHERE cim.operator_id = op.id AND cim.active AND cix.city_id = c.id
+        WHERE {cim_operator_resolved} = op.id AND cim.active
+          AND {cix_city_resolved} = c.id AND {cix_visible}
     )
-)";
+)",
+        cf_city_resolved = resolved_target_sql("CITY", "cf.city_id"),
+        cf_visible = visible_clause("FACILITY", "cf.id"),
+        cf_operator_resolved = resolved_target_sql("OPERATOR", "cf.operator_id"),
+        cfo_operator_resolved = resolved_target_sql("OPERATOR", "cfo.operator_id"),
+        cix_city_resolved = resolved_target_sql("CITY", "cix.city_id"),
+        cix_visible = visible_clause("IXP", "cix.id"),
+        cix_operator_resolved = resolved_target_sql("OPERATOR", "cix.operator_id"),
+        cim_operator_resolved = resolved_target_sql("OPERATOR", "cim.operator_id"),
+    )
+}
 
 const SOURCE_LIST_SQL: &str = "\
     SELECT s.key, s.name, s.category, s.license, s.attribution, s.terms_url,
@@ -435,6 +451,7 @@ fn city_select_columns() -> String {
     let facility_source_visible = visible_clause("FACILITY", "f.id");
     let ixp_source_visible = visible_clause("IXP", "ix.id");
     let operator_source_visible = visible_clause("OPERATOR", "op.id");
+    let city_operator_linked = city_operator_linked_sql();
     format!(
         "SELECT c.id, c.city_key, c.name, c.country_code::text AS country_code,
                 CASE WHEN {approx} THEN NULL::float8
@@ -445,19 +462,19 @@ fn city_select_columns() -> String {
                 (SELECT count(*) FROM network_facilities f
                  JOIN source_catalog fsc ON fsc.key = f.source_key
                   AND fsc.enabled AND fsc.license_status = 'approved'
-                 WHERE f.city_id = c.id AND f.active AND {facility_visible}) AS facility_count,
+                 WHERE {f_city_resolved} = c.id AND f.active AND {facility_visible}) AS facility_count,
                 (SELECT count(*) FROM network_ixps ix
                  JOIN source_catalog isc ON isc.key = ix.source_key
                   AND isc.enabled AND isc.license_status = 'approved'
-                 WHERE ix.city_id = c.id AND ix.active AND {ixp_visible}) AS ixp_count,
+                 WHERE {ix_city_resolved} = c.id AND ix.active AND {ixp_visible}) AS ixp_count,
                 (SELECT count(*) FROM network_city_boundaries b
                  JOIN source_catalog bsc ON bsc.key = b.source_key
                   AND bsc.enabled AND bsc.license_status = 'approved'
-                 WHERE b.city_id = c.id AND b.active) AS boundary_count,
+                 WHERE {b_city_resolved} = c.id AND b.active) AS boundary_count,
                 (SELECT count(DISTINCT op.id) FROM network_operators op
                  JOIN source_catalog osc ON osc.key = op.source_key
                   AND osc.enabled AND osc.license_status = 'approved'
-                 WHERE op.active AND {operator_visible} AND {CITY_OPERATOR_LINKED}) AS operator_count,
+                 WHERE op.active AND {operator_visible} AND {city_operator_linked}) AS operator_count,
                 (SELECT COALESCE(SUM(m.declared_speed_mbps), 0)::bigint
                  FROM network_ixps ix
                  JOIN source_catalog isc ON isc.key = ix.source_key
@@ -465,7 +482,7 @@ fn city_select_columns() -> String {
                  JOIN network_ixp_members m ON m.ixp_id = ix.id AND m.active
                  JOIN source_catalog msc ON msc.key = m.source_key
                   AND msc.enabled AND msc.license_status = 'approved'
-                 WHERE ix.city_id = c.id AND ix.active AND {ixp_visible}) AS declared_ixp_speed_mbps,
+                 WHERE {ix_city_resolved} = c.id AND ix.active AND {ixp_visible}) AS declared_ixp_speed_mbps,
                 (SELECT COALESCE(SUM(m.port_count), 0)::bigint
                  FROM network_ixps ix
                  JOIN source_catalog isc ON isc.key = ix.source_key
@@ -473,7 +490,7 @@ fn city_select_columns() -> String {
                  JOIN network_ixp_members m ON m.ixp_id = ix.id AND m.active
                  JOIN source_catalog msc ON msc.key = m.source_key
                   AND msc.enabled AND msc.license_status = 'approved'
-                 WHERE ix.city_id = c.id AND ix.active AND {ixp_visible}) AS declared_ixp_port_count,
+                 WHERE {ix_city_resolved} = c.id AND ix.active AND {ixp_visible}) AS declared_ixp_port_count,
                 ARRAY(
                     SELECT sk FROM (
                         SELECT c.source_key AS sk
@@ -481,31 +498,35 @@ fn city_select_columns() -> String {
                         SELECT b.source_key FROM network_city_boundaries b
                         JOIN source_catalog bsc ON bsc.key = b.source_key
                          AND bsc.enabled AND bsc.license_status = 'approved'
-                        WHERE b.city_id = c.id AND b.active
+                        WHERE {b_city_resolved} = c.id AND b.active
                         UNION
                         SELECT f.source_key FROM network_facilities f
                         JOIN source_catalog fsc ON fsc.key = f.source_key
                          AND fsc.enabled AND fsc.license_status = 'approved'
-                        WHERE f.city_id = c.id AND f.active AND {facility_source_visible}
+                        WHERE {f_city_resolved} = c.id AND f.active AND {facility_source_visible}
                         UNION
                         SELECT ix.source_key FROM network_ixps ix
                         JOIN source_catalog isc ON isc.key = ix.source_key
                          AND isc.enabled AND isc.license_status = 'approved'
-                        WHERE ix.city_id = c.id AND ix.active AND {ixp_source_visible}
+                        WHERE {ix_city_resolved} = c.id AND ix.active AND {ixp_source_visible}
                         UNION
                         SELECT op.source_key FROM network_operators op
                         JOIN source_catalog osc ON osc.key = op.source_key
                          AND osc.enabled AND osc.license_status = 'approved'
-                        WHERE op.active AND {operator_source_visible} AND {CITY_OPERATOR_LINKED}
+                        WHERE op.active AND {operator_source_visible} AND {city_operator_linked}
                     ) source_union
                     ORDER BY sk
                 ) AS sources",
+        f_city_resolved = resolved_target_sql("CITY", "f.city_id"),
+        ix_city_resolved = resolved_target_sql("CITY", "ix.city_id"),
+        b_city_resolved = resolved_target_sql("CITY", "b.city_id"),
         facility_visible = facility_visible,
         ixp_visible = ixp_visible,
         operator_visible = operator_visible,
         facility_source_visible = facility_source_visible,
         ixp_source_visible = ixp_source_visible,
         operator_source_visible = operator_source_visible,
+        city_operator_linked = city_operator_linked,
     )
 }
 
@@ -585,54 +606,66 @@ fn push_city_filters(query: &mut QueryBuilder<Postgres>, filters: &CityFilters) 
 
     match filters.has_facilities {
         Some(true) => {
-            query.push(
+            let sql = format!(
                 " AND EXISTS (SELECT 1 FROM network_facilities hf
                    JOIN source_catalog hfsc ON hfsc.key = hf.source_key
                     AND hfsc.enabled AND hfsc.license_status = 'approved'
-                   WHERE hf.city_id = c.id AND hf.active)",
+                   WHERE {} = c.id AND hf.active AND {})",
+                resolved_target_sql("CITY", "hf.city_id"),
+                visible_clause("FACILITY", "hf.id"),
             );
+            query.push(sql);
         }
         Some(false) => {
-            query.push(
+            let sql = format!(
                 " AND NOT EXISTS (SELECT 1 FROM network_facilities hf
                    JOIN source_catalog hfsc ON hfsc.key = hf.source_key
                     AND hfsc.enabled AND hfsc.license_status = 'approved'
-                   WHERE hf.city_id = c.id AND hf.active)",
+                   WHERE {} = c.id AND hf.active AND {})",
+                resolved_target_sql("CITY", "hf.city_id"),
+                visible_clause("FACILITY", "hf.id"),
             );
+            query.push(sql);
         }
         None => {}
     }
 
     match filters.has_ixps {
         Some(true) => {
-            query.push(
+            let sql = format!(
                 " AND EXISTS (SELECT 1 FROM network_ixps hix
                    JOIN source_catalog hixsc ON hixsc.key = hix.source_key
                     AND hixsc.enabled AND hixsc.license_status = 'approved'
-                   WHERE hix.city_id = c.id AND hix.active)",
+                   WHERE {} = c.id AND hix.active AND {})",
+                resolved_target_sql("CITY", "hix.city_id"),
+                visible_clause("IXP", "hix.id"),
             );
+            query.push(sql);
         }
         Some(false) => {
-            query.push(
+            let sql = format!(
                 " AND NOT EXISTS (SELECT 1 FROM network_ixps hix
                    JOIN source_catalog hixsc ON hixsc.key = hix.source_key
                     AND hixsc.enabled AND hixsc.license_status = 'approved'
-                   WHERE hix.city_id = c.id AND hix.active)",
+                   WHERE {} = c.id AND hix.active AND {})",
+                resolved_target_sql("CITY", "hix.city_id"),
+                visible_clause("IXP", "hix.id"),
             );
+            query.push(sql);
         }
         None => {}
     }
 
     if let Some(operator) = filters.operator.as_deref() {
         let pattern = like_pattern(&operator.to_lowercase());
-        query.push(
+        let linked = city_operator_linked_sql();
+        query.push(format!(
             " AND EXISTS (SELECT 1 FROM network_operators op
             JOIN source_catalog osc ON osc.key = op.source_key
              AND osc.enabled AND osc.license_status = 'approved'
-            WHERE op.active AND ",
-        );
-        query.push(CITY_OPERATOR_LINKED);
-        query.push(" AND op.normalized_name ILIKE ");
+            WHERE op.active AND {} AND {linked} AND op.normalized_name ILIKE ",
+            visible_clause("OPERATOR", "op.id")
+        ));
         query.push_bind(pattern);
         query.push(" ESCAPE '\\')");
     }
@@ -643,17 +676,17 @@ fn push_city_filters(query: &mut QueryBuilder<Postgres>, filters: &CityFilters) 
     }
 
     if let Some(traffic_class) = filters.traffic_class.as_deref() {
-        query.push(
+        let linked = city_operator_linked_sql();
+        query.push(format!(
             " AND EXISTS (SELECT 1 FROM network_operators op
             JOIN source_catalog osc ON osc.key = op.source_key
              AND osc.enabled AND osc.license_status = 'approved'
-            WHERE op.active AND op.operator_type = 'NETWORK'
+            WHERE op.active AND {} AND op.operator_type = 'NETWORK'
               AND op.info_traffic = ",
-        );
+            visible_clause("OPERATOR", "op.id")
+        ));
         query.push_bind(traffic_class);
-        query.push(" AND ");
-        query.push(CITY_OPERATOR_LINKED);
-        query.push(")");
+        query.push(format!(" AND {linked})"));
     }
 }
 
@@ -944,31 +977,35 @@ fn push_facility_filters(query: &mut QueryBuilder<Postgres>, filters: &FacilityF
     }
 
     if let Some(city_id) = filters.city_id {
-        query.push(" AND f.city_id = ");
+        query.push(" AND c.id = ");
         query.push_bind(city_id);
     }
 
     if let Some(operator) = filters.operator.as_deref() {
         let pattern = like_pattern(&operator.to_lowercase());
-        query.push(
+        let op_visible = visible_clause("OPERATOR", "fop.id");
+        let direct_op = resolved_target_sql("OPERATOR", "f.operator_id");
+        let member_op = resolved_target_sql("OPERATOR", "fof.operator_id");
+        query.push(format!(
             " AND (EXISTS (SELECT 1 FROM network_operators fop
                JOIN source_catalog fopsc ON fopsc.key = fop.source_key
                 AND fopsc.enabled AND fopsc.license_status = 'approved'
-               WHERE fop.id = f.operator_id AND fop.active
-                 AND fop.normalized_name ILIKE ",
-        );
+               WHERE fop.id = {direct_op} AND fop.active AND {op_visible}
+                 AND fop.normalized_name ILIKE "
+        ));
         query.push_bind(pattern.clone());
-        query.push(
+        query.push(format!(
             " ESCAPE '\\') OR EXISTS (
                SELECT 1 FROM network_facility_operators fof
                JOIN source_catalog fofsc ON fofsc.key = fof.source_key
                 AND fofsc.enabled AND fofsc.license_status = 'approved'
-               JOIN network_operators fop ON fop.id = fof.operator_id AND fop.active
+               JOIN network_operators fop ON fop.id = {member_op} AND fop.active
                JOIN source_catalog fopsc ON fopsc.key = fop.source_key
                 AND fopsc.enabled AND fopsc.license_status = 'approved'
                WHERE fof.facility_id = f.id AND fof.active
-                 AND fop.normalized_name ILIKE ",
-        );
+                 AND {op_visible}
+                 AND fop.normalized_name ILIKE "
+        ));
         query.push_bind(pattern);
         query.push(" ESCAPE '\\'))");
     }
@@ -1007,7 +1044,9 @@ fn push_facility_filters(query: &mut QueryBuilder<Postgres>, filters: &FacilityF
     if let Some(pattern) = filters.q.as_deref().map(like_pattern) {
         query.push(" AND (f.name ILIKE ");
         query.push_bind(pattern.clone());
-        query.push(" ESCAPE '\\' OR COALESCE(c.name, f.city_name, '') ILIKE ");
+        query.push(
+            " ESCAPE '\\' OR COALESCE(c.name, CASE WHEN f.city_id IS NULL THEN f.city_name ELSE '' END) ILIKE ",
+        );
         query.push_bind(pattern);
         query.push(" ESCAPE '\\')");
     }
@@ -1111,6 +1150,7 @@ pub(crate) async fn get_facility_summary(
 
 fn ixp_select_columns() -> String {
     let approx = approximate_clause("IXP", "ix.id");
+    let city_approx = approximate_clause("CITY", "c.id");
     format!(
         "SELECT ix.id, ix.name, op.name AS operator_name,
                 CASE WHEN ix.city_id IS NULL THEN NULL ELSE c.id END AS city_id,
@@ -1120,11 +1160,11 @@ fn ixp_select_columns() -> String {
                     CASE WHEN ix.city_id IS NOT NULL
                               OR (ix.city_name IS NOT NULL AND btrim(ix.city_name) <> '')
                          THEN 'CITY' ELSE 'UNKNOWN' END
-                    WHEN ix.location IS NULL AND c.location IS NOT NULL THEN 'CITY'
+                    WHEN ix.location IS NULL AND c.location IS NOT NULL AND NOT {city_approx} THEN 'CITY'
                     ELSE ix.location_precision END AS location_precision,
-                CASE WHEN {approx} THEN NULL::float8
+                CASE WHEN {approx} OR (ix.location IS NULL AND {city_approx}) THEN NULL::float8
                      ELSE ST_Y(COALESCE(ix.location, c.location)::geometry)::float8 END AS lat,
-                CASE WHEN {approx} THEN NULL::float8
+                CASE WHEN {approx} OR (ix.location IS NULL AND {city_approx}) THEN NULL::float8
                      ELSE ST_X(COALESCE(ix.location, c.location)::geometry)::float8 END AS lon,
                 ix.net_count, ix.fac_count,
                 agg.declared_speed_mbps, agg.operational_speed_mbps,
@@ -1239,31 +1279,35 @@ fn push_ixp_filters(query: &mut QueryBuilder<Postgres>, filters: &IxpFilters) {
     }
 
     if let Some(city_id) = filters.city_id {
-        query.push(" AND ix.city_id = ");
+        query.push(" AND c.id = ");
         query.push_bind(city_id);
     }
 
     if let Some(operator) = filters.operator.as_deref() {
         let pattern = like_pattern(&operator.to_lowercase());
-        query.push(
+        let op_visible = visible_clause("OPERATOR", "iop.id");
+        let direct_op = resolved_target_sql("OPERATOR", "ix.operator_id");
+        let member_op = resolved_target_sql("OPERATOR", "im.operator_id");
+        query.push(format!(
             " AND (EXISTS (SELECT 1 FROM network_operators iop
                JOIN source_catalog iopsc ON iopsc.key = iop.source_key
                 AND iopsc.enabled AND iopsc.license_status = 'approved'
-               WHERE iop.id = ix.operator_id AND iop.active
-                 AND iop.normalized_name ILIKE ",
-        );
+               WHERE iop.id = {direct_op} AND iop.active AND {op_visible}
+                 AND iop.normalized_name ILIKE "
+        ));
         query.push_bind(pattern.clone());
-        query.push(
+        query.push(format!(
             " ESCAPE '\\') OR EXISTS (
                SELECT 1 FROM network_ixp_members im
                JOIN source_catalog imsc ON imsc.key = im.source_key
                 AND imsc.enabled AND imsc.license_status = 'approved'
-               JOIN network_operators iop ON iop.id = im.operator_id AND iop.active
+               JOIN network_operators iop ON iop.id = {member_op} AND iop.active
                JOIN source_catalog iopsc ON iopsc.key = iop.source_key
                 AND iopsc.enabled AND iopsc.license_status = 'approved'
                WHERE im.ixp_id = ix.id AND im.active
-                 AND iop.normalized_name ILIKE ",
-        );
+                 AND {op_visible}
+                 AND iop.normalized_name ILIKE "
+        ));
         query.push_bind(pattern);
         query.push(" ESCAPE '\\'))");
     }
@@ -1281,6 +1325,9 @@ fn push_ixp_filters(query: &mut QueryBuilder<Postgres>, filters: &IxpFilters) {
     if let Some(bbox) = filters.bbox {
         query.push(" AND NOT ");
         query.push(approximate_clause("IXP", "ix.id"));
+        query.push(" AND NOT (ix.location IS NULL AND ");
+        query.push(approximate_clause("CITY", "c.id"));
+        query.push(")");
         query.push(
             " AND COALESCE(ix.location, c.location) IS NOT NULL
               AND ST_Intersects(COALESCE(ix.location, c.location)::geometry, ST_MakeEnvelope(",
@@ -1298,7 +1345,9 @@ fn push_ixp_filters(query: &mut QueryBuilder<Postgres>, filters: &IxpFilters) {
     if let Some(pattern) = filters.q.as_deref().map(like_pattern) {
         query.push(" AND (ix.name ILIKE ");
         query.push_bind(pattern.clone());
-        query.push(" ESCAPE '\\' OR COALESCE(c.name, ix.city_name, '') ILIKE ");
+        query.push(
+            " ESCAPE '\\' OR COALESCE(c.name, CASE WHEN ix.city_id IS NULL THEN ix.city_name ELSE '' END) ILIKE ",
+        );
         query.push_bind(pattern);
         query.push(" ESCAPE '\\')");
     }
@@ -1365,6 +1414,10 @@ const OPERATOR_FROM: &str = "\
 fn operator_select_sql() -> String {
     let facility_visible = visible_clause("FACILITY", "f.id");
     let ixp_visible = visible_clause("IXP", "ix.id");
+    let f_operator_resolved = resolved_target_sql("OPERATOR", "f.operator_id");
+    let fo_operator_resolved = resolved_target_sql("OPERATOR", "fo.operator_id");
+    let ix_operator_resolved = resolved_target_sql("OPERATOR", "ix.operator_id");
+    let m_operator_resolved = resolved_target_sql("OPERATOR", "m.operator_id");
     format!(
         "\
     SELECT op.id, op.name, op.asn, op.operator_type,
@@ -1376,13 +1429,13 @@ fn operator_select_sql() -> String {
             JOIN source_catalog fsc ON fsc.key = f.source_key
              AND fsc.enabled AND fsc.license_status = 'approved'
             WHERE f.active AND {facility_visible} AND (
-                f.operator_id = op.id
+                {f_operator_resolved} = op.id
                 OR EXISTS (
                     SELECT 1 FROM network_facility_operators fo
                     JOIN source_catalog fosc ON fosc.key = fo.source_key
                      AND fosc.enabled AND fosc.license_status = 'approved'
                     WHERE fo.facility_id = f.id
-                      AND fo.operator_id = op.id AND fo.active
+                      AND {fo_operator_resolved} = op.id AND fo.active
                 )
             )) AS facility_count,
            (SELECT count(DISTINCT ix.id)
@@ -1390,13 +1443,13 @@ fn operator_select_sql() -> String {
             JOIN source_catalog isc ON isc.key = ix.source_key
              AND isc.enabled AND isc.license_status = 'approved'
             WHERE ix.active AND {ixp_visible} AND (
-                ix.operator_id = op.id
+                {ix_operator_resolved} = op.id
                 OR EXISTS (
                     SELECT 1 FROM network_ixp_members m
                     JOIN source_catalog msc ON msc.key = m.source_key
                      AND msc.enabled AND msc.license_status = 'approved'
                     WHERE m.ixp_id = ix.id
-                      AND m.operator_id = op.id AND m.active
+                      AND {m_operator_resolved} = op.id AND m.active
                 )
             )) AS ixp_count,
            (SELECT COALESCE(SUM(m.declared_speed_mbps), 0)::bigint
@@ -1407,12 +1460,16 @@ fn operator_select_sql() -> String {
              AND {ixp_visible}
             JOIN source_catalog isc ON isc.key = ix.source_key
              AND isc.enabled AND isc.license_status = 'approved'
-            WHERE m.operator_id = op.id AND m.active) AS declared_ixp_speed_mbps
+            WHERE {m_operator_resolved} = op.id AND m.active) AS declared_ixp_speed_mbps
     FROM network_operators op
     JOIN source_catalog sc ON sc.key = op.source_key
      AND sc.enabled AND sc.license_status = 'approved'",
         facility_visible = facility_visible,
         ixp_visible = ixp_visible,
+        f_operator_resolved = f_operator_resolved,
+        fo_operator_resolved = fo_operator_resolved,
+        ix_operator_resolved = ix_operator_resolved,
+        m_operator_resolved = m_operator_resolved,
     )
 }
 
@@ -1465,6 +1522,7 @@ fn push_operator_filters(query: &mut QueryBuilder<Postgres>, filters: &OperatorF
     }
 
     if let Some(city_id) = filters.city_id {
+        let linked = city_operator_linked_sql();
         query.push(
             " AND EXISTS (SELECT 1 FROM network_cities c
             JOIN source_catalog csc ON csc.key = c.source_key
@@ -1472,9 +1530,10 @@ fn push_operator_filters(query: &mut QueryBuilder<Postgres>, filters: &OperatorF
             WHERE c.id = ",
         );
         query.push_bind(city_id);
-        query.push(" AND c.active AND ");
-        query.push(CITY_OPERATOR_LINKED);
-        query.push(")");
+        query.push(format!(
+            " AND c.active AND {} AND {linked})",
+            visible_clause("CITY", "c.id")
+        ));
     }
 
     if let Some(operator_type) = filters.operator_type.as_deref() {

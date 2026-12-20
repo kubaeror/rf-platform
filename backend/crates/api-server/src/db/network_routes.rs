@@ -170,11 +170,13 @@ fn route_select_sql() -> String {
            (SELECT count(*) FROM network_route_landings rl
             JOIN source_catalog rlsc ON rlsc.key = rl.source_key
              AND rlsc.enabled AND rlsc.license_status = 'approved'
-            JOIN network_landing_points lp ON lp.id = rl.landing_id AND lp.active
+            JOIN network_landing_points lp
+              ON lp.id = {landing_resolved} AND lp.active
             JOIN source_catalog lpsc ON lpsc.key = lp.source_key
              AND lpsc.enabled AND lpsc.license_status = 'approved'
             WHERE rl.route_id = r.id AND rl.active AND {landing_visible}) AS landing_count,
            r.active"#,
+        landing_resolved = resolved_target_sql("LANDING", "rl.landing_id"),
         landing_visible = visible_clause("LANDING", "lp.id"),
     )
 }
@@ -201,19 +203,23 @@ fn push_route_filters(query: &mut QueryBuilder<Postgres>, filters: &RouteFilters
         query.push_bind(country.to_string());
         query.push(" OR fs.to_country_code::text = ");
         query.push_bind(country.to_string());
-        query.push(
+        query.push(format!(
             ")
                 )
                 OR EXISTS (
                     SELECT 1 FROM network_route_landings frl
                     JOIN source_catalog frlsc ON frlsc.key = frl.source_key
                      AND frlsc.enabled AND frlsc.license_status = 'approved'
-                    JOIN network_landing_points flp ON flp.id = frl.landing_id AND flp.active
+                    JOIN network_landing_points flp
+                      ON flp.id = {flp_resolved} AND flp.active
                     JOIN source_catalog flpsc ON flpsc.key = flp.source_key
                      AND flpsc.enabled AND flpsc.license_status = 'approved'
                     WHERE frl.route_id = r.id AND frl.active
+                      AND {flp_visible}
                       AND flp.country_code::text = ",
-        );
+            flp_resolved = resolved_target_sql("LANDING", "frl.landing_id"),
+            flp_visible = visible_clause("LANDING", "flp.id"),
+        ));
         query.push_bind(country.to_string());
         query.push(
             ")
@@ -515,10 +521,28 @@ async fn route_segments(
         .collect())
 }
 
-fn landing_select_sql() -> String {
-    let approx = approximate_clause("LANDING", "lp.id");
+fn landing_from_sql() -> String {
     let city_resolved = resolved_target_sql("CITY", "lp.city_id");
     let city_vis = visible_clause("CITY", "c.id");
+    format!(
+        " FROM network_landing_points lp
+         JOIN source_catalog sc ON sc.key = lp.source_key
+          AND sc.enabled AND sc.license_status = 'approved'
+         LEFT JOIN LATERAL (
+             SELECT c.id, c.name FROM network_cities c
+             JOIN source_catalog csc ON csc.key = c.source_key
+              AND csc.enabled AND csc.license_status = 'approved'
+             WHERE c.id = {city_resolved} AND c.active
+               AND {city_vis}
+             LIMIT 1
+         ) c ON true",
+        city_resolved = city_resolved,
+        city_vis = city_vis,
+    )
+}
+
+fn landing_select_sql() -> String {
+    let approx = approximate_clause("LANDING", "lp.id");
     format!(
         "SELECT lp.id, lp.name, lp.scope,
                 CASE WHEN lp.city_id IS NULL THEN NULL ELSE c.id END AS city_id,
@@ -536,20 +560,9 @@ fn landing_select_sql() -> String {
                      ELSE ST_Y(lp.location::geometry)::float8 END AS lat,
                 CASE WHEN {approx} THEN NULL::float8
                      ELSE ST_X(lp.location::geometry)::float8 END AS lon,
-                lp.source_key
-         FROM network_landing_points lp
-         JOIN source_catalog sc ON sc.key = lp.source_key
-          AND sc.enabled AND sc.license_status = 'approved'
-         LEFT JOIN LATERAL (
-             SELECT c.id, c.name FROM network_cities c
-             JOIN source_catalog csc ON csc.key = c.source_key
-              AND csc.enabled AND csc.license_status = 'approved'
-             WHERE c.id = {city_resolved} AND c.active
-               AND {city_vis}
-             LIMIT 1
-         ) c ON true",
-        city_resolved = city_resolved,
-        city_vis = city_vis,
+                lp.source_key {}",
+        landing_from_sql(),
+        approx = approx,
     )
 }
 
@@ -624,7 +637,7 @@ fn push_landing_filters(query: &mut QueryBuilder<Postgres>, filters: &LandingFil
     }
 
     if let Some(city_id) = filters.city_id {
-        query.push(" AND lp.city_id = ");
+        query.push(" AND c.id = ");
         query.push_bind(city_id);
     }
 
@@ -684,9 +697,8 @@ pub async fn list_landings(
         .await
         .map_err(|error| landing_error("network landing list", error))?;
 
-    let mut count = QueryBuilder::<Postgres>::new(
-        "SELECT count(*) FROM network_landing_points lp JOIN source_catalog sc ON sc.key = lp.source_key AND sc.enabled AND sc.license_status = 'approved'",
-    );
+    let mut count =
+        QueryBuilder::<Postgres>::new(format!("SELECT count(*) {}", landing_from_sql()));
     push_landing_filters(&mut count, filters);
     let total = count
         .build_query_scalar::<i64>()
@@ -731,7 +743,8 @@ fn route_landings_sql() -> String {
          FROM network_route_landings rl
          JOIN source_catalog rlsc ON rlsc.key = rl.source_key
           AND rlsc.enabled AND rlsc.license_status = 'approved'
-         JOIN network_landing_points lp ON lp.id = rl.landing_id AND lp.active
+         JOIN network_landing_points lp
+           ON lp.id = {landing_resolved} AND lp.active
          JOIN source_catalog sc ON sc.key = lp.source_key
           AND sc.enabled AND sc.license_status = 'approved'
          LEFT JOIN LATERAL (
@@ -748,6 +761,7 @@ fn route_landings_sql() -> String {
          LIMIT 100",
         city_resolved = city_resolved,
         city_vis = city_vis,
+        landing_resolved = resolved_target_sql("LANDING", "rl.landing_id"),
         landing_vis = landing_vis,
     )
 }
@@ -846,7 +860,7 @@ fn city_connectivity_sql() -> String {
                    SELECT 1 FROM network_landing_points sfp
                    JOIN source_catalog sfpsc ON sfpsc.key = sfp.source_key
                     AND sfpsc.enabled AND sfpsc.license_status = 'approved'
-                   WHERE sfp.id = s.from_landing_id
+                   WHERE sfp.id = {from_landing_self_resolved}
                      AND {from_landing_city_resolved} = $1
                      AND sfp.active AND {from_landing_visible}
                )
@@ -857,7 +871,7 @@ fn city_connectivity_sql() -> String {
                    SELECT 1 FROM network_landing_points stp
                    JOIN source_catalog stpsc ON stpsc.key = stp.source_key
                     AND stpsc.enabled AND stpsc.license_status = 'approved'
-                   WHERE stp.id = s.to_landing_id
+                   WHERE stp.id = {to_landing_self_resolved}
                      AND {to_landing_city_resolved} = $1
                      AND stp.active AND {to_landing_visible}
                )
@@ -915,7 +929,7 @@ fn city_connectivity_sql() -> String {
               SELECT 1 FROM network_landing_points clp1
               JOIN source_catalog clpsc ON clpsc.key = clp1.source_key
                AND clpsc.enabled AND clpsc.license_status = 'approved'
-              WHERE clp1.id = s.from_landing_id
+              WHERE clp1.id = {from_landing_where_resolved}
                 AND {where_from_landing_city_resolved} = $1
                 AND clp1.active AND {where_from_landing_visible}
           )
@@ -923,7 +937,7 @@ fn city_connectivity_sql() -> String {
               SELECT 1 FROM network_landing_points clp2
               JOIN source_catalog clpsc2 ON clpsc2.key = clp2.source_key
                AND clpsc2.enabled AND clpsc2.license_status = 'approved'
-              WHERE clp2.id = s.to_landing_id
+              WHERE clp2.id = {to_landing_where_resolved}
                 AND {where_to_landing_city_resolved} = $1
                 AND clp2.active AND {where_to_landing_visible}
           )
@@ -939,6 +953,10 @@ fn city_connectivity_sql() -> String {
         to_city_join_resolved = resolved_target_sql("CITY", "s.to_city_id"),
         from_landing_join_resolved = resolved_target_sql("LANDING", "s.from_landing_id"),
         to_landing_join_resolved = resolved_target_sql("LANDING", "s.to_landing_id"),
+        from_landing_self_resolved = resolved_target_sql("LANDING", "s.from_landing_id"),
+        to_landing_self_resolved = resolved_target_sql("LANDING", "s.to_landing_id"),
+        from_landing_where_resolved = resolved_target_sql("LANDING", "s.from_landing_id"),
+        to_landing_where_resolved = resolved_target_sql("LANDING", "s.to_landing_id"),
         from_landing_city_resolved = resolved_target_sql("CITY", "sfp.city_id"),
         to_landing_city_resolved = resolved_target_sql("CITY", "stp.city_id"),
         from_landing_visible = visible_clause("LANDING", "sfp.id"),

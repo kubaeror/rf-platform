@@ -80,6 +80,8 @@ fn asn_summary_cte() -> String {
     );
     let city_resolved = resolved_target_sql("CITY", "ix.city_id");
     let operator_resolved = resolved_target_sql("OPERATOR", "a.operator_id");
+    let edge_from_resolved = resolved_target_sql("ASN", "e.from_asn_id");
+    let edge_to_resolved = resolved_target_sql("ASN", "e.to_asn_id");
     format!(
         r#"
     WITH asn_summary AS (
@@ -153,8 +155,8 @@ fn asn_summary_cte() -> String {
                      AND esc.enabled AND esc.license_status = 'approved'
                     JOIN network_asns other
                       ON other.id = CASE
-                          WHEN e.from_asn_id = a.id THEN e.to_asn_id
-                          ELSE e.from_asn_id
+                          WHEN {edge_from_resolved} = a.id THEN {edge_to_resolved}
+                          ELSE {edge_from_resolved}
                          END
                      AND other.active
                     JOIN source_catalog osc ON osc.key = other.source_key
@@ -190,8 +192,8 @@ fn asn_summary_cte() -> String {
                      AND esc.enabled AND esc.license_status = 'approved'
                     JOIN network_asns other
                       ON other.id = CASE
-                          WHEN e.from_asn_id = a.id THEN e.to_asn_id
-                          ELSE e.from_asn_id
+                          WHEN {edge_from_resolved} = a.id THEN {edge_to_resolved}
+                          ELSE {edge_from_resolved}
                          END
                      AND other.active
                     JOIN source_catalog osc ON osc.key = other.source_key
@@ -244,6 +246,8 @@ fn asn_summary_cte() -> String {
         prefix_match = prefix_match,
         source_ids = source_ids,
         source_asns = source_asns,
+        edge_from_resolved = edge_from_resolved,
+        edge_to_resolved = edge_to_resolved,
     )
 }
 

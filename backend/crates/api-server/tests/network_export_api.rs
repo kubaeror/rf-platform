@@ -753,6 +753,44 @@ async fn export_resolves_merged_city_ids_and_excludes_hidden_operator_children(p
         .await
         .expect("deactivate suppress rules");
 
+    // Merged source operator children count toward the canonical target.
+    let merge_operator = insert_rule(
+        &state.db,
+        "MERGE",
+        "OPERATOR",
+        Some(fixture.operator_a),
+        Some(fixture.operator_target),
+        None,
+        "export operator merge",
+    )
+    .await;
+    let response = export(&app, &jar, ADMIN_IP, "dataset=operators&format=geojson").await;
+    let operators = body_json(response).await;
+    assert!(
+        operators["features"]
+            .as_array()
+            .expect("features")
+            .iter()
+            .all(|feature| feature["properties"]["id"] != fixture.operator_a)
+    );
+    let operator_target = operators["features"]
+        .as_array()
+        .expect("features")
+        .iter()
+        .find(|feature| feature["properties"]["id"] == fixture.operator_target)
+        .expect("operator_target feature");
+    assert_eq!(operator_target["properties"]["facility_count"], 1);
+    assert_eq!(operator_target["properties"]["ixp_count"], 1);
+    assert_eq!(
+        operator_target["properties"]["declared_ixp_speed_mbps"],
+        100000
+    );
+    sqlx::query("UPDATE network_curation_rules SET active = false WHERE id = $1")
+        .bind(merge_operator)
+        .execute(&state.db)
+        .await
+        .expect("deactivate operator merge");
+
     let merge_city = insert_rule(
         &state.db,
         "MERGE",
