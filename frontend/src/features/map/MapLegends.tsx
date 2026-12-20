@@ -63,15 +63,24 @@ import { useTheme } from '@/theme/ThemeProvider'
 import { getMapPalette, type MapPalette } from './mapPalette'
 import type { MapFilters } from './mapUiState'
 import {
+  DEFAULT_COVERAGE_METRIC,
   NETWORK_DATA_INCOMPLETE_NOTE,
+  networkEnrichmentLegend,
   networkLayerLegend,
+  type CoverageMetric,
+  type NetworkEnrichmentLegendKey,
   type NetworkLegendKey,
 } from './networkLayers'
+import {
+  routeLayerLegend,
+  type RouteLegendKey,
+} from './routeLayers'
 import { NETWORK_ATTRIBUTION } from '@/features/network/network'
 
 export interface MapLegendsProps {
   filters: MapFilters
   asOf: string | null
+  coverageMetric?: CoverageMetric
 }
 
 /** Whether any active layer has legend/attribution content to show. */
@@ -107,7 +116,15 @@ export function hasActiveLegends(
       filters.showNetworkCities ||
       filters.showNetworkCityBoundaries ||
       filters.showNetworkFacilities ||
-      filters.showNetworkIxps,
+      filters.showNetworkIxps ||
+      filters.showFiberRoutes ||
+      filters.showSubmarineCables ||
+      filters.showSubmarineLandings ||
+      filters.showNetworkPerformance ||
+      filters.showNetworkCoverage ||
+      filters.showNetworkAsnPresence ||
+      filters.showNetworkOutageEvents ||
+      filters.showPathHighlight,
   )
 }
 
@@ -141,21 +158,34 @@ function Legend({
 function LegendList({
   items,
 }: {
-  items: readonly { key: string; label: string; swatch: string; shape: 'dot' | 'bar' }[]
+  items: readonly {
+    key: string
+    label: string
+    swatch: string
+    shape: 'dot' | 'bar' | 'dashed'
+  }[]
 }) {
   return (
     <ul className="flex flex-wrap gap-x-3 gap-y-1">
       {items.map((item) => (
         <li key={item.key} className="flex items-center gap-1">
-          <span
-            aria-hidden="true"
-            className={
-              item.shape === 'bar'
-                ? 'inline-block h-0.5 w-4 shrink-0'
-                : 'inline-block size-2 shrink-0 rounded-full'
-            }
-            style={{ backgroundColor: item.swatch }}
-          />
+          {item.shape === 'dashed' ? (
+            <span
+              aria-hidden="true"
+              className="inline-block h-0 w-4 shrink-0 border-t-2 border-dashed"
+              style={{ borderColor: item.swatch }}
+            />
+          ) : (
+            <span
+              aria-hidden="true"
+              className={
+                item.shape === 'bar'
+                  ? 'inline-block h-0.5 w-4 shrink-0'
+                  : 'inline-block size-2 shrink-0 rounded-full'
+              }
+              style={{ backgroundColor: item.swatch }}
+            />
+          )}
           {item.label}
         </li>
       ))}
@@ -169,7 +199,11 @@ function LegendList({
  * mobile) and disappear as soon as their layer is hidden or historical mode
  * is active for current-only layers.
  */
-export function MapLegends({ filters, asOf }: MapLegendsProps) {
+export function MapLegends({
+  filters,
+  asOf,
+  coverageMetric = DEFAULT_COVERAGE_METRIC,
+}: MapLegendsProps) {
   const { theme } = useTheme()
   const palette = getMapPalette(theme)
   const current = asOf === null
@@ -337,6 +371,37 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
   const networkLegendSections = networkActive
     ? networkLayerLegend(palette).filter(
         (section) => networkFilters[section.key],
+      )
+    : []
+
+  const routeActive =
+    current &&
+    (filters.showFiberRoutes ||
+      filters.showSubmarineCables ||
+      filters.showSubmarineLandings)
+  const routeFilters: Record<RouteLegendKey, boolean> = {
+    fiberRoutes: filters.showFiberRoutes,
+    submarineCables: filters.showSubmarineCables,
+    submarineLandings: filters.showSubmarineLandings,
+  }
+  const routeLegendSections = routeActive
+    ? routeLayerLegend(palette).filter(
+        (section) => routeFilters[section.key],
+      )
+    : []
+
+  const enrichmentFilters: Record<NetworkEnrichmentLegendKey, boolean> = {
+    performance: filters.showNetworkPerformance,
+    coverage: filters.showNetworkCoverage,
+    asnPresence: filters.showNetworkAsnPresence,
+    outageEvents: filters.showNetworkOutageEvents,
+    pathHighlight: filters.showPathHighlight,
+  }
+  const enrichmentActive =
+    current && Object.values(enrichmentFilters).some(Boolean)
+  const enrichmentLegendSections = enrichmentActive
+    ? networkEnrichmentLegend(palette, coverageMetric).filter(
+        (section) => enrichmentFilters[section.key],
       )
     : []
 
@@ -526,6 +591,52 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
           ))}
           <p>{NETWORK_DATA_INCOMPLETE_NOTE}</p>
           <p>{NETWORK_ATTRIBUTION}</p>
+        </Legend>
+      ) : null}
+
+      {routeActive ? (
+        <Legend
+          testId="network-routes-map-legend"
+          title="Światłowody i kable podmorskie"
+        >
+          {routeLegendSections.map((section) => (
+            <div
+              key={section.key}
+              data-testid={section.testId}
+              className="flex min-w-0 flex-col gap-1"
+            >
+              <p className="font-semibold text-foreground">
+                {section.title}
+              </p>
+              <LegendList items={section.items} />
+              {section.notes.map((note) => (
+                <p key={note}>{note}</p>
+              ))}
+            </div>
+          ))}
+        </Legend>
+      ) : null}
+
+      {enrichmentActive ? (
+        <Legend
+          testId="network-enriched-map-legend"
+          title="Sieć i łączność — wydajność, pokrycie, ASN, awarie, ścieżka"
+        >
+          {enrichmentLegendSections.map((section) => (
+            <div
+              key={section.key}
+              data-testid={section.testId}
+              className="flex min-w-0 flex-col gap-1"
+            >
+              <p className="font-semibold text-foreground">
+                {section.title}
+              </p>
+              <LegendList items={section.items} />
+              {section.notes.map((note) => (
+                <p key={note}>{note}</p>
+              ))}
+            </div>
+          ))}
         </Legend>
       ) : null}
     </div>

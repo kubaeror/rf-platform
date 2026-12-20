@@ -1,0 +1,4 @@
+unit_code,unit_name,level,technology,metric,value,unit,period_date,geography_type
+AT-SYN-0001,Testtal,LAU,FTTH,PREMISES_TOTAL,2400,premises,2026-09-30,PREMISES
+AT-SYN-0001,Testtal,LAU,FTTH,PREMISES_COVERED,1980,premises,2026-09-30,PREMISES
+AT-SYN-0000,Testland,COUNTRY,GIGABIT,MEDIAN_DOWNLOAD_MBPS,245.5,Mbps,2026-09-30,PREMISES

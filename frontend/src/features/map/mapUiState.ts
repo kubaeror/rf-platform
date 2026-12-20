@@ -1,5 +1,7 @@
 import type { GeoPoint } from '@/types/api'
 
+import type { CoverageMetric } from './mapConfig'
+
 export type PanelTab = 'stations' | 'live' | 'scanner' | 'los'
 export type MapTool = 'none' | 'scan' | 'los' | 'measure'
 
@@ -114,6 +116,17 @@ export interface MapFilters {
   showNetworkCityBoundaries: boolean
   showNetworkFacilities: boolean
   showNetworkIxps: boolean
+  /** Wave 7 Europe fiber routes, submarine cables and landing points; default off, current-only. */
+  showFiberRoutes: boolean
+  showSubmarineCables: boolean
+  showSubmarineLandings: boolean
+  /** Wave 7 enriched network layers; default off, current-only. */
+  showNetworkPerformance: boolean
+  showNetworkCoverage: boolean
+  showNetworkAsnPresence: boolean
+  showNetworkOutageEvents: boolean
+  /** Client-side analytical path highlight; default off, current-only. */
+  showPathHighlight: boolean
   /** CelesTrak SGP4 positions; default off, current-state only, z >= 4. */
   showSatellitePositions: boolean
   /** Data-independent Maidenhead locator overlay; default off, allowed in as_of. */
@@ -154,6 +167,13 @@ export interface MapUiState {
   selectedBtsSiteKey: string | null
   filters: MapFilters
   mapView: MapView
+  /** URL-owned coverage metric for the network-coverage fill; null = gigabit. */
+  coverageMetric: CoverageMetric | null
+  /** URL-owned path-highlight parameters (0-based pathIndex, max hops 1–6). */
+  pathFrom: number | null
+  pathTo: number | null
+  pathMaxHops: number | null
+  pathIndex: number | null
   /** The latest imperative camera request, distinguished by `seq`. */
   mapViewRequest: MapViewRequest | null
   scanPoint: GeoPoint | null
@@ -221,6 +241,14 @@ export function createDefaultMapFilters(): MapFilters {
     showNetworkCityBoundaries: false,
     showNetworkFacilities: false,
     showNetworkIxps: false,
+    showFiberRoutes: false,
+    showSubmarineCables: false,
+    showSubmarineLandings: false,
+    showNetworkPerformance: false,
+    showNetworkCoverage: false,
+    showNetworkAsnPresence: false,
+    showNetworkOutageEvents: false,
+    showPathHighlight: false,
     showSatellitePositions: false,
     showMaidenheadGrid: false,
     showLabels: true,
@@ -236,6 +264,11 @@ export function createDefaultMapUiState(): MapUiState {
     liveSelection: null,
     selectedBtsSiteKey: null,
     filters: createDefaultMapFilters(),
+    coverageMetric: null,
+    pathFrom: null,
+    pathTo: null,
+    pathMaxHops: null,
+    pathIndex: null,
     mapView: { ...DEFAULT_MAP_VIEW },
     mapViewRequest: null,
     scanPoint: null,

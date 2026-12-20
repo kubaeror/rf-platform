@@ -42,6 +42,8 @@ pub struct TileQuery {
     pub as_of: Option<String>,
     pub category: Option<String>,
     pub source: Option<String>,
+    #[serde(rename = "coverageMetric", alias = "coverage_metric")]
+    pub coverage_metric: Option<String>,
 }
 
 pub fn router() -> Router<AppState> {
@@ -73,6 +75,7 @@ pub async fn get_tile(
     }
     let category = parse_category(layer, query.category)?;
     let source = parse_source(layer, query.source)?;
+    let _coverage_metric = parse_coverage_metric(query.coverage_metric)?;
     if layer == TileLayer::ExternalSites && category.is_none() && source.is_none() {
         return Err(ApiError::bad_request(
             "category or source is required for external_sites tiles",
@@ -280,7 +283,13 @@ fn parse_category(layer: TileLayer, value: Option<String>) -> Result<Option<Stri
         TileLayer::NetworkCities
         | TileLayer::NetworkCityBoundaries
         | TileLayer::NetworkFacilities
-        | TileLayer::NetworkIxps => {
+        | TileLayer::NetworkIxps
+        | TileLayer::NetworkRoutes
+        | TileLayer::NetworkLandingPoints
+        | TileLayer::NetworkPerformance
+        | TileLayer::NetworkCoverage
+        | TileLayer::NetworkAsnPresence
+        | TileLayer::NetworkOutageEvents => {
             if category.is_some() {
                 return Err(ApiError::bad_request(format!(
                     "category is not supported for {} tiles",
@@ -345,7 +354,13 @@ fn parse_source(layer: TileLayer, value: Option<String>) -> Result<Option<String
         TileLayer::NetworkCities
         | TileLayer::NetworkCityBoundaries
         | TileLayer::NetworkFacilities
-        | TileLayer::NetworkIxps => {
+        | TileLayer::NetworkIxps
+        | TileLayer::NetworkRoutes
+        | TileLayer::NetworkLandingPoints
+        | TileLayer::NetworkPerformance
+        | TileLayer::NetworkCoverage
+        | TileLayer::NetworkAsnPresence
+        | TileLayer::NetworkOutageEvents => {
             if source.is_some() {
                 return Err(ApiError::bad_request(format!(
                     "source is not supported for {} tiles",
@@ -356,6 +371,24 @@ fn parse_source(layer: TileLayer, value: Option<String>) -> Result<Option<String
         }
         _ => Ok(None),
     }
+}
+
+const COVERAGE_METRICS: [&str; 4] = ["gigabit", "ftth", "5g", "fwa"];
+
+/// Validate the optional `coverageMetric` selector used by the frontend to
+/// choose which coverage percentage to colour. The value is validated for any
+/// layer but only affects `network_coverage`; an absent/blank value defaults to
+/// `gigabit` on the client.
+fn parse_coverage_metric(value: Option<String>) -> Result<Option<String>, ApiError> {
+    let metric = normalize(value);
+    if let Some(metric) = metric.as_deref()
+        && !COVERAGE_METRICS.contains(&metric)
+    {
+        return Err(ApiError::bad_request(
+            "coverageMetric must be one of gigabit, ftth, 5g, fwa",
+        ));
+    }
+    Ok(metric)
 }
 
 fn parse_as_of(value: Option<&str>) -> Result<Option<NaiveDate>, ApiError> {

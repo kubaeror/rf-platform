@@ -19,7 +19,7 @@ import {
   buildNetworkSearch,
   networkSearchCodec,
 } from './networkSearch'
-import { useNetworkCity } from './useNetwork'
+import { useCityConnectivity, useNetworkCity } from './useNetwork'
 
 export interface CityCompareProps {
   ids?: number[]
@@ -87,6 +87,11 @@ const COMPARE_ROWS: readonly CompareRow[] = [
     },
   },
   {
+    id: 'connections',
+    label: 'Połączenia',
+    render: () => null,
+  },
+  {
     id: 'sources',
     label: 'Źródła',
     render: (detail) =>
@@ -112,19 +117,61 @@ const COMPARE_ROWS: readonly CompareRow[] = [
   },
 ]
 
+interface CompareConnectivity {
+  isPending: boolean
+  isError: boolean
+  count: number
+  retry: () => Promise<unknown>
+}
+
+function ConnectivityCell({
+  cityId,
+  connectivity,
+}: {
+  cityId: number
+  connectivity: CompareConnectivity
+}) {
+  return (
+    <div
+      data-testid={`city-compare-connections-${cityId}`}
+      className="min-w-0"
+    >
+      {connectivity.isPending ? (
+        <LoadingState variant="inline" />
+      ) : connectivity.isError ? (
+        <ErrorState
+          message="Nie udało się pobrać połączeń miasta."
+          onRetry={connectivity.retry}
+          className="gap-2 rounded-lg p-2 text-xs"
+        />
+      ) : (
+        formatCount(connectivity.count)
+      )}
+    </div>
+  )
+}
+
 function CompareCell({
+  cityId,
+  connectivity,
   detail,
   isPending,
   isError,
   retry,
   row,
 }: {
+  cityId: number
+  connectivity: CompareConnectivity
   detail: NetworkCityDetail | undefined
   isPending: boolean
   isError: boolean
   retry: () => Promise<unknown>
   row: CompareRow
 }) {
+  if (row.id === 'connections') {
+    return <ConnectivityCell cityId={cityId} connectivity={connectivity} />
+  }
+
   if (!isPending && !isError && !detail) {
     return <span>Brak danych miasta.</span>
   }
@@ -174,6 +221,17 @@ export function CityCompare({
   const query1 = useNetworkCity(sourceIds[1] ?? null)
   const query2 = useNetworkCity(sourceIds[2] ?? null)
   const queries = [query0, query1, query2]
+  const connectivityEnabled = sourceIds.length >= 2
+  const connectivity0 = useCityConnectivity(
+    connectivityEnabled ? (sourceIds[0] ?? null) : null,
+  )
+  const connectivity1 = useCityConnectivity(
+    connectivityEnabled ? (sourceIds[1] ?? null) : null,
+  )
+  const connectivity2 = useCityConnectivity(
+    connectivityEnabled ? (sourceIds[2] ?? null) : null,
+  )
+  const connectivityQueries = [connectivity0, connectivity1, connectivity2]
 
   if (sourceIds.length < 2) {
     return null
@@ -195,6 +253,10 @@ export function CityCompare({
 
   const columns = sourceIds.map((id, index) => {
     const query = queries[index]!
+    const connectivity = connectivityQueries[index]!
+    const uniqueRoutes = new Set(
+      (connectivity.data?.routes ?? []).map((route) => route.route_id),
+    ).size
     return {
       id,
       label: query.data?.city.name ?? `Miasto #${id}`,
@@ -202,6 +264,12 @@ export function CityCompare({
       isPending: query.isPending,
       isError: query.isError,
       retry: () => query.refetch({ throwOnError: true }),
+      connectivity: {
+        isPending: connectivity.isPending,
+        isError: connectivity.isError,
+        count: uniqueRoutes,
+        retry: () => connectivity.refetch({ throwOnError: true }),
+      },
     }
   })
 
@@ -266,7 +334,14 @@ export function CityCompare({
                         {row.label}
                       </dt>
                       <dd className="min-w-0 break-words">
-                        {row.render(column.detail as NetworkCityDetail)}
+                        {row.id === 'connections' ? (
+                          <ConnectivityCell
+                            cityId={column.id}
+                            connectivity={column.connectivity}
+                          />
+                        ) : (
+                          row.render(column.detail as NetworkCityDetail)
+                        )}
                       </dd>
                     </div>
                   ))}
@@ -319,6 +394,8 @@ export function CityCompare({
                       className="min-w-36 border-l border-border p-3 break-words"
                     >
                       <CompareCell
+                        cityId={column.id}
+                        connectivity={column.connectivity}
                         detail={column.detail}
                         isPending={column.isPending}
                         isError={column.isError}

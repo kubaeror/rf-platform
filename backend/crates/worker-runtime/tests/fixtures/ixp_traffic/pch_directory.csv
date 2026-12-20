@@ -1,0 +1,5 @@
+id,ctry,cit,name,stat,date,prts,lat,lon,updt,url,rank,traf,avg,trgh
+id-1,PL,Warszawa,Synthetic Warsaw IXP,active,2026-12-01,12,52.2297,21.0122,2026-12-18,https://example.invalid/ixp/id-1,1,IGNORED_TRAF,IGNORED_AVG,IGNORED_TRGH
+id-2,DE,Berlin,Synthetic Berlin IXP,planned,2026-12-01,5,,,2026-12-18,https://example.invalid/ixp/id-2,2,IGNORED_TRAF,IGNORED_AVG,IGNORED_TRGH
+id-3,US,New York,Out of scope IXP,active,2026-12-01,9,40.7,-74.0,2026-12-18,https://example.invalid/ixp/id-3,3,IGNORED_TRAF,IGNORED_AVG,IGNORED_TRGH
+id-4,PL,Kraków,Synthetic Krakow IXP,closed,2026-12-01,3,999,999,2026-12-18,https://example.invalid/ixp/id-4,4,IGNORED_TRAF,IGNORED_AVG,IGNORED_TRGH

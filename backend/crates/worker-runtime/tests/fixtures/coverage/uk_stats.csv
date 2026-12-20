@@ -1,0 +1,4 @@
+unit_code,unit_name,level,technology,metric,value,unit,period_date,geography_type
+GB-SYN-0001,Testburg,LAU,FTTC,COVERAGE_PCT,81.25,percent,2026-09-30,PREMISES
+GB-SYN-0001,Testburg,LAU,FTTC,TAKEUP_PCT,37.5,percent,2026-09-30,PREMISES
+GB-SYN-0001,Testburg,LAU,5G_SA,COVERAGE_PCT,42.0,percent,2026-09-30,INDOOR

@@ -100,10 +100,15 @@ fn parse_source(raw: &str) -> Result<WorkerSource> {
         "emodnet-bathymetry" => Ok(WorkerSource::EmodnetBathymetry),
         "emodnet-seabed-habitats" => Ok(WorkerSource::EmodnetHabitats),
         "emodnet-human-activities" => Ok(WorkerSource::EmodnetHa),
+        "emodnet-ha-cables" => Ok(WorkerSource::EmodnetCables),
+        "osm-network-routes" => Ok(WorkerSource::OsmNetworkRoutes),
         "c13-atlas" => Ok(WorkerSource::Atlas),
         "opencellid" => Ok(WorkerSource::OpenCellId),
         "geonames-cities-europe" => Ok(WorkerSource::GeonamesCities),
         "c13-peeringdb" => Ok(WorkerSource::PeeringDb),
+        "cloudflare-radar" => Ok(WorkerSource::CloudflareRadar),
+        "worldbank-bandwidth" => Ok(WorkerSource::WorldBankBandwidth),
+        "network-history-snapshot" => Ok(WorkerSource::NetworkHistorySnapshot),
         other => anyhow::bail!("unsupported WORKER_SOURCE {other:?}"),
     }
 }
@@ -217,6 +222,28 @@ mod tests {
     }
 
     #[test]
+    fn osm_network_routes_cli_name_maps_to_the_worker_and_source() {
+        let source =
+            parse_source(" OSM-NETWORK-ROUTES ").expect("osm-network-routes is a known source");
+        assert_eq!(source, WorkerSource::OsmNetworkRoutes);
+        assert_eq!(source.worker_name(), "osm-network-routes");
+        assert_eq!(source.source_key(), "OSM");
+        assert_eq!(source.interval().as_secs(), 604_800);
+        assert_eq!(source.retry_interval().as_secs(), 3_600);
+    }
+
+    #[test]
+    fn emodnet_ha_cables_cli_name_maps_to_the_worker_and_source() {
+        let source =
+            parse_source(" EMODNET-HA-CABLES ").expect("emodnet-ha-cables is a known source");
+        assert_eq!(source, WorkerSource::EmodnetCables);
+        assert_eq!(source.worker_name(), "emodnet-ha-cables");
+        assert_eq!(source.source_key(), "EMODNET_HA");
+        assert_eq!(source.interval().as_secs(), 604_800);
+        assert_eq!(source.retry_interval().as_secs(), 3_600);
+    }
+
+    #[test]
     fn atlas_cli_name_maps_to_the_worker_and_source() {
         let source = parse_source(" C13-ATLAS ").expect("c13-atlas is a known source");
         assert_eq!(source, WorkerSource::Atlas);
@@ -253,6 +280,39 @@ mod tests {
         assert_eq!(source, WorkerSource::PeeringDb);
         assert_eq!(source.worker_name(), "c13-peeringdb");
         assert_eq!(source.source_key(), "PEERINGDB");
+        assert_eq!(source.interval().as_secs(), 86_400);
+        assert_eq!(source.retry_interval().as_secs(), 3_600);
+    }
+
+    #[test]
+    fn cloudflare_radar_cli_name_maps_to_the_worker_and_source() {
+        let source =
+            parse_source(" CLOUDFLARE-RADAR ").expect("cloudflare-radar is a known source");
+        assert_eq!(source, WorkerSource::CloudflareRadar);
+        assert_eq!(source.worker_name(), "cloudflare-radar");
+        assert_eq!(source.source_key(), "CLOUDFLARE_RADAR");
+        assert_eq!(source.interval().as_secs(), 86_400);
+        assert_eq!(source.retry_interval().as_secs(), 3_600);
+    }
+
+    #[test]
+    fn worldbank_bandwidth_cli_name_maps_to_the_worker_and_source() {
+        let source =
+            parse_source(" WORLDBANK-BANDWIDTH ").expect("worldbank-bandwidth is a known source");
+        assert_eq!(source, WorkerSource::WorldBankBandwidth);
+        assert_eq!(source.worker_name(), "worldbank-bandwidth");
+        assert_eq!(source.source_key(), "WORLD_BANK_BANDWIDTH");
+        assert_eq!(source.interval().as_secs(), 604_800);
+        assert_eq!(source.retry_interval().as_secs(), 3_600);
+    }
+
+    #[test]
+    fn network_history_cli_name_maps_to_the_db_only_worker() {
+        let source = parse_source(" NETWORK-HISTORY-SNAPSHOT ")
+            .expect("network-history-snapshot is a known source");
+        assert_eq!(source, WorkerSource::NetworkHistorySnapshot);
+        assert_eq!(source.worker_name(), "network-history-snapshot");
+        assert_eq!(source.source_key(), "");
         assert_eq!(source.interval().as_secs(), 86_400);
         assert_eq!(source.retry_interval().as_secs(), 3_600);
     }

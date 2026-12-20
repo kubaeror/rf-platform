@@ -103,7 +103,17 @@ DECLARE
         'network_city_boundaries',
         'network_operators', 'network_facilities', 'network_ixps',
         'network_facility_operators', 'network_ixp_members',
-        'network_ixp_facilities', 'network_import_runs'
+        'network_ixp_facilities', 'network_import_runs',
+        'network_landing_points', 'network_routes', 'network_route_segments',
+        'network_route_landings', 'network_country_bandwidth',
+        'network_performance_samples', 'network_asns', 'network_prefixes',
+        'network_peering_edges', 'network_routing_observations',
+        'network_outage_events', 'network_network_metrics',
+        'network_ixp_traffic_samples', 'network_coverage_units',
+        'network_coverage_stats', 'network_facility_energy',
+        'network_facility_context', 'network_entity_snapshots',
+        'network_change_events', 'network_trend_points',
+        'network_watchlist', 'network_curation_rules'
     ];
     watchdog_dml_tables text[] := ARRAY[
         'watchdogs', 'alert_events', 'alert_scan_state'
@@ -151,7 +161,16 @@ DECLARE
         'network_city_boundaries',
         'network_operators', 'network_facilities', 'network_ixps',
         'network_facility_operators', 'network_ixp_members',
-        'network_ixp_facilities', 'network_import_runs'
+        'network_ixp_facilities', 'network_import_runs',
+        'network_landing_points', 'network_routes', 'network_route_segments',
+        'network_route_landings', 'network_country_bandwidth',
+        'network_performance_samples', 'network_asns', 'network_prefixes',
+        'network_peering_edges', 'network_routing_observations',
+        'network_outage_events', 'network_network_metrics',
+        'network_ixp_traffic_samples', 'network_coverage_units',
+        'network_coverage_stats', 'network_facility_energy',
+        'network_facility_context', 'network_entity_snapshots',
+        'network_change_events', 'network_trend_points'
     ];
     -- 0052 append-only audit log: rf_api may SELECT and INSERT only, never
     -- UPDATE/DELETE/TRUNCATE.
@@ -745,7 +764,7 @@ BEGIN
     FOREACH role_name IN ARRAY service_roles LOOP
         CONTINUE WHEN role_name = ANY (missing_roles);
         FOREACH relation_name IN ARRAY sequence_names LOOP
-            -- 0057 backup_runs_id_seq and the six 0061/0062 network bigserial
+            -- 0057 backup_runs_id_seq and the 0061/0062/0063 network bigserial
             -- sequences are rf_backup-only: USAGE/SELECT for pg_dump sequence
             -- state (and backup_runs INSERT), never UPDATE or any grant to
             -- the API or other service roles.
@@ -756,9 +775,92 @@ BEGIN
                    'network_operators_id_seq',
                    'network_facilities_id_seq',
                    'network_ixps_id_seq',
-                   'network_import_runs_id_seq'
+                   'network_import_runs_id_seq',
+                   'network_landing_points_id_seq',
+                   'network_routes_id_seq',
+                   'network_route_segments_id_seq',
+                   'network_country_bandwidth_id_seq',
+                   'network_performance_samples_id_seq',
+                   'network_asns_id_seq',
+                   'network_prefixes_id_seq',
+                   'network_peering_edges_id_seq',
+                   'network_routing_observations_id_seq',
+                   'network_outage_events_id_seq',
+                   'network_network_metrics_id_seq',
+                   'network_ixp_traffic_samples_id_seq',
+                   'network_coverage_units_id_seq',
+                   'network_coverage_stats_id_seq',
+                   'network_facility_energy_id_seq',
+                   'network_facility_context_id_seq',
+                   'network_entity_snapshots_id_seq',
+                   'network_change_events_id_seq',
+                   'network_trend_points_id_seq'
                ) THEN
                 IF role_name = 'rf_backup' THEN
+                    FOREACH privilege_name IN ARRAY all_sequence_privileges LOOP
+                        IF privilege_name = ANY (ARRAY['USAGE', 'SELECT']) THEN
+                            IF NOT has_sequence_privilege(
+                                role_name, format('public.%I', relation_name),
+                                privilege_name
+                            ) THEN
+                                failures := failures || format(
+                                    '%s must have %s on sequence %s',
+                                    role_name, privilege_name, relation_name
+                                );
+                            END IF;
+                        ELSE
+                            IF has_sequence_privilege(
+                                role_name, format('public.%I', relation_name),
+                                privilege_name
+                            ) THEN
+                                failures := failures || format(
+                                    '%s must not have %s on sequence %s',
+                                    role_name, privilege_name, relation_name
+                                );
+                            END IF;
+                        END IF;
+                    END LOOP;
+                ELSE
+                    FOREACH privilege_name IN ARRAY all_sequence_privileges LOOP
+                        IF has_sequence_privilege(
+                            role_name, format('public.%I', relation_name),
+                            privilege_name
+                        ) THEN
+                            failures := failures || format(
+                                '%s must not have %s on sequence %s',
+                                role_name, privilege_name, relation_name
+                            );
+                        END IF;
+                    END LOOP;
+                END IF;
+                CONTINUE;
+            END IF;
+            -- 0063 API-owned user/admin sequences: rf_api has USAGE only
+            -- (never SELECT or UPDATE), rf_backup keeps USAGE/SELECT for
+            -- dumps, and every other runtime role is denied.
+            IF relation_name IN (
+                   'network_watchlist_id_seq', 'network_curation_rules_id_seq'
+               ) THEN
+                IF role_name = 'rf_api' THEN
+                    IF NOT has_sequence_privilege(
+                        role_name, format('public.%I', relation_name), 'USAGE'
+                    ) THEN
+                        failures := failures || format(
+                            '%s must have USAGE on sequence %s',
+                            role_name, relation_name
+                        );
+                    END IF;
+                    IF has_sequence_privilege(
+                        role_name, format('public.%I', relation_name), 'SELECT'
+                    ) OR has_sequence_privilege(
+                        role_name, format('public.%I', relation_name), 'UPDATE'
+                    ) THEN
+                        failures := failures || format(
+                            '%s must not have SELECT or UPDATE on sequence %s',
+                            role_name, relation_name
+                        );
+                    END IF;
+                ELSIF role_name = 'rf_backup' THEN
                     FOREACH privilege_name IN ARRAY all_sequence_privileges LOOP
                         IF privilege_name = ANY (ARRAY['USAGE', 'SELECT']) THEN
                             IF NOT has_sequence_privilege(
@@ -1847,17 +1949,40 @@ BEGIN
         failures := failures || 'PUBLIC must not have privileges on feature_flags'::text;
     END IF;
 
-    -- 0061/0062 network reference/audit bigserial sequences. Pin existence,
-    -- PUBLIC denial, and the exact backup-only matrix: rf_backup has only
-    -- USAGE/SELECT (generic sequence loop above asserts never UPDATE), and
-    -- rf_api plus every other runtime role has no sequence privilege.
+    -- 0061/0062/0063 network reference/audit bigserial sequences. Pin
+    -- existence, PUBLIC denial, and the exact matrix: rf_backup has only
+    -- USAGE/SELECT (generic sequence loop above asserts never UPDATE); rf_api
+    -- has USAGE only on the two API-owned 0063 sequences and no sequence
+    -- privilege on the remaining sequences; every other runtime role has no
+    -- sequence privilege.
     FOREACH relation_name IN ARRAY ARRAY[
         'network_cities_id_seq',
         'network_city_boundaries_id_seq',
         'network_operators_id_seq',
         'network_facilities_id_seq',
         'network_ixps_id_seq',
-        'network_import_runs_id_seq'
+        'network_import_runs_id_seq',
+        'network_landing_points_id_seq',
+        'network_routes_id_seq',
+        'network_route_segments_id_seq',
+        'network_country_bandwidth_id_seq',
+        'network_performance_samples_id_seq',
+        'network_asns_id_seq',
+        'network_prefixes_id_seq',
+        'network_peering_edges_id_seq',
+        'network_routing_observations_id_seq',
+        'network_outage_events_id_seq',
+        'network_network_metrics_id_seq',
+        'network_ixp_traffic_samples_id_seq',
+        'network_coverage_units_id_seq',
+        'network_coverage_stats_id_seq',
+        'network_facility_energy_id_seq',
+        'network_facility_context_id_seq',
+        'network_entity_snapshots_id_seq',
+        'network_change_events_id_seq',
+        'network_trend_points_id_seq',
+        'network_watchlist_id_seq',
+        'network_curation_rules_id_seq'
     ] LOOP
         IF to_regclass(format('public.%I', relation_name)) IS NULL THEN
             failures := failures || format(

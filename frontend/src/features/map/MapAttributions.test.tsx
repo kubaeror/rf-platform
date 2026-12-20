@@ -28,7 +28,17 @@ import {
 } from '@/test/render'
 import { ConfigTestProvider } from '@/test/config'
 
-import { MapAttributionsButton } from './MapAttributions'
+import { activeMapAttributions, MapAttributionsButton } from './MapAttributions'
+import { createDefaultMapFilters } from './mapUiState'
+import {
+  OPEN_FIBRE_DATA_ATTRIBUTION_NOTE,
+  ROUTE_EMODNET_ATTRIBUTION,
+  ROUTE_EMODNET_TERMS_URL,
+  ROUTE_OSM_ATTRIBUTION,
+  ROUTE_OSM_URL,
+  ROUTE_WIKIDATA_ATTRIBUTION,
+  ROUTE_WIKIDATA_LICENSE_URL,
+} from './routeLayers'
 import { MapShellControls } from './MapShellControls'
 import {
   NETWORK_GEOGRAPHIC_SOURCE_LINKS,
@@ -503,5 +513,229 @@ describe('network layer attributions', () => {
     expect(panel).not.toHaveTextContent(NETWORK_PEERINGDB_ATTRIBUTION)
     expect(panel).not.toHaveTextContent(NETWORK_WIKIDATA_ATTRIBUTION)
     expect(within(panel).getByTestId('map-attribution-basemap')).toBeInTheDocument()
+  })
+})
+
+describe('route and landing layer attributions', () => {
+  it('adds OSM, EMODnet, Wikidata and pending OPEN_FIBRE_DATA entries for active route layers', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<MapAttributionsButton />)
+
+    await user.click(screen.getByRole('button', { name: 'Atrybucje' }))
+    const panel = screen.getByTestId('map-attributions-panel')
+
+    act(() => {
+      getRenderedMapUi().setFilters({
+        showFiberRoutes: true,
+        showSubmarineCables: true,
+        showSubmarineLandings: true,
+      })
+    })
+
+    await waitFor(() => {
+      expect(panel).toHaveTextContent(ROUTE_OSM_ATTRIBUTION)
+    })
+    expect(panel).toHaveTextContent(ROUTE_EMODNET_ATTRIBUTION)
+    expect(panel).toHaveTextContent('CC BY 4.0')
+    expect(panel).toHaveTextContent(ROUTE_WIKIDATA_ATTRIBUTION)
+    expect(panel).toHaveTextContent('CC0')
+    expect(panel).toHaveTextContent(OPEN_FIBRE_DATA_ATTRIBUTION_NOTE)
+
+    const osm = within(panel).getByTestId('map-attribution-network-routes-osm')
+    expect(
+      within(osm).getByRole('link', { name: /OpenStreetMap/ }),
+    ).toHaveAttribute('href', ROUTE_OSM_URL)
+    const emodnet = within(panel).getByTestId(
+      'map-attribution-network-routes-emodnet',
+    )
+    expect(emodnet).toHaveTextContent('originator')
+    const emodnetLink = within(emodnet).getByRole('link', { name: /EMODnet/ })
+    expect(emodnetLink).toHaveAttribute('href', ROUTE_EMODNET_TERMS_URL)
+    expect(emodnetLink).toHaveAttribute('target', '_blank')
+    expect(emodnetLink).toHaveAttribute('rel', 'noopener noreferrer')
+    const wikidata = within(panel).getByTestId(
+      'map-attribution-network-routes-wikidata',
+    )
+    expect(
+      within(wikidata).getByRole('link', { name: /Wikidata/ }),
+    ).toHaveAttribute('href', ROUTE_WIKIDATA_LICENSE_URL)
+
+    const text = panel.textContent ?? ''
+    for (const forbidden of [
+      'TeleGeography',
+      'Infrapedia',
+      'Submarine Networks',
+      'ITU',
+      'IX-F',
+    ]) {
+      expect(text).not.toContain(forbidden)
+    }
+  })
+
+  it('hides route attributions in historical mode and when route layers are off', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<MapAttributionsButton />)
+
+    await user.click(screen.getByRole('button', { name: 'Atrybucje' }))
+    const panel = screen.getByTestId('map-attributions-panel')
+    expect(panel).not.toHaveTextContent(ROUTE_OSM_ATTRIBUTION)
+
+    act(() => {
+      getRenderedMapUi().setFilters({ showFiberRoutes: true })
+    })
+    await waitFor(() => {
+      expect(panel).toHaveTextContent(ROUTE_OSM_ATTRIBUTION)
+    })
+
+    act(() => {
+      getRenderedMapUi().setAsOf('2026-09-30')
+    })
+    await waitFor(() => {
+      expect(panel).not.toHaveTextContent(ROUTE_OSM_ATTRIBUTION)
+    })
+    expect(panel).not.toHaveTextContent(ROUTE_EMODNET_ATTRIBUTION)
+    expect(panel).not.toHaveTextContent(
+      OPEN_FIBRE_DATA_ATTRIBUTION_NOTE,
+    )
+    expect(
+      within(panel).getByTestId('map-attribution-basemap'),
+    ).toBeInTheDocument()
+  })
+})
+
+
+describe('Wave 7 enriched network layer attributions', () => {
+  it('adds only active enriched-layer sources with licences, links and no restricted sources', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<MapAttributionsButton />, {
+      mapUi: { asOf: null, filters: {} },
+    })
+    await user.click(screen.getByRole('button', { name: 'Atrybucje' }))
+    const panel = screen.getByTestId('map-attributions-panel')
+
+    // Inactive layers keep their sources out of the panel.
+    expect(panel).not.toHaveTextContent('Cloudflare Radar')
+    expect(panel).not.toHaveTextContent('ARCEP')
+
+    act(() => {
+      getRenderedMapUi().setFilters({
+        showNetworkPerformance: true,
+        showNetworkCoverage: true,
+        showNetworkAsnPresence: true,
+        showNetworkOutageEvents: true,
+        showPathHighlight: true,
+        showNetworkFacilities: true,
+        showFiberRoutes: true,
+        showSubmarineCables: true,
+        showSubmarineLandings: true,
+      })
+    })
+
+    await waitFor(() => {
+      expect(panel).toHaveTextContent('Cloudflare Radar')
+    })
+    const text = panel.textContent ?? ''
+    for (const expected of [
+      'RouteViews',
+      'CC BY 4.0',
+      'Cloudflare Radar',
+      'CC BY-NC 4.0',
+      'OONI',
+      'CC BY-NC-SA 4.0',
+      'PCH IXP Directory',
+      'CC BY-NC-SA 3.0',
+      'ARCEP',
+      'Licence Ouverte',
+      'Ofcom',
+      'OGL v3',
+      'RTR Breitbandatlas',
+      'CC BY 3.0 AT',
+      'ANACOM',
+      'HELCOM HOLAS 3',
+      'WRI Aqueduct',
+      'Global Power Plant Database',
+      'Global Solar Atlas',
+      'Global Wind Atlas',
+      'OpenStreetMap',
+      'EMODnet',
+      'Wikidata',
+      'PeeringDB',
+      'AUP',
+    ]) {
+      expect(text, expected).toContain(expected)
+    }
+    for (const forbidden of [
+      'TeleGeography',
+      'Infrapedia',
+      'Submarine Networks',
+      'ITU',
+      'IX-F',
+    ]) {
+      expect(text, forbidden).not.toContain(forbidden)
+    }
+    for (const link of within(panel).getAllByRole('link')) {
+      expect(link.getAttribute('href') ?? '').toMatch(/^https:\/\//)
+    }
+
+    act(() => {
+      getRenderedMapUi().setAsOf('2026-09-30')
+    })
+    await waitFor(() => {
+      expect(panel).not.toHaveTextContent('Cloudflare Radar')
+    })
+    expect(panel).not.toHaveTextContent('ARCEP')
+    expect(panel).not.toHaveTextContent('RouteViews')
+  })
+})
+
+
+describe('Wave 7 Task 25 review attribution regressions', () => {
+  it('includes PCH IXP Directory in performance-only attribution text and links', async () => {
+    const user = userEvent.setup()
+    const entries = activeMapAttributions(
+      { ...createDefaultMapFilters(), showNetworkPerformance: true },
+      null,
+    )
+    const performance = entries.find((entry) => entry.id === 'network-performance')
+    expect(performance).toBeDefined()
+    expect(performance?.text).toContain('PCH IXP Directory')
+    expect(performance?.links?.map((link) => link.href)).toContain(
+      'https://www.pch.net/ixp/data',
+    )
+
+    renderWithProviders(<MapAttributionsButton />, {
+      mapUi: { asOf: null, filters: { showNetworkPerformance: true } },
+    })
+    await user.click(screen.getByRole('button', { name: 'Atrybucje' }))
+    const panel = screen.getByTestId('map-attributions-panel')
+    await waitFor(() => {
+      expect(panel).toHaveTextContent('PCH IXP Directory')
+    })
+    expect(
+      within(panel).getByRole('link', { name: 'PCH IXP Directory' }),
+    ).toHaveAttribute('href', 'https://www.pch.net/ixp/data')
+    expect(panel.textContent ?? '').not.toContain('ITU')
+  })
+
+  it('does not duplicate coverage attribution source text', () => {
+    const entries = activeMapAttributions(
+      { ...createDefaultMapFilters(), showNetworkCoverage: true },
+      null,
+    )
+    const coverage = entries.find((entry) => entry.id === 'network-coverage')
+    expect(coverage).toBeDefined()
+    const text = coverage!.text
+    expect(text).toContain('ARCEP')
+    expect(text).toContain('Ofcom')
+    expect(text).toContain('RTR Breitbandatlas')
+    expect(text).toContain('ANACOM')
+    expect(text).toContain('Licence Ouverte')
+    expect(text).toContain('OGL v3')
+    expect(text).toContain('CC BY 3.0 AT')
+    expect(text).toContain('CC BY 4.0')
+    expect(text.match(/ARCEP/g)).toHaveLength(1)
+    expect(text.match(/Ofcom/g)).toHaveLength(1)
+    expect(text.match(/RTR Breitbandatlas/g)).toHaveLength(1)
+    expect(text.match(/ANACOM — GEO\.ANACOM/g)).toHaveLength(1)
   })
 })

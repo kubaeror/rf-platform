@@ -44,7 +44,7 @@ pub use models::{CurrentUser, Role};
 /// `/ready` refuses to report ready while the database is behind it, so an API
 /// is never sent traffic against an older schema. Update this constant in the
 /// same change that adds a migration under `backend/migrations`.
-pub const EXPECTED_SCHEMA_VERSION: i64 = 62;
+pub const EXPECTED_SCHEMA_VERSION: i64 = 63;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -143,6 +143,7 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::request_log::router())
         .merge(routes::slo::router())
         .merge(routes::flags::admin_router())
+        .merge(routes::network_admin::router())
         // Admin middleware order (bottom to top): require_admin runs inside the
         // audit middleware so its 403 denials are recorded with the actor,
         // while require_csrf/require_auth wrap the whole protected router.
@@ -185,6 +186,15 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::nearby::router())
         .merge(routes::network::router())
         .merge(routes::network_analytics::router())
+        .merge(routes::network_backbone_analytics::router())
+        .merge(routes::network_bandwidth::router())
+        .merge(routes::network_coverage::router())
+        .merge(routes::network_facility_context::router())
+        .merge(routes::network_graph::router())
+        .merge(routes::network_outages::router())
+        .merge(routes::network_history::router())
+        .merge(routes::network_routes::router())
+        .merge(routes::network_routing::router())
         .merge(routes::search::router())
         .merge(routes::data_sources::router())
         .merge(routes::me::router())

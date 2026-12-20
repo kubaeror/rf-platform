@@ -1,0 +1,53 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "id": "bshcontiscables.1",
+      "geometry": {
+        "type": "MultiLineString",
+        "coordinates": [
+          [
+            [8.0, 54.0],
+            [8.05, 54.04],
+            [8.1, 54.08]
+          ],
+          [
+            [8.1, 54.08],
+            [8.12, 54.1]
+          ]
+        ]
+      },
+      "properties": {
+        "id": "BSH-001",
+        "name": "Synthetic BSH Cable",
+        "operator": "Synthetic Nord Telco; secret@example.test",
+        "status": "ACTIVE",
+        "fluid": "FIBRE",
+        "year": 2021,
+        "contact_email": "secret@example.test",
+        "phone": "+48000 777 888",
+        "website": "https://secret.example.test/bsh"
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "bshcontiscables.2",
+      "geometry": {
+        "type": "MultiLineString",
+        "coordinates": [
+          [
+            [7.9, 54.1]
+          ]
+        ]
+      },
+      "properties": {
+        "id": "BSH-INVALID",
+        "name": "Synthetic Bad Geometry",
+        "operator": "Ignored Telco",
+        "status": "ACTIVE",
+        "fluid": "FIBRE"
+      }
+    }
+  ]
+}

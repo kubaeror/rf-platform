@@ -39,17 +39,28 @@ import {
 import { getMapPalette, type MapPalette } from './mapPalette'
 import type { MaidenheadGrid } from './maidenheadGrid'
 import {
+  DEFAULT_COVERAGE_METRIC,
+  NETWORK_ASN_PRESENCE_MIN_ZOOM,
   NETWORK_CITIES_MIN_ZOOM,
   NETWORK_CITY_BOUNDARIES_MIN_ZOOM,
   NETWORK_CITY_LABELS_MIN_ZOOM,
   NETWORK_CITY_MAX_RADIUS,
   NETWORK_CITY_MIN_RADIUS,
+  NETWORK_COVERAGE_MIN_ZOOM,
   NETWORK_FACILITIES_MIN_ZOOM,
   NETWORK_FACILITY_MAX_RADIUS,
   NETWORK_FACILITY_MIN_RADIUS,
   NETWORK_IXP_RADIUS,
   NETWORK_IXPS_MIN_ZOOM,
+  NETWORK_OUTAGE_EVENTS_MIN_ZOOM,
+  NETWORK_PERFORMANCE_MIN_ZOOM,
+  coverageMetricProperty,
+  type CoverageMetric,
 } from './networkLayers'
+import {
+  NETWORK_LANDING_POINTS_MIN_ZOOM,
+  NETWORK_ROUTES_MIN_ZOOM,
+} from './routeLayers'
 import type {
   CurrentTileLayer,
   LiveTileLayer,
@@ -104,6 +115,19 @@ export const LAYER_IDS = {
   networkCityBoundaryLines: 'network-city-boundaries-lines',
   networkFacilityCircles: 'network-facilities-circles',
   networkIxpCircles: 'network-ixps-circles',
+  fiberRouteLines: 'fiber-routes-lines',
+  fiberRouteApproxLines: 'fiber-routes-approx-lines',
+  submarineCableLines: 'submarine-cables-lines',
+  submarineCableApproxLines: 'submarine-cables-approx-lines',
+  submarineLandingCircles: 'submarine-landings-circles',
+  networkPerformanceDeclared: 'network-performance-declared',
+  networkPerformanceMeasured: 'network-performance-measured',
+  networkCoverageFill: 'network-coverage-fill',
+  networkAsnPresenceCircles: 'network-asn-presence-circles',
+  networkOutageEventsCircles: 'network-outage-events-circles',
+  pathHighlightLines: 'path-highlight-lines',
+  pathHighlightApproxLines: 'path-highlight-approx-lines',
+  pathHighlightEndpoints: 'path-highlight-endpoints',
   cellSiteCircles: 'cell-sites-circles',
   btsSiteCircles: 'bts-sites-circles',
   btsSiteLabels: 'bts-sites-labels',
@@ -147,6 +171,7 @@ export const OVERLAY_SOURCE_IDS = {
   measureCircle: 'measure-circle',
   measurePoints: 'measure-points',
   maidenheadGrid: 'maidenhead-grid',
+  pathHighlight: 'path-highlight',
 } as const
 
 /** The global render order shared by `addLayers` and the fallback rebuild. */
@@ -198,10 +223,23 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.atlasProbeCircles,
   LAYER_IDS.networkCityBoundaryFill,
   LAYER_IDS.networkCityBoundaryLines,
+  LAYER_IDS.networkCoverageFill,
+  LAYER_IDS.fiberRouteLines,
+  LAYER_IDS.fiberRouteApproxLines,
+  LAYER_IDS.submarineCableLines,
+  LAYER_IDS.submarineCableApproxLines,
   LAYER_IDS.networkCityCircles,
   LAYER_IDS.networkCityLabels,
+  LAYER_IDS.submarineLandingCircles,
   LAYER_IDS.networkFacilityCircles,
   LAYER_IDS.networkIxpCircles,
+  LAYER_IDS.networkPerformanceDeclared,
+  LAYER_IDS.networkPerformanceMeasured,
+  LAYER_IDS.networkAsnPresenceCircles,
+  LAYER_IDS.networkOutageEventsCircles,
+  LAYER_IDS.pathHighlightLines,
+  LAYER_IDS.pathHighlightApproxLines,
+  LAYER_IDS.pathHighlightEndpoints,
   LAYER_IDS.cellSiteCircles,
   LAYER_IDS.satellitePositionCircles,
   LAYER_IDS.stationCircles,
@@ -2053,6 +2091,391 @@ function networkIxpCircleLayer(palette: MapPalette): AddLayerObject {
 }
 
 /**
+ * Wave 7 Europe fiber routes, submarine cables and landing points. All three
+ * sources are current-only and server-gated; exact/source geometry is solid,
+ * city-to-city approximations are dashed, and landing points use a thicker
+ * outline only for EXACT_PUBLIC coordinates.
+ */
+function fiberRouteLineLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.fiberRouteLines,
+    type: 'line',
+    source: SOURCE_IDS.networkRoutes,
+    'source-layer': 'network_routes',
+    minzoom: NETWORK_ROUTES_MIN_ZOOM,
+    filter: [
+      'all',
+      ['==', ['get', 'route_type'], 'TERRESTRIAL_FIBER'],
+      ['==', ['get', 'is_approximate'], false],
+    ],
+    layout: {
+      'line-cap': 'round',
+      'line-join': 'round',
+    },
+    paint: {
+      'line-color': palette.fiberRoute,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 2, 0.75, 8, 2.0],
+      'line-opacity': 0.85,
+    },
+  }
+}
+
+function fiberRouteApproxLineLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.fiberRouteApproxLines,
+    type: 'line',
+    source: SOURCE_IDS.networkRoutes,
+    'source-layer': 'network_routes',
+    minzoom: NETWORK_ROUTES_MIN_ZOOM,
+    filter: [
+      'all',
+      ['==', ['get', 'route_type'], 'TERRESTRIAL_FIBER'],
+      ['==', ['get', 'is_approximate'], true],
+    ],
+    layout: {
+      'line-cap': 'butt',
+      'line-join': 'round',
+    },
+    paint: {
+      'line-color': palette.fiberRoute,
+      'line-width': 1.5,
+      'line-dasharray': [2, 2],
+      'line-opacity': 0.7,
+    },
+  }
+}
+
+function submarineCableLineLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.submarineCableLines,
+    type: 'line',
+    source: SOURCE_IDS.networkRoutes,
+    'source-layer': 'network_routes',
+    minzoom: NETWORK_ROUTES_MIN_ZOOM,
+    filter: [
+      'all',
+      ['==', ['get', 'route_type'], 'SUBMARINE_CABLE'],
+      ['==', ['get', 'is_approximate'], false],
+    ],
+    layout: {
+      'line-cap': 'round',
+      'line-join': 'round',
+    },
+    paint: {
+      'line-color': palette.submarineCable,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 2, 0.9, 8, 2.5],
+      'line-opacity': 0.9,
+    },
+  }
+}
+
+function submarineCableApproxLineLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.submarineCableApproxLines,
+    type: 'line',
+    source: SOURCE_IDS.networkRoutes,
+    'source-layer': 'network_routes',
+    minzoom: NETWORK_ROUTES_MIN_ZOOM,
+    filter: [
+      'all',
+      ['==', ['get', 'route_type'], 'SUBMARINE_CABLE'],
+      ['==', ['get', 'is_approximate'], true],
+    ],
+    layout: {
+      'line-cap': 'butt',
+      'line-join': 'round',
+    },
+    paint: {
+      'line-color': palette.submarineCable,
+      'line-width': 1.8,
+      'line-dasharray': [3, 2],
+      'line-opacity': 0.75,
+    },
+  }
+}
+
+function submarineLandingCircleLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.submarineLandingCircles,
+    type: 'circle',
+    source: SOURCE_IDS.networkLandingPoints,
+    'source-layer': 'network_landing_points',
+    minzoom: NETWORK_LANDING_POINTS_MIN_ZOOM,
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 4, 8, 5],
+      'circle-color': [
+        'case',
+        ['==', ['get', 'scope'], 'EXTERNAL'],
+        palette.externalLanding,
+        palette.landingPoint,
+      ] as unknown as ExpressionSpecification,
+      'circle-stroke-width': [
+        'case',
+        ['==', ['get', 'scope'], 'EXTERNAL'],
+        3,
+        ['==', ['get', 'location_precision'], 'EXACT_PUBLIC'],
+        2,
+        1,
+      ] as unknown as ExpressionSpecification,
+      'circle-stroke-color': palette.markerStroke,
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
+function networkPerformanceDeclaredCircleLayer(
+  palette: MapPalette,
+): AddLayerObject {
+  return {
+    id: LAYER_IDS.networkPerformanceDeclared,
+    type: 'circle',
+    source: SOURCE_IDS.networkPerformance,
+    'source-layer': 'network_performance',
+    minzoom: NETWORK_PERFORMANCE_MIN_ZOOM,
+    filter: ['has', 'declared_ixp_speed_mbps'],
+    paint: {
+      'circle-radius': [
+        'interpolate',
+        ['linear'],
+        ['coalesce', ['get', 'declared_ixp_speed_mbps'], 0],
+        1000,
+        5,
+        100000,
+        9,
+        1000000,
+        13,
+      ],
+      'circle-color': palette.networkPerformanceDeclared,
+      'circle-opacity': 0.25,
+      'circle-stroke-color': palette.networkPerformanceDeclared,
+      'circle-stroke-width': 2.5,
+      'circle-stroke-opacity': 0.95,
+    },
+  }
+}
+
+function networkPerformanceMeasuredCircleLayer(
+  palette: MapPalette,
+): AddLayerObject {
+  return {
+    id: LAYER_IDS.networkPerformanceMeasured,
+    type: 'circle',
+    source: SOURCE_IDS.networkPerformance,
+    'source-layer': 'network_performance',
+    minzoom: NETWORK_PERFORMANCE_MIN_ZOOM,
+    filter: ['has', 'measured_median_download_mbps'],
+    paint: {
+      'circle-radius': [
+        'interpolate',
+        ['linear'],
+        ['coalesce', ['get', 'measured_median_download_mbps'], 0],
+        10,
+        3,
+        300,
+        5,
+        1000,
+        8,
+      ],
+      'circle-color': palette.networkPerformanceMeasured,
+      'circle-opacity': 0.9,
+      'circle-stroke-color': palette.markerStroke,
+      'circle-stroke-width': 1,
+    },
+  }
+}
+
+/** Coverage fill colour expression for the selected URL coverageMetric. */
+export function networkCoverageFillExpression(
+  palette: MapPalette,
+  metric: CoverageMetric = DEFAULT_COVERAGE_METRIC,
+): ExpressionSpecification {
+  const property = coverageMetricProperty(metric)
+  return [
+    'case',
+    ['all', ['has', property], ['!=', ['get', property], null]],
+    [
+      'interpolate',
+      ['linear'],
+      ['to-number', ['get', property], 0],
+      0,
+      palette.networkCoverage.ramp[0],
+      50,
+      palette.networkCoverage.ramp[1],
+      100,
+      palette.networkCoverage.ramp[2],
+    ],
+    palette.networkCoverage.missing,
+  ] as unknown as ExpressionSpecification
+}
+
+function networkCoverageFillLayer(
+  palette: MapPalette,
+  metric: CoverageMetric = DEFAULT_COVERAGE_METRIC,
+): AddLayerObject {
+  return {
+    id: LAYER_IDS.networkCoverageFill,
+    type: 'fill',
+    source: SOURCE_IDS.networkCoverage,
+    'source-layer': 'network_coverage',
+    minzoom: NETWORK_COVERAGE_MIN_ZOOM,
+    paint: {
+      'fill-color': networkCoverageFillExpression(palette, metric),
+      'fill-opacity': 0.55,
+    },
+  }
+}
+
+function networkAsnPresenceCircleLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.networkAsnPresenceCircles,
+    type: 'circle',
+    source: SOURCE_IDS.networkAsnPresence,
+    'source-layer': 'network_asn_presence',
+    minzoom: NETWORK_ASN_PRESENCE_MIN_ZOOM,
+    paint: {
+      'circle-radius': [
+        'interpolate',
+        ['linear'],
+        ['coalesce', ['get', 'ixp_count'], 1],
+        1,
+        4,
+        10,
+        8,
+      ],
+      'circle-color': palette.networkAsnPresence,
+      'circle-opacity': 0.65,
+      'circle-stroke-color': palette.networkAsnPresence,
+      'circle-stroke-width': 1.5,
+    },
+  }
+}
+
+/** Severity colours for outage event points, kept in the theme palette. */
+export function outageSeverityColorExpression(
+  palette: MapPalette,
+): ExpressionSpecification {
+  return [
+    'match',
+    ['get', 'severity'],
+    'CRITICAL',
+    palette.networkOutage.critical,
+    'HIGH',
+    palette.networkOutage.high,
+    'MEDIUM',
+    palette.networkOutage.medium,
+    'LOW',
+    palette.networkOutage.low,
+    palette.networkOutage.unknown,
+  ] as unknown as ExpressionSpecification
+}
+
+function networkOutageEventsCircleLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.networkOutageEventsCircles,
+    type: 'circle',
+    source: SOURCE_IDS.networkOutageEvents,
+    'source-layer': 'network_outage_events',
+    minzoom: NETWORK_OUTAGE_EVENTS_MIN_ZOOM,
+    paint: {
+      'circle-radius': [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        NETWORK_OUTAGE_EVENTS_MIN_ZOOM,
+        4,
+        8,
+        7,
+      ],
+      'circle-color': outageSeverityColorExpression(palette),
+      'circle-opacity': 0.9,
+      'circle-stroke-color': palette.markerStroke,
+      'circle-stroke-width': 1.5,
+    },
+  }
+}
+
+function pathHighlightLineLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.pathHighlightLines,
+    type: 'line',
+    source: OVERLAY_SOURCE_IDS.pathHighlight,
+    filter: [
+      'all',
+      ['==', ['geometry-type'], 'LineString'],
+      ['!=', ['get', 'is_approximate'], true],
+    ],
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: {
+      'line-color': palette.pathHighlight.line,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 2, 2, 8, 5],
+      'line-opacity': 0.9,
+    },
+  }
+}
+
+function pathHighlightApproxLineLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.pathHighlightApproxLines,
+    type: 'line',
+    source: OVERLAY_SOURCE_IDS.pathHighlight,
+    filter: [
+      'all',
+      ['==', ['geometry-type'], 'LineString'],
+      ['==', ['get', 'is_approximate'], true],
+    ],
+    layout: { 'line-cap': 'butt', 'line-join': 'round' },
+    paint: {
+      'line-color': palette.pathHighlight.approximate,
+      'line-width': 3,
+      'line-dasharray': [2, 2],
+      'line-opacity': 0.9,
+    },
+  }
+}
+
+function pathHighlightEndpointLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.pathHighlightEndpoints,
+    type: 'circle',
+    source: OVERLAY_SOURCE_IDS.pathHighlight,
+    filter: ['==', ['geometry-type'], 'Point'],
+    paint: {
+      'circle-radius': 5,
+      'circle-color': palette.pathHighlight.endpoint,
+      'circle-stroke-color': palette.markerStroke,
+      'circle-stroke-width': 2,
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
+/** Apply the selected coverageMetric to the coverage fill layer without a tile refetch. */
+export function applyCoverageMetricPaint(
+  map: MapLibreMap,
+  palette: MapPalette,
+  metric: CoverageMetric = DEFAULT_COVERAGE_METRIC,
+): void {
+  const maybeSetPaint = (
+    map as unknown as {
+      setPaintProperty?: (
+        layerId: string,
+        name: string,
+        value: unknown,
+      ) => void
+    }
+  ).setPaintProperty
+  if (typeof maybeSetPaint !== 'function') {
+    return
+  }
+  maybeSetPaint.call(
+    map,
+    LAYER_IDS.networkCoverageFill,
+    'fill-color',
+    networkCoverageFillExpression(palette, metric),
+  )
+}
+
+/**
  * Phase C14a OpenCelliD cells. The MVT endpoint only answers z >= 10, so the
  * layer is hidden below that zoom instead of drawing overzoomed low-zoom
  * markers. Colours follow the radio legend; the popup carries the estimated
@@ -2505,6 +2928,26 @@ export function layersForTileLayer(
       return [LAYER_IDS.networkFacilityCircles]
     case 'network_ixps':
       return [LAYER_IDS.networkIxpCircles]
+    case 'network_routes':
+      return [
+        LAYER_IDS.fiberRouteLines,
+        LAYER_IDS.fiberRouteApproxLines,
+        LAYER_IDS.submarineCableLines,
+        LAYER_IDS.submarineCableApproxLines,
+      ]
+    case 'network_landing_points':
+      return [LAYER_IDS.submarineLandingCircles]
+    case 'network_performance':
+      return [
+        LAYER_IDS.networkPerformanceDeclared,
+        LAYER_IDS.networkPerformanceMeasured,
+      ]
+    case 'network_coverage':
+      return [LAYER_IDS.networkCoverageFill]
+    case 'network_asn_presence':
+      return [LAYER_IDS.networkAsnPresenceCircles]
+    case 'network_outage_events':
+      return [LAYER_IDS.networkOutageEventsCircles]
     case 'cell_sites':
       return [LAYER_IDS.cellSiteCircles]
     case 'satellite_positions':
@@ -2637,6 +3080,28 @@ export function addLayerForTileLayer(
     case 'network_ixps':
       map.addLayer(networkIxpCircleLayer(palette))
       return
+    case 'network_routes':
+      map.addLayer(fiberRouteLineLayer(palette))
+      map.addLayer(fiberRouteApproxLineLayer(palette))
+      map.addLayer(submarineCableLineLayer(palette))
+      map.addLayer(submarineCableApproxLineLayer(palette))
+      return
+    case 'network_landing_points':
+      map.addLayer(submarineLandingCircleLayer(palette))
+      return
+    case 'network_performance':
+      map.addLayer(networkPerformanceDeclaredCircleLayer(palette))
+      map.addLayer(networkPerformanceMeasuredCircleLayer(palette))
+      return
+    case 'network_coverage':
+      map.addLayer(networkCoverageFillLayer(palette))
+      return
+    case 'network_asn_presence':
+      map.addLayer(networkAsnPresenceCircleLayer(palette))
+      return
+    case 'network_outage_events':
+      map.addLayer(networkOutageEventsCircleLayer(palette))
+      return
     case 'cell_sites':
       map.addLayer(cellSiteCircleLayer(palette))
       return
@@ -2715,6 +3180,10 @@ function addOverlaySources(map: MapLibreMap): void {
     type: 'geojson',
     data: emptyFeatureCollection(),
   })
+  map.addSource(OVERLAY_SOURCE_IDS.pathHighlight, {
+    type: 'geojson',
+    data: emptyFeatureCollection(),
+  })
 }
 
 /**
@@ -2752,10 +3221,19 @@ export function addLayers(
   addLayerForTileLayer(map, 'seabed_habitats', palette)
   addLayerForTileLayer(map, 'human_activities', palette)
   addLayerForTileLayer(map, 'atlas_probes', palette)
-  addLayerForTileLayer(map, 'network_cities', palette)
   addLayerForTileLayer(map, 'network_city_boundaries', palette)
+  addLayerForTileLayer(map, 'network_coverage', palette)
+  addLayerForTileLayer(map, 'network_routes', palette)
+  addLayerForTileLayer(map, 'network_cities', palette)
+  addLayerForTileLayer(map, 'network_landing_points', palette)
   addLayerForTileLayer(map, 'network_facilities', palette)
   addLayerForTileLayer(map, 'network_ixps', palette)
+  addLayerForTileLayer(map, 'network_performance', palette)
+  addLayerForTileLayer(map, 'network_asn_presence', palette)
+  addLayerForTileLayer(map, 'network_outage_events', palette)
+  map.addLayer(pathHighlightLineLayer(palette))
+  map.addLayer(pathHighlightApproxLineLayer(palette))
+  map.addLayer(pathHighlightEndpointLayer(palette))
   addLayerForTileLayer(map, 'cell_sites', palette)
   addLayerForTileLayer(map, 'satellite_positions', palette)
   addLayerForTileLayer(map, 'stations', palette)
@@ -3076,6 +3554,74 @@ export function applyVisibility(
     map,
     LAYER_IDS.networkIxpCircles,
     currentVisible && filters.showNetworkIxps,
+  )
+  const fiberRoutesVisible = currentVisible && filters.showFiberRoutes
+  setLayerVisibility(
+    map,
+    LAYER_IDS.fiberRouteLines,
+    fiberRoutesVisible,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.fiberRouteApproxLines,
+    fiberRoutesVisible,
+  )
+  const submarineCablesVisible =
+    currentVisible && filters.showSubmarineCables
+  setLayerVisibility(
+    map,
+    LAYER_IDS.submarineCableLines,
+    submarineCablesVisible,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.submarineCableApproxLines,
+    submarineCablesVisible,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.submarineLandingCircles,
+    currentVisible && filters.showSubmarineLandings,
+  )
+  const networkPerformanceVisible =
+    currentVisible && filters.showNetworkPerformance
+  setLayerVisibility(
+    map,
+    LAYER_IDS.networkPerformanceDeclared,
+    networkPerformanceVisible,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.networkPerformanceMeasured,
+    networkPerformanceVisible,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.networkCoverageFill,
+    currentVisible && filters.showNetworkCoverage,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.networkAsnPresenceCircles,
+    currentVisible && filters.showNetworkAsnPresence,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.networkOutageEventsCircles,
+    currentVisible && filters.showNetworkOutageEvents,
+  )
+  const pathHighlightVisible =
+    currentVisible && filters.showPathHighlight
+  setLayerVisibility(map, LAYER_IDS.pathHighlightLines, pathHighlightVisible)
+  setLayerVisibility(
+    map,
+    LAYER_IDS.pathHighlightApproxLines,
+    pathHighlightVisible,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.pathHighlightEndpoints,
+    pathHighlightVisible,
   )
   setLayerVisibility(
     map,

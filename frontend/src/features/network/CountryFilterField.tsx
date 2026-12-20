@@ -40,6 +40,12 @@ export function CountryFilterField({
   const debounced = useDebouncedValue(draft, 250)
 
   useEffect(() => {
+    // Ignore a stale debounced draft after an external URL clear/replace
+    // resets `draft`; only a settled draft equal to the visible input commits.
+    if (debounced !== draft) {
+      return
+    }
+
     const normalized = debounced.trim().toUpperCase()
     if (normalized === '') {
       if (value !== null) {
@@ -55,7 +61,7 @@ export function CountryFilterField({
     if (normalized !== value) {
       onChange(normalized)
     }
-  }, [debounced, onChange, value])
+  }, [debounced, draft, onChange, value])
 
   return (
     <Field

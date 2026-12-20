@@ -26,6 +26,15 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max)
 }
 
+/** Concise local-date PNG export filename, e.g. `rf-map-20261214.png`. */
+export function mapExportFilename(date: Date = new Date()): string {
+  const year = date.getFullYear()
+  const month = pad2(date.getMonth() + 1)
+  const day = pad2(date.getDate())
+
+  return `rf-map-${year}${month}${day}.png`
+}
+
 /** Local-time snapshot filename, e.g. `rf-map-20261214-1205.png`. */
 export function mapSnapshotFilename(date: Date = new Date()): string {
   const year = date.getFullYear()

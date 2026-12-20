@@ -4526,8 +4526,8 @@ pub struct NetworkCitySummary {
     pub city_key: String,
     pub name: String,
     pub country_code: String,
-    pub lat: f64,
-    pub lon: f64,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
     pub population: Option<i32>,
     pub population_year: Option<i16>,
     pub timezone: Option<String>,
@@ -4690,4 +4690,1103 @@ pub struct NetworkSourceStats {
     pub record_count: i64,
     pub data_available: bool,
     pub stale: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkRoutesQuery {
+    pub country: Option<String>,
+    pub route_type: Option<String>,
+    pub status: Option<String>,
+    pub owner: Option<String>,
+    pub cross_border: Option<String>,
+    pub year: Option<i16>,
+    pub source: Option<String>,
+    pub bbox: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkRouteDetailQuery {
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkLandingsQuery {
+    pub scope: Option<String>,
+    pub country: Option<String>,
+    pub external_country: Option<String>,
+    pub city_id: Option<i64>,
+    pub status: Option<String>,
+    pub source: Option<String>,
+    pub bbox: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkCityConnectivityQuery {
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkRouteSummary {
+    pub id: i64,
+    pub source_key: String,
+    pub external_id: String,
+    pub name: String,
+    pub route_type: String,
+    pub status: String,
+    pub cross_border: bool,
+    pub owners: Vec<String>,
+    pub length_km: Option<f64>,
+    pub capacity_gbps: Option<f64>,
+    pub fiber_pairs: Option<i16>,
+    pub rfs_year: Option<i16>,
+    pub confidence: String,
+    pub has_approximate_segments: bool,
+    pub segment_count: i64,
+    pub landing_count: i64,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkRouteSegmentSummary {
+    pub id: i64,
+    pub external_id: Option<String>,
+    pub from_city_id: Option<i64>,
+    pub from_city_name: Option<String>,
+    pub to_city_id: Option<i64>,
+    pub to_city_name: Option<String>,
+    pub from_landing_id: Option<i64>,
+    pub from_landing_name: Option<String>,
+    pub to_landing_id: Option<i64>,
+    pub to_landing_name: Option<String>,
+    pub from_country_code: Option<String>,
+    pub to_country_code: Option<String>,
+    pub geometry_kind: String,
+    pub is_approximate: bool,
+    pub confidence: String,
+    pub geometry: Value,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkLandingPointSummary {
+    pub id: i64,
+    pub name: String,
+    pub scope: String,
+    pub city_id: Option<i64>,
+    pub city_name: Option<String>,
+    pub country_code: Option<String>,
+    pub external_country_code: Option<String>,
+    pub external_country_name: Option<String>,
+    pub location_precision: String,
+    pub status: String,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub source_key: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RouteAttribution {
+    pub source_key: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub terms_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkRouteDetail {
+    pub route: NetworkRouteSummary,
+    pub segments: Vec<NetworkRouteSegmentSummary>,
+    pub landings: Vec<NetworkLandingPointSummary>,
+    pub attribution: RouteAttribution,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CityRouteConnection {
+    pub segment_id: i64,
+    pub route_id: i64,
+    pub route_name: String,
+    pub route_type: String,
+    pub status: String,
+    pub cross_border: bool,
+    pub is_approximate: bool,
+    pub geometry_kind: Option<String>,
+    pub confidence: String,
+    pub other_city_id: Option<i64>,
+    pub other_city_name: Option<String>,
+    pub other_country_code: Option<String>,
+    pub other_landing_id: Option<i64>,
+    pub other_landing_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CityConnectivityResponse {
+    pub city_id: i64,
+    pub routes: Vec<CityRouteConnection>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkBackboneAnalyticsQuery {
+    pub country: Option<String>,
+    pub route_type: Option<String>,
+    pub status: Option<String>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkBackboneAnalyticsResponse {
+    pub generated_at: DateTime<Utc>,
+    pub gated: bool,
+    pub totals: BackboneTotals,
+    pub known_length_km: Option<f64>,
+    pub by_country: Vec<BackboneCountryStats>,
+    pub by_status: Vec<BackboneStatusStats>,
+    pub by_type: Vec<BackboneTypeStats>,
+    pub top_owners: Vec<BackboneOwnerStats>,
+    pub by_source: Vec<BackboneSourceStats>,
+    pub freshness: Vec<NetworkSource>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct BackboneTotals {
+    pub routes: i64,
+    pub active_routes: i64,
+    pub cross_border_routes: i64,
+    pub submarine_cables: i64,
+    pub terrestrial_fiber: i64,
+    pub landing_points: i64,
+    pub segments: i64,
+    pub approximate_segments: i64,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct BackboneCountryStats {
+    pub country_code: String,
+    pub country_name_pl: String,
+    pub routes: i64,
+    pub submarine_cables: i64,
+    pub cross_border_routes: i64,
+    pub landings: i64,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct BackboneStatusStats {
+    pub status: String,
+    pub routes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct BackboneTypeStats {
+    pub route_type: String,
+    pub routes: i64,
+    pub known_length_km: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct BackboneOwnerStats {
+    pub owner: String,
+    pub routes: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BackboneSourceStats {
+    pub source_key: String,
+    pub routes: i64,
+    pub landings: i64,
+    pub data_available: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkBandwidthQuery {
+    pub country: Option<String>,
+    pub city_id: Option<i64>,
+    pub source: Option<String>,
+    pub network_kind: Option<String>,
+    pub year: Option<i16>,
+    pub limit: Option<u32>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkBandwidthAnalyticsResponse {
+    pub generated_at: DateTime<Utc>,
+    pub gated: bool,
+    pub declared_ixp_available: bool,
+    pub country_bandwidth_available: bool,
+    pub measured_available: bool,
+    pub declared_ixp: DeclaredIxpCapacity,
+    pub country_bandwidth: Vec<CountryBandwidthPoint>,
+    pub measured: Vec<MeasuredPerformanceSample>,
+    pub by_source: Vec<NetworkBandwidthSourceStats>,
+    pub freshness: Vec<NetworkSource>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct DeclaredIxpCapacity {
+    pub total_declared_speed_mbps: i64,
+    pub total_operational_speed_mbps: i64,
+    pub total_declared_port_count: i64,
+    pub total_operational_port_count: i64,
+    pub ixp_count: i64,
+    pub top_ixps: Vec<DeclaredIxpCapacityRow>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct DeclaredIxpCapacityRow {
+    pub ixp_id: i64,
+    pub name: String,
+    pub city_name: Option<String>,
+    pub country_code: Option<String>,
+    pub declared_speed_mbps: i64,
+    pub operational_speed_mbps: i64,
+    pub declared_port_count: i64,
+    pub operational_port_count: i64,
+    pub source_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct CountryBandwidthPoint {
+    pub country_code: String,
+    pub country_name_pl: String,
+    pub year: i16,
+    pub indicator: String,
+    pub value: f64,
+    pub unit: String,
+    pub source_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct MeasuredPerformanceSample {
+    pub source_key: String,
+    pub country_code: String,
+    pub city_id: Option<i64>,
+    pub city_name: Option<String>,
+    pub operator_id: Option<i64>,
+    pub operator_name: Option<String>,
+    pub network_kind: String,
+    pub period_start: NaiveDate,
+    pub period_end: NaiveDate,
+    pub sample_count: i64,
+    pub median_download_mbps: Option<f64>,
+    pub median_upload_mbps: Option<f64>,
+    pub median_latency_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkBandwidthSourceStats {
+    pub source_key: String,
+    pub records: i64,
+    pub data_available: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkAsnsQuery {
+    pub country: Option<String>,
+    pub q: Option<String>,
+    pub has_ixp: Option<String>,
+    pub has_prefix: Option<String>,
+    pub relationship: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkAsnDetailQuery {
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkPrefixesQuery {
+    pub prefix: Option<String>,
+    pub origin_asn: Option<i64>,
+    pub country: Option<String>,
+    pub rpki_status: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkPeeringQuery {
+    pub asn: Option<i64>,
+    pub relationship: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkRoutingAnalyticsQuery {
+    pub country: Option<String>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkAsnSummary {
+    pub id: i64,
+    pub asn: i64,
+    pub name: String,
+    pub country_code: Option<String>,
+    pub operator_id: Option<i64>,
+    pub operator_name: Option<String>,
+    pub ixp_count: i64,
+    pub city_count: i64,
+    pub prefix_count_v4: i64,
+    pub prefix_count_v6: i64,
+    pub prefix_count_invalid_rpki: i64,
+    pub sources: Vec<String>,
+    pub observed_at: Option<NaiveDate>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkAsnDetail {
+    pub asn: NetworkAsnSummary,
+    pub prefixes: Vec<NetworkPrefixSummary>,
+    pub edges: Vec<NetworkPeeringEdgeSummary>,
+    pub ixps: Vec<NetworkAsnIxpPresence>,
+    pub logical_notice: String,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkAsnIxpPresence {
+    pub ix_name: String,
+    pub city_name: Option<String>,
+    pub country_code: Option<String>,
+    pub location_precision: String,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkPrefixSummary {
+    pub prefix: String,
+    pub af: i16,
+    pub origin_asn: Option<i64>,
+    pub origin_name: Option<String>,
+    pub country_code: Option<String>,
+    pub rpki_status: String,
+    pub observed_at: NaiveDate,
+    pub source_key: String,
+}
+
+/// A paginated routing list response with the mandatory logical-topology
+/// notice. Serializes the same `items/total/limit/offset` fields as `Page<T>`
+/// plus `logical_notice`.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkRoutingPage<T> {
+    #[serde(flatten)]
+    pub page: Page<T>,
+    pub logical_notice: String,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkPeeringEdgeSummary {
+    pub from_asn: i64,
+    pub from_name: String,
+    pub to_asn: i64,
+    pub to_name: String,
+    pub relationship: String,
+    pub collectors_count: i32,
+    pub observed_at: NaiveDate,
+    pub source_key: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkRoutingAnalyticsResponse {
+    pub generated_at: DateTime<Utc>,
+    pub gated: bool,
+    pub logical_notice: String,
+    pub totals: NetworkRoutingTotals,
+    pub by_country: Vec<NetworkRoutingCountryStats>,
+    pub by_relationship: Vec<NetworkRoutingRelationshipStats>,
+    pub by_source: Vec<NetworkRoutingSourceStats>,
+    pub freshness: Vec<NetworkSource>,
+}
+
+#[derive(Debug, Clone, Serialize, Default, sqlx::FromRow)]
+pub struct NetworkRoutingTotals {
+    pub asns: i64,
+    pub prefixes_v4: i64,
+    pub prefixes_v6: i64,
+    pub edges: i64,
+    pub peering_edges: i64,
+    pub observations: i64,
+    pub collectors: i64,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkRoutingCountryStats {
+    pub country_code: String,
+    pub country_name_pl: String,
+    pub asns: i64,
+    pub prefixes_v4: i64,
+    pub prefixes_v6: i64,
+    pub edges: i64,
+    pub observations: i64,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkRoutingRelationshipStats {
+    pub relationship: String,
+    pub edges: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkRoutingSourceStats {
+    pub source_key: String,
+    pub asns: i64,
+    pub prefixes: i64,
+    pub edges: i64,
+    pub observations: i64,
+    pub data_available: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkOutagesQuery {
+    pub country: Option<String>,
+    pub asn: Option<String>,
+    pub scope: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub limit: Option<String>,
+    pub offset: Option<String>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkOutagesAnalyticsQuery {
+    pub country: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkIxpTrafficQuery {
+    pub ixp_id: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub limit: Option<String>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkOutageEventSummary {
+    pub id: i64,
+    pub source_key: String,
+    pub external_id: String,
+    pub title: String,
+    pub scope: String,
+    pub country_code: Option<String>,
+    pub asn: Option<i64>,
+    pub city_id: Option<i64>,
+    pub city_name: Option<String>,
+    pub ixp_id: Option<i64>,
+    pub severity: Option<String>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub detected_at: DateTime<Utc>,
+    pub source_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkOutagesAnalyticsResponse {
+    pub generated_at: DateTime<Utc>,
+    pub gated: bool,
+    pub outages_available: bool,
+    pub metrics_available: bool,
+    pub ixp_traffic_available: bool,
+    pub notices: Vec<String>,
+    pub totals: NetworkOutagesTotals,
+    pub by_country: Vec<NetworkOutageCountryStats>,
+    pub by_metric: Vec<NetworkMetricSummary>,
+    pub outages: Vec<NetworkOutageEventSummary>,
+    pub ixp_samples: Vec<NetworkIxpTrafficSummary>,
+    pub by_source: Vec<NetworkOutageSourceStats>,
+    pub freshness: Vec<NetworkSource>,
+}
+
+#[derive(Debug, Clone, Serialize, Default, sqlx::FromRow)]
+pub struct NetworkOutagesTotals {
+    pub outages: i64,
+    pub countries: i64,
+    pub asns: i64,
+    pub metric_points: i64,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkOutageCountryStats {
+    pub country_code: String,
+    pub country_name_pl: String,
+    pub outages: i64,
+    pub asns: i64,
+    pub metric_points: i64,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkMetricSummary {
+    pub metric: String,
+    pub unit: String,
+    pub points: i64,
+    pub latest_value: f64,
+    pub latest_period_end: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkIxpTrafficSummary {
+    pub source_key: String,
+    pub ixp_id: Option<i64>,
+    pub ixp_external_id: String,
+    pub ixp_name: Option<String>,
+    pub metric: String,
+    pub period_start: NaiveDate,
+    pub period_end: NaiveDate,
+    pub value: f64,
+    pub unit: String,
+    pub sample_kind: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkOutageSourceStats {
+    pub source_key: String,
+    pub outages: i64,
+    pub metrics: i64,
+    pub ixp_samples: i64,
+    pub data_available: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkIxpTrafficResponse {
+    pub generated_at: DateTime<Utc>,
+    pub available: bool,
+    pub gated: bool,
+    pub notice: String,
+    pub samples: Vec<NetworkIxpTrafficSummary>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkCoverageQuery {
+    pub country: Option<String>,
+    pub technology: Option<String>,
+    pub metric: Option<String>,
+    pub level: Option<String>,
+    pub geography_type: Option<String>,
+    pub source: Option<String>,
+    pub period_date: Option<String>,
+    pub limit: Option<String>,
+    pub offset: Option<String>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkCoverageAnalyticsQuery {
+    pub country: Option<String>,
+    pub technology: Option<String>,
+    pub as_of: Option<String>,
+}
+
+/// One current gated coverage unit statistic. No address, postcode or point
+/// geometry is serialized; `has_geometry` is derived from `geom IS NOT NULL`.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkCoverageUnitSummary {
+    pub unit_id: i64,
+    pub unit_code: String,
+    pub unit_name: String,
+    pub country_code: String,
+    pub level: String,
+    pub technology: String,
+    pub metric: String,
+    pub value: f64,
+    pub unit: String,
+    pub period_date: NaiveDate,
+    pub geography_type: String,
+    pub source_key: String,
+    pub has_geometry: bool,
+}
+
+/// One approved+enabled coverage source pack with license/attribution metadata,
+/// latest dataset version and gated active unit count.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkCoveragePackSummary {
+    pub source_key: String,
+    pub country_code: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub terms_url: Option<String>,
+    pub dataset_version: Option<String>,
+    pub latest_period: Option<NaiveDate>,
+    pub unit_count: i64,
+    pub data_available: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkCoverageAnalyticsResponse {
+    pub generated_at: DateTime<Utc>,
+    pub gated: bool,
+    pub available: bool,
+    pub country_code: Option<String>,
+    pub packs: Vec<NetworkCoveragePackSummary>,
+    pub by_country: Vec<NetworkCoverageCountryStats>,
+    pub by_technology: Vec<NetworkCoverageTechStats>,
+    pub by_source: Vec<NetworkCoverageSourceStats>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkCoverageCountryStats {
+    pub country_code: String,
+    pub country_name_pl: String,
+    pub units: i64,
+    pub latest_period: NaiveDate,
+    pub technology_breakdown: Vec<NetworkCoverageTechStats>,
+}
+
+/// Explicit metric/unit aggregate with SQL median. No unweighted average is
+/// computed or serialized.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkCoverageTechStats {
+    pub technology: String,
+    pub metric: String,
+    pub unit: String,
+    pub units: i64,
+    pub min_value: f64,
+    pub median_value: f64,
+    pub max_value: f64,
+    pub period_max: NaiveDate,
+    pub source_key: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkCoverageSourceStats {
+    pub source_key: String,
+    pub units: i64,
+    pub stats: i64,
+    pub latest_period: Option<NaiveDate>,
+    pub data_available: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkFacilityDetailQuery {
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkFacilityDepthAnalyticsQuery {
+    pub country: Option<String>,
+    pub metric: Option<String>,
+    pub as_of: Option<String>,
+}
+
+/// One gated active facility energy row with provenance and safe external URL.
+/// No raw payloads, contacts, notes or PII columns exist on the source table.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkFacilityEnergy {
+    pub metric: String,
+    pub value: f64,
+    pub unit: String,
+    pub period_year: i16,
+    pub provenance: String,
+    pub source_key: String,
+    pub source_url: Option<String>,
+}
+
+/// One gated active facility context row (grid/water/solar/wind/power-plant
+/// proximity). `period_year` may be NULL in storage and stays NULL in JSON.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkFacilityContext {
+    pub context_type: String,
+    pub value: f64,
+    pub unit: String,
+    pub period_year: Option<i16>,
+    pub provenance: String,
+    pub source_key: String,
+}
+
+/// Gated facility detail: summary, up to 100 energy rows, up to 50 context
+/// rows, deduplicated source attributions and Polish context notices.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkFacilityDetail {
+    pub facility: NetworkFacilitySummary,
+    pub energy: Vec<NetworkFacilityEnergy>,
+    pub context: Vec<NetworkFacilityContext>,
+    pub attributions: Vec<RouteAttribution>,
+    pub notices: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkFacilityDepthAnalyticsResponse {
+    pub generated_at: DateTime<Utc>,
+    pub gated: bool,
+    pub available: bool,
+    pub reported_facilities: i64,
+    pub energy_metrics: Vec<NetworkFacilityMetricStats>,
+    pub context_metrics: Vec<NetworkFacilityMetricStats>,
+    pub by_country: Vec<NetworkFacilityCountryStats>,
+    pub by_source: Vec<NetworkFacilitySourceStats>,
+    pub notices: Vec<String>,
+}
+
+/// Explicit metric/unit aggregate with SQL median, min/max, period_max and a
+/// per-source count breakdown. No unweighted average is computed.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkFacilityMetricStats {
+    pub metric: String,
+    pub unit: String,
+    pub count: i64,
+    pub min: f64,
+    pub median: f64,
+    pub max: f64,
+    pub period_max: Option<i16>,
+    pub source_breakdown: Vec<NetworkFacilityMetricSourceBreakdown>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkFacilityMetricSourceBreakdown {
+    pub source_key: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkFacilityCountryStats {
+    pub country_code: String,
+    pub country_name_pl: String,
+    pub reported_facilities: i64,
+    pub energy_values: i64,
+    pub context_values: i64,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkFacilitySourceStats {
+    pub source_key: String,
+    pub energy_values: i64,
+    pub context_values: i64,
+    pub data_available: bool,
+}
+
+/// Response for `GET /api/infra/v1/network/graph/paths`: gated source-derived
+/// multi-hop paths between two cities with the mandatory logical-path notice.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkPathSearchResponse {
+    pub generated_at: DateTime<Utc>,
+    pub gated: bool,
+    pub from_city_id: i64,
+    pub to_city_id: i64,
+    pub max_hops: i64,
+    pub logical_notice: String,
+    pub paths: Vec<NetworkPath>,
+}
+
+/// One simple path (max 6 hops) built from source-gated active segments.
+/// `total_length_km` is present only when every segment has a known route
+/// length; `bottleneck_capacity_gbps` is present only when every segment has a
+/// known route capacity (minimum capacity). No partial sums are fabricated.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkPath {
+    pub hops: i64,
+    pub segments: Vec<NetworkPathSegment>,
+    pub total_length_km: Option<f64>,
+    pub bottleneck_capacity_gbps: Option<f64>,
+    pub has_approximate_segment: bool,
+    pub complete_capacity: bool,
+    pub source_keys: Vec<String>,
+}
+
+/// One active gated segment on a path. Route-level length/capacity/fiber pairs
+/// are attached to each segment; geometry is the simplified GeoJSON LineString.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkPathSegment {
+    pub segment_id: i64,
+    pub route_id: i64,
+    pub route_name: String,
+    pub route_type: String,
+    pub from_city_id: Option<i64>,
+    pub from_landing_id: Option<i64>,
+    pub from_name: String,
+    pub to_city_id: Option<i64>,
+    pub to_landing_id: Option<i64>,
+    pub to_name: String,
+    pub from_country_code: Option<String>,
+    pub to_country_code: Option<String>,
+    pub length_km: Option<f64>,
+    pub capacity_gbps: Option<f64>,
+    pub fiber_pairs: Option<i16>,
+    pub is_approximate: bool,
+    pub geometry_kind: String,
+    pub geometry: Value,
+}
+
+/// Response for `GET /api/infra/v1/network/graph/resilience`: a logical
+/// failure simulation over the source-gated graph (not a real outage forecast).
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkResilienceResponse {
+    pub generated_at: DateTime<Utc>,
+    pub gated: bool,
+    pub removed: NetworkResilienceRemoved,
+    pub before: NetworkResilienceBefore,
+    pub after: NetworkResilienceAfter,
+    pub affected_routes: Vec<NetworkResilienceRoute>,
+    pub isolated_cities: Vec<NetworkIsolatedCity>,
+    pub logical_notice: String,
+}
+
+/// The simulated failure target. `kind` is one of `CITY`, `LANDING`, `ROUTE`
+/// or `COUNTRY`; `id_code` is the numeric id as text or the ISO2 country code.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkResilienceRemoved {
+    pub kind: String,
+    pub id_code: String,
+    pub name: String,
+}
+
+/// Graph counts before the simulated failure plus the number of unordered
+/// city pairs connected through the gated segment graph.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct NetworkResilienceBefore {
+    pub routes: i64,
+    pub landings: i64,
+    pub connected_pairs: i64,
+}
+
+/// Counts after the simulated failure: unaffected routes/landings and the
+/// number of affected routes/landings.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct NetworkResilienceAfter {
+    pub routes: i64,
+    pub landings: i64,
+    pub affected_routes: i64,
+    pub affected_landings: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkResilienceRoute {
+    pub route_id: i64,
+    pub name: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkIsolatedCity {
+    pub city_id: i64,
+    pub city_name: String,
+    pub country_code: String,
+}
+
+/// Admin network data-quality overview.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkAdminOverview {
+    pub generated_at: DateTime<Utc>,
+    pub sources: Vec<NetworkSourceHealth>,
+    pub import_runs_recent: Vec<NetworkImportRunSummary>,
+    pub conflicts_count: i64,
+    pub rules_count: i64,
+}
+
+/// One network source health row with deterministic freshness metadata.
+/// Internal consent evidence and secret env values are never selected.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkSourceHealth {
+    pub key: String,
+    pub name: String,
+    pub category: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub terms_url: Option<String>,
+    pub enabled: bool,
+    pub license_status: String,
+    pub consent_required: bool,
+    pub data_freshness: String,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub stale_after_secs: Option<i64>,
+    pub freshness_status: String,
+    pub age_seconds: Option<i64>,
+    pub record_count: i64,
+    pub data_available: bool,
+    pub notes: Option<String>,
+}
+
+/// One network import run summary with sanitized error text.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkImportRunSummary {
+    pub id: i64,
+    pub source_key: String,
+    pub import_kind: String,
+    pub dataset_name: String,
+    pub dataset_version: Option<String>,
+    pub file_sha256: Option<String>,
+    pub record_counts: Value,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkImportRunsQuery {
+    pub source: Option<String>,
+    pub status: Option<String>,
+    pub limit: Option<String>,
+    pub offset: Option<String>,
+}
+
+/// One deterministic duplicate/conflict candidate for admin review.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkConflictCandidate {
+    pub conflict_key: String,
+    pub entity_type: String,
+    pub reason: String,
+    pub entities: Vec<NetworkConflictEntity>,
+}
+
+/// Safe public fields of one entity taking part in a conflict candidate.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkConflictEntity {
+    pub entity_type: String,
+    pub id: i64,
+    pub name: String,
+    pub country_code: Option<String>,
+    pub city_name: Option<String>,
+    pub location_precision: Option<String>,
+    pub status: Option<String>,
+    pub source_key: Option<String>,
+    pub facility_type: Option<String>,
+    pub route_type: Option<String>,
+    pub distance_m: Option<f64>,
+}
+
+/// One persisted admin curation rule.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkCurationRule {
+    pub id: i64,
+    pub action: String,
+    pub entity_type: String,
+    pub entity_id: Option<i64>,
+    pub target_id: Option<i64>,
+    pub conflict_key: Option<String>,
+    pub reason: String,
+    pub actor_user_id: Option<Uuid>,
+    pub active: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Body for `POST /api/admin/network/curation`.
+#[derive(Debug, Deserialize)]
+pub struct NetworkCurationCreateRequest {
+    pub action: String,
+    pub entity_type: String,
+    pub entity_id: Option<i64>,
+    pub target_id: Option<i64>,
+    pub conflict_key: Option<String>,
+    pub reason: String,
+}
+
+/// Query for `GET /api/admin/network/export`.
+#[derive(Debug, Deserialize)]
+pub struct NetworkExportQuery {
+    pub dataset: Option<String>,
+    pub format: Option<String>,
+    pub source: Option<String>,
+    pub country: Option<String>,
+}
+
+/// Query for `GET /api/infra/v1/network/changes`.
+#[derive(Debug, Deserialize)]
+pub struct NetworkChangesQuery {
+    pub entity_type: Option<String>,
+    pub entity_key: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub limit: Option<String>,
+    pub offset: Option<String>,
+    pub as_of: Option<String>,
+}
+
+/// Query for `GET /api/v1/analytics/network/trends`.
+#[derive(Debug, Deserialize)]
+pub struct NetworkTrendsQuery {
+    pub metric: Option<String>,
+    pub entity_type: Option<String>,
+    pub entity_key: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub as_of: Option<String>,
+}
+
+/// One source-gated network change event with sanitized safe JSON snapshots.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkChangeEventSummary {
+    pub id: i64,
+    pub entity_type: String,
+    pub entity_id: i64,
+    pub entity_key: Option<String>,
+    pub source_key: String,
+    pub change_kind: String,
+    pub changed_fields: Vec<String>,
+    pub before: Value,
+    pub after: Value,
+    pub snapshot_date: NaiveDate,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Source-gated network trend analytics response.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkTrendsResponse {
+    pub generated_at: DateTime<Utc>,
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    pub metrics: Vec<NetworkTrendSeries>,
+    pub available: bool,
+    pub gated: bool,
+    pub notices: Vec<String>,
+}
+
+/// One trend series with its explicit unit and period-ascending points.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkTrendSeries {
+    pub metric: String,
+    pub entity_type: String,
+    pub entity_key: String,
+    pub unit: String,
+    pub points: Vec<NetworkTrendPoint>,
+}
+
+/// One dated trend point.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkTrendPoint {
+    pub period_date: NaiveDate,
+    pub value: f64,
+}
+
+/// Body for `POST /api/infra/v1/network/watchlist`.
+///
+/// Fields are optional strings so semantic validation consistently returns
+/// `400 bad_request` envelopes instead of extractor-specific errors.
+#[derive(Debug, Deserialize)]
+pub struct NetworkWatchlistCreateRequest {
+    #[serde(default)]
+    pub watchdog_id: Option<String>,
+    #[serde(default)]
+    pub entity_type: Option<String>,
+    #[serde(default)]
+    pub entity_key: Option<String>,
+    #[serde(default)]
+    pub change_filter: Option<String>,
+}
+
+/// One active user watchlist entry (never includes user or channel secrets).
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkWatchlistItem {
+    pub id: i64,
+    pub watchdog_id: Uuid,
+    pub entity_type: String,
+    pub entity_key: String,
+    pub change_filter: String,
+    pub active: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
 }

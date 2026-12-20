@@ -6,11 +6,28 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { BtsDetailDrawer } from '@/features/bts/BtsDetailDrawer'
 import { LiveDetailPopover } from '@/features/live/LiveDetailPopover'
+import { AsnDetailPanel } from '@/features/network/AsnDetailPanel'
+import { CityDetailPanel } from '@/features/network/CityDetailPanel'
+import { FacilityDetailPanel } from '@/features/network/FacilityDetailPanel'
+import { IxpsList } from '@/features/network/IxpsList'
+import { LandingsList } from '@/features/network/LandingsList'
+import { RouteDetailPanel } from '@/features/network/RouteDetailPanel'
+import {
+  makeAsnDetail,
+  makeCityConnectivity,
+  makeCityDetail,
+  makeFacilityDetail,
+  makeIxp,
+  makeLanding,
+  makePage,
+  makeRouteDetail,
+} from '@/features/network/testFixtures'
 import { StationDetailPanel } from '@/features/stations/StationDetailPanel'
 import { renderWithProviders } from '@/test/render'
 import { server } from '@/test/msw'
 import type {
   BtsSiteDetail,
+  FavoriteEntityType,
   FavoriteItem,
   LiveRepeaterDetail,
   StationDetail,
@@ -19,6 +36,7 @@ import type {
 import { FavoriteToggleButton } from './FavoriteToggleButton'
 import {
   favoriteHref,
+  favoriteSubtitle,
   useFavorites,
   useRemoveFavorite,
 } from './useFavorites'
@@ -267,6 +285,110 @@ describe('favoriteHref', () => {
       ),
     ).toBeNull()
   })
+
+  it('builds links for every network favorite entity type', () => {
+    const cases: Array<[FavoriteEntityType, string, string, string]> = [
+      ['NETWORK_CITY', '1', 'PL', '/network?tab=cities&city=1'],
+      ['NETWORK_ROUTE', '31', 'SUBMARINE_CABLE', '/network?tab=routes&route=31'],
+      ['NETWORK_IXP', '200', 'Testowo', '/network?tab=ixps'],
+      ['NETWORK_ASN', '1', 'AS64500', '/network?tab=routing&asn=64500'],
+      ['NETWORK_LANDING', '41', 'Testowo', '/network?tab=landings'],
+      [
+        'NETWORK_FACILITY',
+        '100',
+        'Testowo',
+        '/network?tab=facilities&facility=100',
+      ],
+    ]
+    for (const [entityType, entityKey, subtitle, href] of cases) {
+      expect(
+        favoriteHref(
+          makeFavorite({
+            entity_type: entityType,
+            entity_key: entityKey,
+            label: 'Sieć',
+            subtitle,
+          }),
+        ),
+      ).toBe(href)
+    }
+  })
+
+  it('localizes network route subtitles without leaking raw route_type enums', () => {
+    expect(
+      favoriteSubtitle(
+        makeFavorite({
+          entity_type: 'NETWORK_ROUTE',
+          subtitle: 'SUBMARINE_CABLE',
+        }),
+      ),
+    ).toBe('Kabel podmorski')
+    expect(
+      favoriteSubtitle(
+        makeFavorite({
+          entity_type: 'NETWORK_ROUTE',
+          subtitle: 'TERRESTRIAL_FIBER',
+        }),
+      ),
+    ).toBe('Światłowód lądowy')
+
+    for (const subtitle of ['BOGUS', 'Submarine_Cable ', '  ']) {
+      const rendered = favoriteSubtitle(
+        makeFavorite({ entity_type: 'NETWORK_ROUTE', subtitle }),
+      )
+      expect(rendered).not.toBe('BOGUS')
+      expect(rendered).not.toBe(subtitle)
+    }
+    expect(
+      favoriteSubtitle(
+        makeFavorite({ entity_type: 'NETWORK_ROUTE', subtitle: 'BOGUS' }),
+      ),
+    ).toBe('Nieznana wartość')
+    expect(
+      favoriteSubtitle(
+        makeFavorite({ entity_type: 'NETWORK_ROUTE', subtitle: null }),
+      ),
+    ).toBeNull()
+
+    expect(
+      favoriteSubtitle(
+        makeFavorite({ entity_type: 'NETWORK_CITY', subtitle: 'PL' }),
+      ),
+    ).toBe('PL')
+    expect(
+      favoriteSubtitle(
+        makeFavorite({ entity_type: 'STATION', subtitle: 'Warszawa' }),
+      ),
+    ).toBe('Warszawa')
+    expect(
+      favoriteSubtitle(
+        makeFavorite({ entity_type: 'STATION', subtitle: null }),
+      ),
+    ).toBeNull()
+  })
+
+  it('opens NETWORK_ASN favorites at the ASN number, falling back to the routing tab without one', () => {
+    expect(
+      favoriteHref(
+        makeFavorite({
+          entity_type: 'NETWORK_ASN',
+          entity_key: '1',
+          subtitle: 'as64501',
+        }),
+      ),
+    ).toBe('/network?tab=routing&asn=64501')
+    for (const subtitle of [null, '', 'Warszawa', 'AS', 'AS0', 'AS99999999999']) {
+      expect(
+        favoriteHref(
+          makeFavorite({
+            entity_type: 'NETWORK_ASN',
+            entity_key: '1',
+            subtitle,
+          }),
+        ),
+      ).toBe('/network?tab=routing')
+    }
+  })
 })
 
 describe('favorite toggles in detail surfaces', () => {
@@ -441,6 +563,136 @@ describe('favorite toggles in detail surfaces', () => {
       )
     })
   })
+
+  it.each([
+    {
+      name: 'CityDetailPanel',
+      entityType: 'NETWORK_CITY' as const,
+      entityKey: '1',
+      route: '/network?city=1',
+      handlers: [
+        http.get('/api/infra/v1/network/cities/:id', () =>
+          HttpResponse.json(makeCityDetail()),
+        ),
+        http.get('/api/infra/v1/network/cities/:id/connectivity', () =>
+          HttpResponse.json(makeCityConnectivity()),
+        ),
+      ],
+      render: () => <CityDetailPanel cityId={1} />,
+    },
+    {
+      name: 'RouteDetailPanel',
+      entityType: 'NETWORK_ROUTE' as const,
+      entityKey: '31',
+      route: '/network?tab=routes&route=31',
+      handlers: [
+        http.get('/api/infra/v1/network/routes/:id', () =>
+          HttpResponse.json(makeRouteDetail()),
+        ),
+      ],
+      render: () => <RouteDetailPanel routeId={31} />,
+    },
+    {
+      name: 'FacilityDetailPanel',
+      entityType: 'NETWORK_FACILITY' as const,
+      entityKey: '100',
+      route: '/network?tab=facilities&facility=100',
+      handlers: [
+        http.get('/api/infra/v1/network/facilities/:id', () =>
+          HttpResponse.json(makeFacilityDetail()),
+        ),
+      ],
+      render: () => <FacilityDetailPanel facilityId={100} />,
+    },
+    {
+      name: 'AsnDetailPanel',
+      entityType: 'NETWORK_ASN' as const,
+      entityKey: '1',
+      route: '/network?tab=routing&asn=64500',
+      handlers: [
+        http.get('/api/infra/v1/network/asns/:asn', () =>
+          HttpResponse.json(makeAsnDetail()),
+        ),
+      ],
+      render: () => <AsnDetailPanel asn={64500} />,
+    },
+    {
+      name: 'IxpsList',
+      entityType: 'NETWORK_IXP' as const,
+      entityKey: '200',
+      route: '/network?tab=ixps',
+      toggleSuffix: 'TEST-IX-A',
+      handlers: [
+        http.get('/api/infra/v1/network/ixps', () =>
+          HttpResponse.json(makePage([makeIxp()])),
+        ),
+      ],
+      render: () => <IxpsList />,
+    },
+    {
+      name: 'LandingsList',
+      entityType: 'NETWORK_LANDING' as const,
+      entityKey: '41',
+      route: '/network?tab=landings',
+      toggleSuffix: 'Test Landing A',
+      handlers: [
+        http.get('/api/infra/v1/network/landings', () =>
+          HttpResponse.json(makePage([makeLanding()])),
+        ),
+      ],
+      render: () => <LandingsList />,
+    },
+  ])(
+    'integrates a network favorite toggle into $name',
+    async ({ entityType, entityKey, route, toggleSuffix, handlers, render }) => {
+      const user = userEvent.setup()
+      let putPath = ''
+      let items: FavoriteItem[] = []
+      server.use(
+        ...handlers,
+        favoritesHandler(() => items),
+        http.put(
+          '/api/v1/me/favorites/:entityType/:entityKey',
+          ({ request, params }) => {
+            putPath = `${new URL(request.url).pathname}|${String(params.entityType)}|${String(params.entityKey)}`
+            const created = makeFavorite({
+              entity_type: entityType,
+              entity_key: entityKey,
+              label: 'Test',
+            })
+            items = [created]
+            return HttpResponse.json(created, { status: 201 })
+          },
+        ),
+      )
+
+      renderWithProviders(render(), { route })
+
+      const addName = toggleSuffix
+        ? `Dodaj do ulubionych: ${toggleSuffix}`
+        : 'Dodaj do ulubionych'
+      const removeName = toggleSuffix
+        ? `Usuń z ulubionych: ${toggleSuffix}`
+        : 'Usuń z ulubionych'
+      const toggle = await screen.findByRole('button', {
+        name: addName,
+      })
+      await user.click(toggle)
+      expect(
+        await screen.findByRole('button', { name: removeName }),
+      ).toHaveAttribute('aria-pressed', 'true')
+      if (toggleSuffix) {
+        expect(
+          screen.queryByRole('button', { name: 'Dodaj do ulubionych' }),
+        ).not.toBeInTheDocument()
+      }
+      await waitFor(() => {
+        expect(putPath).toBe(
+          `/api/v1/me/favorites/${entityType}/${entityKey}|${entityType}|${entityKey}`,
+        )
+      })
+    },
+  )
 
   it('integrates into the repeater popover footer', async () => {
     const user = userEvent.setup()

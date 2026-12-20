@@ -1,0 +1,34 @@
+{
+  "rows": [
+    {
+      "scope": "COUNTRY",
+      "entity_code": "PL",
+      "metric": "ANOMALY_INDEX",
+      "period_start": "2026-12-01T00:00:00Z",
+      "period_end": "2026-12-02T00:00:00Z",
+      "value": 12.5,
+      "unit": "percent",
+      "sample_count": 250
+    },
+    {
+      "scope": "COUNTRY",
+      "entity_code": "DE",
+      "metric": "ANOMALY_INDEX",
+      "period_start": "2026-12-01T00:00:00Z",
+      "period_end": "2026-12-02T00:00:00Z",
+      "value": 4.25,
+      "unit": "percent",
+      "sample_count": 180
+    },
+    {
+      "scope": "ASN",
+      "entity_code": "64500",
+      "metric": "ANOMALY_INDEX",
+      "period_start": "2026-12-01T00:00:00Z",
+      "period_end": "2026-12-02T00:00:00Z",
+      "value": 33.0,
+      "unit": "percent",
+      "sample_count": 120
+    }
+  ]
+}

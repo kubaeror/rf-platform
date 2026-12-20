@@ -20,6 +20,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { FavoriteToggleButton } from '@/features/favorites/FavoriteToggleButton'
 import { useSectionSearch } from '@/features/open-data/useOpenDataSearch'
 import { EMPTY_VALUE, formatCount } from '@/lib/format'
 import { useDebouncedUrlField } from '@/lib/useDebouncedUrlField'
@@ -117,6 +118,19 @@ const ixpColumns: DataTableColumn<NetworkIxpSummary>[] = [
           {`RS peer: ${formatCount(ixp.rs_peer_port_count)}`}
         </span>
       </div>
+    ),
+  },
+  {
+    id: 'actions',
+    header: 'Akcje',
+    mobile: 'actions',
+    cell: (ixp) => (
+      <FavoriteToggleButton
+        entityType="NETWORK_IXP"
+        entityKey={String(ixp.id)}
+        label={ixp.name}
+        ariaLabelSuffix={ixp.name}
+      />
     ),
   },
 ]

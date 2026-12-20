@@ -20,7 +20,7 @@ import {
 } from './MapUiProvider'
 import { MapAttributionsButton } from './MapAttributions'
 import { MapControls } from './MapControls'
-import { MapSnapshotButton } from './MapSnapshotButton'
+import { MapExportControl } from './MapExportControl'
 import { MapFeatureObjectsButton } from './MapFeaturePanel'
 
 /**
@@ -97,7 +97,7 @@ export function MapShellControls() {
 
       <div
         data-testid="map-search-controls"
-        className="pointer-events-auto absolute top-16 right-3 z-30 flex flex-col items-end gap-1.5 pointer-coarse:top-[4.5rem]"
+        className="pointer-events-none absolute top-16 right-3 z-30 flex flex-col items-end gap-1.5 pointer-coarse:top-[4.5rem]"
       >
         <Button
           type="button"
@@ -110,8 +110,9 @@ export function MapShellControls() {
           <Search aria-hidden="true" />
           <span className="hidden sm:inline">Szukaj i filtruj</span>
         </Button>
-        <MapSnapshotButton
+        <MapExportControl
           filters={effectiveFilters}
+          asOf={asOf}
           className="shadow-lg"
         />
       </div>

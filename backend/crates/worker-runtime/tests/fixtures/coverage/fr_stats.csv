@@ -1,0 +1,5 @@
+unit_code,unit_name,level,technology,metric,value,unit,period_date,geography_type
+FR-SYN-0001,Testbourg,LAU,FTTH,COVERAGE_PCT,72.5,percent,2026-09-30,PREMISES
+FR-SYN-0001,Testbourg,LAU,FTTH,PREMISES_COVERED,1450,premises,2026-09-30,PREMISES
+FR-SYN-0001,Testbourg,LAU,4G,COVERAGE_PCT,88.0,percent,2026-09-30,OUTDOOR
+FR-SYN-0002,Testbourg Nord,LAU,FTTH,MAX_DOWNLOAD_MBPS,512.25,Mbps,2026-09-30,PREMISES

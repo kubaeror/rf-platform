@@ -16,10 +16,11 @@
  * Usage: node scripts/fixtures/fixture-server.mjs [--port 4173] [--host 127.0.0.1]
  */
 import { randomUUID } from 'node:crypto'
-import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { gzipSync } from 'node:zlib'
 
 import * as fixtures from './data.mjs'
 
@@ -968,12 +969,130 @@ function resetWatchdogFixtureState() {
     ...fixtures.watchdogs.map((watchdog) => ({ ...watchdog })),
   )
 }
+const networkWatchlistInitial = () =>
+  fixtures.networkWatchlist.map((item) => ({ ...item }))
+let networkWatchlistState = networkWatchlistInitial()
+let networkWatchlistSequence = Math.max(
+  0,
+  ...networkWatchlistState.map((item) => Number(item.id) || 0),
+)
+
+function resetNetworkWatchlistFixtureState() {
+  networkWatchlistState = networkWatchlistInitial()
+  networkWatchlistSequence = Math.max(
+    0,
+    ...networkWatchlistState.map((item) => Number(item.id) || 0),
+  )
+}
+const networkAdminRuleInitial = () =>
+  fixtures.networkAdminRules.map((rule) => ({ ...rule }))
+let networkAdminRuleState = networkAdminRuleInitial()
+let networkAdminRuleSequence = Math.max(
+  0,
+  ...networkAdminRuleState.map((rule) => Number(rule.id) || 0),
+)
+
+function resetNetworkAdminFixtureState() {
+  networkAdminRuleState = networkAdminRuleInitial()
+  networkAdminRuleSequence = Math.max(
+    0,
+    ...networkAdminRuleState.map((rule) => Number(rule.id) || 0),
+  )
+}
+
+function networkAdminActiveRules() {
+  return networkAdminRuleState.filter((rule) => rule.active)
+}
+
+function networkAdminCurrentConflicts() {
+  const active = networkAdminActiveRules()
+  const dismissed = new Set(
+    active
+      .filter((rule) => rule.action === 'DISMISS_CONFLICT')
+      .map((rule) => rule.conflict_key),
+  )
+  const hidden = new Set(
+    active
+      .filter(
+        (rule) => rule.action === 'SUPPRESS' || rule.action === 'MERGE',
+      )
+      .map((rule) => `${rule.entity_type}:${rule.entity_id}`),
+  )
+  return fixtures.networkAdminConflicts
+    .filter((candidate) => !dismissed.has(candidate.conflict_key))
+    .map((candidate) => ({
+      ...candidate,
+      entities: candidate.entities.filter(
+        (entity) => !hidden.has(`${entity.entity_type}:${entity.id}`),
+      ),
+    }))
+    .filter((candidate) => candidate.entities.length > 1)
+}
+
+function networkAdminOverviewPayload() {
+  const conflicts = networkAdminCurrentConflicts()
+  const rules = networkAdminActiveRules()
+  return {
+    ...fixtures.networkAdminOverview,
+    sources: fixtures.networkAdminOverview.sources.map((source) => ({ ...source })),
+    import_runs_recent: fixtures.networkAdminImportRuns
+      .slice(0, 3)
+      .map((run) => ({ ...run })),
+    conflicts_count: conflicts.length,
+    rules_count: rules.length,
+  }
+}
 let feedTokenState = null
 let feedTokenSequence = 0
 const pushSubscriptionState = []
 const pushSubscriptionEndpoints = new Map()
 const pushSubscriptionSummaries = new Map()
-const FAVORITE_ENTITY_TYPES = ['STATION', 'BTS_SITE', 'REPEATER']
+const FAVORITE_ENTITY_TYPES = [
+  'STATION',
+  'BTS_SITE',
+  'REPEATER',
+  'NETWORK_CITY',
+  'NETWORK_ROUTE',
+  'NETWORK_IXP',
+  'NETWORK_ASN',
+  'NETWORK_LANDING',
+  'NETWORK_FACILITY',
+]
+const FAVORITE_ENTITY_TYPE_MESSAGE = `entity_type must be one of ${FAVORITE_ENTITY_TYPES.join(', ')}`
+const NETWORK_FAVORITE_TYPES = new Set([
+  'NETWORK_CITY',
+  'NETWORK_ROUTE',
+  'NETWORK_IXP',
+  'NETWORK_ASN',
+  'NETWORK_LANDING',
+  'NETWORK_FACILITY',
+])
+const NETWORK_ADMIN_RULE_ACTIONS = [
+  'SUPPRESS',
+  'MERGE',
+  'APPROXIMATE',
+  'DISMISS_CONFLICT',
+]
+const NETWORK_ADMIN_ENTITY_TYPES = [
+  'CITY',
+  'FACILITY',
+  'IXP',
+  'OPERATOR',
+  'ROUTE',
+  'LANDING',
+  'ASN',
+  'CONFLICT',
+]
+const NETWORK_ADMIN_IMPORT_STATUSES = ['RUNNING', 'SUCCEEDED', 'FAILED']
+const NETWORK_ADMIN_EXPORT_DATASETS = [
+  'routes',
+  'landings',
+  'facilities',
+  'ixps',
+  'operators',
+  'coverage',
+]
+const NETWORK_ADMIN_EXPORT_FORMATS = ['csv', 'geojson']
 const ALLOWED_VIEW_KEYS = new Set([
   'as_of',
   'panel',
@@ -985,6 +1104,94 @@ const ALLOWED_VIEW_KEYS = new Set([
   'z',
   'layers',
   'panel_closed',
+  'coverageMetric',
+  'pathFrom',
+  'pathTo',
+  'pathMaxHops',
+  'pathMinHops',
+  'pathIndex',
+])
+const COVERAGE_METRICS = ['gigabit', 'ftth', '5g', 'fwa']
+const COVERAGE_METRIC_MESSAGE =
+  'coverageMetric must be one of gigabit, ftth, 5g, fwa'
+const KNOWN_TILE_LAYERS = new Set([
+  'stations',
+  'links',
+  'network_sites',
+  'live_repeaters',
+  'live_sondes',
+  'live_aprs',
+  'mesh_nodes',
+  'web_sdrs',
+  'external_sites',
+  'broadband_sites',
+  'airports',
+  'navaids',
+  'airspaces',
+  'lorawan_gateways',
+  'air_quality',
+  'broadcast_sites',
+  'broadcast_dvb_sites',
+  'amateur_nodes',
+  'maritime_zones',
+  'maritime_ports',
+  'maritime_features',
+  'bathymetry',
+  'seabed_habitats',
+  'human_activities',
+  'atlas_probes',
+  'cell_sites',
+  'bts_sites',
+  'bts_clusters',
+  'satellite_positions',
+  'network_cities',
+  'network_city_boundaries',
+  'network_facilities',
+  'network_ixps',
+  'network_routes',
+  'network_landing_points',
+  'network_performance',
+  'network_coverage',
+  'network_asn_presence',
+  'network_outage_events',
+])
+const CURRENT_ONLY_TILE_LAYERS = new Set([
+  'live_repeaters',
+  'live_sondes',
+  'live_aprs',
+  'mesh_nodes',
+  'web_sdrs',
+  'external_sites',
+  'broadband_sites',
+  'airports',
+  'navaids',
+  'airspaces',
+  'lorawan_gateways',
+  'air_quality',
+  'broadcast_sites',
+  'broadcast_dvb_sites',
+  'amateur_nodes',
+  'maritime_zones',
+  'maritime_ports',
+  'maritime_features',
+  'bathymetry',
+  'seabed_habitats',
+  'human_activities',
+  'atlas_probes',
+  'cell_sites',
+  'bts_sites',
+  'bts_clusters',
+  'satellite_positions',
+  'network_cities',
+  'network_city_boundaries',
+  'network_facilities',
+  'network_ixps',
+  'network_routes',
+  'network_landing_points',
+  'network_performance',
+  'network_coverage',
+  'network_asn_presence',
+  'network_outage_events',
 ])
 const FAVORITE_BTS_KEY_RE = /^(uke:[0-9a-f]{16}|cell:[0-9]+)$/
 const UUID_RE =
@@ -1020,7 +1227,7 @@ function validateViewQuery(raw) {
     return { error: 'query must be at most 2000 characters' }
   }
   const seen = new Set()
-  for (const [key] of new URLSearchParams(raw)) {
+  for (const [key, value] of new URLSearchParams(raw)) {
     if (!ALLOWED_VIEW_KEYS.has(key)) {
       return { error: 'query parameter is not allowed' }
     }
@@ -1028,6 +1235,12 @@ function validateViewQuery(raw) {
       return { error: 'query parameters must not repeat' }
     }
     seen.add(key)
+    if (key === 'coverageMetric') {
+      const metric = value.trim()
+      if (metric !== '' && !COVERAGE_METRICS.includes(metric)) {
+        return { error: COVERAGE_METRIC_MESSAGE }
+      }
+    }
   }
   return { value: raw }
 }
@@ -1038,6 +1251,11 @@ function validateFavoriteKey(entityType, raw) {
   }
   if (entityType === 'BTS_SITE') {
     return FAVORITE_BTS_KEY_RE.test(raw)
+      ? { value: raw }
+      : { error: 'entity_key is invalid for this entity_type' }
+  }
+  if (NETWORK_FAVORITE_TYPES.has(entityType)) {
+    return /^[1-9]\d*$/.test(raw)
       ? { value: raw }
       : { error: 'entity_key is invalid for this entity_type' }
   }
@@ -1084,6 +1302,59 @@ function resolveFavorite(entityType, entityKey) {
       entity_key: entityKey,
       label: repeater.callsign ?? repeater.name ?? repeater.id,
       subtitle: repeater.location_name ?? null,
+      available: true,
+    }
+  }
+  if (NETWORK_FAVORITE_TYPES.has(entityType)) {
+    const id = Number(entityKey)
+    if (!Number.isSafeInteger(id) || id <= 0) return null
+    let label = null
+    let subtitle = null
+    if (entityType === 'NETWORK_CITY') {
+      const city = fixtures.networkCities.find((item) => item.id === id)
+      if (!city) return null
+      label = city.name
+      subtitle = city.country_code ?? null
+    } else if (entityType === 'NETWORK_ROUTE') {
+      const route = fixtures.networkRoutes.find((item) => item.id === id)
+      if (!route) return null
+      label = route.name
+      subtitle = route.route_type ?? null
+    } else if (entityType === 'NETWORK_IXP') {
+      const ixp = fixtures.networkIxps.find((item) => item.id === id)
+      if (!ixp) return null
+      label = ixp.name
+      subtitle = ixp.city_name ?? ixp.country_code ?? null
+    } else if (entityType === 'NETWORK_ASN') {
+      const asn = fixtures.networkAsns.find((item) => item.id === id)
+      if (!asn) return null
+      label = asn.name
+      subtitle = `AS${asn.asn}`
+    } else if (entityType === 'NETWORK_LANDING') {
+      const landing = fixtures.networkLandingPoints.find(
+        (item) => item.id === id,
+      )
+      if (!landing) return null
+      label = landing.name
+      subtitle =
+        landing.city_name ??
+        landing.country_code ??
+        landing.external_country_name ??
+        null
+    } else if (entityType === 'NETWORK_FACILITY') {
+      const facility = fixtures.networkFacilities.find(
+        (item) => item.id === id,
+      )
+      if (!facility) return null
+      label = facility.name
+      subtitle = facility.city_name ?? facility.country_code ?? null
+    }
+    if (!label) return null
+    return {
+      entity_type: entityType,
+      entity_key: entityKey,
+      label,
+      subtitle,
       available: true,
     }
   }
@@ -1636,6 +1907,996 @@ function renderFixturePassesIcs(detail, passes, generatedAt) {
   return `${lines.flatMap(foldIcsLine).join('\r\n')}\r\n`
 }
 
+function parseFixtureAsnValue(raw) {
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw.trim())) {
+    return null
+  }
+  const parsed = Number(raw.trim())
+  return Number.isSafeInteger(parsed) &&
+    parsed >= 1 &&
+    parsed <= 4_294_967_295
+    ? parsed
+    : null
+}
+
+function parseFixtureIpv4Octets(address) {
+  const parts = address.split('.')
+  if (parts.length !== 4) {
+    return null
+  }
+  const octets = []
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) {
+      return null
+    }
+    if (part.length > 1 && part.startsWith('0')) {
+      return null
+    }
+    const value = Number(part)
+    if (!Number.isInteger(value) || value < 0 || value > 255) {
+      return null
+    }
+    octets.push(value)
+  }
+  return octets
+}
+
+function parseFixtureIpv6Groups(address) {
+  let normalized = address
+  if (normalized.includes('.')) {
+    const lastColon = normalized.lastIndexOf(':')
+    if (lastColon < 0) {
+      return null
+    }
+    const ipv4 = parseFixtureIpv4Octets(normalized.slice(lastColon + 1))
+    if (!ipv4) {
+      return null
+    }
+    const high = ((ipv4[0] << 8) | ipv4[1]).toString(16)
+    const low = ((ipv4[2] << 8) | ipv4[3]).toString(16)
+    normalized = `${normalized.slice(0, lastColon + 1)}${high}:${low}`
+  }
+  if (!/^[0-9a-fA-F:]+$/.test(normalized)) {
+    return null
+  }
+  const doubleColonParts = normalized.split('::')
+  if (doubleColonParts.length > 2) {
+    return null
+  }
+  const parseGroups = (part) => {
+    if (part === '') {
+      return []
+    }
+    const groups = []
+    for (const raw of part.split(':')) {
+      if (!/^[0-9a-fA-F]{1,4}$/.test(raw)) {
+        return null
+      }
+      groups.push(Number.parseInt(raw, 16))
+    }
+    return groups
+  }
+  if (doubleColonParts.length === 1) {
+    const groups = parseGroups(normalized)
+    return groups && groups.length === 8 ? groups : null
+  }
+  const head = parseGroups(doubleColonParts[0])
+  const tail = parseGroups(doubleColonParts[1])
+  if (!head || !tail) {
+    return null
+  }
+  const missing = 8 - head.length - tail.length
+  if (missing < 1) {
+    return null
+  }
+  return [...head, ...Array(missing).fill(0), ...tail]
+}
+
+function formatFixtureIpv6(groups) {
+  let bestStart = -1
+  let bestLength = 0
+  let runStart = -1
+  for (let index = 0; index < groups.length; index += 1) {
+    if (groups[index] === 0) {
+      if (runStart < 0) {
+        runStart = index
+      }
+      const runLength = index - runStart + 1
+      if (runLength > bestLength) {
+        bestStart = runStart
+        bestLength = runLength
+      }
+    } else {
+      runStart = -1
+    }
+  }
+  const hex = groups.map((group) => group.toString(16))
+  if (bestStart < 0 || bestLength < 2) {
+    return hex.join(':')
+  }
+  const left = hex.slice(0, bestStart).join(':')
+  const right = hex.slice(bestStart + bestLength).join(':')
+  return `${left}::${right}`
+}
+
+function maskFixtureBytes(bytes, prefixLength) {
+  return bytes.map((byte, index) => {
+    const startBit = index * 8
+    if (prefixLength >= startBit + 8) {
+      return byte
+    }
+    if (prefixLength <= startBit) {
+      return 0
+    }
+    const keep = prefixLength - startBit
+    return byte & ((0xff << (8 - keep)) & 0xff)
+  })
+}
+
+/**
+ * Validate and canonicalize an IPv4/IPv6 CIDR prefix (or bare address as
+ * `/32` or `/128`) to match the API `parse_prefix` parser: host bits are
+ * masked and IPv6 is lowercased/RFC5952-compressed. Unsafe input is rejected.
+ */
+function canonicalizeFixturePrefix(raw) {
+  if (typeof raw !== 'string') {
+    return null
+  }
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > 120) {
+    return null
+  }
+  const parts = trimmed.split('/')
+  if (parts.length > 2) {
+    return null
+  }
+  const address = parts[0]
+  if (!address || address.trim() !== address) {
+    return null
+  }
+  const lengthPart = parts.length === 2 ? parts[1] : null
+  if (!address.includes(':')) {
+    const octets = parseFixtureIpv4Octets(address)
+    if (!octets) {
+      return null
+    }
+    const maxLength = 32
+    let prefixLength = maxLength
+    if (lengthPart !== null) {
+      if (!/^\d{1,3}$/.test(lengthPart)) {
+        return null
+      }
+      prefixLength = Number(lengthPart)
+      if (prefixLength < 0 || prefixLength > maxLength) {
+        return null
+      }
+    }
+    const masked = maskFixtureBytes(octets, prefixLength)
+    return `${masked.join('.')}/${prefixLength}`
+  }
+  const groups = parseFixtureIpv6Groups(address)
+  if (!groups) {
+    return null
+  }
+  const maxLength = 128
+  let prefixLength = maxLength
+  if (lengthPart !== null) {
+    if (!/^\d{1,3}$/.test(lengthPart)) {
+      return null
+    }
+    prefixLength = Number(lengthPart)
+    if (prefixLength < 0 || prefixLength > maxLength) {
+      return null
+    }
+  }
+  const bytes = []
+  for (const group of groups) {
+    bytes.push((group >> 8) & 0xff, group & 0xff)
+  }
+  const masked = maskFixtureBytes(bytes, prefixLength)
+  const maskedGroups = []
+  for (let index = 0; index < masked.length; index += 2) {
+    maskedGroups.push(((masked[index] ?? 0) << 8) | (masked[index + 1] ?? 0))
+  }
+  return `${formatFixtureIpv6(maskedGroups)}/${prefixLength}`
+}
+
+const FIXTURE_ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
+const FIXTURE_RFC3339_RE =
+  /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$/
+const FIXTURE_DAY_MS = 86_400_000
+
+function parseFixtureIsoDate(raw, endOfDay = false) {
+  const match = FIXTURE_ISO_DATE_RE.exec(raw)
+  if (!match) {
+    return null
+  }
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const start = Date.UTC(year, month - 1, day)
+  const date = new Date(start)
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return null
+  }
+  return endOfDay ? start + FIXTURE_DAY_MS - 1 : start
+}
+
+function parseFixtureTimestamp(raw, endOfDay = false) {
+  if (FIXTURE_ISO_DATE_RE.test(raw)) {
+    return parseFixtureIsoDate(raw, endOfDay)
+  }
+  if (!FIXTURE_RFC3339_RE.test(raw)) {
+    return null
+  }
+  const parsed = Date.parse(raw)
+  return Number.isNaN(parsed) ? null : parsed
+}
+
+function parseFixtureDateRange(url) {
+  const rawFrom = normalizedParam(url, 'from')
+  const rawTo = normalizedParam(url, 'to')
+  // Deterministic fixture clock: mirrors the API's `to=now` / `from=to-30d`
+  // defaults without depending on the wall clock.
+  const defaultTo = Date.parse(fixtures.FIXTURE_NOW)
+  let to = defaultTo
+  if (rawTo !== null) {
+    const parsedTo = parseFixtureTimestamp(rawTo, true)
+    if (parsedTo === null) {
+      return { error: 'to must be an ISO-8601 date or RFC3339 timestamp' }
+    }
+    to = parsedTo
+  }
+  let from = to - 30 * FIXTURE_DAY_MS
+  if (rawFrom !== null) {
+    const parsedFrom = parseFixtureTimestamp(rawFrom, false)
+    if (parsedFrom === null) {
+      return {
+        error: 'from must be an ISO-8601 date or RFC3339 timestamp',
+      }
+    }
+    from = parsedFrom
+  }
+  if (from > to) {
+    return { error: 'from must be on or before to' }
+  }
+  if (to - from > 366 * FIXTURE_DAY_MS) {
+    return { error: 'date range must not exceed 366 days' }
+  }
+  return { from, to }
+}
+
+function parseFixtureIntegerParam(raw, { min, max, label }) {
+  if (!/^[+-]?\d+$/.test(raw)) {
+    return { error: `${label} must be between ${min} and ${max}` }
+  }
+  const parsed = Number(raw)
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+    return { error: `${label} must be between ${min} and ${max}` }
+  }
+  return { value: parsed }
+}
+
+function validateFixturePagination(url) {
+  const rawLimit = normalizedParam(url, 'limit')
+  const rawOffset = normalizedParam(url, 'offset')
+  let limit = 50
+  let offset = 0
+  if (rawLimit !== null) {
+    const parsed = parseFixtureIntegerParam(rawLimit, {
+      min: 1,
+      max: 200,
+      label: 'limit',
+    })
+    if (parsed.error) {
+      return parsed
+    }
+    limit = parsed.value
+  }
+  if (rawOffset !== null) {
+    if (!/^\+?\d+$/.test(rawOffset)) {
+      return { error: 'offset must be a non-negative integer' }
+    }
+    offset = Number(rawOffset)
+    if (!Number.isSafeInteger(offset) || offset < 0) {
+      return { error: 'offset must be a non-negative integer' }
+    }
+  }
+  return { limit, offset }
+}
+
+const COVERAGE_SOURCE_KEYS = [
+  'ANACOM_COVERAGE',
+  'ARCEP_COVERAGE',
+  'OFCOM_CONNECTED_NATIONS',
+  'RTR_BROADBAND_ATLAS',
+]
+const COVERAGE_SOURCE_VALUES =
+  'ARCEP_COVERAGE, OFCOM_CONNECTED_NATIONS, RTR_BROADBAND_ATLAS, ANACOM_COVERAGE'
+const COVERAGE_TECHNOLOGY_VALUES = [
+  'FIXED',
+  'FTTH',
+  'FTTC',
+  'DSL',
+  'HFC',
+  'FWA',
+  '4G',
+  '5G',
+  '5G_SA',
+  'VHCN',
+  'GIGABIT',
+]
+const COVERAGE_METRIC_VALUES = [
+  'COVERAGE_PCT',
+  'PREMISES_COVERED',
+  'PREMISES_TOTAL',
+  'TAKEUP_PCT',
+  'MAX_DOWNLOAD_MBPS',
+  'MEDIAN_DOWNLOAD_MBPS',
+]
+const COVERAGE_LEVEL_VALUES = ['COUNTRY', 'NUTS', 'LAU', 'MUNICIPALITY']
+const COVERAGE_GEOGRAPHY_VALUES = ['PREMISES', 'OUTDOOR', 'INDOOR']
+// Test-only fixture hook: simulate an allowlisted coverage pack whose catalog
+// source is temporarily gated inactive (no production behavior unless set).
+const DISABLED_COVERAGE_SOURCE =
+  (process.env.FIXTURE_DISABLED_COVERAGE_SOURCE ?? '').trim() || null
+const COVERAGE_COUNTRY_NAMES = {
+  AT: 'Austria',
+  FR: 'Francja',
+  GB: 'Wielka Brytania',
+  IT: 'Włochy',
+  PL: 'Polska',
+  PT: 'Portugalia',
+}
+
+function compareFixtureText(left, right) {
+  if (left === right) return 0
+  return left < right ? -1 : 1
+}
+
+function parseCoverageEnum(raw, allowed, message) {
+  if (raw === null) {
+    return { value: null, error: null }
+  }
+  const canonical = raw.toUpperCase()
+  if (!allowed.includes(canonical)) {
+    return { value: null, error: message }
+  }
+  return { value: canonical, error: null }
+}
+
+function parseCoverageCountry(url) {
+  const raw = normalizedParam(url, 'country')
+  if (raw === null) {
+    return { value: null, error: null }
+  }
+  const country = raw.toUpperCase()
+  if (!/^[A-Z]{2}$/.test(country)) {
+    return {
+      value: null,
+      error: 'country must be a two-letter country code',
+    }
+  }
+  return { value: country, error: null }
+}
+
+function parseCoveragePeriod(url) {
+  const raw = normalizedParam(url, 'period_date')
+  if (raw === null) {
+    return { value: null, error: null }
+  }
+  if (
+    !FIXTURE_ISO_DATE_RE.test(raw) ||
+    parseFixtureIsoDate(raw, false) === null
+  ) {
+    return {
+      value: null,
+      error: 'period_date must be an ISO-8601 date (YYYY-MM-DD)',
+    }
+  }
+  return { value: raw, error: null }
+}
+
+function fixtureCoverageActiveSources() {
+  return new Set(
+    fixtures.networkSources
+      .filter(
+        (source) =>
+          source.enabled &&
+          source.license_status === 'approved' &&
+          source.key !== DISABLED_COVERAGE_SOURCE,
+      )
+      .map((source) => source.key),
+  )
+}
+
+function fixtureCoveragePacks() {
+  const active = fixtureCoverageActiveSources()
+  return fixtures.networkCoveragePacks
+    .filter((pack) => active.has(pack.source_key))
+    .map((pack) => ({ ...pack }))
+}
+
+function fixtureCoverageGatedUnits() {
+  const active = fixtureCoverageActiveSources()
+  return fixtures.networkCoverageUnits
+    .filter(
+      (unit) =>
+        COVERAGE_SOURCE_KEYS.includes(unit.source_key) &&
+        active.has(unit.source_key),
+    )
+    .map((unit, index) => ({ unit, index }))
+}
+
+const COVERAGE_GEOGRAPHY_RANK = {
+  PREMISES: 0,
+  OUTDOOR: 1,
+  INDOOR: 2,
+}
+
+function fixtureCoverageRankedLatest(entries) {
+  const best = new Map()
+  for (const entry of entries) {
+    const { unit, index } = entry
+    const key = `${unit.unit_id}|${unit.technology}|${unit.metric}`
+    const current = best.get(key)
+    if (!current) {
+      best.set(key, entry)
+      continue
+    }
+    const periodCompare = compareFixtureText(
+      unit.period_date,
+      current.unit.period_date,
+    )
+    const geographyCompare =
+      (COVERAGE_GEOGRAPHY_RANK[unit.geography_type] ?? 3) -
+      (COVERAGE_GEOGRAPHY_RANK[current.unit.geography_type] ?? 3)
+    const wins =
+      periodCompare > 0 ||
+      (periodCompare === 0 &&
+        (geographyCompare < 0 ||
+          (geographyCompare === 0 && index > current.index)))
+    if (wins) {
+      best.set(key, entry)
+    }
+  }
+  return [...best.values()]
+}
+
+function fixtureCoverageFilteredEntries(filters) {
+  const filtered = fixtureCoverageGatedUnits().filter(({ unit }) => {
+    if (filters.country && unit.country_code !== filters.country) return false
+    if (filters.technology && unit.technology !== filters.technology) return false
+    if (filters.metric && unit.metric !== filters.metric) return false
+    if (filters.level && unit.level !== filters.level) return false
+    if (filters.geographyType && unit.geography_type !== filters.geographyType)
+      return false
+    if (filters.source && unit.source_key !== filters.source) return false
+    if (filters.periodDate && unit.period_date !== filters.periodDate)
+      return false
+    return true
+  })
+  if (filters.periodDate) {
+    return filtered
+  }
+  return fixtureCoverageRankedLatest(filtered)
+}
+
+function compareFixtureCoverageUnits(left, right) {
+  if (left.value !== right.value) return right.value - left.value
+  return (
+    compareFixtureText(left.unit_name, right.unit_name) ||
+    compareFixtureText(left.unit_code, right.unit_code) ||
+    left.unit_id - right.unit_id ||
+    compareFixtureText(right.period_date, left.period_date) ||
+    compareFixtureText(left.technology, right.technology) ||
+    compareFixtureText(left.metric, right.metric) ||
+    compareFixtureText(left.geography_type, right.geography_type) ||
+    compareFixtureText(left.source_key, right.source_key)
+  )
+}
+
+function fixtureCoverageMedian(values) {
+  const sorted = [...values].sort((left, right) => left - right)
+  const middle = Math.floor(sorted.length / 2)
+  if (sorted.length % 2 === 1) {
+    return sorted[middle]
+  }
+  return (sorted[middle - 1] + sorted[middle]) / 2
+}
+
+function fixtureCoverageTechStats(rows) {
+  const groups = new Map()
+  for (const row of rows) {
+    const key = `${row.technology}|${row.metric}|${row.unit}|${row.source_key}`
+    let group = groups.get(key)
+    if (!group) {
+      group = {
+        technology: row.technology,
+        metric: row.metric,
+        unit: row.unit,
+        source_key: row.source_key,
+        values: [],
+        unitIds: new Set(),
+        periodMax: row.period_date,
+      }
+      groups.set(key, group)
+    }
+    group.values.push(row.value)
+    group.unitIds.add(row.unit_id)
+    if (row.period_date > group.periodMax) {
+      group.periodMax = row.period_date
+    }
+  }
+  return [...groups.values()]
+    .map((group) => ({
+      technology: group.technology,
+      metric: group.metric,
+      unit: group.unit,
+      units: group.unitIds.size,
+      min_value: Math.min(...group.values),
+      median_value: fixtureCoverageMedian(group.values),
+      max_value: Math.max(...group.values),
+      period_max: group.periodMax,
+      source_key: group.source_key,
+    }))
+    .sort(
+      (left, right) =>
+        compareFixtureText(left.technology, right.technology) ||
+        compareFixtureText(left.metric, right.metric) ||
+        compareFixtureText(left.unit, right.unit) ||
+        compareFixtureText(left.source_key, right.source_key),
+    )
+}
+
+function fixtureCoverageAnalytics(country, technology) {
+  const packs = fixtureCoveragePacks()
+  const available = packs.length > 0
+  const rows = fixtureCoverageFilteredEntries({
+    country,
+    technology,
+  }).map(({ unit }) => unit)
+
+  const countryCodes = [...new Set(rows.map((row) => row.country_code))].sort(
+    compareFixtureText,
+  )
+  const byCountry = countryCodes.map((countryCode) => {
+    const countryRows = rows.filter(
+      (row) => row.country_code === countryCode,
+    )
+    return {
+      country_code: countryCode,
+      country_name_pl:
+        COVERAGE_COUNTRY_NAMES[countryCode] ?? countryCode,
+      units: new Set(countryRows.map((row) => row.unit_id)).size,
+      latest_period: countryRows.reduce(
+        (latest, row) => (row.period_date > latest ? row.period_date : latest),
+        '',
+      ),
+      technology_breakdown: fixtureCoverageTechStats(countryRows),
+    }
+  })
+
+  const bySource = COVERAGE_SOURCE_KEYS.map((sourceKey) => {
+    const sourceRows = rows.filter((row) => row.source_key === sourceKey)
+    return {
+      source_key: sourceKey,
+      units: new Set(sourceRows.map((row) => row.unit_id)).size,
+      stats: sourceRows.length,
+      latest_period:
+        sourceRows.length > 0
+          ? sourceRows.reduce(
+              (latest, row) =>
+                row.period_date > latest ? row.period_date : latest,
+              '',
+            )
+          : null,
+      data_available: sourceRows.length > 0,
+    }
+  })
+
+  return {
+    generated_at: fixtures.FIXTURE_NOW,
+    gated: !available,
+    available,
+    country_code: country,
+    packs,
+    by_country: byCountry,
+    by_technology: fixtureCoverageTechStats(rows),
+    by_source: bySource,
+  }
+}
+
+function fixtureIxpSamplesForRange(samples, range) {
+  return samples.filter((sample) => {
+    const start = Date.UTC(
+      ...sample.period_start.split('-').map((part, index) => {
+        const value = Number(part)
+        return index === 1 ? value - 1 : value
+      }),
+    )
+    const end =
+      Date.UTC(
+        ...sample.period_end.split('-').map((part, index) => {
+          const value = Number(part)
+          return index === 1 ? value - 1 : value
+        }),
+      ) +
+      FIXTURE_DAY_MS -
+      1
+    if (range.from !== null && end < range.from) return false
+    if (range.to !== null && start > range.to) return false
+    return true
+  })
+}
+
+const HISTORY_AS_OF_MESSAGE =
+  'as_of is not supported for history data; use from and to'
+const FIXTURE_HISTORY_NOTICE =
+  'Historia to snapshoty zagregowanych danych źródłowych — brak danych nie oznacza braku zmian; bieżące widoki pozostają current-only.'
+const FIXTURE_COVERAGE_MEDIAN_NOTICE =
+  'Metryki pokrycia (coverage_*_pct) to mediana udziału jednostek LAU (COVERAGE_PCT, percent_median_units) bez ważenia liczbą lokali — brak danych nie oznacza braku pokrycia.'
+const HISTORY_MAX_RANGE_DAYS = 730
+const HISTORY_MAX_TREND_SERIES = 20
+const HISTORY_MAX_TREND_POINTS = 730
+const NETWORK_WATCHLIST_LIMIT = 50
+const CHANGE_ENTITY_TYPE_VALUES = [
+  'ROUTE',
+  'LANDING',
+  'FACILITY',
+  'IXP',
+  'MEMBER',
+  'CITY',
+  'OPERATOR',
+  'COVERAGE_UNIT',
+  'ASN',
+]
+const TREND_ENTITY_TYPE_VALUES = [
+  'COUNTRY',
+  'CITY',
+  'IXP',
+  'ROUTE',
+  'SOURCE',
+  'COVERAGE',
+]
+const TREND_METRIC_VALUES = [
+  'declared_ixp_speed_mbps',
+  'operational_ixp_speed_mbps',
+  'declared_ixp_port_count',
+  'routes_active',
+  'landings_active',
+  'landings_external',
+  'coverage_gigabit_pct',
+  'coverage_5g_pct',
+  'coverage_ftth_pct',
+  'country_bandwidth_mbps',
+  'country_bandwidth_bps_per_user',
+  'measured_median_download_mbps',
+  'measured_median_latency_ms',
+]
+const WATCHLIST_ENTITY_TYPE_VALUES = [
+  'CITY',
+  'COUNTRY',
+  'IXP',
+  'ROUTE',
+  'SOURCE',
+  'ASN',
+]
+const WATCHLIST_CHANGE_FILTER_VALUES = [
+  'ANY',
+  'ROUTE_CHANGED',
+  'CAPACITY_CHANGED',
+  'COVERAGE_CHANGED',
+  'OUTAGE',
+  'FRESHNESS_STALE',
+]
+
+const GRAPH_AS_OF_MESSAGE = 'as_of is not supported for current data'
+const GRAPH_GATED = process.env.FIXTURE_GRAPH_GATED === '1'
+const GRAPH_COUNTRY_NAMES = { PL: 'Polska', DE: 'Niemcy' }
+
+function parseGraphPositiveId(raw, label) {
+  if (raw === null || !/^\d+$/.test(raw)) {
+    return { error: `${label} must be a positive integer` }
+  }
+  const parsed = Number(raw)
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    return { error: `${label} must be a positive integer` }
+  }
+  return { value: parsed }
+}
+
+function parseGraphAvoidList(url, name, kind, max) {
+  if (!url.searchParams.has(name)) {
+    return { values: [] }
+  }
+  const tokens = url.searchParams
+    .getAll(name)
+    .flatMap((value) => value.split(','))
+    .map((value) => value.trim())
+  if (tokens.length === 0 || tokens.some((token) => token === '')) {
+    return { error: `${name} must not be empty` }
+  }
+  const values = []
+  for (const token of tokens) {
+    if (kind === 'country') {
+      const canonical = token.toUpperCase()
+      if (!/^[A-Z]{2}$/.test(canonical)) {
+        return { error: `${name} must contain ISO2 country codes` }
+      }
+      if (!values.includes(canonical)) values.push(canonical)
+    } else {
+      const parsed = parseGraphPositiveId(token, name)
+      if (parsed.error) {
+        return { error: `${name} must contain positive integers` }
+      }
+      if (!values.includes(parsed.value)) values.push(parsed.value)
+    }
+  }
+  if (values.length > max) {
+    return { error: `${name} accepts at most ${max} entries` }
+  }
+  return { values }
+}
+
+function reverseGraphPathSegment(segment) {
+  const geometry =
+    segment.geometry &&
+    segment.geometry.type === 'LineString' &&
+    Array.isArray(segment.geometry.coordinates)
+      ? {
+          ...segment.geometry,
+          coordinates: segment.geometry.coordinates.slice().reverse(),
+        }
+      : segment.geometry
+  return {
+    ...segment,
+    from_city_id: segment.to_city_id,
+    from_landing_id: segment.to_landing_id,
+    from_name: segment.to_name,
+    to_city_id: segment.from_city_id,
+    to_landing_id: segment.from_landing_id,
+    to_name: segment.from_name,
+    from_country_code: segment.to_country_code,
+    to_country_code: segment.from_country_code,
+    geometry,
+  }
+}
+
+function hasControlOrAt(value) {
+  return value.includes('@') || /[\u0000-\u001f\u007f]/.test(value)
+}
+
+function requireFixtureAuth(request, response) {
+  const user = authUserFromRequest(request)
+  if (!user) {
+    sendError(response, 401, 'unauthorized', 'authentication required')
+    return null
+  }
+  return user
+}
+
+function hasValidFixtureCsrf(request) {
+  const cookies = parseCookies(request.headers.cookie)
+  const rawHeader = request.headers['x-csrf-token']
+  const header = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader
+  return (
+    typeof header === 'string' &&
+    header.trim() !== '' &&
+    cookies.rf_csrf === header
+  )
+}
+
+function requireFixtureAdmin(request, response) {
+  const user = authUserFromRequest(request)
+  if (!user) {
+    sendError(response, 401, 'unauthorized', 'authentication required')
+    return null
+  }
+  if (user.role !== 'admin') {
+    sendError(response, 403, 'forbidden', 'admin role required')
+    return null
+  }
+  return user
+}
+
+function parseNetworkAdminSource(raw) {
+  if (raw === null || raw === undefined) {
+    return { value: null }
+  }
+  const trimmed = raw.trim()
+  if (trimmed === '') {
+    return { value: null }
+  }
+  const source = trimmed.toUpperCase()
+  if (source.length > 64 || !/^[A-Z0-9_-]+$/.test(source)) {
+    return {
+      error: 'source must be at most 64 letters, digits, underscore, or hyphen',
+    }
+  }
+  return { value: source }
+}
+
+function parseNetworkAdminCountry(raw) {
+  if (raw === null || raw === undefined) {
+    return { value: null }
+  }
+  const trimmed = raw.trim()
+  if (trimmed === '') {
+    return { value: null }
+  }
+  const country = trimmed.toUpperCase()
+  if (!/^[A-Z]{2}$/.test(country)) {
+    return { error: 'country must be a two-letter country code' }
+  }
+  return { value: country }
+}
+
+function asciiNetworkHeader(value) {
+  let out = ''
+  for (const byte of Buffer.from(String(value), 'utf8')) {
+    if (byte >= 0x20 && byte <= 0x7e && byte !== 0x22 && byte !== 0x5c) {
+      out += String.fromCharCode(byte)
+    } else {
+      out += `%${byte.toString(16).toUpperCase().padStart(2, '0')}`
+    }
+  }
+  return out
+}
+
+function isNetworkAdminPositiveInt(value) {
+  return (
+    typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+  )
+}
+
+function networkAdminAbsent(value) {
+  return value === undefined || value === null
+}
+
+function fixtureHistorySourceGated(sourceKey) {
+  const source = fixtures.networkSources.find((item) => item.key === sourceKey)
+  if (!source) {
+    return false
+  }
+  if (!source.enabled || source.license_status !== 'approved') {
+    return false
+  }
+  if (source.consent_required) {
+    return Boolean(
+      source.consent_reference &&
+        String(source.consent_reference).trim() !== '' &&
+        source.consent_date,
+    )
+  }
+  return true
+}
+
+function parseHistoryRange(url) {
+  const rawFrom = normalizedParam(url, 'from')
+  const rawTo = normalizedParam(url, 'to')
+  const defaultTo = Date.parse(fixtures.FIXTURE_NOW)
+  let to = defaultTo
+  if (rawTo !== null) {
+    // Match the API history parser: date-only bounds are UTC midnight without
+    // an end-of-day extension, so an exact 730-day span is accepted.
+    const parsedTo = parseFixtureTimestamp(rawTo, false)
+    if (parsedTo === null) {
+      return { error: 'to must be an ISO-8601 date or RFC3339 timestamp' }
+    }
+    to = parsedTo
+  }
+  let from = to - 90 * FIXTURE_DAY_MS
+  if (rawFrom !== null) {
+    const parsedFrom = parseFixtureTimestamp(rawFrom, false)
+    if (parsedFrom === null) {
+      return { error: 'from must be an ISO-8601 date or RFC3339 timestamp' }
+    }
+    from = parsedFrom
+  }
+  if (from > to) {
+    return { error: 'from must be on or before to' }
+  }
+  if (to - from > HISTORY_MAX_RANGE_DAYS * FIXTURE_DAY_MS) {
+    return { error: 'date range must not exceed 730 days' }
+  }
+  return {
+    fromDate: new Date(from).toISOString().slice(0, 10),
+    toDate: new Date(to).toISOString().slice(0, 10),
+  }
+}
+
+function parseHistoryEntityKey(url) {
+  if (!url.searchParams.has('entity_key')) {
+    return { value: null }
+  }
+  const trimmed = (url.searchParams.get('entity_key') ?? '').trim()
+  if (trimmed === '') {
+    return { value: null }
+  }
+  if (trimmed.length > 128 || hasControlOrAt(trimmed)) {
+    return {
+      error:
+        'entity_key must be 1 to 128 characters without control characters or @',
+    }
+  }
+  return { value: trimmed }
+}
+
+function parseHistoryEnum(url, name, allowed, uppercase) {
+  const raw = normalizedParam(url, name)
+  if (raw === null) {
+    return { value: null }
+  }
+  const canonical = uppercase ? raw.toUpperCase() : raw.toLowerCase()
+  if (!allowed.includes(canonical)) {
+    return { error: `${name} must be one of ${allowed.join(', ')}` }
+  }
+  return { value: canonical }
+}
+
+function parseHistoryLimitOffset(url) {
+  const rawLimit = normalizedParam(url, 'limit')
+  let limit = 50
+  if (rawLimit !== null) {
+    const parsed = parseFixtureIntegerParam(rawLimit, {
+      min: 1,
+      max: 200,
+      label: 'limit',
+    })
+    if (parsed.error) {
+      return { error: parsed.error }
+    }
+    limit = parsed.value
+  }
+  const rawOffset = normalizedParam(url, 'offset')
+  let offset = 0
+  if (rawOffset !== null) {
+    if (!/^\d+$/.test(rawOffset)) {
+      return { error: 'offset must be a non-negative integer' }
+    }
+    const parsed = Number(rawOffset)
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      return { error: 'offset must be a non-negative integer' }
+    }
+    offset = parsed
+  }
+  return { limit, offset }
+}
+
+function mapNetworkChangeEvent(event) {
+  return {
+    id: event.id,
+    entity_type: event.entity_type,
+    entity_id: event.entity_id,
+    entity_key: event.entity_key ?? null,
+    source_key: event.source_key,
+    change_kind: event.change_kind,
+    changed_fields: [...(event.changed_fields ?? [])],
+    before: event.before ?? {},
+    after: event.after ?? {},
+    snapshot_date: event.snapshot_date,
+    created_at: event.created_at,
+  }
+}
+
+function mapNetworkWatchlistItem(item) {
+  return {
+    id: item.id,
+    watchdog_id: item.watchdog_id,
+    entity_type: item.entity_type,
+    entity_key: item.entity_key,
+    change_filter: item.change_filter,
+    active: item.active,
+    created_at: item.created_at,
+    updated_at: item.updated_at,
+  }
+}
+
 async function handleApi(request, response, url) {
   const { pathname } = url
   const method = request.method ?? 'GET'
@@ -1718,19 +2979,72 @@ async function handleApi(request, response, url) {
     const tileMatch =
       /^\/api\/v1\/map\/tiles\/([^/]+)\/(\d+)\/(\d+)\/(\d+)\.mvt$/.exec(path)
     const layer = tileMatch?.[1]
+    if (!tileMatch || !layer || !KNOWN_TILE_LAYERS.has(layer)) {
+      sendError(response, 400, 'bad_request', 'unknown tile layer')
+      return
+    }
+    const tileQuery = (name) => {
+      const rawValue = url.searchParams.get(name)
+      return rawValue === null ? null : rawValue.trim()
+    }
+    if (CURRENT_ONLY_TILE_LAYERS.has(layer) && url.searchParams.has('as_of')) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'as_of is not supported for current data',
+      )
+      return
+    }
+    if (
+      ['network_performance', 'network_coverage', 'network_asn_presence', 'network_outage_events'].includes(
+        layer,
+      )
+    ) {
+      const category = tileQuery('category')
+      if (url.searchParams.has('category') && category) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          `category is not supported for ${layer} tiles`,
+        )
+        return
+      }
+      const source = tileQuery('source')
+      if (url.searchParams.has('source') && source) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          `source is not supported for ${layer} tiles`,
+        )
+        return
+      }
+    }
+    const metricRaw =
+      url.searchParams.get('coverageMetric') ??
+      url.searchParams.get('coverage_metric')
+    if (metricRaw !== null) {
+      const metric = metricRaw.trim()
+      if (metric !== '' && !COVERAGE_METRICS.includes(metric)) {
+        sendError(response, 400, 'bad_request', COVERAGE_METRIC_MESSAGE)
+        return
+      }
+    }
     // `bts_clusters` carries one count point so the fixture cluster layer
     // exercises geometry/symbol rendering; `network_sites` serves one Warsaw
-    // point at z11 for popup/context-link e2e; the four network_* layers
-    // (network_cities, network_city_boundaries, network_facilities,
-    // network_ixps) and all other tiles are empty 200 MVT responses.
+    // point at z11 for popup/context-link e2e; the four network_* layers and
+    // the four Wave 7 enriched network_* layers and all other tiles are empty
+    // 200 MVT responses.
     const body =
       layer === 'bts_clusters'
         ? fixtureBtsClusterTile()
         : layer === 'network_sites'
           ? fixtureNetworkSiteTile(
-              Number(tileMatch?.[2]),
-              Number(tileMatch?.[3]),
-              Number(tileMatch?.[4]),
+              Number(tileMatch[2]),
+              Number(tileMatch[3]),
+              Number(tileMatch[4]),
             )
           : Buffer.alloc(0)
     response.writeHead(200, {
@@ -2524,7 +3838,7 @@ async function handleApi(request, response, url) {
         response,
         422,
         'invalid_entity_type',
-        'entity_type must be one of STATION, BTS_SITE, REPEATER',
+        FAVORITE_ENTITY_TYPE_MESSAGE,
       )
       return
     }
@@ -2543,7 +3857,7 @@ async function handleApi(request, response, url) {
         response,
         422,
         'invalid_entity_type',
-        'entity_type must be one of STATION, BTS_SITE, REPEATER',
+        FAVORITE_ENTITY_TYPE_MESSAGE,
       )
       return
     }
@@ -3270,6 +4584,46 @@ async function handleApi(request, response, url) {
     return
   }
 
+  match = /^\/api\/infra\/v1\/network\/facilities\/([^/]+)$/.exec(path)
+  if (match && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'as_of is not supported for current data',
+      )
+      return
+    }
+    const rawId = decodeURIComponent(match[1])
+    if (!/^\d+$/.test(rawId)) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'facility id must be a positive integer',
+      )
+      return
+    }
+    const id = Number(rawId)
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'facility id must be a positive integer',
+      )
+      return
+    }
+    const detail = fixtures.networkFacilityDetails[id]
+    if (!detail) {
+      sendError(response, 404, 'not_found', 'facility not found')
+      return
+    }
+    sendJson(response, detail)
+    return
+  }
+
   if (path === '/api/infra/v1/network/ixps' && method === 'GET') {
     if (url.searchParams.has('as_of')) {
       sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
@@ -3400,6 +4754,2309 @@ async function handleApi(request, response, url) {
       top_cities: topCities,
     })
     return
+  }
+
+  // --- Network routes, landing points, connectivity and bandwidth (Wave 7)
+  const routeCountryCodes = (routeId) => {
+    const detail = fixtures.networkRouteDetails[routeId]
+    if (!detail) {
+      return new Set()
+    }
+    const codes = new Set()
+    for (const segment of detail.segments) {
+      if (segment.from_country_code) codes.add(segment.from_country_code)
+      if (segment.to_country_code) codes.add(segment.to_country_code)
+    }
+    for (const landing of detail.landings) {
+      if (landing.scope === 'EUROPE' && landing.country_code) {
+        codes.add(landing.country_code)
+      }
+      if (landing.scope === 'EXTERNAL' && landing.external_country_code) {
+        codes.add(landing.external_country_code)
+      }
+    }
+    return codes
+  }
+
+  if (path === '/api/infra/v1/network/routes' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawCountry = normalizedParam(url, 'country')
+    const country = rawCountry ? rawCountry.toUpperCase() : null
+    if (country && !/^[A-Z]{2}$/.test(country)) {
+      sendError(response, 400, 'bad_request', 'country must be a two-letter country code')
+      return
+    }
+    const routeType = normalizedParam(url, 'route_type')?.toUpperCase() ?? null
+    if (
+      routeType &&
+      !['TERRESTRIAL_FIBER', 'SUBMARINE_CABLE'].includes(routeType)
+    ) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'route_type must be one of TERRESTRIAL_FIBER, SUBMARINE_CABLE',
+      )
+      return
+    }
+    const status = normalizedParam(url, 'status')?.toUpperCase() ?? null
+    if (
+      status &&
+      ![
+        'ACTIVE',
+        'PLANNED',
+        'UNDER_CONSTRUCTION',
+        'DECOMMISSIONED',
+        'UNKNOWN',
+      ].includes(status)
+    ) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'status must be one of ACTIVE, PLANNED, UNDER_CONSTRUCTION, DECOMMISSIONED, UNKNOWN',
+      )
+      return
+    }
+    const owner = normalizedParam(url, 'owner')?.toLowerCase() ?? null
+    const crossBorderRaw = normalizedParam(url, 'cross_border')
+    let crossBorder = null
+    if (crossBorderRaw !== null) {
+      const normalized = crossBorderRaw.toLowerCase()
+      if (normalized !== 'true' && normalized !== 'false') {
+        sendError(response, 400, 'bad_request', 'cross_border must be one of true, false')
+        return
+      }
+      crossBorder = normalized === 'true'
+    }
+    const yearRaw = normalizedParam(url, 'year')
+    let year = null
+    if (yearRaw !== null) {
+      if (!/^\d+$/.test(yearRaw)) {
+        sendError(response, 400, 'bad_request', 'year must be between 1950 and 2100')
+        return
+      }
+      year = Number(yearRaw)
+      if (year < 1950 || year > 2100) {
+        sendError(response, 400, 'bad_request', 'year must be between 1950 and 2100')
+        return
+      }
+    }
+    const source = normalizedParam(url, 'source')?.toUpperCase() ?? null
+    const q = normalizedParam(url, 'q')?.toLowerCase() ?? null
+    const items = fixtures.networkRoutes.filter((route) => {
+      if (country && !routeCountryCodes(route.id).has(country)) return false
+      if (routeType && route.route_type !== routeType) return false
+      if (status && route.status !== status) return false
+      if (
+        owner &&
+        !route.owners.some((item) => item.toLowerCase().includes(owner))
+      ) {
+        return false
+      }
+      if (crossBorder !== null && route.cross_border !== crossBorder) {
+        return false
+      }
+      if (year !== null && route.rfs_year !== year) return false
+      if (source && route.source_key !== source) return false
+      if (
+        q &&
+        !`${route.name} ${route.external_id} ${route.route_type} ${route.owners.join(' ')}`
+          .toLowerCase()
+          .includes(q)
+      ) {
+        return false
+      }
+      return true
+    })
+    sendJson(response, filterPage(items, url))
+    return
+  }
+
+  match = /^\/api\/infra\/v1\/network\/routes\/([^/]+)$/.exec(path)
+  if (match && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawId = decodeURIComponent(match[1])
+    const detail = /^\d+$/.test(rawId)
+      ? fixtures.networkRouteDetails[Number(rawId)]
+      : undefined
+    if (!detail) {
+      sendError(response, 404, 'not_found', 'route not found')
+      return
+    }
+    sendJson(response, detail)
+    return
+  }
+
+  if (path === '/api/infra/v1/network/landings' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const scope = (normalizedParam(url, 'scope') ?? 'EUROPE').toUpperCase()
+    if (!['EUROPE', 'EXTERNAL', 'ALL'].includes(scope)) {
+      sendError(response, 400, 'bad_request', 'scope must be one of EUROPE, EXTERNAL, ALL')
+      return
+    }
+    const rawCountry = normalizedParam(url, 'country')
+    const country = rawCountry ? rawCountry.toUpperCase() : null
+    const rawExternalCountry = normalizedParam(url, 'external_country')
+    const externalCountry = rawExternalCountry
+      ? rawExternalCountry.toUpperCase()
+      : null
+    if (country && !/^[A-Z]{2}$/.test(country)) {
+      sendError(response, 400, 'bad_request', 'country must be a two-letter country code')
+      return
+    }
+    if (externalCountry && !/^[A-Z]{2}$/.test(externalCountry)) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'external_country must be a two-letter country code',
+      )
+      return
+    }
+    if (externalCountry && scope === 'EUROPE') {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'external_country is only supported for scope EXTERNAL or ALL',
+      )
+      return
+    }
+    const cityIdRaw = normalizedParam(url, 'city_id')
+    if (cityIdRaw && scope !== 'EUROPE') {
+      sendError(response, 400, 'bad_request', 'city_id is only supported for scope EUROPE')
+      return
+    }
+    if (cityIdRaw && (!/^\d+$/.test(cityIdRaw) || Number(cityIdRaw) <= 0)) {
+      sendError(response, 400, 'bad_request', 'city_id must be positive')
+      return
+    }
+    const status = normalizedParam(url, 'status')?.toUpperCase() ?? null
+    if (
+      status &&
+      ![
+        'ACTIVE',
+        'PLANNED',
+        'UNDER_CONSTRUCTION',
+        'DECOMMISSIONED',
+        'UNKNOWN',
+      ].includes(status)
+    ) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'status must be one of ACTIVE, PLANNED, UNDER_CONSTRUCTION, DECOMMISSIONED, UNKNOWN',
+      )
+      return
+    }
+    const source = normalizedParam(url, 'source')?.toUpperCase() ?? null
+    const q = normalizedParam(url, 'q')?.toLowerCase() ?? null
+    const items = fixtures.networkLandingPoints.filter((landing) => {
+      if (scope !== 'ALL' && landing.scope !== scope) return false
+      if (country && landing.country_code !== country) return false
+      if (
+        externalCountry &&
+        landing.external_country_code !== externalCountry
+      ) {
+        return false
+      }
+      if (cityIdRaw && String(landing.city_id ?? '') !== cityIdRaw) {
+        return false
+      }
+      if (status && landing.status !== status) return false
+      if (source && landing.source_key !== source) return false
+      if (
+        q &&
+        !`${landing.name} ${landing.city_name ?? ''} ${landing.country_code ?? ''} ${landing.external_country_code ?? ''} ${landing.external_country_name ?? ''}`
+          .toLowerCase()
+          .includes(q)
+      ) {
+        return false
+      }
+      return true
+    })
+    sendJson(response, filterPage(items, url))
+    return
+  }
+
+  match = /^\/api\/infra\/v1\/network\/cities\/([^/]+)\/connectivity$/.exec(path)
+  if (match && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawId = decodeURIComponent(match[1])
+    const connectivity = /^\d+$/.test(rawId)
+      ? fixtures.cityConnectivity[Number(rawId)]
+      : undefined
+    if (!connectivity) {
+      sendError(response, 404, 'not_found', 'city not found')
+      return
+    }
+    sendJson(response, connectivity)
+    return
+  }
+
+  if (path === '/api/v1/analytics/network/backbone' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawCountry = normalizedParam(url, 'country')
+    const country = rawCountry ? rawCountry.toUpperCase() : null
+    if (country && !/^[A-Z]{2}$/.test(country)) {
+      sendError(response, 400, 'bad_request', 'country must be a two-letter country code')
+      return
+    }
+    const routeType = normalizedParam(url, 'route_type')?.toUpperCase() ?? null
+    if (
+      routeType &&
+      !['TERRESTRIAL_FIBER', 'SUBMARINE_CABLE'].includes(routeType)
+    ) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'route_type must be one of TERRESTRIAL_FIBER, SUBMARINE_CABLE',
+      )
+      return
+    }
+    const status = normalizedParam(url, 'status')?.toUpperCase() ?? null
+    if (
+      status &&
+      ![
+        'ACTIVE',
+        'PLANNED',
+        'UNDER_CONSTRUCTION',
+        'DECOMMISSIONED',
+        'UNKNOWN',
+      ].includes(status)
+    ) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'status must be one of ACTIVE, PLANNED, UNDER_CONSTRUCTION, DECOMMISSIONED, UNKNOWN',
+      )
+      return
+    }
+    const base = fixtures.networkBackboneAnalytics
+    if (!country && !routeType && !status) {
+      sendJson(response, base)
+      return
+    }
+    const matchedRoutes = fixtures.networkRoutes.filter((route) => {
+      if (routeType && route.route_type !== routeType) return false
+      if (status && route.status !== status) return false
+      if (country && !routeCountryCodes(route.id).has(country)) return false
+      return true
+    })
+    const landingIds = new Set()
+    let segmentCount = 0
+    let approximateSegments = 0
+    for (const route of matchedRoutes) {
+      const detail = fixtures.networkRouteDetails[route.id]
+      for (const landing of detail?.landings ?? []) landingIds.add(landing.id)
+      for (const segment of detail?.segments ?? []) {
+        segmentCount += 1
+        if (segment.is_approximate) approximateSegments += 1
+      }
+    }
+    const lengths = matchedRoutes
+      .map((route) => route.length_km)
+      .filter((value) => value !== null)
+    const statusCounts = new Map()
+    const typeCounts = new Map()
+    const ownerCounts = new Map()
+    for (const route of matchedRoutes) {
+      statusCounts.set(route.status, (statusCounts.get(route.status) ?? 0) + 1)
+      const typeStats = typeCounts.get(route.route_type) ?? {
+        routes: 0,
+        length: 0,
+        hasLength: false,
+      }
+      typeStats.routes += 1
+      if (route.length_km !== null) {
+        typeStats.length += route.length_km
+        typeStats.hasLength = true
+      }
+      typeCounts.set(route.route_type, typeStats)
+      for (const owner of route.owners) {
+        ownerCounts.set(owner, (ownerCounts.get(owner) ?? 0) + 1)
+      }
+    }
+    sendJson(response, {
+      generated_at: base.generated_at,
+      gated: false,
+      totals: {
+        routes: matchedRoutes.length,
+        active_routes: matchedRoutes.filter((route) => route.status === 'ACTIVE')
+          .length,
+        cross_border_routes: matchedRoutes.filter((route) => route.cross_border)
+          .length,
+        submarine_cables: matchedRoutes.filter(
+          (route) => route.route_type === 'SUBMARINE_CABLE',
+        ).length,
+        terrestrial_fiber: matchedRoutes.filter(
+          (route) => route.route_type === 'TERRESTRIAL_FIBER',
+        ).length,
+        landing_points: landingIds.size,
+        segments: segmentCount,
+        approximate_segments: approximateSegments,
+      },
+      known_length_km:
+        lengths.length > 0
+          ? Number(lengths.reduce((sum, value) => sum + value, 0).toFixed(1))
+          : null,
+      by_country: base.by_country.filter(
+        (row) => !country || row.country_code === country,
+      ),
+      by_status: [...statusCounts.entries()].map(([key, routes]) => ({
+        status: key,
+        routes,
+      })),
+      by_type: [...typeCounts.entries()].map(([route_type, stats]) => ({
+        route_type,
+        routes: stats.routes,
+        known_length_km: stats.hasLength
+          ? Number(stats.length.toFixed(1))
+          : null,
+      })),
+      top_owners: [...ownerCounts.entries()]
+        .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
+        .map(([owner, routes]) => ({ owner, routes })),
+      by_source: base.by_source,
+      freshness: base.freshness,
+    })
+    return
+  }
+
+  if (path === '/api/v1/analytics/network/bandwidth' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawCountry = normalizedParam(url, 'country')
+    const country = rawCountry ? rawCountry.toUpperCase() : null
+    if (country && !/^[A-Z]{2}$/.test(country)) {
+      sendError(response, 400, 'bad_request', 'country must be a two-letter country code')
+      return
+    }
+    const cityIdRaw = normalizedParam(url, 'city_id')
+    let cityId = null
+    if (cityIdRaw !== null) {
+      if (!/^\d+$/.test(cityIdRaw) || Number(cityIdRaw) <= 0) {
+        sendError(response, 400, 'bad_request', 'city_id must be positive')
+        return
+      }
+      cityId = Number(cityIdRaw)
+    }
+    const source = normalizedParam(url, 'source')?.toUpperCase() ?? null
+    const bandwidthSources = [
+      'PEERINGDB',
+      'WORLD_BANK_BANDWIDTH',
+      'MLAB_NDT',
+      'OOKLA_OPEN',
+    ]
+    if (source && !bandwidthSources.includes(source)) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'source must be one of PEERINGDB, WORLD_BANK_BANDWIDTH, MLAB_NDT, OOKLA_OPEN',
+      )
+      return
+    }
+    const networkKind =
+      normalizedParam(url, 'network_kind')?.toUpperCase() ?? null
+    if (networkKind && !['FIXED', 'MOBILE', 'ALL'].includes(networkKind)) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'network_kind must be one of FIXED, MOBILE, ALL',
+      )
+      return
+    }
+    const yearRaw = normalizedParam(url, 'year')
+    let year = null
+    if (yearRaw !== null) {
+      if (!/^\d+$/.test(yearRaw)) {
+        sendError(response, 400, 'bad_request', 'year must be between 2000 and 2100')
+        return
+      }
+      year = Number(yearRaw)
+      if (year < 2000 || year > 2100) {
+        sendError(response, 400, 'bad_request', 'year must be between 2000 and 2100')
+        return
+      }
+    }
+    const limitRaw = normalizedParam(url, 'limit')
+    let limit = 50
+    if (limitRaw !== null) {
+      if (!/^\d+$/.test(limitRaw)) {
+        sendError(response, 400, 'bad_request', 'limit must be a positive integer')
+        return
+      }
+      limit = Math.min(200, Math.max(1, Number(limitRaw)))
+    }
+
+    const base = fixtures.networkBandwidthAnalytics
+    const declaredAvailable = Boolean(
+      base.declared_ixp_available &&
+        (source === null || source === 'PEERINGDB'),
+    )
+    const countryAvailable = Boolean(
+      base.country_bandwidth_available &&
+        (source === null || source === 'WORLD_BANK_BANDWIDTH'),
+    )
+    const measuredAvailable = Boolean(
+      base.measured_available &&
+        (source === null ||
+          source === 'MLAB_NDT' ||
+          source === 'OOKLA_OPEN'),
+    )
+
+    const sourceIxpRows = declaredAvailable
+      ? base.declared_ixp.top_ixps.filter(
+          (row) => !country || row.country_code === country,
+        )
+      : []
+    const declaredIxp = declaredAvailable
+      ? {
+          total_declared_speed_mbps: sourceIxpRows.reduce(
+            (sum, row) => sum + row.declared_speed_mbps,
+            0,
+          ),
+          total_operational_speed_mbps: sourceIxpRows.reduce(
+            (sum, row) => sum + row.operational_speed_mbps,
+            0,
+          ),
+          total_declared_port_count: sourceIxpRows.reduce(
+            (sum, row) => sum + row.declared_port_count,
+            0,
+          ),
+          total_operational_port_count: sourceIxpRows.reduce(
+            (sum, row) => sum + row.operational_port_count,
+            0,
+          ),
+          ixp_count: sourceIxpRows.length,
+          top_ixps: sourceIxpRows,
+        }
+      : {
+          total_declared_speed_mbps: 0,
+          total_operational_speed_mbps: 0,
+          total_declared_port_count: 0,
+          total_operational_port_count: 0,
+          ixp_count: 0,
+          top_ixps: [],
+        }
+
+    const countryBandwidth = countryAvailable
+      ? base.country_bandwidth.filter(
+          (row) =>
+            (!country || row.country_code === country) &&
+            (year === null || row.year === year) &&
+            (!source || row.source_key === source),
+        )
+      : []
+    const measured = measuredAvailable
+      ? base.measured
+          .filter(
+            (row) =>
+              (!country || row.country_code === country) &&
+              (cityId === null || row.city_id === cityId) &&
+              (!networkKind || row.network_kind === networkKind) &&
+              (!source || row.source_key === source),
+          )
+          .slice(0, limit)
+      : []
+    const bySource = base.by_source.filter(
+      (row) => !source || row.source_key === source,
+    )
+    const freshness = base.freshness.filter(
+      (row) => !source || row.key === source,
+    )
+
+    sendJson(response, {
+      ...base,
+      declared_ixp_available: declaredAvailable,
+      country_bandwidth_available: countryAvailable,
+      measured_available: measuredAvailable,
+      declared_ixp: declaredIxp,
+      country_bandwidth: countryBandwidth,
+      measured,
+      by_source: bySource,
+      freshness,
+    })
+    return
+  }
+
+  // --- Logical ASN routing (Wave 7 Task 14) -------------------------------
+  const routingNotice = fixtures.networkRoutingAnalytics.logical_notice
+
+  if (path === '/api/infra/v1/network/asns' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawCountry = normalizedParam(url, 'country')
+    const country = rawCountry ? rawCountry.toUpperCase() : null
+    if (country && !/^[A-Z]{2}$/.test(country)) {
+      sendError(response, 400, 'bad_request', 'country must be a two-letter country code')
+      return
+    }
+    const rawQ = normalizedParam(url, 'q')
+    if (rawQ && rawQ.length > 120) {
+      sendError(response, 400, 'bad_request', 'q must be at most 120 characters')
+      return
+    }
+    const q = rawQ ? rawQ.toLowerCase() : null
+    const parseBool = (name) => {
+      const raw = normalizedParam(url, name)
+      if (raw === null) return { value: null, error: null }
+      const normalized = raw.toLowerCase()
+      if (normalized === 'true') return { value: true, error: null }
+      if (normalized === 'false') return { value: false, error: null }
+      return { value: null, error: `${name} must be one of true, false` }
+    }
+    const hasIxp = parseBool('has_ixp')
+    if (hasIxp.error) {
+      sendError(response, 400, 'bad_request', hasIxp.error)
+      return
+    }
+    const hasPrefix = parseBool('has_prefix')
+    if (hasPrefix.error) {
+      sendError(response, 400, 'bad_request', hasPrefix.error)
+      return
+    }
+    const relationshipRaw = normalizedParam(url, 'relationship')
+    const relationship = relationshipRaw ? relationshipRaw.toUpperCase() : null
+    const relationshipValues = ['UPSTREAM', 'DOWNSTREAM', 'PEER', 'UNKNOWN']
+    if (relationship && !relationshipValues.includes(relationship)) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'relationship must be one of UPSTREAM, DOWNSTREAM, PEER, UNKNOWN',
+      )
+      return
+    }
+    const items = fixtures.networkAsns.filter((asn) => {
+      if (country && asn.country_code !== country) return false
+      if (
+        q &&
+        !`${asn.name} AS${asn.asn}`.toLowerCase().includes(q)
+      ) {
+        return false
+      }
+      if (
+        hasIxp.value !== null &&
+        (hasIxp.value ? asn.ixp_count <= 0 : asn.ixp_count !== 0)
+      ) {
+        return false
+      }
+      const prefixCount = asn.prefix_count_v4 + asn.prefix_count_v6
+      if (
+        hasPrefix.value !== null &&
+        (hasPrefix.value ? prefixCount <= 0 : prefixCount !== 0)
+      ) {
+        return false
+      }
+      if (
+        relationship &&
+        !fixtures.networkPeering.some(
+          (edge) =>
+            edge.relationship === relationship &&
+            (edge.from_asn === asn.asn || edge.to_asn === asn.asn),
+        )
+      ) {
+        return false
+      }
+      return true
+    })
+    sendJson(response, {
+      ...filterPage(items, url),
+      logical_notice: routingNotice,
+    })
+    return
+  }
+
+  match = /^\/api\/infra\/v1\/network\/asns\/([^/]+)$/.exec(path)
+  if (match && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawAsn = decodeURIComponent(match[1])
+    const asn = parseFixtureAsnValue(rawAsn)
+    if (asn === null) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'asn must be between 1 and 4294967295',
+      )
+      return
+    }
+    const detail = fixtures.networkAsnDetails[asn]
+    if (!detail) {
+      sendError(response, 404, 'not_found', 'ASN not found')
+      return
+    }
+    sendJson(response, detail)
+    return
+  }
+
+  if (path === '/api/infra/v1/network/prefixes' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawPrefix = normalizedParam(url, 'prefix')
+    const prefix = rawPrefix ? canonicalizeFixturePrefix(rawPrefix) : null
+    if (rawPrefix && prefix === null) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'prefix must be a valid IPv4 or IPv6 CIDR prefix',
+      )
+      return
+    }
+    const rawOriginAsn = normalizedParam(url, 'origin_asn')
+    const originAsn = rawOriginAsn ? parseFixtureAsnValue(rawOriginAsn) : null
+    if (rawOriginAsn && originAsn === null) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'origin_asn must be between 1 and 4294967295',
+      )
+      return
+    }
+    const rawCountry = normalizedParam(url, 'country')
+    const country = rawCountry ? rawCountry.toUpperCase() : null
+    if (country && !/^[A-Z]{2}$/.test(country)) {
+      sendError(response, 400, 'bad_request', 'country must be a two-letter country code')
+      return
+    }
+    const rawRpki = normalizedParam(url, 'rpki_status')
+    const rpkiStatus = rawRpki ? rawRpki.toUpperCase() : null
+    if (rpkiStatus && !['VALID', 'INVALID', 'UNKNOWN'].includes(rpkiStatus)) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'rpki_status must be one of VALID, INVALID, UNKNOWN',
+      )
+      return
+    }
+    const items = fixtures.networkPrefixes
+      .filter((item) => {
+        if (prefix && item.prefix !== prefix) return false
+        if (originAsn !== null && item.origin_asn !== originAsn) return false
+        if (country && item.country_code !== country) return false
+        if (rpkiStatus && item.rpki_status !== rpkiStatus) return false
+        return true
+      })
+      .slice()
+      .sort((left, right) => {
+        if (left.prefix !== right.prefix) {
+          return left.prefix < right.prefix ? -1 : 1
+        }
+        return (left.origin_asn ?? 0) - (right.origin_asn ?? 0)
+      })
+    sendJson(response, {
+      ...filterPage(items, url),
+      logical_notice: routingNotice,
+    })
+    return
+  }
+
+  if (path === '/api/infra/v1/network/peering' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawAsn = normalizedParam(url, 'asn')
+    const asn = rawAsn ? parseFixtureAsnValue(rawAsn) : null
+    if (rawAsn && asn === null) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'asn must be between 1 and 4294967295',
+      )
+      return
+    }
+    const rawRelationship = normalizedParam(url, 'relationship')
+    const relationship = rawRelationship
+      ? rawRelationship.toUpperCase()
+      : null
+    if (
+      relationship &&
+      !['UPSTREAM', 'DOWNSTREAM', 'PEER', 'UNKNOWN'].includes(relationship)
+    ) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'relationship must be one of UPSTREAM, DOWNSTREAM, PEER, UNKNOWN',
+      )
+      return
+    }
+    const items = fixtures.networkPeering
+      .filter((edge) => {
+        if (
+          asn !== null &&
+          edge.from_asn !== asn &&
+          edge.to_asn !== asn
+        ) {
+          return false
+        }
+        if (relationship && edge.relationship !== relationship) return false
+        return true
+      })
+      .slice()
+      .sort(
+        (left, right) =>
+          right.collectors_count - left.collectors_count ||
+          left.from_asn - right.from_asn ||
+          left.to_asn - right.to_asn,
+      )
+    sendJson(response, {
+      ...filterPage(items, url),
+      logical_notice: routingNotice,
+    })
+    return
+  }
+
+  if (path === '/api/v1/analytics/network/routing' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawCountry = normalizedParam(url, 'country')
+    const country = rawCountry ? rawCountry.toUpperCase() : null
+    if (country && !/^[A-Z]{2}$/.test(country)) {
+      sendError(response, 400, 'bad_request', 'country must be a two-letter country code')
+      return
+    }
+    const base = fixtures.networkRoutingAnalytics
+    if (!country) {
+      sendJson(response, base)
+      return
+    }
+    const matchedAsns = fixtures.networkAsns.filter(
+      (asn) => asn.country_code === country,
+    )
+    const matchedPrefixes = fixtures.networkPrefixes.filter(
+      (prefix) => prefix.country_code === country,
+    )
+    const countryByAsn = new Map(
+      fixtures.networkAsns.map((asn) => [asn.asn, asn.country_code]),
+    )
+    const pairKey = (edge) => `${edge.from_asn}->${edge.to_asn}`
+    const edgesForCountry = (code) =>
+      fixtures.networkPeering.filter(
+        (edge) =>
+          countryByAsn.get(edge.from_asn) === code ||
+          countryByAsn.get(edge.to_asn) === code,
+      )
+    const matchedEdges = edgesForCountry(country)
+    const matchedPairs = new Set(matchedEdges.map(pairKey))
+    const matchedCountries = base.by_country.filter(
+      (row) => row.country_code === country,
+    )
+    const byCountry = matchedCountries.map((row) => ({
+      ...row,
+      edges: new Set(edgesForCountry(row.country_code).map(pairKey)).size,
+    }))
+    const sum = (field) =>
+      matchedCountries.reduce((total, row) => total + row[field], 0)
+    const observations = sum('observations')
+    const pairsByRelationship = new Map()
+    for (const edge of matchedEdges) {
+      if (!pairsByRelationship.has(edge.relationship)) {
+        pairsByRelationship.set(edge.relationship, new Set())
+      }
+      pairsByRelationship.get(edge.relationship).add(pairKey(edge))
+    }
+    const byRelationship = [...pairsByRelationship.entries()]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([relationship, pairs]) => ({
+        relationship,
+        edges: pairs.size,
+      }))
+    const bySource = base.by_source.map((row) =>
+      row.source_key === 'ROUTEVIEWS'
+        ? {
+            ...row,
+            asns: matchedAsns.length,
+            prefixes: matchedPrefixes.length,
+            edges: matchedEdges.length,
+            observations,
+          }
+        : {
+            ...row,
+            asns: 0,
+            prefixes: 0,
+            edges: 0,
+            observations: 0,
+          },
+    )
+    sendJson(response, {
+      ...base,
+      totals: {
+        asns: sum('asns'),
+        prefixes_v4: sum('prefixes_v4'),
+        prefixes_v6: sum('prefixes_v6'),
+        edges: matchedPairs.size,
+        peering_edges: matchedEdges.length,
+        observations,
+        collectors: observations > 0 ? 2 : 0,
+      },
+      by_country: byCountry,
+      by_relationship: byRelationship,
+      by_source: bySource,
+    })
+    return
+  }
+
+  // --- Outages, quality/metrics and IXP traffic (Wave 7 Task 16) ----------
+  if (path === '/api/infra/v1/network/outages' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawCountry = normalizedParam(url, 'country')
+    const country = rawCountry ? rawCountry.toUpperCase() : null
+    if (country && !/^[A-Z]{2}$/.test(country)) {
+      sendError(response, 400, 'bad_request', 'country must be a two-letter country code')
+      return
+    }
+    const rawAsn = normalizedParam(url, 'asn')
+    const asn = rawAsn ? parseFixtureAsnValue(rawAsn) : null
+    if (rawAsn && asn === null) {
+      sendError(response, 400, 'bad_request', 'asn must be between 1 and 4294967295')
+      return
+    }
+    const rawScope = normalizedParam(url, 'scope')
+    const scope = rawScope ? rawScope.toUpperCase() : null
+    if (scope && !['COUNTRY', 'ASN'].includes(scope)) {
+      sendError(response, 400, 'bad_request', 'scope must be one of COUNTRY, ASN')
+      return
+    }
+    const range = parseFixtureDateRange(url)
+    if (range.error) {
+      sendError(response, 400, 'bad_request', range.error)
+      return
+    }
+    const pagination = validateFixturePagination(url)
+    if (pagination.error) {
+      sendError(response, 400, 'bad_request', pagination.error)
+      return
+    }
+    const items = fixtures.networkOutages
+      .filter((outage) => {
+        if (country && outage.country_code !== country) return false
+        if (asn !== null && outage.asn !== asn) return false
+        if (scope && outage.scope !== scope) return false
+        const detected = Date.parse(outage.detected_at)
+        if (range.from !== null && detected < range.from) return false
+        if (range.to !== null && detected > range.to) return false
+        return true
+      })
+      .slice()
+      .sort(
+        (left, right) =>
+          Date.parse(right.detected_at) - Date.parse(left.detected_at) ||
+          right.id - left.id,
+      )
+    sendJson(
+      response,
+      fixtures.page(
+        items.slice(
+          pagination.offset,
+          pagination.offset + pagination.limit,
+        ),
+        items.length,
+        pagination.limit,
+        pagination.offset,
+      ),
+    )
+    return
+  }
+
+  if (path === '/api/v1/analytics/network/outages' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawCountry = normalizedParam(url, 'country')
+    const country = rawCountry ? rawCountry.toUpperCase() : null
+    if (country && !/^[A-Z]{2}$/.test(country)) {
+      sendError(response, 400, 'bad_request', 'country must be a two-letter country code')
+      return
+    }
+    const range = parseFixtureDateRange(url)
+    if (range.error) {
+      sendError(response, 400, 'bad_request', range.error)
+      return
+    }
+    const base = fixtures.networkOutageAnalytics
+    const outages = base.outages
+      .filter((outage) => {
+        if (country && outage.country_code !== country) return false
+        const detected = Date.parse(outage.detected_at)
+        if (range.from !== null && detected < range.from) return false
+        if (range.to !== null && detected > range.to) return false
+        return true
+      })
+      .slice()
+      .sort(
+        (left, right) =>
+          Date.parse(right.detected_at) - Date.parse(left.detected_at) ||
+          right.id - left.id,
+      )
+      .slice(0, 50)
+    const byMetric = base.by_metric.filter((metric) => {
+      if (country && country !== 'PL') return false
+      const periodEnd = Date.parse(metric.latest_period_end)
+      if (range.from !== null && periodEnd < range.from) return false
+      if (range.to !== null && periodEnd > range.to) return false
+      return true
+    })
+    const metricPoints = byMetric.reduce((sum, row) => sum + row.points, 0)
+    const ixpSamples =
+      country && country !== 'PL'
+        ? []
+        : fixtureIxpSamplesForRange(base.ixp_samples, range).slice(0, 50)
+    const byCountry = base.by_country
+      .filter((row) => !country || row.country_code === country)
+      .map((row) => {
+        const matched = outages.filter(
+          (outage) => outage.country_code === row.country_code,
+        )
+        const asns = new Set(
+          matched
+            .map((outage) => outage.asn)
+            .filter((value) => value !== null),
+        ).size
+        return {
+          ...row,
+          outages: matched.length,
+          asns,
+          metric_points: row.country_code === 'PL' ? metricPoints : 0,
+        }
+      })
+    const totals = {
+      outages: outages.length,
+      countries: new Set(
+        outages
+          .map((outage) => outage.country_code)
+          .filter((value) => value !== null),
+      ).size,
+      asns: new Set(
+        outages.map((outage) => outage.asn).filter((value) => value !== null),
+      ).size,
+      metric_points: metricPoints,
+    }
+    const bySource = base.by_source.map((row) => ({
+      ...row,
+      outages: outages.filter((outage) => outage.source_key === row.source_key)
+        .length,
+      metrics: byMetric.filter(
+        (metric) =>
+          (metric.metric === 'ANOMALY_INDEX' ? 'OONI' : 'CLOUDFLARE_RADAR') ===
+          row.source_key,
+      ).length,
+      ixp_samples: ixpSamples.filter(
+        (sample) => sample.source_key === row.source_key,
+      ).length,
+    }))
+    sendJson(response, {
+      ...base,
+      totals,
+      by_country: byCountry,
+      by_metric: byMetric,
+      outages,
+      ixp_samples: ixpSamples,
+      by_source: bySource,
+    })
+    return
+  }
+
+  if (path === '/api/v1/analytics/network/ixp-traffic' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawIxpId = normalizedParam(url, 'ixp_id')
+    let ixpId = null
+    if (rawIxpId !== null) {
+      if (!/^\+?\d+$/.test(rawIxpId)) {
+        sendError(response, 400, 'bad_request', 'ixp_id must be positive')
+        return
+      }
+      ixpId = Number(rawIxpId)
+      if (!Number.isSafeInteger(ixpId) || ixpId <= 0) {
+        sendError(response, 400, 'bad_request', 'ixp_id must be positive')
+        return
+      }
+    }
+    const range = parseFixtureDateRange(url)
+    if (range.error) {
+      sendError(response, 400, 'bad_request', range.error)
+      return
+    }
+    const rawLimit = normalizedParam(url, 'limit')
+    let limit = 50
+    if (rawLimit !== null) {
+      const parsed = parseFixtureIntegerParam(rawLimit, {
+        min: 1,
+        max: 200,
+        label: 'limit',
+      })
+      if (parsed.error) {
+        sendError(response, 400, 'bad_request', parsed.error)
+        return
+      }
+      limit = parsed.value
+    }
+    const base = fixtures.networkIxpTraffic
+    const samples = fixtureIxpSamplesForRange(base.samples, range)
+      .filter((sample) => ixpId === null || sample.ixp_id === ixpId)
+      .slice(0, limit)
+    sendJson(response, { ...base, samples })
+    return
+  }
+
+  // --- Country coverage packs and analytics (Wave 7 Task 18) ---------------
+  if (path === '/api/infra/v1/network/coverage/packs' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    sendJson(response, fixtureCoveragePacks())
+    return
+  }
+
+  if (path === '/api/infra/v1/network/coverage' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const country = parseCoverageCountry(url)
+    if (country.error) {
+      sendError(response, 400, 'bad_request', country.error)
+      return
+    }
+    const technology = parseCoverageEnum(
+      normalizedParam(url, 'technology'),
+      COVERAGE_TECHNOLOGY_VALUES,
+      `technology must be one of ${COVERAGE_TECHNOLOGY_VALUES.join(', ')}`,
+    )
+    if (technology.error) {
+      sendError(response, 400, 'bad_request', technology.error)
+      return
+    }
+    const metric = parseCoverageEnum(
+      normalizedParam(url, 'metric'),
+      COVERAGE_METRIC_VALUES,
+      `metric must be one of ${COVERAGE_METRIC_VALUES.join(', ')}`,
+    )
+    if (metric.error) {
+      sendError(response, 400, 'bad_request', metric.error)
+      return
+    }
+    const level = parseCoverageEnum(
+      normalizedParam(url, 'level'),
+      COVERAGE_LEVEL_VALUES,
+      `level must be one of ${COVERAGE_LEVEL_VALUES.join(', ')}`,
+    )
+    if (level.error) {
+      sendError(response, 400, 'bad_request', level.error)
+      return
+    }
+    const geographyType = parseCoverageEnum(
+      normalizedParam(url, 'geography_type'),
+      COVERAGE_GEOGRAPHY_VALUES,
+      `geography_type must be one of ${COVERAGE_GEOGRAPHY_VALUES.join(', ')}`,
+    )
+    if (geographyType.error) {
+      sendError(response, 400, 'bad_request', geographyType.error)
+      return
+    }
+    const source = parseCoverageEnum(
+      normalizedParam(url, 'source'),
+      COVERAGE_SOURCE_KEYS,
+      `source must be one of ${COVERAGE_SOURCE_VALUES}`,
+    )
+    if (source.error) {
+      sendError(response, 400, 'bad_request', source.error)
+      return
+    }
+    const period = parseCoveragePeriod(url)
+    if (period.error) {
+      sendError(response, 400, 'bad_request', period.error)
+      return
+    }
+    const pagination = validateFixturePagination(url)
+    if (pagination.error) {
+      sendError(response, 400, 'bad_request', pagination.error)
+      return
+    }
+    const items = fixtureCoverageFilteredEntries({
+      country: country.value,
+      technology: technology.value,
+      metric: metric.value,
+      level: level.value,
+      geographyType: geographyType.value,
+      source: source.value,
+      periodDate: period.value,
+    })
+      .map(({ unit }) => unit)
+      .sort(compareFixtureCoverageUnits)
+    sendJson(
+      response,
+      fixtures.page(
+        items.slice(
+          pagination.offset,
+          pagination.offset + pagination.limit,
+        ),
+        items.length,
+        pagination.limit,
+        pagination.offset,
+      ),
+    )
+    return
+  }
+
+  if (path === '/api/v1/analytics/network/coverage' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const country = parseCoverageCountry(url)
+    if (country.error) {
+      sendError(response, 400, 'bad_request', country.error)
+      return
+    }
+    const technology = parseCoverageEnum(
+      normalizedParam(url, 'technology'),
+      COVERAGE_TECHNOLOGY_VALUES,
+      `technology must be one of ${COVERAGE_TECHNOLOGY_VALUES.join(', ')}`,
+    )
+    if (technology.error) {
+      sendError(response, 400, 'bad_request', technology.error)
+      return
+    }
+    sendJson(
+      response,
+      fixtureCoverageAnalytics(country.value, technology.value),
+    )
+    return
+  }
+
+  // --- Network graph paths and resilience simulation (Wave 7 Task 21) -------
+  if (path === '/api/infra/v1/network/graph/paths' && method === 'GET') {
+    if (!requireFixtureAuth(request, response)) {
+      return
+    }
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', GRAPH_AS_OF_MESSAGE)
+      return
+    }
+    const rawFrom = normalizedParam(url, 'from_city_id')
+    const rawTo = normalizedParam(url, 'to_city_id')
+    const from = parseGraphPositiveId(rawFrom, 'from_city_id')
+    if (from.error) {
+      sendError(response, 400, 'bad_request', from.error)
+      return
+    }
+    const to = parseGraphPositiveId(rawTo, 'to_city_id')
+    if (to.error) {
+      sendError(response, 400, 'bad_request', to.error)
+      return
+    }
+    if (from.value === to.value) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'from_city_id and to_city_id must be different',
+      )
+      return
+    }
+    const fromCity = fixtures.networkCities.find((city) => city.id === from.value)
+    const toCity = fixtures.networkCities.find((city) => city.id === to.value)
+    if (!fromCity || !toCity) {
+      sendError(response, 400, 'bad_request', 'city not found')
+      return
+    }
+    let maxHops = 4
+    const rawMaxHops = normalizedParam(url, 'max_hops')
+    if (rawMaxHops !== null) {
+      const parsed = parseFixtureIntegerParam(rawMaxHops, {
+        min: 1,
+        max: 6,
+        label: 'max_hops',
+      })
+      if (parsed.error) {
+        sendError(response, 400, 'bad_request', parsed.error)
+        return
+      }
+      maxHops = parsed.value
+    }
+    let limit = 10
+    const rawLimit = normalizedParam(url, 'limit')
+    if (rawLimit !== null) {
+      const parsed = parseFixtureIntegerParam(rawLimit, {
+        min: 1,
+        max: 10,
+        label: 'limit',
+      })
+      if (parsed.error) {
+        sendError(response, 400, 'bad_request', parsed.error)
+        return
+      }
+      limit = parsed.value
+    }
+    let offset = 0
+    const rawOffset = normalizedParam(url, 'offset')
+    if (rawOffset !== null) {
+      if (!/^\+?\d+$/.test(rawOffset)) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          'offset must be a non-negative integer',
+        )
+        return
+      }
+      offset = Number(rawOffset)
+      if (!Number.isSafeInteger(offset) || offset < 0) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          'offset must be a non-negative integer',
+        )
+        return
+      }
+    }
+    const avoidCountries = parseGraphAvoidList(
+      url,
+      'avoid_country',
+      'country',
+      20,
+    )
+    const avoidRoutes = parseGraphAvoidList(
+      url,
+      'avoid_route_id',
+      'id',
+      20,
+    )
+    const avoidLandings = parseGraphAvoidList(
+      url,
+      'avoid_landing_id',
+      'id',
+      20,
+    )
+    for (const parsed of [avoidCountries, avoidRoutes, avoidLandings]) {
+      if (parsed.error) {
+        sendError(response, 400, 'bad_request', parsed.error)
+        return
+      }
+    }
+    const base = fixtures.networkGraphPaths
+    if (GRAPH_GATED) {
+      sendJson(response, {
+        generated_at: fixtures.FIXTURE_NOW,
+        gated: true,
+        from_city_id: from.value,
+        to_city_id: to.value,
+        max_hops: maxHops,
+        logical_notice: base.logical_notice,
+        paths: [],
+      })
+      return
+    }
+    const reverse = from.value === 2 && to.value === 1
+    const sourcePaths = reverse
+      ? base.paths.map((pathEntry) => ({
+          ...pathEntry,
+          segments: pathEntry.segments
+            .slice()
+            .reverse()
+            .map(reverseGraphPathSegment),
+        }))
+      : base.paths
+    const countrySet = new Set(avoidCountries.values)
+    const routeSet = new Set(avoidRoutes.values)
+    const landingSet = new Set(avoidLandings.values)
+    const filtered = sourcePaths
+      .filter((pathEntry) => pathEntry.hops <= maxHops)
+      .filter((pathEntry) =>
+        !pathEntry.segments.some((segment) => {
+          if (routeSet.has(segment.route_id)) return true
+          if (
+            (segment.from_landing_id !== null &&
+              landingSet.has(segment.from_landing_id)) ||
+            (segment.to_landing_id !== null &&
+              landingSet.has(segment.to_landing_id))
+          ) {
+            return true
+          }
+          const codes = [
+            segment.from_country_code,
+            segment.to_country_code,
+          ].filter(Boolean)
+          return codes.some((code) => countrySet.has(String(code).toUpperCase()))
+        }),
+      )
+    const paths = filtered.slice(offset, offset + limit)
+    sendJson(response, {
+      generated_at: fixtures.FIXTURE_NOW,
+      gated: false,
+      from_city_id: from.value,
+      to_city_id: to.value,
+      max_hops: maxHops,
+      logical_notice: base.logical_notice,
+      paths,
+    })
+    return
+  }
+
+  if (path === '/api/infra/v1/network/graph/resilience' && method === 'GET') {
+    if (!requireFixtureAuth(request, response)) {
+      return
+    }
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', GRAPH_AS_OF_MESSAGE)
+      return
+    }
+    const failKeys = [
+      'fail_city_id',
+      'fail_landing_id',
+      'fail_route_id',
+      'fail_country',
+    ]
+    const present = failKeys.filter((key) => url.searchParams.has(key))
+    if (present.length !== 1) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'exactly one of fail_city_id, fail_landing_id, fail_route_id, fail_country is required',
+      )
+      return
+    }
+    const key = present[0]
+    let kind
+    let scenarioKey
+    let idCode
+    let name
+    const identity = fixtures.networkResilience.city['1'].logical_notice
+    if (key === 'fail_country') {
+      const raw = (url.searchParams.get(key) ?? '').trim().toUpperCase()
+      if (!/^[A-Z]{2}$/.test(raw)) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          'fail_country must be a two-letter country code',
+        )
+        return
+      }
+      if (!Object.prototype.hasOwnProperty.call(GRAPH_COUNTRY_NAMES, raw)) {
+        sendError(response, 404, 'not_found', 'country not found')
+        return
+      }
+      kind = 'COUNTRY'
+      scenarioKey = 'country'
+      idCode = raw
+      name = GRAPH_COUNTRY_NAMES[raw]
+    } else {
+      const parsed = parseGraphPositiveId(
+        normalizedParam(url, key),
+        key,
+      )
+      if (parsed.error) {
+        sendError(response, 400, 'bad_request', parsed.error)
+        return
+      }
+      const id = parsed.value
+      if (key === 'fail_city_id') {
+        const entity = fixtures.networkCities.find((city) => city.id === id)
+        if (!entity) {
+          sendError(response, 404, 'not_found', 'city not found')
+          return
+        }
+        kind = 'CITY'
+        scenarioKey = 'city'
+        idCode = String(id)
+        name = entity.name
+      } else if (key === 'fail_route_id') {
+        const entity = fixtures.networkRoutes.find((route) => route.id === id)
+        if (!entity) {
+          sendError(response, 404, 'not_found', 'route not found')
+          return
+        }
+        kind = 'ROUTE'
+        scenarioKey = 'route'
+        idCode = String(id)
+        name = entity.name
+      } else {
+        const entity = fixtures.networkLandingPoints.find(
+          (landing) => landing.id === id,
+        )
+        if (!entity) {
+          sendError(response, 404, 'not_found', 'landing not found')
+          return
+        }
+        kind = 'LANDING'
+        scenarioKey = 'landing'
+        idCode = String(id)
+        name = entity.name
+      }
+    }
+    const removed = { kind, id_code: idCode, name }
+    if (GRAPH_GATED) {
+      sendJson(response, {
+        ...fixtures.networkResilienceGated,
+        generated_at: fixtures.FIXTURE_NOW,
+        removed,
+      })
+      return
+    }
+    const template = fixtures.networkResilience[scenarioKey]?.[idCode]
+    if (template) {
+      sendJson(response, {
+        ...template,
+        generated_at: fixtures.FIXTURE_NOW,
+        removed,
+      })
+      return
+    }
+    sendJson(response, {
+      generated_at: fixtures.FIXTURE_NOW,
+      gated: false,
+      removed,
+      before: { routes: 3, landings: 3, connected_pairs: 1 },
+      after: {
+        routes: 3,
+        landings: 3,
+        affected_routes: 0,
+        affected_landings: 0,
+      },
+      affected_routes: [],
+      isolated_cities: [],
+      logical_notice: identity,
+    })
+    return
+  }
+
+  // --- Network history, trends and watchlist --------------------------------
+  if (path === '/api/infra/v1/network/changes' && method === 'GET') {
+    if (!requireFixtureAuth(request, response)) {
+      return
+    }
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', HISTORY_AS_OF_MESSAGE)
+      return
+    }
+    const entityType = parseHistoryEnum(
+      url,
+      'entity_type',
+      CHANGE_ENTITY_TYPE_VALUES,
+      true,
+    )
+    if (entityType.error) {
+      sendError(response, 400, 'bad_request', entityType.error)
+      return
+    }
+    const entityKey = parseHistoryEntityKey(url)
+    if (entityKey.error) {
+      sendError(response, 400, 'bad_request', entityKey.error)
+      return
+    }
+    const range = parseHistoryRange(url)
+    if (range.error) {
+      sendError(response, 400, 'bad_request', range.error)
+      return
+    }
+    const page = parseHistoryLimitOffset(url)
+    if (page.error) {
+      sendError(response, 400, 'bad_request', page.error)
+      return
+    }
+    const items = fixtures.networkChanges
+      .filter(
+        (event) =>
+          fixtureHistorySourceGated(event.source_key) &&
+          event.snapshot_date >= range.fromDate &&
+          event.snapshot_date <= range.toDate &&
+          (entityType.value === null ||
+            event.entity_type === entityType.value) &&
+          (entityKey.value === null || event.entity_key === entityKey.value),
+      )
+      .sort((left, right) => {
+        const byDate = right.snapshot_date.localeCompare(left.snapshot_date)
+        if (byDate !== 0) return byDate
+        const byCreated = right.created_at.localeCompare(left.created_at)
+        if (byCreated !== 0) return byCreated
+        return right.id - left.id
+      })
+      .map(mapNetworkChangeEvent)
+    sendJson(response, {
+      items: items.slice(page.offset, page.offset + page.limit),
+      total: items.length,
+      limit: page.limit,
+      offset: page.offset,
+    })
+    return
+  }
+
+  if (path === '/api/v1/analytics/network/trends' && method === 'GET') {
+    if (!requireFixtureAuth(request, response)) {
+      return
+    }
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', HISTORY_AS_OF_MESSAGE)
+      return
+    }
+    const metric = parseHistoryEnum(
+      url,
+      'metric',
+      TREND_METRIC_VALUES,
+      false,
+    )
+    if (metric.error) {
+      sendError(response, 400, 'bad_request', metric.error)
+      return
+    }
+    const entityType = parseHistoryEnum(
+      url,
+      'entity_type',
+      TREND_ENTITY_TYPE_VALUES,
+      true,
+    )
+    if (entityType.error) {
+      sendError(response, 400, 'bad_request', entityType.error)
+      return
+    }
+    const entityKey = parseHistoryEntityKey(url)
+    if (entityKey.error) {
+      sendError(response, 400, 'bad_request', entityKey.error)
+      return
+    }
+    const range = parseHistoryRange(url)
+    if (range.error) {
+      sendError(response, 400, 'bad_request', range.error)
+      return
+    }
+    const compare = (left, right) => (left < right ? -1 : left > right ? 1 : 0)
+    const series = fixtures.networkTrends
+      .filter(
+        (entry) =>
+          fixtureHistorySourceGated(entry.source_key) &&
+          (metric.value === null || entry.metric === metric.value) &&
+          (entityType.value === null ||
+            entry.entity_type === entityType.value) &&
+          (entityKey.value === null || entry.entity_key === entityKey.value),
+      )
+      .map((entry) => ({
+        metric: entry.metric,
+        entity_type: entry.entity_type,
+        entity_key: entry.entity_key,
+        unit: entry.unit,
+        points: entry.points
+          .filter(
+            (point) =>
+              Number.isFinite(point.value) &&
+              point.period_date >= range.fromDate &&
+              point.period_date <= range.toDate,
+          )
+          .slice()
+          .sort((left, right) =>
+            left.period_date.localeCompare(right.period_date),
+          )
+          .slice(-HISTORY_MAX_TREND_POINTS),
+      }))
+      .filter((entry) => entry.points.length > 0)
+      .sort(
+        (left, right) =>
+          compare(left.metric, right.metric) ||
+          compare(left.entity_type, right.entity_type) ||
+          compare(left.entity_key, right.entity_key) ||
+          compare(left.unit, right.unit),
+      )
+      .slice(0, HISTORY_MAX_TREND_SERIES)
+    const anyActiveTrendSource = fixtures.networkTrends.some(
+      (entry) =>
+        fixtureHistorySourceGated(entry.source_key) &&
+        entry.points.length > 0,
+    )
+    const notices = [FIXTURE_HISTORY_NOTICE]
+    if (
+      series.some(
+        (entry) =>
+          entry.unit === 'percent_median_units' &&
+          entry.metric.startsWith('coverage_'),
+      )
+    ) {
+      notices.push(FIXTURE_COVERAGE_MEDIAN_NOTICE)
+    }
+    sendJson(response, {
+      generated_at: fixtures.FIXTURE_NOW,
+      from: range.fromDate,
+      to: range.toDate,
+      metrics: series,
+      available: series.length > 0,
+      gated: !anyActiveTrendSource,
+      notices,
+    })
+    return
+  }
+
+  if (
+    path === '/api/infra/v1/network/watchlist' &&
+    (method === 'GET' || method === 'POST')
+  ) {
+    if (!requireFixtureAuth(request, response)) {
+      return
+    }
+    if (method === 'GET') {
+      const items = networkWatchlistState
+        .filter((item) => item.active)
+        .sort(
+          (left, right) =>
+            left.created_at.localeCompare(right.created_at) ||
+            left.id - right.id,
+        )
+        .map(mapNetworkWatchlistItem)
+      sendJson(response, items)
+      return
+    }
+
+    if (!hasValidFixtureCsrf(request)) {
+      sendError(response, 403, 'forbidden', 'CSRF token missing or invalid')
+      return
+    }
+    let body = {}
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      sendError(response, 400, 'bad_request', 'invalid JSON body')
+      return
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      sendError(response, 400, 'bad_request', 'invalid JSON body')
+      return
+    }
+    const rawWatchdogId =
+      typeof body.watchdog_id === 'string' ? body.watchdog_id.trim() : ''
+    if (!rawWatchdogId) {
+      sendError(response, 400, 'bad_request', 'watchdog_id is required')
+      return
+    }
+    const rawEntityType =
+      typeof body.entity_type === 'string'
+        ? body.entity_type.trim()
+        : ''
+    const entityType = rawEntityType.toUpperCase()
+    if (
+      rawEntityType === '' ||
+      !WATCHLIST_ENTITY_TYPE_VALUES.includes(entityType)
+    ) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        `entity_type must be one of ${WATCHLIST_ENTITY_TYPE_VALUES.join(', ')}`,
+      )
+      return
+    }
+    if (typeof body.entity_key !== 'string') {
+      sendError(response, 400, 'bad_request', 'entity_key is required')
+      return
+    }
+    const entityKey = body.entity_key.trim()
+    if (
+      entityKey.length < 1 ||
+      entityKey.length > 128 ||
+      hasControlOrAt(entityKey)
+    ) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'entity_key must be 1 to 128 characters without control characters or @',
+      )
+      return
+    }
+    const rawChangeFilter =
+      typeof body.change_filter === 'string'
+        ? body.change_filter.trim()
+        : ''
+    const changeFilter = rawChangeFilter.toUpperCase()
+    if (
+      rawChangeFilter === '' ||
+      !WATCHLIST_CHANGE_FILTER_VALUES.includes(changeFilter)
+    ) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        `change_filter must be one of ${WATCHLIST_CHANGE_FILTER_VALUES.join(', ')}`,
+      )
+      return
+    }
+    const watchdog = watchdogState.find(
+      (item) => item.id === rawWatchdogId,
+    )
+    if (!watchdog) {
+      sendError(response, 404, 'not_found', 'watchdog not found')
+      return
+    }
+    const activeItems = networkWatchlistState.filter((item) => item.active)
+    const duplicate = activeItems.find(
+      (item) =>
+        item.watchdog_id === rawWatchdogId &&
+        item.entity_type === entityType &&
+        item.entity_key === entityKey &&
+        item.change_filter === changeFilter,
+    )
+    if (duplicate) {
+      sendError(response, 409, 'conflict', 'watchlist entry already exists')
+      return
+    }
+    if (activeItems.length >= NETWORK_WATCHLIST_LIMIT) {
+      sendError(
+        response,
+        409,
+        'conflict',
+        `watchlist limit of ${NETWORK_WATCHLIST_LIMIT} active entries reached`,
+      )
+      return
+    }
+    const inactive = networkWatchlistState.find(
+      (item) =>
+        !item.active &&
+        item.watchdog_id === rawWatchdogId &&
+        item.entity_type === entityType &&
+        item.entity_key === entityKey &&
+        item.change_filter === changeFilter,
+    )
+    let saved
+    if (inactive) {
+      inactive.active = true
+      inactive.updated_at = fixtures.FIXTURE_NOW
+      saved = inactive
+    } else {
+      networkWatchlistSequence += 1
+      saved = {
+        id: networkWatchlistSequence,
+        watchdog_id: rawWatchdogId,
+        entity_type: entityType,
+        entity_key: entityKey,
+        change_filter: changeFilter,
+        active: true,
+        created_at: fixtures.FIXTURE_NOW,
+        updated_at: fixtures.FIXTURE_NOW,
+      }
+      networkWatchlistState.push(saved)
+    }
+    sendJson(response, mapNetworkWatchlistItem(saved), 201)
+    return
+  }
+
+  const networkWatchlistDeleteMatch =
+    /^\/api\/infra\/v1\/network\/watchlist\/([^/]+)$/.exec(path)
+  if (networkWatchlistDeleteMatch && method === 'DELETE') {
+    if (!requireFixtureAuth(request, response)) {
+      return
+    }
+    if (!hasValidFixtureCsrf(request)) {
+      sendError(response, 403, 'forbidden', 'CSRF token missing or invalid')
+      return
+    }
+    const rawId = decodeURIComponent(networkWatchlistDeleteMatch[1])
+    if (!/^\d+$/.test(rawId)) {
+      sendError(response, 400, 'bad_request', 'watchlist id must be positive')
+      return
+    }
+    const id = Number(rawId)
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      sendError(response, 400, 'bad_request', 'watchlist id must be positive')
+      return
+    }
+    const item = networkWatchlistState.find(
+      (entry) => entry.id === id && entry.active,
+    )
+    if (!item) {
+      sendError(response, 404, 'not_found', 'watchlist entry not found')
+      return
+    }
+    item.active = false
+    item.updated_at = fixtures.FIXTURE_NOW
+    sendNoContent(response)
+    return
+  }
+
+  // --- Admin network (Wave 7 Task 24) ------------------------------------
+  const networkAdminRoute = /^\/api\/(?:v1\/)?admin\/network(\/.*)?$/.exec(path)
+  if (networkAdminRoute) {
+    const adminUser = requireFixtureAdmin(request, response)
+    if (!adminUser) {
+      return
+    }
+    const subpath = networkAdminRoute[1] ?? ''
+
+    if (subpath === '/overview' && method === 'GET') {
+      sendJson(response, networkAdminOverviewPayload())
+      return
+    }
+
+    if (subpath === '/import-runs' && method === 'GET') {
+      const source = parseNetworkAdminSource(normalizedParam(url, 'source'))
+      if (source.error) {
+        sendError(response, 400, 'bad_request', source.error)
+        return
+      }
+      const rawStatus = normalizedParam(url, 'status')
+      const status = rawStatus === null ? null : rawStatus.toUpperCase()
+      if (status !== null && !NETWORK_ADMIN_IMPORT_STATUSES.includes(status)) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          `status must be one of ${NETWORK_ADMIN_IMPORT_STATUSES.join(', ')}`,
+        )
+        return
+      }
+      const rawLimit = normalizedParam(url, 'limit')
+      let limit = 50
+      if (rawLimit !== null) {
+        if (!/^[+-]?\d+$/.test(rawLimit)) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'limit must be between 1 and 200',
+          )
+          return
+        }
+        limit = Number(rawLimit)
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'limit must be between 1 and 200',
+          )
+          return
+        }
+      }
+      const rawOffset = normalizedParam(url, 'offset')
+      let offset = 0
+      if (rawOffset !== null) {
+        if (!/^[+-]?\d+$/.test(rawOffset)) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'offset must be a non-negative integer',
+          )
+          return
+        }
+        offset = Number(rawOffset)
+        if (!Number.isSafeInteger(offset) || offset < 0) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'offset must be a non-negative integer',
+          )
+          return
+        }
+      }
+      const items = fixtures.networkAdminImportRuns
+        .filter(
+          (run) =>
+            (source.value === null || run.source_key === source.value) &&
+            (status === null || run.status === status),
+        )
+        .map((run) => ({ ...run }))
+      sendJson(response, {
+        items: items.slice(offset, offset + limit),
+        total: items.length,
+        limit,
+        offset,
+      })
+      return
+    }
+
+    if (subpath === '/conflicts' && method === 'GET') {
+      sendJson(response, networkAdminCurrentConflicts())
+      return
+    }
+
+    if (subpath === '/rules' && method === 'GET') {
+      const rules = networkAdminActiveRules()
+        .slice()
+        .sort(
+          (left, right) =>
+            right.created_at.localeCompare(left.created_at) ||
+            right.id - left.id,
+        )
+        .map((rule) => ({ ...rule }))
+      sendJson(response, rules)
+      return
+    }
+
+    if (subpath === '/curation' && method === 'POST') {
+      if (!hasValidFixtureCsrf(request)) {
+        sendError(response, 403, 'forbidden', 'CSRF token missing or invalid')
+        return
+      }
+      let body
+      try {
+        body = await readJsonBody(request)
+      } catch {
+        sendError(response, 400, 'bad_request', 'invalid JSON body')
+        return
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendError(response, 400, 'bad_request', 'invalid JSON body')
+        return
+      }
+      const action =
+        typeof body.action === 'string' ? body.action.trim().toUpperCase() : ''
+      if (!NETWORK_ADMIN_RULE_ACTIONS.includes(action)) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          `action must be one of ${NETWORK_ADMIN_RULE_ACTIONS.join(', ')}`,
+        )
+        return
+      }
+      const entityType =
+        typeof body.entity_type === 'string'
+          ? body.entity_type.trim().toUpperCase()
+          : ''
+      if (!NETWORK_ADMIN_ENTITY_TYPES.includes(entityType)) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          `entity_type must be one of ${NETWORK_ADMIN_ENTITY_TYPES.join(', ')}`,
+        )
+        return
+      }
+      const reason =
+        typeof body.reason === 'string' ? body.reason.trim() : ''
+      const reasonLength = Array.from(reason).length
+      if (reasonLength === 0 || reasonLength > 500) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          'reason must be 1 to 500 characters',
+        )
+        return
+      }
+      let entityId = null
+      let targetId = null
+      let conflictKey =
+        typeof body.conflict_key === 'string' ? body.conflict_key.trim() : null
+      if (conflictKey === '') {
+        sendError(response, 400, 'bad_request', 'conflict_key must not be blank')
+        return
+      }
+      if (conflictKey !== null && Array.from(conflictKey).length > 256) {
+        sendError(response, 400, 'bad_request', 'conflict_key is too long')
+        return
+      }
+      if (action === 'SUPPRESS' || action === 'APPROXIMATE') {
+        if (entityType === 'CONFLICT') {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'entity_type CONFLICT is only valid for DISMISS_CONFLICT',
+          )
+          return
+        }
+        if (!isNetworkAdminPositiveInt(body.entity_id)) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'entity_id must be a positive integer',
+          )
+          return
+        }
+        if (!networkAdminAbsent(body.target_id)) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'target_id is only valid for MERGE',
+          )
+          return
+        }
+        if (!networkAdminAbsent(body.conflict_key)) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'conflict_key is only valid for DISMISS_CONFLICT',
+          )
+          return
+        }
+        entityId = body.entity_id
+        conflictKey = null
+      } else if (action === 'MERGE') {
+        if (entityType === 'CONFLICT') {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'entity_type CONFLICT is only valid for DISMISS_CONFLICT',
+          )
+          return
+        }
+        if (!isNetworkAdminPositiveInt(body.entity_id)) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'entity_id must be a positive integer',
+          )
+          return
+        }
+        if (!isNetworkAdminPositiveInt(body.target_id)) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'target_id must be a positive integer for MERGE',
+          )
+          return
+        }
+        if (body.entity_id === body.target_id) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'MERGE entity_id and target_id must differ',
+          )
+          return
+        }
+        if (!networkAdminAbsent(body.conflict_key)) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'conflict_key is only valid for DISMISS_CONFLICT',
+          )
+          return
+        }
+        entityId = body.entity_id
+        targetId = body.target_id
+        conflictKey = null
+      } else if (action === 'DISMISS_CONFLICT') {
+        if (conflictKey === null) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'conflict_key is required for DISMISS_CONFLICT',
+          )
+          return
+        }
+        if (
+          !networkAdminAbsent(body.entity_id) ||
+          !networkAdminAbsent(body.target_id)
+        ) {
+          sendError(
+            response,
+            400,
+            'bad_request',
+            'entity_id and target_id must be omitted for DISMISS_CONFLICT',
+          )
+          return
+        }
+      }
+
+      const duplicate = networkAdminActiveRules().some(
+        (rule) =>
+          rule.action === action &&
+          rule.entity_type === entityType &&
+          (rule.entity_id ?? null) === (entityId ?? null) &&
+          (rule.target_id ?? null) === (targetId ?? null) &&
+          (rule.conflict_key ?? null) === (conflictKey ?? null),
+      )
+      if (duplicate) {
+        sendError(
+          response,
+          409,
+          'conflict',
+          'an active curation rule already exists',
+        )
+        return
+      }
+      if (action === 'MERGE') {
+        const mergeConflict = networkAdminActiveRules().some(
+          (rule) =>
+            rule.action === 'MERGE' &&
+            rule.entity_type === entityType &&
+            (rule.entity_id === entityId ||
+              rule.entity_id === targetId ||
+              rule.target_id === entityId),
+        )
+        if (mergeConflict) {
+          sendError(
+            response,
+            409,
+            'conflict',
+            'an active curation rule already exists',
+          )
+          return
+        }
+      }
+      networkAdminRuleSequence += 1
+      const created = {
+        id: networkAdminRuleSequence,
+        action,
+        entity_type: entityType,
+        entity_id: entityId,
+        target_id: targetId,
+        conflict_key: conflictKey,
+        reason,
+        actor_user_id: adminUser.id,
+        active: true,
+        created_at: fixtures.FIXTURE_NOW,
+        updated_at: fixtures.FIXTURE_NOW,
+      }
+      networkAdminRuleState.unshift(created)
+      sendJson(response, { ...created }, 201)
+      return
+    }
+
+    const curationDeleteMatch = /^\/curation\/([^/]+)$/.exec(subpath)
+    if (curationDeleteMatch && method === 'DELETE') {
+      if (!hasValidFixtureCsrf(request)) {
+        sendError(response, 403, 'forbidden', 'CSRF token missing or invalid')
+        return
+      }
+      const rawId = decodeURIComponent(curationDeleteMatch[1])
+      if (!/^[1-9]\d*$/.test(rawId)) {
+        sendError(response, 400, 'bad_request', 'curation id must be positive')
+        return
+      }
+      const id = Number(rawId)
+      const rule = networkAdminRuleState.find(
+        (item) => item.id === id && item.active,
+      )
+      if (!rule) {
+        sendError(response, 404, 'not_found', 'curation rule not found')
+        return
+      }
+      rule.active = false
+      rule.updated_at = fixtures.FIXTURE_NOW
+      sendJson(response, { ...rule })
+      return
+    }
+
+    if (subpath === '/export' && method === 'GET') {
+      const rawDataset = (url.searchParams.get('dataset') ?? '').trim()
+      if (!NETWORK_ADMIN_EXPORT_DATASETS.includes(rawDataset)) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          `dataset must be one of ${NETWORK_ADMIN_EXPORT_DATASETS.join(', ')}`,
+        )
+        return
+      }
+      const rawFormat = (url.searchParams.get('format') ?? '').trim()
+      if (!NETWORK_ADMIN_EXPORT_FORMATS.includes(rawFormat)) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          `format must be one of ${NETWORK_ADMIN_EXPORT_FORMATS.join(', ')}`,
+        )
+        return
+      }
+      const source = parseNetworkAdminSource(normalizedParam(url, 'source'))
+      if (source.error) {
+        sendError(response, 400, 'bad_request', source.error)
+        return
+      }
+      const country = parseNetworkAdminCountry(
+        normalizedParam(url, 'country'),
+      )
+      if (country.error) {
+        sendError(response, 400, 'bad_request', country.error)
+        return
+      }
+      if (rawDataset === 'coverage' && rawFormat === 'csv') {
+        sendError(
+          response,
+          400,
+          'export_too_large',
+          'export exceeds 100000 rows',
+        )
+        return
+      }
+      const body = fixtures.networkAdminExportBody(
+        rawDataset,
+        rawFormat,
+        country.value,
+        source.value,
+      )
+      const extension = rawFormat === 'csv' ? 'csv' : 'geojson'
+      const filenameDate = fixtures.FIXTURE_DATE.replaceAll('-', '')
+      const filename = `rf-network-${rawDataset}-${filenameDate}.${extension}`
+      const meta = fixtures.networkAdminExportMeta
+      const sources = fixtures
+        .networkAdminExportSourceKeysFor(source.value)
+        .join(',')
+      response.writeHead(200, {
+        'Content-Type':
+          rawFormat === 'csv'
+            ? 'text/csv; charset=utf-8'
+            : 'application/geo+json',
+        'Content-Disposition': `attachment; filename="${filename}"`,
+        'Content-Length': Buffer.byteLength(body),
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'X-RF-Network-License': asciiNetworkHeader(meta.license),
+        'X-RF-Network-Attribution': asciiNetworkHeader(meta.attribution),
+        'X-RF-Network-Sources': asciiNetworkHeader(sources),
+        'X-RF-Network-Terms-Url': asciiNetworkHeader(meta.terms_url),
+      })
+      response.end(body)
+      return
+    }
   }
 
   // --- Admin --------------------------------------------------------------
@@ -3928,6 +7585,65 @@ async function handleApi(request, response, url) {
   }
 }
 
+// Mirror production nginx's gzip behaviour so Lighthouse measures the same
+// transfer sizes as the deployed SPA instead of uncompressed development
+// chunks. Compression is negotiated only when the client advertises gzip.
+const GZIP_MIN_BYTES = 1024
+const GZIP_EXTENSIONS = new Set([
+  '.css',
+  '.html',
+  '.js',
+  '.json',
+  '.map',
+  '.mjs',
+  '.svg',
+  '.txt',
+  '.webmanifest',
+  '.xml',
+])
+
+function acceptsGzip(request) {
+  const header = request?.headers?.['accept-encoding']
+  if (typeof header !== 'string' || header.trim() === '') {
+    return false
+  }
+  return header.split(',').some((entry) => {
+    const [coding, ...params] = entry
+      .trim()
+      .toLowerCase()
+      .split(';')
+      .map((part) => part.trim())
+    if (coding !== 'gzip' && coding !== '*') {
+      return false
+    }
+    const quality = params.find((part) => part.startsWith('q='))
+    return quality === undefined || Number(quality.slice(2)) > 0
+  })
+}
+
+function sendStaticBody(response, request, headers, body, filePath) {
+  const compressible =
+    GZIP_EXTENSIONS.has(extname(filePath).toLowerCase()) &&
+    body.length >= GZIP_MIN_BYTES
+  if (compressible && acceptsGzip(request)) {
+    const compressed = gzipSync(body, { level: 6 })
+    response.writeHead(200, {
+      ...headers,
+      'Content-Encoding': 'gzip',
+      'Content-Length': compressed.length,
+      Vary: 'Accept-Encoding',
+    })
+    response.end(request.method === 'HEAD' ? undefined : compressed)
+    return
+  }
+  response.writeHead(200, {
+    ...headers,
+    'Content-Length': body.length,
+    ...(compressible ? { Vary: 'Accept-Encoding' } : {}),
+  })
+  response.end(request.method === 'HEAD' ? undefined : body)
+}
+
 function serveStatic(response, pathname, request) {
   if (!existsSync(DIST_DIR)) {
     sendError(
@@ -3983,15 +7699,22 @@ function serveStatic(response, pathname, request) {
     )};window.__RF_MAP_STYLE_DARK_URL__=${JSON.stringify(
       `${origin}/__fixtures/map-style-dark.json`,
     )};</script>`
-    const body = html.includes('</head>')
-      ? html.replace('</head>', `${runtimeConfig}</head>`)
-      : `${runtimeConfig}${html}`
-    response.writeHead(200, {
-      'Content-Type': 'text/html; charset=utf-8',
-      'Content-Length': Buffer.byteLength(body),
-      'Cache-Control': 'no-store',
-    })
-    response.end(request.method === 'HEAD' ? undefined : body)
+    const body = Buffer.from(
+      html.includes('</head>')
+        ? html.replace('</head>', `${runtimeConfig}</head>`)
+        : `${runtimeConfig}${html}`,
+      'utf8',
+    )
+    sendStaticBody(
+      response,
+      request,
+      {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+      },
+      body,
+      filePath,
+    )
     return
   }
 
@@ -4001,12 +7724,7 @@ function serveStatic(response, pathname, request) {
     'Cache-Control': ext === '.html' ? 'no-store' : 'public, max-age=0',
   }
 
-  response.writeHead(200, headers)
-  if (request.method === 'HEAD') {
-    response.end()
-    return
-  }
-  createReadStream(filePath).pipe(response)
+  sendStaticBody(response, request, headers, readFileSync(filePath), filePath)
 }
 
 const server = createServer(async (request, response) => {
@@ -4049,6 +7767,24 @@ const server = createServer(async (request, response) => {
 
   if (pathname === '/__fixtures/watchdogs/reset' && request.method === 'POST') {
     resetWatchdogFixtureState()
+    sendNoContent(response)
+    return
+  }
+
+  if (
+    pathname === '/__fixtures/network-admin/reset' &&
+    request.method === 'POST'
+  ) {
+    resetNetworkAdminFixtureState()
+    sendNoContent(response)
+    return
+  }
+
+  if (
+    pathname === '/__fixtures/network-watchlist/reset' &&
+    request.method === 'POST'
+  ) {
+    resetNetworkWatchlistFixtureState()
     sendNoContent(response)
     return
   }

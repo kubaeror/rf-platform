@@ -15,6 +15,9 @@ use chrono::{DateTime, Utc};
 use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
 
+use super::network_curation::{
+    approximate_clause, resolve_public_id, resolved_target_sql, visible_clause,
+};
 use super::{like_pattern, query_error};
 use crate::db::stations::{Bbox, Pagination};
 use crate::error::ApiError;
@@ -235,40 +238,56 @@ pub struct OperatorFilters {
 
 /// Matching between a gated active operator `op` and a gated active city `c`:
 /// direct ownership of a facility/IXP, a facility presence relation, or an
-/// active IXP membership. Every relation and endpoint is source-gated.
-const CITY_OPERATOR_LINKED: &str = "\
-(
+/// active IXP membership. Every relation and endpoint is source-gated, uses
+/// curated visibility and resolves merged city/operator source ids to targets.
+fn city_operator_linked_sql() -> String {
+    format!(
+        "(
     EXISTS (
         SELECT 1 FROM network_facilities cf
         JOIN source_catalog cfsc ON cfsc.key = cf.source_key
-            AND cfsc.enabled AND cfsc.license_status = 'approved'
-        WHERE cf.city_id = c.id AND cf.active AND cf.operator_id = op.id
+            AND cfsc.enabled AND cfsc.license_status = 'approved' AND (NOT cfsc.consent_required OR (cfsc.consent_reference IS NOT NULL AND btrim(cfsc.consent_reference) <> '' AND cfsc.consent_date IS NOT NULL))
+        WHERE {cf_city_resolved} = c.id AND cf.active AND {cf_visible}
+          AND {cf_operator_resolved} = op.id
     )
     OR EXISTS (
         SELECT 1 FROM network_facility_operators cfo
         JOIN source_catalog cfosc ON cfosc.key = cfo.source_key
-            AND cfosc.enabled AND cfosc.license_status = 'approved'
+            AND cfosc.enabled AND cfosc.license_status = 'approved' AND (NOT cfosc.consent_required OR (cfosc.consent_reference IS NOT NULL AND btrim(cfosc.consent_reference) <> '' AND cfosc.consent_date IS NOT NULL))
         JOIN network_facilities cf ON cf.id = cfo.facility_id AND cf.active
         JOIN source_catalog cfsc ON cfsc.key = cf.source_key
-            AND cfsc.enabled AND cfsc.license_status = 'approved'
-        WHERE cfo.operator_id = op.id AND cfo.active AND cf.city_id = c.id
+            AND cfsc.enabled AND cfsc.license_status = 'approved' AND (NOT cfsc.consent_required OR (cfsc.consent_reference IS NOT NULL AND btrim(cfsc.consent_reference) <> '' AND cfsc.consent_date IS NOT NULL))
+        WHERE {cfo_operator_resolved} = op.id AND cfo.active
+          AND {cf_city_resolved} = c.id AND {cf_visible}
     )
     OR EXISTS (
         SELECT 1 FROM network_ixps cix
         JOIN source_catalog cixsc ON cixsc.key = cix.source_key
-            AND cixsc.enabled AND cixsc.license_status = 'approved'
-        WHERE cix.city_id = c.id AND cix.active AND cix.operator_id = op.id
+            AND cixsc.enabled AND cixsc.license_status = 'approved' AND (NOT cixsc.consent_required OR (cixsc.consent_reference IS NOT NULL AND btrim(cixsc.consent_reference) <> '' AND cixsc.consent_date IS NOT NULL))
+        WHERE {cix_city_resolved} = c.id AND cix.active AND {cix_visible}
+          AND {cix_operator_resolved} = op.id
     )
     OR EXISTS (
         SELECT 1 FROM network_ixp_members cim
         JOIN source_catalog cimsc ON cimsc.key = cim.source_key
-            AND cimsc.enabled AND cimsc.license_status = 'approved'
+            AND cimsc.enabled AND cimsc.license_status = 'approved' AND (NOT cimsc.consent_required OR (cimsc.consent_reference IS NOT NULL AND btrim(cimsc.consent_reference) <> '' AND cimsc.consent_date IS NOT NULL))
         JOIN network_ixps cix ON cix.id = cim.ixp_id AND cix.active
         JOIN source_catalog cixsc ON cixsc.key = cix.source_key
-            AND cixsc.enabled AND cixsc.license_status = 'approved'
-        WHERE cim.operator_id = op.id AND cim.active AND cix.city_id = c.id
+            AND cixsc.enabled AND cixsc.license_status = 'approved' AND (NOT cixsc.consent_required OR (cixsc.consent_reference IS NOT NULL AND btrim(cixsc.consent_reference) <> '' AND cixsc.consent_date IS NOT NULL))
+        WHERE {cim_operator_resolved} = op.id AND cim.active
+          AND {cix_city_resolved} = c.id AND {cix_visible}
     )
-)";
+)",
+        cf_city_resolved = resolved_target_sql("CITY", "cf.city_id"),
+        cf_visible = visible_clause("FACILITY", "cf.id"),
+        cf_operator_resolved = resolved_target_sql("OPERATOR", "cf.operator_id"),
+        cfo_operator_resolved = resolved_target_sql("OPERATOR", "cfo.operator_id"),
+        cix_city_resolved = resolved_target_sql("CITY", "cix.city_id"),
+        cix_visible = visible_clause("IXP", "cix.id"),
+        cix_operator_resolved = resolved_target_sql("OPERATOR", "cix.operator_id"),
+        cim_operator_resolved = resolved_target_sql("OPERATOR", "cim.operator_id"),
+    )
+}
 
 const SOURCE_LIST_SQL: &str = "\
     SELECT s.key, s.name, s.category, s.license, s.attribution, s.terms_url,
@@ -280,6 +299,32 @@ const SOURCE_LIST_SQL: &str = "\
                   secs => COALESCE(s.stale_after_secs, 86400)::double precision
                 ) AS stale,
            (
+               (
+                   NOT s.consent_required
+                   OR (
+                       s.consent_reference IS NOT NULL
+                       AND btrim(s.consent_reference) <> ''
+                       AND s.consent_date IS NOT NULL
+                   )
+               )
+               AND (
+                   s.key <> 'IODA'
+                   OR (
+                       s.consent_reference IS NOT NULL
+                       AND btrim(s.consent_reference) <> ''
+                       AND s.consent_date IS NOT NULL
+                   )
+               )
+               AND (
+                   s.key <> 'IXP_TRAFFIC_OPTIONAL'
+                   OR (
+                       s.consent_reference IS NOT NULL
+                       AND btrim(s.consent_reference) <> ''
+                       AND s.consent_date IS NOT NULL
+                   )
+               )
+           ) AS consent_ok,
+           (
                (SELECT count(*) FROM network_cities t
                 WHERE t.source_key = s.key AND t.active)
              + (SELECT count(*) FROM network_city_boundaries t
@@ -290,13 +335,43 @@ const SOURCE_LIST_SQL: &str = "\
                 WHERE t.source_key = s.key AND t.active)
              + (SELECT count(*) FROM network_operators t
                 WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_routes t
+                WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_landing_points t
+                WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_country_bandwidth t
+                WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_performance_samples t
+                WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_asns t
+                WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_prefixes t
+                WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_peering_edges t
+                WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_routing_observations t
+                WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_outage_events t
+                WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_network_metrics t
+                WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_ixp_traffic_samples t
+                WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_coverage_units t
+                WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_coverage_stats t
+                WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_facility_energy t
+                WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_facility_context t
+                WHERE t.source_key = s.key AND t.active)
              + CASE WHEN s.key = 'OSM' THEN
                    (SELECT count(*) FROM external_sites t WHERE t.source = 'OSM')
                ELSE 0 END
            ) AS record_count
     FROM source_catalog s
     LEFT JOIN source_freshness f ON f.source_key = s.key
-    WHERE s.category = 'NETWORK_INFRA' OR s.key = 'OSM'
+    WHERE s.category = 'NETWORK_INFRA' OR s.key IN ('OSM', 'EMODNET_HA')
     ORDER BY s.key";
 
 #[derive(Debug, sqlx::FromRow)]
@@ -313,13 +388,16 @@ struct SourceRow {
     data_freshness: String,
     last_success_at: Option<DateTime<Utc>>,
     stale: bool,
+    consent_ok: bool,
     record_count: i64,
 }
 
 impl From<SourceRow> for NetworkSource {
     fn from(row: SourceRow) -> Self {
-        let data_available =
-            row.enabled && row.license_status == "approved" && row.record_count > 0;
+        let data_available = row.enabled
+            && row.license_status == "approved"
+            && row.consent_ok
+            && row.record_count > 0;
         Self {
             key: row.key,
             name: row.name,
@@ -363,72 +441,92 @@ pub async fn list_sources(pool: &PgPool) -> Result<NetworkSourcesResponse, ApiEr
 const CITY_FROM: &str = "\
     FROM network_cities c
     JOIN source_catalog sc ON sc.key = c.source_key
-     AND sc.enabled AND sc.license_status = 'approved'";
+     AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))";
 
 fn city_select_columns() -> String {
+    let approx = approximate_clause("CITY", "c.id");
+    let facility_visible = visible_clause("FACILITY", "f.id");
+    let ixp_visible = visible_clause("IXP", "ix.id");
+    let operator_visible = visible_clause("OPERATOR", "op.id");
+    let facility_source_visible = visible_clause("FACILITY", "f.id");
+    let ixp_source_visible = visible_clause("IXP", "ix.id");
+    let operator_source_visible = visible_clause("OPERATOR", "op.id");
+    let city_operator_linked = city_operator_linked_sql();
     format!(
         "SELECT c.id, c.city_key, c.name, c.country_code::text AS country_code,
-                ST_Y(c.location::geometry)::float8 AS lat,
-                ST_X(c.location::geometry)::float8 AS lon,
+                CASE WHEN {approx} THEN NULL::float8
+                     ELSE ST_Y(c.location::geometry)::float8 END AS lat,
+                CASE WHEN {approx} THEN NULL::float8
+                     ELSE ST_X(c.location::geometry)::float8 END AS lon,
                 c.population, c.population_year, c.timezone, c.active,
                 (SELECT count(*) FROM network_facilities f
                  JOIN source_catalog fsc ON fsc.key = f.source_key
-                  AND fsc.enabled AND fsc.license_status = 'approved'
-                 WHERE f.city_id = c.id AND f.active) AS facility_count,
+                  AND fsc.enabled AND fsc.license_status = 'approved' AND (NOT fsc.consent_required OR (fsc.consent_reference IS NOT NULL AND btrim(fsc.consent_reference) <> '' AND fsc.consent_date IS NOT NULL))
+                 WHERE {f_city_resolved} = c.id AND f.active AND {facility_visible}) AS facility_count,
                 (SELECT count(*) FROM network_ixps ix
                  JOIN source_catalog isc ON isc.key = ix.source_key
-                  AND isc.enabled AND isc.license_status = 'approved'
-                 WHERE ix.city_id = c.id AND ix.active) AS ixp_count,
+                  AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
+                 WHERE {ix_city_resolved} = c.id AND ix.active AND {ixp_visible}) AS ixp_count,
                 (SELECT count(*) FROM network_city_boundaries b
                  JOIN source_catalog bsc ON bsc.key = b.source_key
-                  AND bsc.enabled AND bsc.license_status = 'approved'
-                 WHERE b.city_id = c.id AND b.active) AS boundary_count,
+                  AND bsc.enabled AND bsc.license_status = 'approved' AND (NOT bsc.consent_required OR (bsc.consent_reference IS NOT NULL AND btrim(bsc.consent_reference) <> '' AND bsc.consent_date IS NOT NULL))
+                 WHERE {b_city_resolved} = c.id AND b.active) AS boundary_count,
                 (SELECT count(DISTINCT op.id) FROM network_operators op
                  JOIN source_catalog osc ON osc.key = op.source_key
-                  AND osc.enabled AND osc.license_status = 'approved'
-                 WHERE op.active AND {CITY_OPERATOR_LINKED}) AS operator_count,
+                  AND osc.enabled AND osc.license_status = 'approved' AND (NOT osc.consent_required OR (osc.consent_reference IS NOT NULL AND btrim(osc.consent_reference) <> '' AND osc.consent_date IS NOT NULL))
+                 WHERE op.active AND {operator_visible} AND {city_operator_linked}) AS operator_count,
                 (SELECT COALESCE(SUM(m.declared_speed_mbps), 0)::bigint
                  FROM network_ixps ix
                  JOIN source_catalog isc ON isc.key = ix.source_key
-                  AND isc.enabled AND isc.license_status = 'approved'
+                  AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
                  JOIN network_ixp_members m ON m.ixp_id = ix.id AND m.active
                  JOIN source_catalog msc ON msc.key = m.source_key
-                  AND msc.enabled AND msc.license_status = 'approved'
-                 WHERE ix.city_id = c.id AND ix.active) AS declared_ixp_speed_mbps,
+                  AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
+                 WHERE {ix_city_resolved} = c.id AND ix.active AND {ixp_visible}) AS declared_ixp_speed_mbps,
                 (SELECT COALESCE(SUM(m.port_count), 0)::bigint
                  FROM network_ixps ix
                  JOIN source_catalog isc ON isc.key = ix.source_key
-                  AND isc.enabled AND isc.license_status = 'approved'
+                  AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
                  JOIN network_ixp_members m ON m.ixp_id = ix.id AND m.active
                  JOIN source_catalog msc ON msc.key = m.source_key
-                  AND msc.enabled AND msc.license_status = 'approved'
-                 WHERE ix.city_id = c.id AND ix.active) AS declared_ixp_port_count,
+                  AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
+                 WHERE {ix_city_resolved} = c.id AND ix.active AND {ixp_visible}) AS declared_ixp_port_count,
                 ARRAY(
                     SELECT sk FROM (
                         SELECT c.source_key AS sk
                         UNION
                         SELECT b.source_key FROM network_city_boundaries b
                         JOIN source_catalog bsc ON bsc.key = b.source_key
-                         AND bsc.enabled AND bsc.license_status = 'approved'
-                        WHERE b.city_id = c.id AND b.active
+                         AND bsc.enabled AND bsc.license_status = 'approved' AND (NOT bsc.consent_required OR (bsc.consent_reference IS NOT NULL AND btrim(bsc.consent_reference) <> '' AND bsc.consent_date IS NOT NULL))
+                        WHERE {b_city_resolved} = c.id AND b.active
                         UNION
                         SELECT f.source_key FROM network_facilities f
                         JOIN source_catalog fsc ON fsc.key = f.source_key
-                         AND fsc.enabled AND fsc.license_status = 'approved'
-                        WHERE f.city_id = c.id AND f.active
+                         AND fsc.enabled AND fsc.license_status = 'approved' AND (NOT fsc.consent_required OR (fsc.consent_reference IS NOT NULL AND btrim(fsc.consent_reference) <> '' AND fsc.consent_date IS NOT NULL))
+                        WHERE {f_city_resolved} = c.id AND f.active AND {facility_source_visible}
                         UNION
                         SELECT ix.source_key FROM network_ixps ix
                         JOIN source_catalog isc ON isc.key = ix.source_key
-                         AND isc.enabled AND isc.license_status = 'approved'
-                        WHERE ix.city_id = c.id AND ix.active
+                         AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
+                        WHERE {ix_city_resolved} = c.id AND ix.active AND {ixp_source_visible}
                         UNION
                         SELECT op.source_key FROM network_operators op
                         JOIN source_catalog osc ON osc.key = op.source_key
-                         AND osc.enabled AND osc.license_status = 'approved'
-                        WHERE op.active AND {CITY_OPERATOR_LINKED}
+                         AND osc.enabled AND osc.license_status = 'approved' AND (NOT osc.consent_required OR (osc.consent_reference IS NOT NULL AND btrim(osc.consent_reference) <> '' AND osc.consent_date IS NOT NULL))
+                        WHERE op.active AND {operator_source_visible} AND {city_operator_linked}
                     ) source_union
                     ORDER BY sk
-                ) AS sources"
+                ) AS sources",
+        f_city_resolved = resolved_target_sql("CITY", "f.city_id"),
+        ix_city_resolved = resolved_target_sql("CITY", "ix.city_id"),
+        b_city_resolved = resolved_target_sql("CITY", "b.city_id"),
+        facility_visible = facility_visible,
+        ixp_visible = ixp_visible,
+        operator_visible = operator_visible,
+        facility_source_visible = facility_source_visible,
+        ixp_source_visible = ixp_source_visible,
+        operator_source_visible = operator_source_visible,
+        city_operator_linked = city_operator_linked,
     )
 }
 
@@ -438,8 +536,8 @@ struct CityRow {
     city_key: String,
     name: String,
     country_code: String,
-    lat: f64,
-    lon: f64,
+    lat: Option<f64>,
+    lon: Option<f64>,
     population: Option<i32>,
     population_year: Option<i16>,
     timezone: Option<String>,
@@ -478,7 +576,8 @@ impl From<CityRow> for NetworkCitySummary {
 }
 
 fn push_city_filters(query: &mut QueryBuilder<Postgres>, filters: &CityFilters) {
-    query.push(" WHERE c.active");
+    query.push(" WHERE c.active AND ");
+    query.push(visible_clause("CITY", "c.id"));
 
     if let Some(country) = filters.country.as_deref() {
         query.push(" AND c.country_code::text = ");
@@ -492,6 +591,8 @@ fn push_city_filters(query: &mut QueryBuilder<Postgres>, filters: &CityFilters) 
     }
 
     if let Some(bbox) = filters.bbox {
+        query.push(" AND NOT ");
+        query.push(approximate_clause("CITY", "c.id"));
         query.push(" AND ST_Intersects(c.location::geometry, ST_MakeEnvelope(");
         query.push_bind(bbox.min_lon);
         query.push(", ");
@@ -505,54 +606,66 @@ fn push_city_filters(query: &mut QueryBuilder<Postgres>, filters: &CityFilters) 
 
     match filters.has_facilities {
         Some(true) => {
-            query.push(
+            let sql = format!(
                 " AND EXISTS (SELECT 1 FROM network_facilities hf
                    JOIN source_catalog hfsc ON hfsc.key = hf.source_key
-                    AND hfsc.enabled AND hfsc.license_status = 'approved'
-                   WHERE hf.city_id = c.id AND hf.active)",
+                    AND hfsc.enabled AND hfsc.license_status = 'approved' AND (NOT hfsc.consent_required OR (hfsc.consent_reference IS NOT NULL AND btrim(hfsc.consent_reference) <> '' AND hfsc.consent_date IS NOT NULL))
+                   WHERE {} = c.id AND hf.active AND {})",
+                resolved_target_sql("CITY", "hf.city_id"),
+                visible_clause("FACILITY", "hf.id"),
             );
+            query.push(sql);
         }
         Some(false) => {
-            query.push(
+            let sql = format!(
                 " AND NOT EXISTS (SELECT 1 FROM network_facilities hf
                    JOIN source_catalog hfsc ON hfsc.key = hf.source_key
-                    AND hfsc.enabled AND hfsc.license_status = 'approved'
-                   WHERE hf.city_id = c.id AND hf.active)",
+                    AND hfsc.enabled AND hfsc.license_status = 'approved' AND (NOT hfsc.consent_required OR (hfsc.consent_reference IS NOT NULL AND btrim(hfsc.consent_reference) <> '' AND hfsc.consent_date IS NOT NULL))
+                   WHERE {} = c.id AND hf.active AND {})",
+                resolved_target_sql("CITY", "hf.city_id"),
+                visible_clause("FACILITY", "hf.id"),
             );
+            query.push(sql);
         }
         None => {}
     }
 
     match filters.has_ixps {
         Some(true) => {
-            query.push(
+            let sql = format!(
                 " AND EXISTS (SELECT 1 FROM network_ixps hix
                    JOIN source_catalog hixsc ON hixsc.key = hix.source_key
-                    AND hixsc.enabled AND hixsc.license_status = 'approved'
-                   WHERE hix.city_id = c.id AND hix.active)",
+                    AND hixsc.enabled AND hixsc.license_status = 'approved' AND (NOT hixsc.consent_required OR (hixsc.consent_reference IS NOT NULL AND btrim(hixsc.consent_reference) <> '' AND hixsc.consent_date IS NOT NULL))
+                   WHERE {} = c.id AND hix.active AND {})",
+                resolved_target_sql("CITY", "hix.city_id"),
+                visible_clause("IXP", "hix.id"),
             );
+            query.push(sql);
         }
         Some(false) => {
-            query.push(
+            let sql = format!(
                 " AND NOT EXISTS (SELECT 1 FROM network_ixps hix
                    JOIN source_catalog hixsc ON hixsc.key = hix.source_key
-                    AND hixsc.enabled AND hixsc.license_status = 'approved'
-                   WHERE hix.city_id = c.id AND hix.active)",
+                    AND hixsc.enabled AND hixsc.license_status = 'approved' AND (NOT hixsc.consent_required OR (hixsc.consent_reference IS NOT NULL AND btrim(hixsc.consent_reference) <> '' AND hixsc.consent_date IS NOT NULL))
+                   WHERE {} = c.id AND hix.active AND {})",
+                resolved_target_sql("CITY", "hix.city_id"),
+                visible_clause("IXP", "hix.id"),
             );
+            query.push(sql);
         }
         None => {}
     }
 
     if let Some(operator) = filters.operator.as_deref() {
         let pattern = like_pattern(&operator.to_lowercase());
-        query.push(
+        let linked = city_operator_linked_sql();
+        query.push(format!(
             " AND EXISTS (SELECT 1 FROM network_operators op
             JOIN source_catalog osc ON osc.key = op.source_key
-             AND osc.enabled AND osc.license_status = 'approved'
-            WHERE op.active AND ",
-        );
-        query.push(CITY_OPERATOR_LINKED);
-        query.push(" AND op.normalized_name ILIKE ");
+             AND osc.enabled AND osc.license_status = 'approved' AND (NOT osc.consent_required OR (osc.consent_reference IS NOT NULL AND btrim(osc.consent_reference) <> '' AND osc.consent_date IS NOT NULL))
+            WHERE op.active AND {} AND {linked} AND op.normalized_name ILIKE ",
+            visible_clause("OPERATOR", "op.id")
+        ));
         query.push_bind(pattern);
         query.push(" ESCAPE '\\')");
     }
@@ -563,17 +676,17 @@ fn push_city_filters(query: &mut QueryBuilder<Postgres>, filters: &CityFilters) 
     }
 
     if let Some(traffic_class) = filters.traffic_class.as_deref() {
-        query.push(
+        let linked = city_operator_linked_sql();
+        query.push(format!(
             " AND EXISTS (SELECT 1 FROM network_operators op
             JOIN source_catalog osc ON osc.key = op.source_key
-             AND osc.enabled AND osc.license_status = 'approved'
-            WHERE op.active AND op.operator_type = 'NETWORK'
+             AND osc.enabled AND osc.license_status = 'approved' AND (NOT osc.consent_required OR (osc.consent_reference IS NOT NULL AND btrim(osc.consent_reference) <> '' AND osc.consent_date IS NOT NULL))
+            WHERE op.active AND {} AND op.operator_type = 'NETWORK'
               AND op.info_traffic = ",
-        );
+            visible_clause("OPERATOR", "op.id")
+        ));
         query.push_bind(traffic_class);
-        query.push(" AND ");
-        query.push(CITY_OPERATOR_LINKED);
-        query.push(")");
+        query.push(format!(" AND {linked})"));
     }
 }
 
@@ -632,10 +745,15 @@ pub async fn list_cities(
 
 /// One gated active city summary, or `None` for missing/inactive/gated cities.
 pub async fn get_city(pool: &PgPool, id: i64) -> Result<Option<NetworkCitySummary>, ApiError> {
+    let Some(id) = resolve_public_id(pool, "CITY", id).await? else {
+        return Ok(None);
+    };
     let mut query = QueryBuilder::<Postgres>::new(city_select_columns());
     query.push(" ");
     query.push(CITY_FROM);
-    query.push(" WHERE c.active AND c.id = ");
+    query.push(" WHERE c.active AND ");
+    query.push(visible_clause("CITY", "c.id"));
+    query.push(" AND c.id = ");
     query.push_bind(id);
 
     let row = query
@@ -697,7 +815,7 @@ async fn city_boundaries(
                 b.population, b.area_km2::float8 AS area_km2, b.source_key
          FROM network_city_boundaries b
          JOIN source_catalog bsc ON bsc.key = b.source_key
-          AND bsc.enabled AND bsc.license_status = 'approved'
+          AND bsc.enabled AND bsc.license_status = 'approved' AND (NOT bsc.consent_required OR (bsc.consent_reference IS NOT NULL AND btrim(bsc.consent_reference) <> '' AND bsc.consent_date IS NOT NULL))
          WHERE b.city_id = $1 AND b.active
          ORDER BY b.name ASC, b.id ASC
          LIMIT 20",
@@ -720,24 +838,33 @@ async fn city_boundaries(
         .collect())
 }
 
-const FACILITY_FROM: &str = "\
+fn facility_from_sql() -> String {
+    let op_resolved = resolved_target_sql("OPERATOR", "f.operator_id");
+    let op_visible = visible_clause("OPERATOR", "op.id");
+    let city_resolved = resolved_target_sql("CITY", "f.city_id");
+    let city_visible = visible_clause("CITY", "c.id");
+    let ixp_visible = visible_clause("IXP", "ix.id");
+    format!(
+        "\
     FROM network_facilities f
     JOIN source_catalog sc ON sc.key = f.source_key
-     AND sc.enabled AND sc.license_status = 'approved'
+     AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
     LEFT JOIN LATERAL (
         SELECT op.name
         FROM network_operators op
         JOIN source_catalog osc ON osc.key = op.source_key
-         AND osc.enabled AND osc.license_status = 'approved'
-        WHERE op.id = f.operator_id AND op.active
+         AND osc.enabled AND osc.license_status = 'approved' AND (NOT osc.consent_required OR (osc.consent_reference IS NOT NULL AND btrim(osc.consent_reference) <> '' AND osc.consent_date IS NOT NULL))
+        WHERE op.id = {op_resolved} AND op.active
+          AND {op_visible}
         LIMIT 1
     ) op ON true
     LEFT JOIN LATERAL (
-        SELECT c.name
+        SELECT c.id, c.name
         FROM network_cities c
         JOIN source_catalog csc ON csc.key = c.source_key
-         AND csc.enabled AND csc.license_status = 'approved'
-        WHERE c.id = f.city_id AND c.active
+         AND csc.enabled AND csc.license_status = 'approved' AND (NOT csc.consent_required OR (csc.consent_reference IS NOT NULL AND btrim(csc.consent_reference) <> '' AND csc.consent_date IS NOT NULL))
+        WHERE c.id = {city_resolved} AND c.active
+          AND {city_visible}
         LIMIT 1
     ) c ON true
     LEFT JOIN LATERAL (
@@ -749,27 +876,47 @@ const FACILITY_FROM: &str = "\
                  AS declared_ixp_port_count
         FROM network_ixp_facilities ixf
         JOIN source_catalog ixfc ON ixfc.key = ixf.source_key
-         AND ixfc.enabled AND ixfc.license_status = 'approved'
+         AND ixfc.enabled AND ixfc.license_status = 'approved' AND (NOT ixfc.consent_required OR (ixfc.consent_reference IS NOT NULL AND btrim(ixfc.consent_reference) <> '' AND ixfc.consent_date IS NOT NULL))
         JOIN network_ixps ix ON ix.id = ixf.ixp_id AND ix.active
+         AND {ixp_visible}
         JOIN source_catalog isc ON isc.key = ix.source_key
-         AND isc.enabled AND isc.license_status = 'approved'
+         AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
         JOIN network_ixp_members m ON m.ixp_id = ix.id AND m.active
         JOIN source_catalog msc ON msc.key = m.source_key
-         AND msc.enabled AND msc.license_status = 'approved'
+         AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
         WHERE ixf.facility_id = f.id AND ixf.active
-    ) agg ON true";
+    ) agg ON true",
+        op_resolved = op_resolved,
+        op_visible = op_visible,
+        city_resolved = city_resolved,
+        city_visible = city_visible,
+        ixp_visible = ixp_visible,
+    )
+}
 
-const FACILITY_SELECT_COLUMNS: &str = "\
-    SELECT f.id, f.name, op.name AS operator_name, f.city_id,
-           COALESCE(c.name, f.city_name) AS city_name,
-           f.country_code::text AS country_code,
-           f.facility_type, f.status, f.location_precision,
-           ST_Y(f.location::geometry)::float8 AS lat,
-           ST_X(f.location::geometry)::float8 AS lon,
-           f.net_count, f.ix_count, f.carrier_count,
-           agg.declared_ixp_speed_mbps, agg.operational_ixp_speed_mbps,
-           agg.declared_ixp_port_count,
-           f.source_key, f.fetched_at";
+fn facility_select_columns() -> String {
+    let approx = approximate_clause("FACILITY", "f.id");
+    format!(
+        "SELECT f.id, f.name, op.name AS operator_name,
+                CASE WHEN f.city_id IS NULL THEN NULL ELSE c.id END AS city_id,
+                COALESCE(c.name, CASE WHEN f.city_id IS NULL THEN f.city_name ELSE NULL END) AS city_name,
+                f.country_code::text AS country_code,
+                f.facility_type, f.status,
+                CASE WHEN {approx} THEN
+                    CASE WHEN f.city_id IS NOT NULL
+                              OR (f.city_name IS NOT NULL AND btrim(f.city_name) <> '')
+                         THEN 'CITY' ELSE 'UNKNOWN' END
+                    ELSE f.location_precision END AS location_precision,
+                CASE WHEN {approx} THEN NULL::float8
+                     ELSE ST_Y(f.location::geometry)::float8 END AS lat,
+                CASE WHEN {approx} THEN NULL::float8
+                     ELSE ST_X(f.location::geometry)::float8 END AS lon,
+                f.net_count, f.ix_count, f.carrier_count,
+                agg.declared_ixp_speed_mbps, agg.operational_ixp_speed_mbps,
+                agg.declared_ixp_port_count,
+                f.source_key, f.fetched_at"
+    )
+}
 
 #[derive(Debug, sqlx::FromRow)]
 struct FacilityRow {
@@ -821,7 +968,8 @@ impl From<FacilityRow> for NetworkFacilitySummary {
 }
 
 fn push_facility_filters(query: &mut QueryBuilder<Postgres>, filters: &FacilityFilters) {
-    query.push(" WHERE f.active");
+    query.push(" WHERE f.active AND ");
+    query.push(visible_clause("FACILITY", "f.id"));
 
     if let Some(country) = filters.country.as_deref() {
         query.push(" AND f.country_code::text = ");
@@ -829,31 +977,35 @@ fn push_facility_filters(query: &mut QueryBuilder<Postgres>, filters: &FacilityF
     }
 
     if let Some(city_id) = filters.city_id {
-        query.push(" AND f.city_id = ");
+        query.push(" AND c.id = ");
         query.push_bind(city_id);
     }
 
     if let Some(operator) = filters.operator.as_deref() {
         let pattern = like_pattern(&operator.to_lowercase());
-        query.push(
+        let op_visible = visible_clause("OPERATOR", "fop.id");
+        let direct_op = resolved_target_sql("OPERATOR", "f.operator_id");
+        let member_op = resolved_target_sql("OPERATOR", "fof.operator_id");
+        query.push(format!(
             " AND (EXISTS (SELECT 1 FROM network_operators fop
                JOIN source_catalog fopsc ON fopsc.key = fop.source_key
-                AND fopsc.enabled AND fopsc.license_status = 'approved'
-               WHERE fop.id = f.operator_id AND fop.active
-                 AND fop.normalized_name ILIKE ",
-        );
+                AND fopsc.enabled AND fopsc.license_status = 'approved' AND (NOT fopsc.consent_required OR (fopsc.consent_reference IS NOT NULL AND btrim(fopsc.consent_reference) <> '' AND fopsc.consent_date IS NOT NULL))
+               WHERE fop.id = {direct_op} AND fop.active AND {op_visible}
+                 AND fop.normalized_name ILIKE "
+        ));
         query.push_bind(pattern.clone());
-        query.push(
+        query.push(format!(
             " ESCAPE '\\') OR EXISTS (
                SELECT 1 FROM network_facility_operators fof
                JOIN source_catalog fofsc ON fofsc.key = fof.source_key
-                AND fofsc.enabled AND fofsc.license_status = 'approved'
-               JOIN network_operators fop ON fop.id = fof.operator_id AND fop.active
+                AND fofsc.enabled AND fofsc.license_status = 'approved' AND (NOT fofsc.consent_required OR (fofsc.consent_reference IS NOT NULL AND btrim(fofsc.consent_reference) <> '' AND fofsc.consent_date IS NOT NULL))
+               JOIN network_operators fop ON fop.id = {member_op} AND fop.active
                JOIN source_catalog fopsc ON fopsc.key = fop.source_key
-                AND fopsc.enabled AND fopsc.license_status = 'approved'
+                AND fopsc.enabled AND fopsc.license_status = 'approved' AND (NOT fopsc.consent_required OR (fopsc.consent_reference IS NOT NULL AND btrim(fopsc.consent_reference) <> '' AND fopsc.consent_date IS NOT NULL))
                WHERE fof.facility_id = f.id AND fof.active
-                 AND fop.normalized_name ILIKE ",
-        );
+                 AND {op_visible}
+                 AND fop.normalized_name ILIKE "
+        ));
         query.push_bind(pattern);
         query.push(" ESCAPE '\\'))");
     }
@@ -874,6 +1026,8 @@ fn push_facility_filters(query: &mut QueryBuilder<Postgres>, filters: &FacilityF
     }
 
     if let Some(bbox) = filters.bbox {
+        query.push(" AND NOT ");
+        query.push(approximate_clause("FACILITY", "f.id"));
         query.push(
             " AND f.location IS NOT NULL AND ST_Intersects(f.location::geometry, ST_MakeEnvelope(",
         );
@@ -890,7 +1044,9 @@ fn push_facility_filters(query: &mut QueryBuilder<Postgres>, filters: &FacilityF
     if let Some(pattern) = filters.q.as_deref().map(like_pattern) {
         query.push(" AND (f.name ILIKE ");
         query.push_bind(pattern.clone());
-        query.push(" ESCAPE '\\' OR COALESCE(c.name, f.city_name, '') ILIKE ");
+        query.push(
+            " ESCAPE '\\' OR COALESCE(c.name, CASE WHEN f.city_id IS NULL THEN f.city_name ELSE '' END) ILIKE ",
+        );
         query.push_bind(pattern);
         query.push(" ESCAPE '\\')");
     }
@@ -903,9 +1059,9 @@ pub async fn list_facilities(
     filters: &FacilityFilters,
     page: Pagination,
 ) -> Result<Page<NetworkFacilitySummary>, ApiError> {
-    let mut query = QueryBuilder::<Postgres>::new(FACILITY_SELECT_COLUMNS);
+    let mut query = QueryBuilder::<Postgres>::new(facility_select_columns());
     query.push(" ");
-    query.push(FACILITY_FROM);
+    query.push(facility_from_sql());
     push_facility_filters(&mut query, filters);
     query.push(" ORDER BY f.name ASC, f.id ASC LIMIT ");
     query.push_bind(page.limit);
@@ -926,7 +1082,7 @@ pub async fn list_facilities(
         })?;
 
     let mut count = QueryBuilder::<Postgres>::new("SELECT count(*) ");
-    count.push(FACILITY_FROM);
+    count.push(facility_from_sql());
     push_facility_filters(&mut count, filters);
     let total = count
         .build_query_scalar::<i64>()
@@ -949,38 +1105,101 @@ pub async fn list_facilities(
     })
 }
 
-const IXP_SELECT_COLUMNS: &str = "\
-    SELECT ix.id, ix.name, op.name AS operator_name, ix.city_id,
-           COALESCE(c.name, ix.city_name) AS city_name,
-           ix.country_code::text AS country_code, ix.status,
-           CASE WHEN ix.location IS NULL AND c.location IS NOT NULL
-                THEN 'CITY' ELSE ix.location_precision END AS location_precision,
-           ST_Y(COALESCE(ix.location, c.location)::geometry)::float8 AS lat,
-           ST_X(COALESCE(ix.location, c.location)::geometry)::float8 AS lon,
-           ix.net_count, ix.fac_count,
-           agg.declared_speed_mbps, agg.operational_speed_mbps,
-           agg.declared_port_count, agg.operational_port_count,
-           agg.rs_peer_port_count,
-           ix.source_key, ix.fetched_at";
+/// Loads one gated active facility summary (approved+enabled+consented source)
+/// or `None` when missing/inactive/gated. Used by the facility detail API.
+pub(crate) async fn get_facility_summary(
+    pool: &PgPool,
+    id: i64,
+) -> Result<Option<NetworkFacilitySummary>, ApiError> {
+    let Some(id) = resolve_public_id(pool, "FACILITY", id).await? else {
+        return Ok(None);
+    };
+    let mut query = QueryBuilder::<Postgres>::new(facility_select_columns());
+    query.push(" ");
+    query.push(facility_from_sql());
+    query.push(" WHERE f.id = ");
+    query.push_bind(id);
+    query.push(" AND ");
+    query.push(visible_clause("FACILITY", "f.id"));
+    query.push(
+        " AND f.active
+          AND (
+              NOT sc.consent_required
+              OR (
+                  sc.consent_reference IS NOT NULL
+                  AND btrim(sc.consent_reference) <> ''
+                  AND sc.consent_date IS NOT NULL
+              )
+          )
+          LIMIT 1",
+    );
+    let row = query
+        .build_query_as::<FacilityRow>()
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| {
+            query_error(
+                "network facility detail",
+                "network facility detail failed",
+                "network facilities unavailable",
+                error,
+            )
+        })?;
+    Ok(row.map(NetworkFacilitySummary::from))
+}
 
-const IXP_FROM: &str = "\
+fn ixp_select_columns() -> String {
+    let approx = approximate_clause("IXP", "ix.id");
+    let city_approx = approximate_clause("CITY", "c.id");
+    format!(
+        "SELECT ix.id, ix.name, op.name AS operator_name,
+                CASE WHEN ix.city_id IS NULL THEN NULL ELSE c.id END AS city_id,
+                COALESCE(c.name, CASE WHEN ix.city_id IS NULL THEN ix.city_name ELSE NULL END) AS city_name,
+                ix.country_code::text AS country_code, ix.status,
+                CASE WHEN {approx} THEN
+                    CASE WHEN ix.city_id IS NOT NULL
+                              OR (ix.city_name IS NOT NULL AND btrim(ix.city_name) <> '')
+                         THEN 'CITY' ELSE 'UNKNOWN' END
+                    WHEN ix.location IS NULL AND c.location IS NOT NULL AND NOT {city_approx} THEN 'CITY'
+                    ELSE ix.location_precision END AS location_precision,
+                CASE WHEN {approx} OR (ix.location IS NULL AND {city_approx}) THEN NULL::float8
+                     ELSE ST_Y(COALESCE(ix.location, c.location)::geometry)::float8 END AS lat,
+                CASE WHEN {approx} OR (ix.location IS NULL AND {city_approx}) THEN NULL::float8
+                     ELSE ST_X(COALESCE(ix.location, c.location)::geometry)::float8 END AS lon,
+                ix.net_count, ix.fac_count,
+                agg.declared_speed_mbps, agg.operational_speed_mbps,
+                agg.declared_port_count, agg.operational_port_count,
+                agg.rs_peer_port_count,
+                ix.source_key, ix.fetched_at"
+    )
+}
+
+fn ixp_from_sql() -> String {
+    let op_resolved = resolved_target_sql("OPERATOR", "ix.operator_id");
+    let op_visible = visible_clause("OPERATOR", "op.id");
+    let city_resolved = resolved_target_sql("CITY", "ix.city_id");
+    let city_visible = visible_clause("CITY", "c.id");
+    format!(
+        "\
     FROM network_ixps ix
     JOIN source_catalog sc ON sc.key = ix.source_key
-     AND sc.enabled AND sc.license_status = 'approved'
+     AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
     LEFT JOIN LATERAL (
         SELECT op.name
         FROM network_operators op
         JOIN source_catalog osc ON osc.key = op.source_key
-         AND osc.enabled AND osc.license_status = 'approved'
-        WHERE op.id = ix.operator_id AND op.active
+         AND osc.enabled AND osc.license_status = 'approved' AND (NOT osc.consent_required OR (osc.consent_reference IS NOT NULL AND btrim(osc.consent_reference) <> '' AND osc.consent_date IS NOT NULL))
+        WHERE op.id = {op_resolved} AND op.active
+          AND {op_visible}
         LIMIT 1
     ) op ON true
     LEFT JOIN LATERAL (
-        SELECT c.name, c.location
+        SELECT c.id, c.name, c.location
         FROM network_cities c
         JOIN source_catalog csc ON csc.key = c.source_key
-         AND csc.enabled AND csc.license_status = 'approved'
-        WHERE c.id = ix.city_id AND c.active
+         AND csc.enabled AND csc.license_status = 'approved' AND (NOT csc.consent_required OR (csc.consent_reference IS NOT NULL AND btrim(csc.consent_reference) <> '' AND csc.consent_date IS NOT NULL))
+        WHERE c.id = {city_resolved} AND c.active
+          AND {city_visible}
         LIMIT 1
     ) c ON true
     LEFT JOIN LATERAL (
@@ -991,9 +1210,15 @@ const IXP_FROM: &str = "\
                COALESCE(SUM(m.rs_peer_port_count), 0)::bigint AS rs_peer_port_count
         FROM network_ixp_members m
         JOIN source_catalog msc ON msc.key = m.source_key
-         AND msc.enabled AND msc.license_status = 'approved'
+         AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
         WHERE m.ixp_id = ix.id AND m.active
-    ) agg ON true";
+    ) agg ON true",
+        op_resolved = op_resolved,
+        op_visible = op_visible,
+        city_resolved = city_resolved,
+        city_visible = city_visible,
+    )
+}
 
 #[derive(Debug, sqlx::FromRow)]
 struct IxpRow {
@@ -1045,7 +1270,8 @@ impl From<IxpRow> for NetworkIxpSummary {
 }
 
 fn push_ixp_filters(query: &mut QueryBuilder<Postgres>, filters: &IxpFilters) {
-    query.push(" WHERE ix.active");
+    query.push(" WHERE ix.active AND ");
+    query.push(visible_clause("IXP", "ix.id"));
 
     if let Some(country) = filters.country.as_deref() {
         query.push(" AND ix.country_code::text = ");
@@ -1053,31 +1279,35 @@ fn push_ixp_filters(query: &mut QueryBuilder<Postgres>, filters: &IxpFilters) {
     }
 
     if let Some(city_id) = filters.city_id {
-        query.push(" AND ix.city_id = ");
+        query.push(" AND c.id = ");
         query.push_bind(city_id);
     }
 
     if let Some(operator) = filters.operator.as_deref() {
         let pattern = like_pattern(&operator.to_lowercase());
-        query.push(
+        let op_visible = visible_clause("OPERATOR", "iop.id");
+        let direct_op = resolved_target_sql("OPERATOR", "ix.operator_id");
+        let member_op = resolved_target_sql("OPERATOR", "im.operator_id");
+        query.push(format!(
             " AND (EXISTS (SELECT 1 FROM network_operators iop
                JOIN source_catalog iopsc ON iopsc.key = iop.source_key
-                AND iopsc.enabled AND iopsc.license_status = 'approved'
-               WHERE iop.id = ix.operator_id AND iop.active
-                 AND iop.normalized_name ILIKE ",
-        );
+                AND iopsc.enabled AND iopsc.license_status = 'approved' AND (NOT iopsc.consent_required OR (iopsc.consent_reference IS NOT NULL AND btrim(iopsc.consent_reference) <> '' AND iopsc.consent_date IS NOT NULL))
+               WHERE iop.id = {direct_op} AND iop.active AND {op_visible}
+                 AND iop.normalized_name ILIKE "
+        ));
         query.push_bind(pattern.clone());
-        query.push(
+        query.push(format!(
             " ESCAPE '\\') OR EXISTS (
                SELECT 1 FROM network_ixp_members im
                JOIN source_catalog imsc ON imsc.key = im.source_key
-                AND imsc.enabled AND imsc.license_status = 'approved'
-               JOIN network_operators iop ON iop.id = im.operator_id AND iop.active
+                AND imsc.enabled AND imsc.license_status = 'approved' AND (NOT imsc.consent_required OR (imsc.consent_reference IS NOT NULL AND btrim(imsc.consent_reference) <> '' AND imsc.consent_date IS NOT NULL))
+               JOIN network_operators iop ON iop.id = {member_op} AND iop.active
                JOIN source_catalog iopsc ON iopsc.key = iop.source_key
-                AND iopsc.enabled AND iopsc.license_status = 'approved'
+                AND iopsc.enabled AND iopsc.license_status = 'approved' AND (NOT iopsc.consent_required OR (iopsc.consent_reference IS NOT NULL AND btrim(iopsc.consent_reference) <> '' AND iopsc.consent_date IS NOT NULL))
                WHERE im.ixp_id = ix.id AND im.active
-                 AND iop.normalized_name ILIKE ",
-        );
+                 AND {op_visible}
+                 AND iop.normalized_name ILIKE "
+        ));
         query.push_bind(pattern);
         query.push(" ESCAPE '\\'))");
     }
@@ -1093,6 +1323,11 @@ fn push_ixp_filters(query: &mut QueryBuilder<Postgres>, filters: &IxpFilters) {
     }
 
     if let Some(bbox) = filters.bbox {
+        query.push(" AND NOT ");
+        query.push(approximate_clause("IXP", "ix.id"));
+        query.push(" AND NOT (ix.location IS NULL AND ");
+        query.push(approximate_clause("CITY", "c.id"));
+        query.push(")");
         query.push(
             " AND COALESCE(ix.location, c.location) IS NOT NULL
               AND ST_Intersects(COALESCE(ix.location, c.location)::geometry, ST_MakeEnvelope(",
@@ -1110,7 +1345,9 @@ fn push_ixp_filters(query: &mut QueryBuilder<Postgres>, filters: &IxpFilters) {
     if let Some(pattern) = filters.q.as_deref().map(like_pattern) {
         query.push(" AND (ix.name ILIKE ");
         query.push_bind(pattern.clone());
-        query.push(" ESCAPE '\\' OR COALESCE(c.name, ix.city_name, '') ILIKE ");
+        query.push(
+            " ESCAPE '\\' OR COALESCE(c.name, CASE WHEN ix.city_id IS NULL THEN ix.city_name ELSE '' END) ILIKE ",
+        );
         query.push_bind(pattern);
         query.push(" ESCAPE '\\')");
     }
@@ -1123,9 +1360,9 @@ pub async fn list_ixps(
     filters: &IxpFilters,
     page: Pagination,
 ) -> Result<Page<NetworkIxpSummary>, ApiError> {
-    let mut query = QueryBuilder::<Postgres>::new(IXP_SELECT_COLUMNS);
+    let mut query = QueryBuilder::<Postgres>::new(ixp_select_columns());
     query.push(" ");
-    query.push(IXP_FROM);
+    query.push(ixp_from_sql());
     push_ixp_filters(&mut query, filters);
     query.push(" ORDER BY ix.name ASC, ix.id ASC LIMIT ");
     query.push_bind(page.limit);
@@ -1146,7 +1383,7 @@ pub async fn list_ixps(
         })?;
 
     let mut count = QueryBuilder::<Postgres>::new("SELECT count(*) ");
-    count.push(IXP_FROM);
+    count.push(ixp_from_sql());
     push_ixp_filters(&mut count, filters);
     let total = count
         .build_query_scalar::<i64>()
@@ -1172,9 +1409,17 @@ pub async fn list_ixps(
 const OPERATOR_FROM: &str = "\
     FROM network_operators op
     JOIN source_catalog sc ON sc.key = op.source_key
-     AND sc.enabled AND sc.license_status = 'approved'";
+     AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))";
 
-const OPERATOR_SELECT: &str = "\
+fn operator_select_sql() -> String {
+    let facility_visible = visible_clause("FACILITY", "f.id");
+    let ixp_visible = visible_clause("IXP", "ix.id");
+    let f_operator_resolved = resolved_target_sql("OPERATOR", "f.operator_id");
+    let fo_operator_resolved = resolved_target_sql("OPERATOR", "fo.operator_id");
+    let ix_operator_resolved = resolved_target_sql("OPERATOR", "ix.operator_id");
+    let m_operator_resolved = resolved_target_sql("OPERATOR", "m.operator_id");
+    format!(
+        "\
     SELECT op.id, op.name, op.asn, op.operator_type,
            op.country_code::text AS country_code,
            op.info_traffic, op.info_scope, op.info_types,
@@ -1182,42 +1427,51 @@ const OPERATOR_SELECT: &str = "\
            (SELECT count(DISTINCT f.id)
             FROM network_facilities f
             JOIN source_catalog fsc ON fsc.key = f.source_key
-             AND fsc.enabled AND fsc.license_status = 'approved'
-            WHERE f.active AND (
-                f.operator_id = op.id
+             AND fsc.enabled AND fsc.license_status = 'approved' AND (NOT fsc.consent_required OR (fsc.consent_reference IS NOT NULL AND btrim(fsc.consent_reference) <> '' AND fsc.consent_date IS NOT NULL))
+            WHERE f.active AND {facility_visible} AND (
+                {f_operator_resolved} = op.id
                 OR EXISTS (
                     SELECT 1 FROM network_facility_operators fo
                     JOIN source_catalog fosc ON fosc.key = fo.source_key
-                     AND fosc.enabled AND fosc.license_status = 'approved'
+                     AND fosc.enabled AND fosc.license_status = 'approved' AND (NOT fosc.consent_required OR (fosc.consent_reference IS NOT NULL AND btrim(fosc.consent_reference) <> '' AND fosc.consent_date IS NOT NULL))
                     WHERE fo.facility_id = f.id
-                      AND fo.operator_id = op.id AND fo.active
+                      AND {fo_operator_resolved} = op.id AND fo.active
                 )
             )) AS facility_count,
            (SELECT count(DISTINCT ix.id)
             FROM network_ixps ix
             JOIN source_catalog isc ON isc.key = ix.source_key
-             AND isc.enabled AND isc.license_status = 'approved'
-            WHERE ix.active AND (
-                ix.operator_id = op.id
+             AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
+            WHERE ix.active AND {ixp_visible} AND (
+                {ix_operator_resolved} = op.id
                 OR EXISTS (
                     SELECT 1 FROM network_ixp_members m
                     JOIN source_catalog msc ON msc.key = m.source_key
-                     AND msc.enabled AND msc.license_status = 'approved'
+                     AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
                     WHERE m.ixp_id = ix.id
-                      AND m.operator_id = op.id AND m.active
+                      AND {m_operator_resolved} = op.id AND m.active
                 )
             )) AS ixp_count,
            (SELECT COALESCE(SUM(m.declared_speed_mbps), 0)::bigint
             FROM network_ixp_members m
             JOIN source_catalog msc ON msc.key = m.source_key
-             AND msc.enabled AND msc.license_status = 'approved'
+             AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
             JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
+             AND {ixp_visible}
             JOIN source_catalog isc ON isc.key = ix.source_key
-             AND isc.enabled AND isc.license_status = 'approved'
-            WHERE m.operator_id = op.id AND m.active) AS declared_ixp_speed_mbps
+             AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
+            WHERE {m_operator_resolved} = op.id AND m.active) AS declared_ixp_speed_mbps
     FROM network_operators op
     JOIN source_catalog sc ON sc.key = op.source_key
-     AND sc.enabled AND sc.license_status = 'approved'";
+     AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))",
+        facility_visible = facility_visible,
+        ixp_visible = ixp_visible,
+        f_operator_resolved = f_operator_resolved,
+        fo_operator_resolved = fo_operator_resolved,
+        ix_operator_resolved = ix_operator_resolved,
+        m_operator_resolved = m_operator_resolved,
+    )
+}
 
 #[derive(Debug, sqlx::FromRow)]
 struct OperatorRow {
@@ -1259,7 +1513,8 @@ impl From<OperatorRow> for NetworkOperatorSummary {
 }
 
 fn push_operator_filters(query: &mut QueryBuilder<Postgres>, filters: &OperatorFilters) {
-    query.push(" WHERE op.active");
+    query.push(" WHERE op.active AND ");
+    query.push(visible_clause("OPERATOR", "op.id"));
 
     if let Some(country) = filters.country.as_deref() {
         query.push(" AND op.country_code::text = ");
@@ -1267,16 +1522,18 @@ fn push_operator_filters(query: &mut QueryBuilder<Postgres>, filters: &OperatorF
     }
 
     if let Some(city_id) = filters.city_id {
+        let linked = city_operator_linked_sql();
         query.push(
             " AND EXISTS (SELECT 1 FROM network_cities c
             JOIN source_catalog csc ON csc.key = c.source_key
-             AND csc.enabled AND csc.license_status = 'approved'
+             AND csc.enabled AND csc.license_status = 'approved' AND (NOT csc.consent_required OR (csc.consent_reference IS NOT NULL AND btrim(csc.consent_reference) <> '' AND csc.consent_date IS NOT NULL))
             WHERE c.id = ",
         );
         query.push_bind(city_id);
-        query.push(" AND c.active AND ");
-        query.push(CITY_OPERATOR_LINKED);
-        query.push(")");
+        query.push(format!(
+            " AND c.active AND {} AND {linked})",
+            visible_clause("CITY", "c.id")
+        ));
     }
 
     if let Some(operator_type) = filters.operator_type.as_deref() {
@@ -1308,7 +1565,7 @@ pub async fn list_operators(
     filters: &OperatorFilters,
     page: Pagination,
 ) -> Result<Page<NetworkOperatorSummary>, ApiError> {
-    let mut query = QueryBuilder::<Postgres>::new(OPERATOR_SELECT);
+    let mut query = QueryBuilder::<Postgres>::new(operator_select_sql());
     push_operator_filters(&mut query, filters);
     query.push(" ORDER BY op.name ASC, op.id ASC LIMIT ");
     query.push_bind(page.limit);
@@ -1358,6 +1615,9 @@ pub async fn get_city_detail(
     pool: &PgPool,
     id: i64,
 ) -> Result<Option<NetworkCityDetail>, ApiError> {
+    let Some(id) = resolve_public_id(pool, "CITY", id).await? else {
+        return Ok(None);
+    };
     let Some(city) = get_city(pool, id).await? else {
         return Ok(None);
     };

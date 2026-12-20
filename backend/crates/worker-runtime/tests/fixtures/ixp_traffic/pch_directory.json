@@ -1,0 +1,45 @@
+{
+  "rows": [
+    {
+      "id": "id-1",
+      "ctry": "PL",
+      "cit": "Warszawa",
+      "name": "Synthetic Warsaw IXP",
+      "stat": "active",
+      "date": "2026-12-01",
+      "prts": 12,
+      "lat": 52.2297,
+      "lon": 21.0122,
+      "updt": "2026-12-18",
+      "url": "https://example.invalid/ixp/id-1",
+      "rank": 1,
+      "traf": "IGNORED_TRAF",
+      "avg": "IGNORED_AVG",
+      "trgh": "IGNORED_TRGH"
+    },
+    {
+      "id": "id-2",
+      "ctry": "DE",
+      "cit": "Berlin",
+      "name": "Synthetic Berlin IXP",
+      "stat": "planned",
+      "date": "2026-12-01",
+      "prts": 5,
+      "lat": null,
+      "lon": null,
+      "updt": "2026-12-18"
+    },
+    {
+      "id": "id-4",
+      "ctry": "PL",
+      "cit": "Kraków",
+      "name": "Synthetic Krakow IXP",
+      "stat": "closed",
+      "date": "2026-12-01",
+      "prts": 3,
+      "lat": 999,
+      "lon": 999,
+      "updt": "2026-12-18"
+    }
+  ]
+}

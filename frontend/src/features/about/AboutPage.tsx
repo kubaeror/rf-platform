@@ -29,6 +29,7 @@ import {
   DATA_REFERENCE_NOTICES,
   DEFAULT_ABOUT_SECTION_ID,
   NETWORK_ATTRIBUTION_ANNEX,
+  WAVE7_ATTRIBUTION_ANNEX,
   dataSourceCategoryLabel,
   dataSourceFreshnessLabel,
   dataSourceStatus,
@@ -323,6 +324,23 @@ function SourcesSection() {
         </h3>
         <ul className="list-disc space-y-1 pl-5 text-sm break-words [overflow-wrap:anywhere] text-muted-foreground">
           {NETWORK_ATTRIBUTION_ANNEX.items.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
+        </ul>
+      </section>
+
+      <section
+        aria-labelledby="about-wave7-attribution-annex-heading"
+        className="flex min-w-0 flex-col gap-2 rounded-lg border border-border p-4"
+      >
+        <h3
+          id="about-wave7-attribution-annex-heading"
+          className="text-base font-semibold break-words"
+        >
+          {WAVE7_ATTRIBUTION_ANNEX.title}
+        </h3>
+        <ul className="list-disc space-y-1 pl-5 text-sm break-words [overflow-wrap:anywhere] text-muted-foreground">
+          {WAVE7_ATTRIBUTION_ANNEX.items.map((item) => (
             <li key={item}>{item}</li>
           ))}
         </ul>

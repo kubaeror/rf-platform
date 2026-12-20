@@ -102,7 +102,11 @@ jobs:
     name: frontend
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # The deterministic fixture Playwright suite runs sequentially (shared
+    # fixture state) and has grown past 600 tests with the Wave 7 network
+    # surfaces; leave headroom over the ~33 minute local runtime without
+    # dropping tests or relaxing budgets/assertions.
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: frontend

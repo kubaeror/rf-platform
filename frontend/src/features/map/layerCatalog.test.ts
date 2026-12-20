@@ -133,3 +133,183 @@ describe('network layer catalog entries', () => {
     expect(filtered.showBtsClusters).toBe(false)
   })
 })
+
+describe('route and landing layer catalog entries', () => {
+  it('defines the three infrastructure toggles with attribution titles and no pending gate', () => {
+    const expected = [
+      {
+        key: 'fiber-routes',
+        filter: 'showFiberRoutes',
+        label: 'Światłowody lądowe',
+        styleLayers: [
+          LAYER_IDS.fiberRouteLines,
+          LAYER_IDS.fiberRouteApproxLines,
+        ],
+      },
+      {
+        key: 'submarine-cables',
+        filter: 'showSubmarineCables',
+        label: 'Kable podmorskie',
+        styleLayers: [
+          LAYER_IDS.submarineCableLines,
+          LAYER_IDS.submarineCableApproxLines,
+        ],
+      },
+      {
+        key: 'submarine-landings',
+        filter: 'showSubmarineLandings',
+        label: 'Punkty lądowania kabli',
+        styleLayers: [LAYER_IDS.submarineLandingCircles],
+      },
+    ] as const
+
+    const infrastructure = layersByCategory('infrastructure')
+    for (const item of expected) {
+      const definition = LAYER_BY_KEY[item.key]
+      expect(definition, item.key).toMatchObject({
+        key: item.key,
+        filter: item.filter,
+        label: item.label,
+        category: 'infrastructure',
+        styleLayers: item.styleLayers,
+      })
+      expect(definition.pending).toBeUndefined()
+      expect(definition.experimental).not.toBe(true)
+      for (const required of [
+        'OpenStreetMap',
+        'ODbL',
+        'EMODnet',
+        'CC BY 4.0',
+        'Wikidata',
+        'CC0',
+        'OPEN_FIBRE_DATA',
+        'przerywan',
+      ]) {
+        expect(definition.title, `${item.key}:${required}`).toContain(required)
+      }
+      expect(infrastructure).toContain(definition)
+      expect(visibleLayerCatalog(false)).toContain(definition)
+    }
+  })
+
+  it('keeps every route filter off by default and retains them when experimental layers are filtered', () => {
+    const filters = createDefaultMapFilters()
+    expect(filters.showFiberRoutes).toBe(false)
+    expect(filters.showSubmarineCables).toBe(false)
+    expect(filters.showSubmarineLandings).toBe(false)
+
+    const filtered = filterExperimentalLayers(
+      {
+        ...filters,
+        showFiberRoutes: true,
+        showSubmarineCables: true,
+        showSubmarineLandings: true,
+        showBtsClusters: true,
+      },
+      false,
+    )
+    expect(filtered.showFiberRoutes).toBe(true)
+    expect(filtered.showSubmarineCables).toBe(true)
+    expect(filtered.showSubmarineLandings).toBe(true)
+    expect(filtered.showBtsClusters).toBe(false)
+  })
+})
+
+
+describe('enriched network layer catalog entries', () => {
+  it('defines the five Wave 7 toggles in infrastructure with attribution titles and default-off filters', () => {
+    const expected = [
+      {
+        key: 'network-performance',
+        filter: 'showNetworkPerformance',
+        label: 'Wydajność i pojemność IXP',
+        styleLayers: [
+          LAYER_IDS.networkPerformanceDeclared,
+          LAYER_IDS.networkPerformanceMeasured,
+        ],
+        titleWords: ['PeeringDB', 'M-Lab', 'Ookla', 'Gb/s', 'Mbps', 'Brak danych'],
+      },
+      {
+        key: 'network-coverage',
+        filter: 'showNetworkCoverage',
+        label: 'Pokrycie krajowe',
+        styleLayers: [LAYER_IDS.networkCoverageFill],
+        titleWords: ['ARCEP', 'Ofcom', 'RTR', 'ANACOM', 'Brak danych'],
+      },
+      {
+        key: 'network-asn-presence',
+        filter: 'showNetworkAsnPresence',
+        label: 'Obecność ASN (logiczna)',
+        styleLayers: [LAYER_IDS.networkAsnPresenceCircles],
+        titleWords: ['RouteViews', 'PeeringDB', 'logiczna', 'BGP'],
+      },
+      {
+        key: 'network-outage-events',
+        filter: 'showNetworkOutageEvents',
+        label: 'Awarie/ruch',
+        styleLayers: [LAYER_IDS.networkOutageEventsCircles],
+        titleWords: ['Cloudflare Radar', 'OONI', 'PCH', 'Brak danych'],
+      },
+      {
+        key: 'path-highlight',
+        filter: 'showPathHighlight',
+        label: 'Podświetlenie ścieżki',
+        styleLayers: [
+          LAYER_IDS.pathHighlightLines,
+          LAYER_IDS.pathHighlightApproxLines,
+          LAYER_IDS.pathHighlightEndpoints,
+        ],
+        titleWords: ['analityczna', 'nie plan trasy', 'przybliż', 'Brak danych'],
+      },
+    ] as const
+
+    const infrastructure = layersByCategory('infrastructure')
+    const defaults = createDefaultMapFilters()
+    for (const item of expected) {
+      const definition = LAYER_BY_KEY[item.key]
+      expect(definition, item.key).toMatchObject({
+        key: item.key,
+        filter: item.filter,
+        label: item.label,
+        category: 'infrastructure',
+        styleLayers: item.styleLayers,
+      })
+      expect(definition.pending).toBeUndefined()
+      expect(definition.experimental).not.toBe(true)
+      for (const word of item.titleWords) {
+        expect(definition.title, `${item.key}:${word}`).toContain(word)
+      }
+      expect(definition.title, item.key).not.toMatch(
+        /coverageMetric|pathFrom|pathTo|pathMinHops|pathMaxHops|_pct/,
+      )
+      expect(infrastructure).toContain(definition)
+      expect(visibleLayerCatalog(false)).toContain(definition)
+      expect(defaults[item.filter]).toBe(false)
+    }
+
+    expect(defaults.showNetworkPerformance).toBe(false)
+    expect(defaults.showNetworkCoverage).toBe(false)
+    expect(defaults.showNetworkAsnPresence).toBe(false)
+    expect(defaults.showNetworkOutageEvents).toBe(false)
+    expect(defaults.showPathHighlight).toBe(false)
+
+    const kept = filterExperimentalLayers(
+      {
+        ...defaults,
+        showNetworkPerformance: true,
+        showNetworkCoverage: true,
+        showNetworkAsnPresence: true,
+        showNetworkOutageEvents: true,
+        showPathHighlight: true,
+        showBtsClusters: true,
+      },
+      false,
+    )
+    expect(kept.showNetworkPerformance).toBe(true)
+    expect(kept.showNetworkCoverage).toBe(true)
+    expect(kept.showNetworkAsnPresence).toBe(true)
+    expect(kept.showNetworkOutageEvents).toBe(true)
+    expect(kept.showPathHighlight).toBe(true)
+    expect(kept.showBtsClusters).toBe(false)
+  })
+})

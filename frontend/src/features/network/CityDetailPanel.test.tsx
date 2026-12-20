@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { HttpResponse, http } from 'msw'
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
@@ -11,7 +11,11 @@ import {
   DECLARED_IXP_CAPACITY_NOTE,
   NETWORK_ATTRIBUTION,
 } from './network'
-import { makeCityDetail, makeCitySummary } from './testFixtures'
+import {
+  makeCityConnectivity,
+  makeCityDetail,
+  makeCitySummary,
+} from './testFixtures'
 
 const RAW_DETAIL = {
   ...makeCityDetail(),
@@ -29,11 +33,23 @@ function detailHandler(response: unknown = RAW_DETAIL) {
   )
 }
 
+function connectivityHandler(
+  response = makeCityConnectivity({ city_id: 1, routes: [] }),
+) {
+  return http.get('/api/infra/v1/network/cities/:id/connectivity', () =>
+    HttpResponse.json(response),
+  )
+}
+
 beforeAll(() => {
   Element.prototype.hasPointerCapture = () => false
   Element.prototype.setPointerCapture = () => {}
   Element.prototype.releasePointerCapture = () => {}
   Element.prototype.scrollIntoView = () => {}
+})
+
+beforeEach(() => {
+  server.use(connectivityHandler())
 })
 
 afterEach(() => {
@@ -174,6 +190,108 @@ describe('CityDetailPanel', () => {
     await waitFor(() =>
       expect(screen.getByRole('heading', { name: 'Warszawa' })).toBeInTheDocument(),
     )
+  })
+
+  it('shows direct connections with Polish labels, approximate marker and route link', async () => {
+    server.use(
+      detailHandler(),
+      connectivityHandler(
+        makeCityConnectivity({
+          city_id: 1,
+          routes: [
+            {
+              segment_id: 501,
+              route_id: 31,
+              route_name: 'TEST-CABLE-1',
+              route_type: 'SUBMARINE_CABLE',
+              status: 'ACTIVE',
+              cross_border: true,
+              is_approximate: true,
+              geometry_kind: 'STRAIGHT_APPROX',
+              confidence: 'MEDIUM',
+              other_city_id: 2,
+              other_city_name: 'Kraków',
+              other_country_code: 'PL',
+              other_landing_id: null,
+              other_landing_name: null,
+            },
+            {
+              segment_id: 502,
+              route_id: 32,
+              route_name: 'TEST-CABLE-2',
+              route_type: 'TERRESTRIAL_FIBER',
+              status: 'UNDER_CONSTRUCTION',
+              cross_border: false,
+              is_approximate: false,
+              geometry_kind: 'SOURCE_GEOMETRY',
+              confidence: 'HIGH',
+              other_city_id: null,
+              other_city_name: null,
+              other_country_code: 'DE',
+              other_landing_id: 41,
+              other_landing_name: 'Test Landing A',
+            },
+          ],
+        }),
+      ),
+    )
+
+    renderWithProviders(<CityDetailPanel cityId={1} onClose={vi.fn()} />, {
+      route: '/network?city=1',
+    })
+
+    expect(
+      await screen.findByRole('heading', { name: 'Połączenia' }),
+    ).toBeInTheDocument()
+    expect(await screen.findByText('TEST-CABLE-1')).toBeInTheDocument()
+    expect(screen.getByText('Kabel podmorski')).toBeInTheDocument()
+    expect(screen.getByText('Aktywny')).toBeInTheDocument()
+    expect(screen.getByText('Przybliżona')).toBeInTheDocument()
+    expect(screen.getByText('Kraków')).toBeInTheDocument()
+    expect(screen.getByText('TEST-CABLE-2')).toBeInTheDocument()
+    expect(screen.getByText('W budowie')).toBeInTheDocument()
+    expect(screen.getByText('Test Landing A')).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'TEST-CABLE-1' }),
+    ).toHaveAttribute('href', '/network?tab=routes&route=31')
+    const otherCityLink = screen.getByRole('link', { name: 'Kraków' })
+    expect(otherCityLink).toHaveAttribute('href', '/network?city=2')
+    expect(otherCityLink.className).toContain('pointer-coarse:min-h-11')
+    expect(otherCityLink.className).toContain('pointer-coarse:min-w-11')
+    expect(otherCityLink.className).toContain('pointer-coarse:items-center')
+    expect(screen.queryByText('SUBMARINE_CABLE')).not.toBeInTheDocument()
+    expect(screen.queryByText('UNDER_CONSTRUCTION')).not.toBeInTheDocument()
+  })
+
+  it('shows the empty connections message and a safe connectivity error state', async () => {
+    server.use(detailHandler(), connectivityHandler())
+    const { unmount } = renderWithProviders(
+      <CityDetailPanel cityId={1} onClose={vi.fn()} />,
+      { route: '/network?city=1' },
+    )
+    expect(
+      await screen.findByText(
+        'Brak bezpośrednich połączeń w wybranych źródłach',
+      ),
+    ).toBeInTheDocument()
+    unmount()
+
+    server.use(
+      detailHandler(),
+      http.get('/api/infra/v1/network/cities/:id/connectivity', () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'secret connectivity' } },
+          { status: 500 },
+        ),
+      ),
+    )
+    renderWithProviders(<CityDetailPanel cityId={1} onClose={vi.fn()} />, {
+      route: '/network?city=1',
+    })
+    expect(await screen.findByText('Warszawa')).toBeInTheDocument()
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Nie udało się pobrać połączeń miasta.')
+    expect(alert).not.toHaveTextContent('secret connectivity')
   })
 
   it('renders mobile-friendly content without raw null strings', async () => {

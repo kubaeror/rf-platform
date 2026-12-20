@@ -98,6 +98,7 @@ import { ThemeProvider, useTheme } from '@/theme/ThemeProvider'
 import type {
   BtsSiteDetail,
   BtsSiteSummary,
+  NetworkPath,
   PropagationDrapFeatureCollection,
   SondePosition,
   StationDetail,
@@ -127,17 +128,45 @@ import {
   syncSourceTiles,
 } from './mapSources'
 import { filtersFromLayers, parseMapSearch } from './mapSearch'
-import { DECLARED_IXP_CAPACITY_NOTE, NETWORK_ATTRIBUTION } from '@/features/network/network'
 import {
+  APPROXIMATE_ROUTE_WARNING,
+  CLOUDFLARE_RADAR_SAMPLE_NOTE,
+  COVERAGE_AGGREGATE_NOTE,
+  DECLARED_IXP_CAPACITY_NOTE,
+  LANDING_PRECISION_NOTE,
+  NETWORK_ATTRIBUTION,
+  PATH_APPROXIMATE_WARNING,
+  PATH_INCOMPLETE_CAPACITY_NOTE,
+  ROUTE_CAPACITY_NOTE,
+} from '@/features/network/network'
+import {
+  COVERAGE_METRIC_LABELS,
+  DEFAULT_COVERAGE_METRIC,
+  NETWORK_ASN_PRESENCE_MIN_ZOOM,
   NETWORK_CITIES_MIN_ZOOM,
   NETWORK_CITY_BOUNDARIES_MIN_ZOOM,
   NETWORK_CITY_LABELS_MIN_ZOOM,
   NETWORK_CITY_LOCATION_WARNING,
+  NETWORK_COVERAGE_MIN_ZOOM,
+  NETWORK_ENRICHED_LAYER_LABELS,
   NETWORK_FACILITIES_MIN_ZOOM,
   NETWORK_IXPS_MIN_ZOOM,
   NETWORK_LAYER_LABELS,
+  NETWORK_OUTAGE_EVENTS_MIN_ZOOM,
+  NETWORK_PERFORMANCE_MIN_ZOOM,
+  PATH_HIGHLIGHT_NOTICE,
 } from './networkLayers'
 import { isNetworkLayer } from './mapFeatureDetails'
+import {
+  NETWORK_LANDING_POINTS_MIN_ZOOM,
+  NETWORK_ROUTES_MIN_ZOOM,
+  OPEN_FIBRE_DATA_ATTRIBUTION_NOTE,
+  ROUTE_APPROXIMATION_NOTE,
+  ROUTE_LAYER_LABELS,
+  ROUTE_OSM_ATTRIBUTION,
+  ROUTE_WIKIDATA_ATTRIBUTION,
+} from './routeLayers'
+import { activeMapAttributions } from './MapAttributions'
 
 let latestMapUi: ReturnType<typeof useMapUi> | null = null
 let mapUiInitial: MapUiInitialState | undefined
@@ -205,6 +234,7 @@ const mocks = vi.hoisted(() => {
     removeLayer: vi.fn(),
     removeSource: vi.fn(),
     setFilter: vi.fn(),
+    setPaintProperty: vi.fn(),
     setLayoutProperty: vi.fn(),
     on: vi.fn((type: string, handler: (event: unknown) => void) => {
       handlers[type] = handler
@@ -349,6 +379,14 @@ const EMPTY_FILTERS: MapFilters = {
   showNetworkCityBoundaries: true,
   showNetworkFacilities: true,
   showNetworkIxps: true,
+  showFiberRoutes: true,
+  showSubmarineCables: true,
+  showSubmarineLandings: true,
+  showNetworkPerformance: true,
+  showNetworkCoverage: true,
+  showNetworkAsnPresence: true,
+  showNetworkOutageEvents: true,
+  showPathHighlight: true,
   showMaidenheadGrid: false,
   showLabels: true,
 }
@@ -400,6 +438,19 @@ const CURRENT_LAYER_IDS = [
   LAYER_IDS.networkCityBoundaryLines,
   LAYER_IDS.networkFacilityCircles,
   LAYER_IDS.networkIxpCircles,
+  LAYER_IDS.fiberRouteLines,
+  LAYER_IDS.fiberRouteApproxLines,
+  LAYER_IDS.submarineCableLines,
+  LAYER_IDS.submarineCableApproxLines,
+  LAYER_IDS.submarineLandingCircles,
+  LAYER_IDS.networkPerformanceDeclared,
+  LAYER_IDS.networkPerformanceMeasured,
+  LAYER_IDS.networkCoverageFill,
+  LAYER_IDS.networkAsnPresenceCircles,
+  LAYER_IDS.networkOutageEventsCircles,
+  LAYER_IDS.pathHighlightLines,
+  LAYER_IDS.pathHighlightApproxLines,
+  LAYER_IDS.pathHighlightEndpoints,
   LAYER_IDS.btsHeatmap,
   LAYER_IDS.btsClusterCircles,
   LAYER_IDS.btsClusterLabels,
@@ -545,6 +596,10 @@ beforeEach(() => {
     setData: vi.fn(),
   }
   mocks.sources[OVERLAY_SOURCE_IDS.maidenheadGrid] = {
+    setTiles: vi.fn(),
+    setData: vi.fn(),
+  }
+  mocks.sources[OVERLAY_SOURCE_IDS.pathHighlight] = {
     setTiles: vi.fn(),
     setData: vi.fn(),
   }
@@ -873,7 +928,7 @@ describe('MapView', () => {
 
     await waitFor(() => {
       expect(mocks.map.addSource).toHaveBeenCalledTimes(
-        Object.keys(SOURCE_IDS).length + 5,
+        Object.keys(SOURCE_IDS).length + 6,
       )
     })
     expect(mocks.map.addLayer).toHaveBeenCalled()
@@ -4494,6 +4549,33 @@ describe('applyVisibility live layers', () => {
     ],
     ['showNetworkFacilities', [LAYER_IDS.networkFacilityCircles]],
     ['showNetworkIxps', [LAYER_IDS.networkIxpCircles]],
+    [
+      'showFiberRoutes',
+      [LAYER_IDS.fiberRouteLines, LAYER_IDS.fiberRouteApproxLines],
+    ],
+    [
+      'showSubmarineCables',
+      [LAYER_IDS.submarineCableLines, LAYER_IDS.submarineCableApproxLines],
+    ],
+    ['showSubmarineLandings', [LAYER_IDS.submarineLandingCircles]],
+    [
+      'showNetworkPerformance',
+      [
+        LAYER_IDS.networkPerformanceDeclared,
+        LAYER_IDS.networkPerformanceMeasured,
+      ],
+    ],
+    ['showNetworkCoverage', [LAYER_IDS.networkCoverageFill]],
+    ['showNetworkAsnPresence', [LAYER_IDS.networkAsnPresenceCircles]],
+    ['showNetworkOutageEvents', [LAYER_IDS.networkOutageEventsCircles]],
+    [
+      'showPathHighlight',
+      [
+        LAYER_IDS.pathHighlightLines,
+        LAYER_IDS.pathHighlightApproxLines,
+        LAYER_IDS.pathHighlightEndpoints,
+      ],
+    ],
     ['showCellSites', [LAYER_IDS.cellSiteCircles]],
     ['showBtsSites', [LAYER_IDS.btsSiteCircles, LAYER_IDS.btsSiteLabels]],
     [
@@ -6758,7 +6840,7 @@ describe('MapView theme, palette, controls, accessibility and failures', () => {
     })
 
     expect(mocks.map.addSource).toHaveBeenCalledTimes(
-      Object.keys(SOURCE_IDS).length + 5,
+      Object.keys(SOURCE_IDS).length + 6,
     )
     expect(mocks.map.setFilter).toHaveBeenCalled()
     expect(mocks.map.setLayoutProperty).toHaveBeenCalled()
@@ -7817,5 +7899,1078 @@ describe('Europe network layers', () => {
     expect(isNetworkLayer(LAYER_IDS.networkCityCircles)).toBe(true)
     expect(isNetworkLayer(LAYER_IDS.networkIxpCircles)).toBe(true)
     expect(isNetworkLayer(LAYER_IDS.stationCircles)).toBe(false)
+  })
+})
+
+describe('Europe fiber, submarine cable and landing layers', () => {
+  it('keeps the three route and landing layer toggles off by default', () => {
+    const filters = createDefaultMapFilters()
+
+    expect(filters.showFiberRoutes).toBe(false)
+    expect(filters.showSubmarineCables).toBe(false)
+    expect(filters.showSubmarineLandings).toBe(false)
+  })
+
+  it('adds current-only route and landing sources with zoom gates and no as_of', async () => {
+    for (const layer of ['network_routes', 'network_landing_points'] as const) {
+      const url = buildCurrentTileUrl(layer)
+      expect(url).toBe(`/api/v1/map/tiles/${layer}/{z}/{x}/{y}.mvt`)
+      expect(url).not.toContain('as_of')
+    }
+
+    render(<MapView {...makeProps({ asOf: '2026-09-30' })} />)
+    await waitForMap()
+
+    expect(SOURCE_IDS.networkRoutes).toBe('network-routes')
+    expect(SOURCE_IDS.networkLandingPoints).toBe('network-landing-points')
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.networkRoutes,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: ['/api/v1/map/tiles/network_routes/{z}/{x}/{y}.mvt'],
+        tileSize: 512,
+        maxzoom: 14,
+        minzoom: NETWORK_ROUTES_MIN_ZOOM,
+      }),
+    )
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.networkLandingPoints,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [
+          '/api/v1/map/tiles/network_landing_points/{z}/{x}/{y}.mvt',
+        ],
+        tileSize: 512,
+        maxzoom: 14,
+        minzoom: NETWORK_LANDING_POINTS_MIN_ZOOM,
+      }),
+    )
+    expect(NETWORK_ROUTES_MIN_ZOOM).toBe(2)
+    expect(NETWORK_LANDING_POINTS_MIN_ZOOM).toBe(4)
+  })
+
+  it('creates the route and landing style layers with filters, dashes and palette colours', async () => {
+    const palette = getMapPalette('light')
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const layers = addedLayers()
+    const byId = (id: string) => layers.find((layer) => layer.id === id)
+
+    const fiber = byId(LAYER_IDS.fiberRouteLines)
+    expect(fiber).toMatchObject({
+      id: 'fiber-routes-lines',
+      type: 'line',
+      source: SOURCE_IDS.networkRoutes,
+      'source-layer': 'network_routes',
+      minzoom: NETWORK_ROUTES_MIN_ZOOM,
+    })
+    expect(fiber?.filter).toEqual([
+      'all',
+      ['==', ['get', 'route_type'], 'TERRESTRIAL_FIBER'],
+      ['==', ['get', 'is_approximate'], false],
+    ])
+    expect(fiber?.paint?.['line-color']).toBe(palette.fiberRoute)
+    expect(fiber?.paint?.['line-width']).toEqual([
+      'interpolate',
+      ['linear'],
+      ['zoom'],
+      2,
+      0.75,
+      8,
+      2,
+    ])
+    expect(fiber?.paint?.['line-opacity']).toBe(0.85)
+    expect(fiber?.paint?.['line-dasharray']).toBeUndefined()
+
+    const fiberApprox = byId(LAYER_IDS.fiberRouteApproxLines)
+    expect(fiberApprox).toMatchObject({
+      id: 'fiber-routes-approx-lines',
+      type: 'line',
+      source: SOURCE_IDS.networkRoutes,
+      'source-layer': 'network_routes',
+      minzoom: NETWORK_ROUTES_MIN_ZOOM,
+    })
+    expect(fiberApprox?.filter).toEqual([
+      'all',
+      ['==', ['get', 'route_type'], 'TERRESTRIAL_FIBER'],
+      ['==', ['get', 'is_approximate'], true],
+    ])
+    expect(fiberApprox?.paint?.['line-color']).toBe(palette.fiberRoute)
+    expect(fiberApprox?.paint?.['line-width']).toBe(1.5)
+    expect(fiberApprox?.paint?.['line-opacity']).toBe(0.7)
+    expect(fiberApprox?.paint?.['line-dasharray']).toEqual([2, 2])
+
+    const cable = byId(LAYER_IDS.submarineCableLines)
+    expect(cable).toMatchObject({
+      id: 'submarine-cables-lines',
+      type: 'line',
+      source: SOURCE_IDS.networkRoutes,
+      'source-layer': 'network_routes',
+      minzoom: NETWORK_ROUTES_MIN_ZOOM,
+    })
+    expect(cable?.filter).toEqual([
+      'all',
+      ['==', ['get', 'route_type'], 'SUBMARINE_CABLE'],
+      ['==', ['get', 'is_approximate'], false],
+    ])
+    expect(cable?.paint?.['line-color']).toBe(palette.submarineCable)
+    expect(cable?.paint?.['line-color']).not.toBe(palette.fiberRoute)
+    expect(cable?.paint?.['line-width']).toEqual([
+      'interpolate',
+      ['linear'],
+      ['zoom'],
+      2,
+      0.9,
+      8,
+      2.5,
+    ])
+    expect(cable?.paint?.['line-opacity']).toBe(0.9)
+    expect(cable?.paint?.['line-dasharray']).toBeUndefined()
+
+    const cableApprox = byId(LAYER_IDS.submarineCableApproxLines)
+    expect(cableApprox).toMatchObject({
+      id: 'submarine-cables-approx-lines',
+      type: 'line',
+      source: SOURCE_IDS.networkRoutes,
+      'source-layer': 'network_routes',
+      minzoom: NETWORK_ROUTES_MIN_ZOOM,
+    })
+    expect(cableApprox?.filter).toEqual([
+      'all',
+      ['==', ['get', 'route_type'], 'SUBMARINE_CABLE'],
+      ['==', ['get', 'is_approximate'], true],
+    ])
+    expect(cableApprox?.paint?.['line-color']).toBe(palette.submarineCable)
+    expect(cableApprox?.paint?.['line-width']).toBe(1.8)
+    expect(cableApprox?.paint?.['line-opacity']).toBe(0.75)
+    expect(cableApprox?.paint?.['line-dasharray']).toEqual([3, 2])
+
+    const landing = byId(LAYER_IDS.submarineLandingCircles)
+    expect(landing).toMatchObject({
+      id: 'submarine-landings-circles',
+      type: 'circle',
+      source: SOURCE_IDS.networkLandingPoints,
+      'source-layer': 'network_landing_points',
+      minzoom: NETWORK_LANDING_POINTS_MIN_ZOOM,
+    })
+    expect(landing?.paint?.['circle-radius']).toEqual([
+      'interpolate',
+      ['linear'],
+      ['zoom'],
+      4,
+      4,
+      8,
+      5,
+    ])
+    expect(JSON.stringify(landing?.paint?.['circle-color'])).toContain(
+      palette.landingPoint,
+    )
+    expect(JSON.stringify(landing?.paint?.['circle-color'])).toContain(
+      palette.externalLanding,
+    )
+    expect(JSON.stringify(landing?.paint?.['circle-color'])).toContain(
+      'EXTERNAL',
+    )
+    expect(
+      createExpression(landing?.paint?.['circle-color'], 'circle-color')
+        .result,
+    ).toBe('success')
+    expect(JSON.stringify(landing?.paint?.['circle-stroke-width'])).toContain(
+      'location_precision',
+    )
+    expect(JSON.stringify(landing?.paint?.['circle-stroke-width'])).toContain(
+      'EXACT_PUBLIC',
+    )
+    expect(landing?.paint?.['circle-stroke-color']).toBe(palette.markerStroke)
+    expect(
+      createExpression(
+        landing?.paint?.['circle-stroke-width'],
+        'circle-stroke-width',
+      ).result,
+    ).toBe('success')
+    expect(
+      createExpression(landing?.paint?.['circle-radius'], 'circle-radius')
+        .result,
+    ).toBe('success')
+  })
+
+  it('orders route lines below landing circles and network point layers', () => {
+    const boundaryLines = LAYER_ORDER.indexOf(
+      LAYER_IDS.networkCityBoundaryLines,
+    )
+    const fiber = LAYER_ORDER.indexOf(LAYER_IDS.fiberRouteLines)
+    const fiberApprox = LAYER_ORDER.indexOf(LAYER_IDS.fiberRouteApproxLines)
+    const cable = LAYER_ORDER.indexOf(LAYER_IDS.submarineCableLines)
+    const cableApprox = LAYER_ORDER.indexOf(LAYER_IDS.submarineCableApproxLines)
+    const landing = LAYER_ORDER.indexOf(LAYER_IDS.submarineLandingCircles)
+    const facilities = LAYER_ORDER.indexOf(LAYER_IDS.networkFacilityCircles)
+
+    expect(fiber).toBeGreaterThan(boundaryLines)
+    expect(fiberApprox).toBeGreaterThan(boundaryLines)
+    expect(cable).toBeGreaterThan(boundaryLines)
+    expect(cableApprox).toBeGreaterThan(boundaryLines)
+    expect(landing).toBeGreaterThan(fiber)
+    expect(landing).toBeGreaterThan(cable)
+    expect(landing).toBeGreaterThan(cableApprox)
+    expect(facilities).toBeGreaterThan(landing)
+  })
+
+  it('enables the three route layers from layer toggles and a URL filter', async () => {
+    const parsed = parseMapSearch(
+      '?layers=fiber-routes,submarine-cables,submarine-landings',
+    )
+    expect(parsed.invalidKeys).toEqual([])
+    expect(parsed.value.layers).toEqual([
+      'fiber-routes',
+      'submarine-cables',
+      'submarine-landings',
+    ])
+    const linkedFilters = filtersFromLayers(
+      createDefaultMapFilters(),
+      parsed.value.layers ?? [],
+    )
+    expect(linkedFilters.showFiberRoutes).toBe(true)
+    expect(linkedFilters.showSubmarineCables).toBe(true)
+    expect(linkedFilters.showSubmarineLandings).toBe(true)
+    expect(linkedFilters.showStations).toBe(false)
+
+    const { rerender } = render(
+      <MapView
+        {...makeProps({
+          filters: {
+            ...EMPTY_FILTERS,
+            showFiberRoutes: false,
+            showSubmarineCables: false,
+            showSubmarineLandings: false,
+          },
+        })}
+      />,
+    )
+    await waitForMap()
+    await openLayerManager()
+
+    for (const label of [
+      ROUTE_LAYER_LABELS.fiberRoutes,
+      ROUTE_LAYER_LABELS.submarineCables,
+      ROUTE_LAYER_LABELS.submarineLandings,
+    ]) {
+      const toggle = screen.getByRole('checkbox', { name: label })
+      expect(toggle).not.toBeChecked()
+      const title = toggle.getAttribute('title') ?? ''
+      expect(title).toContain('OpenStreetMap')
+      expect(title).toContain('CC BY 4.0')
+      expect(title).toContain('CC0')
+      expect(title).toContain('OPEN_FIBRE_DATA')
+    }
+
+    for (const layerId of [
+      LAYER_IDS.fiberRouteLines,
+      LAYER_IDS.fiberRouteApproxLines,
+      LAYER_IDS.submarineCableLines,
+      LAYER_IDS.submarineCableApproxLines,
+      LAYER_IDS.submarineLandingCircles,
+    ]) {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        layerId,
+        'visibility',
+        'none',
+      )
+    }
+
+    const fiberToggle = screen.getByRole('checkbox', {
+      name: ROUTE_LAYER_LABELS.fiberRoutes,
+    })
+    fireEvent.click(fiberToggle)
+    await waitFor(() => {
+      expect(currentUi().filters.showFiberRoutes).toBe(true)
+    })
+
+    rerender(
+      <MapView {...makeProps({ filters: currentUi().filters })} />,
+    )
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.fiberRouteLines,
+        'visibility',
+        'visible',
+      )
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.fiberRouteApproxLines,
+        'visibility',
+        'visible',
+      )
+    })
+    const routeLegend = await screen.findByTestId('network-routes-map-legend')
+    expect(routeLegend).toHaveTextContent(ROUTE_APPROXIMATION_NOTE)
+    expect(screen.getByTestId('fiber-routes-legend')).toBeInTheDocument()
+    expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+      LAYER_IDS.submarineCableLines,
+      'visibility',
+      'none',
+    )
+    expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+      LAYER_IDS.submarineLandingCircles,
+      'visibility',
+      'none',
+    )
+
+    rerender(<MapView {...makeProps({ filters: linkedFilters })} />)
+    await waitFor(() => {
+      for (const layerId of [
+        LAYER_IDS.fiberRouteLines,
+        LAYER_IDS.fiberRouteApproxLines,
+        LAYER_IDS.submarineCableLines,
+        LAYER_IDS.submarineCableApproxLines,
+        LAYER_IDS.submarineLandingCircles,
+      ]) {
+        expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+          layerId,
+          'visibility',
+          'visible',
+        )
+      }
+    })
+  })
+
+  it('hides every route and landing layer in historical mode even when toggles are on', async () => {
+    render(<MapView {...makeProps({ asOf: '2026-09-30' })} />)
+    await waitForMap()
+
+    for (const layerId of [
+      LAYER_IDS.fiberRouteLines,
+      LAYER_IDS.fiberRouteApproxLines,
+      LAYER_IDS.submarineCableLines,
+      LAYER_IDS.submarineCableApproxLines,
+      LAYER_IDS.submarineLandingCircles,
+    ]) {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        layerId,
+        'visibility',
+        'none',
+      )
+    }
+  })
+
+  it('opens route popups with details, capacity note and no raw or internal links', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValueOnce([
+      {
+        properties: {
+          route_id: 11,
+          segment_id: 22,
+          name: 'Test Fiber A–B',
+          route_type: 'TERRESTRIAL_FIBER',
+          status: 'ACTIVE',
+          cross_border: true,
+          is_approximate: false,
+          geometry_kind: 'SOURCE_GEOMETRY',
+          confidence: 'HIGH',
+          owners: 'Orange; Test Fiber',
+          capacity_gbps: 400,
+          fiber_pairs: 48,
+          raw: 'SECRET_RAW',
+          contact_email: 'secret@example.test',
+        },
+        lngLat: { lng: 21.01, lat: 52.23 },
+        layer: { id: LAYER_IDS.fiberRouteLines },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    expect(mocks.map.queryRenderedFeatures).toHaveBeenLastCalledWith(
+      { x: 10, y: 12 },
+      {
+        layers: expect.arrayContaining([
+          LAYER_IDS.fiberRouteLines,
+          LAYER_IDS.fiberRouteApproxLines,
+          LAYER_IDS.submarineCableLines,
+          LAYER_IDS.submarineCableApproxLines,
+          LAYER_IDS.submarineLandingCircles,
+        ]),
+      },
+    )
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('<p class="rf-popup__title">Test Fiber A–B</p>')
+    expect(html).toContain('<dt>Typ</dt><dd>Światłowód lądowy</dd>')
+    expect(html).toContain('<dt>Status</dt><dd>Aktywny</dd>')
+    expect(html).toContain('<dt>Właściciele</dt><dd>Orange; Test Fiber</dd>')
+    expect(html).toContain(
+      'Deklarowana przepustowość (dane źródłowe)',
+    )
+    expect(html).toContain('400 Gb/s')
+    expect(html).toContain(ROUTE_CAPACITY_NOTE)
+    expect(html).toContain('<dt>Włókna</dt><dd>48</dd>')
+    expect(html).toContain('<dt>Przebieg</dt><dd>Geometria źródłowa</dd>')
+    expect(html).toContain('<dt>Transgraniczna</dt><dd>Tak</dd>')
+    expect(html).toContain('<dt>Dokładność</dt><dd>Wysoka</dd>')
+    expect(html).not.toContain('SECRET_RAW')
+    expect(html).not.toContain('secret@example.test')
+    expect(html).not.toContain('rf-popup__raw')
+    expect(html).not.toContain('href="/network')
+    expect(html).not.toContain(APPROXIMATE_ROUTE_WARNING)
+  })
+
+  it('shows the route approximation warning for approximate segments', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValueOnce([
+      {
+        properties: {
+          route_id: 11,
+          segment_id: 23,
+          name: 'Test Fiber A–B',
+          route_type: 'TERRESTRIAL_FIBER',
+          status: 'ACTIVE',
+          cross_border: false,
+          is_approximate: 1,
+          geometry_kind: 'STRAIGHT_APPROX',
+          confidence: 'LOW',
+          owners: 'Test Fiber',
+          capacity_gbps: null,
+          fiber_pairs: null,
+        },
+        lngLat: { lng: 21.01, lat: 52.23 },
+        layer: { id: LAYER_IDS.fiberRouteApproxLines },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain(APPROXIMATE_ROUTE_WARNING)
+    expect(html).toContain('Przybliżenie proste (miasto–miasto)')
+    expect(html).toContain('<dt>Transgraniczna</dt><dd>Nie</dd>')
+    expect(html).toContain('Brak danych')
+  })
+
+  it('opens landing popups with precision note and without raw or internal links', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValueOnce([
+      {
+        properties: {
+          landing_id: 5,
+          name: 'Test Landing A',
+          scope: 'EUROPE',
+          country_code: 'PL',
+          external_country_code: null,
+          city_name: 'Gdańsk',
+          location_precision: 'EXACT_PUBLIC',
+          status: 'ACTIVE',
+          raw: 'SECRET_RAW',
+          contact_email: 'secret@example.test',
+        },
+        lngLat: { lng: 18.65, lat: 54.35 },
+        layer: { id: LAYER_IDS.submarineLandingCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 54.3, lng: 18.6 },
+    })
+    const exactHtml = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(exactHtml).toContain('<dt>Miasto</dt><dd>Gdańsk</dd>')
+    expect(exactHtml).toContain('<dt>Kraj</dt><dd>PL</dd>')
+    expect(exactHtml).toContain(
+      '<dt>Precyzja lokalizacji</dt><dd>Dokładna publiczna</dd>',
+    )
+    expect(exactHtml).toContain('<dt>Status</dt><dd>Aktywny</dd>')
+    expect(exactHtml).not.toContain(LANDING_PRECISION_NOTE)
+    expect(exactHtml).not.toContain('SECRET_RAW')
+    expect(exactHtml).not.toContain('secret@example.test')
+    expect(exactHtml).not.toContain('rf-popup__raw')
+    expect(exactHtml).not.toContain('href="/network')
+
+    mocks.popup.setHTML.mockClear()
+    mocks.map.queryRenderedFeatures.mockReturnValueOnce([
+      {
+        properties: {
+          landing_id: 6,
+          name: 'Test External Landing',
+          scope: 'EXTERNAL',
+          country_code: null,
+          external_country_code: 'US',
+          city_name: null,
+          location_precision: 'CITY',
+          status: 'PLANNED',
+        },
+        lngLat: { lng: -74.0, lat: 40.7 },
+        layer: { id: LAYER_IDS.submarineLandingCircles },
+      },
+    ])
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 40.7, lng: -74.0 },
+    })
+    const cityHtml = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(cityHtml).toContain('<dt>Kraj</dt><dd>US</dd>')
+    expect(cityHtml).toContain(
+      '<dt>Precyzja lokalizacji</dt><dd>Miasto</dd>',
+    )
+    expect(cityHtml).toContain(LANDING_PRECISION_NOTE)
+    expect(cityHtml).not.toContain('EXACT_PUBLIC')
+  })
+
+  it('treats an empty route or landing MVT tile as no feature and opens no popup', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([])
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    expect(mocks.popup.setHTML).not.toHaveBeenCalled()
+  })
+
+  it('exposes route and landing attribution entries only in current mode', () => {
+    const filters = {
+      ...createDefaultMapFilters(),
+      showFiberRoutes: true,
+    }
+    const active = activeMapAttributions(filters, null)
+    const asText = active.map((entry) => entry.text).join(' ')
+    expect(active.some((entry) => entry.id === 'network-routes-osm')).toBe(true)
+    expect(active.some((entry) => entry.id === 'network-routes-emodnet')).toBe(
+      true,
+    )
+    expect(
+      active.some((entry) => entry.id === 'network-routes-wikidata'),
+    ).toBe(true)
+    expect(
+      active.some((entry) => entry.id === 'network-routes-open-fibre-data'),
+    ).toBe(true)
+    expect(asText).toContain(ROUTE_OSM_ATTRIBUTION)
+    expect(asText).toContain('EMODnet')
+    expect(asText).toContain('CC BY 4.0')
+    expect(asText).toContain(ROUTE_WIKIDATA_ATTRIBUTION)
+    expect(asText).toContain('CC0')
+    expect(asText).toContain(OPEN_FIBRE_DATA_ATTRIBUTION_NOTE)
+    const serialized = JSON.stringify(active)
+    for (const forbidden of [
+      'TeleGeography',
+      'Infrapedia',
+      'Submarine Networks',
+      'ITU',
+      'IX-F',
+    ]) {
+      expect(serialized).not.toContain(forbidden)
+    }
+
+    expect(
+      activeMapAttributions(
+        { ...createDefaultMapFilters(), showFiberRoutes: false },
+        null,
+      ).some((entry) => entry.id === 'network-routes-osm'),
+    ).toBe(false)
+    expect(
+      activeMapAttributions(filters, '2026-09-30').some(
+        (entry) => entry.id === 'network-routes-osm',
+      ),
+    ).toBe(false)
+  })
+})
+
+
+describe('Wave 7 enriched map layers', () => {
+  function samplePath(): NetworkPath {
+    return {
+      hops: 2,
+      total_length_km: null,
+      bottleneck_capacity_gbps: null,
+      has_approximate_segment: true,
+      complete_capacity: false,
+      source_keys: ['EMODNET_HA', 'GEONAMES', 'OSM'],
+      segments: [
+        {
+          segment_id: 503,
+          route_id: 32,
+          route_name: 'TEST-EMODNET-1',
+          route_type: 'SUBMARINE_CABLE',
+          from_city_id: 1,
+          from_landing_id: null,
+          from_name: 'Testowo',
+          to_city_id: null,
+          to_landing_id: 42,
+          to_name: 'Test Landing B',
+          from_country_code: 'PL',
+          to_country_code: 'DE',
+          length_km: null,
+          capacity_gbps: null,
+          fiber_pairs: null,
+          is_approximate: true,
+          geometry_kind: 'STRAIGHT_APPROX',
+          geometry: {
+            type: 'LineString',
+            coordinates: [
+              [21.0122, 52.2297],
+              [10.0, 54.0],
+            ],
+          },
+        },
+        {
+          segment_id: 505,
+          route_id: 33,
+          route_name: 'Test Fiber A–B',
+          route_type: 'TERRESTRIAL_FIBER',
+          from_city_id: null,
+          from_landing_id: 42,
+          from_name: 'Test Landing B',
+          to_city_id: 2,
+          to_landing_id: null,
+          to_name: 'Testburg',
+          from_country_code: 'DE',
+          to_country_code: 'DE',
+          length_km: 456.7,
+          capacity_gbps: 10,
+          fiber_pairs: 96,
+          is_approximate: false,
+          geometry_kind: 'SOURCE_GEOMETRY',
+          geometry: {
+            type: 'LineString',
+            coordinates: [
+              [10.0, 54.0],
+              [11.5, 53.2],
+              [13.405, 52.52],
+            ],
+          },
+        },
+      ],
+    }
+  }
+
+  it('builds static current tile URLs for the four new MVT layers without as_of or coverageMetric query', () => {
+    expect(buildCurrentTileUrl('network_performance')).toBe(
+      '/api/v1/map/tiles/network_performance/{z}/{x}/{y}.mvt',
+    )
+    expect(buildCurrentTileUrl('network_coverage')).toBe(
+      '/api/v1/map/tiles/network_coverage/{z}/{x}/{y}.mvt',
+    )
+    expect(buildCurrentTileUrl('network_asn_presence')).toBe(
+      '/api/v1/map/tiles/network_asn_presence/{z}/{x}/{y}.mvt',
+    )
+    expect(buildCurrentTileUrl('network_outage_events')).toBe(
+      '/api/v1/map/tiles/network_outage_events/{z}/{x}/{y}.mvt',
+    )
+    for (const url of [
+      buildCurrentTileUrl('network_performance'),
+      buildCurrentTileUrl('network_coverage'),
+      buildCurrentTileUrl('network_asn_presence'),
+      buildCurrentTileUrl('network_outage_events'),
+    ]) {
+      expect(url).not.toContain('as_of')
+      expect(url).not.toContain('coverageMetric')
+    }
+  })
+
+  it('adds the four MVT sources with documented minzooms plus the path-highlight GeoJSON source', async () => {
+    render(<MapView {...makeProps()} coverageMetric="ftth" />)
+    await waitForMap()
+
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.networkPerformance,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildCurrentTileUrl('network_performance')],
+        minzoom: NETWORK_PERFORMANCE_MIN_ZOOM,
+        tileSize: 512,
+        maxzoom: 14,
+      }),
+    )
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.networkCoverage,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildCurrentTileUrl('network_coverage')],
+        minzoom: NETWORK_COVERAGE_MIN_ZOOM,
+      }),
+    )
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.networkAsnPresence,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildCurrentTileUrl('network_asn_presence')],
+        minzoom: NETWORK_ASN_PRESENCE_MIN_ZOOM,
+      }),
+    )
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.networkOutageEvents,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildCurrentTileUrl('network_outage_events')],
+        minzoom: NETWORK_OUTAGE_EVENTS_MIN_ZOOM,
+      }),
+    )
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      OVERLAY_SOURCE_IDS.pathHighlight,
+      expect.objectContaining({
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] },
+      }),
+    )
+  })
+
+  it('styles declared and measured performance as separate scale layers with distinct palette tokens', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const layers = addedLayers()
+    const declared = layers.find(
+      (layer) => layer.id === LAYER_IDS.networkPerformanceDeclared,
+    )
+    const measured = layers.find(
+      (layer) => layer.id === LAYER_IDS.networkPerformanceMeasured,
+    )
+    expect(declared).toMatchObject({
+      source: SOURCE_IDS.networkPerformance,
+      'source-layer': 'network_performance',
+      minzoom: NETWORK_PERFORMANCE_MIN_ZOOM,
+      type: 'circle',
+    })
+    expect(measured).toMatchObject({
+      source: SOURCE_IDS.networkPerformance,
+      'source-layer': 'network_performance',
+      minzoom: NETWORK_PERFORMANCE_MIN_ZOOM,
+      type: 'circle',
+    })
+    const palette = getMapPalette('light')
+    expect(declared?.paint?.['circle-color']).toBe(
+      palette.networkPerformanceDeclared,
+    )
+    expect(measured?.paint?.['circle-color']).toBe(
+      palette.networkPerformanceMeasured,
+    )
+    expect(declared?.paint?.['circle-color']).not.toBe(
+      measured?.paint?.['circle-color'],
+    )
+    expect(JSON.stringify(measured?.paint?.['circle-radius'])).toContain(
+      'measured_median_download_mbps',
+    )
+    expect(JSON.stringify(declared?.paint?.['circle-radius'])).toContain(
+      'declared_ixp_speed_mbps',
+    )
+    expect(JSON.stringify(declared?.filter)).toContain(
+      'declared_ixp_speed_mbps',
+    )
+    expect(JSON.stringify(measured?.filter)).toContain(
+      'measured_median_download_mbps',
+    )
+
+    const coverage = layers.find(
+      (layer) => layer.id === LAYER_IDS.networkCoverageFill,
+    )
+    expect(coverage).toMatchObject({
+      source: SOURCE_IDS.networkCoverage,
+      'source-layer': 'network_coverage',
+      minzoom: NETWORK_COVERAGE_MIN_ZOOM,
+      type: 'fill',
+    })
+    expect(JSON.stringify(coverage?.paint?.['fill-color'])).toContain(
+      'gigabit_pct',
+    )
+    expect(
+      createExpression(coverage?.paint?.['fill-color'], 'fill-color', { type: 'color' } as never)
+        .result,
+    ).toBe('success')
+    expect(
+      JSON.stringify(
+        layers.find((layer) => layer.id === LAYER_IDS.networkAsnPresenceCircles),
+      ),
+    ).toContain('network_asn_presence')
+    const outage = layers.find(
+      (layer) => layer.id === LAYER_IDS.networkOutageEventsCircles,
+    )
+    expect(outage).toMatchObject({
+      source: SOURCE_IDS.networkOutageEvents,
+      'source-layer': 'network_outage_events',
+      minzoom: NETWORK_OUTAGE_EVENTS_MIN_ZOOM,
+    })
+    for (const [layerId, type] of [
+      [LAYER_IDS.pathHighlightLines, 'line'],
+      [LAYER_IDS.pathHighlightApproxLines, 'line'],
+      [LAYER_IDS.pathHighlightEndpoints, 'circle'],
+    ] as const) {
+      const pathLayer = layers.find((layer) => layer.id === layerId)
+      expect(pathLayer, layerId).toMatchObject({
+        source: OVERLAY_SOURCE_IDS.pathHighlight,
+        type,
+      })
+    }
+    expect(JSON.stringify(layers)).not.toContain('network-coverage-fake')
+  })
+
+  it('switches coverage fill paint by coverageMetric and never requests a different tile', async () => {
+    const props = makeProps()
+    const { rerender } = render(
+      <MapView {...props} coverageMetric="gigabit" />,
+    )
+    await waitForMap()
+    mocks.map.setPaintProperty.mockClear()
+
+    rerender(<MapView {...props} coverageMetric="ftth" />)
+    await waitFor(() => {
+      expect(mocks.map.setPaintProperty).toHaveBeenCalled()
+    })
+    const call = mocks.map.setPaintProperty.mock.calls.find(
+      ([layerId, property]) =>
+        layerId === LAYER_IDS.networkCoverageFill &&
+        property === 'fill-color',
+    )
+    expect(call).toBeDefined()
+    const expression = JSON.stringify(call?.[2])
+    expect(expression).toContain('ftth_pct')
+    expect(expression).not.toContain('gigabit_pct')
+    expect(mocks.sources[SOURCE_IDS.networkCoverage]?.setTiles).not.toHaveBeenCalled()
+    expect(DEFAULT_COVERAGE_METRIC).toBe('gigabit')
+    expect(COVERAGE_METRIC_LABELS.ftth).toContain('FTTH')
+  })
+
+  it('hides the new current-only layers including path highlight in historical mode', async () => {
+    render(<MapView {...makeProps({ asOf: '2026-09-30' })} />)
+    await waitForMap()
+    for (const layerId of [
+      LAYER_IDS.networkPerformanceDeclared,
+      LAYER_IDS.networkPerformanceMeasured,
+      LAYER_IDS.networkCoverageFill,
+      LAYER_IDS.networkAsnPresenceCircles,
+      LAYER_IDS.networkOutageEventsCircles,
+      LAYER_IDS.pathHighlightLines,
+      LAYER_IDS.pathHighlightApproxLines,
+      LAYER_IDS.pathHighlightEndpoints,
+    ]) {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        layerId,
+        'visibility',
+        'none',
+      )
+    }
+  })
+
+  it('updates the path-highlight GeoJSON source and renders analytic status and popup for a selected path', async () => {
+    const props = makeProps()
+    const pathState = {
+      status: 'ready' as const,
+      selectedPath: samplePath(),
+      pathIndex: 1,
+      pathsCount: 2,
+      maxHops: 4,
+      fromCityId: 1,
+      toCityId: 2,
+    }
+    const { rerender } = render(
+      <MapView {...props} pathHighlight={pathState} />,
+    )
+    await waitForMap()
+
+    expect(mocks.sources[OVERLAY_SOURCE_IDS.pathHighlight]?.setData).toHaveBeenCalled()
+    const status = screen.getByTestId('map-path-highlight-status')
+    expect(status).toHaveTextContent(PATH_HIGHLIGHT_NOTICE)
+    expect(status).toHaveTextContent('2')
+    expect(status).toHaveTextContent(PATH_APPROXIMATE_WARNING)
+    expect(status).toHaveTextContent(PATH_INCOMPLETE_CAPACITY_NOTE)
+    expect(status).toHaveTextContent('Brak danych')
+
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        layer: { id: LAYER_IDS.pathHighlightApproxLines },
+        properties: {
+          kind: 'segment',
+          route_name: 'TEST-EMODNET-1',
+          route_type: 'SUBMARINE_CABLE',
+          hops: 2,
+          total_length_km: null,
+          bottleneck_capacity_gbps: null,
+          complete_capacity: false,
+          has_approximate_segment: true,
+          is_approximate: true,
+          source_keys: 'EMODNET_HA,OSM',
+          from_name: 'Testowo',
+          to_name: 'Test Landing B',
+        },
+        geometry: { type: 'LineString', coordinates: [[21, 52], [10, 54]] },
+      },
+    ])
+    act(() => {
+      mocks.handlers.click({
+        point: { x: 10, y: 12 },
+        lngLat: { lat: 52, lng: 21 },
+      })
+    })
+    const html = String(mocks.popup.setHTML.mock.calls.at(-1)?.[0])
+    expect(html).toContain(PATH_HIGHLIGHT_NOTICE)
+    expect(html).toContain(PATH_APPROXIMATE_WARNING)
+    expect(html).toContain('Brak danych')
+
+    rerender(
+      <MapView
+        {...props}
+        pathHighlight={{
+          ...pathState,
+          status: 'error',
+          selectedPath: null,
+        }}
+      />,
+    )
+    expect(await screen.findByTestId('map-path-highlight-status')).toHaveTextContent(
+      /Nie udało się pobrać ścieżki/,
+    )
+  })
+
+  it('renders empty/out-of-range path states without blocking the map', async () => {
+    const props = makeProps()
+    const { rerender } = render(
+      <MapView
+        {...props}
+        pathHighlight={{
+          status: 'out-of-range',
+          selectedPath: null,
+          pathIndex: 5,
+          pathsCount: 2,
+          maxHops: 4,
+          fromCityId: 1,
+          toCityId: 2,
+        }}
+      />,
+    )
+    await waitForMap()
+    const status = await screen.findByTestId('map-path-highlight-status')
+    expect(status).toHaveTextContent(/Nie znaleziono ścieżki/)
+    expect(screen.getByTestId('map-canvas')).toBeInTheDocument()
+
+    rerender(
+      <MapView
+        {...props}
+        filters={{ ...EMPTY_FILTERS, showPathHighlight: false }}
+        pathHighlight={{
+          status: 'out-of-range',
+          selectedPath: null,
+          pathIndex: 5,
+          pathsCount: 2,
+          maxHops: 4,
+          fromCityId: 1,
+          toCityId: 2,
+        }}
+      />,
+    )
+    expect(screen.queryByTestId('map-path-highlight-status')).not.toBeInTheDocument()
+  })
+
+  it('renders path guidance without raw URL parameter names', async () => {
+    render(
+      <MapView
+        {...makeProps()}
+        pathHighlight={{
+          status: 'invalid',
+          selectedPath: null,
+          pathIndex: 0,
+          pathsCount: 0,
+          maxHops: 4,
+          fromCityId: null,
+          toCityId: null,
+        }}
+      />,
+    )
+    await waitForMap()
+    const status = await screen.findByTestId('map-path-highlight-status')
+    expect(status).toHaveTextContent(/miast/)
+    expect(status).not.toHaveTextContent(/pathFrom|pathTo|coverageMetric/)
+  })
+
+  it('shows the enriched layer toggles in the layer manager, off by default, with attribution titles', async () => {
+    render(<MapView {...makeProps({ filters: createDefaultMapFilters() })} />)
+    await waitForMap()
+    const dialog = await openLayerManager()
+    expect(
+      within(dialog).getByRole('checkbox', {
+        name: NETWORK_ENRICHED_LAYER_LABELS.performance,
+      }),
+    ).not.toBeChecked()
+    expect(
+      within(dialog).getByRole('checkbox', {
+        name: NETWORK_ENRICHED_LAYER_LABELS.coverage,
+      }),
+    ).not.toBeChecked()
+    expect(
+      within(dialog).getByRole('checkbox', {
+        name: NETWORK_ENRICHED_LAYER_LABELS.asnPresence,
+      }),
+    ).not.toBeChecked()
+    expect(
+      within(dialog).getByRole('checkbox', {
+        name: NETWORK_ENRICHED_LAYER_LABELS.outageEvents,
+      }),
+    ).not.toBeChecked()
+    expect(
+      within(dialog).getByRole('checkbox', {
+        name: NETWORK_ENRICHED_LAYER_LABELS.pathHighlight,
+      }),
+    ).not.toBeChecked()
+  })
+
+  it('renders enriched legends/attributions only for active layers and the export control', async () => {
+    render(
+      <MapView
+        {...makeProps({
+          coverageMetric: '5g',
+          filters: {
+            ...EMPTY_FILTERS,
+            showNetworkPerformance: false,
+            showNetworkCoverage: true,
+            showNetworkAsnPresence: false,
+            showNetworkOutageEvents: true,
+            showPathHighlight: false,
+          },
+        })}
+      />,
+    )
+    await waitForMap()
+    const dialog = await openLayerManager()
+    expect(
+      within(dialog).getByTestId('network-coverage-legend'),
+    ).toHaveTextContent(/5G/)
+    expect(
+      within(dialog).getByTestId('network-coverage-legend'),
+    ).toHaveTextContent(COVERAGE_AGGREGATE_NOTE)
+    expect(
+      within(dialog).getByTestId('network-outage-events-legend'),
+    ).toHaveTextContent(CLOUDFLARE_RADAR_SAMPLE_NOTE)
+    expect(
+      within(dialog).queryByTestId('network-performance-legend'),
+    ).not.toBeInTheDocument()
+    expect(
+      within(dialog).queryByTestId('path-highlight-legend'),
+    ).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Atrybucje', hidden: true }))
+    const panel = await screen.findByTestId('map-attributions-panel')
+    expect(panel).toHaveTextContent('Cloudflare Radar')
+    expect(panel).toHaveTextContent(/ARCEP/)
+    expect(panel).not.toHaveTextContent('RouteViews')
+    expect(panel).not.toHaveTextContent('TeleGeography')
+  })
+
+  it('renders the single PNG export control in MapShellControls', async () => {
+    renderWithProviders(<MapShellControls />)
+    expect(
+      await screen.findByRole('button', { name: 'Eksport mapy (PNG)' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Zapisz mapę jako PNG' }),
+    ).not.toBeInTheDocument()
+    expect(screen.getByTestId('map-export-notice')).toBeInTheDocument()
   })
 })

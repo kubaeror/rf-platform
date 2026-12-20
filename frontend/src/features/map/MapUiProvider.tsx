@@ -17,6 +17,7 @@ import {
   filtersFromLayers,
   type MapSearch,
 } from './mapSearch'
+import type { CoverageMetric } from './mapConfig'
 import {
   createDefaultMapFilters,
   createDefaultMapUiState,
@@ -119,6 +120,15 @@ export type MapUiLosForm = Pick<
 export type MapUiCompare = {
   ids: string[]
   labels: Record<string, string>
+}
+
+/** URL-owned network view parameters shared with MapView/path fetching. */
+export interface MapUiNetworkView {
+  coverageMetric: CoverageMetric | null
+  pathFrom: number | null
+  pathTo: number | null
+  pathMaxHops: number | null
+  pathIndex: number | null
 }
 
 /** Short-lived interaction state (scan/LOS/tool/drawer/search focus). */
@@ -262,6 +272,11 @@ export function applyMapSearchState(
     ...state,
     filters: nextFilters,
     asOf: value.asOf,
+    coverageMetric: value.coverageMetric,
+    pathFrom: value.pathFrom,
+    pathTo: value.pathTo,
+    pathMaxHops: value.pathMaxHops,
+    pathIndex: value.pathIndex,
     selectedStationId,
     liveSelection,
     selectedBtsSiteKey,
@@ -593,6 +608,7 @@ const MapUiMeasureContext = createContext<MeasureState | null | undefined>(
   undefined,
 )
 const MapUiCompareContext = createContext<MapUiCompare | null>(null)
+const MapUiNetworkViewContext = createContext<MapUiNetworkView | null>(null)
 
 export interface MapUiProviderProps {
   children: ReactNode
@@ -690,6 +706,11 @@ export function MapUiProvider({
     liveSelection,
     selectedBtsSiteKey,
     filters,
+    coverageMetric,
+    pathFrom,
+    pathTo,
+    pathMaxHops,
+    pathIndex,
     mapView,
     mapViewRequest,
     scanPoint,
@@ -748,6 +769,17 @@ export function MapUiProvider({
     [compareStationIds, compareStationLabels],
   )
 
+  const networkViewValue = useMemo<MapUiNetworkView>(
+    () => ({
+      coverageMetric,
+      pathFrom,
+      pathTo,
+      pathMaxHops,
+      pathIndex,
+    }),
+    [coverageMetric, pathFrom, pathMaxHops, pathIndex, pathTo],
+  )
+
   return (
     <MapUiStateContext.Provider value={stateValue}>
       <MapUiActionsContext.Provider value={actions}>
@@ -765,7 +797,11 @@ export function MapUiProvider({
                               <MapUiCompareContext.Provider
                                 value={compareValue}
                               >
-                                {children}
+                                <MapUiNetworkViewContext.Provider
+                                  value={networkViewValue}
+                                >
+                                  {children}
+                                </MapUiNetworkViewContext.Provider>
                               </MapUiCompareContext.Provider>
                             </MapUiMeasureContext.Provider>
                           </MapUiLosLineContext.Provider>
@@ -964,3 +1000,13 @@ export function useMapUi(): MapUiContextValue {
 }
 
 export type { InternalMapUiState }
+
+export function useMapUiNetworkView(): MapUiNetworkView {
+  const networkView = useContext(MapUiNetworkViewContext)
+
+  if (!networkView) {
+    throw new Error('useMapUiNetworkView must be used within a MapUiProvider')
+  }
+
+  return networkView
+}

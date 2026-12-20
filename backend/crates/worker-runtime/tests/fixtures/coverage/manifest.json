@@ -1,0 +1,35 @@
+{
+  "synthetic": true,
+  "description": "Synthetic country coverage fixtures only; no real ARCEP, Ofcom, RTR or ANACOM data.",
+  "areas": "areas.geojson",
+  "packs": [
+    {
+      "source_key": "ARCEP_COVERAGE",
+      "country_code": "FR",
+      "file": "fr_stats.csv",
+      "dataset_name": "arcep-coverage-synthetic",
+      "dataset_version": "2026-Q3-synthetic"
+    },
+    {
+      "source_key": "OFCOM_CONNECTED_NATIONS",
+      "country_code": "GB",
+      "file": "uk_stats.csv",
+      "dataset_name": "ofcom-connected-nations-synthetic",
+      "dataset_version": "2026-Q3-synthetic"
+    },
+    {
+      "source_key": "RTR_BROADBAND_ATLAS",
+      "country_code": "AT",
+      "file": "at_stats.csv",
+      "dataset_name": "rtr-broadband-atlas-synthetic",
+      "dataset_version": "2026-Q3-synthetic"
+    },
+    {
+      "source_key": "ANACOM_COVERAGE",
+      "country_code": "PT",
+      "file": "pt_stats.csv",
+      "dataset_name": "anacom-coverage-synthetic",
+      "dataset_version": "2026-Q3-synthetic"
+    }
+  ]
+}

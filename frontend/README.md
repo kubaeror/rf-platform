@@ -18,7 +18,7 @@ npm run build      # type-check and produce static assets in dist/
 npm run preview    # serve the production build
 npm run size       # enforce gzip bundle budgets (entry, map+worker, CSS, fonts, total)
 npm run test:size-budget # node:test coverage of the bundle budget checker
-npm run lighthouse # Lighthouse CI on fixture /login, /map, /bts, /network (desktop + mobile)
+npm run lighthouse # Lighthouse CI on fixture /login, /map, /bts, /network, /admin/network (desktop + mobile)
 npm run lint       # ESLint + jsx-a11y + colour-token restrictions
 npm run typecheck  # tsc --noEmit
 npm test -- --run  # Vitest once
@@ -30,19 +30,26 @@ npx playwright test # fixture app/axe/visual suite (desktop, tablet, mobile)
 `maplibre-gl-worker-*.js` asset and the two WOFF2 fonts, fails if an unexpected
 font subset is emitted, and enforces gzip budgets: entry JS <= 220 KB, MapLibre
 chunk + worker <= 700 KB, CSS <= 90 KB, fonts <= 60 KB, total JS + worker <=
-1600 KB (measured baseline 179.6/452.3/27.3/57.7/1027.5 KB; see the script
-comments). These limits were raised on 2026-12-18 from 180/500/60/60/1100 KB
-for the Wave 6 `/network` page, new map layers, and dependency-free charts/SVG;
-fonts stay at 60 KB, MapLibre must stay in the lazy `/map` chunk and is not
-imported by the `NetworkPage` chunk, and Lighthouse/axe/overflow gates are
-unchanged. `npm run test:size-budget` runs the `node:test` suite for the
-checker.
+1600 KB (measured baseline ~179.6/452.3/27.3/57.7/1027.5 KB; after Wave 7
+~181.8/452.3/27.5/57.7/1104.9 KB; see the script comments). These limits were
+raised on 2026-12-18 from 180/500/60/60/1100 KB for the Wave 6 `/network`
+page and Wave 7 lazy tabs (`Trasy`, `Punkty lądowania`, `Łączność`,
+`Przepustowość`, `ASN i routing`, `Awarie i ruch`, `Pokrycie`, `Historia i
+trendy`, `Ścieżki i odporność`), lazy `/admin/network`, new map layers
+(`fiber-routes`, `submarine-cables`, `submarine-landings`,
+`network-performance`, `network-coverage`, `network-asn-presence`,
+`network-outage-events`, `path-highlight`), and dependency-free charts/SVG
+(no chart library). Fonts stay at 60 KB, MapLibre must stay in the lazy `/map`
+chunk and is not imported by the `NetworkPage`/`NetworkAdminPage` chunks, and
+Lighthouse/axe/overflow gates are unchanged. `npm run test:size-budget` runs
+the `node:test` suite for the checker and is enforced in CI.
 
 `npm run lighthouse` builds the fixture bundle once with
 `VITE_FIXTURE_MODE=true`, then starts the deterministic fixture server for each
-profile and audits `/login`, `/map`, `/bts`, and `/network` in both desktop and mobile
-profiles (three runs per URL, median assertions) with accessibility audits
-required to score 1. The fixture server does not rebuild per profile. It uses
+profile and audits `/login`, `/map`, `/bts`, `/network`, and `/admin/network`
+(admin fixture cookie via `scripts/fixtures/lhci-auth.cjs`) in both desktop
+and mobile profiles (three runs per URL, median assertions) with
+accessibility audits required to score 1. The fixture server does not rebuild per profile. It uses
 `CHROME_PATH` when set and otherwise falls back to Playwright's bundled
 Chromium (`npx playwright install chromium`); reports are written to
 `lighthouse-report/desktop/` and `lighthouse-report/mobile/`. `npm run
@@ -73,9 +80,11 @@ API at `http://127.0.0.1:8080`.
   tablet map popover geometry, the `/network` (**Sieć i miasta**) fixtures
   (city list/detail/compare, facilities, IXPs, sources with pending source,
   analytics, declared self-reported IXP capacity note, 360/1024 overflow and
-  axe), four current-only network map layers (`network_cities`,
+  axe), four current-only Wave 6 network map layers (`network_cities`,
   `network_city_boundaries`, `network_facilities`, `network_ixps`, with
-  `?layers=network-cities,network-facilities` deep link) and visual baselines in
+  `?layers=network-cities,network-facilities` deep link), the Wave 7 route/
+  performance/coverage/ASN/outage/path layers and PNG export, `/admin/network`
+  fixture admin console, and visual baselines in
   `e2e/app/visual.spec.ts-snapshots/` (desktop, tablet and mobile; update with
   `npx playwright test e2e/app/visual.spec.ts --update-snapshots`, or delete
   the PNGs and use `--update-snapshots=missing` to force a full rewrite below
@@ -267,17 +276,52 @@ audio is ignored without blocking SSE).
 
 ## State and routing
 
-- `/network` (**Sieć i miasta**) is a lazy, MapLibre-free page whose tabs and
-  filters are URL-owned (`tab`, `country`, `q`, `city`, `compare`, `operator`,
-  `type`, `status`, `traffic_class`, `page`; 50-row pages, compare at most 3
-  cities). City detail uses `?city=`, comparison `?compare=`, and map links go
-  to `/map?lat=…&lon=…&z=10&layers=network-cities,network-facilities`. Source
+- `/network` (**Sieć i miasta**, rozszerzona w **Warstwa łączności Europy —
+  Wave 7**) is a lazy, MapLibre-free page whose 14
+  URL-owned tabs are **Miasta**, **Obiekty**, **IXP**, **Trasy**, **Punkty
+  lądowania**, **Łączność**, **Przepustowość**, **Analityka**, **ASN i
+  routing**, **Awarie i ruch**, **Pokrycie**, **Źródła**, **Historia i
+  trendy**, and **Ścieżki i odporność**; tabs/filters are URL-owned (`tab`,
+  `country`, `q`, `city`, `compare`, `operator`, `type`, `status`,
+  `traffic_class`, `page`, plus route/facility/bandwidth/routing/outages/
+  coverage/history/graph keys documented in the root README; 50-row pages,
+  compare at most 3 cities). City detail uses `?city=`, route detail
+  `?route=`, facility detail `?facility=`, ASN detail `?asn=`, comparison
+  `?compare=`; map links go to `/map?lat=…&lon=…&z=10&layers=network-cities,network-facilities`
+  and `/map?layers=fiber-routes,submarine-cables,submarine-landings` /
+  `path-highlight&pathFrom=…&pathTo=…&pathMaxHops=…&pathIndex=…`. Source
   attributions and the note **Deklarowana pojemność portów IXP (PeeringDB,
   samodzielnie zgłaszana) — nie jest zmierzonym ruchem ani pojemnością tras
   backbone** are rendered on lists, detail, compare, sources, map popups and
   legends; pending/disabled sources show „Oczekuje na zgodę”/„Brak danych”
   and never render rows (`consent_reference`/`consent_date` are never
-  exposed).
+  exposed). Wave 7 tabs show the exact notices (logical BGP, Cloudflare
+  sample/OONI anomaly/PCH unit, coverage aggregates, „Brak danych — nie
+  szacujemy.”, history notices, logical path/resilience notices) and max 5
+  pure-SVG trend charts without a chart library; watchlists reuse existing
+  user watchdogs and show `Brak kanału powiadomień — dodaj w Watchdogach` when
+  none exists.
+- **Admin `/admin/network`** is a lazy admin-only console (regular users see
+  access denied and make no admin requests) with URL tabs `?tab=sources`
+  (default omitted), `imports`, `conflicts`, `rules`, `export`: source
+  freshness/health, import runs, conflict review (MERGE/SUPPRESS/APPROXIMATE/
+  DISMISS with reason and critical-infrastructure confirmation), active rules
+  and CSV/GeoJSON export. **Dane sieci** is listed in admin navigation.
+  `/favorites` supports the six `NETWORK_*` entity types; `NETWORK_ASN`
+  favorites use the `subtitle` `AS<number>` to link
+  `/network?tab=routing&asn=<number>` (fallback `/network?tab=routing`).
+- `/map` has the Wave 6 network layers (`network-cities`,
+  `network-city-boundaries`, `network-facilities`, `network-ixps`) plus Wave 7
+  layers `fiber-routes`, `submarine-cables`, `submarine-landings`,
+  `network-performance` (separate declared/measured scales),
+  `network-coverage` (URL `coverageMetric=gigabit|ftth|5g|fwa`, default
+  `gigabit`), `network-asn-presence`, `network-outage-events`, and
+  `path-highlight` (client GeoJSON from `/network/graph/paths`), all
+  current-only/default off/hidden in `as_of`, with legends/popup notes/
+  attributions. **Eksport mapy (PNG)** saves `rf-map-YYYYMMDD.png` with
+  active attribution footer and disclaimer; saved views/default map query
+  store the 16-key allowlist (including `coverageMetric`, `pathFrom`,
+  `pathTo`, `pathMaxHops`, `pathIndex`; `pathMinHops` accepted as alias).
 - Durable map state (`as_of`, panel/panel-closed, station/live/BTS selection,
   camera, and active layers) is URL-owned: `src/routes/MapPage.tsx` parses and
   writes the query string through React Router and mirrors it into map state.

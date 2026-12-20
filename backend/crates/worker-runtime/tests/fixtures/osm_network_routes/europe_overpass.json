@@ -1,0 +1,143 @@
+{
+  "version": 0.6,
+  "generator": "synthetic-overpass-fixture",
+  "elements": [
+    {
+      "type": "node",
+      "id": 101,
+      "lat": 54.352,
+      "lon": 18.6466,
+      "tags": {
+        "name": "Synthetic Landing North",
+        "telecom": "cable_landing_station",
+        "contact:email": "secret@example.test",
+        "phone": "+48000 111 222",
+        "website": "https://secret.example.test/landing",
+        "operator": "Synthetic Port Operator"
+      }
+    },
+    {
+      "type": "node",
+      "id": 102,
+      "lat": 54.0924,
+      "lon": 12.0991,
+      "tags": {
+        "name": "Synthetic Landing South",
+        "telecom": "cable_landing_station",
+        "contact:email": "secret@example.test",
+        "phone": "+48000 333 444"
+      }
+    },
+    {
+      "type": "way",
+      "id": 201,
+      "tags": {
+        "name": "Synthetic Submarine Way",
+        "communication": "line",
+        "submarine": "yes",
+        "operator": "Synthetic Telco; secret@example.test; Another Telco",
+        "contact:email": "secret@example.test",
+        "phone": "+48000 555 666",
+        "notes": "secret@example.test +48000 raw note"
+      },
+      "geometry": [
+        { "lat": 54.352, "lon": 18.6466 },
+        { "lat": 54.25, "lon": 16.0 },
+        { "lat": 54.12, "lon": 13.5 },
+        { "lat": 54.0924, "lon": 12.0991 }
+      ]
+    },
+    {
+      "type": "way",
+      "id": 202,
+      "tags": {
+        "name": "Synthetic Retired Cable",
+        "communication": "line",
+        "submarine": "yes",
+        "disused": "yes",
+        "operator": "Retired Telco"
+      },
+      "geometry": [
+        { "lat": 54.352, "lon": 18.6466 },
+        { "lat": 54.36, "lon": 18.7 }
+      ]
+    },
+    {
+      "type": "way",
+      "id": 203,
+      "tags": {
+        "name": "Synthetic Building Cable",
+        "communication": "line",
+        "construction": "cable laying",
+        "operator": "Builder Telco"
+      },
+      "geometry": [
+        { "lat": 54.352, "lon": 18.6466 },
+        { "lat": 54.33, "lon": 18.68 }
+      ]
+    },
+    {
+      "type": "relation",
+      "id": 301,
+      "tags": {
+        "name": "Synthetic Coastal Ring",
+        "communication": "line",
+        "location": "underwater",
+        "proposed": "yes",
+        "operator": "Synthetic Fiber; ops@example.test; Coastal Co",
+        "contact:email": "secret@example.test",
+        "telecom": "line"
+      },
+      "members": [
+        {
+          "type": "way",
+          "ref": 9001,
+          "role": "main",
+          "geometry": [
+            { "lat": 54.352, "lon": 18.6466 },
+            { "lat": 54.3, "lon": 17.5 }
+          ]
+        },
+        {
+          "type": "way",
+          "ref": 9002,
+          "role": "main",
+          "geometry": [
+            { "lat": 54.3, "lon": 17.5 },
+            { "lat": 54.28, "lon": 16.2 }
+          ]
+        },
+        {
+          "type": "way",
+          "ref": 9003,
+          "role": "broken",
+          "geometry": [
+            { "lat": 95.0, "lon": 17.0 },
+            { "lat": 54.2, "lon": 16.0 }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "way",
+      "id": 204,
+      "tags": {
+        "communication": "line",
+        "submarine": "yes",
+        "contact:email": "secret@example.test"
+      }
+    },
+    {
+      "type": "way",
+      "id": 205,
+      "tags": {
+        "name": "Synthetic Bad Coordinates",
+        "communication": "line"
+      },
+      "geometry": [
+        { "lat": 95.0, "lon": 18.0 },
+        { "lat": 54.0, "lon": 18.5 }
+      ]
+    }
+  ]
+}

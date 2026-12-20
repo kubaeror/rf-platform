@@ -637,6 +637,7 @@ require README.md "EXPECTED_SCHEMA_VERSION"
 require README.md "schema 62"
 require frontend/README.md "/network"
 require frontend/README.md "network_facilities"
+require frontend/lighthouserc.cjs "http://127.0.0.1:4173/admin/network"
 require deploy/coolify.md "geonames-cities-europe"
 require deploy/coolify.md "c13-peeringdb"
 require deploy/coolify.md "PEERINGDB_SNAPSHOT_DIR"
@@ -684,6 +685,219 @@ require docs/runbooks/worker-http-cache.md "LIVE_FM_POLAND_URL"
 require docs/runbooks/worker-http-cache.md "PEERINGDB_SNAPSHOT_DIR"
 require docs/runbooks/worker-http-cache.md "check-worker-cache-policy.sh"
 require docs/runbooks/worker-http-cache.md "0021_fetch_runtime.sql"
+
+# Wave 7 network backbone: routes, bandwidth, routing, outages, coverage,
+# facility energy/context, history, admin and restored-source outreach.
+for needle in \
+  "network-route-import" "network-performance-import" "network-bandwidth-import" \
+  "worldbank-bandwidth" "osm-network-routes" "emodnet-ha-cables" \
+  "network_routes" "network_landing_points" "network_country_bandwidth" \
+  "network_performance_samples" "fiber-routes" "submarine-cables" \
+  "submarine-landings" "Przepustowość" "Deklarowana pojemność" "M-Lab" \
+  "Ookla" "World Bank" "HELCOM" "Trasa przybliżona" "ODbL" "EMODnet" \
+  "CC BY 4.0" "CC0" "Wikidata" "niekomercyjn" "network-routing-import" \
+  "network-coverage-import" "network-facility-context-import" \
+  "network-ixp-traffic-import" "network-ooni-import" "cloudflare-radar" \
+  "network-history-snapshot" "/admin/network" "ASN i routing" \
+  "Awarie i ruch" "Pokrycie" "Historia i trendy" "Ścieżki i odporność" \
+  "220 KB" "700 KB" "1600 KB" "RouteViews" "Cloudflare Radar" "OONI" \
+  "PCH IXP Directory" "ARCEP" "Ofcom" "RTR" "ANACOM" "WRI Aqueduct" \
+  "Global Power Plant Database" "Global Solar Atlas" "Global Wind Atlas" \
+  "CC BY-NC 4.0" "CC BY-NC-SA" "CC BY 3.0 AT" "Licence Ouverte" "OGL" \
+  "RIPE RIS" "IODA" "CAIDA" "0063_network_backbone.sql" "schema 63" \
+  "network-source-outreach.md" "network-routes.md" "network-bandwidth.md" \
+  "network-routing.md" "network-outages.md" "network-coverage.md" \
+  "network-facility-energy.md" "network-history.md" "network-admin.md" \
+  "POWER_PLANT_PROXIMITY" "coverage_tech" "history_range" \
+  "network_curation_rules" "network_watchlist"; do
+  require README.md "$needle"
+done
+
+require docs/runbooks/network-source-outreach.md "39 nowych seedów"
+require docs/runbooks/network-source-outreach.md "61 nowych"
+require docs/runbooks/network-source-outreach.md "approved+disabled"
+require docs/runbooks/network-source-outreach.md "pending+disabled"
+require docs/runbooks/network-source-outreach.md "consent_reference"
+require docs/runbooks/network-source-outreach.md "consent_date"
+require docs/runbooks/network-source-outreach.md "consent_required=true"
+require docs/runbooks/network-source-outreach.md "zakaz scrapingu"
+require docs/runbooks/network-source-outreach.md "OPENCELLID"
+require docs/runbooks/network-source-outreach.md "stat@ripe.net"
+require docs/runbooks/network-source-outreach.md "IT_AGCOM_COVERAGE"
+require docs/runbooks/network-source-outreach.md "FACILITY_ENERGY_PUBLIC"
+require docs/runbooks/network-source-outreach.md "OPEN_FIBRE_DATA"
+require docs/runbooks/network-source-outreach.md "network-routes.md"
+require docs/runbooks/network-source-outreach.md "OONI"
+require docs/runbooks/network-source-outreach.md "CAIDA_AS_RANK"
+require docs/runbooks/network-source-outreach.md "Nie wymyślaj adresów e-mail"
+require docs/runbooks/network-source-outreach.md "syntetyczne"
+
+require docs/runbooks/network-routing.md "network-routing-import"
+require docs/runbooks/network-routing.md "RouteViews"
+require docs/runbooks/network-routing.md "bgpdump"
+require docs/runbooks/network-routing.md "bgpkit"
+require docs/runbooks/network-routing.md "Brak parsera MRT w runtime"
+require docs/runbooks/network-routing.md "RIPE_RIS"
+require docs/runbooks/network-routing.md "RPKI_RIPE"
+require docs/runbooks/network-routing.md "CAIDA_AS_RANK"
+require docs/runbooks/network-routing.md "BGP_TOOLS"
+require docs/runbooks/network-routing.md "TOPOLOGY_ZOO"
+require docs/runbooks/network-routing.md "peer_ip"
+require docs/runbooks/network-routing.md "next_hop"
+require docs/runbooks/network-routing.md "rpki_status"
+require docs/runbooks/network-routing.md "/api/infra/v1/network/asns"
+require docs/runbooks/network-routing.md "/api/v1/analytics/network/routing"
+require docs/runbooks/network-routing.md "network_asn_presence"
+require docs/runbooks/network-routing.md "logiczna topologia BGP"
+
+require docs/runbooks/network-outages.md "CLOUDFLARE_RADAR_API_TOKEN"
+require docs/runbooks/network-outages.md "/annotations/outages"
+require docs/runbooks/network-outages.md "/quality/iqi/summary"
+require docs/runbooks/network-outages.md "/http/timeseries"
+require docs/runbooks/network-outages.md "CC BY-NC 4.0"
+require docs/runbooks/network-outages.md "ooni-data-eu-fra"
+require docs/runbooks/network-outages.md "ANOMALY_INDEX"
+require docs/runbooks/network-outages.md "PCH IXP Directory"
+require docs/runbooks/network-outages.md "PUBLIC_STATS"
+require docs/runbooks/network-outages.md "IODA"
+require docs/runbooks/network-outages.md "IXP_TRAFFIC_OPTIONAL"
+require docs/runbooks/network-outages.md "ISOC_PULSE"
+require docs/runbooks/network-outages.md "network-ooni-import"
+require docs/runbooks/network-outages.md "network-ixp-traffic-import"
+require docs/runbooks/network-outages.md "/api/infra/v1/network/outages"
+require docs/runbooks/network-outages.md "/api/v1/analytics/network/outages"
+require docs/runbooks/network-outages.md "/api/v1/analytics/network/ixp-traffic"
+require docs/runbooks/network-outages.md "network_outage_events"
+require docs/runbooks/network-outages.md "brak zdarzenia nie oznacza braku awarii"
+
+require docs/runbooks/network-coverage.md "network-coverage-import"
+require docs/runbooks/network-coverage.md "ARCEP_COVERAGE"
+require docs/runbooks/network-coverage.md "OFCOM_CONNECTED_NATIONS"
+require docs/runbooks/network-coverage.md "RTR_BROADBAND_ATLAS"
+require docs/runbooks/network-coverage.md "ANACOM_COVERAGE"
+require docs/runbooks/network-coverage.md "Licence Ouverte"
+require docs/runbooks/network-coverage.md "OGL v3.0"
+require docs/runbooks/network-coverage.md "CC BY 3.0 AT"
+require docs/runbooks/network-coverage.md "100×100 m"
+require docs/runbooks/network-coverage.md "IT_AGCOM_COVERAGE"
+require docs/runbooks/network-coverage.md "OPENCELLID"
+require docs/runbooks/network-coverage.md "CC BY-SA 4.0"
+require docs/runbooks/network-coverage.md "EU_BROADBAND_COVERAGE"
+require docs/runbooks/network-coverage.md "network_coverage_units"
+require docs/runbooks/network-coverage.md "/api/infra/v1/network/coverage"
+require docs/runbooks/network-coverage.md "coverage_tech"
+require docs/runbooks/network-coverage.md "network_coverage_stats"
+require docs/runbooks/network-coverage.md "bez nieważonej średniej"
+
+require docs/runbooks/network-facility-energy.md "network-facility-context-import"
+require docs/runbooks/network-facility-energy.md "EED Article 12"
+require docs/runbooks/network-facility-energy.md "2024/1364"
+require docs/runbooks/network-facility-energy.md "POWER_PLANT_PROXIMITY"
+require docs/runbooks/network-facility-energy.md "GRID_PROXIMITY"
+require docs/runbooks/network-facility-energy.md "PUE"
+require docs/runbooks/network-facility-energy.md "WUE"
+require docs/runbooks/network-facility-energy.md "FACILITY_ENERGY_PUBLIC"
+require docs/runbooks/network-facility-energy.md "EU_EED_DC_REPORTING"
+require docs/runbooks/network-facility-energy.md "GLOBAL_ENERGY_MONITOR"
+require docs/runbooks/network-facility-energy.md "ENTSOE_TRANSPARENCY"
+require docs/runbooks/network-facility-energy.md "Brak danych energii/PUE — nie szacujemy."
+require docs/runbooks/network-facility-energy.md "network_facility_energy"
+require docs/runbooks/network-facility-energy.md "network_facility_context"
+
+require docs/runbooks/network-history.md "network-history-snapshot"
+require docs/runbooks/network-history.md "HISTORY_RETENTION_DAYS"
+require docs/runbooks/network-history.md "730"
+require docs/runbooks/network-history.md "NETWORK_CHANGE"
+require docs/runbooks/network-history.md "network_watchlist"
+require docs/runbooks/network-history.md "FRESHNESS_STALE"
+require docs/runbooks/network-history.md "COVERAGE_CHANGED"
+require docs/runbooks/network-history.md "sha256"
+require docs/runbooks/network-history.md "/api/infra/v1/network/changes"
+require docs/runbooks/network-history.md "/api/v1/analytics/network/trends"
+require docs/runbooks/network-history.md "/api/infra/v1/network/watchlist"
+require docs/runbooks/network-history.md "as_of is not supported for history data; use from and to"
+require docs/runbooks/network-history.md "history_range"
+require docs/runbooks/network-history.md "5 wykresów"
+require docs/runbooks/network-history.md "Brak kanału powiadomień — dodaj w Watchdogach"
+
+require docs/runbooks/network-admin.md "/api/admin/network/overview"
+require docs/runbooks/network-admin.md "/api/admin/network/export"
+require docs/runbooks/network-admin.md "NETWORK_CURATION_CREATE"
+require docs/runbooks/network-admin.md "SUPPRESS"
+require docs/runbooks/network-admin.md "MERGE"
+require docs/runbooks/network-admin.md "APPROXIMATE"
+require docs/runbooks/network-admin.md "DISMISS_CONFLICT"
+require docs/runbooks/network-admin.md "X-RF-Network-License"
+require docs/runbooks/network-admin.md "export_too_large"
+require docs/runbooks/network-admin.md "worker-http-cache.md"
+require docs/runbooks/network-admin.md "scripts/tests/check-worker-cache-policy.sh"
+require docs/runbooks/network-admin.md "NETWORK_ASN"
+require docs/runbooks/network-admin.md "infrastruktury krytycznej"
+require docs/runbooks/network-admin.md "CSRF"
+
+require docs/runbooks/network-routes.md "network-route-import"
+require docs/runbooks/network-routes.md "osm-network-routes"
+require docs/runbooks/network-routes.md "emodnet-ha-cables"
+require docs/runbooks/network-routes.md "HELCOM_CABLES"
+require docs/runbooks/network-routes.md "9026b43c-7da8-4a8f-8854-4a4dba50fb12"
+require docs/runbooks/network-routes.md "OPEN_FIBRE_DATA"
+require docs/runbooks/network-routes.md "Trasa przybliżona"
+require docs/runbooks/network-routes.md "SOURCE_GEOMETRY"
+require docs/runbooks/network-routes.md "EXTERNAL"
+require docs/runbooks/network-routes.md "ODbL"
+require docs/runbooks/network-routes.md "EMODnet"
+require docs/runbooks/network-routes.md "span.capacity"
+require docs/runbooks/network-routes.md "fibreCount"
+require docs/runbooks/network-routes.md "network_routes"
+
+require docs/runbooks/network-bandwidth.md "network-bandwidth-import"
+require docs/runbooks/network-bandwidth.md "network-performance-import"
+require docs/runbooks/network-bandwidth.md "worldbank-bandwidth"
+require docs/runbooks/network-bandwidth.md "IT.NET.BNDW"
+require docs/runbooks/network-bandwidth.md "IT.NET.BNDW.PC"
+require docs/runbooks/network-bandwidth.md "measurement-lab.ndt.unified_downloads"
+require docs/runbooks/network-bandwidth.md "s3://ookla-open-data"
+require docs/runbooks/network-bandwidth.md "sample_count >= 100"
+require docs/runbooks/network-bandwidth.md "network_country_bandwidth"
+require docs/runbooks/network-bandwidth.md "network_performance_samples"
+require docs/runbooks/network-bandwidth.md "/api/v1/analytics/network/bandwidth"
+require docs/runbooks/network-bandwidth.md "Deklarowana pojemność"
+require docs/runbooks/network-bandwidth.md "nigdy nie mieszać"
+require docs/runbooks/network-bandwidth.md "CC BY-NC-SA 4.0"
+require docs/runbooks/network-bandwidth.md "CC0 1.0"
+
+require deploy/coolify.md "osm-network-routes"
+require deploy/coolify.md "emodnet-ha-cables"
+require deploy/coolify.md "worldbank-bandwidth"
+require deploy/coolify.md "cloudflare-radar"
+require deploy/coolify.md "CLOUDFLARE_RADAR_API_TOKEN"
+require deploy/coolify.md "network-history-snapshot"
+require deploy/coolify.md "network-coverage-import"
+require deploy/coolify.md "network-ooni-import"
+require deploy/coolify.md "0063_network_backbone.sql"
+require deploy/coolify.md "schema 63"
+require deploy/db/README.md "network_curation_rules"
+require deploy/db/README.md "network_watchlist"
+require deploy/db/README.md "25 backup-only"
+require deploy/db/README.md "schema 63"
+require deploy/db/README.md "0063_network_backbone.sql"
+require frontend/README.md "220 KB"
+require frontend/README.md "700 KB"
+require frontend/README.md "1600 KB"
+require frontend/README.md "/admin/network"
+require frontend/README.md "Warstwa łączności"
+require docs/runbooks/source-onboarding.md "network-source-outreach.md"
+require docs/runbooks/source-onboarding.md "consent_required=true"
+require docs/runbooks/source-onboarding.md "OPENCELLID"
+require docs/runbooks/source-onboarding.md "CC BY-NC-SA"
+require docs/runbooks/source-onboarding.md "IP/UUID"
+require docs/runbooks/worker-http-cache.md "95 scanned, 27 allowlisted"
+require docs/runbooks/worker-http-cache.md "cloudflare_radar"
+require docs/runbooks/worker-http-cache.md "worldbank:indicator"
+require docs/runbooks/worker-http-cache.md "osm-network-routes"
+require docs/runbooks/network-data.md "network-source-outreach.md"
+require docs/runbooks/network-data.md "0063_network_backbone.sql"
+require docs/runbooks/network-data.md "network-coverage-import"
 
 # Stale claims removed in the Wave 5 docs cleanup: the notification bell uses
 # the new label, /admin/flags is listed for admins, and the old absence notes
@@ -741,6 +955,15 @@ check_links \
   docs/runbooks/source-onboarding.md \
   docs/runbooks/worker-http-cache.md \
   docs/runbooks/network-data.md \
+  docs/runbooks/network-source-outreach.md \
+  docs/runbooks/network-routes.md \
+  docs/runbooks/network-bandwidth.md \
+  docs/runbooks/network-routing.md \
+  docs/runbooks/network-outages.md \
+  docs/runbooks/network-coverage.md \
+  docs/runbooks/network-facility-energy.md \
+  docs/runbooks/network-history.md \
+  docs/runbooks/network-admin.md \
   docs/runbooks/post-launch-backlog.md \
   frontend/README.md \
   data/geonames-pl-cities.README.md

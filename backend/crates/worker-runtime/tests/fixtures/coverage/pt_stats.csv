@@ -1,0 +1,4 @@
+unit_code,unit_name,level,technology,metric,value,unit,period_date,geography_type
+PT-SYN-0001,Testópolis,LAU,HFC,COVERAGE_PCT,64.75,percent,2026-09-30,PREMISES
+PT-SYN-0001,Testópolis,LAU,FTTH,COVERAGE_PCT,91.0,percent,2026-09-30,PREMISES
+PT-SYN-0001,Testópolis,LAU,FTTH,TAKEUP_PCT,45.0,percent,2026-09-30,PREMISES

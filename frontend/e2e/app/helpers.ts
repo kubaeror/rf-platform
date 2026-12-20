@@ -73,6 +73,11 @@ export async function prepareFixturePage(
         value: role,
         url: FIXTURE_ORIGIN,
       },
+      {
+        name: 'rf_csrf',
+        value: 'fixture-csrf',
+        url: FIXTURE_ORIGIN,
+      },
     ])
   }
 }
