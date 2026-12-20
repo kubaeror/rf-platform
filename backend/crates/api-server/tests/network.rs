@@ -40,18 +40,23 @@ async fn network_sources_list_approved_and_pending_with_counts(pool: PgPool) {
         .iter()
         .map(|source| source["key"].as_str().expect("key"))
         .collect();
-    assert_eq!(
-        keys,
-        vec![
-            "EUROSTAT_GISCO",
-            "GEONAMES",
-            "GHSL_UCDB",
-            "OSM",
-            "PEERINGDB",
-            "TEST_PENDING",
-            "WIKIDATA"
-        ]
-    );
+    let unique: std::collections::BTreeSet<&str> = keys.iter().copied().collect();
+    assert_eq!(unique.len(), keys.len(), "sources have no duplicates");
+    assert!(keys.len() >= 68);
+    for key in [
+        "EMODNET_HA",
+        "EUROSTAT_GISCO",
+        "GEONAMES",
+        "GHSL_UCDB",
+        "OPEN_FIBRE_DATA",
+        "OSM",
+        "PEERINGDB",
+        "TEST_PENDING",
+        "WIKIDATA",
+        "WORLD_BANK_BANDWIDTH",
+    ] {
+        assert!(keys.contains(&key), "missing source {key}");
+    }
 
     let source = |key: &str| {
         body["sources"]

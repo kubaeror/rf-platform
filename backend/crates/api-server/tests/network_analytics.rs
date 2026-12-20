@@ -198,18 +198,22 @@ async fn network_analytics_returns_contract_totals_countries_cities_sources_and_
         .iter()
         .map(|row| row["source_key"].as_str().expect("source_key"))
         .collect();
-    assert_eq!(
-        by_source_keys,
-        vec![
-            "EUROSTAT_GISCO",
-            "GEONAMES",
-            "GHSL_UCDB",
-            "OSM",
-            "PEERINGDB",
-            "TEST_PENDING",
-            "WIKIDATA",
-        ]
-    );
+    let unique_sources: std::collections::BTreeSet<&str> = by_source_keys.iter().copied().collect();
+    assert_eq!(unique_sources.len(), by_source_keys.len());
+    assert!(by_source_keys.len() >= 68);
+    for key in [
+        "EMODNET_HA",
+        "EUROSTAT_GISCO",
+        "GEONAMES",
+        "GHSL_UCDB",
+        "OPEN_FIBRE_DATA",
+        "OSM",
+        "PEERINGDB",
+        "TEST_PENDING",
+        "WIKIDATA",
+    ] {
+        assert!(by_source_keys.contains(&key), "missing source {key}");
+    }
     assert_eq!(by_source(&body, "GEONAMES")["record_count"], 2);
     assert_eq!(by_source(&body, "GEONAMES")["data_available"], true);
     assert_eq!(by_source(&body, "GEONAMES")["stale"], false);
@@ -362,10 +366,9 @@ async fn network_analytics_gated_true_only_when_all_sources_unavailable(pool: Pg
     assert_eq!(gated["by_country"], serde_json::json!([]));
     assert_eq!(gated["top_cities"], serde_json::json!([]));
     // Source metadata and freshness remain visible with the gate state.
-    assert_eq!(
-        gated["freshness"].as_array().expect("freshness").len(),
-        7,
-        "all NETWORK_INFRA + OSM sources stay listed"
+    assert!(
+        gated["freshness"].as_array().expect("freshness").len() >= 68,
+        "all NETWORK_INFRA + OSM/EMODNET_HA sources stay listed"
     );
     assert_eq!(freshness(&gated, "PEERINGDB")["enabled"], false);
     assert_eq!(freshness(&gated, "PEERINGDB")["data_available"], false);

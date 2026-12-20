@@ -4691,3 +4691,142 @@ pub struct NetworkSourceStats {
     pub data_available: bool,
     pub stale: bool,
 }
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkRoutesQuery {
+    pub country: Option<String>,
+    pub route_type: Option<String>,
+    pub status: Option<String>,
+    pub owner: Option<String>,
+    pub cross_border: Option<String>,
+    pub year: Option<i16>,
+    pub source: Option<String>,
+    pub bbox: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkRouteDetailQuery {
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkLandingsQuery {
+    pub scope: Option<String>,
+    pub country: Option<String>,
+    pub external_country: Option<String>,
+    pub city_id: Option<i64>,
+    pub status: Option<String>,
+    pub source: Option<String>,
+    pub bbox: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkCityConnectivityQuery {
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkRouteSummary {
+    pub id: i64,
+    pub source_key: String,
+    pub external_id: String,
+    pub name: String,
+    pub route_type: String,
+    pub status: String,
+    pub cross_border: bool,
+    pub owners: Vec<String>,
+    pub length_km: Option<f64>,
+    pub capacity_gbps: Option<f64>,
+    pub fiber_pairs: Option<i16>,
+    pub rfs_year: Option<i16>,
+    pub confidence: String,
+    pub has_approximate_segments: bool,
+    pub segment_count: i64,
+    pub landing_count: i64,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkRouteSegmentSummary {
+    pub id: i64,
+    pub external_id: Option<String>,
+    pub from_city_id: Option<i64>,
+    pub from_city_name: Option<String>,
+    pub to_city_id: Option<i64>,
+    pub to_city_name: Option<String>,
+    pub from_landing_id: Option<i64>,
+    pub from_landing_name: Option<String>,
+    pub to_landing_id: Option<i64>,
+    pub to_landing_name: Option<String>,
+    pub from_country_code: Option<String>,
+    pub to_country_code: Option<String>,
+    pub geometry_kind: String,
+    pub is_approximate: bool,
+    pub confidence: String,
+    pub geometry: Value,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkLandingPointSummary {
+    pub id: i64,
+    pub name: String,
+    pub scope: String,
+    pub city_id: Option<i64>,
+    pub city_name: Option<String>,
+    pub country_code: Option<String>,
+    pub external_country_code: Option<String>,
+    pub external_country_name: Option<String>,
+    pub location_precision: String,
+    pub status: String,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub source_key: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RouteAttribution {
+    pub source_key: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub terms_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkRouteDetail {
+    pub route: NetworkRouteSummary,
+    pub segments: Vec<NetworkRouteSegmentSummary>,
+    pub landings: Vec<NetworkLandingPointSummary>,
+    pub attribution: RouteAttribution,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CityRouteConnection {
+    pub segment_id: i64,
+    pub route_id: i64,
+    pub route_name: String,
+    pub route_type: String,
+    pub status: String,
+    pub cross_border: bool,
+    pub is_approximate: bool,
+    pub geometry_kind: Option<String>,
+    pub confidence: String,
+    pub other_city_id: Option<i64>,
+    pub other_city_name: Option<String>,
+    pub other_country_code: Option<String>,
+    pub other_landing_id: Option<i64>,
+    pub other_landing_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CityConnectivityResponse {
+    pub city_id: i64,
+    pub routes: Vec<CityRouteConnection>,
+}

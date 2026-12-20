@@ -290,13 +290,21 @@ const SOURCE_LIST_SQL: &str = "\
                 WHERE t.source_key = s.key AND t.active)
              + (SELECT count(*) FROM network_operators t
                 WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_routes t
+                WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_landing_points t
+                WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_country_bandwidth t
+                WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_performance_samples t
+                WHERE t.source_key = s.key AND t.active)
              + CASE WHEN s.key = 'OSM' THEN
                    (SELECT count(*) FROM external_sites t WHERE t.source = 'OSM')
                ELSE 0 END
            ) AS record_count
     FROM source_catalog s
     LEFT JOIN source_freshness f ON f.source_key = s.key
-    WHERE s.category = 'NETWORK_INFRA' OR s.key = 'OSM'
+    WHERE s.category = 'NETWORK_INFRA' OR s.key IN ('OSM', 'EMODNET_HA')
     ORDER BY s.key";
 
 #[derive(Debug, sqlx::FromRow)]
