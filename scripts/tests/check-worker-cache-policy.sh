@@ -174,11 +174,22 @@ TOKEN_RE = re.compile(
 )
 matches = [(m.group(0), m.start(), m.end()) for m in TOKEN_RE.finditer(sanitized)]
 toks = [m[0] for m in matches]
-IDENT_RE = re.compile(r'(?:r#)?[A-Za-z_][A-Za-z0-9_]*|[0-9][A-Za-z0-9_]*')
 
 
 def base_ident(tok):
     return tok[2:] if tok.startswith("r#") else tok
+
+
+def has_extern_crate(*names):
+    wanted = set(names)
+    for idx in range(len(toks) - 2):
+        if (
+            toks[idx] == "extern"
+            and toks[idx + 1] == "crate"
+            and base_ident(toks[idx + 2]) in wanted
+        ):
+            return True
+    return False
 
 
 def has_local_mod(*names):
@@ -231,7 +242,9 @@ FETCH_FUNCS = {
     "record_not_modified",
     "record_error",
 }
-fetch_fake = has_fake_use({"fetch_runtime", "fetch_cache"})
+fetch_fake = has_fake_use({"fetch_runtime", "fetch_cache"}) or has_extern_crate(
+    "fetch_runtime", "fetch_cache"
+)
 fetch_local_mod = has_local_mod("fetch_runtime", "fetch_cache")
 has_fetch = False
 has_helper = False
@@ -552,7 +565,8 @@ RS
     local_mod_fetch_runtime nested_fake_fetch_runtime \
     fake_use_fetch_runtime fake_space_fetch_runtime fake_raw_fetch_runtime \
     raw_string_http raw_string_cfg_test char_literal_fetch_runtime \
-    url_only_http; do
+    url_only_http aliased_http_cache_import aliased_http_cache_item \
+    extern_fetch_cache extern_fetch_runtime; do
     bypass_file="$tmp/backend/crates/worker-runtime/src/sources/$bypass_name.rs"
     case "$bypass_name" in
       inline_comment_http)
@@ -788,6 +802,50 @@ RS
       url_only_http)
         cat >"$bypass_file" <<'RS'
 pub const URL: &str = "https://example.test/api";
+RS
+        ;;
+      aliased_http_cache_import)
+        cat >"$bypass_file" <<'RS'
+use reqwest::Client;
+use crate::sources::http_cache as hc;
+pub fn aliased_import() -> isize {
+    let _ = hc::last_success_at(0);
+    let _ = Client::new();
+    0
+}
+RS
+        ;;
+      aliased_http_cache_item)
+        cat >"$bypass_file" <<'RS'
+use reqwest::Client;
+use crate::sources::http_cache::last_success_at as last;
+pub fn aliased_item() -> isize {
+    let _ = last(0);
+    let _ = Client::new();
+    0
+}
+RS
+        ;;
+      extern_fetch_cache)
+        cat >"$bypass_file" <<'RS'
+extern crate fetch_cache;
+use reqwest::Client;
+pub fn extern_fetch_cache() -> isize {
+    let _ = fetch_cache::conditional_headers;
+    let _ = Client::new();
+    0
+}
+RS
+        ;;
+      extern_fetch_runtime)
+        cat >"$bypass_file" <<'RS'
+extern crate fetch_runtime;
+use reqwest::Client;
+pub fn extern_fetch_runtime() -> isize {
+    let _ = fetch_runtime::reserve_budget;
+    let _ = Client::new();
+    0
+}
 RS
         ;;
     esac

@@ -11,9 +11,11 @@ nowych źródeł w [`source-onboarding.md`](source-onboarding.md).
 
 - Wave 6 obejmuje 17 zadań, migracje `0060_network_source_gate.sql`,
   `0061_network_cities.sql` i `0062_network_facilities.sql` oraz schemat 62
-  (`EXPECTED_SCHEMA_VERSION = 62`). Nie dodaje nowej migracji cache HTTP:
-  polityka cache/budżetów korzysta z `0021_fetch_runtime.sql` i istniejących
-  tabel `fetch_cache`/`fetch_budget`/`source_freshness`.
+  (`EXPECTED_SCHEMA_VERSION = 62`). Wave 7 dodaje jedną skonsolidowaną
+  migrację `0063_network_backbone.sql` (schemat 63) opisaną w sekcji Wave 7
+  poniżej. Żadna fala nie dodaje nowej migracji cache HTTP: polityka
+  cache/budżetów korzysta z `0021_fetch_runtime.sql` i istniejących tabel
+  `fetch_cache`/`fetch_budget`/`source_freshness`.
 - Zakres jest **niekomercyjny/badawczy**. Nie scrapujemy portali, nie
   zapisujemy w repozytorium, testach, logach ani bazie rzeczywistych danych
   źródłowych, snapshotów, surowych payloadów (`raw`), kontaktów, adresów
@@ -75,17 +77,29 @@ publicznie może być zwracane wyłącznie addytywne `consent_required`.
 | `WIKIDATA` | approved + enabled, `consent_required=false` | **CC0 1.0** — `Wikidata (https://www.wikidata.org/)` | Opcjonalne metadane miast; offline CLI `--kind cities --source WIKIDATA --format csv` (allowlista pól; bez osób fizycznych, kontaktów i notatek), nie źródło geometrii tras. |
 | `OPENCELLID` | approved + enabled (istniejący, `0039`) | **CC BY-SA 4.0** — istniejąca atrybucja OpenCelliD | Opcjonalny kontekst komórkowy z notą jakościową/share-alike; nie mieszać z UKE ani pokryciem; poza warstwą sieciową. |
 
+Uwaga o `WIKIDATA.privacy_review`: tekst pochodzi z wdrożonej migracji `0062`
+(`CC0; import wyłącznie allowlistowanych pól o obiektach/operatorach/kablach
+(bez osób fizycznych, kontaktów i notatek); opcjonalne wzbogacenie metadanych,
+nie źródło geometrii tras.`) i różni się od późniejszej roboczej redakcji T1.
+Migracja `0063` świadomie go nie przepisuje (wdrożone migracje są objęte sumą
+kontrolną sqlx), a `scripts/check-schema.sql` przypina pełną wartość znak po
+znaku; zmiana treści wymaga nowej migracji.
+
 **Źródła przywrócone (badawcze) są poza Wave 6.** Pełna macierz dostępu i
-outreachu jest w §2.6 raportu oraz w przyszłym runbooku
-`docs/runbooks/network-source-outreach.md` (Wave 7 Task 26). Seedy tych
-źródeł (m.in. TeleGeography/Infrapedia/Data Center Map/Submarine Networks/ITU
-BBmaps/IX-F/IXPDB, CAIDA, RIPE RIS/RIPEstat/RPKI, bgp.tools, ENTSO-E, EU EED,
-IODA, ISOC Pulse, IXP traffic, cloud/CDN PoP, CEF/TEN-T, ITU SNS,
-OSPAR/ICES/UNEP-MAP, GEM, benchmarki PUE/WUE, FCC FSS/submarine landing
-licenses, IT AGCOM, OpenCelliD/BeaconDB, OpenInfraMap/OpenGridWorks, portale
-krajowe) należą do migracji `0063` Wave 7: 12 `approved+disabled` i 27
-`pending+disabled` (zgodnie z macierzą §2.6), wszystkie `enabled=false`,
-bez danych, workerów ani importów w Wave 6/7. Nie dodawaj ich w Wave 6.
+outreachu jest w [`network-source-outreach.md`](network-source-outreach.md)
+(migracja `0063` Wave 7, schema 63). Seedy tych źródeł (m.in.
+TeleGeography/Infrapedia/Data Center Map/Submarine Networks/ITU BBMaps/IX-F/
+IXPDB, CAIDA, RIPE RIS/RIPEstat/RPKI, bgp.tools, ENTSO-E, EU EED, IODA, ISOC
+Pulse, IXP traffic, cloud/CDN PoP, CEF/TEN-T, ITU SNS, OSPAR/ICES/UNEP-MAP,
+GEM, benchmarki PUE/WUE, FCC FSS/submarine landing licenses, IT AGCOM,
+OpenCelliD/BeaconDB, OpenInfraMap/OpenGridWorks, portale krajowe) należą do
+migracji `0063` Wave 7: 12 `approved+disabled` i 27 `pending+disabled`
+(zgodnie z macierzą §2.6), wszystkie `enabled=false`, bez danych, workerów
+ani importów. Nie dodawaj ich w Wave 6 i nie przełączaj automatycznie
+licencji/ToS (`consent_reference`/`consent_date` dla `consent_required=true`).
+`OPENCELLID` pozostaje istniejącym `approved+enabled` (0039) opcjonalnym
+kontekstem komórkowym CC BY-SA 4.0 (crowdsourced/estymowane, nie
+regulator/5G, share-alike; nie mieszać z UKE/pokryciem).
 
 ### Źródła pending/disabled i zgoda
 
@@ -152,31 +166,31 @@ danych):
 ```bash
 # GHSL UCDB — granice/urban centres (GeoJSON)
 DATABASE_URL="$OWNER_DATABASE_URL" \
-  cargo run -p worker-runtime --bin network-ref-import -- \
+  cargo run --manifest-path backend/Cargo.toml -p worker-runtime --bin network-ref-import -- \
   --kind boundaries --source GHSL_UCDB --format geojson \
   --file <ghsl.geojson> --dataset-name ghsl-ucdb-r2024a --dataset-version R2024A
 
 # Eurostat/GISCO — zaakceptowane warunki niekomercyjne (GeoJSON)
 DATABASE_URL="$OWNER_DATABASE_URL" \
-  cargo run -p worker-runtime --bin network-ref-import -- \
+  cargo run --manifest-path backend/Cargo.toml -p worker-runtime --bin network-ref-import -- \
   --kind boundaries --source EUROSTAT_GISCO --format geojson \
   --file <gisco.geojson> --dataset-name gisco-nuts --dataset-version <ver>
 
 # OSM — granice lub obiekty z building=data_center / building=data_centre (GeoJSON)
 DATABASE_URL="$OWNER_DATABASE_URL" \
-  cargo run -p worker-runtime --bin network-ref-import -- \
+  cargo run --manifest-path backend/Cargo.toml -p worker-runtime --bin network-ref-import -- \
   --kind facilities --source OSM --format geojson \
   --file <osm-facilities.geojson> --dataset-name osm-datacenters-europe
 
 # Wikidata — opcjonalne metadane miast (CSV, allowlista pól)
 DATABASE_URL="$OWNER_DATABASE_URL" \
-  cargo run -p worker-runtime --bin network-ref-import -- \
+  cargo run --manifest-path backend/Cargo.toml -p worker-runtime --bin network-ref-import -- \
   --kind cities --source WIKIDATA --format csv \
   --file <wikidata-cities.csv> --dataset-name wikidata-city-metadata
 
 # Pending/disabled albo test bez zapisu: jawny dry-run
 DATABASE_URL="$OWNER_DATABASE_URL" \
-  cargo run -p worker-runtime --bin network-ref-import -- \
+  cargo run --manifest-path backend/Cargo.toml -p worker-runtime --bin network-ref-import -- \
   --kind boundaries --source GHSL_UCDB --format geojson \
   --file <ghsl.geojson> --dataset-name ghsl-ucdb-r2024a --dry-run
 ```
@@ -184,8 +198,8 @@ DATABASE_URL="$OWNER_DATABASE_URL" \
 Uwaga: ustaw `DATABASE_URL="$OWNER_DATABASE_URL"` dla każdego wywołania CLI.
 CLI **nie jest** częścią obrazu `worker-runtime` (`backend/Dockerfile.worker-runtime`
 kopiuje wyłącznie `/app/worker-runtime`): uruchom je z checkoutu na hoście
-operatorskim poleceniem `cargo run -p worker-runtime --bin network-ref-import -- …`
-albo zbuduj `cargo build --release -p worker-runtime --bin network-ref-import`
+operatorskim poleceniem `(cd backend && cargo run -p worker-runtime --bin network-ref-import -- …)`
+albo zbuduj `(cd backend && cargo build --release -p worker-runtime --bin network-ref-import)`
 i skopiuj binarkę `network-ref-import` do jednorazowego kontenera/zadania z
 owner `DATABASE_URL`.
 
@@ -322,6 +336,32 @@ legendy renderują wymaganą notę:
   `operational_port_count`, `rs_peer_port_count`. Wartości nigdy nie są
   opisywane jako zmierzone.
 
+## Analityka sieci i katalog źródeł
+
+- **`GET /api/v1/analytics/network` (`traffic_class` additive-only):** filtr
+  `country` zawęża wszystkie agregaty, natomiast `traffic_class` zawęża
+  **wyłącznie** breakdown `traffic_classes`; `totals`, `by_country`,
+  `top_cities` oraz `by_source`/`freshness` go ignorują. Nieznana wartość
+  `traffic_class` zwraca 400.
+- **Bramka backbone (`/api/v1/analytics/network/backbone`):** `gated=true`
+  wtedy, gdy żadne źródło zbioru backbone nie jest approved+enabled (z
+  wymaganą zgodą). Zbiór źródeł jest wyliczany dynamicznie z wszystkich
+  `source_key` obecnych w `network_routes`, `network_landing_points`,
+  `network_route_segments` i `network_route_landings`, plus znane scaffoldowe
+  klucze bez danych (`OSM`, `EMODNET_HA`, `WIKIDATA`, `OPEN_FIBRE_DATA`), więc
+  nowe źródło w dowolnej z tych tabel nie omija bramki. Każde źródło w tym
+  zbiorze z `enabled=true` i `license_status='approved'` (plus zgoda gdy
+  wymagana), nawet z zerem danych, ustawia `gated=false`.
+- **`/network/sources` — `record_count` próbek IXP traffic:** licznik wierszy
+  `network_ixp_traffic_samples` używa wspólnego predykatu dopuszczalności
+  źródeł IXP traffic: `PCH_IXP_DIRECTORY` (approved+enabled; liczone są
+  wyłącznie aktywne próbki `PUBLIC_STATS`) oraz `IXP_TRAFFIC_OPTIONAL` tylko
+  przy `consent_required=true` i niepustym `consent_reference` +
+  `consent_date`; źródła tymczasowe również wymagają pisemnego dowodu zgody.
+  Generyczne źródła bez takiego dowodu (np. `OONI`) są wykluczone z
+  `record_count` próbek IXP. `data_available` źródła nadal wymaga
+  `record_count > 0`.
+
 ## RODO, minimalizacja i retencja
 
 - Zapisujemy wyłącznie publiczne dane biznesowe/obiektowe: nazwy, typy,
@@ -373,15 +413,56 @@ legendy renderują wymaganą notę:
   wymaga ownera (`DATABASE_URL`/`OWNER_DATABASE_URL`). Po migracjach uruchom
   `./scripts/bootstrap-db-roles.sh` i `./scripts/check-db-roles.sh`.
 
+## Wave 7 (migracja `0063`, schema 63) — rozszerzenia warstwy sieciowej
+
+Wave 7 rozwija ten sam model źródeł i bramek o trasy/kable/landingi,
+przepustowość (PeeringDB/World Bank/ITU/M-Lab/Ookla), logiczny routing BGP,
+awarie/ruch IXP, pokrycie krajowe, energię/kontekst obiektów, historię/trendy/
+watchlisty i korektę administracyjną. Te same zasady obowiązują: brak
+scrapingu/realnych danych w repo, source gate `enabled AND license_status=
+'approved'` + zgoda dla `consent_required=true`, current-only API/MVT (poza
+jawną historią `from`/`to`), brak `raw`/PII, soft-delete tylko własnego
+źródła, audyt `network_import_runs`. Migracja `0063_network_backbone.sql`
+dodaje 22 tabele, 21 sekwencji, seedy (16 nowych approved+enabled, 39
+przywróconych disabled, 5 workerów) i granty; szczegóły:
+[`deploy/db/README.md`](../../deploy/db/README.md).
+
+Powiązane runbooki Wave 7:
+
+- [`network-routes.md`](network-routes.md) — OSM/EMODnet/HELCOM/Wikidata/OFDS,
+  `network-route-import`, geometria przybliżona, external landings.
+- [`network-bandwidth.md`](network-bandwidth.md) — PeeringDB declared,
+  `WORLD_BANK_BANDWIDTH`/`worldbank-bandwidth`, M-Lab/Ookla offline,
+  `network-bandwidth-import`/`network-performance-import`.
+- [`network-routing.md`](network-routing.md) — RouteViews offline
+  `network-routing-import`, logika BGP, źródła warunkowe RIPE/RPKI/CAIDA.
+- [`network-outages.md`](network-outages.md) — `cloudflare-radar`, OONI,
+  PCH IXP Directory, IODA/IXP_TRAFFIC_OPTIONAL/ISOC_PULSE,
+  `network-ooni-import`/`network-ixp-traffic-import`.
+- [`network-coverage.md`](network-coverage.md) — paczki ARCEP/Ofcom/RTR/ANACOM,
+  `network-coverage-import`, IT AGCOM backlog, OPENCELLID context, EU pending.
+- [`network-facility-energy.md`](network-facility-energy.md) — energia/woda/
+  kontekst, `network-facility-context-import`, EED/benchmarki/kontekst.
+- [`network-history.md`](network-history.md) — `network-history-snapshot`,
+  zmiany/trendy/watchlisty, alerty `NETWORK_CHANGE`.
+- [`network-admin.md`](network-admin.md) — `/admin/network`, kuracya, eksporty,
+  polityka wrażliwości i favorites.
+- [`network-source-outreach.md`](network-source-outreach.md) — macierz dostępu/
+  licencji/outreachu 39 przywróconych seedów, procedura enable i szablony.
+
 ## Powiązane dokumenty
 
 - [`worker-http-cache.md`](worker-http-cache.md) — polityka cache HTTP,
-  klucze, budżety, wyjątki i skrypt CI.
+  klucze, budżety, wyjątki i skrypt CI (w tym workery Wave 7).
 - [`source-onboarding.md`](source-onboarding.md) — obowiązkowa lista
   kontrolna nowych źródeł, bramki `consent_required` i zasady PR.
+- [`network-source-outreach.md`](network-source-outreach.md) — statusy
+  przywróconych źródeł, outreach i procedura włączenia.
 - [`deploy/coolify.md`](../../deploy/coolify.md) — wdrożenie workerów
-  `geonames-cities-europe` i `c13-peeringdb` oraz jednorazowe CLI.
-- [`deploy/db/README.md`](../../deploy/db/README.md) — migracje 0060–0062,
+  `geonames-cities-europe`, `c13-peeringdb`, Wave 7 (`osm-network-routes`,
+  `emodnet-ha-cables`, `worldbank-bandwidth`, `cloudflare-radar`,
+  `network-history-snapshot`) oraz jednorazowe CLI.
+- [`deploy/db/README.md`](../../deploy/db/README.md) — migracje 0060–0063,
   granty read-only i role.
-- [`README.md`](../../README.md) — endpointy, UI `/network`, warstwy mapy i
-  przegląd Wave 6.
+- [`README.md`](../../README.md) — endpointy, UI `/network` i `/admin/network`,
+  warstwy mapy, źródła i przegląd Wave 6/Wave 7.

@@ -15,11 +15,13 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { FavoriteToggleButton } from '@/features/favorites/FavoriteToggleButton'
 import { useSectionSearch } from '@/features/open-data/useOpenDataSearch'
 import { ApiError } from '@/lib/api'
 import { apiErrorMessage } from '@/lib/apiErrors'
 import { EMPTY_VALUE, formatCount } from '@/lib/format'
 import type {
+  CityRouteConnection,
   NetworkCityBoundarySummary,
   NetworkFacilitySummary,
   NetworkIxpSummary,
@@ -36,12 +38,15 @@ import {
   formatDeclaredGbps,
   networkLocationPrecisionLabel,
   networkScopeLabel,
+  networkSourceKeyLabel,
   networkStatusTone,
   operatorTypeLabel,
+  routeStatusLabel,
+  routeTypeLabel,
   trafficClassLabel,
 } from './network'
 import { networkSearchCodec } from './networkSearch'
-import { useNetworkCity } from './useNetwork'
+import { useCityConnectivity, useNetworkCity } from './useNetwork'
 
 export interface CityDetailPanelProps {
   cityId?: number | null
@@ -82,7 +87,9 @@ function BoundaryList({ boundaries }: { boundaries: NetworkCityBoundarySummary[]
             </Badge>
             <Badge variant="outline">{boundary.country_code}</Badge>
             {boundary.source_key ? (
-              <Badge variant="outline">{boundary.source_key}</Badge>
+              <Badge variant="outline">
+                {networkSourceKeyLabel(boundary.source_key)}
+              </Badge>
             ) : null}
           </div>
           {boundary.admin_code ||
@@ -236,6 +243,99 @@ function OperatorListSection({
   )
 }
 
+function ConnectionListSection({
+  connections,
+  isPending,
+  isError,
+  retry,
+}: {
+  connections: CityRouteConnection[]
+  isPending: boolean
+  isError: boolean
+  retry: () => Promise<unknown>
+}) {
+  if (isPending) {
+    return <LoadingState variant="inline" />
+  }
+
+  if (isError) {
+    return (
+      <ErrorState
+        message="Nie udało się pobrać połączeń miasta."
+        onRetry={retry}
+        className="gap-2 rounded-lg p-2 text-xs"
+      />
+    )
+  }
+
+  if (connections.length === 0) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        Brak bezpośrednich połączeń w wybranych źródłach
+      </p>
+    )
+  }
+
+  return (
+    <ul className="flex min-w-0 flex-col gap-2">
+      {connections.map((connection) => (
+        <li
+          key={connection.segment_id}
+          className="flex min-w-0 flex-col gap-1 rounded-lg border border-border bg-card p-3 text-sm"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
+            <Link
+              to={`/network?tab=routes&route=${connection.route_id}`}
+              className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center font-medium text-primary underline underline-offset-4 outline-none hover:text-primary/80 focus-visible:ring-3 focus-visible:ring-ring/50 break-words"
+            >
+              {connection.route_name}
+            </Link>
+            <Badge variant="outline">
+              {routeTypeLabel(connection.route_type)}
+            </Badge>
+            <StatusBadge tone={networkStatusTone(connection.status)}>
+              {routeStatusLabel(connection.status)}
+            </StatusBadge>
+            {connection.is_approximate ? (
+              <StatusBadge tone="warning">Przybliżona</StatusBadge>
+            ) : null}
+          </div>
+          <span className="flex min-w-0 flex-wrap items-center gap-1 text-xs break-words text-muted-foreground">
+            {connection.other_city_name ? (
+              <>
+                <span>Miasto:</span>
+                {connection.other_city_id !== null ? (
+                  <Link
+                    to={`/network?city=${connection.other_city_id}`}
+                    className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center text-primary underline underline-offset-4 outline-none hover:text-primary/80 focus-visible:ring-3 focus-visible:ring-ring/50"
+                  >
+                    {connection.other_city_name}
+                  </Link>
+                ) : (
+                  <span>{connection.other_city_name}</span>
+                )}
+                {connection.other_country_code ? (
+                  <span>{`(${connection.other_country_code})`}</span>
+                ) : null}
+              </>
+            ) : connection.other_landing_name ? (
+              <>
+                <span>Punkt lądowania:</span>
+                <span>{connection.other_landing_name}</span>
+                {connection.other_country_code ? (
+                  <span>{`(${connection.other_country_code})`}</span>
+                ) : null}
+              </>
+            ) : (
+              <span>Brak danych</span>
+            )}
+          </span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 /**
  * City detail sheet owned by the `/network?city=<id>` URL parameter. Closing
  * clears only `city`, leaving every other filter and the active tab intact.
@@ -250,6 +350,7 @@ export function CityDetailPanel({
   const search = useSectionSearch(networkSearchCodec)
   const effectiveId = cityId !== undefined ? cityId : search.value.city
   const { data, isPending, isError, error, refetch } = useNetworkCity(effectiveId)
+  const connectivity = useCityConnectivity(data?.city.id ?? null)
 
   if (effectiveId === null || effectiveId === undefined) {
     return null
@@ -338,6 +439,11 @@ export function CityDetailPanel({
               <MetricList items={summaryItems} columns={2} />
 
               <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <FavoriteToggleButton
+                  entityType="NETWORK_CITY"
+                  entityKey={String(city.id)}
+                  label={city.name}
+                />
                 <Button
                   type="button"
                   variant="outline"
@@ -382,6 +488,16 @@ export function CityDetailPanel({
               </section>
 
               <section className="flex min-w-0 flex-col gap-2">
+                <SectionHeading>Połączenia</SectionHeading>
+                <ConnectionListSection
+                  connections={connectivity.data?.routes ?? []}
+                  isPending={connectivity.isPending}
+                  isError={connectivity.isError}
+                  retry={() => connectivity.refetch({ throwOnError: true })}
+                />
+              </section>
+
+              <section className="flex min-w-0 flex-col gap-2">
                 <SectionHeading>Operatorzy</SectionHeading>
                 <OperatorListSection operators={data.operators} />
               </section>
@@ -392,7 +508,7 @@ export function CityDetailPanel({
                   <div className="flex min-w-0 flex-wrap gap-1">
                     {data.sources.map((source) => (
                       <Badge key={source} variant="outline" className="break-all">
-                        {source}
+                        {networkSourceKeyLabel(source)}
                       </Badge>
                     ))}
                   </div>

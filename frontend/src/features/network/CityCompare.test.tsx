@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { HttpResponse, http } from 'msw'
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
@@ -12,7 +12,11 @@ import {
   DECLARED_IXP_CAPACITY_NOTE,
   NETWORK_ATTRIBUTION,
 } from './network'
-import { makeCityDetail, makeCitySummary } from './testFixtures'
+import {
+  makeCityConnectivity,
+  makeCityDetail,
+  makeCitySummary,
+} from './testFixtures'
 
 function LocationProbe() {
   const location = useLocation()
@@ -24,6 +28,27 @@ beforeAll(() => {
   Element.prototype.setPointerCapture = () => {}
   Element.prototype.releasePointerCapture = () => {}
   Element.prototype.scrollIntoView = () => {}
+})
+
+beforeEach(() => {
+  server.use(
+    http.get('/api/infra/v1/network/cities/:id/connectivity', ({ params }) => {
+      const id = Number(params.id)
+      const routes =
+        id === 1
+          ? [
+              ...makeCityConnectivity().routes,
+              {
+                ...makeCityConnectivity().routes[0]!,
+                segment_id: 502,
+                route_id: 32,
+                route_name: 'TEST-FIBER-2',
+              },
+            ]
+          : []
+      return HttpResponse.json(makeCityConnectivity({ city_id: id, routes }))
+    }),
+  )
 })
 
 afterEach(() => {
@@ -146,6 +171,67 @@ describe('CityCompare', () => {
     expect(screen.queryByRole('table', { name: 'Porównanie miast' })).not.toBeInTheDocument()
     expect(await screen.findByText('Warszawa')).toBeInTheDocument()
     expect(await screen.findByText('Kraków')).toBeInTheDocument()
+  })
+
+  it('shows the connections count row for each compared city', async () => {
+    server.use(detailHandler())
+    renderWithProviders(<CityCompare ids={[1, 2]} onClear={vi.fn()} />, {
+      route: '/network?compare=1,2',
+    })
+    const table = await screen.findByRole('table', { name: 'Porównanie miast' })
+    expect(within(table).getByText('Połączenia')).toBeInTheDocument()
+    expect(
+      await screen.findByTestId('city-compare-connections-1'),
+    ).toHaveTextContent('2')
+    expect(screen.getByTestId('city-compare-connections-2')).toHaveTextContent(
+      '0',
+    )
+  })
+
+  it('shows connectivity loading/error in one column without hiding the other city', async () => {
+    let release: (() => void) | undefined
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.use(
+      detailHandler(),
+      http.get('/api/infra/v1/network/cities/:id/connectivity', async ({ params }) => {
+        const id = Number(params.id)
+        if (id === 1) {
+          await pending
+          return HttpResponse.json(
+            { error: { code: 'internal', message: 'secret connectivity' } },
+            { status: 500 },
+          )
+        }
+        return HttpResponse.json(
+          makeCityConnectivity({ city_id: id, routes: [] }),
+        )
+      }),
+    )
+    renderWithProviders(<CityCompare ids={[1, 2]} onClear={vi.fn()} />, {
+      route: '/network?compare=1,2',
+    })
+    const table = await screen.findByRole('table', { name: 'Porównanie miast' })
+    expect(
+      await within(table).findByText('Kraków'),
+    ).toBeInTheDocument()
+    await waitFor(() => {
+      const cell = screen.getByTestId('city-compare-connections-1')
+      expect(cell.querySelector('[data-slot="loading-state"]')).not.toBeNull()
+    })
+    release?.()
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('city-compare-connections-1'),
+      ).toHaveTextContent('Nie udało się pobrać połączeń miasta.')
+    })
+    expect(
+      screen.getByTestId('city-compare-connections-1'),
+    ).not.toHaveTextContent('secret connectivity')
+    expect(screen.getByTestId('city-compare-connections-2')).toHaveTextContent(
+      '0',
+    )
   })
 
   it('renders nothing with fewer than two cities', () => {

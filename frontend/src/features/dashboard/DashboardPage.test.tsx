@@ -464,6 +464,31 @@ describe('DashboardPage', () => {
     ).toHaveAttribute('href', '/favorites')
   })
 
+  it('localizes network route subtitles in dashboard favorites', async () => {
+    mockUser('admin')
+    installDashboardHandlers({
+      favorites: [
+        makeFavorite({
+          entity_type: 'NETWORK_ROUTE',
+          entity_key: '31',
+          label: 'TEST-CABLE-1',
+          subtitle: 'SUBMARINE_CABLE',
+        }),
+      ],
+    })
+
+    renderDashboard()
+
+    const card = await screen.findByTestId('dashboard-favorites')
+    expect(await within(card).findByText('Kabel podmorski')).toBeInTheDocument()
+    expect(
+      within(card).queryByText('SUBMARINE_CABLE'),
+    ).not.toBeInTheDocument()
+    expect(
+      within(card).getByRole('link', { name: 'TEST-CABLE-1' }),
+    ).toHaveAttribute('href', '/network?tab=routes&route=31')
+  })
+
   it('shows the favorites empty state with a prompt to add a station', async () => {
     mockUser('admin')
     installDashboardHandlers({ favorites: [] })

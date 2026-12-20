@@ -40,18 +40,35 @@ async fn network_sources_list_approved_and_pending_with_counts(pool: PgPool) {
         .iter()
         .map(|source| source["key"].as_str().expect("key"))
         .collect();
+    let unique: std::collections::BTreeSet<&str> = keys.iter().copied().collect();
+    assert_eq!(unique.len(), keys.len(), "sources have no duplicates");
+    let expected_keys: Vec<String> = sqlx::query_scalar(
+        "SELECT key FROM source_catalog
+         WHERE category = 'NETWORK_INFRA' OR key IN ('OSM', 'EMODNET_HA')
+         ORDER BY key ASC",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("expected source keys");
     assert_eq!(
         keys,
-        vec![
-            "EUROSTAT_GISCO",
-            "GEONAMES",
-            "GHSL_UCDB",
-            "OSM",
-            "PEERINGDB",
-            "TEST_PENDING",
-            "WIKIDATA"
-        ]
+        expected_keys.iter().map(String::as_str).collect::<Vec<_>>(),
+        "sources list must equal the seeded catalog in key order"
     );
+    for key in [
+        "EMODNET_HA",
+        "EUROSTAT_GISCO",
+        "GEONAMES",
+        "GHSL_UCDB",
+        "OPEN_FIBRE_DATA",
+        "OSM",
+        "PEERINGDB",
+        "TEST_PENDING",
+        "WIKIDATA",
+        "WORLD_BANK_BANDWIDTH",
+    ] {
+        assert!(keys.contains(&key), "missing source {key}");
+    }
 
     let source = |key: &str| {
         body["sources"]
@@ -541,6 +558,22 @@ async fn network_facilities_filters_enums_pagination_and_aggregates(pool: PgPool
         vec![body["items"][2]["id"].as_i64().unwrap()],
     )
     .await;
+    let relation_operator = get_json(
+        &app,
+        &format!("{FACILITIES}?operator=test%20network"),
+        &jar,
+        IP_NETWORK,
+    )
+    .await;
+    assert_eq!(
+        ids(&relation_operator),
+        vec![body["items"][2]["id"].as_i64().unwrap()],
+        "relation operator filter matches the facility"
+    );
+    assert_eq!(
+        relation_operator["items"][0]["operator_name"], "Test Org",
+        "display keeps the direct owner while relation operator filtering is broader"
+    );
     check_ids(
         format!("{FACILITIES}?type=DATACENTER"),
         vec![body["items"][1]["id"].as_i64().unwrap()],
@@ -687,6 +720,18 @@ async fn network_ixps_location_capacity_filters_and_validation(pool: PgPool) {
     )
     .await;
     check_ids(format!("{IXPS}?operator=test%20org"), vec![pd_id]).await;
+    check_ids(format!("{IXPS}?operator=test%20network"), vec![pd_id]).await;
+    let relation_operator = get_json(
+        &app,
+        &format!("{IXPS}?operator=test%20network"),
+        &jar,
+        IP_NETWORK,
+    )
+    .await;
+    assert_eq!(
+        relation_operator["items"][0]["operator_name"], "Test Org",
+        "IXP display keeps the direct owner while member-operator filtering is broader"
+    );
     check_ids(format!("{IXPS}?operator=osm%20operator"), vec![osm_id]).await;
     check_ids(format!("{IXPS}?status=ACTIVE"), vec![osm_id, pd_id]).await;
     check_ids(format!("{IXPS}?status=PLANNED"), vec![]).await;

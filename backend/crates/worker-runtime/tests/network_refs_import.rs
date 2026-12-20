@@ -650,7 +650,7 @@ async fn pending_and_disabled_source_allows_dry_run_but_blocks_import(pool: PgPo
     insert_source(&pool, "TEST_PENDING", false, "pending").await;
     assert_eq!(
         check_source_gate(&pool, "TEST_PENDING").await.unwrap(),
-        SourceGate::Disabled
+        SourceGate::Pending
     );
     assert_eq!(
         check_source_gate(&pool, "NO_SUCH_SOURCE").await.unwrap(),

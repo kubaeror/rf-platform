@@ -53,9 +53,18 @@ import {
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
 import type {
   GeoPoint,
+  NetworkPath,
   PropagationDrapFeatureCollection,
   StationDetail,
 } from '@/types/api'
+import {
+  GRAPH_GATED_NOTE,
+  PATH_APPROXIMATE_WARNING,
+  PATH_COMPLETE_CAPACITY_NOTE,
+  PATH_INCOMPLETE_CAPACITY_NOTE,
+  formatCapacityGbps,
+  formatKnownLengthKm,
+} from '@/features/network/network'
 
 import { captureMapSnapshot } from './mapSnapshot'
 import { MapControls } from './MapControls'
@@ -84,6 +93,12 @@ import {
   POLISH_MAP_LOCALE,
 } from './mapConfig'
 import {
+  DEFAULT_COVERAGE_METRIC,
+  PATH_HIGHLIGHT_NOTICE,
+  pathHighlightFeatureCollection,
+  type CoverageMetric,
+} from './networkLayers'
+import {
   BTS_CLUSTER_ZOOM_ACTION_ATTR,
   buildFeaturePopupHtml,
   buildFeatureSummary,
@@ -95,6 +110,7 @@ import type { MapHandle } from './mapHandle'
 import {
   addLayers,
   addMaidenheadGridOverlay,
+  applyCoverageMetricPaint,
   applyFilters,
   applyVisibility,
   LAYER_IDS,
@@ -126,6 +142,26 @@ export interface MapViewState {
   bbox: string
 }
 
+export type MapPathHighlightStatus =
+  | 'idle'
+  | 'invalid'
+  | 'loading'
+  | 'error'
+  | 'gated'
+  | 'empty'
+  | 'out-of-range'
+  | 'ready'
+
+export interface MapPathHighlightState {
+  status: MapPathHighlightStatus
+  selectedPath: NetworkPath | null
+  pathIndex: number
+  pathsCount: number
+  maxHops: number
+  fromCityId: number | null
+  toCityId: number | null
+}
+
 export interface MapViewProps {
   asOf: string | null
   /** A map view restored from the URL; only used for the initial camera. */
@@ -133,6 +169,10 @@ export interface MapViewProps {
   /** An explicit camera move, e.g. from a URL popstate. */
   viewRequest?: MapViewRequest | null
   filters: MapFilters
+  /** URL-owned coverage metric selecting the fill property (default gigabit). */
+  coverageMetric?: CoverageMetric
+  /** Client-fetched path highlight state; null when inactive/historical. */
+  pathHighlight?: MapPathHighlightState | null
   liveTileVersion: number
   liveSelection: LiveSelection | null
   selectedStation: StationDetail | null
@@ -209,6 +249,19 @@ const CLICKABLE_LAYERS = [
   LAYER_IDS.networkCityBoundaryLines,
   LAYER_IDS.networkFacilityCircles,
   LAYER_IDS.networkIxpCircles,
+  LAYER_IDS.fiberRouteLines,
+  LAYER_IDS.fiberRouteApproxLines,
+  LAYER_IDS.submarineCableLines,
+  LAYER_IDS.submarineCableApproxLines,
+  LAYER_IDS.submarineLandingCircles,
+  LAYER_IDS.networkPerformanceDeclared,
+  LAYER_IDS.networkPerformanceMeasured,
+  LAYER_IDS.networkCoverageFill,
+  LAYER_IDS.networkAsnPresenceCircles,
+  LAYER_IDS.networkOutageEventsCircles,
+  LAYER_IDS.pathHighlightLines,
+  LAYER_IDS.pathHighlightApproxLines,
+  LAYER_IDS.pathHighlightEndpoints,
   LAYER_IDS.cellSiteCircles,
   LAYER_IDS.satellitePositionCircles,
   LAYER_IDS.stationCircles,
@@ -654,6 +707,8 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
     initialView,
     viewRequest,
     filters,
+    coverageMetric = DEFAULT_COVERAGE_METRIC,
+    pathHighlight = null,
     liveTileVersion,
     liveSelection,
     selectedStation,
@@ -723,6 +778,8 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   // The imperative map handlers read the latest props without re-binding.
   const asOfRef = useRef(asOf)
   const filtersRef = useRef(effectiveFilters)
+  const coverageMetricRef = useRef(coverageMetric)
+  const pathHighlightRef = useRef(pathHighlight)
   const liveTileVersionRef = useRef(liveTileVersion)
   const liveSelectionRef = useRef(liveSelection)
   const selectedStationRef = useRef(selectedStation)
@@ -746,6 +803,8 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   paletteRef.current = palette
   asOfRef.current = asOf
   filtersRef.current = effectiveFilters
+  coverageMetricRef.current = coverageMetric
+  pathHighlightRef.current = pathHighlight
   liveTileVersionRef.current = liveTileVersion
   liveSelectionRef.current = liveSelection
   selectedStationRef.current = selectedStation
@@ -1128,6 +1187,21 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               satelliteTileVersionRef.current
             applyFilters(instance, filtersRef.current)
             applyVisibility(instance, filtersRef.current, asOfRef.current)
+            applyCoverageMetricPaint(
+              instance,
+              activePalette,
+              coverageMetricRef.current,
+            )
+            setGeoJsonSourceData(
+              instance,
+              OVERLAY_SOURCE_IDS.pathHighlight,
+              pathHighlightFeatureCollection(
+                filtersRef.current.showPathHighlight &&
+                  asOfRef.current === null
+                  ? pathHighlightRef.current?.selectedPath ?? null
+                  : null,
+              ),
+            )
             setGeoJsonSourceData(
               instance,
               OVERLAY_SOURCE_IDS.selectedStation,
@@ -1898,6 +1972,37 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   }, [effectiveFilters, asOf, ready])
 
   useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready) {
+      return
+    }
+
+    applyCoverageMetricPaint(map, paletteRef.current, coverageMetric)
+  }, [coverageMetric, ready, theme])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready) {
+      return
+    }
+
+    setGeoJsonSourceData(
+      map,
+      OVERLAY_SOURCE_IDS.pathHighlight,
+      pathHighlightFeatureCollection(
+        asOf === null && effectiveFilters.showPathHighlight
+          ? pathHighlight?.selectedPath ?? null
+          : null,
+      ),
+    )
+  }, [
+    asOf,
+    effectiveFilters.showPathHighlight,
+    pathHighlight,
+    ready,
+  ])
+
+  useEffect(() => {
     if (
       !ready ||
       asOf !== null ||
@@ -2174,6 +2279,58 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
         {MAP_KEYBOARD_INSTRUCTIONS}
       </p>
 
+      {ready &&
+      !error &&
+      asOf === null &&
+      effectiveFilters.showPathHighlight &&
+      pathHighlight &&
+      pathHighlight.status !== 'idle' ? (
+        <div
+          data-testid="map-path-highlight-status"
+          role={pathHighlight.status === 'error' ? 'alert' : 'status'}
+          aria-live="polite"
+          className="pointer-events-none absolute bottom-10 left-3 z-10 flex max-w-[min(24rem,calc(100%-1.5rem))] flex-col gap-1 rounded-lg border border-border bg-card/95 p-2 text-xs text-card-foreground shadow-sm backdrop-blur"
+        >
+          <p className="font-semibold">Podświetlenie ścieżki</p>
+          {pathHighlight.status === 'invalid' ? (
+            <p>
+              Podaj poprawne, różne identyfikatory miast początkowego i
+              końcowego.
+            </p>
+          ) : null}
+          {pathHighlight.status === 'loading' ? <p>Ładowanie ścieżki…</p> : null}
+          {pathHighlight.status === 'error' ? (
+            <p>Nie udało się pobrać ścieżki. Spróbuj ponownie.</p>
+          ) : null}
+          {pathHighlight.status === 'gated' ? <p>{GRAPH_GATED_NOTE}</p> : null}
+          {pathHighlight.status === 'empty' ? (
+            <p>Brak ścieżek dla wybranych miast.</p>
+          ) : null}
+          {pathHighlight.status === 'out-of-range' ? (
+            <p>Nie znaleziono ścieżki o wybranym indeksie.</p>
+          ) : null}
+          {pathHighlight.status === 'ready' && pathHighlight.selectedPath ? (
+            <>
+              <p>{PATH_HIGHLIGHT_NOTICE}</p>
+              <p>
+                {`Ścieżka ${pathHighlight.pathIndex + 1} z ${pathHighlight.pathsCount} · ` +
+                  `${pathHighlight.selectedPath.hops} przeskoków · ` +
+                  `${formatKnownLengthKm(pathHighlight.selectedPath.total_length_km)} · ` +
+                  `bottleneck: ${formatCapacityGbps(pathHighlight.selectedPath.bottleneck_capacity_gbps)}`}
+              </p>
+              <p>
+                {pathHighlight.selectedPath.complete_capacity
+                  ? PATH_COMPLETE_CAPACITY_NOTE
+                  : PATH_INCOMPLETE_CAPACITY_NOTE}
+              </p>
+              {pathHighlight.selectedPath.has_approximate_segment ? (
+                <p>{PATH_APPROXIMATE_WARNING}</p>
+              ) : null}
+            </>
+          ) : null}
+        </div>
+      ) : null}
+
       {!ready && !error ? (
         <div
           role="status"
@@ -2225,7 +2382,11 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       {showBuiltInControls ? (
         <div className="pointer-events-none absolute top-3 left-3 z-10 flex max-h-[calc(100%-1.5rem)] max-w-[calc(100%-1.5rem)] flex-col gap-2 overflow-y-auto">
           <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
-            <MapLayersButton legendFilters={effectiveFilters} legendAsOf={asOf} />
+            <MapLayersButton
+              legendFilters={effectiveFilters}
+              legendAsOf={asOf}
+              legendCoverageMetric={coverageMetric}
+            />
             <MapFeatureObjectsButton />
             <MapAttributionsButton filters={effectiveFilters} asOf={asOf} />
           </div>

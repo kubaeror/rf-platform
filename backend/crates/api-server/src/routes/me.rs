@@ -193,7 +193,7 @@ fn parse_entity_type(raw: &str) -> Result<FavoriteEntityType, ApiError> {
     FavoriteEntityType::parse(raw).ok_or_else(|| {
         ApiError::unprocessable_with_code(
             "invalid_entity_type",
-            "entity_type must be one of STATION, BTS_SITE, REPEATER",
+            "entity_type must be one of STATION, BTS_SITE, REPEATER, NETWORK_CITY, NETWORK_ROUTE, NETWORK_IXP, NETWORK_ASN, NETWORK_LANDING, NETWORK_FACILITY",
         )
     })
 }
@@ -210,6 +210,17 @@ fn validate_entity_key(entity_type: FavoriteEntityType, raw: &str) -> Result<Str
             .map_err(|_| invalid_favorite_key()),
         FavoriteEntityType::BtsSite if valid_site_key(raw) => Ok(raw.to_string()),
         FavoriteEntityType::BtsSite => Err(invalid_favorite_key()),
+        FavoriteEntityType::NetworkCity
+        | FavoriteEntityType::NetworkRoute
+        | FavoriteEntityType::NetworkIxp
+        | FavoriteEntityType::NetworkAsn
+        | FavoriteEntityType::NetworkLanding
+        | FavoriteEntityType::NetworkFacility => raw
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0)
+            .map(|id| id.to_string())
+            .ok_or_else(invalid_favorite_key),
     }
 }
 
@@ -316,6 +327,12 @@ mod tests {
             ("STATION", FavoriteEntityType::Station),
             ("BTS_SITE", FavoriteEntityType::BtsSite),
             ("REPEATER", FavoriteEntityType::Repeater),
+            ("NETWORK_CITY", FavoriteEntityType::NetworkCity),
+            ("NETWORK_ROUTE", FavoriteEntityType::NetworkRoute),
+            ("NETWORK_IXP", FavoriteEntityType::NetworkIxp),
+            ("NETWORK_ASN", FavoriteEntityType::NetworkAsn),
+            ("NETWORK_LANDING", FavoriteEntityType::NetworkLanding),
+            ("NETWORK_FACILITY", FavoriteEntityType::NetworkFacility),
         ] {
             assert_eq!(parse_entity_type(valid).expect("valid"), expected);
         }
@@ -337,6 +354,33 @@ mod tests {
                 assert!(
                     validate_entity_key(entity_type, invalid).is_err(),
                     "{invalid}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn entity_key_checks_network_numeric_ids() {
+        for entity_type in [
+            FavoriteEntityType::NetworkCity,
+            FavoriteEntityType::NetworkRoute,
+            FavoriteEntityType::NetworkIxp,
+            FavoriteEntityType::NetworkAsn,
+            FavoriteEntityType::NetworkLanding,
+            FavoriteEntityType::NetworkFacility,
+        ] {
+            assert_eq!(
+                validate_entity_key(entity_type, "42").expect("numeric id"),
+                "42"
+            );
+            assert_eq!(
+                validate_entity_key(entity_type, "0042").expect("canonical numeric id"),
+                "42"
+            );
+            for invalid in ["", "0", "-1", "abc", "1.5", "1/2", &"9".repeat(129)] {
+                assert!(
+                    validate_entity_key(entity_type, invalid).is_err(),
+                    "{entity_type:?} {invalid}"
                 );
             }
         }

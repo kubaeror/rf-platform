@@ -2,8 +2,8 @@
  * LHCI puppeteerScript: seed or clear the fixture session cookie for each URL.
  *
  * `/login` is audited anonymously (no cookie) so the login screen renders.
- * `/map` and `/bts` receive the admin fixture cookie so protected routes render
- * without a live Rust API.
+ * `/map`, `/bts`, `/network`, and `/admin/network` receive the admin fixture
+ * cookie so protected routes render without a live Rust API.
  */
 const FIXTURE_AUTH_COOKIE = 'rf_fixture_auth'
 

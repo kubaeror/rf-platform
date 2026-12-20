@@ -7,6 +7,7 @@
 
 use std::fmt::{self, Display, Formatter};
 use std::str::FromStr;
+use std::sync::Once;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -737,9 +738,10 @@ fn validate_http_url(raw: &str, key: &str) -> anyhow::Result<()> {
 }
 
 /// Require HTTPS for FM Poland unless the operator explicitly opts into plain
-/// HTTP for an upstream that does not serve TLS. The explicit opt-in logs a
-/// warning so the exception is visible in deployment logs.
+/// HTTP for an upstream that does not serve TLS. The explicit opt-in logs one
+/// warning per process so every poll does not repeat the startup diagnostic.
 pub fn validate_fm_poland_url(raw: &str, allow_insecure_http: bool) -> anyhow::Result<()> {
+    static INSECURE_HTTP_WARNING: Once = Once::new();
     let parsed = url::Url::parse(raw.trim())
         .with_context(|| "LIVE_FM_POLAND_URL must be a valid http:// or https:// URL")?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
@@ -748,10 +750,12 @@ pub fn validate_fm_poland_url(raw: &str, allow_insecure_http: bool) -> anyhow::R
     match parsed.scheme() {
         "https" => Ok(()),
         "http" if allow_insecure_http => {
-            tracing::warn!(
-                url = %crate::redact::redacted_url(raw.trim()),
-                "FM_POLAND_ALLOW_INSECURE_HTTP=true: polling FM Poland over plain HTTP"
-            );
+            INSECURE_HTTP_WARNING.call_once(|| {
+                tracing::warn!(
+                    url = %crate::redact::redacted_url(raw.trim()),
+                    "FM_POLAND_ALLOW_INSECURE_HTTP=true: polling FM Poland over plain HTTP"
+                );
+            });
             Ok(())
         }
         "http" => bail!(

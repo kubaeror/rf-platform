@@ -96,10 +96,10 @@ describe('MapSnapshotButton', () => {
     })
 
     const button = screen.getByRole('button', {
-      name: 'Zapisz mapę jako PNG',
+      name: 'Eksport mapy (PNG)',
     })
     expect(button.className).toContain('pointer-coarse:min-h-11')
-    expect(button).toHaveAttribute('title', 'Zapisz mapę jako PNG')
+    expect(button).toHaveAttribute('title', 'Eksport mapy (PNG)')
 
     await user.click(button)
 
@@ -111,10 +111,13 @@ describe('MapSnapshotButton', () => {
     expect(options.attributions.join(' ')).toContain('OpenStreetMap')
     expect(options.attributions.join(' ')).toContain('ODbL')
 
-    expect(anchors[0]?.download).toMatch(/^rf-map-\d{8}-\d{4}\.png$/)
+    expect(anchors[0]?.download).toMatch(/^rf-map-\d{8}\.png$/)
     expect(createObjectURL).toHaveBeenCalledWith(blob)
     expect(clickSpy).toHaveBeenCalled()
-    expect(toast.success).toHaveBeenCalledWith('Zapisano mapę jako PNG')
+    expect(toast.success).toHaveBeenCalledTimes(1)
+    expect(String(vi.mocked(toast.success).mock.calls[0]?.[0])).toContain(
+      'Zapisano mapę jako PNG',
+    )
     expect(button).toBeEnabled()
   })
 
@@ -137,7 +140,7 @@ describe('MapSnapshotButton', () => {
     })
 
     await user.click(
-      screen.getByRole('button', { name: 'Zapisz mapę jako PNG' }),
+      screen.getByRole('button', { name: 'Eksport mapy (PNG)' }),
     )
     await waitFor(() => {
       expect(captureSnapshot).toHaveBeenCalledTimes(1)
@@ -175,7 +178,7 @@ describe('MapSnapshotButton', () => {
     })
 
     await user.click(
-      screen.getByRole('button', { name: 'Zapisz mapę jako PNG' }),
+      screen.getByRole('button', { name: 'Eksport mapy (PNG)' }),
     )
     await waitFor(() => {
       expect(captureSnapshot).toHaveBeenCalledTimes(1)
@@ -209,7 +212,7 @@ describe('MapSnapshotButton', () => {
     )
 
     await user.click(
-      screen.getByRole('button', { name: 'Zapisz mapę jako PNG' }),
+      screen.getByRole('button', { name: 'Eksport mapy (PNG)' }),
     )
     await waitFor(() => {
       expect(captureSnapshot).toHaveBeenCalledTimes(1)
@@ -233,7 +236,7 @@ describe('MapSnapshotButton', () => {
 
     renderButton()
     const button = screen.getByRole('button', {
-      name: 'Zapisz mapę jako PNG',
+      name: 'Eksport mapy (PNG)',
     })
 
     await user.click(button)
@@ -261,7 +264,7 @@ describe('MapSnapshotButton', () => {
 
     renderButton()
     await user.click(
-      screen.getByRole('button', { name: 'Zapisz mapę jako PNG' }),
+      screen.getByRole('button', { name: 'Eksport mapy (PNG)' }),
     )
 
     await waitFor(() => {

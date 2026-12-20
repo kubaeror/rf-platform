@@ -646,6 +646,7 @@ async fn map_views_validate_names_queries_and_duplicates(pool: PgPool) {
         "lat=1&%6cat=2",
         "site=uke:0123456789abcdef",
         "unknown=1",
+        "coverageMetric=bogus",
         "lat=1&panel=stations&lat=2",
     ] {
         let err = expect_json(
@@ -706,7 +707,7 @@ async fn map_views_validate_names_queries_and_duplicates(pool: PgPool) {
     let exact_id = exact["id"].as_str().expect("exact id").to_string();
     assert_eq!(exact["query"], exact_chars);
 
-    let all_keys_query = "as_of=2026-01-01&panel=stations&panel_closed=true&station=11111111-1111-4111-8111-111111111111&live=1&bts=uke:0123456789abcdef&lat=52.2&lon=21.0&z=12&layers=stations,links";
+    let all_keys_query = "as_of=2026-01-01&panel=stations&panel_closed=true&station=11111111-1111-4111-8111-111111111111&live=1&bts=uke:0123456789abcdef&lat=52.2&lon=21.0&z=12&layers=stations,links,network-coverage,path-highlight&coverageMetric=ftth&pathFrom=1&pathTo=2&pathMaxHops=4&pathMinHops=1&pathIndex=0";
     let all_keys = expect_json(
         send_json(
             &app,

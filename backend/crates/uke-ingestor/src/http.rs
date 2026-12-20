@@ -31,9 +31,22 @@ use crate::config::Config;
 /// Maximum in-run retry delay. Longer `Retry-After` gates are recorded and the
 /// request fails immediately instead of blocking the whole run.
 const MAX_RETRY_SLEEP: Duration = Duration::from_secs(5);
+
+/// Explicit per-request minimum interval for legacy sources whose catalog
+/// `refresh_interval_secs` is NULL. The database default (60 s via
+/// `fetch_runtime::reserve_budget`'s `COALESCE(refresh_interval_secs, 60)`)
+/// would otherwise block the snapshot download immediately after discovery in
+/// the same run. Retry/error gates in `next_allowed_at` are still honored.
+const NULL_CATALOG_MIN_INTERVAL_SECS: i32 = 0;
+
 use crate::error::{IngestError, Result};
 
 /// Shared cache owner for the UKE BIP page (Airport and Registry use it).
+///
+/// `source_catalog` has no separate `UKE_BIP` row, so the shared BIP page cache,
+/// budget and freshness are intentionally attributed to its first consumer,
+/// `AIRPORT`. Registry therefore reuses the same `fetch_cache` row rather than
+/// duplicating budget/freshness writes under a synthetic key.
 pub const BIP_SHARED_SOURCE_KEY: &str = "AIRPORT";
 /// Stable dataset alias for the shared UKE BIP page.
 pub const UKE_BIP_DATASET_KEY: &str = "UKE_BIP";
@@ -144,40 +157,6 @@ impl HttpClient {
         self
     }
 
-    /// Download a URL and return the response body.
-    ///
-    /// The declared `Content-Length` is checked before reading, and the body
-    /// is streamed so a missing or lying header cannot exceed the configured
-    /// download limit. Limit violations are not retried.
-    pub async fn get_bytes(&self, url: &str) -> Result<Bytes> {
-        match self
-            .fetch(
-                url,
-                None,
-                ConditionalHeaders {
-                    etag: None,
-                    last_modified: None,
-                },
-                false,
-            )
-            .await?
-        {
-            CachedBytes::Modified { bytes, .. } => Ok(bytes),
-            CachedBytes::NotModified { .. } => {
-                Err(IngestError::Http(format!("unexpected HTTP 304 for {url}")))
-            }
-        }
-    }
-
-    /// Download a URL and decode the body as text.
-    ///
-    /// UTF-8 and byte-order marks are handled directly; legacy UKE/PLK pages
-    /// are decoded as Windows-1250 through `encoding_rs`.
-    pub async fn get_text(&self, url: &str) -> Result<String> {
-        let bytes = self.get_bytes(url).await?;
-        Ok(decode_text(&bytes))
-    }
-
     /// Cache-aware GET used by discovery and snapshot downloads.
     ///
     /// When a pool is attached, source budget is reserved before every attempt
@@ -264,6 +243,8 @@ impl HttpClient {
         bypass_content_hash: bool,
     ) -> Result<CachedBytes> {
         let display_url = redacted_url(url);
+        let sent_conditionals =
+            conditional_headers.etag.is_some() || conditional_headers.last_modified.is_some();
         let mut attempt = 0u32;
         'attempt: loop {
             if let Some((source_key, _)) = cache_key {
@@ -307,6 +288,18 @@ impl HttpClient {
 
             let status = response.status();
             if status == StatusCode::NOT_MODIFIED {
+                if !sent_conditionals {
+                    self.record_final_cache_error(
+                        cache_key,
+                        ErrorStatus::Error,
+                        "unexpected HTTP 304 to unconditional request",
+                        Some(Utc::now() + chrono::Duration::seconds(300)),
+                    )
+                    .await?;
+                    return Err(IngestError::Http(format!(
+                        "request to {display_url} returned unexpected HTTP 304"
+                    )));
+                }
                 if let (Some(pool), Some((source_key, request_key))) = (&self.pool, cache_key) {
                     record_not_modified(pool, source_key, request_key, Utc::now())
                         .await
@@ -493,18 +486,20 @@ impl HttpClient {
         };
         let now = Utc::now();
         // Sources without an explicit catalog retry interval use per-request
-        // budgets. The shared fallback of 60 s would otherwise block the
-        // discovery request followed immediately by the snapshot download.
+        // budgets (documented explicit override of the 60 s fallback; see
+        // NULL_CATALOG_MIN_INTERVAL_SECS). Existing fetch_budget rows, including
+        // non-NULL catalog intervals, are never modified here.
         sqlx::query(
             "INSERT INTO fetch_budget
                  (source_key, daily_limit, window_started_at, min_interval_secs)
-             SELECT key, daily_budget, $2, 0
+             SELECT key, daily_budget, $2, $3
              FROM source_catalog
              WHERE key = $1 AND refresh_interval_secs IS NULL
              ON CONFLICT (source_key) DO NOTHING",
         )
         .bind(source_key)
         .bind(now)
+        .bind(NULL_CATALOG_MIN_INTERVAL_SECS)
         .execute(pool)
         .await
         .map_err(|error| IngestError::Cache(format!("fetched budget setup failed: {error}")))?;

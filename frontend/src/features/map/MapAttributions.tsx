@@ -74,6 +74,10 @@ import {
 import { HOTSPOT_LICENSE } from './mapFeatureDetails'
 import type { MapFilters } from './mapUiState'
 import {
+  CLOUDFLARE_RADAR_ATTRIBUTION,
+  GLOBAL_SOLAR_WIND_ATLAS_ATTRIBUTION,
+  HELCOM_ATTRIBUTION,
+  NETWORK_ENRICHMENT_SOURCE_LINKS,
   NETWORK_GEOGRAPHIC_SOURCE_LINKS,
   NETWORK_GHSL_ATTRIBUTION,
   NETWORK_GISCO_ATTRIBUTION,
@@ -85,7 +89,32 @@ import {
   NETWORK_PEERINGDB_AUP_URL,
   NETWORK_OPERATOR_SOURCE_LINKS,
   NETWORK_WIKIDATA_ATTRIBUTION,
+  OONI_ATTRIBUTION,
+  PATH_HIGHLIGHT_NOTICE,
+  PCH_IXP_DIRECTORY_ATTRIBUTION,
+  ROUTEVIEWS_ATTRIBUTION,
+  WRI_AQUEDUCT_ATTRIBUTION,
+  WRI_POWER_PLANT_ATTRIBUTION,
 } from './networkLayers'
+import {
+  OPEN_FIBRE_DATA_ATTRIBUTION_NOTE,
+  ROUTE_EMODNET_ATTRIBUTION,
+  ROUTE_EMODNET_LICENSE,
+  ROUTE_EMODNET_TERMS_URL,
+  ROUTE_OSM_ATTRIBUTION,
+  ROUTE_OSM_URL,
+  ROUTE_WIKIDATA_ATTRIBUTION,
+  ROUTE_WIKIDATA_LICENSE,
+  ROUTE_WIKIDATA_LICENSE_URL,
+} from './routeLayers'
+import {
+  CLOUDFLARE_RADAR_SAMPLE_NOTE,
+  COVERAGE_AGGREGATE_NOTE,
+  DECLARED_IXP_METRIC_NOTE,
+  MEASURED_PERF_METRIC_NOTE,
+  OONI_ANOMALY_NOTE,
+  PATH_ATTRIBUTION,
+} from '@/features/network/network'
 
 const UKE_URL = 'https://www.uke.gov.pl/'
 const OPENSTREETMAP_COPYRIGHT_URL = 'https://www.openstreetmap.org/copyright'
@@ -113,6 +142,16 @@ export interface MapAttributionEntry {
   text: string
   license?: string
   links?: readonly MapAttributionLink[]
+}
+
+function joinLayerParts(parts: readonly string[]): string {
+  if (parts.length <= 1) {
+    return parts[0] ?? ''
+  }
+  if (parts.length === 2) {
+    return `${parts[0]} i ${parts[1]}`
+  }
+  return `${parts.slice(0, -1).join(', ')} i ${parts[parts.length - 1]}`
 }
 
 /**
@@ -441,7 +480,10 @@ export function activeMapAttributions(
   const networkGeographicActive =
     filters.showNetworkCities || filters.showNetworkCityBoundaries
   const networkInfrastructureActive =
-    filters.showNetworkFacilities || filters.showNetworkIxps
+    filters.showNetworkFacilities ||
+    filters.showNetworkIxps ||
+    filters.showNetworkPerformance ||
+    filters.showNetworkAsnPresence
 
   if (current && networkGeographicActive) {
     push({
@@ -505,6 +547,231 @@ export function activeMapAttributions(
         {
           label: 'OpenStreetMap — prawa autorskie',
           href: NETWORK_GEOGRAPHIC_SOURCE_LINKS.osm,
+        },
+      ],
+    })
+  }
+
+  const fiberRoutesActive = filters.showFiberRoutes
+  const submarineCablesActive = filters.showSubmarineCables
+  const submarineLandingsActive = filters.showSubmarineLandings
+  const routeLayersActive =
+    fiberRoutesActive || submarineCablesActive || submarineLandingsActive
+
+  if (current && routeLayersActive) {
+    const osmLayerParts: string[] = []
+    if (fiberRoutesActive) {
+      osmLayerParts.push('trasy światłowodowe')
+    }
+    if (submarineCablesActive) {
+      osmLayerParts.push('kable podmorskie')
+    }
+    if (submarineLandingsActive) {
+      osmLayerParts.push('punkty lądowania')
+    }
+    push({
+      id: 'network-routes-osm',
+      title: 'OpenStreetMap',
+      text: `${ROUTE_OSM_ATTRIBUTION} — ${joinLayerParts(osmLayerParts)}.`,
+      license: 'ODbL',
+      links: [
+        {
+          label: 'OpenStreetMap — prawa autorskie',
+          href: ROUTE_OSM_URL,
+        },
+      ],
+    })
+  }
+
+  // EMODnet Human Activities imports submarine cable routes only.
+  if (current && submarineCablesActive) {
+    push({
+      id: 'network-routes-emodnet',
+      title: 'EMODnet Human Activities',
+      text: ROUTE_EMODNET_ATTRIBUTION,
+      license: ROUTE_EMODNET_LICENSE,
+      links: [
+        {
+          label: 'EMODnet — warunki korzystania',
+          href: ROUTE_EMODNET_TERMS_URL,
+        },
+      ],
+    })
+  }
+
+  // Wikidata supplies optional metadata for both route kinds and landings.
+  if (current && routeLayersActive) {
+    push({
+      id: 'network-routes-wikidata',
+      title: 'Wikidata',
+      text: `${ROUTE_WIKIDATA_ATTRIBUTION}.`,
+      license: ROUTE_WIKIDATA_LICENSE,
+      links: [
+        {
+          label: 'Wikidata — licencja',
+          href: ROUTE_WIKIDATA_LICENSE_URL,
+        },
+      ],
+    })
+  }
+
+  // OPEN_FIBRE_DATA is a pending fibre-route source; show its note for that layer.
+  if (current && fiberRoutesActive) {
+    push({
+      id: 'network-routes-open-fibre-data',
+      title: 'Open Fibre Data Standard',
+      text: OPEN_FIBRE_DATA_ATTRIBUTION_NOTE,
+    })
+  }
+
+  // HELCOM HOLAS 3 contributes Baltic submarine cables only.
+  if (current && submarineCablesActive) {
+    push({
+      id: 'network-routes-helcom',
+      title: 'HELCOM HOLAS 3',
+      text: `${HELCOM_ATTRIBUTION} — kable podmorskie Obszaru Morza Bałtyckiego (HELCOM HOLAS 3 Dataset 2023).`,
+      license: 'CC-BY',
+      links: [{ label: 'HELCOM', href: NETWORK_ENRICHMENT_SOURCE_LINKS.helcom }],
+    })
+  }
+
+  if (current && filters.showNetworkPerformance) {
+    push({
+      id: 'network-performance',
+      title: 'Wydajność i pojemność IXP',
+      text:
+        `PeeringDB (AUP, użycie badawcze/niekomercyjne) i PCH IXP Directory (CC BY-NC-SA 3.0) — dane deklarowane; ` +
+        `M-Lab NDT (CC0 1.0) i Speedtest by Ookla (CC BY-NC-SA 4.0) — dane zmierzone. ` +
+        `${DECLARED_IXP_METRIC_NOTE} ${MEASURED_PERF_METRIC_NOTE}`,
+      license: 'CC0 1.0 / CC BY-NC-SA 4.0 / CC BY-NC-SA 3.0 / PeeringDB AUP',
+      links: [
+        {
+          label: 'PeeringDB — AUP',
+          href: NETWORK_ENRICHMENT_SOURCE_LINKS.peeringdb,
+        },
+        {
+          label: 'PCH IXP Directory',
+          href: NETWORK_ENRICHMENT_SOURCE_LINKS.pch,
+        },
+        {
+          label: 'M-Lab NDT',
+          href: NETWORK_ENRICHMENT_SOURCE_LINKS.mlaB,
+        },
+        {
+          label: 'Speedtest by Ookla',
+          href: NETWORK_ENRICHMENT_SOURCE_LINKS.ookla,
+        },
+      ],
+    })
+  }
+
+  if (current && filters.showNetworkCoverage) {
+    push({
+      id: 'network-coverage',
+      title: 'Pokrycie krajowe',
+      text:
+        `ARCEP (Licence Ouverte) · Ofcom — Connected Nations (OGL v3.0) · ` +
+        `RTR Breitbandatlas (CC BY 3.0 AT) · ANACOM — GEO.ANACOM (CC BY 4.0). ` +
+        `${COVERAGE_AGGREGATE_NOTE}`,
+      license: 'Licence Ouverte / OGL v3.0 / CC BY 3.0 AT / CC BY 4.0',
+      links: [
+        { label: 'ARCEP', href: NETWORK_ENRICHMENT_SOURCE_LINKS.arcep },
+        { label: 'Ofcom', href: NETWORK_ENRICHMENT_SOURCE_LINKS.ofcom },
+        { label: 'RTR Breitbandatlas', href: NETWORK_ENRICHMENT_SOURCE_LINKS.rtr },
+        { label: 'ANACOM', href: NETWORK_ENRICHMENT_SOURCE_LINKS.anacom },
+      ],
+    })
+  }
+
+  if (current && filters.showNetworkAsnPresence) {
+    push({
+      id: 'network-asn-presence',
+      title: 'Obecność ASN (logiczna)',
+      text:
+        `${ROUTEVIEWS_ATTRIBUTION}; PeeringDB (AUP, użycie badawcze/niekomercyjne). ` +
+        `Obecność logiczna ASN — nie fizyczna trasa; bez krawędzi BGP.`,
+      license: 'CC BY 4.0 / PeeringDB AUP',
+      links: [
+        {
+          label: 'RouteViews',
+          href: NETWORK_ENRICHMENT_SOURCE_LINKS.routeviews,
+        },
+        {
+          label: 'PeeringDB — AUP',
+          href: NETWORK_ENRICHMENT_SOURCE_LINKS.peeringdb,
+        },
+      ],
+    })
+  }
+
+  if (current && filters.showNetworkOutageEvents) {
+    push({
+      id: 'network-outage-events',
+      title: 'Awarie/ruch',
+      text:
+        `${CLOUDFLARE_RADAR_ATTRIBUTION}; ${OONI_ATTRIBUTION}; ` +
+        `${PCH_IXP_DIRECTORY_ATTRIBUTION}. ${CLOUDFLARE_RADAR_SAMPLE_NOTE} ` +
+        `${OONI_ANOMALY_NOTE}`,
+      license: 'CC BY-NC 4.0 / CC BY-NC-SA 4.0 / CC BY-NC-SA 3.0',
+      links: [
+        {
+          label: 'Cloudflare Radar',
+          href: NETWORK_ENRICHMENT_SOURCE_LINKS.cloudflareRadar,
+        },
+        { label: 'OONI', href: NETWORK_ENRICHMENT_SOURCE_LINKS.ooni },
+        { label: 'PCH IXP Directory', href: NETWORK_ENRICHMENT_SOURCE_LINKS.pch },
+      ],
+    })
+  }
+
+  if (current && filters.showPathHighlight) {
+    push({
+      id: 'network-path-highlight',
+      title: 'Podświetlenie ścieżki',
+      text: `${PATH_ATTRIBUTION}. ${PATH_HIGHLIGHT_NOTICE}.`,
+      license: 'ODbL / CC BY 4.0 / CC0',
+      links: [
+        {
+          label: 'OpenStreetMap — prawa autorskie',
+          href: ROUTE_OSM_URL,
+        },
+        {
+          label: 'EMODnet — warunki korzystania',
+          href: ROUTE_EMODNET_TERMS_URL,
+        },
+        {
+          label: 'Wikidata — licencja',
+          href: ROUTE_WIKIDATA_LICENSE_URL,
+        },
+      ],
+    })
+  }
+
+  if (current && filters.showNetworkFacilities) {
+    push({
+      id: 'network-facilities-environment',
+      title: 'Kontekst środowiskowy obiektów',
+      text:
+        `${HELCOM_ATTRIBUTION}; ${WRI_AQUEDUCT_ATTRIBUTION}; ` +
+        `${WRI_POWER_PLANT_ATTRIBUTION}; ${GLOBAL_SOLAR_WIND_ATLAS_ATTRIBUTION}.`,
+      license: 'CC-BY / CC BY 4.0',
+      links: [
+        { label: 'HELCOM', href: NETWORK_ENRICHMENT_SOURCE_LINKS.helcom },
+        {
+          label: 'WRI Aqueduct',
+          href: NETWORK_ENRICHMENT_SOURCE_LINKS.wriAqueduct,
+        },
+        {
+          label: 'WRI Global Power Plant Database',
+          href: NETWORK_ENRICHMENT_SOURCE_LINKS.wriPowerPlants,
+        },
+        {
+          label: 'Global Solar Atlas',
+          href: NETWORK_ENRICHMENT_SOURCE_LINKS.globalSolarAtlas,
+        },
+        {
+          label: 'Global Wind Atlas',
+          href: NETWORK_ENRICHMENT_SOURCE_LINKS.globalWindAtlas,
         },
       ],
     })

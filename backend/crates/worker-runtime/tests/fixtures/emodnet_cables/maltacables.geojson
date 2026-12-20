@@ -1,0 +1,27 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "id": "maltacables.8",
+      "geometry": {
+        "type": "MultiLineString",
+        "coordinates": [
+          [
+            [14.51, 35.9],
+            [14.58, 35.94]
+          ]
+        ]
+      },
+      "properties": {
+        "id": "MT-008",
+        "name": "Synthetic Malta Construction Cable",
+        "operator": "Synthetic Malta Telco",
+        "status": "under construction",
+        "fluid": "FIBRE",
+        "year": 2028,
+        "contact_email": "secret@example.test"
+      }
+    }
+  ]
+}

@@ -14,6 +14,7 @@ import {
   FAVORITE_GROUP_ORDER,
   favoriteDisplayLabel,
   favoriteHref,
+  favoriteSubtitle,
   useFavorites,
   useRemoveFavorite,
 } from './useFavorites'
@@ -22,6 +23,7 @@ function FavoriteRow({ item }: { item: FavoriteItem }) {
   const removeFavorite = useRemoveFavorite()
   const label = favoriteDisplayLabel(item)
   const href = favoriteHref(item)
+  const subtitle = favoriteSubtitle(item)
   const pending =
     removeFavorite.isPending &&
     removeFavorite.variables?.entityType === item.entity_type &&
@@ -43,9 +45,9 @@ function FavoriteRow({ item }: { item: FavoriteItem }) {
         ) : (
           <span className="text-sm font-medium break-words">{label}</span>
         )}
-        {item.subtitle ? (
+        {subtitle ? (
           <span className="text-xs break-words text-muted-foreground">
-            {item.subtitle}
+            {subtitle}
           </span>
         ) : null}
         {!item.available ? (
@@ -93,7 +95,7 @@ export function FavoritesPage() {
     >
       <PageHeader
         title="Ulubione"
-        description="Stacje, stacje bazowe BTS i przemienniki zapisane do szybkiego dostępu."
+        description="Stacje, stacje bazowe BTS, przemienniki oraz miasta, trasy, IXP, ASN, punkty lądowania i obiekty sieci zapisane do szybkiego dostępu."
         actions={
           <Button asChild variant="outline">
             <Link to="/map">Otwórz mapę</Link>
@@ -112,7 +114,7 @@ export function FavoritesPage() {
         empty={
           <EmptyState
             title="Brak ulubionych"
-            description="Dodaj stację, BTS lub przemiennik do ulubionych, aby wrócić do niego jednym kliknięciem."
+            description="Dodaj stację, BTS lub przemiennik do ulubionych, a także miasto, trasę, IXP, ASN, punkt lądowania lub obiekt sieci, aby wrócić do niego jednym kliknięciem."
             action={
               <Button asChild>
                 <Link to="/map">

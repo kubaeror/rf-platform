@@ -281,4 +281,101 @@ test.describe('saved map views and favorites', () => {
 
     issues.expectClean()
   })
+  test('saves and restores enriched network query keys including coverageMetric and path params', async ({
+    page,
+  }, testInfo) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    const viewName = `E2E sieć Wave 7 ${testInfo.project.name}`
+
+    await gotoFixture(
+      page,
+      '/map?layers=network-coverage,path-highlight&coverageMetric=ftth&pathFrom=1&pathTo=2&pathMaxHops=4&pathIndex=0',
+    )
+    await waitForRouteReady(page, { region: 'Mapa stacji' })
+    await expect(page.getByTestId('map-path-highlight-status')).toContainText(
+      'Ścieżka analityczna — nie plan trasy',
+    )
+
+    const trigger = page.getByRole('button', { name: 'Widoki' })
+    await trigger.click()
+    await page
+      .getByRole('menuitem', { name: 'Zapisz bieżący widok' })
+      .click()
+    const dialog = page.getByRole('dialog', {
+      name: 'Zapisz bieżący widok',
+    })
+    await dialog.getByLabel('Nazwa').fill(viewName)
+    await dialog.getByRole('button', { name: 'Zapisz' }).click()
+    await expect(dialog).toHaveCount(0)
+
+    await gotoFixture(page, '/map')
+    await waitForRouteReady(page, { region: 'Mapa stacji' })
+    await trigger.click()
+    await page
+      .getByRole('menuitem', { name: viewName, exact: true })
+      .click()
+    await expect
+      .poll(() => {
+        const params = new URL(page.url()).searchParams
+        return [
+          params.get('layers'),
+          params.get('coverageMetric'),
+          params.get('pathFrom'),
+          params.get('pathTo'),
+          params.get('pathMaxHops'),
+          params.get('pathIndex'),
+        ].join('|')
+      })
+      .toBe(
+        'network-coverage,path-highlight|ftth|1|2|4|0',
+      )
+    await expect(page.getByTestId('map-path-highlight-status')).toContainText(
+      'Ścieżka analityczna — nie plan trasy',
+    )
+    await expect(
+      page.getByRole('button', { name: /Warstwy \(aktywne: 2\)/ }),
+    ).toBeVisible()
+    await page.getByRole('button', { name: /Warstwy \(aktywne:/ }).click()
+    const layers = page.getByRole('dialog', { name: 'Menedżer warstw' })
+    await expect(
+      layers.getByRole('checkbox', { name: 'Pokrycie krajowe', exact: true }),
+    ).toBeChecked()
+    await expect(
+      layers.getByRole('checkbox', {
+        name: 'Podświetlenie ścieżki',
+        exact: true,
+      }),
+    ).toBeChecked()
+    await expect(
+      layers.getByTestId('network-coverage-legend'),
+    ).toContainText('FTTH')
+    await page.keyboard.press('Escape')
+
+    // Fixture saved view with new keys also restores canonically.
+    await trigger.click()
+    await page
+      .getByRole('menuitem', { name: 'Sieć — warstwy rozszerzone', exact: true })
+      .click()
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('coverageMetric'))
+      .toBe('ftth')
+
+    // Clean up the created view so shared fixture state does not leak.
+    await trigger.click()
+    await page
+      .getByRole('menuitem', { name: `Usuń widok ${viewName}`, exact: true })
+      .click()
+    const confirm = page.getByRole('alertdialog', { name: 'Usuń widok' })
+    await confirm.getByRole('button', { name: 'Usuń widok' }).click()
+    await expect(confirm).toHaveCount(0)
+    await expect(
+      page.getByRole('menuitem', { name: viewName, exact: true }),
+    ).toHaveCount(0)
+    await page.keyboard.press('Escape')
+
+    await expectNoHorizontalOverflow(page)
+    issues.expectClean()
+  })
+
 })

@@ -67,6 +67,107 @@ function fixtureFetch(
   })
 }
 
+describe('fixture server network favorites', () => {
+  let port = 0
+  let child: ChildProcess | null = null
+
+  beforeAll(async () => {
+    port = await getFreePort()
+    child = spawn(
+      process.execPath,
+      [FIXTURE_SERVER, '--port', String(port)],
+      { stdio: 'ignore' },
+    )
+    await waitForHealth(port)
+  }, 15_000)
+
+  afterAll(async () => {
+    if (!child || child.exitCode !== null) {
+      return
+    }
+    const exited = new Promise<void>((resolve) => {
+      child?.once('exit', () => resolve())
+    })
+    child.kill('SIGTERM')
+    await exited
+  })
+
+  it('adds, lists, validates and removes every network favorite entity type', async () => {
+    const cases: Array<{
+      type: string
+      key: string
+      label: string
+      subtitle: string | null
+    }> = [
+      { type: 'NETWORK_CITY', key: '1', label: 'Testowo', subtitle: 'PL' },
+      { type: 'NETWORK_ROUTE', key: '31', label: 'TEST-CABLE-1', subtitle: 'SUBMARINE_CABLE' },
+      { type: 'NETWORK_IXP', key: '200', label: 'TEST-IX-A', subtitle: 'Testowo' },
+      { type: 'NETWORK_ASN', key: '1', label: 'Test AS', subtitle: 'AS64500' },
+      { type: 'NETWORK_LANDING', key: '41', label: 'Test Landing A', subtitle: 'Testowo' },
+      { type: 'NETWORK_FACILITY', key: '100', label: 'Test Data Center A', subtitle: 'Testowo' },
+    ]
+
+    for (const item of cases) {
+      const put = await fixtureFetch(
+        port,
+        'PUT',
+        `/api/v1/me/favorites/${item.type}/${item.key}`,
+      )
+      expect(put.status).toBe(201)
+      expect(put.body).toMatchObject({
+        entity_type: item.type,
+        entity_key: item.key,
+        label: item.label,
+        subtitle: item.subtitle,
+        available: true,
+      })
+
+      const listed = await fixtureFetch(
+        port,
+        'GET',
+        `/api/v1/me/favorites?entity_type=${item.type}`,
+      )
+      expect(listed.status).toBe(200)
+      expect(
+        (listed.body as { items: Array<Record<string, unknown>> }).items,
+      ).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            entity_type: item.type,
+            entity_key: item.key,
+            label: item.label,
+          }),
+        ]),
+      )
+    }
+
+    const invalidKey = await fixtureFetch(
+      port,
+      'PUT',
+      '/api/v1/me/favorites/NETWORK_CITY/abc',
+    )
+    expect(invalidKey.status).toBe(422)
+    expect(invalidKey.body).toMatchObject({
+      error: { code: 'invalid_favorite_entity_key' },
+    })
+    const missing = await fixtureFetch(
+      port,
+      'PUT',
+      '/api/v1/me/favorites/NETWORK_CITY/999999',
+    )
+    expect(missing.status).toBe(404)
+
+    for (const item of cases) {
+      const removed = await fixtureFetch(
+        port,
+        'DELETE',
+        `/api/v1/me/favorites/${item.type}/${item.key}`,
+      )
+      expect(removed.status).toBe(204)
+    }
+  })
+})
+
 async function waitForHealth(port: number): Promise<void> {
   let lastError: unknown = null
   for (let attempt = 0; attempt < 100; attempt += 1) {

@@ -29,8 +29,10 @@ import {
   useMapUiActions,
   useMapUiFilters,
   useMapUiLayersOpen,
+  useMapUiNetworkView,
   useMapUiSelection,
 } from './MapUiProvider'
+import type { CoverageMetric } from './networkLayers'
 import { layersFromFilters } from './mapSearch'
 import type { MapFilters } from './mapUiState'
 
@@ -43,6 +45,7 @@ export interface LayerManagerProps {
    */
   legendFilters?: MapFilters
   legendAsOf?: string | null
+  legendCoverageMetric?: CoverageMetric
 }
 
 function foldSearch(value: string): string {
@@ -186,9 +189,12 @@ export function LayerManager({
   onOpenChange,
   legendFilters,
   legendAsOf,
+  legendCoverageMetric,
 }: LayerManagerProps) {
   const filters = useMapUiFilters()
   const { asOf } = useMapUiSelection()
+  const { coverageMetric } = useMapUiNetworkView()
+  const effectiveCoverageMetric = legendCoverageMetric ?? coverageMetric ?? undefined
   const { config } = useAppConfig()
   const experimentalMapLayers = config.features.experimental_map_layers
   const catalog = useMemo(
@@ -347,6 +353,7 @@ export function LayerManager({
                 <MapLegends
                   filters={effectiveLegendFilters}
                   asOf={effectiveLegendAsOf}
+                  coverageMetric={effectiveCoverageMetric}
                 />
               </div>
             </details>
@@ -360,6 +367,7 @@ export function LayerManager({
 export interface MapLayersButtonProps {
   legendFilters?: MapFilters
   legendAsOf?: string | null
+  legendCoverageMetric?: CoverageMetric
   className?: string
 }
 
@@ -370,6 +378,7 @@ export interface MapLayersButtonProps {
 export function MapLayersButton({
   legendFilters,
   legendAsOf,
+  legendCoverageMetric,
   className,
 }: MapLayersButtonProps) {
   const layersOpen = useMapUiLayersOpen()
@@ -413,6 +422,7 @@ export function MapLayersButton({
         onOpenChange={setLayersOpen}
         legendFilters={legendFilters}
         legendAsOf={legendAsOf}
+        legendCoverageMetric={legendCoverageMetric}
       />
     </>
   )

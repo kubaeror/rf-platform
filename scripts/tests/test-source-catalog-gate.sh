@@ -4,7 +4,7 @@
 #
 # (a) On the clean migrated public schema the gate returns `source catalog ok`
 #     and exit 0, and the approved/enabled wave-6 seeds carry
-#     consent_required=false (PEERINGDB now; EUROSTAT_GISCO once seeded).
+#     consent_required=false (PEERINGDB and EUROSTAT_GISCO).
 # (b) In a disposable schema clone it inserts an enabled/pending TEST_PENDING
 #     source, asserts the gate exits 1 with `source catalog gate failed` and
 #     the pending_must_be_disabled rule, then drops the schema so the test
@@ -103,13 +103,8 @@ assert_seed_gate() {
 assert_seed_gate "PEERINGDB"
 pass "PEERINGDB is approved/enabled with consent_required=false"
 
-if [[ "$(psql_gate -At -c \
-  "SELECT count(*) FROM source_catalog WHERE key = 'EUROSTAT_GISCO'")" != "0" ]]; then
-  assert_seed_gate "EUROSTAT_GISCO"
-  pass "EUROSTAT_GISCO is approved/enabled with consent_required=false"
-else
-  printf 'note: EUROSTAT_GISCO is not seeded yet (added by a later task)\n'
-fi
+assert_seed_gate "EUROSTAT_GISCO"
+pass "EUROSTAT_GISCO is approved/enabled with consent_required=false"
 
 # (b) Negative case on a disposable schema clone, leaving public.source_catalog
 # untouched. Cross-connection visibility requires committing the temporary

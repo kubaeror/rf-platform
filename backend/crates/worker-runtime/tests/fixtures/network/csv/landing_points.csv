@@ -1,0 +1,3 @@
+external_id,name,country_code,latitude,longitude,precision,city_ref,status
+LP-WAW,Synthetic Warsaw Landing,PL,52.2297,21.0122,EXACT_PUBLIC,geonames:756135,ACTIVE
+LP-BER,Synthetic Berlin Landing,DE,52.52,13.405,EXACT_PUBLIC,geonames:2950159,ACTIVE

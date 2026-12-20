@@ -1,0 +1,4 @@
+country_code,city_ref,city_name,operator_asn,operator_name,network_kind,period_start,period_end,sample_count,median_download_mbps,median_upload_mbps,median_latency_ms
+PL,geonames:756135,Warszawa,64500,Synthetic M-Lab Operator,ALL,2026-01-01,2026-01-31,250,150.5,50.25,18.5
+DE,seed:berlin,Berlin,64501,,ALL,2026-01-01,2026-01-31,150,90.0,25.0,20.0
+PL,,,,Aggregate Operator,ALL,2026-01-01,2026-01-31,100,120.0,40.0,15.0

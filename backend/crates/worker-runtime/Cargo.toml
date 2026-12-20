@@ -17,6 +17,38 @@ path = "src/main.rs"
 name = "network-ref-import"
 path = "src/bin/network_ref_import.rs"
 
+[[bin]]
+name = "network-route-import"
+path = "src/bin/network_route_import.rs"
+
+[[bin]]
+name = "network-routing-import"
+path = "src/bin/network_routing_import.rs"
+
+[[bin]]
+name = "network-performance-import"
+path = "src/bin/network_performance_import.rs"
+
+[[bin]]
+name = "network-bandwidth-import"
+path = "src/bin/network_bandwidth_import.rs"
+
+[[bin]]
+name = "network-ixp-traffic-import"
+path = "src/bin/network_ixp_traffic_import.rs"
+
+[[bin]]
+name = "network-ooni-import"
+path = "src/bin/network_ooni_import.rs"
+
+[[bin]]
+name = "network-coverage-import"
+path = "src/bin/network_coverage_import.rs"
+
+[[bin]]
+name = "network-facility-context-import"
+path = "src/bin/network_facility_context_import.rs"
+
 [dependencies]
 anyhow = "1.0.104"
 blob-store = { path = "../blob-store" }

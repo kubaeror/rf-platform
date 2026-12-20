@@ -10,6 +10,8 @@ export interface FavoriteToggleButtonProps {
   entityType: FavoriteEntityType
   entityKey: string
   label?: string
+  /** Optional entity name to disambiguate the accessible name in lists. */
+  ariaLabelSuffix?: string
   className?: string
 }
 
@@ -22,6 +24,7 @@ export function FavoriteToggleButton({
   entityType,
   entityKey,
   label,
+  ariaLabelSuffix,
   className,
 }: FavoriteToggleButtonProps) {
   const favorites = useFavorites(entityType)
@@ -44,7 +47,10 @@ export function FavoriteToggleButton({
     removeFavorite.variables?.entityKey === entityKey
   const pending = pendingAdd || pendingRemove
   const pressed = pendingAdd ? true : pendingRemove ? false : inList
-  const ariaLabel = pressed ? 'Usuń z ulubionych' : 'Dodaj do ulubionych'
+  const baseLabel = pressed ? 'Usuń z ulubionych' : 'Dodaj do ulubionych'
+  const ariaLabel = ariaLabelSuffix
+    ? `${baseLabel}: ${ariaLabelSuffix}`
+    : baseLabel
 
   function handleToggle() {
     if (pressed) {
