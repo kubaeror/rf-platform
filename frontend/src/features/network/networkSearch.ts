@@ -53,6 +53,10 @@ export interface NetworkSearch {
   bwSource: BandwidthSourceFilter | null
   networkKind: NetworkKindFilter | null
   measuredCity: number | null
+  /**
+   * Canonical URL `asn` (`?tab=routing&asn=<n>`): filters peering/origin
+   * prefixes and opens the URL-owned AsnDetailPanel sheet when non-null.
+   */
   routingAsn: number | null
   routingCountry: string | null
   routingRelationship: RoutingRelationshipFilter | null

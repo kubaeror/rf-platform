@@ -3431,7 +3431,7 @@ export interface NetworkPrefixSummary {
   origin_asn: number | null
   origin_name: string | null
   country_code: string | null
-  rpki_status: string
+  rpki_status: 'VALID' | 'INVALID' | 'UNKNOWN'
   observed_at: string
   source_key: string
 }
@@ -3441,7 +3441,7 @@ export interface NetworkPeeringEdgeSummary {
   from_name: string
   to_asn: number
   to_name: string
-  relationship: string
+  relationship: 'UPSTREAM' | 'DOWNSTREAM' | 'PEER' | 'UNKNOWN'
   collectors_count: number
   observed_at: string
   source_key: string
@@ -3451,7 +3451,7 @@ export interface NetworkAsnIxpPresence {
   ix_name: string
   city_name: string | null
   country_code: string | null
-  location_precision: string
+  location_precision: 'CITY' | 'UNKNOWN'
 }
 
 export interface NetworkAsnDetail {
@@ -3491,7 +3491,7 @@ export interface NetworkRoutingCountryStats {
 }
 
 export interface NetworkRoutingRelationshipStats {
-  relationship: string
+  relationship: 'UPSTREAM' | 'DOWNSTREAM' | 'PEER' | 'UNKNOWN'
   edges: number
 }
 

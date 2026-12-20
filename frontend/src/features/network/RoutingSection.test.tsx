@@ -275,6 +275,14 @@ describe('RoutingSection', () => {
     expect(screen.queryByText('PEER')).not.toBeInTheDocument()
     expect(screen.queryByText('DOWNSTREAM')).not.toBeInTheDocument()
 
+    expect(
+      within(
+        screen.getByRole('table', {
+          name: 'Prefiksy — logiczna topologia BGP',
+        }),
+      ).getByRole('columnheader', { name: 'ASN źródłowy' }),
+    ).toBeInTheDocument()
+
     const prefixRows = screen.getAllByTestId('network-routing-prefix-row')
     expect(prefixRows).toHaveLength(2)
     expect(

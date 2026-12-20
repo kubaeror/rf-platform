@@ -750,6 +750,145 @@ describe('network query hooks', () => {
     await waitFor(() => expect(observedSignal?.aborted).toBe(true))
   })
 
+  it('keeps previous routing prefix and peering pages while the next page loads', async () => {
+    const client = createClient()
+    let releaseSecond: (() => void) | undefined
+    const second = new Promise<void>((resolve) => {
+      releaseSecond = resolve
+    })
+    server.use(
+      http.get('/api/infra/v1/network/prefixes', async ({ request }) => {
+        const offset = Number(
+          new URL(request.url).searchParams.get('offset') ?? 0,
+        )
+        if (offset === 50) {
+          await second
+        }
+        return HttpResponse.json({
+          ...makePage(
+            [
+              makePrefix({
+                prefix: offset === 0 ? '198.51.100.0/24' : '2001:db8::/32',
+              }),
+            ],
+            120,
+            offset,
+          ),
+          logical_notice: 'notice',
+        })
+      }),
+      http.get('/api/infra/v1/network/peering', async ({ request }) => {
+        const offset = Number(
+          new URL(request.url).searchParams.get('offset') ?? 0,
+        )
+        if (offset === 50) {
+          await second
+        }
+        return HttpResponse.json({
+          ...makePage(
+            [
+              makePeeringEdge({
+                from_asn: offset === 0 ? 64500 : 64501,
+                collectors_count: offset === 0 ? 5 : 4,
+              }),
+            ],
+            120,
+            offset,
+          ),
+          logical_notice: 'notice',
+        })
+      }),
+    )
+    const prefixesHook = renderHook(
+      ({ value }) => useNetworkPrefixes(value),
+      {
+        initialProps: { value: { limit: 50, offset: 0 } },
+        wrapper: wrapperFor(client),
+      },
+    )
+    const peeringHook = renderHook(
+      ({ value }) => useNetworkPeering(value),
+      {
+        initialProps: { value: { limit: 50, offset: 0 } },
+        wrapper: wrapperFor(client),
+      },
+    )
+    await waitFor(() =>
+      expect(prefixesHook.result.current.data?.items[0]?.prefix).toBe(
+        '198.51.100.0/24',
+      ),
+    )
+    await waitFor(() =>
+      expect(peeringHook.result.current.data?.items[0]?.from_asn).toBe(64500),
+    )
+    prefixesHook.rerender({ value: { limit: 50, offset: 50 } })
+    peeringHook.rerender({ value: { limit: 50, offset: 50 } })
+    await waitFor(() =>
+      expect(prefixesHook.result.current.isPlaceholderData).toBe(true),
+    )
+    await waitFor(() =>
+      expect(peeringHook.result.current.isPlaceholderData).toBe(true),
+    )
+    expect(prefixesHook.result.current.data?.items[0]?.prefix).toBe(
+      '198.51.100.0/24',
+    )
+    expect(peeringHook.result.current.data?.items[0]?.from_asn).toBe(64500)
+    releaseSecond?.()
+    await waitFor(() =>
+      expect(prefixesHook.result.current.data?.items[0]?.prefix).toBe(
+        '2001:db8::/32',
+      ),
+    )
+    await waitFor(() =>
+      expect(peeringHook.result.current.data?.items[0]?.from_asn).toBe(64501),
+    )
+  })
+
+  it('propagates AbortSignal for routing prefix and peering queries when unmounted', async () => {
+    const client = createClient()
+    const signals: AbortSignal[] = []
+    const waitForAbort = async (request: Request) => {
+      signals.push(request.signal)
+      await new Promise<void>((resolve) => {
+        if (request.signal.aborted) {
+          resolve()
+          return
+        }
+        request.signal.addEventListener('abort', () => resolve(), {
+          once: true,
+        })
+      })
+    }
+    server.use(
+      http.get('/api/infra/v1/network/prefixes', async ({ request }) => {
+        await waitForAbort(request)
+        return HttpResponse.json({
+          ...makePage([]),
+          logical_notice: 'notice',
+        })
+      }),
+      http.get('/api/infra/v1/network/peering', async ({ request }) => {
+        await waitForAbort(request)
+        return HttpResponse.json({
+          ...makePage([]),
+          logical_notice: 'notice',
+        })
+      }),
+    )
+    const prefixesHook = renderHook(() => useNetworkPrefixes({}), {
+      wrapper: wrapperFor(client),
+    })
+    const peeringHook = renderHook(() => useNetworkPeering({}), {
+      wrapper: wrapperFor(client),
+    })
+    await waitFor(() => expect(signals).toHaveLength(2))
+    prefixesHook.unmount()
+    peeringHook.unmount()
+    await waitFor(() => {
+      expect(signals.every((signal) => signal.aborted)).toBe(true)
+    })
+  })
+
   it('fetches outages, outage analytics and IXP traffic with exact keys and params', async () => {
     const client = createClient()
     const outageRequests: URL[] = []

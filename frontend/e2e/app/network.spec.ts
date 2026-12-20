@@ -1145,6 +1145,9 @@ test.describe('network logical ASN routing tab', () => {
     await expect(page.getByTestId('network-routing-kpi-asns')).toContainText(
       '1',
     )
+    await expect(page.getByTestId('network-routing-kpi-edges')).toContainText(
+      '2',
+    )
     await country.fill('')
     await expect.poll(() => searchParam(page, 'routing_country')).toBeNull()
     await expect(asnRows).toHaveCount(2)

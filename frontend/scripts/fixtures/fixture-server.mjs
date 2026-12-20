@@ -18,7 +18,6 @@
 import { randomUUID } from 'node:crypto'
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { isIP } from 'node:net'
 import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -1649,6 +1648,125 @@ function parseFixtureAsnValue(raw) {
     : null
 }
 
+function parseFixtureIpv4Octets(address) {
+  const parts = address.split('.')
+  if (parts.length !== 4) {
+    return null
+  }
+  const octets = []
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) {
+      return null
+    }
+    if (part.length > 1 && part.startsWith('0')) {
+      return null
+    }
+    const value = Number(part)
+    if (!Number.isInteger(value) || value < 0 || value > 255) {
+      return null
+    }
+    octets.push(value)
+  }
+  return octets
+}
+
+function parseFixtureIpv6Groups(address) {
+  let normalized = address
+  if (normalized.includes('.')) {
+    const lastColon = normalized.lastIndexOf(':')
+    if (lastColon < 0) {
+      return null
+    }
+    const ipv4 = parseFixtureIpv4Octets(normalized.slice(lastColon + 1))
+    if (!ipv4) {
+      return null
+    }
+    const high = ((ipv4[0] << 8) | ipv4[1]).toString(16)
+    const low = ((ipv4[2] << 8) | ipv4[3]).toString(16)
+    normalized = `${normalized.slice(0, lastColon + 1)}${high}:${low}`
+  }
+  if (!/^[0-9a-fA-F:]+$/.test(normalized)) {
+    return null
+  }
+  const doubleColonParts = normalized.split('::')
+  if (doubleColonParts.length > 2) {
+    return null
+  }
+  const parseGroups = (part) => {
+    if (part === '') {
+      return []
+    }
+    const groups = []
+    for (const raw of part.split(':')) {
+      if (!/^[0-9a-fA-F]{1,4}$/.test(raw)) {
+        return null
+      }
+      groups.push(Number.parseInt(raw, 16))
+    }
+    return groups
+  }
+  if (doubleColonParts.length === 1) {
+    const groups = parseGroups(normalized)
+    return groups && groups.length === 8 ? groups : null
+  }
+  const head = parseGroups(doubleColonParts[0])
+  const tail = parseGroups(doubleColonParts[1])
+  if (!head || !tail) {
+    return null
+  }
+  const missing = 8 - head.length - tail.length
+  if (missing < 1) {
+    return null
+  }
+  return [...head, ...Array(missing).fill(0), ...tail]
+}
+
+function formatFixtureIpv6(groups) {
+  let bestStart = -1
+  let bestLength = 0
+  let runStart = -1
+  for (let index = 0; index < groups.length; index += 1) {
+    if (groups[index] === 0) {
+      if (runStart < 0) {
+        runStart = index
+      }
+      const runLength = index - runStart + 1
+      if (runLength > bestLength) {
+        bestStart = runStart
+        bestLength = runLength
+      }
+    } else {
+      runStart = -1
+    }
+  }
+  const hex = groups.map((group) => group.toString(16))
+  if (bestStart < 0 || bestLength < 2) {
+    return hex.join(':')
+  }
+  const left = hex.slice(0, bestStart).join(':')
+  const right = hex.slice(bestStart + bestLength).join(':')
+  return `${left}::${right}`
+}
+
+function maskFixtureBytes(bytes, prefixLength) {
+  return bytes.map((byte, index) => {
+    const startBit = index * 8
+    if (prefixLength >= startBit + 8) {
+      return byte
+    }
+    if (prefixLength <= startBit) {
+      return 0
+    }
+    const keep = prefixLength - startBit
+    return byte & ((0xff << (8 - keep)) & 0xff)
+  })
+}
+
+/**
+ * Validate and canonicalize an IPv4/IPv6 CIDR prefix (or bare address as
+ * `/32` or `/128`) to match the API `parse_prefix` parser: host bits are
+ * masked and IPv6 is lowercased/RFC5952-compressed. Unsafe input is rejected.
+ */
 function canonicalizeFixturePrefix(raw) {
   if (typeof raw !== 'string') {
     return null
@@ -1665,42 +1783,51 @@ function canonicalizeFixturePrefix(raw) {
   if (!address || address.trim() !== address) {
     return null
   }
-  const family = isIP(address)
-  if (family === 0) {
-    return null
-  }
-  const maxLength = family === 4 ? 32 : 128
-  let prefixLength = maxLength
-  if (parts.length === 2) {
-    if (!/^\d{1,3}$/.test(parts[1])) {
+  const lengthPart = parts.length === 2 ? parts[1] : null
+  if (!address.includes(':')) {
+    const octets = parseFixtureIpv4Octets(address)
+    if (!octets) {
       return null
     }
-    prefixLength = Number(parts[1])
+    const maxLength = 32
+    let prefixLength = maxLength
+    if (lengthPart !== null) {
+      if (!/^\d{1,3}$/.test(lengthPart)) {
+        return null
+      }
+      prefixLength = Number(lengthPart)
+      if (prefixLength < 0 || prefixLength > maxLength) {
+        return null
+      }
+    }
+    const masked = maskFixtureBytes(octets, prefixLength)
+    return `${masked.join('.')}/${prefixLength}`
+  }
+  const groups = parseFixtureIpv6Groups(address)
+  if (!groups) {
+    return null
+  }
+  const maxLength = 128
+  let prefixLength = maxLength
+  if (lengthPart !== null) {
+    if (!/^\d{1,3}$/.test(lengthPart)) {
+      return null
+    }
+    prefixLength = Number(lengthPart)
     if (prefixLength < 0 || prefixLength > maxLength) {
       return null
     }
   }
-  if (family === 4) {
-    const octets = address.split('.').map(Number)
-    const value =
-      ((octets[0] << 24) |
-        (octets[1] << 16) |
-        (octets[2] << 8) |
-        octets[3]) >>>
-      0
-    const mask =
-      prefixLength === 0
-        ? 0
-        : (0xffffffff << (32 - prefixLength)) >>> 0
-    const masked = (value & mask) >>> 0
-    return `${[
-      (masked >>> 24) & 255,
-      (masked >>> 16) & 255,
-      (masked >>> 8) & 255,
-      masked & 255,
-    ].join('.')}/${prefixLength}`
+  const bytes = []
+  for (const group of groups) {
+    bytes.push((group >> 8) & 0xff, group & 0xff)
   }
-  return `${address.toLowerCase()}/${prefixLength}`
+  const masked = maskFixtureBytes(bytes, prefixLength)
+  const maskedGroups = []
+  for (let index = 0; index < masked.length; index += 2) {
+    maskedGroups.push(((masked[index] ?? 0) << 8) | (masked[index + 1] ?? 0))
+  }
+  return `${formatFixtureIpv6(maskedGroups)}/${prefixLength}`
 }
 
 const FIXTURE_ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
@@ -4415,28 +4542,41 @@ async function handleApi(request, response, url) {
     const matchedPrefixes = fixtures.networkPrefixes.filter(
       (prefix) => prefix.country_code === country,
     )
-    const matchedAsnNumbers = new Set(matchedAsns.map((asn) => asn.asn))
-    const matchedEdges = fixtures.networkPeering.filter(
-      (edge) =>
-        matchedAsnNumbers.has(edge.from_asn) ||
-        matchedAsnNumbers.has(edge.to_asn),
+    const countryByAsn = new Map(
+      fixtures.networkAsns.map((asn) => [asn.asn, asn.country_code]),
     )
+    const pairKey = (edge) => `${edge.from_asn}->${edge.to_asn}`
+    const edgesForCountry = (code) =>
+      fixtures.networkPeering.filter(
+        (edge) =>
+          countryByAsn.get(edge.from_asn) === code ||
+          countryByAsn.get(edge.to_asn) === code,
+      )
+    const matchedEdges = edgesForCountry(country)
+    const matchedPairs = new Set(matchedEdges.map(pairKey))
     const matchedCountries = base.by_country.filter(
       (row) => row.country_code === country,
     )
+    const byCountry = matchedCountries.map((row) => ({
+      ...row,
+      edges: new Set(edgesForCountry(row.country_code).map(pairKey)).size,
+    }))
     const sum = (field) =>
       matchedCountries.reduce((total, row) => total + row[field], 0)
     const observations = sum('observations')
-    const relationshipCounts = new Map()
+    const pairsByRelationship = new Map()
     for (const edge of matchedEdges) {
-      relationshipCounts.set(
-        edge.relationship,
-        (relationshipCounts.get(edge.relationship) ?? 0) + 1,
-      )
+      if (!pairsByRelationship.has(edge.relationship)) {
+        pairsByRelationship.set(edge.relationship, new Set())
+      }
+      pairsByRelationship.get(edge.relationship).add(pairKey(edge))
     }
-    const byRelationship = [...relationshipCounts.entries()]
-      .sort((left, right) => left[0].localeCompare(right[0]))
-      .map(([relationship, edges]) => ({ relationship, edges }))
+    const byRelationship = [...pairsByRelationship.entries()]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([relationship, pairs]) => ({
+        relationship,
+        edges: pairs.size,
+      }))
     const bySource = base.by_source.map((row) =>
       row.source_key === 'ROUTEVIEWS'
         ? {
@@ -4460,12 +4600,12 @@ async function handleApi(request, response, url) {
         asns: sum('asns'),
         prefixes_v4: sum('prefixes_v4'),
         prefixes_v6: sum('prefixes_v6'),
-        edges: sum('edges'),
+        edges: matchedPairs.size,
         peering_edges: matchedEdges.length,
         observations,
         collectors: observations > 0 ? 2 : 0,
       },
-      by_country: matchedCountries,
+      by_country: byCountry,
       by_relationship: byRelationship,
       by_source: bySource,
     })

@@ -1,5 +1,5 @@
 import type { StatusTone } from '@/components/data/status-badge'
-import { EMPTY_VALUE, formatDateTime } from '@/lib/format'
+import { EMPTY_VALUE, formatDate, formatDateTime } from '@/lib/format'
 import { labelOf } from '@/lib/labels'
 import type { NetworkRouteSummary, NetworkSource } from '@/types/api'
 
@@ -496,6 +496,22 @@ export function formatAsn(asn: number | null | undefined): string {
   }
 
   return `AS${asn}`
+}
+
+/** Format a routing observation date; missing values fall back to `Brak danych`. */
+export function formatObservedDate(
+  value: string | null | undefined,
+): string {
+  return value ? formatDate(value) : 'Brak danych'
+}
+
+/** Polish address-family label for a logical prefix (`4` IPv4, `6` IPv6). */
+export function prefixFamilyLabel(
+  af: number | null | undefined,
+): string {
+  if (af === 4) return 'IPv4'
+  if (af === 6) return 'IPv6'
+  return 'Brak danych'
 }
 
 // ---------------------------------------------------------------------------

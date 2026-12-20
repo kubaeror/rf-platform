@@ -4983,7 +4983,7 @@ export const networkRoutingAnalytics = {
       asns: 1,
       prefixes_v4: 1,
       prefixes_v6: 1,
-      edges: 3,
+      edges: 2,
       observations: 2,
     },
     {
@@ -4992,7 +4992,7 @@ export const networkRoutingAnalytics = {
       asns: 1,
       prefixes_v4: 0,
       prefixes_v6: 0,
-      edges: 3,
+      edges: 2,
       observations: 0,
     },
   ],

@@ -15,7 +15,7 @@ import {
 import { useSectionSearch } from '@/features/open-data/useOpenDataSearch'
 import { ApiError } from '@/lib/api'
 import { apiErrorMessage } from '@/lib/apiErrors'
-import { formatCount, formatDate } from '@/lib/format'
+import { formatCount } from '@/lib/format'
 import type { NetworkAsnIxpPresence } from '@/types/api'
 
 import {
@@ -23,7 +23,9 @@ import {
   ROUTING_LOGICAL_NOTICE,
   RPKI_STATUS_NOTE,
   formatAsn,
+  formatObservedDate,
   networkLocationPrecisionLabel,
+  prefixFamilyLabel,
   relationshipLabel,
   routingSourceLabel,
   rpkiStatusLabel,
@@ -44,16 +46,6 @@ function SectionHeading({ children }: { children: string }) {
   )
 }
 
-function observedLabel(value: string | null): string {
-  return value ? formatDate(value) : 'Brak danych'
-}
-
-function prefixFamilyLabel(af: number): string {
-  if (af === 4) return 'IPv4'
-  if (af === 6) return 'IPv6'
-  return 'Brak danych'
-}
-
 function IxpPresenceItem({ item }: { item: NetworkAsnIxpPresence }) {
   return (
     <li className="flex min-w-0 flex-col gap-1 rounded-lg border border-border bg-card p-3 text-sm">
@@ -71,8 +63,9 @@ function IxpPresenceItem({ item }: { item: NetworkAsnIxpPresence }) {
 }
 
 /**
- * ASN detail sheet owned by `/network?tab=routing&asn=<n>`. Closing clears only
- * `asn`, keeping the routing tab and every filter intact.
+ * ASN detail sheet owned by `/network?tab=routing&asn=<n>`. The shared
+ * `routingAsn` search field doubles as ASN filter and sheet selector; closing
+ * clears only `asn`, keeping the routing tab and every filter intact.
  */
 export function AsnDetailPanel({ asn, onClose }: AsnDetailPanelProps) {
   const search = useSectionSearch(networkSearchCodec)
@@ -129,7 +122,7 @@ export function AsnDetailPanel({ asn, onClose }: AsnDetailPanelProps) {
         },
         {
           label: 'Obserwowano',
-          value: observedLabel(summary.observed_at),
+          value: formatObservedDate(summary.observed_at),
         },
       ]
     : []
@@ -226,7 +219,7 @@ export function AsnDetailPanel({ asn, onClose }: AsnDetailPanelProps) {
                           <span>{prefix.country_code ?? 'Brak danych'}</span>
                         </span>
                         <span className="text-xs break-words text-muted-foreground">
-                          {`Obserwowano: ${observedLabel(prefix.observed_at)} · Źródło: ${routingSourceLabel(prefix.source_key)}`}
+                          {`Obserwowano: ${formatObservedDate(prefix.observed_at)} · Źródło: ${routingSourceLabel(prefix.source_key)}`}
                         </span>
                       </li>
                     ))}
@@ -276,7 +269,7 @@ export function AsnDetailPanel({ asn, onClose }: AsnDetailPanelProps) {
                           </Badge>
                         </div>
                         <span className="text-xs break-words text-muted-foreground">
-                          {`Obserwowano: ${observedLabel(edge.observed_at)} · Źródło: ${routingSourceLabel(edge.source_key)}`}
+                          {`Obserwowano: ${formatObservedDate(edge.observed_at)} · Źródło: ${routingSourceLabel(edge.source_key)}`}
                         </span>
                       </li>
                     ))}

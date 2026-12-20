@@ -23,7 +23,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { useSectionSearch } from '@/features/open-data/useOpenDataSearch'
-import { formatCount, formatDate, safeExternalUrl } from '@/lib/format'
+import { formatCount, safeExternalUrl } from '@/lib/format'
 import { useDebouncedUrlField } from '@/lib/useDebouncedUrlField'
 import type {
   NetworkAsnSummary,
@@ -45,9 +45,11 @@ import {
   ROUTING_PENDING_NOTE,
   RPKI_STATUS_NOTE,
   formatAsn,
+  formatObservedDate,
   isNetworkSourcePending,
   networkSourceStatusLabel,
   networkSourceStatusTone,
+  prefixFamilyLabel,
   relationshipLabel,
   routingSourceLabel,
   rpkiStatusLabel,
@@ -99,16 +101,6 @@ function SectionHeading({ children }: { children: string }) {
       {children}
     </h3>
   )
-}
-
-function observedLabel(value: string | null): string {
-  return value ? formatDate(value) : 'Brak danych'
-}
-
-function prefixFamilyLabel(af: number): string {
-  if (af === 4) return 'IPv4'
-  if (af === 6) return 'IPv6'
-  return 'Brak danych'
 }
 
 interface RoutingSourceRow {
@@ -165,6 +157,8 @@ export function RoutingSection() {
       return canonicalizeRoutingPrefix(trimmed) ?? null
     },
   })
+  // `routingAsn` (`?asn=`) filters peering/origin prefixes and opens the
+  // URL-owned ASN detail sheet; clearing or closing resets it to empty.
   const asnField = useDebouncedUrlField({
     urlValue: value.routingAsn !== null ? String(value.routingAsn) : '',
     onCommit: (next) => {
@@ -401,7 +395,7 @@ export function RoutingSection() {
       id: 'observedAt',
       header: 'Obserwowano',
       mobile: 'meta',
-      cell: (row) => observedLabel(row.observed_at),
+      cell: (row) => formatObservedDate(row.observed_at),
     },
     {
       id: 'actions',
@@ -486,7 +480,7 @@ export function RoutingSection() {
       id: 'observedAt',
       header: 'Obserwowano',
       mobile: 'meta',
-      cell: (row) => observedLabel(row.observed_at),
+      cell: (row) => formatObservedDate(row.observed_at),
     },
     {
       id: 'source',
@@ -513,7 +507,7 @@ export function RoutingSection() {
     },
     {
       id: 'origin',
-      header: 'Origin',
+      header: 'ASN źródłowy',
       mobile: 'body',
       cell: (row) => (
         <div className="flex min-w-0 flex-col gap-0.5">
@@ -542,7 +536,7 @@ export function RoutingSection() {
       id: 'observedAt',
       header: 'Obserwowano',
       mobile: 'meta',
-      cell: (row) => observedLabel(row.observed_at),
+      cell: (row) => formatObservedDate(row.observed_at),
     },
     {
       id: 'source',

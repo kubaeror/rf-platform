@@ -48,6 +48,7 @@ import {
   formatAsn,
   formatCapacityGbps,
   formatDeclaredGbps,
+  formatObservedDate,
   formatIxpTrafficGbps,
   formatKnownLengthKm,
   formatNetworkMetricValue,
@@ -61,6 +62,7 @@ import {
   networkMetricLabel,
   networkSourceStatusLabel,
   operatorTypeLabel,
+  prefixFamilyLabel,
   outageScopeLabel,
   outageSeverityLabel,
   outageSourceLabel,
@@ -314,6 +316,12 @@ describe('Wave 7 logical ASN routing helpers', () => {
     expect(routingSourceLabel('ROUTEVIEWS')).toBe('RouteViews')
     expect(routingSourceLabel('RIPESTAT')).toBe('RIPEstat')
     expect(routingSourceLabel('BOGUS')).not.toBe('BOGUS')
+    expect(formatObservedDate('2026-12-10')).toBe('10.12.2026')
+    expect(formatObservedDate(null)).toBe('Brak danych')
+    expect(formatObservedDate(undefined)).toBe('Brak danych')
+    expect(prefixFamilyLabel(4)).toBe('IPv4')
+    expect(prefixFamilyLabel(6)).toBe('IPv6')
+    expect(prefixFamilyLabel(5)).toBe('Brak danych')
   })
 })
 

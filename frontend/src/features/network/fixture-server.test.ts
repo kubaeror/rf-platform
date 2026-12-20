@@ -345,6 +345,36 @@ describe('fixture server logical routing endpoints', () => {
       (canonical.body.items as Array<{ prefix: string }>)[0]?.prefix,
     ).toBe('198.51.100.0/24')
 
+    for (const query of [
+      '2001:db8:0::/32',
+      '2001:db8::1/32',
+      '2001:DB8:0:0:0:0:0:0/32',
+      '2001:db8:abcd:1::1/32',
+    ]) {
+      const canonicalV6 = await fixtureGet(
+        port,
+        `/api/infra/v1/network/prefixes?prefix=${encodeURIComponent(query)}`,
+      )
+      expect(canonicalV6.status, query).toBe(200)
+      expect(canonicalV6.body.total, query).toBe(1)
+      expect(
+        (canonicalV6.body.items as Array<{ prefix: string }>)[0]?.prefix,
+        query,
+      ).toBe('2001:db8::/32')
+    }
+    const nonMatchingV6 = await fixtureGet(
+      port,
+      `/api/infra/v1/network/prefixes?prefix=${encodeURIComponent('2001:db8::/48')}`,
+    )
+    expect(nonMatchingV6.status).toBe(200)
+    expect(nonMatchingV6.body.total).toBe(0)
+    const embeddedIpv4 = await fixtureGet(
+      port,
+      `/api/infra/v1/network/prefixes?prefix=${encodeURIComponent('::ffff:192.0.2.1/128')}`,
+    )
+    expect(embeddedIpv4.status).toBe(200)
+    expect(embeddedIpv4.body.total).toBe(0)
+
     const byOrigin = await fixtureGet(
       port,
       '/api/infra/v1/network/prefixes?origin_asn=64500&rpki_status=unknown',
@@ -370,6 +400,21 @@ describe('fixture server logical routing endpoints', () => {
       '/api/infra/v1/network/prefixes?prefix=not-a-prefix',
     )
     expect(invalidPrefix.status).toBe(400)
+    for (const query of [
+      '2001:db8::/129',
+      '2001:db8::/',
+      '2001:db8:::1/32',
+      '2001:db8::1::/32',
+      "2001:db8::/32' OR 1=1",
+      'gggg::/32',
+      '2001:db8::/-1',
+    ]) {
+      const invalidV6 = await fixtureGet(
+        port,
+        `/api/infra/v1/network/prefixes?prefix=${encodeURIComponent(query)}`,
+      )
+      expect(invalidV6.status, query).toBe(400)
+    }
 
     const peering = await fixtureGet(port, '/api/infra/v1/network/peering')
     expect(peering.status).toBe(200)
@@ -434,8 +479,29 @@ describe('fixture server logical routing endpoints', () => {
       observations: 2,
       collectors: 2,
     })
-    expect(analytics.body.by_country).toHaveLength(2)
-    expect(analytics.body.by_relationship).toHaveLength(3)
+    expect(analytics.body.by_country).toEqual([
+      expect.objectContaining({
+        country_code: 'PL',
+        asns: 1,
+        prefixes_v4: 1,
+        prefixes_v6: 1,
+        edges: 2,
+        observations: 2,
+      }),
+      expect.objectContaining({
+        country_code: 'DE',
+        asns: 1,
+        prefixes_v4: 0,
+        prefixes_v6: 0,
+        edges: 2,
+        observations: 0,
+      }),
+    ])
+    expect(analytics.body.by_relationship).toEqual([
+      { relationship: 'DOWNSTREAM', edges: 1 },
+      { relationship: 'PEER', edges: 1 },
+      { relationship: 'UPSTREAM', edges: 1 },
+    ])
     const bySource = analytics.body.by_source as Array<
       Record<string, unknown>
     >
@@ -471,18 +537,103 @@ describe('fixture server logical routing endpoints', () => {
       '/api/v1/analytics/network/routing?country=PL',
     )
     expect(pl.status).toBe(200)
-    expect((pl.body.totals as { asns: number }).asns).toBe(1)
-    expect(pl.body.by_country).toHaveLength(1)
-    expect((pl.body.by_country as Array<{ country_code: string }>)[0]?.country_code).toBe('PL')
+    expect(pl.body.totals).toMatchObject({
+      asns: 1,
+      prefixes_v4: 1,
+      prefixes_v6: 1,
+      edges: 2,
+      peering_edges: 3,
+      observations: 2,
+      collectors: 2,
+    })
+    expect(pl.body.by_country).toEqual([
+      expect.objectContaining({
+        country_code: 'PL',
+        asns: 1,
+        prefixes_v4: 1,
+        prefixes_v6: 1,
+        edges: 2,
+        observations: 2,
+      }),
+    ])
+    expect(pl.body.by_relationship).toEqual([
+      { relationship: 'DOWNSTREAM', edges: 1 },
+      { relationship: 'PEER', edges: 1 },
+      { relationship: 'UPSTREAM', edges: 1 },
+    ])
+    expect(
+      (
+        pl.body.by_source as Array<Record<string, unknown>>
+      ).find((row) => row.source_key === 'ROUTEVIEWS'),
+    ).toEqual(
+      expect.objectContaining({
+        asns: 1,
+        prefixes: 2,
+        edges: 3,
+        observations: 2,
+        data_available: true,
+      }),
+    )
     expect(pl.body.by_source).toHaveLength(8)
     expect(pl.body.freshness).toHaveLength(8)
+
+    const de = await fixtureGet(
+      port,
+      '/api/v1/analytics/network/routing?country=DE',
+    )
+    expect(de.status).toBe(200)
+    expect(de.body.totals).toMatchObject({
+      asns: 1,
+      prefixes_v4: 0,
+      prefixes_v6: 0,
+      edges: 2,
+      peering_edges: 3,
+      observations: 0,
+      collectors: 0,
+    })
+    expect(de.body.by_country).toEqual([
+      expect.objectContaining({
+        country_code: 'DE',
+        asns: 1,
+        prefixes_v4: 0,
+        prefixes_v6: 0,
+        edges: 2,
+        observations: 0,
+      }),
+    ])
+    expect(de.body.by_relationship).toEqual([
+      { relationship: 'DOWNSTREAM', edges: 1 },
+      { relationship: 'PEER', edges: 1 },
+      { relationship: 'UPSTREAM', edges: 1 },
+    ])
+    expect(
+      (
+        de.body.by_source as Array<Record<string, unknown>>
+      ).find((row) => row.source_key === 'ROUTEVIEWS'),
+    ).toEqual(
+      expect.objectContaining({
+        asns: 1,
+        prefixes: 0,
+        edges: 3,
+        observations: 0,
+        data_available: true,
+      }),
+    )
 
     const fr = await fixtureGet(
       port,
       '/api/v1/analytics/network/routing?country=FR',
     )
     expect(fr.status).toBe(200)
-    expect((fr.body.totals as { asns: number }).asns).toBe(0)
+    expect(fr.body.totals).toMatchObject({
+      asns: 0,
+      prefixes_v4: 0,
+      prefixes_v6: 0,
+      edges: 0,
+      peering_edges: 0,
+      observations: 0,
+      collectors: 0,
+    })
     expect(fr.body.by_country).toEqual([])
     expect(fr.body.by_relationship).toEqual([])
     expect(fr.body.by_source).toHaveLength(8)
