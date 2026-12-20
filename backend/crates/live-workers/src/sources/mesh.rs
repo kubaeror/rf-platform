@@ -33,7 +33,7 @@ use crate::context::WorkerContext;
 use crate::db::{self, MeshNodeDraft};
 use crate::redact::short_error;
 
-use super::{cached_content_sha256, next_allowed_at, sha256_hex};
+use super::{DEFAULT_ERROR_BACKOFF_SECS, cached_content_sha256, next_allowed_at, sha256_hex};
 
 /// DB/API source labels (also `fetch_cache.source_key`).
 pub const SOURCE_MESHTASTIC: &str = "MESHTASTIC";
@@ -42,8 +42,6 @@ pub const SOURCE_MESHCORE: &str = "MESHCORE";
 /// Stable, redacted `fetch_cache.request_key` aliases.
 pub const REQUEST_KEY_MESHTASTIC: &str = "meshtastic:nodes";
 pub const REQUEST_KEY_MESHCORE: &str = "meshcore:nodes";
-
-const DEFAULT_ERROR_BACKOFF_SECS: i64 = 300;
 
 /// Licence labels stored on every row. The code licences (AGPL-3.0 / MIT) do
 /// not grant a data licence; both datasets stay pending written permission.
@@ -794,15 +792,35 @@ pub async fn run_meshtastic(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
         .await?
         .or_else(|| state.body_sha256.clone());
     if previous_hash.as_deref() == Some(body_sha256.as_str()) {
-        fetch_runtime::record_not_modified(&ctx.pool, source, request_key, now).await?;
+        // The body is unchanged but the upstream may still rotate validators.
+        // Persist the freshly fetched ETag/Last-Modified through record_success
+        // so fetch_cache and mesh_source_state stay aligned and the next poll
+        // sends the current validators.
+        let etag = fetched
+            .etag
+            .as_deref()
+            .or(cached.etag.as_deref())
+            .or(state.etag.as_deref());
+        let last_modified = fetched
+            .last_modified
+            .as_deref()
+            .or(cached.last_modified.as_deref())
+            .or(state.last_modified.as_deref());
+        fetch_runtime::record_success(
+            &ctx.pool,
+            source,
+            request_key,
+            now,
+            etag,
+            last_modified,
+            &body_sha256,
+        )
+        .await?;
         db::record_mesh_source_success(
             &ctx.pool,
             source,
-            fetched.etag.as_deref().or(state.etag.as_deref()),
-            fetched
-                .last_modified
-                .as_deref()
-                .or(state.last_modified.as_deref()),
+            etag,
+            last_modified,
             Some(&body_sha256),
             state.last_item_count,
         )
@@ -941,15 +959,35 @@ pub async fn run_meshcore(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
         .await?
         .or_else(|| state.body_sha256.clone());
     if previous_hash.as_deref() == Some(body_sha256.as_str()) {
-        fetch_runtime::record_not_modified(&ctx.pool, source, request_key, now).await?;
+        // The body is unchanged but the upstream may still rotate validators.
+        // Persist the freshly fetched ETag/Last-Modified through record_success
+        // so fetch_cache and mesh_source_state stay aligned and the next poll
+        // sends the current validators.
+        let etag = fetched
+            .etag
+            .as_deref()
+            .or(cached.etag.as_deref())
+            .or(state.etag.as_deref());
+        let last_modified = fetched
+            .last_modified
+            .as_deref()
+            .or(cached.last_modified.as_deref())
+            .or(state.last_modified.as_deref());
+        fetch_runtime::record_success(
+            &ctx.pool,
+            source,
+            request_key,
+            now,
+            etag,
+            last_modified,
+            &body_sha256,
+        )
+        .await?;
         db::record_mesh_source_success(
             &ctx.pool,
             source,
-            fetched.etag.as_deref().or(state.etag.as_deref()),
-            fetched
-                .last_modified
-                .as_deref()
-                .or(state.last_modified.as_deref()),
+            etag,
+            last_modified,
             Some(&body_sha256),
             state.last_item_count,
         )

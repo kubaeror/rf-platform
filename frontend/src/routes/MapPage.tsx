@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
+import { toast } from 'sonner'
 
 import { BtsMapPopover } from '@/features/bts/BtsMapPopover'
 import { useBtsDetail } from '@/features/bts/useBts'
@@ -41,6 +42,7 @@ import {
   useMapUiFilters,
   useMapUiLosLine,
   useMapUiMeasure,
+  useMapUiNetworkView,
   useMapUiScan,
   useMapUiSelection,
   useMapUiState,
@@ -59,8 +61,11 @@ import {
 import {
   MapView,
   type MapHandle,
+  type MapPathHighlightState,
   type MapViewState,
 } from '@/features/map/MapView'
+import { DEFAULT_COVERAGE_METRIC } from '@/features/map/networkLayers'
+import { useNetworkGraphPaths } from '@/features/network/useNetwork'
 import { usePreferencesContext } from '@/features/preferences/PreferencesProvider'
 import { useDrapGrid } from '@/features/propagation/usePropagation'
 import { useStationDetail } from '@/features/stations/useStations'
@@ -80,6 +85,11 @@ interface DurableSnapshot {
   panel: PanelTab
   panelOpen: boolean
   layers: MapLayerKey[] | null
+  coverageMetric: MapUiState['coverageMetric']
+  pathFrom: number | null
+  pathTo: number | null
+  pathMaxHops: number | null
+  pathIndex: number | null
 }
 
 const DEFAULT_LAYERS = DEFAULT_MAP_LAYERS
@@ -114,7 +124,12 @@ function sameDurable(
     left.bts === right.bts &&
     left.panel === right.panel &&
     left.panelOpen === right.panelOpen &&
-    layersParamKey(left.layers) === layersParamKey(right.layers)
+    layersParamKey(left.layers) === layersParamKey(right.layers) &&
+    left.coverageMetric === right.coverageMetric &&
+    left.pathFrom === right.pathFrom &&
+    left.pathTo === right.pathTo &&
+    left.pathMaxHops === right.pathMaxHops &&
+    left.pathIndex === right.pathIndex
   )
 }
 
@@ -127,6 +142,11 @@ function captureDurable(state: MapUiState): DurableSnapshot {
     panel: state.panel,
     panelOpen: state.panelOpen,
     layers: urlLayersFromFilters(state.filters),
+    coverageMetric: state.coverageMetric,
+    pathFrom: state.pathFrom,
+    pathTo: state.pathTo,
+    pathMaxHops: state.pathMaxHops,
+    pathIndex: state.pathIndex,
   }
 }
 
@@ -266,6 +286,11 @@ const MapUrlBridge = forwardRef<MapUrlBridgeHandle, MapUrlBridgeProps>(
       panelOpen,
       selectedBtsSiteKey,
       selectedStationId,
+      coverageMetric,
+      pathFrom,
+      pathTo,
+      pathMaxHops,
+      pathIndex,
     } = ui
 
     const navigateRef = useRef(navigate)
@@ -531,6 +556,27 @@ const MapUrlBridge = forwardRef<MapUrlBridgeHandle, MapUrlBridgeProps>(
         }
       }
 
+      if (state.coverageMetric !== previous.coverageMetric) {
+        next.coverageMetric = state.coverageMetric
+        changed = true
+      }
+      if (state.pathFrom !== previous.pathFrom) {
+        next.pathFrom = state.pathFrom
+        changed = true
+      }
+      if (state.pathTo !== previous.pathTo) {
+        next.pathTo = state.pathTo
+        changed = true
+      }
+      if (state.pathMaxHops !== previous.pathMaxHops) {
+        next.pathMaxHops = state.pathMaxHops
+        changed = true
+      }
+      if (state.pathIndex !== previous.pathIndex) {
+        next.pathIndex = state.pathIndex
+        changed = true
+      }
+
       prevDurableRef.current = current
 
       if (!changed) {
@@ -550,6 +596,11 @@ const MapUrlBridge = forwardRef<MapUrlBridgeHandle, MapUrlBridgeProps>(
       panelOpen,
       selectedBtsSiteKey,
       selectedStationId,
+      coverageMetric,
+      pathFrom,
+      pathTo,
+      pathMaxHops,
+      pathIndex,
       writeSearch,
     ])
 
@@ -610,6 +661,8 @@ export const MapPageContent = memo(function MapPageContent() {
   const { asOf, selectedStationId, liveSelection, selectedBtsSiteKey } =
     useMapUiSelection()
   const filters = useMapUiFilters()
+  const { coverageMetric, pathFrom, pathTo, pathMaxHops, pathIndex } =
+    useMapUiNetworkView()
   const mapTool = useMapUiTool()
   const { scanPoint, scanRadiusKm } = useMapUiScan()
   const losLine = useMapUiLosLine()
@@ -648,6 +701,119 @@ export const MapPageContent = memo(function MapPageContent() {
   )
 
   const liveTileVersion = useLiveTileVersion()
+  const effectivePathMaxHops = pathMaxHops ?? 4
+  const pathParamsValid =
+    pathFrom !== null &&
+    pathTo !== null &&
+    pathFrom > 0 &&
+    pathTo > 0 &&
+    pathFrom !== pathTo
+  const pathFetchEnabled =
+    asOf === null && filters.showPathHighlight && pathParamsValid
+  const pathQuery = useNetworkGraphPaths(
+    {
+      from_city_id: pathFrom ?? 0,
+      to_city_id: pathTo ?? 0,
+      max_hops: effectivePathMaxHops,
+      limit: 10,
+      offset: 0,
+    },
+    { enabled: pathFetchEnabled },
+  )
+  useEffect(() => {
+    if (!pathFetchEnabled || !pathQuery.isError) {
+      return
+    }
+    toast.error('Nie udało się pobrać ścieżki. Spróbuj ponownie.', {
+      id: 'map-path-highlight-error',
+    })
+  }, [pathFetchEnabled, pathQuery.error, pathQuery.isError])
+
+  const pathHighlightView = useMemo<MapPathHighlightState | null>(() => {
+    const effectiveIndex = pathIndex ?? 0
+    const base = {
+      pathIndex: effectiveIndex,
+      maxHops: effectivePathMaxHops,
+      fromCityId: pathFrom,
+      toCityId: pathTo,
+    }
+    if (asOf !== null || !filters.showPathHighlight) {
+      return null
+    }
+    if (!pathParamsValid) {
+      return {
+        ...base,
+        status: 'invalid',
+        selectedPath: null,
+        pathsCount: 0,
+      }
+    }
+    if (pathQuery.isError) {
+      return {
+        ...base,
+        status: 'error',
+        selectedPath: null,
+        pathsCount: 0,
+      }
+    }
+    if (
+      pathQuery.isPending ||
+      pathQuery.isPlaceholderData ||
+      pathQuery.isFetching && !pathQuery.data
+    ) {
+      return {
+        ...base,
+        status: 'loading',
+        selectedPath: null,
+        pathsCount: 0,
+      }
+    }
+    const data = pathQuery.data
+    if (!data || data.gated) {
+      return {
+        ...base,
+        status: 'gated',
+        selectedPath: null,
+        pathsCount: 0,
+      }
+    }
+    if (data.paths.length === 0) {
+      return {
+        ...base,
+        status: 'empty',
+        selectedPath: null,
+        pathsCount: 0,
+      }
+    }
+    if (effectiveIndex < 0 || effectiveIndex >= data.paths.length) {
+      return {
+        ...base,
+        status: 'out-of-range',
+        selectedPath: null,
+        pathsCount: data.paths.length,
+      }
+    }
+    return {
+      ...base,
+      status: 'ready',
+      selectedPath: data.paths[effectiveIndex] ?? null,
+      pathsCount: data.paths.length,
+    }
+  }, [
+    asOf,
+    effectivePathMaxHops,
+    filters.showPathHighlight,
+    pathFrom,
+    pathIndex,
+    pathParamsValid,
+    pathQuery.data,
+    pathQuery.isError,
+    pathQuery.isFetching,
+    pathQuery.isPending,
+    pathQuery.isPlaceholderData,
+    pathTo,
+  ])
+
   const { data: selectedStation } = useStationDetail(
     selectedStationId,
     asOf,
@@ -847,6 +1013,8 @@ export const MapPageContent = memo(function MapPageContent() {
         initialView={initialView}
         viewRequest={mapViewRequest}
         filters={filters}
+        coverageMetric={coverageMetric ?? DEFAULT_COVERAGE_METRIC}
+        pathHighlight={pathHighlightView}
         liveTileVersion={liveTileVersion}
         liveSelection={liveSelection}
         selectedStation={selectedStation ?? null}

@@ -114,14 +114,6 @@ pub enum SourceGate {
     NotFound,
 }
 
-/// Closed set of countries seeded in `geo_countries` (migration 0061).
-const SUPPORTED_COUNTRIES: &[&str] = &[
-    "AD", "AL", "AT", "AX", "BA", "BE", "BG", "BY", "CH", "CY", "CZ", "DE", "DK", "EE", "ES", "FI",
-    "FO", "FR", "GB", "GG", "GI", "GR", "HR", "HU", "IE", "IM", "IS", "IT", "JE", "LI", "LT", "LU",
-    "LV", "MC", "MD", "ME", "MK", "MT", "NL", "NO", "PL", "PT", "RO", "RS", "SE", "SI", "SK", "SM",
-    "UA", "VA",
-];
-
 const BOUNDARY_TYPES: &[&str] = &["ADMIN", "URBAN_AREA", "METRO", "MUNICIPALITY"];
 const FACILITY_TYPES: &[&str] = &["DATACENTER", "COLOCATION", "IXP_FACILITY", "OTHER"];
 const FACILITY_STATUSES: &[&str] = &["ACTIVE", "PLANNED", "DECOMMISSIONED", "UNKNOWN"];
@@ -175,7 +167,7 @@ fn parse_country_code(raw: Option<&str>) -> RowResult<String> {
         .filter(|value| !value.is_empty())
         .map(str::to_ascii_uppercase)
         .ok_or(("invalid_country_code", "missing country_code"))?;
-    if !SUPPORTED_COUNTRIES.contains(&value.as_str()) {
+    if !crate::network_sources::is_supported_country_code(&value) {
         return Err((
             "invalid_country_code",
             "country_code is not in geo_countries",
@@ -297,15 +289,16 @@ fn parse_population_year_i64(value: i64) -> RowResult<Option<i16>> {
     Ok(Some(value as i16))
 }
 
-fn valid_coord(value: f64, limit: f64) -> bool {
-    value.is_finite() && value.abs() <= limit
-}
-
-fn parse_required_coord_str(raw: &str, limit: f64) -> RowResult<f64> {
+fn parse_required_coord_str(raw: &str, latitude: bool) -> RowResult<f64> {
     let value: f64 = raw
         .parse()
         .map_err(|_| ("invalid_coordinates", "invalid or missing coordinates"))?;
-    if !valid_coord(value, limit) {
+    let valid = if latitude {
+        crate::network_geo::valid_latitude(value)
+    } else {
+        crate::network_geo::valid_longitude(value)
+    };
+    if !valid {
         return Err(("invalid_coordinates", "coordinates out of range"));
     }
     Ok(value)
@@ -353,7 +346,9 @@ fn normalize_point_geometry(value: Option<&Value>) -> RowResult<Option<(f64, f64
     let latitude = coordinates[1]
         .as_f64()
         .ok_or(("invalid_coordinates", "latitude must be a number"))?;
-    if !valid_coord(longitude, 180.0) || !valid_coord(latitude, 90.0) {
+    if !crate::network_geo::valid_longitude(longitude)
+        || !crate::network_geo::valid_latitude(latitude)
+    {
         return Err(("invalid_coordinates", "coordinates out of range"));
     }
     Ok(Some((longitude, latitude)))
@@ -393,7 +388,9 @@ fn normalize_polygon_rings(coordinates: &Value) -> RowResult<Value> {
             let latitude = pair[1]
                 .as_f64()
                 .ok_or(("invalid_geometry", "latitude must be a number"))?;
-            if !valid_coord(longitude, 180.0) || !valid_coord(latitude, 90.0) {
+            if !crate::network_geo::valid_longitude(longitude)
+                || !crate::network_geo::valid_latitude(latitude)
+            {
                 return Err(("invalid_geometry", "geometry coordinates out of range"));
             }
             first.get_or_insert((longitude, latitude));
@@ -636,7 +633,9 @@ fn parse_city_feature(feature: &Value) -> RowResult<ParsedCity> {
     )?
     .ok_or(("invalid_geometry", "city geometry is required"))?;
     let (longitude, latitude) = point;
-    if !valid_coord(longitude, 180.0) || !valid_coord(latitude, 90.0) {
+    if !crate::network_geo::valid_longitude(longitude)
+        || !crate::network_geo::valid_latitude(latitude)
+    {
         return Err(("invalid_coordinates", "coordinates out of range"));
     }
     Ok(ParsedCity {
@@ -690,8 +689,8 @@ fn parse_city_csv_record(
         return Err(("missing_name", "missing required name"));
     }
     let country_code = parse_country_code(Some(csv_field(columns, record, "country_code")))?;
-    let latitude = parse_required_coord_str(csv_field(columns, record, "latitude"), 90.0)?;
-    let longitude = parse_required_coord_str(csv_field(columns, record, "longitude"), 180.0)?;
+    let latitude = parse_required_coord_str(csv_field(columns, record, "latitude"), true)?;
+    let longitude = parse_required_coord_str(csv_field(columns, record, "longitude"), false)?;
     let population = parse_population_str(csv_field(columns, record, "population"))?;
     let population_year = parse_population_year_str(csv_field(columns, record, "population_year"))?;
     let timezone_raw = csv_field(columns, record, "timezone");
@@ -750,44 +749,16 @@ pub fn parse_cities_csv(bytes: &[u8]) -> Result<(Vec<ParsedCity>, Vec<ImportIssu
     Ok((rows, issues))
 }
 
-type SourceGateRow = (
-    bool,
-    String,
-    bool,
-    Option<String>,
-    Option<chrono::NaiveDate>,
-);
-
 pub async fn check_source_gate(pool: &PgPool, source_key: &str) -> Result<SourceGate> {
-    let row: Option<SourceGateRow> = sqlx::query_as(
-        "SELECT enabled, license_status, consent_required, consent_reference, consent_date
-             FROM source_catalog
-             WHERE key = $1",
-    )
-    .bind(source_key)
-    .fetch_optional(pool)
-    .await?;
-    let Some((enabled, license_status, consent_required, consent_reference, consent_date)) = row
-    else {
-        return Ok(SourceGate::NotFound);
-    };
-    if !enabled {
-        return Ok(SourceGate::Disabled);
-    }
-    match license_status.as_str() {
-        "approved" => {}
-        "rejected" => return Ok(SourceGate::Rejected),
-        _ => return Ok(SourceGate::Pending),
-    }
-    if consent_required {
-        let has_reference = consent_reference
-            .as_deref()
-            .is_some_and(|value| !value.trim().is_empty());
-        if !has_reference || consent_date.is_none() {
-            return Ok(SourceGate::Pending);
-        }
-    }
-    Ok(SourceGate::Approved)
+    use crate::network_sources::SourceGateState;
+    let state = crate::network_sources::check_source_gate_state(pool, source_key).await?;
+    Ok(match state {
+        SourceGateState::Approved => SourceGate::Approved,
+        SourceGateState::Pending => SourceGate::Pending,
+        SourceGateState::Disabled => SourceGate::Disabled,
+        SourceGateState::Rejected => SourceGate::Rejected,
+        SourceGateState::Missing => SourceGate::NotFound,
+    })
 }
 
 pub fn gate_error_message(source_key: &str, _gate: SourceGate) -> String {

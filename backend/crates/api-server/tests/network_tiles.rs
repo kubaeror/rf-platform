@@ -17,6 +17,7 @@ use sqlx::PgPool;
 
 use common::mvt::{MvtLayer, MvtValue, mvt_layers};
 use common::network::{get, get_error, logged_in, seed};
+use common::network_routes::set_source_gate;
 use common::{CookieJar, body_bytes};
 
 const MVT_CONTENT_TYPE: &str = "application/vnd.mapbox-vector-tile";
@@ -156,22 +157,8 @@ fn feature_by_id<'a>(layer: &'a MvtLayer, key: &str, expected: i64) -> Option<Fe
     })
 }
 
-async fn set_source_gate(pool: &PgPool, key: &str, enabled: bool, license_status: &str) {
-    sqlx::query(
-        "UPDATE source_catalog
-         SET enabled = $2, license_status = $3
-         WHERE key = $1",
-    )
-    .bind(key)
-    .bind(enabled)
-    .bind(license_status)
-    .execute(pool)
-    .await
-    .expect("set source gate");
-}
-
 fn assert_layer_keys_safe(layer: &MvtLayer) {
-    for forbidden in [
+    let forbidden_keys = [
         "raw",
         "info_traffic",
         "email",
@@ -184,19 +171,44 @@ fn assert_layer_keys_safe(layer: &MvtLayer) {
         "consent_reference",
         "consent_date",
         "privacy_review",
-    ] {
+    ];
+    for forbidden in forbidden_keys {
         assert!(
             !layer.keys.iter().any(|key| key == forbidden),
             "forbidden MVT key {forbidden} in {}",
             layer.name
         );
     }
-    let serialized = format!("{:?}", layer.keys);
+    let serialized_values = format!("{:?}", layer.values);
     assert!(
-        !serialized.contains("PRIVATE_CONTACT") && !serialized.contains("RAW_PAYLOAD"),
-        "forbidden payload sentinel reached {}",
+        !serialized_values.contains("PRIVATE_CONTACT")
+            && !serialized_values.contains("RAW_PAYLOAD"),
+        "forbidden payload sentinel reached {} values",
         layer.name
     );
+    for tags in &layer.features {
+        let feature_properties = properties(layer, tags);
+        let serialized = format!("{feature_properties:?}");
+        assert!(
+            !serialized.contains("PRIVATE_CONTACT") && !serialized.contains("RAW_PAYLOAD"),
+            "forbidden payload sentinel reached {} feature properties: {serialized}",
+            layer.name
+        );
+        for (key, value) in feature_properties {
+            assert!(
+                !forbidden_keys.contains(&key),
+                "forbidden MVT feature property {key} in {}",
+                layer.name
+            );
+            let serialized_value = format!("{value:?}");
+            assert!(
+                !serialized_value.contains("PRIVATE_CONTACT")
+                    && !serialized_value.contains("RAW_PAYLOAD"),
+                "forbidden payload sentinel value in {} property {key}: {serialized_value}",
+                layer.name
+            );
+        }
+    }
 }
 
 #[sqlx::test(migrations = "../../migrations")]

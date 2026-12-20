@@ -196,6 +196,11 @@ const AdminFlagsPage = lazy(() =>
     default: module.FlagsPage,
   })),
 )
+const AdminNetworkPage = lazy(() =>
+  import('@/features/admin/network/NetworkAdminPage').then((module) => ({
+    default: module.NetworkAdminPage,
+  })),
+)
 const MaintenanceScreen = lazy(() =>
   import('@/features/config/MaintenanceScreen').then((module) => ({
     default: module.MaintenanceScreen,
@@ -369,6 +374,10 @@ const adminRoutes: RouteObject[] = [
   pageRoute('/admin/flags', <AdminFlagsPage />, {
     title: 'Flagi systemu',
     breadcrumb: 'Flagi systemu',
+  }),
+  pageRoute('/admin/network', <AdminNetworkPage />, {
+    title: 'Dane sieci',
+    breadcrumb: 'Dane sieci',
   }),
   pageRoute('/admin/bts', <AdminBtsPage />, {
     title: 'Przegląd BTS',

@@ -106,6 +106,10 @@ przetestowany stały limit per-run `http_cache::RequestCap` (+
 | `allstar.rs`, `pzk.rs`, `brandmeister_talkgroups.rs`, `m17.rs` | 1 |
 | `geonames.rs` | 4 (1 próba + 3 retry) |
 | `peeringdb.rs` | 27 (9 obiektów × 3 próby) |
+| `osm_network_routes.rs` | 3 (jeden POST Overpass + retry; wyjątek bez nagłówków warunkowych) |
+| `emodnet_cables.rs` | 360 (6 warstw × 20 stron × 3 próby) |
+| `worldbank_bandwidth.rs` | 6 (2 wskaźniki × 3 próby) |
+| `cloudflare_radar.rs` (root crate, re-export w `sources`) | 9 (3 endpointy × 3 próby) |
 
 Pozostałe pojedynczo-żądaniowe źródła `worker-runtime` (`radioid`,
 `uke_hotspots`, `uke_telecom_operators`, `uke_siib_broadband`,
@@ -150,6 +154,10 @@ i wartości z `@`. Preferowane są stałe aliasy lub deterministyczne skróty
 | Snapshoty `allstar`, `pzk`, `brandmeister_talkgroups`, `m17` | `{source}:snapshot` (`allstar:snapshot`, `pzk:snapshot`, `brandmeister_talkgroups:snapshot`, `m17:snapshot`) |
 | `satnogs` | `satnogs:satellites`, `satnogs:transmitters` |
 | UKE broadcast (DAB/DVB) | `uke_broadcast:{SOURCE}:resources`, `uke_broadcast:{SOURCE}:resource:{resource.id}` |
+| OSM network routes (`osm-network-routes`, POST) | `osm-network-routes:overpass:europe:{endpoint_alias}` (alias `overpass-api-de`, `dresel`, `vk-maps`, `private-coffee` lub `endpoint-<8hex>`; bez surowych URL-i) |
+| EMODnet cables (`emodnet-ha-cables`) | `emodnet_ha_cables:{layer}:page:{start_index}` |
+| World Bank/ITU (`worldbank-bandwidth`) | `worldbank:indicator:IT.NET.BNDW`, `worldbank:indicator:IT.NET.BNDW.PC` |
+| Cloudflare Radar (`cloudflare-radar`) | `cloudflare_radar:outages`, `cloudflare_radar:quality_iqi`, `cloudflare_radar:http_timeseries` (token tylko w nagłówku `Authorization`, nigdy w kluczu/cache/logu) |
 | pozostałe źródła `uke-ingestor`/`worker-runtime` | `radioid:user.csv`, `uke_hotspots:resource`, `uke_telecom_operators:resource`, `uke_siib_broadband:resource`, `uke_unlicensed_equipment:resource` — bez tokenów/query/URL-i |
 
 Redakcja: `http_cache::redacted_key` i `without_url_message` usuwają URL-e,
@@ -180,10 +188,28 @@ TCP poza cache HTTP.
 | `uke_broadcast.rs` (DAB/DVB), `uke_hotspots.rs`, `uke_numbering.rs`, `uke_siib_broadband.rs`, `uke_telecom_operators.rs`, `uke_unlicensed_equipment.rs` | wspólny `http_cache.rs`, klucze per strona/kategoria/zasób, `record_*` na każdej ścieżce; `uke_broadcast` cap 2 na listing + ZIP |
 | `geonames.rs` | worker `geonames-cities-europe`, klucz `geonames:cities15000`, `RequestCap` 4, 304/hash skip, soft-delete tylko GEONAMES |
 | `peeringdb.rs` | 9 snapshotów `peeringdb:{object}:0`, `RequestCap` 27, jeden `reserve_budget`/run, transakcyjny commit/soft-delete tylko PEERINGDB, walidatory zapisywane po commicie; opcjonalny fallback offline `PEERINGDB_SNAPSHOT_DIR` (pliki `{object}-0.json` po `peeringdb-py`, bez automatycznego spadku na API) |
+| `osm_network_routes.rs`, `emodnet_cables.rs` | Wave 7 workery tras: `osm-network-routes` (ODbL, jeden POST Overpass, wyjątek bez conditional headers, hash treści, klucz `osm-network-routes:overpass:europe:{endpoint_alias}`, `RequestCap` 3, `record_*` na każdej ścieżce, rollback bez prune) i `emodnet-ha-cables` (CC BY 4.0, WFS 6 warstw `count=100`/`startIndex`, klucze `emodnet_ha_cables:{layer}:page:{start_index}`, conditional GET/304, hash skip, `RequestCap` 360, wszystkie warstwy przed jednym commitem, częściowa awaria bez prune/audytu i z zachowaniem poprzednich walidatorów) |
+| `worldbank_bandwidth.rs` | worker `worldbank-bandwidth`: 2 wskaźniki z kluczami `worldbank:indicator:IT.NET.BNDW`/`.PC`, `RequestCap` 6, jedno `reserve_budget`/run (seed `daily_budget=24`, refresh 3600 s), conditional GET/304/hash skip, mieszany 304/200 zachowuje niezmieniony wskaźnik, oba wskaźniki wymagane, atomowy rollback przy błędzie; fallback offline `network-bandwidth-import` |
+| `cloudflare_radar.rs` (root crate, re-export `sources::cloudflare_radar`) | worker `cloudflare-radar`: 3 endpointy (outages 7d/limit 100, quality IQI 7d, HTTP timeseries 7d agg 1d), klucze `cloudflare_radar:{outages,quality_iqi,http_timeseries}`, `RequestCap` 9, jedno `reserve_budget`/run, bearer z env `CLOUDFLARE_RADAR_API_TOKEN` przekazywany shared helperem `http_cache::fetch_conditional_with_headers` (token nigdy w cache/logach/błędach), **brak/pusty token ⇒ zero HTTP**. `record_*` na każdej ścieżce, deferred cache writes, brak body/sekretów w `fetch_cache` |
+
+Wspólny helper bramki źródeł `worker-runtime/src/network_sources.rs` jest
+używany przez offline importy sieciowe (`network_refs`, `network_routes_import`,
+`network_routing`, `network_perf`, `network_coverage`, `network_facility_context`)
+oraz worker `cloudflare-radar`/`world_bank` (przez `source_gate_open`) i ma
+stałą kolejność stanów: brak źródła → `Missing`; licencja `rejected`/
+niezatwierdzona → `Pending`; wyłączone → `Disabled`; brak `consent_reference`/
+`consent_date` przy `consent_required=true` → `Pending`; w przeciwnym razie
+`Approved`. Wspólna allowlista 50 kodów kraju (`SUPPORTED_COUNTRY_CODES`)
+zapobiega dryfowi między importerami; nie duplikuj tej logiki.
 
 Wyjątki `worker-runtime` (allowlista skryptu): `bts_matcher.rs` (DB-only,
-`fetch_mode='DATABASE'`, zero HTTP) i `repeaterbook.rs` (manual blob-store,
-brak pobierania HTTP). Nie wolno używać tych plików jako wzorca dla nowego
+`fetch_mode='DATABASE'`, zero HTTP), `network_history.rs` (DB-only worker
+`network-history-snapshot`; nie używa HTTP/cache/fetch-runtime), `repeaterbook.rs`
+(manual blob-store, brak pobierania HTTP) oraz offline CLI `network-*` (w tym
+`network-route-import`, `network-bandwidth-import`, `network-performance-import`,
+`network-routing-import`, `network-ixp-traffic-import`, `network-ooni-import`,
+`network-coverage-import`, `network-facility-context-import`,
+`network-ref-import`). Nie wolno używać plików wyjątków jako wzorca dla nowego
 workera HTTP.
 
 ### `live-workers`
@@ -214,7 +240,10 @@ i każdą próbą retry, retry/backoff 429/5xx/transport/timeout, `record_*`
 na każdej ścieżce (discovery, download, parse/body, timeout, 4xx, S3/parse).
 Brak body i sekretów w `fetch_cache`. Źródła z `refresh_interval_secs IS NULL`
 inicjalizują `fetch_budget.min_interval_secs=0`, aby discovery + download w
-jednym runie nie spały 60 s; `next_allowed_at` z błędów nadal obowiązuje.
+jednym runie nie spały 60 s; dotyczy to wyłącznie braku istniejącego wiersza
+`fetch_budget` (`ON CONFLICT DO NOTHING` — istniejące wiersze, w tym z
+nie-NULL interwałem katalogowym, nie są modyfikowane), a `next_allowed_at` z
+błędów nadal obowiązuje.
 
 - Discovery dane.gov.pl (7 źródeł) → `dane:{dataset_id}:resources:page:{page}`.
 - UKE BIP → `bip:UKE_BIP:page:1`, współdzielony przez Airport i Registry
@@ -265,8 +294,8 @@ jednym runie nie spały 60 s; `next_allowed_at` z błędów nadal obowiązuje.
 
 Uruchom przed commitem:
 
-- `cargo test -p <crate>` oraz testy ignored z lokalną bazą
-  (`cargo test -p <crate> -- --ignored` z `DATABASE_URL`); testy mock HTTP/S3
+- `(cd backend && cargo test -p <crate>)` oraz testy ignored z lokalną bazą
+  (`(cd backend && cargo test -p <crate> -- --ignored)` z `DATABASE_URL`); testy mock HTTP/S3
   powinny sprawdzać: 200→304 i zapis ETag/Last-Modified, 304 bez ponownego
   downloadu/PUT/ingest_runs oraz bez prune, zmianę treści → download+PUT,
   transport/500/429/timeout → `record_request_error`/`record_error` +
@@ -279,9 +308,14 @@ Uruchom przed commitem:
   HTTP bez `fetch_runtime`/`fetch_cache` albo wspólnego helpera `http_cache`
   używającego `fetch_runtime`, i bez allowlisty, failuje). Skrypt rozpoznaje
   wspólny helper `worker-runtime/src/sources/http_cache.rs` tylko wtedy, gdy
-  sam używa kontraktu `fetch_runtime`/`fetch_cache`.
+  sam używa kontraktu `fetch_runtime`/`fetch_cache`. `--self-test` obejmuje
+  m.in. obejścia przez aliasowane importy (`use ... as ...`), `extern crate
+  fetch_cache`/`fetch_runtime`, komentarze/stringi oraz niepełne helpery.
+  Pełny skan Wave 7 raportuje `worker cache policy ok: 95 scanned, 27 allowlisted` (workery
+  HTTP Wave 7 są skanowane; offline CLI i DB-only `network-history-snapshot`
+  są w allowliście jako `network-*-import`/`network-history-snapshot`).
 - `./scripts/check-docs.sh` (jeśli zmieniono dokumentację) i
-  `cargo fmt`/`cargo clippy` dla zmienionego crate'a.
+  `(cd backend && cargo fmt)`/`(cd backend && cargo clippy --workspace --all-targets -- -D warnings)` dla zmienionego crate'a.
 - Testy źródła: bramka `scripts/check-source-catalog.sh`,
   `scripts/tests/test-source-catalog-gate.sh`, a dla nowego źródła HTTP
   również opis w [`network-data.md`](network-data.md)/
@@ -311,8 +345,13 @@ Checklista PR:
 - [ ] Testy mock HTTP/ignored DB/S3 i zielony
       `check-worker-cache-policy.sh`; brak nowej migracji (reuse 0021).
 - [ ] Nowy wyjątek tylko przez jawny wpis w allowliście skryptu i tabeli w
-      tym runbooku, z uzasadnieniem w PR (np. offline CLI, DB-only,
-      blob manual, TCP, presigned no-cache, watchdog-bot).
+      tym runbooku, z uzasadnieniem w PR (np. offline CLI, DB-only
+      `bts-matcher`/`network-history-snapshot`, blob manual, TCP, presigned
+      no-cache, watchdog-bot).
+- [ ] Worker/CLI sieciowy używa wspólnego gate'u źródeł (`enabled AND
+      license_status='approved'` + `consent_reference`/`consent_date` dla
+      `consent_required=true`) i nie omija go w kodzie; tokeny (np.
+      `CLOUDFLARE_RADAR_API_TOKEN`) tylko env/Coolify.
 - [ ] Dla nowego źródła HTTP: pełny wpis w `source-onboarding.md` i
       `network-data.md` (jeśli sieciowe) + atrybucja/RODO + budżet w
       `source_catalog` zgodny z limitami źródła.

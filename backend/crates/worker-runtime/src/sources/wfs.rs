@@ -247,6 +247,12 @@ async fn fetch_features_cached(
             }
             PageOutcome::NotModified { previous_sha256 } => {
                 if page_index == 0 {
+                    let Some(previous_sha256) = previous_sha256 else {
+                        bail!(
+                            "WFS 304 response has no cached content hash at startIndex \
+                             {start_index}; refusing to treat an unverified page as unchanged"
+                        );
+                    };
                     let remaining: Vec<usize> = known_starts
                         .iter()
                         .copied()
@@ -259,7 +265,7 @@ async fn fetch_features_cached(
                                 features: Vec::new(),
                                 number_matched: 0,
                                 number_returned: 0,
-                                sha256: previous_sha256.unwrap_or_default(),
+                                sha256: previous_sha256,
                                 unchanged: true,
                                 request_keys,
                             },
@@ -285,7 +291,14 @@ async fn fetch_features_cached(
                         )
                         .await?
                         {
-                            PageOutcome::NotModified { .. } => {
+                            PageOutcome::NotModified { previous_sha256 } => {
+                                if previous_sha256.is_none() {
+                                    bail!(
+                                        "WFS 304 response has no cached content hash at \
+                                         startIndex {start}; refusing to treat an unverified \
+                                         page as unchanged"
+                                    );
+                                }
                                 pending.push(PendingWrite::NotModified { key: probe_key });
                             }
                             PageOutcome::Fetched { .. } => {
@@ -303,7 +316,7 @@ async fn fetch_features_cached(
                                 features: Vec::new(),
                                 number_matched: 0,
                                 number_returned: 0,
-                                sha256: previous_sha256.unwrap_or_default(),
+                                sha256: previous_sha256,
                                 unchanged: true,
                                 request_keys,
                             },

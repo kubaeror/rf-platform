@@ -1,0 +1,41 @@
+{
+  "asns": [
+    {
+      "asn": 64500,
+      "name": "Synthetic Transit Alpha",
+      "country_code": "PL"
+    },
+    {
+      "asn": 64501,
+      "name": "Synthetic Eyeball Beta",
+      "country_code": "DE"
+    }
+  ],
+  "observations": [
+    {
+      "collector": "route-views2",
+      "peer_asn": 64500,
+      "prefix": "203.0.113.0/24",
+      "origin_asn": 64501,
+      "as_path": [64500, 64501],
+      "observed_at": "2026-12-18T12:00:00Z"
+    },
+    {
+      "collector": "rrc00",
+      "peer_asn": 64502,
+      "prefix": "2001:db8::/32",
+      "origin_asn": 64502,
+      "as_path": [64502],
+      "observed_at": "2026-12-18T12:05:00Z"
+    }
+  ],
+  "edges": [
+    {
+      "from_asn": 64500,
+      "to_asn": 64501,
+      "relationship": "PEER",
+      "collectors_count": 2,
+      "observed_at": "2026-12-18"
+    }
+  ]
+}

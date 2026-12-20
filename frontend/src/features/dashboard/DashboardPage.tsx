@@ -34,6 +34,7 @@ import { useAuth } from '@/features/auth/useAuth'
 import {
   favoriteDisplayLabel,
   favoriteHref,
+  favoriteSubtitle,
 } from '@/features/favorites/useFavorites'
 import { formatKp, formatSpeed } from '@/features/propagation/format'
 import { formatCount, formatDateTime } from '@/lib/format'
@@ -216,6 +217,7 @@ function AlertItem({ event }: { event: AlertEventSummary }) {
 function DashboardFavoriteRow({ item }: { item: FavoriteItem }) {
   const label = favoriteDisplayLabel(item)
   const href = favoriteHref(item)
+  const subtitle = favoriteSubtitle(item)
 
   return (
     <li
@@ -233,9 +235,9 @@ function DashboardFavoriteRow({ item }: { item: FavoriteItem }) {
         ) : (
           <span className="text-sm font-medium break-words">{label}</span>
         )}
-        {item.subtitle ? (
+        {subtitle ? (
           <span className="text-xs break-words text-muted-foreground">
-            {item.subtitle}
+            {subtitle}
           </span>
         ) : null}
       </div>

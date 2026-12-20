@@ -160,16 +160,19 @@ async fn network_sources_are_approved_enabled_and_no_restored_seeds(pool: PgPool
         assert!(!*consent_required, "{key} must not require consent");
     }
 
-    // Wave 7 migration 0063 owns the restored research-source seeds; Wave 6
-    // (through migration 0062) must have no other NETWORK_INFRA source rows.
-    let network_keys: Vec<String> = sqlx::query_scalar(
-        "SELECT key FROM source_catalog WHERE category = 'NETWORK_INFRA' ORDER BY key",
+    // Migration 0063 owns the Wave 7/restored NETWORK_INFRA seeds; the Wave 6
+    // five remain present and approved/enabled on top of that catalog.
+    let wave6_keys: Vec<String> = sqlx::query_scalar(
+        "SELECT key FROM source_catalog
+         WHERE category = 'NETWORK_INFRA'
+           AND key IN ('EUROSTAT_GISCO','GEONAMES','GHSL_UCDB','PEERINGDB','WIKIDATA')
+         ORDER BY key",
     )
     .fetch_all(&pool)
     .await
-    .expect("read all NETWORK_INFRA source keys");
+    .expect("read Wave 6 NETWORK_INFRA source keys");
     assert_eq!(
-        network_keys,
+        wave6_keys,
         vec![
             "EUROSTAT_GISCO",
             "GEONAMES",
@@ -177,7 +180,7 @@ async fn network_sources_are_approved_enabled_and_no_restored_seeds(pool: PgPool
             "PEERINGDB",
             "WIKIDATA"
         ],
-        "Wave 6 must not seed restored research sources"
+        "Wave 6 NETWORK_INFRA seeds must stay intact after migration 0063"
     );
 }
 

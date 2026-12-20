@@ -34,6 +34,8 @@ const CODE_MESSAGES: Record<string, string> = {
     'Cel satelity nie może być łączony z innymi celami watchdoga.',
   export_unavailable:
     'Eksport tego zasobu jest chwilowo niedostępny.',
+  export_too_large:
+    'Eksport przekracza limit 100 000 wierszy. Zawęź filtry i spróbuj ponownie.',
   unknown_export_resource: 'Nieznany zasób eksportu.',
   internal: 'Wystąpił błąd serwera. Spróbuj ponownie później.',
   server_error: 'Wystąpił błąd serwera. Spróbuj ponownie później.',

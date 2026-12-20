@@ -143,6 +143,16 @@ test('missing maplibre chunk is still rejected', () => {
   )
 })
 
+test('missing WOFF2 font assets are rejected with the exact error', () => {
+  const assets = inspectManifestAssets(structuredClone(validManifest), {
+    fontFiles: new Set(),
+  })
+  assert.equal(assets.fontFiles.size, 0)
+  assert.deepEqual(validateManifestAssets(assets), [
+    'no WOFF2 font assets found in dist/assets.',
+  ])
+})
+
 test('missing MapLibre worker and unexpected font subsets are still rejected', () => {
   const manifest = structuredClone(validManifest)
   delete manifest['_worker_assets/maplibre-gl-worker-abc.js']

@@ -1,0 +1,45 @@
+{
+  "success": true,
+  "errors": [],
+  "messages": [],
+  "result": {
+    "summary": [
+      {
+        "scope": "COUNTRY",
+        "entity_code": "PL",
+        "metric": "QUALITY_INDEX",
+        "period_start": "2026-12-18T00:00:00Z",
+        "period_end": "2026-12-19T00:00:00Z",
+        "value": 3.4,
+        "unit": "score"
+      },
+      {
+        "scope": "COUNTRY",
+        "entity_code": "DE",
+        "metric": "LATENCY_MS",
+        "period_start": "2026-12-18T00:00:00Z",
+        "period_end": "2026-12-19T00:00:00Z",
+        "value": 22.5,
+        "unit": "ms"
+      },
+      {
+        "scope": "COUNTRY",
+        "entity_code": "US",
+        "metric": "QUALITY_INDEX",
+        "period_start": "2026-12-18T00:00:00Z",
+        "period_end": "2026-12-19T00:00:00Z",
+        "value": 4.0,
+        "unit": "score"
+      },
+      {
+        "scope": "ASN",
+        "entity_code": "64500",
+        "metric": "QUALITY_INDEX",
+        "period_start": "2026-12-18T00:00:00Z",
+        "period_end": "2026-12-19T00:00:00Z",
+        "value": 3.9,
+        "unit": "score"
+      }
+    ]
+  }
+}

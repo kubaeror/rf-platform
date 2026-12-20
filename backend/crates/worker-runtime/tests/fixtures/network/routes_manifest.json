@@ -1,0 +1,75 @@
+{
+  "dataset_version": "synthetic-wave7-2026-12",
+  "landing_points": [
+    {
+      "external_id": "LP-WAW",
+      "name": "Synthetic Warsaw Landing",
+      "scope": "EUROPE",
+      "country_code": "PL",
+      "lat": 52.2297,
+      "lon": 21.0122,
+      "precision": "EXACT_PUBLIC",
+      "city_ref": "geonames:756135",
+      "status": "ACTIVE",
+      "contact_email": "ignored@example.test",
+      "phone": "+48000000000"
+    },
+    {
+      "external_id": "LP-BER",
+      "name": "Synthetic Berlin Landing",
+      "scope": "EUROPE",
+      "country_code": "DE",
+      "lat": 52.52,
+      "lon": 13.405,
+      "precision": "EXACT_PUBLIC",
+      "city_ref": "geonames:2950159",
+      "status": "ACTIVE",
+      "raw": {"note": "raw-secret-value"}
+    }
+  ],
+  "routes": [
+    {
+      "external_id": "ROUTE-SYN-1",
+      "name": "Synthetic Fiber A-B",
+      "route_type": "TERRESTRIAL_FIBER",
+      "status": "ACTIVE",
+      "cross_border": true,
+      "owners": ["Synthetic Fiber Co", "  Synthetic Fiber Co  ", "Synthetic Network Partner", ""],
+      "length_km": 120.5,
+      "capacity_gbps": 400.0,
+      "fiber_pairs": 96,
+      "rfs_year": 2024,
+      "confidence": "HIGH",
+      "landings": ["LP-WAW", "LP-BER"],
+      "contact_email": "ignored@example.test",
+      "segments": [
+        {
+          "external_id": "SEG-SYN-1",
+          "from": {"kind": "city", "ref": "geonames:756135"},
+          "to": {"kind": "landing", "ref": "LP-WAW"},
+          "geometry": {
+            "type": "LineString",
+            "coordinates": [[21.0122, 52.2297], [17.0, 52.4], [15.0, 52.5]]
+          },
+          "geometry_kind": "SOURCE_GEOMETRY",
+          "is_approximate": false,
+          "confidence": "HIGH",
+          "contact_email": "ignored@example.test"
+        },
+        {
+          "external_id": "SEG-SYN-2",
+          "from": {"kind": "landing", "ref": "LP-WAW"},
+          "to": {"kind": "landing", "ref": "LP-BER"},
+          "geometry": {
+            "type": "LineString",
+            "coordinates": [[21.0122, 52.2297], [17.0, 52.4], [13.405, 52.52]]
+          },
+          "geometry_kind": "SIMPLIFIED_GEOMETRY",
+          "is_approximate": false,
+          "confidence": "MEDIUM",
+          "raw": "raw-segment"
+        }
+      ]
+    }
+  ]
+}

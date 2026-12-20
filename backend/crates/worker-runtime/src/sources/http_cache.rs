@@ -12,7 +12,8 @@ use std::time::Duration as StdDuration;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use reqwest::header::{
-    ETAG, HeaderMap, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, RETRY_AFTER, USER_AGENT,
+    ETAG, HeaderMap, HeaderName, HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED,
+    RETRY_AFTER, USER_AGENT,
 };
 use reqwest::{RequestBuilder, Response};
 use sha2::{Digest, Sha256};
@@ -287,6 +288,28 @@ pub async fn fetch_conditional(
     now: DateTime<Utc>,
     request: ConditionalFetch<'_>,
 ) -> anyhow::Result<FetchOutcome> {
+    fetch_conditional_with_headers(pool, client, cap, now, request, &[]).await
+}
+
+/// Same as [`fetch_conditional`], adding caller-supplied request headers
+/// (for example an `Authorization` bearer header) on every attempt. Header
+/// values are never written to cache rows, errors, or logs.
+pub async fn fetch_conditional_with_headers(
+    pool: &PgPool,
+    client: &reqwest::Client,
+    cap: &RequestCap,
+    now: DateTime<Utc>,
+    request: ConditionalFetch<'_>,
+    headers: &[(&str, &str)],
+) -> anyhow::Result<FetchOutcome> {
+    let mut extra_headers = Vec::with_capacity(headers.len());
+    for (name, value) in headers {
+        let header_name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| anyhow::anyhow!("invalid request header name"))?;
+        let header_value = HeaderValue::from_str(value)
+            .map_err(|_| anyhow::anyhow!("invalid request header value"))?;
+        extra_headers.push((header_name, header_value));
+    }
     let conditional = conditional_headers(pool, request.source_key, request.request_key).await?;
     let previous_hash =
         cached_content_sha256(pool, request.source_key, request.request_key).await?;
@@ -296,12 +319,15 @@ pub async fn fetch_conditional(
 
     for attempt in 0..request.max_attempts {
         acquire_request_slot(cap, pool, request.source_key, request.request_key, now).await?;
-        let builder = apply_conditionals(
+        let mut builder = apply_conditionals(
             client
                 .get(request.url)
                 .header(USER_AGENT, request.user_agent),
             &conditional,
         );
+        for (name, value) in &extra_headers {
+            builder = builder.header(name.clone(), value.clone());
+        }
         let response = match builder.send().await {
             Ok(response) => response,
             Err(error) => {

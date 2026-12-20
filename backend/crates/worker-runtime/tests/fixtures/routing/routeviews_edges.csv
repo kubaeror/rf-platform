@@ -1,0 +1,3 @@
+from_asn,to_asn,relationship,collectors_count,observed_at
+64500,64501,PEER,2,2026-12-18
+64501,64502,UPSTREAM,3,2026-12-18
