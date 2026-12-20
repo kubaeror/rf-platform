@@ -753,6 +753,38 @@ test.describe('hard viewport overflow coverage', () => {
     issues.expectClean()
   })
 
+  test('network history charts, changes and watchlist fit at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?tab=history')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Historia i trendy' }),
+    ).toBeVisible()
+    await expect(page.locator('figure[data-testid="trend-chart"]')).toHaveCount(5)
+    await expect(page.getByTestId('network-history-change-row')).toHaveCount(7)
+    await expect(page.getByTestId('network-watchlist-row')).toHaveCount(1)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByRole('radio', { name: '30 dni', exact: true }).click()
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('history_range'))
+      .toBe('30d')
+    await expect(page.getByLabel('Klucz encji trendu')).toBeVisible()
+    await expect(page.getByLabel('Klucz encji watchlisty')).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
   test('station comparison panel fits at 360x800', async ({
     page,
   }, testInfo) => {

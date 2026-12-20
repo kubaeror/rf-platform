@@ -16,6 +16,7 @@ import { ConnectivitySection } from './ConnectivitySection'
 import { CoverageSection } from './CoverageSection'
 import { FacilityDetailPanel } from './FacilityDetailPanel'
 import { FacilityList } from './FacilityList'
+import { HistorySection } from './HistorySection'
 import { IxpsList } from './IxpsList'
 import { LandingsList } from './LandingsList'
 import { NetworkAnalyticsSection } from './NetworkAnalyticsSection'
@@ -39,6 +40,7 @@ const TAB_LABELS: Record<NetworkTab, string> = {
   outages: 'Awarie i ruch',
   coverage: 'Pokrycie',
   sources: 'Źródła',
+  history: 'Historia i trendy',
 }
 
 export function NetworkPage() {
@@ -124,6 +126,9 @@ export function NetworkPage() {
         </TabsContent>
         <TabsContent value="sources" className="min-w-0">
           <NetworkSourcesPanel />
+        </TabsContent>
+        <TabsContent value="history" className="min-w-0">
+          <HistorySection />
         </TabsContent>
       </Tabs>
 

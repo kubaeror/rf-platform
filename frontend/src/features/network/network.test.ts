@@ -60,8 +60,23 @@ import {
   ROUTE_TYPE_LABELS,
   RPKI_STATUS_LABELS,
   RPKI_STATUS_NOTE,
+  CHANGE_ENTITY_TYPE_LABELS,
+  CHANGE_KIND_LABELS,
+  HISTORY_ATTRIBUTION,
+  HISTORY_GATED_NOTE,
+  HISTORY_NOTICE,
+  HISTORY_RANGE_LABELS,
   TRAFFIC_CLASS_LABELS,
+  TREND_ENTITY_TYPE_LABELS,
+  TREND_METRIC_LABELS,
+  WATCHLIST_ENTITY_KEY_HINTS,
+  WATCHLIST_ENTITY_TYPE_LABELS,
+  WATCHLIST_FILTER_LABELS,
   boundaryTypeLabel,
+  canonicalizeWatchlistEntityKey,
+  changeEntityTypeLabel,
+  changeKindLabel,
+  changeKindTone,
   cityMapHref,
   facilityContextTypeLabel,
   facilityMetricLabel,
@@ -87,6 +102,7 @@ import {
   formatCoverageValue,
   formatOutageWindow,
   formatSpeedMbps,
+  formatTrendValue,
   geometryKindLabel,
   ixpSampleKindLabel,
   ixpTrafficMetricLabel,
@@ -106,7 +122,14 @@ import {
   routeTypeLabel,
   routingSourceLabel,
   rpkiStatusLabel,
+  summarizeChangeState,
   trafficClassLabel,
+  trendEntityTypeLabel,
+  trendMetricLabel,
+  trendUnitLabel,
+  watchlistEntityKeyHint,
+  watchlistEntityTypeLabel,
+  watchlistFilterLabel,
 } from './network'
 
 describe('network constants', () => {
@@ -694,5 +717,262 @@ describe('Wave 7 country coverage constants and helpers', () => {
     expect(formatCoverageDate(null)).toBe('Brak danych')
     expect(formatCoverageDate('2026-09-30')).toBe('30.09.2026')
     expect(formatCoverageDate('not-a-date')).toBe('Brak danych')
+  })
+
+  it('exports exact history notes, attribution and Polish label maps', () => {
+    expect(HISTORY_NOTICE).toBe(
+      'Historia to snapshoty zagregowanych danych źródłowych — brak danych nie oznacza braku zmian; bieżące widoki pozostają current-only.',
+    )
+    expect(HISTORY_ATTRIBUTION).toBe(
+      'Źródła historii: PeeringDB (AUP, użycie badawcze/niekomercyjne), RouteViews (CC BY 4.0), World Bank/ITU (CC BY 4.0), ARCEP (Licence Ouverte), Ofcom (OGL v3.0) — tylko zatwierdzone źródła.',
+    )
+    expect(HISTORY_ATTRIBUTION).toContain('PeeringDB')
+    expect(HISTORY_ATTRIBUTION).toContain('RouteViews')
+    expect(HISTORY_ATTRIBUTION).toContain('World Bank')
+    expect(HISTORY_ATTRIBUTION).toContain('ARCEP')
+    expect(HISTORY_ATTRIBUTION).toContain('Ofcom')
+    expect(HISTORY_ATTRIBUTION).toContain('tylko zatwierdzone źródła')
+    expect(HISTORY_GATED_NOTE).toContain('nie są wyświetlane')
+
+    expect(HISTORY_RANGE_LABELS).toEqual({
+      '7d': '7 dni',
+      '30d': '30 dni',
+      '90d': '90 dni',
+      '1y': '1 rok',
+      '2y': '2 lata',
+    })
+
+    expect(Object.keys(CHANGE_KIND_LABELS).sort()).toEqual([
+      'CREATED',
+      'DEACTIVATED',
+      'REACTIVATED',
+      'UPDATED',
+    ])
+    expect(changeKindLabel('UPDATED')).toBe('Zaktualizowano')
+    expect(changeKindLabel('CREATED')).toBe('Utworzono')
+    expect(changeKindLabel('DEACTIVATED')).toBe('Wyłączono')
+    expect(changeKindLabel('REACTIVATED')).toBe('Ponownie aktywowano')
+    expect(changeKindTone('CREATED')).toBe('success')
+    expect(changeKindTone('UPDATED')).toBe('info')
+    expect(changeKindTone('DEACTIVATED')).toBe('danger')
+    expect(changeKindTone('REACTIVATED')).toBe('warning')
+
+    expect(Object.keys(TREND_METRIC_LABELS).sort()).toEqual(
+      [
+        'country_bandwidth_bps_per_user',
+        'country_bandwidth_mbps',
+        'coverage_5g_pct',
+        'coverage_ftth_pct',
+        'coverage_gigabit_pct',
+        'declared_ixp_port_count',
+        'declared_ixp_speed_mbps',
+        'landings_active',
+        'landings_external',
+        'measured_median_download_mbps',
+        'measured_median_latency_ms',
+        'operational_ixp_speed_mbps',
+        'routes_active',
+      ].sort(),
+    )
+    const trendText = Object.values(TREND_METRIC_LABELS).join(' | ')
+    for (const unit of ['Gb/s', 'liczba', '%', 'Mbps', 'ms']) {
+      expect(trendText).toContain(unit)
+    }
+    for (const [key, label] of Object.entries(TREND_METRIC_LABELS)) {
+      expect(label, key).not.toContain(key)
+      expect(label, key).not.toMatch(/coverage_|_pct|_mbps|_ms\b/)
+      expect(label, key).not.toContain('percent_median_units')
+    }
+    expect(trendMetricLabel('routes_active')).toBe('Aktywne trasy (liczba)')
+    expect(trendMetricLabel('coverage_5g_pct')).toBe('Pokrycie 5G (%)')
+    expect(trendMetricLabel('BOGUS')).not.toContain('BOGUS')
+
+    expect(Object.keys(TREND_ENTITY_TYPE_LABELS).sort()).toEqual([
+      'CITY',
+      'COUNTRY',
+      'COVERAGE',
+      'IXP',
+      'ROUTE',
+      'SOURCE',
+    ])
+    expect(trendEntityTypeLabel('COVERAGE')).toBe('Pokrycie')
+    expect(trendEntityTypeLabel('SOURCE')).toBe('Źródło')
+    expect(trendEntityTypeLabel('BOGUS')).not.toContain('BOGUS')
+
+    expect(Object.keys(WATCHLIST_ENTITY_TYPE_LABELS).sort()).toEqual([
+      'ASN',
+      'CITY',
+      'COUNTRY',
+      'IXP',
+      'ROUTE',
+      'SOURCE',
+    ])
+    expect(watchlistEntityTypeLabel('ASN')).toBe('ASN')
+    expect(watchlistEntityTypeLabel('COUNTRY')).toBe('Kraj')
+    expect(watchlistEntityTypeLabel('ROUTE')).toBe('Trasa')
+    expect(watchlistEntityTypeLabel('BOGUS')).not.toContain('BOGUS')
+
+    expect(Object.keys(WATCHLIST_FILTER_LABELS).sort()).toEqual([
+      'ANY',
+      'CAPACITY_CHANGED',
+      'COVERAGE_CHANGED',
+      'FRESHNESS_STALE',
+      'OUTAGE',
+      'ROUTE_CHANGED',
+    ])
+    expect(watchlistFilterLabel('ANY')).toBe('Dowolna zmiana')
+    expect(watchlistFilterLabel('ROUTE_CHANGED')).toBe('Zmiana trasy')
+    expect(watchlistFilterLabel('CAPACITY_CHANGED')).toBe(
+      'Zmiana pojemności',
+    )
+    expect(watchlistFilterLabel('COVERAGE_CHANGED')).toBe('Zmiana pokrycia')
+    expect(watchlistFilterLabel('OUTAGE')).toBe('Awaria')
+    expect(watchlistFilterLabel('FRESHNESS_STALE')).toBe(
+      'Nieaktualne dane źródła',
+    )
+    for (const [key, label] of Object.entries(WATCHLIST_FILTER_LABELS)) {
+      expect(label, key).not.toContain(key)
+      expect(label, key).not.toContain('_')
+    }
+    expect(watchlistFilterLabel('BOGUS')).not.toContain('BOGUS')
+
+    expect(Object.keys(CHANGE_ENTITY_TYPE_LABELS).sort()).toEqual([
+      'ASN',
+      'CITY',
+      'COVERAGE_UNIT',
+      'FACILITY',
+      'IXP',
+      'LANDING',
+      'MEMBER',
+      'OPERATOR',
+      'ROUTE',
+    ])
+    expect(changeEntityTypeLabel('COVERAGE_UNIT')).toBe(
+      'Jednostka pokrycia',
+    )
+    expect(changeEntityTypeLabel('MEMBER')).toBe('Członek IXP')
+    expect(changeEntityTypeLabel('BOGUS')).not.toContain('BOGUS')
+  })
+
+  it('formats trend values with Polish locale units and safe fallbacks', () => {
+    expect(
+      formatTrendValue(140000, 'Mbps', 'declared_ixp_speed_mbps'),
+    ).toBe('140 Gb/s')
+    expect(
+      formatTrendValue(1250, 'Mbps', 'operational_ixp_speed_mbps'),
+    ).toBe('1,25 Gb/s')
+    expect(formatTrendValue(320.5, 'Mbps')).toBe('320,5 Mbps')
+    expect(formatTrendValue(12, 'count')).toBe('12')
+    expect(formatTrendValue(12.5, 'percent_median_units')).toBe('12,5%')
+    expect(formatTrendValue(13.4, 'ms')).toBe('13,4 ms')
+    expect(formatTrendValue(230.5, 'bps_per_user')).toBe(
+      '230,5 b/s/użytkownika',
+    )
+    expect(formatTrendValue(Number.NaN, 'ms')).toBe('Brak danych')
+    expect(formatTrendValue(null, 'ms')).toBe('Brak danych')
+    expect(formatTrendValue(12.5, 'bogus_unit')).toBe(
+      '12,5 (nieznana jednostka)',
+    )
+    expect(formatTrendValue(12.5, 'bogus_unit')).not.toContain('bogus_unit')
+
+    expect(trendUnitLabel('percent_median_units')).toBe('%')
+    expect(trendUnitLabel('count')).toBe('liczba')
+    expect(trendUnitLabel('Mbps')).toBe('Mbps')
+    expect(trendUnitLabel('ms')).toBe('ms')
+    expect(
+      trendUnitLabel('Mbps', 'declared_ixp_speed_mbps'),
+    ).toBe('Gb/s')
+    expect(trendUnitLabel('bogus_unit')).toBe('nieznana jednostka')
+    expect(trendUnitLabel('bogus_unit')).not.toContain('bogus_unit')
+  })
+
+  it('summarizes change state safely without raw, PII or nested payloads', () => {
+    const summary = summarizeChangeState({
+      capacity_gbps: 1200,
+      active: true,
+      owners: ['Test A', 'Test B'],
+      nested: { secret: 'hidden' },
+      email: 'raw@example.test',
+      raw_payload: '{"x":1}',
+      contact_phone: '+48 500 000 000',
+      lat: 52.23,
+      notes: 'private note',
+      long_text: 'x'.repeat(200),
+      bad_string: 'mail me at a@b.test',
+    })
+    const fields = summary.map((entry) => entry.field)
+    expect(fields).toEqual(
+      expect.arrayContaining(['capacity_gbps', 'active', 'owners']),
+    )
+    for (const forbidden of [
+      'nested',
+      'email',
+      'raw_payload',
+      'contact_phone',
+      'lat',
+      'notes',
+    ]) {
+      expect(fields).not.toContain(forbidden)
+    }
+    const serialized = JSON.stringify(summary)
+    expect(serialized).not.toContain('raw@example.test')
+    expect(serialized).not.toContain('a@b.test')
+    expect(serialized).not.toContain('hidden')
+    expect(serialized).not.toContain('private note')
+    expect(serialized).not.toContain('+48 500')
+    expect(summary.find((entry) => entry.field === 'capacity_gbps')?.value).toBe(
+      '1200',
+    )
+    expect(summary.find((entry) => entry.field === 'active')?.value).toBe('tak')
+    expect(summary.find((entry) => entry.field === 'owners')?.value).toBe(
+      'Test A, Test B',
+    )
+    const longEntry = summary.find((entry) => entry.field === 'long_text')
+    expect(longEntry?.value.endsWith('…')).toBe(true)
+    expect((longEntry?.value.length ?? 0)).toBeLessThanOrEqual(121)
+    expect(summarizeChangeState(null)).toEqual([])
+    expect(summarizeChangeState([])).toEqual([])
+    expect(summarizeChangeState('raw')).toEqual([])
+  })
+
+  it('canonicalizes watchlist entity keys and exposes canonical key hints', () => {
+    expect(canonicalizeWatchlistEntityKey('ROUTE', ' 32 ')).toBe('32')
+    expect(canonicalizeWatchlistEntityKey('ROUTE', '032')).toBe('32')
+    expect(canonicalizeWatchlistEntityKey('CITY', '1')).toBe('1')
+    expect(canonicalizeWatchlistEntityKey('IXP', '10')).toBe('10')
+    expect(canonicalizeWatchlistEntityKey('ASN', '2')).toBe('2')
+    expect(canonicalizeWatchlistEntityKey('COUNTRY', ' pl ')).toBe('PL')
+    expect(canonicalizeWatchlistEntityKey('SOURCE', ' ooni ')).toBe('OONI')
+    expect(
+      canonicalizeWatchlistEntityKey('SOURCE', 'WORLD_BANK-BANDWIDTH'),
+    ).toBe('WORLD_BANK-BANDWIDTH')
+
+    for (const type of ['ROUTE', 'CITY', 'IXP', 'ASN'] as const) {
+      for (const bad of ['', '0', '-1', 'abc', '1.5', '99999999999999999999']) {
+        expect(canonicalizeWatchlistEntityKey(type, bad), `${type}:${bad}`).toBeNull()
+      }
+    }
+    expect(canonicalizeWatchlistEntityKey('COUNTRY', 'POL')).toBeNull()
+    expect(canonicalizeWatchlistEntityKey('COUNTRY', 'P1')).toBeNull()
+    expect(canonicalizeWatchlistEntityKey('COUNTRY', 'p@')).toBeNull()
+    expect(canonicalizeWatchlistEntityKey('SOURCE', 'bad@source')).toBeNull()
+    expect(canonicalizeWatchlistEntityKey('SOURCE', 'A'.repeat(129))).toBeNull()
+    expect(canonicalizeWatchlistEntityKey('SOURCE', 'has space')).toBeNull()
+    expect(
+      canonicalizeWatchlistEntityKey('BOGUS' as never, '1'),
+    ).toBeNull()
+
+    expect(Object.keys(WATCHLIST_ENTITY_KEY_HINTS).sort()).toEqual([
+      'ASN',
+      'CITY',
+      'COUNTRY',
+      'IXP',
+      'ROUTE',
+      'SOURCE',
+    ])
+    expect(watchlistEntityKeyHint('ROUTE')).toContain('liczba')
+    expect(watchlistEntityKeyHint('COUNTRY')).toContain('ISO2')
+    expect(watchlistEntityKeyHint('SOURCE')).toContain('Klucz źródła')
+    expect(watchlistEntityKeyHint('BOGUS')).not.toContain('BOGUS')
   })
 })

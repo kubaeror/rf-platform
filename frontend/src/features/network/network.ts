@@ -1064,3 +1064,441 @@ export function formatFacilityValue(
     : ''
   return suffix ? `${formatted} ${suffix}` : formatted
 }
+
+// ---------------------------------------------------------------------------
+// Wave 7: network history changes, trends and user watchlist
+// ---------------------------------------------------------------------------
+
+export const HISTORY_ATTRIBUTION =
+  'Źródła historii: PeeringDB (AUP, użycie badawcze/niekomercyjne), RouteViews (CC BY 4.0), World Bank/ITU (CC BY 4.0), ARCEP (Licence Ouverte), Ofcom (OGL v3.0) — tylko zatwierdzone źródła.'
+
+export const HISTORY_NOTICE =
+  'Historia to snapshoty zagregowanych danych źródłowych — brak danych nie oznacza braku zmian; bieżące widoki pozostają current-only.'
+
+export const HISTORY_GATED_NOTE =
+  'Źródła historii są wyłączone lub oczekują na weryfikację licencji — trendy i zmiany nie są wyświetlane.'
+
+export const HISTORY_RANGE_LABELS = {
+  '7d': '7 dni',
+  '30d': '30 dni',
+  '90d': '90 dni',
+  '1y': '1 rok',
+  '2y': '2 lata',
+} as const
+
+export const CHANGE_KIND_LABELS = {
+  CREATED: 'Utworzono',
+  UPDATED: 'Zaktualizowano',
+  DEACTIVATED: 'Wyłączono',
+  REACTIVATED: 'Ponownie aktywowano',
+} as const
+
+export const CHANGE_ENTITY_TYPE_LABELS = {
+  ROUTE: 'Trasa',
+  LANDING: 'Punkt lądowania',
+  FACILITY: 'Obiekt',
+  IXP: 'IXP',
+  MEMBER: 'Członek IXP',
+  CITY: 'Miasto',
+  OPERATOR: 'Operator',
+  COVERAGE_UNIT: 'Jednostka pokrycia',
+  ASN: 'ASN',
+} as const
+
+export const TREND_METRIC_LABELS = {
+  declared_ixp_speed_mbps: 'Deklarowana prędkość IXP (Gb/s)',
+  operational_ixp_speed_mbps: 'Operacyjna prędkość IXP (Gb/s)',
+  declared_ixp_port_count: 'Deklarowana liczba portów IXP (liczba)',
+  routes_active: 'Aktywne trasy (liczba)',
+  landings_active: 'Aktywne punkty lądowania (liczba)',
+  landings_external: 'Zewnętrzne punkty lądowania (liczba)',
+  coverage_gigabit_pct: 'Pokrycie gigabitowe (%)',
+  coverage_5g_pct: 'Pokrycie 5G (%)',
+  coverage_ftth_pct: 'Pokrycie FTTH (%)',
+  country_bandwidth_mbps: 'Międzynarodowa przepustowość kraju (Mbps)',
+  country_bandwidth_bps_per_user:
+    'Przepustowość kraju na użytkownika (b/s/użytkownika)',
+  measured_median_download_mbps: 'Mediana pobierania (Mbps)',
+  measured_median_latency_ms: 'Mediana opóźnienia (ms)',
+} as const
+
+export const TREND_ENTITY_TYPE_LABELS = {
+  COUNTRY: 'Kraj',
+  CITY: 'Miasto',
+  IXP: 'IXP',
+  ROUTE: 'Trasa',
+  SOURCE: 'Źródło',
+  COVERAGE: 'Pokrycie',
+} as const
+
+export const WATCHLIST_ENTITY_TYPE_LABELS = {
+  CITY: 'Miasto',
+  COUNTRY: 'Kraj',
+  IXP: 'IXP',
+  ROUTE: 'Trasa',
+  SOURCE: 'Źródło',
+  ASN: 'ASN',
+} as const
+
+export const WATCHLIST_FILTER_LABELS = {
+  ANY: 'Dowolna zmiana',
+  ROUTE_CHANGED: 'Zmiana trasy',
+  CAPACITY_CHANGED: 'Zmiana pojemności',
+  COVERAGE_CHANGED: 'Zmiana pokrycia',
+  OUTAGE: 'Awaria',
+  FRESHNESS_STALE: 'Nieaktualne dane źródła',
+} as const
+
+export const WATCHLIST_ENTITY_KEY_HINTS = {
+  ROUTE: 'Identyfikator trasy — liczba całkowita (np. 32)',
+  CITY: 'Identyfikator miasta — liczba całkowita (np. 1)',
+  IXP: 'Identyfikator IXP — liczba całkowita (np. 10)',
+  ASN: 'Identyfikator rekordu ASN — liczba całkowita (np. 1)',
+  COUNTRY: 'Kod kraju ISO2 (np. PL)',
+  SOURCE: 'Klucz źródła (np. OONI)',
+} as const
+
+export const WATCHLIST_ENTITY_TYPES = [
+  'CITY',
+  'COUNTRY',
+  'IXP',
+  'ROUTE',
+  'SOURCE',
+  'ASN',
+] as const
+
+export const WATCHLIST_CHANGE_FILTERS = [
+  'ANY',
+  'ROUTE_CHANGED',
+  'CAPACITY_CHANGED',
+  'COVERAGE_CHANGED',
+  'OUTAGE',
+  'FRESHNESS_STALE',
+] as const
+
+export const WATCHLIST_LIMIT = 50
+
+/** Polish label for a change event kind. */
+export function changeKindLabel(value: unknown): string {
+  return lookupLabel(CHANGE_KIND_LABELS, value)
+}
+
+/** Semantic badge tone for a change event kind. */
+export function changeKindTone(value: unknown): StatusTone {
+  switch (typeof value === 'string' ? value.trim().toUpperCase() : value) {
+    case 'CREATED':
+      return 'success'
+    case 'UPDATED':
+      return 'info'
+    case 'DEACTIVATED':
+      return 'danger'
+    case 'REACTIVATED':
+      return 'warning'
+    default:
+      return 'neutral'
+  }
+}
+
+/** Polish label for a change event entity type. */
+export function changeEntityTypeLabel(value: unknown): string {
+  return lookupLabel(CHANGE_ENTITY_TYPE_LABELS, value)
+}
+
+/** Polish label for a trend metric key. */
+export function trendMetricLabel(value: unknown): string {
+  return lookupLabel(TREND_METRIC_LABELS, value)
+}
+
+/** Polish label for a trend entity type. */
+export function trendEntityTypeLabel(value: unknown): string {
+  return lookupLabel(TREND_ENTITY_TYPE_LABELS, value)
+}
+
+/** Polish label for a watchlist entity type. */
+export function watchlistEntityTypeLabel(value: unknown): string {
+  return lookupLabel(WATCHLIST_ENTITY_TYPE_LABELS, value)
+}
+
+/** Polish label for a watchlist change filter. */
+export function watchlistFilterLabel(value: unknown): string {
+  return lookupLabel(WATCHLIST_FILTER_LABELS, value)
+}
+
+/** Helper hint documenting the canonical key for each watchlist entity type. */
+export function watchlistEntityKeyHint(value: unknown): string {
+  if (typeof value !== 'string') {
+    return 'Wybierz typ encji.'
+  }
+  const trimmed = value.trim()
+  if (
+    Object.prototype.hasOwnProperty.call(WATCHLIST_ENTITY_KEY_HINTS, trimmed)
+  ) {
+    return WATCHLIST_ENTITY_KEY_HINTS[
+      trimmed as keyof typeof WATCHLIST_ENTITY_KEY_HINTS
+    ]
+  }
+  return 'Wybierz typ encji.'
+}
+
+const TREND_NUMBER_FORMAT = new Intl.NumberFormat('pl-PL', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
+})
+
+const TREND_GBPS_FORMAT = new Intl.NumberFormat('pl-PL', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
+})
+
+const GBPS_SPEED_METRICS = new Set([
+  'declared_ixp_speed_mbps',
+  'operational_ixp_speed_mbps',
+])
+
+function normalizedTrendUnit(unit: unknown): string {
+  return typeof unit === 'string' ? unit.trim() : ''
+}
+
+/**
+ * Explicit display unit for a trend series. Declared/operational IXP speeds
+ * stored in Mbps are presented in Gb/s; units are never shown as raw codes.
+ */
+export function trendUnitLabel(unit: unknown, metric?: unknown): string {
+  const normalized = normalizedTrendUnit(unit)
+  const metricKey = typeof metric === 'string' ? metric.trim() : ''
+  if (
+    normalized === 'Mbps' &&
+    GBPS_SPEED_METRICS.has(metricKey)
+  ) {
+    return 'Gb/s'
+  }
+  switch (normalized) {
+    case 'count':
+      return 'liczba'
+    case 'percent_median_units':
+    case 'percent':
+      return '%'
+    case 'ms':
+      return 'ms'
+    case 'Mbps':
+      return 'Mbps'
+    case 'Gbps':
+    case 'Gb/s':
+      return 'Gb/s'
+    case 'bps_per_user':
+      return 'b/s/użytkownika'
+    default:
+      return 'nieznana jednostka'
+  }
+}
+
+/**
+ * Format a trend value with a Polish locale and explicit unit. Missing or
+ * non-finite values render as `Brak danych`; unknown units never echo raw
+ * contract codes.
+ */
+export function formatTrendValue(
+  value: number | null | undefined,
+  unit: unknown,
+  metric?: unknown,
+): string {
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value !== 'number' ||
+    !Number.isFinite(value)
+  ) {
+    return 'Brak danych'
+  }
+  const normalized = normalizedTrendUnit(unit)
+  const metricKey = typeof metric === 'string' ? metric.trim() : ''
+  if (normalized === 'Mbps' && GBPS_SPEED_METRICS.has(metricKey)) {
+    return `${TREND_GBPS_FORMAT.format(value / 1000)} Gb/s`
+  }
+  const formatted = TREND_NUMBER_FORMAT.format(value)
+  switch (normalized) {
+    case 'Mbps':
+      return `${formatted} Mbps`
+    case 'Gbps':
+    case 'Gb/s':
+      return `${formatted} Gb/s`
+    case 'count':
+      return formatted
+    case 'percent_median_units':
+    case 'percent':
+      return `${formatted}%`
+    case 'ms':
+      return `${formatted} ms`
+    case 'bps_per_user':
+      return `${formatted} b/s/użytkownika`
+    default:
+      return `${formatted} (nieznana jednostka)`
+  }
+}
+
+const CHANGE_SUMMARY_FORBIDDEN_TOKENS = new Set([
+  'raw',
+  'pii',
+  'email',
+  'mail',
+  'phone',
+  'contact',
+  'address',
+  'postcode',
+  'postal',
+  'lat',
+  'lon',
+  'latitude',
+  'longitude',
+  'geom',
+  'geometry',
+  'coord',
+  'coords',
+  'coordinates',
+  'secret',
+  'token',
+  'password',
+  'passcode',
+  'notes',
+  'note',
+  'url',
+  'uri',
+  'href',
+  'ip',
+  'ipaddr',
+  'ipaddr4',
+  'ipaddr6',
+  'uuid',
+  'probe',
+  'probes',
+])
+const CHANGE_SUMMARY_MAX_FIELD_LENGTH = 64
+
+/** Whether a string contains ASCII control characters (including DEL). */
+export function hasControlCharacters(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code < 32 || code === 127) {
+      return true
+    }
+  }
+  return false
+}
+const CHANGE_SUMMARY_MAX_VALUE_LENGTH = 120
+const CHANGE_SUMMARY_MAX_ARRAY_ITEMS = 5
+
+function isSafeChangeSummaryField(field: string): boolean {
+  if (
+    !field ||
+    field.length > CHANGE_SUMMARY_MAX_FIELD_LENGTH ||
+    field.includes('@') ||
+    hasControlCharacters(field)
+  ) {
+    return false
+  }
+  const tokens = field.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+  return !tokens.some((token) => CHANGE_SUMMARY_FORBIDDEN_TOKENS.has(token))
+}
+
+function summarizeChangeScalar(value: unknown): string | null {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? TREND_NUMBER_FORMAT.format(value) : null
+  }
+  if (typeof value === 'boolean') {
+    return value ? 'tak' : 'nie'
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (
+      trimmed === '' ||
+      trimmed.includes('@') ||
+      hasControlCharacters(trimmed)
+    ) {
+      return null
+    }
+    return trimmed.length > CHANGE_SUMMARY_MAX_VALUE_LENGTH
+      ? `${trimmed.slice(0, CHANGE_SUMMARY_MAX_VALUE_LENGTH)}…`
+      : trimmed
+  }
+  return null
+}
+
+/**
+ * Defensive safe summary of a history change `before`/`after` object. Drops
+ * forbidden/PII/raw/coordinate keys, nested objects, email-like values and
+ * control characters, caps entries and truncates long strings. Never mutates
+ * or trusts backend JSON blindly.
+ */
+export function summarizeChangeState(
+  value: unknown,
+): Array<{ field: string; value: string }> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return []
+  }
+  const entries: Array<{ field: string; value: string }> = []
+  for (const [field, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (entries.length >= 8) {
+      break
+    }
+    if (!isSafeChangeSummaryField(field)) {
+      continue
+    }
+    let summary: string | null = null
+    if (Array.isArray(raw)) {
+      const items = raw
+        .slice(0, CHANGE_SUMMARY_MAX_ARRAY_ITEMS)
+        .map(summarizeChangeScalar)
+        .filter((item): item is string => item !== null)
+      if (items.length > 0) {
+        summary = items.join(', ')
+      }
+    } else {
+      summary = summarizeChangeScalar(raw)
+    }
+    if (summary !== null) {
+      entries.push({ field, value: summary })
+    }
+  }
+  return entries
+}
+
+const NUMERIC_WATCHLIST_ENTITY_TYPES = new Set(['ROUTE', 'CITY', 'IXP', 'ASN'])
+const SOURCE_KEY_PATTERN = /^[A-Z0-9][A-Z0-9_-]*$/
+const ISO2_CODE_PATTERN = /^[A-Z]{2}$/
+
+/**
+ * Canonicalize a watchlist entity key per the worker contract:
+ * - ROUTE/CITY/IXP/ASN: decimal table id text (not ASN number, not city slug)
+ * - COUNTRY: ISO2 country code
+ * - SOURCE: source_catalog.key (uppercase key)
+ * Returns null for invalid keys so callers can block submission.
+ */
+export function canonicalizeWatchlistEntityKey(
+  entityType: string,
+  raw: string,
+): string | null {
+  const type = entityType.trim().toUpperCase()
+  const key = raw.trim()
+  if (!key || key.length > 128) {
+    return null
+  }
+  if (NUMERIC_WATCHLIST_ENTITY_TYPES.has(type)) {
+    if (!/^\d+$/.test(key)) {
+      return null
+    }
+    const parsed = Number(key)
+    if (!Number.isSafeInteger(parsed) || parsed < 1) {
+      return null
+    }
+    return String(parsed)
+  }
+  if (type === 'COUNTRY') {
+    const canonical = key.toUpperCase()
+    return ISO2_CODE_PATTERN.test(canonical) ? canonical : null
+  }
+  if (type === 'SOURCE') {
+    const canonical = key.toUpperCase()
+    return SOURCE_KEY_PATTERN.test(canonical) ? canonical : null
+  }
+  return null
+}

@@ -3748,3 +3748,71 @@ export interface NetworkCoverageAnalyticsResponse {
   by_technology: NetworkCoverageTechStats[]
   by_source: NetworkCoverageSourceStats[]
 }
+
+// ---------------------------------------------------------------------------
+// Wave 7 network history change events, trend series and user watchlist
+// ---------------------------------------------------------------------------
+
+/** One source-gated network change event with sanitized before/after JSON. */
+export interface NetworkChangeEventSummary {
+  id: number
+  entity_type: string
+  entity_id: number
+  entity_key: string | null
+  source_key: string
+  change_kind: string
+  changed_fields: string[]
+  before: unknown
+  after: unknown
+  snapshot_date: string
+  created_at: string
+}
+
+/** Server page wrapper for `/api/infra/v1/network/changes`. */
+export type NetworkChangeEventPage = Page<NetworkChangeEventSummary>
+
+/** One dated point in a network trend series. */
+export interface NetworkTrendPoint {
+  period_date: string
+  value: number
+}
+
+/** One trend series with explicit unit and period-ascending points. */
+export interface NetworkTrendSeries {
+  metric: string
+  entity_type: string
+  entity_key: string
+  unit: string
+  points: NetworkTrendPoint[]
+}
+
+/** Source-gated response from `/api/v1/analytics/network/trends`. */
+export interface NetworkTrendsResponse {
+  generated_at: string
+  from: string
+  to: string
+  metrics: NetworkTrendSeries[]
+  available: boolean
+  gated: boolean
+  notices: string[]
+}
+
+/** One active network watchlist entry owned by the current user. */
+export interface NetworkWatchlistItem {
+  id: number
+  watchdog_id: string
+  entity_type: string
+  entity_key: string
+  change_filter: string
+  active: boolean
+  created_at: string
+  updated_at: string
+}
+
+/** Body for `POST /api/infra/v1/network/watchlist`. */
+export interface CreateNetworkWatchlistRequest {
+  watchdog_id: string
+  entity_type: string
+  entity_key: string
+  change_filter: string
+}

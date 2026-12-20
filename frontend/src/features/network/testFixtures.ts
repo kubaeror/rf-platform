@@ -3,6 +3,7 @@ import type {
   NetworkAnalyticsResponse,
   NetworkBackboneAnalyticsResponse,
   NetworkBandwidthAnalyticsResponse,
+  NetworkChangeEventSummary,
   NetworkCityBoundarySummary,
   NetworkCoverageAnalyticsResponse,
   NetworkCoverageCountryStats,
@@ -33,10 +34,16 @@ import type {
   NetworkRouteSummary,
   NetworkRoutingAnalyticsResponse,
   NetworkSource,
+  NetworkTrendPoint,
+  NetworkTrendSeries,
+  NetworkTrendsResponse,
+  NetworkWatchlistItem,
+  WatchdogSummary,
 } from '@/types/api'
 
 import {
   CLOUDFLARE_RADAR_SAMPLE_NOTE,
+  HISTORY_NOTICE,
   IXP_TRAFFIC_PENDING_NOTE,
   OONI_ANOMALY_NOTE,
   PCH_TRAFFIC_UNIT_NOTE,
@@ -1592,4 +1599,126 @@ export function makeCoverageAnalytics(
 
 export function makePage<T>(items: T[], total = items.length, offset = 0) {
   return { items, total, limit: 50, offset }
+}
+
+export function makeChangeEvent(
+  overrides: Partial<NetworkChangeEventSummary> = {},
+): NetworkChangeEventSummary {
+  return {
+    id: 1,
+    entity_type: 'ROUTE',
+    entity_id: 32,
+    entity_key: '32',
+    source_key: 'OSM',
+    change_kind: 'UPDATED',
+    changed_fields: ['capacity_gbps'],
+    before: { capacity_gbps: 800 },
+    after: { capacity_gbps: 1200 },
+    snapshot_date: '2026-12-10',
+    created_at: '2026-12-10T03:00:00Z',
+    ...overrides,
+  }
+}
+
+export function makeChangePage(
+  items: NetworkChangeEventSummary[],
+  total = items.length,
+  offset = 0,
+) {
+  return { items, total, limit: 50, offset }
+}
+
+export function makeTrendPoint(
+  overrides: Partial<NetworkTrendPoint> = {},
+): NetworkTrendPoint {
+  return {
+    period_date: '2026-12-01',
+    value: 140000,
+    ...overrides,
+  }
+}
+
+export function makeTrendSeries(
+  overrides: Partial<NetworkTrendSeries> = {},
+): NetworkTrendSeries {
+  return {
+    metric: 'declared_ixp_speed_mbps',
+    entity_type: 'IXP',
+    entity_key: '10',
+    unit: 'Mbps',
+    points: [
+      makeTrendPoint({ period_date: '2026-10-01', value: 120000 }),
+      makeTrendPoint({ period_date: '2026-11-01', value: 130000 }),
+      makeTrendPoint({ period_date: '2026-12-01', value: 140000 }),
+    ],
+    ...overrides,
+  }
+}
+
+export function makeTrendsResponse(
+  overrides: Partial<NetworkTrendsResponse> = {},
+): NetworkTrendsResponse {
+  return {
+    generated_at: '2026-12-14T12:00:00Z',
+    from: '2026-09-15',
+    to: '2026-12-14',
+    metrics: [],
+    available: true,
+    gated: false,
+    notices: [HISTORY_NOTICE],
+    ...overrides,
+  }
+}
+
+export function makeWatchlistItem(
+  overrides: Partial<NetworkWatchlistItem> = {},
+): NetworkWatchlistItem {
+  return {
+    id: 1,
+    watchdog_id: 'watchdog-1',
+    entity_type: 'COUNTRY',
+    entity_key: 'PL',
+    change_filter: 'ANY',
+    active: true,
+    created_at: '2026-12-01T10:00:00Z',
+    updated_at: '2026-12-01T10:00:00Z',
+    ...overrides,
+  }
+}
+
+export function makeWatchdogSummary(
+  overrides: Partial<WatchdogSummary> = {},
+): WatchdogSummary {
+  return {
+    id: 'watchdog-1',
+    name: 'Watchdog Warszawa',
+    channel_type: 'DISCORD_WEBHOOK',
+    target_endpoint: null,
+    target_masked: true,
+    center: null,
+    radius_meters: 50000,
+    teryt_code: null,
+    station_id: null,
+    station_name: null,
+    bts_site_key: null,
+    bts_operator_key: null,
+    satellite_norad_id: null,
+    satellite_name: null,
+    satellite_min_elevation_deg: 10,
+    satellite_notify_before_min: 15,
+    freq_min_hz: null,
+    freq_max_hz: null,
+    event_types: ['STATION_NEW'],
+    is_active: true,
+    quiet_hours_start_min: null,
+    quiet_hours_end_min: null,
+    quiet_hours_timezone: 'Europe/Warsaw',
+    digest_enabled: false,
+    digest_hour: 8,
+    last_digest_at: null,
+    last_fired_at: null,
+    created_at: '2026-10-01T10:00:00Z',
+    updated_at: '2026-10-01T10:00:00Z',
+    ...overrides,
+  }
 }

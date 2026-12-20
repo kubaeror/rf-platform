@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
 import type { ReactNode } from 'react'
 import { describe, expect, it } from 'vitest'
@@ -12,7 +12,10 @@ import {
   useNetworkAsn,
   useNetworkAsns,
   useNetworkBackboneAnalytics,
+  useCreateNetworkWatchlist,
+  useDeleteNetworkWatchlist,
   useNetworkBandwidth,
+  useNetworkChanges,
   useNetworkCities,
   useNetworkCity,
   useNetworkCoverage,
@@ -31,6 +34,9 @@ import {
   useNetworkRoutes,
   useNetworkRoutingAnalytics,
   useNetworkSources,
+  useNetworkTrends,
+  useNetworkWatchdogs,
+  useNetworkWatchlist,
 } from './useNetwork'
 import {
   GEONAMES_SOURCE,
@@ -39,6 +45,8 @@ import {
   makeAsnSummary,
   makeBackboneAnalytics,
   makeBandwidthAnalytics,
+  makeChangeEvent,
+  makeChangePage,
   makeCityConnectivity,
   makeCityDetail,
   makeCitySummary,
@@ -58,6 +66,10 @@ import {
   makeRoute,
   makeRouteDetail,
   makeRoutingAnalytics,
+  makeTrendsResponse,
+  makeTrendSeries,
+  makeWatchdogSummary,
+  makeWatchlistItem,
 } from './testFixtures'
 
 function createClient() {
@@ -1426,5 +1438,288 @@ describe('network query hooks', () => {
     await waitFor(() => expect(observedSignal).toBeDefined())
     unmount()
     await waitFor(() => expect(observedSignal?.aborted).toBe(true))
+  })
+
+  it('fetches history changes and trends with exact params, keys and keepPreviousData', async () => {
+    const client = createClient()
+    const changeRequests: URL[] = []
+    const trendRequests: URL[] = []
+    let releaseSecondChanges: (() => void) | undefined
+    const secondChanges = new Promise<void>((resolve) => {
+      releaseSecondChanges = resolve
+    })
+    server.use(
+      http.get('/api/infra/v1/network/changes', async ({ request }) => {
+        const url = new URL(request.url)
+        changeRequests.push(url)
+        const offset = Number(url.searchParams.get('offset') ?? 0)
+        if (offset === 50) {
+          await secondChanges
+        }
+        return HttpResponse.json(
+          makeChangePage(
+            [makeChangeEvent({ id: offset === 0 ? 1 : 2 })],
+            120,
+            offset,
+          ),
+        )
+      }),
+      http.get('/api/v1/analytics/network/trends', ({ request }) => {
+        trendRequests.push(new URL(request.url))
+        return HttpResponse.json(
+          makeTrendsResponse({
+            from: '2026-09-15',
+            to: '2026-12-14',
+            metrics: [makeTrendSeries()],
+          }),
+        )
+      }),
+    )
+
+    const changesHook = renderHook(
+      ({ params }) => useNetworkChanges(params),
+      {
+        initialProps: {
+          params: {
+            entity_type: 'ROUTE',
+            entity_key: '32',
+            from: '2026-09-15',
+            to: '2026-12-14',
+            limit: 50,
+            offset: 0,
+          },
+        },
+        wrapper: wrapperFor(client),
+      },
+    )
+    await waitFor(() => expect(changesHook.result.current.data).toBeDefined())
+    expect(changeRequests).toHaveLength(1)
+    expect(Object.fromEntries(changeRequests[0]!.searchParams)).toEqual({
+      entity_type: 'ROUTE',
+      entity_key: '32',
+      from: '2026-09-15',
+      to: '2026-12-14',
+      limit: '50',
+      offset: '0',
+    })
+    expect(
+      client.getQueryCache().find({
+        queryKey: ['network', 'changes', {
+          entity_type: 'ROUTE',
+          entity_key: '32',
+          from: '2026-09-15',
+          to: '2026-12-14',
+          limit: 50,
+          offset: 0,
+        }],
+      }),
+    ).toBeDefined()
+
+    changesHook.rerender({
+      params: {
+        entity_type: 'ROUTE',
+        entity_key: '32',
+        from: '2026-09-15',
+        to: '2026-12-14',
+        limit: 50,
+        offset: 50,
+      },
+    })
+    await waitFor(() =>
+      expect(changesHook.result.current.isPlaceholderData).toBe(true),
+    )
+    expect(changesHook.result.current.data?.items[0]?.id).toBe(1)
+    releaseSecondChanges?.()
+    await waitFor(() =>
+      expect(changesHook.result.current.data?.items[0]?.id).toBe(2),
+    )
+
+    const trendsHook = renderHook(
+      () =>
+        useNetworkTrends({
+          metric: 'routes_active',
+          entity_type: 'SOURCE',
+          entity_key: 'ROUTEVIEWS',
+          from: '2026-09-15',
+          to: '2026-12-14',
+        }),
+      { wrapper: wrapperFor(client) },
+    )
+    await waitFor(() => expect(trendsHook.result.current.data).toBeDefined())
+    expect(trendRequests).toHaveLength(1)
+    expect(Object.fromEntries(trendRequests[0]!.searchParams)).toEqual({
+      metric: 'routes_active',
+      entity_type: 'SOURCE',
+      entity_key: 'ROUTEVIEWS',
+      from: '2026-09-15',
+      to: '2026-12-14',
+    })
+    expect(
+      client.getQueryCache().find({
+        queryKey: [
+          'analytics',
+          'network',
+          'trends',
+          {
+            metric: 'routes_active',
+            entity_type: 'SOURCE',
+            entity_key: 'ROUTEVIEWS',
+            from: '2026-09-15',
+            to: '2026-12-14',
+          },
+        ],
+      }),
+    ).toBeDefined()
+    expect(trendsHook.result.current.data?.metrics[0]?.metric).toBe(
+      'declared_ixp_speed_mbps',
+    )
+  })
+
+  it('propagates AbortSignal for history changes and trends queries', async () => {
+    const client = createClient()
+    const signals: AbortSignal[] = []
+    const waitForAbort = async (request: Request) => {
+      signals.push(request.signal)
+      await new Promise<void>((resolve) => {
+        if (request.signal.aborted) {
+          resolve()
+          return
+        }
+        request.signal.addEventListener('abort', () => resolve(), {
+          once: true,
+        })
+      })
+      return HttpResponse.json(makeChangePage([]))
+    }
+    server.use(
+      http.get('/api/infra/v1/network/changes', async ({ request }) => {
+        await waitForAbort(request)
+        return HttpResponse.json(makeChangePage([]))
+      }),
+      http.get('/api/v1/analytics/network/trends', async ({ request }) => {
+        await waitForAbort(request)
+        return HttpResponse.json(makeTrendsResponse({ metrics: [] }))
+      }),
+    )
+    const changesHook = renderHook(() => useNetworkChanges({}), {
+      wrapper: wrapperFor(client),
+    })
+    const trendsHook = renderHook(() => useNetworkTrends({}), {
+      wrapper: wrapperFor(client),
+    })
+    await waitFor(() => expect(signals).toHaveLength(2))
+    changesHook.unmount()
+    trendsHook.unmount()
+    await waitFor(() => {
+      expect(signals.every((signal) => signal.aborted)).toBe(true)
+    })
+  })
+
+  it('fetches user watchdogs and thread-safe watchlist CRUD with CSRF and cache invalidation', async () => {
+    const client = createClient()
+    const originalCookie = document.cookie
+    document.cookie = 'rf_csrf=network-watchlist-csrf; path=/'
+
+    try {
+      const watchdog = makeWatchdogSummary()
+      const items = [makeWatchlistItem({ id: 1 })]
+      let watchlistGets = 0
+      const postHeaders: Array<string | null> = []
+      const deleteHeaders: Array<string | null> = []
+      let postedBody: Record<string, unknown> | null = null
+      let deletedId: string | null = null
+      let created = false
+      const watchdogRequests: URL[] = []
+
+      server.use(
+        http.get('/api/v1/watchdogs', ({ request }) => {
+          watchdogRequests.push(new URL(request.url))
+          return HttpResponse.json({
+            items: [watchdog],
+            total: 1,
+            limit: 50,
+            offset: 0,
+          })
+        }),
+        http.get('/api/infra/v1/network/watchlist', () => {
+          watchlistGets += 1
+          return HttpResponse.json(
+            created ? [...items, makeWatchlistItem({ id: 2, entity_key: '32' })] : items,
+          )
+        }),
+        http.post('/api/infra/v1/network/watchlist', async ({ request }) => {
+          postHeaders.push(request.headers.get('x-csrf-token'))
+          postedBody = (await request.json()) as Record<string, unknown>
+          created = true
+          return HttpResponse.json(
+            makeWatchlistItem({ id: 2, entity_key: '32' }),
+            { status: 201 },
+          )
+        }),
+        http.delete('/api/infra/v1/network/watchlist/:id', ({ params, request }) => {
+          deleteHeaders.push(request.headers.get('x-csrf-token'))
+          deletedId = String(params.id)
+          items.splice(0, items.length)
+          return new HttpResponse(null, { status: 204 })
+        }),
+      )
+
+      const watchdogsHook = renderHook(() => useNetworkWatchdogs(), {
+        wrapper: wrapperFor(client),
+      })
+      await waitFor(() => expect(watchdogsHook.result.current.data).toBeDefined())
+      expect(watchdogRequests).toHaveLength(1)
+      expect(watchdogRequests[0]!.searchParams.get('all')).toBeNull()
+      expect(
+        client.getQueryCache().find({ queryKey: ['watchdogs', { all: false }] }),
+      ).toBeDefined()
+
+      const watchlistHook = renderHook(() => useNetworkWatchlist(), {
+        wrapper: wrapperFor(client),
+      })
+      await waitFor(() => expect(watchlistHook.result.current.data).toHaveLength(1))
+      expect(
+        client.getQueryCache().find({ queryKey: ['network', 'watchlist'] }),
+      ).toBeDefined()
+      expect(watchlistHook.result.current.data?.[0]?.id).toBe(1)
+
+      const createHook = renderHook(() => useCreateNetworkWatchlist(), {
+        wrapper: wrapperFor(client),
+      })
+      act(() => {
+        createHook.result.current.mutate({
+          watchdog_id: watchdog.id,
+          entity_type: 'ROUTE',
+          entity_key: '32',
+          change_filter: 'ROUTE_CHANGED',
+        })
+      })
+      await waitFor(() => expect(createHook.result.current.isSuccess).toBe(true))
+      expect(postHeaders).toEqual(['network-watchlist-csrf'])
+      expect(postedBody).toEqual({
+        watchdog_id: watchdog.id,
+        entity_type: 'ROUTE',
+        entity_key: '32',
+        change_filter: 'ROUTE_CHANGED',
+      })
+      await waitFor(() => expect(watchlistGets).toBeGreaterThanOrEqual(2))
+
+      const deleteHook = renderHook(() => useDeleteNetworkWatchlist(), {
+        wrapper: wrapperFor(client),
+      })
+      act(() => {
+        deleteHook.result.current.mutate(2)
+      })
+      await waitFor(() => expect(deleteHook.result.current.isSuccess).toBe(true))
+      expect(deleteHeaders).toEqual(['network-watchlist-csrf'])
+      expect(deletedId).toBe('2')
+      await waitFor(() =>
+        expect(
+          client.getQueryCache().find({ queryKey: ['network', 'watchlist'] }),
+        ).toBeDefined(),
+      )
+    } finally {
+      document.cookie = originalCookie
+    }
   })
 })

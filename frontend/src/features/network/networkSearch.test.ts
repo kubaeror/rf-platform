@@ -3,8 +3,10 @@ import { describe, expect, it } from 'vitest'
 import {
   buildNetworkSearch,
   emptyNetworkSearch,
+  isValidHistoryDateRange,
   NETWORK_SEARCH_PARAM_KEYS,
   parseNetworkSearch,
+  resolveHistoryDateRange,
   type NetworkSearch,
 } from './networkSearch'
 
@@ -50,6 +52,12 @@ describe('networkSearch', () => {
       coverageMetric: null,
       coverageLevel: null,
       coveragePeriod: null,
+      historyRange: '90d',
+      historyMetric: null,
+      historyEntityType: null,
+      historyEntityKey: null,
+      historyFrom: null,
+      historyTo: null,
     })
     expect(buildNetworkSearch(emptyNetworkSearch())).toBe('')
   })
@@ -88,11 +96,17 @@ describe('networkSearch', () => {
       coverageMetric: 'COVERAGE_PCT',
       coverageLevel: 'LAU',
       coveragePeriod: '2026-09-30',
+      historyRange: '1y',
+      historyMetric: 'routes_active',
+      historyEntityType: 'SOURCE',
+      historyEntityKey: 'ROUTEVIEWS',
+      historyFrom: '2026-01-01',
+      historyTo: '2026-12-01',
     }
     const built = buildNetworkSearch(value)
 
     expect(built).toBe(
-      'tab=facilities&country=PL&q=Warszawa&city=12&compare=2%2C5%2C9&operator=Orange&type=DATACENTER&status=ACTIVE&traffic_class=1-5Gbps&page=3&route_type=SUBMARINE_CABLE&route_status=UNDER_CONSTRUCTION&owner=Orange&year=2024&cross_border=true&route=31&facility=100&source=OOKLA_OPEN&network_kind=FIXED&city_id=1&asn=64500&routing_country=PL&relationship=PEER&prefix=198.51.100.0%2F24&outages_from=2026-12-01&outages_to=2026-12-31&outages_country=PL&outages_asn=64500&coverage_tech=FTTH&coverage_metric=COVERAGE_PCT&coverage_level=LAU&coverage_period=2026-09-30',
+      'tab=facilities&country=PL&q=Warszawa&city=12&compare=2%2C5%2C9&operator=Orange&type=DATACENTER&status=ACTIVE&traffic_class=1-5Gbps&page=3&route_type=SUBMARINE_CABLE&route_status=UNDER_CONSTRUCTION&owner=Orange&year=2024&cross_border=true&route=31&facility=100&source=OOKLA_OPEN&network_kind=FIXED&city_id=1&asn=64500&routing_country=PL&relationship=PEER&prefix=198.51.100.0%2F24&outages_from=2026-12-01&outages_to=2026-12-31&outages_country=PL&outages_asn=64500&coverage_tech=FTTH&coverage_metric=COVERAGE_PCT&coverage_level=LAU&coverage_period=2026-09-30&history_range=1y&history_metric=routes_active&history_entity_type=SOURCE&history_entity_key=ROUTEVIEWS&history_from=2026-01-01&history_to=2026-12-01',
     )
     expect(parse(`?${built}`)).toEqual({ value, invalidKeys: [] })
     expect(Array.from(new URLSearchParams(built).keys())).toEqual([
@@ -628,5 +642,230 @@ describe('networkSearch', () => {
         outagesTo: '2026-12-31',
       }),
     ).toBe('outages_to=2026-12-31')
+  })
+
+  it('accepts the history tab and canonicalizes history search params', () => {
+    expect(parse('?tab=history').value.tab).toBe('history')
+    const parsed = parse(
+      '?tab=history&history_range=30d&history_metric=declared_ixp_speed_mbps&history_entity_type=IXP&history_entity_key=%2010%20&history_from=2026-09-01&history_to=2026-12-01',
+    )
+    expect(parsed.invalidKeys).toEqual([])
+    expect(parsed.value).toMatchObject({
+      tab: 'history',
+      historyRange: '30d',
+      historyMetric: 'declared_ixp_speed_mbps',
+      historyEntityType: 'IXP',
+      historyEntityKey: '10',
+      historyFrom: '2026-09-01',
+      historyTo: '2026-12-01',
+    })
+
+    const value: NetworkSearch = {
+      ...emptyNetworkSearch(),
+      tab: 'history',
+      historyRange: '1y',
+      historyMetric: 'routes_active',
+      historyEntityType: 'SOURCE',
+      historyEntityKey: 'ROUTEVIEWS',
+      historyFrom: '2026-01-01',
+      historyTo: '2026-12-01',
+    }
+    const built = buildNetworkSearch(value)
+    expect(built).toBe(
+      'tab=history&history_range=1y&history_metric=routes_active&history_entity_type=SOURCE&history_entity_key=ROUTEVIEWS&history_from=2026-01-01&history_to=2026-12-01',
+    )
+    expect(parse(`?${built}`)).toEqual({ value, invalidKeys: [] })
+
+    for (const range of ['7d', '30d', '90d', '1y', '2y']) {
+      expect(parse(`?history_range=${range}`).value.historyRange).toBe(range)
+      expect(parse(`?history_range=${range}`).invalidKeys).toEqual([])
+    }
+    // Default range (90d) is omitted from the canonical URL.
+    expect(
+      buildNetworkSearch({ ...emptyNetworkSearch(), historyRange: '90d' }),
+    ).toBe('')
+    expect(
+      buildNetworkSearch({ ...emptyNetworkSearch(), historyRange: '2y' }),
+    ).toBe('history_range=2y')
+  })
+
+  it('rejects invalid history values and preserves unrelated search params', () => {
+    const parsed = parse(
+      '?tab=history&country=PL&history_range=10d&history_metric=BAD&history_entity_type=COVERAGE_UNIT&history_entity_key=bad%40key&history_from=2026-12-31&history_to=2026-01-01',
+    )
+    expect(parsed.value).toMatchObject({
+      tab: 'history',
+      country: 'PL',
+      historyRange: '90d',
+      historyMetric: null,
+      historyEntityType: null,
+      historyEntityKey: null,
+      historyFrom: null,
+      historyTo: null,
+    })
+    expect(parsed.invalidKeys).toEqual([
+      'history_range',
+      'history_metric',
+      'history_entity_type',
+      'history_entity_key',
+      'history_from',
+      'history_to',
+    ])
+
+    // Every trend metric and trend entity type is accepted.
+    for (const metric of [
+      'declared_ixp_speed_mbps',
+      'operational_ixp_speed_mbps',
+      'declared_ixp_port_count',
+      'routes_active',
+      'landings_active',
+      'landings_external',
+      'coverage_gigabit_pct',
+      'coverage_5g_pct',
+      'coverage_ftth_pct',
+      'country_bandwidth_mbps',
+      'country_bandwidth_bps_per_user',
+      'measured_median_download_mbps',
+      'measured_median_latency_ms',
+    ]) {
+      expect(parse(`?history_metric=${metric}`).value.historyMetric).toBe(metric)
+      expect(parse(`?history_metric=${metric}`).invalidKeys).toEqual([])
+    }
+    for (const entityType of [
+      'COUNTRY',
+      'CITY',
+      'IXP',
+      'ROUTE',
+      'SOURCE',
+      'COVERAGE',
+    ]) {
+      expect(parse(`?history_entity_type=${entityType}`).value.historyEntityType).toBe(
+        entityType,
+      )
+    }
+
+    // Key validation: 1..128 chars, no @ or control characters.
+    expect(parse(`?history_entity_key=${'k'.repeat(128)}`).value.historyEntityKey).toBe(
+      'k'.repeat(128),
+    )
+    expect(parse(`?history_entity_key=${'k'.repeat(129)}`).invalidKeys).toEqual([
+      'history_entity_key',
+    ])
+    expect(parse('?history_entity_key=bad%00key').invalidKeys).toEqual([
+      'history_entity_key',
+    ])
+    expect(parse('?history_entity_key=%20%20').invalidKeys).toEqual([
+      'history_entity_key',
+    ])
+    expect(parse('?history_entity_key=%40handle').invalidKeys).toEqual([
+      'history_entity_key',
+    ])
+    // Case-sensitive allowlists mirror the canonical API values.
+    expect(parse('?history_metric=ROUTES_ACTIVE').invalidKeys).toEqual([
+      'history_metric',
+    ])
+    expect(parse('?history_entity_type=ixp').invalidKeys).toEqual([
+      'history_entity_type',
+    ])
+
+    // 730-day dates are accepted; 731 days or calendar-invalid dates rejected.
+    expect(parse('?history_from=2024-12-14&history_to=2026-12-14').invalidKeys).toEqual(
+      [],
+    )
+    for (const query of [
+      'history_from=2024-12-13&history_to=2026-12-14',
+      'history_from=not-a-date',
+    ]) {
+      const invalid = parse(`?${query}`)
+      expect(invalid.invalidKeys.length, query).toBeGreaterThan(0)
+      expect(invalid.value.historyFrom, query).toBeNull()
+      expect(invalid.value.historyTo, query).toBeNull()
+    }
+    const badDay = parse('?history_from=2026-02-30&history_to=2026-03-01')
+    expect(badDay.invalidKeys).toEqual(['history_from'])
+    expect(badDay.value.historyFrom).toBeNull()
+    expect(badDay.value.historyTo).toBe('2026-03-01')
+    expect(isValidHistoryDateRange('2024-12-14', '2026-01-01')).toBe(true)
+    expect(isValidHistoryDateRange('2026-01-01', '2026-01-01')).toBe(true)
+    expect(
+      isValidHistoryDateRange('2026-01-02', '2026-01-01'),
+    ).toBe(false)
+
+    // Existing non-history search params survive history round-trips.
+    const combined = parse(
+      '?tab=history&country=PL&page=2&history_range=7d&history_metric=routes_active',
+    )
+    expect(combined.invalidKeys).toEqual([])
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        tab: 'history',
+        country: 'PL',
+        page: 2,
+        historyRange: '7d',
+        historyMetric: 'routes_active',
+      }),
+    ).toBe(
+      'tab=history&country=PL&page=2&history_range=7d&history_metric=routes_active',
+    )
+
+    // Building ignores invalid history values without leaking them into URLs.
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        tab: 'history',
+        historyRange: '10d' as NetworkSearch['historyRange'],
+        historyMetric: 'BOGUS' as NetworkSearch['historyMetric'],
+        historyEntityType: 'BOGUS' as NetworkSearch['historyEntityType'],
+        historyEntityKey: 'bad@key',
+        historyFrom: '2026-12-31',
+        historyTo: '2026-01-01',
+      }),
+    ).toBe('tab=history')
+  })
+
+  it('resolves history date ranges deterministically from range or custom dates', () => {
+    const now = new Date('2026-12-14T12:00:00Z')
+    expect(
+      resolveHistoryDateRange({ range: '90d', from: null, to: null, now }),
+    ).toEqual({ from: '2026-09-15', to: '2026-12-14', custom: false })
+    expect(
+      resolveHistoryDateRange({ range: '7d', from: null, to: null, now }),
+    ).toEqual({ from: '2026-12-07', to: '2026-12-14', custom: false })
+    expect(
+      resolveHistoryDateRange({ range: '30d', from: null, to: null, now }),
+    ).toEqual({ from: '2026-11-14', to: '2026-12-14', custom: false })
+    expect(
+      resolveHistoryDateRange({ range: '1y', from: null, to: null, now }),
+    ).toEqual({ from: '2025-12-14', to: '2026-12-14', custom: false })
+    expect(
+      resolveHistoryDateRange({ range: '2y', from: null, to: null, now }),
+    ).toEqual({ from: '2024-12-14', to: '2026-12-14', custom: false })
+
+    // Custom dates override the selected range; a missing bound falls back.
+    expect(
+      resolveHistoryDateRange({
+        range: '30d',
+        from: '2026-01-01',
+        to: '2026-06-30',
+        now,
+      }),
+    ).toEqual({ from: '2026-01-01', to: '2026-06-30', custom: true })
+    expect(
+      resolveHistoryDateRange({
+        range: '7d',
+        from: null,
+        to: '2026-03-10',
+        now,
+      }),
+    ).toEqual({ from: '2026-03-03', to: '2026-03-10', custom: true })
+    expect(
+      resolveHistoryDateRange({
+        range: '7d',
+        from: '2026-03-01',
+        to: null,
+        now,
+      }),
+    ).toEqual({ from: '2026-03-01', to: '2026-12-14', custom: true })
   })
 })

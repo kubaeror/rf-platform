@@ -27,6 +27,8 @@ import {
   makeAsnSummary,
   makeBackboneAnalytics,
   makeBandwidthAnalytics,
+  makeChangeEvent,
+  makeChangePage,
   makeCityConnectivity,
   makeCityDetail,
   makeCitySummary,
@@ -46,6 +48,10 @@ import {
   makeRoute,
   makeRouteDetail,
   makeRoutingAnalytics,
+  makeTrendSeries,
+  makeTrendsResponse,
+  makeWatchdogSummary,
+  makeWatchlistItem,
 } from './testFixtures'
 
 const requests = {
@@ -62,6 +68,8 @@ const requests = {
   coverage: [] as URL[],
   coveragePacks: [] as URL[],
   coverageAnalytics: [] as URL[],
+  historyTrends: [] as URL[],
+  historyChanges: [] as URL[],
 }
 
 function citiesHandler(
@@ -283,6 +291,40 @@ function coverageAnalyticsHandler() {
   })
 }
 
+function historyTrendsHandler() {
+  return http.get('/api/v1/analytics/network/trends', ({ request }) => {
+    requests.historyTrends.push(new URL(request.url))
+    return HttpResponse.json(
+      makeTrendsResponse({
+        metrics: [makeTrendSeries()],
+      }),
+    )
+  })
+}
+
+function historyChangesHandler() {
+  return http.get('/api/infra/v1/network/changes', ({ request }) => {
+    requests.historyChanges.push(new URL(request.url))
+    return HttpResponse.json(makeChangePage([makeChangeEvent()], 1, 0))
+  })
+}
+
+function historyWatchlistHandlers() {
+  return [
+    http.get('/api/v1/watchdogs', () =>
+      HttpResponse.json({
+        items: [makeWatchdogSummary()],
+        total: 1,
+        limit: 50,
+        offset: 0,
+      }),
+    ),
+    http.get('/api/infra/v1/network/watchlist', () =>
+      HttpResponse.json([makeWatchlistItem()]),
+    ),
+  ]
+}
+
 beforeAll(() => {
   Element.prototype.hasPointerCapture = () => false
   Element.prototype.setPointerCapture = () => {}
@@ -304,6 +346,8 @@ beforeEach(() => {
   requests.coverage.length = 0
   requests.coveragePacks.length = 0
   requests.coverageAnalytics.length = 0
+  requests.historyTrends.length = 0
+  requests.historyChanges.length = 0
   server.use(
     citiesHandler(),
     cityDetailHandler(),
@@ -323,6 +367,9 @@ beforeEach(() => {
     coverageHandler(),
     coveragePacksHandler(),
     coverageAnalyticsHandler(),
+    historyTrendsHandler(),
+    historyChangesHandler(),
+    ...historyWatchlistHandlers(),
     http.get('/api/infra/v1/network/cities/:id/connectivity', ({ params }) =>
       HttpResponse.json(
         makeCityConnectivity({ city_id: Number(params.id), routes: [] }),
@@ -768,6 +815,7 @@ describe('NetworkPage', () => {
       'Awarie i ruch',
       'Pokrycie',
       'Źródła',
+      'Historia i trendy',
     ])
 
     await user.click(screen.getByRole('tab', { name: 'Trasy' }))
@@ -1025,6 +1073,69 @@ describe('NetworkPage', () => {
     )
     expect(
       await screen.findByRole('heading', { name: 'Warszawa' }),
+    ).toBeInTheDocument()
+  })
+
+  it('opens the history deep link, applies URL-owned params and preserves them across tab switches', async () => {
+    const user = userEvent.setup()
+    const { router } = renderApp({
+      route:
+        '/network?tab=history&history_range=7d&history_metric=declared_ixp_speed_mbps&history_entity_type=IXP&history_entity_key=10',
+    })
+
+    expect(
+      await screen.findByRole('heading', {
+        level: 2,
+        name: 'Historia i trendy',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('tab', { name: 'Historia i trendy' }),
+    ).toHaveAttribute('aria-selected', 'true')
+    expectHeadingHierarchy()
+
+    await waitFor(() => expect(requests.historyTrends).toHaveLength(1))
+    const trends = requests.historyTrends[0]
+    expect(trends?.searchParams.get('metric')).toBe('declared_ixp_speed_mbps')
+    expect(trends?.searchParams.get('entity_type')).toBe('IXP')
+    expect(trends?.searchParams.get('entity_key')).toBe('10')
+    expect(trends?.searchParams.get('from')).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    expect(trends?.searchParams.get('to')).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+
+    await waitFor(() => expect(requests.historyChanges).toHaveLength(1))
+    const changes = requests.historyChanges[0]
+    expect(changes?.searchParams.get('from')).toBe(
+      trends?.searchParams.get('from'),
+    )
+    expect(changes?.searchParams.get('to')).toBe(trends?.searchParams.get('to'))
+    expect(changes?.searchParams.get('limit')).toBe('50')
+    expect(changes?.searchParams.get('offset')).toBe('0')
+
+    expect(await screen.findByRole('img', { name: /Deklarowana prędkość IXP/ })).toBeInTheDocument()
+    expect(
+      await screen.findByTestId('network-watchlist-count'),
+    ).toHaveTextContent('Aktywnych wpisów: 1 / 50')
+
+    await user.click(screen.getByRole('tab', { name: 'Miasta' }))
+    await waitFor(() =>
+      expect(
+        new URLSearchParams(router.state.location.search).get('tab'),
+      ).toBeNull(),
+    )
+    await user.click(screen.getByRole('tab', { name: 'Historia i trendy' }))
+    await waitFor(() => {
+      const params = new URLSearchParams(router.state.location.search)
+      expect(params.get('tab')).toBe('history')
+      expect(params.get('history_range')).toBe('7d')
+      expect(params.get('history_metric')).toBe('declared_ixp_speed_mbps')
+      expect(params.get('history_entity_type')).toBe('IXP')
+      expect(params.get('history_entity_key')).toBe('10')
+    })
+    expect(
+      await screen.findByRole('heading', {
+        level: 2,
+        name: 'Historia i trendy',
+      }),
     ).toBeInTheDocument()
   })
 })

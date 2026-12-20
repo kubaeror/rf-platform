@@ -1,13 +1,21 @@
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 
-import { apiFetch } from '@/lib/api'
+import { useWatchdogs } from '@/features/watchdogs/useWatchdogs'
+import { apiFetch, type ApiError } from '@/lib/api'
 import type {
   CityConnectivityResponse,
+  CreateNetworkWatchlistRequest,
   NetworkAnalyticsResponse,
   NetworkAsnDetail,
   NetworkAsnSummary,
   NetworkBackboneAnalyticsResponse,
   NetworkBandwidthAnalyticsResponse,
+  NetworkChangeEventPage,
   NetworkCityDetail,
   NetworkCoverageAnalyticsResponse,
   NetworkCoveragePackSummary,
@@ -26,6 +34,8 @@ import type {
   NetworkRoutingAnalyticsResponse,
   NetworkRoutingPage,
   NetworkSourcesResponse,
+  NetworkTrendsResponse,
+  NetworkWatchlistItem,
   Page,
 } from '@/types/api'
 
@@ -179,6 +189,25 @@ export interface NetworkCoverageAnalyticsParams {
   country?: string
   technology?: string
 }
+
+export interface NetworkChangesParams {
+  entity_type?: string
+  entity_key?: string
+  from?: string
+  to?: string
+  limit?: number
+  offset?: number
+}
+
+export interface NetworkTrendsParams {
+  metric?: string
+  entity_type?: string
+  entity_key?: string
+  from?: string
+  to?: string
+}
+
+export const NETWORK_WATCHLIST_QUERY_KEY = ['network', 'watchlist'] as const
 
 /** Network data sources and licence status from `/api/infra/v1/network/sources`. */
 export function useNetworkSources() {
@@ -490,4 +519,87 @@ export function useNetworkCoverageAnalytics(
       ),
     placeholderData: keepPreviousData,
   })
+}
+
+// ---------------------------------------------------------------------------
+// Wave 7: network history changes, trend series and user watchlist
+// ---------------------------------------------------------------------------
+
+/** Paginated source-gated network change events for an explicit date range. */
+export function useNetworkChanges(params: NetworkChangesParams = {}) {
+  return useQuery<NetworkChangeEventPage>({
+    queryKey: ['network', 'changes', params],
+    queryFn: ({ signal }) =>
+      apiFetch<NetworkChangeEventPage>('/api/infra/v1/network/changes', {
+        query: params,
+        signal,
+      }),
+    placeholderData: keepPreviousData,
+  })
+}
+
+/** Source-gated network trend series for an explicit date range. */
+export function useNetworkTrends(params: NetworkTrendsParams = {}) {
+  return useQuery<NetworkTrendsResponse>({
+    queryKey: ['analytics', 'network', 'trends', params],
+    queryFn: ({ signal }) =>
+      apiFetch<NetworkTrendsResponse>(
+        '/api/v1/analytics/network/trends',
+        { query: params, signal },
+      ),
+    placeholderData: keepPreviousData,
+  })
+}
+
+/** Active network watchlist entries owned by the current user. */
+export function useNetworkWatchlist() {
+  return useQuery<NetworkWatchlistItem[]>({
+    queryKey: NETWORK_WATCHLIST_QUERY_KEY,
+    queryFn: ({ signal }) =>
+      apiFetch<NetworkWatchlistItem[]>('/api/infra/v1/network/watchlist', {
+        signal,
+      }),
+  })
+}
+
+function useInvalidateNetworkWatchlist() {
+  const queryClient = useQueryClient()
+  return () => {
+    void queryClient.invalidateQueries({
+      queryKey: NETWORK_WATCHLIST_QUERY_KEY,
+    })
+  }
+}
+
+/** Create a network watchlist entry (CSRF header added by apiFetch). */
+export function useCreateNetworkWatchlist() {
+  const invalidate = useInvalidateNetworkWatchlist()
+  return useMutation<NetworkWatchlistItem, ApiError, CreateNetworkWatchlistRequest>({
+    mutationFn: (input) =>
+      apiFetch<NetworkWatchlistItem>('/api/infra/v1/network/watchlist', {
+        method: 'POST',
+        body: input,
+      }),
+    onSuccess: invalidate,
+  })
+}
+
+/** Soft-deactivate a network watchlist entry (CSRF via apiFetch). */
+export function useDeleteNetworkWatchlist() {
+  const invalidate = useInvalidateNetworkWatchlist()
+  return useMutation<void, ApiError, number>({
+    mutationFn: (id) =>
+      apiFetch<void>(`/api/infra/v1/network/watchlist/${id}`, {
+        method: 'DELETE',
+      }),
+    onSuccess: invalidate,
+  })
+}
+
+/**
+ * User notification channels usable by the network watchlist. Reuses the
+ * existing watchdogs query key/cache via the shared `useWatchdogs` hook.
+ */
+export function useNetworkWatchdogs() {
+  return useWatchdogs(false)
 }

@@ -1,4 +1,4 @@
-import { TRAFFIC_CLASS_LABELS } from './network'
+import { hasControlCharacters, TRAFFIC_CLASS_LABELS } from './network'
 
 export type NetworkTab =
   | 'cities'
@@ -13,6 +13,30 @@ export type NetworkTab =
   | 'outages'
   | 'coverage'
   | 'sources'
+  | 'history'
+
+export type HistoryRange = '7d' | '30d' | '90d' | '1y' | '2y'
+export type HistoryMetric =
+  | 'declared_ixp_speed_mbps'
+  | 'operational_ixp_speed_mbps'
+  | 'declared_ixp_port_count'
+  | 'routes_active'
+  | 'landings_active'
+  | 'landings_external'
+  | 'coverage_gigabit_pct'
+  | 'coverage_5g_pct'
+  | 'coverage_ftth_pct'
+  | 'country_bandwidth_mbps'
+  | 'country_bandwidth_bps_per_user'
+  | 'measured_median_download_mbps'
+  | 'measured_median_latency_ms'
+export type HistoryEntityType =
+  | 'COUNTRY'
+  | 'CITY'
+  | 'IXP'
+  | 'ROUTE'
+  | 'SOURCE'
+  | 'COVERAGE'
 
 export type RouteTypeFilter = 'TERRESTRIAL_FIBER' | 'SUBMARINE_CABLE'
 export type RouteStatusFilter =
@@ -103,6 +127,18 @@ export interface NetworkSearch {
   coverageMetric: CoverageMetricFilter | null
   coverageLevel: CoverageLevelFilter | null
   coveragePeriod: string | null
+  /**
+   * Canonical URL `history_range`/`history_metric`/`history_entity_type`/
+   * `history_entity_key`/`history_from`/`history_to` for the history tab.
+   * `history_range` defaults to `90d` (omitted when default); custom dates
+   * override the range selection.
+   */
+  historyRange: HistoryRange
+  historyMetric: HistoryMetric | null
+  historyEntityType: HistoryEntityType | null
+  historyEntityKey: string | null
+  historyFrom: string | null
+  historyTo: string | null
 }
 
 export interface NetworkSearchParseResult {
@@ -123,7 +159,54 @@ export const NETWORK_TABS: readonly NetworkTab[] = [
   'outages',
   'coverage',
   'sources',
+  'history',
 ]
+
+export const HISTORY_RANGES = [
+  '7d',
+  '30d',
+  '90d',
+  '1y',
+  '2y',
+] as const satisfies readonly HistoryRange[]
+
+export const DEFAULT_HISTORY_RANGE: HistoryRange = '90d'
+
+export const HISTORY_RANGE_DAYS: Readonly<Record<HistoryRange, number>> = {
+  '7d': 7,
+  '30d': 30,
+  '90d': 90,
+  '1y': 365,
+  '2y': 730,
+}
+
+export const HISTORY_METRICS = [
+  'declared_ixp_speed_mbps',
+  'operational_ixp_speed_mbps',
+  'declared_ixp_port_count',
+  'routes_active',
+  'landings_active',
+  'landings_external',
+  'coverage_gigabit_pct',
+  'coverage_5g_pct',
+  'coverage_ftth_pct',
+  'country_bandwidth_mbps',
+  'country_bandwidth_bps_per_user',
+  'measured_median_download_mbps',
+  'measured_median_latency_ms',
+] as const satisfies readonly HistoryMetric[]
+
+export const HISTORY_ENTITY_TYPES = [
+  'COUNTRY',
+  'CITY',
+  'IXP',
+  'ROUTE',
+  'SOURCE',
+  'COVERAGE',
+] as const satisfies readonly HistoryEntityType[]
+
+export const MAX_HISTORY_RANGE_DAYS = 730
+export const HISTORY_ENTITY_KEY_MAX_LENGTH = 128
 
 export const NETWORK_TYPES = [
   'DATACENTER',
@@ -249,6 +332,12 @@ export const NETWORK_SEARCH_PARAM_KEYS = [
   'coverage_metric',
   'coverage_level',
   'coverage_period',
+  'history_range',
+  'history_metric',
+  'history_entity_type',
+  'history_entity_key',
+  'history_from',
+  'history_to',
 ] as const
 
 const COUNTRY_CODE_PATTERN = /^[A-Z]{2}$/
@@ -619,6 +708,92 @@ export function isValidOutageDateRange(
   return true
 }
 
+function isValidHistoryEntityKey(value: string): boolean {
+  return (
+    value.length >= 1 &&
+    value.length <= HISTORY_ENTITY_KEY_MAX_LENGTH &&
+    !value.includes('@') &&
+    !hasControlCharacters(value)
+  )
+}
+
+/**
+ * Date-only range validation for history parameters mirroring the API:
+ * `from`/`to` are ISO calendar dates, `from <= to` and the span is at most
+ * 730 days (exact 730-day span accepted).
+ */
+export function isValidHistoryDateRange(
+  from: string | null,
+  to: string | null,
+): boolean {
+  const fromMs = from === null ? null : isoDateStartMs(from)
+  const toMs = to === null ? null : isoDateStartMs(to)
+  if (from !== null && fromMs === null) {
+    return false
+  }
+  if (to !== null && toMs === null) {
+    return false
+  }
+  if (fromMs !== null && toMs !== null) {
+    if (fromMs > toMs) {
+      return false
+    }
+    if (toMs - fromMs > MAX_HISTORY_RANGE_DAYS * DAY_MS) {
+      return false
+    }
+  }
+  return true
+}
+
+export interface HistoryDateRange {
+  from: string
+  to: string
+  custom: boolean
+}
+
+function formatUtcDate(date: Date): string {
+  return date.toISOString().slice(0, 10)
+}
+
+function shiftUtcDate(date: string, days: number): string {
+  const ms = isoDateStartMs(date)
+  if (ms === null) {
+    return date
+  }
+  return formatUtcDate(new Date(ms - days * DAY_MS))
+}
+
+/**
+ * Resolve the effective `from`/`to` dates for history requests. Range values
+ * are relative to the current UTC date (7/30/90/365/730 days back, inclusive
+ * of today). Explicit custom `from`/`to` values override the range; a missing
+ * custom bound falls back to today (for `to`) or to the range offset from the
+ * effective `to` (for `from`).
+ */
+export function resolveHistoryDateRange(options: {
+  range: HistoryRange
+  from: string | null
+  to: string | null
+  now?: Date
+}): HistoryDateRange {
+  const today = formatUtcDate(options.now ?? new Date())
+  const custom = options.from !== null || options.to !== null
+  if (!custom) {
+    return {
+      from: shiftUtcDate(today, HISTORY_RANGE_DAYS[options.range]),
+      to: today,
+      custom: false,
+    }
+  }
+  const to =
+    options.to !== null && isValidIsoDate(options.to) ? options.to : today
+  const from =
+    options.from !== null && isValidIsoDate(options.from)
+      ? options.from
+      : shiftUtcDate(to, HISTORY_RANGE_DAYS[options.range])
+  return { from, to, custom: true }
+}
+
 function parseIsoDateParam(
   params: URLSearchParams,
   key: string,
@@ -687,6 +862,12 @@ export function emptyNetworkSearch(): NetworkSearch {
     coverageMetric: null,
     coverageLevel: null,
     coveragePeriod: null,
+    historyRange: DEFAULT_HISTORY_RANGE,
+    historyMetric: null,
+    historyEntityType: null,
+    historyEntityKey: null,
+    historyFrom: null,
+    historyTo: null,
   }
 }
 
@@ -876,6 +1057,51 @@ export function parseNetworkSearch(
     invalid,
   )
 
+  let historyRange: HistoryRange = DEFAULT_HISTORY_RANGE
+  if (params.has('history_range')) {
+    const raw = (params.get('history_range') ?? '').trim()
+    if (isAllowed(HISTORY_RANGES, raw)) {
+      historyRange = raw as HistoryRange
+    } else {
+      invalid.add('history_range')
+    }
+  }
+
+  const historyMetric = parseAllowedParam(
+    params,
+    'history_metric',
+    HISTORY_METRICS,
+    invalid,
+  )
+  const historyEntityType = parseAllowedParam(
+    params,
+    'history_entity_type',
+    HISTORY_ENTITY_TYPES,
+    invalid,
+  )
+
+  let historyEntityKey: string | null = null
+  if (params.has('history_entity_key')) {
+    const raw = (params.get('history_entity_key') ?? '').trim()
+    if (isValidHistoryEntityKey(raw)) {
+      historyEntityKey = raw
+    } else {
+      invalid.add('history_entity_key')
+    }
+  }
+
+  let historyFrom = parseIsoDateParam(params, 'history_from', invalid)
+  let historyTo = parseIsoDateParam(params, 'history_to', invalid)
+  if (
+    (historyFrom !== null || historyTo !== null) &&
+    !isValidHistoryDateRange(historyFrom, historyTo)
+  ) {
+    invalid.add('history_from')
+    invalid.add('history_to')
+    historyFrom = null
+    historyTo = null
+  }
+
   let page = 1
   if (params.has('page')) {
     const raw = (params.get('page') ?? '').trim()
@@ -919,6 +1145,12 @@ export function parseNetworkSearch(
     coverageMetric,
     coverageLevel,
     coveragePeriod,
+    historyRange,
+    historyMetric,
+    historyEntityType,
+    historyEntityKey,
+    historyFrom,
+    historyTo,
   }
   if (trafficClass !== null) {
     value.traffic_class = trafficClass
@@ -1176,6 +1408,51 @@ export function buildNetworkSearch(value: NetworkSearch): string {
     const period = value.coveragePeriod.trim()
     if (isValidIsoDate(period)) {
       params.set('coverage_period', period)
+    }
+  }
+
+  if (
+    value.historyRange !== DEFAULT_HISTORY_RANGE &&
+    isAllowed(HISTORY_RANGES, value.historyRange)
+  ) {
+    params.set('history_range', value.historyRange)
+  }
+
+  if (
+    value.historyMetric !== null &&
+    isAllowed(HISTORY_METRICS, value.historyMetric)
+  ) {
+    params.set('history_metric', value.historyMetric)
+  }
+
+  if (
+    value.historyEntityType !== null &&
+    isAllowed(HISTORY_ENTITY_TYPES, value.historyEntityType)
+  ) {
+    params.set('history_entity_type', value.historyEntityType)
+  }
+
+  if (value.historyEntityKey !== null) {
+    const key = value.historyEntityKey.trim()
+    if (isValidHistoryEntityKey(key)) {
+      params.set('history_entity_key', key)
+    }
+  }
+
+  const historyFrom = value.historyFrom?.trim() ?? ''
+  const historyTo = value.historyTo?.trim() ?? ''
+  if (
+    isValidHistoryDateRange(
+      historyFrom === '' ? null : historyFrom,
+      historyTo === '' ? null : historyTo,
+    ) &&
+    (historyFrom !== '' || historyTo !== '')
+  ) {
+    if (historyFrom !== '') {
+      params.set('history_from', historyFrom)
+    }
+    if (historyTo !== '') {
+      params.set('history_to', historyTo)
     }
   }
 

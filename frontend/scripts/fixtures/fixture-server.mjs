@@ -968,6 +968,21 @@ function resetWatchdogFixtureState() {
     ...fixtures.watchdogs.map((watchdog) => ({ ...watchdog })),
   )
 }
+const networkWatchlistInitial = () =>
+  fixtures.networkWatchlist.map((item) => ({ ...item }))
+let networkWatchlistState = networkWatchlistInitial()
+let networkWatchlistSequence = Math.max(
+  0,
+  ...networkWatchlistState.map((item) => Number(item.id) || 0),
+)
+
+function resetNetworkWatchlistFixtureState() {
+  networkWatchlistState = networkWatchlistInitial()
+  networkWatchlistSequence = Math.max(
+    0,
+    ...networkWatchlistState.map((item) => Number(item.id) || 0),
+  )
+}
 let feedTokenState = null
 let feedTokenSequence = 0
 const pushSubscriptionState = []
@@ -2261,6 +2276,228 @@ function fixtureIxpSamplesForRange(samples, range) {
     if (range.to !== null && start > range.to) return false
     return true
   })
+}
+
+const HISTORY_AS_OF_MESSAGE =
+  'as_of is not supported for history data; use from and to'
+const FIXTURE_HISTORY_NOTICE =
+  'Historia to snapshoty zagregowanych danych źródłowych — brak danych nie oznacza braku zmian; bieżące widoki pozostają current-only.'
+const FIXTURE_COVERAGE_MEDIAN_NOTICE =
+  'Metryki pokrycia (coverage_*_pct) to mediana udziału jednostek LAU (COVERAGE_PCT, percent_median_units) bez ważenia liczbą lokali — brak danych nie oznacza braku pokrycia.'
+const HISTORY_MAX_RANGE_DAYS = 730
+const HISTORY_MAX_TREND_SERIES = 20
+const HISTORY_MAX_TREND_POINTS = 730
+const NETWORK_WATCHLIST_LIMIT = 50
+const CHANGE_ENTITY_TYPE_VALUES = [
+  'ROUTE',
+  'LANDING',
+  'FACILITY',
+  'IXP',
+  'MEMBER',
+  'CITY',
+  'OPERATOR',
+  'COVERAGE_UNIT',
+  'ASN',
+]
+const TREND_ENTITY_TYPE_VALUES = [
+  'COUNTRY',
+  'CITY',
+  'IXP',
+  'ROUTE',
+  'SOURCE',
+  'COVERAGE',
+]
+const TREND_METRIC_VALUES = [
+  'declared_ixp_speed_mbps',
+  'operational_ixp_speed_mbps',
+  'declared_ixp_port_count',
+  'routes_active',
+  'landings_active',
+  'landings_external',
+  'coverage_gigabit_pct',
+  'coverage_5g_pct',
+  'coverage_ftth_pct',
+  'country_bandwidth_mbps',
+  'country_bandwidth_bps_per_user',
+  'measured_median_download_mbps',
+  'measured_median_latency_ms',
+]
+const WATCHLIST_ENTITY_TYPE_VALUES = [
+  'CITY',
+  'COUNTRY',
+  'IXP',
+  'ROUTE',
+  'SOURCE',
+  'ASN',
+]
+const WATCHLIST_CHANGE_FILTER_VALUES = [
+  'ANY',
+  'ROUTE_CHANGED',
+  'CAPACITY_CHANGED',
+  'COVERAGE_CHANGED',
+  'OUTAGE',
+  'FRESHNESS_STALE',
+]
+
+function hasControlOrAt(value) {
+  return value.includes('@') || /[\u0000-\u001f\u007f]/.test(value)
+}
+
+function requireFixtureAuth(request, response) {
+  const user = authUserFromRequest(request)
+  if (!user) {
+    sendError(response, 401, 'unauthorized', 'authentication required')
+    return null
+  }
+  return user
+}
+
+function hasValidFixtureCsrf(request) {
+  const cookies = parseCookies(request.headers.cookie)
+  const rawHeader = request.headers['x-csrf-token']
+  const header = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader
+  return (
+    typeof header === 'string' &&
+    header.trim() !== '' &&
+    cookies.rf_csrf === header
+  )
+}
+
+function fixtureHistorySourceGated(sourceKey) {
+  const source = fixtures.networkSources.find((item) => item.key === sourceKey)
+  if (!source) {
+    return false
+  }
+  if (!source.enabled || source.license_status !== 'approved') {
+    return false
+  }
+  if (source.consent_required) {
+    return Boolean(
+      source.consent_reference &&
+        String(source.consent_reference).trim() !== '' &&
+        source.consent_date,
+    )
+  }
+  return true
+}
+
+function parseHistoryRange(url) {
+  const rawFrom = normalizedParam(url, 'from')
+  const rawTo = normalizedParam(url, 'to')
+  const defaultTo = Date.parse(fixtures.FIXTURE_NOW)
+  let to = defaultTo
+  if (rawTo !== null) {
+    const parsedTo = parseFixtureTimestamp(rawTo, true)
+    if (parsedTo === null) {
+      return { error: 'to must be an ISO-8601 date or RFC3339 timestamp' }
+    }
+    to = parsedTo
+  }
+  let from = to - 90 * FIXTURE_DAY_MS
+  if (rawFrom !== null) {
+    const parsedFrom = parseFixtureTimestamp(rawFrom, false)
+    if (parsedFrom === null) {
+      return { error: 'from must be an ISO-8601 date or RFC3339 timestamp' }
+    }
+    from = parsedFrom
+  }
+  if (from > to) {
+    return { error: 'from must be on or before to' }
+  }
+  if (to - from > HISTORY_MAX_RANGE_DAYS * FIXTURE_DAY_MS) {
+    return { error: 'date range must not exceed 730 days' }
+  }
+  return {
+    fromDate: new Date(from).toISOString().slice(0, 10),
+    toDate: new Date(to).toISOString().slice(0, 10),
+  }
+}
+
+function parseHistoryEntityKey(url) {
+  if (!url.searchParams.has('entity_key')) {
+    return { value: null }
+  }
+  const trimmed = (url.searchParams.get('entity_key') ?? '').trim()
+  if (trimmed === '') {
+    return { value: null }
+  }
+  if (trimmed.length > 128 || hasControlOrAt(trimmed)) {
+    return {
+      error:
+        'entity_key must be 1 to 128 characters without control characters or @',
+    }
+  }
+  return { value: trimmed }
+}
+
+function parseHistoryEnum(url, name, allowed, uppercase) {
+  const raw = normalizedParam(url, name)
+  if (raw === null) {
+    return { value: null }
+  }
+  const canonical = uppercase ? raw.toUpperCase() : raw.toLowerCase()
+  if (!allowed.includes(canonical)) {
+    return { error: `${name} must be one of ${allowed.join(', ')}` }
+  }
+  return { value: canonical }
+}
+
+function parseHistoryLimitOffset(url) {
+  const rawLimit = normalizedParam(url, 'limit')
+  let limit = 50
+  if (rawLimit !== null) {
+    const parsed = parseFixtureIntegerParam(rawLimit, {
+      min: 1,
+      max: 200,
+      label: 'limit',
+    })
+    if (parsed.error) {
+      return { error: parsed.error }
+    }
+    limit = parsed.value
+  }
+  const rawOffset = normalizedParam(url, 'offset')
+  let offset = 0
+  if (rawOffset !== null) {
+    if (!/^\d+$/.test(rawOffset)) {
+      return { error: 'offset must be a non-negative integer' }
+    }
+    const parsed = Number(rawOffset)
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      return { error: 'offset must be a non-negative integer' }
+    }
+    offset = parsed
+  }
+  return { limit, offset }
+}
+
+function mapNetworkChangeEvent(event) {
+  return {
+    id: event.id,
+    entity_type: event.entity_type,
+    entity_id: event.entity_id,
+    entity_key: event.entity_key ?? null,
+    source_key: event.source_key,
+    change_kind: event.change_kind,
+    changed_fields: [...(event.changed_fields ?? [])],
+    before: event.before ?? {},
+    after: event.after ?? {},
+    snapshot_date: event.snapshot_date,
+    created_at: event.created_at,
+  }
+}
+
+function mapNetworkWatchlistItem(item) {
+  return {
+    id: item.id,
+    watchdog_id: item.watchdog_id,
+    entity_type: item.entity_type,
+    entity_key: item.entity_key,
+    change_filter: item.change_filter,
+    active: item.active,
+    created_at: item.created_at,
+    updated_at: item.updated_at,
+  }
 }
 
 async function handleApi(request, response, url) {
@@ -5284,6 +5521,354 @@ async function handleApi(request, response, url) {
     return
   }
 
+  // --- Network history, trends and watchlist --------------------------------
+  if (path === '/api/infra/v1/network/changes' && method === 'GET') {
+    if (!requireFixtureAuth(request, response)) {
+      return
+    }
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', HISTORY_AS_OF_MESSAGE)
+      return
+    }
+    const entityType = parseHistoryEnum(
+      url,
+      'entity_type',
+      CHANGE_ENTITY_TYPE_VALUES,
+      true,
+    )
+    if (entityType.error) {
+      sendError(response, 400, 'bad_request', entityType.error)
+      return
+    }
+    const entityKey = parseHistoryEntityKey(url)
+    if (entityKey.error) {
+      sendError(response, 400, 'bad_request', entityKey.error)
+      return
+    }
+    const range = parseHistoryRange(url)
+    if (range.error) {
+      sendError(response, 400, 'bad_request', range.error)
+      return
+    }
+    const page = parseHistoryLimitOffset(url)
+    if (page.error) {
+      sendError(response, 400, 'bad_request', page.error)
+      return
+    }
+    const items = fixtures.networkChanges
+      .filter(
+        (event) =>
+          fixtureHistorySourceGated(event.source_key) &&
+          event.snapshot_date >= range.fromDate &&
+          event.snapshot_date <= range.toDate &&
+          (entityType.value === null ||
+            event.entity_type === entityType.value) &&
+          (entityKey.value === null || event.entity_key === entityKey.value),
+      )
+      .sort((left, right) => {
+        const byDate = right.snapshot_date.localeCompare(left.snapshot_date)
+        if (byDate !== 0) return byDate
+        const byCreated = right.created_at.localeCompare(left.created_at)
+        if (byCreated !== 0) return byCreated
+        return right.id - left.id
+      })
+      .map(mapNetworkChangeEvent)
+    sendJson(response, {
+      items: items.slice(page.offset, page.offset + page.limit),
+      total: items.length,
+      limit: page.limit,
+      offset: page.offset,
+    })
+    return
+  }
+
+  if (path === '/api/v1/analytics/network/trends' && method === 'GET') {
+    if (!requireFixtureAuth(request, response)) {
+      return
+    }
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', HISTORY_AS_OF_MESSAGE)
+      return
+    }
+    const metric = parseHistoryEnum(
+      url,
+      'metric',
+      TREND_METRIC_VALUES,
+      false,
+    )
+    if (metric.error) {
+      sendError(response, 400, 'bad_request', metric.error)
+      return
+    }
+    const entityType = parseHistoryEnum(
+      url,
+      'entity_type',
+      TREND_ENTITY_TYPE_VALUES,
+      true,
+    )
+    if (entityType.error) {
+      sendError(response, 400, 'bad_request', entityType.error)
+      return
+    }
+    const entityKey = parseHistoryEntityKey(url)
+    if (entityKey.error) {
+      sendError(response, 400, 'bad_request', entityKey.error)
+      return
+    }
+    const range = parseHistoryRange(url)
+    if (range.error) {
+      sendError(response, 400, 'bad_request', range.error)
+      return
+    }
+    const compare = (left, right) => (left < right ? -1 : left > right ? 1 : 0)
+    const series = fixtures.networkTrends
+      .filter(
+        (entry) =>
+          fixtureHistorySourceGated(entry.source_key) &&
+          (metric.value === null || entry.metric === metric.value) &&
+          (entityType.value === null ||
+            entry.entity_type === entityType.value) &&
+          (entityKey.value === null || entry.entity_key === entityKey.value),
+      )
+      .map((entry) => ({
+        metric: entry.metric,
+        entity_type: entry.entity_type,
+        entity_key: entry.entity_key,
+        unit: entry.unit,
+        points: entry.points
+          .filter(
+            (point) =>
+              Number.isFinite(point.value) &&
+              point.period_date >= range.fromDate &&
+              point.period_date <= range.toDate,
+          )
+          .slice()
+          .sort((left, right) =>
+            left.period_date.localeCompare(right.period_date),
+          )
+          .slice(-HISTORY_MAX_TREND_POINTS),
+      }))
+      .filter((entry) => entry.points.length > 0)
+      .sort(
+        (left, right) =>
+          compare(left.metric, right.metric) ||
+          compare(left.entity_type, right.entity_type) ||
+          compare(left.entity_key, right.entity_key) ||
+          compare(left.unit, right.unit),
+      )
+      .slice(0, HISTORY_MAX_TREND_SERIES)
+    const anyActiveTrendSource = fixtures.networkTrends.some(
+      (entry) =>
+        fixtureHistorySourceGated(entry.source_key) &&
+        entry.points.length > 0,
+    )
+    const notices = [FIXTURE_HISTORY_NOTICE]
+    if (
+      series.some(
+        (entry) =>
+          entry.unit === 'percent_median_units' &&
+          entry.metric.startsWith('coverage_'),
+      )
+    ) {
+      notices.push(FIXTURE_COVERAGE_MEDIAN_NOTICE)
+    }
+    sendJson(response, {
+      generated_at: fixtures.FIXTURE_NOW,
+      from: range.fromDate,
+      to: range.toDate,
+      metrics: series,
+      available: series.length > 0,
+      gated: !anyActiveTrendSource,
+      notices,
+    })
+    return
+  }
+
+  if (
+    path === '/api/infra/v1/network/watchlist' &&
+    (method === 'GET' || method === 'POST')
+  ) {
+    if (!requireFixtureAuth(request, response)) {
+      return
+    }
+    if (method === 'GET') {
+      const items = networkWatchlistState
+        .filter((item) => item.active)
+        .sort(
+          (left, right) =>
+            left.created_at.localeCompare(right.created_at) ||
+            left.id - right.id,
+        )
+        .map(mapNetworkWatchlistItem)
+      sendJson(response, items)
+      return
+    }
+
+    if (!hasValidFixtureCsrf(request)) {
+      sendError(response, 403, 'forbidden', 'CSRF token missing or invalid')
+      return
+    }
+    let body = {}
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      sendError(response, 400, 'bad_request', 'invalid JSON body')
+      return
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      sendError(response, 400, 'bad_request', 'invalid JSON body')
+      return
+    }
+    const rawWatchdogId =
+      typeof body.watchdog_id === 'string' ? body.watchdog_id.trim() : ''
+    if (!rawWatchdogId) {
+      sendError(response, 400, 'bad_request', 'watchdog_id is required')
+      return
+    }
+    const rawEntityType =
+      typeof body.entity_type === 'string'
+        ? body.entity_type.trim()
+        : ''
+    const entityType = rawEntityType.toUpperCase()
+    if (
+      rawEntityType === '' ||
+      !WATCHLIST_ENTITY_TYPE_VALUES.includes(entityType)
+    ) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        `entity_type must be one of ${WATCHLIST_ENTITY_TYPE_VALUES.join(', ')}`,
+      )
+      return
+    }
+    if (typeof body.entity_key !== 'string') {
+      sendError(response, 400, 'bad_request', 'entity_key is required')
+      return
+    }
+    const entityKey = body.entity_key.trim()
+    if (
+      entityKey.length < 1 ||
+      entityKey.length > 128 ||
+      hasControlOrAt(entityKey)
+    ) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'entity_key must be 1 to 128 characters without control characters or @',
+      )
+      return
+    }
+    const rawChangeFilter =
+      typeof body.change_filter === 'string'
+        ? body.change_filter.trim()
+        : ''
+    const changeFilter = rawChangeFilter.toUpperCase()
+    if (
+      rawChangeFilter === '' ||
+      !WATCHLIST_CHANGE_FILTER_VALUES.includes(changeFilter)
+    ) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        `change_filter must be one of ${WATCHLIST_CHANGE_FILTER_VALUES.join(', ')}`,
+      )
+      return
+    }
+    const watchdog = watchdogState.find(
+      (item) => item.id === rawWatchdogId,
+    )
+    if (!watchdog) {
+      sendError(response, 404, 'not_found', 'watchdog not found')
+      return
+    }
+    const activeItems = networkWatchlistState.filter((item) => item.active)
+    const duplicate = activeItems.find(
+      (item) =>
+        item.watchdog_id === rawWatchdogId &&
+        item.entity_type === entityType &&
+        item.entity_key === entityKey &&
+        item.change_filter === changeFilter,
+    )
+    if (duplicate) {
+      sendError(response, 409, 'conflict', 'watchlist entry already exists')
+      return
+    }
+    if (activeItems.length >= NETWORK_WATCHLIST_LIMIT) {
+      sendError(
+        response,
+        409,
+        'conflict',
+        `watchlist limit of ${NETWORK_WATCHLIST_LIMIT} active entries reached`,
+      )
+      return
+    }
+    const inactive = networkWatchlistState.find(
+      (item) =>
+        !item.active &&
+        item.watchdog_id === rawWatchdogId &&
+        item.entity_type === entityType &&
+        item.entity_key === entityKey &&
+        item.change_filter === changeFilter,
+    )
+    let saved
+    if (inactive) {
+      inactive.active = true
+      inactive.updated_at = fixtures.FIXTURE_NOW
+      saved = inactive
+    } else {
+      networkWatchlistSequence += 1
+      saved = {
+        id: networkWatchlistSequence,
+        watchdog_id: rawWatchdogId,
+        entity_type: entityType,
+        entity_key: entityKey,
+        change_filter: changeFilter,
+        active: true,
+        created_at: fixtures.FIXTURE_NOW,
+        updated_at: fixtures.FIXTURE_NOW,
+      }
+      networkWatchlistState.push(saved)
+    }
+    sendJson(response, mapNetworkWatchlistItem(saved), 201)
+    return
+  }
+
+  const networkWatchlistDeleteMatch =
+    /^\/api\/infra\/v1\/network\/watchlist\/([^/]+)$/.exec(path)
+  if (networkWatchlistDeleteMatch && method === 'DELETE') {
+    if (!requireFixtureAuth(request, response)) {
+      return
+    }
+    if (!hasValidFixtureCsrf(request)) {
+      sendError(response, 403, 'forbidden', 'CSRF token missing or invalid')
+      return
+    }
+    const rawId = decodeURIComponent(networkWatchlistDeleteMatch[1])
+    if (!/^\d+$/.test(rawId)) {
+      sendError(response, 400, 'bad_request', 'watchlist id must be positive')
+      return
+    }
+    const id = Number(rawId)
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      sendError(response, 400, 'bad_request', 'watchlist id must be positive')
+      return
+    }
+    const item = networkWatchlistState.find(
+      (entry) => entry.id === id && entry.active,
+    )
+    if (!item) {
+      sendError(response, 404, 'not_found', 'watchlist entry not found')
+      return
+    }
+    item.active = false
+    item.updated_at = fixtures.FIXTURE_NOW
+    sendNoContent(response)
+    return
+  }
+
   // --- Admin --------------------------------------------------------------
   if (path === '/api/v1/admin/flags' && method === 'GET') {
     const flags = [...flagState].sort((left, right) =>
@@ -5931,6 +6516,15 @@ const server = createServer(async (request, response) => {
 
   if (pathname === '/__fixtures/watchdogs/reset' && request.method === 'POST') {
     resetWatchdogFixtureState()
+    sendNoContent(response)
+    return
+  }
+
+  if (
+    pathname === '/__fixtures/network-watchlist/reset' &&
+    request.method === 'POST'
+  ) {
+    resetNetworkWatchlistFixtureState()
     sendNoContent(response)
     return
   }

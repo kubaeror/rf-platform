@@ -2026,3 +2026,236 @@ test.describe('network facility detail and energy context', () => {
     issues.expectClean()
   })
 })
+
+test.describe('network history, trends and watchlist', () => {
+  test('history tab renders capped SVG charts with details table, changes and range-driven requests', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    const trendRequests: string[] = []
+
+    page.on('request', (request) => {
+      if (request.url().includes('/api/v1/analytics/network/trends')) {
+        trendRequests.push(request.url())
+      }
+    })
+
+    await gotoFixture(page, '/network?tab=history')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+
+    await expect(
+      page.getByRole('tab', { name: 'Historia i trendy', exact: true }),
+    ).toHaveAttribute('aria-selected', 'true')
+    await expect(
+      page.getByRole('heading', {
+        level: 2,
+        name: 'Historia i trendy',
+        exact: true,
+      }),
+    ).toBeVisible()
+    await expect(page.getByTestId('network-history-notice')).toContainText(
+      'Historia to snapshoty zagregowanych danych źródłowych — brak danych nie oznacza braku zmian; bieżące widoki pozostają current-only.',
+    )
+    await expect(
+      page.getByTestId('network-history-attribution'),
+    ).toContainText('Źródła historii: PeeringDB')
+
+    const charts = page.locator('figure[data-testid="trend-chart"]')
+    await expect(charts).toHaveCount(5)
+    await expect(page.getByTestId('network-history-more-series')).toContainText(
+      'Wyświetlono pierwsze 5 z 11 serii',
+    )
+
+    const firstChart = charts.first()
+    const chartSvg = firstChart.locator('svg[role="img"]')
+    await expect(chartSvg).toBeVisible()
+    await expect(chartSvg).toHaveAttribute('aria-label', /—/)
+    const details = firstChart.locator('details')
+    await details.locator('summary').click()
+    await expect(details.getByRole('table')).toBeVisible()
+    await expect(details.locator('[data-testid="trend-chart-row"]').first()).toBeVisible()
+
+    const changeRows = page.getByTestId('network-history-change-row')
+    await expect(changeRows).toHaveCount(7)
+    const updatedRoute = changeRows
+      .filter({ hasText: 'Zaktualizowano' })
+      .filter({ hasText: 'Trasa' })
+      .first()
+    await expect(updatedRoute).toContainText('32')
+    await expect(updatedRoute).toContainText('capacity_gbps, fiber_pairs')
+    await expect(
+      changeRows.filter({ hasText: 'Wyłączono' }).first(),
+    ).toContainText('32')
+    await expect(
+      changeRows.filter({ hasText: 'Utworzono' }).first(),
+    ).toContainText('Jednostka pokrycia')
+    await expect(
+      changeRows.filter({ hasText: 'Ponownie aktywowano' }).first(),
+    ).toContainText('ASN')
+
+    // Safe before/after summary is disclosed and never leaks raw/PII keys.
+    await updatedRoute.getByText('Pokaż szczegóły').click()
+    await expect(updatedRoute.locator('details')).toContainText(
+      'capacity_gbps: 800',
+    )
+    await expect(updatedRoute.locator('details')).not.toContainText(
+      'raw@example.test',
+    )
+
+    await expect
+      .poll(
+        () =>
+          new URL(trendRequests.at(-1) ?? 'http://x').searchParams.get('from'),
+      )
+      .toBe('2026-09-15')
+    expect(searchParam(page, 'history_range')).toBeNull()
+
+    await page.getByRole('radio', { name: '30 dni', exact: true }).click()
+    await expect
+      .poll(() => searchParam(page, 'history_range'))
+      .toBe('30d')
+    await expect
+      .poll(
+        () =>
+          new URL(trendRequests.at(-1) ?? 'http://x').searchParams.get('from'),
+      )
+      .toBe('2026-11-14')
+    await expect(page.getByTestId('network-history-effective-range')).toContainText(
+      'Okres: 14.11.2026 – 14.12.2026',
+    )
+
+    await selectOption(
+      page,
+      'Metryka trendu',
+      'Deklarowana prędkość IXP (Gb/s)',
+    )
+    await expect
+      .poll(() => searchParam(page, 'history_metric'))
+      .toBe('declared_ixp_speed_mbps')
+    await expect
+      .poll(
+        () =>
+          new URL(trendRequests.at(-1) ?? 'http://x').searchParams.get('metric'),
+      )
+      .toBe('declared_ixp_speed_mbps')
+    await expect(charts).toHaveCount(1)
+    await expect(
+      page.getByRole('img', { name: /Deklarowana prędkość IXP \(Gb\/s\)/ }),
+    ).toHaveAttribute('aria-label', /140 Gb\/s/)
+
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
+  test('adds and deletes a network watchlist entry with a synthetic watchdog channel', async ({
+    page,
+    request,
+  }) => {
+    await request.post('/__fixtures/network-watchlist/reset')
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?tab=history')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+
+    const panel = page.getByTestId('network-watchlist')
+    await expect(panel).toBeVisible()
+    await expect(panel.getByTestId('network-watchlist-count')).toHaveText(
+      'Aktywnych wpisów: 1 / 50',
+    )
+    const rows = panel.getByTestId('network-watchlist-row')
+    await expect(rows).toHaveCount(1)
+    await expect(rows.first()).toContainText('Watchdog Warszawa (Discord)')
+    await expect(rows.first()).toContainText('Kraj')
+    await expect(rows.first()).toContainText('PL')
+    await expect(rows.first()).toContainText('Dowolna zmiana')
+
+    await selectOption(page, 'Typ encji watchlisty', 'Trasa')
+    await expect(panel.getByText(/Identyfikator trasy/)).toBeVisible()
+    await page.getByLabel('Klucz encji watchlisty').fill('32')
+    await selectOption(page, 'Filtr zmian watchlisty', 'Zmiana trasy')
+    await panel.getByRole('button', { name: 'Dodaj do watchlisty' }).click()
+
+    await expect(panel.getByText('Dodano wpis do watchlisty.')).toBeVisible()
+    await expect(rows).toHaveCount(2)
+    await expect(panel.getByTestId('network-watchlist-count')).toHaveText(
+      'Aktywnych wpisów: 2 / 50',
+    )
+    const addedRow = rows
+      .filter({ hasText: 'Trasa' })
+      .filter({ hasText: 'Zmiana trasy' })
+    await expect(addedRow).toContainText('32')
+    await expect(addedRow).toContainText('Watchdog Warszawa (Discord)')
+
+    await addedRow
+      .getByRole('button', { name: /Usuń wpis watchlisty: Trasa 32/ })
+      .click()
+    await expect(panel.getByText('Usunięto wpis z watchlisty.')).toBeVisible()
+    await expect(rows).toHaveCount(1)
+    await expect(panel.getByTestId('network-watchlist-count')).toHaveText(
+      'Aktywnych wpisów: 1 / 50',
+    )
+    await expect(
+      panel.getByRole('button', { name: /Usuń wpis watchlisty: Trasa 32/ }),
+    ).toHaveCount(0)
+
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
+  test('shows gated trend state and the exact no-channel message when watchdogs are absent', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await page.route('**/api/v1/analytics/network/trends*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          generated_at: '2026-12-14T12:00:00Z',
+          from: '2026-09-15',
+          to: '2026-12-14',
+          metrics: [],
+          available: false,
+          gated: true,
+          notices: [
+            'Historia to snapshoty zagregowanych danych źródłowych — brak danych nie oznacza braku zmian; bieżące widoki pozostają current-only.',
+          ],
+        }),
+      }),
+    )
+    await page.route(/\/api\/v1\/watchdogs(?:\?.*)?$/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ items: [], total: 0, limit: 50, offset: 0 }),
+      }),
+    )
+
+    await gotoFixture(page, '/network?tab=history')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+
+    await expect(page.getByText('Dane historii są niedostępne')).toBeVisible()
+    await expect(
+      page.getByText(
+        'Źródła historii są wyłączone lub oczekują na weryfikację licencji — trendy i zmiany nie są wyświetlane.',
+      ),
+    ).toBeVisible()
+    await expect(page.locator('figure[data-testid="trend-chart"]')).toHaveCount(0)
+    await expect(
+      page.getByText('Brak kanału powiadomień — dodaj w Watchdogach'),
+    ).toBeVisible()
+    await expect(
+      page.getByRole('link', { name: 'Przejdź do Watchdogów' }),
+    ).toHaveAttribute('href', '/watchdogs')
+
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+})

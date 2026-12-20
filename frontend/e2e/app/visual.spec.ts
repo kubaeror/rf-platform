@@ -141,6 +141,18 @@ test.describe('visual baselines', () => {
     issues.expectClean()
   })
 
+  test('network history tab baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/network?tab=history')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(page.locator('figure[data-testid="trend-chart"]')).toHaveCount(5)
+    await expect(page.getByTestId('network-history-change-row')).toHaveCount(7)
+    await expect(page.getByTestId('network-watchlist-row')).toHaveCount(1)
+    await capture(page, 'network-history')
+    issues.expectClean()
+  })
+
   test('map route layers baseline', async ({ page }) => {
     await prepareFixturePage(page, { auth: true })
     const issues = watchPageIssues(page)

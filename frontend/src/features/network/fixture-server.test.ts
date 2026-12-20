@@ -1912,3 +1912,654 @@ describe('fixture server country coverage endpoints', () => {
     }
   })
 })
+
+interface FixtureCallOptions {
+  method?: string
+  cookie?: string | null
+  csrf?: string | null
+  csrfCookie?: string | null
+  body?: unknown
+}
+
+interface FixtureCallResponse {
+  status: number
+  headers: Record<string, string | string[] | undefined>
+  body: Record<string, unknown> | unknown[] | null
+}
+
+function fixtureCall(
+  port: number,
+  path: string,
+  options: FixtureCallOptions = {},
+): Promise<FixtureCallResponse> {
+  const method = options.method ?? 'GET'
+  const headers: Record<string, string> = { Accept: 'application/json' }
+  const cookies: string[] = []
+  if (options.cookie !== null) {
+    cookies.push(options.cookie ?? 'rf_fixture_auth=admin')
+  }
+  if (options.csrf !== null && options.csrf !== undefined) {
+    cookies.push(`rf_csrf=${options.csrfCookie ?? options.csrf}`)
+    headers['X-CSRF-Token'] = options.csrf
+  }
+  if (cookies.length > 0) {
+    headers.Cookie = cookies.join('; ')
+  }
+  let payload: string | undefined
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json'
+    payload = JSON.stringify(options.body)
+  }
+
+  return new Promise((resolveRequest, reject) => {
+    const request = httpRequest(
+      {
+        host: '127.0.0.1',
+        port,
+        method,
+        path,
+        headers,
+      },
+      (response) => {
+        let raw = ''
+        response.setEncoding('utf8')
+        response.on('data', (chunk) => {
+          raw += chunk
+        })
+        response.on('end', () => {
+          let parsed: Record<string, unknown> | unknown[] | null = null
+          if (raw) {
+            try {
+              parsed = JSON.parse(raw) as Record<string, unknown> | unknown[]
+            } catch {
+              parsed = { raw }
+            }
+          }
+          resolveRequest({
+            status: response.statusCode ?? 0,
+            headers: response.headers,
+            body: parsed,
+          })
+        })
+      },
+    )
+    request.on('error', reject)
+    if (payload !== undefined) {
+      request.write(payload)
+    }
+    request.end()
+  })
+}
+
+const HISTORY_AS_OF_MESSAGE =
+  'as_of is not supported for history data; use from and to'
+const FIXTURE_HISTORY_NOTICE =
+  'Historia to snapshoty zagregowanych danych źródłowych — brak danych nie oznacza braku zmian; bieżące widoki pozostają current-only.'
+const FIXTURE_COVERAGE_MEDIAN_NOTICE =
+  'Metryki pokrycia (coverage_*_pct) to mediana udziału jednostek LAU (COVERAGE_PCT, percent_median_units) bez ważenia liczbą lokali — brak danych nie oznacza braku pokrycia.'
+
+describe('fixture server network history, trends and watchlist endpoints', () => {
+  let port = 0
+  let child: ChildProcess | null = null
+
+  beforeAll(async () => {
+    port = await getFreePort()
+    child = spawn(process.execPath, [FIXTURE_SERVER, '--port', String(port)], {
+      stdio: 'ignore',
+    })
+    await waitForHealth(port)
+  }, 15_000)
+
+  afterAll(async () => {
+    if (!child || child.exitCode !== null) {
+      return
+    }
+    const exited = new Promise<void>((resolveExit) => {
+      child?.once('exit', () => resolveExit())
+    })
+    child.kill('SIGTERM')
+    await exited
+  })
+
+  it('requires auth and serves source-gated history changes with filters and pagination', async () => {
+    const anonymous = await fixtureCall(port, '/api/infra/v1/network/changes', {
+      cookie: null,
+    })
+    expect(anonymous.status).toBe(401)
+    expect((anonymous.body as Record<string, unknown>).error).toMatchObject({
+      code: 'unauthorized',
+    })
+
+    const response = await fixtureCall(port, '/api/infra/v1/network/changes')
+    expect(response.status).toBe(200)
+    expect(response.headers['cache-control']).toBe('no-store')
+    const body = response.body as Record<string, unknown>
+    expect(body).toMatchObject({ total: 7, limit: 50, offset: 0 })
+    const items = body.items as Array<Record<string, unknown>>
+    expect(items).toHaveLength(7)
+    expect(items.map((item) => item.snapshot_date)).toEqual([
+      '2026-12-12',
+      '2026-12-11',
+      '2026-12-10',
+      '2026-12-08',
+      '2026-12-05',
+      '2026-12-01',
+      '2026-11-20',
+    ])
+    expect(new Set(items.map((item) => item.change_kind))).toEqual(
+      new Set(['CREATED', 'UPDATED', 'DEACTIVATED', 'REACTIVATED']),
+    )
+    // Pending and disabled source rows are hidden by source gating.
+    expect(JSON.stringify(items)).not.toContain('FUTURE_SOURCE')
+    expect(JSON.stringify(items)).not.toContain('IT_AGCOM_COVERAGE')
+    expect(collectForbiddenKeys(items)).toEqual([])
+    const route = items.find(
+      (item) => item.entity_type === 'ROUTE' && item.entity_key === '32',
+    )
+    expect(route).toMatchObject({
+      source_key: 'OSM',
+      change_kind: 'UPDATED',
+      changed_fields: ['capacity_gbps', 'fiber_pairs'],
+    })
+    expect(route?.before).toEqual({
+      capacity_gbps: 800,
+      fiber_pairs: 12,
+      active: true,
+    })
+
+    const filtered = await fixtureCall(
+      port,
+      '/api/infra/v1/network/changes?entity_type=%20route%20&entity_key=%2032%20',
+    )
+    expect(filtered.status).toBe(200)
+    expect(filtered.body).toMatchObject({ total: 2, limit: 50, offset: 0 })
+    expect(
+      (filtered.body as { items: Array<Record<string, unknown>> }).items.map(
+        (item) => item.change_kind,
+      ),
+    ).toEqual(['UPDATED', 'DEACTIVATED'])
+
+    const paged = await fixtureCall(
+      port,
+      '/api/infra/v1/network/changes?limit=2&offset=1',
+    )
+    expect(paged.status).toBe(200)
+    expect(paged.body).toMatchObject({ total: 7, limit: 2, offset: 1 })
+    expect(
+      (paged.body as { items: Array<Record<string, unknown>> }).items.map(
+        (item) => item.id,
+      ),
+    ).toEqual([7, 1])
+
+    const wider = await fixtureCall(
+      port,
+      '/api/infra/v1/network/changes?from=2025-12-14&to=2026-12-14',
+    )
+    expect(wider.status).toBe(200)
+    expect(wider.body).toMatchObject({ total: 8 })
+    expect(
+      (wider.body as { items: Array<Record<string, unknown>> }).items.some(
+        (item) => item.id === 8 && item.change_kind === 'CREATED',
+      ),
+    ).toBe(true)
+
+    const beyond = await fixtureCall(
+      port,
+      '/api/infra/v1/network/changes?offset=100',
+    )
+    expect(beyond.status).toBe(200)
+    expect(beyond.body).toMatchObject({ items: [], total: 7, offset: 100 })
+
+    for (const query of [
+      'entity_type=BOGUS',
+      'entity_key=bad%40key',
+      'limit=0',
+      'limit=201',
+      'offset=-1',
+      'from=2026-12-31&to=2026-01-01',
+      'from=2024-12-13&to=2026-12-14',
+      'from=not-a-date',
+    ]) {
+      const invalid = await fixtureCall(
+        port,
+        `/api/infra/v1/network/changes?${query}`,
+      )
+      expect(invalid.status, query).toBe(400)
+      expect(
+        (invalid.body as { error: { code: string } }).error.code,
+        query,
+      ).toBe('bad_request')
+    }
+
+    const asOf = await fixtureCall(
+      port,
+      '/api/infra/v1/network/changes?as_of=2026-01-01',
+    )
+    expect(asOf.status).toBe(400)
+    expect(asOf.headers['cache-control']).toBe('no-store')
+    expect(
+      (asOf.body as { error: { code: string; message: string } }).error,
+    ).toEqual({ code: 'bad_request', message: HISTORY_AS_OF_MESSAGE })
+  })
+
+  it('serves validated trend series with units, notices and source gating', async () => {
+    const anonymous = await fixtureCall(
+      port,
+      '/api/v1/analytics/network/trends',
+      { cookie: null },
+    )
+    expect(anonymous.status).toBe(401)
+
+    const response = await fixtureCall(port, '/api/v1/analytics/network/trends')
+    expect(response.status).toBe(200)
+    expect(response.headers['cache-control']).toBe('no-store')
+    const body = response.body as Record<string, unknown>
+    expect(body).toMatchObject({
+      generated_at: '2026-12-14T12:00:00Z',
+      from: '2026-09-15',
+      to: '2026-12-14',
+      available: true,
+      gated: false,
+    })
+    const notices = body.notices as string[]
+    expect(notices).toContain(FIXTURE_HISTORY_NOTICE)
+    expect(notices).toContain(FIXTURE_COVERAGE_MEDIAN_NOTICE)
+    const series = body.metrics as Array<Record<string, unknown>>
+    expect(series.length).toBeLessThanOrEqual(20)
+    expect(series.map((item) => item.metric)).toEqual([
+      'coverage_5g_pct',
+      'coverage_ftth_pct',
+      'coverage_gigabit_pct',
+      'declared_ixp_port_count',
+      'declared_ixp_speed_mbps',
+      'landings_active',
+      'landings_external',
+      'measured_median_download_mbps',
+      'measured_median_latency_ms',
+      'operational_ixp_speed_mbps',
+      'routes_active',
+    ])
+    for (const entry of series) {
+      expect(Object.keys(entry).sort()).toEqual([
+        'entity_key',
+        'entity_type',
+        'metric',
+        'points',
+        'unit',
+      ])
+      const points = entry.points as Array<Record<string, unknown>>
+      expect(points.length).toBeGreaterThan(0)
+      expect(points.length).toBeLessThanOrEqual(730)
+      expect(Object.keys(points[0]!).sort()).toEqual(['period_date', 'value'])
+      const dates = points.map((point) => String(point.period_date))
+      expect([...dates].sort()).toEqual(dates)
+      expect(dates.every((date) => date >= '2026-09-15' && date <= '2026-12-14')).toBe(
+        true,
+      )
+    }
+    // Pending-source series are hidden.
+    expect(JSON.stringify(body)).not.toContain('RIPE_RIS')
+    expect(JSON.stringify(body)).not.toContain('FUTURE_SOURCE')
+
+    const filtered = await fixtureCall(
+      port,
+      '/api/v1/analytics/network/trends?metric=declared_ixp_speed_mbps&entity_type=ixp&entity_key=10',
+    )
+    expect(filtered.status).toBe(200)
+    const filteredBody = filtered.body as Record<string, unknown>
+    expect(filteredBody.metrics).toEqual([
+      {
+        metric: 'declared_ixp_speed_mbps',
+        entity_type: 'IXP',
+        entity_key: '10',
+        unit: 'Mbps',
+        points: [
+          { period_date: '2026-10-01', value: 120000 },
+          { period_date: '2026-11-01', value: 130000 },
+          { period_date: '2026-12-01', value: 140000 },
+        ],
+      },
+    ])
+    expect(filteredBody.notices).toEqual([FIXTURE_HISTORY_NOTICE])
+
+    const annual = await fixtureCall(
+      port,
+      '/api/v1/analytics/network/trends?metric=country_bandwidth_mbps&from=2025-12-14&to=2026-12-14',
+    )
+    expect(annual.status).toBe(200)
+    expect(
+      (annual.body as { metrics: Array<Record<string, unknown>> }).metrics,
+    ).toEqual([
+      {
+        metric: 'country_bandwidth_mbps',
+        entity_type: 'COUNTRY',
+        entity_key: 'PL',
+        unit: 'Mbps',
+        points: [{ period_date: '2026-01-01', value: 920000 }],
+      },
+    ])
+
+    const latency = await fixtureCall(
+      port,
+      '/api/v1/analytics/network/trends?metric=measured_median_latency_ms&entity_type=COUNTRY&entity_key=PL',
+    )
+    expect(latency.status).toBe(200)
+    expect(
+      (latency.body as { metrics: Array<Record<string, unknown>> }).metrics[0],
+    ).toMatchObject({ unit: 'ms', entity_key: 'PL' })
+
+    const empty = await fixtureCall(
+      port,
+      '/api/v1/analytics/network/trends?entity_key=UNKNOWN',
+    )
+    expect(empty.status).toBe(200)
+    expect(empty.body).toMatchObject({
+      metrics: [],
+      available: false,
+      gated: false,
+      notices: [FIXTURE_HISTORY_NOTICE],
+    })
+
+    const pendingOnly = await fixtureCall(
+      port,
+      '/api/v1/analytics/network/trends?metric=routes_active&entity_type=SOURCE&entity_key=RIPE_RIS',
+    )
+    expect(pendingOnly.status).toBe(200)
+    expect(pendingOnly.body).toMatchObject({
+      metrics: [],
+      available: false,
+      gated: false,
+    })
+
+    for (const query of [
+      'metric=BOGUS',
+      'entity_type=ASN',
+      'entity_key=bad%40key',
+      'from=2026-12-31&to=2026-01-01',
+      'from=2024-12-13&to=2026-12-14',
+    ]) {
+      const invalid = await fixtureCall(
+        port,
+        `/api/v1/analytics/network/trends?${query}`,
+      )
+      expect(invalid.status, query).toBe(400)
+    }
+
+    const asOf = await fixtureCall(
+      port,
+      '/api/v1/analytics/network/trends?as_of=2026-01-01',
+    )
+    expect(asOf.status).toBe(400)
+    expect(
+      (asOf.body as { error: { code: string; message: string } }).error,
+    ).toEqual({ code: 'bad_request', message: HISTORY_AS_OF_MESSAGE })
+  })
+
+  it('serves owner-scoped watchlist CRUD with CSRF, validation and limits', async () => {
+    const reset = await fixtureCall(port, '/__fixtures/network-watchlist/reset', {
+      method: 'POST',
+      cookie: null,
+    })
+    expect(reset.status).toBe(204)
+
+    const anonymous = await fixtureCall(
+      port,
+      '/api/infra/v1/network/watchlist',
+      { cookie: null },
+    )
+    expect(anonymous.status).toBe(401)
+
+    const initial = await fixtureCall(port, '/api/infra/v1/network/watchlist')
+    expect(initial.status).toBe(200)
+    expect(initial.headers['cache-control']).toBe('no-store')
+    expect(Array.isArray(initial.body)).toBe(true)
+    const initialItems = initial.body as Array<Record<string, unknown>>
+    expect(initialItems).toHaveLength(1)
+    expect(initialItems[0]).toMatchObject({
+      id: 1,
+      watchdog_id: 'watchdog-1',
+      entity_type: 'COUNTRY',
+      entity_key: 'PL',
+      change_filter: 'ANY',
+      active: true,
+    })
+    expect(Object.keys(initialItems[0]!).sort()).toEqual([
+      'active',
+      'change_filter',
+      'created_at',
+      'entity_key',
+      'entity_type',
+      'id',
+      'updated_at',
+      'watchdog_id',
+    ])
+
+    const missingCsrf = await fixtureCall(
+      port,
+      '/api/infra/v1/network/watchlist',
+      {
+        method: 'POST',
+        csrf: null,
+        body: {
+          watchdog_id: 'watchdog-1',
+          entity_type: 'ROUTE',
+          entity_key: '32',
+          change_filter: 'ROUTE_CHANGED',
+        },
+      },
+    )
+    expect(missingCsrf.status).toBe(403)
+    expect(
+      (missingCsrf.body as { error: { code: string } }).error.code,
+    ).toBe('forbidden')
+
+    const wrongCsrf = await fixtureCall(
+      port,
+      '/api/infra/v1/network/watchlist',
+      {
+        method: 'POST',
+        csrf: 'wrong-csrf',
+        csrfCookie: 'fixture-csrf',
+        body: {
+          watchdog_id: 'watchdog-1',
+          entity_type: 'ROUTE',
+          entity_key: '32',
+          change_filter: 'ROUTE_CHANGED',
+        },
+      },
+    )
+    expect(wrongCsrf.status).toBe(403)
+
+    const created = await fixtureCall(port, '/api/infra/v1/network/watchlist', {
+      method: 'POST',
+      csrf: 'fixture-csrf',
+      body: {
+        watchdog_id: 'watchdog-1',
+        entity_type: ' route ',
+        entity_key: ' 32 ',
+        change_filter: 'route_changed',
+      },
+    })
+    expect(created.status).toBe(201)
+    const createdItem = created.body as Record<string, unknown>
+    expect(createdItem).toMatchObject({
+      watchdog_id: 'watchdog-1',
+      entity_type: 'ROUTE',
+      entity_key: '32',
+      change_filter: 'ROUTE_CHANGED',
+      active: true,
+    })
+    expect(typeof createdItem.id).toBe('number')
+
+    const duplicate = await fixtureCall(
+      port,
+      '/api/infra/v1/network/watchlist',
+      {
+        method: 'POST',
+        csrf: 'fixture-csrf',
+        body: {
+          watchdog_id: 'watchdog-1',
+          entity_type: 'ROUTE',
+          entity_key: '32',
+          change_filter: 'ROUTE_CHANGED',
+        },
+      },
+    )
+    expect(duplicate.status).toBe(409)
+    expect(
+      (duplicate.body as { error: { code: string } }).error.code,
+    ).toBe('conflict')
+
+    const foreign = await fixtureCall(
+      port,
+      '/api/infra/v1/network/watchlist',
+      {
+        method: 'POST',
+        csrf: 'fixture-csrf',
+        body: {
+          watchdog_id: 'watchdog-missing',
+          entity_type: 'ROUTE',
+          entity_key: '32',
+          change_filter: 'ROUTE_CHANGED',
+        },
+      },
+    )
+    expect(foreign.status).toBe(404)
+    expect((foreign.body as { error: { code: string } }).error.code).toBe(
+      'not_found',
+    )
+
+    for (const body of [
+      {
+        watchdog_id: 'watchdog-1',
+        entity_type: 'BOGUS',
+        entity_key: '32',
+        change_filter: 'ROUTE_CHANGED',
+      },
+      {
+        watchdog_id: 'watchdog-1',
+        entity_type: 'ROUTE',
+        entity_key: 'bad@key',
+        change_filter: 'ROUTE_CHANGED',
+      },
+      {
+        watchdog_id: 'watchdog-1',
+        entity_type: 'ROUTE',
+        entity_key: '32',
+        change_filter: 'BOGUS',
+      },
+      {
+        watchdog_id: '',
+        entity_type: 'ROUTE',
+        entity_key: '32',
+        change_filter: 'ANY',
+      },
+    ]) {
+      const invalid = await fixtureCall(
+        port,
+        '/api/infra/v1/network/watchlist',
+        { method: 'POST', csrf: 'fixture-csrf', body },
+      )
+      expect(invalid.status).toBe(400)
+      expect(
+        (invalid.body as { error: { code: string } }).error.code,
+      ).toBe('bad_request')
+    }
+
+    const afterCreate = await fixtureCall(
+      port,
+      '/api/infra/v1/network/watchlist',
+    )
+    expect(afterCreate.body as Array<Record<string, unknown>>).toHaveLength(2)
+
+    const deleteMissingCsrf = await fixtureCall(
+      port,
+      `/api/infra/v1/network/watchlist/${String(createdItem.id)}`,
+      { method: 'DELETE', csrf: null },
+    )
+    expect(deleteMissingCsrf.status).toBe(403)
+
+    const deleteBadId = await fixtureCall(
+      port,
+      '/api/infra/v1/network/watchlist/0',
+      { method: 'DELETE', csrf: 'fixture-csrf' },
+    )
+    expect(deleteBadId.status).toBe(400)
+    const deleteNonNumeric = await fixtureCall(
+      port,
+      '/api/infra/v1/network/watchlist/abc',
+      { method: 'DELETE', csrf: 'fixture-csrf' },
+    )
+    expect(deleteNonNumeric.status).toBe(400)
+    const deleteUnknown = await fixtureCall(
+      port,
+      '/api/infra/v1/network/watchlist/9999',
+      { method: 'DELETE', csrf: 'fixture-csrf' },
+    )
+    expect(deleteUnknown.status).toBe(404)
+
+    const deleted = await fixtureCall(
+      port,
+      `/api/infra/v1/network/watchlist/${String(createdItem.id)}`,
+      { method: 'DELETE', csrf: 'fixture-csrf' },
+    )
+    expect(deleted.status).toBe(204)
+    expect(deleted.body).toBeNull()
+    const deletedAgain = await fixtureCall(
+      port,
+      `/api/infra/v1/network/watchlist/${String(createdItem.id)}`,
+      { method: 'DELETE', csrf: 'fixture-csrf' },
+    )
+    expect(deletedAgain.status).toBe(404)
+
+    const afterDelete = await fixtureCall(
+      port,
+      '/api/infra/v1/network/watchlist',
+    )
+    expect(afterDelete.body as Array<Record<string, unknown>>).toHaveLength(1)
+
+    // 49 more unique active entries reach the 50-entry cap; the next is 409.
+    for (let index = 0; index < 49; index += 1) {
+      const seeded = await fixtureCall(
+        port,
+        '/api/infra/v1/network/watchlist',
+        {
+          method: 'POST',
+          csrf: 'fixture-csrf',
+          body: {
+            watchdog_id: 'watchdog-1',
+            entity_type: 'ROUTE',
+            entity_key: String(1000 + index),
+            change_filter: 'ANY',
+          },
+        },
+      )
+      expect(seeded.status, String(index)).toBe(201)
+    }
+    const overLimit = await fixtureCall(
+      port,
+      '/api/infra/v1/network/watchlist',
+      {
+        method: 'POST',
+        csrf: 'fixture-csrf',
+        body: {
+          watchdog_id: 'watchdog-1',
+          entity_type: 'ROUTE',
+          entity_key: '2000',
+          change_filter: 'ANY',
+        },
+      },
+    )
+    expect(overLimit.status).toBe(409)
+    expect((overLimit.body as { error: { code: string } }).error.code).toBe(
+      'conflict',
+    )
+
+    const resetAfter = await fixtureCall(
+      port,
+      '/__fixtures/network-watchlist/reset',
+      { method: 'POST', cookie: null },
+    )
+    expect(resetAfter.status).toBe(204)
+  })
+})
