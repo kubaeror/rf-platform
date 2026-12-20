@@ -15,7 +15,7 @@
 # Used when the host has no psql client or its psql is older than PostgreSQL 15
 # (which lacks \getenv); same digest as the production PostGIS image and the
 # backup image's Docker fallback.
-RF_BACKUP_STATUS_PG_IMAGE="${RF_BACKUP_STATUS_PG_IMAGE:-postgis/postgis:18-3.7@sha256:57e61cca60b05756e56da5979c23f8360c13d3eb18d1cfbd9e44c467c5926c87}"
+RF_BACKUP_STATUS_PG_IMAGE="${RF_BACKUP_STATUS_PG_IMAGE:-postgis/postgis:18-3.7@sha256:7ef5be7f9886f2e5d47862ab9beb1f69e773e72d0148efaf77354784ed532142}"
 
 # `\getenv` was added in PostgreSQL 15. An older host psql would silently
 # ignore it and insert empty variables, so use the host client only when its

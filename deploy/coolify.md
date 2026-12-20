@@ -11,8 +11,8 @@ frontend.
 
 | Resource | Coolify type | Image / source | Purpose |
 | --- | --- | --- | --- |
-| PostGIS | Database (PostgreSQL) | `postgis/postgis:18-3.7@sha256:57e61cca60b05756e56da5979c23f8360c13d3eb18d1cfbd9e44c467c5926c87` | System of record for all station data. |
-| Redis | Database (Redis) | `redis:8.10.2-alpine@sha256:9f8d2d789b9a1d1e3f283f979aa9cbf393373806472e1ccd460e2f9c869b833b` | Cache and ephemeral coordination only. |
+| PostGIS | Database (PostgreSQL) | `postgis/postgis:18-3.7@sha256:7ef5be7f9886f2e5d47862ab9beb1f69e773e72d0148efaf77354784ed532142` | System of record for all station data. |
+| Redis | Database (Redis) | `redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2` | Cache and ephemeral coordination only. |
 | SeaweedFS | One-click service | SeaweedFS | S3-compatible storage for raw snapshots and manual imports. |
 | Migration job | Docker image application (one-off) | `ghcr.io/kubaeror/rf-platform/migrate:sha-<commit>` | Runs `sqlx migrate run` with the owner role. Rerun `scripts/bootstrap-db-roles.sh` separately after a migration that adds relations for the least-privilege service roles; the migration entrypoint does not run the bootstrap. |
 | API | Docker image application | `ghcr.io/kubaeror/rf-platform/api:sha-<commit>` | Axum HTTP API on port 8080. |
@@ -1710,7 +1710,7 @@ and SeaweedFS compaction.
 
 ## 1. PostGIS
 
-- **Image:** `postgis/postgis:18-3.7@sha256:57e61cca60b05756e56da5979c23f8360c13d3eb18d1cfbd9e44c467c5926c87`
+- **Image:** `postgis/postgis:18-3.7@sha256:7ef5be7f9886f2e5d47862ab9beb1f69e773e72d0148efaf77354784ed532142`
 - **Environment:**
   - `POSTGRES_USER` — owner and migration role, for example `rf_owner`. The
     official image creates this role as a cluster superuser, which the
@@ -1820,7 +1820,7 @@ checks.
 
 ## 2. Redis
 
-- **Image:** `redis:8.10.2-alpine@sha256:9f8d2d789b9a1d1e3f283f979aa9cbf393373806472e1ccd460e2f9c869b833b`
+- **Image:** `redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2`
 - **Purpose:** cache only. No station data, sessions of record, or queues that
   must survive a restart.
 - **Persistence:** no volume is required.
