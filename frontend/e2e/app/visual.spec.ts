@@ -106,6 +106,17 @@ test.describe('visual baselines', () => {
     issues.expectClean()
   })
 
+  test('network outages tab baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/network?tab=outages')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(page.getByTestId('network-outage-row')).toHaveCount(3)
+    await expect(page.getByTestId('network-metric-row')).toHaveCount(6)
+    await capture(page, 'network-outages')
+    issues.expectClean()
+  })
+
   test('map route layers baseline', async ({ page }) => {
     await prepareFixturePage(page, { auth: true })
     const issues = watchPageIssues(page)

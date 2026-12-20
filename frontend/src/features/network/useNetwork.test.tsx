@@ -16,8 +16,11 @@ import {
   useNetworkCities,
   useNetworkCity,
   useNetworkFacilities,
+  useNetworkIxpTraffic,
   useNetworkIxps,
   useNetworkLandings,
+  useNetworkOutageAnalytics,
+  useNetworkOutages,
   useNetworkPeering,
   useNetworkPrefixes,
   useNetworkRoute,
@@ -37,7 +40,10 @@ import {
   makeCitySummary,
   makeFacility,
   makeIxp,
+  makeIxpTrafficResponse,
   makeLanding,
+  makeOutageAnalytics,
+  makeOutageEvent,
   makePage,
   makePeeringEdge,
   makePrefix,
@@ -742,6 +748,217 @@ describe('network query hooks', () => {
     await waitFor(() => expect(observedSignal).toBeDefined())
     unmount()
     await waitFor(() => expect(observedSignal?.aborted).toBe(true))
+  })
+
+  it('fetches outages, outage analytics and IXP traffic with exact keys and params', async () => {
+    const client = createClient()
+    const outageRequests: URL[] = []
+    const analyticsRequests: URL[] = []
+    const trafficRequests: URL[] = []
+    server.use(
+      http.get('/api/infra/v1/network/outages', ({ request }) => {
+        outageRequests.push(new URL(request.url))
+        return HttpResponse.json(makePage([makeOutageEvent()]))
+      }),
+      http.get('/api/v1/analytics/network/outages', ({ request }) => {
+        analyticsRequests.push(new URL(request.url))
+        return HttpResponse.json(makeOutageAnalytics())
+      }),
+      http.get('/api/v1/analytics/network/ixp-traffic', ({ request }) => {
+        trafficRequests.push(new URL(request.url))
+        return HttpResponse.json(makeIxpTrafficResponse())
+      }),
+    )
+    const outagesParams = {
+      country: 'PL',
+      asn: 64500,
+      scope: 'ASN',
+      from: '2026-12-01',
+      to: '2026-12-31',
+      limit: 50,
+      offset: 0,
+    }
+    const analyticsParams = {
+      country: 'PL',
+      from: '2026-12-01',
+      to: '2026-12-31',
+    }
+    const trafficParams = {
+      ixp_id: 200,
+      from: '2026-12-01',
+      to: '2026-12-31',
+      limit: 50,
+    }
+
+    const outagesHook = renderHook(() => useNetworkOutages(outagesParams), {
+      wrapper: wrapperFor(client),
+    })
+    const analyticsHook = renderHook(
+      () => useNetworkOutageAnalytics(analyticsParams),
+      { wrapper: wrapperFor(client) },
+    )
+    const trafficHook = renderHook(
+      () => useNetworkIxpTraffic(trafficParams),
+      { wrapper: wrapperFor(client) },
+    )
+
+    await waitFor(() =>
+      expect(outagesHook.result.current.data?.items[0]?.id).toBe(901),
+    )
+    await waitFor(() =>
+      expect(analyticsHook.result.current.data?.totals.outages).toBe(3),
+    )
+    await waitFor(() =>
+      expect(trafficHook.result.current.data?.samples).toHaveLength(2),
+    )
+
+    const outageUrl = outageRequests[0]
+    expect(outageUrl?.searchParams.get('country')).toBe('PL')
+    expect(outageUrl?.searchParams.get('asn')).toBe('64500')
+    expect(outageUrl?.searchParams.get('scope')).toBe('ASN')
+    expect(outageUrl?.searchParams.get('from')).toBe('2026-12-01')
+    expect(outageUrl?.searchParams.get('to')).toBe('2026-12-31')
+    expect(outageUrl?.searchParams.get('limit')).toBe('50')
+    expect(outageUrl?.searchParams.get('offset')).toBe('0')
+    const analyticsUrl = analyticsRequests[0]
+    expect(analyticsUrl?.searchParams.get('country')).toBe('PL')
+    expect(analyticsUrl?.searchParams.get('from')).toBe('2026-12-01')
+    expect(analyticsUrl?.searchParams.get('to')).toBe('2026-12-31')
+    expect(analyticsUrl?.searchParams.get('asn')).toBeNull()
+    const trafficUrl = trafficRequests[0]
+    expect(trafficUrl?.searchParams.get('ixp_id')).toBe('200')
+    expect(trafficUrl?.searchParams.get('from')).toBe('2026-12-01')
+    expect(trafficUrl?.searchParams.get('to')).toBe('2026-12-31')
+    expect(trafficUrl?.searchParams.get('limit')).toBe('50')
+    expect(
+      client.getQueryCache().find({
+        queryKey: ['network', 'outages', outagesParams],
+      }),
+    ).toBeDefined()
+    expect(
+      client.getQueryCache().find({
+        queryKey: ['analytics', 'network', 'outages', analyticsParams],
+      }),
+    ).toBeDefined()
+    expect(
+      client.getQueryCache().find({
+        queryKey: ['analytics', 'network', 'ixp-traffic', trafficParams],
+      }),
+    ).toBeDefined()
+  })
+
+  it('keeps previous outage and IXP traffic data while filters change', async () => {
+    const client = createClient()
+    let releaseSecond: (() => void) | undefined
+    const second = new Promise<void>((resolve) => {
+      releaseSecond = resolve
+    })
+    server.use(
+      http.get('/api/infra/v1/network/outages', async ({ request }) => {
+        const url = new URL(request.url)
+        if (url.searchParams.get('country') === 'DE') {
+          await second
+        }
+        return HttpResponse.json({
+          ...makePage([
+            makeOutageEvent({
+              id: url.searchParams.get('country') === 'DE' ? 2 : 1,
+              country_code: url.searchParams.get('country') ?? 'PL',
+            }),
+          ]),
+        })
+      }),
+      http.get('/api/v1/analytics/network/ixp-traffic', async ({ request }) => {
+        const url = new URL(request.url)
+        if (url.searchParams.get('from') === '2026-12-02') {
+          await second
+        }
+        return HttpResponse.json(
+          makeIxpTrafficResponse({
+            samples: makeIxpTrafficResponse().samples.slice(
+              0,
+              url.searchParams.get('from') === '2026-12-02' ? 1 : 2,
+            ),
+          }),
+        )
+      }),
+    )
+    const outagesHook = renderHook(({ value }) => useNetworkOutages(value), {
+      initialProps: { value: { country: 'PL' } },
+      wrapper: wrapperFor(client),
+    })
+    const trafficHook = renderHook(({ value }) => useNetworkIxpTraffic(value), {
+      initialProps: { value: { from: '2026-12-01' } },
+      wrapper: wrapperFor(client),
+    })
+    await waitFor(() =>
+      expect(outagesHook.result.current.data?.items[0]?.id).toBe(1),
+    )
+    await waitFor(() =>
+      expect(trafficHook.result.current.data?.samples).toHaveLength(2),
+    )
+    outagesHook.rerender({ value: { country: 'DE' } })
+    trafficHook.rerender({ value: { from: '2026-12-02' } })
+    await waitFor(() =>
+      expect(outagesHook.result.current.isPlaceholderData).toBe(true),
+    )
+    await waitFor(() =>
+      expect(trafficHook.result.current.isPlaceholderData).toBe(true),
+    )
+    expect(outagesHook.result.current.data?.items[0]?.id).toBe(1)
+    expect(trafficHook.result.current.data?.samples).toHaveLength(2)
+    releaseSecond?.()
+    await waitFor(() =>
+      expect(outagesHook.result.current.data?.items[0]?.id).toBe(2),
+    )
+    await waitFor(() =>
+      expect(trafficHook.result.current.data?.samples).toHaveLength(1),
+    )
+  })
+
+  it('propagates AbortSignal for outage analytics and traffic queries', async () => {
+    const client = createClient()
+    const signals: AbortSignal[] = []
+    server.use(
+      http.get('/api/v1/analytics/network/outages', async ({ request }) => {
+        signals.push(request.signal)
+        await new Promise<void>((resolve) => {
+          if (request.signal.aborted) {
+            resolve()
+            return
+          }
+          request.signal.addEventListener('abort', () => resolve(), {
+            once: true,
+          })
+        })
+        return HttpResponse.json(makeOutageAnalytics())
+      }),
+      http.get('/api/v1/analytics/network/ixp-traffic', async ({ request }) => {
+        signals.push(request.signal)
+        await new Promise<void>((resolve) => {
+          if (request.signal.aborted) {
+            resolve()
+            return
+          }
+          request.signal.addEventListener('abort', () => resolve(), {
+            once: true,
+          })
+        })
+        return HttpResponse.json(makeIxpTrafficResponse())
+      }),
+    )
+    const analyticsHook = renderHook(() => useNetworkOutageAnalytics({}), {
+      wrapper: wrapperFor(client),
+    })
+    const trafficHook = renderHook(() => useNetworkIxpTraffic({}), {
+      wrapper: wrapperFor(client),
+    })
+    await waitFor(() => expect(signals).toHaveLength(2))
+    analyticsHook.unmount()
+    trafficHook.unmount()
+    await waitFor(() => {
+      expect(signals.every((signal) => signal.aborted)).toBe(true)
+    })
   })
 
   it('propagates the request AbortSignal to the fetch when unmounted', async () => {

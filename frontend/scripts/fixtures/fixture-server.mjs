@@ -1703,6 +1703,143 @@ function canonicalizeFixturePrefix(raw) {
   return `${address.toLowerCase()}/${prefixLength}`
 }
 
+const FIXTURE_ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
+const FIXTURE_RFC3339_RE =
+  /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$/
+const FIXTURE_DAY_MS = 86_400_000
+
+function parseFixtureIsoDate(raw, endOfDay = false) {
+  const match = FIXTURE_ISO_DATE_RE.exec(raw)
+  if (!match) {
+    return null
+  }
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const start = Date.UTC(year, month - 1, day)
+  const date = new Date(start)
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return null
+  }
+  return endOfDay ? start + FIXTURE_DAY_MS - 1 : start
+}
+
+function parseFixtureTimestamp(raw, endOfDay = false) {
+  if (FIXTURE_ISO_DATE_RE.test(raw)) {
+    return parseFixtureIsoDate(raw, endOfDay)
+  }
+  if (!FIXTURE_RFC3339_RE.test(raw)) {
+    return null
+  }
+  const parsed = Date.parse(raw)
+  return Number.isNaN(parsed) ? null : parsed
+}
+
+function parseFixtureDateRange(url) {
+  const rawFrom = normalizedParam(url, 'from')
+  const rawTo = normalizedParam(url, 'to')
+  let from = null
+  let to = null
+  if (rawFrom !== null) {
+    from = parseFixtureTimestamp(rawFrom, false)
+    if (from === null) {
+      return {
+        error: 'from must be an ISO-8601 date or RFC3339 timestamp',
+      }
+    }
+  }
+  if (rawTo !== null) {
+    to = parseFixtureTimestamp(rawTo, true)
+    if (to === null) {
+      return { error: 'to must be an ISO-8601 date or RFC3339 timestamp' }
+    }
+  }
+  if (from !== null && to !== null) {
+    if (from > to) {
+      return { error: 'from must be on or before to' }
+    }
+    if (to - from > 366 * FIXTURE_DAY_MS) {
+      return { error: 'date range must not exceed 366 days' }
+    }
+  } else if (from !== null && to === null) {
+    // Backend defaults a missing `to` to now before validating the range.
+    const now = Date.now()
+    if (from > now) {
+      return { error: 'from must be on or before to' }
+    }
+    if (now - from > 366 * FIXTURE_DAY_MS) {
+      return { error: 'date range must not exceed 366 days' }
+    }
+  }
+  return { from, to }
+}
+
+function parseFixtureIntegerParam(raw, { min, max, label }) {
+  if (!/^[+-]?\d+$/.test(raw)) {
+    return { error: `${label} must be between ${min} and ${max}` }
+  }
+  const parsed = Number(raw)
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+    return { error: `${label} must be between ${min} and ${max}` }
+  }
+  return { value: parsed }
+}
+
+function validateFixturePagination(url) {
+  const rawLimit = normalizedParam(url, 'limit')
+  const rawOffset = normalizedParam(url, 'offset')
+  let limit = 50
+  let offset = 0
+  if (rawLimit !== null) {
+    const parsed = parseFixtureIntegerParam(rawLimit, {
+      min: 1,
+      max: 200,
+      label: 'limit',
+    })
+    if (parsed.error) {
+      return parsed
+    }
+    limit = parsed.value
+  }
+  if (rawOffset !== null) {
+    if (!/^\+?\d+$/.test(rawOffset)) {
+      return { error: 'offset must be a non-negative integer' }
+    }
+    offset = Number(rawOffset)
+    if (!Number.isSafeInteger(offset) || offset < 0) {
+      return { error: 'offset must be a non-negative integer' }
+    }
+  }
+  return { limit, offset }
+}
+
+function fixtureIxpSamplesForRange(samples, range) {
+  return samples.filter((sample) => {
+    const start = Date.UTC(
+      ...sample.period_start.split('-').map((part, index) => {
+        const value = Number(part)
+        return index === 1 ? value - 1 : value
+      }),
+    )
+    const end =
+      Date.UTC(
+        ...sample.period_end.split('-').map((part, index) => {
+          const value = Number(part)
+          return index === 1 ? value - 1 : value
+        }),
+      ) +
+      FIXTURE_DAY_MS -
+      1
+    if (range.from !== null && end < range.from) return false
+    if (range.to !== null && start > range.to) return false
+    return true
+  })
+}
+
 async function handleApi(request, response, url) {
   const { pathname } = url
   const method = request.method ?? 'GET'
@@ -4332,6 +4469,215 @@ async function handleApi(request, response, url) {
       by_relationship: byRelationship,
       by_source: bySource,
     })
+    return
+  }
+
+  // --- Outages, quality/metrics and IXP traffic (Wave 7 Task 16) ----------
+  if (path === '/api/infra/v1/network/outages' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawCountry = normalizedParam(url, 'country')
+    const country = rawCountry ? rawCountry.toUpperCase() : null
+    if (country && !/^[A-Z]{2}$/.test(country)) {
+      sendError(response, 400, 'bad_request', 'country must be a two-letter country code')
+      return
+    }
+    const rawAsn = normalizedParam(url, 'asn')
+    const asn = rawAsn ? parseFixtureAsnValue(rawAsn) : null
+    if (rawAsn && asn === null) {
+      sendError(response, 400, 'bad_request', 'asn must be between 1 and 4294967295')
+      return
+    }
+    const rawScope = normalizedParam(url, 'scope')
+    const scope = rawScope ? rawScope.toUpperCase() : null
+    if (scope && !['COUNTRY', 'ASN'].includes(scope)) {
+      sendError(response, 400, 'bad_request', 'scope must be one of COUNTRY, ASN')
+      return
+    }
+    const range = parseFixtureDateRange(url)
+    if (range.error) {
+      sendError(response, 400, 'bad_request', range.error)
+      return
+    }
+    const pagination = validateFixturePagination(url)
+    if (pagination.error) {
+      sendError(response, 400, 'bad_request', pagination.error)
+      return
+    }
+    const items = fixtures.networkOutages
+      .filter((outage) => {
+        if (country && outage.country_code !== country) return false
+        if (asn !== null && outage.asn !== asn) return false
+        if (scope && outage.scope !== scope) return false
+        const detected = Date.parse(outage.detected_at)
+        if (range.from !== null && detected < range.from) return false
+        if (range.to !== null && detected > range.to) return false
+        return true
+      })
+      .slice()
+      .sort(
+        (left, right) =>
+          Date.parse(right.detected_at) - Date.parse(left.detected_at) ||
+          right.id - left.id,
+      )
+    sendJson(
+      response,
+      fixtures.page(
+        items.slice(
+          pagination.offset,
+          pagination.offset + pagination.limit,
+        ),
+        items.length,
+        pagination.limit,
+        pagination.offset,
+      ),
+    )
+    return
+  }
+
+  if (path === '/api/v1/analytics/network/outages' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawCountry = normalizedParam(url, 'country')
+    const country = rawCountry ? rawCountry.toUpperCase() : null
+    if (country && !/^[A-Z]{2}$/.test(country)) {
+      sendError(response, 400, 'bad_request', 'country must be a two-letter country code')
+      return
+    }
+    const range = parseFixtureDateRange(url)
+    if (range.error) {
+      sendError(response, 400, 'bad_request', range.error)
+      return
+    }
+    const base = fixtures.networkOutageAnalytics
+    const outages = base.outages
+      .filter((outage) => {
+        if (country && outage.country_code !== country) return false
+        const detected = Date.parse(outage.detected_at)
+        if (range.from !== null && detected < range.from) return false
+        if (range.to !== null && detected > range.to) return false
+        return true
+      })
+      .slice()
+      .sort(
+        (left, right) =>
+          Date.parse(right.detected_at) - Date.parse(left.detected_at) ||
+          right.id - left.id,
+      )
+      .slice(0, 50)
+    const byMetric = base.by_metric.filter((metric) => {
+      if (country && country !== 'PL') return false
+      const periodEnd = Date.parse(metric.latest_period_end)
+      if (range.from !== null && periodEnd < range.from) return false
+      if (range.to !== null && periodEnd > range.to) return false
+      return true
+    })
+    const metricPoints = byMetric.reduce((sum, row) => sum + row.points, 0)
+    const ixpSamples =
+      country && country !== 'PL'
+        ? []
+        : fixtureIxpSamplesForRange(base.ixp_samples, range).slice(0, 50)
+    const byCountry = base.by_country
+      .filter((row) => !country || row.country_code === country)
+      .map((row) => {
+        const matched = outages.filter(
+          (outage) => outage.country_code === row.country_code,
+        )
+        const asns = new Set(
+          matched
+            .map((outage) => outage.asn)
+            .filter((value) => value !== null),
+        ).size
+        return {
+          ...row,
+          outages: matched.length,
+          asns,
+          metric_points: row.country_code === 'PL' ? metricPoints : 0,
+        }
+      })
+    const totals = {
+      outages: outages.length,
+      countries: new Set(
+        outages
+          .map((outage) => outage.country_code)
+          .filter((value) => value !== null),
+      ).size,
+      asns: new Set(
+        outages.map((outage) => outage.asn).filter((value) => value !== null),
+      ).size,
+      metric_points: metricPoints,
+    }
+    const bySource = base.by_source.map((row) => ({
+      ...row,
+      outages: outages.filter((outage) => outage.source_key === row.source_key)
+        .length,
+      metrics: byMetric.filter(
+        (metric) =>
+          (metric.metric === 'ANOMALY_INDEX' ? 'OONI' : 'CLOUDFLARE_RADAR') ===
+          row.source_key,
+      ).length,
+      ixp_samples: ixpSamples.filter(
+        (sample) => sample.source_key === row.source_key,
+      ).length,
+    }))
+    sendJson(response, {
+      ...base,
+      totals,
+      by_country: byCountry,
+      by_metric: byMetric,
+      outages,
+      ixp_samples: ixpSamples,
+      by_source: bySource,
+    })
+    return
+  }
+
+  if (path === '/api/v1/analytics/network/ixp-traffic' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawIxpId = normalizedParam(url, 'ixp_id')
+    let ixpId = null
+    if (rawIxpId !== null) {
+      if (!/^\+?\d+$/.test(rawIxpId)) {
+        sendError(response, 400, 'bad_request', 'ixp_id must be positive')
+        return
+      }
+      ixpId = Number(rawIxpId)
+      if (!Number.isSafeInteger(ixpId) || ixpId <= 0) {
+        sendError(response, 400, 'bad_request', 'ixp_id must be positive')
+        return
+      }
+    }
+    const range = parseFixtureDateRange(url)
+    if (range.error) {
+      sendError(response, 400, 'bad_request', range.error)
+      return
+    }
+    const rawLimit = normalizedParam(url, 'limit')
+    let limit = 50
+    if (rawLimit !== null) {
+      const parsed = parseFixtureIntegerParam(rawLimit, {
+        min: 1,
+        max: 200,
+        label: 'limit',
+      })
+      if (parsed.error) {
+        sendError(response, 400, 'bad_request', parsed.error)
+        return
+      }
+      limit = parsed.value
+    }
+    const base = fixtures.networkIxpTraffic
+    const samples = fixtureIxpSamplesForRange(base.samples, range)
+      .filter((sample) => ixpId === null || sample.ixp_id === ixpId)
+      .slice(0, limit)
+    sendJson(response, { ...base, samples })
     return
   }
 

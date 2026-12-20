@@ -10,8 +10,11 @@ import type {
   NetworkBandwidthAnalyticsResponse,
   NetworkCityDetail,
   NetworkFacilitySummary,
+  NetworkIxpTrafficResponse,
   NetworkIxpSummary,
   NetworkLandingPointSummary,
+  NetworkOutageEventSummary,
+  NetworkOutagesAnalyticsResponse,
   NetworkPeeringEdgeSummary,
   NetworkPrefixSummary,
   NetworkRouteDetail,
@@ -131,6 +134,29 @@ export interface NetworkPeeringParams {
 
 export interface NetworkRoutingAnalyticsParams {
   country?: string
+}
+
+export interface NetworkOutagesParams {
+  country?: string
+  asn?: number
+  scope?: string
+  from?: string
+  to?: string
+  limit?: number
+  offset?: number
+}
+
+export interface NetworkOutageAnalyticsParams {
+  country?: string
+  from?: string
+  to?: string
+}
+
+export interface NetworkIxpTrafficParams {
+  ixp_id?: number
+  from?: string
+  to?: string
+  limit?: number
 }
 
 /** Network data sources and licence status from `/api/infra/v1/network/sources`. */
@@ -348,5 +374,45 @@ export function useNetworkRoutingAnalytics(
         '/api/v1/analytics/network/routing',
         { query: params, signal },
       ),
+  })
+}
+
+/** Paginated gated outage event list. */
+export function useNetworkOutages(params: NetworkOutagesParams = {}) {
+  return useQuery<Page<NetworkOutageEventSummary>>({
+    queryKey: ['network', 'outages', params],
+    queryFn: ({ signal }) =>
+      apiFetch<Page<NetworkOutageEventSummary>>(
+        '/api/infra/v1/network/outages',
+        { query: params, signal },
+      ),
+    placeholderData: keepPreviousData,
+  })
+}
+
+/** Outage, network quality/metric and IXP traffic aggregates. */
+export function useNetworkOutageAnalytics(
+  params: NetworkOutageAnalyticsParams = {},
+) {
+  return useQuery<NetworkOutagesAnalyticsResponse>({
+    queryKey: ['analytics', 'network', 'outages', params],
+    queryFn: ({ signal }) =>
+      apiFetch<NetworkOutagesAnalyticsResponse>(
+        '/api/v1/analytics/network/outages',
+        { query: params, signal },
+      ),
+  })
+}
+
+/** Gated IXP traffic samples with availability and combined unit notice. */
+export function useNetworkIxpTraffic(params: NetworkIxpTrafficParams = {}) {
+  return useQuery<NetworkIxpTrafficResponse>({
+    queryKey: ['analytics', 'network', 'ixp-traffic', params],
+    queryFn: ({ signal }) =>
+      apiFetch<NetworkIxpTrafficResponse>(
+        '/api/v1/analytics/network/ixp-traffic',
+        { query: params, signal },
+      ),
+    placeholderData: keepPreviousData,
   })
 }

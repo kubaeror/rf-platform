@@ -10,9 +10,13 @@ import type {
   NetworkCityDetail,
   NetworkCitySummary,
   NetworkFacilitySummary,
+  NetworkIxpTrafficResponse,
+  NetworkIxpTrafficSummary,
   NetworkIxpSummary,
   NetworkLandingPointSummary,
   NetworkOperatorSummary,
+  NetworkOutageEventSummary,
+  NetworkOutagesAnalyticsResponse,
   NetworkPeeringEdgeSummary,
   NetworkPrefixSummary,
   NetworkRouteDetail,
@@ -21,6 +25,13 @@ import type {
   NetworkRoutingAnalyticsResponse,
   NetworkSource,
 } from '@/types/api'
+
+import {
+  CLOUDFLARE_RADAR_SAMPLE_NOTE,
+  IXP_TRAFFIC_PENDING_NOTE,
+  OONI_ANOMALY_NOTE,
+  PCH_TRAFFIC_UNIT_NOTE,
+} from './network'
 
 export function makeNetworkSource(
   overrides: Partial<NetworkSource> = {},
@@ -820,6 +831,322 @@ export function makeRoutingAnalytics(
       },
     ],
     freshness: [ROUTEVIEWS_SOURCE, RIPE_RIS_SOURCE, RIPESTAT_SOURCE],
+    ...overrides,
+  }
+}
+
+export const CLOUDFLARE_RADAR_SOURCE = makeNetworkSource({
+  key: 'CLOUDFLARE_RADAR',
+  name: 'Cloudflare Radar',
+  license: 'CC BY-NC 4.0',
+  attribution: 'Cloudflare Radar (https://radar.cloudflare.com/)',
+  terms_url: 'https://developers.cloudflare.com/radar/',
+  data_freshness: 'DAILY',
+  record_count: 8,
+})
+
+export const OONI_SOURCE = makeNetworkSource({
+  key: 'OONI',
+  name: 'OONI aggregated network interference',
+  license: 'CC BY-NC-SA 4.0',
+  attribution:
+    'Open Observatory of Network Interference (OONI) — data CC BY-NC-SA 4.0',
+  terms_url:
+    'https://github.com/ooni/license/blob/master/data/LICENSE.md',
+  data_freshness: 'MONTHLY',
+  record_count: 1,
+})
+
+export const PCH_IXP_SOURCE = makeNetworkSource({
+  key: 'PCH_IXP_DIRECTORY',
+  name: 'PCH IXP Directory',
+  license:
+    'CC BY-NC-SA 3.0 Unported (PCH API data; site footer CC BY-NC-SA 4.0; non-commercial, attribution, share-alike)',
+  attribution: 'PCH IXP Directory (https://www.pch.net/ixp/data) — CC BY-NC-SA',
+  terms_url: 'https://www.pch.net/ixp/data',
+  data_freshness: 'WEEKLY',
+  record_count: 2,
+})
+
+export const IODA_SOURCE = makeNetworkSource({
+  key: 'IODA',
+  name: 'IODA (Internet Outage Detection and Analysis)',
+  license:
+    'No formal open license — Copyright Georgia Tech Research Corporation; written permission required',
+  attribution: 'IODA, Georgia Institute of Technology',
+  terms_url: 'https://api.ioda.inetintel.cc.gatech.edu/v2/',
+  enabled: false,
+  license_status: 'pending',
+  consent_required: true,
+  data_freshness: 'UNKNOWN',
+  last_success_at: null,
+  stale: true,
+  record_count: 0,
+  data_available: false,
+})
+
+export const IXP_TRAFFIC_OPTIONAL_SOURCE = makeNetworkSource({
+  key: 'IXP_TRAFFIC_OPTIONAL',
+  name: 'IXP traffic statistics (per-IXP agreement)',
+  license:
+    'Per-IXP written agreement (IX-API partner/contract; public stats pages have no verified open licence)',
+  attribution: 'Per-IXP (do ustalenia w umowie)',
+  terms_url: 'https://www.ix-api.net/',
+  enabled: false,
+  license_status: 'pending',
+  consent_required: true,
+  data_freshness: 'UNKNOWN',
+  last_success_at: null,
+  stale: true,
+  record_count: 0,
+  data_available: false,
+})
+
+export const ISOC_PULSE_SOURCE = makeNetworkSource({
+  key: 'ISOC_PULSE',
+  name: 'Internet Society Pulse',
+  license:
+    'Internet Society Pulse T&C (non-commercial, aggregated only, no resale/sublicense)',
+  attribution: 'Provided by Internet Society — Pulse',
+  terms_url: 'https://pulse.internetsociety.org/terms',
+  enabled: false,
+  license_status: 'pending',
+  consent_required: false,
+  data_freshness: 'UNKNOWN',
+  last_success_at: null,
+  stale: true,
+  record_count: 0,
+  data_available: false,
+})
+
+export function makeOutageEvent(
+  overrides: Partial<NetworkOutageEventSummary> = {},
+): NetworkOutageEventSummary {
+  return {
+    id: 901,
+    source_key: 'CLOUDFLARE_RADAR',
+    external_id: 'synthetic-radar-pl-001',
+    title: 'Testowa awaria sieci w Polsce (dane syntetyczne)',
+    scope: 'COUNTRY',
+    country_code: 'PL',
+    asn: null,
+    city_id: 1,
+    city_name: 'Testowo',
+    ixp_id: null,
+    severity: 'HIGH',
+    started_at: '2026-12-13T08:00:00Z',
+    ended_at: '2026-12-13T10:30:00Z',
+    detected_at: '2026-12-13T08:05:00Z',
+    source_url: 'https://example.test/radar/outages/synthetic-pl-001',
+    ...overrides,
+  }
+}
+
+export function makeIxpTrafficSummary(
+  overrides: Partial<NetworkIxpTrafficSummary> = {},
+): NetworkIxpTrafficSummary {
+  return {
+    source_key: 'PCH_IXP_DIRECTORY',
+    ixp_id: 200,
+    ixp_external_id: 'ix:pl-test-a',
+    ixp_name: 'TEST-IX-A',
+    metric: 'TRAFFIC_GBPS_AVG',
+    period_start: '2026-12-01',
+    period_end: '2026-12-02',
+    value: 120.5,
+    unit: 'Gbps',
+    sample_kind: 'PUBLIC_STATS',
+    ...overrides,
+  }
+}
+
+export function makeIxpTrafficResponse(
+  overrides: Partial<NetworkIxpTrafficResponse> = {},
+): NetworkIxpTrafficResponse {
+  return {
+    generated_at: '2026-12-14T12:00:00Z',
+    available: true,
+    gated: false,
+    notice: `${PCH_TRAFFIC_UNIT_NOTE} ${IXP_TRAFFIC_PENDING_NOTE}`,
+    samples: [
+      makeIxpTrafficSummary(),
+      makeIxpTrafficSummary({
+        metric: 'TRAFFIC_GBPS_PEAK',
+        value: 180.25,
+      }),
+    ],
+    ...overrides,
+  }
+}
+
+export function makeOutageAnalytics(
+  overrides: Partial<NetworkOutagesAnalyticsResponse> = {},
+): NetworkOutagesAnalyticsResponse {
+  const outages = [
+    makeOutageEvent(),
+    makeOutageEvent({
+      id: 902,
+      external_id: 'synthetic-radar-as64500-002',
+      title: 'Testowa awaria sieci AS64500 (dane syntetyczne)',
+      scope: 'ASN',
+      country_code: 'PL',
+      asn: 64500,
+      severity: 'MEDIUM',
+      started_at: '2026-12-12T14:00:00Z',
+      ended_at: null,
+      detected_at: '2026-12-12T14:10:00Z',
+      source_url: null,
+    }),
+    makeOutageEvent({
+      id: 903,
+      external_id: 'synthetic-radar-de-003',
+      title: 'Testowa awaria sieci w Niemczech (dane syntetyczne)',
+      scope: 'COUNTRY',
+      country_code: 'DE',
+      asn: null,
+      city_id: 2,
+      city_name: 'Testburg',
+      severity: 'LOW',
+      started_at: '2026-12-11T09:00:00Z',
+      ended_at: '2026-12-11T09:45:00Z',
+      detected_at: '2026-12-11T09:05:00Z',
+      source_url: null,
+    }),
+  ]
+  const ixpSamples = [
+    makeIxpTrafficSummary(),
+    makeIxpTrafficSummary({
+      metric: 'TRAFFIC_GBPS_PEAK',
+      value: 180.25,
+    }),
+  ]
+  return {
+    generated_at: '2026-12-14T12:00:00Z',
+    gated: false,
+    outages_available: true,
+    metrics_available: true,
+    ixp_traffic_available: true,
+    notices: [
+      CLOUDFLARE_RADAR_SAMPLE_NOTE,
+      OONI_ANOMALY_NOTE,
+      PCH_TRAFFIC_UNIT_NOTE,
+      IXP_TRAFFIC_PENDING_NOTE,
+    ],
+    totals: { outages: 3, countries: 2, asns: 1, metric_points: 14 },
+    by_country: [
+      {
+        country_code: 'PL',
+        country_name_pl: 'Polska',
+        outages: 2,
+        asns: 1,
+        metric_points: 14,
+      },
+      {
+        country_code: 'DE',
+        country_name_pl: 'Niemcy',
+        outages: 1,
+        asns: 0,
+        metric_points: 0,
+      },
+    ],
+    by_metric: [
+      {
+        metric: 'ANOMALY_INDEX',
+        unit: 'percent',
+        points: 2,
+        latest_value: 12.5,
+        latest_period_end: '2026-12-13T00:00:00Z',
+      },
+      {
+        metric: 'JITTER_MS',
+        unit: 'ms',
+        points: 2,
+        latest_value: 4.2,
+        latest_period_end: '2026-12-13T00:00:00Z',
+      },
+      {
+        metric: 'LATENCY_MS',
+        unit: 'ms',
+        points: 2,
+        latest_value: 12.5,
+        latest_period_end: '2026-12-13T00:00:00Z',
+      },
+      {
+        metric: 'PACKET_LOSS_PCT',
+        unit: 'percent',
+        points: 2,
+        latest_value: 0.8,
+        latest_period_end: '2026-12-13T00:00:00Z',
+      },
+      {
+        metric: 'QUALITY_INDEX',
+        unit: 'index',
+        points: 3,
+        latest_value: 4.1,
+        latest_period_end: '2026-12-13T00:00:00Z',
+      },
+      {
+        metric: 'TRAFFIC_INDEX',
+        unit: 'index',
+        points: 3,
+        latest_value: 3.6,
+        latest_period_end: '2026-12-13T00:00:00Z',
+      },
+    ],
+    outages,
+    ixp_samples: ixpSamples,
+    by_source: [
+      {
+        source_key: 'CLOUDFLARE_RADAR',
+        outages: 3,
+        metrics: 5,
+        ixp_samples: 0,
+        data_available: true,
+      },
+      {
+        source_key: 'OONI',
+        outages: 0,
+        metrics: 1,
+        ixp_samples: 0,
+        data_available: true,
+      },
+      {
+        source_key: 'PCH_IXP_DIRECTORY',
+        outages: 0,
+        metrics: 0,
+        ixp_samples: 2,
+        data_available: true,
+      },
+      {
+        source_key: 'IODA',
+        outages: 0,
+        metrics: 0,
+        ixp_samples: 0,
+        data_available: false,
+      },
+      {
+        source_key: 'IXP_TRAFFIC_OPTIONAL',
+        outages: 0,
+        metrics: 0,
+        ixp_samples: 0,
+        data_available: false,
+      },
+      {
+        source_key: 'ISOC_PULSE',
+        outages: 0,
+        metrics: 0,
+        ixp_samples: 0,
+        data_available: false,
+      },
+    ],
+    freshness: [
+      CLOUDFLARE_RADAR_SOURCE,
+      OONI_SOURCE,
+      PCH_IXP_SOURCE,
+      IODA_SOURCE,
+      IXP_TRAFFIC_OPTIONAL_SOURCE,
+      ISOC_PULSE_SOURCE,
+    ],
     ...overrides,
   }
 }

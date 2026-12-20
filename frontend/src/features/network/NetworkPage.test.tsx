@@ -32,7 +32,10 @@ import {
   makeCitySummary,
   makeFacility,
   makeIxp,
+  makeIxpTrafficResponse,
   makeLanding,
+  makeOutageAnalytics,
+  makeOutageEvent,
   makePage,
   makePeeringEdge,
   makePrefix,
@@ -48,6 +51,9 @@ const requests = {
   ixps: [] as URL[],
   analytics: [] as URL[],
   sources: [] as URL[],
+  outages: [] as URL[],
+  outageAnalytics: [] as URL[],
+  ixpTraffic: [] as URL[],
 }
 
 function citiesHandler(
@@ -196,6 +202,37 @@ function routingPeeringHandler() {
   )
 }
 
+function outagesHandler() {
+  return http.get('/api/infra/v1/network/outages', ({ request }) => {
+    requests.outages.push(new URL(request.url))
+    return HttpResponse.json(
+      makePage([
+        makeOutageEvent(),
+        makeOutageEvent({
+          id: 902,
+          scope: 'ASN',
+          asn: 64500,
+          title: 'Testowa awaria sieci AS64500 (dane syntetyczne)',
+        }),
+      ]),
+    )
+  })
+}
+
+function outageAnalyticsHandler() {
+  return http.get('/api/v1/analytics/network/outages', ({ request }) => {
+    requests.outageAnalytics.push(new URL(request.url))
+    return HttpResponse.json(makeOutageAnalytics())
+  })
+}
+
+function ixpTrafficHandler() {
+  return http.get('/api/v1/analytics/network/ixp-traffic', ({ request }) => {
+    requests.ixpTraffic.push(new URL(request.url))
+    return HttpResponse.json(makeIxpTrafficResponse())
+  })
+}
+
 beforeAll(() => {
   Element.prototype.hasPointerCapture = () => false
   Element.prototype.setPointerCapture = () => {}
@@ -210,6 +247,9 @@ beforeEach(() => {
   requests.ixps.length = 0
   requests.analytics.length = 0
   requests.sources.length = 0
+  requests.outages.length = 0
+  requests.outageAnalytics.length = 0
+  requests.ixpTraffic.length = 0
   server.use(
     citiesHandler(),
     cityDetailHandler(),
@@ -222,6 +262,9 @@ beforeEach(() => {
     routingAsnDetailHandler(),
     routingPrefixesHandler(),
     routingPeeringHandler(),
+    outagesHandler(),
+    outageAnalyticsHandler(),
+    ixpTrafficHandler(),
     http.get('/api/infra/v1/network/cities/:id/connectivity', ({ params }) =>
       HttpResponse.json(
         makeCityConnectivity({ city_id: Number(params.id), routes: [] }),
@@ -599,6 +642,7 @@ describe('NetworkPage', () => {
       'Przepustowość',
       'Analityka',
       'ASN i routing',
+      'Awarie i ruch',
       'Źródła',
     ])
 
@@ -654,6 +698,49 @@ describe('NetworkPage', () => {
       await screen.findByRole('heading', { level: 2, name: 'ASN i routing' }),
     ).toBeInTheDocument()
     expect((await screen.findAllByText('AS64500')).length).toBeGreaterThan(0)
+
+    await user.click(screen.getByRole('tab', { name: 'Awarie i ruch' }))
+    await waitFor(() =>
+      expect(new URLSearchParams(router.state.location.search).get('tab')).toBe(
+        'outages',
+      ),
+    )
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'Awarie i ruch' }),
+    ).toBeInTheDocument()
+    expect(await screen.findAllByTestId('network-outage-row')).toHaveLength(2)
+  })
+
+  it('open outages deep link applies URL filters to list, analytics and IXP requests', async () => {
+    const { router } = renderApp({
+      route:
+        '/network?tab=outages&outages_country=PL&outages_asn=64500&outages_from=2026-12-01&outages_to=2026-12-31',
+    })
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'Awarie i ruch' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('tab', { name: 'Awarie i ruch' }),
+    ).toHaveAttribute('aria-selected', 'true')
+    expect(await screen.findAllByTestId('network-outage-row')).toHaveLength(2)
+
+    await waitFor(() => {
+      const list = requests.outages.at(-1)
+      expect(list?.searchParams.get('country')).toBe('PL')
+      expect(list?.searchParams.get('asn')).toBe('64500')
+      expect(list?.searchParams.get('from')).toBe('2026-12-01')
+      expect(list?.searchParams.get('to')).toBe('2026-12-31')
+      const analytics = requests.outageAnalytics.at(-1)
+      expect(analytics?.searchParams.get('country')).toBe('PL')
+      expect(analytics?.searchParams.get('from')).toBe('2026-12-01')
+      expect(analytics?.searchParams.get('to')).toBe('2026-12-31')
+      const traffic = requests.ixpTraffic.at(-1)
+      expect(traffic?.searchParams.get('from')).toBe('2026-12-01')
+      expect(traffic?.searchParams.get('to')).toBe('2026-12-31')
+    })
+    expect(new URLSearchParams(router.state.location.search).get('tab')).toBe(
+      'outages',
+    )
   })
 
   it('opens the ASN detail panel from tab=routing&asn= deep link and closing preserves filters', async () => {

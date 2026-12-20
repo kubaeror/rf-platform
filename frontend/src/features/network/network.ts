@@ -1,5 +1,5 @@
 import type { StatusTone } from '@/components/data/status-badge'
-import { EMPTY_VALUE } from '@/lib/format'
+import { EMPTY_VALUE, formatDateTime } from '@/lib/format'
 import { labelOf } from '@/lib/labels'
 import type { NetworkRouteSummary, NetworkSource } from '@/types/api'
 
@@ -496,4 +496,193 @@ export function formatAsn(asn: number | null | undefined): string {
   }
 
   return `AS${asn}`
+}
+
+// ---------------------------------------------------------------------------
+// Wave 7: outages, network metrics/quality and IXP traffic
+// ---------------------------------------------------------------------------
+
+export const OUTAGES_ATTRIBUTION =
+  'Cloudflare Radar (CC BY-NC 4.0, użycie niekomercyjne/badawcze); OONI (CC BY-NC-SA 4.0, agregaty kraj/ASN, tylko niekomercyjnie); PCH IXP Directory (CC BY-NC-SA 3.0 — dane API, katalog/publiczne statystyki po weryfikacji); IODA (Georgia Tech — tylko po pisemnej zgodzie); IXP_TRAFFIC_OPTIONAL — po umowie'
+
+export const CLOUDFLARE_RADAR_SAMPLE_NOTE =
+  'Dane Cloudflare Radar pochodzą z próbki sieci Cloudflare — nie są pełnym obrazem Internetu; brak zdarzenia nie oznacza braku awarii.'
+
+export const OONI_ANOMALY_NOTE =
+  'Dane OONI to zagregowane wskaźniki anomalii — nie potwierdzona awaria; CC BY-NC-SA 4.0, tylko niekomercyjnie.'
+
+export const PCH_TRAFFIC_UNIT_NOTE =
+  'PCH IXP Directory: publiczne statystyki tylko po weryfikacji jednostki/okresu; brak danych = brak wartości.'
+
+export const IXP_TRAFFIC_PENDING_NOTE =
+  'Statystyki IXP_OPTIONAL: wymagana umowa i pisemna zgoda.'
+
+export const NETWORK_METRIC_LABELS = {
+  TRAFFIC_INDEX: 'Wskaźnik ruchu',
+  QUALITY_INDEX: 'Wskaźnik jakości',
+  LATENCY_MS: 'Opóźnienie',
+  JITTER_MS: 'Jitter',
+  PACKET_LOSS_PCT: 'Utrata pakietów',
+  OUTAGE_SIGNAL: 'Sygnał awarii',
+  ANOMALY_INDEX: 'Wskaźnik anomalii OONI',
+} as const
+
+export const NETWORK_METRIC_UNIT_LABELS = {
+  percent: '%',
+  ms: 'ms',
+  index: 'indeks',
+  Gbps: 'Gb/s',
+} as const
+
+export const OUTAGE_SCOPE_LABELS = {
+  COUNTRY: 'Kraj',
+  ASN: 'ASN',
+} as const
+
+export const OUTAGE_SEVERITY_LABELS = {
+  CRITICAL: 'Krytyczny',
+  HIGH: 'Wysoki',
+  MEDIUM: 'Średni',
+  LOW: 'Niski',
+  UNKNOWN: 'Nieznany',
+} as const
+
+export const OUTAGE_SOURCE_LABELS = {
+  CLOUDFLARE_RADAR: 'Cloudflare Radar',
+  OONI: 'OONI',
+  PCH_IXP_DIRECTORY: 'PCH IXP Directory',
+  IODA: 'IODA',
+  IXP_TRAFFIC_OPTIONAL: 'Statystyki IXP (opcjonalne)',
+  ISOC_PULSE: 'Internet Society Pulse',
+} as const
+
+export const IXP_TRAFFIC_METRIC_LABELS = {
+  TRAFFIC_GBPS_AVG: 'Ruch średni',
+  TRAFFIC_GBPS_PEAK: 'Ruch szczytowy',
+  TRAFFIC_GBPS_95TH: 'Ruch 95. percentyl',
+} as const
+
+export const IXP_SAMPLE_KIND_LABELS = {
+  PUBLIC_STATS: 'Publiczne statystyki',
+  CUSTOMER_SCOPED: 'Dane umowne',
+} as const
+
+/** Polish label for a Cloudflare Radar / OONI network metric key. */
+export function networkMetricLabel(value: unknown): string {
+  return lookupLabel(NETWORK_METRIC_LABELS, value)
+}
+
+/** Friendly Polish label for a metric unit without exposing raw codes. */
+export function metricUnitLabel(value: unknown): string {
+  if (typeof value !== 'string') {
+    return value === null || value === undefined
+      ? EMPTY_VALUE
+      : labelOf('networkFacilityType', 'UNKNOWN')
+  }
+  const trimmed = value.trim()
+  if (trimmed === '') {
+    return EMPTY_VALUE
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(NETWORK_METRIC_UNIT_LABELS, trimmed)
+  ) {
+    return NETWORK_METRIC_UNIT_LABELS[
+      trimmed as keyof typeof NETWORK_METRIC_UNIT_LABELS
+    ]
+  }
+  return labelOf('networkFacilityType', 'UNKNOWN')
+}
+
+/** Polish label for an outage scope (`COUNTRY`/`ASN`). */
+export function outageScopeLabel(value: unknown): string {
+  return lookupLabel(OUTAGE_SCOPE_LABELS, value)
+}
+
+/** Polish label for an outage severity value. */
+export function outageSeverityLabel(value: unknown): string {
+  return lookupLabel(OUTAGE_SEVERITY_LABELS, value)
+}
+
+/** Friendly label for an outage/metric source key. */
+export function outageSourceLabel(value: unknown): string {
+  return lookupLabel(OUTAGE_SOURCE_LABELS, value)
+}
+
+/** Polish label for an IXP traffic metric key. */
+export function ixpTrafficMetricLabel(value: unknown): string {
+  return lookupLabel(IXP_TRAFFIC_METRIC_LABELS, value)
+}
+
+/** Polish label for an IXP sample kind (`PUBLIC_STATS`/`CUSTOMER_SCOPED`). */
+export function ixpSampleKindLabel(value: unknown): string {
+  return lookupLabel(IXP_SAMPLE_KIND_LABELS, value)
+}
+
+const METRIC_VALUE_FORMAT = new Intl.NumberFormat('pl-PL', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
+})
+
+const IXP_GBPS_FORMAT = new Intl.NumberFormat('pl-PL', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 3,
+})
+
+/** Format a metric value with its contract unit; missing is `Brak danych`. */
+export function formatNetworkMetricValue(
+  value: number,
+  unit: string | null | undefined,
+): string {
+  if (!Number.isFinite(value)) {
+    return 'Brak danych'
+  }
+  const formatted = METRIC_VALUE_FORMAT.format(value)
+  switch ((unit ?? '').trim()) {
+    case 'percent':
+      return `${formatted}%`
+    case 'ms':
+      return `${formatted} ms`
+    case 'index':
+      return formatted
+    default: {
+      const unitLabel = (unit ?? '').trim()
+      return unitLabel ? `${formatted} ${unitLabel}` : formatted
+    }
+  }
+}
+
+/** Format an IXP traffic value in Gb/s; missing values are never invented. */
+export function formatIxpTrafficGbps(
+  value: number | null | undefined,
+): string {
+  if (
+    value === null ||
+    value === undefined ||
+    !Number.isFinite(value) ||
+    value < 0
+  ) {
+    return 'Brak danych'
+  }
+  return `${IXP_GBPS_FORMAT.format(value)} Gb/s`
+}
+
+/** Format an outage start/end window, falling back to `Brak danych`. */
+export function formatOutageWindow(
+  startedAt: string | null | undefined,
+  endedAt: string | null | undefined,
+): string {
+  const start = startedAt ? formatDateTime(startedAt) : EMPTY_VALUE
+  const end = endedAt ? formatDateTime(endedAt) : EMPTY_VALUE
+  const hasStart = start !== EMPTY_VALUE
+  const hasEnd = end !== EMPTY_VALUE
+  if (hasStart && hasEnd) {
+    return `${start} – ${end}`
+  }
+  if (hasStart) {
+    return `od ${start}`
+  }
+  if (hasEnd) {
+    return `do ${end}`
+  }
+  return 'Brak danych'
 }

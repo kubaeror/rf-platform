@@ -3,20 +3,32 @@ import { describe, expect, it } from 'vitest'
 import {
   APPROXIMATE_ROUTE_WARNING,
   BANDWIDTH_ATTRIBUTION,
+  CLOUDFLARE_RADAR_SAMPLE_NOTE,
   COUNTRY_BANDWIDTH_METRIC_NOTE,
   DECLARED_IXP_CAPACITY_NOTE,
   DECLARED_IXP_METRIC_NOTE,
   GEOMETRY_KIND_LABELS,
+  IXP_SAMPLE_KIND_LABELS,
+  IXP_TRAFFIC_METRIC_LABELS,
+  IXP_TRAFFIC_PENDING_NOTE,
   LANDING_PRECISION_LABELS,
   LANDING_PRECISION_NOTE,
   MEASURED_PERF_METRIC_NOTE,
   NETWORK_ATTRIBUTION,
+  NETWORK_METRIC_LABELS,
+  NETWORK_METRIC_UNIT_LABELS,
   NETWORK_NONCOMMERCIAL_NOTE,
   NETWORK_PENDING_NOTE,
   NETWORK_ROUTES_ATTRIBUTION,
   NETWORK_ROUTING_NONCOMMERCIAL_NOTE,
   NETWORK_SCOPE_LABELS,
   NETWORK_TYPE_LABELS,
+  OONI_ANOMALY_NOTE,
+  OUTAGES_ATTRIBUTION,
+  OUTAGE_SEVERITY_LABELS,
+  OUTAGE_SCOPE_LABELS,
+  OUTAGE_SOURCE_LABELS,
+  PCH_TRAFFIC_UNIT_NOTE,
   RELATIONSHIP_LABELS,
   ROUTING_ATTRIBUTION,
   ROUTING_LOGICAL_NOTICE,
@@ -36,12 +48,22 @@ import {
   formatAsn,
   formatCapacityGbps,
   formatDeclaredGbps,
+  formatIxpTrafficGbps,
   formatKnownLengthKm,
+  formatNetworkMetricValue,
+  formatOutageWindow,
   formatSpeedMbps,
   geometryKindLabel,
+  ixpSampleKindLabel,
+  ixpTrafficMetricLabel,
   landingPrecisionLabel,
+  metricUnitLabel,
+  networkMetricLabel,
   networkSourceStatusLabel,
   operatorTypeLabel,
+  outageScopeLabel,
+  outageSeverityLabel,
+  outageSourceLabel,
   relationshipLabel,
   routeMapHref,
   routeStatusLabel,
@@ -292,5 +314,113 @@ describe('Wave 7 logical ASN routing helpers', () => {
     expect(routingSourceLabel('ROUTEVIEWS')).toBe('RouteViews')
     expect(routingSourceLabel('RIPESTAT')).toBe('RIPEstat')
     expect(routingSourceLabel('BOGUS')).not.toBe('BOGUS')
+  })
+})
+
+describe('Wave 7 outages, quality and IXP traffic helpers', () => {
+  it('exports the exact outage notices, attribution and unit constraints', () => {
+    expect(OUTAGES_ATTRIBUTION).toBe(
+      'Cloudflare Radar (CC BY-NC 4.0, użycie niekomercyjne/badawcze); OONI (CC BY-NC-SA 4.0, agregaty kraj/ASN, tylko niekomercyjnie); PCH IXP Directory (CC BY-NC-SA 3.0 — dane API, katalog/publiczne statystyki po weryfikacji); IODA (Georgia Tech — tylko po pisemnej zgodzie); IXP_TRAFFIC_OPTIONAL — po umowie',
+    )
+    expect(CLOUDFLARE_RADAR_SAMPLE_NOTE).toBe(
+      'Dane Cloudflare Radar pochodzą z próbki sieci Cloudflare — nie są pełnym obrazem Internetu; brak zdarzenia nie oznacza braku awarii.',
+    )
+    expect(OONI_ANOMALY_NOTE).toBe(
+      'Dane OONI to zagregowane wskaźniki anomalii — nie potwierdzona awaria; CC BY-NC-SA 4.0, tylko niekomercyjnie.',
+    )
+    expect(PCH_TRAFFIC_UNIT_NOTE).toBe(
+      'PCH IXP Directory: publiczne statystyki tylko po weryfikacji jednostki/okresu; brak danych = brak wartości.',
+    )
+    expect(IXP_TRAFFIC_PENDING_NOTE).toBe(
+      'Statystyki IXP_OPTIONAL: wymagana umowa i pisemna zgoda.',
+    )
+  })
+
+  it('provides Polish labels for every metric, scope, severity, source and IXP value', () => {
+    expect(NETWORK_METRIC_LABELS).toEqual({
+      TRAFFIC_INDEX: 'Wskaźnik ruchu',
+      QUALITY_INDEX: 'Wskaźnik jakości',
+      LATENCY_MS: 'Opóźnienie',
+      JITTER_MS: 'Jitter',
+      PACKET_LOSS_PCT: 'Utrata pakietów',
+      OUTAGE_SIGNAL: 'Sygnał awarii',
+      ANOMALY_INDEX: 'Wskaźnik anomalii OONI',
+    })
+    expect(NETWORK_METRIC_UNIT_LABELS).toEqual({
+      percent: '%',
+      ms: 'ms',
+      index: 'indeks',
+      Gbps: 'Gb/s',
+    })
+    expect(OUTAGE_SCOPE_LABELS).toEqual({ COUNTRY: 'Kraj', ASN: 'ASN' })
+    expect(OUTAGE_SEVERITY_LABELS).toEqual({
+      CRITICAL: 'Krytyczny',
+      HIGH: 'Wysoki',
+      MEDIUM: 'Średni',
+      LOW: 'Niski',
+      UNKNOWN: 'Nieznany',
+    })
+    expect(OUTAGE_SOURCE_LABELS).toEqual({
+      CLOUDFLARE_RADAR: 'Cloudflare Radar',
+      OONI: 'OONI',
+      PCH_IXP_DIRECTORY: 'PCH IXP Directory',
+      IODA: 'IODA',
+      IXP_TRAFFIC_OPTIONAL: 'Statystyki IXP (opcjonalne)',
+      ISOC_PULSE: 'Internet Society Pulse',
+    })
+    expect(IXP_TRAFFIC_METRIC_LABELS).toEqual({
+      TRAFFIC_GBPS_AVG: 'Ruch średni',
+      TRAFFIC_GBPS_PEAK: 'Ruch szczytowy',
+      TRAFFIC_GBPS_95TH: 'Ruch 95. percentyl',
+    })
+    expect(IXP_SAMPLE_KIND_LABELS).toEqual({
+      PUBLIC_STATS: 'Publiczne statystyki',
+      CUSTOMER_SCOPED: 'Dane umowne',
+    })
+
+    expect(networkMetricLabel('ANOMALY_INDEX')).toBe(
+      'Wskaźnik anomalii OONI',
+    )
+    expect(networkMetricLabel('QUALITY_INDEX')).toBe('Wskaźnik jakości')
+    expect(networkMetricLabel('BOGUS')).not.toBe('BOGUS')
+    expect(networkMetricLabel(null)).toBe('—')
+    expect(metricUnitLabel('percent')).toBe('%')
+    expect(metricUnitLabel('ms')).toBe('ms')
+    expect(metricUnitLabel('index')).toBe('indeks')
+    expect(metricUnitLabel('Gbps')).toBe('Gb/s')
+    expect(metricUnitLabel('bogus')).not.toBe('bogus')
+    expect(outageScopeLabel('COUNTRY')).toBe('Kraj')
+    expect(outageScopeLabel('ASN')).toBe('ASN')
+    expect(outageScopeLabel('REGION')).not.toBe('REGION')
+    expect(outageSeverityLabel('HIGH')).toBe('Wysoki')
+    expect(outageSeverityLabel('MEDIUM')).toBe('Średni')
+    expect(outageSeverityLabel('CRITICAL')).toBe('Krytyczny')
+    expect(outageSeverityLabel('LOW')).toBe('Niski')
+    expect(outageSeverityLabel('BOGUS')).not.toBe('BOGUS')
+    expect(outageSourceLabel('CLOUDFLARE_RADAR')).toBe('Cloudflare Radar')
+    expect(outageSourceLabel('PCH_IXP_DIRECTORY')).toBe('PCH IXP Directory')
+    expect(outageSourceLabel('ISOC_PULSE')).toBe('Internet Society Pulse')
+    expect(outageSourceLabel('BOGUS')).not.toBe('BOGUS')
+    expect(ixpTrafficMetricLabel('TRAFFIC_GBPS_AVG')).toBe('Ruch średni')
+    expect(ixpTrafficMetricLabel('BOGUS')).not.toBe('BOGUS')
+    expect(ixpSampleKindLabel('PUBLIC_STATS')).toBe('Publiczne statystyki')
+    expect(ixpSampleKindLabel('BOGUS')).not.toBe('BOGUS')
+  })
+
+  it('formats metric values, IXP traffic values and outage windows without inventing data', () => {
+    expect(formatNetworkMetricValue(12.5, 'percent')).toBe('12,5%')
+    expect(formatNetworkMetricValue(12.5, 'ms')).toBe('12,5 ms')
+    expect(formatNetworkMetricValue(4.1, 'index')).toBe('4,1')
+    expect(formatNetworkMetricValue(Number.NaN, 'ms')).toBe('Brak danych')
+    expect(formatNetworkMetricValue(12.5, 'unknown')).toBe('12,5 unknown')
+    expect(formatIxpTrafficGbps(120.5)).toBe('120,5 Gb/s')
+    expect(formatIxpTrafficGbps(0)).toBe('0 Gb/s')
+    expect(formatIxpTrafficGbps(-1)).toBe('Brak danych')
+    expect(formatIxpTrafficGbps(Number.NaN)).toBe('Brak danych')
+    expect(formatOutageWindow(null, null)).toBe('Brak danych')
+    expect(formatOutageWindow('2026-12-13T08:00:00Z', null)).toMatch(/2026/)
+    expect(
+      formatOutageWindow('2026-12-13T08:00:00Z', '2026-12-13T10:30:00Z'),
+    ).toContain('–')
   })
 })

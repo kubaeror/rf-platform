@@ -41,6 +41,10 @@ describe('networkSearch', () => {
       routingCountry: null,
       routingRelationship: null,
       routingPrefix: null,
+      outagesFrom: null,
+      outagesTo: null,
+      outagesCountry: null,
+      outagesAsn: null,
     })
     expect(buildNetworkSearch(emptyNetworkSearch())).toBe('')
   })
@@ -70,11 +74,15 @@ describe('networkSearch', () => {
       routingCountry: 'PL',
       routingRelationship: 'PEER',
       routingPrefix: '198.51.100.0/24',
+      outagesFrom: '2026-12-01',
+      outagesTo: '2026-12-31',
+      outagesCountry: 'PL',
+      outagesAsn: 64500,
     }
     const built = buildNetworkSearch(value)
 
     expect(built).toBe(
-      'tab=facilities&country=PL&q=Warszawa&city=12&compare=2%2C5%2C9&operator=Orange&type=DATACENTER&status=ACTIVE&traffic_class=1-5Gbps&page=3&route_type=SUBMARINE_CABLE&route_status=UNDER_CONSTRUCTION&owner=Orange&year=2024&cross_border=true&route=31&source=OOKLA_OPEN&network_kind=FIXED&city_id=1&asn=64500&routing_country=PL&relationship=PEER&prefix=198.51.100.0%2F24',
+      'tab=facilities&country=PL&q=Warszawa&city=12&compare=2%2C5%2C9&operator=Orange&type=DATACENTER&status=ACTIVE&traffic_class=1-5Gbps&page=3&route_type=SUBMARINE_CABLE&route_status=UNDER_CONSTRUCTION&owner=Orange&year=2024&cross_border=true&route=31&source=OOKLA_OPEN&network_kind=FIXED&city_id=1&asn=64500&routing_country=PL&relationship=PEER&prefix=198.51.100.0%2F24&outages_from=2026-12-01&outages_to=2026-12-31&outages_country=PL&outages_asn=64500',
     )
     expect(parse(`?${built}`)).toEqual({ value, invalidKeys: [] })
     expect(Array.from(new URLSearchParams(built).keys())).toEqual([
@@ -338,5 +346,130 @@ describe('networkSearch', () => {
         routingPrefix: 'bad',
       }),
     ).toBe('routing_country=PL')
+  })
+
+  it('accepts the outages tab and canonicalizes outage filters', () => {
+    expect(parse('?tab=outages')).toEqual({
+      value: { ...emptyNetworkSearch(), tab: 'outages' },
+      invalidKeys: [],
+    })
+    const parsed = parse(
+      '?tab=outages&outages_from=2026-12-01&outages_to=2026-12-31&outages_country=PL&outages_asn=64500',
+    )
+    expect(parsed.invalidKeys).toEqual([])
+    expect(parsed.value).toMatchObject({
+      tab: 'outages',
+      outagesFrom: '2026-12-01',
+      outagesTo: '2026-12-31',
+      outagesCountry: 'PL',
+      outagesAsn: 64500,
+    })
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        tab: 'outages',
+        outagesFrom: ' 2026-12-01 ',
+        outagesTo: '2026-12-31',
+        outagesCountry: ' pl ',
+        outagesAsn: 64500,
+      }),
+    ).toBe(
+      'tab=outages&outages_from=2026-12-01&outages_to=2026-12-31&outages_country=PL&outages_asn=64500',
+    )
+  })
+
+  it('validates outage dates and rejects inverted or over-366-day ranges', () => {
+    for (const invalid of [
+      '2026-02-30',
+      '2026-13-01',
+      '2026-1-1',
+      '2026-12-01T00:00:00Z',
+      'not-a-date',
+      '',
+    ]) {
+      const parsed = parse(
+        `?outages_from=${encodeURIComponent(invalid)}`,
+      )
+      expect(parsed.value.outagesFrom, invalid).toBeNull()
+      expect(parsed.invalidKeys, invalid).toEqual(['outages_from'])
+    }
+
+    // Single-sided dates are accepted; date-only to is inclusive end-of-day.
+    expect(parse('?outages_to=2026-12-31').value.outagesTo).toBe('2026-12-31')
+    expect(parse('?outages_from=2026-12-01').value.outagesFrom).toBe(
+      '2026-12-01',
+    )
+
+    const inverted = parse(
+      '?outages_from=2026-12-31&outages_to=2026-12-01',
+    )
+    expect(inverted.value.outagesFrom).toBeNull()
+    expect(inverted.value.outagesTo).toBeNull()
+    expect(inverted.invalidKeys).toEqual(['outages_from', 'outages_to'])
+
+    // 2025-01-01..2026-01-01 is 365 days + end-of-day and stays within 366 days.
+    expect(
+      parse('?outages_from=2025-01-01&outages_to=2026-01-01').invalidKeys,
+    ).toEqual([])
+    expect(
+      parse('?outages_from=2024-12-31&outages_to=2026-01-01').invalidKeys,
+    ).toEqual(['outages_from', 'outages_to'])
+
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        outagesFrom: '2026-02-30',
+        outagesTo: '2026-12-31',
+      }),
+    ).toBe('outages_to=2026-12-31')
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        outagesFrom: '2026-12-31',
+        outagesTo: '2026-12-01',
+      }),
+    ).toBe('')
+  })
+
+  it('validates outage country and ASN and preserves existing params', () => {
+    expect(parse('?tab=outages&outages_country=pl').value.outagesCountry).toBeNull()
+    expect(parse('?tab=outages&outages_country=pl').invalidKeys).toEqual([
+      'outages_country',
+    ])
+    expect(parse('?tab=outages&outages_country=POL').invalidKeys).toEqual([
+      'outages_country',
+    ])
+    expect(parse('?outages_country=PL').value.outagesCountry).toBe('PL')
+
+    for (const invalid of ['0', '-1', '4294967296', 'abc', '64500.5']) {
+      const parsed = parse(`?outages_asn=${invalid}`)
+      expect(parsed.value.outagesAsn, invalid).toBeNull()
+      expect(parsed.invalidKeys, invalid).toEqual(['outages_asn'])
+    }
+    expect(parse('?outages_asn=1').value.outagesAsn).toBe(1)
+    expect(parse('?outages_asn=4294967295').value.outagesAsn).toBe(4294967295)
+
+    const parsed = parse(
+      '?tab=outages&country=PL&page=2&outages_country=DE&outages_asn=64501&outages_from=2026-12-01&outages_to=bad',
+    )
+    expect(parsed.value).toMatchObject({
+      tab: 'outages',
+      country: 'PL',
+      page: 2,
+      outagesCountry: 'DE',
+      outagesAsn: 64501,
+      outagesFrom: '2026-12-01',
+      outagesTo: null,
+    })
+    expect(parsed.invalidKeys).toEqual(['outages_to'])
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        outagesAsn: 0,
+        outagesCountry: 'pl!',
+        outagesFrom: 'bad',
+        outagesTo: '2026-12-31',
+      }),
+    ).toBe('outages_to=2026-12-31')
   })
 })

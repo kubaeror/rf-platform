@@ -18,6 +18,7 @@ import { IxpsList } from './IxpsList'
 import { LandingsList } from './LandingsList'
 import { NetworkAnalyticsSection } from './NetworkAnalyticsSection'
 import { NetworkSourcesPanel } from './NetworkSourcesPanel'
+import { OutagesSection } from './OutagesSection'
 import { RouteDetailPanel } from './RouteDetailPanel'
 import { RoutesList } from './RoutesList'
 import { RoutingSection } from './RoutingSection'
@@ -33,6 +34,7 @@ const TAB_LABELS: Record<NetworkTab, string> = {
   bandwidth: 'Przepustowość',
   analytics: 'Analityka',
   routing: 'ASN i routing',
+  outages: 'Awarie i ruch',
   sources: 'Źródła',
 }
 
@@ -109,6 +111,9 @@ export function NetworkPage() {
         </TabsContent>
         <TabsContent value="routing" className="min-w-0">
           <RoutingSection />
+        </TabsContent>
+        <TabsContent value="outages" className="min-w-0">
+          <OutagesSection />
         </TabsContent>
         <TabsContent value="sources" className="min-w-0">
           <NetworkSourcesPanel />

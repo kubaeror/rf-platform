@@ -10,6 +10,7 @@ export type NetworkTab =
   | 'bandwidth'
   | 'analytics'
   | 'routing'
+  | 'outages'
   | 'sources'
 
 export type RouteTypeFilter = 'TERRESTRIAL_FIBER' | 'SUBMARINE_CABLE'
@@ -56,6 +57,10 @@ export interface NetworkSearch {
   routingCountry: string | null
   routingRelationship: RoutingRelationshipFilter | null
   routingPrefix: string | null
+  outagesFrom: string | null
+  outagesTo: string | null
+  outagesCountry: string | null
+  outagesAsn: number | null
 }
 
 export interface NetworkSearchParseResult {
@@ -73,6 +78,7 @@ export const NETWORK_TABS: readonly NetworkTab[] = [
   'bandwidth',
   'analytics',
   'routing',
+  'outages',
   'sources',
 ]
 
@@ -161,14 +167,21 @@ export const NETWORK_SEARCH_PARAM_KEYS = [
   'routing_country',
   'relationship',
   'prefix',
+  'outages_from',
+  'outages_to',
+  'outages_country',
+  'outages_asn',
 ] as const
 
 const COUNTRY_CODE_PATTERN = /^[A-Z]{2}$/
+const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/
 const MAX_TEXT_LENGTH = 120
 const MAX_COMPARE = 3
 const MIN_YEAR = 1950
 const MAX_YEAR = 2100
 const MAX_ASN = 4_294_967_295
+export const MAX_OUTAGE_RANGE_DAYS = 366
+const DAY_MS = 86_400_000
 
 function parseIpv4Octets(address: string): number[] | null {
   const parts = address.split('.')
@@ -475,6 +488,75 @@ function parseCompare(
   return parsed
 }
 
+function isoDateStartMs(value: string): number | null {
+  const match = ISO_DATE_PATTERN.exec(value)
+  if (!match) {
+    return null
+  }
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const timestamp = Date.UTC(year, month - 1, day)
+  const date = new Date(timestamp)
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return null
+  }
+  return timestamp
+}
+
+/** Strict `YYYY-MM-DD` calendar date validation for outage filters. */
+export function isValidIsoDate(value: string): boolean {
+  return isoDateStartMs(value) !== null
+}
+
+/**
+ * Date-only range validation mirroring the API: `from` starts at 00:00 UTC,
+ * `to` includes the whole day and the inclusive span must not exceed 366 days.
+ */
+export function isValidOutageDateRange(
+  from: string | null,
+  to: string | null,
+): boolean {
+  const fromMs = from === null ? null : isoDateStartMs(from)
+  const toMs = to === null ? null : isoDateStartMs(to)
+  if (from !== null && fromMs === null) {
+    return false
+  }
+  if (to !== null && toMs === null) {
+    return false
+  }
+  if (fromMs !== null && toMs !== null) {
+    const endOfDay = toMs + DAY_MS - 1
+    if (fromMs > endOfDay) {
+      return false
+    }
+    if (endOfDay - fromMs > MAX_OUTAGE_RANGE_DAYS * DAY_MS) {
+      return false
+    }
+  }
+  return true
+}
+
+function parseOutageDateParam(
+  params: URLSearchParams,
+  key: string,
+  invalid: Set<string>,
+): string | null {
+  if (!params.has(key)) {
+    return null
+  }
+  const raw = (params.get(key) ?? '').trim()
+  if (!isValidIsoDate(raw)) {
+    invalid.add(key)
+    return null
+  }
+  return raw
+}
+
 function parseAllowedParam<T extends string>(
   params: URLSearchParams,
   key: string,
@@ -518,6 +600,10 @@ export function emptyNetworkSearch(): NetworkSearch {
     routingCountry: null,
     routingRelationship: null,
     routingPrefix: null,
+    outagesFrom: null,
+    outagesTo: null,
+    outagesCountry: null,
+    outagesAsn: null,
   }
 }
 
@@ -648,6 +734,40 @@ export function parseNetworkSearch(
     }
   }
 
+  let outagesFrom = parseOutageDateParam(params, 'outages_from', invalid)
+  let outagesTo = parseOutageDateParam(params, 'outages_to', invalid)
+  if (
+    outagesFrom !== null &&
+    outagesTo !== null &&
+    !isValidOutageDateRange(outagesFrom, outagesTo)
+  ) {
+    invalid.add('outages_from')
+    invalid.add('outages_to')
+    outagesFrom = null
+    outagesTo = null
+  }
+
+  let outagesCountry: string | null = null
+  if (params.has('outages_country')) {
+    const raw = (params.get('outages_country') ?? '').trim()
+    if (COUNTRY_CODE_PATTERN.test(raw)) {
+      outagesCountry = raw
+    } else {
+      invalid.add('outages_country')
+    }
+  }
+
+  let outagesAsn: number | null = null
+  if (params.has('outages_asn')) {
+    const raw = (params.get('outages_asn') ?? '').trim()
+    const parsed = parsePositiveInt(raw)
+    if (parsed === null || parsed > MAX_ASN) {
+      invalid.add('outages_asn')
+    } else {
+      outagesAsn = parsed
+    }
+  }
+
   let page = 1
   if (params.has('page')) {
     const raw = (params.get('page') ?? '').trim()
@@ -682,6 +802,10 @@ export function parseNetworkSearch(
     routingCountry,
     routingRelationship,
     routingPrefix,
+    outagesFrom,
+    outagesTo,
+    outagesCountry,
+    outagesAsn,
   }
   if (trafficClass !== null) {
     value.traffic_class = trafficClass
@@ -867,6 +991,43 @@ export function buildNetworkSearch(value: NetworkSearch): string {
     if (canonical !== null) {
       params.set('prefix', canonical)
     }
+  }
+
+  let outagesFrom = value.outagesFrom?.trim() ?? ''
+  let outagesTo = value.outagesTo?.trim() ?? ''
+  if (!isValidIsoDate(outagesFrom)) {
+    outagesFrom = ''
+  }
+  if (!isValidIsoDate(outagesTo)) {
+    outagesTo = ''
+  }
+  if (
+    outagesFrom !== '' &&
+    outagesTo !== '' &&
+    !isValidOutageDateRange(outagesFrom, outagesTo)
+  ) {
+    outagesFrom = ''
+    outagesTo = ''
+  }
+  if (outagesFrom !== '') {
+    params.set('outages_from', outagesFrom)
+  }
+  if (outagesTo !== '') {
+    params.set('outages_to', outagesTo)
+  }
+
+  const outagesCountry = value.outagesCountry?.trim().toUpperCase() ?? ''
+  if (COUNTRY_CODE_PATTERN.test(outagesCountry)) {
+    params.set('outages_country', outagesCountry)
+  }
+
+  if (
+    value.outagesAsn !== null &&
+    Number.isSafeInteger(value.outagesAsn) &&
+    value.outagesAsn >= 1 &&
+    value.outagesAsn <= MAX_ASN
+  ) {
+    params.set('outages_asn', String(value.outagesAsn))
   }
 
   return params.toString()

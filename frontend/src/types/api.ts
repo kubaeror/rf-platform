@@ -3514,3 +3514,93 @@ export interface NetworkRoutingAnalyticsResponse {
   by_source: NetworkRoutingSourceStats[]
   freshness: NetworkSource[]
 }
+
+// ---------------------------------------------------------------------------
+// Wave 7 outages, network quality/metrics and IXP traffic analytics
+// ---------------------------------------------------------------------------
+
+export interface NetworkOutageEventSummary {
+  id: number
+  source_key: string
+  external_id: string
+  title: string
+  scope: string
+  country_code: string | null
+  asn: number | null
+  city_id: number | null
+  city_name: string | null
+  ixp_id: number | null
+  severity: string | null
+  started_at: string | null
+  ended_at: string | null
+  detected_at: string
+  source_url: string | null
+}
+
+export interface NetworkOutagesTotals {
+  outages: number
+  countries: number
+  asns: number
+  metric_points: number
+}
+
+export interface NetworkOutageCountryStats {
+  country_code: string
+  country_name_pl: string
+  outages: number
+  asns: number
+  metric_points: number
+}
+
+export interface NetworkMetricSummary {
+  metric: string
+  unit: string
+  points: number
+  latest_value: number
+  latest_period_end: string
+}
+
+export interface NetworkIxpTrafficSummary {
+  source_key: string
+  ixp_id: number | null
+  ixp_external_id: string
+  ixp_name: string | null
+  metric: string
+  period_start: string
+  period_end: string
+  value: number
+  unit: string
+  sample_kind: string
+}
+
+export interface NetworkOutageSourceStats {
+  source_key: string
+  outages: number
+  metrics: number
+  ixp_samples: number
+  data_available: boolean
+}
+
+export interface NetworkOutagesAnalyticsResponse {
+  generated_at: string
+  gated: boolean
+  outages_available: boolean
+  metrics_available: boolean
+  ixp_traffic_available: boolean
+  notices: string[]
+  totals: NetworkOutagesTotals
+  by_country: NetworkOutageCountryStats[]
+  by_metric: NetworkMetricSummary[]
+  outages: NetworkOutageEventSummary[]
+  ixp_samples: NetworkIxpTrafficSummary[]
+  by_source: NetworkOutageSourceStats[]
+  freshness: NetworkSource[]
+}
+
+export interface NetworkIxpTrafficResponse {
+  generated_at: string
+  available: boolean
+  gated: boolean
+  notice: string
+  samples: NetworkIxpTrafficSummary[]
+}

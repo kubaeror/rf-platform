@@ -237,7 +237,7 @@ test.describe('network cities and infrastructure', () => {
       page.getByRole('heading', { level: 2, name: 'Źródła danych', exact: true }),
     ).toBeVisible()
     const sourceRows = page.getByTestId('network-source-row')
-    await expect(sourceRows).toHaveCount(20)
+    await expect(sourceRows).toHaveCount(26)
     const peeringRow = sourceRows.filter({ hasText: 'PEERINGDB' })
     await expect(peeringRow).toContainText('Aktywne')
     await expect(peeringRow).toContainText(
@@ -270,6 +270,25 @@ test.describe('network cities and infrastructure', () => {
     await expect(openFibreRow).toContainText('Oczekuje na zgodę')
     await expect(openFibreRow).toContainText('Brak danych')
     await expect(openFibreRow).toContainText('Rekordy: 0')
+    for (const activeOutageKey of [
+      'CLOUDFLARE_RADAR',
+      'OONI',
+      'PCH_IXP_DIRECTORY',
+    ]) {
+      const row = sourceRows.filter({ hasText: activeOutageKey })
+      await expect(row).toContainText('Aktywne')
+      await expect(row).toContainText('Dane dostępne')
+    }
+    for (const pendingOutageKey of [
+      'IODA',
+      'IXP_TRAFFIC_OPTIONAL',
+      'ISOC_PULSE',
+    ]) {
+      const row = sourceRows.filter({ hasText: pendingOutageKey })
+      await expect(row).toContainText('Oczekuje na zgodę')
+      await expect(row).toContainText('Brak danych')
+      await expect(row).toContainText('Rekordy: 0')
+    }
     await expect(
       page.getByText(
         'Źródło oczekuje na weryfikację licencji — dane nie są wyświetlane.',
@@ -1204,6 +1223,275 @@ test.describe('network logical ASN routing tab', () => {
     await expect.poll(() => searchParam(page, 'asn')).toBeNull()
     await expect.poll(() => searchParam(page, 'tab')).toBe('routing')
     await expectNoHorizontalOverflow(page)
+    issues.expectClean()
+  })
+})
+
+test.describe('network outages and traffic tab', () => {
+  test('shows outage notices, synthetic events, metric sparklines, IXP notes and filters', async ({
+    page,
+    request,
+  }) => {
+    for (const path of [
+      '/api/infra/v1/network/outages?as_of=2026-01-01',
+      '/api/v1/analytics/network/outages?as_of=2026-01-01',
+      '/api/v1/analytics/network/ixp-traffic?as_of=2026-01-01',
+    ]) {
+      const asOf = await request.get(path)
+      expect(asOf.status(), path).toBe(400)
+      expect(
+        ((await asOf.json()) as { error?: { message?: string } }).error
+          ?.message,
+      ).toBe('as_of is not supported for current data')
+    }
+    const invalidCountry = await request.get(
+      '/api/v1/analytics/network/outages?country=pl!',
+    )
+    expect(invalidCountry.status()).toBe(400)
+    const invalidRange = await request.get(
+      '/api/infra/v1/network/outages?from=2026-12-31&to=2026-12-01',
+    )
+    expect(invalidRange.status()).toBe(400)
+
+    const sources = await request.get('/api/infra/v1/network/sources')
+    expect(sources.status()).toBe(200)
+    const sourceBody = (await sources.json()) as {
+      sources: Array<{
+        key: string
+        enabled: boolean
+        license_status: string
+        consent_required: boolean
+        record_count: number
+        data_available: boolean
+      }>
+    }
+    expect(sourceBody.sources).toHaveLength(26)
+    expect(
+      sourceBody.sources.filter((source) =>
+        ['CLOUDFLARE_RADAR', 'OONI', 'PCH_IXP_DIRECTORY'].includes(source.key),
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: 'CLOUDFLARE_RADAR',
+          enabled: true,
+          license_status: 'approved',
+          data_available: true,
+        }),
+        expect.objectContaining({
+          key: 'OONI',
+          enabled: true,
+          license_status: 'approved',
+          data_available: true,
+        }),
+        expect.objectContaining({
+          key: 'PCH_IXP_DIRECTORY',
+          enabled: true,
+          license_status: 'approved',
+          data_available: true,
+        }),
+      ]),
+    )
+    for (const pendingKey of [
+      'IODA',
+      'IXP_TRAFFIC_OPTIONAL',
+      'ISOC_PULSE',
+    ]) {
+      expect(
+        sourceBody.sources.find((source) => source.key === pendingKey),
+      ).toEqual(
+        expect.objectContaining({
+          enabled: false,
+          license_status: 'pending',
+          record_count: 0,
+          data_available: false,
+        }),
+      )
+    }
+
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?tab=outages')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Awarie i ruch' }),
+    ).toBeVisible()
+    await expect(
+      page.getByRole('tab', { name: 'Awarie i ruch', exact: true }),
+    ).toHaveAttribute('aria-selected', 'true')
+
+    for (const notice of [
+      'Dane Cloudflare Radar pochodzą z próbki sieci Cloudflare — nie są pełnym obrazem Internetu; brak zdarzenia nie oznacza braku awarii.',
+      'Dane OONI to zagregowane wskaźniki anomalii — nie potwierdzona awaria; CC BY-NC-SA 4.0, tylko niekomercyjnie.',
+      'PCH IXP Directory: publiczne statystyki tylko po weryfikacji jednostki/okresu; brak danych = brak wartości.',
+      'Statystyki IXP_OPTIONAL: wymagana umowa i pisemna zgoda.',
+      'Cloudflare Radar (CC BY-NC 4.0, użycie niekomercyjne/badawcze); OONI (CC BY-NC-SA 4.0, agregaty kraj/ASN, tylko niekomercyjnie); PCH IXP Directory (CC BY-NC-SA 3.0 — dane API, katalog/publiczne statystyki po weryfikacji); IODA (Georgia Tech — tylko po pisemnej zgodzie); IXP_TRAFFIC_OPTIONAL — po umowie',
+    ]) {
+      await expect(page.getByText(notice, { exact: true })).toBeVisible()
+    }
+    const pendingNote = page.getByTestId(
+      'network-outages-pending-sources-note',
+    )
+    await expect(pendingNote).toContainText('IODA')
+    await expect(pendingNote).toContainText('Statystyki IXP (opcjonalne)')
+    await expect(pendingNote).toContainText('Internet Society Pulse')
+    await expect(
+      page.getByRole('link', { name: 'Warunki użycia: Cloudflare Radar' }),
+    ).toHaveAttribute('href', 'https://developers.cloudflare.com/radar/')
+
+    await expect(page.getByTestId('network-outages-kpi-outages')).toContainText(
+      '3',
+    )
+    await expect(
+      page.getByTestId('network-outages-kpi-countries'),
+    ).toContainText('2')
+    await expect(page.getByTestId('network-outages-kpi-asns')).toContainText(
+      '1',
+    )
+    await expect(
+      page.getByTestId('network-outages-kpi-metric-points'),
+    ).toContainText('14')
+    await expect(
+      page.getByTestId('network-outages-kpi-ixp-samples'),
+    ).toContainText('2')
+    const flags = page.getByTestId('network-outages-flags')
+    await expect(flags).toContainText('Awarie: dostępne')
+    await expect(flags).toContainText('Metryki: dostępne')
+    await expect(flags).toContainText('Ruch IXP: dostępne')
+
+    const outageRows = page.getByTestId('network-outage-row')
+    await expect(outageRows).toHaveCount(3)
+    const as64500Row = outageRows.filter({ hasText: 'AS64500' })
+    await expect(as64500Row).toContainText(
+      'Testowa awaria sieci AS64500 (dane syntetyczne)',
+    )
+    await expect(as64500Row).toContainText('PL')
+    await expect(as64500Row).toContainText('Średni')
+    await expect(as64500Row).toContainText('Cloudflare Radar')
+    const sourceLink = outageRows
+      .filter({ hasText: 'Testowa awaria sieci w Polsce (dane syntetyczne)' })
+      .getByRole('link', { name: /Zobacz źródło/ })
+    await expect(sourceLink).toHaveAttribute(
+      'href',
+      'https://example.test/radar/outages/synthetic-pl-001',
+    )
+
+    const metricRows = page.getByTestId('network-metric-row')
+    await expect(metricRows).toHaveCount(6)
+    for (const label of [
+      'Wskaźnik jakości',
+      'Wskaźnik ruchu',
+      'Opóźnienie',
+      'Jitter',
+      'Utrata pakietów',
+      'Wskaźnik anomalii OONI',
+    ]) {
+      await expect(metricRows.filter({ hasText: label })).toHaveCount(1)
+    }
+    const anomalyRow = metricRows.filter({
+      hasText: 'Wskaźnik anomalii OONI',
+    })
+    await expect(anomalyRow).toContainText('12,5%')
+    await expect(
+      anomalyRow.getByRole('img', { name: /Wykres trendu/ }),
+    ).toBeVisible()
+    await expect(
+      page.getByRole('img', { name: /Wykres trendu/ }),
+    ).toHaveCount(6)
+    await expect(page.getByTestId('network-outage-country-row')).toHaveCount(2)
+
+    const ixpRows = page.getByTestId('network-ixp-traffic-row')
+    await expect(ixpRows).toHaveCount(2)
+    await expect(ixpRows.first()).toContainText('TEST-IX-A')
+    await expect(ixpRows.first()).toContainText('Ruch średni')
+    await expect(ixpRows.first()).toContainText('120,5 Gb/s')
+    await expect(ixpRows.first()).toContainText('PCH IXP Directory')
+    await expect(ixpRows.first()).toContainText('Publiczne statystyki')
+
+    for (const forbidden of [
+      'CLOUDFLARE_RADAR',
+      'PCH_IXP_DIRECTORY',
+      'ANOMALY_INDEX',
+      'QUALITY_INDEX',
+      'PUBLIC_STATS',
+      'TRAFFIC_GBPS_AVG',
+      'raw',
+      'probe_id',
+      'measurement_id',
+    ]) {
+      await expect(page.locator('body')).not.toContainText(forbidden)
+    }
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    const country = page.getByLabel('Kraj (ISO2)')
+    await country.fill('de')
+    await expect
+      .poll(() => searchParam(page, 'outages_country'))
+      .toBe('DE')
+    await expect(outageRows).toHaveCount(1)
+    await expect(outageRows.first()).toContainText(
+      'Testowa awaria sieci w Niemczech (dane syntetyczne)',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await page.getByRole('button', { name: 'Wyczyść filtry' }).click()
+    await expect
+      .poll(() => searchParam(page, 'outages_country'))
+      .toBeNull()
+    await expect(outageRows).toHaveCount(3)
+
+    await country.fill('pl')
+    await expect
+      .poll(() => searchParam(page, 'outages_country'))
+      .toBe('PL')
+    await expect(outageRows).toHaveCount(2)
+    const asn = page.getByLabel('ASN', { exact: true })
+    await asn.fill('64500')
+    await expect.poll(() => searchParam(page, 'outages_asn')).toBe('64500')
+    await expect(outageRows).toHaveCount(1)
+    await expect(outageRows.first()).toContainText('AS64500')
+    await page.getByRole('button', { name: 'Wyczyść filtry' }).click()
+    await expect.poll(() => searchParam(page, 'outages_asn')).toBeNull()
+    await expect.poll(() => searchParam(page, 'outages_country')).toBeNull()
+    await expect(outageRows).toHaveCount(3)
+
+    const from = page.getByLabel('Data od')
+    await from.fill('2026-12-12')
+    await expect.poll(() => searchParam(page, 'outages_from')).toBe('2026-12-12')
+    const to = page.getByLabel('Data do')
+    await to.fill('2026-12-12')
+    await expect.poll(() => searchParam(page, 'outages_to')).toBe('2026-12-12')
+    await expect(outageRows).toHaveCount(1)
+    await expect(outageRows.first()).toContainText('AS64500')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await page.getByRole('button', { name: 'Wyczyść filtry' }).click()
+    await expect.poll(() => searchParam(page, 'outages_from')).toBeNull()
+    await expect.poll(() => searchParam(page, 'outages_to')).toBeNull()
+    await expect(outageRows).toHaveCount(3)
+
+    await page.getByRole('tab', { name: 'Źródła', exact: true }).click()
+    await expect
+      .poll(() => searchParam(page, 'tab'))
+      .toBe('sources')
+    const sourceRows = page.getByTestId('network-source-row')
+    await expect(sourceRows).toHaveCount(26)
+    await expect(
+      sourceRows.filter({ hasText: 'PCH_IXP_DIRECTORY' }),
+    ).toContainText('Aktywne')
+    await expect(sourceRows.filter({ hasText: 'IODA' })).toContainText(
+      'Oczekuje na zgodę',
+    )
+    await expect(
+      sourceRows.filter({ hasText: 'IXP_TRAFFIC_OPTIONAL' }),
+    ).toContainText('Oczekuje na zgodę')
+    await expect(sourceRows.filter({ hasText: 'ISOC_PULSE' })).toContainText(
+      'Oczekuje na zgodę',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
     issues.expectClean()
   })
 })

@@ -601,6 +601,65 @@ test.describe('hard viewport overflow coverage', () => {
     issues.expectClean()
   })
 
+  test('network outages list, filters, metrics and IXP fit at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?tab=outages')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Awarie i ruch' }),
+    ).toBeVisible()
+    await expect(page.getByTestId('network-outage-row')).toHaveCount(3)
+    await expect(page.getByTestId('network-metric-row')).toHaveCount(6)
+    await expect(page.getByTestId('network-ixp-traffic-row')).toHaveCount(2)
+    await expect(
+      page.getByRole('img', { name: /Wykres trendu/ }).first(),
+    ).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByLabel('Kraj (ISO2)').fill('de')
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('outages_country'))
+      .toBe('DE')
+    await expect(page.getByTestId('network-outage-row')).toHaveCount(1)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByRole('button', { name: 'Wyczyść filtry' }).click()
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('outages_country'))
+      .toBeNull()
+    const asn = page.getByLabel('ASN', { exact: true })
+    await asn.fill('64500')
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('outages_asn'))
+      .toBe('64500')
+    await expect(page.getByTestId('network-outage-row')).toHaveCount(1)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByLabel('Data od').fill('2026-12-01')
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('outages_from'))
+      .toBe('2026-12-01')
+    await page.getByLabel('Data do').fill('2026-12-31')
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('outages_to'))
+      .toBe('2026-12-31')
+    await expect(page.getByTestId('network-outage-row')).toHaveCount(1)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
   test('station comparison panel fits at 360x800', async ({
     page,
   }, testInfo) => {
