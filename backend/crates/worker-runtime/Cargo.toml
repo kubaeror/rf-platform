@@ -41,6 +41,10 @@ path = "src/bin/network_ixp_traffic_import.rs"
 name = "network-ooni-import"
 path = "src/bin/network_ooni_import.rs"
 
+[[bin]]
+name = "network-coverage-import"
+path = "src/bin/network_coverage_import.rs"
+
 [dependencies]
 anyhow = "1.0.104"
 blob-store = { path = "../blob-store" }
