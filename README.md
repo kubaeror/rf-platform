@@ -75,6 +75,15 @@ rf-platform/
 │       ├── source-onboarding.md # mandatory new-source onboarding checklist
 │       ├── worker-http-cache.md # HTTP cache, budget, redaction and exception policy
 │       ├── network-data.md # Europe network sources, import, gates, attribution and RODO
+│       ├── network-routes.md # routes, submarine cables, landing points and HELCOM/OFDS import
+│       ├── network-bandwidth.md # PeeringDB, World Bank/ITU, M-Lab, Ookla and throughput
+│       ├── network-routing.md # logical BGP/ASN layer and RouteViews offline import
+│       ├── network-outages.md # Cloudflare Radar, OONI, PCH IXP traffic and outages
+│       ├── network-coverage.md # country coverage packs FR/UK/AT/PT and import
+│       ├── network-facility-energy.md # facility energy, water and context data
+│       ├── network-history.md # snapshots, changes, trends and watchlists
+│       ├── network-admin.md # curation, conflicts, audit, exports and sensitivity policy
+│       ├── network-source-outreach.md # restored research sources access/outreach matrix
 │       ├── admin-audit.md # admin audit log, grants, and retention
 │       ├── api-request-log.md # API request log, redaction, and retention
 │       ├── metrics.md      # Prometheus /metrics endpoint, scrape, and alerts
@@ -187,7 +196,8 @@ rf-platform/
     │   ├── 0059_alert_notify_bounds.sql
     │   ├── 0060_network_source_gate.sql
     │   ├── 0061_network_cities.sql
-    │   └── 0062_network_facilities.sql
+    │   ├── 0062_network_facilities.sql
+    │   └── 0063_network_backbone.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -213,7 +223,7 @@ runner labels are required. The jobs are:
 | --- | --- |
 | `test` | Rust formatting, clippy with `-D warnings`, workspace tests, build, `scripts/check-docs.sh`, the worker cache policy self-test + full scan (`scripts/tests/check-worker-cache-policy.sh`), and `scripts/backup-s3-verify-smoke.sh`. |
 | `frontend` | `npm ci`, lint (including jsx-a11y and colour rules), type-check, unit tests, production build, bundle budgets, and the fixture Playwright/axe suite (desktop, tablet, mobile, plus 360x800 and 1024x768 overflow projects, including `/network`). |
-| `lighthouse` | Fixture bundle built once with `VITE_FIXTURE_MODE=true`, Playwright Chromium, and Lighthouse CI performance/accessibility budgets for `/login`, `/map`, `/bts`, and `/network` in desktop and mobile profiles (three runs, median assertions). |
+| `lighthouse` | Fixture bundle built once with `VITE_FIXTURE_MODE=true`, Playwright Chromium, and Lighthouse CI performance/accessibility budgets for `/login`, `/map`, `/bts`, `/network`, and `/admin/network` in desktop and mobile profiles (three runs, median assertions). |
 | `migrations` | Migrations, schema and constraint checks, least-privilege role bootstrap and smokes, `scripts/check-source-catalog.sh` source catalog gates with `scripts/tests/test-source-catalog.sh` and `scripts/tests/test-source-catalog-gate.sh`, and the ignored DB suites. |
 | `docker` | Builds the API, frontend, ingestor, live workers, and watchdog images; asserts the API runs as uid 10001 and validates the frontend nginx configuration. |
 | `e2e` | PostGIS and Redis services, migrations, Playwright Chromium, and `make frontend-e2e`. |
@@ -436,7 +446,7 @@ still renders but API requests return `502`.
 | `make test-db-guard` | Regression tests for the local-database guard (no database connection). |
 | `cd frontend && npm run lint` | ESLint. |
 | `cd frontend && npm run typecheck` | `tsc --noEmit`. |
-| `cd frontend && npm run lighthouse` | Build the fixture bundle once and run Lighthouse CI against fixture `/login`, `/map`, `/bts`, and `/network` in desktop and mobile profiles. |
+| `cd frontend && npm run lighthouse` | Build the fixture bundle once and run Lighthouse CI against fixture `/login`, `/map`, `/bts`, `/network`, and `/admin/network` in desktop and mobile profiles. |
 
 `make frontend-size` needs a fresh `make frontend-build` because it reads
 `frontend/dist/.vite/manifest.json`; budgets cover entry JS (220 KB gzip),
@@ -444,7 +454,7 @@ MapLibre chunk + worker (700 KB), CSS (90 KB), latin/latin-ext WOFF2 fonts
 (60 KB), and total JS + worker (1600 KB). `npm run lighthouse` builds the
 fixture bundle once with `VITE_FIXTURE_MODE=true`, then starts the
 deterministic fixture server for the desktop and mobile profiles and audits
-`/login`, `/map`, `/bts`, and `/network` (three runs, median assertions). It falls back to
+`/login`, `/map`, `/bts`, `/network`, and `/admin/network` (three runs, median assertions). It falls back to
 Playwright's Chromium when `CHROME_PATH` is unset; install it with
 `npx playwright install chromium` or point `CHROME_PATH` at a system Chrome.
 
@@ -863,7 +873,10 @@ Git and must never be committed.
   [Warstwa sieciowa Europy — Wave 6](#warstwa-sieciowa-europy-wave-6)),
   not in C13a.
 - The `/network` page (**Sieć i miasta**) has URL-owned tabs **Miasta**,
-  **Obiekty**, **IXP**, **Analityka**, and **Źródła** with filters (country,
+  **Obiekty**, **IXP**, **Trasy**, **Punkty lądowania**, **Łączność**,
+  **Przepustowość**, **Analityka**, **ASN i routing**, **Awarie i ruch**,
+  **Pokrycie**, **Źródła**, **Historia i trendy**, and **Ścieżki i odporność**
+  (see the Wave 7 section below) with filters (country,
   search, operator, facility type/status, traffic class/scope), 50-row
   pagination, city detail sheet (`?city=`), comparison of up to three cities
   (`?compare=`), and map links to `/map?lat=…&lon=…&z=10&layers=network-cities,network-facilities`.
@@ -1074,21 +1087,29 @@ Git and must never be committed.
 The total includes every route chunk and counts the MapLibre worker once. On
 2026-12-18 the budgets were explicitly raised from 180/500/60/60/1100 KB to
 220/700/90/60/1600 KB (entry +40 KB, map +200 KB, CSS +30 KB, total +500 KB)
-for the Wave 6 `/network` page, new map layers (`network-cities`,
-`network-city-boundaries`, `network-facilities`, `network-ixps`), and
-dependency-free charts/SVG. The measured baseline at
-that time was 179.6 KB entry, 452.3 KB map chunk + worker, 27.3 KB CSS,
-57.7 KB fonts, and 1027.5 KB total, so the raise is headroom for planned
+for the Wave 6 `/network` page, Wave 7 `/network` tabs (`Trasy`, `Punkty
+lądowania`, `Łączność`, `Przepustowość`, `ASN i routing`, `Awarie i ruch`,
+`Pokrycie`, `Historia i trendy`, `Ścieżki i odporność`) and lazy
+`/admin/network`, new map layers (`network-cities`,
+`network-city-boundaries`, `network-facilities`, `network-ixps`,
+`fiber-routes`, `submarine-cables`, `submarine-landings`,
+`network-performance`, `network-coverage`, `network-asn-presence`,
+`network-outage-events`, `path-highlight`), and dependency-free charts/SVG
+(the chart and sparkline components load no chart library). The measured
+baseline at that time was 179.6 KB entry, 452.3 KB map chunk + worker,
+27.3 KB CSS, 57.7 KB fonts, and 1027.5 KB total (after Wave 7 measured
+~181.8/452.3/27.5/57.7/1104.9 KB), so the raise is headroom for the planned
 features rather than catching existing debt. Fonts stay at 60 KB until a new
 subset is justified by a separate PR with measurements. No new heavy
 map/chart/UI dependency may be added, MapLibre must stay in the lazy `/map`
 chunk, and these budgets do not replace the Lighthouse, axe, or overflow
 gates.
 
-Lighthouse CI audits fixture `/login`, `/map`, `/bts`, and `/network` on desktop and mobile
-with three runs per URL and median assertions. Accessibility (and the listed
-accessibility audits) must score 1, with performance floors of 0.8 on desktop
-and 0.65 on mobile.
+Lighthouse CI audits fixture `/login`, `/map`, `/bts`, `/network`, and
+`/admin/network` (admin fixture cookie via `scripts/fixtures/lhci-auth.cjs`)
+on desktop and mobile with three runs per URL and median assertions.
+Accessibility (and the listed accessibility audits) must score 1, with
+performance floors of 0.8 on desktop and 0.65 on mobile.
 
 ### Deployment
 
@@ -1242,6 +1263,8 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `WATCHDOG_INGEST_STALE_SECS` | Maximum age of the newest successful ingest run before the watchdog alerts, default `3024000` (35 days). |
 | `WATCHDOG_INGEST_RUNNING_MAX_SECS` | Maximum time a `RUNNING` ingest is treated as in progress, default `86400` (24 hours); longer runs alert as stuck. |
 | `WATCHDOG_INGEST_SOURCES` | Comma-separated ingest sources monitored for staleness, default `RRL,RADIOLINK,PWP,BROADCAST_RADIO,BROADCAST_TV,AMATEUR,GSM,AIRPORT,REGISTRY,PKP` (the `Source::as_str()` values). Set `WATCHDOG_INGEST_SOURCES=none` to disable ingest staleness monitoring. |
+| `CLOUDFLARE_RADAR_API_TOKEN` | Secret Cloudflare Radar API token (bearer) for the Wave 7 `cloudflare-radar` worker; Coolify secret/env only, never committed or stored in the database/`fetch_cache`/logs. Missing/blank token ⇒ zero HTTP and zero writes. |
+| `HISTORY_RETENTION_DAYS` | Network history retention in days for DB-only `network-history-snapshot`, default `730` (range `1`–`365000`; blank/unset = 730, invalid rejected). |
 
 Production values belong in Coolify environment variables, not in the
 repository. See [`deploy/coolify.md`](deploy/coolify.md).
@@ -1250,7 +1273,36 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0062` (schema 62, `EXPECTED_SCHEMA_VERSION` 62).
+The current schema is migration `0063` (schema 63, `EXPECTED_SCHEMA_VERSION` 63).
+Migration `0063_network_backbone.sql` is the single consolidated Wave 7 network
+backbone migration: it adds 22 tables (`network_landing_points`,
+`network_routes`, `network_route_segments`, `network_route_landings`,
+`network_country_bandwidth`, `network_performance_samples`, `network_asns`,
+`network_prefixes`, `network_peering_edges`, `network_routing_observations`,
+`network_outage_events`, `network_network_metrics`,
+`network_ixp_traffic_samples`, `network_coverage_units`,
+`network_coverage_stats`, `network_facility_energy`,
+`network_facility_context`, `network_entity_snapshots`,
+`network_change_events`, `network_trend_points`, `network_watchlist`,
+`network_curation_rules`), 21 bigserial sequences, source/worker seeds, enum
+extensions (`network_import_runs.import_kind`, `alert_events.entity_type`,
+`user_favorites.entity_type`), and grant convergence. All new tables grant
+`rf_api`/`rf_backup` `SELECT`-only except API-owned `network_watchlist` and
+`network_curation_rules` (`rf_api` DML, admin-audited) and append-only
+`admin_audit_log`; PUBLIC and other runtime roles are revoked. `0063` seeds
+16 new approved+enabled `NETWORK_INFRA` sources, keeps `OPEN_FIBRE_DATA`,
+`RIPE_RIS`, `RIPESTAT`, `EU_EED_DC_REPORTING` pending+disabled
+(`consent_required=false`) and `IODA`/`IXP_TRAFFIC_OPTIONAL` pending+disabled
+(`consent_required=true`), and seeds the 39 restored research sources
+(12 `approved+disabled`, 27 `pending+disabled` — 10 false/17 true) all
+`enabled=false` with no data/workers/imports; `OPENCELLID` stays the single
+0039 approved+enabled cellular context row. `worker_catalog` adds only
+`osm-network-routes`, `emodnet-ha-cables`, `worldbank-bandwidth`,
+`cloudflare-radar`, and `network-history-snapshot`. All 22 tables are
+owner/CLI/worker-written; no contact/raw/IP/address/postcode/raster-cell
+columns exist. Full details:
+[`deploy/db/README.md`](deploy/db/README.md#network-backbone-routes-routing-outages-coverage-context-history-and-curation-migration-0063)
+and [`docs/runbooks/network-data.md`](docs/runbooks/network-data.md).
 Migration `0045` adds only read-path indexes for the changes feed and
 historical station diff (snapshot/date/station indexes on the state-history
 tables and `bts_site_events`; no grant changes). Migration `0046` adds the
@@ -1389,8 +1441,9 @@ seeds the approved/enabled `GEONAMES`, `GHSL_UCDB`, `EUROSTAT_GISCO`, and
 grants the seven new tables `SELECT` only to `rf_api`/`rf_backup` (all other
 runtime roles and PUBLIC denied). No contact/email/phone/address/IP/`raw`
 columns exist on the network tables.
-The seeded catalogs contain 54 `source_catalog` rows and 40 `worker_catalog`
-rows, and the `/admin/data-status` worker list has the same 40 rows; the
+After migration `0063` the catalogs contain 115 `source_catalog` rows and 45
+`worker_catalog` rows (54/40 after Wave 6), and the `/admin/data-status`
+worker list has the same rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
 `enabled=true, license_status='approved'` (CC BY 4.0, key-free); the `PZK`,
 `BRANDMEISTER_TALKGROUPS`, `ALLSTAR`, and `M17` amateur sources are seeded
@@ -1416,9 +1469,10 @@ the Wave 6 `c13-peeringdb` worker and network API/MVT/UI (not by C13a probe
 routes). The network sources `GEONAMES`, `GHSL_UCDB`, `EUROSTAT_GISCO`, and
 `WIKIDATA` are seeded approved/enabled with `consent_required=false` in
 migration `0062`; `OSM` remains the existing approved/enabled ODbL source.
-Restored research-source seeds are intentionally absent from Wave 6 and move
-to Wave 7 migration `0063` (12 `approved+disabled`, 27 `pending+disabled`,
-all `enabled=false`, no data/workers/imports). The C14a `OPENCELLID` source is
+Restored research-source seeds are intentionally absent from Wave 6 and live
+in Wave 7 migration `0063` (12 `approved+disabled`, 27 `pending+disabled`,
+all `enabled=false`, no data/workers/imports; see the Wave 7 section and
+[`network-source-outreach.md`](docs/runbooks/network-source-outreach.md)). The C14a `OPENCELLID` source is
 seeded enabled/approved as `CELLULAR`, `auth_mode='FREE_ACCOUNT'`,
 `key_free=false`, `api_key_env='OPENCELLID_API_KEY'`, CC BY-SA 4.0, daily,
 `daily_budget=2`, `stale_after_secs=172800`, `confidence='MEDIUM'`; the token
@@ -2014,6 +2068,11 @@ regulatory `stations`/`network_sites` tables.
 | `c13-atlas` | `RIPE_ATLAS` | Daily (1 h retry) | RIPE Atlas Poland probe directory (`https://atlas.ripe.net/api/v2/probes/?country_code=PL&page_size=500`) fetched as two 500-row pages into `infra_atlas_probe`. The 2026-12-06 snapshot had 831 probes: 285 connected, 45 disconnected, 398 abandoned, 80 written off, and 23 never connected, with 14 connected anchors. The worker validates `count`/`results` and every positive `id`, rejects more than two pages (1,000 rows), requires at least 500 rows and half of the current catalog, aborts without partial writes on a short/empty/schema-drift response, and retries 429/5xx three times with backoff. Coordinates are the published approximate/obfuscated points stored with `precision='obfuscated'`; null geometry stays NULL and is never mapped or derived. Absent probes are marked `active=false`, never deleted. Owner `description` and address text are never parsed or stored. RIPE Atlas Service Terms v3.5: research/non-commercial use, attribution `RIPE Atlas, RIPE NCC`; commercial use requires prior RIPE NCC permission. Probes only, never measurements or results. Data stay in `infra_atlas_probe` and never write UKE/C11/C8a/C12a tables. |
 | `geonames-cities-europe` | `GEONAMES` | 7 days | Official GeoNames `cities15000.zip` (CC BY 4.0, key-free) into `network_cities`/`network_city_external_refs` filtered to `geo_countries.in_scope`; allowlisted columns only, ≥500 valid cities per complete snapshot, soft-delete only `GEONAMES` rows absent from a successful snapshot. Cache key `geonames:cities15000`, 304/hash skip, one `reserve_budget`/run, `RequestCap` 4. Never writes UKE/C11/C8a/C12a tables. |
 | `c13-peeringdb` | `PEERINGDB` | Daily snapshot | Nine official daily snapshots `https://public.peeringdb.com/{fac,ix,org,net,carrier,netfac,netixlan,carrierfac,ixfac}-0.json` (no API key; AUP research/non-commercial, no bulk pass-on) into `network_operators`/`network_facilities`/`network_ixps` and relations, filtered to Europe; allowlisted fields only, no contacts/addresses/IP/raw; offline fallback `PEERINGDB_SNAPSHOT_DIR` (files from `peeringdb-py`); atomic full snapshot with `verify_snapshot_fail_atomic`; cache keys `peeringdb:{object}:0`, one `reserve_budget`/run, `RequestCap` 27. |
+| `osm-network-routes` | `OSM` | 7 days (1 h retry) | Wave 7 routes/landing stations from one Europe-wide Overpass POST (`communication=line`, `telecom=cable_landing_station`); ODbL 1.0, UA `rf-platform-osm-network/0.1`, `RequestCap` 3, POST conditional-cache exception with key `osm-network-routes:overpass:europe:{endpoint_alias}` and body-hash skip; allowlisted tags only (no `contact:*`/phone/email/website/people/raw); unmatched landings only when an active gated city is within 5 km, segments snap airports/cities within 15 km; atomic rollback, soft-delete only `OSM`. |
+| `emodnet-ha-cables` | `EMODNET_HA` | 7 days (1 h retry) | Six EMODnet Human Activities WFS cable layers (`bshcontiscables` DE, `cicacables` ES, `shomcables` FR, `sigcables` FR, `maltacables` MT, `ukfibrecables` UK); CC BY 4.0 with originator per layer, UA `rf-platform-emodnet-cables/0.1`, `count=100`/`startIndex`, `RequestCap` 360, keys `emodnet_ha_cables:{layer}:page:{start_index}`; all six layers fetched before one atomic commit; partial failure preserves prior rows and skips audit/prune; allowlisted fields only, no contacts/notes/raw. |
+| `worldbank-bandwidth` | `WORLD_BANK_BANDWIDTH` | 7 days (1 h retry) | World Bank Indicators API v2 (`IT.NET.BNDW` Mbps and `IT.NET.BNDW.PC` bps/user, 2015–2026, CC BY 4.0 ITU/World Bank); UA, 45 s timeout, 16 MiB body cap, 3 attempts/backoff, keys `worldbank:indicator:IT.NET.BNDW`/`.PC`, one `reserve_budget`/run, `RequestCap` 6; 304/hash skip, mixed 304/200 preserves unchanged indicator, both indicators required, atomic rollback, audit `PERFORMANCE`; offline fallback `network-bandwidth-import`. |
+| `cloudflare-radar` | `CLOUDFLARE_RADAR` | Daily (1 h retry) | Cloudflare Radar `annotations/outages`, `quality/iqi/summary`, `http/timeseries` (7d, CC BY-NC 4.0, non-commercial sample of the Cloudflare network); token only from env `CLOUDFLARE_RADAR_API_TOKEN` (Coolify secret); missing token ⇒ zero HTTP; keys `cloudflare_radar:{outages,quality_iqi,http_timeseries}`, one `reserve_budget`/run, `RequestCap` 9, conditional GET/304, bearer via shared `http_cache` helper, no token/body in `fetch_cache`/logs. |
+| `network-history-snapshot` | — (DB-only, `source_key=NULL`) | Daily | Wave 7 history: snapshots/diffs (9 entity types), 13 trend metrics, watchlist alerts `NETWORK_CHANGE` via existing dispatcher, retention `HISTORY_RETENTION_DAYS` default 730; no HTTP/fetch_cache/budget, no `source_freshness` or `network_import_runs` writes, reports via `worker_heartbeats`/`worker_runs`; explicit allowlist exception. |
 | `bts-matcher` | `BTS_MATCH` | 1 hour | DB-only derived BTS canonical layer. Reads UKE `network_sites` (`site_category='BTS'`), active OpenCelliD `cell_sites`, the active admin `bts_operator_mnc_aliases` map, and the active admin `bts_match_overrides` review decisions, matches by operator/technology/distance, and rebuilds `bts_sites`/`bts_site_members` while maintaining `bts_site_aliases` in one transaction. A `MATCH` override pins a cell to a chosen UKE site (`match_method='manual_override'`); `LEAVE_CELL_ONLY` keeps it OpenCelliD-only; a missing target is skipped. Writes only the derived tables plus its own `worker_heartbeats`/`worker_runs`/`source_freshness`; never writes the raw UKE/OpenCelliD rows, the operator alias map, or the overrides. No HTTP, no `OPENCELLID_API_KEY`, no secrets. |
 | `opencellid` | `OPENCELLID` | Daily (1 h retry) | OpenCelliD Poland MCC 260 country export (`https://opencellid.org/ocid/downloads?type=mcc&file=260.csv.gz`, token-gated) into `cell_sites`; at most two file downloads per day. The token comes only from `OPENCELLID_API_KEY`, and the real URL, token, and error URL are never logged or stored in `fetch_cache`/`raw`; conditional requests use the redacted key `opencellid:mcc:260`. The worker reads its endpoint from the `worker_catalog` row; `source_catalog.bulk_source_url` is only a test/ops override. The production export is headerless and the 2026 export mixes 14-column rows with 13-column rows that omit the deprecated trailing `averageSignal`; the parser accepts an optional exact header, pads the 13-column variant only when its coordinates are usable, and filters to MCC 260. Coordinates are published estimates: values outside the Poland envelope keep `location=NULL` and are never mapped or derived. A run requires at least 25,000 valid rows and 50% of the current active count, batch-upserts in one transaction, marks absent cells `active=false` instead of deleting them, and keeps two years of retention. 401/429 gate the next attempt until the next day; the local two-download budget resets at UTC midnight; 5xx is attempted up to three times (two retries); a 304 skips writes but still consumes one of the two daily budget reservations. CC BY-SA 4.0 with the exact attribution on every row; data stay in `cell_sites` and never write UKE/C11/C8a/C12a/C13a tables. The export covers only 18 months; about 1.6M logical cells exist all-time, an observed 2024 Poland export was about 96,348 rows, and the 2026-12-07 export had 107,795 rows; 38,274 were 14-column and the 13-column remainder is recovered by padding the omitted trailing `averageSignal`. |
 | `openaip` | `OPENAIP` | Daily (gated) | OpenAIP Poland airports, navaids, and airspaces. The source is **disabled** and `license_status='pending'` (CC BY-NC 4.0); the worker refuses to run until legal approval. Do not deploy an OpenAIP worker app. |
@@ -2180,8 +2239,8 @@ with `WORKER_SOURCE=lorawan-gateways`. See
 
 Wave 6 (17 zadań) dodaje europejską warstwę sieciową: miasta, granice
 administracyjne, obiekty (centra danych/kolokacja), punkty wymiany (IXP) i
-operatorów. Schemat to migracje `0060`–`0062` i wersja 62
-(`EXPECTED_SCHEMA_VERSION = 62`); polityka cache HTTP nie dodaje migracji i
+operatorów. Schemat to migracje `0060`–`0062` i wersja 62 (historyczny
+`schema 62`, `EXPECTED_SCHEMA_VERSION = 62`); polityka cache HTTP nie dodaje migracji i
 ponownie używa `0021_fetch_runtime.sql`. Pełny runbook operatorski (bramki,
 komendy, atrybucje, RODO, soft-delete, troubleshooting): [`docs/runbooks/network-data.md`](docs/runbooks/network-data.md).
 
@@ -2285,6 +2344,330 @@ GeoNames/PeeringDB/CLI), `scripts/tests/test-source-catalog-gate.sh`,
 `scripts/tests/check-worker-cache-policy.sh`, testy API/MVT/bramek, Vitest
 About/RODO i Playwright `/network` (axe/overflow). Lighthouse `/network` jest
 w `npm run lighthouse` z niezmienionymi progami.
+
+## Warstwa łączności Europy — Wave 7
+
+Wave 7 (26 zadań) rozwija europejską warstwę sieciową o **fizyczne i logiczne
+połączenia**: trasy światłowodowe i kable podmorskie z punktami lądowania,
+deklarowaną i zmierzoną przepustowość, logiczną warstwę BGP/ASN, awarie i
+ruch IXP, krajowe paczki pokrycia, kontekst energetyczny/wodny obiektów,
+historię/trendy/watchlisty, graf ścieżek i odporności oraz konsolę kuracyjną
+administratora z eksportami. Schemat to jedna skonsolidowana migracja
+`0063_network_backbone.sql` (**schema 63**, `EXPECTED_SCHEMA_VERSION = 63`);
+polityka HTTP/cache korzysta z `0021_fetch_runtime.sql` (bez nowej migracji).
+Zakres jest **wyłącznie niekomercyjny/badawczy**: brak scrapingu, brak
+omijania ToS/rejestracji/płatności, brak realnych danych źródłowych w
+repo/testach/DB, brak `raw`/IP/UUID/adresów/postcode/komórek rastra/geometrii
+kafelków/kontaktów/PII. Wszystkie warstwy są current-only (poza jawną
+historią z `from`/`to`) i source-gated (`enabled AND license_status='approved'`;
+dla `consent_required=true` także kompletne `consent_reference`/`consent_date`
+— wewnętrzne, nigdy w API/UI). Runbooki operacyjne:
+[`network-routes.md`](docs/runbooks/network-routes.md),
+[`network-bandwidth.md`](docs/runbooks/network-bandwidth.md),
+[`network-routing.md`](docs/runbooks/network-routing.md),
+[`network-outages.md`](docs/runbooks/network-outages.md),
+[`network-coverage.md`](docs/runbooks/network-coverage.md),
+[`network-facility-energy.md`](docs/runbooks/network-facility-energy.md),
+[`network-history.md`](docs/runbooks/network-history.md),
+[`network-admin.md`](docs/runbooks/network-admin.md),
+[`network-source-outreach.md`](docs/runbooks/network-source-outreach.md) oraz
+[`network-data.md`](docs/runbooks/network-data.md).
+
+**Migracja `0063` i tabele.** 22 nowe tabele: trasy/landingi/przepustowość
+(`network_landing_points`, `network_routes`, `network_route_segments`,
+`network_route_landings`, `network_country_bandwidth`,
+`network_performance_samples`), logiczny routing (`network_asns`,
+`network_prefixes`, `network_peering_edges`,
+`network_routing_observations`), awarie/ruch (`network_outage_events`,
+`network_network_metrics`, `network_ixp_traffic_samples`), pokrycie
+(`network_coverage_units`, `network_coverage_stats`), energia/kontekst
+obiektów (`network_facility_energy`, `network_facility_context`),
+historia/watchlista (`network_entity_snapshots`, `network_change_events`,
+`network_trend_points`, `network_watchlist`) i kuracya
+(`network_curation_rules`). Rozszerzono `network_import_runs.import_kind`
+(`ROUTING,METRICS,COVERAGE,ENERGY,HISTORY,CURATION`),
+`alert_events.entity_type` (`NETWORK`) i `user_favorites.entity_type`
+(`NETWORK_CITY,NETWORK_ROUTE,NETWORK_IXP,NETWORK_ASN,NETWORK_LANDING,
+NETWORK_FACILITY`). Granty: `rf_api`/`rf_backup` `SELECT` na wszystkich nowych
+tabelach poza API-owned `network_watchlist` i `network_curation_rules` (DML
+`rf_api`, mutacje admina z audytem `NETWORK_CURATION_CREATE`/`REMOVE`);
+`PUBLIC` i pozostałe role runtime odwołane. 21 nowych sekwencji jest
+ograniczonych (rf_backup `USAGE, SELECT`; `rf_api` tylko `USAGE` na sekwencjach
+watchlisty/kuracyi). Pełna macierz grantów/sekwencji:
+[`deploy/db/README.md`](deploy/db/README.md). Brak tabel z kontaktami/raw/IP/
+adresami/postcode/komórkami rastra.
+
+**API — konwencja.** Wszystkie endpointy Wave 7 wymagają sesji (`401` bez
+sesji), zwracają `Cache-Control: no-store`, błędy w kopercie
+`{error:{code,message}}` (400 walidacja/`as_of`, 403 CSRF dla mutacji, 404
+brak/obcy/ukryty, 409 konflikt/limit). GET nie wymaga CSRF. Bieżące endpointy
+sieciowe odrzucają `as_of` kodem 400 z komunikatem `as_of is not supported for
+current data`; endpointy historii odrzucają `as_of` komunikatem `as_of is not
+supported for history data; use from and to` i wymagają jawnego `from`/`to`
+(domyślnie 90 dni, max 730 dni). Katalog źródeł
+`GET /api/infra/v1/network/sources` obejmuje teraz wszystkie źródła
+`NETWORK_INFRA` + `OSM`/`EMODNET_HA` z licencją, atrybucją, terms, statusem,
+`consent_required`, świeżością i licznikami (w tym nowe tabele).
+
+| Metoda | Ścieżka | Zakres |
+| --- | --- | --- |
+| `GET` | `/api/infra/v1/network/routes` | Lista tras (`Page`) z filtrami `country`, `route_type`, `status`, `owner`, `cross_border`, `year`, `source`, `bbox`, `q`, `limit` (1–200, domyślnie 50), `offset`; sort `normalized_name ASC, id ASC`; `has_approximate_segments`, znana długość/pojemność tylko z danych. |
+| `GET` | `/api/infra/v1/network/routes/{id}` | Szczegół trasy: max 100 segmentów (GeoJSON) i max 100 landingów, atrybucja źródła, metryki źródłowe (`capacity_gbps`/`fiber_pairs`/`length_km`/`rfs_year` lub null), geometria przybliżona vs źródłowa. |
+| `GET` | `/api/infra/v1/network/landings` | Punkty lądowania; `scope=EUROPE` (domyślnie)/`EXTERNAL`/`ALL`; `external_country` tylko EXTERNAL/ALL, `city_id` tylko EUROPE; filtry `country`, `status`, `source`, `bbox`, `q`; `scope`, `external_country_code/name`, `location_precision`, `lat/lon` wyłącznie z `location` (null gdy brak). |
+| `GET` | `/api/infra/v1/network/cities/{id}/connectivity` | Bezpośrednie aktywne gated segmenty miasta/landingów (limit 200, `is_approximate`, sort `route_name,route_id,segment_id`); `404` dla miasta brakującego/nieaktywnego/zgated. |
+| `GET` | `/api/v1/analytics/network/backbone` | Analityka backbone (`country`, `route_type`, `status`): `totals`, `known_length_km` (null gdy brak), `by_country` (top 50), `by_status`, `by_type`, `top_owners` (top 20), `by_source`, `freshness`; `gated=true` gdy wszystkie 4 źródła backbone wyłączone; brak pól capacity/latency i bez sumowania niepełnej pojemności. |
+| `GET` | `/api/v1/analytics/network/bandwidth` | Trzy niezależne sekcje (`country`, `city_id`, `source`, `network_kind`, `year`, `limit` 1–200): deklarowana pojemność IXP (PeeringDB), krajowa przepustowość ITU/World Bank (`IT.NET.BNDW` Mbps, `IT.NET.BNDW.PC` bps/user, najnowszy rok), zmierzona wydajność M-Lab/Ookla (`sample_count >= 100`). Flagi `*_available`, `by_source`, `freshness`; brak mieszania/sumowania/uzupełniania; `source` zawęża tylko swoją sekcję. |
+| `GET` | `/api/infra/v1/network/asns` | Logiczne ASN (`country`, `q`, `has_ixp`, `has_prefix`, `relationship`, `limit`, `offset`): `id,asn,name,country_code,operator_id,operator_name,ixp_count,city_count,prefix_count_v4/v6,prefix_count_invalid_rpki,sources,observed_at` + `logical_notice`. |
+| `GET` | `/api/infra/v1/network/asns/{asn}` | Szczegół ASN: max 100 prefiksów, max 100 krawędzi (bez `as_path`), max 50 obecności IXP (`ix_name,city_name,country_code,location_precision`), `logical_notice`; 400 zły ASN, 404 brak/pending/inactive. |
+| `GET` | `/api/infra/v1/network/prefixes` | Prefiksy (`prefix` CIDR/adres kanoniczowany, `origin_asn`, `country`, `rpki_status`, `limit`, `offset`): `prefix,af,origin_asn,origin_name,country_code,rpki_status,observed_at,source_key`; `rpki_status` domyślnie `UNKNOWN` (brak aktywnego RPKI). |
+| `GET` | `/api/infra/v1/network/peering` | Krawędzie peeringu (`asn`, `relationship`, `limit`, `offset`): `from_asn,from_name,to_asn,to_name,relationship,collectors_count,observed_at,source_key`; bez `as_path`/IP/next-hop. |
+| `GET` | `/api/v1/analytics/network/routing` | `country`: `totals{asns,prefixes_v4,prefixes_v6,edges,peering_edges,observations,collectors}`, `by_country` (top 30), `by_relationship`, `by_source`/`freshness` (8 źródeł routingu), `logical_notice`; `edges` = distinct pary, `peering_edges` = wiersze. |
+| `GET` | `/api/infra/v1/network/outages` | `country`, `asn`, `scope` (`COUNTRY|ASN`), `from`/`to` (domyślnie 30 dni, max 366 dni), `limit` 1–200 (domyślnie 50), `offset`; tylko gated `CLOUDFLARE_RADAR`/`IODA` (IODA z pisemną zgodą); sort `detected_at DESC, id DESC`. |
+| `GET` | `/api/v1/analytics/network/outages` | `country`, `from`, `to`: flagi dostępności, `notices` (Cloudflare sample, OONI anomaly, PCH unit, warunkowo IXP pending), `totals`, `by_country`, `by_metric`, `outages` (max 50), `ixp_samples` (max 50), `by_source`/`freshness` (6 źródeł: `CLOUDFLARE_RADAR,OONI,PCH_IXP_DIRECTORY,IODA,IXP_TRAFFIC_OPTIONAL,ISOC_PULSE`). |
+| `GET` | `/api/v1/analytics/network/ixp-traffic` | `ixp_id`, `from`, `to`, `limit` 1–200: próbki `source_key,ixp_id,ixp_external_id,ixp_name,metric,period_start,period_end,value,unit:'Gbps',sample_kind`; tylko PCH `PUBLIC_STATS`/`Gbps` lub źródła z pełną zgodą; `available`/`gated`/`notice`. |
+| `GET` | `/api/infra/v1/network/coverage` | `Page` jednostek pokrycia (`country`, `technology`, `metric`, `level`, `source` — 4 paczki, `geography_type`, `period_date`, `limit`, `offset`); domyślnie najnowszy okres per jednostka/technologia/metryka z preferencją `PREMISES`; `has_geometry`, bez geometrii w JSON. |
+| `GET` | `/api/infra/v1/network/coverage/packs` | Katalog approved+enabled paczek (FR/GB/AT/PT): `source_key,country_code,license,attribution,terms_url,dataset_version,latest_period,unit_count,data_available` (metadane/nullable, UK = ISO2 `GB`). |
+| `GET` | `/api/v1/analytics/network/coverage` | `country`, `technology`: `packs`, `by_country`, `by_technology` (min/mediana/max/jednostka/liczba/okres — **bez nieważonej średniej**), `by_source`, `available`/`gated`. |
+| `GET` | `/api/infra/v1/network/facilities/{id}` | Szczegół obiektu z energią (max 100, provenance, `source_url`) i kontekstem (max 50), atrybucjami i notami (`Brak danych energii/PUE — nie szacujemy.`, OSM grid, WRI GPPD v1.3.0 2021); 404 brak/nieaktywny/zgated. |
+| `GET` | `/api/v1/analytics/network/facility-depth` | `country`, `metric` (16-wartościowa suma metryk energii+kontekstu): `energy_metrics`/`context_metrics` (count/min/median/max/period_max/source_breakdown), `by_country`, `by_source`, `notices`; `available` oparte na wierszach; bez średniej. |
+| `GET` | `/api/infra/v1/network/graph/paths` | `from_city_id`, `to_city_id`, `max_hops` 1–6 (domyślnie 4), `limit` 1–10, `offset`, `avoid_country`/`avoid_route_id`/`avoid_landing_id` (CSV lub powtórzone, max 20); ścieżki max 10, `total_length_km`/`bottleneck_capacity_gbps` tylko gdy wszystkie odcinki mają dane (inaczej null — bez częściowych sum), `has_approximate_segment`, `complete_capacity`, `logical_notice`, simplify 0.005. |
+| `GET` | `/api/infra/v1/network/graph/resilience` | Dokładnie jedno z `fail_city_id`/`fail_landing_id`/`fail_route_id`/`fail_country`: logiczna symulacja uszkodzenia (`removed`, `before/after`, `affected_routes` max 200, `isolated_cities` max 50, `logical_notice`), 404 nieznany/nieaktywny/zgated cel, 200 `gated=true` przy wyłączonych źródłach. |
+| `GET` | `/api/infra/v1/network/changes` | Historia zmian (`entity_type` 9 typów, `entity_key`, `from`/`to`, `limit` 1–200, `offset`): `id,entity_type,entity_id,entity_key,source_key,change_kind,changed_fields,before,after,snapshot_date,created_at`; sort `snapshot_date DESC, created_at DESC, id DESC`; sanityzacja JSON. |
+| `GET` | `/api/v1/analytics/network/trends` | `metric` (13 metryk), `entity_type` (`COUNTRY|CITY|IXP|ROUTE|SOURCE|COVERAGE`), `entity_key`, `from`/`to`: max 20 serii, max 730 punktów, `available`/`gated`, `notices` (stała historia + nota mediany LAU dla pokrycia). |
+| `GET` | `/api/infra/v1/network/watchlist` | Bezpośrednia tablica aktywnych wpisów bieżącego użytkownika (max 50; `id,watchdog_id,entity_type,entity_key,change_filter,active,created_at,updated_at`). |
+| `POST` | `/api/infra/v1/network/watchlist` | CSRF; body `{watchdog_id(uuid),entity_type,entity_key,change_filter}` → 201 item; 400 walidacja, 404 obcy/brak watchdog, 409 duplikat lub limit 50; reaktywuje nieaktywny pasujący wpis. |
+| `DELETE` | `/api/infra/v1/network/watchlist/{id}` | CSRF; soft-deaktywacja `active=false` → 204; brak/obcy/nieaktywny → 404. |
+| `GET` | `/api/admin/network/overview` | Admin (401/403), `no-store`: źródła/świeżość, ostatnie importy, liczba konfliktów/reguł (bez sekretów/dowodu zgody). Alias `/api/v1/admin/network/overview` również dostępny (dotyczy wszystkich tras admina). |
+| `GET` | `/api/admin/network/import-runs` | Filtry `source`, `status` (`RUNNING|SUCCEEDED|FAILED`), `limit` 1–200, `offset`; zredagowane błędy. |
+| `GET` | `/api/admin/network/conflicts` | Kandydaci konfliktów (max 100) z deterministycznym `conflict_key` (SHA-256): miasta (ten sam kraj + nazwa lub ≤10 km), obiekty (ten sam kraj + nazwa i miasto lub ≤200 m), trasy (nazwa+typ); bez `raw`/PII. |
+| `GET` | `/api/admin/network/rules` | Aktywne reguły kuracyjne, sort `created_at DESC, id DESC`. |
+| `POST` | `/api/admin/network/curation` | CSRF; body `{action,entity_type,entity_id?,target_id?,conflict_key?,reason}` (reason 1–500) → 201; akcje `SUPPRESS|MERGE|APPROXIMATE|DISMISS_CONFLICT`; MERGE fan-in dozwolony, łańcuchy/cykle/ponowne źródło → 409; duplikat aktywny → 409; audyt `NETWORK_CURATION_CREATE`. |
+| `DELETE` | `/api/admin/network/curation/{id}` | CSRF; soft-deaktywacja (`active=false`) → 200 lub 404; audyt `NETWORK_CURATION_REMOVE`. |
+| `GET` | `/api/admin/network/export` | `dataset=routes|landings|facilities|ixps|operators|coverage`, `format=csv|geojson`, opcjonalnie `source`/`country`; bezpieczne allowlistowane pola, kuracya (SUPPRESS/MERGE/APPROXIMATE), limit 100 000 wierszy (`400 export_too_large`); CSV RFC4180 + neutralizacja formuł (`=+-@` tekst → wiodący apostrof, liczby ujemne zachowane), nagłówki `X-RF-Network-License`, `X-RF-Network-Attribution`, `X-RF-Network-Sources`, `X-RF-Network-Terms-Url`, `Content-Disposition: attachment; filename="rf-network-<dataset>-<YYYYMMDD>.<ext>"`; GeoJSON `FeatureCollection` z `metadata {generated_at,dataset,source_keys,license,attribution,terms_url,notices,counts}` (bez geometrii dla `routes`/`operators`, geometrie z `location_precision` dla pozostałych). |
+
+Działające w tle reguły kuracyjne (`SUPPRESS` ukrywa, `APPROXIMATE` zeruje
+współrzędne/geometrię w JSON/MVT/eksporcie i wyklucza z bbox, `MERGE` to
+semantyka single-hop z fan-inem, `DISMISS_CONFLICT` zdejmuje kandydata) są
+stosowane spójnie w publicznym API, MVT, grafie, ulubionych i eksportach;
+`reason`/aktor nigdy nie trafiają do publicznych odpowiedzi. Polityka
+wrażliwości infrastruktury krytycznej: brak prywatnych/niepublicznych
+dokładnych lokalizacji, SUPPRESS/APPROXIMATE z potwierdzeniem w UI, przegląd
+wrażliwości bram satelitarnych/cloud przed publikacją.
+
+**MVT i mapa (tylko `/map`).** Nowe current-only warstwy source-gated,
+domyślnie wyłączone, ukryte w `as_of`, z limitami/zoomem/uproszczeniem i bez
+`raw`/kontaktów/PII:
+
+- `network_routes` (minzoom 2, limit 5000; `route_id,segment_id,name,
+  route_type,status,cross_border,is_approximate,geometry_kind,confidence,
+  owners,capacity_gbps,fiber_pairs`) i `network_landing_points` (minzoom 4,
+  limit 2000; `landing_id,name,scope,country_code,external_country_code,
+  city_name,location_precision,status`), odpowiednio warstwy `fiber-routes`,
+  `submarine-cables`, `submarine-landings` (linia przerywana = przybliżenie;
+  `Punkt zewnętrzny poza Europą` dla `scope='EXTERNAL'`; legenda precyzji).
+- `network_performance` (minzoom 4, limit 2000; `city_id,name,country_code,
+  declared_ixp_speed_mbps,declared_ixp_port_count,
+  measured_median_download_mbps,measured_median_upload_mbps,
+  measured_median_latency_ms,measured_sample_count,measured_period_end,
+  source_keys`) z **dwoma osobnymi warstwami stylu** (deklarowana Gb/s vs
+  zmierzona Mbps) i warstwą mapy `network-performance` („Wydajność i pojemność
+  IXP”).
+- `network_coverage` (minzoom 5, limit 2000; `unit_id,unit_code,country_code,
+  period_date,gigabit_pct,ftth_pct,5g_pct,fwa_pct`); parametr `coverageMetric`
+  ∈ `gigabit|ftth|5g|fwa` (domyślnie `gigabit`; walidacja 400), warstwa
+  `network-coverage` („Pokrycie krajowe”), brak geometrii → tylko tabela.
+- `network_asn_presence` (minzoom 4, limit 2000; `asn,name,country_code,
+  city_id,city_name,ixp_count,prefix_count,prefix_count_kind,
+  location_precision`) — wyłącznie logiczna obecność w mieście, bez krawędzi
+  BGP; nota „logiczna topologia BGP ≠ fizyczna trasa”; warstwa
+  `network-asn-presence` („Obecność ASN (logiczna)”).
+- `network_outage_events` (minzoom 3, limit 1000; `event_id,title,scope,
+  country_code,asn,severity,detected_at,source_key`) — tylko zdarzenia z
+  rozpoznaną lokalizacją miasta/IXP (bez sztucznego geokodowania); warstwa
+  `network-outage-events` („Awarie/ruch”).
+- `path-highlight` — warstwa kliencka (nie MVT): GeoJSON z
+  `/api/infra/v1/network/graph/paths` dla `/map?layers=path-highlight&pathFrom=…
+  &pathTo=…&pathMaxHops=…&pathIndex=0` (alias `pathMinHops` przyjmowany i
+  kanonikalizowany do `pathMaxHops`); błędy/404 nie blokują mapy.
+- Eksport PNG mapy: przycisk **Eksport mapy (PNG)** (`rf-map-YYYYMMDD.png`),
+  `preserveDrawingBuffer: true`, aktywna stopka atrybucji i nota/disclaimer w
+  UI przed pobraniem; bez nowych zależności. Zapisane widoki i domyślny widok
+  mapy akceptują 16 kluczy query, w tym `coverageMetric`, `pathFrom`, `pathTo`,
+  `pathMaxHops`, `pathIndex`. Katalog/legendy/atrybucje pokazują wyłącznie
+  zatwierdzone źródła i noty `Brak danych ≠ brak zjawiska`.
+
+**UI `/network` (lazy, bez MapLibre).** 14 zakładek URL-owned (`tab`):
+Miasta, Obiekty, IXP, Trasy, Punkty lądowania, Łączność, **Przepustowość**,
+Analityka, **ASN i routing**, **Awarie i ruch**, **Pokrycie**, Źródła,
+**Historia i trendy**, **Ścieżki i odporność**. Wybrane parametry URL:
+`route_type,route_status,owner,year,cross_border,route,facility,source,
+network_kind,city_id,asn,routing_country,relationship,prefix,outages_from,
+outages_to,outages_country,outages_asn,coverage_tech,coverage_metric,
+coverage_level,coverage_period,history_range,history_metric,
+history_entity_type,history_entity_key,history_from,history_to,graph_from,
+graph_to,graph_max_hops,avoid_countries,avoid_routes,avoid_landings` (obok
+istniejących `tab,country,q,city,compare,operator,type,status,traffic_class,
+page`). Trasy/punkty lądowania/łączność: filtry, szczegół trasy, badge
+przybliżenia, „Deklarowana przepustowość (dane źródłowe)”/„Brak danych”,
+zewnętrzne landingi. **Przepustowość**: trzy rozdzielone bloki (PeeringDB
+deklarowana, ITU/World Bank krajowa, M-Lab/Ookla zmierzona), noty i
+atrybucje. **ASN i routing**: logiczna nota/pending RIPE/RPKI, filtry
+kraj/relacja/prefix/ASN, tabela ASN/peering/prefiksów, panel `?asn=`.
+**Awarie i ruch**: noty Cloudflare/OONI/PCH, filtry kraj/ASN/daty, uczciwy
+znacznik najnowszej metryki bez wymyślonej serii, tabela IXP. **Pokrycie**:
+karty paczek (FR/GB/AT/PT), filtry `coverage_*`, min/mediana/max bez średniej,
+nota o agregatach. **Historia i trendy**: zakresy `7d/30d/90d/1y/2y` + własne
+daty (max 730 dni, walidacja pojedynczego ograniczenia), max 5 wykresów w
+czystym SVG (bez biblioteki chartów), tabela zmian, watchlista z dokładnym
+komunikatem `Brak kanału powiadomień — dodaj w Watchdogach` i pokryciem tylko
+`COUNTRY` dla alertów pokrycia. **Ścieżki i odporność**: formularz ścieżek
+(1–6 hopów, unikanie krajów/tras/landingów), karty wyników z „Pokaż na mapie”
+(`path-highlight`), symulacja uszkodzenia (logiczna, nie prognoza awarii, z
+osobnymi notami). **Obiekty**: panel szczegółu `?tab=facilities&facility=<id>`
+z sekcjami energii/wody/kontekstu/atrybucji i „Brak danych — nie szacujemy.”.
+Sekcje źródła pokazują statusy „Oczekuje na zgodę”/„Wyłączone”/„Brak danych”
+bez wierszy danych. Ulubione obejmują sześć typów sieciowych (`NETWORK_CITY`,
+`NETWORK_ROUTE`, `NETWORK_IXP`, `NETWORK_ASN`, `NETWORK_LANDING`,
+`NETWORK_FACILITY`), a link ulubionego ASN używa podtytułu `AS<number>`.
+
+**Admin `/admin/network` (lazy, tylko `admin`, fixture cookie admin w
+Lighthouse).** Zakładki `?tab=sources|imports|conflicts|rules|export`:
+„Źródła i świeżość” (FRESH/STALE/UNKNOWN, progress, licencje/terms),
+„Importy” (ostatnie przebiegi, filtry źródło/status, zredagowane błędy),
+„Konflikty” (kandydaci, akcje Scal/Suppress/Approximate/Dismiss z powodem i
+potwierdzeniem wrażliwości), „Reguły” (aktywne, dezaktywacja), „Eksport”
+(dataset/format/filtry, komunikat licencji/atrybucji/wrażliwości, CSV/GeoJSON).
+Zwykły użytkownik dostaje 403/brak dostępu i nie wykonuje zapytań admina.
+
+**Workery Wave 7** (nowe wpisy `worker_catalog`; offline CLI poza obrazem
+`worker-runtime`, uruchamiane z checkoutu lub skopiowanej binarki z owner
+`DATABASE_URL`):
+
+```bash
+# OSM/Overpass routes + EMODnet HA cables (key-free, owner DB, shared S3_*)
+WORKER_SOURCE=osm-network-routes DATABASE_URL="$OWNER_DATABASE_URL" worker-runtime run --once
+WORKER_SOURCE=emodnet-ha-cables DATABASE_URL="$OWNER_DATABASE_URL" worker-runtime run --once
+# World Bank/ITU bandwidth (key-free, owner DB)
+WORKER_SOURCE=worldbank-bandwidth DATABASE_URL="$OWNER_DATABASE_URL" worker-runtime run --once
+# Cloudflare Radar (token ONLY env/Coolify; missing token = zero HTTP)
+WORKER_SOURCE=cloudflare-radar DATABASE_URL="$OWNER_DATABASE_URL" \
+  CLOUDFLARE_RADAR_API_TOKEN="<secret>" worker-runtime run --once
+# DB-only history snapshots/diffs/trends/watchlist alerts (no HTTP/cache)
+WORKER_SOURCE=network-history-snapshot DATABASE_URL="$OWNER_DATABASE_URL" \
+  HISTORY_RETENTION_DAYS=730 worker-runtime run --once
+
+# Offline CLI (owner; --dry-run validates without writes, also for pending/disabled)
+network-route-import --source OSM --format json|geojson|csv-dir \
+  --file <path> --dataset-name <name> [--dataset-version <v>] [--dry-run]
+network-bandwidth-import --source WORLD_BANK_BANDWIDTH --format csv|json \
+  --file <worldbank.csv> [--dry-run]
+network-performance-import --source MLAB_NDT|OOKLA_OPEN --format csv|json \
+  --file <agg.csv|json> --dataset-name <name> [--dry-run]
+network-routing-import --source ROUTEVIEWS|RIPE_RIS|RIPESTAT --format csv|json \
+  --file <obs> [--edges-file <edges.csv>] --dataset-name <name> [--dry-run]
+network-ixp-traffic-import --source PCH_IXP_DIRECTORY|IXP_TRAFFIC_OPTIONAL \
+  --format csv|json|directory-csv|directory-json --file <path> \
+  --dataset-name <name> [--dry-run]
+network-ooni-import --source OONI --format csv|json --file <aggregates> \
+  --dataset-name <name> [--dry-run]
+network-coverage-import --source ARCEP_COVERAGE|OFCOM_CONNECTED_NATIONS|RTR_BROADBAND_ATLAS|ANACOM_COVERAGE \
+  --format csv|json --file <stats> [--areas <areas.geojson>] \
+  --dataset-name <name> [--dry-run]
+network-facility-context-import --kind energy|water-risk|solar|wind|grid|power-plant \
+  --source <KEY> --format csv|json --file <rows> --dataset-name <name> [--dry-run]
+```
+
+Wszystkie workery HTTP (w tym `osm-network-routes` POST z jawnym wyjątkiem
+cache i `emodnet-ha-cables`, `worldbank-bandwidth`, `cloudflare-radar`) używają
+`fetch-runtime`/`http_cache`: stabilne zredagowane `request_key`, conditional
+GET/304 (poza POST OSM) lub hash skip, jedno `reserve_budget`/run + jawny
+`RequestCap` (`OSM` 3, `EMODNET_HA` 360, `WORLD_BANK_BANDWIDTH` 6,
+`CLOUDFLARE_RADAR` 9), `record_success`/`record_not_modified`/`record_error`
+na każdej ścieżce, brak body/sekretów/tokenów w `fetch_cache`/logach/błędach,
+`fetch_cache.expires_at` nieużywane. Offline CLI i DB-only
+`network-history-snapshot` są jawnymi wyjątkami allowlisty
+`scripts/tests/check-worker-cache-policy.sh` (`95 scanned, 27 allowlisted`).
+Polityka i checklista: [`worker-http-cache.md`](docs/runbooks/worker-http-cache.md).
+`network-history-snapshot` nie zapisuje `source_freshness` ani
+`network_import_runs`; raportuje przez `worker_heartbeats`/`worker_runs`,
+retencja domyślnie 730 dni, idempotencja snapshotów, alerty `NETWORK_CHANGE`
+przez istniejący dispatcher (dedupe SHA-256, kanoniczne klucze encji,
+`FRESHNESS_STALE` wg predykatu platformy). Szczegóły:
+[`network-history.md`](docs/runbooks/network-history.md).
+
+**Źródła, licencje i atrybucje (Wave 7 — approved+enabled; niekomercyjny
+zakres badawczy).** Większość wymaga atrybucji i linku do regulaminu w
+UI/eksportach; pełne warunki i linki w tabeli poniżej oraz w runbookach:
+
+| Źródło | Licencja / atrybucja / warunki |
+| --- | --- |
+| `OSM` (trasy, granice, obiekty) | **ODbL 1.0** — `© OpenStreetMap contributors (https://www.openstreetmap.org/copyright)`; fair use Overpass, bez `contact:*`/osób/raw. |
+| `EMODNET_HA` (kable + istniejące warstwy morskie) | **CC BY 4.0** — `This data was downloaded from the EMODnet Portal (https://emodnet.ec.europa.eu/en/). Data originator per layer (EMODnet Human Activities).`; weryfikacja metadanych per warstwa. |
+| `WIKIDATA` | **CC0 1.0** — `Wikidata (https://www.wikidata.org/)`; tylko metadane, bez osób/kontaktów. |
+| `HELCOM_CABLES` | **CC-BY** — `HELCOM HOLAS 3 Dataset (2023) — Submarine cables HOLAS 3, HELCOM MADS`; `https://helcom.fi/baltic-sea-trends/data/data-policy/`; wyłącznie Baltic Sea 2016–2021, rekord `9026b43c-7da8-4a8f-8854-4a4dba50fb12`, offline CLI. |
+| `WORLD_BANK_BANDWIDTH` | **CC BY 4.0** — `International Telecommunication Union (ITU) via World Bank Open Data (CC BY 4.0)`; `https://www.worldbank.org/en/about/legal/terms-of-use-for-datasets`. |
+| `MLAB_NDT` | **CC0 1.0** — `The M-Lab NDT (Network Diagnostic Tool) Dataset, https://measurementlab.net/data/ndt/`; offline BigQuery eksport (M-Lab Discuss/projekt), minimum 100 próbek. |
+| `OOKLA_OPEN` | **CC BY-NC-SA 4.0** — `Speedtest by Ookla Global Fixed and Mobile Network Performance Map Tiles (CC BY-NC-SA 4.0)`; tylko niekomercyjnie z atrybucją i share-alike; offline S3/DuckDB/ogr2ogr, min. 100 testów, bez geometrii kafelków. |
+| `ROUTEVIEWS` | **CC BY 4.0** — `RouteViews (University of Oregon)`; `https://www.routeviews.org/routeviews/`; offline MRT→CSV/JSON przez bgpdump/bgpkit, bez parsera MRT w runtime. |
+| `CLOUDFLARE_RADAR` | **CC BY-NC 4.0** — `Cloudflare Radar (https://radar.cloudflare.com/)`; użycie niekomercyjne, token env; próbka sieci Cloudflare (brak zdarzenia ≠ brak awarii). |
+| `OONI` | **CC BY-NC-SA 4.0** — `Open Observatory of Network Interference (OONI) — data CC BY-NC-SA 4.0`; tylko zagregowany `ANOMALY_INDEX` kraj/ASN, offline S3 `ooni-data-eu-fra`/API, bez surowych pomiarów. |
+| `PCH_IXP_DIRECTORY` | **CC BY-NC-SA 3.0 Unported** (dane API; strona 4.0) — `PCH IXP Directory (https://www.pch.net/ixp/data) — CC BY-NC-SA`; katalog/publiczne statystyki offline po weryfikacji jednostki (`Gbps`, `PUBLIC_STATS`), bez mieszania z PeeringDB. |
+| `ARCEP_COVERAGE` | **Licence Ouverte / Open Licence (Etalab)** — `ARCEP — Mon réseau mobile / données ouvertes (data.gouv.fr, Licence Ouverte)`; tylko agregaty gmina/LAU. |
+| `OFCOM_CONNECTED_NATIONS` | **OGL v3.0** — `© Ofcom — Connected Nations (Open Government Licence v3.0)`; tylko pliki LAU/national, UK = ISO2 `GB`. |
+| `RTR_BROADBAND_ATLAS` | **CC BY 3.0 AT** (według DCAT; nie CC BY 4.0/cc-by-sa) — `Breitbandatlas — © RTR-GmbH / Breitbandbüro (CC BY 3.0 AT)`; offline agregacja rastra 100×100 m do LAU/gminy, bez komórek rastra/adresów. |
+| `ANACOM_COVERAGE` | **CC BY 4.0** — `ANACOM — Cobertura da Rede Fixa de Comunicações Eletrónicas (GEO.ANACOM, CC BY 4.0)`; nowy zbiór z 2026-12-07, tylko agregaty LAU/gmina offline, bez adresów/postcode. |
+| `WRI_AQUEDUCT` | **CC BY 4.0** — `Source: WRI Aqueduct 4.0 (World Resources Institute, CC BY 4.0)`; basenowy water risk offline. |
+| `WRI_POWER_PLANTS` | **CC BY 4.0** — `Global Energy Observatory, Google, KTH Royal Institute of Technology in Stockholm, Enipedia, World Resources Institute. 2021. Global Power Plant Database v1.3.0 (CC BY 4.0)`; wersja 2021, nieaktualizowana od 2022; tylko kontekst `POWER_PLANT_PROXIMITY` (km/2021), nie gwarancja przyłącza/mocy. |
+| `GLOBAL_SOLAR_ATLAS` / `GLOBAL_WIND_ATLAS` | **CC BY 4.0** — `Global Solar Atlas 2.0` (Solargis/World Bank/ESMAP) i `Global Wind Atlas 4.0` (DTU/World Bank/ESMAP); offline próbki, bez pełnego rastra. |
+| `PEERINGDB` (Wave 6) | **AUP** — badania/niekomercyjne, atrybucja `PeeringDB`, brak bulk pass-on; deklarowana pojemność portów IXP self-reported, nie zmierzony ruch/backbone. |
+| `GEONAMES`, `GHSL_UCDB`, `EUROSTAT_GISCO`, `OPENCELLID` (istniejące) | GeoNames/GHSL **CC BY 4.0**; Eurostat/GISCO niekomercyjnie z `© EuroGeographics for the administrative boundaries`; **`OPENCELLID` `approved+enabled` (0039), CC BY-SA 4.0, crowdsourced/estymowane lokalizacje, opcjonalny kontekst komórkowy z notą jakościową/share-alike — nie regulator/5G, nie mieszać z UKE/pokryciem; brak danych pokrycia w repo.** |
+| `IT_AGCOM_COVERAGE`, `OSPAR_ODIMS`, `ICES_DATA`, `UNEP_MAP`, `GLOBAL_ENERGY_MONITOR`, `FCC_FSS`, `FCC_SUBMARINE_LANDING_LICENSES`, `GREENCALCULUS_PUE_WUE`, `EDF_DC_BENCHMARKS`, `ENTSOE_TRANSPARENCY`, `MARINE_REGIONS`, `NATURAL_EARTH` | **12 `approved+disabled`** (bez danych/workerów/importów): IT AGCOM **CC BY 4.0** (backlog kolejnej paczki pokrycia); OSPAR ODIMS **CC0 1.0/OAP CC BY 4.0**; ICES **CC BY 4.0** (wyjątki restricted); UNEP-MAP **CC BY 4.0** (Decision IG.25/10, wyjątki third-party); GEM **CC BY 4.0 + rekordy TZ CC BY-NC 4.0** (formularze offline); FCC **public domain USA** (US-only); GreenCalculus **CC BY 4.0** i EDF **Licence Ouverte 2.0** (benchmark, nie inwentarz); ENTSO-E **CC BY 4.0 tylko free-list** (reszta zgoda Primary Owner); Marine Regions **CC BY 4.0** (bez rehostowania); Natural Earth **public domain**. |
+| `OPEN_FIBRE_DATA`, `RIPE_RIS`, `RIPESTAT`, `EU_EED_DC_REPORTING` | **`pending+disabled`, `consent_required=false`**, bez danych: OFDS licencja per zbiór; RIPE RIS/RIPEstat T&C (badania/offline, bez redystrybucji; RIPEstat publikacja e-mail `stat@ripe.net`); EED Article 12/2024/1364 tylko agregaty UE/państwa. |
+| `IODA`, `IXP_TRAFFIC_OPTIONAL` | **`pending+disabled`, `consent_required=true`**, bez danych: IODA wymaga pisemnej zgody Georgia Tech; IXP traffic umowa per IXP/IX-API. |
+| 27 przywróconych `pending+disabled` (10 `consent_required=false`: `RPKI_RIPE`, `NLR_ESIF_BENCHMARKS`, `BGP_TOOLS`, `ISOC_PULSE`, `BEACONDB`, `CEF_TEN_T`, `EU_BROADBAND_COVERAGE`, `EU_DESI_DIGITAL_DECADE`, `EU_NATIONAL_COVERAGE`, `TOPOLOGY_ZOO`; 17 `consent_required=true`: `TELEGEOGRAPHY`, `INFRAPEDIA`, `DATACENTER_MAP`, `SUBMARINE_NETWORKS`, `ITU_BBMAPS`, `IX_F_IXPDB`, `BAXTEL`, `CLOUDSCENE`, `DATACENTERS_COM`, `FIBERLOCATOR`, `LIGHTSOURCE`, `VETRO_FIBERMAP`, `CAIDA_AS_RANK`, `CAIDA_ITDK`, `CLOUD_CDN_POPS`, `ITU_SNS`, `FACILITY_ENERGY_PUBLIC`) | **Bez danych/workerów/importów.** Warunki i ścieżki dostępu/outreachu: RIPE RPKI/RIS/RIPEstat (T&C, lokalne/offline badania, bez redystrybucji; `rpki_status` w core `UNKNOWN`), bgp.tools (ToS/UA/credit), ISOC Pulse (token/T&C, tylko agregaty), CAIDA ASRank/ITDK (AUA, wewnętrzne badania, zgoda), IX-F/IXPDB (AUP restrykcyjne, zgoda per IXP), TeleGeography/Infrapedia/Data Center Map/Submarine Networks/ITU BBMaps/katalogi komercyjne (umowa/licencja/outreach), cloud/CDN PoP i ITU SNS (zgoda), EU/CEF/BeaconDB/Topology Zoo/NLR ESIF (weryfikacja licencji/ToS), `FACILITY_ENERGY_PUBLIC` (jawne ujawnienia per obiekt z licencją/provenance/consent). Pełna macierz: [`network-source-outreach.md`](docs/runbooks/network-source-outreach.md). |
+| Bez seedu / comparison-only | OpenInfraMap (OSM ODbL, brak scrapowania kafelków), OpenGridWorks/PeeringDB viz (informacyjne), kopie GitHub/Kaggle (`rejected as primary`, wyłącznie comparison-only po weryfikacji pierwotnej licencji). |
+
+**RODO, wrażliwość, brak danych i jakość.** Brak IP/UUID/adresów/postcode/
+surowych pomiarów/geometrii kafelków/komórek rastra/kontaktów/PII/`raw` w
+API/MVT/UI/eksportach/bazie. Trasy/landingi/właściciele to dane biznesowe
+(owners = nazwy firm bez `@`); agregaty przepustowości bez IP/UUID;
+historia przechowuje tylko bezpieczne pola (`location_precision`/
+`has_location`, bez dokładnych współrzędnych). Źródła warunkowe i przywrócone
+pozostają bez danych; nie ma automatycznego przełączania licencji/ToS ani
+scrapingu. Brakujące wartości są `NULL`/„Brak danych”/„Brak danych — nie
+szacujemy” (nigdy nie fabrykujemy długości, pojemności, opóźnień, geometrii
+ani lokalizacji); geometria przybliżona (`STRAIGHT_APPROX`/`CURVED_APPROX`) ma
+`is_approximate=true`, linię przerywaną i notę „Trasa przybliżona —
+połączenie miasto–miasto, nie dokładny przebieg kabla.”; cztery pojęcia
+przepustowości są rozdzielone w API/UI/MVT; wyłączenie źródła natychmiast
+usuwa jego dane z API/MVT/UI. Szczegóły RODO/atrybucji: `/about` oraz
+[`network-data.md`](docs/runbooks/network-data.md).
+
+**Budżet frontendu (jawne limity 2026-12-18).** Entry JS ≤ **220 KB**, map
+chunk + worker ≤ **700 KB**, CSS ≤ **90 KB**, fonts ≤ **60 KB**, total JS +
+worker ≤ **1600 KB** (gzip; `frontend/scripts/check-frontend-size.mjs` i
+`npm run test:size-budget` w CI). Podniesienie z 180/500/60/60/1100 KB
+(2026-12-18) jest uzasadnione nowymi zakładkami `/network`, lazy
+`/admin/network`, nowymi warstwami mapy i wykresami/SVG bez bibliotek
+chartów; MapLibre pozostaje wyłącznie w lazy `/map` (nie w `/network` ani
+`/admin/network`), a progi Lighthouse/axe/overflow bez zmian. Lighthouse
+audytuje fixture `/login`, `/map`, `/bts`, `/network` i `/admin/network`
+(admin cookie z `lhci-auth.cjs`). Szczegóły: [`frontend/README.md`](frontend/README.md).
+
+**Wdrożenie i testy.** Coolify: worker-apps `osm-network-routes`,
+`emodnet-ha-cables`, `worldbank-bandwidth`, `cloudflare-radar` (sekret
+`CLOUDFLARE_RADAR_API_TOKEN` tylko env/Coolify; brak tokena = zero HTTP) i
+`network-history-snapshot` (DB-only) po migracji `0063`, bootstrapie ról i
+API/frontendzie; brak aplikacji dla `OPEN_FIBRE_DATA`, M-Lab/Ookla, źródeł
+`pending`/`approved+disabled` i przywróconych; offline CLI jednorazowo z
+owner `DATABASE_URL`. Szczegóły: [`deploy/coolify.md`](deploy/coolify.md).
+Bramki: `cargo test --workspace` + ignored DB (`api-server`, `worker-runtime`,
+`live-workers`, `uke-ingestor`), `./scripts/tests/check-worker-cache-policy.sh`
+(`95 scanned, 27 allowlisted`), `cargo test -p worker-runtime --test
+network_history` i testy schema/API/MVT W7, Vitest/Playwright/axe/overflow/
+visual, `./scripts/check-docs.sh` (w tym nowe runbooki i wymagane stringi),
+`./scripts/check-source-catalog.sh`, `check-schema.sql`,
+`check-constraints.sql`, `check-db-roles.sh`, `check-image-pins.sh`.
 
 ## Live feeds
 
@@ -4015,7 +4398,13 @@ Every regulatory station dataset keeps its license and source URL in
 `station_sources`; the Phase B open-data sources keep provenance in their own
 tables and the shared `source_catalog`. Derived output must preserve
 attribution. Before adding or enabling a source, complete the mandatory
-[source onboarding runbook](docs/runbooks/source-onboarding.md).
+[source onboarding runbook](docs/runbooks/source-onboarding.md). Wave 7
+licences/attributions and the restored-source outreach matrix are in the
+Wave 7 section above and
+[`network-source-outreach.md`](docs/runbooks/network-source-outreach.md);
+`OPENCELLID` remains the existing `approved+enabled` optional cellular context
+(CC BY-SA 4.0, estimated/crowdsourced, not a regulator/5G source, not mixed
+with UKE/coverage).
 
 | Source | Use | License / attribution |
 | --- | --- | --- |
@@ -4079,7 +4468,7 @@ for any of them.
 | IOTA | Islands on the Air | Pending RSGB/IOTA permission; catalogue is personal, non-commercial use only. |
 | HamQTH | Amateur callbook | Pending permission and data-minimisation review; registered-amateur audience only. |
 | OpenAIP | Airspace/aerodrome reference | Pending legal review of CC BY-NC 4.0; no OpenAIP row is served while pending. |
-| BeaconDB | Community Wi-Fi/Bluetooth/cell observations | Deferred; public exports are not ready and Wi-Fi data can reveal private locations. |
+| BeaconDB | Community Wi-Fi/Bluetooth/cell observations | Seeded `pending+disabled` in Wave 7 `0063` (`consent_required=false`) for licence/ToS and quality verification; no data, worker or import; Wi-Fi observations are not used. |
 | IMGW | Weather/hydrology | Deferred pending the CC BY-NC-ND legal review; no seed, worker, or API. |
 | WWFF | World Wide Flora & Fauna | Rejected; the rules forbid reproduction/storage/transmission without prior consent. |
 | QRZ | Amateur callbook | Rejected; no free path, personal-use only, bots and redistribution prohibited. |
@@ -4117,6 +4506,21 @@ The platform follows RODO (GDPR) data minimisation:
   sources never render data; PeeringDB IXP capacity is self-reported and not
   measured traffic/backbone capacity. See
   [`docs/runbooks/network-data.md`](docs/runbooks/network-data.md).
+- Wave 7 network/connectivity data adds routes, landing points, country
+  bandwidth/performance aggregates, logical ASN/BGP records, outage/quality
+  metrics, aggregate coverage units, facility energy/context, history
+  snapshots/trends and admin curation. Only allowlisted public business or
+  aggregate fields are stored: **no IP addresses, peer IP/next-hop, UUIDs,
+  raw measurements, probe/measurement IDs, URLs, test targets, addresses,
+  postcodes, coordinates, tile geometry, contacts or PII**. Owner fields are
+  company names only (max 20, no `@`); energy disclosures carry provenance and
+  a safe `source_url`, never estimated values (`Brak danych — nie szacujemy.`);
+  history stores only safe fields and no exact coordinates. Conditional and
+  restored research sources remain seeded `pending+disabled`/`approved+disabled`
+  with zero data, workers or imports; no scraping or ToS/registration bypass.
+  Critical-infrastructure locations are reviewed with `SUPPRESS`/`APPROXIMATE`;
+  `reason`/actor stay admin-only and never appear in public API/MVT/exports.
+  See the Wave 7 section above and [`network-admin.md`](docs/runbooks/network-admin.md).
 - Raw community submissions are cached for provenance only, are not exposed
   publicly, and are removed on request.
 - Account data (`users`, `sessions`) is limited to what authentication needs

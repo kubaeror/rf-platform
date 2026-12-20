@@ -101,6 +101,33 @@ export const NETWORK_ATTRIBUTION_ANNEX = {
   ],
 } as const
 
+export const WAVE7_ATTRIBUTION_ANNEX = {
+  title: 'Aneks atrybucji: warstwa łączności i backbone (Wave 7)',
+  items: [
+    'RouteViews · CC BY 4.0 — University of Oregon (https://www.routeviews.org/routeviews/); logiczne obserwacje BGP, import offline.',
+    'Cloudflare Radar · CC BY-NC 4.0 — Cloudflare Radar (https://radar.cloudflare.com/); wyłącznie niekomercyjne/badawcze, próbka sieci Cloudflare (brak zdarzenia nie oznacza braku awarii).',
+    'OONI · CC BY-NC-SA 4.0 — Open Observatory of Network Interference (https://ooni.org/); tylko zagregowane wskaźniki anomalii kraj/ASN, bez surowych pomiarów.',
+    'PCH IXP Directory · CC BY-NC-SA 3.0 (dane API; strona 4.0) — PCH IXP Directory (https://www.pch.net/ixp/data); katalog i publiczne statystyki po weryfikacji jednostki, nie mieszać z PeeringDB.',
+    'HELCOM HOLAS 3 · CC-BY — HELCOM HOLAS 3 Dataset (2023) — Submarine cables HOLAS 3, HELCOM MADS (https://helcom.fi/baltic-sea-trends/data/data-policy/); wyłącznie Baltic Sea 2016–2021.',
+    'ARCEP · Licence Ouverte / Open Licence (Etalab) — ARCEP (https://www.data.gouv.fr/datasets/mon-reseau-mobile); tylko agregaty gmina/LAU.',
+    'Ofcom Connected Nations · OGL v3.0 — © Ofcom — Connected Nations (https://www.ofcom.org.uk/about-ofcom/our-research/opendata); tylko pliki LAU/national, UK = ISO2 GB.',
+    'RTR Breitbandatlas · CC BY 3.0 AT — © RTR-GmbH / Breitbandbüro (https://www.data.gv.at/breitbandatlas); agregaty LAU/gmina z rastra 100×100 m bez komórek rastra.',
+    'ANACOM GEO.ANACOM · CC BY 4.0 — ANACOM, nowy zbiór z 2026-12-07 (https://dados.gov.pt/datasets/cobertura-da-rede-fixa-de-comunicacoes-eletronicas); tylko agregaty LAU/gmina, bez adresów.',
+    'WRI Aqueduct 4.0 · CC BY 4.0 — Source: WRI Aqueduct 4.0 (World Resources Institute, CC BY 4.0); basenowy wskaźnik ryzyka wodnego.',
+    'WRI Global Power Plant Database v1.3.0 (2021) · CC BY 4.0 — Global Energy Observatory, Google, KTH Royal Institute of Technology in Stockholm, Enipedia, World Resources Institute (2021); tylko kontekst odległości POWER_PLANT_PROXIMITY, nie gwarancja przyłącza/mocy.',
+    'Global Solar Atlas 2.0 / Global Wind Atlas 4.0 · CC BY 4.0 — Solargis/World Bank Group/ESMAP oraz DTU Wind and Energy Systems/World Bank Group/ESMAP; offline próbki, bez pełnego rastra.',
+    'World Bank Open Data / ITU · CC BY 4.0 — International Telecommunication Union (ITU) via World Bank Open Data (CC BY 4.0); wskaźniki IT.NET.BNDW (Mbps) i IT.NET.BNDW.PC (bps/użytkownika).',
+    'M-Lab NDT · CC0 1.0 — The M-Lab NDT (Network Diagnostic Tool) Dataset (https://measurementlab.net/data/ndt/); offline zagregowane próbki ≥100, bez IP/UUID.',
+    'Ookla Open Data · CC BY-NC-SA 4.0 — Speedtest by Ookla Global Fixed and Mobile Network Performance Map Tiles (https://github.com/teamookla/ookla-open-data); tylko niekomercyjnie z atrybucją i share-alike, offline agregaty bez geometrii kafelków.',
+    'EMODnet Human Activities · CC BY 4.0 — This data was downloaded from the EMODnet Portal (https://emodnet.ec.europa.eu/en/), originator per layer; kable i istniejące warstwy morskie.',
+    'OpenStreetMap · ODbL 1.0 — © OpenStreetMap contributors; trasy/kable/landingi tylko z allowlisty tagów, bez contact:* i osób.',
+    'Wikidata · CC0 1.0 — opcjonalne metadane tras/landingów, bez osób i kontaktów.',
+    'PeeringDB · AUP — użycie badawcze/niekomercyjne, bez bulk pass-on; deklarowana pojemność portów IXP jest self-reported, nie zmierzonym ruchem/backbone.',
+    'OPENCELLID · CC BY-SA 4.0 — istniejący approved+enabled opcjonalny kontekst komórkowy z notą jakościową/share-alike (crowdsourced/estymowane lokalizacje); nie regulator/5G, nie mieszać z UKE/pokryciem.',
+    'Przywrócone źródła badawcze (m.in. IT AGCOM CC BY 4.0, OSPAR ODIMS CC0/OAP CC BY 4.0, ICES CC BY 4.0, UNEP-MAP Decision IG.25/10, Global Energy Monitor CC BY 4.0 + rekordy TZ CC BY-NC 4.0, FCC public domain USA, GreenCalculus CC BY 4.0, EDF DC benchmarks Licence Ouverte 2.0, ENTSO-E free-list CC BY 4.0, Marine Regions CC BY 4.0, Natural Earth public domain) — wszystkie jako seedy disabled/pending, bez danych, workerów i importów.',
+  ],
+} as const
+
 export const ABOUT_METHODOLOGY: readonly {
   id: string
   title: string
@@ -135,6 +162,31 @@ export const ABOUT_METHODOLOGY: readonly {
     id: 'audibility',
     title: 'Słyszalność wg progów',
     body: 'Klasa słyszalności wynika z porównania mocy odbioru z czułością: sygnał na poziomie czułości lub wyższy jest w zasięgu, do 6 dB poniżej czułości pozostaje na granicy zasięgu, a poniżej tego progu jest poza zasięgiem.',
+  },
+  {
+    id: 'network-bgp',
+    title: 'Logiczna topologia BGP ≠ fizyczna trasa',
+    body: 'ASN, prefiksy, peering i obserwacje RouteViews opisują logiczną topologię BGP (obecność ASN w mieście, relacje, prefiksy), a nie fizyczny przebieg kabla ani pojemność łącza. Warstwa routingu jest jawnie logiczna, `rpki_status` pozostaje domyślnie UNKNOWN, a API/MVT nie zwracają `peer_ip`, `next_hop` ani `raw`.',
+  },
+  {
+    id: 'network-outages',
+    title: 'Awarie i jakość — próbka i zagregowane anomalie',
+    body: 'Cloudflare Radar to próbka sieci Cloudflare (CC BY-NC 4.0), a nie pełny obraz Internetu — brak zdarzenia nie oznacza braku awarii. OONI dostarcza wyłącznie zagregowany ANOMALY_INDEX kraj/ASN (CC BY-NC-SA 4.0, ≥100 próbek), bez surowych pomiarów, IP, URL-i i identyfikatorów probe; zagregowana anomalia nie jest potwierdzoną awarią. PCH IXP Directory publikuje katalog/publiczne statystyki offline po weryfikacji jednostki i okresu, nigdy jako deklarowana pojemność PeeringDB.',
+  },
+  {
+    id: 'network-bandwidth',
+    title: 'Cztery rozdzielone pojęcia przepustowości',
+    body: 'Deklarowana pojemność portów IXP (PeeringDB, self-reported), krajowa przepustowość ITU/World Bank (roczna), zmierzona wydajność last-mile (M-Lab CC0, Ookla CC BY-NC-SA 4.0, ≥100 próbek) i deklarowana przepustowość tras (capacity_gbps/fiber_pairs tylko z pól źródłowych) to osobne metryki — nie mieszamy ich, nie sumujemy ani nie uzupełniamy brakujących. Brak danych pokazujemy jako „Brak danych”, nigdy nie fabrykujemy długości, pojemności, opóźnień ani lokalizacji.',
+  },
+  {
+    id: 'network-geometry',
+    title: 'Geometria przybliżona, luki i brak fabrykowania',
+    body: 'Trasy ze źródłową geometrią (SOURCE_GEOMETRY/SIMPLIFIED_GEOMETRY) są oznaczone jako dokładne źródłowo; połączenia miasto–miasto bez geometrii (STRAIGHT_APPROX/CURVED_APPROX) mają is_approximate=true, linię przerywaną i notę „Trasa przybliżona — połączenie miasto–miasto, nie dokładny przebieg kabla.”. Luki pokrycia i brakujące pola pozostają NULL/„Brak danych” — nie są uzupełniane szacunkiem ani geokodowaniem; źródła warunkowe/pending nie renderują danych.',
+  },
+  {
+    id: 'network-sensitivity',
+    title: 'Wrażliwość infrastruktury krytycznej i kuracya',
+    body: 'Nie publikujemy prywatnych ani niepublicznych dokładnych lokalizacji infrastruktury krytycznej. Reguły SUPPRESS ukrywają obiekt, APPROXIMATE usuwają dokładne współrzędne/geometrię z JSON/MVT/eksportu (i wykluczają z bbox), MERGE scala duplikaty single-hop z fan-inem, a DISMISS_CONFLICT zdejmuje kandydata; powód i aktor są tylko w audycie admina i nigdy nie wyciekają publicznie. Bramy satelitarne/cloud wymagają przeglądu wrażliwości przed publikacją.',
   },
 ]
 
@@ -214,6 +266,16 @@ export const ABOUT_RODO = {
       id: 'network-data',
       title: 'Dane sieciowe (Warstwa sieciowa Europy — Wave 6)',
       body: 'Dane sieciowe (miasta, granice, obiekty, IXP, operatorzy) pochodzą wyłącznie z publicznych danych biznesowych i obiektowych: nazw, typów, lokalizacji, statusów, populacji i deklarowanych parametrów. Nie przechowujemy ani nie udostępniamy e-maili, telefonów, osób kontaktowych (POC), notatek, adresów, adresów IP ani surowych payloadów (raw). Źródła objęte są bramką katalogu: źródła wyłączone lub oczekujące na zgodę nigdy nie są wyświetlane, a zakres jest niekomercyjny/badawczy (PeeringDB AUP: badania/niekomercyjne, bez bulk pass-on). Deklarowana pojemność portów IXP (PeeringDB) jest samodzielnie zgłaszana — nie jest zmierzonym ruchem ani pojemnością tras backbone. Atrybucje: GeoNames (CC BY 4.0), GHSL UCDB (CC BY 4.0), OpenStreetMap (ODbL), © EuroGeographics for the administrative boundaries (Eurostat/GISCO, użycie niekomercyjne), PeeringDB (AUP, użycie badawcze/niekomercyjne), Wikidata (CC0).',
+    },
+    {
+      id: 'network-data-wave7',
+      title: 'Dane łączności, routingu, pokrycia i energii (Wave 7)',
+      body: 'Warstwa łączności Wave 7 zapisuje wyłącznie allowlistowane dane biznesowe/agregaty: trasy, landingi i właściciele (nazwy firm, bez @), deklarowaną i zmierzoną przepustowość (kraje/miasta/okresy/mediany, ≥100 próbek), logiczne ASN/prefiksy/peering, zagregowane wskaźniki awarii/jakości, agregaty pokrycia LAU/gmina/kraj, kontekst energetyczny/wodny z provenance oraz bezpieczne snapshoty historii. Nie przechowujemy ani nie zwracamy adresów IP, peer_ip/next_hop, UUID, surowych pomiarów, identyfikatorów probe/measurement, adresów URL, adresów, postcode, współrzędnych, geometrii kafelków, komórek rastra, kontaktów, osób ani raw. Źródła warunkowe (OPEN_FIBRE_DATA, RIPE_RIS, RIPESTAT, EU_EED_DC_REPORTING, IODA, IXP_TRAFFIC_OPTIONAL, ISOC_PULSE i in.) oraz przywrócone źródła badawcze pozostają jako seedy disabled/pending (approved+disabled lub pending+disabled) bez danych, workerów i importów; nie scrapingujemy, nie omijamy ToS/rejestracji i nie przełączamy licencji automatycznie. OPENCELLID pozostaje istniejącym approved+enabled opcjonalnym kontekstem komórkowym CC BY-SA 4.0 (crowdsourced/estymowane lokalizacje z notą jakościową/share-alike; nie regulator/5G, nie mieszać z UKE/pokryciem).',
+    },
+    {
+      id: 'network-budget',
+      title: 'Budżet frontendu podniesiony 2026-12-18',
+      body: 'Budżety gzip wynoszą: entry JS ≤ 220 KB, map chunk + worker ≤ 700 KB, CSS ≤ 90 KB, fonts ≤ 60 KB, total JS + worker ≤ 1600 KB (wcześniej 180/500/60/60/1100 KB). Podwyżkę zatwierdzono jawnie 2026-12-18 dla nowych zakładek `/network` (trasy, landingi, łączność, przepustowość, ASN/routing, awarie, pokrycie, historia, ścieżki/odporność), lazy `/admin/network`, nowych warstw mapy i wykresów/SVG bez bibliotek chartów; MapLibre pozostaje tylko w lazy `/map`, a progi Lighthouse/axe/overflow są bez zmian.',
     },
   ],
 } as const

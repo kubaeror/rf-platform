@@ -11,9 +11,11 @@ nowych źródeł w [`source-onboarding.md`](source-onboarding.md).
 
 - Wave 6 obejmuje 17 zadań, migracje `0060_network_source_gate.sql`,
   `0061_network_cities.sql` i `0062_network_facilities.sql` oraz schemat 62
-  (`EXPECTED_SCHEMA_VERSION = 62`). Nie dodaje nowej migracji cache HTTP:
-  polityka cache/budżetów korzysta z `0021_fetch_runtime.sql` i istniejących
-  tabel `fetch_cache`/`fetch_budget`/`source_freshness`.
+  (`EXPECTED_SCHEMA_VERSION = 62`). Wave 7 dodaje jedną skonsolidowaną
+  migrację `0063_network_backbone.sql` (schemat 63) opisaną w sekcji Wave 7
+  poniżej. Żadna fala nie dodaje nowej migracji cache HTTP: polityka
+  cache/budżetów korzysta z `0021_fetch_runtime.sql` i istniejących tabel
+  `fetch_cache`/`fetch_budget`/`source_freshness`.
 - Zakres jest **niekomercyjny/badawczy**. Nie scrapujemy portali, nie
   zapisujemy w repozytorium, testach, logach ani bazie rzeczywistych danych
   źródłowych, snapshotów, surowych payloadów (`raw`), kontaktów, adresów
@@ -76,16 +78,20 @@ publicznie może być zwracane wyłącznie addytywne `consent_required`.
 | `OPENCELLID` | approved + enabled (istniejący, `0039`) | **CC BY-SA 4.0** — istniejąca atrybucja OpenCelliD | Opcjonalny kontekst komórkowy z notą jakościową/share-alike; nie mieszać z UKE ani pokryciem; poza warstwą sieciową. |
 
 **Źródła przywrócone (badawcze) są poza Wave 6.** Pełna macierz dostępu i
-outreachu jest w §2.6 raportu oraz w przyszłym runbooku
-`docs/runbooks/network-source-outreach.md` (Wave 7 Task 26). Seedy tych
-źródeł (m.in. TeleGeography/Infrapedia/Data Center Map/Submarine Networks/ITU
-BBmaps/IX-F/IXPDB, CAIDA, RIPE RIS/RIPEstat/RPKI, bgp.tools, ENTSO-E, EU EED,
-IODA, ISOC Pulse, IXP traffic, cloud/CDN PoP, CEF/TEN-T, ITU SNS,
-OSPAR/ICES/UNEP-MAP, GEM, benchmarki PUE/WUE, FCC FSS/submarine landing
-licenses, IT AGCOM, OpenCelliD/BeaconDB, OpenInfraMap/OpenGridWorks, portale
-krajowe) należą do migracji `0063` Wave 7: 12 `approved+disabled` i 27
-`pending+disabled` (zgodnie z macierzą §2.6), wszystkie `enabled=false`,
-bez danych, workerów ani importów w Wave 6/7. Nie dodawaj ich w Wave 6.
+outreachu jest w [`network-source-outreach.md`](network-source-outreach.md)
+(migracja `0063` Wave 7, schema 63). Seedy tych źródeł (m.in.
+TeleGeography/Infrapedia/Data Center Map/Submarine Networks/ITU BBMaps/IX-F/
+IXPDB, CAIDA, RIPE RIS/RIPEstat/RPKI, bgp.tools, ENTSO-E, EU EED, IODA, ISOC
+Pulse, IXP traffic, cloud/CDN PoP, CEF/TEN-T, ITU SNS, OSPAR/ICES/UNEP-MAP,
+GEM, benchmarki PUE/WUE, FCC FSS/submarine landing licenses, IT AGCOM,
+OpenCelliD/BeaconDB, OpenInfraMap/OpenGridWorks, portale krajowe) należą do
+migracji `0063` Wave 7: 12 `approved+disabled` i 27 `pending+disabled`
+(zgodnie z macierzą §2.6), wszystkie `enabled=false`, bez danych, workerów
+ani importów. Nie dodawaj ich w Wave 6 i nie przełączaj automatycznie
+licencji/ToS (`consent_reference`/`consent_date` dla `consent_required=true`).
+`OPENCELLID` pozostaje istniejącym `approved+enabled` (0039) opcjonalnym
+kontekstem komórkowym CC BY-SA 4.0 (crowdsourced/estymowane, nie
+regulator/5G, share-alike; nie mieszać z UKE/pokryciem).
 
 ### Źródła pending/disabled i zgoda
 
@@ -373,15 +379,56 @@ legendy renderują wymaganą notę:
   wymaga ownera (`DATABASE_URL`/`OWNER_DATABASE_URL`). Po migracjach uruchom
   `./scripts/bootstrap-db-roles.sh` i `./scripts/check-db-roles.sh`.
 
+## Wave 7 (migracja `0063`, schema 63) — rozszerzenia warstwy sieciowej
+
+Wave 7 rozwija ten sam model źródeł i bramek o trasy/kable/landingi,
+przepustowość (PeeringDB/World Bank/ITU/M-Lab/Ookla), logiczny routing BGP,
+awarie/ruch IXP, pokrycie krajowe, energię/kontekst obiektów, historię/trendy/
+watchlisty i korektę administracyjną. Te same zasady obowiązują: brak
+scrapingu/realnych danych w repo, source gate `enabled AND license_status=
+'approved'` + zgoda dla `consent_required=true`, current-only API/MVT (poza
+jawną historią `from`/`to`), brak `raw`/PII, soft-delete tylko własnego
+źródła, audyt `network_import_runs`. Migracja `0063_network_backbone.sql`
+dodaje 22 tabele, 21 sekwencji, seedy (16 nowych approved+enabled, 39
+przywróconych disabled, 5 workerów) i granty; szczegóły:
+[`deploy/db/README.md`](../../deploy/db/README.md).
+
+Powiązane runbooki Wave 7:
+
+- [`network-routes.md`](network-routes.md) — OSM/EMODnet/HELCOM/Wikidata/OFDS,
+  `network-route-import`, geometria przybliżona, external landings.
+- [`network-bandwidth.md`](network-bandwidth.md) — PeeringDB declared,
+  `WORLD_BANK_BANDWIDTH`/`worldbank-bandwidth`, M-Lab/Ookla offline,
+  `network-bandwidth-import`/`network-performance-import`.
+- [`network-routing.md`](network-routing.md) — RouteViews offline
+  `network-routing-import`, logika BGP, źródła warunkowe RIPE/RPKI/CAIDA.
+- [`network-outages.md`](network-outages.md) — `cloudflare-radar`, OONI,
+  PCH IXP Directory, IODA/IXP_TRAFFIC_OPTIONAL/ISOC_PULSE,
+  `network-ooni-import`/`network-ixp-traffic-import`.
+- [`network-coverage.md`](network-coverage.md) — paczki ARCEP/Ofcom/RTR/ANACOM,
+  `network-coverage-import`, IT AGCOM backlog, OPENCELLID context, EU pending.
+- [`network-facility-energy.md`](network-facility-energy.md) — energia/woda/
+  kontekst, `network-facility-context-import`, EED/benchmarki/kontekst.
+- [`network-history.md`](network-history.md) — `network-history-snapshot`,
+  zmiany/trendy/watchlisty, alerty `NETWORK_CHANGE`.
+- [`network-admin.md`](network-admin.md) — `/admin/network`, kuracya, eksporty,
+  polityka wrażliwości i favorites.
+- [`network-source-outreach.md`](network-source-outreach.md) — macierz dostępu/
+  licencji/outreachu 39 przywróconych seedów, procedura enable i szablony.
+
 ## Powiązane dokumenty
 
 - [`worker-http-cache.md`](worker-http-cache.md) — polityka cache HTTP,
-  klucze, budżety, wyjątki i skrypt CI.
+  klucze, budżety, wyjątki i skrypt CI (w tym workery Wave 7).
 - [`source-onboarding.md`](source-onboarding.md) — obowiązkowa lista
   kontrolna nowych źródeł, bramki `consent_required` i zasady PR.
+- [`network-source-outreach.md`](network-source-outreach.md) — statusy
+  przywróconych źródeł, outreach i procedura włączenia.
 - [`deploy/coolify.md`](../../deploy/coolify.md) — wdrożenie workerów
-  `geonames-cities-europe` i `c13-peeringdb` oraz jednorazowe CLI.
-- [`deploy/db/README.md`](../../deploy/db/README.md) — migracje 0060–0062,
+  `geonames-cities-europe`, `c13-peeringdb`, Wave 7 (`osm-network-routes`,
+  `emodnet-ha-cables`, `worldbank-bandwidth`, `cloudflare-radar`,
+  `network-history-snapshot`) oraz jednorazowe CLI.
+- [`deploy/db/README.md`](../../deploy/db/README.md) — migracje 0060–0063,
   granty read-only i role.
-- [`README.md`](../../README.md) — endpointy, UI `/network`, warstwy mapy i
-  przegląd Wave 6.
+- [`README.md`](../../README.md) — endpointy, UI `/network` i `/admin/network`,
+  warstwy mapy, źródła i przegląd Wave 6/Wave 7.

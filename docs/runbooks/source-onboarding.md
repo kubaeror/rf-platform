@@ -5,9 +5,19 @@ nowego źródła danych w RF Platform. Każdy punkt trzeba odhaczyć w PR. Nowe
 źródło startuje zawsze z `enabled = false` i `license_status = 'pending'`;
 włączenie następuje dopiero po zamknięciu bramki prawnej, RODO i technicznej.
 Polityka HTTP/cache/budżetów dla nowych workerów i CLI jest w
-[`worker-http-cache.md`](worker-http-cache.md), a pełny runbook warstwy
+[`worker-http-cache.md`](worker-http-cache.md), pełny runbook warstwy
 sieciowej (miasta, granice, obiekty, IXP, RODO, deklarowana pojemność) w
-[`network-data.md`](network-data.md).
+[`network-data.md`](network-data.md), a macierz dostępu/licencji/outreachu 39
+przywróconych źródeł badawczych i procedura enable w
+[`network-source-outreach.md`](network-source-outreach.md). Runbooki
+domenowe Wave 7: [`network-routes.md`](network-routes.md),
+[`network-bandwidth.md`](network-bandwidth.md),
+[`network-routing.md`](network-routing.md),
+[`network-outages.md`](network-outages.md),
+[`network-coverage.md`](network-coverage.md),
+[`network-facility-energy.md`](network-facility-energy.md),
+[`network-history.md`](network-history.md),
+[`network-admin.md`](network-admin.md).
 
 ## Bramka katalogu źródeł
 
@@ -76,13 +86,71 @@ selekcjonować ani serializować `consent_reference`.
   `worker_catalog`; kategorie danych workera obejmują `NETWORK_CITIES`,
   `NETWORK_FACILITIES`, `NETWORK_ROUTES` i `SUBMARINE_CABLES`.
 - Przykłady `consent_required = false`: `PEERINGDB` (AUP research/
-  non-commercial, `approved`/`enabled`, bez bulk pass-on) i `EUROSTAT_GISCO`
+  non-commercial, `approved`/`enabled`, bez bulk pass-on), `EUROSTAT_GISCO`
   (warunki niekomercyjne Eurostat/GISCO, zaakceptowane 2026-12-18,
-  `approved`/`enabled`, widoczna atrybucja EuroGeographics). Dla nich nie
-  wymaga się `consent_reference`/`consent_date`; wystarcza weryfikacja
-  licencji i pełna checklista w PR. `consent_required = true` pozostaje
-  opcjonalną bramką przyszłych źródeł wymagających pisemnej zgody (np. źródeł
-  przywracanych w Wave 7).
+  `approved`/`enabled`, widoczna atrybucja EuroGeographics), Wave 7 otwarte
+  źródła (`OSM`, `EMODNET_HA`, `WIKIDATA`, `WORLD_BANK_BANDWIDTH`, `MLAB_NDT`,
+  `OOKLA_OPEN`, `HELCOM_CABLES`, `PCH_IXP_DIRECTORY`, `OONI`,
+  `RTR_BROADBAND_ATLAS`, `ANACOM_COVERAGE`, `WRI_POWER_PLANTS`,
+  `ROUTEVIEWS`, `CLOUDFLARE_RADAR`, `ARCEP_COVERAGE`,
+  `OFCOM_CONNECTED_NATIONS`, `WRI_AQUEDUCT`, `GLOBAL_SOLAR_ATLAS`,
+  `GLOBAL_WIND_ATLAS`) oraz warunkowe `pending+disabled` bez zgody
+  (`OPEN_FIBRE_DATA`, `RIPE_RIS`, `RIPESTAT`, `RPKI_RIPE`, `NLR_ESIF_BENCHMARKS`,
+  `BGP_TOOLS`, `ISOC_PULSE`, `BEACONDB`, `CEF_TEN_T`, `EU_BROADBAND_COVERAGE`,
+  `EU_DESI_DIGITAL_DECADE`, `EU_NATIONAL_COVERAGE`, `TOPOLOGY_ZOO`,
+  `EU_EED_DC_REPORTING`). Dla nich nie wymaga się `consent_reference`/
+  `consent_date`; wystarcza weryfikacja licencji/ToS/rejestracji i pełna
+  checklista w PR. `consent_required = true` dotyczy m.in. `IODA`
+  (pisemna zgoda Georgia Tech), `IXP_TRAFFIC_OPTIONAL` (umowa per IXP/IX-API),
+  `CAIDA_AS_RANK`/`CAIDA_ITDK` (AUA), `TELEGEOGRAPHY`, `INFRAPEDIA`,
+  `DATACENTER_MAP`, `SUBMARINE_NETWORKS`, `ITU_BBMAPS`, `IX_F_IXPDB`,
+  katalogów komercyjnych (`BAXTEL`, `CLOUDSCENE`, `DATACENTERS_COM`,
+  `FIBERLOCATOR`, `LIGHTSOURCE`, `VETRO_FIBERMAP`), `CLOUD_CDN_POPS`,
+  `ITU_SNS` i `FACILITY_ENERGY_PUBLIC` — wszystkie pozostają
+  `pending+disabled`, `enabled=false`, bez danych/workerów/importów.
+- **Wave 7 — nowe kategorie/statusy/licencje.** `source_catalog` ma nowe
+  źródła `NETWORK_INFRA` z licencjami **CC BY-NC 4.0** (`CLOUDFLARE_RADAR`),
+  **CC BY-NC-SA 3.0/4.0** (`PCH_IXP_DIRECTORY` — dane API 3.0/strona 4.0,
+  `OONI`, `OOKLA_OPEN`), **CC BY 3.0 AT** (`RTR_BROADBAND_ATLAS`, nie
+  cc-by-sa/4.0), **CC BY 4.0** (`ANACOM_COVERAGE`, `WRI_*`, `GLOBAL_*_ATLAS`,
+  `ROUTEVIEWS`, `WORLD_BANK_BANDWIDTH`, `MLAB_NDT` CC0, `HELCOM_CABLES`
+  CC-BY), **Licence Ouverte** (`ARCEP_COVERAGE`, `EDF_DC_BENCHMARKS`),
+  **OGL v3.0** (`OFCOM_CONNECTED_NATIONS`), **AUP** (`PEERINGDB`),
+  **ODbL** (`OSM`), **CC BY-SA 4.0** (`OPENCELLID`, istniejący
+  `approved+enabled` 0039 — crowdsourced/estymowane, opcjonalny kontekst
+  komórkowy z notą jakościową/share-alike, nie regulator/5G, nie mieszać z
+  UKE/pokryciem), **public domain** (`FCC_*`, `NATURAL_EARTH`), **CC0**
+  (`Wikidata`, `OSPAR_ODIMS`). Wszystkie źródła `NETWORK_INFRA` muszą mieć
+  niepuste `license`, `attribution`, `terms_url`, `privacy_review`; źródła
+  warunkowe/przywrócone są wyłącznie seedami w `0063` (12 `approved+disabled`,
+  27 `pending+disabled`: 10 false/17 true), `enabled=false`, bez danych,
+  workerów i importów. Nie ma nowych `approved+enabled` poza listą 16 źródeł
+  Wave 7 i istniejącymi Wave 6/`OPENCELLID`. Nie dodawaj zależności od źródeł
+  przywróconych, nie scrapinguj i nie omijaj ToS/rejestracji; statusy i
+  outreach: [`network-source-outreach.md`](network-source-outreach.md).
+- **Nowe workery/CLI Wave 7:** `osm-network-routes`, `emodnet-ha-cables`,
+  `worldbank-bandwidth`, `cloudflare-radar` (token tylko env/Coolify
+  `CLOUDFLARE_RADAR_API_TOKEN`; brak tokena = zero HTTP), DB-only
+  `network-history-snapshot` (bez HTTP/cache, `HISTORY_RETENTION_DAYS` 730)
+  oraz offline CLI `network-route-import`, `network-bandwidth-import`,
+  `network-performance-import`, `network-routing-import`,
+  `network-ixp-traffic-import`, `network-ooni-import`,
+  `network-coverage-import`, `network-facility-context-import`. Wszystkie
+  podlegają polityce [`worker-http-cache.md`](worker-http-cache.md) i
+  allowliście `scripts/tests/check-worker-cache-policy.sh` (`95 scanned, 27
+  allowlisted`). Brak danych/workerów/aplikacji Coolify dla źródeł
+  `pending+disabled`/`approved+disabled` i przywróconych; `MLAB_NDT`/
+  `OOKLA_OPEN` tylko offline CLI bez sekretów; brak `raw`/IP/UUID/adresów/
+  postcode/komórek rastra/geometrii kafelków w DB/API/MVT/UI/eksporcie.
+- **Procedura enable/outreach:** przed `license_status='approved'` i
+  `enabled=true` (nowa migracja `UPDATE source_catalog`, nie edycja wdrożonej
+  `0063`) zweryfikuj licencję/ToS/rejestrację i zapisz dowód w PR; dla
+  `consent_required=true` uzupełnij `consent_reference` (1–500 znaków) i
+  `consent_date` (YYYY-MM-DD); dodaj syntetyczne fixture (żadnych realnych
+  danych przywróconego źródła), test bramki (`source gate blocked` vs
+  approved+enabled+consent), adapter/import w PR i wpis w macierzy/runbooku/
+  About/README. Nie przełączaj statusów automatycznie i nie dodawaj
+  wyjątków allowlisty bez uzasadnienia.
 - Źródło `NETWORK_INFRA` musi mieć niepuste `license`, `attribution`,
   `terms_url` i `privacy_review` — zarówno w bazie (constraint
   `source_catalog_network_meta_chk`), jak i w bramce
@@ -169,6 +237,12 @@ selekcjonować ani serializować `consent_reference`.
       allowliście tylko z uzasadnieniem w PR oraz zielony
       `scripts/tests/check-worker-cache-policy.sh` (`--self-test` i pełny
       skan). Bez nowej migracji cache — reuse `0021_fetch_runtime.sql`.
+      Dotyczy to też workerów Wave 7 (`osm-network-routes`,
+      `emodnet-ha-cables`, `worldbank-bandwidth`, `cloudflare-radar`);
+      offline CLI (`network-*`) i DB-only `network-history-snapshot` to jawne
+      wyjątki allowlisty. Dla nowych źródeł sieciowych używaj wspólnego
+      gate'u `network_sources` (kolejność: Missing → Pending → Disabled →
+      Pending consent → Approved) zamiast własnej kopii.
 - [ ] Dodaj migrację schematu, seed `source_catalog` (`enabled = false`,
       `license_status = 'pending'`) i `worker_catalog` oraz wpis w
       `source_freshness`, jeśli źródło go wymaga.
@@ -232,7 +306,12 @@ selekcjonować ani serializować `consent_reference`.
 - [ ] Dla `NETWORK_INFRA` i źródeł z `consent_required = true` sprawdzono
       constrainty w `scripts/check-constraints.sql` oraz test `--dry-run`
       ingestu bez zapisu danych; udokumentowano źródło i atrybucje w
-      [`network-data.md`](network-data.md).
+      [`network-data.md`](network-data.md) (Wave 6) i odpowiednim runbooku
+      Wave 7. Dla przywróconych źródeł badawczych potwierdzono brak danych/
+      workerów/importów w repo oraz wpis w macierzy
+      [`network-source-outreach.md`](network-source-outreach.md); dla
+      `consent_required=true` zapisano `consent_reference`/`consent_date`
+      tylko wewnętrznie.
 - [ ] `./scripts/tests/check-worker-cache-policy.sh --self-test` i pełny skan
       są zielone, a nowe źródło HTTP jest opisane w
       [`worker-http-cache.md`](worker-http-cache.md).

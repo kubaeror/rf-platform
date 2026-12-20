@@ -298,10 +298,70 @@ describe('AboutPage', () => {
       screen.getByText(/PeeringDB.*Acceptable Use Policy.*badawcze.*niekomercyjne.*bez bulk pass-on/i),
     ).toBeInTheDocument()
     expect(
-      screen.getByText(/Wikidata.*CC0 1\.0/i),
-    ).toBeInTheDocument()
+      screen.getAllByText(/Wikidata.*CC0 1\.0/i).length,
+    ).toBeGreaterThanOrEqual(1)
     expect(
       screen.getByText(/Deklarowana pojemność portów IXP \(PeeringDB, samodzielnie zgłaszana\).*nie jest zmierzonym ruchem/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', {
+        level: 3,
+        name: 'Aneks atrybucji: warstwa łączności i backbone (Wave 7)',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/RouteViews · CC BY 4\.0.*University of Oregon/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/Cloudflare Radar · CC BY-NC 4\.0/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/OONI · CC BY-NC-SA 4\.0/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/PCH IXP Directory · CC BY-NC-SA 3\.0/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/HELCOM HOLAS 3 · CC-BY/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/ARCEP · Licence Ouverte/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/Ofcom Connected Nations · OGL v3\.0/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/RTR Breitbandatlas · CC BY 3\.0 AT/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/ANACOM GEO\.ANACOM · CC BY 4\.0/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/WRI Aqueduct 4\.0 · CC BY 4\.0/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/WRI Global Power Plant Database v1\.3\.0 \(2021\) · CC BY 4\.0/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/Global Solar Atlas 2\.0 \/ Global Wind Atlas 4\.0 · CC BY 4\.0/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/World Bank Open Data \/ ITU · CC BY 4\.0/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/M-Lab NDT · CC0 1\.0/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/Ookla Open Data · CC BY-NC-SA 4\.0/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/EMODnet Human Activities · CC BY 4\.0/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/OPENCELLID · CC BY-SA 4\.0.*nie regulator\/5G/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/Przywrócone źródła badawcze.*IT AGCOM CC BY 4\.0.*bez danych, workerów i importów/i),
     ).toBeInTheDocument()
     expect(
       screen.getByRole('link', { name: /listę linków zewnętrznych/i }),
@@ -328,6 +388,51 @@ describe('AboutPage', () => {
     expect(screen.getByText(/SGP4/)).toBeInTheDocument()
     expect(screen.getByText(/6 dB/)).toBeInTheDocument()
     expect(screen.getByText(/bez modelu terenu/i)).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', {
+        level: 3,
+        name: 'Logiczna topologia BGP ≠ fizyczna trasa',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/nie fizyczny przebieg kabla ani pojemność łącza/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', {
+        level: 3,
+        name: 'Awarie i jakość — próbka i zagregowane anomalie',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/brak zdarzenia nie oznacza braku awarii.*ANOMALY_INDEX.*bez surowych pomiarów/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', {
+        level: 3,
+        name: 'Cztery rozdzielone pojęcia przepustowości',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/nie mieszamy ich, nie sumujemy ani nie uzupełniamy brakujących/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', {
+        level: 3,
+        name: 'Geometria przybliżona, luki i brak fabrykowania',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/Trasa przybliżona — połączenie miasto–miasto, nie dokładny przebieg kabla/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', {
+        level: 3,
+        name: 'Wrażliwość infrastruktury krytycznej i kuracya',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/SUPPRESS ukrywają obiekt.*APPROXIMATE.*MERGE.*DISMISS_CONFLICT/i),
+    ).toBeInTheDocument()
 
     await user.click(screen.getByRole('tab', { name: 'RODO i prywatność' }))
 
@@ -410,6 +515,33 @@ describe('AboutPage', () => {
     ).toBeInTheDocument()
     expect(
       screen.getByText(/GeoNames \(CC BY 4\.0\).*GHSL UCDB \(CC BY 4\.0\).*OpenStreetMap \(ODbL\).*EuroGeographics for the administrative boundaries.*PeeringDB.*AUP.*Wikidata \(CC0\)/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', {
+        level: 3,
+        name: 'Dane łączności, routingu, pokrycia i energii (Wave 7)',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/Nie przechowujemy ani nie zwracamy.*adresów IP.*peer_ip\/next_hop.*UUID.*surowych pomiarów.*postcode.*komórek rastra.*raw/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/przywrócone źródła badawcze pozostają jako seedy disabled\/pending.*bez danych, workerów i importów.*nie scrapingujemy/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/OPENCELLID pozostaje istniejącym approved\+enabled.*CC BY-SA 4\.0.*nie regulator\/5G/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', {
+        level: 3,
+        name: 'Budżet frontendu podniesiony 2026-12-18',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/entry JS ≤ 220 KB.*map chunk \+ worker ≤ 700 KB.*CSS ≤ 90 KB.*fonts ≤ 60 KB.*total JS \+ worker ≤ 1600 KB/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/wcześniej 180\/500\/60\/60\/1100 KB.*MapLibre pozostaje tylko w lazy/i),
     ).toBeInTheDocument()
     expect(
       screen.getByRole('heading', { level: 3, name: 'Preferencje konta' }),
