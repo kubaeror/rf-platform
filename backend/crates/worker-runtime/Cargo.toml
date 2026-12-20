@@ -45,6 +45,10 @@ path = "src/bin/network_ooni_import.rs"
 name = "network-coverage-import"
 path = "src/bin/network_coverage_import.rs"
 
+[[bin]]
+name = "network-facility-context-import"
+path = "src/bin/network_facility_context_import.rs"
+
 [dependencies]
 anyhow = "1.0.104"
 blob-store = { path = "../blob-store" }
