@@ -1,11 +1,18 @@
 import type {
+  CityConnectivityResponse,
   NetworkAnalyticsResponse,
+  NetworkBackboneAnalyticsResponse,
+  NetworkBandwidthAnalyticsResponse,
   NetworkCityBoundarySummary,
   NetworkCityDetail,
   NetworkCitySummary,
   NetworkFacilitySummary,
   NetworkIxpSummary,
+  NetworkLandingPointSummary,
   NetworkOperatorSummary,
+  NetworkRouteDetail,
+  NetworkRouteSegmentSummary,
+  NetworkRouteSummary,
   NetworkSource,
 } from '@/types/api'
 
@@ -84,6 +91,60 @@ export const WIKIDATA_SOURCE = makeNetworkSource({
   attribution: 'Wikidata (https://www.wikidata.org/)',
   terms_url: 'https://www.wikidata.org/wiki/Wikidata:Licensing',
   record_count: 30,
+})
+
+export const EMODNET_SOURCE = makeNetworkSource({
+  key: 'EMODNET_HA',
+  name: 'EMODnet Human Activities',
+  license: 'CC BY 4.0',
+  attribution: 'EMODnet Human Activities',
+  terms_url: 'https://emodnet.ec.europa.eu/en/terms-use-emodnet-online-services-data-and-data-products',
+  record_count: 320,
+})
+
+export const WORLD_BANK_SOURCE = makeNetworkSource({
+  key: 'WORLD_BANK_BANDWIDTH',
+  name: 'World Bank Open Data (ITU)',
+  license: 'CC BY 4.0',
+  attribution: 'International Telecommunication Union (ITU) via World Bank Open Data (CC BY 4.0)',
+  terms_url: 'https://www.worldbank.org/en/about/legal/terms-of-use-for-datasets',
+  data_freshness: 'YEARLY',
+  record_count: 80,
+})
+
+export const MLAB_SOURCE = makeNetworkSource({
+  key: 'MLAB_NDT',
+  name: 'M-Lab NDT',
+  license: 'CC0 1.0',
+  attribution: 'The M-Lab NDT Dataset',
+  terms_url: 'https://www.measurementlab.net/data/ndt/',
+  data_freshness: 'WEEKLY',
+  record_count: 50,
+})
+
+export const OOKLA_SOURCE = makeNetworkSource({
+  key: 'OOKLA_OPEN',
+  name: 'Speedtest by Ookla',
+  license: 'CC BY-NC-SA 4.0',
+  attribution: 'Speedtest by Ookla Global Fixed and Mobile Network Performance Map Tiles (CC BY-NC-SA 4.0)',
+  terms_url: 'https://github.com/teamookla/ookla-open-data',
+  data_freshness: 'QUARTERLY',
+  record_count: 30,
+})
+
+export const OPEN_FIBRE_SOURCE = makeNetworkSource({
+  key: 'OPEN_FIBRE_DATA',
+  name: 'Open Fibre Data Standard',
+  license: 'Per-dataset licence — verify before enabling',
+  attribution: 'Open Fibre Data Standard publishers',
+  terms_url: 'https://standard.ofds.info/en/latest/',
+  enabled: false,
+  license_status: 'pending',
+  consent_required: false,
+  data_freshness: 'UNKNOWN',
+  last_success_at: null,
+  record_count: 0,
+  data_available: false,
 })
 
 export const FUTURE_SOURCE = makeNetworkSource({
@@ -281,6 +342,266 @@ export function makeAnalytics(
       },
     ],
     freshness: [GEONAMES_SOURCE, PEERINGDB_SOURCE],
+    ...overrides,
+  }
+}
+
+export function makeRoute(
+  overrides: Partial<NetworkRouteSummary> = {},
+): NetworkRouteSummary {
+  return {
+    id: 31,
+    source_key: 'OSM',
+    external_id: 'osm:relation/31',
+    name: 'Test Fiber A–B',
+    route_type: 'TERRESTRIAL_FIBER',
+    status: 'ACTIVE',
+    cross_border: true,
+    owners: ['Test Operator A', 'Test Operator B'],
+    length_km: 123.4,
+    capacity_gbps: 1.2,
+    fiber_pairs: 48,
+    rfs_year: 2022,
+    confidence: 'MEDIUM',
+    has_approximate_segments: false,
+    segment_count: 2,
+    landing_count: 0,
+    active: true,
+    ...overrides,
+  }
+}
+
+export function makeRouteSegment(
+  overrides: Partial<NetworkRouteSegmentSummary> = {},
+): NetworkRouteSegmentSummary {
+  return {
+    id: 501,
+    external_id: 'osm:way/501:0',
+    from_city_id: 1,
+    from_city_name: 'Warszawa',
+    to_city_id: 2,
+    to_city_name: 'Kraków',
+    from_landing_id: null,
+    from_landing_name: null,
+    to_landing_id: null,
+    to_landing_name: null,
+    from_country_code: 'PL',
+    to_country_code: 'DE',
+    geometry_kind: 'SOURCE_GEOMETRY',
+    is_approximate: false,
+    confidence: 'MEDIUM',
+    geometry: { type: 'LineString', coordinates: [[21, 52], [19, 50]] },
+    ...overrides,
+  }
+}
+
+export function makeLanding(
+  overrides: Partial<NetworkLandingPointSummary> = {},
+): NetworkLandingPointSummary {
+  return {
+    id: 41,
+    name: 'Test Landing A',
+    scope: 'EUROPE',
+    city_id: 1,
+    city_name: 'Warszawa',
+    country_code: 'PL',
+    external_country_code: null,
+    external_country_name: null,
+    location_precision: 'EXACT_PUBLIC',
+    status: 'ACTIVE',
+    lat: 52.23,
+    lon: 21.01,
+    source_key: 'OSM',
+    ...overrides,
+  }
+}
+
+export function makeRouteDetail(
+  overrides: Partial<NetworkRouteDetail> = {},
+): NetworkRouteDetail {
+  const route = overrides.route ?? makeRoute()
+  return {
+    route,
+    segments: [makeRouteSegment()],
+    landings: [makeLanding()],
+    attribution: {
+      source_key: route.source_key,
+      license: 'ODbL',
+      attribution: '© OpenStreetMap contributors',
+      terms_url: 'https://www.openstreetmap.org/copyright',
+    },
+    ...overrides,
+  }
+}
+
+export function makeCityConnectivity(
+  overrides: Partial<CityConnectivityResponse> = {},
+): CityConnectivityResponse {
+  return {
+    city_id: 1,
+    routes: [
+      {
+        segment_id: 501,
+        route_id: 31,
+        route_name: 'Test Cable 1',
+        route_type: 'SUBMARINE_CABLE',
+        status: 'ACTIVE',
+        cross_border: true,
+        is_approximate: false,
+        geometry_kind: 'SOURCE_GEOMETRY',
+        confidence: 'MEDIUM',
+        other_city_id: 2,
+        other_city_name: 'Kraków',
+        other_country_code: 'PL',
+        other_landing_id: null,
+        other_landing_name: null,
+      },
+    ],
+    ...overrides,
+  }
+}
+
+export function makeBackboneAnalytics(
+  overrides: Partial<NetworkBackboneAnalyticsResponse> = {},
+): NetworkBackboneAnalyticsResponse {
+  return {
+    generated_at: '2026-12-01T03:00:00Z',
+    gated: false,
+    totals: {
+      routes: 12,
+      active_routes: 10,
+      cross_border_routes: 6,
+      submarine_cables: 4,
+      terrestrial_fiber: 8,
+      landing_points: 9,
+      segments: 20,
+      approximate_segments: 3,
+    },
+    known_length_km: 1234.5,
+    by_country: [
+      {
+        country_code: 'PL',
+        country_name_pl: 'Polska',
+        routes: 8,
+        submarine_cables: 2,
+        cross_border_routes: 5,
+        landings: 4,
+      },
+    ],
+    by_status: [
+      { status: 'ACTIVE', routes: 10 },
+      { status: 'UNDER_CONSTRUCTION', routes: 2 },
+    ],
+    by_type: [
+      {
+        route_type: 'TERRESTRIAL_FIBER',
+        routes: 8,
+        known_length_km: 1000.5,
+      },
+      { route_type: 'SUBMARINE_CABLE', routes: 4, known_length_km: null },
+    ],
+    top_owners: [{ owner: 'Test Operator A', routes: 5 }],
+    by_source: [
+      { source_key: 'OSM', routes: 8, landings: 5, data_available: true },
+    ],
+    freshness: [OSM_SOURCE, WIKIDATA_SOURCE],
+    ...overrides,
+  }
+}
+
+export function makeBandwidthAnalytics(
+  overrides: Partial<NetworkBandwidthAnalyticsResponse> = {},
+): NetworkBandwidthAnalyticsResponse {
+  return {
+    generated_at: '2026-12-01T03:00:00Z',
+    gated: false,
+    declared_ixp_available: true,
+    country_bandwidth_available: true,
+    measured_available: true,
+    declared_ixp: {
+      total_declared_speed_mbps: 140_000,
+      total_operational_speed_mbps: 100_000,
+      total_declared_port_count: 2,
+      total_operational_port_count: 1,
+      ixp_count: 1,
+      top_ixps: [
+        {
+          ixp_id: 200,
+          name: 'TEST-IX-A',
+          city_name: 'Warszawa',
+          country_code: 'PL',
+          declared_speed_mbps: 140_000,
+          operational_speed_mbps: 100_000,
+          declared_port_count: 2,
+          operational_port_count: 1,
+          source_key: 'PEERINGDB',
+        },
+      ],
+    },
+    country_bandwidth: [
+      {
+        country_code: 'PL',
+        country_name_pl: 'Polska',
+        year: 2024,
+        indicator: 'IT.NET.BNDW',
+        value: 1234.5,
+        unit: 'Mbps',
+        source_key: 'WORLD_BANK_BANDWIDTH',
+      },
+      {
+        country_code: 'PL',
+        country_name_pl: 'Polska',
+        year: 2024,
+        indicator: 'IT.NET.BNDW.PC',
+        value: 0.42,
+        unit: 'bps_per_user',
+        source_key: 'WORLD_BANK_BANDWIDTH',
+      },
+    ],
+    measured: [
+      {
+        source_key: 'MLAB_NDT',
+        country_code: 'PL',
+        city_id: 1,
+        city_name: 'Warszawa',
+        operator_id: null,
+        operator_name: null,
+        network_kind: 'ALL',
+        period_start: '2026-01-01',
+        period_end: '2026-01-31',
+        sample_count: 250,
+        median_download_mbps: 350.5,
+        median_upload_mbps: 120.2,
+        median_latency_ms: 18.4,
+      },
+      {
+        source_key: 'OOKLA_OPEN',
+        country_code: 'DE',
+        city_id: null,
+        city_name: 'Testburg',
+        operator_id: null,
+        operator_name: 'Test ISP',
+        network_kind: 'FIXED',
+        period_start: '2026-01-01',
+        period_end: '2026-03-31',
+        sample_count: 500,
+        median_download_mbps: 850,
+        median_upload_mbps: 200,
+        median_latency_ms: 12,
+      },
+    ],
+    by_source: [
+      { source_key: 'PEERINGDB', records: 2, data_available: true },
+      { source_key: 'WORLD_BANK_BANDWIDTH', records: 80, data_available: true },
+      { source_key: 'MLAB_NDT', records: 50, data_available: true },
+      { source_key: 'OOKLA_OPEN', records: 30, data_available: true },
+    ],
+    freshness: [
+      PEERINGDB_SOURCE,
+      WORLD_BANK_SOURCE,
+      MLAB_SOURCE,
+      OOKLA_SOURCE,
+    ],
     ...overrides,
   }
 }

@@ -23,11 +23,17 @@ import {
   GISCO_SOURCE,
   PEERINGDB_SOURCE,
   makeAnalytics,
+  makeBackboneAnalytics,
+  makeBandwidthAnalytics,
+  makeCityConnectivity,
   makeCityDetail,
   makeCitySummary,
   makeFacility,
   makeIxp,
+  makeLanding,
   makePage,
+  makeRoute,
+  makeRouteDetail,
 } from './testFixtures'
 
 const requests = {
@@ -150,6 +156,11 @@ beforeEach(() => {
     ixpsHandler(),
     analyticsHandler(),
     sourcesHandler(),
+    http.get('/api/infra/v1/network/cities/:id/connectivity', ({ params }) =>
+      HttpResponse.json(
+        makeCityConnectivity({ city_id: Number(params.id), routes: [] }),
+      ),
+    ),
   )
 })
 
@@ -489,6 +500,114 @@ describe('NetworkPage', () => {
     })
     expect(await screen.findAllByTestId('network-city-row')).toHaveLength(2)
     expect(requests.cities.at(-1)?.searchParams.get('country')).toBeNull()
+  })
+
+  it('renders all Wave 7 tabs in canonical order and switches URL-owned tabs', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get('/api/infra/v1/network/routes', () =>
+        HttpResponse.json(makePage([makeRoute()], 1)),
+      ),
+      http.get('/api/infra/v1/network/landings', () =>
+        HttpResponse.json(makePage([makeLanding()], 1)),
+      ),
+      http.get('/api/v1/analytics/network/backbone', () =>
+        HttpResponse.json(makeBackboneAnalytics()),
+      ),
+      http.get('/api/v1/analytics/network/bandwidth', () =>
+        HttpResponse.json(makeBandwidthAnalytics()),
+      ),
+    )
+    const { router } = renderApp({ route: '/network' })
+    await screen.findAllByTestId('network-city-row')
+
+    expect(
+      screen.getAllByRole('tab').map((tab) => tab.textContent),
+    ).toEqual([
+      'Miasta',
+      'Obiekty',
+      'IXP',
+      'Trasy',
+      'Punkty lądowania',
+      'Łączność',
+      'Przepustowość',
+      'Analityka',
+      'Źródła',
+    ])
+
+    await user.click(screen.getByRole('tab', { name: 'Trasy' }))
+    await waitFor(() =>
+      expect(new URLSearchParams(router.state.location.search).get('tab')).toBe(
+        'routes',
+      ),
+    )
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'Trasy' }),
+    ).toBeInTheDocument()
+    expect(await screen.findByText('Test Fiber A–B')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('tab', { name: 'Punkty lądowania' }))
+    await waitFor(() =>
+      expect(new URLSearchParams(router.state.location.search).get('tab')).toBe(
+        'landings',
+      ),
+    )
+    expect(await screen.findByText('Test Landing A')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('tab', { name: 'Łączność' }))
+    await waitFor(() =>
+      expect(new URLSearchParams(router.state.location.search).get('tab')).toBe(
+        'connectivity',
+      ),
+    )
+    expect(await screen.findByTestId('network-backbone-kpi-routes')).toHaveTextContent(
+      '12',
+    )
+
+    await user.click(screen.getByRole('tab', { name: 'Przepustowość' }))
+    await waitFor(() =>
+      expect(new URLSearchParams(router.state.location.search).get('tab')).toBe(
+        'bandwidth',
+      ),
+    )
+    expect(
+      await screen.findByRole('heading', {
+        level: 3,
+        name: 'Deklarowana pojemność portów IXP (PeeringDB)',
+      }),
+    ).toBeInTheDocument()
+  })
+
+  it('opens the route detail panel from tab=routes&route= deep link and closing preserves filters', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get('/api/infra/v1/network/routes', () =>
+        HttpResponse.json(makePage([makeRoute()], 1)),
+      ),
+      http.get('/api/infra/v1/network/routes/:id', () =>
+        HttpResponse.json(
+          makeRouteDetail({ route: makeRoute({ id: 4, name: 'Test Cable 4' }) }),
+        ),
+      ),
+    )
+    const { router } = renderApp({
+      route: '/network?tab=routes&country=PL&route=4',
+    })
+
+    expect(
+      await screen.findByRole('heading', { name: 'Test Cable 4' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    const close = within(screen.getByRole('dialog')).getByRole('button', {
+      name: 'Zamknij panel',
+    })
+    await user.click(close)
+    await waitFor(() => {
+      const params = new URLSearchParams(router.state.location.search)
+      expect(params.get('route')).toBeNull()
+      expect(params.get('tab')).toBe('routes')
+      expect(params.get('country')).toBe('PL')
+    })
   })
 
   it('keeps the city list and detail usable on mobile cards', async () => {

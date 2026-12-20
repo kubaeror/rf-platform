@@ -7,21 +7,33 @@ import { describe, expect, it } from 'vitest'
 import { server } from '@/test/msw'
 
 import {
+  useCityConnectivity,
   useNetworkAnalytics,
+  useNetworkBackboneAnalytics,
+  useNetworkBandwidth,
   useNetworkCities,
   useNetworkCity,
   useNetworkFacilities,
   useNetworkIxps,
+  useNetworkLandings,
+  useNetworkRoute,
+  useNetworkRoutes,
   useNetworkSources,
 } from './useNetwork'
 import {
   GEONAMES_SOURCE,
   makeAnalytics,
+  makeBackboneAnalytics,
+  makeBandwidthAnalytics,
+  makeCityConnectivity,
   makeCityDetail,
   makeCitySummary,
   makeFacility,
   makeIxp,
+  makeLanding,
   makePage,
+  makeRoute,
+  makeRouteDetail,
 } from './testFixtures'
 
 function createClient() {
@@ -251,6 +263,248 @@ describe('network query hooks', () => {
     expect(
       client.getQueryCache().find({
         queryKey: ['analytics', 'network', params],
+      }),
+    ).toBeDefined()
+  })
+
+  it('fetches Wave 7 routes, route detail and landings with exact params and keys', async () => {
+    const client = createClient()
+    const routeRequests: URL[] = []
+    const detailRequests: string[] = []
+    const landingRequests: URL[] = []
+    server.use(
+      http.get('/api/infra/v1/network/routes', ({ request }) => {
+        routeRequests.push(new URL(request.url))
+        return HttpResponse.json(makePage([makeRoute()]))
+      }),
+      http.get('/api/infra/v1/network/routes/:id', ({ params }) => {
+        detailRequests.push(String(params.id))
+        return HttpResponse.json(makeRouteDetail())
+      }),
+      http.get('/api/infra/v1/network/landings', ({ request }) => {
+        landingRequests.push(new URL(request.url))
+        return HttpResponse.json(makePage([makeLanding()]))
+      }),
+    )
+    const routeParams = {
+      country: 'PL',
+      route_type: 'TERRESTRIAL_FIBER',
+      status: 'ACTIVE',
+      owner: 'Orange',
+      cross_border: 'true',
+      year: 2024,
+      q: 'Test',
+      limit: 50,
+      offset: 0,
+    }
+    const landingParams = {
+      scope: 'EUROPE',
+      country: 'PL',
+      status: 'ACTIVE',
+      q: 'Landing',
+      limit: 50,
+      offset: 50,
+    }
+
+    const routesHook = renderHook(() => useNetworkRoutes(routeParams), {
+      wrapper: wrapperFor(client),
+    })
+    const detailHook = renderHook(() => useNetworkRoute(31), {
+      wrapper: wrapperFor(client),
+    })
+    const landingsHook = renderHook(() => useNetworkLandings(landingParams), {
+      wrapper: wrapperFor(client),
+    })
+
+    await waitFor(() =>
+      expect(routesHook.result.current.data?.items[0]?.id).toBe(31),
+    )
+    await waitFor(() =>
+      expect(detailHook.result.current.data?.route.id).toBe(31),
+    )
+    await waitFor(() =>
+      expect(landingsHook.result.current.data?.items[0]?.id).toBe(41),
+    )
+
+    const routeUrl = routeRequests[0]
+    expect(routeUrl?.searchParams.get('country')).toBe('PL')
+    expect(routeUrl?.searchParams.get('route_type')).toBe('TERRESTRIAL_FIBER')
+    expect(routeUrl?.searchParams.get('status')).toBe('ACTIVE')
+    expect(routeUrl?.searchParams.get('owner')).toBe('Orange')
+    expect(routeUrl?.searchParams.get('cross_border')).toBe('true')
+    expect(routeUrl?.searchParams.get('year')).toBe('2024')
+    expect(routeUrl?.searchParams.get('q')).toBe('Test')
+    expect(routeUrl?.searchParams.get('limit')).toBe('50')
+    expect(routeUrl?.searchParams.get('offset')).toBe('0')
+    expect(detailRequests).toEqual(['31'])
+    const landingUrl = landingRequests[0]
+    expect(landingUrl?.searchParams.get('scope')).toBe('EUROPE')
+    expect(landingUrl?.searchParams.get('country')).toBe('PL')
+    expect(landingUrl?.searchParams.get('status')).toBe('ACTIVE')
+    expect(landingUrl?.searchParams.get('q')).toBe('Landing')
+    expect(landingUrl?.searchParams.get('offset')).toBe('50')
+    expect(
+      client.getQueryCache().find({
+        queryKey: ['network', 'routes', routeParams],
+      }),
+    ).toBeDefined()
+    expect(
+      client.getQueryCache().find({
+        queryKey: ['network', 'route', 31],
+      }),
+    ).toBeDefined()
+    expect(
+      client.getQueryCache().find({
+        queryKey: ['network', 'landings', landingParams],
+      }),
+    ).toBeDefined()
+  })
+
+  it('keeps previous route and landing pages while the next page loads', async () => {
+    const client = createClient()
+    let releaseSecond: (() => void) | undefined
+    const second = new Promise<void>((resolve) => {
+      releaseSecond = resolve
+    })
+    server.use(
+      http.get('/api/infra/v1/network/routes', async ({ request }) => {
+        const url = new URL(request.url)
+        const offset = Number(url.searchParams.get('offset') ?? 0)
+        if (offset === 50) {
+          await second
+        }
+        return HttpResponse.json(
+          makePage(
+            [makeRoute({ id: offset === 0 ? 31 : 32 })],
+            120,
+            offset,
+          ),
+        )
+      }),
+    )
+    const { result, rerender } = renderHook(
+      ({ value }) => useNetworkRoutes(value),
+      {
+        initialProps: { value: { limit: 50, offset: 0 } },
+        wrapper: wrapperFor(client),
+      },
+    )
+    await waitFor(() => expect(result.current.data?.items[0]?.id).toBe(31))
+    rerender({ value: { limit: 50, offset: 50 } })
+    await waitFor(() => expect(result.current.isPlaceholderData).toBe(true))
+    expect(result.current.data?.items[0]?.id).toBe(31)
+    releaseSecond?.()
+    await waitFor(() => expect(result.current.data?.items[0]?.id).toBe(32))
+  })
+
+  it('does not request route detail or city connectivity without an id', async () => {
+    const client = createClient()
+    let routeCalls = 0
+    let connectivityCalls = 0
+    server.use(
+      http.get('/api/infra/v1/network/routes/:id', () => {
+        routeCalls += 1
+        return HttpResponse.json(makeRouteDetail())
+      }),
+      http.get('/api/infra/v1/network/cities/:id/connectivity', () => {
+        connectivityCalls += 1
+        return HttpResponse.json(makeCityConnectivity())
+      }),
+    )
+    const routeHook = renderHook(() => useNetworkRoute(null), {
+      wrapper: wrapperFor(client),
+    })
+    const connectivityHook = renderHook(() => useCityConnectivity(null), {
+      wrapper: wrapperFor(client),
+    })
+
+    expect(routeHook.result.current.fetchStatus).toBe('idle')
+    expect(connectivityHook.result.current.fetchStatus).toBe('idle')
+    expect(routeCalls).toBe(0)
+    expect(connectivityCalls).toBe(0)
+  })
+
+  it('fetches city connectivity, backbone analytics and bandwidth analytics with exact keys', async () => {
+    const client = createClient()
+    const connectivityRequests: string[] = []
+    const backboneRequests: URL[] = []
+    const bandwidthRequests: URL[] = []
+    server.use(
+      http.get('/api/infra/v1/network/cities/:id/connectivity', ({ params }) => {
+        connectivityRequests.push(String(params.id))
+        return HttpResponse.json(makeCityConnectivity())
+      }),
+      http.get('/api/v1/analytics/network/backbone', ({ request }) => {
+        backboneRequests.push(new URL(request.url))
+        return HttpResponse.json(makeBackboneAnalytics())
+      }),
+      http.get('/api/v1/analytics/network/bandwidth', ({ request }) => {
+        bandwidthRequests.push(new URL(request.url))
+        return HttpResponse.json(makeBandwidthAnalytics())
+      }),
+    )
+    const backboneParams = {
+      country: 'PL',
+      route_type: 'SUBMARINE_CABLE',
+      status: 'ACTIVE',
+    }
+    const bandwidthParams = {
+      country: 'PL',
+      city_id: 1,
+      source: 'OOKLA_OPEN',
+      network_kind: 'FIXED',
+      year: 2024,
+      limit: 50,
+    }
+
+    const connectivityHook = renderHook(() => useCityConnectivity(1), {
+      wrapper: wrapperFor(client),
+    })
+    const backboneHook = renderHook(
+      () => useNetworkBackboneAnalytics(backboneParams),
+      { wrapper: wrapperFor(client) },
+    )
+    const bandwidthHook = renderHook(
+      () => useNetworkBandwidth(bandwidthParams),
+      { wrapper: wrapperFor(client) },
+    )
+
+    await waitFor(() =>
+      expect(connectivityHook.result.current.data?.city_id).toBe(1),
+    )
+    await waitFor(() =>
+      expect(backboneHook.result.current.data?.totals.routes).toBe(12),
+    )
+    await waitFor(() =>
+      expect(bandwidthHook.result.current.data?.measured).toHaveLength(2),
+    )
+
+    expect(connectivityRequests).toEqual(['1'])
+    expect(backboneRequests[0]?.searchParams.get('country')).toBe('PL')
+    expect(backboneRequests[0]?.searchParams.get('route_type')).toBe(
+      'SUBMARINE_CABLE',
+    )
+    expect(backboneRequests[0]?.searchParams.get('status')).toBe('ACTIVE')
+    const bandwidthUrl = bandwidthRequests[0]
+    expect(bandwidthUrl?.searchParams.get('country')).toBe('PL')
+    expect(bandwidthUrl?.searchParams.get('city_id')).toBe('1')
+    expect(bandwidthUrl?.searchParams.get('source')).toBe('OOKLA_OPEN')
+    expect(bandwidthUrl?.searchParams.get('network_kind')).toBe('FIXED')
+    expect(bandwidthUrl?.searchParams.get('year')).toBe('2024')
+    expect(bandwidthUrl?.searchParams.get('limit')).toBe('50')
+    expect(
+      client.getQueryCache().find({
+        queryKey: ['network', 'city-connectivity', 1],
+      }),
+    ).toBeDefined()
+    expect(
+      client.getQueryCache().find({
+        queryKey: ['analytics', 'network', 'backbone', backboneParams],
+      }),
+    ).toBeDefined()
+    expect(
+      client.getQueryCache().find({
+        queryKey: ['analytics', 'network', 'bandwidth', bandwidthParams],
       }),
     ).toBeDefined()
   })

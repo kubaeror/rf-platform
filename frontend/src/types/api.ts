@@ -3185,3 +3185,222 @@ export interface NetworkAnalyticsResponse {
   by_source: NetworkSourceStats[]
   freshness: NetworkSource[]
 }
+
+// ---------------------------------------------------------------------------
+// Wave 7 network routes, landing points, connectivity and bandwidth
+// ---------------------------------------------------------------------------
+
+export type RouteType = 'TERRESTRIAL_FIBER' | 'SUBMARINE_CABLE'
+
+export interface NetworkRouteSummary {
+  id: number
+  source_key: string
+  external_id: string
+  name: string
+  route_type: RouteType | string
+  status: string
+  cross_border: boolean
+  owners: string[]
+  length_km: number | null
+  capacity_gbps: number | null
+  fiber_pairs: number | null
+  rfs_year: number | null
+  confidence: string
+  has_approximate_segments: boolean
+  segment_count: number
+  landing_count: number
+  active: boolean
+}
+
+export interface NetworkRouteSegmentSummary {
+  id: number
+  external_id: string | null
+  from_city_id: number | null
+  from_city_name: string | null
+  to_city_id: number | null
+  to_city_name: string | null
+  from_landing_id: number | null
+  from_landing_name: string | null
+  to_landing_id: number | null
+  to_landing_name: string | null
+  from_country_code: string | null
+  to_country_code: string | null
+  geometry_kind: string
+  is_approximate: boolean
+  confidence: string
+  geometry: unknown
+}
+
+export interface NetworkLandingPointSummary {
+  id: number
+  name: string
+  scope: 'EUROPE' | 'EXTERNAL' | string
+  city_id: number | null
+  city_name: string | null
+  country_code: string | null
+  external_country_code: string | null
+  external_country_name: string | null
+  location_precision: string
+  status: string
+  lat: number | null
+  lon: number | null
+  source_key: string
+}
+
+export interface RouteAttribution {
+  source_key: string
+  license: string | null
+  attribution: string | null
+  terms_url: string | null
+}
+
+export interface NetworkRouteDetail {
+  route: NetworkRouteSummary
+  segments: NetworkRouteSegmentSummary[]
+  landings: NetworkLandingPointSummary[]
+  attribution: RouteAttribution
+}
+
+export interface CityRouteConnection {
+  segment_id: number
+  route_id: number
+  route_name: string
+  route_type: RouteType | string
+  status: string
+  cross_border: boolean
+  is_approximate: boolean
+  geometry_kind: string | null
+  confidence: string
+  other_city_id: number | null
+  other_city_name: string | null
+  other_country_code: string | null
+  other_landing_id: number | null
+  other_landing_name: string | null
+}
+
+export interface CityConnectivityResponse {
+  city_id: number
+  routes: CityRouteConnection[]
+}
+
+export interface BackboneTotals {
+  routes: number
+  active_routes: number
+  cross_border_routes: number
+  submarine_cables: number
+  terrestrial_fiber: number
+  landing_points: number
+  segments: number
+  approximate_segments: number
+}
+
+export interface BackboneCountryStats {
+  country_code: string
+  country_name_pl: string
+  routes: number
+  submarine_cables: number
+  cross_border_routes: number
+  landings: number
+}
+
+export interface BackboneStatusStats {
+  status: string
+  routes: number
+}
+
+export interface BackboneTypeStats {
+  route_type: string
+  routes: number
+  known_length_km: number | null
+}
+
+export interface BackboneOwnerStats {
+  owner: string
+  routes: number
+}
+
+export interface BackboneSourceStats {
+  source_key: string
+  routes: number
+  landings: number
+  data_available: boolean
+}
+
+export interface NetworkBackboneAnalyticsResponse {
+  generated_at: string
+  gated: boolean
+  totals: BackboneTotals
+  known_length_km: number | null
+  by_country: BackboneCountryStats[]
+  by_status: BackboneStatusStats[]
+  by_type: BackboneTypeStats[]
+  top_owners: BackboneOwnerStats[]
+  by_source: BackboneSourceStats[]
+  freshness: NetworkSource[]
+}
+
+export interface DeclaredIxpCapacityRow {
+  ixp_id: number
+  name: string
+  city_name: string | null
+  country_code: string | null
+  declared_speed_mbps: number
+  operational_speed_mbps: number
+  declared_port_count: number
+  operational_port_count: number
+  source_key: string
+}
+
+export interface DeclaredIxpCapacity {
+  total_declared_speed_mbps: number
+  total_operational_speed_mbps: number
+  total_declared_port_count: number
+  total_operational_port_count: number
+  ixp_count: number
+  top_ixps: DeclaredIxpCapacityRow[]
+}
+
+export interface CountryBandwidthPoint {
+  country_code: string
+  country_name_pl: string
+  year: number
+  indicator: string
+  value: number
+  unit: string
+  source_key: string
+}
+
+export interface MeasuredPerformanceSample {
+  source_key: string
+  country_code: string
+  city_id: number | null
+  city_name: string | null
+  operator_id: number | null
+  operator_name: string | null
+  network_kind: string
+  period_start: string
+  period_end: string
+  sample_count: number
+  median_download_mbps: number | null
+  median_upload_mbps: number | null
+  median_latency_ms: number | null
+}
+
+export interface NetworkBandwidthSourceStats {
+  source_key: string
+  records: number
+  data_available: boolean
+}
+
+export interface NetworkBandwidthAnalyticsResponse {
+  generated_at: string
+  gated: boolean
+  declared_ixp_available: boolean
+  country_bandwidth_available: boolean
+  measured_available: boolean
+  declared_ixp: DeclaredIxpCapacity
+  country_bandwidth: CountryBandwidthPoint[]
+  measured: MeasuredPerformanceSample[]
+  by_source: NetworkBandwidthSourceStats[]
+  freshness: NetworkSource[]
+}

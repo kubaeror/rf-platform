@@ -1,20 +1,42 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  APPROXIMATE_ROUTE_WARNING,
+  BANDWIDTH_ATTRIBUTION,
+  COUNTRY_BANDWIDTH_METRIC_NOTE,
   DECLARED_IXP_CAPACITY_NOTE,
+  DECLARED_IXP_METRIC_NOTE,
+  GEOMETRY_KIND_LABELS,
+  LANDING_PRECISION_LABELS,
+  LANDING_PRECISION_NOTE,
+  MEASURED_PERF_METRIC_NOTE,
   NETWORK_ATTRIBUTION,
   NETWORK_NONCOMMERCIAL_NOTE,
   NETWORK_PENDING_NOTE,
+  NETWORK_ROUTES_ATTRIBUTION,
+  NETWORK_ROUTING_NONCOMMERCIAL_NOTE,
   NETWORK_SCOPE_LABELS,
   NETWORK_TYPE_LABELS,
+  ROUTE_CAPACITY_NOTE,
+  ROUTE_CONFIDENCE_LABELS,
+  ROUTE_STATUS_LABELS,
+  ROUTE_TYPE_LABELS,
   TRAFFIC_CLASS_LABELS,
   boundaryTypeLabel,
   cityMapHref,
   facilityStatusLabel,
   facilityTypeLabel,
+  formatCapacityGbps,
   formatDeclaredGbps,
+  formatKnownLengthKm,
+  formatSpeedMbps,
+  geometryKindLabel,
+  landingPrecisionLabel,
   networkSourceStatusLabel,
   operatorTypeLabel,
+  routeMapHref,
+  routeStatusLabel,
+  routeTypeLabel,
   trafficClassLabel,
 } from './network'
 
@@ -116,6 +138,100 @@ describe('network label helpers', () => {
   it('builds the exact map link for a city', () => {
     expect(cityMapHref({ lat: 52.2297, lon: 21.0122 })).toBe(
       '/map?lat=52.2297&lon=21.0122&z=10&layers=network-cities,network-facilities',
+    )
+  })
+})
+
+describe('Wave 7 network route and bandwidth helpers', () => {
+  it('exports the exact route, landing and bandwidth notes and attributions', () => {
+    expect(APPROXIMATE_ROUTE_WARNING).toBe(
+      'Trasa przybliżona — połączenie miasto–miasto, nie dokładny przebieg kabla.',
+    )
+    expect(LANDING_PRECISION_NOTE).toBe(
+      'Lokalizacja punktu lądowania pochodzi ze źródła lub jest nieznana; nie jest zaokrąglana ani fabrykowana.',
+    )
+    expect(NETWORK_ROUTES_ATTRIBUTION).toBe(
+      'Dane: OpenStreetMap (ODbL), EMODnet Human Activities (CC BY 4.0; originator per warstwa), Wikidata (CC0); OPEN_FIBRE_DATA tylko po weryfikacji licencji zbioru',
+    )
+    expect(NETWORK_ROUTING_NONCOMMERCIAL_NOTE).toBe(
+      'Warstwa łączności działa w zakresie niekomercyjnym/badawczym; źródła restrykcyjne nie są używane w rdzeniu, a przywrócone źródła badawcze pozostają pending/disabled lub approved+disabled bez danych w repo.',
+    )
+    expect(BANDWIDTH_ATTRIBUTION).toBe(
+      'Deklarowana pojemność IXP: PeeringDB (AUP, self-reported) · Międzynarodowa przepustowość: ITU via World Bank Open Data (CC BY 4.0) · Zmierzona przepustowość: The M-Lab NDT Dataset (CC0 1.0), Speedtest by Ookla (CC BY-NC-SA 4.0)',
+    )
+    expect(DECLARED_IXP_METRIC_NOTE).toBe(
+      'Deklarowana pojemność portów IXP (PeeringDB, samodzielnie zgłaszana) — nie jest zmierzonym ruchem ani pojemnością tras backbone.',
+    )
+    expect(COUNTRY_BANDWIDTH_METRIC_NOTE).toBe(
+      'Międzynarodowa przepustowość internetowa kraju (ITU/World Bank) — roczna, krajowa, deklarowana/używana pojemność łączy międzynarodowych; nie jest pomiarem last-mile ani pojedynczej trasy.',
+    )
+    expect(MEASURED_PERF_METRIC_NOTE).toBe(
+      'Zmierzona przepustowość i opóźnienie (M-Lab/Ookla) — pomiar last-mile/ISP w okresie, nie pojemność tras backbone; metodologie i okresy różnią się między źródłami.',
+    )
+    expect(ROUTE_CAPACITY_NOTE).toBe(
+      'Deklarowana przepustowość (dane źródłowe) — tylko gdy zatwierdzony zbiór ją podaje; brak danych nie jest uzupełniany szacunkiem.',
+    )
+  })
+
+  it('provides Polish labels for route types, statuses, geometry and precision', () => {
+    expect(ROUTE_TYPE_LABELS).toEqual({
+      TERRESTRIAL_FIBER: 'Światłowód lądowy',
+      SUBMARINE_CABLE: 'Kabel podmorski',
+    })
+    expect(ROUTE_STATUS_LABELS).toEqual({
+      ACTIVE: 'Aktywny',
+      PLANNED: 'Planowany',
+      UNDER_CONSTRUCTION: 'W budowie',
+      DECOMMISSIONED: 'Wyłączony',
+      UNKNOWN: 'Nieznany',
+    })
+    expect(GEOMETRY_KIND_LABELS).toEqual({
+      SOURCE_GEOMETRY: 'Geometria źródłowa',
+      SIMPLIFIED_GEOMETRY: 'Geometria uproszczona',
+      STRAIGHT_APPROX: 'Przybliżenie proste (miasto–miasto)',
+      CURVED_APPROX: 'Przybliżenie łukowe (miasto–miasto)',
+    })
+    expect(LANDING_PRECISION_LABELS).toEqual({
+      EXACT_PUBLIC: 'Dokładna publiczna',
+      APPROXIMATE: 'Przybliżona',
+      CITY: 'Miasto',
+      UNKNOWN: 'Nieznana',
+    })
+    expect(Object.keys(ROUTE_CONFIDENCE_LABELS)).toEqual([
+      'HIGH',
+      'MEDIUM',
+      'LOW',
+      'UNKNOWN',
+    ])
+    expect(routeTypeLabel('TERRESTRIAL_FIBER')).toBe('Światłowód lądowy')
+    expect(routeTypeLabel('SUBMARINE_CABLE')).toBe('Kabel podmorski')
+    expect(routeStatusLabel('UNDER_CONSTRUCTION')).toBe('W budowie')
+    expect(geometryKindLabel('CURVED_APPROX')).toBe(
+      'Przybliżenie łukowe (miasto–miasto)',
+    )
+    expect(landingPrecisionLabel('APPROXIMATE')).toBe('Przybliżona')
+    expect(routeTypeLabel('BOGUS')).not.toBe('BOGUS')
+    expect(routeTypeLabel(null)).toBe('—')
+  })
+
+  it('formats known length, declared route capacity and speed without inventing missing values', () => {
+    expect(formatKnownLengthKm(null)).toBe('Brak danych')
+    expect(formatKnownLengthKm(123.4)).toMatch(/^123,4 km$/)
+    expect(formatKnownLengthKm(0)).toBe('0 km')
+    expect(formatCapacityGbps(null)).toBe('Brak danych')
+    expect(formatCapacityGbps(1.2)).toBe('1,2 Gb/s')
+    expect(formatCapacityGbps(10)).toBe('10 Gb/s')
+    expect(formatSpeedMbps(140_000)).toBe('140 Gb/s')
+    expect(formatSpeedMbps(1_200)).toBe('1,2 Gb/s')
+    expect(formatSpeedMbps(350)).toBe('350 Mb/s')
+  })
+
+  it('builds map links for terrestrial and submarine routes without centering', () => {
+    expect(routeMapHref({ route_type: 'TERRESTRIAL_FIBER' })).toBe(
+      '/map?layers=fiber-routes,submarine-landings',
+    )
+    expect(routeMapHref({ route_type: 'SUBMARINE_CABLE' })).toBe(
+      '/map?layers=submarine-cables,submarine-landings',
     )
   })
 })

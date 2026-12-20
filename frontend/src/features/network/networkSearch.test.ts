@@ -28,6 +28,15 @@ describe('networkSearch', () => {
       type: null,
       status: null,
       page: 1,
+      routeType: null,
+      routeStatus: null,
+      owner: null,
+      year: null,
+      crossBorder: null,
+      route: null,
+      bwSource: null,
+      networkKind: null,
+      measuredCity: null,
     })
     expect(buildNetworkSearch(emptyNetworkSearch())).toBe('')
   })
@@ -44,16 +53,94 @@ describe('networkSearch', () => {
       status: 'ACTIVE',
       traffic_class: '1-5Gbps',
       page: 3,
+      routeType: 'SUBMARINE_CABLE',
+      routeStatus: 'UNDER_CONSTRUCTION',
+      owner: 'Orange',
+      year: 2024,
+      crossBorder: 'true',
+      route: 31,
+      bwSource: 'OOKLA_OPEN',
+      networkKind: 'FIXED',
+      measuredCity: 1,
     }
     const built = buildNetworkSearch(value)
 
     expect(built).toBe(
-      'tab=facilities&country=PL&q=Warszawa&city=12&compare=2%2C5%2C9&operator=Orange&type=DATACENTER&status=ACTIVE&traffic_class=1-5Gbps&page=3',
+      'tab=facilities&country=PL&q=Warszawa&city=12&compare=2%2C5%2C9&operator=Orange&type=DATACENTER&status=ACTIVE&traffic_class=1-5Gbps&page=3&route_type=SUBMARINE_CABLE&route_status=UNDER_CONSTRUCTION&owner=Orange&year=2024&cross_border=true&route=31&source=OOKLA_OPEN&network_kind=FIXED&city_id=1',
     )
     expect(parse(`?${built}`)).toEqual({ value, invalidKeys: [] })
     expect(Array.from(new URLSearchParams(built).keys())).toEqual([
       ...NETWORK_SEARCH_PARAM_KEYS,
     ])
+  })
+
+  it('accepts the new Wave 7 tabs and canonicalizes new filter values', () => {
+    for (const tab of ['routes', 'landings', 'connectivity', 'bandwidth']) {
+      expect(parse(`?tab=${tab}`).value.tab).toBe(tab)
+    }
+    const parsed = parse(
+      '?tab=bandwidth&owner=%20Orange%20&year=2024&cross_border=true&route=31&source=OOKLA_OPEN&network_kind=FIXED&city_id=7',
+    )
+    expect(parsed.invalidKeys).toEqual([])
+    expect(parsed.value).toMatchObject({
+      tab: 'bandwidth',
+      owner: 'Orange',
+      year: 2024,
+      crossBorder: 'true',
+      route: 31,
+      bwSource: 'OOKLA_OPEN',
+      networkKind: 'FIXED',
+      measuredCity: 7,
+    })
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        tab: 'routes',
+        routeType: 'SUBMARINE_CABLE',
+        routeStatus: 'UNDER_CONSTRUCTION',
+        owner: '  Orange  ',
+        year: 2024,
+        crossBorder: 'false',
+        route: 31,
+        bwSource: 'MLAB_NDT',
+        networkKind: 'ALL',
+        measuredCity: 7,
+      }),
+    ).toBe(
+      'tab=routes&route_type=SUBMARINE_CABLE&route_status=UNDER_CONSTRUCTION&owner=Orange&year=2024&cross_border=false&route=31&source=MLAB_NDT&network_kind=ALL&city_id=7',
+    )
+  })
+
+  it('marks invalid Wave 7 filter values without breaking defaults', () => {
+    const parsed = parse(
+      '?route_type=BAD&route_status=NOPE&owner=&year=1949&cross_border=yes&route=0&source=BAD&network_kind=WRONG&city_id=-1',
+    )
+    expect(parsed.value).toEqual(emptyNetworkSearch())
+    expect(parsed.invalidKeys).toEqual([
+      'route_type',
+      'route_status',
+      'owner',
+      'year',
+      'cross_border',
+      'route',
+      'source',
+      'network_kind',
+      'city_id',
+    ])
+    expect(parse('?year=2101').invalidKeys).toEqual(['year'])
+    expect(parse('?year=1950').value.year).toBe(1950)
+    expect(parse('?year=2100').value.year).toBe(2100)
+    expect(parse('?city_id=0').invalidKeys).toEqual(['city_id'])
+    expect(parse('?cross_border=True').invalidKeys).toEqual(['cross_border'])
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        routeType: 'BAD' as NetworkSearch['routeType'],
+        year: 1900,
+        crossBorder: 'maybe' as NetworkSearch['crossBorder'],
+        bwSource: 'BAD' as NetworkSearch['bwSource'],
+      }),
+    ).toBe('')
   })
 
   it('canonicalizes country uppercase and trims text', () => {

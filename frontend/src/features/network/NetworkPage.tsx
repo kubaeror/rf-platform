@@ -7,19 +7,28 @@ import {
 } from '@/components/ui/tabs'
 import { useSectionSearch } from '@/features/open-data/useOpenDataSearch'
 
+import { BandwidthSection } from './BandwidthSection'
 import { CityCompare } from './CityCompare'
 import { CityDetailPanel } from './CityDetailPanel'
 import { CityList } from './CityList'
+import { ConnectivitySection } from './ConnectivitySection'
 import { FacilityList } from './FacilityList'
 import { IxpsList } from './IxpsList'
+import { LandingsList } from './LandingsList'
 import { NetworkAnalyticsSection } from './NetworkAnalyticsSection'
 import { NetworkSourcesPanel } from './NetworkSourcesPanel'
+import { RouteDetailPanel } from './RouteDetailPanel'
+import { RoutesList } from './RoutesList'
 import { NETWORK_TABS, networkSearchCodec, type NetworkTab } from './networkSearch'
 
 const TAB_LABELS: Record<NetworkTab, string> = {
   cities: 'Miasta',
   facilities: 'Obiekty',
   ixps: 'IXP',
+  routes: 'Trasy',
+  landings: 'Punkty lądowania',
+  connectivity: 'Łączność',
+  bandwidth: 'Przepustowość',
   analytics: 'Analityka',
   sources: 'Źródła',
 }
@@ -42,7 +51,7 @@ export function NetworkPage() {
     >
       <PageHeader
         title="Sieć i miasta"
-        description="Miasta, obiekty infrastruktury, punkty wymiany ruchu (IXP), deklarowana pojemność portów i źródła danych sieciowych."
+        description="Miasta, obiekty infrastruktury, punkty wymiany ruchu (IXP), trasy światłowodowe i kable podmorskie, punkty lądowania, łączność, przepustowość i źródła danych sieciowych."
       />
 
       <Tabs
@@ -53,6 +62,7 @@ export function NetworkPage() {
             ...value,
             tab,
             type: tab === 'facilities' ? value.type : null,
+            route: tab === 'routes' ? value.route : null,
             page: 1,
           })
         }}
@@ -78,6 +88,18 @@ export function NetworkPage() {
         <TabsContent value="ixps" className="min-w-0">
           <IxpsList />
         </TabsContent>
+        <TabsContent value="routes" className="min-w-0">
+          <RoutesList />
+        </TabsContent>
+        <TabsContent value="landings" className="min-w-0">
+          <LandingsList />
+        </TabsContent>
+        <TabsContent value="connectivity" className="min-w-0">
+          <ConnectivitySection />
+        </TabsContent>
+        <TabsContent value="bandwidth" className="min-w-0">
+          <BandwidthSection />
+        </TabsContent>
         <TabsContent value="analytics" className="min-w-0">
           <NetworkAnalyticsSection />
         </TabsContent>
@@ -95,6 +117,10 @@ export function NetworkPage() {
           }
           isCompared={value.compare.includes(value.city)}
         />
+      ) : null}
+
+      {value.tab === 'routes' && value.route !== null ? (
+        <RouteDetailPanel />
       ) : null}
 
       <CityCompare

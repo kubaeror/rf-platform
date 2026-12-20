@@ -1,7 +1,7 @@
 import type { StatusTone } from '@/components/data/status-badge'
 import { EMPTY_VALUE } from '@/lib/format'
 import { labelOf } from '@/lib/labels'
-import type { NetworkSource } from '@/types/api'
+import type { NetworkRouteSummary, NetworkSource } from '@/types/api'
 
 /** Exact Wave 6 attribution string shown wherever network data is rendered. */
 export const NETWORK_ATTRIBUTION =
@@ -212,6 +212,7 @@ export function networkStatusTone(value: unknown): StatusTone {
     case 'ACTIVE':
       return 'success'
     case 'PLANNED':
+    case 'UNDER_CONSTRUCTION':
       return 'warning'
     case 'DECOMMISSIONED':
       return 'danger'
@@ -240,4 +241,189 @@ export function formatDeclaredGbps(mbps: number): string {
 /** Link to the map focused on a city with the network layers enabled. */
 export function cityMapHref(city: { lat: number | null; lon: number | null }): string {
   return `/map?lat=${city.lat}&lon=${city.lon}&z=10&layers=network-cities,network-facilities`
+}
+
+// ---------------------------------------------------------------------------
+// Wave 7: routes, landing points, connectivity and bandwidth
+// ---------------------------------------------------------------------------
+
+export const ROUTE_TYPE_LABELS = {
+  TERRESTRIAL_FIBER: 'Światłowód lądowy',
+  SUBMARINE_CABLE: 'Kabel podmorski',
+} as const
+
+export const ROUTE_STATUS_LABELS = {
+  ACTIVE: 'Aktywny',
+  PLANNED: 'Planowany',
+  UNDER_CONSTRUCTION: 'W budowie',
+  DECOMMISSIONED: 'Wyłączony',
+  UNKNOWN: 'Nieznany',
+} as const
+
+export const GEOMETRY_KIND_LABELS = {
+  SOURCE_GEOMETRY: 'Geometria źródłowa',
+  SIMPLIFIED_GEOMETRY: 'Geometria uproszczona',
+  STRAIGHT_APPROX: 'Przybliżenie proste (miasto–miasto)',
+  CURVED_APPROX: 'Przybliżenie łukowe (miasto–miasto)',
+} as const
+
+export const ROUTE_CONFIDENCE_LABELS = {
+  HIGH: 'Wysoka',
+  MEDIUM: 'Średnia',
+  LOW: 'Niska',
+  UNKNOWN: 'Nieznana',
+} as const
+
+export const LANDING_PRECISION_LABELS = {
+  EXACT_PUBLIC: 'Dokładna publiczna',
+  APPROXIMATE: 'Przybliżona',
+  CITY: 'Miasto',
+  UNKNOWN: 'Nieznana',
+} as const
+
+export const NETWORK_KIND_LABELS = {
+  FIXED: 'Stacjonarna',
+  MOBILE: 'Mobilna',
+  ALL: 'Zagregowany',
+} as const
+
+export const BANDWIDTH_SOURCE_LABELS = {
+  PEERINGDB: 'PeeringDB',
+  WORLD_BANK_BANDWIDTH: 'World Bank (ITU)',
+  MLAB_NDT: 'M-Lab NDT',
+  OOKLA_OPEN: 'Speedtest by Ookla',
+} as const
+
+export const BANDWIDTH_INDICATOR_LABELS = {
+  'IT.NET.BNDW': 'Międzynarodowa przepustowość internetowa',
+  'IT.NET.BNDW.PC': 'Przepustowość na użytkownika',
+} as const
+
+export const APPROXIMATE_ROUTE_WARNING =
+  'Trasa przybliżona — połączenie miasto–miasto, nie dokładny przebieg kabla.'
+
+export const LANDING_PRECISION_NOTE =
+  'Lokalizacja punktu lądowania pochodzi ze źródła lub jest nieznana; nie jest zaokrąglana ani fabrykowana.'
+
+export const NETWORK_ROUTES_ATTRIBUTION =
+  'Dane: OpenStreetMap (ODbL), EMODnet Human Activities (CC BY 4.0; originator per warstwa), Wikidata (CC0); OPEN_FIBRE_DATA tylko po weryfikacji licencji zbioru'
+
+export const NETWORK_ROUTING_NONCOMMERCIAL_NOTE =
+  'Warstwa łączności działa w zakresie niekomercyjnym/badawczym; źródła restrykcyjne nie są używane w rdzeniu, a przywrócone źródła badawcze pozostają pending/disabled lub approved+disabled bez danych w repo.'
+
+export const BANDWIDTH_ATTRIBUTION =
+  'Deklarowana pojemność IXP: PeeringDB (AUP, self-reported) · Międzynarodowa przepustowość: ITU via World Bank Open Data (CC BY 4.0) · Zmierzona przepustowość: The M-Lab NDT Dataset (CC0 1.0), Speedtest by Ookla (CC BY-NC-SA 4.0)'
+
+export const DECLARED_IXP_METRIC_NOTE =
+  'Deklarowana pojemność portów IXP (PeeringDB, samodzielnie zgłaszana) — nie jest zmierzonym ruchem ani pojemnością tras backbone.'
+
+export const COUNTRY_BANDWIDTH_METRIC_NOTE =
+  'Międzynarodowa przepustowość internetowa kraju (ITU/World Bank) — roczna, krajowa, deklarowana/używana pojemność łączy międzynarodowych; nie jest pomiarem last-mile ani pojedynczej trasy.'
+
+export const MEASURED_PERF_METRIC_NOTE =
+  'Zmierzona przepustowość i opóźnienie (M-Lab/Ookla) — pomiar last-mile/ISP w okresie, nie pojemność tras backbone; metodologie i okresy różnią się między źródłami.'
+
+export const ROUTE_CAPACITY_NOTE =
+  'Deklarowana przepustowość (dane źródłowe) — tylko gdy zatwierdzony zbiór ją podaje; brak danych nie jest uzupełniany szacunkiem.'
+
+/** Polish label for a route type. */
+export function routeTypeLabel(value: unknown): string {
+  return lookupLabel(ROUTE_TYPE_LABELS, value)
+}
+
+/** Polish label for a route status (masculine, unlike facility status). */
+export function routeStatusLabel(value: unknown): string {
+  return lookupLabel(ROUTE_STATUS_LABELS, value)
+}
+
+/** Polish label for a route segment geometry kind. */
+export function geometryKindLabel(value: unknown): string {
+  return lookupLabel(GEOMETRY_KIND_LABELS, value)
+}
+
+/** Polish label for a route/segment confidence value. */
+export function routeConfidenceLabel(value: unknown): string {
+  return lookupLabel(ROUTE_CONFIDENCE_LABELS, value)
+}
+
+/** Polish label for a landing point location precision. */
+export function landingPrecisionLabel(value: unknown): string {
+  return lookupLabel(LANDING_PRECISION_LABELS, value)
+}
+
+/** Polish label for a measured network kind. */
+export function networkKindLabel(value: unknown): string {
+  return lookupLabel(NETWORK_KIND_LABELS, value)
+}
+
+/** Friendly source name for a bandwidth source key. */
+export function bandwidthSourceLabel(value: unknown): string {
+  if (typeof value !== 'string') {
+    return EMPTY_VALUE
+  }
+  const trimmed = value.trim()
+  if (trimmed === '') {
+    return EMPTY_VALUE
+  }
+  return Object.prototype.hasOwnProperty.call(BANDWIDTH_SOURCE_LABELS, trimmed)
+    ? (BANDWIDTH_SOURCE_LABELS[trimmed as keyof typeof BANDWIDTH_SOURCE_LABELS] as string)
+    : labelOf('sourceCategory', 'UNKNOWN')
+}
+
+/** Friendly Polish label for a World Bank bandwidth indicator. */
+export function bandwidthIndicatorLabel(value: unknown): string {
+  return lookupLabel(BANDWIDTH_INDICATOR_LABELS, value)
+}
+
+const KNOWN_LENGTH_FORMAT = new Intl.NumberFormat('pl-PL', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 1,
+})
+
+const SPEED_MBPS_FORMAT = new Intl.NumberFormat('pl-PL', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
+})
+
+/** Format a known route length in km, showing `Brak danych` when missing. */
+export function formatKnownLengthKm(value: number | null): string {
+  if (value === null || !Number.isFinite(value) || value < 0) {
+    return 'Brak danych'
+  }
+
+  return `${KNOWN_LENGTH_FORMAT.format(value)} km`
+}
+
+/**
+ * Format declared route capacity from source data. Missing values are never
+ * estimated or filled with zero.
+ */
+export function formatCapacityGbps(value: number | null): string {
+  if (value === null || !Number.isFinite(value) || value < 0) {
+    return 'Brak danych'
+  }
+
+  return `${GBPS_FORMAT.format(value)} Gb/s`
+}
+
+/** Format a speed in Mbps, switching to Gb/s at 1000 Mbps. */
+export function formatSpeedMbps(value: number): string {
+  if (!Number.isFinite(value) || value < 0) {
+    return 'Brak danych'
+  }
+
+  if (value >= 1000) {
+    return `${SPEED_MBPS_FORMAT.format(value / 1000)} Gb/s`
+  }
+
+  return `${SPEED_MBPS_FORMAT.format(value)} Mb/s`
+}
+
+/** Link to the map with the matching route and landing layers enabled. */
+export function routeMapHref(
+  route: Pick<NetworkRouteSummary, 'route_type'>,
+): string {
+  return route.route_type === 'SUBMARINE_CABLE'
+    ? '/map?layers=submarine-cables,submarine-landings'
+    : '/map?layers=fiber-routes,submarine-landings'
 }
